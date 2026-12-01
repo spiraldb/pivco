@@ -23,6 +23,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
+use num_traits::float::FloatCore;
 use once_cell::race::OnceBox;
 
 use crate::error::Result;
@@ -269,11 +270,11 @@ pub(crate) fn estimate_node_bitmap_bits(
     if rans_mode_eligible(nbytes, len, n_minor) {
         let p = (n_minor as f64) / (len as f64);
         let h2 = if p > 0.0 && p < 1.0 {
-            -p * p.log2() - (1.0 - p) * (1.0 - p).log2()
+            -p * log2_f64(p) - (1.0 - p) * log2_f64(1.0 - p)
         } else {
             0.0
         };
-        let entropy_bytes = ((len as f64) * h2 / 8.0).ceil() as usize;
+        let entropy_bytes = FloatCore::ceil((len as f64) * h2 / 8.0) as usize;
         let coded_len = BM_RANS_STATE_BYTES + entropy_bytes;
         // Expected alignment pad for 4-byte aligned states is 0..=3 bytes (conservatively use 2).
         let total_after_marker = 2 + 2 + coded_len;
@@ -283,6 +284,22 @@ pub(crate) fn estimate_node_bitmap_bits(
     }
 
     raw_bits
+}
+
+/// `no_std`-compatible `log2` for positive normal `f64` values (used by the entropy estimator).
+fn log2_f64(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    let m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    let ln_m = 2.0
+        * t
+        * (1.0
+            + t2 * (1.0 / 3.0
+                + t2 * (1.0 / 5.0
+                    + t2 * (1.0 / 7.0 + t2 * (1.0 / 9.0 + t2 * (1.0 / 11.0 + t2 / 13.0))))));
+    f64::from(exp) + ln_m * core::f64::consts::LOG2_E
 }
 
 /// Emits strictly increasing `u16` minority bit positions `< len` via word-wise `trailing_zeros`.

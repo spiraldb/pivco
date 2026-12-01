@@ -16,6 +16,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
+use num_traits::float::FloatCore;
+
 pub use encode::EncodedPivcoBuffers;
 pub use encode::Validity;
 pub use encode::encode_primitive_slice;
@@ -220,7 +222,7 @@ pub fn estimate_compressed_bits(
         block_len,
         options.pha_enabled,
     );
-    let total_bits = (tree_bits + (raw_extra_bits as f64)).ceil() as usize;
+    let total_bits = FloatCore::ceil(tree_bits + (raw_extra_bits as f64)) as usize;
     Ok((total_bits, tree.is_order_preserving))
 }
 
@@ -254,17 +256,17 @@ fn estimate_subtree_bits(
 
             let bm_bits = if total_rows > block_len {
                 let num_blocks = (total_rows as f64) / (block_len as f64);
-                let n_block = ((n_sample as f64) / num_blocks)
-                    .round()
+                let n_block = FloatCore::round((n_sample as f64) / num_blocks)
                     .clamp(1.0, block_len as f64) as usize;
                 let k_right_block = if k_right_sample == 0 {
                     0
                 } else if k_right_sample == n_sample {
                     n_block
                 } else {
-                    (((k_right_sample as f64) * (n_block as f64)) / (n_sample as f64))
-                        .round()
-                        .clamp(1.0, n_block.saturating_sub(1).max(1) as f64)
+                    FloatCore::round(
+                        ((k_right_sample as f64) * (n_block as f64)) / (n_sample as f64),
+                    )
+                    .clamp(1.0, n_block.saturating_sub(1).max(1) as f64)
                         as usize
                 };
                 (estimate_node_bitmap_bits(

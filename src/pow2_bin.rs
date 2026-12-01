@@ -56,7 +56,7 @@ pub const fn encode_pow2_bin(u: u64) -> (u8, u8, u64) {
     if u < 32 {
         (u as u8, 0, 0)
     } else {
-        let k = (63 - u.leading_zeros()) as u8;
+        let k = u.ilog2() as u8;
         let ebits = k - 1;
         let msb2 = ((u >> ebits) & 3) as u8;
         let sym = 32 + ((k - 5) << 1) + (msb2 - 2);
@@ -72,7 +72,7 @@ pub const fn pow2_sym_and_ebits(u: u64) -> (usize, u8) {
     if u < 32 {
         (u as usize, 0)
     } else {
-        let k = (63 - u.leading_zeros()) as u8;
+        let k = u.ilog2() as u8;
         let ebits = k - 1;
         let msb2 = ((u >> ebits) & 3) as u8;
         let sym = 32 + ((k - 5) << 1) + (msb2 - 2);
