@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [ "develop" ]
+  pull_request: { }
+  workflow_dispatch: { }
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-rust
+
+      - name: Rust Build
+        run: |
+            cargo build --all-features --all-targets
+            cargo build --all-targets
+      - name: Rust Lint - Format
+        run: cargo fmt --all --check
+      - name: Rust Lint - Clippy
+        run: |
+            cargo clippy --all-features --all-targets
+            cargo clippy --all-targets
+      - name: Rust Test
+        run: |
+            cargo test --workspace --all-features
+            cargo test --workspace
+
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-rust
+
+      - name: Install cargo-msrv
+        uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf # v2
+        with:
+          tool: cargo-msrv
+
+      - name: Verify MSRV
+        run: cargo msrv verify

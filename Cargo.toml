@@ -1,0 +1,40 @@
+[package]
+name = "pivco"
+version = "0.0.1"
+description = "Rust implementation of the PIVCO-Huffman wavelet-tree compression codec"
+license = "Apache-2.0"
+repository = "https://github.com/spiraldb/pivco"
+readme = "README.md"
+authors = ["SpiralDB <hello@spiraldb.com>"]
+keywords = ["pivco", "huffman", "compression", "codec", "wavelet-tree"]
+categories = ["compression"]
+edition = "2024"
+rust-version = "1.91"
+exclude = [".github/*", "renovate.json", ".git/*"]
+
+[features]
+default = []
+std = []
+
+[lints.rust]
+warnings = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(codspeed)'] }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+# enable pedantic lint group with overrides
+pedantic = { level = "deny", priority = -1 }
+cast_possible_truncation = "allow"
+needless_range_loop = "allow"
+# opt-in to members of the "restrictions" lint group
+if_then_some_else_none = "deny"
+mem_forget = "deny"
+multiple_inherent_impl = "deny"
+or_fun_call = "deny"
+panic = "deny"
+same_name_method = "deny"
+self_named_module_files = "deny"
+tests_outside_test_module = "deny"
+unwrap_used = "deny"
+use_debug = "deny"

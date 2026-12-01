@@ -1,0 +1,21 @@
+pivco (Rust)
+Copyright 2026 SpiralDB, Inc. and the Vortex contributors.
+
+This product includes software derived from and based on the design and
+reference C implementation of PIVCO-Huffman:
+
+  pivco-huffman
+  https://github.com/MarcinZukowski/pivco-huffman
+  Commit: 16b48fcfcbd5cd71d945eb48e2702eec398bb36b
+  Copyright 2026 Marcin Żukowski
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this work except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+Accompanying research paper:
+
+  Marcin Żukowski. 2026. "PivCo-Huffman".
+  arXiv:2606.05765 (v1.0, 2026-06-04).
+  https://marcinzukowski.github.io/pivco-huffman/paper-1.0/ph.html
