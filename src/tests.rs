@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+// SPDX-FileCopyrightText: 2026 Marcin Żukowski
+// SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
+
+#![allow(
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::panic,
+    clippy::similar_names,
+    clippy::unwrap_used,
+    clippy::use_debug
+)]
+
+use alloc::vec;
+use alloc::vec::Vec;
+use core::mem::MaybeUninit;
+
+use rand::Rng;
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+
+use crate::BlockReader;
+use crate::DecodeWorkspace;
+use crate::MAX_SYMS;
+use crate::PivcoOptions;
+use crate::PivcoTree;
+use crate::PivcoTreeMode;
+use crate::RankPredicate;
+use crate::Result;
+use crate::Validity;
+use crate::bitmap_rans::BM_MARKER_ALL_ONE;
+use crate::bitmap_rans::BM_MARKER_ALL_ZERO;
+use crate::bitmap_rans::BM_MARKER_RAW;
+use crate::bitmap_rans::BM_MARKER_SPARSE_ONE;
+use crate::bitmap_rans::BM_MARKER_SPARSE_ZERO;
+use crate::bitmap_rans::compute_bernoulli_freqs;
+use crate::compute_tree_max_ebits;
+use crate::encode_pow2_bin;
+use crate::encode_primitive_slice;
+use crate::estimate_compressed_bits;
+use crate::simd::MERGE_OVERREAD;
+use crate::simd::merge_cst_cst;
+use crate::simd::merge_cst_cst_scalar;
+use crate::simd::merge_cst_vec;
+use crate::simd::merge_cst_vec_in_place;
+use crate::simd::merge_cst_vec_scalar;
+use crate::simd::merge_vec_cst;
+use crate::simd::merge_vec_cst_in_place;
+use crate::simd::merge_vec_cst_scalar;
+use crate::simd::merge_vec_vec;
+use crate::simd::merge_vec_vec_in_place_left;
+use crate::simd::merge_vec_vec_in_place_right;
+use crate::simd::merge_vec_vec_scalar;
+use crate::simd::pack_64_bytes01;
+use crate::simd::pack_64_bytes01_scalar;
+use crate::simd::pack_flat_codes;
+use crate::simd::pack_flat_codes_scalar;
+use crate::simd::partition_ranks_by_pivot;
+use crate::simd::partition_ranks_scalar;
+use crate::simd::popcount_bits;
+use crate::simd::popcount_bits_scalar;
+use crate::simd::unpack_flat_codes;
+use crate::simd::unpack_flat_codes_scalar;
+
+fn decode_all_u64(reader: &BlockReader<'_>) -> Result<Vec<u64>> {
+    let mut ws = DecodeWorkspace::for_tree(reader.tree, reader.block_values());
+    let mut out = vec![MaybeUninit::<u64>::uninit(); reader.len];
+    let bv = reader.block_values();
+    let offset = usize::from(reader.offset);
+    let total_end = offset + reader.len;
+    let mut dst_pos = 0usize;
+    for block_idx in 0..reader.num_blocks() {
+        let block_abs_start = block_idx * bv;
+        let in_block_start = if block_idx == 0 { offset } else { 0 };
+        let in_block_end = (total_end - block_abs_start).min(bv);
+        let n = in_block_end - in_block_start;
+        reader.decode_range_into(
+            block_idx,
+            in_block_start,
+            in_block_end,
+            &mut ws,
+            &mut out[dst_pos..dst_pos + n],
+            |u| u,
+        )?;
+        dst_pos += n;
+    }
+    // SAFETY: every element of `out[..reader.len]` was initialized by `decode_range_into`.
+    Ok(out
+        .into_iter()
+        .map(|v| unsafe { v.assume_init() })
+        .collect())
+}
+
+fn headers_to_le_bytes(words: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(words.len() * 4);
+    for &w in words {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+fn raw_words_to_le_bytes(words: &[u64]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(words.len() * 8);
+    for &w in words {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn test_tree_wire_roundtrip_and_validation() -> Result<()> {
+    let mut counts = [0u64; MAX_SYMS];
+    for (s, slot) in counts.iter_mut().enumerate().take(64) {
+        *slot = ((s + 1) * 17) as u64;
+    }
+    for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
+        for allow_flat in [false, true] {
+            let tree = PivcoTree::build(&counts, mode, allow_flat);
+            let bytes = tree.to_bytes();
+            let decoded = PivcoTree::from_bytes(&bytes)?;
+            assert_eq!(tree.rank_to_sym, decoded.rank_to_sym);
+            assert_eq!(tree.is_order_preserving(), decoded.is_order_preserving());
+            assert_eq!(bytes, decoded.to_bytes());
+        }
+    }
+
+    // Invalid wire trees must fail cleanly.
+    for bad in [
+        vec![],
+        vec![0x00],                   // truncated leaf
+        vec![0x00, MAX_SYMS as u8],   // out-of-range symbol
+        vec![0x01, 0x00, 1, 0x00, 1], // duplicate symbol
+        vec![0x07],                   // invalid opcode
+        vec![0x00, 0, 0x00],          // trailing byte
+    ] {
+        assert!(
+            PivcoTree::from_bytes(&bad).is_err(),
+            "expected err for {bad:?}"
+        );
+    }
+
+    // Sanity check `encode_pow2_bin` covers full `u64` range.
+    let (sym, ebits, _) = encode_pow2_bin(u64::MAX);
+    assert_eq!(sym, (MAX_SYMS - 1) as u8);
+    assert_eq!(ebits, 62);
+    Ok(())
+}
+
+fn fnv1a_128(bytes: &[u8]) -> u128 {
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for &b in bytes {
+        hash ^= u128::from(b);
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    hash
+}
+
+#[test]
+fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
+    const PINNED: [(u128, [u16; 4]); 16] = [
+        (0x91d9_fa87_5923_30cb_b4cc_b39b_046d_c53d, [1779, 2, 1, 1]),
+        (0xa7a1_cafc_913e_de26_ec8c_409f_f035_ac31, [1567, 29, 1, 1]),
+        (0x582e_232d_e7eb_198f_f475_a3aa_9571_9ae4, [1379, 52, 1, 1]),
+        (0x451f_14cf_22d0_d122_7ad6_4716_ee2e_7dbd, [1214, 73, 1, 1]),
+        (0xd55c_229b_df34_4d0b_2706_8576_72ca_8f2f, [1063, 85, 1, 1]),
+        (0x3f3e_b281_9d79_297b_eb45_c92f_cb65_17be, [927, 92, 1, 1]),
+        (0x4c20_73fa_e00d_953c_0577_35a5_b508_7324, [808, 96, 1, 1]),
+        (0xb785_5b15_4cc3_8970_83ed_ed82_5c27_d119, [702, 98, 1, 1]),
+        (0xbea1_a964_4f30_bbbd_976b_e0cf_08fe_eddd, [608, 99, 1, 1]),
+        (0x5648_cd72_d9df_a6d1_f72a_6e3e_6aab_7f77, [525, 96, 1, 1]),
+        (0x4fbf_4d7b_1f77_74ec_973b_e434_c60c_1bae, [452, 93, 1, 1]),
+        (0x3509_bf57_9813_da99_1ef0_ed5c_9815_52ea, [389, 89, 1, 1]),
+        (0xcc3b_ad7d_c514_978e_66f8_9514_0de3_270a, [333, 85, 1, 1]),
+        (0x6692_93c5_0712_d20d_da7f_42fb_fcfc_5d1c, [284, 79, 2, 1]),
+        (0x8767_17d6_92ab_f4eb_514d_a378_a0c5_d9cd, [241, 74, 2, 1]),
+        (0xdb06_a16e_14ab_542f_4bb8_7237_e2cf_8161, [205, 68, 2, 1]),
+    ];
+
+    for (table_idx, &(expected_hash, expected_samples)) in PINNED.iter().enumerate() {
+        let freqs = compute_bernoulli_freqs((table_idx + 1) as u64);
+        assert_eq!(freqs.iter().map(|&f| u32::from(f)).sum::<u32>(), 2048);
+        let mut le_bytes = [0u8; 512];
+        for (i, &f) in freqs.iter().enumerate() {
+            le_bytes[i * 2..i * 2 + 2].copy_from_slice(&f.to_le_bytes());
+        }
+        assert_eq!(fnv1a_128(&le_bytes), expected_hash);
+        assert_eq!(
+            [freqs[0x00], freqs[0x01], freqs[0x0F], freqs[0xFF]],
+            expected_samples
+        );
+    }
+
+    let raw_vals: Vec<u32> = (0..128u32).map(|i| i & 1).collect();
+    let mut all_const_vals = vec![0u32; 1024];
+    all_const_vals.extend(core::iter::repeat_n(1u32, 1024));
+    let mut sparse_one_vals = vec![0u32; 2048];
+    for idx in [17usize, 503, 1029, 2001] {
+        sparse_one_vals[idx] = 1;
+    }
+    let mut sparse_zero_vals = vec![1u32; 2048];
+    for idx in [19usize, 509, 1031, 2003] {
+        sparse_zero_vals[idx] = 0;
+    }
+    let mut rng = StdRng::seed_from_u64(0x91A5_0001);
+    let rans_vals: Vec<u32> = (0..4096)
+        .map(|_| u32::from(rng.random_range(0..100u32) < 10))
+        .collect();
+
+    let cases = [
+        (
+            "raw",
+            raw_vals,
+            10u8,
+            BM_MARKER_RAW,
+            8usize,
+            0x9c9b_b7d2_9465_995b_e47d_da30_756f_9b19u128,
+            20usize,
+            0xc377_3c18_fb73_cb7b_e1fd_b982_5d9b_26bdu128,
+        ),
+        (
+            "all_zero_one",
+            all_const_vals,
+            10,
+            BM_MARKER_ALL_ZERO,
+            12,
+            0x0770_fc1a_976d_2f23_958e_3fae_44c4_b191,
+            8,
+            0x59c6_7af5_0465_9956_a33c_86e2_207a_66ee,
+        ),
+        (
+            "sparse_one",
+            sparse_one_vals,
+            11,
+            BM_MARKER_SPARSE_ONE,
+            8,
+            0x9cd7_557a_f465_995b_e47d_da42_cc2f_26a1,
+            12,
+            0xf1a2_eeb7_a91b_a82d_199c_4315_f242_aa36,
+        ),
+        (
+            "sparse_zero",
+            sparse_zero_vals,
+            11,
+            BM_MARKER_SPARSE_ZERO,
+            8,
+            0x9cd7_557a_f465_995b_e47d_da42_cc2f_26a1,
+            12,
+            0x20b6_7ba9_6a53_d308_16fc_519b_94ab_817d,
+        ),
+        (
+            "static_rans",
+            rans_vals,
+            12,
+            0x86,
+            8,
+            0x9dc5_c791_a965_995b_e47d_da8c_2550_677e,
+            364,
+            0xc918_bd93_e68a_22db_c1f1_4cd8_488f_1207,
+        ),
+    ];
+
+    for (name, vals, shift, marker, hdr_len, hdr_hash, pay_len, pay_hash) in cases {
+        let enc = encode_primitive_slice(
+            &vals,
+            false,
+            Validity::AllValid,
+            PivcoOptions::pha().with_block_shift(shift),
+        )?;
+        let headers = headers_to_le_bytes(&enc.block_headers);
+        let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+        let payload = &enc.tree_payload;
+        assert_eq!(payload[0], marker, "{name}: marker mismatch");
+        if name == "all_zero_one" {
+            assert_eq!(payload[4], BM_MARKER_ALL_ONE);
+        }
+        assert_eq!(headers.len(), hdr_len, "{name}: header len");
+        assert_eq!(fnv1a_128(&headers), hdr_hash, "{name}: header hash");
+        assert_eq!(payload.len(), pay_len, "{name}: payload len");
+        assert_eq!(fnv1a_128(payload), pay_hash, "{name}: payload hash");
+
+        let max_ebits = compute_tree_max_ebits(&enc.tree);
+        let reader = BlockReader {
+            tree: &enc.tree,
+            headers_bytes: &headers,
+            tree_payload: payload,
+            raw_bits: &raw_bytes,
+            tree_base_offset: 0,
+            raw_base_word_offset: 0,
+            block_shift: enc.block_shift,
+            offset: 0,
+            len: vals.len(),
+            last_block_len: enc.last_block_len,
+            has_extra_bits: max_ebits > 0,
+            max_ebits,
+        };
+        let decoded: Vec<u32> = decode_all_u64(&reader)?
+            .into_iter()
+            .map(|u| u as u32)
+            .collect();
+        assert_eq!(decoded, vals, "{name}: roundtrip mismatch");
+    }
+    Ok(())
+}
+
+// Keep `Arc` used for explicit construction checks if needed; verify untrimmed device-style
+// `PivcoData` trims cleanly on serialize.
+#[test]
+fn test_simd_decode_merges_and_popcount_match_scalar() {
+    #[derive(Clone, Copy)]
+    enum Pattern {
+        AllZero,
+        AllOne,
+        AltAA,
+        Alt55,
+        SkewLow,
+        SkewHigh,
+        Uniform,
+    }
+
+    let make_bm = |len: usize, pat: Pattern, seed: u64| -> Vec<u8> {
+        let nbytes = len.div_ceil(8);
+        let mut rng = StdRng::seed_from_u64(seed);
+        match pat {
+            Pattern::AllZero => vec![0u8; nbytes],
+            Pattern::AllOne => vec![0xFFu8; nbytes],
+            Pattern::AltAA => vec![0xAAu8; nbytes],
+            Pattern::Alt55 => vec![0x55u8; nbytes],
+            Pattern::SkewLow | Pattern::SkewHigh => {
+                let mut bm = vec![0u8; nbytes];
+                let thresh = if matches!(pat, Pattern::SkewLow) {
+                    5u8
+                } else {
+                    95u8
+                };
+                for i in 0..len {
+                    if rng.random_range(0..100u8) < thresh {
+                        bm[i >> 3] |= 1u8 << (i & 7);
+                    }
+                }
+                bm
+            }
+            Pattern::Uniform => (0..nbytes).map(|_| rng.random::<u8>()).collect(),
+        }
+    };
+
+    let lengths = [
+        0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 513, 1_024,
+    ];
+    let patterns = [
+        Pattern::AllZero,
+        Pattern::AllOne,
+        Pattern::AltAA,
+        Pattern::Alt55,
+        Pattern::SkewLow,
+        Pattern::SkewHigh,
+        Pattern::Uniform,
+    ];
+
+    for (pat_i, pat) in patterns.into_iter().enumerate() {
+        for slack in [MERGE_OVERREAD, 0] {
+            for &k in &lengths {
+                let bm = make_bm(k, pat, 0xD00D_0000 + (pat_i as u64) * 997 + k as u64);
+                let pop_simd = popcount_bits(&bm, k);
+                let pop_scalar = popcount_bits_scalar(&bm, k);
+                assert_eq!(pop_simd, pop_scalar);
+
+                let k_right = pop_scalar;
+                let k_left = k - k_right;
+                let mut left = vec![0u8; k_left + slack];
+                let mut right = vec![0u8; k_right + slack];
+                for (i, b) in left[..k_left].iter_mut().enumerate() {
+                    *b = ((i * 7 + 3) % 149) as u8;
+                }
+                for (i, b) in right[..k_right].iter_mut().enumerate() {
+                    *b = ((i * 11 + 5) % 149) as u8;
+                }
+
+                // 1. vec_vec disjoint + in-place left + in-place right
+                let mut expected_vv = vec![0u8; k];
+                let mut actual_vv = vec![0u8; k];
+                merge_vec_vec_scalar(&bm, k, &left, &right, &mut expected_vv);
+                merge_vec_vec(&bm, k, &left, &right, &mut actual_vv);
+                assert_eq!(actual_vv, expected_vv);
+
+                let mut ip_left = vec![0u8; k + slack];
+                ip_left[k_right..k].copy_from_slice(&left[..k_left]);
+                // SAFETY: `k_right == popcount_bits(&bm, k)` and `ip_left.len() >= k`.
+                unsafe { merge_vec_vec_in_place_left(&bm, k, k_right, &right, &mut ip_left) };
+                assert_eq!(&ip_left[..k], &expected_vv[..]);
+
+                let mut ip_right = vec![0u8; k + slack];
+                ip_right[k_left..k].copy_from_slice(&right[..k_right]);
+                // SAFETY: `k_left == k - popcount_bits(&bm, k)` and `ip_right.len() >= k`.
+                unsafe { merge_vec_vec_in_place_right(&bm, k, &left, k_left, &mut ip_right) };
+                assert_eq!(&ip_right[..k], &expected_vv[..]);
+
+                // 2. cst_vec disjoint + in-place
+                let mut expected_cv = vec![0u8; k];
+                let mut actual_cv = vec![0u8; k];
+                merge_cst_vec_scalar(&bm, k, 42, &right, &mut expected_cv);
+                merge_cst_vec(&bm, k, 42, &right, &mut actual_cv);
+                assert_eq!(actual_cv, expected_cv);
+
+                let mut ip_cv = vec![0u8; k + slack];
+                ip_cv[k_left..k].copy_from_slice(&right[..k_right]);
+                // SAFETY: `k_left == k - popcount_bits(&bm, k)`.
+                unsafe { merge_cst_vec_in_place(&bm, k, 42, k_left, &mut ip_cv) };
+                assert_eq!(&ip_cv[..k], &expected_cv[..]);
+
+                // 3. vec_cst disjoint + in-place
+                let mut expected_vc = vec![0u8; k];
+                let mut actual_vc = vec![0u8; k];
+                merge_vec_cst_scalar(&bm, k, &left, 99, &mut expected_vc);
+                merge_vec_cst(&bm, k, &left, 99, &mut actual_vc);
+                assert_eq!(actual_vc, expected_vc);
+
+                let mut ip_vc = vec![0u8; k + slack];
+                ip_vc[k_right..k].copy_from_slice(&left[..k_left]);
+                // SAFETY: `k_right == popcount_bits(&bm, k)`.
+                unsafe { merge_vec_cst_in_place(&bm, k, k_right, 99, &mut ip_vc) };
+                assert_eq!(&ip_vc[..k], &expected_vc[..]);
+
+                // 4. cst_cst
+                let mut expected_cc = vec![0u8; k];
+                let mut actual_cc = vec![0u8; k];
+                merge_cst_cst_scalar(&bm, k, 17, 131, &mut expected_cc);
+                merge_cst_cst(&bm, k, 17, 131, &mut actual_cc);
+                assert_eq!(actual_cc, expected_cc);
+            }
+        }
+    }
+}
+
+#[test]
+fn test_simd_unpack_flat_codes_match_scalar() {
+    let mut rng = StdRng::seed_from_u64(0xF1A7_51D0);
+    let lengths = [
+        0usize, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 127, 128, 257,
+    ];
+    for depth in 2u8..=6 {
+        let cardinality = 1usize << depth;
+        let mut c2s = [0u8; 64];
+        for (i, slot) in c2s.iter_mut().take(cardinality).enumerate() {
+            *slot = ((i * 2 + 11) % MAX_SYMS) as u8;
+        }
+        for &n in &lengths {
+            let ranks: Vec<u8> = (0..n)
+                .map(|_| 5 + rng.random_range(0..cardinality as u8))
+                .collect();
+            let mut packed = Vec::new();
+            pack_flat_codes(depth, &ranks, 5, &mut packed);
+
+            let mut expected = vec![0u8; n];
+            let mut actual = vec![0u8; n];
+            unpack_flat_codes_scalar(depth, n, &packed, &c2s, &mut expected);
+            unpack_flat_codes(depth, n, &packed, &c2s, &mut actual);
+            assert_eq!(actual, expected, "depth={depth}, n={n}");
+        }
+    }
+}
+
+#[test]
+fn test_simd_merge_exhaustive_16bit() {
+    let mut left = [0u8; 16 + MERGE_OVERREAD];
+    let mut right = [0u8; 16 + MERGE_OVERREAD];
+    for i in 0..16 {
+        left[i] = 10 + i as u8;
+        right[i] = 100 + i as u8;
+    }
+
+    let mut actual = [0u8; 16];
+    let mut expected = [0u8; 16];
+    for mask in 0u32..=0xFFFF {
+        let bm = [(mask & 0xFF) as u8, (mask >> 8) as u8];
+
+        merge_vec_vec_scalar(&bm, 16, &left, &right, &mut expected);
+        merge_vec_vec(&bm, 16, &left, &right, &mut actual);
+        assert_eq!(actual, expected, "vec_vec mask={mask:#06x}");
+
+        merge_cst_vec_scalar(&bm, 16, 42, &right, &mut expected);
+        merge_cst_vec(&bm, 16, 42, &right, &mut actual);
+        assert_eq!(actual, expected, "cst_vec mask={mask:#06x}");
+
+        merge_vec_cst_scalar(&bm, 16, &left, 99, &mut expected);
+        merge_vec_cst(&bm, 16, &left, 99, &mut actual);
+        assert_eq!(actual, expected, "vec_cst mask={mask:#06x}");
+    }
+}
+
+#[test]
+fn test_simd_pack_64_bytes01_matches_scalar() {
+    let mut rng = StdRng::seed_from_u64(0x6401_51D0);
+    for case in 0..256u32 {
+        let chunk: [u8; 64] = match case {
+            0 => [0u8; 64],
+            1 => [1u8; 64],
+            2..=65 => {
+                let mut arr = [0u8; 64];
+                arr[(case - 2) as usize] = 1;
+                arr
+            }
+            _ => core::array::from_fn(|_| rng.random_range(0..=1u8)),
+        };
+        assert_eq!(pack_64_bytes01(&chunk), pack_64_bytes01_scalar(&chunk));
+    }
+}
+
+#[test]
+fn test_simd_pack_flat_codes_matches_scalar() {
+    let mut rng = StdRng::seed_from_u64(0xE0C0_DE55);
+    let lengths = [
+        0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 257,
+    ];
+    for depth in 2u8..=6 {
+        let cardinality = 1u8 << depth;
+        for base_rank in [0u8, 3, 19] {
+            for &n in &lengths {
+                let ranks: Vec<u8> = (0..n)
+                    .map(|_| base_rank + rng.random_range(0..cardinality))
+                    .collect();
+                let mut expected = Vec::new();
+                let mut actual = Vec::new();
+                pack_flat_codes_scalar(depth, &ranks, base_rank, &mut expected);
+                pack_flat_codes(depth, &ranks, base_rank, &mut actual);
+                assert_eq!(actual, expected, "depth={depth}, base={base_rank}, n={n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_simd_partition_ranks_matches_scalar() {
+    let mut rng = StdRng::seed_from_u64(0x9A71_7100);
+    let lengths = [
+        0usize, 1, 7, 8, 15, 16, 17, 31, 32, 63, 64, 65, 127, 128, 255, 513,
+    ];
+    for pivot in [0u8, 1, 16, 127, 128, 255] {
+        for &n in &lengths {
+            let ranks: Vec<u8> = (0..n).map(|_| rng.random::<u8>()).collect();
+            let bm_bytes = n.div_ceil(8);
+            let mut bm_exp = vec![0u8; bm_bytes];
+            let mut l_exp = vec![0u8; n + 8];
+            let mut r_exp = vec![0u8; n + 8];
+            let k_exp = partition_ranks_scalar(&ranks, pivot, &mut bm_exp, &mut l_exp, &mut r_exp);
+
+            let mut bm_act = vec![0u8; bm_bytes];
+            let mut l_act = vec![0u8; n + 8];
+            let mut r_act = vec![0u8; n + 8];
+            let k_act =
+                partition_ranks_by_pivot(&ranks, pivot, &mut bm_act, &mut l_act, &mut r_act);
+
+            assert_eq!(k_act, k_exp, "pivot={pivot}, n={n}");
+            assert_eq!(bm_act, bm_exp, "pivot={pivot}, n={n}");
+            assert_eq!(&l_act[..n - k_exp], &l_exp[..n - k_exp]);
+            assert_eq!(&r_act[..k_exp], &r_exp[..k_exp]);
+        }
+    }
+}
+
+#[test]
+fn test_estimate_compressed_bits_tracks_modes_and_validates_inputs() -> Result<()> {
+    let mut skewed = [0u64; MAX_SYMS];
+    skewed[0] = 14_700;
+    skewed[1] = 1_300;
+    skewed[2] = 384;
+    let total = 16_384usize;
+
+    let (bits_ph, _) = estimate_compressed_bits(&skewed, total, 4_096, PivcoOptions::ph())?;
+    let (bits_pha, _) = estimate_compressed_bits(&skewed, total, 4_096, PivcoOptions::pha())?;
+    let (bits_op, is_op) = estimate_compressed_bits(&skewed, total, 4_096, PivcoOptions::op_pha())?;
+    assert!(is_op);
+    assert!(
+        bits_pha < bits_ph,
+        "PHA ({bits_pha}) should estimate fewer bits than PH ({bits_ph}) on 90% skewed stream"
+    );
+    assert!(bits_op > 0);
+
+    // Cross-check estimator against real `encode_primitive_slice` payload sizes.
+    let mut rng = StdRng::seed_from_u64(7);
+    let real_vals: Vec<u64> = (0..total)
+        .map(|_| {
+            let u = rng.random_range(0..1000u32);
+            if u < 850 {
+                0u64
+            } else if u < 970 {
+                1
+            } else if u < 995 {
+                2
+            } else {
+                rng.random_range(3..1_024)
+            }
+        })
+        .collect();
+    let mut real_counts = [0u64; MAX_SYMS];
+    for &v in &real_vals {
+        let (sym, _) = crate::pow2_bin::pow2_sym_and_ebits(v);
+        real_counts[sym] += 1;
+    }
+    for opts in [PivcoOptions::ph(), PivcoOptions::pha()] {
+        let (est_bits, _) = estimate_compressed_bits(&real_counts, total, 4_096, opts)?;
+        let encoded = encode_primitive_slice(&real_vals, false, Validity::AllValid, opts)?;
+        let actual_payload_bits = (encoded.tree_payload.len() + encoded.raw_bits.len() * 8) * 8;
+        let diff = est_bits.abs_diff(actual_payload_bits);
+        assert!(
+            diff * 100 <= actual_payload_bits * 15,
+            "estimate ({est_bits} bits) diverged from actual payload ({actual_payload_bits} bits) for {opts:?}"
+        );
+    }
+
+    let (bits_with_nulls, _) =
+        estimate_compressed_bits(&skewed, total + 1_000, 4_096, PivcoOptions::pha())?;
+    assert!(bits_with_nulls >= bits_pha);
+
+    assert_eq!(
+        estimate_compressed_bits(&[0u64; MAX_SYMS], 0, 4_096, PivcoOptions::pha())?,
+        (0, true)
+    );
+    assert!(estimate_compressed_bits(&skewed, total, 0, PivcoOptions::pha()).is_err());
+    assert!(estimate_compressed_bits(&skewed, total - 1, 4_096, PivcoOptions::pha()).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_codec_roundtrip_nullable_point_access_and_spine_compare() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0xC0DE_C001);
+    let len = 5_000usize;
+    let values: Vec<u64> = (0..len)
+        .map(|i| match i % 10 {
+            0..=5 => 0,
+            6..=7 => 1,
+            8 => 2,
+            _ => rng.random_range(3..5_000),
+        })
+        .collect();
+
+    // Build an offset validity bitmask with a mix of set and unset runs.
+    let bit_offset = 5usize;
+    let mut mask_bytes = vec![0u8; (bit_offset + len).div_ceil(8)];
+    let mut is_valid = vec![false; len];
+    for (i, valid_slot) in is_valid.iter_mut().enumerate() {
+        let valid = i % 7 != 0;
+        *valid_slot = valid;
+        if valid {
+            let abs = bit_offset + i;
+            mask_bytes[abs >> 3] |= 1u8 << (abs & 7);
+        }
+    }
+
+    for opts in [
+        PivcoOptions::ph(),
+        PivcoOptions::pha(),
+        PivcoOptions::op_pha(),
+    ] {
+        let enc = encode_primitive_slice(
+            &values,
+            false,
+            Validity::Bitmask {
+                bytes: &mask_bytes,
+                bit_offset,
+            },
+            opts,
+        )?;
+        let headers = headers_to_le_bytes(&enc.block_headers);
+        let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+        let max_ebits = compute_tree_max_ebits(&enc.tree);
+        let reader = BlockReader {
+            tree: &enc.tree,
+            headers_bytes: &headers,
+            tree_payload: &enc.tree_payload,
+            raw_bits: &raw_bytes,
+            tree_base_offset: 0,
+            raw_base_word_offset: 0,
+            block_shift: enc.block_shift,
+            offset: 0,
+            len,
+            last_block_len: enc.last_block_len,
+            has_extra_bits: max_ebits > 0,
+            max_ebits,
+        };
+        let decoded = decode_all_u64(&reader)?;
+        let bv = reader.block_values();
+
+        for i in 0..len {
+            if is_valid[i] {
+                assert_eq!(decoded[i], values[i], "decode mismatch at {i} for {opts:?}");
+            }
+            if i % 97 == 0 {
+                let pt = reader.decode_value_at(i / bv, i % bv)?;
+                assert_eq!(pt, decoded[i], "scalar_at mismatch at {i} for {opts:?}");
+            }
+        }
+
+        // Verify spine predicate pushdown for `== 0`.
+        let rank0 = enc.tree.sym_to_rank()[0];
+        let eq0_bits = reader.evaluate_spine_predicate(RankPredicate::Eq(rank0), false)?;
+        for (i, &dec) in decoded.iter().enumerate() {
+            let bit = (eq0_bits[i >> 3] >> (i & 7)) & 1 != 0;
+            assert_eq!(bit, dec == 0, "spine Eq(0) mismatch at {i} for {opts:?}");
+        }
+    }
+    Ok(())
+}
