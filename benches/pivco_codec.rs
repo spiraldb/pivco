@@ -320,3 +320,104 @@ fn compare_eq_zero(bencher: Bencher, mode: Mode) {
             )
         });
 }
+
+/// Value distributions whose decode time is dominated by the verbatim `raw_bits` tail rather
+/// than the wavelet-tree symbols.
+#[derive(Clone, Copy)]
+enum RawDist {
+    /// Mixed magnitudes below `2^16`: many symbols with `4..=14` raw bits.
+    Geom16U32,
+    /// Uniform below `2^31`, decoded as `u32`.
+    Uniform31U32,
+    /// The same values as [`Self::Uniform31U32`], decoded as `u64`.
+    Uniform31U64,
+    /// Uniform below `2^56`, the widest raw fields on the fast path.
+    Uniform56U64,
+}
+
+impl Display for RawDist {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Geom16U32 => write!(f, "geom16_u32"),
+            Self::Uniform31U32 => write!(f, "uniform31_u32"),
+            Self::Uniform31U64 => write!(f, "uniform31_u64"),
+            Self::Uniform56U64 => write!(f, "uniform56_u64"),
+        }
+    }
+}
+
+fn gen_raw_dist(dist: RawDist, len: usize) -> Vec<u64> {
+    let mut rng = StdRng::seed_from_u64(0x51C0_0003);
+    (0..len)
+        .map(|_| match dist {
+            RawDist::Geom16U32 => {
+                let bits = rng.random_range(0..=16u32);
+                rng.random_range(0..(1u64 << bits))
+            }
+            RawDist::Uniform31U32 | RawDist::Uniform31U64 => rng.random_range(0..(1u64 << 31)),
+            RawDist::Uniform56U64 => rng.random_range(0..(1u64 << 56)),
+        })
+        .collect()
+}
+
+fn bench_decode_values<T: Copy>(
+    bencher: Bencher,
+    enc: &pivco::EncodedPivcoBuffers,
+    map_out: impl Copy + Fn(u64) -> T,
+) {
+    let headers = headers_le_bytes(&enc.block_headers);
+    let raw_bytes = raw_le_bytes(&enc.raw_bits);
+    let max_ebits = compute_tree_max_ebits(&enc.tree);
+    let reader = BlockReader {
+        tree: &enc.tree,
+        headers_bytes: &headers,
+        tree_payload: &enc.tree_payload,
+        raw_bits: &raw_bytes,
+        tree_base_offset: 0,
+        raw_base_word_offset: 0,
+        block_shift: enc.block_shift,
+        offset: 0,
+        len: THROUGHPUT_LEN,
+        last_block_len: enc.last_block_len,
+        has_extra_bits: max_ebits > 0,
+        max_ebits,
+    };
+    let mut ws = DecodeWorkspace::for_tree(&enc.tree, reader.block_values());
+    let mut out = vec![MaybeUninit::<T>::uninit(); THROUGHPUT_LEN];
+
+    bencher
+        .counter(ItemsCount::new(THROUGHPUT_LEN))
+        .bench_local(|| {
+            let mut out_pos = 0usize;
+            for b in 0..reader.num_blocks() {
+                let n = reader.block_len(b);
+                reader
+                    .decode_range_into(b, 0, n, &mut ws, &mut out[out_pos..out_pos + n], map_out)
+                    .unwrap();
+                out_pos += n;
+            }
+            divan::black_box(&out);
+        });
+}
+
+#[divan::bench(args = [
+    RawDist::Geom16U32,
+    RawDist::Uniform31U32,
+    RawDist::Uniform31U64,
+    RawDist::Uniform56U64,
+])]
+fn decode_raw_bits(bencher: Bencher, dist: RawDist) {
+    let vals = gen_raw_dist(dist, THROUGHPUT_LEN);
+    let opts = PivcoOptions::pha();
+    match dist {
+        RawDist::Geom16U32 | RawDist::Uniform31U32 => {
+            let vals: Vec<u32> = vals.iter().map(|&v| v as u32).collect();
+            let enc = encode_primitive_slice(&vals, false, Validity::AllValid, opts).unwrap();
+            bench_decode_values(bencher, &enc, |u| u as u32);
+        }
+        RawDist::Uniform31U64 | RawDist::Uniform56U64 => {
+            let enc = encode_primitive_slice(&vals, false, Validity::AllValid, opts).unwrap();
+            bench_decode_values(bencher, &enc, |u| u);
+        }
+    }
+}
