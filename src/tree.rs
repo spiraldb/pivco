@@ -21,18 +21,58 @@ use crate::error::pivco_ensure_eq;
 use crate::pow2_bin::EBITS_TABLE;
 pub use crate::pow2_bin::MAX_SYMS;
 
-/// Computes `max_ebits` across all leaf symbols of `tree`.
+/// Maximum byte-alphabet size (`256`, matching `pivco-huffman`'s `PIVCO_MAX_SYMBOLS = 256`).
+pub const MAX_SYMBOLS: usize = 256;
+
+/// Maximum Huffman code length / wavelet-tree depth (`11`, matching `pivco-huffman`'s
+/// `PIVCO_MAX_CODE_LEN = 11`).
+pub const MAX_CODE_LEN: u8 = 11;
+
+/// Computes `max_ebits` across all leaf symbols of `tree` (for `Pow2-Bin` trees; symbols `>= 150`
+/// contribute `0`).
 #[must_use]
 pub fn compute_tree_max_ebits(tree: &PivcoTree) -> u8 {
     tree.rank_to_sym
         .iter()
-        .map(|&s| EBITS_TABLE[usize::from(s)])
+        .map(|&s| EBITS_TABLE.get(usize::from(s)).copied().unwrap_or(0))
         .max()
         .unwrap_or(0)
 }
 
+/// Computes a 256-bin byte frequency histogram for `bytes`.
+#[must_use]
+pub fn histogram(bytes: &[u8]) -> [u64; MAX_SYMBOLS] {
+    let mut counts = [0u64; MAX_SYMBOLS];
+    accumulate_histogram(bytes, &mut counts);
+    counts
+}
+
+/// Adds byte frequency counts of `bytes` into `counts` (matching `pivco_histogram`).
+///
+/// Uses 4 independent stripes to eliminate store-to-load forwarding stalls on skewed inputs.
+pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+    let mut c0 = [0u64; MAX_SYMBOLS];
+    let mut c1 = [0u64; MAX_SYMBOLS];
+    let mut c2 = [0u64; MAX_SYMBOLS];
+    let mut c3 = [0u64; MAX_SYMBOLS];
+
+    let (chunks, tail) = bytes.as_chunks::<4>();
+    for &[b0, b1, b2, b3] in chunks {
+        c0[usize::from(b0)] += 1;
+        c1[usize::from(b1)] += 1;
+        c2[usize::from(b2)] += 1;
+        c3[usize::from(b3)] += 1;
+    }
+    for &b in tail {
+        c0[usize::from(b)] += 1;
+    }
+    for i in 0..MAX_SYMBOLS {
+        counts[i] = counts[i].saturating_add(c0[i] + c1[i] + c2[i] + c3[i]);
+    }
+}
+
 /// Maximum tree depth (`<= 11`, matching `pivco-huffman`'s `PIVCO_MAX_CODE_LEN = 11`).
-pub(crate) const MAX_TREE_DEPTH: u8 = 11;
+pub(crate) const MAX_TREE_DEPTH: u8 = MAX_CODE_LEN;
 
 /// Writer-side tree construction strategy (not serialized on the wire).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,7 +114,7 @@ pub(crate) enum ChildSpec {
     Node(u16),
 }
 
-/// Compiled chunk-level wavelet tree shared across all blocks in a [`crate::PivcoArray`].
+/// Compiled chunk-level wavelet tree shared across all blocks in an encoded byte or integer stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PivcoTree {
     /// Derived property: `true` iff `rank_to_sym` is strictly increasing, enabling direct
@@ -82,9 +122,9 @@ pub struct PivcoTree {
     pub(crate) is_order_preserving: bool,
     /// DFS pre-order execution nodes (`nodes[0]` is the root).
     pub(crate) nodes: Vec<PivcoNode>,
-    /// Maps `Pow2-Bin` symbol `0..150` -> contiguous DFS leaf rank `0..num_leaves`.
-    pub(crate) sym_to_rank: [u8; MAX_SYMS],
-    /// Maps contiguous DFS leaf rank `0..num_leaves` -> `Pow2-Bin` symbol.
+    /// Maps symbol `0..256` -> contiguous DFS leaf rank `0..num_leaves`.
+    pub(crate) sym_to_rank: [u8; MAX_SYMBOLS],
+    /// Maps contiguous DFS leaf rank `0..num_leaves` -> symbol byte `0..=255`.
     pub(crate) rank_to_sym: Vec<u8>,
     /// Precomputed per-node uniform `ebits`: `Some(eb)` iff every leaf under `nodes[i]` has the
     /// exact same `EBITS_TABLE[sym] == eb`, enabling `O(1)` subtree pruning in top-down `scalar_at`.
@@ -124,10 +164,14 @@ impl RawTree {
 }
 
 impl PivcoTree {
-    /// Builds a [`PivcoTree`] from chunk symbol counts.
+    /// Builds a [`PivcoTree`] from a 256-entry byte frequency histogram.
     #[must_use]
-    pub fn build(counts: &[u64; MAX_SYMS], mode: PivcoTreeMode, allow_flat: bool) -> Self {
-        let active: Vec<(u8, u64)> = (0..MAX_SYMS)
+    pub fn from_histogram(
+        counts: &[u64; MAX_SYMBOLS],
+        mode: PivcoTreeMode,
+        allow_flat: bool,
+    ) -> Self {
+        let active: Vec<(u8, u64)> = (0..MAX_SYMBOLS)
             .filter(|&s| counts[s] > 0)
             .map(|s| (s as u8, counts[s]))
             .collect();
@@ -147,6 +191,58 @@ impl PivcoTree {
         Self::compile_raw_tree(&raw_root, allow_flat)
     }
 
+    /// Builds a flat-aware Huffman [`PivcoTree`] directly from per-symbol code lengths (`0` =
+    /// unused, `1..=11` = code length), matching `pivco_build_table_from_code_lens` in
+    /// `pivco-huffman`.
+    ///
+    /// Returns an error if no symbol has a non-zero length, if any length exceeds
+    /// [`MAX_CODE_LEN`], or if the code lengths do not form a complete prefix-free code
+    /// (Kraft sum `!= 2^max_len`).
+    pub fn from_code_lens(code_lens: &[u8; MAX_SYMBOLS], allow_flat: bool) -> Result<Self> {
+        let mut sym_lens: Vec<(u8, u8, u64)> = Vec::new();
+        let mut max_len = 0u8;
+        for (sym, &len) in code_lens.iter().enumerate() {
+            if len == 0 {
+                continue;
+            }
+            pivco_ensure!(
+                len <= MAX_TREE_DEPTH,
+                "PivcoTree code length {len} for symbol {sym} exceeds max {MAX_TREE_DEPTH}"
+            );
+            max_len = max_len.max(len);
+            sym_lens.push((sym as u8, len, 1));
+        }
+        pivco_ensure!(
+            !sym_lens.is_empty(),
+            "PivcoTree code_lens must have at least one active symbol"
+        );
+        if sym_lens.len() == 1 {
+            return Ok(Self::single_symbol(sym_lens[0].0));
+        }
+
+        let scale = 1u64 << max_len;
+        let kraft: u64 = sym_lens
+            .iter()
+            .map(|&(_, len, _)| 1u64 << (max_len - len))
+            .sum();
+        pivco_ensure_eq!(
+            kraft,
+            scale,
+            "PivcoTree code_lens Kraft sum {kraft} != {scale} (incomplete or oversubscribed code)"
+        );
+
+        let raw_root = build_flat_aware_tree(&sym_lens);
+        Ok(Self::compile_raw_tree(&raw_root, allow_flat))
+    }
+
+    /// Builds a [`PivcoTree`] from `Pow2-Bin` chunk symbol counts (`0..150`).
+    #[must_use]
+    pub fn build(counts: &[u64; MAX_SYMS], mode: PivcoTreeMode, allow_flat: bool) -> Self {
+        let mut full = [0u64; MAX_SYMBOLS];
+        full[..MAX_SYMS].copy_from_slice(counts);
+        Self::from_histogram(&full, mode, allow_flat)
+    }
+
     /// Returns `true` iff leaf symbols are strictly increasing in DFS rank order (`rank_to_sym`),
     /// enabling direct `<` / `<=` / `>` / `>=` spine predicate pushdown.
     #[inline]
@@ -155,31 +251,55 @@ impl PivcoTree {
         self.is_order_preserving
     }
 
-    /// Returns the lookup table mapping `Pow2-Bin` symbol `0..150` to DFS rank (`u8::MAX` if absent).
+    /// Returns the lookup table mapping symbol `0..256` to its DFS rank.
+    ///
+    /// Use [`Self::rank_of`] to check whether a symbol is present in the tree.
     #[inline]
     #[must_use]
-    pub const fn sym_to_rank(&self) -> &[u8; MAX_SYMS] {
+    pub const fn sym_to_rank(&self) -> &[u8; MAX_SYMBOLS] {
         &self.sym_to_rank
     }
 
-    /// Returns the slice mapping DFS rank `0..num_leaves` to `Pow2-Bin` symbol.
+    /// Returns the DFS rank of `sym` if it is present in this tree, or `None` if absent.
+    #[inline]
+    #[must_use]
+    pub fn rank_of(&self, sym: u8) -> Option<u8> {
+        let rank = self.sym_to_rank[usize::from(sym)];
+        (self.rank_to_sym.get(usize::from(rank)) == Some(&sym)).then_some(rank)
+    }
+
+    /// Returns the slice mapping DFS rank `0..num_leaves` to symbol byte.
     #[inline]
     #[must_use]
     pub fn rank_to_sym(&self) -> &[u8] {
         &self.rank_to_sym
     }
 
+    /// Returns the per-symbol code length (`0` = unused, `1..=11` = leaf depth; a single-symbol
+    /// tree reports length `1` for its lone symbol).
+    #[must_use]
+    pub fn code_lens(&self) -> [u8; MAX_SYMBOLS] {
+        let mut out = [0u8; MAX_SYMBOLS];
+        if let PivcoNode::SingleLeaf { sym } = self.nodes[0] {
+            out[usize::from(sym)] = 1;
+            return out;
+        }
+        collect_code_lens(self, 0, 0, &mut out);
+        out
+    }
+
     /// Builds a single-leaf tree representing only `sym`.
     #[must_use]
     pub fn single_symbol(sym: u8) -> Self {
-        let mut sym_to_rank = [0u8; MAX_SYMS];
+        let mut sym_to_rank = [0u8; MAX_SYMBOLS];
         sym_to_rank[usize::from(sym)] = 0;
+        let eb = EBITS_TABLE.get(usize::from(sym)).copied().unwrap_or(0);
         Self {
             is_order_preserving: true,
             nodes: vec![PivcoNode::SingleLeaf { sym }],
             sym_to_rank,
             rank_to_sym: vec![sym],
-            node_uniform_ebits: vec![Some(EBITS_TABLE[usize::from(sym)])],
+            node_uniform_ebits: vec![Some(eb)],
             max_internal_depth: 0,
         }
     }
@@ -187,14 +307,14 @@ impl PivcoTree {
     fn compile_raw_tree(raw_root: &RawTree, allow_flat: bool) -> Self {
         let mut rank_to_sym = Vec::new();
         raw_root.collect_leaves(&mut rank_to_sym);
-        let mut sym_to_rank = [0u8; MAX_SYMS];
+        let mut sym_to_rank = [0u8; MAX_SYMBOLS];
         for (rank, &sym) in rank_to_sym.iter().enumerate() {
             sym_to_rank[usize::from(sym)] = rank as u8;
         }
         let is_order_preserving = rank_to_sym.windows(2).all(|w| w[0] < w[1]);
 
         let mut nodes = Vec::new();
-        compile_subtree(raw_root, 0, &mut 0u8, allow_flat, &mut nodes);
+        compile_subtree(raw_root, 0, &mut 0u16, allow_flat, &mut nodes);
         let node_uniform_ebits = compute_node_uniform_ebits(&nodes);
         let max_internal_depth = compute_max_internal_depth(&nodes);
         Self {
@@ -216,18 +336,30 @@ impl PivcoTree {
         out
     }
 
-    /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes.
+    /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, accepting
+    /// any byte symbol in `0..=255`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::from_bytes_bounded(bytes, MAX_SYMBOLS)
+    }
+
+    /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, rejecting
+    /// any leaf symbol `>= max_syms` (e.g. `MAX_SYMS = 150` for `Pow2-Bin` trees).
+    pub fn from_bytes_bounded(bytes: &[u8], max_syms: usize) -> Result<Self> {
         pivco_ensure!(!bytes.is_empty(), "Empty PivcoTree metadata");
+        pivco_ensure!(
+            (1..=MAX_SYMBOLS).contains(&max_syms),
+            "PivcoTree max_syms {max_syms} must be in 1..={MAX_SYMBOLS}"
+        );
         let mut pos = 0usize;
-        let mut seen = [false; MAX_SYMS];
-        let mut sym_to_rank = [0u8; MAX_SYMS];
+        let mut seen = [false; MAX_SYMBOLS];
+        let mut sym_to_rank = [0u8; MAX_SYMBOLS];
         let mut rank_to_sym = Vec::new();
         let mut nodes = Vec::new();
 
         deserialize_root(
             bytes,
             &mut pos,
+            max_syms,
             &mut seen,
             &mut sym_to_rank,
             &mut rank_to_sym,
@@ -246,6 +378,31 @@ impl PivcoTree {
             node_uniform_ebits,
             max_internal_depth,
         })
+    }
+}
+
+fn collect_code_lens(tree: &PivcoTree, idx: u16, depth: u8, out: &mut [u8; MAX_SYMBOLS]) {
+    match &tree.nodes[usize::from(idx)] {
+        PivcoNode::SingleLeaf { sym } => out[usize::from(*sym)] = depth,
+        PivcoNode::Flat { depth: d, c2s, .. } => {
+            for &sym in &c2s[..1usize << *d] {
+                out[usize::from(sym)] = depth + *d;
+            }
+        }
+        PivcoNode::Internal {
+            left_child,
+            right_child,
+            ..
+        } => {
+            match left_child {
+                ChildSpec::Leaf(sym) => out[usize::from(*sym)] = depth + 1,
+                ChildSpec::Node(child) => collect_code_lens(tree, *child, depth + 1, out),
+            }
+            match right_child {
+                ChildSpec::Leaf(sym) => out[usize::from(*sym)] = depth + 1,
+                ChildSpec::Node(child) => collect_code_lens(tree, *child, depth + 1, out),
+            }
+        }
     }
 }
 
@@ -275,16 +432,17 @@ fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
 
 fn compute_node_uniform_ebits(nodes: &[PivcoNode]) -> Vec<Option<u8>> {
     let mut uniform = vec![None; nodes.len()];
+    let sym_ebits = |sym: u8| EBITS_TABLE.get(usize::from(sym)).copied().unwrap_or(0);
     // Nodes are stored in DFS pre-order so children always have indices > parent.
     for idx in (0..nodes.len()).rev() {
         uniform[idx] = match &nodes[idx] {
-            PivcoNode::SingleLeaf { sym } => Some(EBITS_TABLE[usize::from(*sym)]),
+            PivcoNode::SingleLeaf { sym } => Some(sym_ebits(*sym)),
             PivcoNode::Flat { depth, c2s, .. } => {
                 let count = 1usize << *depth;
-                let first = EBITS_TABLE[usize::from(c2s[0])];
+                let first = sym_ebits(c2s[0]);
                 c2s[1..count]
                     .iter()
-                    .all(|&sym| EBITS_TABLE[usize::from(sym)] == first)
+                    .all(|&sym| sym_ebits(sym) == first)
                     .then_some(first)
             }
             PivcoNode::Internal {
@@ -293,11 +451,11 @@ fn compute_node_uniform_ebits(nodes: &[PivcoNode]) -> Vec<Option<u8>> {
                 ..
             } => {
                 let left_eb = match left_child {
-                    ChildSpec::Leaf(sym) => Some(EBITS_TABLE[usize::from(*sym)]),
+                    ChildSpec::Leaf(sym) => Some(sym_ebits(*sym)),
                     ChildSpec::Node(child) => uniform[usize::from(*child)],
                 };
                 let right_eb = match right_child {
-                    ChildSpec::Leaf(sym) => Some(EBITS_TABLE[usize::from(*sym)]),
+                    ChildSpec::Leaf(sym) => Some(sym_ebits(*sym)),
                     ChildSpec::Node(child) => uniform[usize::from(*child)],
                 };
                 match (left_eb, right_eb) {
@@ -313,7 +471,7 @@ fn compute_node_uniform_ebits(nodes: &[PivcoNode]) -> Vec<Option<u8>> {
 fn compile_subtree(
     tree: &RawTree,
     tree_depth: u8,
-    next_rank: &mut u8,
+    next_rank: &mut u16,
     allow_flat: bool,
     nodes: &mut Vec<PivcoNode>,
 ) -> u16 {
@@ -328,10 +486,10 @@ fn compile_subtree(
         RawTree::Branch(left, right) => {
             let (min_d, max_d) = tree.min_max_depth();
             if allow_flat && min_d == max_d && (MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH).contains(&min_d) {
-                let base_rank = *next_rank;
+                let base_rank = *next_rank as u8;
                 let mut leaves = Vec::with_capacity(1usize << min_d);
                 tree.collect_leaves(&mut leaves);
-                *next_rank += leaves.len() as u8;
+                *next_rank += leaves.len() as u16;
                 let mut c2s = Box::new([0u8; 64]);
                 for (i, &s) in leaves.iter().enumerate() {
                     c2s[i] = s;
@@ -357,7 +515,7 @@ fn compile_subtree(
                     nodes,
                 )),
             };
-            let pivot_rank = *next_rank;
+            let pivot_rank = *next_rank as u8;
             let right_spec = match right.as_ref() {
                 RawTree::Leaf(s) => {
                     *next_rank += 1;
@@ -429,16 +587,17 @@ fn serialize_node(tree: &PivcoTree, idx: u16, out: &mut Vec<u8>) {
 fn read_validated_sym(
     bytes: &[u8],
     pos: &mut usize,
-    seen: &mut [bool; MAX_SYMS],
-    sym_to_rank: &mut [u8; MAX_SYMS],
+    max_syms: usize,
+    seen: &mut [bool; MAX_SYMBOLS],
+    sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut Vec<u8>,
 ) -> Result<u8> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF reading PivcoTree leaf");
     let sym = bytes[*pos];
     *pos += 1;
     pivco_ensure!(
-        usize::from(sym) < MAX_SYMS,
-        "PivcoTree leaf symbol {sym} >= {MAX_SYMS}"
+        usize::from(sym) < max_syms,
+        "PivcoTree leaf symbol {sym} >= {max_syms}"
     );
     pivco_ensure!(!seen[usize::from(sym)], "Duplicate leaf symbol {sym}");
     seen[usize::from(sym)] = true;
@@ -451,29 +610,41 @@ fn read_validated_sym(
 fn deserialize_root(
     bytes: &[u8],
     pos: &mut usize,
-    seen: &mut [bool; MAX_SYMS],
-    sym_to_rank: &mut [u8; MAX_SYMS],
+    max_syms: usize,
+    seen: &mut [bool; MAX_SYMBOLS],
+    sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut Vec<u8>,
     nodes: &mut Vec<PivcoNode>,
 ) -> Result<()> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
     if bytes[*pos] == TAG_LEAF {
         *pos += 1;
-        let sym = read_validated_sym(bytes, pos, seen, sym_to_rank, rank_to_sym)?;
+        let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
         nodes.push(PivcoNode::SingleLeaf { sym });
         Ok(())
     } else {
-        let _ = deserialize_non_leaf(bytes, pos, 0, seen, sym_to_rank, rank_to_sym, nodes)?;
+        let _ = deserialize_non_leaf(
+            bytes,
+            pos,
+            0,
+            max_syms,
+            seen,
+            sym_to_rank,
+            rank_to_sym,
+            nodes,
+        )?;
         Ok(())
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn deserialize_child(
     bytes: &[u8],
     pos: &mut usize,
     tree_depth: u8,
-    seen: &mut [bool; MAX_SYMS],
-    sym_to_rank: &mut [u8; MAX_SYMS],
+    max_syms: usize,
+    seen: &mut [bool; MAX_SYMBOLS],
+    sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut Vec<u8>,
     nodes: &mut Vec<PivcoNode>,
 ) -> Result<ChildSpec> {
@@ -484,13 +655,14 @@ fn deserialize_child(
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
     if bytes[*pos] == TAG_LEAF {
         *pos += 1;
-        let sym = read_validated_sym(bytes, pos, seen, sym_to_rank, rank_to_sym)?;
+        let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
         Ok(ChildSpec::Leaf(sym))
     } else {
         let idx = deserialize_non_leaf(
             bytes,
             pos,
             tree_depth,
+            max_syms,
             seen,
             sym_to_rank,
             rank_to_sym,
@@ -500,12 +672,14 @@ fn deserialize_child(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn deserialize_non_leaf(
     bytes: &[u8],
     pos: &mut usize,
     tree_depth: u8,
-    seen: &mut [bool; MAX_SYMS],
-    sym_to_rank: &mut [u8; MAX_SYMS],
+    max_syms: usize,
+    seen: &mut [bool; MAX_SYMBOLS],
+    sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut Vec<u8>,
     nodes: &mut Vec<PivcoNode>,
 ) -> Result<u16> {
@@ -524,6 +698,7 @@ fn deserialize_non_leaf(
                 bytes,
                 pos,
                 tree_depth + 1,
+                max_syms,
                 seen,
                 sym_to_rank,
                 rank_to_sym,
@@ -534,6 +709,7 @@ fn deserialize_non_leaf(
                 bytes,
                 pos,
                 tree_depth + 1,
+                max_syms,
                 seen,
                 sym_to_rank,
                 rank_to_sym,
@@ -560,7 +736,7 @@ fn deserialize_non_leaf(
             let base_rank = rank_to_sym.len() as u8;
             let mut c2s = Box::new([0u8; 64]);
             for slot in c2s.iter_mut().take(count) {
-                *slot = read_validated_sym(bytes, pos, seen, sym_to_rank, rank_to_sym)?;
+                *slot = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
             }
             let idx = nodes.len() as u16;
             nodes.push(PivcoNode::Flat {
@@ -591,9 +767,9 @@ fn build_huffman_raw(active: &[(u8, u64)]) -> RawTree {
 /// tie-breaking (`<=` prefers a leaf over an internal node on equal weight).
 fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
     let n_used = active.len();
-    debug_assert!((2..=MAX_SYMS).contains(&n_used));
+    debug_assert!((2..=MAX_SYMBOLS).contains(&n_used));
 
-    let mut leaves: [(u8, u64); MAX_SYMS] = [(0, 0); MAX_SYMS];
+    let mut leaves: [(u8, u64); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
     for (slot, &(sym, w)) in leaves[..n_used].iter_mut().zip(active.iter()) {
         *slot = (sym, w.max(1));
     }
@@ -602,8 +778,8 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
 
     // Nodes `0..n_used` are sorted leaves; `n_used..2*n_used-1` are internal nodes in creation
     // order (monotonically non-decreasing frequency).
-    let mut nfreq = [0u64; MAX_SYMS * 2];
-    let mut parent = [0usize; MAX_SYMS * 2];
+    let mut nfreq = [0u64; MAX_SYMBOLS * 2];
+    let mut parent = [0usize; MAX_SYMBOLS * 2];
     for i in 0..n_used {
         nfreq[i] = leaves[i].1;
     }
@@ -641,7 +817,7 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
     }
 
     let root = next_int - 1;
-    let mut depth = [0u8; MAX_SYMS * 2];
+    let mut depth = [0u8; MAX_SYMBOLS * 2];
     depth[root] = 0;
     for i in (0..root).rev() {
         depth[i] = depth[parent[i]].saturating_add(1);
@@ -715,8 +891,8 @@ fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
 /// Chunks are stably sorted by root depth ascending (keeping `L` asc and larger-bit-first within
 /// ties so lone leaves always land on left children) and paired bottom-up into a full binary tree.
 fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)]) -> RawTree {
-    // Counting sort symbols by `(len, sym)` in O(MAX_SYMS).
-    let mut lengths = [0u8; MAX_SYMS];
+    // Counting sort symbols by `(len, sym)` in O(MAX_SYMBOLS).
+    let mut lengths = [0u8; MAX_SYMBOLS];
     let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
     let mut max_len = 0usize;
     for &(sym, len, _) in sym_lens {
@@ -728,7 +904,7 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)]) -> RawTree {
         }
     }
 
-    let mut flat_items = [0u8; MAX_SYMS];
+    let mut flat_items = [0u8; MAX_SYMBOLS];
     let mut per_len_start = [0usize; MAX_TREE_DEPTH as usize + 2];
     let mut cursor = [0usize; MAX_TREE_DEPTH as usize + 2];
     let mut acc = 0usize;

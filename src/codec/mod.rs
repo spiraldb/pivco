@@ -18,9 +18,11 @@ use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
+pub(crate) use decode::decode_symbol_at_block;
 pub use encode::EncodedPivcoBuffers;
 pub use encode::Validity;
 pub use encode::encode_primitive_slice;
+pub(crate) use encode::encode_subtree;
 pub use spine::RankPredicate;
 
 use crate::bitmap_rans::estimate_node_bitmap_bits;
@@ -227,7 +229,7 @@ pub fn estimate_compressed_bits(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn estimate_subtree_bits(
+pub(crate) fn estimate_subtree_bits(
     tree: &PivcoTree,
     node_idx: u16,
     lo_rank: usize,

@@ -3,12 +3,17 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec.
+//! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec for arbitrary byte
+//! streams (`0..=255`) and `Pow2-Bin + PIVCO` integer columns.
 //!
-//! Combines `Pow2-Bin + Raw-Bits` outer value decomposition (`150` bounded symbols + parallel `u64`
-//! `raw_bits` stream) with Marcin Żukowski's bottom-up SIMD wavelet-tree symbol codec (`PH` raw
-//! bitmaps + `PHA` skewed-bitmap compression + equal-depth flat-subtree SIMD unpack) and optional
-//! `OrderPreserving` alphabet trees for direct `<` / `<=` / `>` / `>=` bitmap predicate pushdown.
+//! - **General 256-symbol byte codec** ([`EncodedBytes`], [`ByteEncoder`], [`ByteDecoder`],
+//!   [`compress_bytes`], [`decompress_bytes`]): length-limited (`<= 11`) flat-aware Huffman trees
+//!   (`PH` raw bitmaps + `PHA` skewed-bitmap compression + equal-depth flat-subtree SIMD unpack)
+//!   and optional `OrderPreserving` trees for direct `<` / `<=` / `>` / `>=` bitmap predicate
+//!   pushdown and `O(depth)` point random access ([`decode_symbol_at`]).
+//! - **`Pow2-Bin + PIVCO` integer codec** ([`encode_primitive_slice`], [`BlockReader`],
+//!   [`PivcoOptions`]): outer `Pow2-Bin + Raw-Bits` bijection (`150` bounded symbols + parallel
+//!   `u64` `raw_bits` stream) layered over the same wavelet-tree engine.
 //!
 //! # Attribution
 //!
@@ -24,12 +29,24 @@
 extern crate alloc;
 
 mod bitmap_rans;
+mod bytes;
 mod codec;
 mod error;
 mod pow2_bin;
 mod simd;
 mod tree;
 
+pub use bytes::ByteDecoder;
+pub use bytes::ByteEncoder;
+pub use bytes::ByteOptions;
+pub use bytes::BytePredicate;
+pub use bytes::DEFAULT_BYTE_BLOCK_SIZE;
+pub use bytes::EncodedBytes;
+pub use bytes::MAX_BYTE_BLOCK_SIZE;
+pub use bytes::compress_bytes;
+pub use bytes::decode_symbol_at;
+pub use bytes::decompress_bytes;
+pub use bytes::estimate_byte_compressed_bits;
 pub use codec::BlockReader;
 pub use codec::DEFAULT_BLOCK_SHIFT;
 pub use codec::DecodeWorkspace;
@@ -54,9 +71,13 @@ pub use pow2_bin::max_nonneg_u64;
 pub use pow2_bin::pow2_sym_and_ebits;
 pub use pow2_bin::sym_max_value;
 pub use tree::EMPTY_TREE_BYTES;
+pub use tree::MAX_CODE_LEN;
+pub use tree::MAX_SYMBOLS;
 pub use tree::PivcoTree;
 pub use tree::PivcoTreeMode;
+pub use tree::accumulate_histogram;
 pub use tree::compute_tree_max_ebits;
+pub use tree::histogram;
 
 #[cfg(test)]
 mod tests;

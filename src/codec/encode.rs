@@ -29,6 +29,7 @@ use crate::pow2_bin::pow2_sym_and_ebits;
 use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_by_pivot;
 use crate::tree::ChildSpec;
+use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
@@ -447,7 +448,7 @@ fn populate_block_ranks<T>(
     has_extra_bits: bool,
     fill_rank: u8,
     validity: Validity<'_>,
-    sym_to_rank: &[u8; MAX_SYMS],
+    sym_to_rank: &[u8; MAX_SYMBOLS],
     ranks_out: &mut [u8],
     bit_writer: &mut BitWriter,
 ) where
@@ -522,12 +523,12 @@ fn populate_block_ranks<T>(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn encode_subtree(
+pub(crate) fn encode_subtree(
     tree: &PivcoTree,
     node_idx: u16,
     ranks: &[u8],
     pha_enabled: bool,
-    bm_scratch: &mut [u8; MAX_BM_BYTES],
+    bm_scratch: &mut [u8],
     rans_words: &mut Vec<u16>,
     arena: &mut [u8],
     dst: &mut Vec<u8>,

@@ -41,7 +41,7 @@ pub enum RankPredicate {
 }
 
 impl DecodeWorkspace {
-    pub(super) fn eval_spine_block(
+    pub(crate) fn eval_spine_block(
         &mut self,
         tree: &PivcoTree,
         block_len: usize,
@@ -54,7 +54,7 @@ impl DecodeWorkspace {
             tree,
             0,
             0,
-            tree.rank_to_sym.len() as u8,
+            tree.rank_to_sym.len() as u16,
             block_len,
             pred,
             block_tree_bytes,
@@ -229,9 +229,10 @@ fn root_only_decision(tree: &PivcoTree, pred: RankPredicate) -> Option<bool> {
 }
 
 #[inline]
-fn rank_outcome(lo_rank: u8, hi_rank: u8, pred: RankPredicate) -> Option<u8> {
+fn rank_outcome(lo_rank: u16, hi_rank: u16, pred: RankPredicate) -> Option<u8> {
     match pred {
         RankPredicate::Eq(t) => {
+            let t = u16::from(t);
             if t < lo_rank || t >= hi_rank {
                 Some(0)
             } else if lo_rank + 1 == hi_rank && lo_rank == t {
@@ -241,6 +242,7 @@ fn rank_outcome(lo_rank: u8, hi_rank: u8, pred: RankPredicate) -> Option<u8> {
             }
         }
         RankPredicate::Lt(s) => {
+            let s = u16::from(s);
             if hi_rank <= s {
                 Some(1)
             } else if lo_rank >= s {
@@ -256,8 +258,8 @@ fn rank_outcome(lo_rank: u8, hi_rank: u8, pred: RankPredicate) -> Option<u8> {
 fn eval_spine_node(
     tree: &PivcoTree,
     node_idx: u16,
-    lo_rank: u8,
-    hi_rank: u8,
+    lo_rank: u16,
+    hi_rank: u16,
     n: usize,
     pred: RankPredicate,
     wire: &[u8],
@@ -312,8 +314,9 @@ fn eval_spine_node(
             } else {
                 None
             };
-            let left_const = rank_outcome(lo_rank, *pivot_rank, pred);
-            let right_const = rank_outcome(*pivot_rank, hi_rank, pred);
+            let pivot = u16::from(*pivot_rank);
+            let left_const = rank_outcome(lo_rank, pivot, pred);
+            let right_const = rank_outcome(pivot, hi_rank, pred);
 
             // SAFETY: `bm_head` was just initialized by `NodeBitmap::read` for `bm`.
             match unsafe { bm.into_dense(bm_head, n) } {
@@ -325,16 +328,7 @@ fn eval_spine_node(
                     match *left_child {
                         ChildSpec::Leaf(_) => unreachable!("single-rank leaf has Some(left_const)"),
                         ChildSpec::Node(l_idx) => eval_spine_node(
-                            tree,
-                            l_idx,
-                            lo_rank,
-                            *pivot_rank,
-                            n,
-                            pred,
-                            wire,
-                            cursor,
-                            out01,
-                            bm_tail,
+                            tree, l_idx, lo_rank, pivot, n, pred, wire, cursor, out01, bm_tail,
                             bm_stride,
                         ),
                     }
@@ -352,16 +346,7 @@ fn eval_spine_node(
                             unreachable!("single-rank leaf has Some(right_const)")
                         }
                         ChildSpec::Node(r_idx) => eval_spine_node(
-                            tree,
-                            r_idx,
-                            *pivot_rank,
-                            hi_rank,
-                            n,
-                            pred,
-                            wire,
-                            cursor,
-                            out01,
-                            bm_tail,
+                            tree, r_idx, pivot, hi_rank, n, pred, wire, cursor, out01, bm_tail,
                             bm_stride,
                         ),
                     }
@@ -392,7 +377,7 @@ fn eval_spine_node(
                                     tree,
                                     l_idx,
                                     lo_rank,
-                                    *pivot_rank,
+                                    pivot,
                                     k_left,
                                     pred,
                                     wire,
@@ -415,7 +400,7 @@ fn eval_spine_node(
                                 ChildSpec::Node(r_idx) => eval_spine_node(
                                     tree,
                                     r_idx,
-                                    *pivot_rank,
+                                    pivot,
                                     hi_rank,
                                     k_right,
                                     pred,
