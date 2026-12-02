@@ -75,7 +75,11 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
 pub(crate) const MAX_TREE_DEPTH: u8 = MAX_CODE_LEN;
 
 /// Writer-side tree construction strategy (not serialized on the wire).
+///
+/// Readers never see the mode: they decode whatever tree shape the stream carries, so new modes
+/// can be added without a format change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PivcoTreeMode {
     /// Frequency-optimal flat-aware Huffman tree (`pivco-huffman` `PIVCO_TREE_MODE_OPTIMIZED`).
     Huffman,

@@ -23,6 +23,7 @@ use crate::error::Result;
 use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_err;
+use crate::format::FormatFeatures;
 use crate::pow2_bin::MAX_SYMS;
 use crate::pow2_bin::encode_pow2_bin;
 use crate::pow2_bin::pow2_sym_and_ebits;
@@ -166,6 +167,9 @@ pub struct EncodedPivcoBuffers {
     pub last_block_len: u16,
     /// Compiled chunk-level wavelet tree.
     pub tree: PivcoTree,
+    /// Optional wire-format features the buffers depend on. Persist these next to the tree and
+    /// validate them with [`FormatFeatures::from_bits`] before reading the buffers back.
+    pub features: FormatFeatures,
     /// 4-byte-aligned sentinel offset table (`(num_blocks + 1) * (1 or 2)` `u32` words, little-endian; empty when `len == 0`).
     pub block_headers: Vec<u32>,
     /// Byte-packed contiguous pre-order wavelet-tree node streams across all blocks (4-byte padded).
@@ -203,6 +207,7 @@ where
             block_shift,
             last_block_len: 0,
             tree,
+            features: FormatFeatures::NONE,
             block_headers: Vec::new(),
             tree_payload: Vec::new(),
             raw_bits: Vec::new(),
@@ -268,6 +273,7 @@ where
         block_shift,
         last_block_len,
         tree,
+        features: FormatFeatures::NONE,
         block_headers: headers_buf,
         tree_payload: tree_payload_buf,
         raw_bits: raw_bits_words,

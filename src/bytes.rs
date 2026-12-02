@@ -35,6 +35,7 @@ use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::format::FormatFeatures;
 use crate::simd::pack_64_bytes01;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
@@ -65,7 +66,7 @@ const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
 const WIRE_MAGIC: [u8; 4] = *b"PVCO";
 /// Binary container format version.
 const WIRE_VERSION: u8 = 1;
-/// Fixed header size: magic (4) + version (1) + flags (1) + `block_size` (2) + `total_len` (8) + `tree_len` (2).
+/// Fixed header size: magic (4) + version (1) + features (1) + `block_size` (2) + `total_len` (8) + `tree_len` (2).
 const WIRE_HEADER_BYTES: usize = 18;
 
 /// Configuration for the 256-symbol PIVCO-Huffman byte codec.
@@ -699,7 +700,8 @@ impl EncodedBytes {
 
         out.extend_from_slice(&WIRE_MAGIC);
         out.push(WIRE_VERSION);
-        out.push(0u8); // reserved flags
+        // The flags byte holds the low 8 `FormatFeatures` bits; this container uses none yet.
+        out.push(FormatFeatures::NONE.bits() as u8);
         out.extend_from_slice(&block_size_u16.to_le_bytes());
         out.extend_from_slice(&(self.len as u64).to_le_bytes());
         out.extend_from_slice(&tree_len.to_le_bytes());
@@ -728,12 +730,7 @@ impl EncodedBytes {
             "Unsupported Pivco byte container version {}",
             bytes[4]
         );
-        pivco_ensure_eq!(
-            bytes[5],
-            0,
-            "Unsupported non-zero Pivco byte container flags {:#x}",
-            bytes[5]
-        );
+        FormatFeatures::from_bits(u64::from(bytes[5]))?;
 
         let block_size = usize::from(u16::from_le_bytes([bytes[6], bytes[7]]));
         pivco_ensure!(

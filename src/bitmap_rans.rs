@@ -39,10 +39,12 @@ pub(crate) const BM_MARKER_ALL_ZERO: u8 = 1;
 pub(crate) const BM_MARKER_ALL_ONE: u8 = 2;
 pub(crate) const BM_MARKER_SPARSE_ONE: u8 = 3;
 pub(crate) const BM_MARKER_SPARSE_ZERO: u8 = 4;
-/// `0x80 | (xor_flip << 6) | table_id` (`table_id in 0..16`; reserved bits `0x30` must be `0`).
+/// `0x80 | (xor_flip << 6) | (variant << 4) | table_id` (`table_id in 0..16`).
 pub(crate) const BM_MARKER_RANS_BIT: u8 = 0x80;
-/// Reserved marker bits inside a rANS marker byte that must always be zero.
-const BM_MARKER_RANS_RESERVED_MASK: u8 = 0x30;
+/// rANS variant field of a rANS marker byte. Variant `0` is the only one defined: 32 interleaved
+/// lanes with `u32` states and the 16 static tables. The other values are reserved for other
+/// lane counts or table sets and are rejected.
+const BM_MARKER_RANS_VARIANT_MASK: u8 = 0x30;
 
 /// Canonical 32-lane interleaved byte-rANS width (`1` CUDA warp).
 pub(crate) const BM_LANES: usize = 32;
@@ -649,8 +651,8 @@ fn decode_rans_marker_into<'s>(
     scratch: &'s mut [MaybeUninit<u8>],
 ) -> Result<&'s [u8]> {
     pivco_ensure!(
-        (marker & BM_MARKER_RANS_RESERVED_MASK) == 0,
-        "Invalid PIVCO byte-rANS marker reserved bits {marker:#x}"
+        (marker & BM_MARKER_RANS_VARIANT_MASK) == 0,
+        "Unsupported PIVCO byte-rANS variant in marker {marker:#x}"
     );
     let xor_flip = ((marker >> 6) & 1) != 0;
     let table_idx = usize::from(marker & 0x0F);

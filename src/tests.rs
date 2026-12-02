@@ -886,3 +886,127 @@ fn test_byte_codec_skewed_text_and_edge_cases() -> Result<()> {
     assert!(est_bits > 0 && est_bits < prose.len() * 8);
     Ok(())
 }
+
+/// Small fixed input whose encodings are pinned byte for byte below.
+const GOLDEN_VALUES: [u64; 14] = [2, 4, 2, 4, 3, 7, 6, 0, 5, 1, 5, 1, 8, 1];
+
+fn reader_for<'a>(
+    enc: &'a crate::EncodedPivcoBuffers,
+    headers: &'a [u8],
+    payload: &'a [u8],
+) -> BlockReader<'a> {
+    BlockReader {
+        tree: &enc.tree,
+        headers_bytes: headers,
+        tree_payload: payload,
+        raw_bits: &[],
+        tree_base_offset: 0,
+        raw_base_word_offset: 0,
+        block_shift: enc.block_shift,
+        offset: 0,
+        len: GOLDEN_VALUES.len(),
+        last_block_len: enc.last_block_len,
+        has_extra_bits: false,
+        max_ebits: 0,
+    }
+}
+
+/// Options, tree bytes, block headers and payload of one pinned encoding.
+type GoldenCase = (PivcoOptions, &'static [u8], [u32; 2], &'static [u8]);
+
+/// Pins the integer wire format. If this fails, the change breaks existing data: keep the old
+/// bytes decodable and add a new wire ID or feature bit instead of updating the expectations.
+#[test]
+fn test_wire_format_golden_bytes() -> Result<()> {
+    let cases: [GoldenCase; 2] = [
+        (
+            PivcoOptions::ph().with_block_shift(10),
+            &[
+                0x01, 0x02, 0x02, 0x04, 0x05, 0x08, 0x01, 0x00, 0x01, 0x02, 0x00, 0x03, 0x06, 0x07,
+            ],
+            [0, 12],
+            &[
+                0x00, 0xf0, 0x2a, 0x02, 0x00, 0x44, 0x3a, 0x00, 0x0f, 0x2d, 0x00, 0x00,
+            ],
+        ),
+        (
+            PivcoOptions::op_pha().with_block_shift(10),
+            &[
+                0x01, 0x02, 0x00, 0x01, 0x02, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x05, 0x01, 0x00,
+                0x06, 0x01, 0x00, 0x07, 0x00, 0x08,
+            ],
+            [0, 16],
+            &[
+                0x00, 0x6a, 0x15, 0x02, 0x00, 0x3a, 0x15, 0x00, 0x7c, 0x00, 0x13, 0x00, 0x05, 0x00,
+                0x02, 0x00,
+            ],
+        ),
+    ];
+    for (opts, tree, headers, payload) in cases {
+        let enc = encode_primitive_slice(&GOLDEN_VALUES, false, Validity::AllValid, opts)?;
+        assert_eq!(enc.features, crate::FormatFeatures::NONE, "{opts:?}");
+        assert_eq!(enc.tree.to_bytes(), tree, "tree bytes for {opts:?}");
+        assert_eq!(enc.block_headers, headers, "block headers for {opts:?}");
+        assert_eq!(enc.tree_payload, payload, "payload for {opts:?}");
+        assert_eq!(enc.raw_bits, [] as [u64; 0]);
+
+        // The pinned bytes decode on their own, without the encoder's in-memory tree.
+        let decoded_tree = PivcoTree::from_bytes_bounded(tree, MAX_SYMS)?;
+        let headers = headers_to_le_bytes(&headers);
+        let mut reader = reader_for(&enc, &headers, payload);
+        reader.tree = &decoded_tree;
+        assert_eq!(decode_all_u64(&reader)?, GOLDEN_VALUES);
+    }
+    Ok(())
+}
+
+/// Every unlisted opcode, marker, rANS variant and feature bit is reserved: a reader must reject
+/// it rather than guess, so that later formats can claim it without old readers misdecoding.
+#[test]
+fn test_wire_format_rejects_reserved_values() -> Result<()> {
+    use crate::FormatFeatures;
+
+    assert_eq!(FormatFeatures::from_bits(0)?, FormatFeatures::NONE);
+    for bits in [1u64, 1 << 7, 1 << 63, u64::MAX] {
+        assert!(
+            FormatFeatures::from_bits(bits).is_err(),
+            "feature bits {bits:#x}"
+        );
+    }
+
+    for opcode in [0x07u8, 0x08, 0x40, 0x7F, 0x80, 0xFF] {
+        assert!(
+            PivcoTree::from_bytes(&[opcode, 0, 0, 0, 0, 0, 0, 0]).is_err(),
+            "tree opcode {opcode:#x}"
+        );
+    }
+
+    // The root bitmap marker is the first payload byte; swap in reserved markers.
+    let enc = encode_primitive_slice(
+        &GOLDEN_VALUES,
+        false,
+        Validity::AllValid,
+        PivcoOptions::ph().with_block_shift(10),
+    )?;
+    let headers = headers_to_le_bytes(&enc.block_headers);
+    assert_eq!(enc.tree_payload[0], BM_MARKER_RAW);
+    for marker in [0x05u8, 0x10, 0x7F, 0x90, 0xA0, 0xB0, 0xFF] {
+        let mut payload = enc.tree_payload.clone();
+        payload[0] = marker;
+        assert!(
+            decode_all_u64(&reader_for(&enc, &headers, &payload)).is_err(),
+            "bitmap marker {marker:#x}"
+        );
+    }
+
+    let mut container = crate::compress_bytes(b"coconut papaya", crate::ByteOptions::ph())?;
+    assert_eq!(crate::decompress_bytes(&container)?, b"coconut papaya");
+    for flags in [0x01u8, 0x80] {
+        container[5] = flags;
+        assert!(
+            crate::decompress_bytes(&container).is_err(),
+            "container features {flags:#x}"
+        );
+    }
+    Ok(())
+}
