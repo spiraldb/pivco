@@ -1033,3 +1033,60 @@ pub(crate) fn pack_64_bytes01_scalar(chunk64: &[u8]) -> u64 {
 mod neon;
 #[cfg(target_arch = "x86_64")]
 mod x86;
+
+/// Returns whether [`reconstruct_pow2_values_prefix`] has a SIMD kernel on this CPU.
+#[inline]
+pub(crate) fn has_pow2_values_kernel() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::features().avx2
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Reconstructs `Pow2-Bin` values for a prefix of `syms` with SIMD, returning `(done, bit_pos)`:
+/// the number of values written to `out` and the bit position after them. The caller finishes
+/// `syms[done..]` from `bit_pos` with the scalar reader.
+///
+/// Values are correct for symbols `< MAX_SYMS` with at most `57` raw bits; other symbols give
+/// wrong values but stay memory safe.
+///
+/// # Safety
+///
+/// `out` must hold at least `syms.len()` values, and every symbol's raw field, at the offset
+/// that `bit_pos` plus the `raw_bits_of` sum of the symbols before it gives, must start at a bit
+/// offset `<= (raw.len() - 8) * 8` (so `raw.len() >= 8` unless `syms` is empty).
+#[inline]
+pub(crate) unsafe fn reconstruct_pow2_values_prefix(
+    syms: &[u8],
+    raw: &[u8],
+    bit_pos: usize,
+    out: &mut [u64],
+) -> (usize, usize) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx2 {
+            // SAFETY: AVX2 support was checked at runtime; the caller upholds the rest.
+            let next = unsafe { x86::reconstruct_pow2_values_avx2(syms, raw, bit_pos, out) };
+            return (syms.len() / 4 * 4, next);
+        }
+    }
+    let _ = (syms, raw, out);
+    (0, bit_pos)
+}
+
+/// Sums the `Pow2-Bin` raw bit counts of `syms`, as [`crate::pow2_bin::sum_raw_bits`] does.
+#[inline]
+pub(crate) fn sum_pow2_raw_bits(syms: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if syms.len() >= 64 && x86::features().avx2 {
+            // SAFETY: AVX2 support was checked at runtime.
+            return unsafe { x86::sum_pow2_raw_bits_avx2(syms) };
+        }
+    }
+    crate::pow2_bin::sum_raw_bits(syms)
+}

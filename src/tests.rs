@@ -1010,3 +1010,138 @@ fn test_wire_format_rejects_reserved_values() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_pow2_raw_bits_formula_and_simd_sum_match_table() {
+    for sym in 0..MAX_SYMS {
+        assert_eq!(
+            crate::pow2_bin::raw_bits_of(sym as u8),
+            crate::EBITS_TABLE[sym],
+            "sym={sym}"
+        );
+    }
+    // The SIMD sum must equal the scalar formula for every byte value, not just valid symbols.
+    let mut rng = StdRng::seed_from_u64(0x5EB1_7500);
+    for n in [0usize, 1, 31, 32, 33, 63, 64, 65, 100, 1_000, 8_192] {
+        let syms: Vec<u8> = (0..n).map(|_| rng.random()).collect();
+        assert_eq!(
+            crate::simd::sum_pow2_raw_bits(&syms),
+            crate::pow2_bin::sum_raw_bits(&syms),
+            "n={n}"
+        );
+    }
+}
+
+#[test]
+fn test_simd_pow2_values_match_scalar() {
+    let mut rng = StdRng::seed_from_u64(0x9_0002_B175);
+    for n in [0usize, 1, 3, 4, 5, 7, 8, 9, 31, 32, 33, 255, 256, 257] {
+        for start_bit in [0usize, 1, 7, 8, 63] {
+            // Symbols `0..140` cover every raw width up to 57 bits.
+            let syms: Vec<u8> = (0..n).map(|_| rng.random_range(0..140u8)).collect();
+            let bits = start_bit + crate::pow2_bin::sum_raw_bits(&syms);
+            // Pad so every raw field starts at least 8 bytes before the end.
+            let raw: Vec<u8> = (0..bits.div_ceil(8) + 8).map(|_| rng.random()).collect();
+
+            let mut expected = vec![0u64; n];
+            let mut bit_pos = start_bit;
+            for (value, &s) in expected.iter_mut().zip(&syms) {
+                let eb = crate::EBITS_TABLE[usize::from(s)];
+                let byte = bit_pos >> 3;
+                let word = u64::from_le_bytes(raw[byte..byte + 8].try_into().unwrap());
+                let mask = (1u64 << eb) - 1;
+                *value =
+                    crate::pow2_bin::BASE_TABLE[usize::from(s)] | ((word >> (bit_pos & 7)) & mask);
+                bit_pos += usize::from(eb);
+            }
+
+            let mut actual = vec![0u64; n];
+            // SAFETY: symbols are below 140 (at most 57 raw bits), `actual` holds `n` values, and
+            // `raw` has 8 bytes of padding past the last field.
+            let (done, end_bit) = unsafe {
+                crate::simd::reconstruct_pow2_values_prefix(&syms, &raw, start_bit, &mut actual)
+            };
+            assert!(done <= n);
+            assert_eq!(
+                actual[..done],
+                expected[..done],
+                "n={n} start_bit={start_bit}"
+            );
+            let expected_end = start_bit + crate::pow2_bin::sum_raw_bits(&syms[..done]);
+            assert_eq!(end_bit, expected_end, "n={n} start_bit={start_bit}");
+            if crate::simd::has_pow2_values_kernel() {
+                assert_eq!(done, n / 4 * 4);
+            }
+        }
+    }
+}
+
+/// Decodes sub-ranges that start and end mid-block, so the SIMD value path runs with a nonzero
+/// starting bit offset and hands raw fields in each block's last 8 bytes to the scalar reader.
+#[test]
+fn test_decode_ranges_with_raw_bits() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x0DEC_0DE5);
+    for (bits, block_shift) in [(16u32, 10u8), (31, 10), (56, 12), (63, 10)] {
+        let len = 3_000usize;
+        let values: Vec<u64> = (0..len)
+            .map(|i| {
+                // Runs of small values put several fields at the same offset near block ends.
+                if i % 50 < 10 {
+                    rng.random_range(0..32)
+                } else {
+                    rng.random_range(0..(1u64 << bits))
+                }
+            })
+            .collect();
+        let enc = encode_primitive_slice(
+            &values,
+            false,
+            Validity::AllValid,
+            PivcoOptions::pha().with_block_shift(block_shift),
+        )?;
+        let headers = headers_to_le_bytes(&enc.block_headers);
+        let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+        let max_ebits = compute_tree_max_ebits(&enc.tree);
+        let reader = BlockReader {
+            tree: &enc.tree,
+            headers_bytes: &headers,
+            tree_payload: &enc.tree_payload,
+            raw_bits: &raw_bytes,
+            tree_base_offset: 0,
+            raw_base_word_offset: 0,
+            block_shift: enc.block_shift,
+            offset: 0,
+            len,
+            last_block_len: enc.last_block_len,
+            has_extra_bits: max_ebits > 0,
+            max_ebits,
+        };
+        let mut ws = DecodeWorkspace::for_tree(&enc.tree, reader.block_values());
+        for block_idx in 0..reader.num_blocks() {
+            let block_len = reader.block_len(block_idx);
+            let block_start = block_idx * reader.block_values();
+            for (start, end) in [
+                (0, block_len),
+                (1, block_len),
+                (0, block_len - 3),
+                (5, 6),
+                (7, 300),
+            ] {
+                let end = end.min(block_len);
+                let mut out = vec![MaybeUninit::<u64>::uninit(); end - start];
+                reader.decode_range_into(block_idx, start, end, &mut ws, &mut out, |u| u)?;
+                // SAFETY: `decode_range_into` initialized every element.
+                let out: Vec<u64> = out
+                    .into_iter()
+                    .map(|v| unsafe { v.assume_init() })
+                    .collect();
+                assert_eq!(
+                    out,
+                    values[block_start + start..block_start + end],
+                    "bits={bits} block={block_idx} range={start}..{end}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

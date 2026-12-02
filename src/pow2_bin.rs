@@ -49,6 +49,24 @@ const fn build_ebits_table() -> [u8; MAX_SYMS] {
     table
 }
 
+/// Raw bit count of `sym`, equal to `EBITS_TABLE[sym]` for `sym < MAX_SYMS`, computed without a
+/// table lookup so that loops over symbols vectorize. The AVX2 value kernel uses the same formula,
+/// which keeps its bit offsets in step with the scalar sums that bound them.
+#[inline]
+#[must_use]
+pub(crate) const fn raw_bits_of(sym: u8) -> u8 {
+    if sym >= 32 { (sym - 24) >> 1 } else { 0 }
+}
+
+/// Sums [`raw_bits_of`] over `syms`, which hold at most one block of symbols.
+#[inline]
+#[must_use]
+pub(crate) fn sum_raw_bits(syms: &[u8]) -> usize {
+    // A block holds at most `2^13` symbols of at most `115` bits, so `u32` cannot overflow.
+    debug_assert!(syms.len() <= 1 << 16);
+    syms.iter().map(|&s| u32::from(raw_bits_of(s))).sum::<u32>() as usize
+}
+
 /// Decomposes `u` into `(sym, ebits, raw)` under the `Pow2-Bin + Raw-Bits` bijection.
 #[inline]
 #[must_use]

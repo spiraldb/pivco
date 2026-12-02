@@ -24,13 +24,17 @@ use crate::bitmap_rans::NodeBitmap;
 use crate::bitmap_rans::scratch_as_init;
 use crate::pow2_bin::BASE_TABLE;
 use crate::pow2_bin::EBITS_TABLE;
+use crate::pow2_bin::raw_bits_of;
 use crate::simd::MERGE_OVERREAD;
+use crate::simd::has_pow2_values_kernel;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec_in_place;
 use crate::simd::merge_vec_cst_in_place;
 use crate::simd::merge_vec_vec_in_place_left;
 use crate::simd::merge_vec_vec_in_place_right;
 use crate::simd::popcount_bits;
+use crate::simd::reconstruct_pow2_values_prefix;
+use crate::simd::sum_pow2_raw_bits;
 use crate::simd::unpack_flat_codes;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
@@ -38,6 +42,9 @@ use crate::tree::PivcoTree;
 
 /// Maximum `ebits` where `(bit_pos & 7) + ebits <= 64` holds for every byte-unaligned `u64` load.
 const FAST_EXTRA_MAX_EBITS: u8 = 57;
+
+/// Values rebuilt per SIMD pass before conversion to the output type (`2 KiB` of `u64`).
+const POW2_VALUES_CHUNK: usize = 256;
 
 #[inline]
 fn read_raw_bits_tail(raw_bytes: &[u8], byte_idx: usize) -> u64 {
@@ -221,14 +228,9 @@ impl BlockReader<'_> {
         }
 
         let raw_bytes = self.block_raw_slice(block_idx);
-        let mut bit_pos = 0usize;
-        for &s in &syms[..in_block_start] {
-            bit_pos += usize::from(EBITS_TABLE[usize::from(s)]);
-        }
-        let mut total_block_bits = bit_pos;
-        for &s in &syms[in_block_start..block_len] {
-            total_block_bits += usize::from(EBITS_TABLE[usize::from(s)]);
-        }
+        let mut bit_pos = sum_pow2_raw_bits(&syms[..in_block_start]);
+        let end_bit_pos = bit_pos + sum_pow2_raw_bits(target_syms);
+        let total_block_bits = end_bit_pos + sum_pow2_raw_bits(&syms[in_block_end..block_len]);
         pivco_ensure!(
             total_block_bits.div_ceil(8) <= raw_bytes.len(),
             "Truncated Pivco raw_bits for block {block_idx}: need {} bytes, have {}",
@@ -236,7 +238,60 @@ impl BlockReader<'_> {
             raw_bytes.len()
         );
 
-        if self.max_ebits <= FAST_EXTRA_MAX_EBITS {
+        if self.max_ebits <= FAST_EXTRA_MAX_EBITS && has_pow2_values_kernel() {
+            // The kernel loads 8 bytes at each raw field's starting byte, so fields starting in
+            // the last 8 bytes of `raw_bytes` go to the scalar reader. Offsets only grow, so
+            // walk back from the end to the first value past that limit.
+            let load_limit = raw_bytes.len().saturating_sub(8) * 8;
+            let mut kernel_end = if raw_bytes.len() >= 8 {
+                target_syms.len()
+            } else {
+                0
+            };
+            let mut next_offset = end_bit_pos;
+            while kernel_end > 0 {
+                let offset = next_offset - usize::from(raw_bits_of(target_syms[kernel_end - 1]));
+                if offset <= load_limit {
+                    break;
+                }
+                next_offset = offset;
+                kernel_end -= 1;
+            }
+
+            // Rebuild values into a small `u64` buffer, then convert them into the caller's type
+            // while the buffer is still in L1.
+            let mut values = [0u64; POW2_VALUES_CHUNK];
+            for (chunk_idx, (dst_chunk, sym_chunk)) in dst_slice
+                .chunks_mut(POW2_VALUES_CHUNK)
+                .zip(target_syms.chunks(POW2_VALUES_CHUNK))
+                .enumerate()
+            {
+                let values = &mut values[..sym_chunk.len()];
+                let chunk_start = chunk_idx * POW2_VALUES_CHUNK;
+                let kernel_len = kernel_end.saturating_sub(chunk_start).min(sym_chunk.len());
+                // SAFETY: `values` holds `sym_chunk.len()` entries, and the walk above, which sums
+                // `raw_bits_of` as the kernel does, puts every raw offset before `kernel_end` at or
+                // below `load_limit`. `bit_pos` is the offset of `sym_chunk[0]`.
+                let (done, next_bit_pos) = unsafe {
+                    reconstruct_pow2_values_prefix(
+                        &sym_chunk[..kernel_len],
+                        raw_bytes,
+                        bit_pos,
+                        values,
+                    )
+                };
+                bit_pos = next_bit_pos;
+                for (value, &s) in values[done..].iter_mut().zip(&sym_chunk[done..]) {
+                    let sym_idx = usize::from(s);
+                    let eb = EBITS_TABLE[sym_idx];
+                    *value = BASE_TABLE[sym_idx] | read_raw_bits_fast(raw_bytes, bit_pos, eb);
+                    bit_pos += usize::from(eb);
+                }
+                for (dst, &value) in dst_chunk.iter_mut().zip(values.iter()) {
+                    dst.write(map_out(value));
+                }
+            }
+        } else if self.max_ebits <= FAST_EXTRA_MAX_EBITS {
             for (dst, &s) in dst_slice.iter_mut().zip(target_syms) {
                 let sym_idx = usize::from(s);
                 let eb = EBITS_TABLE[sym_idx];
