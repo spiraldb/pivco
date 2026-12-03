@@ -18,9 +18,11 @@ use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
+pub(crate) use decode::decode_symbol_at_block;
 pub use encode::EncodedPivcoBuffers;
 pub use encode::Validity;
 pub use encode::encode_primitive_slice;
+pub(crate) use encode::encode_subtree;
 pub use spine::RankPredicate;
 
 use crate::bitmap_rans::estimate_node_bitmap_bits;

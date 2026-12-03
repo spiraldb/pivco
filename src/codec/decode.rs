@@ -162,6 +162,30 @@ impl DecodeWorkspace {
     }
 }
 
+/// Decodes a single symbol byte at `pos_in_block` inside an encoded wavelet-tree block via
+/// top-down `O(depth)` traversal with zero heap allocation.
+pub(crate) fn decode_symbol_at_block(
+    tree: &PivcoTree,
+    block_tree_bytes: &[u8],
+    block_len: usize,
+    pos_in_block: usize,
+    bm_scratch: &mut [MaybeUninit<u8>],
+) -> Result<u8> {
+    pivco_ensure!(
+        pos_in_block < block_len,
+        "Pivco point access pos_in_block {pos_in_block} >= block_len {block_len}"
+    );
+    let (sym, _) = decode_symbol_at_inner(
+        tree,
+        block_tree_bytes,
+        block_len,
+        pos_in_block,
+        bm_scratch,
+        None,
+    )?;
+    Ok(sym)
+}
+
 impl BlockReader<'_> {
     /// Decodes elements `[in_block_start..in_block_end)` of `block_idx` directly into `dst_slice`,
     /// applying `map_out` to each reconstructed `u64` value in register.

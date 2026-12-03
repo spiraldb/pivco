@@ -3,11 +3,21 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec.
+//! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec for arbitrary byte
+//! streams (`0..=255`) and `Pow2-Bin + PIVCO` integer columns.
 //!
-//! This version defines the wire format only: see `FORMAT.md` for the byte layout and
-//! extension rules, [`FormatFeatures`] for the stream feature bits, and [`TreeOpcode`],
-//! [`BitmapMarker`] and [`ContainerHeader`] for the fields whose unlisted values are reserved.
+//! - **General 256-symbol byte codec** ([`EncodedBytes`], [`ByteEncoder`], [`ByteDecoder`],
+//!   [`compress_bytes`], [`decompress_bytes`]): length-limited (`<= 11`) flat-aware Huffman trees
+//!   (`PH` raw bitmaps + `PHA` skewed-bitmap compression + equal-depth flat-subtree SIMD unpack)
+//!   and optional `OrderPreserving` trees for direct `<` / `<=` / `>` / `>=` bitmap predicate
+//!   pushdown and `O(depth)` point random access ([`decode_symbol_at`]).
+//! - **`Pow2-Bin + PIVCO` integer codec** ([`encode_primitive_slice`], [`BlockReader`],
+//!   [`PivcoOptions`]): outer `Pow2-Bin + Raw-Bits` bijection (`150` bounded symbols + parallel
+//!   `u64` `raw_bits` stream) layered over the same wavelet-tree engine.
+//!
+//! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
+//! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
+//! fields whose unlisted values are reserved.
 //!
 //! # Attribution
 //!
@@ -23,18 +33,26 @@
 extern crate alloc;
 
 mod bitmap_rans;
+mod bytes;
 mod codec;
 mod error;
 mod format;
 mod pow2_bin;
-#[allow(
-    dead_code,
-    reason = "the codec added later in the stack calls these kernels"
-)]
 mod simd;
 mod tree;
 mod wire;
 
+pub use bytes::ByteDecoder;
+pub use bytes::ByteEncoder;
+pub use bytes::ByteOptions;
+pub use bytes::BytePredicate;
+pub use bytes::DEFAULT_BYTE_BLOCK_SIZE;
+pub use bytes::EncodedBytes;
+pub use bytes::MAX_BYTE_BLOCK_SIZE;
+pub use bytes::compress_bytes;
+pub use bytes::decode_symbol_at;
+pub use bytes::decompress_bytes;
+pub use bytes::estimate_byte_compressed_bits;
 pub use codec::BlockReader;
 pub use codec::DEFAULT_BLOCK_SHIFT;
 pub use codec::DecodeWorkspace;
