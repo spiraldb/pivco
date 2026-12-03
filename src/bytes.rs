@@ -195,18 +195,24 @@ impl ByteEncoder {
         let cap = max_block_len.clamp(1, MAX_BYTE_BLOCK_SIZE);
         Self {
             ranks_root: vec![0u8; cap + PARTITION_SLACK],
-            part_arena: vec![0u8; 2 * MAX_STACK_DEPTH * (cap + PARTITION_SLACK)],
+            // Grown on first use to what the tree's depth needs, which is often a few levels
+            // rather than `MAX_STACK_DEPTH`: zeroing the full arena is most of the setup cost
+            // of a one-shot `compress_bytes` call on a small input.
+            part_arena: Vec::new(),
             bm_scratch: vec![0u8; cap.div_ceil(8)],
             rans_words: Vec::with_capacity(cap / 16),
         }
     }
 
-    fn ensure_capacity(&mut self, block_len: usize) {
+    /// Grows the scratch buffers for blocks of `block_len` bytes under a tree with
+    /// `internal_levels` levels of internal nodes, each of which partitions into two strides.
+    fn ensure_capacity(&mut self, block_len: usize, internal_levels: usize) {
         let needed_ranks = block_len + PARTITION_SLACK;
         if self.ranks_root.len() < needed_ranks {
             self.ranks_root.resize(needed_ranks, 0);
         }
-        let needed_arena = 2 * MAX_STACK_DEPTH * (block_len + PARTITION_SLACK);
+        let needed_arena =
+            2 * internal_levels.min(MAX_STACK_DEPTH) * (block_len + PARTITION_SLACK);
         if self.part_arena.len() < needed_arena {
             self.part_arena.resize(needed_arena, 0);
         }
@@ -317,7 +323,7 @@ impl ByteEncoder {
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&n),
             "Pivco byte block length {n} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
-        self.ensure_capacity(n);
+        self.ensure_capacity(n, usize::from(tree.max_internal_depth));
 
         let lut = rank_lut(tree);
         let missing = map_bytes_lut(symbols, &lut, &mut self.ranks_root[..n]);
