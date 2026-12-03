@@ -211,8 +211,7 @@ impl ByteEncoder {
         if self.ranks_root.len() < needed_ranks {
             self.ranks_root.resize(needed_ranks, 0);
         }
-        let needed_arena =
-            2 * internal_levels.min(MAX_STACK_DEPTH) * (block_len + PARTITION_SLACK);
+        let needed_arena = 2 * internal_levels.min(MAX_STACK_DEPTH) * (block_len + PARTITION_SLACK);
         if self.part_arena.len() < needed_arena {
             self.part_arena.resize(needed_arena, 0);
         }
