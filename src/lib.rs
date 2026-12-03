@@ -27,6 +27,7 @@ extern crate alloc;
     reason = "the codec added later in the stack codes its node bitmaps with these"
 )]
 mod bitmap_rans;
+mod codec;
 mod error;
 mod format;
 mod pow2_bin;
@@ -38,6 +39,17 @@ mod simd;
 mod tree;
 mod wire;
 
+pub use codec::DEFAULT_BLOCK_SHIFT;
+pub use codec::EncodedPivcoBuffers;
+pub use codec::MAX_BLOCK_SHIFT;
+pub use codec::MAX_BLOCK_VALUES;
+pub use codec::MIN_BLOCK_SHIFT;
+pub use codec::PivcoBlockOffset;
+pub use codec::PivcoOptions;
+pub use codec::Validity;
+pub use codec::block_header_stride;
+pub use codec::encode_primitive_slice;
+pub use codec::estimate_compressed_bits;
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;

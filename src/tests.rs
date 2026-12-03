@@ -21,10 +21,14 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 
 use crate::MAX_SYMS;
+use crate::PivcoOptions;
 use crate::PivcoTree;
 use crate::PivcoTreeMode;
 use crate::Result;
+use crate::Validity;
 use crate::encode_pow2_bin;
+use crate::encode_primitive_slice;
+use crate::estimate_compressed_bits;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_cst_scalar;
@@ -344,6 +348,69 @@ fn test_simd_partition_ranks_matches_scalar() {
             assert_eq!(&r_act[..k_exp], &r_exp[..k_exp]);
         }
     }
+}
+
+#[test]
+fn test_estimate_compressed_bits_tracks_modes_and_validates_inputs() -> Result<()> {
+    let mut skewed = [0u64; MAX_SYMS];
+    skewed[0] = 14_700;
+    skewed[1] = 1_300;
+    skewed[2] = 384;
+    let total = 16_384usize;
+
+    let (bits_ph, _) = estimate_compressed_bits(&skewed, total, 4_096, PivcoOptions::ph())?;
+    let (bits_pha, _) = estimate_compressed_bits(&skewed, total, 4_096, PivcoOptions::pha())?;
+    let (bits_op, is_op) = estimate_compressed_bits(&skewed, total, 4_096, PivcoOptions::op_pha())?;
+    assert!(is_op);
+    assert!(
+        bits_pha < bits_ph,
+        "PHA ({bits_pha}) should estimate fewer bits than PH ({bits_ph}) on 90% skewed stream"
+    );
+    assert!(bits_op > 0);
+
+    // Cross-check estimator against real `encode_primitive_slice` payload sizes.
+    let mut rng = StdRng::seed_from_u64(7);
+    let real_vals: Vec<u64> = (0..total)
+        .map(|_| {
+            let u = rng.random_range(0..1000u32);
+            if u < 850 {
+                0u64
+            } else if u < 970 {
+                1
+            } else if u < 995 {
+                2
+            } else {
+                rng.random_range(3..1_024)
+            }
+        })
+        .collect();
+    let mut real_counts = [0u64; MAX_SYMS];
+    for &v in &real_vals {
+        let (sym, _) = crate::pow2_bin::pow2_sym_and_ebits(v);
+        real_counts[sym] += 1;
+    }
+    for opts in [PivcoOptions::ph(), PivcoOptions::pha()] {
+        let (est_bits, _) = estimate_compressed_bits(&real_counts, total, 4_096, opts)?;
+        let encoded = encode_primitive_slice(&real_vals, false, Validity::AllValid, opts)?;
+        let actual_payload_bits = (encoded.tree_payload.len() + encoded.raw_bits.len() * 8) * 8;
+        let diff = est_bits.abs_diff(actual_payload_bits);
+        assert!(
+            diff * 100 <= actual_payload_bits * 15,
+            "estimate ({est_bits} bits) diverged from actual payload ({actual_payload_bits} bits) for {opts:?}"
+        );
+    }
+
+    let (bits_with_nulls, _) =
+        estimate_compressed_bits(&skewed, total + 1_000, 4_096, PivcoOptions::pha())?;
+    assert!(bits_with_nulls >= bits_pha);
+
+    assert_eq!(
+        estimate_compressed_bits(&[0u64; MAX_SYMS], 0, 4_096, PivcoOptions::pha())?,
+        (0, true)
+    );
+    assert!(estimate_compressed_bits(&skewed, total, 0, PivcoOptions::pha()).is_err());
+    assert!(estimate_compressed_bits(&skewed, total - 1, 4_096, PivcoOptions::pha()).is_err());
+    Ok(())
 }
 
 #[test]
