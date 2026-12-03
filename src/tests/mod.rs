@@ -13,6 +13,7 @@
     clippy::use_debug
 )]
 
+mod bytes;
 mod format;
 mod rans;
 mod simd;
