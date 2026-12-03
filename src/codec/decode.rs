@@ -26,6 +26,7 @@ use crate::pow2_bin::BASE_TABLE;
 use crate::pow2_bin::EBITS_TABLE;
 use crate::pow2_bin::raw_bits_of;
 use crate::simd::MERGE_OVERREAD;
+use crate::simd::decode_pow2_values_into;
 use crate::simd::has_pow2_values_kernel;
 use crate::simd::map_into;
 use crate::simd::merge_cst_cst;
@@ -228,7 +229,26 @@ impl BlockReader<'_> {
         }
 
         let raw_bytes = self.block_raw_slice(block_idx);
-        let mut bit_pos = sum_pow2_raw_bits(&syms[..in_block_start]);
+        let start_bit_pos = sum_pow2_raw_bits(&syms[..in_block_start]);
+        // The one-pass kernel masks its raw loads, so it can run before the length check.
+        if let Some(end_bit_pos) = decode_pow2_values_into(
+            self.max_ebits,
+            target_syms,
+            raw_bytes,
+            start_bit_pos,
+            dst_slice,
+            map_out,
+        ) {
+            let total_block_bits = end_bit_pos + sum_pow2_raw_bits(&syms[in_block_end..block_len]);
+            pivco_ensure!(
+                total_block_bits.div_ceil(8) <= raw_bytes.len(),
+                "Truncated Pivco raw_bits for block {block_idx}: need {} bytes, have {}",
+                total_block_bits.div_ceil(8),
+                raw_bytes.len()
+            );
+            return Ok(());
+        }
+        let mut bit_pos = start_bit_pos;
         let end_bit_pos = bit_pos + sum_pow2_raw_bits(target_syms);
         let total_block_bits = end_bit_pos + sum_pow2_raw_bits(&syms[in_block_end..block_len]);
         pivco_ensure!(

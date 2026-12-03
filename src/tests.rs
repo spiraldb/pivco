@@ -36,6 +36,8 @@ use crate::bitmap_rans::BM_MARKER_RAW;
 use crate::bitmap_rans::BM_MARKER_SPARSE_ONE;
 use crate::bitmap_rans::BM_MARKER_SPARSE_ZERO;
 use crate::bitmap_rans::compute_bernoulli_freqs;
+use crate::bitmap_rans::decode_static_byte_rans;
+use crate::bitmap_rans::encode_static_byte_rans_into;
 use crate::compute_tree_max_ebits;
 use crate::encode_pow2_bin;
 use crate::encode_primitive_slice;
@@ -458,31 +460,92 @@ fn simd_decode_merges_and_popcount_match_scalar() {
 }
 
 #[test]
-fn test_simd_unpack_flat_codes_match_scalar() {
-    let mut rng = StdRng::seed_from_u64(0xF1A7_51D0);
-    let lengths = [
-        0usize, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 127, 128, 257,
-    ];
-    for depth in 2u8..=6 {
-        let cardinality = 1usize << depth;
-        let mut c2s = [0u8; 64];
-        for (i, slot) in c2s.iter_mut().take(cardinality).enumerate() {
-            *slot = ((i * 2 + 11) % MAX_SYMS) as u8;
-        }
-        for &n in &lengths {
-            let ranks: Vec<u8> = (0..n)
-                .map(|_| 5 + rng.random_range(0..cardinality as u8))
-                .collect();
-            let mut packed = Vec::new();
-            pack_flat_codes(depth, &ranks, 5, &mut packed);
+fn test_simd_unpack_flat_codes_match_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0xF1A7_51D0);
+        let lengths = [
+            0usize, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 127, 128, 257,
+        ];
+        for depth in 2u8..=6 {
+            let cardinality = 1usize << depth;
+            let mut c2s = [0u8; 64];
+            for (i, slot) in c2s.iter_mut().take(cardinality).enumerate() {
+                *slot = ((i * 2 + 11) % MAX_SYMS) as u8;
+            }
+            for &n in &lengths {
+                let ranks: Vec<u8> = (0..n)
+                    .map(|_| 5 + rng.random_range(0..cardinality as u8))
+                    .collect();
+                let mut packed = Vec::new();
+                pack_flat_codes(depth, &ranks, 5, &mut packed);
 
-            let mut expected = vec![0u8; n];
-            let mut actual = vec![0u8; n];
-            unpack_flat_codes_scalar(depth, n, &packed, &c2s, &mut expected);
-            unpack_flat_codes(depth, n, &packed, &c2s, &mut actual);
-            assert_eq!(actual, expected, "depth={depth}, n={n}");
+                let mut expected = vec![0u8; n];
+                let mut actual = vec![0u8; n];
+                unpack_flat_codes_scalar(depth, n, &packed, &c2s, &mut expected);
+                unpack_flat_codes(depth, n, &packed, &c2s, &mut actual);
+                assert_eq!(actual, expected, "depth={depth}, n={n}");
+            }
         }
+        Ok(())
+    })
+}
+
+/// Encodes `bm` (`len` bits) as a byte-rANS payload: initial states, then words in read order.
+fn byte_rans_payload(bm: &[u8], len: usize, xor_flip: bool, table_idx: usize) -> Vec<u8> {
+    let mut words_rev = Vec::new();
+    let states = encode_static_byte_rans_into(bm, len, xor_flip, table_idx, &mut words_rev);
+    let mut payload: Vec<u8> = states.iter().flat_map(|s| s.to_le_bytes()).collect();
+    payload.extend(words_rev.iter().rev().flat_map(|w| w.to_le_bytes()));
+    payload
+}
+
+#[test]
+fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0xB17E_2A45);
+    for (len, minor_pct, table_idx, xor_flip) in [
+        (8usize, 10u32, 5usize, false),
+        (257, 20, 12, true),
+        (1000, 3, 1, false),
+        (4096, 10, 6, false),
+        (4096, 30, 15, true),
+        (4093, 1, 0, false),
+    ] {
+        let bits: Vec<bool> = (0..len)
+            .map(|_| (rng.random_range(0..100u32) < minor_pct) != xor_flip)
+            .collect();
+        let mut bm = vec![0u8; len.div_ceil(8)];
+        for (i, _) in bits.iter().enumerate().filter(|&(_, &b)| b) {
+            bm[i >> 3] |= 1 << (i & 7);
+        }
+        let payload = byte_rans_payload(&bm, len, xor_flip, table_idx);
+        let mut truncated = payload.clone();
+        truncated.truncate(payload.len() - 2);
+        let mut corrupt = payload.clone();
+        let mid = usize::midpoint(payload.len(), 128).min(payload.len() - 1);
+        corrupt[mid] ^= 0x5A;
+
+        let decode = |payload: &[u8]| -> Result<Vec<u8>> {
+            let mut out = vec![MaybeUninit::uninit(); bm.len()];
+            Ok(decode_static_byte_rans(payload, len, xor_flip, table_idx, &mut out)?.to_vec())
+        };
+        let simd = (
+            decode(&payload)?,
+            decode(&truncated).ok(),
+            decode(&corrupt).ok(),
+        );
+        assert_eq!(simd.0, bm, "len={len}");
+        assert!(simd.1.is_none(), "len={len}: truncated stream decoded");
+        with_each_simd_level(|| {
+            let level = (
+                decode(&payload)?,
+                decode(&truncated).ok(),
+                decode(&corrupt).ok(),
+            );
+            assert_eq!(level, simd, "len={len}");
+            Ok(())
+        })?;
     }
+    Ok(())
 }
 
 #[test]
@@ -1075,9 +1138,11 @@ fn test_simd_pow2_values_match_scalar() -> Result<()> {
 fn simd_pow2_values_match_scalar() {
     let mut rng = StdRng::seed_from_u64(0x9_0002_B175);
     // Symbols `0..140` cover every raw width up to 57 bits; `0..76` every width up to 25, the
-    // limit of the 32-bit-lane kernel.
-    for (max_ebits, sym_end) in [(57u8, 140u8), (25, 76)] {
-        for n in [0usize, 1, 3, 4, 5, 7, 8, 9, 31, 32, 33, 255, 256, 257] {
+    // limit of the 32-bit-lane kernel; `0..56` every width up to 15, the one-pass kernel's.
+    for (max_ebits, sym_end) in [(57u8, 140u8), (25, 76), (15, 56)] {
+        for n in [
+            0usize, 1, 3, 4, 5, 7, 8, 9, 31, 32, 33, 63, 64, 65, 255, 256, 257,
+        ] {
             for start_bit in [0usize, 1, 7, 8, 63] {
                 let syms: Vec<u8> = (0..n).map(|_| rng.random_range(0..sym_end)).collect();
                 let bits = start_bit + crate::pow2_bin::sum_raw_bits(&syms);
@@ -1118,6 +1183,39 @@ fn simd_pow2_values_match_scalar() {
                 assert_eq!(end_bit, expected_end, "n={n} start_bit={start_bit}");
                 if crate::simd::has_pow2_values_kernel() {
                     assert!(n - done < 16, "n={n} done={done}");
+                }
+
+                // The one-pass kernel writes every value through `map_out` and needs no padding.
+                let unpadded = &raw[..bits.div_ceil(8)];
+                let mut wide = vec![MaybeUninit::<u64>::uninit(); n];
+                let mut narrow = vec![MaybeUninit::<u16>::uninit(); n];
+                let wide_end = crate::simd::decode_pow2_values_into(
+                    max_ebits,
+                    &syms,
+                    unpadded,
+                    start_bit,
+                    &mut wide,
+                    |u| u,
+                );
+                let narrow_end = crate::simd::decode_pow2_values_into(
+                    max_ebits,
+                    &syms,
+                    unpadded,
+                    start_bit,
+                    &mut narrow,
+                    |u| u as u16,
+                );
+                assert_eq!(wide_end, narrow_end);
+                if let Some(end) = wide_end {
+                    assert_eq!(end, bits, "n={n} start_bit={start_bit}");
+                    // SAFETY: the kernel wrote all `n` values.
+                    let wide: Vec<u64> = wide.iter().map(|v| unsafe { v.assume_init() }).collect();
+                    // SAFETY: as above.
+                    let narrow: Vec<u16> =
+                        narrow.iter().map(|v| unsafe { v.assume_init() }).collect();
+                    assert_eq!(wide, expected, "n={n} start_bit={start_bit}");
+                    let expected_narrow: Vec<u16> = expected.iter().map(|&v| v as u16).collect();
+                    assert_eq!(narrow, expected_narrow, "n={n} start_bit={start_bit}");
                 }
             }
         }
