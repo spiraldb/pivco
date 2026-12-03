@@ -109,6 +109,20 @@ fn raw_words_to_le_bytes(words: &[u64]) -> Vec<u8> {
     out
 }
 
+/// Runs `f` with every SIMD kernel level this machine has: on `x86_64`, once with AVX-512 (when
+/// present) and once with it disabled, so the AVX2 kernels run too.
+fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
+    f()?;
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    {
+        crate::simd::set_avx512_disabled_for_tests(true);
+        let result = f();
+        crate::simd::set_avx512_disabled_for_tests(false);
+        result?;
+    }
+    Ok(())
+}
+
 #[test]
 fn test_tree_wire_roundtrip_and_validation() -> Result<()> {
     let mut counts = [0u64; MAX_SYMS];
@@ -310,7 +324,14 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
 // Keep `Arc` used for explicit construction checks if needed; verify untrimmed device-style
 // `PivcoData` trims cleanly on serialize.
 #[test]
-fn test_simd_decode_merges_and_popcount_match_scalar() {
+fn test_simd_decode_merges_and_popcount_match_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        simd_decode_merges_and_popcount_match_scalar();
+        Ok(())
+    })
+}
+
+fn simd_decode_merges_and_popcount_match_scalar() {
     #[derive(Clone, Copy)]
     enum Pattern {
         AllZero,
@@ -465,7 +486,14 @@ fn test_simd_unpack_flat_codes_match_scalar() {
 }
 
 #[test]
-fn test_simd_merge_exhaustive_16bit() {
+fn test_simd_merge_exhaustive_16bit() -> Result<()> {
+    with_each_simd_level(|| {
+        simd_merge_exhaustive_16bit();
+        Ok(())
+    })
+}
+
+fn simd_merge_exhaustive_16bit() {
     let mut left = [0u8; 16 + MERGE_OVERREAD];
     let mut right = [0u8; 16 + MERGE_OVERREAD];
     for i in 0..16 {
@@ -627,6 +655,10 @@ fn test_estimate_compressed_bits_tracks_modes_and_validates_inputs() -> Result<(
 
 #[test]
 fn test_codec_roundtrip_nullable_point_access_and_spine_compare() -> Result<()> {
+    with_each_simd_level(codec_roundtrip_nullable_point_access_and_spine_compare)
+}
+
+fn codec_roundtrip_nullable_point_access_and_spine_compare() -> Result<()> {
     let mut rng = StdRng::seed_from_u64(0xC0DE_C001);
     let len = 5_000usize;
     let values: Vec<u64> = (0..len)
@@ -1033,44 +1065,60 @@ fn test_pow2_raw_bits_formula_and_simd_sum_match_table() {
 }
 
 #[test]
-fn test_simd_pow2_values_match_scalar() {
+fn test_simd_pow2_values_match_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        simd_pow2_values_match_scalar();
+        Ok(())
+    })
+}
+
+fn simd_pow2_values_match_scalar() {
     let mut rng = StdRng::seed_from_u64(0x9_0002_B175);
-    for n in [0usize, 1, 3, 4, 5, 7, 8, 9, 31, 32, 33, 255, 256, 257] {
-        for start_bit in [0usize, 1, 7, 8, 63] {
-            // Symbols `0..140` cover every raw width up to 57 bits.
-            let syms: Vec<u8> = (0..n).map(|_| rng.random_range(0..140u8)).collect();
-            let bits = start_bit + crate::pow2_bin::sum_raw_bits(&syms);
-            // Pad so every raw field starts at least 8 bytes before the end.
-            let raw: Vec<u8> = (0..bits.div_ceil(8) + 8).map(|_| rng.random()).collect();
+    // Symbols `0..140` cover every raw width up to 57 bits; `0..76` every width up to 25, the
+    // limit of the 32-bit-lane kernel.
+    for (max_ebits, sym_end) in [(57u8, 140u8), (25, 76)] {
+        for n in [0usize, 1, 3, 4, 5, 7, 8, 9, 31, 32, 33, 255, 256, 257] {
+            for start_bit in [0usize, 1, 7, 8, 63] {
+                let syms: Vec<u8> = (0..n).map(|_| rng.random_range(0..sym_end)).collect();
+                let bits = start_bit + crate::pow2_bin::sum_raw_bits(&syms);
+                // Pad so every raw field starts at least 8 bytes before the end.
+                let raw: Vec<u8> = (0..bits.div_ceil(8) + 8).map(|_| rng.random()).collect();
 
-            let mut expected = vec![0u64; n];
-            let mut bit_pos = start_bit;
-            for (value, &s) in expected.iter_mut().zip(&syms) {
-                let eb = crate::EBITS_TABLE[usize::from(s)];
-                let byte = bit_pos >> 3;
-                let word = u64::from_le_bytes(raw[byte..byte + 8].try_into().unwrap());
-                let mask = (1u64 << eb) - 1;
-                *value =
-                    crate::pow2_bin::BASE_TABLE[usize::from(s)] | ((word >> (bit_pos & 7)) & mask);
-                bit_pos += usize::from(eb);
-            }
+                let mut expected = vec![0u64; n];
+                let mut bit_pos = start_bit;
+                for (value, &s) in expected.iter_mut().zip(&syms) {
+                    let eb = crate::EBITS_TABLE[usize::from(s)];
+                    let byte = bit_pos >> 3;
+                    let word = u64::from_le_bytes(raw[byte..byte + 8].try_into().unwrap());
+                    let mask = (1u64 << eb) - 1;
+                    *value = crate::pow2_bin::BASE_TABLE[usize::from(s)]
+                        | ((word >> (bit_pos & 7)) & mask);
+                    bit_pos += usize::from(eb);
+                }
 
-            let mut actual = vec![0u64; n];
-            // SAFETY: symbols are below 140 (at most 57 raw bits), `actual` holds `n` values, and
-            // `raw` has 8 bytes of padding past the last field.
-            let (done, end_bit) = unsafe {
-                crate::simd::reconstruct_pow2_values_prefix(&syms, &raw, start_bit, &mut actual)
-            };
-            assert!(done <= n);
-            assert_eq!(
-                actual[..done],
-                expected[..done],
-                "n={n} start_bit={start_bit}"
-            );
-            let expected_end = start_bit + crate::pow2_bin::sum_raw_bits(&syms[..done]);
-            assert_eq!(end_bit, expected_end, "n={n} start_bit={start_bit}");
-            if crate::simd::has_pow2_values_kernel() {
-                assert_eq!(done, n / 4 * 4);
+                let mut actual = vec![0u64; n];
+                // SAFETY: symbols have at most `max_ebits` raw bits, `actual` holds `n` values, and
+                // `raw` has 8 bytes of padding past the last field.
+                let (done, end_bit) = unsafe {
+                    crate::simd::reconstruct_pow2_values_prefix(
+                        max_ebits,
+                        &syms,
+                        &raw,
+                        start_bit,
+                        &mut actual,
+                    )
+                };
+                assert!(done <= n);
+                assert_eq!(
+                    actual[..done],
+                    expected[..done],
+                    "n={n} start_bit={start_bit}"
+                );
+                let expected_end = start_bit + crate::pow2_bin::sum_raw_bits(&syms[..done]);
+                assert_eq!(end_bit, expected_end, "n={n} start_bit={start_bit}");
+                if crate::simd::has_pow2_values_kernel() {
+                    assert!(n - done < 16, "n={n} done={done}");
+                }
             }
         }
     }
@@ -1080,6 +1128,10 @@ fn test_simd_pow2_values_match_scalar() {
 /// starting bit offset and hands raw fields in each block's last 8 bytes to the scalar reader.
 #[test]
 fn test_decode_ranges_with_raw_bits() -> Result<()> {
+    with_each_simd_level(decode_ranges_with_raw_bits)
+}
+
+fn decode_ranges_with_raw_bits() -> Result<()> {
     let mut rng = StdRng::seed_from_u64(0x0DEC_0DE5);
     for (bits, block_shift) in [(16u32, 10u8), (31, 10), (56, 12), (63, 10)] {
         let len = 3_000usize;
@@ -1143,5 +1195,62 @@ fn test_decode_ranges_with_raw_bits() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// Blocks where only a few values have raw bits: every field sits near the end of a short raw
+/// buffer, which used to send almost the whole block to the scalar reader. Decodes into `u16` to
+/// cover narrowing output.
+#[test]
+fn test_decode_rare_raw_bits_into_narrow_output() -> Result<()> {
+    with_each_simd_level(decode_rare_raw_bits_into_narrow_output)
+}
+
+fn decode_rare_raw_bits_into_narrow_output() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x5A7E_B175);
+    let len = 10_000usize;
+    let values: Vec<u64> = (0..len)
+        .map(|i| {
+            if i % 997 == 0 {
+                rng.random_range(32..60_000)
+            } else {
+                rng.random_range(0..4)
+            }
+        })
+        .collect();
+    let enc = encode_primitive_slice(&values, false, Validity::AllValid, PivcoOptions::pha())?;
+    let headers = headers_to_le_bytes(&enc.block_headers);
+    let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+    let max_ebits = compute_tree_max_ebits(&enc.tree);
+    let reader = BlockReader {
+        tree: &enc.tree,
+        headers_bytes: &headers,
+        tree_payload: &enc.tree_payload,
+        raw_bits: &raw_bytes,
+        tree_base_offset: 0,
+        raw_base_word_offset: 0,
+        block_shift: enc.block_shift,
+        offset: 0,
+        len,
+        last_block_len: enc.last_block_len,
+        has_extra_bits: max_ebits > 0,
+        max_ebits,
+    };
+    let mut ws = DecodeWorkspace::for_tree(&enc.tree, reader.block_values());
+    let mut out = vec![MaybeUninit::<u16>::uninit(); len];
+    let mut pos = 0usize;
+    for block_idx in 0..reader.num_blocks() {
+        let n = reader.block_len(block_idx);
+        reader.decode_range_into(block_idx, 0, n, &mut ws, &mut out[pos..pos + n], |u| {
+            u as u16
+        })?;
+        pos += n;
+    }
+    // SAFETY: `decode_range_into` initialized every element.
+    let out: Vec<u64> = out
+        .into_iter()
+        .map(|v| u64::from(unsafe { v.assume_init() }))
+        .collect();
+    assert_eq!(out, values);
     Ok(())
 }

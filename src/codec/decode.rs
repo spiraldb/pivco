@@ -27,12 +27,14 @@ use crate::pow2_bin::EBITS_TABLE;
 use crate::pow2_bin::raw_bits_of;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::has_pow2_values_kernel;
+use crate::simd::map_into;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec_in_place;
 use crate::simd::merge_vec_cst_in_place;
 use crate::simd::merge_vec_vec_in_place_left;
 use crate::simd::merge_vec_vec_in_place_right;
 use crate::simd::popcount_bits;
+use crate::simd::pow2_values_kernel_is_bounded;
 use crate::simd::reconstruct_pow2_values_prefix;
 use crate::simd::sum_pow2_raw_bits;
 use crate::simd::unpack_flat_codes;
@@ -221,9 +223,7 @@ impl BlockReader<'_> {
         let target_syms = &syms[in_block_start..in_block_end];
 
         if !self.has_extra_bits {
-            for (dst, &s) in dst_slice.iter_mut().zip(target_syms) {
-                dst.write(map_out(u64::from(s)));
-            }
+            map_into(dst_slice, target_syms, map_out);
             return Ok(());
         }
 
@@ -239,23 +239,24 @@ impl BlockReader<'_> {
         );
 
         if self.max_ebits <= FAST_EXTRA_MAX_EBITS && has_pow2_values_kernel() {
-            // The kernel loads 8 bytes at each raw field's starting byte, so fields starting in
-            // the last 8 bytes of `raw_bytes` go to the scalar reader. Offsets only grow, so
-            // walk back from the end to the first value past that limit.
-            let load_limit = raw_bytes.len().saturating_sub(8) * 8;
-            let mut kernel_end = if raw_bytes.len() >= 8 {
-                target_syms.len()
-            } else {
-                0
-            };
-            let mut next_offset = end_bit_pos;
-            while kernel_end > 0 {
-                let offset = next_offset - usize::from(raw_bits_of(target_syms[kernel_end - 1]));
-                if offset <= load_limit {
-                    break;
+            // An unbounded kernel loads 8 bytes at each raw field's starting byte, so fields
+            // starting in the last 8 bytes of `raw_bytes` go to the scalar reader. Offsets only
+            // grow, so walk back from the end to the last field with raw bits inside that limit.
+            // Values without raw bits load nothing, so they never stop the walk early.
+            let mut kernel_end = target_syms.len();
+            if !pow2_values_kernel_is_bounded() {
+                let load_limit = raw_bytes.len().saturating_sub(8) * 8;
+                let has_room = raw_bytes.len() >= 8;
+                let mut next_offset = end_bit_pos;
+                while kernel_end > 0 {
+                    let eb = usize::from(raw_bits_of(target_syms[kernel_end - 1]));
+                    let offset = next_offset - eb;
+                    if eb > 0 && has_room && offset <= load_limit {
+                        break;
+                    }
+                    next_offset = offset;
+                    kernel_end -= 1;
                 }
-                next_offset = offset;
-                kernel_end -= 1;
             }
 
             // Rebuild values into a small `u64` buffer, then convert them into the caller's type
@@ -269,11 +270,14 @@ impl BlockReader<'_> {
                 let values = &mut values[..sym_chunk.len()];
                 let chunk_start = chunk_idx * POW2_VALUES_CHUNK;
                 let kernel_len = kernel_end.saturating_sub(chunk_start).min(sym_chunk.len());
-                // SAFETY: `values` holds `sym_chunk.len()` entries, and the walk above, which sums
-                // `raw_bits_of` as the kernel does, puts every raw offset before `kernel_end` at or
-                // below `load_limit`. `bit_pos` is the offset of `sym_chunk[0]`.
+                // SAFETY: `values` holds `sym_chunk.len()` entries and no symbol has more than
+                // `max_ebits` raw bits. Either the kernel is bounded, or the walk above, which
+                // sums `raw_bits_of` as the kernel does, puts every raw field with raw bits before
+                // `kernel_end` at or below the load limit. `bit_pos` is the offset of
+                // `sym_chunk[0]`.
                 let (done, next_bit_pos) = unsafe {
                     reconstruct_pow2_values_prefix(
+                        self.max_ebits,
                         &sym_chunk[..kernel_len],
                         raw_bytes,
                         bit_pos,
@@ -284,12 +288,14 @@ impl BlockReader<'_> {
                 for (value, &s) in values[done..].iter_mut().zip(&sym_chunk[done..]) {
                     let sym_idx = usize::from(s);
                     let eb = EBITS_TABLE[sym_idx];
-                    *value = BASE_TABLE[sym_idx] | read_raw_bits_fast(raw_bytes, bit_pos, eb);
+                    *value = if eb == 0 {
+                        BASE_TABLE[sym_idx]
+                    } else {
+                        BASE_TABLE[sym_idx] | read_raw_bits_fast(raw_bytes, bit_pos, eb)
+                    };
                     bit_pos += usize::from(eb);
                 }
-                for (dst, &value) in dst_chunk.iter_mut().zip(values.iter()) {
-                    dst.write(map_out(value));
-                }
+                map_into(dst_chunk, values, map_out);
             }
         } else if self.max_ebits <= FAST_EXTRA_MAX_EBITS {
             for (dst, &s) in dst_slice.iter_mut().zip(target_syms) {
