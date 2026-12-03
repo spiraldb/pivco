@@ -25,9 +25,9 @@ use pivco::DecodeWorkspace;
 use pivco::PivcoOptions;
 use pivco::Validity;
 use pivco::encode_primitive_slice;
-use pivco_real_bench::Input;
-use pivco_real_bench::byte_inputs;
-use pivco_real_bench::int_inputs;
+use pivco_bench::Input;
+use pivco_bench::byte_inputs;
+use pivco_bench::int_inputs;
 
 fn main() {
     divan::main();
@@ -118,7 +118,7 @@ fn bytes_decode(bencher: Bencher, case: Case<u8>) {
 #[cfg(pivco_c)]
 #[divan::bench(args = byte_cases(), name = concat!("c_bytes_encode", env!("PIVCO_BENCH_SUFFIX")))]
 fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
-    use pivco_real_bench::c;
+    use pivco_bench::c;
     let input = &case.input.data;
     let pha = matches!(case.mode, Mode::Pha);
     let mut out = vec![0u8; c::compress_bound(input.len())];
@@ -130,7 +130,7 @@ fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
 #[cfg(pivco_c)]
 #[divan::bench(args = byte_cases(), name = concat!("c_bytes_decode", env!("PIVCO_BENCH_SUFFIX")))]
 fn c_bytes_decode(bencher: Bencher, case: Case<u8>) {
-    use pivco_real_bench::c;
+    use pivco_bench::c;
     let input = &case.input.data;
     let mut encoded = vec![0u8; c::compress_bound(input.len())];
     let len = c::compress(input, matches!(case.mode, Mode::Pha), &mut encoded);

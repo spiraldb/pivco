@@ -5,13 +5,13 @@
 //! byte input, as a Markdown table. The benchmarks measure speed only.
 //!
 //! ```bash
-//! cargo run --release -p pivco-real-bench --example ratios
+//! cargo run --release -p pivco-bench --example ratios
 //! ```
 
 #![allow(clippy::cast_precision_loss, clippy::unwrap_used)]
 
 use pivco::ByteOptions;
-use pivco_real_bench::byte_inputs;
+use pivco_bench::byte_inputs;
 
 fn ratio(input: usize, encoded: usize) -> String {
     format!("{:.3}", input as f64 / encoded as f64)
@@ -34,7 +34,7 @@ fn main() {
             row += &format!("| {} ", ratio(n, ours));
             #[cfg(pivco_c)]
             {
-                use pivco_real_bench::c;
+                use pivco_bench::c;
                 let mut out = vec![0u8; c::compress_bound(n)];
                 row += &format!("| {} ", ratio(n, c::compress(&input.data, pha, &mut out)));
             }

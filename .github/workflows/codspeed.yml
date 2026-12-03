@@ -63,7 +63,7 @@ jobs:
           filters: |
             bench:
               - "benches/**"
-              - "real-bench/**"
+              - "pivco-bench/**"
               - ".cargo/**"
               - "scripts/fetch-bench-data.sh"
               - "scripts/fetch_bench_data.py"
@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/system-info
-      # Real-data inputs and the C reference for `real-bench/`, cached by the fetch script, which
+      # Real-data inputs and the C reference for `pivco-bench/`, cached by the fetch script, which
       # pins every download.
       - name: Cache benchmark data
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -168,7 +168,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/system-info
-      # Real-data inputs and the C reference for `real-bench/`, cached by the fetch script, which
+      # Real-data inputs and the C reference for `pivco-bench/`, cached by the fetch script, which
       # pins every download.
       - name: Cache benchmark data
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

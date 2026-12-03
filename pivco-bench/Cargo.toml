@@ -1,5 +1,5 @@
 [package]
-name = "pivco-real-bench"
+name = "pivco-bench"
 version = "0.0.0"
 description = "Walltime benchmarks of pivco against the C pivco-huffman on real data"
 license = "Apache-2.0"

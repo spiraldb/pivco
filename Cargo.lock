@@ -379,7 +379,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pivco-real-bench"
+name = "pivco-bench"
 version = "0.0.0"
 dependencies = [
  "cmake",

@@ -52,7 +52,7 @@ fn read_dir(sub: &str) -> Vec<(String, Vec<u8>)> {
     let dir = data_dir().join(sub);
     let Ok(entries) = fs::read_dir(&dir) else {
         eprintln!(
-            "pivco-real-bench: no inputs in {}; run scripts/fetch-bench-data.sh",
+            "pivco-bench: no inputs in {}; run scripts/fetch-bench-data.sh",
             dir.display()
         );
         return Vec::new();
