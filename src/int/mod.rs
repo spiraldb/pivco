@@ -179,7 +179,7 @@ pub struct PivcoOptions {
     pub pha_enabled: bool,
     /// Enable equal-depth flat-subtree (`D in 2..=8`) SIMD packing.
     pub allow_flat: bool,
-    /// `log2(block_values)` in `10..=13` (`1,024..=8,192`), or `0` for `DEFAULT_BLOCK_SHIFT` (12, 4,096 rows).
+    /// `log2(block_values)` in `10..=15` (`1,024..=32,768`), or `0` for `DEFAULT_BLOCK_SHIFT` (12, 4,096 rows).
     pub block_shift: u8,
 }
 
@@ -224,7 +224,7 @@ impl PivcoOptions {
         }
     }
 
-    /// Overrides `block_shift` (`10..=13`, or `0` for `DEFAULT_BLOCK_SHIFT`).
+    /// Overrides `block_shift` (`10..=15`, or `0` for `DEFAULT_BLOCK_SHIFT`).
     #[must_use]
     pub const fn with_block_shift(mut self, block_shift: u8) -> Self {
         self.block_shift = block_shift;
@@ -367,7 +367,7 @@ pub struct BlockReader<'a> {
     pub tree_base_offset: u32,
     /// Base `u64`-word offset subtracted from each header's `raw_word_offset`.
     pub raw_base_word_offset: u32,
-    /// `log2(block_values)` in `10..=13`.
+    /// `log2(block_values)` in `10..=15`.
     pub block_shift: u8,
     /// In-block starting element offset of this slice.
     pub offset: u16,

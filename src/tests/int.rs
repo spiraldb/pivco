@@ -408,8 +408,8 @@ fn test_decode_ranges_with_raw_bits() -> Result<()> {
 
 fn decode_ranges_with_raw_bits() -> Result<()> {
     let mut rng = StdRng::seed_from_u64(0x0DEC_0DE5);
-    for (bits, block_shift) in [(16u32, 10u8), (31, 10), (56, 12), (63, 10)] {
-        let len = 3_000usize;
+    for (bits, block_shift) in [(16u32, 10u8), (31, 10), (56, 12), (63, 10), (40, 15)] {
+        let len = 3_000usize.max((1 << block_shift) + 1_234);
         let values: Vec<u64> = (0..len)
             .map(|i| {
                 // Runs of small values put several fields at the same offset near block ends.

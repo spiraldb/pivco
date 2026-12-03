@@ -157,7 +157,7 @@ where
 
 /// Output of encoding a slice of non-negative primitive integers with PIVCO.
 pub struct EncodedPivcoBuffers {
-    /// Selected `log2(block_values)` in `10..=13`.
+    /// Selected `log2(block_values)` in `10..=15`.
     pub block_shift: u8,
     /// Encoded element count of the final block (`1..=block_values`, or `0` when empty).
     pub last_block_len: u16,

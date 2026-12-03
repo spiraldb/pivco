@@ -412,7 +412,7 @@ The integer codec produces:
   `< 32`, each entry is one `u32` (`[tree_byte_offset]`, 4 bytes). When any tree symbol is `>= 32`,
   each entry is two `u32`s (`[tree_byte_offset, raw_word_offset]`, 8 bytes).
 
-The host stores `tree`, `features`, `block_shift` (`10..=13`) and `last_block_len` (`2^block_shift`
+The host stores `tree`, `features`, `block_shift` (`10..=15`) and `last_block_len` (`2^block_shift`
 values per full block, and `last_block_len` in the final block).
 
 #### One block

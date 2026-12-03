@@ -354,7 +354,7 @@ The host stores:
 
 - `tree`: serialized [tree](#tree) bytes with symbols `< 150`.
 - `features`: `u64` [`FormatFeatures`](src/format.rs) word.
-- `block_shift`: `u8` in `10..=13` (`2^block_shift` = `1,024..=8,192` values per full block).
+- `block_shift`: `u8` in `10..=15` (`2^block_shift` = `1,024..=32,768` values per full block).
 - `last_block_len`: `u16`, `0` when the stream is empty and in `1..=2^block_shift` otherwise.
 
 The codec produces three buffers:

@@ -35,13 +35,13 @@ use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 
-/// Maximum supported `log2(block_values)` (`2^13 = 8,192`).
-pub const MAX_BLOCK_SHIFT: u8 = 13;
+/// Maximum supported `log2(block_values)` (`2^15 = 32,768`, the byte container's largest block).
+pub const MAX_BLOCK_SHIFT: u8 = 15;
 
-/// Maximum number of elements per block (`8,192`).
+/// Maximum number of elements per block (`32,768`).
 pub const MAX_BLOCK_VALUES: usize = 1 << MAX_BLOCK_SHIFT;
 
-/// Maximum bytes in one block's bitmap (`8,192 / 8 = 1,024`).
+/// Maximum bytes in one block's bitmap (`32,768 / 8 = 4,096`).
 pub(crate) const MAX_BM_BYTES: usize = MAX_BLOCK_VALUES / 8;
 
 #[expect(clippy::too_many_arguments)]

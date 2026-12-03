@@ -62,7 +62,7 @@ pub(crate) const fn raw_bits_of(sym: u8) -> u8 {
 #[inline]
 #[must_use]
 pub(crate) fn sum_raw_bits(syms: &[u8]) -> usize {
-    // A block holds at most `2^13` symbols of at most `115` bits, so `u32` cannot overflow.
+    // A block holds at most `2^15` symbols of at most `115` bits, so `u32` cannot overflow.
     debug_assert!(syms.len() <= 1 << 16);
     syms.iter().map(|&s| u32::from(raw_bits_of(s))).sum::<u32>() as usize
 }
