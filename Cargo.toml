@@ -10,7 +10,7 @@ keywords = ["pivco", "huffman", "compression", "codec", "wavelet-tree"]
 categories = ["compression"]
 edition = "2024"
 rust-version = "1.91"
-exclude = [".github/*", "renovate.json", ".git/*"]
+exclude = [".github/*", "renovate.json", ".git/*", "pivco-bench/*"]
 
 [features]
 default = []
@@ -59,3 +59,9 @@ self_named_module_files = "deny"
 tests_outside_test_module = "deny"
 unwrap_used = "deny"
 use_debug = "deny"
+
+# `pivco-bench` compares against the C reference, so it lives outside the published crate.
+[workspace]
+members = [".", "pivco-bench"]
+# Plain `cargo build`, `clippy`, `test` and `cargo codspeed build` cover both.
+default-members = [".", "pivco-bench"]
