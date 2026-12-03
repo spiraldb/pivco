@@ -520,6 +520,8 @@ unsafe fn emit16<Out, F: Fn(u64) -> Out>(
 ///
 /// `dst.len() == syms.len()`, and every symbol has at most [`BYTE_MAX_EBITS`] raw bits (other
 /// symbols give wrong values). Raw loads are masked to `raw`.
+// Kept out of line: inlined into a caller's decode loop it runs short of registers and spills.
+#[inline(never)]
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2")]
 pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
     syms: &[u8],
