@@ -73,8 +73,13 @@ assert_eq!(eq_space_mask.len(), input.len().div_ceil(8));
 
 ## Wire format
 
+> [!WARNING]
+> The wire format is not stable yet, and it will likely change. Until `pivco` 1.0, any release
+> may change the bytes it writes, and a new release may be unable to read data that an older
+> release wrote. Store only data that you can encode again from its source.
+
 [FORMAT.md](FORMAT.md) defines every byte that the crate writes, and the rules for extending the
-format without breaking old data. [EXAMPLES.md](EXAMPLES.md) walks through the encoding of small
+format without breaking old data that will apply once it is stable. [EXAMPLES.md](EXAMPLES.md) walks through the encoding of small
 inputs step by step.
 
 ## CPU support

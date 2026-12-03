@@ -36,6 +36,9 @@ harness = false
 [profile.bench]
 codegen-units = 1
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints.rust]
 warnings = "deny"
 unsafe_op_in_unsafe_fn = "deny"
