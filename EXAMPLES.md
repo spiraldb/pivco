@@ -24,8 +24,22 @@ Conventions:
 
 ## Part 1: Byte encoding
 
-The running example is the four bytes `abac`. `compress_bytes(b"abac", ByteOptions::ph())` writes
-38 bytes, and every section below explains one piece of them.
+Byte encoding compresses a byte string into one self-contained blob. Every byte value is a
+symbol, so a byte string needs no transformation before it goes into the tree. The encoder:
+
+1. counts how often each byte occurs and builds a Huffman tree over the bytes that occur
+   ([Tree](#tree));
+2. cuts the input into blocks and writes each block as one bitmap per tree node
+   ([Block payload](#block-payload));
+3. stores each bitmap in whichever form suits it: raw, constant, a position list or rANS
+   ([Bitmaps](#bitmaps));
+4. puts a header, the tree, a block offset table and the payloads into one blob
+   ([Byte container](#byte-container)).
+
+The running example is the four bytes `abac`: one repeated byte and a tree with two internal
+nodes. `compress_bytes(b"abac", ByteOptions::ph())` writes 38 bytes, and each section explains one
+piece of them. A few sections need a different input to show their pattern, and each uses the
+shortest one that does.
 
 ### The idea
 
@@ -271,10 +285,18 @@ See [Byte container](FORMAT.md#byte-container) in the spec.
 
 ## Part 2: Integer encoding
 
-The integer codec uses the same tree, block payload and bitmaps as Part 1. Two things change.
-Integers can be far larger than a tree can have leaves, so each value is first split into a small
-symbol and some raw low bits. And the codec has no container of its own: it hands its buffers to a
-host format such as Vortex.
+Integer encoding compresses a column of `u64` values for a host format such as Vortex. It reuses
+everything in Part 1: the same tree, block payloads and bitmaps. Two things change:
+
+1. **Values become symbols.** A `u64` column can hold far more distinct values than a tree can
+   have leaves, so each value is split into a small symbol, which goes through the tree, and
+   extra low bits, which are stored verbatim ([Values to symbols](#values-to-symbols)).
+2. **The host is the container.** The codec writes three buffers and a few small fields, and the
+   host stores them where it likes
+   ([Integer codec buffers with raw bits](#integer-codec-buffers-with-raw-bits)).
+
+The examples reuse the shape of `abac`, so only the new parts need explaining. Integer blocks
+hold at least 1,024 values, so the multi-block example is the one place with a longer input.
 
 ### Values to symbols
 
