@@ -42,6 +42,7 @@ use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoTree;
 use crate::tree::PivcoTreeMode;
 use crate::tree::histogram;
+use crate::wire::ContainerHeader;
 
 /// Default per-block byte count, matching `PIVCO_BLOCK_SIZE` in `pivco-huffman`:
 /// `16,384` on Apple Silicon (`macos` + `aarch64`) and `32,768` on other targets.
@@ -61,13 +62,6 @@ const MAX_BYTE_BM_BYTES: usize = MAX_BYTE_BLOCK_SIZE / 8;
 
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
-
-/// Binary container magic bytes for [`EncodedBytes::to_bytes`].
-const WIRE_MAGIC: [u8; 4] = *b"PVCO";
-/// Binary container format version.
-const WIRE_VERSION: u8 = 1;
-/// Fixed header size: magic (4) + version (1) + features (1) + `block_size` (2) + `total_len` (8) + `tree_len` (2).
-const WIRE_HEADER_BYTES: usize = 18;
 
 /// Configuration for the 256-symbol PIVCO-Huffman byte codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -694,17 +688,17 @@ impl EncodedBytes {
         let block_size_u16 = u16::try_from(self.block_size)
             .map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?;
         let offsets_bytes = self.block_offsets.len() * 4;
+        let header = ContainerHeader {
+            // This container uses no format features yet.
+            features: FormatFeatures::NONE,
+            block_size: block_size_u16,
+            len: self.len as u64,
+            tree_len,
+        };
         let mut out = Vec::with_capacity(
-            WIRE_HEADER_BYTES + tree_bytes.len() + offsets_bytes + self.payload.len(),
+            ContainerHeader::BYTES + tree_bytes.len() + offsets_bytes + self.payload.len(),
         );
-
-        out.extend_from_slice(&WIRE_MAGIC);
-        out.push(WIRE_VERSION);
-        // The flags byte holds the low 8 `FormatFeatures` bits; this container uses none yet.
-        out.push(FormatFeatures::NONE.bits() as u8);
-        out.extend_from_slice(&block_size_u16.to_le_bytes());
-        out.extend_from_slice(&(self.len as u64).to_le_bytes());
-        out.extend_from_slice(&tree_len.to_le_bytes());
+        out.extend_from_slice(&header.to_bytes()?);
         out.extend_from_slice(&tree_bytes);
         for &off in &self.block_offsets {
             out.extend_from_slice(&off.to_le_bytes());
@@ -715,36 +709,17 @@ impl EncodedBytes {
 
     /// Deserializes and validates an [`EncodedBytes`] produced by [`Self::to_bytes`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        pivco_ensure!(
-            bytes.len() >= WIRE_HEADER_BYTES,
-            "Truncated Pivco byte container header"
-        );
-        pivco_ensure_eq!(
-            &bytes[0..4],
-            &WIRE_MAGIC,
-            "Invalid Pivco byte container magic"
-        );
-        pivco_ensure_eq!(
-            bytes[4],
-            WIRE_VERSION,
-            "Unsupported Pivco byte container version {}",
-            bytes[4]
-        );
-        FormatFeatures::from_bits(u64::from(bytes[5]))?;
-
-        let block_size = usize::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+        let header = ContainerHeader::parse(bytes)?;
+        let block_size = usize::from(header.block_size);
         pivco_ensure!(
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_size),
             "Invalid Pivco byte block_size {block_size}"
         );
-        let len_u64 = u64::from_le_bytes([
-            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-        ]);
-        let len = usize::try_from(len_u64)
-            .map_err(|_| pivco_err!("Pivco byte length {len_u64} exceeds usize"))?;
-        let tree_len = usize::from(u16::from_le_bytes([bytes[16], bytes[17]]));
+        let len = usize::try_from(header.len)
+            .map_err(|_| pivco_err!("Pivco byte length {} exceeds usize", header.len))?;
+        let tree_len = usize::from(header.tree_len);
 
-        let tree_start = WIRE_HEADER_BYTES;
+        let tree_start = ContainerHeader::BYTES;
         let tree_end = tree_start
             .checked_add(tree_len)
             .ok_or_else(|| pivco_err!("Pivco tree length overflow"))?;

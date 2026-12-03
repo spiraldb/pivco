@@ -27,24 +27,11 @@ use num_traits::float::FloatCore;
 use once_cell::race::OnceBox;
 
 use crate::error::Result;
-use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 
 use crate::simd::popcount_bits;
-
-/// Marker values for serialized node bitmaps.
-pub(crate) const BM_MARKER_RAW: u8 = 0;
-pub(crate) const BM_MARKER_ALL_ZERO: u8 = 1;
-pub(crate) const BM_MARKER_ALL_ONE: u8 = 2;
-pub(crate) const BM_MARKER_SPARSE_ONE: u8 = 3;
-pub(crate) const BM_MARKER_SPARSE_ZERO: u8 = 4;
-/// `0x80 | (xor_flip << 6) | (variant << 4) | table_id` (`table_id in 0..16`).
-pub(crate) const BM_MARKER_RANS_BIT: u8 = 0x80;
-/// rANS variant field of a rANS marker byte. Variant `0` is the only one defined: 32 interleaved
-/// lanes with `u32` states and the 16 static tables. The other values are reserved for other
-/// lane counts or table sets and are rejected.
-const BM_MARKER_RANS_VARIANT_MASK: u8 = 0x30;
+use crate::wire::BitmapMarker;
 
 /// Canonical 32-lane interleaved byte-rANS width (`1` CUDA warp).
 pub(crate) const BM_LANES: usize = 32;
@@ -365,16 +352,16 @@ pub(crate) fn write_node_bitmap(
 ) {
     let nbytes = len.div_ceil(8);
     if k_right == 0 {
-        dst.push(BM_MARKER_ALL_ZERO);
+        dst.push(BitmapMarker::AllZero.to_byte());
         return;
     }
     if k_right == len {
-        dst.push(BM_MARKER_ALL_ONE);
+        dst.push(BitmapMarker::AllOne.to_byte());
         return;
     }
 
     if !pha_enabled || nbytes < BM_PHA_MIN_BYTES {
-        dst.push(BM_MARKER_RAW);
+        dst.push(BitmapMarker::Raw.to_byte());
         dst.extend_from_slice(&bm[..nbytes]);
         return;
     }
@@ -393,11 +380,12 @@ pub(crate) fn write_node_bitmap(
     let sparse_pad = (marker_pos + 1) & 1;
     let sparse_after_marker = sparse_pad + 2 + n_minor * 2;
     if sparse_mode_eligible(len, n_minor, sparse_after_marker, nbytes) {
-        dst.push(if xor_flip {
-            BM_MARKER_SPARSE_ZERO
+        let marker = if xor_flip {
+            BitmapMarker::SparseZeros
         } else {
-            BM_MARKER_SPARSE_ONE
-        });
+            BitmapMarker::SparseOnes
+        };
+        dst.push(marker.to_byte());
         if sparse_pad > 0 {
             dst.push(0);
         }
@@ -420,8 +408,11 @@ pub(crate) fn write_node_bitmap(
         let rans_pad = coded_len_pos - (marker_pos + 1);
         let total_after_marker = rans_pad + 2 + coded_len;
         if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
-            let marker = BM_MARKER_RANS_BIT | (u8::from(xor_flip) << 6) | (table_idx as u8);
-            dst.push(marker);
+            let marker = BitmapMarker::Rans {
+                flip: xor_flip,
+                table: table_idx as u8,
+            };
+            dst.push(marker.to_byte());
             if rans_pad > 0 {
                 dst.extend_from_slice(&[0u8; 3][..rans_pad]);
             }
@@ -441,7 +432,7 @@ pub(crate) fn write_node_bitmap(
         }
     }
 
-    dst.push(BM_MARKER_RAW);
+    dst.push(BitmapMarker::Raw.to_byte());
     dst.extend_from_slice(&bm[..nbytes]);
 }
 
@@ -691,19 +682,15 @@ fn parse_sparse<'a>(wire: &'a [u8], cursor: &mut usize, len: usize) -> Result<&'
 }
 
 fn decode_rans_marker_into<'s>(
-    marker: u8,
+    xor_flip: bool,
+    table: u8,
     wire: &[u8],
     cursor: &mut usize,
     len: usize,
     nbytes: usize,
     scratch: &'s mut [MaybeUninit<u8>],
 ) -> Result<&'s [u8]> {
-    pivco_ensure!(
-        (marker & BM_MARKER_RANS_VARIANT_MASK) == 0,
-        "Unsupported PIVCO byte-rANS variant in marker {marker:#x}"
-    );
-    let xor_flip = ((marker >> 6) & 1) != 0;
-    let table_idx = usize::from(marker & 0x0F);
+    let table_idx = usize::from(table);
     let marker_pos = *cursor - 1;
     let states_pos = (marker_pos + 6) & !3;
     let coded_len_pos = states_pos - 2;
@@ -765,10 +752,10 @@ impl<'a> NodeBitmap<'a> {
         *cursor += 1;
         let nbytes = len.div_ceil(8);
 
-        match marker {
-            BM_MARKER_ALL_ZERO => Ok(Self::AllZero),
-            BM_MARKER_ALL_ONE => Ok(Self::AllOne),
-            BM_MARKER_RAW => {
+        match BitmapMarker::from_byte(marker)? {
+            BitmapMarker::AllZero => Ok(Self::AllZero),
+            BitmapMarker::AllOne => Ok(Self::AllOne),
+            BitmapMarker::Raw => {
                 pivco_ensure!(
                     *cursor + nbytes <= wire.len(),
                     "Truncated PIVCO raw bitmap ({nbytes} bytes)"
@@ -777,23 +764,22 @@ impl<'a> NodeBitmap<'a> {
                 *cursor += nbytes;
                 Ok(Self::Raw(slice))
             }
-            BM_MARKER_SPARSE_ONE | BM_MARKER_SPARSE_ZERO => {
+            sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
                 let idx_bytes = parse_sparse(wire, cursor, len)?;
                 Ok(Self::Sparse {
                     idx_bytes,
-                    invert: marker == BM_MARKER_SPARSE_ZERO,
+                    invert: sparse == BitmapMarker::SparseZeros,
                 })
             }
-            code if (code & BM_MARKER_RANS_BIT) != 0 => {
+            BitmapMarker::Rans { flip, table } => {
                 pivco_ensure!(
                     scratch.len() >= nbytes,
                     "PIVCO bitmap scratch too small ({} < {nbytes})",
                     scratch.len()
                 );
-                decode_rans_marker_into(code, wire, cursor, len, nbytes, scratch)?;
+                decode_rans_marker_into(flip, table, wire, cursor, len, nbytes, scratch)?;
                 Ok(Self::Scratch)
             }
-            other => pivco_bail!("Unknown PIVCO bitmap marker {other:#x}"),
         }
     }
 
