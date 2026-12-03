@@ -7,6 +7,18 @@
 //! These are the values `FORMAT.md` reserves for later extensions, so each parser rejects every
 //! value it does not list instead of guessing. The enums are `#[non_exhaustive]` because later
 //! versions add variants.
+//!
+//! A tree opcode starts each node of a serialized tree. A bitmap marker starts the bitmap of each
+//! internal node in a block payload:
+//!
+//! ```text
+//!  internal node with n > 0 values in a block payload
+//!  ┌───────────────┬──────────────────────────┬───────────────┬────────────────┐
+//!  │ bitmap        │ left_len: u16            │ left subtree  │ right subtree  │
+//!  │ (marker byte, │ only if the left child   │ payload       │ payload        │
+//!  │ then n bits)  │ is not a leaf            │ (n_left vals) │ (n_right vals) │
+//!  └───────────────┴──────────────────────────┴───────────────┴────────────────┘
+//! ```
 
 use crate::Result;
 use crate::error::pivco_bail;
@@ -17,6 +29,37 @@ use crate::inspect::Field;
 use crate::inspect::Trace;
 
 /// Opcode byte that starts each node of a serialized tree.
+///
+/// A tree serializes in pre-order:
+///
+/// | Opcode | Node | Followed by |
+/// | --- | --- | --- |
+/// | `0x00` | Leaf | Its symbol (1 byte) |
+/// | `0x01` | Internal node | Left child, then right child |
+/// | `0x02..=0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order |
+/// | `0x09..=0xFF` | Reserved | — |
+///
+/// A valid tree is at most `11` levels deep, counting the root as depth `0` and a flat subtree of
+/// depth `d` as `d` levels. Each symbol appears at most once, and the root consumes every byte of
+/// the tree. A stream with at most one distinct symbol uses a single leaf.
+///
+/// # Examples
+///
+/// The tree that routes `a` left and `b` and `c` right, with `b` left of `c`, serializes as
+/// `01 00 61 01 00 62 00 63`:
+///
+/// ```
+/// use pivco::TreeOpcode;
+///
+/// let tree = [0x01, 0x00, b'a', 0x01, 0x00, b'b', 0x00, b'c'];
+/// assert_eq!(TreeOpcode::from_byte(tree[0])?, TreeOpcode::Internal);
+/// assert_eq!(TreeOpcode::from_byte(tree[1])?, TreeOpcode::Leaf);
+///
+/// // A flat subtree of depth 2 holds 4 symbols, each reached by a 2-bit code.
+/// assert_eq!(TreeOpcode::from_byte(0x02)?, TreeOpcode::Flat { depth: 2 });
+/// assert!(TreeOpcode::from_byte(0x09).is_err());
+/// # Ok::<(), pivco::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TreeOpcode {
@@ -67,6 +110,49 @@ impl TreeOpcode {
 }
 
 /// Marker byte that starts each node bitmap in a block payload.
+///
+/// A bitmap has one bit per value that reaches its node: `0` sends the value to the left child
+/// and `1` to the right child. The writer picks the cheapest encoding for each bitmap, and
+/// readers accept any valid one. Alignment is measured from the start of the block payload, and
+/// a marker at block offset `m` is followed by:
+///
+/// | Marker | Encoding | Followed by |
+/// | --- | --- | --- |
+/// | `0x00` | [`Raw`](Self::Raw) | `ceil(n / 8)` bytes, LSB-first |
+/// | `0x01` | [`AllZero`](Self::AllZero) | Nothing |
+/// | `0x02` | [`AllOne`](Self::AllOne) | Nothing |
+/// | `0x03` | [`SparseOnes`](Self::SparseOnes) | Zero pad to 2-byte alignment, `count: u16`, then `count` ascending `u16` positions of the one bits |
+/// | `0x04` | [`SparseZeros`](Self::SparseZeros) | As `0x03`, listing the zero bits |
+/// | `0x05..=0x7F` | Reserved | — |
+/// | `0x80..=0xFF` | [`Rans`](Self::Rans) | Zero pad, `coded_len: u16`, 32 `u32` lane states at a 4-byte boundary, then `u16` renormalization words |
+///
+/// A rANS marker packs its parameters into the byte:
+///
+/// ```text
+///   bit   7     6      5   4      3   2   1   0
+///       ┌───┬──────┬──────────┬────────────────┐
+///       │ 1 │ flip │ variant  │     table      │
+///       └───┴──────┴──────────┴────────────────┘
+/// ```
+///
+/// `table` selects a static table whose minority bit has probability `(table + 1) / 64`, and
+/// `flip` inverts the bits before coding so that the minority bit can be either value. Variants
+/// `1..=3` are reserved.
+///
+/// # Examples
+///
+/// ```
+/// use pivco::BitmapMarker;
+///
+/// // 0xC7 = 0x80 | flip << 6 | table 7: mostly-one bits, coded with table 7.
+/// assert_eq!(
+///     BitmapMarker::from_byte(0xC7)?,
+///     BitmapMarker::Rans { flip: true, table: 7 },
+/// );
+/// // Variant 1 (bit 4) is reserved.
+/// assert!(BitmapMarker::from_byte(0x90).is_err());
+/// # Ok::<(), pivco::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BitmapMarker {
@@ -146,6 +232,38 @@ impl BitmapMarker {
 }
 
 /// Fixed 18-byte header of the self-contained byte container.
+///
+/// | Offset | Size | Field |
+/// | --- | --- | --- |
+/// | `0` | `4` | Magic [`MAGIC`](Self::MAGIC), `PVCO` |
+/// | `4` | `1` | Version [`VERSION`](Self::VERSION) |
+/// | `5` | `1` | [`features`](Self::features), bits `0..=7` |
+/// | `6` | `2` | [`block_size`](Self::block_size) |
+/// | `8` | `8` | [`len`](Self::len) |
+/// | `16` | `2` | [`tree_len`](Self::tree_len) |
+///
+/// The serialized tree follows the header. With
+/// [`SEGMENT_TREES`](FormatFeatures::SEGMENT_TREES) set, the extra trees and a tree index per block
+/// follow it. When `len > 0`, the container ends with `B + 1` `u32` block offsets, where
+/// `B = ceil(len / block_size)`, and the `B` block payloads back to back.
+///
+/// # Examples
+///
+/// ```
+/// use pivco::ContainerHeader;
+/// use pivco::FormatFeatures;
+///
+/// let header = ContainerHeader {
+///     features: FormatFeatures::NONE,
+///     block_size: 32_768,
+///     len: 5,
+///     tree_len: 2,
+/// };
+/// let bytes = header.to_bytes()?;
+/// assert_eq!(&bytes[..6], b"PVCO\x01\x00");
+/// assert_eq!(ContainerHeader::parse(&bytes)?, header);
+/// # Ok::<(), pivco::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ContainerHeader {
     /// Features the container uses. Only the low 8 bits fit in the header.
