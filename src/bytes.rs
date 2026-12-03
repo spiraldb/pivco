@@ -45,6 +45,7 @@ use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoTree;
 use crate::tree::PivcoTreeMode;
+use crate::tree::accumulate_histogram;
 use crate::tree::histogram;
 use crate::tree::huffman_code_lens;
 use crate::wire::ContainerHeader;
@@ -1050,23 +1051,33 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
         };
     }
 
-    let seg_counts: Vec<[u64; MAX_SYMBOLS]> = input.chunks(seg_len).map(histogram).collect();
-    let mut total = [0u64; MAX_SYMBOLS];
-    for counts in &seg_counts {
-        for (t, &c) in total.iter_mut().zip(counts) {
-            *t += c;
-        }
-    }
+    let total = histogram(input);
     let mut trees = vec![build(&total)];
+    let first_tree_bits = 8 * trees[0].to_bytes().len() as u64;
+    // A segment codes at most `MAX_TREE_DEPTH` bits per byte, so when even that does not pay for
+    // a tree, no segment can switch and the per-segment pass below would only cost time: about
+    // as much as encoding, for small blocks.
+    if u64::from(MAX_TREE_DEPTH) * seg_len as u64 <= first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS {
+        return TreePlan {
+            trees,
+            block_trees: Vec::new(),
+        };
+    }
     let mut lens = vec![trees[0].code_lens()];
     // A segment's own tree is assumed to miss its entropy by as much per byte as the first tree
     // misses the whole input's, and to take as many bytes to store: building one only pays when
     // the tree in force misses by more than that.
     let first_excess = coded_bits(&total, &lens[0]).saturating_sub(entropy_bits(&total));
-    let first_tree_bits = 8 * trees[0].to_bytes().len() as u64;
-    let mut seg_tree = Vec::with_capacity(seg_counts.len());
+    let num_segments = input.len().div_ceil(seg_len);
+    let mut seg_tree = Vec::with_capacity(num_segments);
     let mut current = 0usize;
-    for counts in &seg_counts {
+    // One histogram, refilled per segment, rather than one per segment: those cost 2 KiB each,
+    // eight times the input at 256-byte segments.
+    let mut seg_counts = [0u64; MAX_SYMBOLS];
+    for segment in input.chunks(seg_len) {
+        seg_counts.fill(0);
+        accumulate_histogram(segment, &mut seg_counts);
+        let counts = &seg_counts;
         // Stay with the tree in force or go back to the first one, whichever is cheaper.
         let mut best = current;
         let mut best_bits = coded_bits(counts, &lens[current]);
