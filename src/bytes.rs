@@ -28,6 +28,7 @@ use num_traits::float::FloatCore;
 
 use crate::codec::DecodeWorkspace;
 use crate::codec::MAX_BM_BYTES;
+use crate::codec::MAX_STACK_DEPTH;
 use crate::codec::RankPredicate;
 use crate::codec::decode_symbol_at_block;
 use crate::codec::encode_block_ranks;
@@ -44,6 +45,7 @@ use crate::simd::map_bytes_lut;
 use crate::simd::pack_64_bytes01;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
+use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 use crate::tree::PivcoTreeMode;
 use crate::tree::histogram;
@@ -212,6 +214,17 @@ impl Default for ByteEncoder {
 }
 
 impl ByteEncoder {
+    /// Creates an empty [`ByteEncoder`] that lazily allocates only the scratch needed by each tree.
+    const fn empty() -> Self {
+        Self {
+            ranks_root: Vec::new(),
+            part_arena: Vec::new(),
+            bm_scratch: Vec::new(),
+            hdr_buf: Vec::new(),
+            body_buf: Vec::new(),
+        }
+    }
+
     /// Creates a new [`ByteEncoder`] sized for [`DEFAULT_BYTE_BLOCK_SIZE`].
     #[must_use]
     pub fn new() -> Self {
@@ -233,19 +246,23 @@ impl ByteEncoder {
         }
     }
 
-    /// Grows the scratch buffers for blocks of `max_block_len` bytes under `tree`.
-    fn ensure_capacity(&mut self, max_block_len: usize, tree: &PivcoTree) {
-        let stride = max_block_len + PARTITION_SLACK;
+    /// Grows the scratch buffers for blocks of `block_len` bytes under a tree with
+    /// `internal_levels` levels of internal nodes, each of which partitions into two strides.
+    #[inline]
+    fn ensure_capacity(&mut self, block_len: usize, internal_levels: usize) {
+        let stride = block_len + PARTITION_SLACK;
         if self.ranks_root.len() < stride {
             self.ranks_root.resize(stride, 0);
         }
-        let needed_arena = 2 * (usize::from(tree.max_internal_depth) + 2) * stride;
-        if self.part_arena.len() < needed_arena {
-            self.part_arena.resize(needed_arena, 0);
-        }
-        let needed_bm = max_block_len.div_ceil(8);
-        if self.bm_scratch.len() < needed_bm {
-            self.bm_scratch.resize(needed_bm, 0);
+        if internal_levels > 0 {
+            let needed_arena = 2 * internal_levels.min(MAX_STACK_DEPTH) * stride;
+            if self.part_arena.len() < needed_arena {
+                self.part_arena.resize(needed_arena, 0);
+            }
+            let needed_bm = block_len.div_ceil(8);
+            if self.bm_scratch.len() < needed_bm {
+                self.bm_scratch.resize(needed_bm, 0);
+            }
         }
     }
 
@@ -277,8 +294,8 @@ impl ByteEncoder {
     /// Compresses `input` into a [`compress_bytes`] container appended to `out`, reusing this
     /// encoder's scratch buffers.
     ///
-    /// The container is written in place: no intermediate payload buffer is built or copied.
-    /// On error, `out` is truncated back to its original length.
+    /// The container is written in place: no intermediate payload, tree, or offset buffer is
+    /// built or copied. On error, `out` is truncated back to its original length.
     pub fn compress_into(
         &mut self,
         input: &[u8],
@@ -308,43 +325,47 @@ impl ByteEncoder {
         }
         let plan = plan_trees(input, opts, block_size, max_depth)?;
         let num_blocks = len.div_ceil(block_size);
-        let trees_section = plan.section_bytes()?;
-        let first_tree = plan.trees[0].to_bytes();
-        let header = ContainerHeader {
-            features: plan.features(),
-            block_size: u16::try_from(block_size)
-                .map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?,
-            len: len as u64,
-            tree_len: u16::try_from(first_tree.len())
-                .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?,
-        };
         let num_offsets = num_blocks + 1;
+        let block_size_u16 = u16::try_from(block_size)
+            .map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?;
         out.reserve(
             ContainerHeader::BYTES
-                + first_tree.len()
-                + trees_section.len()
+                + 512 * plan.trees.len()
+                + 2 * plan.block_trees.len()
                 + 4 * num_offsets
                 + payload_capacity(len, block_size),
         );
-        out.extend_from_slice(&header.to_bytes()?);
-        out.extend_from_slice(&first_tree);
-        out.extend_from_slice(&trees_section);
+        let header_start = out.len();
+        out.resize(header_start + ContainerHeader::BYTES, 0);
+        let tree_start = out.len();
+        plan.trees[0].write_to(out);
+        let tree_len = u16::try_from(out.len() - tree_start)
+            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+        plan.write_section_to(out)?;
+        let header = ContainerHeader {
+            features: plan.features(),
+            block_size: block_size_u16,
+            len: len as u64,
+            tree_len,
+        };
+        out[header_start..header_start + ContainerHeader::BYTES]
+            .copy_from_slice(&header.to_bytes()?);
+
         let offsets_start = out.len();
         out.resize(offsets_start + 4 * num_offsets, 0);
-        let mut offsets = Vec::with_capacity(num_offsets);
-        self.encode_payload(
-            |b| plan.tree_of(b),
-            input,
-            block_size,
-            out,
-            |off| {
-                offsets.push(off);
-            },
-        )?;
-        for (i, off) in offsets.iter().enumerate() {
-            let p = offsets_start + 4 * i;
+        let payload_base = out.len();
+        for (block_idx, chunk) in input.chunks(block_size).enumerate() {
+            let off = u32::try_from(out.len() - payload_base)
+                .map_err(|_| pivco_err!("Pivco byte payload exceeds 4 GiB u32 offset limit"))?;
+            let p = offsets_start + 4 * block_idx;
             out[p..p + 4].copy_from_slice(&off.to_le_bytes());
+            self.encode_block(plan.tree_of(block_idx), chunk, out)?;
+            debug_assert_eq!((out.len() - payload_base) & 3, 0);
         }
+        let end_off = u32::try_from(out.len() - payload_base)
+            .map_err(|_| pivco_err!("Pivco byte payload exceeds 4 GiB u32 offset limit"))?;
+        let end_p = offsets_start + 4 * num_blocks;
+        out[end_p..end_p + 4].copy_from_slice(&end_off.to_le_bytes());
         Ok(())
     }
 
@@ -364,16 +385,45 @@ impl ByteEncoder {
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&n),
             "Pivco byte block length {n} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
-        self.ensure_capacity(n, tree);
 
-        let lut = rank_lut(tree);
-        let missing = map_bytes_lut(symbols, &lut, &mut self.ranks_root[..n]);
-        // `0xFF` is a real rank when all 256 symbols are present in `tree`.
-        if missing && tree.rank_to_sym().len() < MAX_SYMBOLS {
+        // Fast-path root `Flat(8)` (`256` symbols, `1` byte per code, 4-byte zero-padded) and
+        // `SingleLeaf` (`0` payload bytes):
+        // - Identity order (`sym_to_rank[i] == i`): payload is `symbols` verbatim + 0..3 zero pad bytes.
+        // - Permuted order (`base_rank == 0`): map `symbols` straight into `out` + 0..3 zero pad bytes.
+        if tree.is_identity_flat8 {
+            out.extend_from_slice(symbols);
+            let pad = (4 - (n & 3)) & 3;
+            out.resize(out.len() + pad, 0);
+            return Ok(());
+        }
+        match tree.nodes[0] {
+            PivcoNode::Flat {
+                depth: 8,
+                base_rank: 0,
+            } => {
+                let start = out.len();
+                let pad = (4 - (n & 3)) & 3;
+                out.resize(start + n + pad, 0);
+                let _ = map_bytes_lut(symbols, &tree.sym_to_rank, &mut out[start..start + n]);
+                return Ok(());
+            }
+            PivcoNode::SingleLeaf { sym } => {
+                if let Some(bad) = symbols.iter().copied().find(|&b| b != sym) {
+                    return Err(pivco_err!("Byte {bad:#04x} is not present in PivcoTree"));
+                }
+                return Ok(());
+            }
+            PivcoNode::Flat { .. } | PivcoNode::Internal { .. } => {}
+        }
+
+        self.ensure_capacity(n, usize::from(tree.max_internal_depth));
+
+        let missing = map_bytes_lut(symbols, &tree.sym_to_rank, &mut self.ranks_root[..n]);
+        if missing && !tree.has_all_256 {
             let sym = symbols
                 .iter()
                 .copied()
-                .find(|&b| tree.rank_of(b).is_none())
+                .find(|&b| tree.sym_to_rank[usize::from(b)] == 0xFF)
                 .unwrap_or_default();
             return Err(pivco_err!("Byte {sym:#04x} is not present in PivcoTree"));
         }
@@ -388,15 +438,6 @@ impl ByteEncoder {
             out,
         )
     }
-}
-
-/// Builds the byte-to-rank table for `tree`, with `0xFF` for bytes the tree lacks.
-fn rank_lut(tree: &PivcoTree) -> [u8; MAX_SYMBOLS] {
-    let mut lut = [0xFFu8; MAX_SYMBOLS];
-    for (rank, &sym) in tree.rank_to_sym().iter().enumerate() {
-        lut[usize::from(sym)] = rank as u8;
-    }
-    lut
 }
 
 /// Reusable single-threaded bottom-up block decoder for 256-symbol byte streams (analogous to
@@ -455,7 +496,6 @@ impl ByteDecoder {
             out.len(),
             view.len
         );
-        let out = &mut out[..view.len];
         if view.num_blocks() == 0 {
             let (lo, hi) = self.tree_spans[0];
             self.tree.parse_into(&encoded[lo..hi], MAX_SYMBOLS)?;
@@ -473,6 +513,7 @@ impl ByteDecoder {
                 &self.tree,
                 b,
                 view.block_size,
+                view.len,
                 view.block_wire(b),
                 out,
             )?;
@@ -480,7 +521,8 @@ impl ByteDecoder {
         Ok(view.len)
     }
 
-    /// Decodes a single encoded block of `block_len` bytes into `out[..block_len]`.
+    /// Decodes a single encoded block of `block_len` bytes directly into `out[..block_len]`
+    /// without copying `ws.root_syms -> out`.
     pub fn decode_block(
         &mut self,
         tree: &PivcoTree,
@@ -497,9 +539,12 @@ impl ByteDecoder {
         if block_len == 0 {
             return Ok(());
         }
-        let decoded = self.decode_block_slice(tree, wire, block_len)?;
-        out.copy_from_slice(decoded);
-        Ok(())
+        pivco_ensure!(
+            block_len <= MAX_BYTE_BLOCK_SIZE,
+            "Pivco byte block length {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
+        );
+        self.ws
+            .decode_block_symbols_exact(tree, block_len, wire, out)
     }
 
     /// Decodes a single encoded block of `block_len` bytes and returns a borrowed slice into the
@@ -771,7 +816,7 @@ impl EncodedBytes {
         let num_blocks = len.div_ceil(block_size);
         let mut block_offsets = Vec::with_capacity(num_blocks + 1);
         let mut payload = Vec::with_capacity(payload_capacity(len, block_size));
-        let mut encoder = ByteEncoder::with_capacity(block_size.min(len));
+        let mut encoder = ByteEncoder::empty();
         encoder.encode_payload(
             |b| plan.tree_of(b),
             input,
@@ -903,6 +948,7 @@ impl EncodedBytes {
                 self.block_tree(b),
                 b,
                 self.block_size,
+                self.len,
                 self.block_slice(b),
                 out,
             )?;
@@ -1071,29 +1117,29 @@ impl EncodedBytes {
             trees: &self.trees,
             block_trees: &self.block_trees,
         };
-        let tree_bytes = self.tree().to_bytes();
-        let section = plan.section_bytes()?;
-        let tree_len = u16::try_from(tree_bytes.len())
-            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
         let block_size_u16 = u16::try_from(self.block_size)
             .map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?;
         let offsets_bytes = self.block_offsets.len() * 4;
+        let mut out = Vec::with_capacity(
+            ContainerHeader::BYTES
+                + 512 * self.trees.len()
+                + 2 * self.block_trees.len()
+                + offsets_bytes
+                + self.payload.len(),
+        );
+        out.resize(ContainerHeader::BYTES, 0);
+        let tree_start = out.len();
+        self.tree().write_to(&mut out);
+        let tree_len = u16::try_from(out.len() - tree_start)
+            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+        plan.write_section_to(&mut out)?;
         let header = ContainerHeader {
             features: plan.features(),
             block_size: block_size_u16,
             len: self.len as u64,
             tree_len,
         };
-        let mut out = Vec::with_capacity(
-            ContainerHeader::BYTES
-                + tree_bytes.len()
-                + section.len()
-                + offsets_bytes
-                + self.payload.len(),
-        );
-        out.extend_from_slice(&header.to_bytes()?);
-        out.extend_from_slice(&tree_bytes);
-        out.extend_from_slice(&section);
+        out[..ContainerHeader::BYTES].copy_from_slice(&header.to_bytes()?);
         for &off in &self.block_offsets {
             out.extend_from_slice(&off.to_le_bytes());
         }
@@ -1161,8 +1207,8 @@ impl TreePlan {
         self.as_ref().features()
     }
 
-    fn section_bytes(&self) -> Result<Vec<u8>> {
-        self.as_ref().section_bytes()
+    fn write_section_to(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.as_ref().write_section_to(out)
     }
 }
 
@@ -1181,28 +1227,29 @@ impl TreePlanRef<'_> {
         }
     }
 
-    /// The `SEGMENT_TREES` section that follows the first tree: the number of extra trees
+    /// Appends the `SEGMENT_TREES` section that follows the first tree: the number of extra trees
     /// (`u16`), each as a `u16` length and its bytes, then one `u16` tree index per block.
-    /// Empty when there is one tree.
-    fn section_bytes(self) -> Result<Vec<u8>> {
+    /// Writes nothing when there is one tree.
+    fn write_section_to(self, out: &mut Vec<u8>) -> Result<()> {
         if self.trees.len() <= 1 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let extra = u16::try_from(self.trees.len() - 1)
             .map_err(|_| pivco_err!("Pivco byte container has more than 65,536 trees"))?;
-        let mut out = Vec::new();
         out.extend_from_slice(&extra.to_le_bytes());
         for tree in &self.trees[1..] {
-            let bytes = tree.to_bytes();
-            let len = u16::try_from(bytes.len())
+            let len_pos = out.len();
+            out.extend_from_slice(&[0, 0]);
+            let tree_start = out.len();
+            tree.write_to(out);
+            let len = u16::try_from(out.len() - tree_start)
                 .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&bytes);
+            out[len_pos..len_pos + 2].copy_from_slice(&len.to_le_bytes());
         }
         for &t in self.block_trees {
             out.extend_from_slice(&t.to_le_bytes());
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -1247,7 +1294,7 @@ fn plan_trees(
     // misses the whole input's, and to take as many bytes to store: building one only pays when
     // the tree in force misses by more than that.
     let first_excess = coded_bits(&total, &lens[0]).saturating_sub(entropy_bits(&total));
-    let first_tree_bits = 8 * trees[0].to_bytes().len() as u64;
+    let first_tree_bits = 8 * trees[0].serialized_len() as u64;
     let mut seg_tree = Vec::with_capacity(seg_counts.len());
     let mut current = 0usize;
     for counts in &seg_counts {
@@ -1295,7 +1342,7 @@ fn plan_trees(
                 };
                 debug_assert_eq!(own.to_bytes(), build(counts)?.to_bytes());
                 let own_bits = own_bits
-                    .saturating_add(8 * own.to_bytes().len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS);
+                    .saturating_add(8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS);
                 if own_bits < best_bits {
                     trees.push(own);
                     lens.push(own_lens);
@@ -1556,23 +1603,25 @@ impl<'a> ContainerView<'a> {
     }
 }
 
-/// Decodes block `block_idx` of a stream whose output is `out` (`out.len()` is the stream
-/// length).
+/// Decodes block `block_idx` of a stream of length `stream_len` into `out` (`out.len() >=
+/// stream_len`).
 ///
 /// A block with at least `MERGE_OVERREAD` bytes of `out` after it decodes in place. One without
 /// that slack but with `MERGE_OVERREAD` bytes of `out` before it decodes in place shifted back by
 /// the missing slack, then moves forward over the bytes it shifted into, which are saved and put
-/// back. Only a stream's first block, if it lacks both, goes through the workspace and is copied.
+/// back. A single block (or early block) lacking both writes its root merge directly into
+/// `out[start..start + block_len]` without copying `ws.root_syms -> out`.
 fn decode_block_at(
     ws: &mut DecodeWorkspace,
     tree: &PivcoTree,
     block_idx: usize,
     block_size: usize,
+    stream_len: usize,
     wire: &[u8],
     out: &mut [u8],
 ) -> Result<()> {
     let start = block_idx * block_size;
-    let block_len = (out.len() - start).min(block_size);
+    let block_len = (stream_len - start).min(block_size);
     let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
     if shift == 0 {
         ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
@@ -1587,9 +1636,7 @@ fn decode_block_at(
         out[lo..start].copy_from_slice(&saved[..shift]);
         res
     } else {
-        let decoded = ws.decode_block_symbols(tree, block_len, wire)?;
-        out[start..start + block_len].copy_from_slice(decoded);
-        Ok(())
+        ws.decode_block_symbols_exact(tree, block_len, wire, &mut out[start..start + block_len])
     }
 }
 
@@ -1634,8 +1681,7 @@ pub fn compress_bytes(input: &[u8], opts: ByteOptions) -> Result<Vec<u8>> {
 ///
 /// Use [`ByteEncoder::compress_into`] to reuse scratch buffers across calls.
 pub fn compress_bytes_into(input: &[u8], opts: ByteOptions, out: &mut Vec<u8>) -> Result<()> {
-    let block_size = opts.resolved_block_size()?;
-    ByteEncoder::with_capacity(block_size.min(input.len())).compress_into(input, opts, out)
+    ByteEncoder::empty().compress_into(input, opts, out)
 }
 
 /// Bytes to reserve for the payload of `len` input bytes: raw bitmaps cost at most about 1.4

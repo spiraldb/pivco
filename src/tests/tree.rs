@@ -437,8 +437,7 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     use crate::JointEffort;
     use crate::MAX_CODE_LEN;
     use crate::MAX_SYMBOLS;
-
-    const BOUNDED_SYMS: usize = 150;
+    const MAX_POW2_SYMS: usize = 150;
 
     // 1. Realistic English-like ASCII prose distribution (~66 active symbols).
     let mut prose = [0u64; MAX_SYMBOLS];
@@ -524,9 +523,9 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     assert_eq!(shaped_256.flat_leaf_count(), 256);
     assert_eq!(shaped_256.internal_node_count(), 0);
 
-    // 3. Bounded-alphabet boundary test: 149 and 150 active symbols (< 150) under grouped
+    // 3. Pow2-Bin boundary test: 149 and 150 active symbols (< MAX_POW2_SYMS = 150) under grouped
     //    efforts must never emit ghost symbols >= 150.
-    for active_n in [149usize, BOUNDED_SYMS] {
+    for active_n in [149usize, MAX_POW2_SYMS] {
         let mut full = [0u64; MAX_SYMBOLS];
         for (i, slot) in full[..active_n].iter_mut().enumerate() {
             *slot = (50_000u64 / ((i as u64) + 1)).max(1);
@@ -540,9 +539,9 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
                 effort,
                 false,
                 4_096,
-                BOUNDED_SYMS,
+                MAX_POW2_SYMS,
             )?;
-            verify_kraft_and_depth(&tree, &full, BOUNDED_SYMS, MAX_CODE_LEN)?;
+            verify_kraft_and_depth(&tree, &full, MAX_POW2_SYMS, MAX_CODE_LEN)?;
         }
     }
 
@@ -606,5 +605,73 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+#[test]
+fn test_zero_alloc_pivco_tree_roundtrips_all_modes() -> Result<()> {
+    use super::with_each_simd_level;
+    use crate::JointEffort;
+
+    let mut rng = StdRng::seed_from_u64(0x72EE_0A11);
+    for n_syms in [1usize, 2, 3, 4, 16, 63, 64, 65, 128, 150, 255, 256] {
+        let mut counts = [0u64; 256];
+        for i in 0..n_syms {
+            let sym = (i * 199 + 11) & 0xFF;
+            counts[sym] = rng.random_range(1..50_000);
+        }
+        for allow_flat in [false, true] {
+            for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
+                let tree = PivcoTree::from_histogram(&counts, mode, allow_flat);
+                let wire = tree.to_bytes();
+                assert_eq!(wire.len(), tree.serialized_len());
+                let parsed = PivcoTree::from_bytes(&wire)?;
+                assert_eq!(
+                    tree, parsed,
+                    "n_syms={n_syms}, mode={mode:?}, flat={allow_flat}"
+                );
+                let mut into_tree = PivcoTree::single_symbol(0);
+                into_tree.parse_into(&wire, 256)?;
+                assert_eq!(tree, into_tree);
+
+                for sym in 0..=255u8 {
+                    if counts[usize::from(sym)] > 0 {
+                        assert!(tree.rank_of(sym).is_some());
+                    } else {
+                        assert_eq!(tree.rank_of(sym), None);
+                        assert_eq!(tree.sym_to_rank()[usize::from(sym)], 0xFF);
+                    }
+                }
+            }
+        }
+        for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+            let simd_tree = PivcoTree::from_histogram_with_effort(
+                &counts,
+                PivcoTreeMode::Huffman,
+                true,
+                effort,
+                true,
+                crate::DEFAULT_BYTE_BLOCK_SIZE,
+            );
+            let parsed = PivcoTree::from_bytes(&simd_tree.to_bytes())?;
+            assert_eq!(simd_tree, parsed, "n_syms={n_syms}, effort={effort:?}");
+            with_each_simd_level(|| {
+                let t = PivcoTree::from_histogram_with_effort(
+                    &counts,
+                    PivcoTreeMode::Huffman,
+                    true,
+                    effort,
+                    true,
+                    crate::DEFAULT_BYTE_BLOCK_SIZE,
+                );
+                assert_eq!(
+                    t.code_lens(),
+                    simd_tree.code_lens(),
+                    "n_syms={n_syms}, effort={effort:?}"
+                );
+                Ok(())
+            })?;
+        }
+    }
     Ok(())
 }

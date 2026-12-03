@@ -296,6 +296,7 @@ fn dp_take_order(
 const MAX_STACK_DP_SIGMA: usize = 80;
 const MAX_STACK_DP_W: usize = (MAX_STACK_DP_SIGMA >> 1) + 2;
 const MAX_STACK_DP_PLANE: usize = (MAX_STACK_DP_SIGMA + 1) * MAX_STACK_DP_W;
+const MIN_SIMD_DPT_STRIDE: usize = 36;
 
 /// Exact diagonal-major slot-ledger DP over `(k symbols placed, s open slots)` for
 /// `J = sum_s n_s * (L_s + lam * (L_s - b_s + kap[b_s])) + tc`.
@@ -318,8 +319,9 @@ fn solve_slot_dp(
     let nb = dp_take_order(lam, kap, bcap, &mut border)?;
 
     let w = (sigma >> 1) + 2;
+    let dpt_stride = w.max(MIN_SIMD_DPT_STRIDE);
     let plane = (sigma + 1) * w;
-    let dpt_len = 2 * (bcap + 1) * w;
+    let dpt_len = 2 * (bcap + 1) * dpt_stride;
 
     if sigma <= MAX_STACK_DP_SIGMA {
         // Leave `cost` and `arch` uninitialized up front (`~88 KiB` saved): `solve_slot_dp_inner`
@@ -339,6 +341,7 @@ fn solve_slot_dp(
             tc1,
             &border[..nb],
             w,
+            dpt_stride,
             plane,
             &mut cost[..plane],
             &mut arch[..lmax * plane],
@@ -360,6 +363,7 @@ fn solve_slot_dp(
             tc1,
             &border[..nb],
             w,
+            dpt_stride,
             plane,
             &mut cost,
             &mut arch,
@@ -381,6 +385,7 @@ fn solve_slot_dp_inner(
     tc1: f64,
     border: &[usize],
     w: usize,
+    dpt_stride: usize,
     plane: usize,
     cost: &mut [MaybeUninit<f32>],
     arch: &mut [MaybeUninit<u16>],
@@ -391,7 +396,7 @@ fn solve_slot_dp_inner(
     for p in 0..2 {
         for b in 1..=bcap {
             let cnk = 1usize << b;
-            let base = (p * (bcap + 1) + b) * w;
+            let base = (p * (bcap + 1) + b) * dpt_stride;
             for j in 0..w {
                 let k = 2 * j + p;
                 if k + cnk <= sigma {
@@ -441,13 +446,31 @@ fn solve_slot_dp_inner(
                 )
             };
             let prow = &mut arch[prow_off..=prow_off + jcap];
+            let dpt_p_off = p * (bcap + 1) * dpt_stride;
+            let dpt_p_end = dpt_p_off + (bcap + 1) * dpt_stride;
+
+            if crate::simd::dp_sweep_row_simd(
+                row,
+                prow,
+                jcap,
+                border,
+                bmax,
+                l,
+                lam,
+                kap,
+                tc1 as f32,
+                &dpt[dpt_p_off..dpt_p_end],
+                dpt_stride,
+            ) {
+                continue;
+            }
+
             prow.fill(MaybeUninit::new(0));
             // SAFETY: `prow[..=jcap]` was just initialized to `0`.
             let prow_init = unsafe {
                 core::slice::from_raw_parts_mut(prow.as_mut_ptr().cast::<u16>(), jcap + 1)
             };
 
-            let dpt_p_off = p * (bcap + 1) * w;
             for &b in border {
                 if b > bmax {
                     continue;
@@ -459,7 +482,7 @@ fn solve_slot_dp_inner(
                 let jhi = jcap - jstep;
                 let a = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
                 let tc = tc1 as f32;
-                let dpb_off = dpt_p_off + b * w;
+                let dpb_off = dpt_p_off + b * dpt_stride;
                 let bit = 1u16 << b;
 
                 // 0/1 in-place sweep: iterate `j` descending so written destinations are never
