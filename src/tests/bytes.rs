@@ -476,6 +476,14 @@ fn test_decompress_rejects_lengths_the_container_cannot_hold() -> Result<()> {
     assert!(crate::decompressed_len(&bytes).is_err());
     assert!(crate::decompress_bytes(&bytes).is_err());
 
+    // With 1-byte blocks, a length of `u64::MAX` is `u64::MAX` blocks, one more offset than
+    // `usize` counts: the offset count must not wrap to an empty table.
+    let mut wrap = bytes.clone();
+    wrap[6..8].copy_from_slice(&1u16.to_le_bytes());
+    wrap[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(crate::decompressed_len(&wrap).is_err());
+    assert!(crate::decompress_bytes(&wrap).is_err());
+
     // The same claim backed by a block offset table is accepted, at most 32,768 bytes per offset.
     let mut ok = bytes[..crate::ContainerHeader::BYTES].to_vec();
     ok[8..16].copy_from_slice(&(2 * 32_768u64 + 5).to_le_bytes());
