@@ -14,3 +14,20 @@
 )]
 
 mod format;
+mod simd;
+
+use crate::Result;
+
+/// Runs `f` with every SIMD kernel level this machine has: on `x86_64`, once with AVX-512 (when
+/// present) and once with it disabled, so the AVX2 kernels run too.
+fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
+    f()?;
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    {
+        crate::simd::set_avx512_disabled_for_tests(true);
+        let result = f();
+        crate::simd::set_avx512_disabled_for_tests(false);
+        result?;
+    }
+    Ok(())
+}
