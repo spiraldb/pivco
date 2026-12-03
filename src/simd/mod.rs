@@ -976,6 +976,50 @@ pub(crate) fn partition_ranks_by_pivot(
     partition_ranks_scalar(ranks, pivot_rank, bm_out, left_out, right_out)
 }
 
+/// [`partition_ranks_by_pivot`] for a node whose children may be leaves: ranks are written only
+/// to the sides marked `need_left`/`need_right`, as a leaf never reads its ranks. Where no kernel
+/// skips sides, both are written. The bitmap and return value match [`partition_ranks_by_pivot`].
+#[inline]
+pub(crate) fn partition_ranks_for_children(
+    ranks: &[u8],
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    left_out: &mut [u8],
+    right_out: &mut [u8],
+    need_left: bool,
+    need_right: bool,
+) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let len = ranks.len();
+        if len >= 64
+            && !(need_left && need_right)
+            && bm_out.len() >= len.div_ceil(8)
+            && left_out.len() >= len + PARTITION_SLACK
+            && right_out.len() >= len + PARTITION_SLACK
+            && x86::features().avx512
+        {
+            // SAFETY: Runtime CPUID verified the AVX-512 set, and both outputs hold
+            // `PARTITION_SLACK` bytes past `len`.
+            return unsafe {
+                match (need_left, need_right) {
+                    (true, _) => x86_512::partition_ranks_sides_avx512::<true, false>(
+                        ranks, pivot_rank, bm_out, left_out, right_out,
+                    ),
+                    (false, true) => x86_512::partition_ranks_sides_avx512::<false, true>(
+                        ranks, pivot_rank, bm_out, left_out, right_out,
+                    ),
+                    (false, false) => x86_512::partition_ranks_sides_avx512::<false, false>(
+                        ranks, pivot_rank, bm_out, left_out, right_out,
+                    ),
+                }
+            };
+        }
+    }
+    let _ = (need_left, need_right);
+    partition_ranks_by_pivot(ranks, pivot_rank, bm_out, left_out, right_out)
+}
+
 #[inline]
 pub(crate) fn partition_ranks_scalar(
     ranks: &[u8],

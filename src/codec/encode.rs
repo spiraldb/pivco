@@ -29,7 +29,7 @@ use crate::pow2_bin::encode_pow2_bin;
 use crate::pow2_bin::pow2_sym_and_ebits;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::pack_flat_codes;
-use crate::simd::partition_ranks_by_pivot;
+use crate::simd::partition_ranks_for_children;
 use crate::tree::ChildSpec;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
@@ -564,12 +564,14 @@ pub(crate) fn encode_subtree(
             let stride = n + PARTITION_SLACK;
             let (left_buf, rest1) = arena.split_at_mut(stride);
             let (right_buf, rest2) = rest1.split_at_mut(stride);
-            let k_right = partition_ranks_by_pivot(
+            let k_right = partition_ranks_for_children(
                 ranks,
                 *pivot_rank,
                 &mut bm_scratch[..n.div_ceil(8)],
                 left_buf,
                 right_buf,
+                matches!(left_child, ChildSpec::Node(_)),
+                matches!(right_child, ChildSpec::Node(_)),
             );
             let k_left = n - k_right;
             write_node_bitmap(

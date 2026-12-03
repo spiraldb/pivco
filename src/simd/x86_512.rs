@@ -963,9 +963,30 @@ pub(super) unsafe fn partition_ranks_avx512(
     left_out: &mut [u8],
     right_out: &mut [u8],
 ) -> usize {
+    // SAFETY: the caller's contract is this function's.
+    unsafe {
+        partition_ranks_sides_avx512::<true, true>(ranks, pivot_rank, bm_out, left_out, right_out)
+    }
+}
+
+/// [`partition_ranks_avx512`] that writes only the sides a child will read: a leaf child never
+/// reads its ranks, so its compress and store are skipped (`LEFT`/`RIGHT` false). The bitmap and
+/// return value are the same.
+///
+/// # Safety
+/// As [`partition_ranks_avx512`], for each side that is written.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
+pub(super) unsafe fn partition_ranks_sides_avx512<const LEFT: bool, const RIGHT: bool>(
+    ranks: &[u8],
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    left_out: &mut [u8],
+    right_out: &mut [u8],
+) -> usize {
     let len = ranks.len();
     debug_assert!(bm_out.len() >= len.div_ceil(8));
-    debug_assert!(left_out.len() >= len + 64 && right_out.len() >= len + 64);
+    debug_assert!(!LEFT || left_out.len() >= len + 64);
+    debug_assert!(!RIGHT || right_out.len() >= len + 64);
     let vpivot = _mm512_set1_epi8(pivot_rank as i8);
     let src = ranks.as_ptr();
     let l_dst = left_out.as_mut_ptr();
@@ -981,8 +1002,12 @@ pub(super) unsafe fn partition_ranks_avx512(
             let v = _mm512_loadu_si512(src.add(idx).cast());
             let m = _mm512_cmpge_epu8_mask(v, vpivot);
             core::ptr::write_unaligned(bm.add(idx >> 3).cast::<u64>(), m.to_le());
-            _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_maskz_compress_epi8(m, v));
-            _mm512_storeu_si512(l_dst.add(lc).cast(), _mm512_maskz_compress_epi8(!m, v));
+            if RIGHT {
+                _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_maskz_compress_epi8(m, v));
+            }
+            if LEFT {
+                _mm512_storeu_si512(l_dst.add(lc).cast(), _mm512_maskz_compress_epi8(!m, v));
+            }
             let k = m.count_ones() as usize;
             rc += k;
             lc += 64 - k;
@@ -999,11 +1024,15 @@ pub(super) unsafe fn partition_ranks_avx512(
             let m = _mm512_cmpge_epu8_mask(v, vpivot) & live;
             let bytes = m.to_le_bytes();
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), bm.add(idx >> 3), rem.div_ceil(8));
-            _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_maskz_compress_epi8(m, v));
-            _mm512_storeu_si512(
-                l_dst.add(lc).cast(),
-                _mm512_maskz_compress_epi8(!m & live, v),
-            );
+            if RIGHT {
+                _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_maskz_compress_epi8(m, v));
+            }
+            if LEFT {
+                _mm512_storeu_si512(
+                    l_dst.add(lc).cast(),
+                    _mm512_maskz_compress_epi8(!m & live, v),
+                );
+            }
             let k = m.count_ones() as usize;
             rc += k;
             lc += rem - k;
