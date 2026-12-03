@@ -138,6 +138,12 @@ impl<T: Copy, const N: usize> InlineVec<T, N> {
         }
     }
 
+    /// Empties the vector without touching the storage.
+    #[inline]
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
     /// Appends `value`. Callers keep `len < N`: trees are bounded by their unique symbols.
     #[inline]
     fn push(&mut self, value: T) {
@@ -440,6 +446,27 @@ impl PivcoTree {
     /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, rejecting
     /// any leaf symbol `>= max_syms` (e.g. `MAX_SYMS = 150` for `Pow2-Bin` trees).
     pub fn from_bytes_bounded(bytes: &[u8], max_syms: usize) -> Result<Self> {
+        let mut tree = Self::single_symbol(0);
+        tree.parse_into(bytes, max_syms)?;
+        Ok(tree)
+    }
+
+    /// Parses serialized tree metadata into `self`, reusing its storage.
+    ///
+    /// This neither allocates nor moves the tree, so a decoder can keep one `PivcoTree` and
+    /// re-parse it for every chunk. On error `self` is reset to [`PivcoTree::single_symbol`]`(0)`.
+    ///
+    /// # Errors
+    /// Returns an error if the metadata is malformed, as [`PivcoTree::from_bytes_bounded`] does.
+    pub fn parse_into(&mut self, bytes: &[u8], max_syms: usize) -> Result<()> {
+        let result = self.parse_into_inner(bytes, max_syms);
+        if result.is_err() {
+            *self = Self::single_symbol(0);
+        }
+        result
+    }
+
+    fn parse_into_inner(&mut self, bytes: &[u8], max_syms: usize) -> Result<()> {
         pivco_ensure!(!bytes.is_empty(), "Empty PivcoTree metadata");
         pivco_ensure!(
             (1..=MAX_SYMBOLS).contains(&max_syms),
@@ -447,32 +474,25 @@ impl PivcoTree {
         );
         let mut pos = 0usize;
         let mut seen = [false; MAX_SYMBOLS];
-        let mut sym_to_rank = [0u8; MAX_SYMBOLS];
-        let mut rank_to_sym = RankVec::filled(0);
-        let mut nodes = NodeVec::filled(EMPTY_NODE);
+        self.sym_to_rank = [0u8; MAX_SYMBOLS];
+        self.rank_to_sym.clear();
+        self.nodes.clear();
 
         deserialize_root(
             bytes,
             &mut pos,
             max_syms,
             &mut seen,
-            &mut sym_to_rank,
-            &mut rank_to_sym,
-            &mut nodes,
+            &mut self.sym_to_rank,
+            &mut self.rank_to_sym,
+            &mut self.nodes,
         )?;
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
-        let is_order_preserving = rank_to_sym.windows(2).all(|w| w[0] < w[1]);
-        let node_uniform_ebits = compute_node_uniform_ebits(&nodes, &rank_to_sym);
-        let max_internal_depth = compute_max_internal_depth(&nodes);
-        Ok(Self {
-            is_order_preserving,
-            nodes,
-            sym_to_rank,
-            rank_to_sym,
-            node_uniform_ebits,
-            max_internal_depth,
-        })
+        self.is_order_preserving = self.rank_to_sym.windows(2).all(|w| w[0] < w[1]);
+        fill_node_uniform_ebits(&self.nodes, &self.rank_to_sym, &mut self.node_uniform_ebits);
+        self.max_internal_depth = compute_max_internal_depth(&self.nodes);
+        Ok(())
     }
 }
 
@@ -537,6 +557,13 @@ fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
 
 fn compute_node_uniform_ebits(nodes: &[PivcoNode], rank_to_sym: &RankVec) -> EbitsVec {
     let mut uniform = EbitsVec::filled(None);
+    fill_node_uniform_ebits(nodes, rank_to_sym, &mut uniform);
+    uniform
+}
+
+/// Writes the per-node uniform `ebits` of `nodes` into `uniform`, replacing its contents.
+fn fill_node_uniform_ebits(nodes: &[PivcoNode], rank_to_sym: &RankVec, uniform: &mut EbitsVec) {
+    uniform.clear();
     for _ in 0..nodes.len() {
         uniform.push(None);
     }
@@ -574,7 +601,6 @@ fn compute_node_uniform_ebits(nodes: &[PivcoNode], rank_to_sym: &RankVec) -> Ebi
             }
         };
     }
-    uniform
 }
 
 fn compile_subtree(
@@ -1161,6 +1187,19 @@ mod tests {
     use alloc::vec;
 
     use super::*;
+
+    #[test]
+    fn parse_into_reuses_tree() -> Result<()> {
+        let single = PivcoTree::from_bytes(&PivcoTree::single_symbol(9).to_bytes())?;
+        let mut reused = PivcoTree::from_bytes(&[
+            0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x01, 0x00, 0x02, 0x00, 0x03,
+        ])?;
+        reused.parse_into(&single.to_bytes(), MAX_SYMBOLS)?;
+        assert_eq!(reused, single);
+        assert!(reused.parse_into(&[0xff], MAX_SYMBOLS).is_err());
+        assert_eq!(reused, PivcoTree::single_symbol(0));
+        Ok(())
+    }
 
     fn collect_compiled_depths(
         tree: &PivcoTree,
