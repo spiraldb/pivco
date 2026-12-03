@@ -103,6 +103,10 @@ mod format;
     reason = "the block codec, which lands later in the stack, calls these kernels"
 )]
 mod simd;
+#[allow(
+    dead_code,
+    reason = "the block codec, which lands later in the stack, uses the tree builders"
+)]
 mod tree;
 mod wire;
 
