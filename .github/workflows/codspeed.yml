@@ -1,0 +1,169 @@
+name: Codspeed Benchmarking
+
+# Modelled on vortex-data/vortex's `.github/workflows/codspeed.yml`: one simulation job, and
+# walltime jobs on metal hosts for each CPU feature set. The runner types are defined in
+# `.github/runs-on.yml`.
+#
+# Concurrency control:
+# - PRs: new commits on a feature branch cancel in-progress (outdated) runs.
+# - Push to develop: every commit gets its own group, so baseline runs never cancel and never
+#   queue behind each other. Otherwise a burst of merges leaves later commits without a finished
+#   baseline, and CodSpeed falls back to an older comparison base.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'push' && format('{0}-{1}', github.ref, github.sha)
+        || format('{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+  workflow_dispatch: { }
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  changes:
+    name: "Detect benchmark changes"
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pull-requests: read
+    outputs:
+      # Simulation runs on every pull request that changes code.
+      run-codspeed: >-
+        ${{ github.event_name != 'pull_request'
+            || contains(github.event.pull_request.labels.*.name, 'bench/codspeed')
+            || steps.filter.outputs.bench == 'true'
+            || steps.filter.outputs.code == 'true' }}
+      # Walltime legs hold metal hosts, so pull requests run them only when labelled
+      # `bench/codspeed` or when the benchmarks or this workflow change.
+      run-codspeed-walltime: >-
+        ${{ github.event_name != 'pull_request'
+            || contains(github.event.pull_request.labels.*.name, 'bench/codspeed')
+            || steps.filter.outputs.bench == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            bench:
+              - "benches/**"
+              - ".cargo/**"
+              - "scripts/bench-taskset.sh"
+              - "scripts/setup-benchmark.sh"
+              - ".github/runs-on.yml"
+              - ".github/actions/setup-codspeed/**"
+              - ".github/workflows/codspeed.yml"
+            code:
+              - "**/*.rs"
+              - "Cargo.toml"
+              - "Cargo.lock"
+              - "rust-toolchain.toml"
+
+  bench-codspeed:
+    name: "Benchmark with Codspeed (simulation)"
+    needs: [changes]
+    if: needs.changes.outputs.run-codspeed == 'true'
+    timeout-minutes: 45
+    # Pinned to one instance type, because results depend on the CPU. Forks, which cannot use
+    # RunsOn, take a GitHub-hosted runner.
+    runs-on: >-
+      ${{ github.repository == 'spiraldb/pivco'
+          && format('runs-on={0}/runner=amd64-codspeed-simulation/tag=bench-codspeed', github.run_id)
+          || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/system-info
+      - name: Install Codspeed
+        uses: ./.github/actions/setup-codspeed
+      - name: Build benchmarks
+        env:
+          # Valgrind cannot execute AVX-512, so simulation measures the AVX2 kernels that the
+          # runtime dispatch selects under it.
+          RUSTFLAGS: "-C target-feature=+avx2,+popcnt -C force-frame-pointers=yes"
+        run: cargo codspeed build --locked --profile bench
+      - name: Run benchmarks
+        uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f  # v5.6.3
+        env:
+          # Run all benchmarks in one process, as before CodSpeed 6.
+          CODSPEED_PROCESS_ISOLATION: "false"
+          # glibc `malloc` shrinks its heap after large frees and grows it again with `brk`. A
+          # system call inside a measured iteration is left out of the measure, so CodSpeed would
+          # report that benchmark as dominated by system calls. Shrink only when 1 GiB is free at
+          # the top of the heap, and grow in 64 MiB steps.
+          MALLOC_TRIM_THRESHOLD_: "1073741824"
+          MALLOC_TOP_PAD_: "67108864"
+        with:
+          run: cargo codspeed run
+          token: ${{ secrets.CODSPEED_TOKEN }}
+          mode: "simulation"
+          # Cached package restoration fails on dangling libc6-dbg documentation symlinks.
+          cache-instruments: "false"
+
+  # The crate is small, so each leg builds on the metal host it measures on, rather than on a
+  # separate build VM as vortex does.
+  bench-codspeed-walltime:
+    needs: [changes]
+    if: github.repository == 'spiraldb/pivco' && needs.changes.outputs.run-codspeed-walltime == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every AVX-512 extension Sapphire Rapids implements, so that anything the compiler
+          # auto-vectorizes sees the whole feature set, as a shipped build for this host would.
+          # The kernels themselves are picked by runtime detection.
+          - features: avx512
+            runner: amd64-codspeed-walltime
+            rustflags: >-
+              -C target-feature=+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vnni,+avx512bitalg,+avx512vpopcntdq,+avx512bf16,+avx512fp16
+              -C force-frame-pointers=yes
+          - features: neon
+            runner: arm64-codspeed-walltime
+            rustflags: "-C target-feature=+neon -C force-frame-pointers=yes"
+    name: "Benchmark with Codspeed (walltime: ${{ matrix.features }})"
+    timeout-minutes: 45
+    runs-on: >-
+      runs-on=${{ github.run_id }}/runner=${{ matrix.runner }}/tag=bench-codspeed-${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/system-info
+      - name: Install Codspeed
+        uses: ./.github/actions/setup-codspeed
+      - name: Build benchmarks
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+          # Appended to every benchmark name (see `.cargo/config.toml`), so each leg reports into
+          # its own CodSpeed series.
+          PIVCO_BENCH_SUFFIX: "_${{ matrix.features }}"
+        run: |
+          # Preserve the bench profile debug level instead of cargo-codspeed's full debug info.
+          export CARGO_ENCODED_RUSTFLAGS="${RUSTFLAGS// /$'\x1f'}"
+          cargo codspeed build --locked -m walltime --profile bench
+      # Pinning clocks and reserving CPUs only pays off for walltime measurements. It must come
+      # after setup, which itself spawns processes that would otherwise be pinned to the
+      # housekeeping CPUs.
+      - name: Setup benchmark environment
+        run: sudo bash scripts/setup-benchmark.sh
+      - name: Run benchmarks
+        uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f  # v5.6.3
+        env:
+          # Use more samples to reduce noise between walltime runs.
+          DIVAN_SAMPLE_COUNT: "1000"
+        with:
+          run: bash scripts/bench-taskset.sh cargo codspeed run
+          token: ${{ secrets.CODSPEED_TOKEN }}
+          mode: "walltime"

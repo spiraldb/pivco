@@ -21,7 +21,7 @@ num-traits = { version = "0.2", default-features = false }
 once_cell = { version = "1.21", default-features = false, features = ["alloc", "race"] }
 
 [dev-dependencies]
-divan = { package = "codspeed-divan-compat", version = "5.0" }
+divan = { package = "codspeed-divan-compat", version = "6.1" }
 rand = "0.9"
 rstest = "0.25"
 

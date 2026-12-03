@@ -1,0 +1,19 @@
+# RunsOn runner types for `.github/workflows/codspeed.yml`, matching the CodSpeed runners that
+# vortex-data/vortex uses. Each one is pinned to a single instance type and is never spot,
+# because CodSpeed results depend on the CPU and a reclaimed host would lose the run.
+runners:
+  # Simulation counts instructions under Valgrind, so it needs no metal, only a fixed CPU.
+  amd64-codspeed-simulation:
+    family: ["c7i.2xlarge"]
+    image: ubuntu24-full-x64
+    spot: false
+  # Sapphire Rapids, AVX-512 capable. c7i.metal-24xl is the smaller of the two c7i metal sizes.
+  amd64-codspeed-walltime:
+    family: ["c7i.metal-24xl"]
+    image: ubuntu24-full-x64
+    spot: false
+  # Graviton3, NEON (and SVE, for a future leg).
+  arm64-codspeed-walltime:
+    family: ["c7g.metal"]
+    image: ubuntu24-full-arm64
+    spot: false

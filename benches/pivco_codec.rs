@@ -143,14 +143,17 @@ impl Display for Case {
     }
 }
 
-#[divan::bench(args = [
+#[divan::bench(
+    args = [
     Case(Dist::SkewedGt, Mode::Ph),
     Case(Dist::SkewedGt, Mode::Pha),
     Case(Dist::SkewedGt, Mode::OpPha),
     Case(Dist::Zipf64, Mode::Ph),
     Case(Dist::Zipf64, Mode::Pha),
     Case(Dist::Zipf64, Mode::OpPha),
-])]
+],
+    name = concat!("encode", env!("PIVCO_BENCH_SUFFIX")),
+)]
 fn encode(bencher: Bencher, Case(dist, mode): Case) {
     let opts = mode.options();
     match dist {
@@ -177,14 +180,17 @@ fn encode(bencher: Bencher, Case(dist, mode): Case) {
     }
 }
 
-#[divan::bench(args = [
+#[divan::bench(
+    args = [
     Case(Dist::SkewedGt, Mode::Ph),
     Case(Dist::SkewedGt, Mode::Pha),
     Case(Dist::SkewedGt, Mode::OpPha),
     Case(Dist::Zipf64, Mode::Ph),
     Case(Dist::Zipf64, Mode::Pha),
     Case(Dist::Zipf64, Mode::OpPha),
-])]
+],
+    name = concat!("decode", env!("PIVCO_BENCH_SUFFIX")),
+)]
 fn decode(bencher: Bencher, Case(dist, mode): Case) {
     let opts = mode.options();
     let enc = match dist {
@@ -236,7 +242,10 @@ fn decode(bencher: Bencher, Case(dist, mode): Case) {
         });
 }
 
-#[divan::bench(args = [Mode::Ph, Mode::Pha, Mode::OpPha])]
+#[divan::bench(
+    args = [Mode::Ph, Mode::Pha, Mode::OpPha],
+    name = concat!("scalar_at_scattered", env!("PIVCO_BENCH_SUFFIX")),
+)]
 fn scalar_at_scattered(bencher: Bencher, mode: Mode) {
     let enc = encode_primitive_slice(
         &gen_skewed_gt(SCALAR_LEN),
@@ -282,7 +291,10 @@ fn scalar_at_scattered(bencher: Bencher, mode: Mode) {
         });
 }
 
-#[divan::bench(args = [Mode::Pha, Mode::OpPha])]
+#[divan::bench(
+    args = [Mode::Pha, Mode::OpPha],
+    name = concat!("compare_eq_zero", env!("PIVCO_BENCH_SUFFIX")),
+)]
 fn compare_eq_zero(bencher: Bencher, mode: Mode) {
     let enc = encode_primitive_slice(
         &gen_skewed_gt(THROUGHPUT_LEN),
@@ -400,12 +412,15 @@ fn bench_decode_values<T: Copy>(
         });
 }
 
-#[divan::bench(args = [
+#[divan::bench(
+    args = [
     RawDist::Geom16U32,
     RawDist::Uniform31U32,
     RawDist::Uniform31U64,
     RawDist::Uniform56U64,
-])]
+],
+    name = concat!("decode_raw_bits", env!("PIVCO_BENCH_SUFFIX")),
+)]
 fn decode_raw_bits(bencher: Bencher, dist: RawDist) {
     let vals = gen_raw_dist(dist, THROUGHPUT_LEN);
     let opts = PivcoOptions::pha();
