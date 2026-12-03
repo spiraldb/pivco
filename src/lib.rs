@@ -4,13 +4,16 @@
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
 //! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec for arbitrary byte
-//! streams (`0..=255`).
+//! streams (`0..=255`) and `Pow2-Bin + PIVCO` integer columns.
 //!
 //! - **General 256-symbol byte codec** ([`EncodedBytes`], [`ByteEncoder`], [`ByteDecoder`],
 //!   [`compress_bytes`], [`decompress_bytes`]): length-limited (`<= 11`) flat-aware Huffman trees
 //!   (`PH` raw bitmaps + `PHA` skewed-bitmap compression + equal-depth flat-subtree SIMD unpack)
 //!   and optional `OrderPreserving` trees for direct `<` / `<=` / `>` / `>=` bitmap predicate
 //!   pushdown and `O(depth)` point random access ([`decode_symbol_at`]).
+//! - **`Pow2-Bin + PIVCO` integer codec** ([`encode_primitive_slice`], [`BlockReader`],
+//!   [`PivcoOptions`]): outer `Pow2-Bin + Raw-Bits` bijection (`150` bounded symbols + parallel
+//!   `u64` `raw_bits` stream) layered over the same wavelet-tree engine.
 //!
 //! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
 //! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
@@ -26,11 +29,6 @@
 //! [`pivco-huffman`]: https://github.com/MarcinZukowski/pivco-huffman
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![allow(
-    dead_code,
-    unused_imports,
-    reason = "the integer codec, which lands later in the stack, uses the rest of these items"
-)]
 
 extern crate alloc;
 
@@ -39,6 +37,7 @@ mod bytes;
 mod codec;
 mod error;
 mod format;
+mod int;
 mod simd;
 mod tree;
 mod wire;
@@ -64,6 +63,25 @@ pub use codec::RankPredicate;
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
+pub use int::BlockReader;
+pub use int::DEFAULT_BLOCK_SHIFT;
+pub use int::EncodedPivcoBuffers;
+pub use int::IntTree;
+pub use int::MIN_BLOCK_SHIFT;
+pub use int::PivcoBlockOffset;
+pub use int::PivcoOptions;
+pub use int::Validity;
+pub use int::block_header_stride;
+pub use int::compute_tree_max_ebits;
+pub use int::encode_primitive_slice;
+pub use int::estimate_compressed_bits;
+pub use int::pow2_bin::EBITS_TABLE;
+pub use int::pow2_bin::MAX_SYMS;
+pub use int::pow2_bin::encode_pow2_bin;
+pub use int::pow2_bin::max_nonneg_u64;
+pub use int::pow2_bin::pow2_sym_and_ebits;
+pub use int::pow2_bin::sym_max_value;
+pub use int::validate_block_headers;
 pub use tree::EMPTY_TREE_BYTES;
 pub use tree::MAX_CODE_LEN;
 pub use tree::MAX_SYMBOLS;

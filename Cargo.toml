@@ -29,6 +29,10 @@ rstest = "0.25"
 name = "bytes"
 harness = false
 
+[[bench]]
+name = "int"
+harness = false
+
 [profile.bench]
 codegen-units = 1
 
