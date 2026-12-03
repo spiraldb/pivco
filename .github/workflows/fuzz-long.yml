@@ -1,0 +1,38 @@
+name: Fuzz (long)
+
+# A 25-hour run of every target: five stages of five hours, since a hosted job may run for at
+# most six. Each stage resumes from the corpus the one before it saved, and a crash in one
+# target does not stop the others or the later stages.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "claude/project-thread-34g62a-fuzz-long" ]
+
+permissions:
+  contents: read
+
+jobs:
+  stage1:
+    uses: ./.github/workflows/fuzz-stage.yml
+    with: { stage: 1, max_time: 18000 }
+  stage2:
+    needs: stage1
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/fuzz-stage.yml
+    with: { stage: 2, max_time: 18000 }
+  stage3:
+    needs: stage2
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/fuzz-stage.yml
+    with: { stage: 3, max_time: 18000 }
+  stage4:
+    needs: stage3
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/fuzz-stage.yml
+    with: { stage: 4, max_time: 18000 }
+  stage5:
+    needs: stage4
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/fuzz-stage.yml
+    with: { stage: 5, max_time: 18000 }
