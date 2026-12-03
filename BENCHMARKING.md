@@ -5,20 +5,20 @@ SPDX-FileCopyrightText: Copyright the Vortex contributors
 
 # Benchmarking
 
-`pivco` uses Divan microbenchmarks for the encode, decode, point access and predicate entry points.
-They live in `benches/pivco_codec.rs`, and CI runs them on CodSpeed.
+`pivco` uses Divan microbenchmarks for its encode, decode, point access and predicate entry
+points. They live in `benches/`: `bytes.rs` for the byte container and `int.rs` for the integer
+codec. CI runs them on CodSpeed.
 
 ## Microbenchmarks
 
-Run the benchmarks with the kernels of the build machine:
+Run the benchmarks:
 
 ```bash
-RUSTFLAGS='-C target-cpu=native' cargo bench --bench pivco_codec
+cargo bench
 ```
 
-Without `target-cpu=native` or the `std` feature, kernel selection depends on the target features
-the benchmarks were compiled with, which by default means the scalar kernels. With `--features std`,
-`x86_64` picks its kernels from the CPU at runtime.
+`x86_64` picks its kernels from the CPU at runtime. Add `RUSTFLAGS='-C target-cpu=native'` so that
+code the compiler auto-vectorizes also uses the build machine's features.
 
 Pass a filter after `--` to run only the matching cases, such as `-- decode`.
 
@@ -71,7 +71,7 @@ cannot discard earlier iterations.
 
 ### Choose reproducible inputs
 
-Use a fixed-seed generator for random data, as `benches/pivco_codec.rs` does with
+Use a fixed-seed generator for random data, as the files in `benches/` do with
 `StdRng::seed_from_u64`. Unseeded random data can change the tree, and so the measured work,
 between runs even when the code stays the same.
 

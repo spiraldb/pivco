@@ -26,7 +26,11 @@ rand = "0.9"
 rstest = "0.25"
 
 [[bench]]
-name = "pivco_codec"
+name = "bytes"
+harness = false
+
+[[bench]]
+name = "int"
 harness = false
 
 [profile.bench]

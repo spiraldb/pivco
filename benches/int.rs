@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Divan microbenchmarks for the `pivco` codec (`PH`, `PHA`, `OP-PHA`): encode, full decode,
-//! top-down `decode_value_at` (`scalar_at`), spine-walking predicate evaluation, and the byte
-//! container's encode and decode.
+//! Divan microbenchmarks for the `pivco` integer codec (`PH`, `PHA`, `OP-PHA`): encode, full
+//! decode, top-down `decode_value_at` (`scalar_at`) and spine-walking predicate evaluation.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -64,14 +63,6 @@ impl Mode {
             Self::Ph => PivcoOptions::ph(),
             Self::Pha => PivcoOptions::pha(),
             Self::OpPha => PivcoOptions::op_pha(),
-        }
-    }
-
-    const fn byte_options(self) -> pivco::ByteOptions {
-        match self {
-            Self::Ph => pivco::ByteOptions::ph(),
-            Self::Pha => pivco::ByteOptions::pha(),
-            Self::OpPha => pivco::ByteOptions::op_pha(),
         }
     }
 }
@@ -431,64 +422,4 @@ fn decode_raw_bits(bencher: Bencher, dist: RawDist) {
             bench_decode_values(bencher, &enc, |u| u);
         }
     }
-}
-
-/// Input for the byte-container benchmarks: 128 KiB of word text, then 128 KiB of skewed
-/// binary over a different alphabet, so the encoder builds a segment tree as it does on
-/// executables and mixed files.
-fn gen_mixed_bytes() -> Vec<u8> {
-    const WORDS: [&str; 16] = [
-        "the", "of", "and", "to", "in", "a", "is", "that", "for", "it", "as", "was", "with", "be",
-        "by", "on",
-    ];
-    let mut rng = StdRng::seed_from_u64(0x51C0_0004);
-    let mut out = Vec::with_capacity(2 * 131_072);
-    while out.len() < 131_072 {
-        out.extend_from_slice(WORDS[rng.random_range(0..WORDS.len())].as_bytes());
-        out.push(if rng.random_range(0..12) == 0 {
-            b'\n'
-        } else {
-            b' '
-        });
-    }
-    out.truncate(131_072);
-    let zipf = gen_zipf64(131_072);
-    out.extend(
-        zipf.iter()
-            .map(|&z| (z as u8).wrapping_mul(37).wrapping_add(0x80)),
-    );
-    out
-}
-
-#[divan::bench(
-    args = [Mode::Ph, Mode::Pha],
-    name = concat!("bytes_encode", env!("PIVCO_BENCH_SUFFIX")),
-)]
-fn bytes_encode(bencher: Bencher, mode: Mode) {
-    let input = gen_mixed_bytes();
-    let opts = mode.byte_options();
-    let mut out = Vec::new();
-    bencher
-        .counter(divan::counter::BytesCount::new(input.len()))
-        .bench_local(|| {
-            out.clear();
-            pivco::compress_bytes_into(divan::black_box(&input), opts, &mut out).unwrap();
-            divan::black_box(&out);
-        });
-}
-
-#[divan::bench(
-    args = [Mode::Ph, Mode::Pha],
-    name = concat!("bytes_decode", env!("PIVCO_BENCH_SUFFIX")),
-)]
-fn bytes_decode(bencher: Bencher, mode: Mode) {
-    let input = gen_mixed_bytes();
-    let encoded = pivco::compress_bytes(&input, mode.byte_options()).unwrap();
-    let mut out = vec![0u8; input.len()];
-    bencher
-        .counter(divan::counter::BytesCount::new(input.len()))
-        .bench_local(|| {
-            pivco::decompress_bytes_into(divan::black_box(&encoded), &mut out).unwrap();
-            divan::black_box(&out);
-        });
 }

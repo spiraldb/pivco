@@ -85,9 +85,7 @@ inputs step by step.
 | `aarch64` | NEON |
 | other | scalar |
 
-With the `std` feature, `x86_64` picks its kernels from the CPU at runtime. Without it, the choice
-depends on the target features that the crate was compiled with, which by default means the scalar
-kernels. Build with `RUSTFLAGS='-C target-cpu=native'` to use the kernels of the build machine.
+`x86_64` picks its kernels from the CPU at runtime, with or without the `std` feature.
 
 The format is little-endian on every target.
 
@@ -120,7 +118,7 @@ RUSTFLAGS='-C target-cpu=native' cargo asm --lib --profile release pivco::simd
 ## Benchmarks
 
 ```bash
-RUSTFLAGS='-C target-cpu=native' cargo bench --bench pivco_codec
+cargo bench
 ```
 
 Results are tracked on [CodSpeed](https://app.codspeed.io/spiraldb/pivco). The
