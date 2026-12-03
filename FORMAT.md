@@ -14,7 +14,35 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
 [`BitmapMarker`]: src/wire.rs
 [`ContainerHeader`]: src/wire.rs
 
-All integers are little-endian.
+## Byte and bit order
+
+- **Integers** are little-endian.
+- **Bit-packed streams** (bitmaps, flat-subtree codes and Pow2-Bin extra bits) are **LSB-first**:
+  bit `b` of a byte slice is `(bytes[b / 8] >> (b % 8)) & 1`. Multi-bit fields pack their first
+  field into the lowest bits of byte or word `0`; a field that crosses a byte or `u64` boundary
+  places its low bits in the remaining high bits of the current unit and continues at bit `0` of
+  the next. Unused high bits in the final unit are `0`.
+
+## Overview
+
+The format has two containers that share one tree, one block payload layout and one set of bitmap
+encodings:
+
+```text
+ Byte container, self-contained                   Integer codec, embedded in a host such as Vortex
+ ┌──────────────────────────────────┐             ┌──────────────────────────────────────────────┐
+ │ header (18 B)                    │             │ host metadata: tree bytes, features (u64),   │
+ │ tree                             │             │   block_shift, last_block_len                │
+ │ block offsets (u32 × (B + 1))    │             ├──────────────────────────────────────────────┤
+ │ block payloads                   │             │ block_headers  (u32 words, B + 1 entries)    │
+ └──────────────────────────────────┘             │ tree_payload   (block payloads, back to back)│
+                                                  │ raw_bits       (u64 words, Pow2-Bin low bits)│
+                                                  └──────────────────────────────────────────────┘
+```
+
+[`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output: byte encoding
+first, then what integer encoding adds on top. This document is the specification, and the
+examples illustrate it.
 
 ## Extension rules
 
@@ -52,96 +80,184 @@ depends on it.
 
 | Bit | Name | Applies to | Meaning |
 | --- | --- | --- | --- |
-| 0 | `SEGMENT_TREES` | Byte container | Blocks switch between several trees. See [Segment trees](#segment-trees). |
+| `0` | `SEGMENT_TREES` | Byte container | Blocks switch between several trees. See [Segment trees](#segment-trees). |
 
 | Container | Where the bits live |
 | --- | --- |
-| Integer codec embedded in a host format, such as Vortex | A `u64` field next to the tree bytes, owned by the host. Hosts must store the features the encoder reports and check them with `FormatFeatures::from_bits` before they read any buffer. |
-| Byte container | Header byte 5, which holds the low 8 bits. |
+| Byte container | Header byte 5, which holds bits `0`–`7`; writers reject any feature above bit `7`. |
+| Integer codec | A `u64` field next to the tree bytes, owned by the host. Hosts must store the features the encoder reports and check them with `FormatFeatures::from_bits` before reading any buffer. |
+
+See [Feature bits](EXAMPLES.md#feature-bits) in the examples.
 
 ## Tree
 
-A tree serializes in pre-order. Each node starts with a one-byte opcode.
+A tree serializes in pre-order. Each node starts with a one-byte opcode:
 
 | Opcode | Node | Followed by |
 | --- | --- | --- |
 | `0x00` | Leaf | Symbol (1 byte) |
 | `0x01` | Internal node | Left child, then right child |
-| `0x02`–`0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order |
+| `0x02`–`0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order (`0..2^d`) |
 | Others | Reserved | — |
 
-A tree that is a single leaf describes a stream with one distinct symbol, and its blocks have
-empty payloads. An empty stream uses the tree `00 00`. Symbols are unique. The integer codec only accepts symbols below 150, the size of the Pow2-Bin alphabet.
+Validity rules:
 
-## Integer codec buffers
+- **Maximum depth is `11`.** The root has depth `0`. An internal node at depth `t` must satisfy
+  `t < 11` and places its children at depth `t + 1`. A flat subtree of depth `d` at depth `t` must
+  satisfy `t + d <= 11`.
+- **Unique, bounded symbols.** Every symbol appears at most once in the tree. The byte container
+  accepts symbols `0..=255`; the integer codec accepts only `0..=149` (the Pow2-Bin alphabet).
+- **No trailing bytes.** The serialized root must consume the entire tree byte slice.
+- **Single-symbol and empty streams.** A single-leaf tree (`00 <sym>`) describes a stream with at
+  most one distinct symbol, and its blocks have empty payloads. An empty stream uses the tree
+  `00 00`.
 
-The integer codec produces three buffers:
+See [Tree](EXAMPLES.md#tree) in the examples.
 
-- `block_headers`: `u32` words, one entry per block, followed by a final sentinel entry. Each
-  entry has one word, the byte offset into `tree_payload`. When the tree has extra bits, each
-  entry has a second word, the word offset into `raw_bits`, so an entry is 4 or 8 bytes.
-- `tree_payload`: the payload of every block, back to back.
-- `raw_bits`: `u64` words of verbatim low bits for symbols with extra bits (Pow2-Bin). The
-  buffer is empty when no symbol has extra bits.
+## Block payload
 
-The host stores `block_shift` (`10..=13`), `last_block_len` and the tree.
-
-### Block payload
-
-A block visits the tree in pre-order. Nodes that receive no values in the block write nothing.
+A block of `n` values visits the tree in pre-order. Any node (including the root) that receives `0`
+values in the block writes nothing.
 
 - **Leaf**: nothing.
-- **Flat subtree of depth `d`**: one `d`-bit code per value, packed LSB-first. At `d = 8` each
-  code is one byte, so when the symbols are in byte order the payload is the block itself.
-- **Internal node with `n` values**: a bitmap of `n` bits, where `1` means the value goes right.
-  If the left child is not a leaf, a `u16` follows with the byte length of the left subtree's
-  payload, so a reader can skip it. The left subtree's payload follows, then the right subtree's
-  payload.
+- **Flat subtree of depth `d`**: one `d`-bit code per value, packed LSB-first into
+  `ceil(n * d / 8)` bytes, with unused high bits of the last byte set to `0`. At `d = 8` each code
+  is one byte, so when the symbols are in byte order the payload is the block itself.
+- **Internal node with `n > 0` values**:
+  1. One `n`-bit [bitmap](#bitmaps), where `0` routes a value to the left child and `1` routes it
+     to the right child, preserving relative order (`n_right` ones go right; `n_left = n - n_right`
+     zeros go left).
+  2. If the left child is **not** a leaf, `left_len: u16` follows immediately with the byte length
+     of the left subtree's payload (`0` when `n_left == 0`), so a reader visiting only the right
+     child can skip past it. When the left child is a leaf, `left_len` is omitted.
+  3. The left subtree's payload (for `n_left` values), then the right subtree's payload (for
+     `n_right` values). Readers verify that the left subtree consumes exactly `left_len` bytes.
 
-Every block's payload is padded with zero bytes to a multiple of 4.
+```text
+ internal node with n > 0 values
+ ┌──────────────┬──────────────────────────┬───────────────┬────────────────┐
+ │ bitmap       │ left_len: u16            │ left subtree  │ right subtree  │
+ │ (n bits,     │ only if the left child   │ payload       │ payload        │
+ │ marker first)│ is not a leaf            │ (n_left vals) │ (n_right vals) │
+ └──────────────┴──────────────────────────┴───────────────┴────────────────┘
+```
 
-### Bitmaps
+After the root finishes, `0`–`3` zero bytes pad the block payload to a multiple of `4` bytes.
+Readers reject blocks with `4` or more trailing bytes after the root payload.
 
-A bitmap starts with a marker byte:
+See [Block payload](EXAMPLES.md#block-payload) in the examples, including `left_len` and a flat
+subtree.
+
+## Bitmaps
+
+Every alignment offset inside a bitmap is measured from the start of the containing block payload
+(equivalently from the start of `payload` or `tree_payload`, since every block is a multiple of `4`
+bytes). Writers choose the cheapest valid encoding; readers accept any valid one.
+
+A bitmap of `n > 0` bits at block offset `m` starts with a marker byte:
 
 | Marker | Encoding | Followed by |
 | --- | --- | --- |
-| `0x00` | Raw | `ceil(n / 8)` bytes, LSB-first |
-| `0x01` | All zero | Nothing |
-| `0x02` | All one | Nothing |
-| `0x03` | Sparse ones | Zero or one pad bytes so that the next field is 2-byte aligned, then `count: u16`, then `count` ascending `u16` positions of the one bits |
-| `0x04` | Sparse zeros | As `0x03`, listing the zero bits |
+| `0x00` | Raw | `ceil(n / 8)` bytes, LSB-first (unused high bits of the last byte `0`) |
+| `0x01` | All zero | Nothing (`n_right = 0`) |
+| `0x02` | All one | Nothing (`n_right = n`) |
+| `0x03` | Sparse ones | `(m + 1) & 1` zero pad bytes to 2-byte alignment, `count: u16`, then `count` strictly ascending `u16` positions (`< n`) of the `1` bits; requires `count * 64 <= n` |
+| `0x04` | Sparse zeros | As `0x03`, listing the `0` bits |
 | `0x80`–`0xFF` | rANS | See below |
 | Others | Reserved | — |
 
+### rANS bitmaps
+
 The rANS marker byte is `0x80 | flip << 6 | variant << 4 | table`:
 
-- `table` (bits 0–3) selects one of 16 static Bernoulli tables, with `p = (table + 1) / 64`.
-- `variant` (bits 4–5) must be `0`: 32 interleaved lanes with `u32` states and the static tables.
-  The values `1`–`3` are reserved.
-- `flip` (bit 6) means that the coded bits are inverted.
+```text
+  bit   7     6      5   4      3   2   1   0
+      ┌───┬──────┬──────────┬────────────────┐
+      │ 1 │ flip │ variant  │     table      │
+      └───┴──────┴──────────┴────────────────┘
+```
 
-After the marker come 0–3 pad bytes, then `coded_len: u16`, then 32 `u32` lane states, then the
-`u16` words. `coded_len` counts the states and the words. The pad places the states at an offset
-that is a multiple of 4 from the start of `tree_payload`.
+- `table` (bits `0`–`3`) selects one of 16 static byte-alphabet Bernoulli tables, with minority-bit
+  probability `p = (table + 1) / 64`.
+- `variant` (bits `4`–`5`) must be `0`: 32 interleaved lanes with `u32` states and the static
+  tables. Values `1`–`3` are reserved.
+- `flip` (bit `6`) means that the coded bits are bitwise-inverted before coding (and inverted back
+  on decode).
 
-Writers choose the cheapest encoding. Readers accept any valid one.
+Wire framing from marker offset `m`:
+
+```text
+ offset m   m+1 … s-3    s-2              s                       s+128
+ ┌────────┬───────────┬──────────────┬───────────────────────┬──────────────────────┐
+ │ marker │ pad 0..3  │ coded_len    │ lane states           │ renorm words         │
+ │ (u8)   │ (zeros)   │ (u16)        │ [u32; 32] = 128 bytes │ [u16; w]             │
+ └────────┴───────────┴──────────────┴───────────────────────┴──────────────────────┘
+ s = (m + 6) & !3  (first multiple of 4 that is >= m + 3);   coded_len = 128 + 2w
+```
+
+`0`–`3` zero pad bytes place `lane states` at block offset `s` (a multiple of `4`) and `coded_len`
+at `s - 2`. `coded_len` is the byte length of `lane states` plus `renorm words`, so it must be at
+least `128` and even.
+
+**Static Bernoulli tables.** Each table `table` (`0..16`) assigns integer frequencies summing to
+`M = 2048` (`11` bits) across all 256 byte values `b`, with `f(b) >= 1`:
+
+1. Let `p_num = table + 1` and `k = popcount(b)`. Compute exact weight
+   `w(b) = p_num^k * (64 - p_num)^(8 - k)` (note `sum_b w(b) = 64^8 = 2^48`), initial frequency
+   `f(b) = max(1, floor(w(b) * 2048 / 2^48))`, and signed residual
+   `r(b) = w(b) * 2048 - f(b) * 2^48`.
+2. If `sum_b f(b) < 2048`, add `1` to the `2048 - sum_b f(b)` byte values with largest `r(b)`
+   (ties broken by smaller `b`). If `sum_b f(b) > 2048`, order byte values by ascending
+   `(r(b), -f(b), b)` and sweep repeatedly, subtracting `1` whenever `f(b) > 1`, until
+   `sum_b f(b) == 2048`.
+3. Cumulative frequencies are `C(0) = 0` and `C(b + 1) = C(b) + f(b)`.
+
+**32-lane byte-rANS stream.** Let `B = ceil(n / 8)` and `S = ceil(B / 32)` stripes, and let
+`L = 2^15 = 32,768`. On encode, the `B` bitmap bytes are inverted if `flip = 1`, any `8B - n`
+unused high bits of byte `B - 1` are masked to `0`, and `32S - B` zero bytes pad the final stripe;
+lane `l` (`0..32`) codes byte `32s + l` of stripe `s`. On decode:
+
+1. Read `state[0..32]` as `u32`; every initial state must satisfy `state[l] >= L`.
+2. For each stripe `s = 0..S`:
+   - Decode all 32 lanes: slot `m = state[l] & 2047` selects the unique byte `b` with
+     `C(b) <= m < C(b) + f(b)`, advances `next[l] = f(b) * (state[l] >> 11) + (m - C(b))`, and
+     writes `b ^ (0xFF if flip else 0x00)` to byte `32s + l` when `32s + l < B`.
+   - Renormalize lanes `l = 0..32` in ascending order (processed in 8-lane groups, preserving
+     `0..32` order): if `next[l] < L`, consume the next `word: u16` from `renorm words` and set
+     `state[l] = (next[l] << 16) | u32::from(word)`; otherwise `state[l] = next[l]`.
+3. Every word in `renorm words` must be consumed, and all 32 lanes must finish at `state[l] == L`.
+   Any unused high bits of output byte `B - 1` are cleared to `0`.
+
+See [Bitmaps](EXAMPLES.md#bitmaps) in the examples for constant, sparse and rANS bitmaps.
 
 ## Byte container
 
-The self-contained byte container is laid out as follows:
+The self-contained byte container starts with a fixed 18-byte header:
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 4 | Magic `PVCO` |
-| 4 | 1 | Version, `1` |
-| 5 | 1 | Feature bits 0–7 |
-| 6 | 2 | Block size in bytes |
-| 8 | 8 | Total length |
-| 16 | 2 | Tree length |
-| 18 | — | Tree, then the segment-tree section if bit 0 is set, then `u32` block offsets with a sentinel, then the payload |
+| `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
+| `4` | `1` | Version (`1`) |
+| `5` | `1` | Feature bits `0`–`7` |
+| `6` | `2` | `block_size: u16`, in `1..=32,768` |
+| `8` | `8` | `len: u64`, total decoded byte length |
+| `16` | `2` | `tree_len: u16`, byte length of the serialized tree |
+| `18` | `tree_len` | Serialized [tree](#tree) |
 
-Payloads use the block layout above. All integers are little-endian.
+With `SEGMENT_TREES` set, the [segment-tree section](#segment-trees) follows the tree.
+
+What follows the tree depends on `len`:
+
+- **When `len == 0`**: nothing follows; the container ends at byte `18 + tree_len` (writers emit
+  tree `00 00`, producing a 20-byte container).
+- **When `len > 0`**: let `B = ceil(len / block_size)` be the block count.
+  - **Block offsets** (`4 * (B + 1)` bytes): `B + 1` non-decreasing `u32` offsets, each a multiple
+    of `4`, starting at `0` and ending at `payload.len()`.
+  - **Payloads**: `B` back-to-back [block payloads](#block-payload). Block `b` covers
+    `payload[offsets[b]..offsets[b + 1]]` and decodes `block_size` bytes (or
+    `len - (B - 1) * block_size` bytes for block `B - 1`).
+
+See [Byte container](EXAMPLES.md#byte-container) in the examples for a complete 38-byte container.
 
 ### Segment trees
 
@@ -149,15 +265,77 @@ With `SEGMENT_TREES` set, the first tree is followed by:
 
 | Size | Field |
 | --- | --- |
-| 2 | Number of extra trees `k`, at least `1` |
-| `k` × (2 + length) | Each extra tree as a `u16` length and its bytes |
-| 2 × blocks | Tree index of each block, where `0` is the first tree and `1..=k` the extra trees |
+| `2` | Number of extra trees `k`, at least `1` |
+| `k` × (`2` + length) | Each extra tree as a `u16` length and its bytes |
+| `2` × `B` | `u16` tree index of each block, where `0` is the first tree and `1..=k` the extra trees |
 
 A reader rejects an index above `k`. Without the bit, every block uses the first tree.
 
 The encoder splits the input into segments of `segment_blocks` blocks (default `4`, which is
-128 KiB at the default block size, as in `pivco-huffman`). Each segment keeps the tree in
-force, goes back to the first tree, or gets a tree of its own, whichever codes it in the
-fewest bits, counting a new tree's bytes and a fixed 128-byte switching margin. The costs come
-from code lengths. Inputs of one segment or less never set the bit, so their bytes are the same
-as before the feature existed.
+128 KiB at the default block size, as in `pivco-huffman`). Each segment keeps the tree in force,
+goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
+counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
+lengths. Inputs of one segment or less never set the bit, so their bytes are the same as before
+the feature existed.
+
+## Integer codec
+
+The integer codec compresses non-negative 64-bit integer values for a host format such as Vortex
+(signed columns with negative values must be mapped to unsigned integers, e.g. with ZigZag, by the
+host before encoding).
+
+### Pow2-Bin symbols and extra bits
+
+Each unsigned value `u: u64` maps bijectively to `(symbol: u8, extra_bits: u8, raw: u64)` over a
+150-symbol alphabet (`0..=149`):
+
+- **Exact symbols (`u < 32`)**: `symbol = u`, `extra_bits = 0`, `raw = 0`.
+- **Bucketed symbols (`u >= 32`)**: let `k = floor(log2(u))` (`5..=63`) and `e = k - 1` (`4..=62`).
+  The top two bits `msb2 = u >> e` (`2` or `3`) select the lower or upper half of `[2^k, 2^(k+1))`:
+  `symbol = 32 + 2 * (k - 5) + (msb2 - 2)` (`32..=149`), `extra_bits = e`, and
+  `raw = u & ((1 << e) - 1)`.
+
+A reader reconstructs `u` from `symbol` and the next `extra_bits` bits of `raw_bits`:
+
+- For `symbol < 32`: `u = u64::from(symbol)` (`0` bits read from `raw_bits`).
+- For `32 <= symbol < 150`: `extra_bits = (symbol - 24) >> 1`,
+  `base = u64::from(2 + ((symbol - 32) & 1)) << extra_bits`, and `u = base | raw`.
+
+For nullable columns, invalid (null) positions still occupy their element slot in the block's
+symbol stream, encoded as an exact symbol in `0..32` (`extra_bits = 0`) so they consume `0` bits in
+`raw_bits`.
+
+See [Values to symbols](EXAMPLES.md#values-to-symbols) in the examples.
+
+### Buffers and host metadata
+
+The host stores:
+
+- `tree`: serialized [tree](#tree) bytes with symbols `< 150`.
+- `features`: `u64` [`FormatFeatures`](src/format.rs) word.
+- `block_shift`: `u8` in `10..=13` (`2^block_shift` = `1,024..=8,192` values per full block).
+- `last_block_len`: `u16`, `0` when the stream is empty and in `1..=2^block_shift` otherwise.
+
+The codec produces three buffers:
+
+- **When `last_block_len == 0` (empty stream)**: `tree` is `00 00`, and `block_headers`,
+  `tree_payload` and `raw_bits` are all empty.
+- **When `last_block_len > 0`**: let `B >= 1` be the block count; the stream holds
+  `(B - 1) * 2^block_shift + last_block_len` values. Let `has_extra_bits` be true if and only if
+  any symbol in `tree` is `>= 32`.
+  - `block_headers`: `u32` words with `B + 1` entries (`B` blocks plus a final sentinel).
+    - Without extra bits (`!has_extra_bits`): 1 word (`4` bytes) per entry,
+      `[tree_byte_offset]`.
+    - With extra bits (`has_extra_bits`): 2 words (`8` bytes) per entry,
+      `[tree_byte_offset, raw_word_offset]`.
+    - `tree_byte_offset` starts at `0`, is non-decreasing and a multiple of `4`, and ends at
+      `tree_payload.len()`. `raw_word_offset` starts at `0`, is non-decreasing, and ends at
+      `raw_bits.len()` (measured in `u64` words).
+  - `tree_payload`: the `B` [block payloads](#block-payload), back to back.
+  - `raw_bits`: `u64` words, empty when `!has_extra_bits`. Within block `b`, the `extra_bits`-wide
+    `raw` tails of the block's symbols are packed in value order as a contiguous LSB-first
+    bitstream into `raw_bits[raw_word_offset[b]..raw_word_offset[b + 1]]`. Unused high bits of the
+    block's final `u64` word are `0`, so every block begins at bit `0` of a `u64` word.
+
+See [Integer codec buffers with raw bits](EXAMPLES.md#integer-codec-buffers-with-raw-bits) in the
+examples for one block and several blocks.
