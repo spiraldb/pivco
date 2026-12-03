@@ -326,7 +326,7 @@ pub(crate) fn estimate_node_bitmap_bits(
 }
 
 /// `no_std`-compatible `log2` for positive normal `f64` values (used by the entropy estimator).
-fn log2_f64(x: f64) -> f64 {
+pub(crate) fn log2_f64(x: f64) -> f64 {
     let bits = x.to_bits();
     let exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
     let m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);

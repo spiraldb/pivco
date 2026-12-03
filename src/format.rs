@@ -19,9 +19,8 @@ use crate::error::pivco_ensure;
 
 /// Set of optional wire-format features a PIVCO stream uses.
 ///
-/// No feature is defined yet, so every stream written today has no bits set. A writer sets a
-/// bit only when the stream depends on that feature, so streams that do not use a newer feature
-/// stay readable by older readers.
+/// A writer sets a bit only when the stream depends on that feature, so streams that do not use
+/// a newer feature stay readable by older readers.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct FormatFeatures(u64);
 
@@ -29,8 +28,12 @@ impl FormatFeatures {
     /// No optional features: the baseline format every reader decodes.
     pub const NONE: Self = Self(0);
 
+    /// Byte container only: blocks may switch between several trees. The container lists the
+    /// extra trees and a tree index per block after its first tree. See `FORMAT.md`.
+    pub const SEGMENT_TREES: Self = Self(1);
+
     /// Every feature this version of the crate can decode.
-    pub const SUPPORTED: Self = Self(0);
+    pub const SUPPORTED: Self = Self(1);
 
     /// Returns the raw feature bits, as stored on the wire.
     #[inline]

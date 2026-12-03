@@ -1222,14 +1222,15 @@ fn test_wire_format_rejects_reserved_values() -> Result<()> {
     use crate::FormatFeatures;
 
     assert_eq!(FormatFeatures::from_bits(0)?, FormatFeatures::NONE);
-    for bits in [1u64, 1 << 7, 1 << 63, u64::MAX] {
+    assert_eq!(FormatFeatures::from_bits(1)?, FormatFeatures::SEGMENT_TREES);
+    for bits in [2u64, 1 << 7, 1 << 63, u64::MAX] {
         assert!(
             FormatFeatures::from_bits(bits).is_err(),
             "feature bits {bits:#x}"
         );
     }
 
-    for opcode in [0x07u8, 0x08, 0x40, 0x7F, 0x80, 0xFF] {
+    for opcode in [0x09u8, 0x40, 0x7F, 0x80, 0xFF] {
         assert!(
             PivcoTree::from_bytes(&[opcode, 0, 0, 0, 0, 0, 0, 0]).is_err(),
             "tree opcode {opcode:#x}"
@@ -1622,4 +1623,123 @@ fn test_block_decode_roundtrips_and_survives_corruption() -> Result<()> {
         }
         Ok(())
     })
+}
+
+/// Input whose 4-block segments have unrelated byte distributions, so most get a tree of their
+/// own: text, a run of one byte, uniform noise, digits, then text again.
+fn segmented_input(block_size: usize) -> Vec<u8> {
+    let mut rng = StdRng::seed_from_u64(0x7365_676d);
+    let seg = 4 * block_size;
+    let mut input = Vec::new();
+    input.extend((0..seg).map(|_| b"etaoin shrdlu"[rng.random_range(0..13)]));
+    input.extend(core::iter::repeat_n(0u8, seg));
+    input.extend((0..seg).map(|_| rng.random::<u8>()));
+    input.extend((0..seg).map(|_| b'0' + rng.random_range(0..10u8)));
+    input.extend((0..seg + 333).map(|_| b"etaoin shrdlu"[rng.random_range(0..13)]));
+    input
+}
+
+#[test]
+fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
+    use crate::ByteOptions;
+    use crate::BytePredicate;
+    use crate::EncodedBytes;
+
+    let block_size = 1024;
+    let input = segmented_input(block_size);
+    for opts in [ByteOptions::ph(), ByteOptions::pha()] {
+        let opts = opts.with_block_size(block_size).with_segment_blocks(4);
+        let enc = EncodedBytes::encode(&input, opts)?;
+        assert!(enc.trees().len() > 2, "{} trees", enc.trees().len());
+
+        let wire = crate::compress_bytes(&input, opts)?;
+        assert_eq!(wire, enc.to_bytes()?);
+        assert_eq!(crate::decompress_bytes(&wire)?, input);
+        let enc = EncodedBytes::from_bytes(&wire)?;
+        assert_eq!(enc.decode()?, input);
+
+        // One decoder across a segmented stream, a single-tree stream and back.
+        let single = crate::compress_bytes(&input, opts.with_segment_blocks(0))?;
+        assert!(
+            single.len() > wire.len(),
+            "{} <= {}",
+            single.len(),
+            wire.len()
+        );
+        let mut decoder = crate::ByteDecoder::new();
+        let mut out = vec![0u8; input.len()];
+        for w in [&wire, &single, &wire] {
+            assert_eq!(decoder.decompress_into(w, &mut out)?, input.len());
+            assert_eq!(out, input);
+        }
+
+        for (start, end) in [
+            (0, 1),
+            (4000, 4200),
+            (3 * 4096 - 7, 4 * 4096 + 9),
+            (0, input.len()),
+        ] {
+            assert_eq!(enc.decode_range(start, end)?, input[start..end]);
+        }
+        for i in (0..input.len()).step_by(97) {
+            assert_eq!(enc.get(i)?, input[i], "index {i}");
+        }
+
+        let ordered = enc.trees().iter().all(PivcoTree::is_order_preserving);
+        let mut preds = vec![BytePredicate::Eq(0), BytePredicate::NotEq(b'e')];
+        if ordered {
+            preds.extend([BytePredicate::Lt(b'5'), BytePredicate::Gte(b'a')]);
+        }
+        for pred in preds {
+            let bits = enc.evaluate_predicate(pred)?;
+            let want: Vec<u8> = input
+                .chunks(8)
+                .map(|c| {
+                    c.iter().enumerate().fold(0u8, |acc, (i, &b)| {
+                        let hit = match pred {
+                            BytePredicate::Eq(v) => b == v,
+                            BytePredicate::NotEq(v) => b != v,
+                            BytePredicate::Lt(v) => b < v,
+                            BytePredicate::Gte(v) => b >= v,
+                            _ => unreachable!(),
+                        };
+                        acc | (u8::from(hit) << i)
+                    })
+                })
+                .collect();
+            assert_eq!(bits, want, "{pred:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
+    let block_size = 1024;
+    let input = segmented_input(block_size);
+    let opts = crate::ByteOptions::ph()
+        .with_block_size(block_size)
+        .with_segment_blocks(4);
+    let enc = crate::EncodedBytes::encode(&input, opts)?;
+    let wire = enc.to_bytes()?;
+    let num_trees = enc.trees().len();
+    let num_blocks = enc.num_blocks();
+
+    // The block tree indices sit just before the offsets.
+    let offsets_start = wire.len() - enc.payload().len() - 4 * (num_blocks + 1);
+    let last_index = offsets_start - 2;
+    let mut bad = wire.clone();
+    bad[last_index..offsets_start].copy_from_slice(&(num_trees as u16).to_le_bytes());
+    assert!(crate::decompress_bytes(&bad).is_err());
+    assert!(crate::EncodedBytes::from_bytes(&bad).is_err());
+
+    // Without the feature bit, the tree section reads as offsets and fails validation.
+    let mut bad = wire.clone();
+    bad[5] = 0;
+    assert!(crate::decompress_bytes(&bad).is_err());
+
+    for cut in [crate::ContainerHeader::BYTES + 1, offsets_start - 1] {
+        assert!(crate::decompress_bytes(&wire[..cut]).is_err(), "cut {cut}");
+    }
+    Ok(())
 }

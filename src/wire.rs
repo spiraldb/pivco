@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(ContainerHeader::parse(&bytes)?, header);
 
         assert!(ContainerHeader::parse(&bytes[..ContainerHeader::BYTES - 1]).is_err());
-        for (offset, value) in [(0, b'X'), (4, 2), (5, 0x01), (5, 0x80)] {
+        for (offset, value) in [(0, b'X'), (4, 2), (5, 0x02), (5, 0x80)] {
             let mut bad = bytes;
             bad[offset] = value;
             assert!(
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn test_format_features_reject_unknown_bits() -> Result<()> {
         assert_eq!(FormatFeatures::from_bits(0)?, FormatFeatures::NONE);
-        for bits in [1u64, 1 << 7, 1 << 63, u64::MAX] {
+        for bits in [2u64, 1 << 7, 1 << 63, u64::MAX] {
             assert!(
                 FormatFeatures::from_bits(bits).is_err(),
                 "feature bits {bits:#x}"

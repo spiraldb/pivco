@@ -224,17 +224,35 @@ pub struct PivcoTree {
 enum RawTree {
     Leaf(u8),
     Branch(Box<RawTree>, Box<RawTree>),
+    /// A complete subtree over `2^d` (`d >= 1`) symbols in code order, kept as one allocation
+    /// rather than `2^(d+1) - 2` boxed nodes.
+    Complete(Box<[u8]>),
 }
 
 impl RawTree {
-    fn min_max_depth(&self) -> (u8, u8) {
+    /// The depth `d <= limit` if this is a complete subtree of `2^d` leaves, else `None`. Stops at
+    /// the first leaf that rules it out, so the check is cheap on the lopsided upper levels.
+    fn complete_depth(&self, limit: u8) -> Option<u8> {
         match self {
-            Self::Leaf(_) => (0, 0),
+            Self::Leaf(_) => Some(0),
             Self::Branch(l, r) => {
-                let (lmin, lmax) = l.min_max_depth();
-                let (rmin, rmax) = r.min_max_depth();
-                (lmin.min(rmin) + 1, lmax.max(rmax) + 1)
+                let d = l.complete_depth(limit.checked_sub(1)?)?;
+                r.is_complete_of(d).then_some(d + 1)
             }
+            Self::Complete(syms) => {
+                let d = syms.len().trailing_zeros() as u8;
+                (d <= limit).then_some(d)
+            }
+        }
+    }
+
+    fn is_complete_of(&self, depth: u8) -> bool {
+        match self {
+            Self::Leaf(_) => depth == 0,
+            Self::Branch(l, r) => {
+                depth > 0 && l.is_complete_of(depth - 1) && r.is_complete_of(depth - 1)
+            }
+            Self::Complete(syms) => syms.len() == 1 << depth,
         }
     }
 
@@ -245,6 +263,7 @@ impl RawTree {
                 l.collect_leaves(out);
                 r.collect_leaves(out);
             }
+            Self::Complete(syms) => out.extend_from_slice(syms),
         }
     }
 }
@@ -616,14 +635,38 @@ fn compile_subtree(
     let idx = nodes.len() as u16;
     nodes.push(PivcoNode::SingleLeaf { sym: 0 }); // placeholder
 
+    let expanded;
+    let tree = match tree {
+        RawTree::Complete(syms)
+            if !allow_flat
+                || !(MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH)
+                    .contains(&(syms.len().trailing_zeros() as u8)) =>
+        {
+            expanded = expand_complete(syms);
+            &expanded
+        }
+        _ => tree,
+    };
     match tree {
         RawTree::Leaf(sym) => {
             *next_rank += 1;
             nodes[usize::from(idx)] = PivcoNode::SingleLeaf { sym: *sym };
         }
+        RawTree::Complete(syms) => {
+            let base_rank = *next_rank as u8;
+            *next_rank += syms.len() as u16;
+            nodes[usize::from(idx)] = PivcoNode::Flat {
+                depth: syms.len().trailing_zeros() as u8,
+                base_rank,
+            };
+        }
         RawTree::Branch(left, right) => {
-            let (min_d, max_d) = tree.min_max_depth();
-            if allow_flat && min_d == max_d && (MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH).contains(&min_d) {
+            let flat_depth = if allow_flat {
+                tree.complete_depth(MAX_FLAT_DEPTH)
+            } else {
+                None
+            };
+            if let Some(min_d) = flat_depth.filter(|&d| d >= MIN_FLAT_DEPTH) {
                 // Equal depths on both sides make this a complete subtree of `2^min_d` leaves,
                 // which take consecutive ranks; `rank_to_sym` already holds them in code order.
                 let base_rank = *next_rank as u8;
@@ -640,7 +683,7 @@ fn compile_subtree(
                     *next_rank += 1;
                     ChildSpec::Leaf(*s)
                 }
-                other @ RawTree::Branch(..) => ChildSpec::Node(compile_subtree(
+                other => ChildSpec::Node(compile_subtree(
                     other,
                     tree_depth + 1,
                     next_rank,
@@ -654,7 +697,7 @@ fn compile_subtree(
                     *next_rank += 1;
                     ChildSpec::Leaf(*s)
                 }
-                other @ RawTree::Branch(..) => ChildSpec::Node(compile_subtree(
+                other => ChildSpec::Node(compile_subtree(
                     other,
                     tree_depth + 1,
                     next_rank,
@@ -888,6 +931,30 @@ fn deserialize_non_leaf(
 
 /// Builds a length-limited (`<= 11`) flat-aware Huffman tree using van Leeuwen's `O(n)` two-queue
 /// length builder and Marcin Żukowski's set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
+/// The code lengths [`PivcoTree::from_histogram`] gives `counts` in Huffman mode, without
+/// building the tree: what a tree would cost before deciding to build it.
+pub(crate) fn huffman_code_lens(counts: &[u64; MAX_SYMBOLS]) -> [u8; MAX_SYMBOLS] {
+    let mut out = [0u8; MAX_SYMBOLS];
+    let active: Vec<(u8, u64)> = (0..MAX_SYMBOLS)
+        .filter(|&s| counts[s] > 0)
+        .map(|s| (s as u8, counts[s]))
+        .collect();
+    match active[..] {
+        [] => out[0] = 1,
+        [(sym, _)] => out[usize::from(sym)] = 1,
+        _ => {
+            let mut sym_lens = build_lengths_two_queue(&active);
+            if sym_lens.iter().any(|&(_, len, _)| len > MAX_TREE_DEPTH) {
+                clamp_kraft_lengths(&mut sym_lens, MAX_TREE_DEPTH);
+            }
+            for (sym, len, _) in sym_lens {
+                out[usize::from(sym)] = len;
+            }
+        }
+    }
+    out
+}
+
 fn build_huffman_raw(active: &[(u8, u64)]) -> RawTree {
     let mut sym_lens = build_lengths_two_queue(active);
     let max_len = sym_lens.iter().map(|&(_, len, _)| len).max().unwrap_or(1);
@@ -905,12 +972,18 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
     let n_used = active.len();
     debug_assert!((2..=MAX_SYMBOLS).contains(&n_used));
 
-    let mut leaves: [(u8, u64); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
-    for (slot, &(sym, w)) in leaves[..n_used].iter_mut().zip(active.iter()) {
-        *slot = (sym, w.max(1));
+    // Sort by weight, ties by symbol: what a stable sort of the symbol-ordered leaves gives.
+    // Weights are byte counts, far below `2^56`, so one packed key orders both and sorts as
+    // plain integers.
+    let mut keys = [0u64; MAX_SYMBOLS];
+    for (key, &(sym, w)) in keys.iter_mut().zip(active) {
+        *key = (w.max(1) << 8) | u64::from(sym);
     }
-    // Stable sort by weight ascending; leaves were collected in ascending symbol order.
-    leaves[..n_used].sort_by_key(|&(_, w)| w);
+    keys[..n_used].sort_unstable();
+    let mut leaves: [(u8, u64); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
+    for (slot, &key) in leaves.iter_mut().zip(&keys[..n_used]) {
+        *slot = (key as u8, key >> 8);
+    }
 
     // Nodes `0..n_used` are sorted leaves; `n_used..2*n_used-1` are internal nodes in creation
     // order (monotonically non-decreasing frequency).
@@ -967,6 +1040,11 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
     sym_lens
 }
 
+/// Orders `(w, Reverse(sym))` as one packed key: weights are byte counts, far below `2^56`.
+fn clamp_order(w: u64, sym: u8) -> u64 {
+    (w << 8) | u64::from(!sym)
+}
+
 fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
     let scale = 1i64 << max_len;
     let mut kraft = 0i64;
@@ -979,7 +1057,7 @@ fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
     // If clamping caused Kraft sum > 2^max_len, lengthen symbols with smallest weight (`< max_len`).
     if kraft > scale {
         // Order: least frequent symbols with `len < max_len` get lengthened first.
-        sym_lens.sort_by_key(|&(sym, _, w)| (w, Reverse(sym)));
+        sym_lens.sort_unstable_by_key(|&(sym, _, w)| clamp_order(w, sym));
         while kraft > scale {
             for entry in sym_lens.iter_mut() {
                 if kraft <= scale {
@@ -996,7 +1074,7 @@ fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
     }
     // If Kraft sum < 2^max_len, shorten most frequent symbols so tree is strictly full binary.
     if kraft < scale {
-        sym_lens.sort_by_key(|&(sym, _, w)| (Reverse(w), sym));
+        sym_lens.sort_unstable_by_key(|&(sym, _, w)| Reverse(clamp_order(w, sym)));
         let mut changed = true;
         while kraft < scale && changed {
             changed = false;
@@ -1103,12 +1181,21 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)]) -> RawTree {
 fn build_complete_raw_tree(syms: &[u8]) -> RawTree {
     debug_assert!(syms.len().is_power_of_two());
     if syms.len() == 1 {
+        RawTree::Leaf(syms[0])
+    } else {
+        RawTree::Complete(syms.into())
+    }
+}
+
+/// Spells out a [`RawTree::Complete`] node by node, for a subtree that is not stored flat.
+fn expand_complete(syms: &[u8]) -> RawTree {
+    if syms.len() == 1 {
         return RawTree::Leaf(syms[0]);
     }
     let mid = syms.len() / 2;
     RawTree::Branch(
-        Box::new(build_complete_raw_tree(&syms[..mid])),
-        Box::new(build_complete_raw_tree(&syms[mid..])),
+        Box::new(expand_complete(&syms[..mid])),
+        Box::new(expand_complete(&syms[mid..])),
     )
 }
 

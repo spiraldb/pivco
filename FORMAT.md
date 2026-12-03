@@ -47,8 +47,12 @@ encoding is specified.
 
 ## Feature bits
 
-[`FormatFeatures`](src/format.rs) is a `u64` bit set. No bit is defined yet, so every stream
-written today has the value `0`.
+[`FormatFeatures`](src/format.rs) is a `u64` bit set. A writer sets a bit only when the stream
+depends on it.
+
+| Bit | Name | Applies to | Meaning |
+| --- | --- | --- | --- |
+| 0 | `SEGMENT_TREES` | Byte container | Blocks switch between several trees. See [Segment trees](#segment-trees). |
 
 | Container | Where the bits live |
 | --- | --- |
@@ -131,10 +135,29 @@ The self-contained byte container is laid out as follows:
 | --- | --- | --- |
 | 0 | 4 | Magic `PVCO` |
 | 4 | 1 | Version, `1` |
-| 5 | 1 | Feature bits 0–7, `0` |
+| 5 | 1 | Feature bits 0–7 |
 | 6 | 2 | Block size in bytes |
 | 8 | 8 | Total length |
 | 16 | 2 | Tree length |
-| 18 | — | Tree, then `u32` block offsets with a sentinel, then the payload |
+| 18 | — | Tree, then the segment-tree section if bit 0 is set, then `u32` block offsets with a sentinel, then the payload |
 
-Payloads use the block layout above.
+Payloads use the block layout above. All integers are little-endian.
+
+### Segment trees
+
+With `SEGMENT_TREES` set, the first tree is followed by:
+
+| Size | Field |
+| --- | --- |
+| 2 | Number of extra trees `k`, at least `1` |
+| `k` × (2 + length) | Each extra tree as a `u16` length and its bytes |
+| 2 × blocks | Tree index of each block, where `0` is the first tree and `1..=k` the extra trees |
+
+A reader rejects an index above `k`. Without the bit, every block uses the first tree.
+
+The encoder splits the input into segments of `segment_blocks` blocks (default `4`, which is
+128 KiB at the default block size, as in `pivco-huffman`). Each segment keeps the tree in
+force, goes back to the first tree, or gets a tree of its own, whichever codes it in the
+fewest bits, counting a new tree's bytes and a fixed 128-byte switching margin. The costs come
+from code lengths. Inputs of one segment or less never set the bit, so their bytes are the same
+as before the feature existed.
