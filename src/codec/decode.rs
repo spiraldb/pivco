@@ -457,7 +457,8 @@ fn decode_symbol_at_inner(
         let frame = &payload_bytes[..frame_end];
         match &tree.nodes[usize::from(node_idx)] {
             PivcoNode::SingleLeaf { sym } => return Ok((*sym, cached_root)),
-            PivcoNode::Flat { depth, c2s, .. } => {
+            PivcoNode::Flat { depth, base_rank } => {
+                let c2s = tree.flat_c2s(*base_rank);
                 let depth_usize = usize::from(*depth);
                 let nbytes = (len * depth_usize).div_ceil(8);
                 pivco_ensure!(
@@ -581,7 +582,8 @@ fn prefix_ebits_sum(
         PivcoNode::SingleLeaf { sym } => {
             Ok(prefix_len * usize::from(EBITS_TABLE[usize::from(*sym)]))
         }
-        PivcoNode::Flat { depth, c2s, .. } => {
+        PivcoNode::Flat { depth, base_rank } => {
+            let c2s = tree.flat_c2s(*base_rank);
             let depth_usize = usize::from(*depth);
             let nbytes = (len * depth_usize).div_ceil(8);
             pivco_ensure!(
@@ -731,7 +733,8 @@ fn decode_subtree_ping_pong(
             out[..n].fill(*sym);
             Ok(())
         }
-        PivcoNode::Flat { depth, c2s, .. } => {
+        PivcoNode::Flat { depth, base_rank } => {
+            let c2s = tree.flat_c2s(*base_rank);
             let nbytes = (n * usize::from(*depth)).div_ceil(8);
             pivco_ensure!(
                 *cursor + nbytes <= wire.len(),

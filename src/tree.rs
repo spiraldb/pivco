@@ -9,7 +9,6 @@
 #![expect(clippy::cast_possible_truncation)]
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 
@@ -90,17 +89,14 @@ pub enum PivcoTreeMode {
 }
 
 /// Execution schedule node in DFS pre-order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PivcoNode {
     /// Single-symbol chunk (`root` is a leaf).
     SingleLeaf { sym: u8 },
     /// Equal-depth maximal flat subtree of depth `d in 2..=6` (`2^d` leaves at ranks
-    /// `base_rank .. base_rank + (1 << d)`).
-    Flat {
-        depth: u8,
-        base_rank: u8,
-        c2s: Box<[u8; 64]>,
-    },
+    /// `base_rank .. base_rank + (1 << d)`). Its code-to-symbol table is
+    /// [`PivcoTree::flat_c2s`]`(base_rank)`.
+    Flat { depth: u8, base_rank: u8 },
     /// Binary internal split over ranks `[lo_rank..hi_rank)` with split `pivot_rank`:
     /// `left` handles `< pivot_rank`, `right` handles `>= pivot_rank`.
     Internal {
@@ -119,6 +115,82 @@ pub(crate) enum ChildSpec {
     Node(u16),
 }
 
+/// Most nodes a tree can have: a tree over at most [`MAX_SYMBOLS`] leaves has at most
+/// `MAX_SYMBOLS - 1` internal nodes, and flat subtrees only replace internal nodes.
+pub(crate) const MAX_TREE_NODES: usize = MAX_SYMBOLS;
+
+/// `rank_to_sym` capacity: every rank plus a 64-byte window past the last one, so any flat
+/// subtree's code-to-symbol table can be borrowed as a full `[u8; 64]`.
+const RANK_TO_SYM_CAP: usize = MAX_SYMBOLS + 64;
+
+/// Fixed-capacity vector stored inline, so that building or parsing a tree allocates nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct InlineVec<T: Copy, const N: usize> {
+    len: u16,
+    buf: [T; N],
+}
+
+impl<T: Copy, const N: usize> InlineVec<T, N> {
+    const fn filled(fill: T) -> Self {
+        Self {
+            len: 0,
+            buf: [fill; N],
+        }
+    }
+
+    /// Appends `value`. Callers keep `len < N`: trees are bounded by their unique symbols.
+    #[inline]
+    fn push(&mut self, value: T) {
+        self.buf[usize::from(self.len)] = value;
+        self.len += 1;
+    }
+}
+
+impl<T: Copy, const N: usize> core::ops::Deref for InlineVec<T, N> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        &self.buf[..usize::from(self.len)]
+    }
+}
+
+impl<T: Copy, const N: usize> core::ops::DerefMut for InlineVec<T, N> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.buf[..usize::from(self.len)]
+    }
+}
+
+impl<'a, T: Copy, const N: usize> IntoIterator for &'a InlineVec<T, N> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T: Copy + PartialEq, const N: usize> PartialEq for InlineVec<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: Copy + Eq, const N: usize> Eq for InlineVec<T, N> {}
+
+impl<T: Copy + core::fmt::Debug, const N: usize> core::fmt::Debug for InlineVec<T, N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
+type RankVec = InlineVec<u8, RANK_TO_SYM_CAP>;
+type EbitsVec = InlineVec<Option<u8>, MAX_TREE_NODES>;
+
+const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
+
 /// Compiled chunk-level wavelet tree shared across all blocks in an encoded byte or integer stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PivcoTree {
@@ -126,14 +198,14 @@ pub struct PivcoTree {
     /// `<` / `<=` / `>` / `>=` spine predicate pushdown regardless of how the writer built the tree.
     pub(crate) is_order_preserving: bool,
     /// DFS pre-order execution nodes (`nodes[0]` is the root).
-    pub(crate) nodes: Vec<PivcoNode>,
+    pub(crate) nodes: NodeVec,
     /// Maps symbol `0..256` -> contiguous DFS leaf rank `0..num_leaves`.
     pub(crate) sym_to_rank: [u8; MAX_SYMBOLS],
     /// Maps contiguous DFS leaf rank `0..num_leaves` -> symbol byte `0..=255`.
-    pub(crate) rank_to_sym: Vec<u8>,
+    pub(crate) rank_to_sym: RankVec,
     /// Precomputed per-node uniform `ebits`: `Some(eb)` iff every leaf under `nodes[i]` has the
     /// exact same `EBITS_TABLE[sym] == eb`, enabling `O(1)` subtree pruning in top-down `scalar_at`.
-    pub(crate) node_uniform_ebits: Vec<Option<u8>>,
+    pub(crate) node_uniform_ebits: EbitsVec,
     /// Maximum number of nested `Internal` nodes on any root-to-leaf path (`0` when root is
     /// `SingleLeaf` or `Flat`), bounding per-level bitmap scratch in `DecodeWorkspace`.
     pub(crate) max_internal_depth: u8,
@@ -280,6 +352,14 @@ impl PivcoTree {
         &self.rank_to_sym
     }
 
+    /// Returns the code-to-symbol table of the flat subtree whose leaves start at `base_rank`.
+    /// Entries past `2^depth` belong to later ranks or are zero, and are never selected by a
+    /// valid code.
+    #[inline]
+    pub(crate) fn flat_c2s(&self, base_rank: u8) -> &[u8; 64] {
+        flat_window(&self.rank_to_sym, base_rank)
+    }
+
     /// Returns the per-symbol code length (`0` = unused, `1..=11` = leaf depth; a single-symbol
     /// tree reports length `1` for its lone symbol).
     #[must_use]
@@ -299,28 +379,38 @@ impl PivcoTree {
         let mut sym_to_rank = [0u8; MAX_SYMBOLS];
         sym_to_rank[usize::from(sym)] = 0;
         let eb = EBITS_TABLE.get(usize::from(sym)).copied().unwrap_or(0);
+        let mut nodes = NodeVec::filled(EMPTY_NODE);
+        nodes.push(PivcoNode::SingleLeaf { sym });
+        let mut rank_to_sym = RankVec::filled(0);
+        rank_to_sym.push(sym);
+        let mut node_uniform_ebits = EbitsVec::filled(None);
+        node_uniform_ebits.push(Some(eb));
         Self {
             is_order_preserving: true,
-            nodes: vec![PivcoNode::SingleLeaf { sym }],
+            nodes,
             sym_to_rank,
-            rank_to_sym: vec![sym],
-            node_uniform_ebits: vec![Some(eb)],
+            rank_to_sym,
+            node_uniform_ebits,
             max_internal_depth: 0,
         }
     }
 
     fn compile_raw_tree(raw_root: &RawTree, allow_flat: bool) -> Self {
-        let mut rank_to_sym = Vec::new();
-        raw_root.collect_leaves(&mut rank_to_sym);
+        let mut leaves = Vec::new();
+        raw_root.collect_leaves(&mut leaves);
+        let mut rank_to_sym = RankVec::filled(0);
+        for &sym in &leaves {
+            rank_to_sym.push(sym);
+        }
         let mut sym_to_rank = [0u8; MAX_SYMBOLS];
         for (rank, &sym) in rank_to_sym.iter().enumerate() {
             sym_to_rank[usize::from(sym)] = rank as u8;
         }
         let is_order_preserving = rank_to_sym.windows(2).all(|w| w[0] < w[1]);
 
-        let mut nodes = Vec::new();
+        let mut nodes = NodeVec::filled(EMPTY_NODE);
         compile_subtree(raw_root, 0, &mut 0u16, allow_flat, &mut nodes);
-        let node_uniform_ebits = compute_node_uniform_ebits(&nodes);
+        let node_uniform_ebits = compute_node_uniform_ebits(&nodes, &rank_to_sym);
         let max_internal_depth = compute_max_internal_depth(&nodes);
         Self {
             is_order_preserving,
@@ -358,8 +448,8 @@ impl PivcoTree {
         let mut pos = 0usize;
         let mut seen = [false; MAX_SYMBOLS];
         let mut sym_to_rank = [0u8; MAX_SYMBOLS];
-        let mut rank_to_sym = Vec::new();
-        let mut nodes = Vec::new();
+        let mut rank_to_sym = RankVec::filled(0);
+        let mut nodes = NodeVec::filled(EMPTY_NODE);
 
         deserialize_root(
             bytes,
@@ -373,7 +463,7 @@ impl PivcoTree {
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
         let is_order_preserving = rank_to_sym.windows(2).all(|w| w[0] < w[1]);
-        let node_uniform_ebits = compute_node_uniform_ebits(&nodes);
+        let node_uniform_ebits = compute_node_uniform_ebits(&nodes, &rank_to_sym);
         let max_internal_depth = compute_max_internal_depth(&nodes);
         Ok(Self {
             is_order_preserving,
@@ -389,8 +479,11 @@ impl PivcoTree {
 fn collect_code_lens(tree: &PivcoTree, idx: u16, depth: u8, out: &mut [u8; MAX_SYMBOLS]) {
     match &tree.nodes[usize::from(idx)] {
         PivcoNode::SingleLeaf { sym } => out[usize::from(*sym)] = depth,
-        PivcoNode::Flat { depth: d, c2s, .. } => {
-            for &sym in &c2s[..1usize << *d] {
+        PivcoNode::Flat {
+            depth: d,
+            base_rank,
+        } => {
+            for &sym in &tree.flat_c2s(*base_rank)[..1usize << *d] {
                 out[usize::from(sym)] = depth + *d;
             }
         }
@@ -411,8 +504,15 @@ fn collect_code_lens(tree: &PivcoTree, idx: u16, depth: u8, out: &mut [u8; MAX_S
     }
 }
 
+#[inline]
+fn flat_window(rank_to_sym: &RankVec, base_rank: u8) -> &[u8; 64] {
+    rank_to_sym.buf[usize::from(base_rank)..]
+        .first_chunk::<64>()
+        .unwrap_or_else(|| unreachable!("RANK_TO_SYM_CAP leaves a 64-byte window past every rank"))
+}
+
 fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
-    let mut depth = vec![0u8; nodes.len()];
+    let mut depth = [0u8; MAX_TREE_NODES];
     // Nodes are stored in DFS pre-order so children always have indices > parent.
     for idx in (0..nodes.len()).rev() {
         if let PivcoNode::Internal {
@@ -435,14 +535,18 @@ fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
     depth.first().copied().unwrap_or(0)
 }
 
-fn compute_node_uniform_ebits(nodes: &[PivcoNode]) -> Vec<Option<u8>> {
-    let mut uniform = vec![None; nodes.len()];
+fn compute_node_uniform_ebits(nodes: &[PivcoNode], rank_to_sym: &RankVec) -> EbitsVec {
+    let mut uniform = EbitsVec::filled(None);
+    for _ in 0..nodes.len() {
+        uniform.push(None);
+    }
     let sym_ebits = |sym: u8| EBITS_TABLE.get(usize::from(sym)).copied().unwrap_or(0);
     // Nodes are stored in DFS pre-order so children always have indices > parent.
     for idx in (0..nodes.len()).rev() {
         uniform[idx] = match &nodes[idx] {
             PivcoNode::SingleLeaf { sym } => Some(sym_ebits(*sym)),
-            PivcoNode::Flat { depth, c2s, .. } => {
+            PivcoNode::Flat { depth, base_rank } => {
+                let c2s = flat_window(rank_to_sym, *base_rank);
                 let count = 1usize << *depth;
                 let first = sym_ebits(c2s[0]);
                 c2s[1..count]
@@ -478,7 +582,7 @@ fn compile_subtree(
     tree_depth: u8,
     next_rank: &mut u16,
     allow_flat: bool,
-    nodes: &mut Vec<PivcoNode>,
+    nodes: &mut NodeVec,
 ) -> u16 {
     let idx = nodes.len() as u16;
     nodes.push(PivcoNode::SingleLeaf { sym: 0 }); // placeholder
@@ -491,18 +595,13 @@ fn compile_subtree(
         RawTree::Branch(left, right) => {
             let (min_d, max_d) = tree.min_max_depth();
             if allow_flat && min_d == max_d && (MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH).contains(&min_d) {
+                // Equal depths on both sides make this a complete subtree of `2^min_d` leaves,
+                // which take consecutive ranks; `rank_to_sym` already holds them in code order.
                 let base_rank = *next_rank as u8;
-                let mut leaves = Vec::with_capacity(1usize << min_d);
-                tree.collect_leaves(&mut leaves);
-                *next_rank += leaves.len() as u16;
-                let mut c2s = Box::new([0u8; 64]);
-                for (i, &s) in leaves.iter().enumerate() {
-                    c2s[i] = s;
-                }
+                *next_rank += 1u16 << min_d;
                 nodes[usize::from(idx)] = PivcoNode::Flat {
                     depth: min_d,
                     base_rank,
-                    c2s,
                 };
                 return idx;
             }
@@ -558,9 +657,9 @@ fn serialize_node(tree: &PivcoTree, idx: u16, out: &mut Vec<u8>) {
             out.push(TreeOpcode::Leaf.to_byte());
             out.push(*sym);
         }
-        PivcoNode::Flat { depth, c2s, .. } => {
+        PivcoNode::Flat { depth, base_rank } => {
             out.push(TreeOpcode::Flat { depth: *depth }.to_byte());
-            out.extend_from_slice(&c2s[..1usize << *depth]);
+            out.extend_from_slice(&tree.flat_c2s(*base_rank)[..1usize << *depth]);
         }
         PivcoNode::Internal {
             left_child,
@@ -592,7 +691,7 @@ fn read_validated_sym(
     max_syms: usize,
     seen: &mut [bool; MAX_SYMBOLS],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
-    rank_to_sym: &mut Vec<u8>,
+    rank_to_sym: &mut RankVec,
 ) -> Result<u8> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF reading PivcoTree leaf");
     let sym = bytes[*pos];
@@ -615,8 +714,8 @@ fn deserialize_root(
     max_syms: usize,
     seen: &mut [bool; MAX_SYMBOLS],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
-    rank_to_sym: &mut Vec<u8>,
-    nodes: &mut Vec<PivcoNode>,
+    rank_to_sym: &mut RankVec,
+    nodes: &mut NodeVec,
 ) -> Result<()> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
     if TreeOpcode::from_byte(bytes[*pos])? == TreeOpcode::Leaf {
@@ -647,8 +746,8 @@ fn deserialize_child(
     max_syms: usize,
     seen: &mut [bool; MAX_SYMBOLS],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
-    rank_to_sym: &mut Vec<u8>,
-    nodes: &mut Vec<PivcoNode>,
+    rank_to_sym: &mut RankVec,
+    nodes: &mut NodeVec,
 ) -> Result<ChildSpec> {
     pivco_ensure!(
         tree_depth <= MAX_TREE_DEPTH,
@@ -682,8 +781,8 @@ fn deserialize_non_leaf(
     max_syms: usize,
     seen: &mut [bool; MAX_SYMBOLS],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
-    rank_to_sym: &mut Vec<u8>,
-    nodes: &mut Vec<PivcoNode>,
+    rank_to_sym: &mut RankVec,
+    nodes: &mut NodeVec,
 ) -> Result<u16> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
     let opcode = TreeOpcode::from_byte(bytes[*pos])?;
@@ -693,6 +792,10 @@ fn deserialize_non_leaf(
             pivco_ensure!(
                 tree_depth < MAX_TREE_DEPTH,
                 "PivcoTree internal node at depth {tree_depth} exceeds max depth {MAX_TREE_DEPTH}"
+            );
+            pivco_ensure!(
+                nodes.len() < MAX_TREE_NODES,
+                "PivcoTree has more than {MAX_TREE_NODES} nodes"
             );
             let idx = nodes.len() as u16;
             nodes.push(PivcoNode::SingleLeaf { sym: 0 }); // placeholder
@@ -736,15 +839,17 @@ fn deserialize_non_leaf(
                 "Unexpected EOF reading PivcoTree flat subtree of depth {d}"
             );
             let base_rank = rank_to_sym.len() as u8;
-            let mut c2s = Box::new([0u8; 64]);
-            for slot in c2s.iter_mut().take(count) {
-                *slot = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
+            for _ in 0..count {
+                read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
             }
+            pivco_ensure!(
+                nodes.len() < MAX_TREE_NODES,
+                "PivcoTree has more than {MAX_TREE_NODES} nodes"
+            );
             let idx = nodes.len() as u16;
             nodes.push(PivcoNode::Flat {
                 depth: d,
                 base_rank,
-                c2s,
             });
             Ok(idx)
         }
@@ -1053,6 +1158,8 @@ fn build_order_preserving_raw(active_sorted: &[(u8, u64)], depth: u8) -> RawTree
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
 
     fn collect_compiled_depths(
@@ -1065,8 +1172,8 @@ mod tests {
             PivcoNode::SingleLeaf { sym } => {
                 out[usize::from(*sym)] = cur_depth;
             }
-            PivcoNode::Flat { depth, c2s, .. } => {
-                for &sym in &c2s[..1usize << *depth] {
+            PivcoNode::Flat { depth, base_rank } => {
+                for &sym in &tree.flat_c2s(*base_rank)[..1usize << *depth] {
                     out[usize::from(sym)] = cur_depth + *depth;
                 }
             }
