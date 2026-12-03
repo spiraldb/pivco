@@ -36,6 +36,10 @@ use crate::wire::TreeOpcode;
 
 /// Receives the fields a parser reads. Offsets are relative to the slice the parser was given.
 pub(crate) trait Trace {
+    /// Whether [`Trace::routed`] records anything. When it does not, the decoder skips counting a
+    /// bitmap whose count only the trace would use.
+    const ROUTES: bool = true;
+
     /// The parser read `field` from `start..end`.
     #[inline]
     fn field(&mut self, _start: usize, _end: usize, _field: Field) {}
@@ -50,7 +54,9 @@ pub(crate) trait Trace {
     fn routed(&mut self, _n_right: usize) {}
 }
 
-impl Trace for () {}
+impl Trace for () {
+    const ROUTES: bool = false;
+}
 
 /// A tree position: an indexed node (internal, flat or a single-leaf root), or a leaf under an
 /// internal node, named by its symbol.

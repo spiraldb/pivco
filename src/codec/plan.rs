@@ -189,12 +189,12 @@ impl DecodeWorkspace {
     }
 
     /// Fills `plan_ops` for one block and returns the end of its tree payload.
-    fn plan_block(
+    fn plan_block<T: Trace>(
         &mut self,
         tree: &PivcoTree,
         block_len: usize,
         wire: &[u8],
-        trace: &mut impl Trace,
+        trace: &mut T,
     ) -> Result<usize> {
         let Self {
             bm_stack: arena,
@@ -278,7 +278,13 @@ impl DecodeWorkspace {
                 } => (*left_child, *right_child),
             };
 
-            // Resolve the bitmap to a dense source, or to one of the uniform kinds.
+            // Resolve the bitmap to a dense source, or to one of the uniform kinds. A merge of two
+            // leaves needs no count, so its raw bitmap is not counted unless a trace wants it.
+            let count = T::ROUTES
+                || !matches!(
+                    (left_child, right_child),
+                    (ChildSpec::Leaf(_), ChildSpec::Leaf(_))
+                );
             let nbytes = len.div_ceil(8);
             pivco_ensure!(cursor < wire.len(), "Truncated PIVCO node bitmap marker");
             let (src, k_right) = if wire[cursor] == BitmapMarker::Raw.to_byte() {
@@ -290,7 +296,12 @@ impl DecodeWorkspace {
                 trace.field(cursor, start, Field::BitmapMarker(BitmapMarker::Raw));
                 cursor = start + nbytes;
                 trace.field(start, cursor, Field::RawBitmap);
-                (Some(start as u32), popcount_bits(&wire[start..cursor], len))
+                let k_right = if count {
+                    popcount_bits(&wire[start..cursor], len)
+                } else {
+                    0
+                };
+                (Some(start as u32), k_right)
             } else {
                 pivco_ensure!(
                     arena.len() - arena_used >= nbytes,
@@ -303,7 +314,7 @@ impl DecodeWorkspace {
                     DenseBitmap::AllZero => (None, 0),
                     DenseBitmap::AllOne => (None, len),
                     DenseBitmap::Bytes(bytes) => {
-                        let k_right = popcount_bits(bytes, len);
+                        let k_right = if count { popcount_bits(bytes, len) } else { 0 };
                         // A raw marker was handled above, so a dense bitmap lives in `slot`.
                         debug_assert_eq!(bytes.as_ptr(), slot.as_ptr().cast::<u8>());
                         let at = arena_used as u32 | ARENA_BIT;
