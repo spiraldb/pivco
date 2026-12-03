@@ -17,8 +17,6 @@ use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 
-use crate::pow2_bin::EBITS_TABLE;
-pub use crate::pow2_bin::MAX_SYMS;
 use crate::wire::TreeOpcode;
 
 /// Maximum byte-alphabet size (`256`, matching `pivco-huffman`'s `PIVCO_MAX_SYMBOLS = 256`).
@@ -27,17 +25,6 @@ pub const MAX_SYMBOLS: usize = 256;
 /// Maximum Huffman code length / wavelet-tree depth (`11`, matching `pivco-huffman`'s
 /// `PIVCO_MAX_CODE_LEN = 11`).
 pub const MAX_CODE_LEN: u8 = 11;
-
-/// Computes `max_ebits` across all leaf symbols of `tree` (for `Pow2-Bin` trees; symbols `>= 150`
-/// contribute `0`).
-#[must_use]
-pub fn compute_tree_max_ebits(tree: &PivcoTree) -> u8 {
-    tree.rank_to_sym
-        .iter()
-        .map(|&s| EBITS_TABLE.get(usize::from(s)).copied().unwrap_or(0))
-        .max()
-        .unwrap_or(0)
-}
 
 /// Computes a 256-bin byte frequency histogram for `bytes`.
 #[must_use]
@@ -196,7 +183,7 @@ impl<T: Copy + core::fmt::Debug, const N: usize> core::fmt::Debug for InlineVec<
 
 type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
 type RankVec = InlineVec<u8, RANK_TO_SYM_CAP>;
-type EbitsVec = InlineVec<Option<u8>, MAX_TREE_NODES>;
+type UniformVec = InlineVec<Option<u8>, MAX_TREE_NODES>;
 
 const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
 
@@ -212,9 +199,6 @@ pub struct PivcoTree {
     pub(crate) sym_to_rank: [u8; MAX_SYMBOLS],
     /// Maps contiguous DFS leaf rank `0..num_leaves` -> symbol byte `0..=255`.
     pub(crate) rank_to_sym: RankVec,
-    /// Precomputed per-node uniform `ebits`: `Some(eb)` iff every leaf under `nodes[i]` has the
-    /// exact same `EBITS_TABLE[sym] == eb`, enabling `O(1)` subtree pruning in top-down `scalar_at`.
-    pub(crate) node_uniform_ebits: EbitsVec,
     /// Maximum number of nested `Internal` nodes on any root-to-leaf path (`0` when root is
     /// `SingleLeaf` or `Flat`), bounding per-level bitmap scratch in `DecodeWorkspace`.
     pub(crate) max_internal_depth: u8,
@@ -340,14 +324,6 @@ impl PivcoTree {
         Ok(Self::compile_raw_tree(&raw_root, allow_flat))
     }
 
-    /// Builds a [`PivcoTree`] from `Pow2-Bin` chunk symbol counts (`0..150`).
-    #[must_use]
-    pub fn build(counts: &[u64; MAX_SYMS], mode: PivcoTreeMode, allow_flat: bool) -> Self {
-        let mut full = [0u64; MAX_SYMBOLS];
-        full[..MAX_SYMS].copy_from_slice(counts);
-        Self::from_histogram(&full, mode, allow_flat)
-    }
-
     /// Returns `true` iff leaf symbols are strictly increasing in DFS rank order (`rank_to_sym`),
     /// enabling direct `<` / `<=` / `>` / `>=` spine predicate pushdown.
     #[inline]
@@ -406,19 +382,15 @@ impl PivcoTree {
     pub fn single_symbol(sym: u8) -> Self {
         let mut sym_to_rank = [0u8; MAX_SYMBOLS];
         sym_to_rank[usize::from(sym)] = 0;
-        let eb = EBITS_TABLE.get(usize::from(sym)).copied().unwrap_or(0);
         let mut nodes = NodeVec::filled(EMPTY_NODE);
         nodes.push(PivcoNode::SingleLeaf { sym });
         let mut rank_to_sym = RankVec::filled(0);
         rank_to_sym.push(sym);
-        let mut node_uniform_ebits = EbitsVec::filled(None);
-        node_uniform_ebits.push(Some(eb));
         Self {
             is_order_preserving: true,
             nodes,
             sym_to_rank,
             rank_to_sym,
-            node_uniform_ebits,
             max_internal_depth: 0,
         }
     }
@@ -438,14 +410,12 @@ impl PivcoTree {
 
         let mut nodes = NodeVec::filled(EMPTY_NODE);
         compile_subtree(raw_root, 0, &mut 0u16, allow_flat, &mut nodes);
-        let node_uniform_ebits = compute_node_uniform_ebits(&nodes, &rank_to_sym);
         let max_internal_depth = compute_max_internal_depth(&nodes);
         Self {
             is_order_preserving,
             nodes,
             sym_to_rank,
             rank_to_sym,
-            node_uniform_ebits,
             max_internal_depth,
         }
     }
@@ -466,7 +436,7 @@ impl PivcoTree {
     }
 
     /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, rejecting
-    /// any leaf symbol `>= max_syms` (e.g. `MAX_SYMS = 150` for `Pow2-Bin` trees).
+    /// any leaf symbol `>= max_syms`, for streams whose alphabet is smaller than a byte.
     pub fn from_bytes_bounded(bytes: &[u8], max_syms: usize) -> Result<Self> {
         let mut tree = Self::single_symbol(0);
         tree.parse_into(bytes, max_syms)?;
@@ -512,7 +482,6 @@ impl PivcoTree {
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
         self.is_order_preserving = self.rank_to_sym.windows(2).all(|w| w[0] < w[1]);
-        fill_node_uniform_ebits(&self.nodes, &self.rank_to_sym, &mut self.node_uniform_ebits);
         self.max_internal_depth = compute_max_internal_depth(&self.nodes);
         Ok(())
     }
@@ -577,51 +546,57 @@ fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
     depth.first().copied().unwrap_or(0)
 }
 
-fn compute_node_uniform_ebits(nodes: &[PivcoNode], rank_to_sym: &RankVec) -> EbitsVec {
-    let mut uniform = EbitsVec::filled(None);
-    fill_node_uniform_ebits(nodes, rank_to_sym, &mut uniform);
-    uniform
+/// Per-symbol weights, such as raw-bit widths, and for every node the weight that all leaves
+/// under it share, if they share one. Lets a caller sum weights over a block prefix and skip whole
+/// subtrees in `O(1)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NodeWeights {
+    pub(crate) per_sym: [u8; MAX_SYMBOLS],
+    pub(crate) uniform: UniformVec,
 }
 
-/// Writes the per-node uniform `ebits` of `nodes` into `uniform`, replacing its contents.
-fn fill_node_uniform_ebits(nodes: &[PivcoNode], rank_to_sym: &RankVec, uniform: &mut EbitsVec) {
-    uniform.clear();
-    for _ in 0..nodes.len() {
-        uniform.push(None);
-    }
-    let sym_ebits = |sym: u8| EBITS_TABLE.get(usize::from(sym)).copied().unwrap_or(0);
-    // Nodes are stored in DFS pre-order so children always have indices > parent.
-    for idx in (0..nodes.len()).rev() {
-        uniform[idx] = match &nodes[idx] {
-            PivcoNode::SingleLeaf { sym } => Some(sym_ebits(*sym)),
-            PivcoNode::Flat { depth, base_rank } => {
-                let c2s = flat_window(rank_to_sym, *base_rank);
-                let count = 1usize << *depth;
-                let first = sym_ebits(c2s[0]);
-                c2s[1..count]
-                    .iter()
-                    .all(|&sym| sym_ebits(sym) == first)
-                    .then_some(first)
-            }
-            PivcoNode::Internal {
-                left_child,
-                right_child,
-                ..
-            } => {
-                let left_eb = match left_child {
-                    ChildSpec::Leaf(sym) => Some(sym_ebits(*sym)),
-                    ChildSpec::Node(child) => uniform[usize::from(*child)],
-                };
-                let right_eb = match right_child {
-                    ChildSpec::Leaf(sym) => Some(sym_ebits(*sym)),
-                    ChildSpec::Node(child) => uniform[usize::from(*child)],
-                };
-                match (left_eb, right_eb) {
-                    (Some(le), Some(re)) if le == re => Some(le),
-                    _ => None,
+impl NodeWeights {
+    /// Computes the uniform weight of every node of `tree` under `per_sym`.
+    pub(crate) fn new(tree: &PivcoTree, per_sym: &[u8; MAX_SYMBOLS]) -> Self {
+        let mut uniform = UniformVec::filled(None);
+        let nodes = &tree.nodes;
+        for _ in 0..nodes.len() {
+            uniform.push(None);
+        }
+        let w = |sym: u8| per_sym[usize::from(sym)];
+        // Nodes are stored in DFS pre-order so children always have indices > parent.
+        for idx in (0..nodes.len()).rev() {
+            uniform[idx] = match &nodes[idx] {
+                PivcoNode::SingleLeaf { sym } => Some(w(*sym)),
+                PivcoNode::Flat { depth, base_rank } => {
+                    let c2s = flat_window(&tree.rank_to_sym, *base_rank);
+                    let count = 1usize << *depth;
+                    let first = w(c2s[0]);
+                    c2s[1..count]
+                        .iter()
+                        .all(|&sym| w(sym) == first)
+                        .then_some(first)
                 }
-            }
-        };
+                PivcoNode::Internal {
+                    left_child,
+                    right_child,
+                    ..
+                } => {
+                    let side = |child: &ChildSpec| match child {
+                        ChildSpec::Leaf(sym) => Some(w(*sym)),
+                        ChildSpec::Node(c) => uniform[usize::from(*c)],
+                    };
+                    match (side(left_child), side(right_child)) {
+                        (Some(l), Some(r)) if l == r => Some(l),
+                        _ => None,
+                    }
+                }
+            };
+        }
+        Self {
+            per_sym: *per_sym,
+            uniform,
+        }
     }
 }
 
@@ -1295,7 +1270,7 @@ mod tests {
         tree: &PivcoTree,
         node_idx: u16,
         cur_depth: u8,
-        out: &mut [u8; MAX_SYMS],
+        out: &mut [u8; MAX_SYMBOLS],
     ) {
         match &tree.nodes[usize::from(node_idx)] {
             PivcoNode::SingleLeaf { sym } => {
@@ -1329,7 +1304,7 @@ mod tests {
         // (Kraft sum: 1/4 + 5/8 + 2/16 = 1). Pure canonical code assignment fragments the 5
         // depth-3 symbols across the 01* / 10* / 11* boundaries with zero Flat(d=2) chunks;
         // set-bit decomposition must group 4 of them into one Flat(d=2) chunk plus 1 singleton.
-        let mut counts = [0u64; MAX_SYMS];
+        let mut counts = [0u64; MAX_SYMBOLS];
         counts[0] = 250; // len 2
         counts[1] = 130; // len 3
         counts[2] = 128; // len 3
@@ -1339,7 +1314,7 @@ mod tests {
         counts[6] = 60; // len 4
         counts[7] = 60; // len 4
 
-        let tree = PivcoTree::build(&counts, PivcoTreeMode::Huffman, true);
+        let tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::Huffman, true);
         let flat_depths: Vec<u8> = tree
             .nodes
             .iter()
@@ -1351,7 +1326,7 @@ mod tests {
         assert_eq!(flat_depths, vec![2]);
 
         // Verify exact Huffman code lengths are preserved.
-        let mut compiled_depths = [0u8; MAX_SYMS];
+        let mut compiled_depths = [0u8; MAX_SYMBOLS];
         collect_compiled_depths(&tree, 0, 0, &mut compiled_depths);
         assert_eq!(compiled_depths[0], 2);
         for &d in &compiled_depths[1..=5] {
@@ -1385,7 +1360,7 @@ mod tests {
     fn multi_tier_shifted_runs_form_all_maximal_flat_chunks() -> Result<()> {
         // 1 sym at depth 2 (1/4) + 10 syms at depth 4 (10/16) + 4 syms at depth 5 (4/32) = 1.
         // c_4 = 10 = 8 + 2 -> Flat(d=3); c_5 = 4 -> Flat(d=2).
-        let mut counts = [0u64; MAX_SYMS];
+        let mut counts = [0u64; MAX_SYMBOLS];
         counts[0] = 2500;
         for slot in &mut counts[1..=10] {
             *slot = 625;
@@ -1394,7 +1369,7 @@ mod tests {
             *slot = 312;
         }
 
-        let tree = PivcoTree::build(&counts, PivcoTreeMode::Huffman, true);
+        let tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::Huffman, true);
         let mut flat_depths: Vec<u8> = tree
             .nodes
             .iter()
@@ -1414,9 +1389,9 @@ mod tests {
     #[test]
     fn large_uniform_alphabets_build_one_flat7_and_roundtrip() -> Result<()> {
         // 128 uniform symbols -> c_7 = 128 -> one Flat(d=7) subtree.
-        let mut counts128 = [0u64; MAX_SYMS];
+        let mut counts128 = [0u64; MAX_SYMBOLS];
         counts128[..128].fill(10);
-        let tree128 = PivcoTree::build(&counts128, PivcoTreeMode::Huffman, true);
+        let tree128 = PivcoTree::from_histogram(&counts128, PivcoTreeMode::Huffman, true);
         let flat128: Vec<u8> = tree128
             .nodes
             .iter()
@@ -1429,8 +1404,9 @@ mod tests {
         assert_eq!(PivcoTree::from_bytes(&tree128.to_bytes())?, tree128);
 
         // Full 150 uniform symbols -> c_7 = 106 (64+32+8+2), c_8 = 44 (32+8+4).
-        let counts150 = [10u64; MAX_SYMS];
-        let tree150 = PivcoTree::build(&counts150, PivcoTreeMode::Huffman, true);
+        let mut counts150 = [0u64; MAX_SYMBOLS];
+        counts150[..150].fill(10);
+        let tree150 = PivcoTree::from_histogram(&counts150, PivcoTreeMode::Huffman, true);
         let mut flat150: Vec<u8> = tree150
             .nodes
             .iter()
@@ -1444,7 +1420,7 @@ mod tests {
         assert_eq!(PivcoTree::from_bytes(&tree150.to_bytes())?, tree150);
 
         // Exponentially skewed 40 symbols forcing length clamping to MAX_TREE_DEPTH = 11.
-        let mut fib = [0u64; MAX_SYMS];
+        let mut fib = [0u64; MAX_SYMBOLS];
         let mut a = 1u64;
         let mut b = 1u64;
         for slot in &mut fib[..40] {
@@ -1453,8 +1429,8 @@ mod tests {
             a = b;
             b = next;
         }
-        let tree_fib = PivcoTree::build(&fib, PivcoTreeMode::Huffman, true);
-        let mut depths = [0u8; MAX_SYMS];
+        let tree_fib = PivcoTree::from_histogram(&fib, PivcoTreeMode::Huffman, true);
+        let mut depths = [0u8; MAX_SYMBOLS];
         collect_compiled_depths(&tree_fib, 0, 0, &mut depths);
         assert!(
             depths[..40]

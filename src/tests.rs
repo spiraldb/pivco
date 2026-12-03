@@ -34,7 +34,6 @@ use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::encode_static_byte_rans_into;
 use crate::bitmap_rans::write_node_bitmap;
-use crate::compute_tree_max_ebits;
 use crate::encode_pow2_bin;
 use crate::encode_primitive_slice;
 use crate::estimate_compressed_bits;
@@ -131,7 +130,7 @@ fn test_tree_wire_roundtrip_and_validation() -> Result<()> {
     }
     for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
         for allow_flat in [false, true] {
-            let tree = PivcoTree::build(&counts, mode, allow_flat);
+            let tree = crate::int::build_tree(&counts, mode, allow_flat);
             let bytes = tree.to_bytes();
             let decoded = PivcoTree::from_bytes(&bytes)?;
             assert_eq!(tree.rank_to_sym, decoded.rank_to_sym);
@@ -296,8 +295,6 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
         assert_eq!(fnv1a_128(&headers), hdr_hash, "{name}: header hash");
         assert_eq!(payload.len(), pay_len, "{name}: payload len");
         assert_eq!(fnv1a_128(payload), pay_hash, "{name}: payload hash");
-
-        let max_ebits = compute_tree_max_ebits(&enc.tree);
         let reader = BlockReader {
             tree: &enc.tree,
             headers_bytes: &headers,
@@ -309,8 +306,6 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
             offset: 0,
             len: vals.len(),
             last_block_len: enc.last_block_len,
-            has_extra_bits: max_ebits > 0,
-            max_ebits,
         };
         let decoded: Vec<u32> = decode_all_u64(&reader)?
             .into_iter()
@@ -709,7 +704,7 @@ fn test_estimate_compressed_bits_tracks_modes_and_validates_inputs() -> Result<(
         .collect();
     let mut real_counts = [0u64; MAX_SYMS];
     for &v in &real_vals {
-        let (sym, _) = crate::pow2_bin::pow2_sym_and_ebits(v);
+        let (sym, _) = crate::int::pow2_bin::pow2_sym_and_ebits(v);
         real_counts[sym] += 1;
     }
     for opts in [PivcoOptions::ph(), PivcoOptions::pha()] {
@@ -782,7 +777,6 @@ fn codec_roundtrip_nullable_point_access_and_spine_compare() -> Result<()> {
         )?;
         let headers = headers_to_le_bytes(&enc.block_headers);
         let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
-        let max_ebits = compute_tree_max_ebits(&enc.tree);
         let reader = BlockReader {
             tree: &enc.tree,
             headers_bytes: &headers,
@@ -794,8 +788,6 @@ fn codec_roundtrip_nullable_point_access_and_spine_compare() -> Result<()> {
             offset: 0,
             len,
             last_block_len: enc.last_block_len,
-            has_extra_bits: max_ebits > 0,
-            max_ebits,
         };
         let decoded = decode_all_u64(&reader)?;
         let bv = reader.block_values();
@@ -1161,8 +1153,6 @@ fn reader_for<'a>(
         offset: 0,
         len: GOLDEN_VALUES.len(),
         last_block_len: enc.last_block_len,
-        has_extra_bits: false,
-        max_ebits: 0,
     }
 }
 
@@ -1206,7 +1196,7 @@ fn test_wire_format_golden_bytes() -> Result<()> {
         assert_eq!(enc.raw_bits, [] as [u64; 0]);
 
         // The pinned bytes decode on their own, without the encoder's in-memory tree.
-        let decoded_tree = PivcoTree::from_bytes_bounded(tree, MAX_SYMS)?;
+        let decoded_tree = crate::IntTree::from_bytes(tree)?;
         let headers = headers_to_le_bytes(&headers);
         let mut reader = reader_for(&enc, &headers, payload);
         reader.tree = &decoded_tree;
@@ -1271,7 +1261,7 @@ fn test_wire_format_rejects_reserved_values() -> Result<()> {
 fn test_pow2_raw_bits_formula_and_simd_sum_match_table() {
     for sym in 0..MAX_SYMS {
         assert_eq!(
-            crate::pow2_bin::raw_bits_of(sym as u8),
+            crate::int::pow2_bin::raw_bits_of(sym as u8),
             crate::EBITS_TABLE[sym],
             "sym={sym}"
         );
@@ -1281,8 +1271,8 @@ fn test_pow2_raw_bits_formula_and_simd_sum_match_table() {
     for n in [0usize, 1, 31, 32, 33, 63, 64, 65, 100, 1_000, 8_192] {
         let syms: Vec<u8> = (0..n).map(|_| rng.random()).collect();
         assert_eq!(
-            crate::simd::sum_pow2_raw_bits(&syms),
-            crate::pow2_bin::sum_raw_bits(&syms),
+            crate::int::simd::sum_pow2_raw_bits(&syms),
+            crate::int::pow2_bin::sum_raw_bits(&syms),
             "n={n}"
         );
     }
@@ -1306,7 +1296,7 @@ fn simd_pow2_values_match_scalar() {
         ] {
             for start_bit in [0usize, 1, 7, 8, 63] {
                 let syms: Vec<u8> = (0..n).map(|_| rng.random_range(0..sym_end)).collect();
-                let bits = start_bit + crate::pow2_bin::sum_raw_bits(&syms);
+                let bits = start_bit + crate::int::pow2_bin::sum_raw_bits(&syms);
                 // Pad so every raw field starts at least 8 bytes before the end.
                 let raw: Vec<u8> = (0..bits.div_ceil(8) + 8).map(|_| rng.random()).collect();
 
@@ -1317,7 +1307,7 @@ fn simd_pow2_values_match_scalar() {
                     let byte = bit_pos >> 3;
                     let word = u64::from_le_bytes(raw[byte..byte + 8].try_into().unwrap());
                     let mask = (1u64 << eb) - 1;
-                    *value = crate::pow2_bin::BASE_TABLE[usize::from(s)]
+                    *value = crate::int::pow2_bin::BASE_TABLE[usize::from(s)]
                         | ((word >> (bit_pos & 7)) & mask);
                     bit_pos += usize::from(eb);
                 }
@@ -1326,7 +1316,7 @@ fn simd_pow2_values_match_scalar() {
                 // SAFETY: symbols have at most `max_ebits` raw bits, `actual` holds `n` values, and
                 // `raw` has 8 bytes of padding past the last field.
                 let (done, end_bit) = unsafe {
-                    crate::simd::reconstruct_pow2_values_prefix(
+                    crate::int::simd::reconstruct_pow2_values_prefix(
                         max_ebits,
                         &syms,
                         &raw,
@@ -1340,9 +1330,9 @@ fn simd_pow2_values_match_scalar() {
                     expected[..done],
                     "n={n} start_bit={start_bit}"
                 );
-                let expected_end = start_bit + crate::pow2_bin::sum_raw_bits(&syms[..done]);
+                let expected_end = start_bit + crate::int::pow2_bin::sum_raw_bits(&syms[..done]);
                 assert_eq!(end_bit, expected_end, "n={n} start_bit={start_bit}");
-                if crate::simd::has_pow2_values_kernel() {
+                if crate::int::simd::has_pow2_values_kernel() {
                     assert!(n - done < 16, "n={n} done={done}");
                 }
 
@@ -1350,7 +1340,7 @@ fn simd_pow2_values_match_scalar() {
                 let unpadded = &raw[..bits.div_ceil(8)];
                 let mut wide = vec![MaybeUninit::<u64>::uninit(); n];
                 let mut narrow = vec![MaybeUninit::<u16>::uninit(); n];
-                let wide_end = crate::simd::decode_pow2_values_into(
+                let wide_end = crate::int::simd::decode_pow2_values_into(
                     max_ebits,
                     &syms,
                     unpadded,
@@ -1358,7 +1348,7 @@ fn simd_pow2_values_match_scalar() {
                     &mut wide,
                     |u| u,
                 );
-                let narrow_end = crate::simd::decode_pow2_values_into(
+                let narrow_end = crate::int::simd::decode_pow2_values_into(
                     max_ebits,
                     &syms,
                     unpadded,
@@ -1412,7 +1402,6 @@ fn decode_ranges_with_raw_bits() -> Result<()> {
         )?;
         let headers = headers_to_le_bytes(&enc.block_headers);
         let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
-        let max_ebits = compute_tree_max_ebits(&enc.tree);
         let reader = BlockReader {
             tree: &enc.tree,
             headers_bytes: &headers,
@@ -1424,8 +1413,6 @@ fn decode_ranges_with_raw_bits() -> Result<()> {
             offset: 0,
             len,
             last_block_len: enc.last_block_len,
-            has_extra_bits: max_ebits > 0,
-            max_ebits,
         };
         let mut ws = DecodeWorkspace::for_tree(&enc.tree, reader.block_values());
         for block_idx in 0..reader.num_blocks() {
@@ -1480,7 +1467,6 @@ fn decode_rare_raw_bits_into_narrow_output() -> Result<()> {
     let enc = encode_primitive_slice(&values, false, Validity::AllValid, PivcoOptions::pha())?;
     let headers = headers_to_le_bytes(&enc.block_headers);
     let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
-    let max_ebits = compute_tree_max_ebits(&enc.tree);
     let reader = BlockReader {
         tree: &enc.tree,
         headers_bytes: &headers,
@@ -1492,8 +1478,6 @@ fn decode_rare_raw_bits_into_narrow_output() -> Result<()> {
         offset: 0,
         len,
         last_block_len: enc.last_block_len,
-        has_extra_bits: max_ebits > 0,
-        max_ebits,
     };
     let mut ws = DecodeWorkspace::for_tree(&enc.tree, reader.block_values());
     let mut out = vec![MaybeUninit::<u16>::uninit(); len];

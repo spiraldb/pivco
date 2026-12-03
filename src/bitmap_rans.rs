@@ -801,7 +801,7 @@ fn decode_rans_marker_into<'s>(
 }
 
 /// Unified validated node-bitmap representation shared by full block decode, top-down `scalar_at`,
-/// prefix `ebits` summation, and spine predicate pushdown.
+/// weighted prefix sums, and spine predicate pushdown.
 ///
 /// Every variant enforces the same wire invariants (`parse_sparse` strict monotonicity/bounds,
 /// rANS reserved bits & terminal state checks), so all decode paths agree unconditionally.

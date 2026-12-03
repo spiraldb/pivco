@@ -22,7 +22,6 @@ use pivco::DecodeWorkspace;
 use pivco::PivcoOptions;
 use pivco::RankPredicate;
 use pivco::Validity;
-use pivco::compute_tree_max_ebits;
 use pivco::encode_primitive_slice;
 use rand::Rng;
 use rand::SeedableRng as _;
@@ -208,7 +207,6 @@ fn decode(bencher: Bencher, Case(dist, mode): Case) {
     };
     let headers = headers_le_bytes(&enc.block_headers);
     let raw_bytes = raw_le_bytes(&enc.raw_bits);
-    let max_ebits = compute_tree_max_ebits(&enc.tree);
     let reader = BlockReader {
         tree: &enc.tree,
         headers_bytes: &headers,
@@ -220,8 +218,6 @@ fn decode(bencher: Bencher, Case(dist, mode): Case) {
         offset: 0,
         len: THROUGHPUT_LEN,
         last_block_len: enc.last_block_len,
-        has_extra_bits: max_ebits > 0,
-        max_ebits,
     };
     let bv = reader.block_values();
     let mut ws = DecodeWorkspace::for_tree(&enc.tree, bv);
@@ -256,7 +252,6 @@ fn scalar_at_scattered(bencher: Bencher, mode: Mode) {
     .unwrap();
     let headers = headers_le_bytes(&enc.block_headers);
     let raw_bytes = raw_le_bytes(&enc.raw_bits);
-    let max_ebits = compute_tree_max_ebits(&enc.tree);
     let reader = BlockReader {
         tree: &enc.tree,
         headers_bytes: &headers,
@@ -268,8 +263,6 @@ fn scalar_at_scattered(bencher: Bencher, mode: Mode) {
         offset: 0,
         len: SCALAR_LEN,
         last_block_len: enc.last_block_len,
-        has_extra_bits: max_ebits > 0,
-        max_ebits,
     };
     let bv = reader.block_values();
     let mut rng = StdRng::seed_from_u64(0x5CA1_AA01);
@@ -305,7 +298,6 @@ fn compare_eq_zero(bencher: Bencher, mode: Mode) {
     .unwrap();
     let headers = headers_le_bytes(&enc.block_headers);
     let raw_bytes = raw_le_bytes(&enc.raw_bits);
-    let max_ebits = compute_tree_max_ebits(&enc.tree);
     let reader = BlockReader {
         tree: &enc.tree,
         headers_bytes: &headers,
@@ -317,8 +309,6 @@ fn compare_eq_zero(bencher: Bencher, mode: Mode) {
         offset: 0,
         len: THROUGHPUT_LEN,
         last_block_len: enc.last_block_len,
-        has_extra_bits: max_ebits > 0,
-        max_ebits,
     };
     let rank0 = enc.tree.sym_to_rank()[0];
 
@@ -379,7 +369,6 @@ fn bench_decode_values<T: Copy>(
 ) {
     let headers = headers_le_bytes(&enc.block_headers);
     let raw_bytes = raw_le_bytes(&enc.raw_bits);
-    let max_ebits = compute_tree_max_ebits(&enc.tree);
     let reader = BlockReader {
         tree: &enc.tree,
         headers_bytes: &headers,
@@ -391,8 +380,6 @@ fn bench_decode_values<T: Copy>(
         offset: 0,
         len: THROUGHPUT_LEN,
         last_block_len: enc.last_block_len,
-        has_extra_bits: max_ebits > 0,
-        max_ebits,
     };
     let mut ws = DecodeWorkspace::for_tree(&enc.tree, reader.block_values());
     let mut out = vec![MaybeUninit::<T>::uninit(); THROUGHPUT_LEN];
