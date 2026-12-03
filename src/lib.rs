@@ -22,6 +22,11 @@
 
 extern crate alloc;
 
+#[allow(
+    dead_code,
+    reason = "the codec added later in the stack codes its node bitmaps with these"
+)]
+mod bitmap_rans;
 mod error;
 mod format;
 mod pow2_bin;

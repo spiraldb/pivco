@@ -16,6 +16,10 @@ exclude = [".github/*", "renovate.json", ".git/*"]
 default = []
 std = []
 
+[dependencies]
+num-traits = { version = "0.2", default-features = false }
+once_cell = { version = "1.21", default-features = false, features = ["alloc", "race"] }
+
 [dev-dependencies]
 rand = "0.9"
 
@@ -29,6 +33,9 @@ all = { level = "deny", priority = -1 }
 # enable pedantic lint group with overrides
 pedantic = { level = "deny", priority = -1 }
 cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
 missing_errors_doc = "allow"
 needless_range_loop = "allow"
 too_many_lines = "allow"
