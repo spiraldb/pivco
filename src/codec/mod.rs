@@ -3,38 +3,37 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! Core `Pow2-Bin + PIVCO` block wire layout, encoder, and shared compression-ratio estimator.
+//! The symbol codec: one block of leaf ranks in, one wavelet-tree payload out, and back. Shared by
+//! the byte container and the integer codec; it knows nothing about what the symbols mean.
 
 #![expect(clippy::cast_possible_truncation)]
 
+mod decode;
 mod encode;
+mod plan;
+mod spine;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
-pub use encode::EncodedPivcoBuffers;
-pub use encode::Validity;
-pub use encode::encode_primitive_slice;
+pub(crate) use decode::decode_symbol_at_block;
+pub(crate) use decode::decode_symbol_at_inner;
+pub(crate) use decode::prefix_weight_sum;
+pub(crate) use encode::MAX_STACK_DEPTH;
+pub(crate) use encode::encode_subtree;
+pub use spine::RankPredicate;
+pub(crate) use spine::root_only_decision;
 
 use crate::bitmap_rans::estimate_node_bitmap_bits;
 use crate::error::Result;
 use crate::error::pivco_ensure;
-use crate::error::pivco_ensure_eq;
-use crate::error::pivco_err;
-use crate::pow2_bin::EBITS_TABLE;
-use crate::pow2_bin::MAX_SYMS;
+use crate::simd::MERGE_OVERREAD;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
-use crate::tree::PivcoTreeMode;
-
-/// Minimum supported `log2(block_values)` (`2^10 = 1,024`).
-pub const MIN_BLOCK_SHIFT: u8 = 10;
-
-/// Default `log2(block_values)` (`2^12 = 4,096`).
-pub const DEFAULT_BLOCK_SHIFT: u8 = 12;
 
 /// Maximum supported `log2(block_values)` (`2^13 = 8,192`).
 pub const MAX_BLOCK_SHIFT: u8 = 13;
@@ -43,166 +42,7 @@ pub const MAX_BLOCK_SHIFT: u8 = 13;
 pub const MAX_BLOCK_VALUES: usize = 1 << MAX_BLOCK_SHIFT;
 
 /// Maximum bytes in one block's bitmap (`8,192 / 8 = 1,024`).
-pub(super) const MAX_BM_BYTES: usize = MAX_BLOCK_VALUES / 8;
-
-/// Byte size of one `block_headers` sentinel entry when `!has_extra_bits` (`[tree_byte_offset: u32]`).
-pub const BLOCK_HEADER_BYTES_NO_EXTRA: usize = 4;
-
-/// Byte size of one `block_headers` sentinel entry when `has_extra_bits`
-/// (`[tree_byte_offset: u32, raw_word_offset: u32]`).
-pub const BLOCK_HEADER_BYTES_WITH_EXTRA: usize = 8;
-
-/// Returns the byte stride of each entry in `block_headers` (`4` without extra bits, `8` with extra bits).
-#[inline]
-#[must_use]
-pub const fn block_header_stride(has_extra_bits: bool) -> usize {
-    if has_extra_bits {
-        BLOCK_HEADER_BYTES_WITH_EXTRA
-    } else {
-        BLOCK_HEADER_BYTES_NO_EXTRA
-    }
-}
-
-/// Encoder configuration for `vortex-pivco`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PivcoOptions {
-    /// Tree construction mode (`Huffman` or `OrderPreserving`).
-    pub tree_mode: PivcoTreeMode,
-    /// Enable skewed per-node bitmap compression (`PHA`: sparse indices + 32-lane static byte-rANS).
-    pub pha_enabled: bool,
-    /// Enable equal-depth flat-subtree (`D in 2..=6`) SIMD packing.
-    pub allow_flat: bool,
-    /// `log2(block_values)` in `10..=13` (`1,024..=8,192`), or `0` for `DEFAULT_BLOCK_SHIFT` (12, 4,096 rows).
-    pub block_shift: u8,
-}
-
-impl Default for PivcoOptions {
-    fn default() -> Self {
-        Self::pha()
-    }
-}
-
-impl PivcoOptions {
-    /// Raw wavelet-tree bitmaps + flat subtrees (`PH` mode: maximum decode speed, zero rANS).
-    #[must_use]
-    pub const fn ph() -> Self {
-        Self {
-            tree_mode: PivcoTreeMode::Huffman,
-            pha_enabled: false,
-            allow_flat: true,
-            block_shift: DEFAULT_BLOCK_SHIFT,
-        }
-    }
-
-    /// Adaptive skewed-bitmap wavelet tree (`PHA` mode: breaks Huffman's `1.0 bpv` floor).
-    #[must_use]
-    pub const fn pha() -> Self {
-        Self {
-            tree_mode: PivcoTreeMode::Huffman,
-            pha_enabled: true,
-            allow_flat: true,
-            block_shift: DEFAULT_BLOCK_SHIFT,
-        }
-    }
-
-    /// Order-preserving alphabet tree + adaptive skewed-bitmap coding (`OP-PHA` mode: enables
-    /// direct `<` / `<=` / `>` / `>=` predicate pushdown on node bitmaps).
-    #[must_use]
-    pub const fn op_pha() -> Self {
-        Self {
-            tree_mode: PivcoTreeMode::OrderPreserving,
-            pha_enabled: true,
-            allow_flat: true,
-            block_shift: DEFAULT_BLOCK_SHIFT,
-        }
-    }
-
-    /// Overrides `block_shift` (`10..=13`, or `0` for `DEFAULT_BLOCK_SHIFT`).
-    #[must_use]
-    pub const fn with_block_shift(mut self, block_shift: u8) -> Self {
-        self.block_shift = block_shift;
-        self
-    }
-}
-
-/// Estimates total compressed payload bits (wavelet-tree bitmaps + flat codes + raw extra bits)
-/// for `total_valid` elements with `Pow2-Bin` symbol histogram `counts` encoded at `block_len`
-/// elements per block using `options`.
-///
-/// If `counts.iter().sum::<u64>() < total_valid as u64`, the remaining positions are null-filled
-/// into the most frequent exact symbol in `0..32`, matching the encoder's null-fill policy.
-///
-/// Returns `(estimated_bits, is_order_preserving)`, where `is_order_preserving` is `true` iff the
-/// compiled tree's leaf order is strictly sorted (enabling range predicate pushdown).
-pub fn estimate_compressed_bits(
-    counts: &[u64; MAX_SYMS],
-    total_valid: usize,
-    block_len: usize,
-    options: PivcoOptions,
-) -> Result<(usize, bool)> {
-    pivco_ensure!(
-        (1..=MAX_BLOCK_VALUES).contains(&block_len),
-        "Pivco block_len {block_len} must be in 1..={MAX_BLOCK_VALUES}"
-    );
-    let hist_sum = counts
-        .iter()
-        .copied()
-        .try_fold(0u64, u64::checked_add)
-        .ok_or_else(|| pivco_err!("Pivco histogram sum overflow"))?;
-    let total_u64 = total_valid as u64;
-    if total_valid == 0 {
-        pivco_ensure_eq!(
-            hist_sum,
-            0,
-            "Non-zero histogram counts for total_valid == 0"
-        );
-        return Ok((0, true));
-    }
-    pivco_ensure!(
-        hist_sum <= total_u64,
-        "Pivco histogram sum ({hist_sum}) exceeds total_valid ({total_valid})"
-    );
-
-    let mut sym_counts = *counts;
-    if hist_sum < total_u64 {
-        let mut fill_sym = 0usize;
-        let mut best_exact = 0u64;
-        for (sym, &cnt) in sym_counts[..32].iter().enumerate() {
-            if cnt > best_exact {
-                best_exact = cnt;
-                fill_sym = sym;
-            }
-        }
-        sym_counts[fill_sym] += total_u64 - hist_sum;
-    }
-
-    let tree = PivcoTree::build(&sym_counts, options.tree_mode, options.allow_flat);
-    let mut rank_counts = vec![0u64; tree.rank_to_sym.len()];
-    for (rank, &sym) in tree.rank_to_sym.iter().enumerate() {
-        rank_counts[rank] = sym_counts[usize::from(sym)];
-    }
-
-    let mut raw_extra_bits = 0u128;
-    for (sym, &cnt) in sym_counts.iter().enumerate() {
-        let extra = EBITS_TABLE[sym];
-        if extra > 0 && cnt > 0 {
-            raw_extra_bits += u128::from(cnt) * u128::from(extra);
-        }
-    }
-
-    let tree_bits = estimate_subtree_bits(
-        &tree,
-        0,
-        0,
-        tree.rank_to_sym.len(),
-        &rank_counts,
-        total_valid,
-        block_len,
-        options.pha_enabled,
-    );
-    let total_bits = FloatCore::ceil(tree_bits + (raw_extra_bits as f64)) as usize;
-    Ok((total_bits, tree.is_order_preserving))
-}
+pub(crate) const MAX_BM_BYTES: usize = MAX_BLOCK_VALUES / 8;
 
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn estimate_subtree_bits(
@@ -294,42 +134,91 @@ pub(crate) fn estimate_subtree_bits(
     }
 }
 
-/// Sentinel offset entry stored in `block_headers` (`(num_blocks + 1)` entries total).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PivcoBlockOffset {
-    /// Byte offset (before subtracting `tree_base_offset`) into `tree_payload`.
-    pub tree_byte_offset: u32,
-    /// `u64`-word offset (before subtracting `raw_base_word_offset`) into `raw_bits` (`0` when `!has_extra_bits`).
-    pub raw_word_offset: u32,
+/// Reads the `u16` byte length of an internal node's serialized left subtree (`O(1)` skip header)
+/// and validates that the referenced byte range stays within `wire`.
+#[inline]
+pub(super) fn read_left_subtree_bytes(wire: &[u8], cursor: &mut usize) -> Result<usize> {
+    pivco_ensure!(
+        *cursor + 2 <= wire.len(),
+        "Truncated Pivco left_subtree_bytes header"
+    );
+    let len = usize::from(u16::from_le_bytes([wire[*cursor], wire[*cursor + 1]]));
+    *cursor += 2;
+    pivco_ensure!(
+        *cursor + len <= wire.len(),
+        "Pivco left_subtree_bytes ({len}) exceeds payload bounds"
+    );
+    Ok(len)
 }
 
-impl PivcoBlockOffset {
-    /// Reads sentinel entry `entry_idx` (`0..=num_blocks`) from host `block_headers`.
-    #[inline]
+/// Bytes that hold every non-raw bitmap of one block: the nodes at each internal depth split the
+/// block's values, so their bitmaps fit in `bm_stride` plus one rounding byte per node.
+fn bitmap_arena_bytes(tree: &PivcoTree, bm_stride: usize) -> usize {
+    usize::from(tree.max_internal_depth) * bm_stride + tree.nodes.len()
+}
+
+/// L1-resident reusable in-place ping-pong scratch buffers for multi-block `vortex-pivco` decoding
+/// and spine predicate pushdown.
+///
+/// Larger children decode in-place into `out`'s tail while smaller children ping-pong through
+/// `scratch`, bounding both symbol buffers to `block_values + MERGE_OVERREAD` regardless of tree
+/// alphabet width (`~13.5 KiB` worst-case at `4,096` rows and `150` leaves).
+pub struct DecodeWorkspace {
+    /// Decoded root symbol buffer (`block_values + MERGE_OVERREAD`).
+    pub(super) root_syms: Vec<u8>,
+    /// Ping-pong partner symbol scratch buffer (`block_values + MERGE_OVERREAD`).
+    pub(super) scratch: Vec<u8>,
+    /// Bitmap scratch: per-level slots for spine walks, a bump arena for block plans.
+    pub(super) bm_stack: Vec<MaybeUninit<u8>>,
+    /// Byte stride of one bitmap level (`block_values.div_ceil(8)`).
+    pub(super) bm_stride: usize,
+    /// Kernel calls of the block being decoded, reused across blocks.
+    pub(super) plan_ops: Vec<plan::PlanOp>,
+    /// Pending nodes of the block being planned, reused across blocks.
+    pub(super) plan_stack: Vec<plan::Frame>,
+}
+
+impl DecodeWorkspace {
+    /// Allocates an L1-resident workspace sized tightly to `tree` and `block_values`.
     #[must_use]
-    pub fn read_at(headers_bytes: &[u8], entry_idx: usize, has_extra_bits: bool) -> Self {
-        if has_extra_bits {
-            let base = entry_idx * BLOCK_HEADER_BYTES_WITH_EXTRA;
-            let hdr = &headers_bytes[base..base + BLOCK_HEADER_BYTES_WITH_EXTRA];
-            Self {
-                tree_byte_offset: u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]),
-                raw_word_offset: u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]),
-            }
-        } else {
-            let base = entry_idx * BLOCK_HEADER_BYTES_NO_EXTRA;
-            let hdr = &headers_bytes[base..base + BLOCK_HEADER_BYTES_NO_EXTRA];
-            Self {
-                tree_byte_offset: u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]),
-                raw_word_offset: 0,
-            }
+    pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {
+        let sym_cap = block_values + MERGE_OVERREAD;
+        let bm_stride = block_values.div_ceil(8);
+        Self {
+            root_syms: vec![0u8; sym_cap],
+            scratch: vec![0u8; sym_cap],
+            bm_stack: vec![MaybeUninit::uninit(); bitmap_arena_bytes(tree, bm_stride)],
+            bm_stride,
+            plan_ops: Vec::new(),
+            plan_stack: Vec::new(),
         }
     }
 
+    /// Total heap bytes reserved across the ping-pong symbol and bitmap scratch buffers.
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        self.root_syms.len() + self.scratch.len() + self.bm_stack.len()
+    }
+
+    /// Grows the buffers a block of `block_len` values under `tree` needs: `root_syms` only when
+    /// the block decodes into it (`into_root`), and `scratch` only when the tree has an internal
+    /// node, as a flat or single-leaf root decodes straight into its output.
     #[inline]
-    pub(super) fn write_into(self, has_extra_bits: bool, dst: &mut Vec<u32>) {
-        dst.push(self.tree_byte_offset.to_le());
-        if has_extra_bits {
-            dst.push(self.raw_word_offset.to_le());
+    pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
+        let sym_cap = block_len + MERGE_OVERREAD;
+        if into_root && self.root_syms.len() < sym_cap {
+            self.root_syms.resize(sym_cap, 0);
+        }
+        if tree.max_internal_depth > 0 && self.scratch.len() < sym_cap {
+            self.scratch.resize(sym_cap, 0);
+        }
+        let needed_stride = block_len.div_ceil(8);
+        if self.bm_stride < needed_stride {
+            self.bm_stride = needed_stride;
+        }
+        let needed_bm = bitmap_arena_bytes(tree, self.bm_stride);
+        if self.bm_stack.len() < needed_bm {
+            self.bm_stack.resize(needed_bm, MaybeUninit::uninit());
         }
     }
 }
