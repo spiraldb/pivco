@@ -15,6 +15,7 @@
 
 mod format;
 mod simd;
+mod tree;
 
 use crate::Result;
 
