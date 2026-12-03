@@ -34,11 +34,12 @@ fn main() {
     }
 
     // The library alone: its tests, benchmarks and tools need more than a C toolchain.
-    // `no_default_flags` keeps the Rust target features out of the C flags, so the C side is
-    // built as it ships: an SSE4.1 floor with its AVX2, AVX-512 or NEON kernels picked at run
-    // time.
+    // Setting the flags ourselves keeps the cmake crate from adding the Rust target features
+    // (`-mavx2`, `-mavx512f`, ...), so the C side is built as it ships: an SSE4.1 floor with its
+    // AVX2, AVX-512 or NEON kernels picked at run time. A global `-mavx2` also breaks its build.
     let dst = cmake::Config::new(&src)
-        .no_default_flags(true)
+        .define("CMAKE_C_FLAGS", "")
+        .define("CMAKE_CXX_FLAGS", "")
         .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON")
         .define("BUILD_TESTS", "OFF")
         .define("BUILD_BENCH", "OFF")
