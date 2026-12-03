@@ -25,6 +25,9 @@ divan = { package = "codspeed-divan-compat", version = "6.1" }
 rand = "0.9"
 rstest = "0.25"
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints.rust]
 warnings = "deny"
 unsafe_op_in_unsafe_fn = "deny"
