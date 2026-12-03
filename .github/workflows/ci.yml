@@ -32,6 +32,12 @@ jobs:
         run: |
             cargo clippy --all-features --all-targets
             cargo clippy --all-targets
+      - name: Rust Lint - Clippy (wasm32, scalar kernels)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+            rustup target add wasm32-unknown-unknown
+            cargo clippy --target wasm32-unknown-unknown --lib
+            cargo clippy --target wasm32-unknown-unknown --lib --all-features
       - name: Rust Test
         run: |
             cargo test --workspace --all-features
