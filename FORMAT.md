@@ -123,55 +123,88 @@ See [Tree](EXAMPLES.md#tree) in the examples.
 
 ## Block payload
 
-A block of `n` values visits the tree in pre-order. Any node (including the root) that receives `0`
-values in the block writes nothing.
+A block of `n > 0` values dispatches on the root of the tree:
 
-- **Leaf**: nothing.
-- **Flat subtree of depth `d`**: one `d`-bit code per value, packed LSB-first into
-  `ceil(n * d / 8)` bytes, with unused high bits of the last byte set to `0`. At `d = 8` each code
-  is one byte, so when the symbols are in byte order the payload is the block itself.
-- **Internal node with `n > 0` values**:
-  1. One `n`-bit [bitmap](#bitmaps), where `0` routes a value to the left child and `1` routes it
-     to the right child, preserving relative order (`n_right` ones go right; `n_left = n - n_right`
-     zeros go left).
-  2. If the left child is **not** a leaf, `left_len: u16` follows immediately with the byte length
-     of the left subtree's payload (`0` when `n_left == 0`), so a reader visiting only the right
-     child can skip past it. When the left child is a leaf, `left_len` is omitted.
-  3. The left subtree's payload (for `n_left` values), then the right subtree's payload (for
-     `n_right` values). Readers verify that the left subtree consumes exactly `left_len` bytes.
+- **Leaf root (`0x00`)**: the block payload is **empty** (`0` bytes).
+- **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: one `d`-bit code per value, packed LSB-first
+  into `ceil(n * d / 8)` bytes (unused high bits of the last byte `0`), followed by `0`–`3` zero pad
+  bytes to a multiple of `4` bytes (`0` header overhead; at `d = 8` with symbols in byte order
+  `0..=255`, the payload is the block itself padded to `4` bytes).
+- **Internal-node root (`0x01`)**: splits the active pre-order walk into **node headers**
+  (`node_headers`) followed by 4-byte-aligned **body data** (`body`):
 
 ```text
- internal node with n > 0 values
- ┌──────────────┬──────────────────────────┬───────────────┬────────────────┐
- │ bitmap       │ left_len: u16            │ left subtree  │ right subtree  │
- │ (n bits,     │ only if the left child   │ payload       │ payload        │
- │ marker first)│ is not a leaf            │ (n_left vals) │ (n_right vals) │
- └──────────────┴──────────────────────────┴───────────────┴────────────────┘
+ block payload (root is an internal node, n > 0 values)
+ ┌───────────────┬──────────────────────┬─────────────┬──────────────────────────────┬─────────────┐
+ │ hdr_len: u16  │ node_headers         │ pad 0..3    │ body (bitmaps & flat codes)  │ pad 0..3    │
+ │ (2 bytes)     │ (hdr_len bytes,      │ (zeros to   │ (starts at block offset      │ (zeros to   │
+ │               │  pre-order metadata) │  4B align)  │  b0 = (2 + hdr_len + 3) & !3)│  4B align)  │
+ └───────────────┴──────────────────────┴─────────────┴──────────────────────────────┴─────────────┘
 ```
 
-After the root finishes, `0`–`3` zero bytes pad the block payload to a multiple of `4` bytes.
-Readers reject blocks with `4` or more trailing bytes after the root payload.
+Inside an internal-root block, the tree is walked in pre-order. Any node receiving `0` values writes
+nothing to `node_headers` and nothing to `body`:
 
-See [Block payload](EXAMPLES.md#block-payload) in the examples, including `left_len` and a flat
-subtree.
+- **Leaf (`0x00`)**: writes nothing to `node_headers` and nothing to `body`.
+- **Flat subtree of depth `d` (`0x02`–`0x08`) with `n > 0` values**: writes nothing to
+  `node_headers`, and writes `ceil(n * d / 8)` LSB-first packed code bytes to `body` (unused high
+  bits of the last byte `0`).
+- **Internal node (`0x01`) with `n > 0` values**: represents an `n`-bit [bitmap](#bitmaps) where `0`
+  routes a value to the left child and `1` routes it to the right child, preserving relative order
+  (`n_right` ones go right; `n_left = n - n_right` zeros go left). Let `both_leaves` be true if and
+  only if **both** children of this node in the tree are leaves (`0x00`).
+  1. `marker: u8` in `node_headers` ([`BitmapMarker`]).
+  2. **When `marker` is `0x01` (`AllZero`) or `0x02` (`AllOne`)**: nothing else is written to
+     `node_headers` and nothing is written to `body`. For `AllZero` (`n_right = 0`, `n_left = n`),
+     only the left child is visited (with `n` values); for `AllOne` (`n_right = n`, `n_left = 0`),
+     only the right child is visited (with `n` values).
+  3. **When `marker` is `0x00` (`Raw`), `0x03` (`SparseOnes`), `0x04` (`SparseZeros`) or
+     `0x80`–`0xFF` (`Rans`)**:
+     - **In `node_headers`**: if `!both_leaves` (at least one child is an internal node or a flat
+       subtree), `n_right: u16` (`0 <= n_right <= n`) follows immediately (writers emit `AllZero` or
+       `AllOne` when `n_right == 0` or `n_right == n`; readers accept any `0 <= n_right <= n`
+       matching the bitmap's `1`-bit count). When `both_leaves` is true, `n_right` is omitted. Any
+       marker-specific count or length follows immediately in `node_headers` (see
+       [Bitmaps](#bitmaps)).
+     - **In `body`**: the marker's bitmap payload is written (see [Bitmaps](#bitmaps)).
+     - **Children**: visit the left child with `n_left = n - n_right` values (if `n_left > 0`), then
+       the right child with `n_right` values (if `n_right > 0`).
+
+Framing and validation:
+
+- The `0`–`3` pad bytes between `node_headers` and `body` (`2 + hdr_len .. b0`) must be `0`, and the
+  walk must consume `node_headers` completely (`0` trailing header bytes).
+- After `body` (or after a flat root's packed codes), `0`–`3` zero bytes pad the block payload to a
+  multiple of `4` bytes. Readers reject blocks with `4` or more trailing bytes.
+- For every `!both_leaves` node whose bitmap is materialized, readers verify that its `1`-bit count
+  in `0..n` equals `n_right`.
+- Because each node's `body` byte length is determined by `(n, marker)` and its `node_headers`
+  fields, a reader skipping a left subtree walks only that subtree's `node_headers` entries and
+  advances its `body` cursor arithmetically without reading the skipped bitmaps.
+
+See [Block payload](EXAMPLES.md#block-payload) in the examples, including skipping a left subtree
+and a flat subtree.
 
 ## Bitmaps
 
-Every alignment offset inside a bitmap is measured from the start of the containing block payload
-(equivalently from the start of `payload` or `tree_payload`, since every block is a multiple of `4`
-bytes). Writers choose the cheapest valid encoding; readers accept any valid one.
+Inside an internal-root block, `body` starts at block offset `b0 = (2 + hdr_len + 3) & !3`, a
+multiple of `4` bytes. Every alignment pad inside `body` is measured from body offset `b`
+(equivalently from block offset `b0 + b`, or from the start of `payload` or `tree_payload`, since
+every block is a multiple of `4` bytes). Writers choose the cheapest valid encoding; readers accept
+any valid one.
 
-A bitmap of `n > 0` bits at block offset `m` starts with a marker byte:
+Each internal node of `n > 0` bits writes `marker: u8` in `node_headers` (with `both_leaves` true
+iff both tree children are `0x00`):
 
-| Marker | Encoding | Followed by |
-| --- | --- | --- |
-| `0x00` | Raw | `ceil(n / 8)` bytes, LSB-first (unused high bits of the last byte `0`) |
-| `0x01` | All zero | Nothing (`n_right = 0`) |
-| `0x02` | All one | Nothing (`n_right = n`) |
-| `0x03` | Sparse ones | `(m + 1) & 1` zero pad bytes to 2-byte alignment, `count: u16`, then `count` strictly ascending `u16` positions (`< n`) of the `1` bits; requires `count * 64 <= n` |
-| `0x04` | Sparse zeros | As `0x03`, listing the `0` bits |
-| `0x80`–`0xFF` | rANS | See below |
-| Others | Reserved | — |
+| Marker | Encoding | In `node_headers` (after `marker` and, if `!both_leaves`, `n_right: u16`) | In `body` (at body offset `b`) |
+| --- | --- | --- | --- |
+| `0x00` | Raw | Nothing | `ceil(n / 8)` bytes, LSB-first (unused high bits of the last byte `0`) |
+| `0x01` | All zero | Nothing (`n_right` omitted; `n_right = 0`) | Nothing |
+| `0x02` | All one | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
+| `0x03` | Sparse ones | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n_right`, so no second `u16` is written); requires `count * 64 <= n` | `b & 1` (`0` or `1`) zero pad byte to 2-byte alignment, then `count` strictly ascending `u16` positions (`< n`) of the `1` bits |
+| `0x04` | Sparse zeros | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n - n_right`, so no second `u16` is written); requires `count * 64 <= n` | As `0x03`, listing the `0` bits |
+| `0x80`–`0xFF` | rANS | `coded_len: u16` (`>= 128` and even) | `(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes to 4-byte alignment, then `coded_len` bytes (see below) |
+| Others | Reserved | — | — |
 
 ### rANS bitmaps
 
@@ -191,20 +224,21 @@ The rANS marker byte is `0x80 | flip << 6 | variant << 4 | table`:
 - `flip` (bit `6`) means that the coded bits are bitwise-inverted before coding (and inverted back
   on decode).
 
-Wire framing from marker offset `m`:
+Wire framing across `node_headers` and `body` (at body offset `b`):
 
 ```text
- offset m   m+1 … s-3    s-2              s                       s+128
- ┌────────┬───────────┬──────────────┬───────────────────────┬──────────────────────┐
- │ marker │ pad 0..3  │ coded_len    │ lane states           │ renorm words         │
- │ (u8)   │ (zeros)   │ (u16)        │ [u32; 32] = 128 bytes │ [u16; w]             │
- └────────┴───────────┴──────────────┴───────────────────────┴──────────────────────┘
- s = (m + 6) & !3  (first multiple of 4 that is >= m + 3);   coded_len = 128 + 2w
+ in node_headers:                         in body (from body offset b):
+ ┌────────┬────────────────┬───────────┐  ┌──────────┬───────────────────────┬────────────────┐
+ │ marker │ [n_right: u16] │ coded_len │  │ pad 0..3 │ lane states           │ renorm words   │
+ │ (u8)   │ if !both_leaves│ (u16)     │  │ (zeros)  │ [u32; 32] = 128 bytes │ [u16; w]       │
+ └────────┴────────────────┴───────────┘  └──────────┴───────────────────────┴────────────────┘
+                                          b          s = (b + 3) & !3        s + 128    s + coded_len
 ```
 
-`0`–`3` zero pad bytes place `lane states` at block offset `s` (a multiple of `4`) and `coded_len`
-at `s - 2`. `coded_len` is the byte length of `lane states` plus `renorm words`, so it must be at
-least `128` and even.
+`(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes advance `body` from `b` to `s = (b + 3) & !3` (a
+multiple of `4` in both `body` and the block, since `b0` is a multiple of `4`). `coded_len` is the
+byte length of `lane states` (`128` bytes) plus `renorm words` (`2w` bytes), so `coded_len = 128 +
+2w` must be at least `128` and even.
 
 **Static Bernoulli tables.** Each table `table` (`0..16`) assigns integer frequencies summing to
 `M = 2048` (`11` bits) across all 256 byte values `b`, with `f(b) >= 1`:
@@ -264,7 +298,7 @@ What follows the tree depends on `len`:
     `payload[offsets[b]..offsets[b + 1]]` and decodes `block_size` bytes (or
     `len - (B - 1) * block_size` bytes for block `B - 1`).
 
-See [Byte container](EXAMPLES.md#byte-container) in the examples for a complete 38-byte container.
+See [Byte container](EXAMPLES.md#byte-container) in the examples for a complete 46-byte container.
 
 ### Segment trees
 
