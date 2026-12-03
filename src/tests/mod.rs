@@ -9,6 +9,7 @@
     clippy::cast_sign_loss,
     clippy::panic,
     clippy::similar_names,
+    clippy::too_many_lines,
     clippy::unwrap_used,
     clippy::use_debug
 )]
@@ -19,16 +20,8 @@ mod tree;
 
 use crate::Result;
 
-/// Runs `f` with every SIMD kernel level this machine has: on `x86_64`, once with AVX-512 (when
-/// present) and once with it disabled, so the AVX2 kernels run too.
+/// Runs `f` once for each SIMD kernel level this machine has. Only the scalar kernels exist so
+/// far, so it runs `f` once; the SIMD backends add a pass per level.
 fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
-    f()?;
-    #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    {
-        crate::simd::set_avx512_disabled_for_tests(true);
-        let result = f();
-        crate::simd::set_avx512_disabled_for_tests(false);
-        result?;
-    }
-    Ok(())
+    f()
 }

@@ -93,15 +93,15 @@
 //! [`pivco-huffman`]: https://github.com/MarcinZukowski/pivco-huffman
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![allow(
-    dead_code,
-    reason = "the block codec, which lands later in the stack, uses these items"
-)]
 
 extern crate alloc;
 
 mod error;
 mod format;
+#[allow(
+    dead_code,
+    reason = "the block codec, which lands later in the stack, calls these kernels"
+)]
 mod simd;
 mod tree;
 mod wire;
