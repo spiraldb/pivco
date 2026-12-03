@@ -308,11 +308,14 @@ fn test_order_preserving_dp_matches_exact_bruteforce_and_max_depth() -> Result<(
             reference_limited_alphabetic_cost(&active, eff_d)
         );
 
-        let huf = PivcoTree::from_histogram_with_max_depth(
+        let huf = PivcoTree::from_histogram_with_options(
             &counts,
             PivcoTreeMode::Huffman,
             true,
             max_depth,
+            crate::JointEffort::Auto,
+            true,
+            crate::DEFAULT_BYTE_BLOCK_SIZE,
         )?;
         verify_kraft_and_depth(&huf, &counts, crate::MAX_SYMBOLS, eff_d)?;
     }
@@ -423,5 +426,185 @@ fn test_order_preserving_dp_beats_greedy_and_max_depth_options_roundtrip() -> Re
     assert!(
         crate::compress_bytes(&segmented, crate::ByteOptions::ph().with_max_depth(12)).is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
+    use crate::ByteOptions;
+    use crate::BytePredicate;
+    use crate::DEFAULT_BYTE_BLOCK_SIZE;
+    use crate::JointEffort;
+    use crate::MAX_CODE_LEN;
+    use crate::MAX_SYMBOLS;
+
+    const BOUNDED_SYMS: usize = 150;
+
+    // 1. Realistic English-like ASCII prose distribution (~66 active symbols).
+    let mut prose = [0u64; MAX_SYMBOLS];
+    let letter_freqs: &[(u8, u64)] = &[
+        (b' ', 11500),
+        (b'e', 7500),
+        (b't', 5400),
+        (b'a', 4900),
+        (b'o', 4500),
+        (b'i', 4200),
+        (b'n', 4100),
+        (b's', 3800),
+        (b'h', 3600),
+        (b'r', 3500),
+        (b'd', 2500),
+        (b'l', 2400),
+        (b'c', 1700),
+        (b'u', 1650),
+        (b'm', 1450),
+        (b'w', 1400),
+        (b'f', 1350),
+        (b'g', 1200),
+        (b'y', 1150),
+        (b'p', 1100),
+        (b'b', 900),
+        (b'v', 600),
+        (b'k', 450),
+        (b'j', 120),
+        (b'x', 110),
+        (b'q', 80),
+        (b'z', 60),
+        (b'.', 800),
+        (b',', 900),
+        (b'\n', 700),
+    ];
+    for &(sym, f) in letter_freqs {
+        prose[usize::from(sym)] = f;
+    }
+    for (i, sym) in (b'A'..=b'Z').chain(b'0'..=b'9').enumerate() {
+        prose[usize::from(sym)] = 250u64.saturating_sub((i as u64) * 5).max(15);
+    }
+
+    let plain_prose = PivcoTree::from_histogram(&prose, PivcoTreeMode::Huffman, true);
+    verify_kraft_and_depth(&plain_prose, &prose, MAX_SYMBOLS, MAX_CODE_LEN)?;
+
+    let mut improved_prose = false;
+    for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+        for pha in [false, true] {
+            let shaped = PivcoTree::from_histogram_with_effort(
+                &prose,
+                PivcoTreeMode::Huffman,
+                true,
+                effort,
+                pha,
+                DEFAULT_BYTE_BLOCK_SIZE,
+            );
+            verify_kraft_and_depth(&shaped, &prose, MAX_SYMBOLS, MAX_CODE_LEN)?;
+            if shaped.internal_node_count() < plain_prose.internal_node_count()
+                || shaped.flat_leaf_count() > plain_prose.flat_leaf_count()
+            {
+                improved_prose = true;
+            }
+        }
+    }
+    assert!(
+        improved_prose,
+        "expected joint shape optimizer to reduce internal nodes or increase flat coverage on prose"
+    );
+
+    // 2. Near-uniform 256-symbol distribution: joint optimizer collapses slight noise into Flat(8).
+    let mut near_flat256 = [1000u64; MAX_SYMBOLS];
+    near_flat256[0] = 1005;
+    near_flat256[255] = 995;
+    let shaped_256 = PivcoTree::from_histogram_with_effort(
+        &near_flat256,
+        PivcoTreeMode::Huffman,
+        true,
+        JointEffort::Auto,
+        false,
+        DEFAULT_BYTE_BLOCK_SIZE,
+    );
+    verify_kraft_and_depth(&shaped_256, &near_flat256, MAX_SYMBOLS, MAX_CODE_LEN)?;
+    assert_eq!(shaped_256.flat_leaf_count(), 256);
+    assert_eq!(shaped_256.internal_node_count(), 0);
+
+    // 3. Bounded-alphabet boundary test: 149 and 150 active symbols (< 150) under grouped
+    //    efforts must never emit ghost symbols >= 150.
+    for active_n in [149usize, BOUNDED_SYMS] {
+        let mut full = [0u64; MAX_SYMBOLS];
+        for (i, slot) in full[..active_n].iter_mut().enumerate() {
+            *slot = (50_000u64 / ((i as u64) + 1)).max(1);
+        }
+        for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+            let tree = PivcoTree::from_histogram_bounded(
+                &full,
+                PivcoTreeMode::Huffman,
+                true,
+                MAX_CODE_LEN,
+                effort,
+                false,
+                4_096,
+                BOUNDED_SYMS,
+            )?;
+            verify_kraft_and_depth(&tree, &full, BOUNDED_SYMS, MAX_CODE_LEN)?;
+        }
+    }
+
+    // 4. Full 256-symbol skewed distribution (exercises `sigma > MAX_STACK_DP_SIGMA` on Exact).
+    let mut all256 = [0u64; MAX_SYMBOLS];
+    for (i, slot) in all256.iter_mut().enumerate() {
+        *slot = (100_000u64 / ((i as u64) + 1)).max(1);
+    }
+    for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+        let tree = PivcoTree::from_histogram_with_effort(
+            &all256,
+            PivcoTreeMode::Huffman,
+            true,
+            effort,
+            false,
+            DEFAULT_BYTE_BLOCK_SIZE,
+        );
+        verify_kraft_and_depth(&tree, &all256, MAX_SYMBOLS, MAX_CODE_LEN)?;
+    }
+
+    // 5. End-to-end ByteOptions (including multi-segment containers) with JointEffort.
+    let mut mixed = b"The quick brown fox jumps over the lazy dog! \
+        PIVCO-Huffman wavelet trees support joint code-length/shape optimization.\n"
+        .repeat(200);
+    mixed.extend((0..16_384u32).map(|i| (0x80 + (i % 48)) as u8));
+    let mixed_counts = crate::histogram(&mixed);
+
+    for opts in [
+        ByteOptions::ph()
+            .with_block_size(1_024)
+            .with_segment_blocks(2)
+            .with_joint_effort(JointEffort::Auto),
+        ByteOptions::ph()
+            .with_block_size(1_024)
+            .with_segment_blocks(2)
+            .with_joint_effort(JointEffort::Exact)
+            .with_max_depth(9),
+        ByteOptions::op_ph()
+            .with_joint_effort(JointEffort::Auto)
+            .with_max_depth(9),
+    ] {
+        let compressed = crate::compress_bytes(&mixed, opts)?;
+        let mut decoded = vec![0u8; mixed.len()];
+        assert_eq!(
+            crate::decompress_bytes_into(&compressed, &mut decoded)?,
+            mixed.len()
+        );
+        assert_eq!(decoded, mixed);
+
+        let enc = crate::EncodedBytes::encode(&mixed, opts)?;
+        let (est_bits, is_op) =
+            crate::estimate_byte_compressed_bits(&mixed_counts, mixed.len(), 16_384, opts)?;
+        assert_eq!(is_op, enc.tree().is_order_preserving());
+        assert!(est_bits > 0);
+        if is_op {
+            let mask = enc.evaluate_predicate(BytePredicate::Lt(b'm'))?;
+            for (i, &b) in mixed.iter().enumerate() {
+                let bit = (mask[i >> 3] >> (i & 7)) & 1 != 0;
+                assert_eq!(bit, b < b'm');
+            }
+        }
+    }
+
     Ok(())
 }

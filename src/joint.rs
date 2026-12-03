@@ -1,0 +1,826 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+// SPDX-FileCopyrightText: 2026 Marcin Żukowski
+// SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
+
+//! Joint Huffman code-length / flat-subtree shape optimization (`JointEffort`).
+//!
+//! Reshapes length-limited (`<= 11`) Huffman code lengths before flat-aware tree construction to
+//! favor larger `2^d` (`d in 2..=8`) flat subtrees and fewer internal wavelet-tree merges while
+//! guarding compressed size within `+1.5%` and requiring at least a `10%` modeled decode speedup.
+
+#![expect(clippy::cast_possible_truncation)]
+
+use alloc::vec;
+use core::mem::MaybeUninit;
+
+use num_traits::float::FloatCore;
+
+use crate::tree::MAX_SYMBOLS;
+use crate::tree::MAX_TREE_DEPTH;
+use crate::wire::TreeOpcode;
+
+/// Effort tier for joint Huffman code-length / flat-subtree shape optimization
+/// (inspired by `pivco_joint_optimize_lengths` in `pivco-huffman`).
+///
+/// Encoder-side only: reshapes per-symbol code lengths (`<= 11`) before flat-aware tree
+/// construction, producing zero wire-format changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum JointEffort {
+    /// Plain length-limited Huffman (no joint length/shape optimization).
+    #[default]
+    Plain,
+    /// Coarse grouped slot-DP (`g = 2` for `sigma <= 64`, `g = 4` for `<= 128`, `g = 8` for `> 128`).
+    Coarse,
+    /// Auto-grouped slot-DP (`g = 1` for `sigma <= 64`, `g = 2` for `<= 128`, `g = 4` for `> 128`).
+    Auto,
+    /// Exact ungrouped slot-DP (`g = 1` for all alphabet sizes).
+    Exact,
+}
+
+/// Maximum chunk power `b` in the slot-DP (`2^8 = 256 = MAX_SYMBOLS`).
+const JL_MAX_FLAT: usize = TreeOpcode::MAX_FLAT_DEPTH as usize;
+/// Upper bound on realized chunks for one Kraft-complete decomposition.
+const JL_MAX_CHUNKS: usize = 64;
+
+const JL_LAMBDA: f64 = 0.1;
+const JL_GUARD_BITS: f64 = 1.015;
+const JL_GUARD_TIME: f64 = 0.90;
+const JL_GAMMA: f64 = 170.0;
+const JL_MU_CST: f64 = 1.0;
+const JL_FSE_TAU: f64 = 4.0;
+const JL_FSE_ETA: f64 = 0.85;
+const JL_FSE_WMIN: f64 = 64.0;
+
+/// Effective per-symbol flat-kernel overhead `kappa[b]`: every `b in 0..=8` maps directly to a
+/// native leaf, sibling pair, or `Flat(2..=8)` node without splitting (`MAX_FLAT_DEPTH = 8`),
+/// matching `joint_defaults.kappa = {0}` in `pivco-huffman`.
+const JL_KAPPA_EFF: [f64; JL_MAX_FLAT + 1] = [0.0; JL_MAX_FLAT + 1];
+
+/// `no_std`-compatible `log2(x)` for `x > 0.0` (accurate to `< 2e-5`, used only for the guard's
+/// binary-entropy `PHA`/rANS commit predictor).
+#[inline]
+fn fast_log2(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let exp = (((bits >> 52) & 0x7ff) as i32) - 1023;
+    let mant = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    let u = (mant - 1.0) / (mant + 1.0);
+    let u2 = u * u;
+    let ln_m = 2.0 * u * (1.0 + u2 * (1.0 / 3.0 + u2 * (1.0 / 5.0 + u2 * (1.0 / 7.0))));
+    f64::from(exp) + ln_m * core::f64::consts::LOG2_E
+}
+
+#[derive(Clone, Copy, Default)]
+struct JlChunk {
+    depth: u8,
+    bit: u8,
+    weight: f64,
+}
+
+/// Simulates the exact bottom-up merge tree realized by `build_flat_aware_tree` on a
+/// `depth`-sorted slice of chunks, returning `(time, weight, is_internal)`.
+fn sim_subtree_time(
+    chunks: &[JlChunk],
+    idx: &mut usize,
+    depth: u8,
+    scale: f64,
+    pha_enabled: bool,
+    recs: &mut usize,
+) -> (f64, f64, bool) {
+    if depth > MAX_TREE_DEPTH {
+        return (0.0, 0.0, true);
+    }
+    if *idx < chunks.len() && chunks[*idx].depth == depth {
+        let c = chunks[*idx];
+        *idx += 1;
+        if c.bit == 0 {
+            return (0.0, c.weight, false);
+        }
+        *recs += 1;
+        return (c.weight * JL_KAPPA_EFF[usize::from(c.bit)], c.weight, true);
+    }
+
+    *recs += 1;
+    let (tl, wl, kl) = sim_subtree_time(chunks, idx, depth + 1, scale, pha_enabled, recs);
+    let (tr, wr, kr) = sim_subtree_time(chunks, idx, depth + 1, scale, pha_enabled, recs);
+    let w = wl + wr;
+    let mut t = if !kl || !kr { w * JL_MU_CST } else { w };
+
+    if pha_enabled && JL_FSE_TAU > 0.0 && w > 0.0 {
+        let wb = w * scale;
+        if wb >= JL_FSE_WMIN {
+            let q = wl / w;
+            if q > 0.0 && q < 1.0 {
+                let h2 = -(q * fast_log2(q) + (1.0 - q) * fast_log2(1.0 - q));
+                if 1.0 - h2 > (1.0 - JL_FSE_ETA) + 16.0 / wb {
+                    t += JL_FSE_TAU * w;
+                }
+            }
+        }
+    }
+    (t + tl + tr, w, true)
+}
+
+/// Computes the realized chunk list for `code_lens` matching `build_flat_aware_tree` (ascending
+/// symbol order within each length class, largest set bit first, up to `MAX_FLAT_DEPTH = 8`).
+fn realized_chunks(
+    code_lens: &[u8; MAX_SYMBOLS],
+    counts: &[u64; MAX_SYMBOLS],
+    out: &mut [JlChunk; JL_MAX_CHUNKS],
+) -> (usize, f64) {
+    let max_l = usize::from(MAX_TREE_DEPTH);
+    let mut cnt = [0usize; MAX_TREE_DEPTH as usize + 1];
+    for &len in code_lens {
+        let l = usize::from(len);
+        if (1..=max_l).contains(&l) {
+            cnt[l] += 1;
+        }
+    }
+
+    let mut start = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut end = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut rem = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut n = 0usize;
+
+    for l in 1..=max_l {
+        start[l] = n;
+        for b in (0..=JL_MAX_FLAT).rev() {
+            if (cnt[l] & (1usize << b)) == 0 {
+                continue;
+            }
+            if n < JL_MAX_CHUNKS {
+                out[n] = JlChunk {
+                    depth: (l - b) as u8,
+                    bit: b as u8,
+                    weight: 0.0,
+                };
+                n += 1;
+            }
+        }
+        end[l] = n;
+        if start[l] < end[l] {
+            rem[l] = 1usize << out[start[l]].bit;
+        }
+    }
+
+    let mut weights = [0u64; JL_MAX_CHUNKS];
+    for sym in 0..MAX_SYMBOLS {
+        let l = usize::from(code_lens[sym]);
+        if l == 0 || l > max_l || start[l] >= end[l] {
+            continue;
+        }
+        let f = counts[sym].min(u64::from(u32::MAX));
+        weights[start[l]] = weights[start[l]].saturating_add(f);
+        rem[l] -= 1;
+        if rem[l] == 0 {
+            start[l] += 1;
+            if start[l] < end[l] {
+                rem[l] = 1usize << out[start[l]].bit;
+            }
+        }
+    }
+
+    let mut total_bits = 0.0f64;
+    for i in 0..n {
+        let w = weights[i] as f64;
+        out[i].weight = w;
+        total_bits += w * f64::from(out[i].depth + out[i].bit);
+    }
+    (n, total_bits)
+}
+
+/// Kind-aware decode-time score for a realized chunk list.
+fn chunk_list_time(
+    chunks: &mut [JlChunk],
+    pha_enabled: bool,
+    block_size: usize,
+    total_weight: f64,
+) -> Option<f64> {
+    // Stable insertion sort by `depth` ascending (matches `build_flat_aware_tree`).
+    for i in 1..chunks.len() {
+        let cur = chunks[i];
+        let mut j = i;
+        while j > 0 && chunks[j - 1].depth > cur.depth {
+            chunks[j] = chunks[j - 1];
+            j -= 1;
+        }
+        chunks[j] = cur;
+    }
+
+    let bs = block_size.max(1) as f64;
+    let scale = if total_weight > 0.0 {
+        bs / total_weight
+    } else {
+        0.0
+    };
+    let mut idx = 0usize;
+    let mut recs = 0usize;
+    let (mut t, _, _) = sim_subtree_time(chunks, &mut idx, 0, scale, pha_enabled, &mut recs);
+    if idx != chunks.len() {
+        return None;
+    }
+    if JL_GAMMA > 0.0 {
+        let blocks = FloatCore::ceil(total_weight / bs).max(1.0);
+        t += JL_GAMMA * (recs as f64) * blocks;
+    }
+    Some(t)
+}
+
+/// Largest compact index `j` on diagonal `t` whose `k = 2*j + (t & 1)` can still place `sigma - k`
+/// leaves through `t - k` open slots `h` levels above the deepest level.
+#[inline]
+fn dp_row_cap(t: usize, h: usize, sigma: usize) -> Option<usize> {
+    let p = t & 1;
+    let kcap = if h == 0 {
+        t
+    } else {
+        let lhs = t << h;
+        if lhs < sigma {
+            return None;
+        }
+        ((lhs - sigma) / ((1usize << h) - 1)).min(t)
+    };
+    if kcap < p {
+        return None;
+    }
+    Some((kcap - p) >> 1)
+}
+
+/// Validates global chunk-cost monotonicity and returns `b in 1..=bcap` sorted by ascending
+/// `g(b) = lam * (kap[b] - b)` (ties broken by larger `b` first).
+fn dp_take_order(
+    lam: f64,
+    kap: &[f64],
+    bcap: usize,
+    border: &mut [usize; JL_MAX_FLAT],
+) -> Option<usize> {
+    let mut g = [0.0f64; JL_MAX_FLAT + 1];
+    let mut gmin = 0.0f64;
+    let mut gmax = 0.0f64;
+    for b in 0..=bcap {
+        let val = lam * (kap[b] - (b as f64));
+        g[b] = val;
+        if b == 0 || val < gmin {
+            gmin = val;
+        }
+        if b == 0 || val > gmax {
+            gmax = val;
+        }
+    }
+    if gmax - gmin > (1.0 + lam) * (1.0 - 1e-9) {
+        return None;
+    }
+    let mut n = 0usize;
+    for b in 1..=bcap {
+        if g[b] > g[0] + 1e-12 {
+            return None;
+        }
+        let mut i = n;
+        n += 1;
+        while i > 0
+            && (g[border[i - 1]] > g[b]
+                || (g[border[i - 1]].to_bits() == g[b].to_bits() && border[i - 1] < b))
+        {
+            border[i] = border[i - 1];
+            i -= 1;
+        }
+        border[i] = b;
+    }
+    Some(n)
+}
+
+/// Maximum `sigma` kept entirely on the stack in [`solve_slot_dp`] (`80` covers every
+/// [`JointEffort::Auto`] and [`JointEffort::Coarse`] call across `1..=256` symbols, including
+/// `MAX_SYMS = 150` grouped padding).
+const MAX_STACK_DP_SIGMA: usize = 80;
+const MAX_STACK_DP_W: usize = (MAX_STACK_DP_SIGMA >> 1) + 2;
+const MAX_STACK_DP_PLANE: usize = (MAX_STACK_DP_SIGMA + 1) * MAX_STACK_DP_W;
+
+/// Exact diagonal-major slot-ledger DP over `(k symbols placed, s open slots)` for
+/// `J = sum_s n_s * (L_s + lam * (L_s - b_s + kap[b_s])) + tc`.
+#[expect(clippy::too_many_arguments, clippy::large_stack_arrays)]
+fn solve_slot_dp(
+    p_prefix: &[f64],
+    sigma: usize,
+    lam: f64,
+    lmax: usize,
+    bcap: usize,
+    kap: &[f64],
+    tc0: f64,
+    tc1: f64,
+    out_bl: &mut [u16; MAX_TREE_DEPTH as usize + 1],
+) -> Option<f64> {
+    if lmax == 0 {
+        return None;
+    }
+    let mut border = [0usize; JL_MAX_FLAT];
+    let nb = dp_take_order(lam, kap, bcap, &mut border)?;
+
+    let w = (sigma >> 1) + 2;
+    let plane = (sigma + 1) * w;
+    let dpt_len = 2 * (bcap + 1) * w;
+
+    if sigma <= MAX_STACK_DP_SIGMA {
+        // Leave `cost` and `arch` uninitialized up front (`~88 KiB` saved): `solve_slot_dp_inner`
+        // primes `tlo[1]..=thi[1]` of `cost` and writes every reachable `(l, t)` row before read.
+        let mut cost = [MaybeUninit::<f32>::uninit(); MAX_STACK_DP_PLANE];
+        let mut arch =
+            [MaybeUninit::<u16>::uninit(); (MAX_TREE_DEPTH as usize) * MAX_STACK_DP_PLANE];
+        let mut dpt = [0.0f32; 2 * (JL_MAX_FLAT + 1) * MAX_STACK_DP_W];
+        solve_slot_dp_inner(
+            p_prefix,
+            sigma,
+            lam,
+            lmax,
+            bcap,
+            kap,
+            tc0,
+            tc1,
+            &border[..nb],
+            w,
+            plane,
+            &mut cost[..plane],
+            &mut arch[..lmax * plane],
+            &mut dpt[..dpt_len],
+            out_bl,
+        )
+    } else {
+        let mut cost = vec![MaybeUninit::<f32>::uninit(); plane];
+        let mut arch = vec![MaybeUninit::<u16>::uninit(); lmax * plane];
+        let mut dpt = vec![0.0f32; dpt_len];
+        solve_slot_dp_inner(
+            p_prefix,
+            sigma,
+            lam,
+            lmax,
+            bcap,
+            kap,
+            tc0,
+            tc1,
+            &border[..nb],
+            w,
+            plane,
+            &mut cost,
+            &mut arch,
+            &mut dpt,
+            out_bl,
+        )
+    }
+}
+
+#[expect(clippy::too_many_arguments, clippy::many_single_char_names)]
+fn solve_slot_dp_inner(
+    p_prefix: &[f64],
+    sigma: usize,
+    lam: f64,
+    lmax: usize,
+    bcap: usize,
+    kap: &[f64],
+    tc0: f64,
+    tc1: f64,
+    border: &[usize],
+    w: usize,
+    plane: usize,
+    cost: &mut [MaybeUninit<f32>],
+    arch: &mut [MaybeUninit<u16>],
+    dpt: &mut [f32],
+    out_bl: &mut [u16; MAX_TREE_DEPTH as usize + 1],
+) -> Option<f64> {
+    // Precompute chunk frequency slices `dpt[parity][b][j] = P[k + 2^b] - P[k]`.
+    for p in 0..2 {
+        for b in 1..=bcap {
+            let cnk = 1usize << b;
+            let base = (p * (bcap + 1) + b) * w;
+            for j in 0..w {
+                let k = 2 * j + p;
+                if k + cnk <= sigma {
+                    dpt[base + j] = (p_prefix[k + cnk] - p_prefix[k]) as f32;
+                }
+            }
+        }
+    }
+    let mut dp0 = [0.0f32; MAX_SYMBOLS + 1];
+    for k in 1..=sigma {
+        dp0[k] = (p_prefix[k] - p_prefix[k - 1]) as f32;
+    }
+
+    let mut tlo = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut thi = [0usize; MAX_TREE_DEPTH as usize + 1];
+    for l in 1..=lmax {
+        let h = lmax - l;
+        thi[l] = (1usize << l).min(sigma);
+        tlo[l] = ((sigma + (1usize << h) - 1) >> h).max(1);
+    }
+
+    // Lazy init: only the level-1 band rows (`t in tlo[1]..=thi[1]`) need priming; the doubling
+    // transition initializes every reachable row `[0..=jcap2]` of subsequent levels before read.
+    for t in tlo[1]..=thi[1] {
+        cost[t * w..(t + 1) * w].fill(MaybeUninit::new(f32::INFINITY));
+    }
+    cost[2 * w] = MaybeUninit::new(0.0f32);
+
+    for l in 1..=lmax {
+        let h = lmax - l;
+        let bmax = l.min(bcap);
+        let arch_l_off = (l - 1) * plane;
+
+        for t in tlo[l]..=thi[l] {
+            let Some(jcap) = dp_row_cap(t, h, sigma) else {
+                continue;
+            };
+            let p = t & 1;
+            let row_off = t * w;
+            let prow_off = arch_l_off + row_off;
+            // SAFETY: Every `cost[row_off..=row_off + jcap]` was initialized either by the level-1
+            // priming loop above (`l == 1`) or by level `l - 1`'s doubling transition (`l >= 2`).
+            let row = unsafe {
+                core::slice::from_raw_parts_mut(
+                    cost[row_off..=row_off + jcap].as_mut_ptr().cast::<f32>(),
+                    jcap + 1,
+                )
+            };
+            let prow = &mut arch[prow_off..=prow_off + jcap];
+            prow.fill(MaybeUninit::new(0));
+            // SAFETY: `prow[..=jcap]` was just initialized to `0`.
+            let prow_init = unsafe {
+                core::slice::from_raw_parts_mut(prow.as_mut_ptr().cast::<u16>(), jcap + 1)
+            };
+
+            let dpt_p_off = p * (bcap + 1) * w;
+            for &b in border {
+                if b > bmax {
+                    continue;
+                }
+                let jstep = 1usize << (b - 1);
+                if jcap < jstep {
+                    continue;
+                }
+                let jhi = jcap - jstep;
+                let a = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
+                let tc = tc1 as f32;
+                let dpb_off = dpt_p_off + b * w;
+                let bit = 1u16 << b;
+
+                // 0/1 in-place sweep: iterate `j` descending so written destinations are never
+                // re-read as sources for the same chunk type.
+                for j in (0..=jhi).rev() {
+                    let v = row[j];
+                    if !v.is_finite() {
+                        continue;
+                    }
+                    let cand = v + a * dpt[dpb_off + j] + tc;
+                    let dst = j + jstep;
+                    if cand < row[dst] {
+                        row[dst] = cand;
+                        prow_init[dst] = prow_init[j] | bit;
+                    }
+                }
+            }
+        }
+
+        if l == lmax {
+            break;
+        }
+
+        // Doubling transition `s' = 2s` with the `b = 0` lone-leaf take folded into parity.
+        let a0 = ((l as f64) * (1.0 + lam) + lam * kap[0]) as f32;
+        let tcz = tc0 as f32;
+        for tp in (tlo[l + 1]..=thi[l + 1]).rev() {
+            let Some(jcap2) = dp_row_cap(tp, h - 1, sigma) else {
+                continue;
+            };
+            let pp = tp & 1;
+            let nrow_off = tp * w;
+            let t0 = usize::midpoint(tp, pp);
+            if thi[l] < t0 {
+                cost[nrow_off..=nrow_off + jcap2].fill(MaybeUninit::new(f32::INFINITY));
+                continue;
+            }
+            let jlo = tlo[l].saturating_sub(t0);
+            let jhi2 = (thi[l] - t0).min(jcap2);
+            if jhi2 < jcap2 {
+                cost[nrow_off + jhi2 + 1..=nrow_off + jcap2].fill(MaybeUninit::new(f32::INFINITY));
+            }
+            if jlo > 0 {
+                cost[nrow_off..nrow_off + jlo].fill(MaybeUninit::new(f32::INFINITY));
+            }
+            for jp2 in (jlo..=jhi2).rev() {
+                let k1 = 2 * jp2 + pp;
+                let t1 = t0 + jp2;
+                // SAFETY: `t1 in tlo[l]..=thi[l]` and `src_j <= dp_row_cap(t1, h, sigma)` because
+                // `(k1, tp - k1)` descends from `(k1 or k1 - 1, t1 - k1_prev)` which can still
+                // place `sigma - k1` leaves in `h` remaining doublings.
+                let val = if ((t1 ^ k1) & 1) == 0 {
+                    let src_j = (k1 - (t1 & 1)) >> 1;
+                    unsafe { cost[t1 * w + src_j].assume_init() }
+                } else if k1 == 0 {
+                    f32::INFINITY
+                } else {
+                    let src_j = (k1 - 1 - (t1 & 1)) >> 1;
+                    (unsafe { cost[t1 * w + src_j].assume_init() }) + a0 * dp0[k1] + tcz
+                };
+                cost[nrow_off + jp2] = MaybeUninit::new(val);
+            }
+        }
+    }
+
+    let term_j = (sigma - (sigma & 1)) >> 1;
+    // SAFETY: `sigma in tlo[lmax]..=thi[lmax]` and `term_j <= dp_row_cap(sigma, 0, sigma)`.
+    let total_j = f64::from(unsafe { cost[sigma * w + term_j].assume_init() });
+    if !total_j.is_finite() {
+        return None;
+    }
+
+    // Backtrack from terminal `(k = sigma, s = 0)` to level-1 entry `(k = 0, s = 2)`.
+    let mut k = sigma;
+    let mut s = 0usize;
+    for l in (1..=lmax).rev() {
+        let t = k + s;
+        let p = t & 1;
+        let arow_off = (l - 1) * plane + t * w;
+        // SAFETY: Every state visited on the optimal path from `cost[sigma * w + term_j] < +inf`
+        // lies inside `tlo[l]..=thi[l]` and `<= dp_row_cap(t, lmax - l, sigma)`, so `arch` was initialized.
+        let bl = if ((k ^ t) & 1) != 0 {
+            (unsafe { arch[arow_off + ((k - 1 - p) >> 1)].assume_init() }) | 1u16
+        } else {
+            unsafe { arch[arow_off + ((k - p) >> 1)].assume_init() }
+        };
+        out_bl[l] = bl;
+        let mut c_l = 0usize;
+        for b in 0..=JL_MAX_FLAT {
+            if (bl & (1u16 << b)) != 0 {
+                c_l += 1usize << b;
+            }
+        }
+        k -= c_l;
+        s += c_l;
+        if l > 1 {
+            s >>= 1;
+        }
+    }
+    debug_assert_eq!(k, 0);
+    debug_assert_eq!(s, 2);
+    Some(total_j)
+}
+
+#[derive(Clone, Copy, Default)]
+struct DealChunk {
+    cost: f64,
+    len: u8,
+    b: u8,
+    size: usize,
+}
+
+/// Reshapes length-limited (`<= 11`) Huffman `code_lens` to favor larger `2^d` flat subtrees and
+/// fewer internal merges, adopting the candidate only if its modeled compressed bits stay within
+/// `+1.5%` of baseline AND its modeled decode cost improves by at least `10%`.
+///
+/// Returns `true` if `code_lens` was updated, or `false` if the baseline was kept.
+///
+/// Ghost symbols added by grouped DP tiers ([`JointEffort::Coarse`] / [`JointEffort::Auto`]) are
+/// strictly chosen from unused symbols `< max_syms`, so `Pow2-Bin` trees (`max_syms = MAX_SYMS`)
+/// remain valid under [`crate::PivcoTree::from_bytes_bounded`].
+pub fn joint_optimize_lengths(
+    counts: &[u64; MAX_SYMBOLS],
+    code_lens: &mut [u8; MAX_SYMBOLS],
+    effort: JointEffort,
+    pha_enabled: bool,
+    block_size: usize,
+    max_syms: usize,
+) -> bool {
+    joint_optimize_lengths_bounded(
+        counts,
+        code_lens,
+        effort,
+        pha_enabled,
+        block_size,
+        max_syms,
+        MAX_TREE_DEPTH,
+    )
+}
+
+pub(crate) fn joint_optimize_lengths_bounded(
+    counts: &[u64; MAX_SYMBOLS],
+    code_lens: &mut [u8; MAX_SYMBOLS],
+    effort: JointEffort,
+    pha_enabled: bool,
+    block_size: usize,
+    max_syms: usize,
+    max_depth: u8,
+) -> bool {
+    if effort == JointEffort::Plain {
+        return false;
+    }
+    let lmax = usize::from(max_depth).min(usize::from(MAX_TREE_DEPTH));
+    let bcap = JL_MAX_FLAT.min(lmax);
+    let sym_bound = max_syms.min(MAX_SYMBOLS);
+    let mut leaves = [(0u32, 0u8); MAX_SYMBOLS];
+    let mut sigma = 0usize;
+    for sym in 0..MAX_SYMBOLS {
+        if sym < sym_bound && counts[sym] > 0 {
+            let f = counts[sym].min(u64::from(u32::MAX)) as u32;
+            leaves[sigma] = (f, sym as u8);
+            sigma += 1;
+        } else {
+            code_lens[sym] = 0;
+        }
+    }
+    if sigma < 2 {
+        return false;
+    }
+
+    // Sort descending by frequency (ascending by symbol on ties).
+    leaves[..sigma].sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut p_prefix = [0.0f64; MAX_SYMBOLS + 1];
+    for i in 0..sigma {
+        p_prefix[i + 1] = p_prefix[i] + f64::from(leaves[i].0);
+    }
+
+    let bs = block_size.max(1) as f64;
+    let blocks = FloatCore::ceil(p_prefix[sigma] / bs).max(1.0);
+    let tc0 = JL_LAMBDA * JL_GAMMA * blocks;
+    let tc1 = 2.0 * tc0;
+
+    // Resolve grouping granularity `gran = 2^glog`.
+    let mut gran = match effort {
+        JointEffort::Plain => return false,
+        JointEffort::Exact => 1usize,
+        JointEffort::Auto => {
+            if sigma <= 64 {
+                1
+            } else if sigma <= 128 {
+                2
+            } else {
+                4
+            }
+        }
+        JointEffort::Coarse => {
+            if sigma <= 64 {
+                2
+            } else if sigma <= 128 {
+                4
+            } else {
+                8
+            }
+        }
+    };
+
+    if gran > 1 && sigma < 8 * gran {
+        gran = 1;
+    }
+    // Ensure enough unused symbols `< sym_bound` exist for ghost padding and depth allows `glog`.
+    while gran > 1 {
+        let pad = (gran - (sigma % gran)) % gran;
+        let glog_cand = gran.trailing_zeros() as usize;
+        if sigma + pad <= sym_bound && glog_cand < lmax && glog_cand <= bcap {
+            break;
+        }
+        gran >>= 1;
+    }
+    let mut glog = gran.trailing_zeros() as usize;
+    if glog > 0 {
+        let mut dummy = [0usize; JL_MAX_FLAT];
+        if dp_take_order(JL_LAMBDA, &JL_KAPPA_EFF[glog..], bcap - glog, &mut dummy).is_none() {
+            gran = 1;
+            glog = 0;
+        }
+    }
+
+    let mut sigma_pad = sigma;
+    if glog > 0 {
+        let pad = (gran - (sigma % gran)) % gran;
+        let mut added = 0usize;
+        for s in 0..sym_bound {
+            if added >= pad {
+                break;
+            }
+            if counts[s] == 0 {
+                leaves[sigma_pad] = (0, s as u8);
+                p_prefix[sigma_pad + 1] = p_prefix[sigma];
+                sigma_pad += 1;
+                added += 1;
+            }
+        }
+        if added < pad {
+            return false;
+        }
+    }
+
+    let mut bl = [0u16; MAX_TREE_DEPTH as usize + 1];
+    if glog > 0 {
+        let sp = sigma_pad / gran;
+        let mut pg = [0.0f64; MAX_SYMBOLS / 2 + 2];
+        for i in 0..=sp {
+            pg[i] = p_prefix[i * gran];
+        }
+        let mut bl_c = [0u16; MAX_TREE_DEPTH as usize + 1];
+        if solve_slot_dp(
+            &pg[..=sp],
+            sp,
+            JL_LAMBDA,
+            lmax - glog,
+            bcap - glog,
+            &JL_KAPPA_EFF[glog..],
+            tc1,
+            tc1,
+            &mut bl_c,
+        )
+        .is_none()
+        {
+            return false;
+        }
+        for l in 1..=(lmax - glog) {
+            bl[l + glog] = bl_c[l] << glog;
+        }
+    } else if solve_slot_dp(
+        &p_prefix[..=sigma],
+        sigma,
+        JL_LAMBDA,
+        lmax,
+        bcap,
+        &JL_KAPPA_EFF,
+        tc0,
+        tc1,
+        &mut bl,
+    )
+    .is_none()
+    {
+        return false;
+    }
+
+    // Collect chosen chunks in global per-occurrence cost order.
+    let mut chunks = [DealChunk::default(); JL_MAX_CHUNKS];
+    let mut nchunks = 0usize;
+    for l in 1..=lmax {
+        for b in 0..=bcap {
+            if (bl[l] & (1u16 << b)) == 0 {
+                continue;
+            }
+            if nchunks >= JL_MAX_CHUNKS {
+                return false;
+            }
+            let c = (l as f64) + JL_LAMBDA * (((l - b) as f64) + JL_KAPPA_EFF[b]);
+            let mut i = nchunks;
+            nchunks += 1;
+            while i > 0
+                && (chunks[i - 1].cost > c
+                    || (chunks[i - 1].cost.to_bits() == c.to_bits()
+                        && (chunks[i - 1].len > l as u8
+                            || (chunks[i - 1].len == l as u8 && chunks[i - 1].b < b as u8))))
+            {
+                chunks[i] = chunks[i - 1];
+                i -= 1;
+            }
+            chunks[i] = DealChunk {
+                cost: c,
+                len: l as u8,
+                b: b as u8,
+                size: 1usize << b,
+            };
+        }
+    }
+
+    // Deal frequency-sorted symbols to chunks into candidate lengths.
+    let mut cand = [0u8; MAX_SYMBOLS];
+    let mut cur = 0usize;
+    let mut dp_bits = 0.0f64;
+    for ch in &chunks[..nchunks] {
+        if cur + ch.size > sigma_pad {
+            return false;
+        }
+        dp_bits += (p_prefix[cur + ch.size] - p_prefix[cur]) * f64::from(ch.len);
+        for _ in 0..ch.size {
+            cand[usize::from(leaves[cur].1)] = ch.len;
+            cur += 1;
+        }
+    }
+    if cur != sigma_pad {
+        return false;
+    }
+
+    // Adoption guard: price both baseline and candidate on their realized chunk decompositions.
+    let mut ch_base = [JlChunk::default(); JL_MAX_CHUNKS];
+    let mut ch_cand = [JlChunk::default(); JL_MAX_CHUNKS];
+    let (nb, base_bits) = realized_chunks(code_lens, counts, &mut ch_base);
+    let (nc, _cand_realized_bits) = realized_chunks(&cand, counts, &mut ch_cand);
+
+    let Some(base_time) =
+        chunk_list_time(&mut ch_base[..nb], pha_enabled, block_size, p_prefix[sigma])
+    else {
+        return false;
+    };
+    let Some(dp_time) =
+        chunk_list_time(&mut ch_cand[..nc], pha_enabled, block_size, p_prefix[sigma])
+    else {
+        return false;
+    };
+
+    if dp_time <= JL_GUARD_TIME * base_time && dp_bits <= JL_GUARD_BITS * base_bits {
+        *code_lens = cand;
+        true
+    } else {
+        false
+    }
+}

@@ -12,12 +12,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 
+use crate::bytes::DEFAULT_BYTE_BLOCK_SIZE;
 use crate::error::Result;
 use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
-
+use crate::joint::JointEffort;
+use crate::joint::joint_optimize_lengths_bounded;
 use crate::wire::TreeOpcode;
 
 /// Maximum byte-alphabet size (`256`, matching `pivco-huffman`'s `PIVCO_MAX_SYMBOLS = 256`).
@@ -296,7 +298,16 @@ impl PivcoTree {
         mode: PivcoTreeMode,
         allow_flat: bool,
     ) -> Self {
-        Self::from_histogram_inner(counts, mode, allow_flat, MAX_CODE_LEN)
+        Self::from_histogram_inner(
+            counts,
+            mode,
+            allow_flat,
+            MAX_CODE_LEN,
+            JointEffort::Plain,
+            false,
+            DEFAULT_BYTE_BLOCK_SIZE,
+            MAX_SYMBOLS,
+        )
     }
 
     /// Builds a [`PivcoTree`] from a 256-entry byte frequency histogram with leaf depth bounded by
@@ -316,19 +327,108 @@ impl PivcoTree {
             "PivcoTree max_depth {max_depth} must be in 1..={MAX_CODE_LEN}"
         );
         Ok(Self::from_histogram_inner(
-            counts, mode, allow_flat, max_depth,
+            counts,
+            mode,
+            allow_flat,
+            max_depth,
+            JointEffort::Plain,
+            false,
+            DEFAULT_BYTE_BLOCK_SIZE,
+            MAX_SYMBOLS,
         ))
     }
 
+    /// Builds a [`PivcoTree`] from a 256-entry byte frequency histogram with optional joint
+    /// length/shape optimization (`effort != JointEffort::Plain`, only active in
+    /// [`PivcoTreeMode::Huffman`] when `allow_flat` is `true`).
+    #[must_use]
+    pub fn from_histogram_with_effort(
+        counts: &[u64; MAX_SYMBOLS],
+        mode: PivcoTreeMode,
+        allow_flat: bool,
+        effort: JointEffort,
+        pha_enabled: bool,
+        block_size: usize,
+    ) -> Self {
+        Self::from_histogram_inner(
+            counts,
+            mode,
+            allow_flat,
+            MAX_CODE_LEN,
+            effort,
+            pha_enabled,
+            block_size,
+            MAX_SYMBOLS,
+        )
+    }
+
+    /// Builds a [`PivcoTree`] from a 256-entry byte frequency histogram with configurable
+    /// `max_depth` (`1..=MAX_CODE_LEN`) and joint length/shape optimization (`effort`).
+    pub fn from_histogram_with_options(
+        counts: &[u64; MAX_SYMBOLS],
+        mode: PivcoTreeMode,
+        allow_flat: bool,
+        max_depth: u8,
+        effort: JointEffort,
+        pha_enabled: bool,
+        block_size: usize,
+    ) -> Result<Self> {
+        Self::from_histogram_bounded(
+            counts,
+            mode,
+            allow_flat,
+            max_depth,
+            effort,
+            pha_enabled,
+            block_size,
+            MAX_SYMBOLS,
+        )
+    }
+
+    /// Builds a [`PivcoTree`] over symbols `< max_syms` (`1..=MAX_SYMBOLS`), restricting any
+    /// grouped-DP ghost symbols to `< max_syms` so bounded alphabets (such as `Pow2-Bin`) stay
+    /// valid under [`Self::from_bytes_bounded`].
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn from_histogram_bounded(
+        counts: &[u64; MAX_SYMBOLS],
+        mode: PivcoTreeMode,
+        allow_flat: bool,
+        max_depth: u8,
+        effort: JointEffort,
+        pha_enabled: bool,
+        block_size: usize,
+        max_syms: usize,
+    ) -> Result<Self> {
+        pivco_ensure!(
+            (1..=MAX_CODE_LEN).contains(&max_depth),
+            "PivcoTree max_depth {max_depth} must be in 1..={MAX_CODE_LEN}"
+        );
+        Ok(Self::from_histogram_inner(
+            counts,
+            mode,
+            allow_flat,
+            max_depth,
+            effort,
+            pha_enabled,
+            block_size,
+            max_syms,
+        ))
+    }
+
+    #[expect(clippy::too_many_arguments)]
     fn from_histogram_inner(
         counts: &[u64; MAX_SYMBOLS],
         mode: PivcoTreeMode,
         allow_flat: bool,
         max_depth: u8,
+        effort: JointEffort,
+        pha_enabled: bool,
+        block_size: usize,
+        max_syms: usize,
     ) -> Self {
         let mut active_buf = [(0u8, 0u64); MAX_SYMBOLS];
         let mut n_active = 0usize;
-        for (s, &c) in counts.iter().enumerate() {
+        for (s, &c) in counts[..max_syms.min(MAX_SYMBOLS)].iter().enumerate() {
             if c > 0 {
                 active_buf[n_active] = (s as u8, c);
                 n_active += 1;
@@ -346,7 +446,23 @@ impl PivcoTree {
         let effective_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
         let mut arena = RawNodeArena::new();
         let raw_root = match mode {
-            PivcoTreeMode::Huffman => build_huffman_raw(active, effective_max_depth, &mut arena),
+            PivcoTreeMode::Huffman => {
+                let effective_effort = if allow_flat {
+                    effort
+                } else {
+                    JointEffort::Plain
+                };
+                build_huffman_raw(
+                    counts,
+                    active,
+                    effective_max_depth,
+                    effective_effort,
+                    pha_enabled,
+                    block_size,
+                    max_syms,
+                    &mut arena,
+                )
+            }
             PivcoTreeMode::OrderPreserving => {
                 build_order_preserving_raw(active, effective_max_depth, &mut arena)
             }
@@ -1044,9 +1160,15 @@ fn deserialize_non_leaf(
     }
 }
 
-/// The code lengths [`PivcoTree::from_histogram_with_max_depth`] gives `counts` in Huffman mode,
+/// The code lengths [`PivcoTree::from_histogram_with_options`] gives `counts` in Huffman mode,
 /// without building the tree: what a tree would cost before deciding to build it.
-pub(crate) fn huffman_code_lens(counts: &[u64; MAX_SYMBOLS], max_depth: u8) -> [u8; MAX_SYMBOLS] {
+pub(crate) fn huffman_code_lens(
+    counts: &[u64; MAX_SYMBOLS],
+    max_depth: u8,
+    effort: JointEffort,
+    pha_enabled: bool,
+    block_size: usize,
+) -> [u8; MAX_SYMBOLS] {
     let mut out = [0u8; MAX_SYMBOLS];
     let mut active_buf = [(0u8, 0u64); MAX_SYMBOLS];
     let mut n_active = 0usize;
@@ -1069,19 +1191,62 @@ pub(crate) fn huffman_code_lens(counts: &[u64; MAX_SYMBOLS], max_depth: u8) -> [
             for &(sym, len, _) in &sym_lens {
                 out[usize::from(sym)] = len;
             }
+            if effort != JointEffort::Plain {
+                let _ = joint_optimize_lengths_bounded(
+                    counts,
+                    &mut out,
+                    effort,
+                    pha_enabled,
+                    block_size,
+                    MAX_SYMBOLS,
+                    eff_max_depth,
+                );
+            }
         }
     }
     out
 }
 
 /// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
-/// two-queue length builder and Marcin Żukowski's set-bit chunk decomposition
-/// (`PIVCO_TREE_MODE_OPTIMIZED`).
-fn build_huffman_raw(active: &[(u8, u64)], max_depth: u8, arena: &mut RawNodeArena) -> u16 {
+/// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
+/// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
+#[expect(clippy::too_many_arguments)]
+fn build_huffman_raw(
+    counts: &[u64; MAX_SYMBOLS],
+    active: &[(u8, u64)],
+    max_depth: u8,
+    effort: JointEffort,
+    pha_enabled: bool,
+    block_size: usize,
+    max_syms: usize,
+    arena: &mut RawNodeArena,
+) -> u16 {
     let mut sym_lens = build_lengths_two_queue(active);
     let max_len = sym_lens.iter().map(|&(_, len, _)| len).max().unwrap_or(1);
     if max_len > max_depth {
         clamp_kraft_lengths(&mut sym_lens, max_depth);
+    }
+    if effort != JointEffort::Plain {
+        let mut code_lens = [0u8; MAX_SYMBOLS];
+        for &(sym, len, _) in &sym_lens {
+            code_lens[usize::from(sym)] = len;
+        }
+        if joint_optimize_lengths_bounded(
+            counts,
+            &mut code_lens,
+            effort,
+            pha_enabled,
+            block_size,
+            max_syms,
+            max_depth,
+        ) {
+            sym_lens.clear();
+            for (sym, &len) in code_lens.iter().enumerate() {
+                if len > 0 {
+                    sym_lens.push((sym as u8, len, counts[sym]));
+                }
+            }
+        }
     }
     build_flat_aware_tree(&sym_lens, arena)
 }
