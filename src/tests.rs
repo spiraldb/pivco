@@ -30,11 +30,6 @@ use crate::PivcoTreeMode;
 use crate::RankPredicate;
 use crate::Result;
 use crate::Validity;
-use crate::bitmap_rans::BM_MARKER_ALL_ONE;
-use crate::bitmap_rans::BM_MARKER_ALL_ZERO;
-use crate::bitmap_rans::BM_MARKER_RAW;
-use crate::bitmap_rans::BM_MARKER_SPARSE_ONE;
-use crate::bitmap_rans::BM_MARKER_SPARSE_ZERO;
 use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::compute_tree_max_ebits;
 use crate::encode_pow2_bin;
@@ -63,6 +58,7 @@ use crate::simd::popcount_bits;
 use crate::simd::popcount_bits_scalar;
 use crate::simd::unpack_flat_codes;
 use crate::simd::unpack_flat_codes_scalar;
+use crate::wire::BitmapMarker;
 
 fn decode_all_u64(reader: &BlockReader<'_>) -> Result<Vec<u64>> {
     let mut ws = DecodeWorkspace::for_tree(reader.tree, reader.block_values());
@@ -216,7 +212,7 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
             "raw",
             raw_vals,
             10u8,
-            BM_MARKER_RAW,
+            BitmapMarker::Raw.to_byte(),
             8usize,
             0x9c9b_b7d2_9465_995b_e47d_da30_756f_9b19u128,
             20usize,
@@ -226,7 +222,7 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
             "all_zero_one",
             all_const_vals,
             10,
-            BM_MARKER_ALL_ZERO,
+            BitmapMarker::AllZero.to_byte(),
             12,
             0x0770_fc1a_976d_2f23_958e_3fae_44c4_b191,
             8,
@@ -236,7 +232,7 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
             "sparse_one",
             sparse_one_vals,
             11,
-            BM_MARKER_SPARSE_ONE,
+            BitmapMarker::SparseOnes.to_byte(),
             8,
             0x9cd7_557a_f465_995b_e47d_da42_cc2f_26a1,
             12,
@@ -246,7 +242,7 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
             "sparse_zero",
             sparse_zero_vals,
             11,
-            BM_MARKER_SPARSE_ZERO,
+            BitmapMarker::SparseZeros.to_byte(),
             8,
             0x9cd7_557a_f465_995b_e47d_da42_cc2f_26a1,
             12,
@@ -276,7 +272,7 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
         let payload = &enc.tree_payload;
         assert_eq!(payload[0], marker, "{name}: marker mismatch");
         if name == "all_zero_one" {
-            assert_eq!(payload[4], BM_MARKER_ALL_ONE);
+            assert_eq!(payload[4], BitmapMarker::AllOne.to_byte());
         }
         assert_eq!(headers.len(), hdr_len, "{name}: header len");
         assert_eq!(fnv1a_128(&headers), hdr_hash, "{name}: header hash");
@@ -989,7 +985,7 @@ fn test_wire_format_rejects_reserved_values() -> Result<()> {
         PivcoOptions::ph().with_block_shift(10),
     )?;
     let headers = headers_to_le_bytes(&enc.block_headers);
-    assert_eq!(enc.tree_payload[0], BM_MARKER_RAW);
+    assert_eq!(enc.tree_payload[0], BitmapMarker::Raw.to_byte());
     for marker in [0x05u8, 0x10, 0x7F, 0x90, 0xA0, 0xB0, 0xFF] {
         let mut payload = enc.tree_payload.clone();
         payload[0] = marker;

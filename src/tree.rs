@@ -20,6 +20,7 @@ use crate::error::pivco_ensure_eq;
 
 use crate::pow2_bin::EBITS_TABLE;
 pub use crate::pow2_bin::MAX_SYMS;
+use crate::wire::TreeOpcode;
 
 /// Maximum byte-alphabet size (`256`, matching `pivco-huffman`'s `PIVCO_MAX_SYMBOLS = 256`).
 pub const MAX_SYMBOLS: usize = 256;
@@ -545,23 +546,20 @@ fn compile_subtree(
     idx
 }
 
-const TAG_LEAF: u8 = 0x00;
-const TAG_INTERNAL: u8 = 0x01;
-const MIN_FLAT_DEPTH: u8 = 0x02;
-const MAX_FLAT_DEPTH: u8 = 0x06;
+const MIN_FLAT_DEPTH: u8 = TreeOpcode::MIN_FLAT_DEPTH;
+const MAX_FLAT_DEPTH: u8 = TreeOpcode::MAX_FLAT_DEPTH;
 
-/// Canonical wire bytes for an empty (`len == 0`) [`PivcoTree`] (`[TAG_LEAF, 0]`).
-/// Canonical serialized tree bytes for an empty array (`[TAG_LEAF, 0]`).
-pub const EMPTY_TREE_BYTES: [u8; 2] = [TAG_LEAF, 0];
+/// Canonical serialized tree bytes for an empty array: a leaf for symbol `0`.
+pub const EMPTY_TREE_BYTES: [u8; 2] = [TreeOpcode::Leaf.to_byte(), 0];
 
 fn serialize_node(tree: &PivcoTree, idx: u16, out: &mut Vec<u8>) {
     match &tree.nodes[usize::from(idx)] {
         PivcoNode::SingleLeaf { sym } => {
-            out.push(TAG_LEAF);
+            out.push(TreeOpcode::Leaf.to_byte());
             out.push(*sym);
         }
         PivcoNode::Flat { depth, c2s, .. } => {
-            out.push(*depth);
+            out.push(TreeOpcode::Flat { depth: *depth }.to_byte());
             out.extend_from_slice(&c2s[..1usize << *depth]);
         }
         PivcoNode::Internal {
@@ -569,17 +567,17 @@ fn serialize_node(tree: &PivcoTree, idx: u16, out: &mut Vec<u8>) {
             right_child,
             ..
         } => {
-            out.push(TAG_INTERNAL);
+            out.push(TreeOpcode::Internal.to_byte());
             match left_child {
                 ChildSpec::Leaf(s) => {
-                    out.push(TAG_LEAF);
+                    out.push(TreeOpcode::Leaf.to_byte());
                     out.push(*s);
                 }
                 ChildSpec::Node(n) => serialize_node(tree, *n, out),
             }
             match right_child {
                 ChildSpec::Leaf(s) => {
-                    out.push(TAG_LEAF);
+                    out.push(TreeOpcode::Leaf.to_byte());
                     out.push(*s);
                 }
                 ChildSpec::Node(n) => serialize_node(tree, *n, out),
@@ -621,7 +619,7 @@ fn deserialize_root(
     nodes: &mut Vec<PivcoNode>,
 ) -> Result<()> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
-    if bytes[*pos] == TAG_LEAF {
+    if TreeOpcode::from_byte(bytes[*pos])? == TreeOpcode::Leaf {
         *pos += 1;
         let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
         nodes.push(PivcoNode::SingleLeaf { sym });
@@ -657,7 +655,7 @@ fn deserialize_child(
         "PivcoTree exceeds max depth {MAX_TREE_DEPTH}"
     );
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
-    if bytes[*pos] == TAG_LEAF {
+    if TreeOpcode::from_byte(bytes[*pos])? == TreeOpcode::Leaf {
         *pos += 1;
         let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
         Ok(ChildSpec::Leaf(sym))
@@ -688,10 +686,10 @@ fn deserialize_non_leaf(
     nodes: &mut Vec<PivcoNode>,
 ) -> Result<u16> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
-    let tag = bytes[*pos];
+    let opcode = TreeOpcode::from_byte(bytes[*pos])?;
     *pos += 1;
-    match tag {
-        TAG_INTERNAL => {
+    match opcode {
+        TreeOpcode::Internal => {
             pivco_ensure!(
                 tree_depth < MAX_TREE_DEPTH,
                 "PivcoTree internal node at depth {tree_depth} exceeds max depth {MAX_TREE_DEPTH}"
@@ -727,7 +725,7 @@ fn deserialize_non_leaf(
             };
             Ok(idx)
         }
-        d @ MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH => {
+        TreeOpcode::Flat { depth: d } => {
             pivco_ensure!(
                 tree_depth.saturating_add(d) <= MAX_TREE_DEPTH,
                 "PivcoTree flat subtree at depth {tree_depth} + {d} exceeds max depth {MAX_TREE_DEPTH}"
@@ -750,7 +748,7 @@ fn deserialize_non_leaf(
             });
             Ok(idx)
         }
-        other => pivco_bail!("Invalid PivcoTree opcode {other:#x}"),
+        TreeOpcode::Leaf => pivco_bail!("PivcoTree leaf where a subtree was expected"),
     }
 }
 
