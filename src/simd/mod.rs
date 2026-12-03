@@ -5,6 +5,9 @@
 
 //! SIMD bottom-up wavelet-tree decode merge, flat-subtree unpack, and popcount kernels adapted
 //! from Marcin Żukowski's Apache-2.0 `pivco-huffman` (`src/prims/`):
+//! - `aarch64` NEON: 64B/iter `vcntq` popcount (`vaddlvq_u16` widened sum), 1-iter
+//!   software-pipelined `SABD` two-table `vqtbl2q` merges with 8B residue, table-free D=1
+//!   `vqtbl1q` `merge_cst_cst`, and pair-gather SIMD flat unpack (`D in 2..=6`).
 //! - `x86_64` runtime-dispatched (cached once via `LazyLock`):
 //!   * `AVX2` (`+ POPCNT`): 32B/step two-table `PSHUFB`-complement + OR merges, table-free
 //!     `vpblendvb` `merge_cst_cst`, and SIMD flat unpack (`D in 2..=6`).
@@ -18,12 +21,25 @@ use alloc::vec::Vec;
 /// vector loads never read out of bounds or drop out of the fast loop.
 pub(crate) const MERGE_OVERREAD: usize = 16;
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[repr(align(16))]
+pub(super) struct AlignedI8Table(pub(super) [[i8; 16]; 256]);
+
 #[cfg(target_arch = "x86_64")]
 #[repr(align(16))]
 pub(crate) struct AlignedU8Table16(pub(crate) [[u8; 16]; 256]);
 
 #[repr(align(16))]
 pub(crate) struct AlignedU8Table8(pub(crate) [[u8; 8]; 256]);
+
+/// Low-byte shuffle table for NEON 2-source 16-byte merge (`src = {R16, L16}`), folded with
+/// [`G_MERGE_SHUF1`] via `vabdq_s8(|shuf0 - shuf1|)`.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+pub(super) static G_MERGE_SHUF0: AlignedI8Table = build_merge_shuf0();
+
+/// High-byte shuffle table for NEON 2-source 16-byte merge (`src = {R16, L16}`).
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+pub(super) static G_MERGE_SHUF1: AlignedI8Table = build_merge_shuf1();
 
 /// Low-byte shuffle table for `x86_64` AVX2 PSHUFB-complement + OR merge (`x86.h:120`):
 /// bytes `0..8` hold `r_idx` (for bit=1) or `255 - l_idx` (for bit=0, MSB=1 zeroes in `pshufb`);
@@ -41,15 +57,69 @@ pub(crate) static X86_MERGE_SHUF1: AlignedU8Table8 = build_x86_merge_shuf1();
 static MERGE_BITS_TAB: AlignedU8Table8 = build_merge_bits_tab();
 
 /// Compresses the indices `0..8` where `(mask >> j) & 1 == 0` (left partition).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64"
+))]
 pub(super) static COMPRESS_LEFT_TAB: AlignedU8Table8 = build_compress_tab(false);
 
 /// Compresses the indices `0..8` where `(mask >> j) & 1 == 1` (right partition).
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64"
+))]
 pub(super) static COMPRESS_RIGHT_TAB: AlignedU8Table8 = build_compress_tab(true);
 
 /// Precomputed byte popcount table (`0..=8`), avoiding GPR->SIMD round-trips on `aarch64`.
 pub(super) static POPCNT8: [u8; 256] = build_popcnt8();
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+const fn build_merge_shuf0() -> AlignedI8Table {
+    let mut tab = [[0i8; 16]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut pop = 0i8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit] = pop;
+                pop += 1;
+            } else {
+                tab[mask][bit] = -16 - (bit as i8) + pop;
+            }
+            bit += 1;
+        }
+        let mut hi = 8usize;
+        while hi < 16 {
+            tab[mask][hi] = pop;
+            hi += 1;
+        }
+        mask += 1;
+    }
+    AlignedI8Table(tab)
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+const fn build_merge_shuf1() -> AlignedI8Table {
+    let mut tab = [[0i8; 16]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut pop = 0i8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit + 8] = -pop;
+                pop += 1;
+            } else {
+                let val = -16 - (bit as i8) + pop;
+                tab[mask][bit + 8] = 8 - val;
+            }
+            bit += 1;
+        }
+        mask += 1;
+    }
+    AlignedI8Table(tab)
+}
 
 #[cfg(target_arch = "x86_64")]
 const fn build_x86_merge_shuf0() -> AlignedU8Table16 {
@@ -116,7 +186,10 @@ const fn build_merge_bits_tab() -> AlignedU8Table8 {
     AlignedU8Table8(tab)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    target_arch = "x86_64"
+))]
 const fn build_compress_tab(want_one: bool) -> AlignedU8Table8 {
     let mut tab = [[0u8; 8]; 256];
     let mut mask = 0usize;
@@ -149,6 +222,15 @@ const fn build_popcnt8() -> [u8; 256] {
 /// Counts set bits in the first `k` bits of `bm`.
 #[inline]
 pub(crate) fn popcount_bits(bm: &[u8], k: usize) -> usize {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // `popcount_bits_neon` accumulates into 8 `u16` lanes (each <= 65,535 -> safe up to
+        // 524,280 bits) and widens horizontally via `vaddlvq_u16` (`u32`).
+        if (128..=524_280).contains(&k) && bm.len() >= k.div_ceil(8) {
+            // SAFETY: `cfg` guarantees NEON; `bm` has at least `ceil(k/8)` bytes.
+            return unsafe { neon::popcount_bits_neon(bm, k) };
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if k >= 64 && bm.len() >= k.div_ceil(8) && x86::features().popcnt {
@@ -198,6 +280,14 @@ unsafe fn merge_vec_vec_raw(
     r_len: usize,
     out_ptr: *mut u8,
 ) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if l_len >= 16 && r_len >= 16 {
+            // SAFETY: Preconditions guarantee valid ranges and `cfg` guarantees NEON.
+            unsafe { neon::merge_vec_vec_neon(bm, k, l_base, l_len, r_base, r_len, out_ptr) };
+            return;
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if l_len >= 16 && r_len >= 16 {
@@ -337,6 +427,14 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
     v_len: usize,
     out_ptr: *mut u8,
 ) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if v_len >= 16 {
+            // SAFETY: Preconditions guarantee valid ranges and `cfg` guarantees NEON.
+            unsafe { neon::merge_cst_side_neon::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr) };
+            return;
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if v_len >= 16 {
@@ -480,6 +578,12 @@ pub(crate) unsafe fn merge_vec_cst_in_place(
 pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, left_sym: u8, right_sym: u8, out: &mut [u8]) {
     let out = &mut out[..k];
     assert!(bm.len() * 8 >= k, "bitmap too short for k={k}");
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: `cfg` guarantees NEON; `bm` covers all `k` bits and `out.len() == k`.
+        unsafe { neon::merge_cst_cst_neon(bm, k, left_sym, right_sym, out) };
+        return;
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if x86::features().avx2 {
@@ -572,6 +676,39 @@ pub(crate) fn merge_vec_cst_scalar(
 pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     let out = &mut out[..n];
     debug_assert!((2..=6).contains(&d));
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if packed.len() >= (n * usize::from(d)).div_ceil(8) {
+            match d {
+                2 if n >= 16 => {
+                    // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
+                    unsafe { neon::unpack_flat_d2_neon(n, packed, c2s, out) };
+                    return;
+                }
+                3 if n >= 8 => {
+                    // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
+                    unsafe { neon::unpack_flat_d3_neon(n, packed, c2s, out) };
+                    return;
+                }
+                4 if n >= 16 => {
+                    // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
+                    unsafe { neon::unpack_flat_d4_neon(n, packed, c2s, out) };
+                    return;
+                }
+                5 if n >= 8 => {
+                    // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
+                    unsafe { neon::unpack_flat_d5_neon(n, packed, c2s, out) };
+                    return;
+                }
+                6 if n >= 8 => {
+                    // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
+                    unsafe { neon::unpack_flat_d6_neon(n, packed, c2s, out) };
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if packed.len() >= (n * usize::from(d)).div_ceil(8) && x86::features().avx2 {
@@ -710,6 +847,19 @@ pub(crate) fn partition_ranks_by_pivot(
     right_out: &mut [u8],
 ) -> usize {
     let len = ranks.len();
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if len >= 16
+            && bm_out.len() >= len.div_ceil(8)
+            && left_out.len() >= len + 8
+            && right_out.len() >= len + 8
+        {
+            // SAFETY: `cfg` guarantees NEON and output slices have >= 8 bytes trailing slack.
+            return unsafe {
+                neon::partition_ranks_neon(ranks, pivot_rank, bm_out, left_out, right_out)
+            };
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if len >= 16
@@ -770,6 +920,13 @@ pub(crate) fn pack_flat_codes(depth: u8, ranks: &[u8], base_rank: u8, dst: &mut 
     let out = &mut dst[start_len..];
 
     let mut done = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if len >= 16 {
+            // SAFETY: `cfg` guarantees NEON and all SIMD stores stay within `out[..nbytes]`.
+            done = unsafe { neon::pack_flat_codes_neon(depth, ranks, base_rank, out) };
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if len >= 32 && x86::features().avx2 {
@@ -833,6 +990,11 @@ fn pack_flat_codes_tail_scalar(
 pub(crate) fn pack_64_bytes01(chunk64: &[u8]) -> u64 {
     let chunk64 = &chunk64[..64];
     debug_assert!(chunk64.iter().all(|&b| b <= 1));
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: `cfg` guarantees NEON and `chunk64.len() == 64`.
+        return unsafe { neon::pack_64_bytes01_neon(chunk64) };
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if x86::features().avx2 {
@@ -867,6 +1029,8 @@ pub(crate) fn pack_64_bytes01_scalar(chunk64: &[u8]) -> u64 {
     out
 }
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod neon;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
