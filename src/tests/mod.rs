@@ -22,15 +22,15 @@ mod tree;
 
 use crate::Result;
 
-/// Runs `f` with every SIMD kernel level this machine has: on `x86_64`, once with AVX-512 (when
-/// present) and once with it disabled, so the AVX2 kernels run too.
+/// Runs `f` with every SIMD kernel level this machine has: on `x86_64`, with every kernel, then
+/// without AVX-512 so the AVX2 kernels run, then with the scalar fallbacks.
 fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
     f()?;
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    {
-        crate::simd::set_avx512_disabled_for_tests(true);
+    for cap in [crate::simd::KernelCap::NoAvx512, crate::simd::KernelCap::Scalar] {
+        crate::simd::set_kernel_cap(cap);
         let result = f();
-        crate::simd::set_avx512_disabled_for_tests(false);
+        crate::simd::set_kernel_cap(crate::simd::KernelCap::Native);
         result?;
     }
     Ok(())

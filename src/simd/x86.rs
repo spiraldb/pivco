@@ -135,24 +135,38 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
         && std::arch::is_x86_feature_detected!("popcnt"),
 });
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(any(test, feature = "__fuzz"), feature = "std"))]
 std::thread_local! {
-    /// Lets tests run the `AVX2` kernels on a machine that also has `AVX-512`.
-    pub(crate) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Highest kernel level this thread may use, so tests and fuzzers can run the `AVX2` and
+    /// scalar kernels on a machine that also has `AVX-512`. See [`super::KernelCap`].
+    pub(crate) static KERNEL_CAP: core::cell::Cell<super::KernelCap> =
+        const { core::cell::Cell::new(super::KernelCap::Native) };
 }
 
 #[inline]
 pub(crate) fn features() -> X86Features {
     #[cfg(feature = "std")]
     {
-        #[cfg(test)]
-        if DISABLE_AVX512.with(core::cell::Cell::get) {
-            return X86Features {
-                avx512: false,
-                avx512_vpopcnt: false,
-                avx512_hist: false,
-                ..*X86_FEATURES
-            };
+        #[cfg(any(test, feature = "__fuzz"))]
+        match KERNEL_CAP.with(core::cell::Cell::get) {
+            super::KernelCap::Native => {}
+            super::KernelCap::NoAvx512 => {
+                return X86Features {
+                    avx512: false,
+                    avx512_vpopcnt: false,
+                    avx512_hist: false,
+                    ..*X86_FEATURES
+                };
+            }
+            super::KernelCap::Scalar => {
+                return X86Features {
+                    popcnt: false,
+                    avx2: false,
+                    avx512: false,
+                    avx512_vpopcnt: false,
+                    avx512_hist: false,
+                };
+            }
         }
         *X86_FEATURES
     }
