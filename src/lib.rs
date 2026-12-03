@@ -26,6 +26,7 @@
 
 extern crate alloc;
 
+mod bitmap_rans;
 mod error;
 mod format;
 mod simd;
