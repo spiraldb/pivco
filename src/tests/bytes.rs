@@ -648,6 +648,9 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
             (0, input.len()),
         ] {
             assert_eq!(enc.decode_range(start, end)?, input[start..end]);
+            out.fill(0xA5);
+            enc.decode_range_into(start, end, &mut decoder, &mut out)?;
+            assert_eq!(out[..end - start], input[start..end]);
         }
         for i in (0..input.len()).step_by(97) {
             assert_eq!(enc.get(i)?, input[i], "index {i}");
@@ -658,8 +661,13 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
         if ordered {
             preds.extend([BytePredicate::Lt(b'5'), BytePredicate::Gte(b'a')]);
         }
+        let mut ws = crate::DecodeWorkspace::for_tree(enc.tree(), 0);
+        let mut reused = vec![0u8; input.len().div_ceil(8) + 3];
         for pred in preds {
             let bits = enc.evaluate_predicate(pred)?;
+            reused.fill(0xA5);
+            enc.evaluate_predicate_into(pred, &mut ws, &mut reused)?;
+            assert_eq!(reused[..bits.len()], bits, "{pred:?} into a reused buffer");
             let want: Vec<u8> = input
                 .chunks(8)
                 .map(|c| {

@@ -506,6 +506,82 @@ pub enum BytePredicate {
     Gte(u8),
 }
 
+/// Writes LSB-first packed bits into a byte buffer, one `u64` word at a time.
+struct PackedBits<'a> {
+    out: &'a mut [u8],
+    written: usize,
+    acc: u64,
+    acc_bits: u32,
+}
+
+impl<'a> PackedBits<'a> {
+    const fn new(out: &'a mut [u8]) -> Self {
+        Self {
+            out,
+            written: 0,
+            acc: 0,
+            acc_bits: 0,
+        }
+    }
+
+    #[inline]
+    fn push_word(&mut self, word: u64) {
+        self.out[self.written..self.written + 8].copy_from_slice(&word.to_le_bytes());
+        self.written += 8;
+    }
+
+    #[inline]
+    fn push_bit(&mut self, bit: bool) {
+        self.acc |= u64::from(bit) << self.acc_bits;
+        self.acc_bits += 1;
+        if self.acc_bits == 64 {
+            self.push_word(self.acc);
+            self.acc = 0;
+            self.acc_bits = 0;
+        }
+    }
+
+    /// Appends one bit per byte of `bytes01` (each `0` or `1`), xor-ed with `negate`.
+    fn push_bytes01(&mut self, bytes01: &[u8], negate: bool) {
+        let mut i = 0usize;
+        while self.acc_bits != 0 && i < bytes01.len() {
+            self.push_bit((bytes01[i] != 0) ^ negate);
+            i += 1;
+        }
+        let xor = if negate { !0u64 } else { 0 };
+        while i + 64 <= bytes01.len() {
+            self.push_word(pack_64_bytes01(&bytes01[i..i + 64]) ^ xor);
+            i += 64;
+        }
+        for &b in &bytes01[i..] {
+            self.push_bit((b != 0) ^ negate);
+        }
+    }
+
+    /// Appends `n` copies of `bit`.
+    fn push_const(&mut self, mut n: usize, bit: bool) {
+        while self.acc_bits != 0 && n > 0 {
+            self.push_bit(bit);
+            n -= 1;
+        }
+        let word = if bit { !0u64 } else { 0 };
+        while n >= 64 {
+            self.push_word(word);
+            n -= 64;
+        }
+        for _ in 0..n {
+            self.push_bit(bit);
+        }
+    }
+
+    /// Flushes the partial word, leaving bits past the last pushed one cleared.
+    fn finish(self) {
+        let trailing = (self.acc_bits as usize).div_ceil(8);
+        self.out[self.written..self.written + trailing]
+            .copy_from_slice(&self.acc.to_le_bytes()[..trailing]);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ResolvedBytePred {
     Const(bool),
@@ -776,14 +852,44 @@ impl EncodedBytes {
             "Pivco byte range {start}..{end} out of bounds for len {}",
             self.len
         );
-        if start == end {
-            return Ok(Vec::new());
+        let mut out = vec![0u8; end - start];
+        if start < end {
+            let mut decoder = ByteDecoder::for_tree(self.tree(), self.block_size.min(self.len));
+            self.decode_range_into(start, end, &mut decoder, &mut out)?;
         }
-        let mut out = Vec::with_capacity(end - start);
+        Ok(out)
+    }
+
+    /// Decodes bytes `start..end` into `out[..end - start]` through a reusable `decoder`, without
+    /// allocating once the decoder has grown to this container's block size.
+    ///
+    /// # Errors
+    /// Returns an error if the range is out of bounds, `out` is shorter than the range, or a
+    /// block is malformed.
+    pub fn decode_range_into(
+        &self,
+        start: usize,
+        end: usize,
+        decoder: &mut ByteDecoder,
+        out: &mut [u8],
+    ) -> Result<()> {
+        pivco_ensure!(
+            start <= end && end <= self.len,
+            "Pivco byte range {start}..{end} out of bounds for len {}",
+            self.len
+        );
+        pivco_ensure!(
+            out.len() >= end - start,
+            "Output buffer length {} < range length {}",
+            out.len(),
+            end - start
+        );
+        if start == end {
+            return Ok(());
+        }
         let first_block = start / self.block_size;
         let last_block = (end - 1) / self.block_size;
-        let mut decoder = ByteDecoder::for_tree(self.tree(), self.block_size.min(self.len));
-
+        let mut w = 0usize;
         for block_idx in first_block..=last_block {
             let block_start = block_idx * self.block_size;
             let block_len = self.block_len(block_idx);
@@ -792,9 +898,10 @@ impl EncodedBytes {
             let wire = self.block_slice(block_idx);
             let block_bytes =
                 decoder.decode_block_slice(self.block_tree(block_idx), wire, block_len)?;
-            out.extend_from_slice(&block_bytes[lo..hi]);
+            out[w..w + hi - lo].copy_from_slice(&block_bytes[lo..hi]);
+            w += hi - lo;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Decodes a single byte at `index` in `O(depth)` time without decoding the surrounding block.
@@ -817,88 +924,59 @@ impl EncodedBytes {
     /// Returns an LSB-first packed bitmask of length `self.len().div_ceil(8)` with trailing bits
     /// above `self.len()` cleared to zero.
     pub fn evaluate_predicate(&self, pred: BytePredicate) -> Result<Vec<u8>> {
-        if self.len == 0 {
-            return Ok(Vec::new());
+        let mut out = vec![0u8; self.len.div_ceil(8)];
+        if self.len > 0 {
+            let mut ws = DecodeWorkspace::for_tree(self.tree(), self.block_size.min(self.len));
+            self.evaluate_predicate_into(pred, &mut ws, &mut out)?;
         }
-        let out_bytes = self.len.div_ceil(8);
-        let mut resolved = Vec::with_capacity(self.trees.len());
-        for tree in &self.trees {
-            resolved.push(resolve_byte_predicate(tree, pred)?);
-        }
-        if let [ResolvedBytePred::Const(val)] = resolved[..] {
-            let mut out = vec![if val { 0xFF } else { 0x00 }; out_bytes];
-            let rem = self.len & 7;
-            if val
-                && rem != 0
-                && let Some(last) = out.last_mut()
-            {
-                *last = (1u8 << rem) - 1;
-            }
-            return Ok(out);
-        }
+        Ok(out)
+    }
 
-        let mut ws = DecodeWorkspace::for_tree(self.tree(), self.block_size.min(self.len));
-        let mut const_block = Vec::new();
-        let mut packed_out = Vec::with_capacity(out_bytes);
-        let mut bit_acc = 0u64;
-        let mut acc_bits = 0u32;
+    /// Writes the packed bitmask of [`Self::evaluate_predicate`] into
+    /// `out[..self.len().div_ceil(8)]` through a reusable workspace, without allocating once `ws`
+    /// has grown to this container's trees and block size.
+    ///
+    /// # Errors
+    /// Returns an error if `out` is shorter than `self.len().div_ceil(8)` bytes, the predicate
+    /// does not apply to a tree, or a block is malformed.
+    pub fn evaluate_predicate_into(
+        &self,
+        pred: BytePredicate,
+        ws: &mut DecodeWorkspace,
+        out: &mut [u8],
+    ) -> Result<()> {
+        let out_bytes = self.len.div_ceil(8);
+        pivco_ensure!(
+            out.len() >= out_bytes,
+            "Predicate output length {} < {out_bytes}",
+            out.len()
+        );
+        let mut bits = PackedBits::new(&mut out[..out_bytes]);
+        let mut current = usize::MAX;
+        let mut resolved = ResolvedBytePred::Const(false);
         for block_idx in 0..self.num_blocks() {
             let block_len = self.block_len(block_idx);
             let t = self
                 .block_trees
                 .get(block_idx)
                 .map_or(0, |&t| usize::from(t));
-            let (slice01, negate): (&[u8], bool) = match resolved[t] {
-                ResolvedBytePred::Const(val) => {
-                    const_block.clear();
-                    const_block.resize(block_len, u8::from(val));
-                    (&const_block, false)
-                }
+            if t != current {
+                resolved = resolve_byte_predicate(&self.trees[t], pred)?;
+                current = t;
+            }
+            match resolved {
+                ResolvedBytePred::Const(val) => bits.push_const(block_len, val),
                 ResolvedBytePred::Spine { pred, negate } => {
                     let wire = self.block_slice(block_idx);
-                    (
+                    bits.push_bytes01(
                         ws.eval_spine_block(&self.trees[t], block_len, pred, wire)?,
                         negate,
-                    )
+                    );
                 }
-            };
-            let xor_u64 = if negate { !0u64 } else { 0u64 };
-            let mut i = 0usize;
-            if acc_bits != 0 {
-                let need = ((64 - acc_bits) as usize).min(slice01.len());
-                for &b in &slice01[..need] {
-                    if (b != 0) ^ negate {
-                        bit_acc |= 1u64 << acc_bits;
-                    }
-                    acc_bits += 1;
-                }
-                i = need;
-                if acc_bits == 64 {
-                    packed_out.extend_from_slice(&bit_acc.to_le_bytes());
-                    bit_acc = 0;
-                    acc_bits = 0;
-                }
-            }
-            if acc_bits == 0 {
-                while i + 64 <= slice01.len() {
-                    let w = pack_64_bytes01(&slice01[i..i + 64]) ^ xor_u64;
-                    packed_out.extend_from_slice(&w.to_le_bytes());
-                    i += 64;
-                }
-            }
-            while i < slice01.len() {
-                if (slice01[i] != 0) ^ negate {
-                    bit_acc |= 1u64 << acc_bits;
-                }
-                acc_bits += 1;
-                i += 1;
             }
         }
-        if acc_bits > 0 {
-            let trailing_bytes = (acc_bits as usize).div_ceil(8);
-            packed_out.extend_from_slice(&bit_acc.to_le_bytes()[..trailing_bytes]);
-        }
-        Ok(packed_out)
+        bits.finish();
+        Ok(())
     }
 
     /// Serializes this [`EncodedBytes`] into a self-contained binary representation.
