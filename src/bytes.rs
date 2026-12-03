@@ -1362,11 +1362,14 @@ fn decode_block_at(
     }
 }
 
-/// Returns the decompressed length recorded in a [`compress_bytes`] container header.
+/// Returns the decompressed length of a [`compress_bytes`] container.
+///
+/// The container's header, tree section and block offsets are validated first, so the length is
+/// at most `MAX_BYTE_BLOCK_SIZE` bytes per 4 bytes of `encoded`, and it is safe to allocate an
+/// output buffer of that size for untrusted input. The trees and block payloads are checked only
+/// when the container is decoded.
 pub fn decompressed_len(encoded: &[u8]) -> Result<usize> {
-    let header = ContainerHeader::parse(encoded)?;
-    usize::try_from(header.len)
-        .map_err(|_| pivco_err!("Pivco byte length {} exceeds usize", header.len))
+    Ok(ContainerView::parse(encoded, &mut Vec::new())?.len)
 }
 
 /// Compresses `input` bytes into a self-contained PIVCO-Huffman binary buffer.
