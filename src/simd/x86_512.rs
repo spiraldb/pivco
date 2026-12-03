@@ -5,7 +5,10 @@
 //!
 //! Merges move 64 symbols per step with `VPEXPANDB`, reading each bitmap word straight from
 //! memory. The `Pow2-Bin` value kernels replace the `AVX2` gather with one 64-byte window load and
-//! a `VPERMB` per step, and mask that load to the raw buffer, so callers need no tail guard.
+//! a `VPERMB` per step, and mask that load to the raw buffer, so callers need no tail guard. For
+//! raw fields of up to 15 bits, one pass rebuilds 64 values per step and writes them straight to
+//! the caller's output. Flat subtrees unpack 64 codes per step with `VPMULTISHIFTQB`, and rANS
+//! node bitmaps decode 16 lanes per step with a gather.
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -20,40 +23,60 @@ use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_extract_epi32;
 use core::arch::x86_64::_mm_extract_epi64;
 use core::arch::x86_64::_mm_loadu_si128;
+use core::arch::x86_64::_mm_mask_storeu_epi8;
 use core::arch::x86_64::_mm_maskz_loadu_epi8;
+use core::arch::x86_64::_mm_set1_epi8;
+use core::arch::x86_64::_mm_storeu_si128;
+use core::arch::x86_64::_mm_xor_si128;
+use core::arch::x86_64::_mm256_maskz_loadu_epi16;
 use core::arch::x86_64::_mm512_add_epi8;
 use core::arch::x86_64::_mm512_add_epi32;
 use core::arch::x86_64::_mm512_add_epi64;
 use core::arch::x86_64::_mm512_alignr_epi32;
 use core::arch::x86_64::_mm512_alignr_epi64;
 use core::arch::x86_64::_mm512_and_si512;
+use core::arch::x86_64::_mm512_bslli_epi128;
 use core::arch::x86_64::_mm512_castsi512_si256;
 use core::arch::x86_64::_mm512_cmpgt_epu32_mask;
 use core::arch::x86_64::_mm512_cmpgt_epu64_mask;
+use core::arch::x86_64::_mm512_cmplt_epu32_mask;
+use core::arch::x86_64::_mm512_cvtepi32_epi8;
+use core::arch::x86_64::_mm512_cvtepi64_epi8;
 use core::arch::x86_64::_mm512_cvtepu8_epi32;
 use core::arch::x86_64::_mm512_cvtepu8_epi64;
+use core::arch::x86_64::_mm512_cvtepu16_epi32;
 use core::arch::x86_64::_mm512_cvtepu32_epi64;
 use core::arch::x86_64::_mm512_extracti32x4_epi32;
 use core::arch::x86_64::_mm512_extracti64x4_epi64;
+use core::arch::x86_64::_mm512_i32gather_epi32;
 use core::arch::x86_64::_mm512_loadu_si512;
 use core::arch::x86_64::_mm512_mask_blend_epi8;
 use core::arch::x86_64::_mm512_mask_blend_epi32;
 use core::arch::x86_64::_mm512_mask_blend_epi64;
 use core::arch::x86_64::_mm512_mask_expand_epi8;
+use core::arch::x86_64::_mm512_mask_or_epi32;
 use core::arch::x86_64::_mm512_mask_storeu_epi8;
 use core::arch::x86_64::_mm512_maskz_expand_epi8;
+use core::arch::x86_64::_mm512_maskz_expand_epi32;
 use core::arch::x86_64::_mm512_maskz_loadu_epi8;
+use core::arch::x86_64::_mm512_maskz_permutexvar_epi8;
 use core::arch::x86_64::_mm512_maskz_srli_epi32;
 use core::arch::x86_64::_mm512_maskz_srli_epi64;
+use core::arch::x86_64::_mm512_mullo_epi32;
+use core::arch::x86_64::_mm512_multishift_epi64_epi8;
 use core::arch::x86_64::_mm512_or_si512;
 use core::arch::x86_64::_mm512_permutexvar_epi8;
+use core::arch::x86_64::_mm512_sad_epu8;
+use core::arch::x86_64::_mm512_set_epi32;
 use core::arch::x86_64::_mm512_set_epi64;
 use core::arch::x86_64::_mm512_set1_epi8;
 use core::arch::x86_64::_mm512_set1_epi32;
 use core::arch::x86_64::_mm512_set1_epi64;
 use core::arch::x86_64::_mm512_set4_epi32;
 use core::arch::x86_64::_mm512_setzero_si512;
+use core::arch::x86_64::_mm512_shldv_epi32;
 use core::arch::x86_64::_mm512_shuffle_epi8;
+use core::arch::x86_64::_mm512_slli_epi32;
 use core::arch::x86_64::_mm512_sllv_epi32;
 use core::arch::x86_64::_mm512_sllv_epi64;
 use core::arch::x86_64::_mm512_srli_epi32;
@@ -61,6 +84,7 @@ use core::arch::x86_64::_mm512_srli_epi64;
 use core::arch::x86_64::_mm512_srlv_epi32;
 use core::arch::x86_64::_mm512_srlv_epi64;
 use core::arch::x86_64::_mm512_storeu_si512;
+use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_sub_epi64;
 use core::mem::MaybeUninit;
@@ -419,5 +443,331 @@ pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
 ) {
     for (d, &s) in dst.iter_mut().zip(src) {
         d.write(map_out(s.into()));
+    }
+}
+
+/// Largest raw width [`decode_pow2_values_bytes`] handles: byte prefix sums of 16 widths stay
+/// below 256, and a 32-bit lane holds `7 + 15` bits of field plus offset.
+pub(super) const BYTE_MAX_EBITS: u8 = 15;
+
+/// `Pow2-Bin` lookups for symbols below 64: raw width `e`, and the leading bits `l` that a value
+/// is `(l << e) | raw`.
+const fn pow2_luts() -> ([u8; 64], [u8; 64]) {
+    let mut e = [0u8; 64];
+    let mut l = [0u8; 64];
+    let mut s = 0;
+    while s < 64 {
+        if s >= 32 {
+            e[s] = ((s - 24) >> 1) as u8;
+            l[s] = (2 + (s & 1)) as u8;
+        } else {
+            l[s] = s as u8;
+        }
+        s += 1;
+    }
+    (e, l)
+}
+
+static POW2_LUTS: ([u8; 64], [u8; 64]) = pow2_luts();
+
+/// `VPERMB` zero mask that keeps the low byte of each dword.
+const DWORD_LOW_BYTES: u64 = 0x1111_1111_1111_1111;
+
+/// Writes `map_out` of the first `n` (at most 16) 32-bit lanes of `v` to `dst`.
+///
+/// # Safety
+///
+/// `dst` is valid for `n` writes.
+#[inline]
+unsafe fn emit16<Out, F: Fn(u64) -> Out>(
+    v: __m512i,
+    dst: *mut MaybeUninit<Out>,
+    n: usize,
+    map_out: &F,
+) {
+    // SAFETY: `__m512i` and `[u32; 16]` have the same size and every bit pattern is valid.
+    let lanes: [u32; 16] = unsafe { core::mem::transmute(v) };
+    if n == 16 {
+        for (j, &lane) in lanes.iter().enumerate() {
+            // SAFETY: the caller guarantees 16 writes.
+            unsafe { (*dst.add(j)).write(map_out(u64::from(lane))) };
+        }
+    } else {
+        for (j, &lane) in lanes[..n].iter().enumerate() {
+            // SAFETY: the caller guarantees `n` writes.
+            unsafe { (*dst.add(j)).write(map_out(u64::from(lane))) };
+        }
+    }
+}
+
+/// Rebuilds the `Pow2-Bin` values of `syms` into `dst` through `map_out`, 64 symbols per step,
+/// and returns the bit position after the last field.
+///
+/// Raw widths come from a `VPERMB` lookup and their offsets from byte prefix sums within each
+/// 16-symbol lane. Each lane then gathers its fields from a 64-byte raw window with one `VPERMB`,
+/// and `VPSHLDVD` joins each field to its leading bits.
+///
+/// # Safety
+///
+/// `dst.len() == syms.len()`, and every symbol has at most [`BYTE_MAX_EBITS`] raw bits (other
+/// symbols give wrong values). Raw loads are masked to `raw`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2")]
+pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
+    syms: &[u8],
+    raw: &[u8],
+    mut bit_pos: usize,
+    dst: &mut [MaybeUninit<Out>],
+    map_out: F,
+) -> usize {
+    debug_assert_eq!(syms.len(), dst.len());
+    // SAFETY: the tables hold 64 bytes each.
+    let (e_lut, l_lut) = unsafe {
+        (
+            _mm512_loadu_si512(POW2_LUTS.0.as_ptr().cast()),
+            _mm512_loadu_si512(POW2_LUTS.1.as_ptr().cast()),
+        )
+    };
+    let c32 = _mm512_set1_epi32(32);
+    let seven = _mm512_set1_epi32(7);
+    // Within each 128-bit lane, dword `d` broadcasts its byte `4 * d`.
+    let bcast = _mm512_set4_epi32(0x0C0C_0C0C, 0x0808_0808, 0x0404_0404, 0);
+    let ramp = _mm512_set1_epi32(0x0302_0100);
+    // Dword `d` of `spread[g]` takes byte `16 * g + d`; `DWORD_LOW_BYTES` zeroes the other bytes.
+    let spread = [
+        _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+        _mm512_set_epi32(
+            31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
+        ),
+        _mm512_set_epi32(
+            47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32,
+        ),
+        _mm512_set_epi32(
+            63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48,
+        ),
+    ];
+    let count = syms.len();
+    let out = dst.as_mut_ptr();
+    let mut start = 0usize;
+    while start < count {
+        let valid = (count - start).min(64);
+        // SAFETY: the masked load reads `syms[start..start + valid]`.
+        let sym_vec =
+            unsafe { _mm512_maskz_loadu_epi8(low_mask(valid), syms.as_ptr().add(start).cast()) };
+        let ebits = _mm512_permutexvar_epi8(sym_vec, e_lut);
+        let lead = _mm512_permutexvar_epi8(sym_vec, l_lut);
+        // Inclusive byte prefix sums within each 16-symbol lane; at most `16 * 15` each.
+        let mut incl = _mm512_add_epi8(ebits, _mm512_bslli_epi128::<1>(ebits));
+        incl = _mm512_add_epi8(incl, _mm512_bslli_epi128::<2>(incl));
+        incl = _mm512_add_epi8(incl, _mm512_bslli_epi128::<4>(incl));
+        incl = _mm512_add_epi8(incl, _mm512_bslli_epi128::<8>(incl));
+        let excl = _mm512_sub_epi8(incl, ebits);
+        // Byte `k` of `lane_bits` sums the widths of symbols `8 * k..8 * k + 8` (at most 120).
+        // Summing in registers keeps a store-forwarding stall off the `bit_pos` chain.
+        let mut lane_bits = _mm_cvtsi128_si64(_mm512_cvtepi64_epi8(_mm512_sad_epu8(
+            ebits,
+            _mm512_setzero_si512(),
+        ))) as u64;
+        for (g, &idx_g) in spread.iter().enumerate() {
+            if 16 * g >= valid {
+                break;
+            }
+            let rel = _mm512_add_epi32(
+                _mm512_maskz_permutexvar_epi8(DWORD_LOW_BYTES, idx_g, excl),
+                _mm512_set1_epi32((bit_pos & 7) as i32),
+            );
+            let e32 = _mm512_maskz_permutexvar_epi8(DWORD_LOW_BYTES, idx_g, ebits);
+            let l32 = _mm512_maskz_permutexvar_epi8(DWORD_LOW_BYTES, idx_g, lead);
+            // SAFETY: AVX-512 is enabled here; the load is masked to `raw`.
+            let window = unsafe { raw_window(raw, bit_pos >> 3) };
+            let idx = _mm512_add_epi8(
+                _mm512_shuffle_epi8(_mm512_srli_epi32::<3>(rel), bcast),
+                ramp,
+            );
+            let words = _mm512_permutexvar_epi8(idx, window);
+            // Move the field to the top of the lane, then shift it in under the leading bits.
+            let field = _mm512_sllv_epi32(
+                words,
+                _mm512_sub_epi32(_mm512_sub_epi32(c32, e32), _mm512_and_si512(rel, seven)),
+            );
+            let value = _mm512_shldv_epi32(l32, field, e32);
+            // SAFETY: `start + 16 * g + min(16, valid - 16 * g) <= count == dst.len()`.
+            unsafe {
+                emit16(
+                    value,
+                    out.add(start + 16 * g),
+                    (valid - 16 * g).min(16),
+                    &map_out,
+                );
+            }
+            bit_pos += ((lane_bits & 0xFF) + ((lane_bits >> 8) & 0xFF)) as usize;
+            lane_bits >>= 16;
+        }
+        start += 64;
+    }
+    bit_pos
+}
+
+/// Decodes the 32-lane static byte-rANS stream of a node bitmap, 16 lanes per step, as
+/// `decode_static_byte_rans` does: each step gathers the 16 table slots, writes the 16 bytes and
+/// refills the lanes that drop below `rans_l` from `words`, in lane order, with one `VPEXPANDD`.
+///
+/// `table[slot]` packs `byte | bias << 8 | freq << 19`. Returns the number of words read, or
+/// `None` when the lanes need more words than `words` holds.
+///
+/// # Safety
+///
+/// `out` is valid for `nbytes` writes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi2,bmi2,popcnt")]
+pub(super) unsafe fn decode_byte_rans_avx512(
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    out: *mut u8,
+    nbytes: usize,
+) -> Option<usize> {
+    // SAFETY: `states` holds 32 lanes.
+    let mut lanes = unsafe {
+        [
+            _mm512_loadu_si512(states.as_ptr().cast()),
+            _mm512_loadu_si512(states.as_ptr().add(16).cast()),
+        ]
+    };
+    let slot_mask = _mm512_set1_epi32(2047);
+    let low11 = _mm512_set1_epi32(0x7FF);
+    let l = _mm512_set1_epi32(rans_l as i32);
+    let flip = _mm_set1_epi8(xor_mask as i8);
+    let mut word_pos = 0usize;
+    let mut base = 0usize;
+    while base < nbytes {
+        for lane in &mut lanes {
+            let state = *lane;
+            // SAFETY: slots are below 2048, inside `table`.
+            let slot = unsafe {
+                _mm512_i32gather_epi32::<4>(
+                    _mm512_and_si512(state, slot_mask),
+                    table.as_ptr().cast(),
+                )
+            };
+            let bytes = _mm_xor_si128(_mm512_cvtepi32_epi8(slot), flip);
+            if base + 16 <= nbytes {
+                // SAFETY: `base + 16 <= nbytes`.
+                unsafe { _mm_storeu_si128(out.add(base).cast(), bytes) };
+            } else if base < nbytes {
+                // SAFETY: the masked store writes `out[base..nbytes]`.
+                unsafe {
+                    _mm_mask_storeu_epi8(
+                        out.add(base).cast(),
+                        low_mask(nbytes - base) as u16,
+                        bytes,
+                    );
+                }
+            }
+            let next = _mm512_add_epi32(
+                _mm512_mullo_epi32(
+                    _mm512_srli_epi32::<19>(slot),
+                    _mm512_srli_epi32::<11>(state),
+                ),
+                _mm512_and_si512(_mm512_srli_epi32::<8>(slot), low11),
+            );
+            let need = _mm512_cmplt_epu32_mask(next, l);
+            let count = need.count_ones() as usize;
+            let left = words.len() - word_pos;
+            if count > left {
+                return None;
+            }
+            // SAFETY: the masked load reads `words[word_pos..word_pos + min(16, left)]`.
+            let fresh = unsafe {
+                _mm512_cvtepu16_epi32(_mm256_maskz_loadu_epi16(
+                    low_mask(left.min(16)) as u16,
+                    words.as_ptr().add(word_pos).cast(),
+                ))
+            };
+            *lane = _mm512_mask_or_epi32(
+                next,
+                need,
+                _mm512_slli_epi32::<16>(next),
+                _mm512_maskz_expand_epi32(need, fresh),
+            );
+            word_pos += count;
+            base += 16;
+        }
+    }
+    // SAFETY: `states` holds 32 lanes.
+    unsafe {
+        _mm512_storeu_si512(states.as_mut_ptr().cast(), lanes[0]);
+        _mm512_storeu_si512(states.as_mut_ptr().add(16).cast(), lanes[1]);
+    }
+    Some(word_pos)
+}
+
+/// Per code width `d`: the `VPERMB` index that gives qword `q` bytes `d * q..d * q + 8` of a
+/// 64-code chunk, and the `VPMULTISHIFTQB` bit offset `d * (j % 8)` of code `j` in its qword.
+const fn flat_tables() -> [([u8; 64], [u8; 64]); 7] {
+    let mut tables = [([0u8; 64], [0u8; 64]); 7];
+    let mut d = 2;
+    while d <= 6 {
+        let mut j = 0;
+        while j < 64 {
+            let src = d * (j / 8) + j % 8;
+            tables[d].0[j] = if src < 63 { src as u8 } else { 63 };
+            tables[d].1[j] = (d * (j % 8)) as u8;
+            j += 1;
+        }
+        d += 1;
+    }
+    tables
+}
+
+static FLAT_TABLES: [([u8; 64], [u8; 64]); 7] = flat_tables();
+
+/// Unpacks `n` `d`-bit codes (`2 <= d <= 6`, packed LSB first) through `c2s` into `out`, 64 codes
+/// per step: `VPERMB` gives each 8-code qword the `d` bytes that hold its codes,
+/// `VPMULTISHIFTQB` moves each code to its own byte, and a second `VPERMB` maps codes to symbols.
+///
+/// # Safety
+///
+/// `packed` holds at least `(n * d).div_ceil(8)` bytes and `out` is valid for `n` writes. Loads
+/// are masked to `packed`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn unpack_flat_avx512(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 64],
+    out: *mut u8,
+) {
+    let du = usize::from(d);
+    let (spread, shifts) = &FLAT_TABLES[du];
+    // SAFETY: the tables hold 64 bytes each.
+    let (spread, shifts, lut) = unsafe {
+        (
+            _mm512_loadu_si512(spread.as_ptr().cast()),
+            _mm512_loadu_si512(shifts.as_ptr().cast()),
+            _mm512_loadu_si512(c2s.as_ptr().cast()),
+        )
+    };
+    let code_mask = _mm512_set1_epi8(((1u16 << d) - 1) as i8);
+    let step = 8 * du;
+    let mut i = 0usize;
+    let mut byte = 0usize;
+    while i < n {
+        // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
+        let src = unsafe { raw_window(packed, byte) };
+        let codes = _mm512_and_si512(
+            _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
+            code_mask,
+        );
+        let syms = _mm512_permutexvar_epi8(codes, lut);
+        if i + 64 <= n {
+            // SAFETY: `i + 64 <= n`.
+            unsafe { _mm512_storeu_si512(out.add(i).cast(), syms) };
+        } else {
+            // SAFETY: the masked store writes `out[i..n]`.
+            unsafe { _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), syms) };
+        }
+        i += 64;
+        byte += step;
     }
 }

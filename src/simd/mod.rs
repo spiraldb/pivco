@@ -732,6 +732,12 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 64], 
     }
     #[cfg(target_arch = "x86_64")]
     {
+        if packed.len() >= (n * usize::from(d)).div_ceil(8) && x86::features().avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
+            // `out.len() == n`.
+            unsafe { x86_512::unpack_flat_avx512(d, n, packed, c2s, out.as_mut_ptr()) };
+            return;
+        }
         if packed.len() >= (n * usize::from(d)).div_ceil(8) && x86::features().avx2 {
             match d {
                 2 if n >= 16 => {
@@ -1161,6 +1167,74 @@ pub(crate) unsafe fn reconstruct_pow2_values_prefix(
     }
     let _ = (max_ebits, syms, raw, out);
     (0, bit_pos)
+}
+
+/// Rebuilds the `Pow2-Bin` values of all of `syms` into `dst` through `map_out` in one pass,
+/// when this CPU has a kernel for raw fields of up to `max_ebits` bits. Returns the bit position
+/// after the last field, or `None` without writing anything when there is no such kernel.
+///
+/// Values are correct when no symbol has more than `max_ebits` raw bits; otherwise they are wrong
+/// but memory safe. Raw loads never leave `raw`.
+#[inline]
+pub(crate) fn decode_pow2_values_into<Out, F: Fn(u64) -> Out>(
+    max_ebits: u8,
+    syms: &[u8],
+    raw: &[u8],
+    bit_pos: usize,
+    dst: &mut [MaybeUninit<Out>],
+    map_out: F,
+) -> Option<usize> {
+    assert_eq!(syms.len(), dst.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx512 && max_ebits <= x86_512::BYTE_MAX_EBITS {
+            // SAFETY: AVX-512 support was checked at runtime and `dst` matches `syms`.
+            return Some(unsafe {
+                x86_512::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
+            });
+        }
+    }
+    let _ = (max_ebits, syms, raw, bit_pos, dst, map_out);
+    None
+}
+
+/// Decodes a 32-lane static byte-rANS bitmap stream with SIMD when this CPU has a kernel for it.
+/// Returns `None` without touching anything when it has none. Otherwise every byte of `out` is
+/// written, `states` holds the final lane states and the result is the number of words read, or
+/// an error when the stream runs out of renormalization words.
+///
+/// `table[slot]` packs `byte | bias << 8 | freq << 19` for each of the 2048 slots.
+#[inline]
+pub(crate) fn decode_byte_rans(
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    out: &mut [MaybeUninit<u8>],
+) -> Option<crate::error::Result<usize>> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx512 {
+            // SAFETY: AVX-512 support was checked at runtime; `out` holds `out.len()` bytes.
+            let read = unsafe {
+                x86_512::decode_byte_rans_avx512(
+                    states,
+                    table,
+                    words,
+                    xor_mask,
+                    rans_l,
+                    out.as_mut_ptr().cast(),
+                    out.len(),
+                )
+            };
+            return Some(read.ok_or_else(|| {
+                crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
+            }));
+        }
+    }
+    let _ = (states, table, words, xor_mask, rans_l, out);
+    None
 }
 
 /// Sums the `Pow2-Bin` raw bit counts of `syms`, as [`crate::pow2_bin::sum_raw_bits`] does.

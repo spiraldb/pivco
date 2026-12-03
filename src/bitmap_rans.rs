@@ -30,6 +30,7 @@ use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 
+use crate::simd::decode_byte_rans;
 use crate::simd::popcount_bits;
 use crate::wire::BitmapMarker;
 
@@ -78,6 +79,8 @@ struct ByteEncodeInfo {
 struct StaticByteTable {
     enc: Box<[ByteEncodeInfo; 256]>,
     dec: Box<[ByteDecodeSlot; BM_PROB_SCALE as usize]>,
+    /// `dec` packed as `byte_sym | bias << 8 | freq << 19` for the SIMD decoder.
+    dec_packed: Box<[u32; BM_PROB_SCALE as usize]>,
 }
 
 static STATIC_TABLES: OnceBox<Vec<StaticByteTable>> = OnceBox::new();
@@ -185,7 +188,20 @@ fn build_bernoulli_table(p_num: u64) -> StaticByteTable {
     }
     debug_assert_eq!(cum, BM_PROB_SCALE);
 
-    StaticByteTable { enc, dec }
+    let mut dec_packed: Box<[u32; BM_PROB_SCALE as usize]> = vec![0u32; BM_PROB_SCALE as usize]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
+    for (packed, slot) in dec_packed.iter_mut().zip(dec.iter()) {
+        *packed =
+            u32::from(slot.byte_sym) | (u32::from(slot.bias) << 8) | (u32::from(slot.freq) << 19);
+    }
+
+    StaticByteTable {
+        enc,
+        dec,
+        dec_packed,
+    }
 }
 
 /// Shared sparse-mode eligibility predicate used by both encoder and cost estimator.
@@ -504,8 +520,22 @@ pub(crate) fn decode_static_byte_rans<'o>(
     let words = payload[BM_RANS_STATE_BYTES..].as_chunks::<2>().0;
     let mut word_pos = 0usize;
     let nbytes = out.len();
-    let n_stripes = nbytes.div_ceil(BM_LANES);
     let xor_mask = if xor_flip { 0xFFu8 } else { 0x00u8 };
+    // The SIMD decoder, where there is one, does every stripe; the scalar loop then has none.
+    let n_stripes = match decode_byte_rans(
+        &mut states,
+        &table.dec_packed,
+        words,
+        xor_mask,
+        BM_RANS_L,
+        out,
+    ) {
+        Some(read) => {
+            word_pos = read?;
+            0
+        }
+        None => nbytes.div_ceil(BM_LANES),
+    };
 
     for stripe in 0..n_stripes {
         let stripe_base = stripe * BM_LANES;
