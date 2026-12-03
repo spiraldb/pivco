@@ -18,6 +18,14 @@
 //!
 //! # Wire format
 //!
+//! <div class="warning">
+//!
+//! The wire format is not stable yet, and it will likely change. Until `pivco` 1.0, any release
+//! may change the bytes it writes, and a new release may be unable to read data that an older
+//! release wrote. Store only data that you can encode again from its source.
+//!
+//! </div>
+//!
 //! Every multi-byte integer is little-endian on every target. Every bit-packed stream (node
 //! bitmaps, flat-subtree codes and Pow2-Bin extra bits) is LSB-first: bit `b` of a byte slice is
 //! `(bytes[b / 8] >> (b % 8)) & 1`.
@@ -56,6 +64,9 @@
 //!   Pow2-Bin symbols, and the raw low bits of each value.
 //!
 //! ## Extending the format
+//!
+//! These rules describe how the format will evolve once it is stable. Until then, a release may
+//! break them.
 //!
 //! Every value the format does not list is reserved, and readers reject it instead of guessing.
 //! That covers tree opcodes, bitmap markers, rANS variants and feature bits. A value, once
