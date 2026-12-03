@@ -5,11 +5,10 @@ SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributor
 
 # PIVCO wire format examples
 
-This document walks through the bytes that `pivco` writes, using the smallest inputs that show
-each pattern. [Part 1](#part-1-byte-encoding) covers byte encoding: the tree, the block payload,
-the bitmaps and the byte container. [Part 2](#part-2-integer-encoding) adds what integers need on
-top of that: Pow2-Bin symbols, raw bits and the integer codec buffers. Every byte shown is real
-encoder output, checked by decoding it back.
+This document walks through the bytes that `pivco` writes. [Part 1](#part-1-byte-encoding) covers
+byte encoding: the tree, the block payload, the bitmaps and the byte container. [Part
+2](#part-2-integer-encoding) adds what integers need on top of that: Pow2-Bin symbols, raw bits and
+the integer codec buffers. Every byte shown is real encoder output.
 
 [`FORMAT.md`](FORMAT.md) is the specification. This document only illustrates it. Where the two
 disagree, `FORMAT.md` is correct.
@@ -36,10 +35,8 @@ symbol, so a byte string needs no transformation before it goes into the tree. T
 4. puts a header, the tree, a block offset table and the payloads into one blob
    ([Byte container](#byte-container)).
 
-The running example is the four bytes `abac`: one repeated byte and a tree with two internal
-nodes. `compress_bytes(b"abac", ByteOptions::ph())` writes 38 bytes, and each section explains one
-piece of them. A few sections need a different input to show their pattern, and each uses the
-shortest one that does.
+The running example is the four bytes `abac`. `compress_bytes(b"abac", ByteOptions::ph())` writes
+38 bytes, and each section explains one piece of them.
 
 ### The idea
 
@@ -295,8 +292,7 @@ everything in Part 1: the same tree, block payloads and bitmaps. Two things chan
    host stores them where it likes
    ([Integer codec buffers with raw bits](#integer-codec-buffers-with-raw-bits)).
 
-The examples reuse the shape of `abac`, so only the new parts need explaining. Integer blocks
-hold at least 1,024 values, so the multi-block example is the one place with a longer input.
+The examples reuse the shape of `abac`, so only the new parts need explaining.
 
 ### Values to symbols
 

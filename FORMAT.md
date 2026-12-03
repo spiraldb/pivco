@@ -30,8 +30,8 @@ The format has two containers that share one tree and one block layout:
  └──────────────────────────────────────────────┘
 ```
 
-[`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output for tiny inputs:
-byte encoding first, then what integer encoding adds on top.
+[`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output: byte encoding
+first, then what integer encoding adds on top.
 This document is the specification, and the examples illustrate it.
 
 ## Extension rules
