@@ -481,20 +481,27 @@ const DWORD_LOW_BYTES: u64 = 0x1111_1111_1111_1111;
 ///
 /// `dst` is valid for `n` writes.
 #[inline]
+#[target_feature(enable = "avx512f")]
 unsafe fn emit16<Out, F: Fn(u64) -> Out>(
     v: __m512i,
     dst: *mut MaybeUninit<Out>,
     n: usize,
     map_out: &F,
 ) {
-    // SAFETY: `__m512i` and `[u32; 16]` have the same size and every bit pattern is valid.
-    let lanes: [u32; 16] = unsafe { core::mem::transmute(v) };
     if n == 16 {
+        let wide = [
+            _mm512_cvtepu32_epi64(_mm512_castsi512_si256(v)),
+            _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64::<1>(v)),
+        ];
+        // SAFETY: `[__m512i; 2]` and `[u64; 16]` have the same size and every bit pattern is valid.
+        let lanes: [u64; 16] = unsafe { core::mem::transmute(wide) };
         for (j, &lane) in lanes.iter().enumerate() {
             // SAFETY: the caller guarantees 16 writes.
-            unsafe { (*dst.add(j)).write(map_out(u64::from(lane))) };
+            unsafe { (*dst.add(j)).write(map_out(lane)) };
         }
     } else {
+        // SAFETY: `__m512i` and `[u32; 16]` have the same size and every bit pattern is valid.
+        let lanes: [u32; 16] = unsafe { core::mem::transmute(v) };
         for (j, &lane) in lanes[..n].iter().enumerate() {
             // SAFETY: the caller guarantees `n` writes.
             unsafe { (*dst.add(j)).write(map_out(u64::from(lane))) };
