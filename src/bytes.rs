@@ -37,6 +37,8 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::format::FormatFeatures;
+use crate::inspect::Field;
+use crate::inspect::Trace;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::map_bytes_lut;
@@ -400,7 +402,7 @@ impl ByteDecoder {
     /// decoder has warmed up, and each block's last merge writes directly into `out`. `out` must
     /// be at least [`decompressed_len`] bytes long.
     pub fn decompress_into(&mut self, encoded: &[u8], out: &mut [u8]) -> Result<usize> {
-        let view = ContainerView::parse(encoded, &mut self.tree_spans)?;
+        let view = ContainerView::parse(encoded, &mut self.tree_spans, &mut ())?;
         pivco_ensure!(
             out.len() >= view.len,
             "Output buffer length {} < decompressed length {}",
@@ -933,7 +935,7 @@ impl EncodedBytes {
     /// Deserializes and validates an [`EncodedBytes`] produced by [`Self::to_bytes`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut spans = Vec::new();
-        let view = ContainerView::parse(bytes, &mut spans)?;
+        let view = ContainerView::parse(bytes, &mut spans, &mut ())?;
         let mut trees = Vec::with_capacity(spans.len());
         for &(lo, hi) in &spans {
             trees.push(PivcoTree::from_bytes(&bytes[lo..hi])?);
@@ -1155,15 +1157,15 @@ fn entropy_bits(counts: &[u64; MAX_SYMBOLS]) -> u64 {
 }
 
 /// A validated [`compress_bytes`] container that borrows its block offsets and payload.
-struct ContainerView<'a> {
-    len: usize,
-    block_size: usize,
+pub(crate) struct ContainerView<'a> {
+    pub(crate) len: usize,
+    pub(crate) block_size: usize,
     /// One little-endian `u16` tree index per block, or empty when the stream has one tree.
     block_trees: &'a [u8],
     /// `num_blocks + 1` little-endian `u32` offsets into `payload`, validated monotonic,
     /// 4-byte aligned, starting at `0` and ending at `payload.len()`.
     offsets: &'a [u8],
-    payload: &'a [u8],
+    pub(crate) payload: &'a [u8],
 }
 
 /// Reads a little-endian `u16` at `*pos`, advancing it.
@@ -1179,10 +1181,15 @@ fn read_u16(bytes: &[u8], pos: &mut usize) -> Result<u16> {
 
 impl<'a> ContainerView<'a> {
     /// Parses and validates `bytes`, writing the byte range of each of its trees into `spans`
-    /// (the first tree first). The trees themselves are parsed by the caller.
-    fn parse(bytes: &'a [u8], spans: &mut Vec<(usize, usize)>) -> Result<Self> {
+    /// (the first tree first). The trees themselves are parsed by the caller. Each field read is
+    /// reported to `trace`.
+    pub(crate) fn parse(
+        bytes: &'a [u8],
+        spans: &mut Vec<(usize, usize)>,
+        trace: &mut impl Trace,
+    ) -> Result<Self> {
         spans.clear();
-        let header = ContainerHeader::parse(bytes)?;
+        let header = ContainerHeader::parse_traced(bytes, trace)?;
         let block_size = usize::from(header.block_size);
         pivco_ensure!(
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_size),
@@ -1207,12 +1214,20 @@ impl<'a> ContainerView<'a> {
         let mut block_trees: &[u8] = &[];
         if header.features.contains(FormatFeatures::SEGMENT_TREES) {
             let extra = read_u16(bytes, &mut pos)?;
+            trace.field(pos - 2, pos, Field::ExtraTrees(extra));
             pivco_ensure!(
                 extra > 0,
                 "Segmented Pivco byte container has no extra trees"
             );
             for _ in 0..extra {
                 let n = usize::from(read_u16(bytes, &mut pos)?);
+                trace.field(
+                    pos - 2,
+                    pos,
+                    Field::ExtraTreeLen {
+                        tree: spans.len() as u16,
+                    },
+                );
                 let end = pos + n;
                 pivco_ensure!(
                     end <= bytes.len(),
@@ -1233,6 +1248,14 @@ impl<'a> ContainerView<'a> {
                     t < spans.len(),
                     "Pivco block {b} names tree {t} of {}",
                     spans.len()
+                );
+                trace.field(
+                    pos + 2 * b,
+                    pos + 2 * b + 2,
+                    Field::BlockTree {
+                        block: b,
+                        tree: t as u16,
+                    },
                 );
             }
             pos = idx_end;
@@ -1282,6 +1305,14 @@ impl<'a> ContainerView<'a> {
                 off.is_multiple_of(4),
                 "Pivco block offset {off} at {i} must be 4-byte aligned"
             );
+            trace.field(
+                pos + 4 * i,
+                pos + 4 * i + 4,
+                Field::BlockOffset {
+                    entry: i,
+                    offset: off,
+                },
+            );
             prev = off;
         }
         pivco_ensure_eq!(
@@ -1301,13 +1332,13 @@ impl<'a> ContainerView<'a> {
     }
 
     #[inline]
-    fn num_blocks(&self) -> usize {
+    pub(crate) fn num_blocks(&self) -> usize {
         (self.offsets.len() / 4).saturating_sub(1)
     }
 
     /// Index of the tree that codes block `block_idx`.
     #[inline]
-    fn block_tree(&self, block_idx: usize) -> usize {
+    pub(crate) fn block_tree(&self, block_idx: usize) -> usize {
         self.block_trees
             .get(2 * block_idx..2 * block_idx + 2)
             .map_or(0, |c| usize::from(u16::from_le_bytes([c[0], c[1]])))
@@ -1320,7 +1351,7 @@ impl<'a> ContainerView<'a> {
     }
 
     #[inline]
-    fn block_wire(&self, block_idx: usize) -> &'a [u8] {
+    pub(crate) fn block_wire(&self, block_idx: usize) -> &'a [u8] {
         &self.payload[self.offset(block_idx)..self.offset(block_idx + 1)]
     }
 }
@@ -1369,7 +1400,7 @@ fn decode_block_at(
 /// output buffer of that size for untrusted input. The trees and block payloads are checked only
 /// when the container is decoded.
 pub fn decompressed_len(encoded: &[u8]) -> Result<usize> {
-    Ok(ContainerView::parse(encoded, &mut Vec::new())?.len)
+    Ok(ContainerView::parse(encoded, &mut Vec::new(), &mut ())?.len)
 }
 
 /// Compresses `input` bytes into a self-contained PIVCO-Huffman binary buffer.
