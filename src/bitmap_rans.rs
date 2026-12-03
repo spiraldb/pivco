@@ -29,6 +29,8 @@ use once_cell::race::OnceBox;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
+use crate::inspect::Field;
+use crate::inspect::Trace;
 
 use crate::simd::RansEncTables;
 use crate::simd::decode_byte_rans;
@@ -728,14 +730,24 @@ pub(crate) fn decode_static_byte_rans<'o>(
 
 /// Validated sparse minority-index list (`count <= len`, `count * 64 <= len`, strictly increasing
 /// indices `< len`).
-fn parse_sparse<'a>(wire: &'a [u8], cursor: &mut usize, len: usize) -> Result<&'a [u8]> {
+fn parse_sparse<'a>(
+    wire: &'a [u8],
+    cursor: &mut usize,
+    len: usize,
+    trace: &mut impl Trace,
+) -> Result<&'a [u8]> {
     let pad = *cursor & 1;
     pivco_ensure!(
         *cursor + pad + 2 <= wire.len(),
         "Truncated PIVCO sparse count"
     );
+    if pad != 0 {
+        trace.field(*cursor, *cursor + pad, Field::SparsePad);
+    }
     *cursor += pad;
-    let count = usize::from(u16::from_le_bytes([wire[*cursor], wire[*cursor + 1]]));
+    let count = u16::from_le_bytes([wire[*cursor], wire[*cursor + 1]]);
+    trace.field(*cursor, *cursor + 2, Field::SparseCount(count));
+    let count = usize::from(count);
     *cursor += 2;
     pivco_ensure!(
         count <= len
@@ -767,9 +779,11 @@ fn parse_sparse<'a>(wire: &'a [u8], cursor: &mut usize, len: usize) -> Result<&'
         }
         prev = Some(idx);
     }
+    trace.field(*cursor - byte_len, *cursor, Field::SparsePositions);
     Ok(idx_bytes)
 }
 
+#[expect(clippy::too_many_arguments)]
 fn decode_rans_marker_into<'s>(
     xor_flip: bool,
     table: u8,
@@ -778,14 +792,20 @@ fn decode_rans_marker_into<'s>(
     len: usize,
     nbytes: usize,
     scratch: &'s mut [MaybeUninit<u8>],
+    trace: &mut impl Trace,
 ) -> Result<&'s [u8]> {
     let table_idx = usize::from(table);
     let marker_pos = *cursor - 1;
     let states_pos = (marker_pos + 6) & !3;
     let coded_len_pos = states_pos - 2;
     pivco_ensure!(states_pos <= wire.len(), "Truncated PIVCO byte-rANS header");
+    if coded_len_pos > *cursor {
+        trace.field(*cursor, coded_len_pos, Field::RansPad);
+    }
     *cursor = coded_len_pos;
-    let c_len = usize::from(u16::from_le_bytes([wire[*cursor], wire[*cursor + 1]]));
+    let c_len = u16::from_le_bytes([wire[*cursor], wire[*cursor + 1]]);
+    trace.field(*cursor, *cursor + 2, Field::RansCodedLen(c_len));
+    let c_len = usize::from(c_len);
     *cursor += 2;
     debug_assert_eq!(*cursor, states_pos);
     pivco_ensure!(
@@ -795,6 +815,12 @@ fn decode_rans_marker_into<'s>(
         "Invalid PIVCO byte-rANS payload length {c_len}"
     );
     let payload = &wire[*cursor..*cursor + c_len];
+    trace.field(*cursor, *cursor + BM_RANS_STATE_BYTES, Field::RansStates);
+    trace.field(
+        *cursor + BM_RANS_STATE_BYTES,
+        *cursor + c_len,
+        Field::RansWords,
+    );
     *cursor += c_len;
     let init = decode_static_byte_rans(payload, len, xor_flip, table_idx, &mut scratch[..nbytes])?;
     Ok(init)
@@ -836,12 +862,24 @@ impl<'a> NodeBitmap<'a> {
         len: usize,
         scratch: &mut [MaybeUninit<u8>],
     ) -> Result<Self> {
+        Self::read_traced(wire, cursor, len, scratch, &mut ())
+    }
+
+    /// [`Self::read`], reporting the marker and each field after it to `trace`.
+    pub(crate) fn read_traced(
+        wire: &'a [u8],
+        cursor: &mut usize,
+        len: usize,
+        scratch: &mut [MaybeUninit<u8>],
+        trace: &mut impl Trace,
+    ) -> Result<Self> {
         pivco_ensure!(*cursor < wire.len(), "Truncated PIVCO node bitmap marker");
-        let marker = wire[*cursor];
+        let marker = BitmapMarker::from_byte(wire[*cursor])?;
+        trace.field(*cursor, *cursor + 1, Field::BitmapMarker(marker));
         *cursor += 1;
         let nbytes = len.div_ceil(8);
 
-        match BitmapMarker::from_byte(marker)? {
+        match marker {
             BitmapMarker::AllZero => Ok(Self::AllZero),
             BitmapMarker::AllOne => Ok(Self::AllOne),
             BitmapMarker::Raw => {
@@ -850,11 +888,12 @@ impl<'a> NodeBitmap<'a> {
                     "Truncated PIVCO raw bitmap ({nbytes} bytes)"
                 );
                 let slice = &wire[*cursor..*cursor + nbytes];
+                trace.field(*cursor, *cursor + nbytes, Field::RawBitmap);
                 *cursor += nbytes;
                 Ok(Self::Raw(slice))
             }
             sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
-                let idx_bytes = parse_sparse(wire, cursor, len)?;
+                let idx_bytes = parse_sparse(wire, cursor, len, trace)?;
                 Ok(Self::Sparse {
                     idx_bytes,
                     invert: sparse == BitmapMarker::SparseZeros,
@@ -866,7 +905,7 @@ impl<'a> NodeBitmap<'a> {
                     "PIVCO bitmap scratch too small ({} < {nbytes})",
                     scratch.len()
                 );
-                decode_rans_marker_into(flip, table, wire, cursor, len, nbytes, scratch)?;
+                decode_rans_marker_into(flip, table, wire, cursor, len, nbytes, scratch, trace)?;
                 Ok(Self::Scratch)
             }
         }
