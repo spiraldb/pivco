@@ -17,5 +17,8 @@ It opens byte containers (`PVCO` files), compresses any other file or typed text
 integers with the integer codec, and inspects integer codec buffers pasted as hex.
 
 ```bash
-./build.sh   # writes dist/pivco-viewer.html, with the module inlined
+./build.sh   # writes dist/index.html, with the module inlined
 ```
+
+CI deploys it to <https://pivco.vortex.dev> on Vercel from `develop`, and posts a preview for each
+pull request that changes this directory (`.github/workflows/viewer.yml`).
