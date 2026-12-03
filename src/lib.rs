@@ -52,13 +52,14 @@
 //!   and its symbol, an internal node and its two children, or a flat subtree of depth `2..=8`
 //!   and its `2^depth` symbols. The tree is at most `11` levels deep, and each symbol appears at
 //!   most once.
-//! - **Block payload.** A block of values visits the tree in pre-order. Each internal node that
-//!   receives `n > 0` values writes an `n`-bit bitmap that routes each value left (`0`) or right
-//!   (`1`). The bitmap starts with a [`BitmapMarker`] that says how it is coded. A `u16` byte
-//!   length of the left subtree's payload follows when the left child is not a leaf, so a reader
-//!   can skip to the right child. Then come the left and the right payloads. A flat subtree
-//!   writes one `depth`-bit code per value, and a leaf writes nothing. Zero bytes pad each block to
-//!   a multiple of `4`.
+//! - **Block payload.** A leaf root writes an empty block, and a flat-subtree root writes one
+//!   `depth`-bit code per value padded to `4` bytes. When the root is an internal node, the active
+//!   pre-order walk splits into a `u16` header length (`hdr_len`), compact `node_headers` padded to
+//!   `4` bytes, and a `body` of bitmaps and flat-subtree codes padded to `4` bytes. Each internal
+//!   node with `n > 0` values writes a [`BitmapMarker`] in `node_headers` — plus `n_right: u16` for
+//!   non-constant markers when at least one child is not a leaf, and any sparse count or rANS
+//!   length — and writes its bitmap bytes in `body`. To skip a left subtree, a reader walks only
+//!   its `node_headers` entries and advances its `body` cursor arithmetically.
 //! - **Byte container.** A [`ContainerHeader`] holds the magic, version, feature bits, block size,
 //!   decoded length and tree length. The tree, the `u32` offsets of the `B` blocks and the block
 //!   payloads follow it.
