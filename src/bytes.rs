@@ -1051,7 +1051,25 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
         };
     }
 
-    let total = histogram(input);
+    // Count each segment once and sum the segments for the total, rather than reading the input
+    // twice: the histogram is most of the planning cost. Small segments are counted again
+    // below instead, as a histogram per segment would take more memory than the input.
+    let seg_hists: Vec<[u64; MAX_SYMBOLS]> = if seg_len >= MIN_SEGMENT_LEN_FOR_ONE_PASS {
+        input.chunks(seg_len).map(histogram).collect()
+    } else {
+        Vec::new()
+    };
+    let total = if seg_hists.is_empty() {
+        histogram(input)
+    } else {
+        let mut total = [0u64; MAX_SYMBOLS];
+        for h in &seg_hists {
+            for (t, &c) in total.iter_mut().zip(h) {
+                *t += c;
+            }
+        }
+        total
+    };
     let mut trees = vec![build(&total)];
     let first_tree_bits = 8 * trees[0].to_bytes().len() as u64;
     // A segment codes at most `MAX_TREE_DEPTH` bits per byte, so when even that does not pay for
@@ -1074,10 +1092,14 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
     // One histogram, refilled per segment, rather than one per segment: those cost 2 KiB each,
     // eight times the input at 256-byte segments.
     let mut seg_counts = [0u64; MAX_SYMBOLS];
-    for segment in input.chunks(seg_len) {
-        seg_counts.fill(0);
-        accumulate_histogram(segment, &mut seg_counts);
-        let counts = &seg_counts;
+    for (i, segment) in input.chunks(seg_len).enumerate() {
+        let counts = if let Some(h) = seg_hists.get(i) {
+            h
+        } else {
+            seg_counts.fill(0);
+            accumulate_histogram(segment, &mut seg_counts);
+            &seg_counts
+        };
         // Stay with the tree in force or go back to the first one, whichever is cheaper.
         let mut best = current;
         let mut best_bits = coded_bits(counts, &lens[current]);
@@ -1131,6 +1153,10 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
         .collect();
     TreePlan { trees, block_trees }
 }
+
+/// Shortest segment whose histogram `plan_trees` keeps, so that it reads the input once: at this
+/// length the 2 KiB histograms take at most half as many bytes as the input.
+const MIN_SEGMENT_LEN_FOR_ONE_PASS: usize = 4096;
 
 /// Least saving, beyond its own bytes, for which a segment gets its own tree: about what
 /// switching trees costs the decoder.
