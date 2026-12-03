@@ -1,0 +1,25 @@
+[package]
+name = "pivco-real-bench"
+version = "0.0.0"
+description = "Walltime benchmarks of pivco against the C pivco-huffman on real data"
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[lib]
+bench = false
+
+[dev-dependencies]
+pivco = { path = ".." }
+divan = { package = "codspeed-divan-compat", version = "6.1" }
+
+[build-dependencies]
+cmake = "0.1"
+
+[[bench]]
+name = "real"
+harness = false
+
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(codspeed)', 'cfg(pivco_c)'] }

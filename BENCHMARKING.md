@@ -7,7 +7,9 @@ SPDX-FileCopyrightText: Copyright the Vortex contributors
 
 `pivco` uses Divan microbenchmarks for its encode, decode, point access and predicate entry
 points. They live in `benches/`: `bytes.rs` for the byte container and `int.rs` for the integer
-codec. CI runs them on CodSpeed.
+codec. Both use seeded synthetic inputs. The `real-bench/` crate measures the same entry points on
+real data, side by side with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman).
+CI runs all of them on CodSpeed.
 
 ## Microbenchmarks
 
@@ -21,6 +23,48 @@ cargo bench
 code the compiler auto-vectorizes also uses the build machine's features.
 
 Pass a filter after `--` to run only the matching cases, such as `-- decode`.
+
+## Real data against C
+
+`real-bench/` is a separate, unpublished crate in the workspace, so the C toolchain it needs never
+reaches users of `pivco`. Its inputs and the C source are downloaded on demand into `.bench-data/`
+(about 180 MB, ignored by Git):
+
+```bash
+scripts/fetch-bench-data.sh
+cargo bench -p pivco-real-bench
+cargo run --release -p pivco-real-bench --example ratios   # compression ratios, as a table
+```
+
+The fetch script needs Python 3 and Git, and uses `uv` when it is installed. It pins every download
+by SHA-256, and builds nothing itself: `real-bench/build.rs` builds the C library with CMake when
+its source is present. Without it, only the `pivco` benchmarks are built and a warning says so. Set
+`PIVCO_BENCH_REQUIRE_C=1` to make that an error, as CI does.
+
+| Benchmark | What it runs |
+|---|---|
+| `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
+| `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
+| `int_decode` | Full `BlockReader` decode into `u64`. C has no integer codec. |
+
+Each case is named `<input>/<mode>`, with `ph` or `pha`. All inputs are real data:
+
+| Inputs | Source |
+|---|---|
+| `ref.*` (11) | The C repository's `extras/datasets/`: web HTML, prose, a JPEG, JSON, C source, Apache logs, FASTA, CSV, Chinese text, Calgary `pic`, and gzip output as a near-uniform case |
+| `silesia.*` (11) | The [Silesia corpus](https://sun.aei.polsl.pl/~sdeor/index.php?page=silesia), without the generated `osdb` |
+| `hits.<column>` (5) | ClickBench `hits_0.parquet` string columns, one value per line |
+| `hits.<column>.u8` (10) | ClickBench integer columns whose range after frame-of-reference fits a byte: flags, small enums and a near-constant sorted column. They are byte inputs so that C can decode them. |
+| `hits.<column>` and `hits.<column>.dict` in `int_decode` (17) | The 10 columns above as `u64`, 5 wider columns (timestamps, region ids, screen widths with rare large values), and first-occurrence dictionary codes of 2 string columns |
+
+Inputs are cut to 512 KiB, and integer columns to 262,144 rows, so that one iteration of the
+slowest case stays under 1 ms. Set `PIVCO_BENCH_MAX_BYTES` or `PIVCO_BENCH_MAX_ROWS` to change the
+cut, or to `0` for everything the fetch script stores (8 MiB per byte input, 262,144 rows per
+column), when you compare locally. Use `PIVCO_BENCH_DATA` to keep the data somewhere else.
+
+The C library is built as it ships, with an SSE4.1 floor and its AVX2, AVX-512 or NEON kernels
+chosen at run time, whatever `RUSTFLAGS` says. Force a C tier with `PIVCO_PRIMS`, for example
+`PIVCO_PRIMS=x86_avx2_intel`.
 
 ### Separate setup from measured work
 
@@ -115,8 +159,9 @@ many positions per iteration, as `scalar_at_scattered` does.
 ### Keep incompatible benchmarks out of automatic runs
 
 Simulation excludes system-call time and measures one cold iteration. Use automatic reports to track
-maintained `pivco` entry points. Keep reference implementations available for local comparisons,
-gated with `#[cfg(not(codspeed))]`.
+maintained `pivco` entry points. The C `pivco-huffman` in `real-bench/` is the one reference that
+runs in CodSpeed, so that its numbers sit beside ours on the same host. Keep other reference
+implementations available for local comparisons, gated with `#[cfg(not(codspeed))]`.
 
 Use `#[cfg(not(codspeed))]` for a benchmark that cannot produce useful CodSpeed measurements. When
 only one input case is unreliable, filter the benchmark's argument list instead. Record the reason

@@ -63,7 +63,10 @@ jobs:
           filters: |
             bench:
               - "benches/**"
+              - "real-bench/**"
               - ".cargo/**"
+              - "scripts/fetch-bench-data.sh"
+              - "scripts/fetch_bench_data.py"
               - "scripts/bench-taskset.sh"
               - "scripts/setup-benchmark.sh"
               - ".github/actions/setup-codspeed/**"
@@ -93,6 +96,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/system-info
+      # Real-data inputs and the C reference for `real-bench/`, cached by the fetch script, which
+      # pins every download.
+      - name: Cache benchmark data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bench-data
+          key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
+      - name: Fetch benchmark data
+        run: scripts/fetch-bench-data.sh
       - name: Install Codspeed
         uses: ./.github/actions/setup-codspeed
       - name: Build benchmarks
@@ -100,6 +112,8 @@ jobs:
           # Valgrind cannot execute AVX-512, so simulation measures the AVX2 kernels that the
           # runtime dispatch selects under it.
           RUSTFLAGS: "-C target-feature=+avx2,+popcnt -C force-frame-pointers=yes"
+          # Fail the build rather than drop the C comparison.
+          PIVCO_BENCH_REQUIRE_C: "1"
         run: cargo codspeed build --locked --profile bench
       - name: Run benchmarks
         uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f  # v5.6.3
@@ -154,6 +168,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/system-info
+      # Real-data inputs and the C reference for `real-bench/`, cached by the fetch script, which
+      # pins every download.
+      - name: Cache benchmark data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bench-data
+          key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
+      - name: Fetch benchmark data
+        run: scripts/fetch-bench-data.sh
       - name: Install Codspeed
         uses: ./.github/actions/setup-codspeed
       - name: Build benchmarks
@@ -162,6 +185,8 @@ jobs:
           # Appended to every benchmark name (see `.cargo/config.toml`), so each leg reports into
           # its own CodSpeed series.
           PIVCO_BENCH_SUFFIX: "_${{ matrix.features }}"
+          # Fail the build rather than drop the C comparison.
+          PIVCO_BENCH_REQUIRE_C: "1"
         run: |
           # Preserve the bench profile debug level instead of cargo-codspeed's full debug info.
           export CARGO_ENCODED_RUSTFLAGS="${RUSTFLAGS// /$'\x1f'}"

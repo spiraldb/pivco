@@ -67,3 +67,9 @@ self_named_module_files = "deny"
 tests_outside_test_module = "deny"
 unwrap_used = "deny"
 use_debug = "deny"
+
+# `real-bench` compares against the C reference, so it lives outside the published crate.
+[workspace]
+members = [".", "real-bench"]
+# Plain `cargo build`, `clippy`, `test` and `cargo codspeed build` cover both.
+default-members = [".", "real-bench"]
