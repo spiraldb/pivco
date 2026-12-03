@@ -30,7 +30,8 @@ The format has two containers that share one tree and one block layout:
  └──────────────────────────────────────────────┘
 ```
 
-[`EXAMPLES.md`](EXAMPLES.md) walks through each layout with real encoder output for tiny inputs.
+[`EXAMPLES.md`](EXAMPLES.md) is a guided tour of the format: it explains the idea behind it and
+walks through each layout with real encoder output for tiny inputs.
 This document is the specification, and the examples illustrate it.
 
 ## Extension rules
@@ -103,7 +104,10 @@ The integer codec produces three buffers:
 
 The host stores `block_shift` (`10..=13`), `last_block_len` and the tree.
 
-See [Integer codec buffers with raw bits](EXAMPLES.md#integer-codec-buffers-with-raw-bits) in the examples.
+See [Values to symbols](EXAMPLES.md#values-to-symbols) in the examples for how Pow2-Bin maps values
+to symbols and extra bits, and
+[Integer codec buffers with raw bits](EXAMPLES.md#integer-codec-buffers-with-raw-bits) for one
+block and several blocks.
 
 ### Block payload
 
