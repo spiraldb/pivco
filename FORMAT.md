@@ -75,8 +75,12 @@ encoding is specified.
 
 ## Feature bits
 
-[`FormatFeatures`](src/format.rs) is a `u64` bit set. No bit is defined yet, so every stream
-written today has the value `0`.
+[`FormatFeatures`](src/format.rs) is a `u64` bit set. A writer sets a bit only when the stream
+depends on it.
+
+| Bit | Name | Applies to | Meaning |
+| --- | --- | --- | --- |
+| `0` | `SEGMENT_TREES` | Byte container | Blocks switch between several trees. See [Segment trees](#segment-trees). |
 
 | Container | Where the bits live |
 | --- | --- |
@@ -93,7 +97,7 @@ A tree serializes in pre-order. Each node starts with a one-byte opcode:
 | --- | --- | --- |
 | `0x00` | Leaf | Symbol (1 byte) |
 | `0x01` | Internal node | Left child, then right child |
-| `0x02`–`0x06` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order (`0..2^d`) |
+| `0x02`–`0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order (`0..2^d`) |
 | Others | Reserved | — |
 
 Validity rules:
@@ -117,7 +121,8 @@ values in the block writes nothing.
 
 - **Leaf**: nothing.
 - **Flat subtree of depth `d`**: one `d`-bit code per value, packed LSB-first into
-  `ceil(n * d / 8)` bytes, with unused high bits of the last byte set to `0`.
+  `ceil(n * d / 8)` bytes, with unused high bits of the last byte set to `0`. At `d = 8` each code
+  is one byte, so when the symbols are in byte order the payload is the block itself.
 - **Internal node with `n > 0` values**:
   1. One `n`-bit [bitmap](#bitmaps), where `0` routes a value to the left child and `1` routes it
      to the right child, preserving relative order (`n_right` ones go right; `n_left = n - n_right`
@@ -233,11 +238,13 @@ The self-contained byte container starts with a fixed 18-byte header:
 | --- | --- | --- |
 | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
 | `4` | `1` | Version (`1`) |
-| `5` | `1` | Feature bits `0`–`7` (`0`) |
+| `5` | `1` | Feature bits `0`–`7` |
 | `6` | `2` | `block_size: u16`, in `1..=32,768` |
 | `8` | `8` | `len: u64`, total decoded byte length |
 | `16` | `2` | `tree_len: u16`, byte length of the serialized tree |
 | `18` | `tree_len` | Serialized [tree](#tree) |
+
+With `SEGMENT_TREES` set, the [segment-tree section](#segment-trees) follows the tree.
 
 What follows the tree depends on `len`:
 
@@ -251,6 +258,25 @@ What follows the tree depends on `len`:
     `len - (B - 1) * block_size` bytes for block `B - 1`).
 
 See [Byte container](EXAMPLES.md#byte-container) in the examples for a complete 38-byte container.
+
+### Segment trees
+
+With `SEGMENT_TREES` set, the first tree is followed by:
+
+| Size | Field |
+| --- | --- |
+| `2` | Number of extra trees `k`, at least `1` |
+| `k` × (`2` + length) | Each extra tree as a `u16` length and its bytes |
+| `2` × `B` | `u16` tree index of each block, where `0` is the first tree and `1..=k` the extra trees |
+
+A reader rejects an index above `k`. Without the bit, every block uses the first tree.
+
+The encoder splits the input into segments of `segment_blocks` blocks (default `4`, which is
+128 KiB at the default block size, as in `pivco-huffman`). Each segment keeps the tree in force,
+goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
+counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
+lengths. Inputs of one segment or less never set the bit, so their bytes are the same as before
+the feature existed.
 
 ## Integer codec
 

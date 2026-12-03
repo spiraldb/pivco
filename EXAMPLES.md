@@ -92,7 +92,7 @@ For `abac` (`'a' = 0x61`, `'b' = 0x62`, `'c' = 0x63`), the tree is 8 bytes:
        00 63         right: leaf 'c' (0x63)
 ```
 
-When all `2^d` leaves under a node sit at equal depth `d` (`2..=6`), the tree can collapse them into
+When all `2^d` leaves under a node sit at equal depth `d` (`2..=8`), the tree can collapse them into
 one **flat subtree**: opcode `d`, followed by the `2^d` symbols in code order (`0..2^d`). Four
 equally frequent bytes `abcd` produce the 5-byte tree `02 61 62 63 64` — depth `2`, mapping `00` →
 `'a'`, `01` → `'b'`, `10` → `'c'` and `11` → `'d'` — replacing two levels of bitmaps with one 2-bit
@@ -468,13 +468,13 @@ an old reader to misinterpret bytes before reaching any opcode or marker. [`Form
 guards those changes: readers check the feature mask once at load time, and writers set a bit only
 when the encoded stream actually uses that feature.
 
-No feature bit is defined yet, so every stream written today carries `0`: byte `5` (`00`) of the
-byte container header, or `0u64` in the host metadata of the integer codec. Calling
-`FormatFeatures::from_bits(0)` succeeds; calling `FormatFeatures::from_bits(0x1)` fails immediately
-with:
+Bit `0`, `SEGMENT_TREES`, is the only one defined. A byte container sets it only when blocks
+switch trees, so a short input carries `0`: byte `5` (`00`) of the byte container header, or `0u64`
+in the host metadata of the integer codec. Calling `FormatFeatures::from_bits(0)` succeeds; calling
+`FormatFeatures::from_bits(0x2)` fails immediately with:
 
 ```text
-Unsupported PIVCO format features 0x1; a newer pivco version wrote this data
+Unsupported PIVCO format features 0x2; a newer pivco version wrote this data
 ```
 
 See [Feature bits](FORMAT.md#feature-bits) in the spec.

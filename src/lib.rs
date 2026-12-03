@@ -5,9 +5,9 @@
 
 //! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec.
 //!
-//! This version defines the wire format only: see `FORMAT.md` for the byte layout and
-//! extension rules, [`FormatFeatures`] for the stream feature bits, and [`TreeOpcode`],
-//! [`BitmapMarker`] and [`ContainerHeader`] for the fields whose unlisted values are reserved.
+//! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
+//! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
+//! fields whose unlisted values are reserved.
 //!
 //! # Attribution
 //!
@@ -32,3 +32,6 @@ pub use format::FormatFeatures;
 pub use wire::BitmapMarker;
 pub use wire::ContainerHeader;
 pub use wire::TreeOpcode;
+
+#[cfg(test)]
+mod tests;
