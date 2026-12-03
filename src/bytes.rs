@@ -1315,6 +1315,17 @@ fn plan_trees(
         });
     }
 
+    // A segment codes at most `MAX_TREE_DEPTH` bits per byte, so when even that does not pay for a
+    // tree, no segment can switch and the per-segment pass below would only cost time: about as
+    // much as encoding, for small blocks. A tree takes at least no bytes, so this bound holds
+    // before the first tree is built, and the exact one is checked once it is.
+    let max_seg_bits = u64::from(MAX_TREE_DEPTH) * seg_len as u64;
+    if max_seg_bits <= SEGMENT_TREE_MIN_GAIN_BITS {
+        return Ok(TreePlan {
+            trees: vec![build(&histogram(input))?],
+            block_trees: Vec::new(),
+        });
+    }
     let seg_counts: Vec<[u64; MAX_SYMBOLS]> = input.chunks(seg_len).map(histogram).collect();
     let mut total = [0u64; MAX_SYMBOLS];
     for counts in &seg_counts {
@@ -1323,12 +1334,18 @@ fn plan_trees(
         }
     }
     let mut trees = vec![build(&total)?];
+    let first_tree_bits = 8 * trees[0].serialized_len() as u64;
+    if max_seg_bits <= first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS {
+        return Ok(TreePlan {
+            trees,
+            block_trees: Vec::new(),
+        });
+    }
     let mut lens = vec![trees[0].code_lens()];
     // A segment's own tree is assumed to miss its entropy by as much per byte as the first tree
     // misses the whole input's, and to take as many bytes to store: building one only pays when
     // the tree in force misses by more than that.
     let first_excess = coded_bits(&total, &lens[0]).saturating_sub(entropy_bits(&total));
-    let first_tree_bits = 8 * trees[0].serialized_len() as u64;
     let mut seg_tree = Vec::with_capacity(seg_counts.len());
     let mut current = 0usize;
     for counts in &seg_counts {
@@ -1565,9 +1582,9 @@ impl<'a> ContainerView<'a> {
             });
         }
 
-        let num_offsets = num_blocks + 1;
-        let offsets_bytes = num_offsets
-            .checked_mul(4)
+        let offsets_bytes = num_blocks
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| pivco_err!("Pivco block_offsets byte length overflow"))?;
         let payload_start = pos
             .checked_add(offsets_bytes)
