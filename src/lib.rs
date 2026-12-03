@@ -52,6 +52,8 @@ pub use bytes::MAX_BYTE_BLOCK_SIZE;
 pub use bytes::compress_bytes;
 pub use bytes::decode_symbol_at;
 pub use bytes::decompress_bytes;
+pub use bytes::decompress_bytes_into;
+pub use bytes::decompressed_len;
 pub use bytes::estimate_byte_compressed_bits;
 pub use codec::BlockReader;
 pub use codec::DEFAULT_BLOCK_SHIFT;

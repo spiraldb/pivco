@@ -14,7 +14,7 @@
 //! - Zero-heap-allocation `O(depth)` point access ([`decode_symbol_at`]) and direct spine-walking
 //!   bitmap predicate pushdown ([`EncodedBytes::evaluate_predicate`]).
 //! - Self-contained multi-block container ([`EncodedBytes`], [`compress_bytes`],
-//!   [`decompress_bytes`]).
+//!   [`decompress_bytes`], and the zero-copy [`decompress_bytes_into`]).
 //!
 //! [`pivco-huffman`]: https://github.com/MarcinZukowski/pivco-huffman
 
@@ -36,6 +36,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::format::FormatFeatures;
+use crate::simd::MERGE_OVERREAD;
 use crate::simd::pack_64_bytes01;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
@@ -240,6 +241,8 @@ impl ByteEncoder {
 /// `pivco_decoder_t` in `pivco-huffman`).
 pub struct ByteDecoder {
     ws: DecodeWorkspace,
+    /// Tree re-parsed in place by [`Self::decompress_into`].
+    tree: PivcoTree,
 }
 
 impl Default for ByteDecoder {
@@ -260,7 +263,33 @@ impl ByteDecoder {
     pub fn for_tree(tree: &PivcoTree, max_block_len: usize) -> Self {
         Self {
             ws: DecodeWorkspace::for_tree(tree, max_block_len.min(MAX_BYTE_BLOCK_SIZE)),
+            tree: PivcoTree::single_symbol(0),
         }
+    }
+
+    /// Decompresses a [`compress_bytes`] container straight into `out`, returning the number of
+    /// bytes written.
+    ///
+    /// Unlike [`decompress_bytes`], this neither copies the payload nor allocates once the
+    /// decoder has warmed up, and each block's last merge writes directly into `out`. `out` must
+    /// be at least [`decompressed_len`] bytes long.
+    pub fn decompress_into(&mut self, encoded: &[u8], out: &mut [u8]) -> Result<usize> {
+        let view = ContainerView::parse(encoded, &mut self.tree)?;
+        pivco_ensure!(
+            out.len() >= view.len,
+            "Output buffer length {} < decompressed length {}",
+            out.len(),
+            view.len
+        );
+        decode_blocks_into(
+            &mut self.ws,
+            &self.tree,
+            view.len,
+            view.block_size,
+            |b| view.block_wire(b),
+            &mut out[..view.len],
+        )?;
+        Ok(view.len)
     }
 
     /// Decodes a single encoded block of `block_len` bytes into `out[..block_len]`.
@@ -550,20 +579,15 @@ impl EncodedBytes {
         if self.len == 0 {
             return Ok(());
         }
-        let mut decoder = ByteDecoder::for_tree(&self.tree, self.block_size.min(self.len));
-        let mut cursor = 0usize;
-        for block_idx in 0..self.num_blocks() {
-            let block_len = self.block_len(block_idx);
-            let wire = self.block_slice(block_idx);
-            decoder.decode_block(
-                &self.tree,
-                wire,
-                block_len,
-                &mut out[cursor..cursor + block_len],
-            )?;
-            cursor += block_len;
-        }
-        Ok(())
+        let mut ws = DecodeWorkspace::for_tree(&self.tree, self.block_size.min(self.len));
+        decode_blocks_into(
+            &mut ws,
+            &self.tree,
+            self.len,
+            self.block_size,
+            |b| self.block_slice(b),
+            out,
+        )
     }
 
     /// Decodes only the blocks overlapping `start..end`, returning the sliced byte range.
@@ -709,6 +733,38 @@ impl EncodedBytes {
 
     /// Deserializes and validates an [`EncodedBytes`] produced by [`Self::to_bytes`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut tree = PivcoTree::single_symbol(0);
+        let view = ContainerView::parse(bytes, &mut tree)?;
+        let block_offsets = view
+            .offsets
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        Ok(Self {
+            len: view.len,
+            block_size: view.block_size,
+            tree,
+            block_offsets,
+            payload: view.payload.to_vec(),
+        })
+    }
+}
+
+/// A validated [`compress_bytes`] container that borrows its block offsets and payload.
+struct ContainerView<'a> {
+    len: usize,
+    block_size: usize,
+    /// `num_blocks + 1` little-endian `u32` offsets into `payload`, validated monotonic,
+    /// 4-byte aligned, starting at `0` and ending at `payload.len()`.
+    offsets: &'a [u8],
+    payload: &'a [u8],
+}
+
+impl<'a> ContainerView<'a> {
+    /// Parses and validates `bytes`, writing its tree into `tree`.
+    fn parse(bytes: &'a [u8], tree: &mut PivcoTree) -> Result<Self> {
         let header = ContainerHeader::parse(bytes)?;
         let block_size = usize::from(header.block_size);
         pivco_ensure!(
@@ -727,7 +783,7 @@ impl EncodedBytes {
             tree_end <= bytes.len(),
             "Truncated Pivco byte container tree metadata"
         );
-        let tree = PivcoTree::from_bytes(&bytes[tree_start..tree_end])?;
+        tree.parse_into(&bytes[tree_start..tree_end], MAX_SYMBOLS)?;
 
         if len == 0 {
             pivco_ensure_eq!(
@@ -738,9 +794,8 @@ impl EncodedBytes {
             return Ok(Self {
                 len: 0,
                 block_size,
-                tree,
-                block_offsets: Vec::new(),
-                payload: Vec::new(),
+                offsets: &[],
+                payload: &[],
             });
         }
 
@@ -757,12 +812,11 @@ impl EncodedBytes {
             "Truncated Pivco byte container block_offsets"
         );
 
+        let offsets = &bytes[tree_end..payload_start];
         let payload = &bytes[payload_start..];
-        let mut block_offsets = Vec::with_capacity(num_offsets);
         let mut prev = 0u32;
-        for i in 0..num_offsets {
-            let p = tree_end + i * 4;
-            let off = u32::from_le_bytes([bytes[p], bytes[p + 1], bytes[p + 2], bytes[p + 3]]);
+        for (i, c) in offsets.as_chunks::<4>().0.iter().enumerate() {
+            let off = u32::from_le_bytes(*c);
             if i == 0 {
                 pivco_ensure_eq!(off, 0, "First Pivco block offset must be 0");
             } else {
@@ -775,7 +829,6 @@ impl EncodedBytes {
                 off.is_multiple_of(4),
                 "Pivco block offset {off} at {i} must be 4-byte aligned"
             );
-            block_offsets.push(off);
             prev = off;
         }
         pivco_ensure_eq!(
@@ -788,11 +841,63 @@ impl EncodedBytes {
         Ok(Self {
             len,
             block_size,
-            tree,
-            block_offsets,
-            payload: payload.to_vec(),
+            offsets,
+            payload,
         })
     }
+
+    #[inline]
+    fn offset(&self, i: usize) -> usize {
+        let c = &self.offsets[4 * i..4 * i + 4];
+        u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as usize
+    }
+
+    #[inline]
+    fn block_wire(&self, block_idx: usize) -> &'a [u8] {
+        &self.payload[self.offset(block_idx)..self.offset(block_idx + 1)]
+    }
+}
+
+/// Decodes every block of a `len`-byte stream into `out` (`out.len() == len`).
+///
+/// Every block but the last has at least `MERGE_OVERREAD` bytes of `out` after it, so it
+/// decodes in place. Only the last block goes through the workspace and is copied.
+fn decode_blocks_into<'w>(
+    ws: &mut DecodeWorkspace,
+    tree: &PivcoTree,
+    len: usize,
+    block_size: usize,
+    block_wire: impl Fn(usize) -> &'w [u8],
+    out: &mut [u8],
+) -> Result<()> {
+    pivco_ensure_eq!(
+        out.len(),
+        len,
+        "Output buffer length {} != encoded length {len}",
+        out.len()
+    );
+    let mut start = 0usize;
+    let mut block_idx = 0usize;
+    while start < len {
+        let block_len = (len - start).min(block_size);
+        let wire = block_wire(block_idx);
+        if start + block_len + MERGE_OVERREAD <= len {
+            ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])?;
+        } else {
+            let decoded = ws.decode_block_symbols(tree, block_len, wire)?;
+            out[start..start + block_len].copy_from_slice(decoded);
+        }
+        start += block_len;
+        block_idx += 1;
+    }
+    Ok(())
+}
+
+/// Returns the decompressed length recorded in a [`compress_bytes`] container header.
+pub fn decompressed_len(encoded: &[u8]) -> Result<usize> {
+    let header = ContainerHeader::parse(encoded)?;
+    usize::try_from(header.len)
+        .map_err(|_| pivco_err!("Pivco byte length {} exceeds usize", header.len))
 }
 
 /// Compresses `input` bytes into a self-contained PIVCO-Huffman binary buffer.
@@ -802,7 +907,16 @@ pub fn compress_bytes(input: &[u8], opts: ByteOptions) -> Result<Vec<u8>> {
 
 /// Decompresses a self-contained PIVCO-Huffman binary buffer produced by [`compress_bytes`].
 pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>> {
-    EncodedBytes::from_bytes(encoded)?.decode()
+    let mut out = vec![0u8; decompressed_len(encoded)?];
+    ByteDecoder::new().decompress_into(encoded, &mut out)?;
+    Ok(out)
+}
+
+/// Decompresses a [`compress_bytes`] buffer into `out` without copying the payload, returning
+/// the number of bytes written. Use [`ByteDecoder::decompress_into`] to reuse scratch buffers
+/// across calls.
+pub fn decompress_bytes_into(encoded: &[u8], out: &mut [u8]) -> Result<usize> {
+    ByteDecoder::new().decompress_into(encoded, out)
 }
 
 /// Estimates total compressed payload bits for `total_len` bytes with histogram `counts` under

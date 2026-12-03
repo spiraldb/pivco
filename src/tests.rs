@@ -902,6 +902,46 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
 }
 
 #[test]
+fn test_decompress_bytes_into_matches_input_around_block_edges() -> Result<()> {
+    // Blocks decode in place except when fewer than `MERGE_OVERREAD` bytes follow them, so
+    // cover last blocks shorter, equal to and longer than the overread slack.
+    let mut rng = StdRng::seed_from_u64(0x7a65_726f_636f_7079);
+    let block_size = 1024;
+    let mut decoder = crate::ByteDecoder::new();
+    for len in [
+        1,
+        63,
+        64,
+        65,
+        1024,
+        1024 + 63,
+        1024 + 64,
+        3 * 1024 - 1,
+        3 * 1024 + 200,
+    ] {
+        let input: Vec<u8> = (0..len).map(|_| rng.random_range(0..40u8) * 3).collect();
+        for opts in [crate::ByteOptions::ph(), crate::ByteOptions::pha()] {
+            let compressed = crate::compress_bytes(&input, opts.with_block_size(block_size))?;
+            assert_eq!(crate::decompressed_len(&compressed)?, len);
+            let mut out = vec![0xEEu8; len + 100];
+            assert_eq!(decoder.decompress_into(&compressed, &mut out)?, len);
+            assert_eq!(&out[..len], &input[..]);
+            assert!(
+                out[len..].iter().all(|&b| b == 0xEE),
+                "wrote past the decoded length"
+            );
+            assert!(
+                decoder
+                    .decompress_into(&compressed, &mut out[..len - 1])
+                    .is_err()
+            );
+            assert_eq!(crate::decompress_bytes(&compressed)?, input);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn test_byte_codec_skewed_text_and_edge_cases() -> Result<()> {
     // 1. Empty, 1-byte, and constant streams.
     for sample in [vec![], vec![0xAB], vec![0x42; 10_000]] {

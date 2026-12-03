@@ -110,6 +110,47 @@ impl DecodeWorkspace {
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
         self.ensure_for_tree(tree, block_len);
+        let mut root = core::mem::take(&mut self.root_syms);
+        let res = self.decode_block_planned(
+            tree,
+            block_len,
+            block_tree_bytes,
+            &mut root[..block_len + MERGE_OVERREAD],
+        );
+        self.root_syms = root;
+        res?;
+        Ok(&self.root_syms[..block_len])
+    }
+
+    /// Decodes a block straight into `out[..block_len]`, so the caller's buffer receives the
+    /// final merge without a copy through the workspace.
+    ///
+    /// `out` must hold at least `block_len + MERGE_OVERREAD` bytes: SIMD merges may read (but
+    /// never write) up to `MERGE_OVERREAD` bytes past `block_len`.
+    pub(crate) fn decode_block_symbols_into(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        block_tree_bytes: &[u8],
+        out: &mut [u8],
+    ) -> Result<()> {
+        pivco_ensure!(
+            out.len() >= block_len + MERGE_OVERREAD,
+            "Pivco block output needs {MERGE_OVERREAD} bytes of overread slack"
+        );
+        self.ensure_for_tree(tree, block_len);
+        self.decode_block_planned(tree, block_len, block_tree_bytes, out)
+    }
+
+    /// Plans and runs one block into `out`. The workspace must already be sized for the block
+    /// by `ensure_for_tree`: `root_syms` may be moved out while this runs.
+    fn decode_block_planned(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        block_tree_bytes: &[u8],
+        out: &mut [u8],
+    ) -> Result<()> {
         pivco_ensure!(
             block_tree_bytes.len() < ARENA_BIT as usize,
             "Pivco block tree payload too large ({} bytes)",
@@ -121,8 +162,12 @@ impl DecodeWorkspace {
             cursor <= block_tree_bytes.len() && trailing < 4,
             "Pivco block tree_payload has unexpected trailing bytes ({trailing})"
         );
-        self.run_plan(tree, block_tree_bytes);
-        Ok(&self.root_syms[..block_len])
+        self.run_plan(
+            tree,
+            block_tree_bytes,
+            &mut out[..block_len + MERGE_OVERREAD],
+        );
+        Ok(())
     }
 
     /// Fills `plan_ops` for one block and returns the end of its tree payload.
@@ -366,9 +411,9 @@ impl DecodeWorkspace {
     }
 
     /// Runs the kernels of the plan that [`Self::plan_block`] built for `wire`.
-    fn run_plan(&mut self, tree: &PivcoTree, wire: &[u8]) {
+    /// Runs the recorded plan with `root_syms` as the block's output buffer.
+    fn run_plan(&mut self, tree: &PivcoTree, wire: &[u8], root_syms: &mut [u8]) {
         let Self {
-            root_syms,
             scratch,
             bm_stack: arena,
             plan_ops: ops,
@@ -377,9 +422,9 @@ impl DecodeWorkspace {
         // Children were recorded after their merge, so running backwards runs them first.
         for op in ops.iter().rev() {
             let (out, other) = if op.out_buf == 0 {
-                (&mut root_syms[..], &scratch[..])
+                (&mut *root_syms, &scratch[..])
             } else {
-                (&mut scratch[..], &root_syms[..])
+                (&mut scratch[..], &*root_syms)
             };
             let n = op.n as usize;
             let k = op.k as usize;
