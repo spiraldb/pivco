@@ -61,6 +61,7 @@ use crate::simd::popcount_bits;
 use crate::simd::popcount_bits_scalar;
 use crate::simd::unpack_flat_codes;
 use crate::simd::unpack_flat_codes_scalar;
+use crate::simd::unpack_flat_wide_scalar;
 use crate::wire::BitmapMarker;
 
 fn decode_all_u64(reader: &BlockReader<'_>) -> Result<Vec<u64>> {
@@ -463,24 +464,43 @@ fn test_simd_unpack_flat_codes_match_scalar() -> Result<()> {
         let lengths = [
             0usize, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 127, 128, 257,
         ];
-        for depth in 2u8..=6 {
+        for depth in 2u8..=8 {
             let cardinality = 1usize << depth;
-            let mut c2s = [0u8; 64];
+            // A depth-8 subtree is the whole tree, so its leaves start at rank 0.
+            let base = if depth == 8 { 0 } else { 5 };
+            let mut c2s = [0u8; 256];
             for (i, slot) in c2s.iter_mut().take(cardinality).enumerate() {
-                *slot = ((i * 2 + 11) % MAX_SYMS) as u8;
+                *slot = ((i * 7 + 11) % 256) as u8;
+            }
+            let mut identity = [0u8; 256];
+            for (i, slot) in identity.iter_mut().enumerate() {
+                *slot = i as u8;
             }
             for &n in &lengths {
                 let ranks: Vec<u8> = (0..n)
-                    .map(|_| 5 + rng.random_range(0..cardinality as u8))
+                    .map(|_| (base + rng.random_range(0..cardinality)) as u8)
                     .collect();
                 let mut packed = Vec::new();
-                pack_flat_codes(depth, &ranks, 5, &mut packed);
-
-                let mut expected = vec![0u8; n];
-                let mut actual = vec![0u8; n];
-                unpack_flat_codes_scalar(depth, n, &packed, &c2s, &mut expected);
-                unpack_flat_codes(depth, n, &packed, &c2s, &mut actual);
-                assert_eq!(actual, expected, "depth={depth}, n={n}");
+                pack_flat_codes(depth, &ranks, base as u8, &mut packed);
+                for table in [&c2s, &identity] {
+                    let mut expected = vec![0u8; n];
+                    let mut actual = vec![0u8; n];
+                    unpack_flat_wide_scalar(depth, n, &packed, table, &mut expected);
+                    unpack_flat_codes(depth, n, &packed, table, &mut actual);
+                    assert_eq!(actual, expected, "depth={depth}, n={n}");
+                    if depth <= 6 {
+                        let c64: &[u8; 64] = table[..64]
+                            .try_into()
+                            .map_err(|_| crate::error::pivco_err!("short"))?;
+                        unpack_flat_codes_scalar(depth, n, &packed, c64, &mut expected);
+                        assert_eq!(actual, expected, "depth={depth}, n={n}");
+                    }
+                    let decoded: Vec<u8> = ranks
+                        .iter()
+                        .map(|&r| table[usize::from(r) - base])
+                        .collect();
+                    assert_eq!(actual, decoded, "depth={depth}, n={n}");
+                }
             }
         }
         Ok(())
@@ -604,12 +624,15 @@ fn test_simd_pack_flat_codes_matches_scalar() {
     let lengths = [
         0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 257,
     ];
-    for depth in 2u8..=6 {
-        let cardinality = 1u8 << depth;
+    for depth in 2u8..=8 {
+        let cardinality = 1u16 << depth;
         for base_rank in [0u8, 3, 19] {
+            if usize::from(base_rank) + usize::from(cardinality) > 256 {
+                continue;
+            }
             for &n in &lengths {
                 let ranks: Vec<u8> = (0..n)
-                    .map(|_| base_rank + rng.random_range(0..cardinality))
+                    .map(|_| (u16::from(base_rank) + rng.random_range(0..cardinality)) as u8)
                     .collect();
                 let mut expected = Vec::new();
                 let mut actual = Vec::new();

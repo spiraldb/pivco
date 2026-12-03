@@ -96,7 +96,7 @@ pub enum PivcoTreeMode {
 pub(crate) enum PivcoNode {
     /// Single-symbol chunk (`root` is a leaf).
     SingleLeaf { sym: u8 },
-    /// Equal-depth maximal flat subtree of depth `d in 2..=6` (`2^d` leaves at ranks
+    /// Equal-depth maximal flat subtree of depth `d in 2..=8` (`2^d` leaves at ranks
     /// `base_rank .. base_rank + (1 << d)`). Its code-to-symbol table is
     /// [`PivcoTree::flat_c2s`]`(base_rank)`.
     Flat { depth: u8, base_rank: u8 },
@@ -122,9 +122,9 @@ pub(crate) enum ChildSpec {
 /// `MAX_SYMBOLS - 1` internal nodes, and flat subtrees only replace internal nodes.
 pub(crate) const MAX_TREE_NODES: usize = MAX_SYMBOLS;
 
-/// `rank_to_sym` capacity: every rank plus a 64-byte window past the last one, so any flat
-/// subtree's code-to-symbol table can be borrowed as a full `[u8; 64]`.
-const RANK_TO_SYM_CAP: usize = MAX_SYMBOLS + 64;
+/// `rank_to_sym` capacity: every rank plus a 256-byte window past the last one, so any flat
+/// subtree's code-to-symbol table can be borrowed as a full `[u8; 256]`.
+const RANK_TO_SYM_CAP: usize = MAX_SYMBOLS + 256;
 
 /// Fixed-capacity vector stored inline, so that building or parsing a tree allocates nothing.
 #[derive(Clone, Copy)]
@@ -365,7 +365,7 @@ impl PivcoTree {
     /// Entries past `2^depth` belong to later ranks or are zero, and are never selected by a
     /// valid code.
     #[inline]
-    pub(crate) fn flat_c2s(&self, base_rank: u8) -> &[u8; 64] {
+    pub(crate) fn flat_c2s(&self, base_rank: u8) -> &[u8; 256] {
         flat_window(&self.rank_to_sym, base_rank)
     }
 
@@ -528,10 +528,10 @@ fn collect_code_lens(tree: &PivcoTree, idx: u16, depth: u8, out: &mut [u8; MAX_S
 }
 
 #[inline]
-fn flat_window(rank_to_sym: &RankVec, base_rank: u8) -> &[u8; 64] {
+fn flat_window(rank_to_sym: &RankVec, base_rank: u8) -> &[u8; 256] {
     rank_to_sym.buf[usize::from(base_rank)..]
-        .first_chunk::<64>()
-        .unwrap_or_else(|| unreachable!("RANK_TO_SYM_CAP leaves a 64-byte window past every rank"))
+        .first_chunk::<256>()
+        .unwrap_or_else(|| unreachable!("RANK_TO_SYM_CAP leaves a 256-byte window past every rank"))
 }
 
 fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
@@ -1070,8 +1070,8 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)]) -> RawTree {
                 continue;
             }
             if bit > usize::from(MAX_FLAT_DEPTH) {
-                // Split `2^bit` (`bit >= 7`) into `2^(bit - 6)` chunks of `64` (`D = 6`) so every
-                // flat subtree stays within the `0x02..=0x06` wire opcode budget.
+                // Split `2^bit` (`bit >= 9`) into `2^(bit - 8)` chunks of `256` (`D = 8`) so every
+                // flat subtree stays within the `0x02..=0x08` wire opcode budget.
                 let chunk_bits = usize::from(MAX_FLAT_DEPTH);
                 let chunk_syms = 1usize << chunk_bits;
                 let num_subchunks = 1usize << (bit - chunk_bits);
@@ -1325,8 +1325,8 @@ mod tests {
     }
 
     #[test]
-    fn large_uniform_alphabets_split_bit7_into_flat6_and_roundtrip() -> Result<()> {
-        // 128 uniform symbols -> c_7 = 128 -> splits bit 7 into two Flat(d=6) subtrees.
+    fn large_uniform_alphabets_build_one_flat7_and_roundtrip() -> Result<()> {
+        // 128 uniform symbols -> c_7 = 128 -> one Flat(d=7) subtree.
         let mut counts128 = [0u64; MAX_SYMS];
         counts128[..128].fill(10);
         let tree128 = PivcoTree::build(&counts128, PivcoTreeMode::Huffman, true);
@@ -1338,7 +1338,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(flat128, vec![6, 6]);
+        assert_eq!(flat128, vec![7]);
         assert_eq!(PivcoTree::from_bytes(&tree128.to_bytes())?, tree128);
 
         // Full 150 uniform symbols -> c_7 = 106 (64+32+8+2), c_8 = 44 (32+8+4).

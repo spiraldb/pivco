@@ -700,11 +700,19 @@ pub(crate) fn merge_vec_cst_scalar(
     }
 }
 
-/// Unpacks `n` packed `d`-bit codes (`d in 2..=6`) from `packed` through `c2s[0..(1<<d)]` into `out[..n]`.
+/// Unpacks `n` packed `d`-bit codes (`d in 2..=8`) from `packed` through `c2s[0..(1<<d)]` into
+/// `out[..n]`.
 #[inline]
-pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
+pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
     let out = &mut out[..n];
-    debug_assert!((2..=6).contains(&d));
+    debug_assert!((2..=8).contains(&d));
+    if d >= 7 {
+        unpack_flat_wide(d, n, packed, c2s, out);
+        return;
+    }
+    let c2s = c2s
+        .first_chunk::<64>()
+        .unwrap_or_else(|| unreachable!("a 256-byte table holds 64 bytes"));
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if packed.len() >= (n * usize::from(d)).div_ceil(8) {
@@ -779,6 +787,50 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 64], 
     }
 
     unpack_flat_codes_scalar(d, n, packed, c2s, out);
+}
+
+/// Depth-7 and depth-8 flat subtrees. A depth-8 subtree is the whole 256-symbol tree, so its
+/// codes are bytes: an identity table makes decode a copy, and any other table a byte lookup.
+fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
+    if d == 8 {
+        let codes = &packed[..n];
+        if c2s.iter().enumerate().all(|(i, &s)| usize::from(s) == i) {
+            out.copy_from_slice(codes);
+        } else {
+            map_bytes_lut(codes, c2s, out);
+        }
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if packed.len() >= (n * usize::from(d)).div_ceil(8) && x86::features().avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
+            // `out.len() == n`.
+            unsafe { x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr()) };
+            return;
+        }
+    }
+    unpack_flat_wide_scalar(d, n, packed, c2s, out);
+}
+
+/// Scalar unpack for any depth up to 8, reading codes LSB first through a 16-bit window.
+pub(crate) fn unpack_flat_wide_scalar(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out: &mut [u8],
+) {
+    let du = usize::from(d);
+    let mask = (1u16 << d) - 1;
+    for (i, o) in out[..n].iter_mut().enumerate() {
+        let bit = i * du;
+        let byte = bit >> 3;
+        let lo = u16::from(packed[byte]);
+        let hi = packed.get(byte + 1).map_or(0, |&b| u16::from(b));
+        let code = ((lo | (hi << 8)) >> (bit & 7)) & mask;
+        *o = c2s[usize::from(code)];
+    }
 }
 
 #[inline]
@@ -995,11 +1047,11 @@ pub(crate) fn map_bytes_lut(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool
 
 /// Packs `n` codes (`ranks[i] - base_rank`, each in `0..(1 << depth)`) into `ceil(n * depth / 8)` bytes.
 pub(crate) fn pack_flat_codes(depth: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
-    debug_assert!((2..=6).contains(&depth));
+    debug_assert!((2..=8).contains(&depth));
     debug_assert!(
         ranks
             .iter()
-            .all(|&r| r.wrapping_sub(base_rank) < (1u8 << depth)),
+            .all(|&r| u16::from(r.wrapping_sub(base_rank)) < (1u16 << depth)),
         "pack_flat_codes rank out of range for depth={depth}, base_rank={base_rank}"
     );
     let len = ranks.len();
@@ -1008,18 +1060,29 @@ pub(crate) fn pack_flat_codes(depth: u8, ranks: &[u8], base_rank: u8, dst: &mut 
     let nbytes = (len * depth_usize).div_ceil(8);
     dst.resize(start_len + nbytes, 0);
     let out = &mut dst[start_len..];
+    if depth == 8 {
+        // A depth-8 code is the byte itself.
+        for (o, &r) in out.iter_mut().zip(ranks) {
+            *o = r.wrapping_sub(base_rank);
+        }
+        return;
+    }
 
     let mut done = 0usize;
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        if len >= 16 {
+        if len >= 16 && depth <= 6 {
             // SAFETY: `cfg` guarantees NEON and all SIMD stores stay within `out[..nbytes]`.
             done = unsafe { neon::pack_flat_codes_neon(depth, ranks, base_rank, out) };
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if len >= 32 && x86::features().avx2 {
+        if depth == 7 && len >= 64 && x86::features().avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set and `out` holds every packed byte.
+            done = unsafe { x86_512::pack_flat_d7_avx512(ranks, base_rank, out) };
+        }
+        if len >= 32 && depth <= 6 && x86::features().avx2 {
             // SAFETY: Runtime CPUID verified `avx2`.
             done = unsafe { x86::pack_flat_codes_avx2(depth, ranks, base_rank, out) };
         }

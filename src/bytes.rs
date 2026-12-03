@@ -74,7 +74,7 @@ pub struct ByteOptions {
     /// Enable adaptive skewed per-node bitmap compression (`PHA`: sparse indices + 32-lane static
     /// byte-rANS). Disable (`PH`) for maximum decode throughput.
     pub pha_enabled: bool,
-    /// Enable equal-depth flat-subtree (`D in 2..=6`) SIMD packing.
+    /// Enable equal-depth flat-subtree (`D in 2..=8`) SIMD packing.
     pub allow_flat: bool,
     /// Number of bytes per independent block (`1..=MAX_BYTE_BLOCK_SIZE`, or `0` for
     /// [`DEFAULT_BYTE_BLOCK_SIZE`]).

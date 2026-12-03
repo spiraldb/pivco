@@ -289,7 +289,7 @@ fn eval_spine_node(
             pivco_ensure!(*cursor + nbytes <= wire.len(), "Truncated Pivco flat eval");
             let packed = &wire[*cursor..*cursor + nbytes];
             *cursor += nbytes;
-            let mut c2s_mask = [0u8; 64];
+            let mut c2s_mask = [0u8; 256];
             for (code, slot) in c2s_mask.iter_mut().enumerate().take(1usize << *depth) {
                 let rank = *base_rank + (code as u8);
                 *slot = match pred {

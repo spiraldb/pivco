@@ -63,7 +63,7 @@ A tree serializes in pre-order. Each node starts with a one-byte opcode.
 | --- | --- | --- |
 | `0x00` | Leaf | Symbol (1 byte) |
 | `0x01` | Internal node | Left child, then right child |
-| `0x02`–`0x06` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order |
+| `0x02`–`0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order |
 | Others | Reserved | — |
 
 A tree that is a single leaf describes a stream with one distinct symbol, and its blocks have
@@ -87,7 +87,8 @@ The host stores `block_shift` (`10..=13`), `last_block_len` and the tree.
 A block visits the tree in pre-order. Nodes that receive no values in the block write nothing.
 
 - **Leaf**: nothing.
-- **Flat subtree of depth `d`**: one `d`-bit code per value, packed LSB-first.
+- **Flat subtree of depth `d`**: one `d`-bit code per value, packed LSB-first. At `d = 8` each
+  code is one byte, so when the symbols are in byte order the payload is the block itself.
 - **Internal node with `n` values**: a bitmap of `n` bits, where `1` means the value goes right.
   If the left child is not a leaf, a `u16` follows with the byte length of the left subtree's
   payload, so a reader can skip it. The left subtree's payload follows, then the right subtree's

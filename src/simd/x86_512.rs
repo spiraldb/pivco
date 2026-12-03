@@ -729,10 +729,10 @@ pub(super) unsafe fn decode_byte_rans_avx512(
 
 /// Per code width `d`: the `VPERMB` index that gives qword `q` bytes `d * q..d * q + 8` of a
 /// 64-code chunk, and the `VPMULTISHIFTQB` bit offset `d * (j % 8)` of code `j` in its qword.
-const fn flat_tables() -> [([u8; 64], [u8; 64]); 7] {
-    let mut tables = [([0u8; 64], [0u8; 64]); 7];
+const fn flat_tables() -> [([u8; 64], [u8; 64]); 8] {
+    let mut tables = [([0u8; 64], [0u8; 64]); 8];
     let mut d = 2;
-    while d <= 6 {
+    while d <= 7 {
         let mut j = 0;
         while j < 64 {
             let src = d * (j / 8) + j % 8;
@@ -745,7 +745,7 @@ const fn flat_tables() -> [([u8; 64], [u8; 64]); 7] {
     tables
 }
 
-static FLAT_TABLES: [([u8; 64], [u8; 64]); 7] = flat_tables();
+static FLAT_TABLES: [([u8; 64], [u8; 64]); 8] = flat_tables();
 
 /// Unpacks `n` `d`-bit codes (`2 <= d <= 6`, packed LSB first) through `c2s` into `out`, 64 codes
 /// per step: `VPERMB` gives each 8-code qword the `d` bytes that hold its codes,
@@ -796,6 +796,104 @@ pub(super) unsafe fn unpack_flat_avx512(
         byte += step;
     }
 }
+
+/// Unpacks `n` 7-bit codes through the 128-entry `c2s` into `out`, 64 codes per step, as
+/// [`unpack_flat_avx512`] does but looking codes up with a two-table `VPERMI2B`.
+///
+/// # Safety
+///
+/// `packed` holds at least `(n * 7).div_ceil(8)` bytes and `out` is valid for `n` writes. Loads
+/// are masked to `packed`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 256], out: *mut u8) {
+    let (spread, shifts) = &FLAT_TABLES[7];
+    // SAFETY: the tables hold 64 bytes each and `c2s` 256.
+    let (spread, shifts, lut_lo, lut_hi) = unsafe {
+        (
+            _mm512_loadu_si512(spread.as_ptr().cast()),
+            _mm512_loadu_si512(shifts.as_ptr().cast()),
+            _mm512_loadu_si512(c2s.as_ptr().cast()),
+            _mm512_loadu_si512(c2s.as_ptr().add(64).cast()),
+        )
+    };
+    let code_mask = _mm512_set1_epi8(0x7F);
+    let mut i = 0usize;
+    let mut byte = 0usize;
+    while i < n {
+        // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
+        let src = unsafe { raw_window(packed, byte) };
+        let codes = _mm512_and_si512(
+            _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
+            code_mask,
+        );
+        let syms = _mm512_permutex2var_epi8(lut_lo, codes, lut_hi);
+        if i + 64 <= n {
+            // SAFETY: `i + 64 <= n`.
+            unsafe { _mm512_storeu_si512(out.add(i).cast(), syms) };
+        } else {
+            // SAFETY: the masked store writes `out[i..n]`.
+            unsafe { _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), syms) };
+        }
+        i += 64;
+        byte += 56;
+    }
+}
+
+/// Packs 7-bit codes (`ranks[i] - base_rank`) 64 at a time into 56 bytes: shifts merge byte
+/// pairs into 14-bit, then 28-bit, then 56-bit fields, and `VPERMB` drops each qword's top byte.
+/// Returns how many codes it packed, a multiple of 64.
+///
+/// # Safety
+///
+/// `out` holds at least `(ranks.len() * 7).div_ceil(8)` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn pack_flat_d7_avx512(ranks: &[u8], base_rank: u8, out: &mut [u8]) -> usize {
+    let base = _mm512_set1_epi8(base_rank as i8);
+    let low7 = _mm512_set1_epi16(0x7F);
+    let low14 = _mm512_set1_epi32(0x3FFF);
+    let low28 = _mm512_set1_epi64(0x0FFF_FFFF);
+    // SAFETY: the table holds 64 bytes.
+    let gather = unsafe { _mm512_loadu_si512(PACK7_GATHER.as_ptr().cast()) };
+    let mut i = 0usize;
+    while i + 64 <= ranks.len() {
+        // SAFETY: `i + 64 <= ranks.len()`, and 64 codes fill `out[i / 8 * 7..][..56]`, which
+        // lies inside `out` because it holds `ranks.len() * 7 / 8` bytes.
+        unsafe {
+            let v = _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+            let t = _mm512_or_si512(
+                _mm512_and_si512(v, low7),
+                _mm512_slli_epi16::<7>(_mm512_srli_epi16::<8>(v)),
+            );
+            let t = _mm512_or_si512(
+                _mm512_and_si512(t, low14),
+                _mm512_slli_epi32::<14>(_mm512_srli_epi32::<16>(t)),
+            );
+            let t = _mm512_or_si512(
+                _mm512_and_si512(t, low28),
+                _mm512_slli_epi64::<28>(_mm512_srli_epi64::<32>(t)),
+            );
+            let packed = _mm512_permutexvar_epi8(gather, t);
+            _mm512_mask_storeu_epi8(
+                out.as_mut_ptr().add(i / 8 * 7).cast(),
+                (1u64 << 56) - 1,
+                packed,
+            );
+        }
+        i += 64;
+    }
+    i
+}
+
+/// `VPERMB` index that keeps the low seven bytes of each qword, packed together.
+static PACK7_GATHER: [u8; 64] = {
+    let mut t = [0u8; 64];
+    let mut j = 0;
+    while j < 56 {
+        t[j] = ((j / 7) * 8 + j % 7) as u8;
+        j += 1;
+    }
+    t
+};
 
 /// Counts the one bits among the first `k` bits of `bm`, 512 bits per `VPOPCNTQ` step; the tail
 /// load is masked to the bytes that hold bits below `k`.

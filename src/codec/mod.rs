@@ -95,7 +95,7 @@ pub struct PivcoOptions {
     pub tree_mode: PivcoTreeMode,
     /// Enable skewed per-node bitmap compression (`PHA`: sparse indices + 32-lane static byte-rANS).
     pub pha_enabled: bool,
-    /// Enable equal-depth flat-subtree (`D in 2..=6`) SIMD packing.
+    /// Enable equal-depth flat-subtree (`D in 2..=8`) SIMD packing.
     pub allow_flat: bool,
     /// `log2(block_values)` in `10..=13` (`1,024..=8,192`), or `0` for `DEFAULT_BLOCK_SHIFT` (12, 4,096 rows).
     pub block_shift: u8,

@@ -22,7 +22,7 @@ pub enum TreeOpcode {
     Leaf,
     /// `0x01`: an internal node, followed by its left subtree and then its right subtree.
     Internal,
-    /// `0x02..=0x06`: an equal-depth flat subtree, followed by its `2^depth` symbols in code
+    /// `0x02..=0x08`: an equal-depth flat subtree, followed by its `2^depth` symbols in code
     /// order. The opcode is the depth.
     Flat {
         /// Depth in `MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH`.
@@ -34,13 +34,13 @@ impl TreeOpcode {
     /// Smallest flat-subtree depth.
     pub const MIN_FLAT_DEPTH: u8 = 2;
     /// Largest flat-subtree depth.
-    pub const MAX_FLAT_DEPTH: u8 = 6;
+    pub const MAX_FLAT_DEPTH: u8 = 8;
 
     /// Parses an opcode byte.
     ///
     /// # Errors
     ///
-    /// Returns an error for any byte above `0x06`, all of which are reserved.
+    /// Returns an error for any byte above `0x08`, all of which are reserved.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
         match byte {
@@ -231,7 +231,7 @@ mod tests {
     fn test_tree_opcodes_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
             let parsed = TreeOpcode::from_byte(byte);
-            assert_eq!(parsed.is_ok(), byte <= 0x06, "opcode {byte:#x}");
+            assert_eq!(parsed.is_ok(), byte <= 0x08, "opcode {byte:#x}");
             if let Ok(opcode) = parsed {
                 assert_eq!(opcode.to_byte(), byte);
             }
