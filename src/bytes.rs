@@ -380,7 +380,11 @@ impl ByteDecoder {
     /// Creates a new [`ByteDecoder`] with lazily grown scratch buffers.
     #[must_use]
     pub fn new() -> Self {
-        Self::for_tree(&PivcoTree::single_symbol(0), 0)
+        Self {
+            ws: DecodeWorkspace::empty(),
+            tree: PivcoTree::single_symbol(0),
+            tree_spans: Vec::new(),
+        }
     }
 
     /// Creates a new [`ByteDecoder`] pre-sized for `tree` and `max_block_len`.
@@ -517,16 +521,24 @@ pub enum BytePredicate {
     Gte(u8),
 }
 
-/// Writes LSB-first packed bits into a byte buffer, one `u64` word at a time.
+/// Writes LSB-first packed bits into a possibly uninitialized byte buffer, one `u64` word at a
+/// time.
 struct PackedBits<'a> {
-    out: &'a mut [u8],
+    out: &'a mut [MaybeUninit<u8>],
     written: usize,
     acc: u64,
     acc_bits: u32,
 }
 
+#[inline]
+fn write_word(dst: &mut [MaybeUninit<u8>], word: u64) {
+    for (d, b) in dst.iter_mut().zip(word.to_le_bytes()) {
+        d.write(b);
+    }
+}
+
 impl<'a> PackedBits<'a> {
-    const fn new(out: &'a mut [u8]) -> Self {
+    const fn new(out: &'a mut [MaybeUninit<u8>]) -> Self {
         Self {
             out,
             written: 0,
@@ -536,20 +548,26 @@ impl<'a> PackedBits<'a> {
     }
 
     #[inline]
-    fn push_word(&mut self, word: u64) {
-        self.out[self.written..self.written + 8].copy_from_slice(&word.to_le_bytes());
-        self.written += 8;
-    }
-
-    #[inline]
     fn push_bit(&mut self, bit: bool) {
         self.acc |= u64::from(bit) << self.acc_bits;
         self.acc_bits += 1;
         if self.acc_bits == 64 {
-            self.push_word(self.acc);
+            write_word(&mut self.out[self.written..self.written + 8], self.acc);
+            self.written += 8;
             self.acc = 0;
             self.acc_bits = 0;
         }
+    }
+
+    /// Appends `words` whole words, the `w`th being `word_at(w)`.
+    #[inline]
+    fn push_words(&mut self, words: usize, mut word_at: impl FnMut(usize) -> u64) {
+        debug_assert!(words == 0 || self.acc_bits == 0);
+        let dst = &mut self.out[self.written..self.written + words * 8];
+        for (w, d) in dst.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            write_word(d, word_at(w));
+        }
+        self.written += words * 8;
     }
 
     /// Appends one bit per byte of `bytes01` (each `0` or `1`), xor-ed with `negate`.
@@ -560,11 +578,10 @@ impl<'a> PackedBits<'a> {
             i += 1;
         }
         let xor = if negate { !0u64 } else { 0 };
-        while i + 64 <= bytes01.len() {
-            self.push_word(pack_64_bytes01(&bytes01[i..i + 64]) ^ xor);
-            i += 64;
-        }
-        for &b in &bytes01[i..] {
+        let rest = &bytes01[i..];
+        let words = rest.len() / 64;
+        self.push_words(words, |w| pack_64_bytes01(&rest[w * 64..w * 64 + 64]) ^ xor);
+        for &b in &rest[words * 64..] {
             self.push_bit((b != 0) ^ negate);
         }
     }
@@ -576,20 +593,31 @@ impl<'a> PackedBits<'a> {
             n -= 1;
         }
         let word = if bit { !0u64 } else { 0 };
-        while n >= 64 {
-            self.push_word(word);
-            n -= 64;
-        }
-        for _ in 0..n {
+        self.push_words(n / 64, |_| word);
+        for _ in 0..n % 64 {
             self.push_bit(bit);
         }
     }
 
-    /// Flushes the partial word, leaving bits past the last pushed one cleared.
-    fn finish(self) {
+    /// Flushes the partial word, leaving bits past the last pushed one cleared, and checks that
+    /// every byte of the buffer was written.
+    fn finish(self) -> Result<()> {
         let trailing = (self.acc_bits as usize).div_ceil(8);
-        self.out[self.written..self.written + trailing]
-            .copy_from_slice(&self.acc.to_le_bytes()[..trailing]);
+        let bytes = self.acc.to_le_bytes();
+        for (d, &b) in self.out[self.written..self.written + trailing]
+            .iter_mut()
+            .zip(&bytes)
+        {
+            d.write(b);
+        }
+        pivco_ensure_eq!(
+            self.written + trailing,
+            self.out.len(),
+            "Predicate wrote {} of {} bitmask bytes",
+            self.written + trailing,
+            self.out.len()
+        );
+        Ok(())
     }
 }
 
@@ -935,11 +963,21 @@ impl EncodedBytes {
     /// Returns an LSB-first packed bitmask of length `self.len().div_ceil(8)` with trailing bits
     /// above `self.len()` cleared to zero.
     pub fn evaluate_predicate(&self, pred: BytePredicate) -> Result<Vec<u8>> {
-        let mut out = vec![0u8; self.len.div_ceil(8)];
-        if self.len > 0 {
-            let mut ws = DecodeWorkspace::for_tree(self.tree(), self.block_size.min(self.len));
-            self.evaluate_predicate_into(pred, &mut ws, &mut out)?;
+        for tree in &self.trees {
+            resolve_byte_predicate(tree, pred)?;
         }
+        let out_bytes = self.len.div_ceil(8);
+        let mut out = Vec::with_capacity(out_bytes);
+        if self.len > 0 {
+            let mut ws = DecodeWorkspace::empty();
+            self.evaluate_predicate_uninit(
+                pred,
+                &mut ws,
+                &mut out.spare_capacity_mut()[..out_bytes],
+            )?;
+        }
+        // SAFETY: `evaluate_predicate_uninit` returned `Ok`, so it wrote all `out_bytes` bytes.
+        unsafe { out.set_len(out_bytes) };
         Ok(out)
     }
 
@@ -962,7 +1000,25 @@ impl EncodedBytes {
             "Predicate output length {} < {out_bytes}",
             out.len()
         );
-        let mut bits = PackedBits::new(&mut out[..out_bytes]);
+        for tree in &self.trees {
+            resolve_byte_predicate(tree, pred)?;
+        }
+        // SAFETY: `[u8]` and `[MaybeUninit<u8>]` share a layout, and the callee writes only
+        // initialized bytes, so `out` stays initialized.
+        let out =
+            unsafe { &mut *(core::ptr::from_mut(&mut out[..out_bytes]) as *mut [MaybeUninit<u8>]) };
+        self.evaluate_predicate_uninit(pred, ws, out)
+    }
+
+    /// Writes the packed predicate bitmask into all of `out`, which must be exactly
+    /// `self.len.div_ceil(8)` bytes long. Returns `Ok` only once every byte is written.
+    fn evaluate_predicate_uninit(
+        &self,
+        pred: BytePredicate,
+        ws: &mut DecodeWorkspace,
+        out: &mut [MaybeUninit<u8>],
+    ) -> Result<()> {
+        let mut bits = PackedBits::new(out);
         let mut current = usize::MAX;
         let mut resolved = ResolvedBytePred::Const(false);
         for block_idx in 0..self.num_blocks() {
@@ -986,8 +1042,7 @@ impl EncodedBytes {
                 }
             }
         }
-        bits.finish();
-        Ok(())
+        bits.finish()
     }
 
     /// Serializes this [`EncodedBytes`] into a self-contained binary representation.
