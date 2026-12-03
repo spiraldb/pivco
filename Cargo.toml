@@ -16,6 +16,9 @@ exclude = [".github/*", "renovate.json", ".git/*"]
 default = []
 std = []
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lints.rust]
 warnings = "deny"
 unsafe_op_in_unsafe_fn = "deny"
