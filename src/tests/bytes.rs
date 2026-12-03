@@ -122,6 +122,59 @@ fn test_examples_md_golden_hex_vectors() -> Result<()> {
     );
     assert_eq!(crate::decompress_bytes(&empty_wire)?, b"");
     assert_eq!(crate::compress_bytes(b"", ByteOptions::ph())?.len(), 20);
+
+    // 5. EXAMPLES.md: Sparse ones (`0x03`) — 128 `'a'`s with a single `'b'` at index 64 under
+    //    `ByteOptions::pha()` builds tree `01 00 61 00 62` and writes exact 12-byte payload
+    //    `03 00 03 01 00 00 00 00 40 00 00 00` (vs 20 bytes raw).
+    let mut sparse_input = vec![b'a'; 128];
+    sparse_input[64] = b'b';
+    let enc_sparse = EncodedBytes::encode(&sparse_input, ByteOptions::pha())?;
+    assert_eq!(enc_sparse.tree().to_bytes(), [0x01, 0x00, 0x61, 0x00, 0x62]);
+    assert_eq!(
+        enc_sparse.payload(),
+        &[
+            0x03, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00
+        ]
+    );
+    assert_eq!(
+        EncodedBytes::encode(&sparse_input, ByteOptions::ph())?
+            .payload()
+            .len(),
+        20
+    );
+    assert_eq!(enc_sparse.decode()?, sparse_input);
+    for (i, &b) in sparse_input.iter().enumerate() {
+        assert_eq!(enc_sparse.get(i)?, b);
+    }
+
+    // 6. EXAMPLES.md: rANS (`0x83`) — 2,048 bytes where `i % 20 == 7` is `'b'` and `'a'` otherwise
+    //    (`103` ones out of `2,048` bits) under `ByteOptions::pha()` builds tree `01 00 61 00 62`
+    //    and writes exact 188-byte payload (`hdr_len = 3`, marker `0x83`, `coded_len = 180`).
+    let rans_input: Vec<u8> = (0..2_048)
+        .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
+        .collect();
+    let enc_rans = EncodedBytes::encode(&rans_input, ByteOptions::pha())?;
+    assert_eq!(enc_rans.tree().to_bytes(), [0x01, 0x00, 0x61, 0x00, 0x62]);
+    assert_eq!(
+        EncodedBytes::encode(&rans_input, ByteOptions::ph())?
+            .payload()
+            .len(),
+        260
+    );
+    let rp = enc_rans.payload();
+    assert_eq!(rp.len(), 188);
+    assert_eq!(&rp[0..8], &[0x03, 0x00, 0x83, 0xb4, 0x00, 0x00, 0x00, 0x00]);
+    assert_eq!(
+        &rp[8..16],
+        &[0x3c, 0x37, 0x02, 0x00, 0xae, 0x4c, 0x26, 0x00]
+    );
+    assert_eq!(&rp[132..136], &[0xae, 0x4c, 0x26, 0x00]);
+    assert_eq!(&rp[136..140], &[0x85, 0x54, 0x85, 0x54]);
+    assert_eq!(&rp[184..188], &[0x78, 0x17, 0x5a, 0x5a]);
+    assert_eq!(enc_rans.decode()?, rans_input);
+    for (i, &b) in rans_input.iter().enumerate() {
+        assert_eq!(enc_rans.get(i)?, b);
+    }
     Ok(())
 }
 
@@ -142,11 +195,12 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
 
     for opts in [
         ByteOptions::ph().with_block_size(4_096),
-        ByteOptions::ph()
+        ByteOptions::pha().with_block_size(4_096),
+        ByteOptions::pha()
             .with_allow_flat(false)
             .with_block_size(16_384),
         ByteOptions::op_ph().with_block_size(crate::MAX_BYTE_BLOCK_SIZE),
-        ByteOptions::op_ph()
+        ByteOptions::op_pha()
             .with_allow_flat(false)
             .with_block_size(crate::MAX_BYTE_BLOCK_SIZE),
     ] {
@@ -240,7 +294,12 @@ fn test_compress_bytes_into_any_offset_roundtrips() -> Result<()> {
         .collect();
     let mut encoder = ByteEncoder::new();
     for prefix in 0..4 {
-        for opts in [ByteOptions::ph(), ByteOptions::op_ph()] {
+        for opts in [
+            ByteOptions::ph(),
+            ByteOptions::pha(),
+            ByteOptions::op_ph(),
+            ByteOptions::op_pha(),
+        ] {
             let mut out = vec![0xA5u8; prefix];
             encoder.compress_into(&input, opts, &mut out)?;
             assert_eq!(&out[..prefix], &vec![0xA5u8; prefix][..]);
@@ -268,7 +327,12 @@ fn test_decompress_bytes_into_matches_input_around_block_edges() -> Result<()> {
         3 * 1024 + 200,
     ] {
         let input: Vec<u8> = (0..len).map(|_| rng.random_range(0..40u8) * 3).collect();
-        for opts in [ByteOptions::ph(), ByteOptions::op_ph()] {
+        for opts in [
+            ByteOptions::ph(),
+            ByteOptions::pha(),
+            ByteOptions::op_ph(),
+            ByteOptions::op_pha(),
+        ] {
             let compressed = crate::compress_bytes(&input, opts.with_block_size(block_size))?;
             assert_eq!(crate::decompressed_len(&compressed)?, len);
             let mut out = vec![0xEEu8; len + 100];
@@ -307,30 +371,39 @@ fn test_reusable_encoder_decoder_and_estimator() -> Result<()> {
     let mut wire = Vec::new();
     let mut out = vec![0u8; 4_096];
     for chunk in prose.chunks(4_096) {
-        wire.clear();
-        encoder.encode_block(&tree, chunk, &mut wire)?;
-        assert_eq!(wire.len() % 4, 0);
-        decoder.decode_block(&tree, &wire, chunk.len(), &mut out[..chunk.len()])?;
-        assert_eq!(&out[..chunk.len()], chunk);
-        assert_eq!(
-            crate::decode_symbol_at(&tree, &wire, chunk.len(), 0)?,
-            chunk[0]
-        );
-        assert_eq!(
-            crate::decode_symbol_at(&tree, &wire, chunk.len(), chunk.len() - 1)?,
-            chunk[chunk.len() - 1]
-        );
+        for pha in [false, true] {
+            wire.clear();
+            encoder.encode_block(&tree, chunk, pha, &mut wire)?;
+            assert_eq!(wire.len() % 4, 0);
+            decoder.decode_block(&tree, &wire, chunk.len(), &mut out[..chunk.len()])?;
+            assert_eq!(&out[..chunk.len()], chunk);
+            assert_eq!(
+                crate::decode_symbol_at(&tree, &wire, chunk.len(), 0)?,
+                chunk[0]
+            );
+            assert_eq!(
+                crate::decode_symbol_at(&tree, &wire, chunk.len(), chunk.len() - 1)?,
+                chunk[chunk.len() - 1]
+            );
+        }
     }
 
     // 3. Error handling: missing symbol in tree, invalid container bytes, estimator sanity.
     let small_tree = PivcoTree::single_symbol(b'x');
     wire.clear();
-    assert!(encoder.encode_block(&small_tree, b"xy", &mut wire).is_err());
+    assert!(
+        encoder
+            .encode_block(&small_tree, b"xy", true, &mut wire)
+            .is_err()
+    );
     assert!(crate::decompress_bytes(b"BAD!").is_err());
-    let (est_bits, is_op) =
+    let (est_ph_bits, is_op) =
         crate::estimate_byte_compressed_bits(&counts, prose.len(), 4_096, ByteOptions::op_ph())?;
-    assert!(is_op);
-    assert!(est_bits > 0 && est_bits < prose.len() * 8);
+    let (est_pha_bits, is_op_pha) =
+        crate::estimate_byte_compressed_bits(&counts, prose.len(), 4_096, ByteOptions::op_pha())?;
+    assert!(is_op && is_op_pha);
+    assert!(est_pha_bits <= est_ph_bits);
+    assert!(est_ph_bits > 0 && est_ph_bits < prose.len() * 8);
     Ok(())
 }
 
@@ -363,29 +436,45 @@ fn test_prefix_weight_sum_matches_exact_across_tree_shapes() -> Result<()> {
     for sample in [&uniform_data, &skewed_data, &single_data] {
         for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
             for allow_flat in [false, true] {
-                let tree = PivcoTree::from_histogram(&crate::histogram(sample), mode, allow_flat);
-                let weights = NodeWeights::new(&tree, &per_sym);
-                let mut wire = Vec::new();
-                ByteEncoder::new().encode_block(&tree, sample, &mut wire)?;
+                for pha in [false, true] {
+                    let tree =
+                        PivcoTree::from_histogram(&crate::histogram(sample), mode, allow_flat);
+                    let weights = NodeWeights::new(&tree, &per_sym);
+                    let mut wire = Vec::new();
+                    ByteEncoder::new().encode_block(&tree, sample, pha, &mut wire)?;
 
-                let mut running = 0usize;
-                assert_eq!(
-                    prefix_weight_sum(&tree, &weights, sample.len(), 0, None, &wire, &mut scratch)?,
-                    0
-                );
-                for (i, &sym) in sample.iter().enumerate() {
-                    running += usize::from(per_sym[usize::from(sym)]);
-                    if i < 16 || i % 19 == 0 || i + 1 == sample.len() {
-                        let got = prefix_weight_sum(
+                    let mut running = 0usize;
+                    assert_eq!(
+                        prefix_weight_sum(
                             &tree,
                             &weights,
                             sample.len(),
-                            i + 1,
+                            0,
                             None,
                             &wire,
-                            &mut scratch,
-                        )?;
-                        assert_eq!(got, running, "mode={mode:?} flat={allow_flat} p={}", i + 1);
+                            &mut scratch
+                        )?,
+                        0
+                    );
+                    for (i, &sym) in sample.iter().enumerate() {
+                        running += usize::from(per_sym[usize::from(sym)]);
+                        if i < 16 || i % 19 == 0 || i + 1 == sample.len() {
+                            let got = prefix_weight_sum(
+                                &tree,
+                                &weights,
+                                sample.len(),
+                                i + 1,
+                                None,
+                                &wire,
+                                &mut scratch,
+                            )?;
+                            assert_eq!(
+                                got,
+                                running,
+                                "mode={mode:?} flat={allow_flat} pha={pha} p={}",
+                                i + 1
+                            );
+                        }
                     }
                 }
             }
@@ -501,7 +590,8 @@ fn test_noncanonical_raw_constant_bitmaps_and_strict_rejections() -> Result<()> 
             .is_err()
     );
 
-    // 5. Reserved markers (`0x05`, `0x96`) and deferred PHA markers (`0x03`, `0x04`, `0x83`) reject!
+    // 5. Reserved markers (`0x05`, `0x7f`, `0x96`) and invalid `Sparse*` / `Rans` headers on a
+    //    4-item raw frame (`count * 64 > 4` or truncated `coded_len`) must reject!
     for marker in [0x03u8, 0x04, 0x05, 0x7f, 0x83, 0x96] {
         let mut bad_marker = valid_abac;
         bad_marker[2] = marker;
@@ -518,81 +608,100 @@ fn test_noncanonical_raw_constant_bitmaps_and_strict_rejections() -> Result<()> 
 }
 
 /// Fuzz all prefix truncations and 2,000+ random byte mutations across `decompress_bytes`,
-/// `decode_block_slice`, `get` (`decode_symbol_at`), and `evaluate_predicate` with zero panics.
+/// `decode_block_slice`, `get` (`decode_symbol_at`), and `evaluate_predicate` across `PH`, `PHA`,
+/// and `OP-PHA` containers and blocks with zero panics.
 #[test]
 fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x504C_414E_2026);
-        let input: Vec<u8> = (0..1_037)
-            .map(|i| match i % 11 {
-                0..=4 => b'a',
-                5..=7 => b'b' + (i % 5) as u8,
-                _ => rng.random::<u8>(),
+        // Skewed 4,200-byte input over multiple symbols so `pha()` and `op_pha()` emit a mix of
+        // `SparseOnes`, `SparseZeros`, `Rans`, `Raw`, and constant node bitmaps inside `2,048`B blocks.
+        let input: Vec<u8> = (0..4_200usize)
+            .map(|i| {
+                if i == 777 {
+                    b'z'
+                } else if i % 23 == 5 {
+                    b'b' + (i % 4) as u8
+                } else if i % 211 == 13 {
+                    rng.random::<u8>()
+                } else {
+                    b'a'
+                }
             })
             .collect();
 
-        let opts = ByteOptions::op_ph()
-            .with_allow_flat(false)
-            .with_block_size(256);
-        let container = crate::compress_bytes(&input, opts)?;
-        let enc = EncodedBytes::from_bytes(&container)?;
-        assert_eq!(enc.decode()?, input);
+        let block_len = 2_048usize;
+        for opts in [
+            ByteOptions::op_ph()
+                .with_allow_flat(false)
+                .with_block_size(block_len),
+            ByteOptions::pha()
+                .with_allow_flat(false)
+                .with_block_size(block_len),
+            ByteOptions::op_pha()
+                .with_allow_flat(false)
+                .with_block_size(block_len),
+        ] {
+            let container = crate::compress_bytes(&input, opts)?;
+            let enc = EncodedBytes::from_bytes(&container)?;
+            assert_eq!(enc.decode()?, input);
 
-        let block_tree = enc.block_tree(0).clone();
-        let block_len = 256usize;
-        let block_off0 = enc.block_offsets()[0] as usize;
-        let block_off1 = enc.block_offsets()[1] as usize;
-        let block_wire = enc.payload()[block_off0..block_off1].to_vec();
-        let mut decoder = ByteDecoder::for_tree(&block_tree, block_len);
+            let block_tree = enc.block_tree(0).clone();
+            let block_off0 = enc.block_offsets()[0] as usize;
+            let block_off1 = enc.block_offsets()[1] as usize;
+            let block_wire = enc.payload()[block_off0..block_off1].to_vec();
+            let mut decoder = ByteDecoder::for_tree(&block_tree, block_len);
 
-        // 1. Every single prefix truncation of the container and of block 0 must fail cleanly
-        // without panicking.
-        for cut in 0..container.len() {
-            assert!(
-                crate::decompress_bytes(&container[..cut]).is_err(),
-                "truncated container at {cut}/{} unexpectedly succeeded",
-                container.len()
-            );
-        }
-        for cut in 0..block_wire.len().saturating_sub(3) {
-            let _ = decoder.decode_block_slice(&block_tree, &block_wire[..cut], block_len);
-            let _ = crate::decode_symbol_at(&block_tree, &block_wire[..cut], block_len, 0);
-        }
-
-        // 2. 2,000 random mutations across container + block APIs: never panic!
-        for iter in 0..2_000usize {
-            let mut bad_container = container.clone();
-            let num_flips = rng.random_range(1..=3usize);
-            for _ in 0..num_flips {
-                let idx = rng.random_range(0..bad_container.len());
-                bad_container[idx] = rng.random();
+            // 1. Every single prefix truncation of the container and of block 0 must fail cleanly
+            // without panicking.
+            for cut in 0..container.len() {
+                assert!(
+                    crate::decompress_bytes(&container[..cut]).is_err(),
+                    "truncated container at {cut}/{} unexpectedly succeeded",
+                    container.len()
+                );
             }
-            let _ = crate::decompress_bytes(&bad_container);
-            if let Ok(bad_enc) = EncodedBytes::from_bytes(&bad_container) {
-                let _ = bad_enc.decode();
-                if !bad_enc.is_empty() {
-                    let pos = iter % bad_enc.len();
-                    let _ = bad_enc.get(pos);
-                    let _ = bad_enc.evaluate_predicate(BytePredicate::Eq(b'a'));
-                    if bad_enc.trees().iter().all(PivcoTree::is_order_preserving) {
-                        let _ = bad_enc.evaluate_predicate(BytePredicate::Lt(b'm'));
-                        let _ = bad_enc.evaluate_predicate(BytePredicate::Gte(b'c'));
+            for cut in 0..block_wire.len().saturating_sub(3) {
+                let _ = decoder.decode_block_slice(&block_tree, &block_wire[..cut], block_len);
+                let _ = crate::decode_symbol_at(&block_tree, &block_wire[..cut], block_len, 0);
+            }
+
+            // 2. 2,000 random mutations across container + block APIs: never panic!
+            for iter in 0..2_000usize {
+                let mut bad_container = container.clone();
+                let num_flips = rng.random_range(1..=3usize);
+                for _ in 0..num_flips {
+                    let idx = rng.random_range(0..bad_container.len());
+                    bad_container[idx] = rng.random();
+                }
+                let _ = crate::decompress_bytes(&bad_container);
+                if let Ok(bad_enc) = EncodedBytes::from_bytes(&bad_container) {
+                    let _ = bad_enc.decode();
+                    if !bad_enc.is_empty() {
+                        let pos = iter % bad_enc.len();
+                        let _ = bad_enc.get(pos);
+                        let _ = bad_enc.evaluate_predicate(BytePredicate::Eq(b'a'));
+                        if bad_enc.trees().iter().all(PivcoTree::is_order_preserving) {
+                            let _ = bad_enc.evaluate_predicate(BytePredicate::Lt(b'm'));
+                            let _ = bad_enc.evaluate_predicate(BytePredicate::Gte(b'c'));
+                        }
                     }
                 }
+
+                let mut bad_block = block_wire.clone();
+                let at = rng.random_range(0..bad_block.len());
+                bad_block[at] ^= 1u8 << rng.random_range(0..8u32);
+                let _ = decoder.decode_block_slice(&block_tree, &bad_block, block_len);
+                let _ =
+                    crate::decode_symbol_at(&block_tree, &bad_block, block_len, iter % block_len);
             }
 
-            let mut bad_block = block_wire.clone();
-            let at = rng.random_range(0..bad_block.len());
-            bad_block[at] ^= 1u8 << rng.random_range(0..8u32);
-            let _ = decoder.decode_block_slice(&block_tree, &bad_block, block_len);
-            let _ = crate::decode_symbol_at(&block_tree, &bad_block, block_len, iter % block_len);
+            // Decoder remains completely usable after rejecting corrupt inputs.
+            assert_eq!(
+                decoder.decode_block_slice(&block_tree, &block_wire, block_len)?,
+                &input[..block_len]
+            );
         }
-
-        // Decoder remains completely usable after rejecting corrupt inputs.
-        assert_eq!(
-            decoder.decode_block_slice(&block_tree, &block_wire, block_len)?,
-            &input[..block_len]
-        );
         Ok(())
     })
 }
@@ -615,7 +724,12 @@ fn segmented_input(block_size: usize) -> Vec<u8> {
 fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
     let block_size = 1024;
     let input = segmented_input(block_size);
-    for opts in [ByteOptions::ph(), ByteOptions::op_ph()] {
+    for opts in [
+        ByteOptions::ph(),
+        ByteOptions::pha(),
+        ByteOptions::op_ph(),
+        ByteOptions::op_pha(),
+    ] {
         let opts = opts.with_block_size(block_size).with_segment_blocks(4);
         let enc = EncodedBytes::encode(&input, opts)?;
         assert!(enc.trees().len() > 2, "{} trees", enc.trees().len());
@@ -766,7 +880,7 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
 
         // Identity Flat(8): encoded block bytes are verbatim `input` + 0..3 zero pad bytes.
         let mut id_wire = Vec::new();
-        enc.encode_block(&id_tree, &input, &mut id_wire)?;
+        enc.encode_block(&id_tree, &input, false, &mut id_wire)?;
         assert_eq!(id_wire.len(), len + pad);
         assert_eq!(&id_wire[..len], &input[..]);
         assert!(id_wire[len..].iter().all(|&b| b == 0));
@@ -776,7 +890,7 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
 
         // Permuted Flat(8): encoded block bytes are `255 - b` + 0..3 zero pad bytes.
         let mut perm_wire = Vec::new();
-        enc.encode_block(&perm_tree, &input, &mut perm_wire)?;
+        enc.encode_block(&perm_tree, &input, false, &mut perm_wire)?;
         let expected_perm: Vec<u8> = input.iter().map(|&b| 255 - b).collect();
         assert_eq!(perm_wire.len(), len + pad);
         assert_eq!(&perm_wire[..len], &expected_perm[..]);
@@ -846,7 +960,7 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
             })
             .collect();
         let mut wire = Vec::new();
-        enc.encode_block(&bal_tree, &block, &mut wire)?;
+        enc.encode_block(&bal_tree, &block, false, &mut wire)?;
         let mut out_exact = vec![0xEEu8; block.len()];
         dec.decode_block(&bal_tree, &wire, block.len(), &mut out_exact)?;
         assert_eq!(out_exact, block);

@@ -7,8 +7,13 @@
 
 #![expect(clippy::cast_possible_truncation)]
 
+use core::mem::MaybeUninit;
+
+use crate::bitmap_rans::decode_static_byte_rans;
+use crate::bitmap_rans::parse_rans_body;
+use crate::bitmap_rans::parse_sparse_body;
+use crate::bitmap_rans::scatter_sparse_indices;
 use crate::error::Result;
-use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
@@ -25,6 +30,7 @@ use crate::wire::BitmapMarker;
 
 use super::DecodeWorkspace;
 use super::decode::skip_subtree;
+use super::read_hdr_u16;
 use super::split_internal_block;
 use super::verify_zero_tail_pad;
 
@@ -119,6 +125,7 @@ impl DecodeWorkspace {
             body,
             &mut bcur,
             &mut self.root_syms[..block_len + MERGE_OVERREAD],
+            &mut self.bm_stack,
         )?;
         Ok(&self.root_syms[..block_len])
     }
@@ -199,6 +206,52 @@ fn eval_flat(
     unpack_flat_codes(depth, n, packed, &c2s_mask, &mut out01[..n]);
 }
 
+#[derive(Clone, Copy)]
+enum SpineBmSlice<'a> {
+    Raw(&'a [u8]),
+    Sparse {
+        idx_bytes: &'a [u8],
+        invert: bool,
+    },
+    Rans {
+        payload: &'a [u8],
+        flip: bool,
+        table: u8,
+    },
+}
+
+impl<'a> SpineBmSlice<'a> {
+    #[inline]
+    fn materialize<'s>(self, len: usize, bm_scratch: &'s mut [MaybeUninit<u8>]) -> Result<&'s [u8]>
+    where
+        'a: 's,
+    {
+        let nbytes = len.div_ceil(8);
+        match self {
+            Self::Raw(slice) => Ok(slice),
+            Self::Sparse { idx_bytes, invert } => {
+                let dense =
+                    scatter_sparse_indices(idx_bytes, len, invert, &mut bm_scratch[..nbytes])?;
+                Ok(dense)
+            }
+            Self::Rans {
+                payload,
+                flip,
+                table,
+            } => {
+                let dense = decode_static_byte_rans(
+                    payload,
+                    len,
+                    flip,
+                    usize::from(table),
+                    &mut bm_scratch[..nbytes],
+                )?;
+                Ok(dense)
+            }
+        }
+    }
+}
+
 #[expect(clippy::too_many_arguments)]
 fn eval_spine_node(
     tree: &PivcoTree,
@@ -212,6 +265,7 @@ fn eval_spine_node(
     body: &[u8],
     bcur: &mut usize,
     out01: &mut [u8],
+    bm_scratch: &mut [MaybeUninit<u8>],
 ) -> Result<()> {
     if n == 0 {
         return Ok(());
@@ -260,148 +314,171 @@ fn eval_spine_node(
                         out01[..n].fill(lc);
                         return Ok(());
                     }
-                    match *left_child {
+                    return match *left_child {
                         ChildSpec::Leaf(_) => {
                             unreachable!("single-rank leaf has Some(left_const)")
                         }
                         ChildSpec::Node(l_idx) => eval_spine_node(
                             tree, l_idx, lo_rank, pivot, n, pred, hdr, hcur, body, bcur, out01,
+                            bm_scratch,
                         ),
-                    }
+                    };
                 }
                 BitmapMarker::AllOne => {
                     if let Some(rc) = right_const {
                         out01[..n].fill(rc);
                         return Ok(());
                     }
-                    match *right_child {
+                    return match *right_child {
                         ChildSpec::Leaf(_) => {
                             unreachable!("single-rank leaf has Some(right_const)")
                         }
                         ChildSpec::Node(r_idx) => eval_spine_node(
                             tree, r_idx, pivot, hi_rank, n, pred, hdr, hcur, body, bcur, out01,
+                            bm_scratch,
                         ),
-                    }
+                    };
                 }
-                BitmapMarker::SparseOnes
+                BitmapMarker::Raw
+                | BitmapMarker::SparseOnes
                 | BitmapMarker::SparseZeros
-                | BitmapMarker::Rans { .. } => {
-                    pivco_bail!(
-                        "PIVCO skewed bitmap marker {marker_byte:#04x} is not supported without PHA"
-                    );
-                }
+                | BitmapMarker::Rans { .. } => {}
+            }
+
+            let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
+                && matches!(right_child, ChildSpec::Leaf(_));
+            let k_right = if both_leaves {
+                0
+            } else {
+                let kr = usize::from(read_hdr_u16(hdr, hcur)?);
+                pivco_ensure!(
+                    kr <= n,
+                    "PIVCO node n_right ({kr}) exceeds node length ({n})"
+                );
+                kr
+            };
+            let k_left = n - k_right;
+
+            let bm_src = match marker {
                 BitmapMarker::Raw => {
-                    let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
-                        && matches!(right_child, ChildSpec::Leaf(_));
                     let nbytes = n.div_ceil(8);
-                    if both_leaves {
-                        let end = bcur
-                            .checked_add(nbytes)
-                            .filter(|&e| e <= body.len())
-                            .ok_or_else(|| {
-                                pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)")
-                            })?;
-                        let bm_slice = &body[*bcur..end];
-                        *bcur = end;
-                        let (Some(lc), Some(rc)) = (left_const, right_const) else {
-                            unreachable!("both_leaves implies constant outcomes on both children");
-                        };
-                        merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
-                        return Ok(());
-                    }
-
-                    pivco_ensure!(
-                        hcur.checked_add(2).is_some_and(|end| end <= hdr.len()),
-                        "Truncated PIVCO node_headers n_right"
-                    );
-                    let k_right = usize::from(u16::from_le_bytes([hdr[*hcur], hdr[*hcur + 1]]));
-                    *hcur += 2;
-                    pivco_ensure!(
-                        k_right <= n,
-                        "PIVCO node n_right ({k_right}) exceeds node length ({n})"
-                    );
-                    let k_left = n - k_right;
-
                     let end = bcur
                         .checked_add(nbytes)
                         .filter(|&e| e <= body.len())
                         .ok_or_else(|| pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)"))?;
-                    let bm_slice = &body[*bcur..end];
+                    let slice = &body[*bcur..end];
                     *bcur = end;
+                    SpineBmSlice::Raw(slice)
+                }
+                sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
+                    let invert = sparse == BitmapMarker::SparseZeros;
+                    let count = if both_leaves {
+                        usize::from(read_hdr_u16(hdr, hcur)?)
+                    } else if invert {
+                        k_left
+                    } else {
+                        k_right
+                    };
+                    let (_, idx_bytes) = parse_sparse_body(body, bcur, count, n)?;
+                    SpineBmSlice::Sparse { idx_bytes, invert }
+                }
+                BitmapMarker::Rans { flip, table } => {
+                    let coded_len = usize::from(read_hdr_u16(hdr, hcur)?);
+                    let (_, payload) = parse_rans_body(body, bcur, coded_len)?;
+                    SpineBmSlice::Rans {
+                        payload,
+                        flip,
+                        table,
+                    }
+                }
+                BitmapMarker::AllZero | BitmapMarker::AllOne => {
+                    unreachable!("constant markers handled above")
+                }
+            };
 
-                    match (left_const, right_const) {
-                        (Some(lc), Some(rc)) => {
-                            pivco_ensure_eq!(
-                                popcount_bits(bm_slice, n),
-                                k_right,
-                                "Corrupt PIVCO bitmap popcount mismatch"
-                            );
-                            merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
-                            Ok(())
-                        }
-                        (None, Some(rc)) => {
-                            if k_left > 0 {
-                                match *left_child {
-                                    ChildSpec::Leaf(_) => {
-                                        unreachable!("single-rank leaf has Some(left_const)")
-                                    }
-                                    ChildSpec::Node(l_idx) => eval_spine_node(
-                                        tree,
-                                        l_idx,
-                                        lo_rank,
-                                        pivot,
-                                        k_left,
-                                        pred,
-                                        hdr,
-                                        hcur,
-                                        body,
-                                        bcur,
-                                        &mut out01[k_right..],
-                                    )?,
-                                }
+            if both_leaves {
+                let (Some(lc), Some(rc)) = (left_const, right_const) else {
+                    unreachable!("both_leaves implies constant outcomes on both children");
+                };
+                let bm_slice = bm_src.materialize(n, bm_scratch)?;
+                merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
+                return Ok(());
+            }
+
+            match (left_const, right_const) {
+                (Some(lc), Some(rc)) => {
+                    let bm_slice = bm_src.materialize(n, bm_scratch)?;
+                    pivco_ensure_eq!(
+                        popcount_bits(bm_slice, n),
+                        k_right,
+                        "Corrupt PIVCO bitmap popcount mismatch"
+                    );
+                    merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
+                    Ok(())
+                }
+                (None, Some(rc)) => {
+                    if k_left > 0 {
+                        match *left_child {
+                            ChildSpec::Leaf(_) => {
+                                unreachable!("single-rank leaf has Some(left_const)")
                             }
-                            // SAFETY: `out01.len() >= n` and `k_right <= n`; merge clamps reads.
-                            let vc =
-                                unsafe { merge_vec_cst_in_place(bm_slice, n, k_right, rc, out01) };
-                            pivco_ensure_eq!(vc, k_left, "Corrupt PIVCO bitmap popcount mismatch");
-                            Ok(())
-                        }
-                        (Some(lc), None) => {
-                            if k_left > 0
-                                && let ChildSpec::Node(l_idx) = *left_child
-                            {
-                                skip_subtree(tree, l_idx, k_left, hdr, hcur, body.len(), bcur)?;
-                            }
-                            if k_right > 0 {
-                                match *right_child {
-                                    ChildSpec::Leaf(_) => {
-                                        unreachable!("single-rank leaf has Some(right_const)")
-                                    }
-                                    ChildSpec::Node(r_idx) => eval_spine_node(
-                                        tree,
-                                        r_idx,
-                                        pivot,
-                                        hi_rank,
-                                        k_right,
-                                        pred,
-                                        hdr,
-                                        hcur,
-                                        body,
-                                        bcur,
-                                        &mut out01[k_left..],
-                                    )?,
-                                }
-                            }
-                            // SAFETY: `out01.len() >= n` and `k_left <= n`; merge clamps reads.
-                            let vc =
-                                unsafe { merge_cst_vec_in_place(bm_slice, n, lc, k_left, out01) };
-                            pivco_ensure_eq!(vc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
-                            Ok(())
-                        }
-                        (None, None) => {
-                            unreachable!("Eq(t) and Lt(s) have at most one non-constant child")
+                            ChildSpec::Node(l_idx) => eval_spine_node(
+                                tree,
+                                l_idx,
+                                lo_rank,
+                                pivot,
+                                k_left,
+                                pred,
+                                hdr,
+                                hcur,
+                                body,
+                                bcur,
+                                &mut out01[k_right..],
+                                bm_scratch,
+                            )?,
                         }
                     }
+                    let bm_slice = bm_src.materialize(n, bm_scratch)?;
+                    // SAFETY: `out01.len() >= n` and `k_right <= n`; merge clamps reads.
+                    let vc = unsafe { merge_vec_cst_in_place(bm_slice, n, k_right, rc, out01) };
+                    pivco_ensure_eq!(vc, k_left, "Corrupt PIVCO bitmap popcount mismatch");
+                    Ok(())
+                }
+                (Some(lc), None) => {
+                    if k_left > 0
+                        && let ChildSpec::Node(l_idx) = *left_child
+                    {
+                        skip_subtree(tree, l_idx, k_left, hdr, hcur, body, bcur)?;
+                    }
+                    if k_right > 0 {
+                        match *right_child {
+                            ChildSpec::Leaf(_) => {
+                                unreachable!("single-rank leaf has Some(right_const)")
+                            }
+                            ChildSpec::Node(r_idx) => eval_spine_node(
+                                tree,
+                                r_idx,
+                                pivot,
+                                hi_rank,
+                                k_right,
+                                pred,
+                                hdr,
+                                hcur,
+                                body,
+                                bcur,
+                                &mut out01[k_left..],
+                                bm_scratch,
+                            )?,
+                        }
+                    }
+                    let bm_slice = bm_src.materialize(n, bm_scratch)?;
+                    // SAFETY: `out01.len() >= n` and `k_left <= n`; merge clamps reads.
+                    let vc = unsafe { merge_cst_vec_in_place(bm_slice, n, lc, k_left, out01) };
+                    pivco_ensure_eq!(vc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
+                    Ok(())
+                }
+                (None, None) => {
+                    unreachable!("Eq(t) and Lt(s) have at most one non-constant child")
                 }
             }
         }
