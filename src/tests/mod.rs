@@ -27,7 +27,10 @@ use crate::Result;
 fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
     f()?;
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    for cap in [crate::simd::KernelCap::NoAvx512, crate::simd::KernelCap::Scalar] {
+    for cap in [
+        crate::simd::KernelCap::NoAvx512,
+        crate::simd::KernelCap::Scalar,
+    ] {
         crate::simd::set_kernel_cap(cap);
         let result = f();
         crate::simd::set_kernel_cap(crate::simd::KernelCap::Native);
