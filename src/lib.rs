@@ -15,6 +15,10 @@
 //!   [`PivcoOptions`]): outer `Pow2-Bin + Raw-Bits` bijection (`150` bounded symbols + parallel
 //!   `u64` `raw_bits` stream) layered over the same wavelet-tree engine.
 //!
+//! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
+//! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
+//! fields whose unlisted values are reserved.
+//!
 //! # Attribution
 //!
 //! The bottom-up SIMD wavelet-tree codec, `SABD` two-table merge, and equal-depth flat-subtree
@@ -36,6 +40,7 @@ mod format;
 mod pow2_bin;
 mod simd;
 mod tree;
+mod wire;
 
 pub use bytes::ByteDecoder;
 pub use bytes::ByteEncoder;
@@ -80,6 +85,9 @@ pub use tree::PivcoTreeMode;
 pub use tree::accumulate_histogram;
 pub use tree::compute_tree_max_ebits;
 pub use tree::histogram;
+pub use wire::BitmapMarker;
+pub use wire::ContainerHeader;
+pub use wire::TreeOpcode;
 
 #[cfg(test)]
 mod tests;

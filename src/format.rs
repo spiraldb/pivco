@@ -40,6 +40,10 @@ impl FormatFeatures {
     }
 
     /// Parses feature bits read from the wire, rejecting any bit this reader does not support.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bits` sets any bit outside [`Self::SUPPORTED`].
     #[inline]
     pub fn from_bits(bits: u64) -> Result<Self> {
         let unsupported = bits & !Self::SUPPORTED.0;

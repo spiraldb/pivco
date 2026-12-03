@@ -5,9 +5,14 @@ SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributor
 
 # PIVCO wire format
 
-This document defines the bytes that `pivco` writes and the rules for extending them. The tests
-`test_wire_format_golden_bytes` and `test_wire_format_rejects_reserved_values` in `src/tests.rs`
-pin both.
+This document defines the bytes that `pivco` writes and the rules for extending them. The
+[`wire`](src/wire.rs) module parses and writes every field whose unlisted values are reserved:
+tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte container header
+([`ContainerHeader`]). Its tests check that each parser accepts exactly the values listed here.
+
+[`TreeOpcode`]: src/wire.rs
+[`BitmapMarker`]: src/wire.rs
+[`ContainerHeader`]: src/wire.rs
 
 All integers are little-endian.
 
@@ -47,8 +52,8 @@ written today has the value `0`.
 
 | Container | Where the bits live |
 | --- | --- |
-| Integer codec embedded in a host format, such as Vortex | A `u64` field next to the tree bytes, owned by the host. Hosts must store `EncodedPivcoBuffers::features` and check it with `FormatFeatures::from_bits` before they read any buffer. |
-| Byte container (`EncodedBytes::to_bytes`) | Header byte 5, which holds the low 8 bits. |
+| Integer codec embedded in a host format, such as Vortex | A `u64` field next to the tree bytes, owned by the host. Hosts must store the features the encoder reports and check them with `FormatFeatures::from_bits` before they read any buffer. |
+| Byte container | Header byte 5, which holds the low 8 bits. |
 
 ## Tree
 
@@ -62,16 +67,15 @@ A tree serializes in pre-order. Each node starts with a one-byte opcode.
 | Others | Reserved | — |
 
 A tree that is a single leaf describes a stream with one distinct symbol, and its blocks have
-empty payloads. An empty stream uses `EMPTY_TREE_BYTES` (`00 00`). Symbols are unique. The integer codec only accepts symbols below `MAX_SYMS` (150).
+empty payloads. An empty stream uses the tree `00 00`. Symbols are unique. The integer codec only accepts symbols below 150, the size of the Pow2-Bin alphabet.
 
 ## Integer codec buffers
 
-`encode_primitive_slice` produces three buffers:
+The integer codec produces three buffers:
 
 - `block_headers`: `u32` words, one entry per block, followed by a final sentinel entry. Each
   entry has one word, the byte offset into `tree_payload`. When the tree has extra bits, each
-  entry has a second word, the word offset into `raw_bits`. `block_header_stride` gives the entry
-  size.
+  entry has a second word, the word offset into `raw_bits`, so an entry is 4 or 8 bytes.
 - `tree_payload`: the payload of every block, back to back.
 - `raw_bits`: `u64` words of verbatim low bits for symbols with extra bits (Pow2-Bin). The
   buffer is empty when no symbol has extra bits.
@@ -120,7 +124,7 @@ Writers choose the cheapest encoding. Readers accept any valid one.
 
 ## Byte container
 
-`EncodedBytes::to_bytes` writes:
+The self-contained byte container is laid out as follows:
 
 | Offset | Size | Field |
 | --- | --- | --- |
