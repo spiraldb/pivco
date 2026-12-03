@@ -44,7 +44,7 @@ impl DecodeWorkspace {
         pred: RankPredicate,
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
-        self.ensure_for_tree(tree, block_len);
+        self.ensure_for_tree(tree, block_len, true);
         let mut cursor = 0usize;
         eval_spine_node(
             tree,

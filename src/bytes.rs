@@ -195,18 +195,23 @@ impl ByteEncoder {
         let cap = max_block_len.clamp(1, MAX_BYTE_BLOCK_SIZE);
         Self {
             ranks_root: vec![0u8; cap + PARTITION_SLACK],
-            part_arena: vec![0u8; 2 * MAX_STACK_DEPTH * (cap + PARTITION_SLACK)],
+            // Grown on first use to what the tree's depth needs, which is often a few levels
+            // rather than `MAX_STACK_DEPTH`: zeroing the full arena is most of the setup cost
+            // of a one-shot `compress_bytes` call on a small input.
+            part_arena: Vec::new(),
             bm_scratch: vec![0u8; cap.div_ceil(8)],
             rans_words: Vec::with_capacity(cap / 16),
         }
     }
 
-    fn ensure_capacity(&mut self, block_len: usize) {
+    /// Grows the scratch buffers for blocks of `block_len` bytes under a tree with
+    /// `internal_levels` levels of internal nodes, each of which partitions into two strides.
+    fn ensure_capacity(&mut self, block_len: usize, internal_levels: usize) {
         let needed_ranks = block_len + PARTITION_SLACK;
         if self.ranks_root.len() < needed_ranks {
             self.ranks_root.resize(needed_ranks, 0);
         }
-        let needed_arena = 2 * MAX_STACK_DEPTH * (block_len + PARTITION_SLACK);
+        let needed_arena = 2 * internal_levels.min(MAX_STACK_DEPTH) * (block_len + PARTITION_SLACK);
         if self.part_arena.len() < needed_arena {
             self.part_arena.resize(needed_arena, 0);
         }
@@ -317,7 +322,7 @@ impl ByteEncoder {
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&n),
             "Pivco byte block length {n} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
-        self.ensure_capacity(n);
+        self.ensure_capacity(n, usize::from(tree.max_internal_depth));
 
         let lut = rank_lut(tree);
         let missing = map_bytes_lut(symbols, &lut, &mut self.ranks_root[..n]);
@@ -1323,8 +1328,10 @@ impl<'a> ContainerView<'a> {
 /// Decodes block `block_idx` of a stream whose output is `out` (`out.len()` is the stream
 /// length).
 ///
-/// A block with at least `MERGE_OVERREAD` bytes of `out` after it decodes in place. Only the
-/// last block or two go through the workspace and are copied.
+/// A block with at least `MERGE_OVERREAD` bytes of `out` after it decodes in place. One without
+/// that slack but with `MERGE_OVERREAD` bytes of `out` before it decodes in place shifted back by
+/// the missing slack, then moves forward over the bytes it shifted into, which are saved and put
+/// back. Only a stream's first block, if it lacks both, goes through the workspace and is copied.
 fn decode_block_at(
     ws: &mut DecodeWorkspace,
     tree: &PivcoTree,
@@ -1335,8 +1342,19 @@ fn decode_block_at(
 ) -> Result<()> {
     let start = block_idx * block_size;
     let block_len = (out.len() - start).min(block_size);
-    if start + block_len + MERGE_OVERREAD <= out.len() {
+    let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
+    if shift == 0 {
         ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
+    } else if shift <= start {
+        let lo = start - shift;
+        let mut saved = [0u8; MERGE_OVERREAD];
+        saved[..shift].copy_from_slice(&out[lo..start]);
+        let res = ws.decode_block_symbols_into(tree, block_len, wire, &mut out[lo..]);
+        if res.is_ok() {
+            out.copy_within(lo..lo + block_len, start);
+        }
+        out[lo..start].copy_from_slice(&saved[..shift]);
+        res
     } else {
         let decoded = ws.decode_block_symbols(tree, block_len, wire)?;
         out[start..start + block_len].copy_from_slice(decoded);

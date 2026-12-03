@@ -200,13 +200,16 @@ impl DecodeWorkspace {
         self.root_syms.len() + self.scratch.len() + self.bm_stack.len()
     }
 
+    /// Grows the buffers a block of `block_len` values under `tree` needs: `root_syms` only when
+    /// the block decodes into it (`into_root`), and `scratch` only when the tree has an internal
+    /// node, as a flat or single-leaf root decodes straight into its output.
     #[inline]
-    pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize) {
+    pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
         let sym_cap = block_len + MERGE_OVERREAD;
-        if self.root_syms.len() < sym_cap {
+        if into_root && self.root_syms.len() < sym_cap {
             self.root_syms.resize(sym_cap, 0);
         }
-        if self.scratch.len() < sym_cap {
+        if tree.max_internal_depth > 0 && self.scratch.len() < sym_cap {
             self.scratch.resize(sym_cap, 0);
         }
         let needed_stride = block_len.div_ceil(8);
