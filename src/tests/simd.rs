@@ -3,28 +3,8 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-#![allow(
-    clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::panic,
-    clippy::similar_names,
-    clippy::unwrap_used,
-    clippy::use_debug
-)]
-
-use alloc::vec;
-use alloc::vec::Vec;
-
-use rand::Rng;
-use rand::SeedableRng;
-use rand::rngs::StdRng;
-
-use crate::MAX_SYMS;
-use crate::PivcoTree;
-use crate::PivcoTreeMode;
+use super::with_each_simd_level;
 use crate::Result;
-use crate::encode_pow2_bin;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_cst_scalar;
@@ -48,53 +28,24 @@ use crate::simd::popcount_bits;
 use crate::simd::popcount_bits_scalar;
 use crate::simd::unpack_flat_codes;
 use crate::simd::unpack_flat_codes_scalar;
-
-#[test]
-fn test_tree_wire_roundtrip_and_validation() -> Result<()> {
-    let mut counts = [0u64; MAX_SYMS];
-    for (s, slot) in counts.iter_mut().enumerate().take(64) {
-        *slot = ((s + 1) * 17) as u64;
-    }
-    for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
-        for allow_flat in [false, true] {
-            let tree = PivcoTree::build(&counts, mode, allow_flat);
-            let bytes = tree.to_bytes();
-            let decoded = PivcoTree::from_bytes(&bytes)?;
-            assert_eq!(tree.rank_to_sym, decoded.rank_to_sym);
-            assert_eq!(tree.is_order_preserving(), decoded.is_order_preserving());
-            assert_eq!(bytes, decoded.to_bytes());
-        }
-    }
-
-    // Invalid wire trees must fail cleanly.
-    for bad in [
-        vec![],
-        vec![0x00],                   // truncated leaf
-        vec![0x01, 0x00, 1, 0x00, 1], // duplicate symbol
-        vec![0x07],                   // invalid opcode
-        vec![0x00, 0, 0x00],          // trailing byte
-    ] {
-        assert!(
-            PivcoTree::from_bytes(&bad).is_err(),
-            "expected err for {bad:?}"
-        );
-    }
-    // Bounded Pow2-Bin deserialization rejects symbols >= MAX_SYMS (150), while general
-    // byte-alphabet deserialization accepts 0..=255.
-    assert!(PivcoTree::from_bytes_bounded(&[0x00, MAX_SYMS as u8], MAX_SYMS).is_err());
-    assert_eq!(PivcoTree::from_bytes(&[0x00, 255])?.rank_to_sym(), &[255]);
-
-    // Sanity check `encode_pow2_bin` covers full `u64` range.
-    let (sym, ebits, _) = encode_pow2_bin(u64::MAX);
-    assert_eq!(sym, (MAX_SYMS - 1) as u8);
-    assert_eq!(ebits, 62);
-    Ok(())
-}
+use crate::simd::unpack_flat_wide_scalar;
+use alloc::vec;
+use alloc::vec::Vec;
+use rand::Rng;
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 
 // Keep `Arc` used for explicit construction checks if needed; verify untrimmed device-style
 // `PivcoData` trims cleanly on serialize.
 #[test]
-fn test_simd_decode_merges_and_popcount_match_scalar() {
+fn test_simd_decode_merges_and_popcount_match_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        simd_decode_merges_and_popcount_match_scalar();
+        Ok(())
+    })
+}
+
+fn simd_decode_merges_and_popcount_match_scalar() {
     #[derive(Clone, Copy)]
     enum Pattern {
         AllZero,
@@ -221,35 +172,64 @@ fn test_simd_decode_merges_and_popcount_match_scalar() {
 }
 
 #[test]
-fn test_simd_unpack_flat_codes_match_scalar() {
-    let mut rng = StdRng::seed_from_u64(0xF1A7_51D0);
-    let lengths = [
-        0usize, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 127, 128, 257,
-    ];
-    for depth in 2u8..=6 {
-        let cardinality = 1usize << depth;
-        let mut c2s = [0u8; 64];
-        for (i, slot) in c2s.iter_mut().take(cardinality).enumerate() {
-            *slot = ((i * 2 + 11) % MAX_SYMS) as u8;
+fn test_simd_unpack_flat_codes_match_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0xF1A7_51D0);
+        let lengths = [
+            0usize, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 127, 128, 257,
+        ];
+        for depth in 2u8..=8 {
+            let cardinality = 1usize << depth;
+            // A depth-8 subtree is the whole tree, so its leaves start at rank 0.
+            let base = if depth == 8 { 0 } else { 5 };
+            let mut c2s = [0u8; 256];
+            for (i, slot) in c2s.iter_mut().take(cardinality).enumerate() {
+                *slot = ((i * 7 + 11) % 256) as u8;
+            }
+            let mut identity = [0u8; 256];
+            for (i, slot) in identity.iter_mut().enumerate() {
+                *slot = i as u8;
+            }
+            for &n in &lengths {
+                let ranks: Vec<u8> = (0..n)
+                    .map(|_| (base + rng.random_range(0..cardinality)) as u8)
+                    .collect();
+                let mut packed = Vec::new();
+                pack_flat_codes(depth, &ranks, base as u8, &mut packed);
+                for table in [&c2s, &identity] {
+                    let mut expected = vec![0u8; n];
+                    let mut actual = vec![0u8; n];
+                    unpack_flat_wide_scalar(depth, n, &packed, table, &mut expected);
+                    unpack_flat_codes(depth, n, &packed, table, &mut actual);
+                    assert_eq!(actual, expected, "depth={depth}, n={n}");
+                    if depth <= 6 {
+                        let c64: &[u8; 64] = table[..64]
+                            .try_into()
+                            .map_err(|_| crate::error::pivco_err!("short"))?;
+                        unpack_flat_codes_scalar(depth, n, &packed, c64, &mut expected);
+                        assert_eq!(actual, expected, "depth={depth}, n={n}");
+                    }
+                    let decoded: Vec<u8> = ranks
+                        .iter()
+                        .map(|&r| table[usize::from(r) - base])
+                        .collect();
+                    assert_eq!(actual, decoded, "depth={depth}, n={n}");
+                }
+            }
         }
-        for &n in &lengths {
-            let ranks: Vec<u8> = (0..n)
-                .map(|_| 5 + rng.random_range(0..cardinality as u8))
-                .collect();
-            let mut packed = Vec::new();
-            pack_flat_codes(depth, &ranks, 5, &mut packed);
-
-            let mut expected = vec![0u8; n];
-            let mut actual = vec![0u8; n];
-            unpack_flat_codes_scalar(depth, n, &packed, &c2s, &mut expected);
-            unpack_flat_codes(depth, n, &packed, &c2s, &mut actual);
-            assert_eq!(actual, expected, "depth={depth}, n={n}");
-        }
-    }
+        Ok(())
+    })
 }
 
 #[test]
-fn test_simd_merge_exhaustive_16bit() {
+fn test_simd_merge_exhaustive_16bit() -> Result<()> {
+    with_each_simd_level(|| {
+        simd_merge_exhaustive_16bit();
+        Ok(())
+    })
+}
+
+fn simd_merge_exhaustive_16bit() {
     let mut left = [0u8; 16 + MERGE_OVERREAD];
     let mut right = [0u8; 16 + MERGE_OVERREAD];
     for i in 0..16 {
@@ -300,12 +280,15 @@ fn test_simd_pack_flat_codes_matches_scalar() {
     let lengths = [
         0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 257,
     ];
-    for depth in 2u8..=6 {
-        let cardinality = 1u8 << depth;
+    for depth in 2u8..=8 {
+        let cardinality = 1u16 << depth;
         for base_rank in [0u8, 3, 19] {
+            if usize::from(base_rank) + usize::from(cardinality) > 256 {
+                continue;
+            }
             for &n in &lengths {
                 let ranks: Vec<u8> = (0..n)
-                    .map(|_| base_rank + rng.random_range(0..cardinality))
+                    .map(|_| (u16::from(base_rank) + rng.random_range(0..cardinality)) as u8)
                     .collect();
                 let mut expected = Vec::new();
                 let mut actual = Vec::new();
@@ -342,71 +325,6 @@ fn test_simd_partition_ranks_matches_scalar() {
             assert_eq!(bm_act, bm_exp, "pivot={pivot}, n={n}");
             assert_eq!(&l_act[..n - k_exp], &l_exp[..n - k_exp]);
             assert_eq!(&r_act[..k_exp], &r_exp[..k_exp]);
-        }
-    }
-}
-
-#[test]
-fn test_pow2_raw_bits_formula_and_simd_sum_match_table() {
-    for sym in 0..MAX_SYMS {
-        assert_eq!(
-            crate::pow2_bin::raw_bits_of(sym as u8),
-            crate::EBITS_TABLE[sym],
-            "sym={sym}"
-        );
-    }
-    // The SIMD sum must equal the scalar formula for every byte value, not just valid symbols.
-    let mut rng = StdRng::seed_from_u64(0x5EB1_7500);
-    for n in [0usize, 1, 31, 32, 33, 63, 64, 65, 100, 1_000, 8_192] {
-        let syms: Vec<u8> = (0..n).map(|_| rng.random()).collect();
-        assert_eq!(
-            crate::simd::sum_pow2_raw_bits(&syms),
-            crate::pow2_bin::sum_raw_bits(&syms),
-            "n={n}"
-        );
-    }
-}
-
-#[test]
-fn test_simd_pow2_values_match_scalar() {
-    let mut rng = StdRng::seed_from_u64(0x9_0002_B175);
-    for n in [0usize, 1, 3, 4, 5, 7, 8, 9, 31, 32, 33, 255, 256, 257] {
-        for start_bit in [0usize, 1, 7, 8, 63] {
-            // Symbols `0..140` cover every raw width up to 57 bits.
-            let syms: Vec<u8> = (0..n).map(|_| rng.random_range(0..140u8)).collect();
-            let bits = start_bit + crate::pow2_bin::sum_raw_bits(&syms);
-            // Pad so every raw field starts at least 8 bytes before the end.
-            let raw: Vec<u8> = (0..bits.div_ceil(8) + 8).map(|_| rng.random()).collect();
-
-            let mut expected = vec![0u64; n];
-            let mut bit_pos = start_bit;
-            for (value, &s) in expected.iter_mut().zip(&syms) {
-                let eb = crate::EBITS_TABLE[usize::from(s)];
-                let byte = bit_pos >> 3;
-                let word = u64::from_le_bytes(raw[byte..byte + 8].try_into().unwrap());
-                let mask = (1u64 << eb) - 1;
-                *value =
-                    crate::pow2_bin::BASE_TABLE[usize::from(s)] | ((word >> (bit_pos & 7)) & mask);
-                bit_pos += usize::from(eb);
-            }
-
-            let mut actual = vec![0u64; n];
-            // SAFETY: symbols are below 140 (at most 57 raw bits), `actual` holds `n` values, and
-            // `raw` has 8 bytes of padding past the last field.
-            let (done, end_bit) = unsafe {
-                crate::simd::reconstruct_pow2_values_prefix(&syms, &raw, start_bit, &mut actual)
-            };
-            assert!(done <= n);
-            assert_eq!(
-                actual[..done],
-                expected[..done],
-                "n={n} start_bit={start_bit}"
-            );
-            let expected_end = start_bit + crate::pow2_bin::sum_raw_bits(&syms[..done]);
-            assert_eq!(end_bit, expected_end, "n={n} start_bit={start_bit}");
-            if crate::simd::has_pow2_values_kernel() {
-                assert_eq!(done, n / 4 * 4);
-            }
         }
     }
 }
