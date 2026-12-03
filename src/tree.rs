@@ -285,6 +285,8 @@ impl PivcoTree {
     /// unused, `1..=11` = code length), matching `pivco_build_table_from_code_lens` in
     /// `pivco-huffman`.
     ///
+    /// # Errors
+    ///
     /// Returns an error if no symbol has a non-zero length, if any length exceeds
     /// [`MAX_CODE_LEN`], or if the code lengths do not form a complete prefix-free code
     /// (Kraft sum `!= 2^max_len`).
@@ -432,12 +434,20 @@ impl PivcoTree {
 
     /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, accepting
     /// any byte symbol in `0..=255`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bytes` is not a valid serialized tree.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         Self::from_bytes_bounded(bytes, MAX_SYMBOLS)
     }
 
     /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, rejecting
     /// any leaf symbol `>= max_syms`, for streams whose alphabet is smaller than a byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bytes` is not a valid serialized tree or holds a symbol `>= max_syms`.
     pub fn from_bytes_bounded(bytes: &[u8], max_syms: usize) -> Result<Self> {
         let mut tree = Self::single_symbol(0);
         tree.parse_into(bytes, max_syms)?;
