@@ -737,7 +737,9 @@ pub(crate) fn accumulate_histogram_simd(_bytes: &[u8], _counts: &mut [u64; 256])
 
 /// Writes `lut[input[i]]` into `out[i]` and returns `true` if any written byte equals `0xFF`.
 ///
-/// Encoders map absent symbols to `0xFF`, so the result flags a symbol missing from the tree.
+/// Encoders map absent symbols to `0xFF`, so the result flags a symbol that may be missing from
+/// the tree. When the tree holds all 256 symbols, `0xFF` is also the last real rank, so a `true`
+/// result is not proof of a missing symbol: callers must check the tree's symbol count first.
 #[inline]
 pub(crate) fn map_bytes_lut(input: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
     let out = &mut out[..input.len()];
@@ -862,8 +864,3 @@ where
         d.write(map_out(s.into()));
     }
 }
-
-/// No-op hook retained on `x86_64` so test harnesses that toggle AVX-512 dispatch compile cleanly
-/// before SIMD backends are introduced.
-#[cfg(all(target_arch = "x86_64", feature = "std"))]
-pub(crate) fn set_avx512_disabled_for_tests(_disabled: bool) {}
