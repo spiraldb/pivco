@@ -109,7 +109,7 @@ impl DecodeWorkspace {
         block_len: usize,
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
-        self.ensure_for_tree(tree, block_len);
+        self.ensure_for_tree(tree, block_len, true);
         let mut root = core::mem::take(&mut self.root_syms);
         let res = self.decode_block_planned(
             tree,
@@ -138,7 +138,7 @@ impl DecodeWorkspace {
             out.len() >= block_len + MERGE_OVERREAD,
             "Pivco block output needs {MERGE_OVERREAD} bytes of overread slack"
         );
-        self.ensure_for_tree(tree, block_len);
+        self.ensure_for_tree(tree, block_len, false);
         self.decode_block_planned(tree, block_len, block_tree_bytes, out)
     }
 

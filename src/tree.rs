@@ -16,6 +16,7 @@ use crate::error::Result;
 use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
+use crate::error::pivco_err;
 
 use crate::pow2_bin::EBITS_TABLE;
 pub use crate::pow2_bin::MAX_SYMS;
@@ -757,6 +758,23 @@ fn serialize_node(tree: &PivcoTree, idx: u16, out: &mut Vec<u8>) {
     }
 }
 
+/// The error for a flat run with a symbol out of range or repeated, worded as
+/// [`read_validated_sym`] words it.
+#[cold]
+fn flat_symbol_error(syms: &[u8], max_syms: usize) -> crate::error::Error {
+    let mut seen = [false; MAX_SYMBOLS];
+    for &sym in syms {
+        if usize::from(sym) >= max_syms {
+            return pivco_err!("PivcoTree leaf symbol {sym} >= {max_syms}");
+        }
+        if seen[usize::from(sym)] {
+            return pivco_err!("Duplicate leaf symbol {sym}");
+        }
+        seen[usize::from(sym)] = true;
+    }
+    pivco_err!("Duplicate leaf symbol in PivcoTree flat subtree")
+}
+
 fn read_validated_sym(
     bytes: &[u8],
     pos: &mut usize,
@@ -911,9 +929,21 @@ fn deserialize_non_leaf(
                 "Unexpected EOF reading PivcoTree flat subtree of depth {d}"
             );
             let base_rank = rank_to_sym.len() as u8;
-            for _ in 0..count {
-                read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
+            // One pass over the run with the checks folded together, then one error check:
+            // flat runs hold up to 256 symbols, and this is most of a tree's parse.
+            let syms = &bytes[*pos..*pos + count];
+            let mut bad = false;
+            for &sym in syms {
+                let i = usize::from(sym);
+                bad |= i >= max_syms || seen[i];
+                seen[i] = true;
+                sym_to_rank[i] = rank_to_sym.len() as u8;
+                rank_to_sym.push(sym);
             }
+            if bad {
+                return Err(flat_symbol_error(syms, max_syms));
+            }
+            *pos += count;
             pivco_ensure!(
                 nodes.len() < MAX_TREE_NODES,
                 "PivcoTree has more than {MAX_TREE_NODES} nodes"

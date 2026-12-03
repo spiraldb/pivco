@@ -1329,8 +1329,10 @@ impl<'a> ContainerView<'a> {
 /// Decodes block `block_idx` of a stream whose output is `out` (`out.len()` is the stream
 /// length).
 ///
-/// A block with at least `MERGE_OVERREAD` bytes of `out` after it decodes in place. Only the
-/// last block or two go through the workspace and are copied.
+/// A block with at least `MERGE_OVERREAD` bytes of `out` after it decodes in place. One without
+/// that slack but with `MERGE_OVERREAD` bytes of `out` before it decodes in place shifted back by
+/// the missing slack, then moves forward over the bytes it shifted into, which are saved and put
+/// back. Only a stream's first block, if it lacks both, goes through the workspace and is copied.
 fn decode_block_at(
     ws: &mut DecodeWorkspace,
     tree: &PivcoTree,
@@ -1341,8 +1343,19 @@ fn decode_block_at(
 ) -> Result<()> {
     let start = block_idx * block_size;
     let block_len = (out.len() - start).min(block_size);
-    if start + block_len + MERGE_OVERREAD <= out.len() {
+    let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
+    if shift == 0 {
         ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
+    } else if shift <= start {
+        let lo = start - shift;
+        let mut saved = [0u8; MERGE_OVERREAD];
+        saved[..shift].copy_from_slice(&out[lo..start]);
+        let res = ws.decode_block_symbols_into(tree, block_len, wire, &mut out[lo..]);
+        if res.is_ok() {
+            out.copy_within(lo..lo + block_len, start);
+        }
+        out[lo..start].copy_from_slice(&saved[..shift]);
+        res
     } else {
         let decoded = ws.decode_block_symbols(tree, block_len, wire)?;
         out[start..start + block_len].copy_from_slice(decoded);
