@@ -1,0 +1,23 @@
+[package]
+name = "pivco-viewer"
+version = "0.0.0"
+description = "Browser viewer for the PIVCO wire format, built on pivco's own parsers"
+license = "Apache-2.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pivco = { path = "../..", features = ["std"] }
+serde_json = "1"
+
+# A tool of its own, outside the pivco package.
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

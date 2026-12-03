@@ -289,6 +289,12 @@ unsafe fn merge_vec_vec_raw(
     r_len: usize,
     out_ptr: *mut u8,
 ) {
+    // Only the SIMD paths read the lengths; the scalar tail stops at `k`.
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    let _ = (l_len, r_len);
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if l_len >= 16 && r_len >= 16 {
@@ -442,6 +448,12 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
     v_len: usize,
     out_ptr: *mut u8,
 ) {
+    // Only the SIMD paths read the length; the scalar tail stops at `k`.
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    let _ = v_len;
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if v_len >= 16 {
@@ -933,6 +945,10 @@ pub(crate) fn partition_ranks_by_pivot(
     left_out: &mut [u8],
     right_out: &mut [u8],
 ) -> usize {
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
     let len = ranks.len();
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
@@ -1158,6 +1174,13 @@ pub(crate) fn pack_flat_codes(depth: u8, ranks: &[u8], base_rank: u8, dst: &mut 
         return;
     }
 
+    #[cfg_attr(
+        not(any(
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )),
+        expect(unused_mut, reason = "only SIMD paths advance `done`")
+    )]
     let mut done = 0usize;
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
