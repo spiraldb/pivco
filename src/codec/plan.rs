@@ -136,7 +136,8 @@ impl DecodeWorkspace {
         stack.clear();
         let mut arena_used = 0usize;
         let mut cursor = 0usize;
-        stack.push(Frame::Visit {
+        // The child decoded first runs next without a round trip through `stack`.
+        let mut next = Some(Frame::Visit {
             node: 0,
             out_buf: 0,
             n: block_len as u32,
@@ -144,7 +145,7 @@ impl DecodeWorkspace {
             scr_off: 0,
         });
 
-        while let Some(frame) = stack.pop() {
+        while let Some(frame) = next.take().or_else(|| stack.pop()) {
             let (node, out_buf, n, out_off, scr_off) = match frame {
                 Frame::Emit(op) => {
                     ops.push(op);
@@ -269,7 +270,7 @@ impl DecodeWorkspace {
                             if let Some(lb) = left_len {
                                 stack.push(check_left(lb));
                             }
-                            stack.push(visit(l_idx, out_buf, len, out_off, scr_off));
+                            next = Some(visit(l_idx, out_buf, len, out_off, scr_off));
                         }
                     }
                 } else {
@@ -279,7 +280,7 @@ impl DecodeWorkspace {
                     match right_child {
                         ChildSpec::Leaf(sym) => ops.push(fill(sym)),
                         ChildSpec::Node(r_idx) => {
-                            stack.push(visit(r_idx, out_buf, len, out_off, scr_off));
+                            next = Some(visit(r_idx, out_buf, len, out_off, scr_off));
                         }
                     }
                 }
@@ -304,7 +305,7 @@ impl DecodeWorkspace {
                 }
                 (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                     stack.push(Frame::Emit(merge(OpKind::CstVec, l_sym, 0, k_left)));
-                    stack.push(visit(
+                    next = Some(visit(
                         r_idx,
                         out_buf,
                         k_right,
@@ -317,7 +318,7 @@ impl DecodeWorkspace {
                     if let Some(lb) = left_len {
                         stack.push(check_left(lb));
                     }
-                    stack.push(visit(
+                    next = Some(visit(
                         l_idx,
                         out_buf,
                         k_left,
@@ -334,7 +335,7 @@ impl DecodeWorkspace {
                         if let Some(lb) = left_len {
                             stack.push(check_left(lb));
                         }
-                        stack.push(visit(
+                        next = Some(visit(
                             l_idx,
                             out_buf,
                             k_left,
@@ -355,7 +356,7 @@ impl DecodeWorkspace {
                         if let Some(lb) = left_len {
                             stack.push(check_left(lb));
                         }
-                        stack.push(visit(l_idx, other, k_left, scr_off, out_off));
+                        next = Some(visit(l_idx, other, k_left, scr_off, out_off));
                     }
                 }
             }
