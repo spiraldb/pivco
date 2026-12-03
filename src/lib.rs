@@ -24,11 +24,12 @@ extern crate alloc;
 
 mod error;
 mod format;
+mod pow2_bin;
 #[allow(
     dead_code,
-    reason = "the raw-bits helpers are used by the decode kernels later in the stack"
+    reason = "the codec added later in the stack calls these kernels"
 )]
-mod pow2_bin;
+mod simd;
 mod tree;
 mod wire;
 
