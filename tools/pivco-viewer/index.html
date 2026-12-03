@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright the Vortex contributors
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PIVCO format viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a bench instrument: clinical, exact, quiet until you point at something.
+   IDEA: a protocol analyzer's annotated hex dump, the way a datasheet marks up a frame.
+   PICTURE: the dump itself, every byte tinted by the field the real decoder read there, beside the tree it walked.
+   COLOUR and TYPE: white and ink, one mint field for the focused byte; field tints are quiet. Space Grotesk, Inter, JetBrains Mono.
+   LAYOUT: inputs in one strip, then dump left and inspector plus tree right; stacked under 900px. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0f0e);--ink:light-dark(#111413,#e8ecea);--mute:light-dark(#5d6662,#9aa5a0);--line:light-dark(#e3e7e5,#262b29);--card:light-dark(#f6f8f7,#151917);--mint:#b8f5d0;--mintd:light-dark(#0c7a45,#7fe3a9);--err:light-dark(#b3261e,#ffb4ab)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;margin:0;line-height:1.1}
+h1{font-size:clamp(28px,3.4vw,40px);text-wrap:balance}
+h2{font-size:19px}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13px}
+a{color:var(--mintd)}
+.band{padding:20px max(3vw,14px)}
+header.band{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:end;justify-content:space-between;border-bottom:1px solid var(--line)}
+header p{margin:6px 0 0;color:var(--mute);max-width:70ch}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+button,select,input,textarea{font:inherit;color:inherit}
+.tab,.chip,.btn{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px 14px;min-height:40px;cursor:pointer}
+.tab[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip{min-height:34px;padding:5px 11px;font-size:14px}
+.btn{background:var(--mint);color:#08130d;border-color:transparent;font-weight:600}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--mintd);outline-offset:2px}
+.panel{display:none;gap:12px;grid-template-columns:minmax(0,1fr) auto;align-items:start;margin-top:12px}
+.panel.on{display:grid}
+textarea{width:100%;min-height:84px;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:10px;font:14px/1.45 "JetBrains Mono",monospace;resize:vertical}
+.opts{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.opts label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--mute)}
+.opts select,.opts input{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:6px 8px;min-height:36px;font-size:15px}
+.opts input[type=number]{width:96px}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:22px;text-align:center;color:var(--mute)}
+.drop.over{border-color:var(--mintd);background:var(--card)}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center}
+.presets span{color:var(--mute);font-size:14px;margin-right:4px}
+.ib{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.ib textarea{min-height:56px}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:0;border-top:1px solid var(--line)}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}.panel{grid-template-columns:minmax(0,1fr)}.ib{grid-template-columns:minmax(0,1fr)}}
+#summary{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);padding:10px max(3vw,14px);border-bottom:1px solid var(--line)}
+#summary b{color:var(--ink);font-weight:600}
+#err{display:none;margin:0;padding:10px max(3vw,14px);color:var(--err);border-bottom:1px solid var(--line);font-size:14px}
+.dump{position:relative;max-height:min(74vh,880px);min-height:120px;overflow:auto;border-right:1px solid var(--line);font:13px/22px "JetBrains Mono",monospace}
+.dump .sp{position:relative}
+.dump .rows{position:absolute;left:0;right:0;top:0}
+.r{display:flex;white-space:pre;height:22px;padding-left:max(1.5vw,8px)}
+.r .o{color:var(--mute);width:7.5ch;flex:none}
+.r .hx{display:flex;flex:none}
+.r .as{display:flex;margin-left:2ch;flex:none}
+.h{height:22px;padding:0 max(1.5vw,8px);background:var(--card);font:600 13px/22px Inter,sans-serif;border-block:1px solid var(--line);color:var(--mute)}
+.c,.a{font-style:normal}
+.c{display:inline-block;width:3ch;text-align:center;cursor:default;border-radius:3px}
+.a{display:inline-block;width:1ch;text-align:center;cursor:default}
+.c.st{box-shadow:inset 2px 0 0 var(--ink)}
+.c.hv,.a.hv{background:var(--mint)!important;color:#08130d}
+.c.rel,.a.rel{outline:1px solid var(--mintd);outline-offset:-1px}
+.c.cur,.a.cur{background:var(--ink)!important;color:var(--bg)}
+.c.gap{background:repeating-linear-gradient(135deg,transparent 0 3px,var(--line) 3px 5px);color:var(--mute)}
+side,.side{display:block}
+.side{display:flex;flex-direction:column;min-height:0}
+.card{padding:16px max(2vw,14px);border-bottom:1px solid var(--line)}
+.card h2{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.sw{display:inline-block;width:14px;height:14px;border-radius:3px;flex:none}
+.where{color:var(--mute);font-size:14px;margin-top:4px}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 14px;margin:10px 0;font-size:14px}
+.kv dt{color:var(--mute)}.kv dd{margin:0;font-family:"JetBrains Mono",monospace;font-size:13px;overflow-wrap:anywhere}
+.why{margin:8px 0 0;max-width:68ch}
+.bits{display:flex;flex-wrap:wrap;gap:3px;margin:8px 0}
+.bits span{display:grid;place-items:center;min-width:26px;height:34px;padding:0 4px;border:1px solid var(--line);border-radius:4px;font:12px/1.1 "JetBrains Mono",monospace;text-align:center}
+.bits span small{display:block;color:var(--mute);font-size:10px}
+.bits span.one{background:var(--ink);color:var(--bg)}.bits span.one small{color:var(--bg);opacity:.7}
+.spec{font-size:14px}
+#tree{position:relative;overflow:auto;min-height:280px;max-height:52vh}
+#tree svg{display:block}
+#tree text{font:12px "JetBrains Mono",monospace;fill:var(--ink)}
+#tree .edge{stroke:var(--mute);stroke-width:1;fill:none}
+#tree .lbl{font-size:10px;fill:var(--mute)}
+#tree .nd{cursor:pointer}
+#tree .nd circle,#tree .nd rect{fill:var(--bg);stroke:var(--ink);stroke-width:1.2}
+#tree .nd.flat rect{fill:var(--card)}
+#tree .nd.hot circle,#tree .nd.hot rect{fill:var(--mint);stroke:#08130d;stroke-width:2}
+#tree .nd.hot text{fill:#08130d}
+#tree .cnt{font-size:10px;fill:var(--mintd)}
+.treehead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:13px;color:var(--mute);padding:10px max(3vw,14px);border-top:1px solid var(--line)}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+.empty{color:var(--mute)}
+#loading{color:var(--mute);font-size:14px}
+/* Field tints */
+.k-magic,.k-version,.k-features,.k-block_size,.k-len,.k-tree_len{background:light-dark(#dfe5ff,#262d4d)}
+.k-opcode{background:light-dark(#ead9ff,#3a2a55)}
+.k-symbol,.k-flat_symbols{background:light-dark(#f4ecff,#2b2240)}
+.k-extra_trees,.k-extra_tree_len,.k-block_tree{background:light-dark(#d4f1ee,#163a37)}
+.k-block_offset,.k-block_header{background:light-dark(#d7ebff,#18324a)}
+.k-marker{background:light-dark(#ffd8b5,#5a3417)}
+.k-raw_bitmap{background:light-dark(#fff1c2,#4a3f12)}
+.k-sparse_pad,.k-sparse_count,.k-sparse_positions{background:light-dark(#e2f5c7,#2f4419)}
+.k-rans_pad,.k-rans_coded_len{background:light-dark(#ffd6e3,#55203a)}
+.k-rans_states{background:light-dark(#ffe6ee,#41192c)}
+.k-rans_words{background:light-dark(#fff0f4,#341522)}
+.k-left_len{background:light-dark(#c9f0ff,#123d4d)}
+.k-flat_codes{background:light-dark(#d3f8df,#173d26)}
+.k-block_pad{background:light-dark(#eceeed,#222625);color:var(--mute)}
+.k-raw_bits{background:light-dark(#f3e3d3,#3d2c1d)}
+</style>
+</head>
+<body>
+<header class="band">
+  <div>
+    <h1>PIVCO format viewer</h1>
+    <p>Every colour in the dump is a field that pivco's own decoder read, compiled to WebAssembly. Point at a byte to see what it is, what it decodes to and why it sits there.</p>
+  </div>
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" data-p="bytes" aria-selected="true">Encode bytes</button>
+    <button class="tab" role="tab" data-p="ints" aria-selected="false">Encode integers</button>
+    <button class="tab" role="tab" data-p="file" aria-selected="false">Open a file</button>
+    <button class="tab" role="tab" data-p="bufs" aria-selected="false">Integer buffers</button>
+  </div>
+</header>
+<section class="band" style="padding-top:4px">
+  <div class="panel on" id="p-bytes">
+    <textarea id="t-bytes" spellcheck="false" aria-label="Text to encode as bytes">abac</textarea>
+    <div class="opts">
+      <label>Mode <select id="b-mode"><option value="0">PH</option><option value="1">PHA</option><option value="2">OP-PHA</option></select></label>
+      <label>Block size <input id="b-bs" type="number" min="1" max="32768" value="32768"></label>
+      <label>Segment blocks <input id="b-seg" type="number" min="0" max="1024" value="4"></label>
+      <label><input id="b-flat" type="checkbox" checked> Flat subtrees</label>
+      <button class="btn" id="go-bytes">Encode</button>
+    </div>
+  </div>
+  <div class="panel" id="p-ints">
+    <textarea id="t-ints" spellcheck="false" aria-label="Integers to encode">3, 100, 3, 1000</textarea>
+    <div class="opts">
+      <label>Mode <select id="i-mode"><option value="0">PH</option><option value="1" selected>PHA</option><option value="2">OP-PHA</option></select></label>
+      <label>Block shift <select id="i-shift"><option>10</option><option>11</option><option selected>12</option><option>13</option></select></label>
+      <button class="btn" id="go-ints">Encode</button>
+    </div>
+  </div>
+  <div class="panel" id="p-file">
+    <label class="drop" id="drop">Drop a file here, or choose one. A <code>PVCO</code> container opens as it is; any other file is compressed with the byte options first.
+      <input type="file" id="f-in" style="display:block;margin:10px auto 0"></label>
+  </div>
+  <div class="panel" id="p-bufs">
+    <div class="ib">
+      <textarea id="x-tree" spellcheck="false" placeholder="tree (hex)" aria-label="tree hex"></textarea>
+      <textarea id="x-hdr" spellcheck="false" placeholder="block_headers (hex)" aria-label="block_headers hex"></textarea>
+      <textarea id="x-pay" spellcheck="false" placeholder="tree_payload (hex)" aria-label="tree_payload hex"></textarea>
+      <textarea id="x-raw" spellcheck="false" placeholder="raw_bits (hex)" aria-label="raw_bits hex"></textarea>
+    </div>
+    <div class="opts">
+      <label>block_shift <input id="x-shift" type="number" min="10" max="13" value="12"></label>
+      <label>last_block_len <input id="x-last" type="number" min="0" max="8192" value="0"></label>
+      <label>features <input id="x-feat" type="number" min="0" value="0"></label>
+      <button class="btn" id="go-bufs">Inspect</button>
+    </div>
+  </div>
+  <div class="presets"><span>Examples from EXAMPLES.md:</span><span id="presets"></span></div>
+</section>
+<div id="summary"><span id="loading">Loading the decoder…</span></div>
+<p id="err" role="alert"></p>
+<main>
+  <div class="dump" id="dump" tabindex="0" aria-label="Hex dump"><div class="sp" id="sp"><div class="rows" id="rows"></div></div></div>
+  <div class="side">
+    <div class="card" id="card"><p class="empty">Point at a byte in the dump. Click to pin it; arrow keys move the pinned byte.</p></div>
+    <div class="card" style="border-bottom:0">
+      <div class="treehead"><h2 id="treetitle">Tree</h2><div class="tabs" id="treesel"></div></div>
+      <p class="where" id="treenote"></p>
+      <div id="tree"></div>
+    </div>
+  </div>
+</main>
+<div class="legend" id="legend"></div>
+<script>
+{
+const WASM = "__PIVCO_WASM_BASE64__";
+const SPEC = "https://github.com/spiraldb/pivco/blob/ji/pivco-v2-07-int/";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const hx = (n, w = 2) => n.toString(16).padStart(w, "0");
+const unhex = s => { s = s.replace(/0x/gi, "").replace(/[^0-9a-f]/gi, ""); const o = new Uint8Array(s.length >> 1); for (let i = 0; i < o.length; i++) o[i] = parseInt(s.substr(2 * i, 2), 16); return o; };
+let W = null;
+
+/* ---- WebAssembly calls ---- */
+function put(b) { const p = W.pv_alloc(b.length); new Uint8Array(W.memory.buffer, p, b.length).set(b); return p; }
+function out() { return new Uint8Array(W.memory.buffer, W.pv_out_ptr(), W.pv_out_len()).slice(); }
+const outText = () => new TextDecoder().decode(out());
+function call(bytes, f) { const p = put(bytes); try { return f(p); } finally { W.pv_free(p, bytes.length); } }
+const inspectBytes = b => call(b, p => (W.pv_inspect_bytes(p, b.length), JSON.parse(outText())));
+function compress(b, o) { const r = call(b, p => W.pv_compress_bytes(p, b.length, o.mode, o.bs, o.seg, o.flat ? 1 : 0)); if (r) throw new Error(outText()); return out(); }
+function encodeInts(text, mode, shift) { const b = new TextEncoder().encode(text); const r = call(b, p => W.pv_encode_ints(p, b.length, mode, shift)); if (r) throw new Error(outText()); return JSON.parse(outText()); }
+function inspectInts(m) {
+  const parts = [m.tree, m.block_headers, m.tree_payload, m.raw_bits];
+  const all = new Uint8Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+  return call(all, p => (W.pv_inspect_ints(p, ...parts.map(x => x.length), m.block_shift, m.last_block_len, m.features), JSON.parse(outText())));
+}
+
+/* ---- Field descriptions, from FORMAT.md and EXAMPLES.md ---- */
+const NAMES = {magic:"Magic", version:"Version", features:"Feature bits", block_size:"Block size", len:"Decoded length", tree_len:"Tree length",
+  opcode:"Tree opcode", symbol:"Leaf symbol", flat_symbols:"Flat subtree symbols", extra_trees:"Extra tree count", extra_tree_len:"Extra tree length",
+  block_tree:"Block tree index", block_offset:"Block offset", block_header:"Block header entry", marker:"Bitmap marker", raw_bitmap:"Raw bitmap",
+  sparse_pad:"Sparse pad", sparse_count:"Sparse count", sparse_positions:"Sparse positions", rans_pad:"rANS pad", rans_coded_len:"rANS coded_len",
+  rans_states:"rANS lane states", rans_words:"rANS renorm words", left_len:"left_len", flat_codes:"Flat codes", block_pad:"Block padding", raw_bits:"Raw bits"};
+const SECTION = {magic:"byte-container", version:"byte-container", features:"feature-bits", block_size:"byte-container", len:"byte-container", tree_len:"byte-container",
+  opcode:"tree", symbol:"tree", flat_symbols:"tree", extra_trees:"segment-trees", extra_tree_len:"segment-trees", block_tree:"segment-trees",
+  block_offset:"byte-container", block_header:"buffers-and-host-metadata", marker:"bitmaps", raw_bitmap:"bitmaps", sparse_pad:"bitmaps", sparse_count:"bitmaps",
+  sparse_positions:"bitmaps", rans_pad:"rans-bitmaps", rans_coded_len:"rans-bitmaps", rans_states:"rans-bitmaps", rans_words:"rans-bitmaps",
+  left_len:"block-payload", flat_codes:"block-payload", block_pad:"block-payload", raw_bits:"pow2-bin-symbols-and-extra-bits"};
+const MARKERS = {
+  raw: "Raw: ceil(n / 8) bitmap bytes follow, LSB-first. The writer picks raw when no other form is smaller; it is also the fastest to decode, since the merge kernels read it in place.",
+  all_zero: "All zero: every value goes left and nothing follows. Every block shares one tree, so a block that lacks every symbol on the right gets a one-byte bitmap.",
+  all_one: "All one: every value goes right and nothing follows. If the left child is not a leaf, its left_len must be 0.",
+  sparse_ones: "Sparse ones: the positions of the 1 bits follow as ascending u16 values. The writer uses this when count × 64 ≤ n, where a list beats n / 8 raw bytes.",
+  sparse_zeros: "Sparse zeros: as sparse ones, listing the 0 bits, for a node where almost everything goes right.",
+  rans: "rANS: 0x80 | flip << 6 | variant << 4 | table. 32 interleaved byte-rANS lanes code the bitmap bytes with a static Bernoulli table, p = (table + 1) / 64. The writer uses it for skewed bitmaps (minority ≤ 34%) that are too dense for a position list, getting below 1 bit per value."};
+function why(r) {
+  const i = r.info;
+  switch (r.kind) {
+    case "magic": return "Identifies a self-contained byte container. A reader rejects anything else before it reads further.";
+    case "version": return "Container version 1. A reader rejects any other version instead of guessing at a layout it does not know.";
+    case "features": return "Feature bits 0–7. A writer sets a bit only when the stream depends on it, so streams without segment trees stay readable by older readers. Bit 0 is SEGMENT_TREES. Unknown bits are rejected once, at load time, so the decoding loops never test them.";
+    case "block_size": return "Bytes per block, u16 little-endian. Blocks decode independently, and a block's working set stays in L1/L2: the default is 32,768 (16,384 on Apple Silicon).";
+    case "len": return "Total decoded length, u64 little-endian. The block count is ceil(len / block_size); the last block holds the remainder. No per-block length is stored.";
+    case "tree_len": return "Byte length of the first tree, so the reader knows where the next section starts.";
+    case "opcode": return i.op === "internal" ? "01: internal node. Its left subtree follows, then its right. In every block that sends it values it writes one bitmap: bit 0 routes a value left, bit 1 right."
+      : i.op === "leaf" ? "00: leaf, followed by its symbol. Leaves write nothing in a block payload: every value that reaches a leaf is its symbol. A single-leaf root means one distinct symbol and empty payloads."
+      : `0${i.flat_depth}: flat subtree of depth ${i.flat_depth}. All ${1 << i.flat_depth} leaves sit at the same depth, so instead of ${i.flat_depth} levels of bitmaps each value stores one ${i.flat_depth}-bit code, decoded with one table lookup. Its symbols follow in code order.`;
+    case "symbol": return "The leaf's symbol. Ranks number leaves in code order (pre-order). A tree whose symbols increase with rank is order-preserving, so < and > predicates run directly on its bitmaps.";
+    case "flat_symbols": return "The flat subtree's symbols in code order: code c decodes to the c-th byte here.";
+    case "extra_trees": return "SEGMENT_TREES section: the number of extra trees, at least 1. The encoder cuts the input into segments (4 blocks, 128 KiB, by default) and gives a segment a tree of its own only when that saves more than the tree costs plus a 128-byte margin.";
+    case "extra_tree_len": return "u16 byte length of the extra tree that follows.";
+    case "block_tree": return "u16 index of the tree that codes this block: 0 is the first tree and 1..=k the extra trees. A reader rejects an index above k.";
+    case "block_offset": return "u32 offset of a block's payload from the start of the payloads. B + 1 entries end in a sentinel, so offsets[b]..offsets[b + 1] slices any block without touching the others. Payloads are padded to 4 bytes, so offsets are multiples of 4.";
+    case "block_header": return "One block_headers entry: the block's byte offset into tree_payload and, when any symbol has raw bits, its u64-word offset into raw_bits (8-byte entries; 4 otherwise). B + 1 entries end in a sentinel, so a reader slices one block's buffers straight from two entries.";
+    case "marker": return MARKERS[i.type] || "Unknown marker.";
+    case "raw_bitmap": return "n bits, LSB-first: bit i is (byte[i / 8] >> (i % 8)) & 1. Bit 0 sends value i of this node left, 1 sends it right, keeping their order. No counts are stored: the right child gets popcount(bitmap) values and the left the rest.";
+    case "sparse_pad": return "One zero byte so that count sits at an even offset from the block start, for aligned u16 loads.";
+    case "sparse_count": return "Number of positions listed. A reader checks count × 64 ≤ n.";
+    case "sparse_positions": return "Strictly ascending u16 positions of the minority bits, all below n. A point lookup counts the listed positions before p instead of decoding the bitmap.";
+    case "rans_pad": return "0–3 zero bytes. The lane states start at s = (m + 6) & !3, the first multiple of 4 at least 3 bytes after the marker at m, and coded_len sits at s − 2.";
+    case "rans_coded_len": return "Byte length of the lane states plus the renorm words (128 + 2w), so a reader can skip the bitmap without decoding it.";
+    case "rans_states": return "32 initial u32 lane states, one per lane. Lane l decodes byte 32s + l of each 32-byte stripe, so all lanes run side by side in SIMD. Every lane must end at 0x8000, which validates the stream.";
+    case "rans_words": return "u16 renormalization words. After each stripe, lanes in order 0..32 whose state fell below 0x8000 pull the next word. All words must be consumed.";
+    case "left_len": return "Byte length of the left subtree's payload, present because the left child is not a leaf. A reader that needs only the right child (a point lookup or a predicate) jumps over the left subtree; a full decode checks the left subtree used exactly this many bytes.";
+    case "flat_codes": return "One d-bit code per value, LSB-first, in ceil(n·d / 8) bytes. No marker and no bitmaps: an equal-depth subtree is a lookup table, unpacked with SIMD shuffles. At d = 8 with symbols in byte order the payload is the block itself.";
+    case "block_pad": return "Zero bytes padding the block payload to a multiple of 4, so every block, and every rANS state array, starts 4-byte aligned. A reader rejects 4 or more trailing bytes.";
+    case "raw_bits": return "u64 words of the low bits that Pow2-Bin leaves out of symbols ≥ 32, packed LSB-first in value order. The symbol fixes the width, so no widths are stored. Each block starts at bit 0 of a fresh word, so blocks decode independently.";
+  }
+  return "";
+}
+
+/* ---- State ---- */
+let S = null;            // {kind, bufs:[{name,bytes,map}], regs, layout, rows}
+let hover = null, pin = null, focusNode = null, treeIdx = 0;
+const RH = 22;
+
+function symLabel(s) {
+  if (S && S.kind === "ints") {
+    if (s < 32) return String(s);
+    const e = (s - 24) >> 1, base = BigInt(2 + ((s - 32) & 1)) << BigInt(e);
+    return `${s} [${base}…${base + (1n << BigInt(e)) - 1n}]`;
+  }
+  return s >= 0x21 && s < 0x7f ? `'${String.fromCharCode(s)}'` : `0x${hx(s)}`;
+}
+const symShort = s => S.kind === "ints" ? String(s) : (s >= 0x21 && s < 0x7f ? String.fromCharCode(s) : hx(s));
+
+function load(kind, bufs, layout) {
+  const regs = layout.regions.map((a, idx) => ({idx, buf: a[0], s: a[1], e: a[2], kind: a[3], info: a[4], tree: a[5], block: a[6], node: a[7]}));
+  const B = bufs.map(b => ({...b, map: new Int32Array(b.bytes.length).fill(-1)}));
+  const byName = Object.fromEntries(B.map((b, i) => [b.name, i]));
+  for (const r of regs) { r.bi = byName[r.buf]; const m = B[r.bi].map; for (let k = r.s; k < r.e && k < m.length; k++) m[k] = r.idx; }
+  const rows = [];
+  B.forEach((b, bi) => { if (B.length > 1 || kind === "ints") rows.push({h: bi}); const n = Math.max(1, Math.ceil(b.bytes.length / 16)); for (let i = 0; i < n; i++) rows.push({bi, o: i * 16}); });
+  for (const blk of layout.blocks) blk.syms = unhex(blk.symbols);
+  S = {kind, bufs: B, regs, layout, rows};
+  hover = pin = focusNode = null; treeIdx = 0;
+  $("sp").style.height = rows.length * RH + "px";
+  $("dump").scrollTop = 0;
+  summary(); render(); drawTree(); card(null);
+  $("err").style.display = layout.error ? "block" : "none";
+  $("err").textContent = layout.error ? "Decoding stopped: " + layout.error + ". Striped bytes were not reached." : "";
+}
+
+function summary() {
+  const L = S.layout, total = S.bufs.reduce((a, b) => a + b.bytes.length, 0);
+  const n = L.blocks.reduce((a, b) => a + b.syms.length, 0);
+  const parts = [`<b>${total.toLocaleString()}</b> bytes`, `<b>${L.blocks.length}</b> block${L.blocks.length === 1 ? "" : "s"}`,
+    `<b>${n.toLocaleString()}</b> ${S.kind === "ints" ? "values" : "bytes decoded"}`];
+  if (S.kind === "bytes" && n) parts.push(`<b>${(total * 8 / n).toFixed(2)}</b> bits per byte`);
+  if (L.trees.length > 1) parts.push(`<b>${L.trees.length}</b> trees (segment trees)`);
+  if (L.trees[0]) parts.push(L.trees[0].order_preserving ? "order-preserving tree" : "Huffman tree");
+  $("summary").innerHTML = parts.map(p => `<span>${p}</span>`).join("");
+}
+
+/* ---- Hex dump ---- */
+function active() { return pin || hover; }
+function render() {
+  if (!S) return;
+  const d = $("dump"), first = Math.max(0, Math.floor(d.scrollTop / RH) - 4), last = Math.min(S.rows.length, first + Math.ceil(d.clientHeight / RH) + 8);
+  const a = active(), ar = a ? S.regs[S.bufs[a.bi].map[a.o]] : null;
+  // Same node in the same block; for a tree byte, everything that node wrote in any block.
+  const ak = ar && ar.node == null ? nodeKey(ar) : null;
+  const rel = r => r && ((ar && r.node != null && r.node === ar.node && r.block === ar.block) || (ak && nodeKey(r) === ak) || (focusNode != null && nodeKey(r) === focusNode));
+  let h = "";
+  for (let i = first; i < last; i++) {
+    const row = S.rows[i];
+    if (row.h != null) { const b = S.bufs[row.h]; h += `<div class="h">${esc(b.label)} · ${b.bytes.length.toLocaleString()} bytes</div>`; continue; }
+    const b = S.bufs[row.bi]; let hxs = "", as = "";
+    for (let k = row.o; k < row.o + 16; k++) {
+      if (k >= b.bytes.length) { hxs += `<i class="c"> </i>`; as += `<i class="a"> </i>`; continue; }
+      const ri = b.map[k], r = ri >= 0 ? S.regs[ri] : null, v = b.bytes[k];
+      let cls = r ? "k-" + r.kind : "gap";
+      if (r && k === r.s) cls += " st";
+      if (r && ar && r === ar) cls += " hv"; else if (rel(r)) cls += " rel";
+      if (a && a.bi === row.bi && a.o === k) cls += " cur";
+      hxs += `<i class="c ${cls}" data-b="${row.bi}" data-o="${k}">${hx(v)}</i>`;
+      as += `<i class="a ${cls.replace(" st", "")}" data-b="${row.bi}" data-o="${k}">${v >= 0x20 && v < 0x7f ? esc(String.fromCharCode(v)) : "·"}</i>`;
+    }
+    h += `<div class="r"><span class="o">${hx(row.o, 6)}</span><span class="hx">${hxs}</span><span class="as">${as}</span></div>`;
+  }
+  const rows = $("rows"); rows.style.top = first * RH + "px"; rows.innerHTML = h;
+}
+const nodeKey = r => r.node != null ? `${r.tree}:n${r.node}` : r.kind === "opcode" || r.kind === "flat_symbols" ? `${r.tree}:${r.info.ref}` : r.kind === "symbol" ? `${r.tree}:l${r.info.sym}` : null;
+
+function scrollTo(bi, o) {
+  const idx = S.rows.findIndex(r => r.bi === bi && r.o <= o && o < r.o + 16);
+  if (idx < 0) return;
+  const d = $("dump"), y = idx * RH;
+  if (y < d.scrollTop || y > d.scrollTop + d.clientHeight - 2 * RH) d.scrollTop = Math.max(0, y - d.clientHeight / 3);
+}
+
+/* ---- Inspector ---- */
+const le = (b, o, n) => { let v = 0n; for (let i = n - 1; i >= 0; i--) v = (v << 8n) | BigInt(b[o + i] ?? 0); return v; };
+function bitsAt(b, base, bit, w) { let v = 0n; for (let i = 0; i < w; i++) { const p = bit + i; if ((b[base + (p >> 3)] >> (p & 7)) & 1) v |= 1n << BigInt(i); } return v; }
+function treeNodes(t) { return S.layout.trees[t]?.nodes || []; }
+function visit(r) { const blk = S.layout.blocks[r.block]; return blk && blk.visits.find(v => v[0] === r.node); }
+
+function detail(r, a) {
+  const b = S.bufs[r.bi].bytes, i = r.info, kv = [], off = a.o - r.s;
+  let extra = "";
+  const v = r.node != null ? visit(r) : null;
+  if (v) { kv.push(["Node", `n${r.node} with n = ${v[1]} value${v[1] === 1 ? "" : "s"}` + (v[2] != null ? `, ${v[2]} go right, ${v[1] - v[2]} left` : "")]); }
+  switch (r.kind) {
+    case "magic": kv.push(["Reads", `"${String.fromCharCode(...b.slice(r.s, r.e))}"`]); break;
+    case "version": case "block_size": case "tree_len": case "extra_trees": case "rans_coded_len": case "sparse_count": kv.push(["Value", Number(i.value).toLocaleString()]); break;
+    case "len": kv.push(["Value", BigInt(i.value).toLocaleString()]); break;
+    case "left_len": kv.push(["Value", `${i.value} bytes`], ["Right child starts at", `0x${hx(r.e + i.value, 4)}`]); break;
+    case "features": kv.push(["Bits", `0b${Number(i.value).toString(2).padStart(8, "0")}`], ["Set", i.value & 1 ? "SEGMENT_TREES" : "none"]); break;
+    case "opcode": kv.push(["Node", i.ref.startsWith("n") ? `node ${i.ref}` : `leaf ${symLabel(+i.ref.slice(1))}`], ["Depth", i.depth]); break;
+    case "symbol": kv.push(["Symbol", symLabel(i.sym)], ["Rank", i.rank]); break;
+    case "flat_symbols": { const k = off; kv.push(["Hovered code", `${k} (0b${k.toString(2).padStart(Math.log2(r.e - r.s), "0")}) → ${symLabel(b[a.o])}`], ["First rank", i.base_rank]); break; }
+    case "extra_tree_len": kv.push(["Tree", i.tree], ["Length", Number(le(b, r.s, 2)) + " bytes"]); break;
+    case "block_tree": kv.push(["Block", i.block], ["Tree", i.tree]); break;
+    case "block_offset": { const blk = S.layout.blocks[i.entry]; kv.push(["Entry", i.entry === S.layout.blocks.length ? `${i.entry} (sentinel)` : i.entry], ["Offset", i.value]);
+      if (blk) kv.push(["Block payload", `0x${hx(blk.payload[0], 4)}–0x${hx(blk.payload[1], 4)} (${blk.payload[1] - blk.payload[0]} bytes)`]); break; }
+    case "block_header": kv.push(["Entry", i.entry === S.layout.blocks.length ? `${i.entry} (sentinel)` : i.entry], ["tree_byte_offset", i.tree_off]);
+      if (i.raw_off != null) kv.push(["raw_word_offset", i.raw_off]); break;
+    case "marker": kv.push(["Byte", `0x${hx(b[r.s])} = 0b${b[r.s].toString(2).padStart(8, "0")}`], ["Encoding", i.type.replace("_", " ")]);
+      if (i.type === "rans") kv.push(["flip", i.flip ? 1 : 0], ["table", `${i.table} (p = ${i.table + 1}/64)`]); break;
+    case "raw_bitmap": {
+      const n = v ? v[1] : (r.e - r.s) * 8, base = off * 8;
+      extra = `<div class="bits">` + Array.from({length: 8}, (_, j) => base + j).filter(p => p < n).map(p => { const bit = (b[a.o] >> (p - base)) & 1; return `<span class="${bit ? "one" : ""}">${bit ? "R" : "L"}<small>${p}</small></span>`; }).join("") + `</div>`;
+      kv.push(["Hovered byte", `values ${base}–${Math.min(base + 7, n - 1)} of this node; L = left, R = right`]); break; }
+    case "sparse_positions": { const k = off >> 1; kv.push(["Entry", `${k} of ${(r.e - r.s) / 2}`], ["Position", Number(le(b, r.s + 2 * k, 2))]); break; }
+    case "rans_states": { const l = off >> 2; kv.push(["Lane", l], ["State", "0x" + le(b, r.s + 4 * l, 4).toString(16).padStart(8, "0")]); break; }
+    case "rans_words": { const k = off >> 1; kv.push(["Word", `${k} of ${(r.e - r.s) / 2}`], ["Value", "0x" + le(b, r.s + 2 * k, 2).toString(16).padStart(4, "0")]); break; }
+    case "flat_codes": {
+      const t = treeNodes(r.tree)[r.node], d = t?.depth || 1, n = v ? v[1] : 0, lo = Math.floor(off * 8 / d), hi = Math.min(n - 1, Math.floor((off * 8 + 7) / d));
+      const cells = [];
+      for (let c = lo; c <= hi; c++) { const code = Number(bitsAt(b, r.s, c * d, d)); cells.push(`<span class="one">${esc(symShort(t.syms[code]))}<small>#${c}=${code}</small></span>`); }
+      extra = `<div class="bits">${cells.join("")}</div>`;
+      kv.push(["Depth", d], ["Hovered byte", `codes ${lo}–${hi}; #index = code → symbol`]); break; }
+    case "raw_bits": {
+      const blk = S.layout.blocks[r.block], bit0 = off * 8, cells = [];
+      for (const [bit, e, pos] of blk.raw_fields) if (bit < bit0 + 8 && bit + e > bit0) {
+        const raw = bitsAt(b, r.s, bit, e); cells.push(`<span class="one">${blk.values[pos]}<small>#${pos} raw ${raw}</small></span>`);
+      }
+      extra = `<div class="bits">${cells.join("")}</div>`;
+      kv.push(["Hovered byte", `bits ${bit0}–${bit0 + 7} of block ${r.block}'s words; #value position, raw low bits, value`]); break; }
+  }
+  return {kv, extra};
+}
+
+function card(a) {
+  const c = $("card");
+  if (!S || !a) { c.innerHTML = `<p class="empty">Point at a byte in the dump. Click to pin it; arrow keys move the pinned byte.</p>`; return; }
+  const b = S.bufs[a.bi], ri = b.map[a.o];
+  if (ri < 0) { c.innerHTML = `<h2>Not reached</h2><p class="where">${esc(b.label)} 0x${hx(a.o, 4)}</p><p class="why">The decoder stopped before this byte${S.layout.error ? ": " + esc(S.layout.error) : ""}.</p>`; return; }
+  const r = S.regs[ri], {kv, extra} = detail(r, a);
+  const loc = [r.tree != null && S.layout.trees.length > 1 ? `tree ${r.tree}` : null, r.block != null ? `block ${r.block}` : null].filter(Boolean).join(" · ");
+  const bytes = Array.from(b.bytes.slice(r.s, Math.min(r.e, r.s + 24)), x => hx(x)).join(" ") + (r.e - r.s > 24 ? " …" : "");
+  c.innerHTML = `<h2><i class="sw k-${r.kind}"></i>${esc(NAMES[r.kind] || r.kind)}</h2>
+    <p class="where">${esc(b.label)} 0x${hx(r.s, 4)}–0x${hx(r.e - 1, 4)} · ${r.e - r.s} byte${r.e - r.s === 1 ? "" : "s"}${loc ? " · " + loc : ""}${pin ? " · pinned" : ""}</p>
+    <dl class="kv"><dt>Bytes</dt><dd>${bytes}</dd>${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>${extra}
+    <p class="why">${esc(why(r))}</p>
+    <p class="spec"><a href="${SPEC}FORMAT.md#${SECTION[r.kind] || ""}">FORMAT.md, ${esc((SECTION[r.kind] || "").replace(/-/g, " "))}</a> · <a href="${SPEC}EXAMPLES.md">EXAMPLES.md</a></p>`;
+}
+
+/* ---- Tree ---- */
+function drawTree() {
+  const host = $("tree"), sel = $("treesel");
+  if (!S || !S.layout.trees.length) { host.innerHTML = ""; sel.innerHTML = ""; return; }
+  const T = S.layout.trees;
+  sel.innerHTML = T.length > 1 ? T.map((_, i) => `<button class="chip tab" data-t="${i}" aria-selected="${i === treeIdx}">Tree ${i}</button>`).join("") : "";
+  const nodes = T[treeIdx].nodes, a = active(), ar = a ? S.regs[S.bufs[a.bi].map[a.o]] : null;
+  const hotKey = ar && ar.tree === treeIdx ? nodeKey(ar) : focusNode;
+  const blk = ar && ar.block != null && ar.tree === treeIdx ? S.layout.blocks[ar.block] : null;
+  const counts = blk ? new Map(blk.visits.map(v => [v[0], v])) : new Map();
+  // Lay out: leaves and flats take columns left to right; parents sit over their children.
+  let col = 0; const items = []; const CW = 34, LH = 52;
+  function place(ref, depth) {
+    if (ref[0] === "l") { const it = {ref, kind: "leaf", sym: +ref.slice(1), x: col++ * CW, depth}; items.push(it); return it; }
+    const n = nodes[+ref.slice(1)];
+    if (n.k === "single") { const it = {ref, kind: "leaf", sym: n.sym, x: col++ * CW, depth}; items.push(it); return it; }
+    if (n.k === "flat") { const w = Math.max(2, Math.min(n.syms.length, 8)); const it = {ref, kind: "flat", n, x: (col + (w - 1) / 2) * CW, w: w * CW - 6, depth}; col += w; items.push(it); return it; }
+    const l = place(n.l, depth + 1), r = place(n.r, depth + 1), it = {ref, kind: "internal", n, x: (l.x + r.x) / 2, depth, l, r}; items.push(it); return it;
+  }
+  place("n0", 0);
+  const maxD = Math.max(...items.map(i => i.depth)), Wd = col * CW + 40, Hd = (maxD + 1) * LH + 30;
+  const X = x => x + 20, Y = d => d * LH + 18;
+  let g = "";
+  for (const it of items) if (it.kind === "internal") for (const [c, bit] of [[it.l, 0], [it.r, 1]]) {
+    g += `<path class="edge" d="M${X(it.x)},${Y(it.depth) + 9} L${X(c.x)},${Y(c.depth) - 10}"/><text class="lbl" x="${(X(it.x) + X(c.x)) / 2 + (bit ? 4 : -10)}" y="${(Y(it.depth) + Y(c.depth)) / 2}">${bit}</text>`;
+  }
+  for (const it of items) {
+    const key = `${treeIdx}:${it.ref}`, hot = key === hotKey ? " hot" : "", x = X(it.x), y = Y(it.depth);
+    const cnt = it.ref[0] === "n" && counts.get(+it.ref.slice(1));
+    const ct = cnt ? `<text class="cnt" x="${x + (it.kind === "internal" ? 12 : 0)}" y="${y - 15}" text-anchor="${it.kind === "internal" ? "start" : "middle"}">n=${cnt[1]}</text>` : "";
+    if (it.kind === "internal") g += `<g class="nd${hot}" data-k="${key}"><title>internal ${it.ref}, depth ${it.depth}</title><circle cx="${x}" cy="${y}" r="9"/>${ct}</g>`;
+    else if (it.kind === "flat") g += `<g class="nd flat${hot}" data-k="${key}"><title>flat ${it.ref}, depth ${it.n.depth}: ${esc(it.n.syms.map(symShort).join(" "))}</title><rect x="${x - it.w / 2}" y="${y - 11}" width="${it.w}" height="22" rx="4"/><text x="${x}" y="${y + 4}" text-anchor="middle">flat d=${it.n.depth} · ${it.n.syms.length}</text>${ct}</g>`;
+    else { const lab = symShort(it.sym); g += `<g class="nd${hot}" data-k="${key}"><title>leaf ${esc(symLabel(it.sym))}</title><rect x="${x - 15}" y="${y - 11}" width="30" height="22" rx="4"/><text x="${x}" y="${y + 4}" text-anchor="middle">${esc(lab.length > 4 ? lab.slice(0, 4) : lab)}</text></g>`; }
+  }
+  host.innerHTML = `<svg width="${Wd}" height="${Hd}" role="img" aria-label="Decoded tree">${g}</svg>`;
+  $("treetitle").textContent = T.length > 1 ? `Tree ${treeIdx} of ${T.length}` : "Tree";
+  $("treenote").textContent = blk ? `n = values each node holds in block ${ar.block}. Click a node to mark its bytes.` : "Hover a block's bytes to see how many values each node holds. Click a node to mark its bytes.";
+}
+
+/* ---- Events ---- */
+function at(e) { const t = e.target.closest("[data-o]"); return t ? {bi: +t.dataset.b, o: +t.dataset.o} : null; }
+$("dump").addEventListener("scroll", () => render());
+$("dump").addEventListener("mousemove", e => { if (!S || pin) return; const a = at(e); if (!a || (hover && a.bi === hover.bi && a.o === hover.o)) return; const prevTree = treeIdx; hover = a; syncTree(); render(); card(a); if (treeIdx === prevTree) drawTree(); });
+$("dump").addEventListener("click", e => { const a = at(e); if (!a) return; pin = pin && pin.bi === a.bi && pin.o === a.o ? null : a; hover = a; syncTree(); render(); card(a); drawTree(); $("dump").focus({preventScroll: true}); });
+$("dump").addEventListener("keydown", e => {
+  if (!S || !pin) return; const step = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -16, ArrowDown: 16}[e.key]; if (!step) return;
+  e.preventDefault(); const len = S.bufs[pin.bi].bytes.length; pin = {bi: pin.bi, o: Math.max(0, Math.min(len - 1, pin.o + step))};
+  scrollTo(pin.bi, pin.o); syncTree(); render(); card(pin); drawTree();
+});
+function syncTree() { const a = active(); if (!a) return; const r = S.regs[S.bufs[a.bi].map[a.o]]; if (r && r.tree != null && r.tree !== treeIdx) { treeIdx = r.tree; drawTree(); } }
+$("treesel").addEventListener("click", e => { const t = e.target.closest("[data-t]"); if (t) { treeIdx = +t.dataset.t; drawTree(); } });
+$("tree").addEventListener("click", e => {
+  const g = e.target.closest("[data-k]"); if (!g) return;
+  focusNode = focusNode === g.dataset.k ? null : g.dataset.k; pin = null; hover = null;
+  const r = S.regs.find(r => nodeKey(r) === focusNode && r.node != null) || S.regs.find(r => nodeKey(r) === focusNode);
+  if (r) { scrollTo(r.bi, r.s); hover = {bi: r.bi, o: r.s}; card(hover); }
+  render(); drawTree();
+});
+document.querySelectorAll("[role=tab][data-p]").forEach(t => t.addEventListener("click", () => {
+  document.querySelectorAll("[role=tab][data-p]").forEach(x => x.setAttribute("aria-selected", x === t));
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("on", p.id === "p-" + t.dataset.p));
+}));
+const fail = e => { $("err").style.display = "block"; $("err").textContent = String(e.message || e); };
+const byteOpts = () => ({mode: +$("b-mode").value, bs: +$("b-bs").value || 32768, seg: +$("b-seg").value, flat: $("b-flat").checked});
+function showContainer(c) { load("bytes", [{name: "container", label: "Byte container", bytes: c}], inspectBytes(c)); }
+function runBytes(input) { try { showContainer(compress(input, byteOpts())); } catch (e) { fail(e); } }
+function showInts(m) {
+  const bufs = {tree: unhex(m.tree), block_headers: unhex(m.block_headers), tree_payload: unhex(m.tree_payload), raw_bits: unhex(m.raw_bits), block_shift: m.block_shift, last_block_len: m.last_block_len, features: m.features};
+  const L = inspectInts(bufs);
+  load("ints", [{name: "tree", label: "tree", bytes: bufs.tree}, {name: "block_headers", label: "block_headers", bytes: bufs.block_headers},
+    {name: "tree_payload", label: "tree_payload", bytes: bufs.tree_payload}, {name: "raw_bits", label: "raw_bits", bytes: bufs.raw_bits}], L);
+  $("summary").insertAdjacentHTML("beforeend", `<span>block_shift <b>${m.block_shift}</b> · last_block_len <b>${m.last_block_len}</b> · features <b>${m.features}</b></span>`);
+  $("x-tree").value = m.tree; $("x-hdr").value = m.block_headers; $("x-pay").value = m.tree_payload; $("x-raw").value = m.raw_bits;
+  $("x-shift").value = m.block_shift; $("x-last").value = m.last_block_len; $("x-feat").value = m.features;
+}
+function runInts(text, mode, shift) { try { showInts(encodeInts(text, mode, shift)); } catch (e) { fail(e); } }
+$("go-bytes").addEventListener("click", () => runBytes(new TextEncoder().encode($("t-bytes").value)));
+$("go-ints").addEventListener("click", () => runInts($("t-ints").value, +$("i-mode").value, +$("i-shift").value));
+$("go-bufs").addEventListener("click", () => { try { showInts({tree: $("x-tree").value, block_headers: $("x-hdr").value, tree_payload: $("x-pay").value, raw_bits: $("x-raw").value, block_shift: +$("x-shift").value, last_block_len: +$("x-last").value, features: +$("x-feat").value}); } catch (e) { fail(e); } });
+async function openFile(f) {
+  const b = new Uint8Array(await f.arrayBuffer());
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x56 && b[2] === 0x43 && b[3] === 0x4f) showContainer(b); else runBytes(b);
+}
+$("f-in").addEventListener("change", e => e.target.files[0] && openFile(e.target.files[0]));
+const drop = $("drop");
+drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); e.dataTransfer.files[0] && openFile(e.dataTransfer.files[0]); });
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => { if (!drop.contains(e.target)) { e.preventDefault(); e.dataTransfer.files[0] && openFile(e.dataTransfer.files[0]); } });
+
+/* ---- Examples ---- */
+const rep = (n, f) => Uint8Array.from({length: n}, (_, i) => f(i));
+const enc = s => new TextEncoder().encode(s);
+function setBytes(text, o) { $("b-mode").value = o.mode; $("b-bs").value = o.bs; $("b-seg").value = o.seg ?? 4; $("b-flat").checked = o.flat !== false; if (text != null) $("t-bytes").value = text; }
+const PRESETS = [
+  ["abac", () => { setBytes("abac", {mode: 0, bs: 32768}); runBytes(enc("abac")); }],
+  ["All zero and all one", () => { setBytes("abacbcbcaaaa", {mode: 0, bs: 4}); runBytes(enc("abacbcbcaaaa")); }],
+  ["left_len", () => { setBytes("abcd", {mode: 0, bs: 32768, flat: false}); runBytes(enc("abcd")); }],
+  ["Flat subtree", () => { setBytes("abcd", {mode: 0, bs: 32768}); runBytes(enc("abcd")); }],
+  ["Sparse ones", () => { const s = "a".repeat(64) + "b" + "a".repeat(63); setBytes(s, {mode: 1, bs: 32768}); runBytes(enc(s)); }],
+  ["rANS", () => { const b = rep(2048, i => i % 20 === 7 ? 98 : 97); setBytes(new TextDecoder().decode(b), {mode: 1, bs: 32768}); runBytes(b); }],
+  ["Segment trees", () => {
+    const words = "the quick brown fox jumps over a lazy dog while packing my box with five dozen liquor jugs ";
+    const b = rep(1 << 19, i => i < 1 << 18 ? words.charCodeAt((i * 7 + (i >> 9)) % words.length) : (i * 2654435761 >>> 24) & 0x3f);
+    setBytes(null, {mode: 1, bs: 32768, seg: 4}); $("t-bytes").value = "(512 KiB: 256 KiB of text, then 256 KiB of 64 near-uniform byte values)"; runBytes(b); }],
+  ["Integers, one block", () => { $("t-ints").value = "3, 100, 3, 1000"; $("i-mode").value = 0; $("i-shift").value = 12; runInts("3, 100, 3, 1000", 0, 12); }],
+  ["Integers, several blocks", () => { const v = Array.from({length: 2500}, (_, i) => i % 100 === 99 ? 1000 + i : 7).join(", "); $("t-ints").value = v; $("i-mode").value = 1; $("i-shift").value = 10; runInts(v, 1, 10); }],
+];
+$("presets").innerHTML = PRESETS.map((p, i) => `<button class="chip" data-i="${i}">${esc(p[0])}</button>`).join(" ");
+$("presets").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) PRESETS[+b.dataset.i][1](); });
+$("legend").innerHTML = Object.entries(NAMES).filter(([k]) => !["version", "features", "block_size", "len", "tree_len", "flat_symbols", "extra_tree_len", "block_tree", "sparse_pad", "sparse_count", "rans_pad", "rans_coded_len", "rans_words"].includes(k))
+  .map(([k, n]) => `<span><i class="k-${k}"></i>${esc(k === "magic" ? "Container header" : k === "extra_trees" ? "Segment-tree section" : k === "sparse_positions" ? "Sparse bitmap" : k === "rans_states" ? "rANS bitmap" : k === "symbol" ? "Leaf and flat symbols" : n)}</span>`).join("") + `<span><i class="gap" style="background:repeating-linear-gradient(135deg,transparent 0 3px,var(--line) 3px 5px)"></i>Not reached</span>`;
+new ResizeObserver(() => render()).observe($("dump"));
+
+(async () => {
+  try {
+    const bin = Uint8Array.from(atob(WASM), c => c.charCodeAt(0));
+    W = (await WebAssembly.instantiate(bin, {})).instance.exports;
+    PRESETS[0][1]();
+  } catch (e) { $("summary").innerHTML = ""; fail("Could not start the WebAssembly decoder: " + (e.message || e)); }
+})();
+}
+</script>
+</body>
+</html>
