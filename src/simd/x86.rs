@@ -3,22 +3,14 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! `x86_64` runtime-dispatched AVX2 + POPCNT SIMD kernels and CPUID feature detection.
-
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss
-)]
+//! `x86_64` runtime-dispatched AVX2 + POPCNT SIMD decode and encode kernels for `pivco`.
 
 use core::arch::x86_64::__m128i;
 use core::arch::x86_64::__m256i;
 use core::arch::x86_64::_mm_add_epi8;
-use core::arch::x86_64::_mm_add_epi64;
 use core::arch::x86_64::_mm_and_si128;
 use core::arch::x86_64::_mm_andnot_si128;
 use core::arch::x86_64::_mm_cmpeq_epi8;
-use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_load_si128;
 use core::arch::x86_64::_mm_loadl_epi64;
 use core::arch::x86_64::_mm_loadu_si128;
@@ -53,6 +45,7 @@ use core::arch::x86_64::_mm256_broadcastsi128_si256;
 use core::arch::x86_64::_mm256_castsi128_si256;
 use core::arch::x86_64::_mm256_castsi256_si128;
 use core::arch::x86_64::_mm256_cmpeq_epi8;
+use core::arch::x86_64::_mm256_extract_epi64;
 use core::arch::x86_64::_mm256_extracti128_si256;
 use core::arch::x86_64::_mm256_inserti128_si256;
 use core::arch::x86_64::_mm256_loadu_si256;
@@ -166,47 +159,46 @@ pub(crate) fn features() -> X86Features {
     }
 }
 
-/// 64B/iter AVX2 `VPSHUFB` + `VPSADBW` popcount with `POPCNT` tail.
+/// 64B/iter AVX2 `VPSHUFB` + `VPSADBW` popcount with `_popcnt64` 8B remainder chunks.
 #[target_feature(enable = "avx2,popcnt")]
 pub(super) unsafe fn popcount_bits_avx2(bm: &[u8], k: usize) -> usize {
     let full_bytes = k >> 3;
     let partial_bits = k & 7;
     let bm_ptr = bm.as_ptr();
-    let lut = _mm256_setr_epi8(
+    let low_mask = _mm256_set1_epi8(0x0F);
+    let lookup = _mm256_setr_epi8(
         0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3,
         3, 4,
     );
-    let low_mask = _mm256_set1_epi8(0x0F);
     let zero = _mm256_setzero_si256();
-    let mut acc = zero;
+    let mut total = _mm256_setzero_si256();
     let mut pos = 0usize;
 
     while pos + 64 <= full_bytes {
-        let batches = ((full_bytes - pos) >> 6).min(15);
-        let mut local = zero;
-        for _ in 0..batches {
-            let v0 = unsafe { _mm256_loadu_si256(bm_ptr.add(pos).cast()) };
-            let v1 = unsafe { _mm256_loadu_si256(bm_ptr.add(pos + 32).cast()) };
-            let c0 = _mm256_add_epi8(
-                _mm256_shuffle_epi8(lut, _mm256_and_si256(v0, low_mask)),
-                _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16::<4>(v0), low_mask)),
-            );
-            let c1 = _mm256_add_epi8(
-                _mm256_shuffle_epi8(lut, _mm256_and_si256(v1, low_mask)),
-                _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16::<4>(v1), low_mask)),
-            );
-            local = _mm256_add_epi8(local, _mm256_add_epi8(c0, c1));
-            pos += 64;
-        }
-        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(local, zero));
+        let v0 = unsafe { _mm256_loadu_si256(bm_ptr.add(pos).cast()) };
+        let v1 = unsafe { _mm256_loadu_si256(bm_ptr.add(pos + 32).cast()) };
+        let c0 = _mm256_add_epi8(
+            _mm256_shuffle_epi8(lookup, _mm256_and_si256(v0, low_mask)),
+            _mm256_shuffle_epi8(
+                lookup,
+                _mm256_and_si256(_mm256_srli_epi16::<4>(v0), low_mask),
+            ),
+        );
+        let c1 = _mm256_add_epi8(
+            _mm256_shuffle_epi8(lookup, _mm256_and_si256(v1, low_mask)),
+            _mm256_shuffle_epi8(
+                lookup,
+                _mm256_and_si256(_mm256_srli_epi16::<4>(v1), low_mask),
+            ),
+        );
+        total = _mm256_add_epi64(total, _mm256_sad_epu8(_mm256_add_epi8(c0, c1), zero));
+        pos += 64;
     }
 
-    let sum128 = _mm_add_epi64(
-        _mm256_castsi256_si128(acc),
-        _mm256_extracti128_si256::<1>(acc),
-    );
-    let mut sum = (_mm_cvtsi128_si64(sum128) as usize)
-        + (_mm_cvtsi128_si64(_mm_srli_si128::<8>(sum128)) as usize);
+    let mut sum = (_mm256_extract_epi64::<0>(total)
+        + _mm256_extract_epi64::<1>(total)
+        + _mm256_extract_epi64::<2>(total)
+        + _mm256_extract_epi64::<3>(total)) as usize;
 
     while pos + 8 <= full_bytes {
         let word = unsafe { bm_ptr.add(pos).cast::<u64>().read_unaligned() };
@@ -674,6 +666,20 @@ pub(super) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
 }
 
 #[target_feature(enable = "avx2")]
+pub(super) unsafe fn partition_ranks_avx2(
+    ranks: &[u8],
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    left_out: &mut [u8],
+    right_out: &mut [u8],
+) -> usize {
+    // SAFETY: Caller upholds the `avx2` target feature and output buffer bounds.
+    unsafe {
+        partition_ranks_sides_avx2::<true, true>(ranks, pivot_rank, bm_out, left_out, right_out)
+    }
+}
+
+#[target_feature(enable = "avx2")]
 pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
     ranks: &[u8],
     pivot_rank: u8,
@@ -684,6 +690,8 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
     let len = ranks.len();
     let vpivot = _mm_set1_epi8(pivot_rank as i8);
     let r_ptr = ranks.as_ptr();
+    let l_dst = left_out.as_mut_ptr();
+    let r_dst = right_out.as_mut_ptr();
     let mut lc = 0usize;
     let mut rc = 0usize;
     let mut idx = 0usize;
@@ -698,50 +706,34 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
         bm_out[idx >> 3] = m0 as u8;
         bm_out[(idx >> 3) + 1] = m1 as u8;
 
-        let pop0 = usize::from(POPCNT8[m0]);
         if KEEP_LEFT {
             let l_shuf0 = unsafe { _mm_loadl_epi64(COMPRESS_LEFT_TAB.0[m0].as_ptr().cast()) };
-            unsafe {
-                _mm_storel_epi64(
-                    left_out.as_mut_ptr().add(lc).cast(),
-                    _mm_shuffle_epi8(vec, l_shuf0),
-                );
-            }
-            lc += 8 - pop0;
+            unsafe { _mm_storel_epi64(l_dst.add(lc).cast(), _mm_shuffle_epi8(vec, l_shuf0)) };
         }
         if KEEP_RIGHT {
             let r_shuf0 = unsafe { _mm_loadl_epi64(COMPRESS_RIGHT_TAB.0[m0].as_ptr().cast()) };
-            unsafe {
-                _mm_storel_epi64(
-                    right_out.as_mut_ptr().add(rc).cast(),
-                    _mm_shuffle_epi8(vec, r_shuf0),
-                );
-            }
+            unsafe { _mm_storel_epi64(r_dst.add(rc).cast(), _mm_shuffle_epi8(vec, r_shuf0)) };
+        }
+        let pop0 = usize::from(POPCNT8[m0]);
+        if KEEP_LEFT {
+            lc += 8 - pop0;
         }
         rc += pop0;
 
-        let pop1 = usize::from(POPCNT8[m1]);
         if KEEP_LEFT || KEEP_RIGHT {
             let vhi = _mm_srli_si128::<8>(vec);
             if KEEP_LEFT {
                 let l_shuf1 = unsafe { _mm_loadl_epi64(COMPRESS_LEFT_TAB.0[m1].as_ptr().cast()) };
-                unsafe {
-                    _mm_storel_epi64(
-                        left_out.as_mut_ptr().add(lc).cast(),
-                        _mm_shuffle_epi8(vhi, l_shuf1),
-                    );
-                }
-                lc += 8 - pop1;
+                unsafe { _mm_storel_epi64(l_dst.add(lc).cast(), _mm_shuffle_epi8(vhi, l_shuf1)) };
             }
             if KEEP_RIGHT {
                 let r_shuf1 = unsafe { _mm_loadl_epi64(COMPRESS_RIGHT_TAB.0[m1].as_ptr().cast()) };
-                unsafe {
-                    _mm_storel_epi64(
-                        right_out.as_mut_ptr().add(rc).cast(),
-                        _mm_shuffle_epi8(vhi, r_shuf1),
-                    );
-                }
+                unsafe { _mm_storel_epi64(r_dst.add(rc).cast(), _mm_shuffle_epi8(vhi, r_shuf1)) };
             }
+        }
+        let pop1 = usize::from(POPCNT8[m1]);
+        if KEEP_LEFT {
+            lc += 8 - pop1;
         }
         rc += pop1;
 

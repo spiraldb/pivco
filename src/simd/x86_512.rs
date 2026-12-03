@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! `x86_64` AVX-512 wavelet-tree kernels (`F`, `BW`, `VL`, `VBMI`, `VBMI2`, plus `BMI2` and
+//! `x86_64` AVX-512 decode and encode kernels (`F`, `BW`, `VL`, `VBMI`, `VBMI2`, plus `BMI2` and
 //! `POPCNT`).
 //!
 //! Merges move 64 symbols per step with `VPEXPANDB`, reading each bitmap word straight from
-//! memory. Flat subtrees unpack 64 codes per step with `VPMULTISHIFTQB`, rank partitions compress
-//! 64 ranks per step with `VPCOMPRESSB`, and histograms accumulate bit-plane counters with `GFNI`
-//! and `AVX512_BITALG`.
+//! memory. Flat subtrees unpack 64 codes per step with `VPMULTISHIFTQB`.
 
 use core::arch::x86_64::__m512i;
 use core::arch::x86_64::_bzhi_u64;
@@ -57,7 +55,7 @@ use core::mem::MaybeUninit;
 /// Mask of the low `n` bits (`n <= 64`).
 #[inline]
 #[target_feature(enable = "bmi2")]
-fn low_mask(n: usize) -> u64 {
+pub(crate) fn low_mask(n: usize) -> u64 {
     _bzhi_u64(u64::MAX, n as u32)
 }
 
@@ -246,7 +244,7 @@ pub(super) unsafe fn merge_vec_vec_avx512(
 /// None beyond the target features: the load never touches bytes outside `raw`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,bmi2")]
-unsafe fn raw_window(raw: &[u8], start_byte: usize) -> __m512i {
+pub(crate) unsafe fn raw_window(raw: &[u8], start_byte: usize) -> __m512i {
     if start_byte + 64 <= raw.len() {
         // SAFETY: `start_byte + 64 <= raw.len()`.
         unsafe { _mm512_loadu_si512(raw.as_ptr().add(start_byte).cast()) }
