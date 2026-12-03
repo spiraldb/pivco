@@ -27,6 +27,7 @@ use crate::format::FormatFeatures;
 use crate::pow2_bin::MAX_SYMS;
 use crate::pow2_bin::encode_pow2_bin;
 use crate::pow2_bin::pow2_sym_and_ebits;
+use crate::simd::PARTITION_SLACK;
 use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_by_pivot;
 use crate::tree::ChildSpec;
@@ -360,8 +361,8 @@ struct EncodeScratch {
 impl EncodeScratch {
     fn new(block_values: usize) -> Self {
         Self {
-            ranks_root: vec![0u8; block_values + 16],
-            part_arena: vec![0u8; 2 * MAX_STACK_DEPTH * (block_values + 16)],
+            ranks_root: vec![0u8; block_values + PARTITION_SLACK],
+            part_arena: vec![0u8; 2 * MAX_STACK_DEPTH * (block_values + PARTITION_SLACK)],
             bm_scratch: [0u8; MAX_BM_BYTES],
             rans_words: Vec::with_capacity(block_values / 16),
             tree_bytes: Vec::with_capacity(block_values),
@@ -414,6 +415,7 @@ impl EncodeScratch {
             &mut self.rans_words,
             &mut self.part_arena,
             &mut self.tree_bytes,
+            0,
         )?;
 
         let tree_byte_offset = u32::try_from(tree_payload_buf.len())
@@ -538,6 +540,7 @@ pub(crate) fn encode_subtree(
     rans_words: &mut Vec<u16>,
     arena: &mut [u8],
     dst: &mut Vec<u8>,
+    origin: usize,
 ) -> Result<()> {
     let n = ranks.len();
     if n == 0 {
@@ -558,7 +561,7 @@ pub(crate) fn encode_subtree(
             left_child,
             right_child,
         } => {
-            let stride = n + 16;
+            let stride = n + PARTITION_SLACK;
             let (left_buf, rest1) = arena.split_at_mut(stride);
             let (right_buf, rest2) = rest1.split_at_mut(stride);
             let k_right = partition_ranks_by_pivot(
@@ -577,6 +580,7 @@ pub(crate) fn encode_subtree(
                 pha_enabled,
                 rans_words,
                 dst,
+                origin,
             );
 
             if let ChildSpec::Node(l_idx) = left_child {
@@ -593,6 +597,7 @@ pub(crate) fn encode_subtree(
                         rans_words,
                         rest2,
                         dst,
+                        origin,
                     )?;
                 }
                 let left_bytes = dst.len() - left_start;
@@ -613,6 +618,7 @@ pub(crate) fn encode_subtree(
                     rans_words,
                     rest2,
                     dst,
+                    origin,
                 )?;
             }
             Ok(())

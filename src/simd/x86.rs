@@ -114,6 +114,8 @@ pub(super) struct X86Features {
     pub(super) avx512: bool,
     /// `avx512` plus `AVX512_VPOPCNTDQ`.
     pub(super) avx512_vpopcnt: bool,
+    /// `avx512` plus `GFNI` and `AVX512_BITALG`, for the positional histogram.
+    pub(super) avx512_hist: bool,
 }
 
 #[cfg(feature = "std")]
@@ -135,6 +137,15 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
         && std::arch::is_x86_feature_detected!("avx512vpopcntdq")
         && std::arch::is_x86_feature_detected!("bmi2")
         && std::arch::is_x86_feature_detected!("popcnt"),
+    avx512_hist: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("gfni")
+        && std::arch::is_x86_feature_detected!("avx512bitalg")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
 });
 
 #[cfg(all(test, feature = "std"))]
@@ -152,6 +163,7 @@ pub(super) fn features() -> X86Features {
             return X86Features {
                 avx512: false,
                 avx512_vpopcnt: false,
+                avx512_hist: false,
                 ..*X86_FEATURES
             };
         }
@@ -178,6 +190,17 @@ pub(super) fn features() -> X86Features {
                 target_feature = "avx512vbmi",
                 target_feature = "avx512vbmi2",
                 target_feature = "avx512vpopcntdq",
+                target_feature = "bmi2",
+                target_feature = "popcnt"
+            )),
+            avx512_hist: cfg!(all(
+                target_feature = "avx512f",
+                target_feature = "avx512bw",
+                target_feature = "avx512vl",
+                target_feature = "avx512vbmi",
+                target_feature = "avx512vbmi2",
+                target_feature = "gfni",
+                target_feature = "avx512bitalg",
                 target_feature = "bmi2",
                 target_feature = "popcnt"
             )),

@@ -50,6 +50,7 @@ pub use bytes::DEFAULT_BYTE_BLOCK_SIZE;
 pub use bytes::EncodedBytes;
 pub use bytes::MAX_BYTE_BLOCK_SIZE;
 pub use bytes::compress_bytes;
+pub use bytes::compress_bytes_into;
 pub use bytes::decode_symbol_at;
 pub use bytes::decompress_bytes;
 pub use bytes::decompress_bytes_into;

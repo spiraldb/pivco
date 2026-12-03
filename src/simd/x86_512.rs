@@ -22,6 +22,7 @@ use core::arch::x86_64::_mm_cvtsi64_si128;
 use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_extract_epi32;
 use core::arch::x86_64::_mm_extract_epi64;
+use core::arch::x86_64::_mm_loadu_si64;
 use core::arch::x86_64::_mm_loadu_si128;
 use core::arch::x86_64::_mm_mask_storeu_epi8;
 use core::arch::x86_64::_mm_maskz_loadu_epi8;
@@ -30,6 +31,7 @@ use core::arch::x86_64::_mm_storeu_si128;
 use core::arch::x86_64::_mm_xor_si128;
 use core::arch::x86_64::_mm256_maskz_loadu_epi16;
 use core::arch::x86_64::_mm512_add_epi8;
+use core::arch::x86_64::_mm512_add_epi16;
 use core::arch::x86_64::_mm512_add_epi32;
 use core::arch::x86_64::_mm512_add_epi64;
 use core::arch::x86_64::_mm512_alignr_epi32;
@@ -37,6 +39,8 @@ use core::arch::x86_64::_mm512_alignr_epi64;
 use core::arch::x86_64::_mm512_and_si512;
 use core::arch::x86_64::_mm512_bslli_epi128;
 use core::arch::x86_64::_mm512_castsi512_si256;
+use core::arch::x86_64::_mm512_cmpeq_epi8_mask;
+use core::arch::x86_64::_mm512_cmpge_epu8_mask;
 use core::arch::x86_64::_mm512_cmpgt_epu32_mask;
 use core::arch::x86_64::_mm512_cmpgt_epu64_mask;
 use core::arch::x86_64::_mm512_cmplt_epu32_mask;
@@ -48,6 +52,7 @@ use core::arch::x86_64::_mm512_cvtepu16_epi32;
 use core::arch::x86_64::_mm512_cvtepu32_epi64;
 use core::arch::x86_64::_mm512_extracti32x4_epi32;
 use core::arch::x86_64::_mm512_extracti64x4_epi64;
+use core::arch::x86_64::_mm512_gf2p8affine_epi64_epi8;
 use core::arch::x86_64::_mm512_i32gather_epi32;
 use core::arch::x86_64::_mm512_loadu_si512;
 use core::arch::x86_64::_mm512_mask_blend_epi8;
@@ -56,31 +61,39 @@ use core::arch::x86_64::_mm512_mask_blend_epi64;
 use core::arch::x86_64::_mm512_mask_expand_epi8;
 use core::arch::x86_64::_mm512_mask_or_epi32;
 use core::arch::x86_64::_mm512_mask_storeu_epi8;
+use core::arch::x86_64::_mm512_maskz_compress_epi8;
 use core::arch::x86_64::_mm512_maskz_expand_epi8;
 use core::arch::x86_64::_mm512_maskz_expand_epi32;
 use core::arch::x86_64::_mm512_maskz_loadu_epi8;
 use core::arch::x86_64::_mm512_maskz_permutexvar_epi8;
 use core::arch::x86_64::_mm512_maskz_srli_epi32;
 use core::arch::x86_64::_mm512_maskz_srli_epi64;
+use core::arch::x86_64::_mm512_movepi8_mask;
 use core::arch::x86_64::_mm512_mullo_epi32;
 use core::arch::x86_64::_mm512_multishift_epi64_epi8;
 use core::arch::x86_64::_mm512_or_si512;
+use core::arch::x86_64::_mm512_permutex2var_epi8;
 use core::arch::x86_64::_mm512_permutexvar_epi8;
+use core::arch::x86_64::_mm512_popcnt_epi8;
 use core::arch::x86_64::_mm512_popcnt_epi64;
 use core::arch::x86_64::_mm512_reduce_add_epi64;
 use core::arch::x86_64::_mm512_sad_epu8;
 use core::arch::x86_64::_mm512_set_epi32;
 use core::arch::x86_64::_mm512_set_epi64;
 use core::arch::x86_64::_mm512_set1_epi8;
+use core::arch::x86_64::_mm512_set1_epi16;
 use core::arch::x86_64::_mm512_set1_epi32;
 use core::arch::x86_64::_mm512_set1_epi64;
 use core::arch::x86_64::_mm512_set4_epi32;
 use core::arch::x86_64::_mm512_setzero_si512;
 use core::arch::x86_64::_mm512_shldv_epi32;
 use core::arch::x86_64::_mm512_shuffle_epi8;
+use core::arch::x86_64::_mm512_slli_epi16;
 use core::arch::x86_64::_mm512_slli_epi32;
+use core::arch::x86_64::_mm512_slli_epi64;
 use core::arch::x86_64::_mm512_sllv_epi32;
 use core::arch::x86_64::_mm512_sllv_epi64;
+use core::arch::x86_64::_mm512_srli_epi16;
 use core::arch::x86_64::_mm512_srli_epi32;
 use core::arch::x86_64::_mm512_srli_epi64;
 use core::arch::x86_64::_mm512_srlv_epi32;
@@ -89,6 +102,7 @@ use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_sub_epi64;
+use core::arch::x86_64::_mm512_ternarylogic_epi32;
 use core::mem::MaybeUninit;
 
 /// Mask of the low `n` bits (`n <= 64`).
@@ -814,4 +828,293 @@ pub(super) unsafe fn popcount_bits_avx512(bm: &[u8], k: usize) -> usize {
         total += (bm[full_bytes] & ((1u8 << partial) - 1)).count_ones() as usize;
     }
     total
+}
+
+/// AVX-512 encoder partition: 64 ranks per step, compressing each side with `VPCOMPRESSB` into
+/// a register and storing whole vectors. Returns `k_right`.
+///
+/// # Safety
+/// The CPU must support the AVX-512 set this module targets, `bm_out` must hold
+/// `ranks.len().div_ceil(8)` bytes, and `left_out` and `right_out` must each hold
+/// `ranks.len() + 64` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
+pub(super) unsafe fn partition_ranks_avx512(
+    ranks: &[u8],
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    left_out: &mut [u8],
+    right_out: &mut [u8],
+) -> usize {
+    let len = ranks.len();
+    debug_assert!(bm_out.len() >= len.div_ceil(8));
+    debug_assert!(left_out.len() >= len + 64 && right_out.len() >= len + 64);
+    let vpivot = _mm512_set1_epi8(pivot_rank as i8);
+    let src = ranks.as_ptr();
+    let l_dst = left_out.as_mut_ptr();
+    let r_dst = right_out.as_mut_ptr();
+    let bm = bm_out.as_mut_ptr();
+    let mut lc = 0usize;
+    let mut rc = 0usize;
+    let mut idx = 0usize;
+    while idx + 64 <= len {
+        // SAFETY: `idx + 64 <= len` bounds the load and the 8-byte bitmap store; both outputs
+        // have 64 bytes of slack past their counts.
+        unsafe {
+            let v = _mm512_loadu_si512(src.add(idx).cast());
+            let m = _mm512_cmpge_epu8_mask(v, vpivot);
+            core::ptr::write_unaligned(bm.add(idx >> 3).cast::<u64>(), m.to_le());
+            _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_maskz_compress_epi8(m, v));
+            _mm512_storeu_si512(l_dst.add(lc).cast(), _mm512_maskz_compress_epi8(!m, v));
+            let k = m.count_ones() as usize;
+            rc += k;
+            lc += 64 - k;
+        }
+        idx += 64;
+    }
+    if idx < len {
+        let rem = len - idx;
+        let live = _bzhi_u64(!0, rem as u32);
+        // SAFETY: the masked load reads only `rem` bytes; the bitmap write covers the
+        // `rem.div_ceil(8)` bytes left; both outputs keep 64 bytes of slack.
+        unsafe {
+            let v = _mm512_maskz_loadu_epi8(live, src.add(idx).cast());
+            let m = _mm512_cmpge_epu8_mask(v, vpivot) & live;
+            let bytes = m.to_le_bytes();
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), bm.add(idx >> 3), rem.div_ceil(8));
+            _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_maskz_compress_epi8(m, v));
+            _mm512_storeu_si512(
+                l_dst.add(lc).cast(),
+                _mm512_maskz_compress_epi8(!m & live, v),
+            );
+            let k = m.count_ones() as usize;
+            rc += k;
+            lc += rem - k;
+        }
+    }
+    debug_assert_eq!(lc + rc, len);
+    rc
+}
+
+/// Maps 64 bytes per step through a 256-entry table with two `VPERMI2B` lookups and a blend on
+/// each byte's top bit. Returns `true` if any output byte is `0xFF`.
+///
+/// # Safety
+/// The CPU must support the AVX-512 set this module targets, and `dst` must hold `src.len()`
+/// bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn map_bytes_lut_avx512(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+    let len = src.len();
+    debug_assert!(dst.len() >= len);
+    // SAFETY: `lut` is 256 bytes, read as four 64-byte vectors.
+    let (t0, t1, t2, t3) = unsafe {
+        let p = lut.as_ptr();
+        (
+            _mm512_loadu_si512(p.cast()),
+            _mm512_loadu_si512(p.add(64).cast()),
+            _mm512_loadu_si512(p.add(128).cast()),
+            _mm512_loadu_si512(p.add(192).cast()),
+        )
+    };
+    let ff = _mm512_set1_epi8(-1);
+    let mut hit = 0u64;
+    let mut idx = 0usize;
+    while idx < len {
+        let rem = len - idx;
+        let live = if rem >= 64 {
+            !0u64
+        } else {
+            _bzhi_u64(!0, rem as u32)
+        };
+        // SAFETY: the masked load and store touch only the `live` bytes in bounds.
+        unsafe {
+            let v = _mm512_maskz_loadu_epi8(live, src.as_ptr().add(idx).cast());
+            let lo = _mm512_permutex2var_epi8(t0, v, t1);
+            let hi = _mm512_permutex2var_epi8(t2, v, t3);
+            let r = _mm512_mask_blend_epi8(_mm512_movepi8_mask(v), lo, hi);
+            hit |= _mm512_cmpeq_epi8_mask(r, ff) & live;
+            _mm512_mask_storeu_epi8(dst.as_mut_ptr().add(idx).cast(), live, r);
+        }
+        idx += 64;
+    }
+    hit != 0
+}
+
+/// Full adder over 512 one-bit counters: returns `(carry, sum)` of `x + y + z`.
+#[inline]
+#[target_feature(enable = "avx512f")]
+fn full_add(x: __m512i, y: __m512i, z: __m512i) -> (__m512i, __m512i) {
+    let sum = _mm512_ternarylogic_epi32::<0x96>(z, y, x);
+    let carry = _mm512_ternarylogic_epi32::<0x8E>(sum, y, x);
+    (carry, sum)
+}
+
+/// Bit-plane transpose order for [`hist_consume_bin`].
+static HIST_TP: [u8; 64] = {
+    let mut t = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        t[i] = ((i % 8) * 8 + i / 8) as u8;
+        i += 1;
+    }
+    t
+};
+
+/// Counts `n` six-bit morsels in `data` into 64 `u16` counters at `hist16`.
+///
+/// `data` must hold `n` rounded up to 64 bytes; this pads the tail with `0xFF`, which shifts to
+/// zero and so counts nothing.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,gfni,avx512bitalg")]
+unsafe fn hist_consume_bin(data: &mut [u8], n: usize, hist16: &mut [u16]) {
+    let tail = n & 63;
+    let mut blocks = n.div_ceil(64);
+    if tail != 0 {
+        data[n..(n - tail) + 64].fill(0xFF);
+    }
+    let one = _mm512_set1_epi64(1);
+    let tp = unsafe { _mm512_loadu_si512(HIST_TP.as_ptr().cast()) };
+    let bitrev = _mm512_set1_epi64(0x8040_2010_0804_0201_u64 as i64);
+    let mut h0 = _mm512_setzero_si512();
+    let mut h1 = _mm512_setzero_si512();
+    let mut w0 = _mm512_setzero_si512();
+    let mut w1 = _mm512_setzero_si512();
+    let mut w2 = _mm512_setzero_si512();
+    let mut p = data.as_ptr();
+    // SAFETY: `blocks * 64` bytes of `data` are readable.
+    unsafe {
+        while blocks > 0 {
+            let m = blocks.min(31);
+            blocks -= m;
+            let mut w = _mm512_setzero_si512();
+            for _ in 0..m {
+                let ld = |o: usize| {
+                    _mm512_sllv_epi64(one, _mm512_cvtepu8_epi64(_mm_loadu_si64(p.add(o))))
+                };
+                let (x0, x1, x2, x3) = (ld(0), ld(8), ld(16), ld(24));
+                let (x4, x5, x6, x7) = (ld(32), ld(40), ld(48), ld(56));
+                p = p.add(64);
+                let (x1, x2) = full_add(x0, x1, x2);
+                let (x4, x5) = full_add(x3, x4, x5);
+                let (x7, nw0) = full_add(x6, x7, w0);
+                let (x5, nw0) = full_add(x2, x5, nw0);
+                w0 = nw0;
+                let (x4, x7) = full_add(x1, x4, x7);
+                let (x5, nw1) = full_add(x7, x5, w1);
+                w1 = nw1;
+                let (w3, nw2) = full_add(x5, x4, w2);
+                w2 = nw2;
+                let w3 = _mm512_permutexvar_epi8(tp, w3);
+                let w3 = _mm512_gf2p8affine_epi64_epi8::<0>(bitrev, w3);
+                w = _mm512_add_epi8(w, _mm512_popcnt_epi8(w3));
+            }
+            h0 = _mm512_add_epi16(h0, _mm512_and_si512(w, _mm512_set1_epi16(0xFF)));
+            h1 = _mm512_add_epi16(h1, _mm512_srli_epi16::<8>(w));
+        }
+        let fold = |v: __m512i| {
+            _mm512_popcnt_epi8(_mm512_gf2p8affine_epi64_epi8::<0>(
+                bitrev,
+                _mm512_permutexvar_epi8(tp, v),
+            ))
+        };
+        let (w0, w1, w2) = (fold(w0), fold(w1), fold(w2));
+        let w = _mm512_add_epi8(
+            _mm512_add_epi8(w0, _mm512_add_epi8(w1, w1)),
+            _mm512_slli_epi64::<2>(w2),
+        );
+        let h0 = _mm512_add_epi16(
+            _mm512_slli_epi16::<3>(h0),
+            _mm512_and_si512(w, _mm512_set1_epi16(0xFF)),
+        );
+        let h1 = _mm512_add_epi16(_mm512_slli_epi16::<3>(h1), _mm512_srli_epi16::<8>(w));
+        let hp = hist16.as_mut_ptr();
+        _mm512_storeu_si512(
+            hp.cast(),
+            _mm512_add_epi16(h0, _mm512_loadu_si512(hp.cast())),
+        );
+        _mm512_storeu_si512(
+            hp.add(32).cast(),
+            _mm512_add_epi16(h1, _mm512_loadu_si512(hp.add(32).cast())),
+        );
+    }
+}
+
+/// Bytes per top-two-bit bin buffer in [`histogram_avx512`].
+const HIST_BIN_BYTES: usize = 16 * 1024;
+
+/// Scratch bytes [`histogram_avx512`] needs: four bin buffers.
+pub(super) const HIST_SCRATCH_BYTES: usize = 4 * HIST_BIN_BYTES;
+
+/// Positional (bit-plane) byte histogram, adding into `counts`.
+///
+/// Port of Harold Aptroot's AVX-512 histogram (MIT License, Copyright (c) 2026 Harold Aptroot,
+/// <https://gitlab.com/-/snippets/3745720>), as used by `pivco-huffman`'s
+/// `histogram_chunk_avx512`. Bytes are split by their top two bits into four buffers with
+/// `VPCOMPRESSB`, the low six bits become one-hot 64-bit lanes, and full-adder trees of
+/// `VPTERNLOGD` count them 512 at a time.
+///
+/// # Safety
+/// The CPU must support the AVX-512 set this module targets plus `GFNI` and `AVX512_BITALG`.
+#[target_feature(
+    enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,gfni,avx512bitalg,popcnt"
+)]
+pub(super) unsafe fn histogram_avx512(bytes: &[u8], counts: &mut [u64; 256], scratch: &mut [u8]) {
+    debug_assert!(scratch.len() >= 4 * HIST_BIN_BYTES);
+    let (bins, _) = scratch.split_at_mut(4 * HIST_BIN_BYTES);
+    let (b0, rest) = bins.split_at_mut(HIST_BIN_BYTES);
+    let (b1, rest) = rest.split_at_mut(HIST_BIN_BYTES);
+    let (b2, b3) = rest.split_at_mut(HIST_BIN_BYTES);
+    let bufs = [b0, b1, b2, b3];
+    let morsel = _mm512_set1_epi64(0x2010_0102_0408_0000);
+    let mut pos = 0usize;
+    while bytes.len() - pos >= 64 {
+        let mut hist16 = [0u16; 256];
+        let round = (bytes.len() - pos).min(65_472) & !63;
+        let mut cnt = [0usize; 4];
+        let mut i = 0usize;
+        while i < round {
+            // SAFETY: `pos + i + 64 <= bytes.len()`; each buffer keeps 64 bytes of slack past
+            // its count because it is drained at `HIST_BIN_BYTES - 64`.
+            unsafe {
+                let data = _mm512_loadu_si512(bytes.as_ptr().add(pos + i).cast());
+                let bit7 = _mm512_movepi8_mask(data);
+                let bit6 = _mm512_movepi8_mask(_mm512_add_epi8(data, data));
+                let masks = [!(bit6 | bit7), bit6 & !bit7, bit7 & !bit6, bit7 & bit6];
+                let d = _mm512_gf2p8affine_epi64_epi8::<0>(data, morsel);
+                for b in 0..4 {
+                    _mm512_storeu_si512(
+                        bufs[b].as_mut_ptr().add(cnt[b]).cast(),
+                        _mm512_maskz_compress_epi8(masks[b], d),
+                    );
+                    cnt[b] += masks[b].count_ones() as usize;
+                    if cnt[b] >= HIST_BIN_BYTES - 64 {
+                        hist_consume_bin(bufs[b], cnt[b], &mut hist16[64 * b..]);
+                        cnt[b] = 0;
+                    }
+                }
+            }
+            i += 64;
+        }
+        pos += round;
+        for b in 0..4 {
+            if cnt[b] != 0 {
+                // SAFETY: as above.
+                unsafe { hist_consume_bin(bufs[b], cnt[b], &mut hist16[64 * b..]) };
+            }
+        }
+        // `hist16` holds each group of 64 counters as interleaved even and odd halves.
+        for g in (0..256).step_by(64) {
+            for j in 0..16 {
+                let lo = hist16[g + 2 * j];
+                let hi = hist16[g + 2 * j + 1];
+                let lo2 = hist16[g + 32 + 2 * j];
+                let hi2 = hist16[g + 32 + 2 * j + 1];
+                counts[g + j] += u64::from(lo);
+                counts[g + 16 + j] += u64::from(hi);
+                counts[g + 32 + j] += u64::from(lo2);
+                counts[g + 48 + j] += u64::from(hi2);
+            }
+        }
+    }
+    for &b in &bytes[pos..] {
+        counts[usize::from(b)] += 1;
+    }
 }

@@ -51,6 +51,9 @@ pub fn histogram(bytes: &[u8]) -> [u64; MAX_SYMBOLS] {
 ///
 /// Uses 4 independent stripes to eliminate store-to-load forwarding stalls on skewed inputs.
 pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+    if crate::simd::accumulate_histogram_simd(bytes, counts) {
+        return;
+    }
     let mut c0 = [0u64; MAX_SYMBOLS];
     let mut c1 = [0u64; MAX_SYMBOLS];
     let mut c2 = [0u64; MAX_SYMBOLS];

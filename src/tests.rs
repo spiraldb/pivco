@@ -902,6 +902,62 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
 }
 
 #[test]
+fn test_compress_bytes_into_any_offset_roundtrips() -> Result<()> {
+    // The container is written in place after the header, tree and offsets, so PHA's aligned
+    // sparse and rANS bitmaps must align to the block, not to the output buffer.
+    let mut rng = StdRng::seed_from_u64(0x0069_6e70_6c61_6365);
+    let input: Vec<u8> = (0..100_000)
+        .map(|i| match rng.random_range(0..100) {
+            0 => rng.random(),
+            1..=3 => b'x',
+            _ => b"ab"[i % 2],
+        })
+        .collect();
+    let mut encoder = crate::ByteEncoder::new();
+    for prefix in 0..4 {
+        for opts in [crate::ByteOptions::ph(), crate::ByteOptions::pha()] {
+            let mut out = vec![0xA5u8; prefix];
+            encoder.compress_into(&input, opts, &mut out)?;
+            assert_eq!(&out[..prefix], &vec![0xA5u8; prefix][..]);
+            assert_eq!(crate::decompress_bytes(&out[prefix..])?, input);
+            assert_eq!(out[prefix..], crate::compress_bytes(&input, opts)?[..]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_histogram_matches_naive_counts() {
+    let mut rng = StdRng::seed_from_u64(0x6869_7374);
+    let uniform: Vec<u8> = (0..200_003).map(|_| rng.random()).collect();
+    let skewed: Vec<u8> = (0..150_000)
+        .map(|_| {
+            if rng.random_range(0..10) == 0 {
+                rng.random()
+            } else {
+                0xC3
+            }
+        })
+        .collect();
+    // One symbol filling more than a bin buffer and more than a `u16` round.
+    let constant = vec![0x7Fu8; 300_000];
+    for (name, input) in [
+        ("uniform", &uniform),
+        ("skewed", &skewed),
+        ("constant", &constant),
+    ] {
+        for len in [0, 63, 16_384, 65_472, 65_536 + 17, input.len()] {
+            let bytes = &input[..len];
+            let mut naive = [0u64; 256];
+            for &b in bytes {
+                naive[usize::from(b)] += 1;
+            }
+            assert_eq!(crate::histogram(bytes), naive, "{name} len {len}");
+        }
+    }
+}
+
+#[test]
 fn test_decompress_bytes_into_matches_input_around_block_edges() -> Result<()> {
     // Blocks decode in place except when fewer than `MERGE_OVERREAD` bytes follow them, so
     // cover last blocks shorter, equal to and longer than the overread slack.
@@ -1410,7 +1466,7 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
 
     let mut words = Vec::new();
     let mut dst = Vec::new();
-    write_node_bitmap(&bm, len, k_right, 0, true, &mut words, &mut dst);
+    write_node_bitmap(&bm, len, k_right, 0, true, &mut words, &mut dst, 0);
     let BitmapMarker::Rans { table, .. } = BitmapMarker::from_byte(dst[0])? else {
         panic!("expected a rANS bitmap");
     };

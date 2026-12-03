@@ -22,6 +22,10 @@ use core::mem::MaybeUninit;
 /// (64 bytes with AVX-512) never read out of bounds or drop out of the fast loop.
 pub(crate) const MERGE_OVERREAD: usize = 64;
 
+/// Bytes past `len` that [`partition_ranks_by_pivot`]'s left and right outputs must hold so the
+/// AVX-512 kernel can store whole 64-byte vectors.
+pub(crate) const PARTITION_SLACK: usize = 64;
+
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[repr(align(16))]
 pub(super) struct AlignedI8Table(pub(super) [[i8; 16]; 256]);
@@ -893,6 +897,18 @@ pub(crate) fn partition_ranks_by_pivot(
     }
     #[cfg(target_arch = "x86_64")]
     {
+        if len >= 64
+            && bm_out.len() >= len.div_ceil(8)
+            && left_out.len() >= len + PARTITION_SLACK
+            && right_out.len() >= len + PARTITION_SLACK
+            && x86::features().avx512
+        {
+            // SAFETY: Runtime CPUID verified the AVX-512 set, and both outputs hold
+            // `PARTITION_SLACK` bytes past `len`.
+            return unsafe {
+                x86_512::partition_ranks_avx512(ranks, pivot_rank, bm_out, left_out, right_out)
+            };
+        }
         if len >= 16
             && bm_out.len() >= len.div_ceil(8)
             && left_out.len() >= len + 8
@@ -932,6 +948,49 @@ pub(crate) fn partition_ranks_scalar(
         }
     }
     rc
+}
+
+/// Adds the byte histogram of `bytes` into `counts` with a SIMD kernel, returning `false` (and
+/// leaving `counts` untouched) when none applies so the caller counts with scalar code.
+#[inline]
+pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= HIST_SIMD_MIN_BYTES && x86::features().avx512_hist {
+            let mut scratch = alloc::vec![0u8; x86_512::HIST_SCRATCH_BYTES];
+            // SAFETY: Runtime CPUID verified the AVX-512, `GFNI` and `BITALG` sets.
+            unsafe { x86_512::histogram_avx512(bytes, counts, &mut scratch) };
+            return true;
+        }
+    }
+    let _ = (bytes, counts);
+    false
+}
+
+/// Shortest input for which the SIMD histogram beats the scalar one, including its scratch.
+#[cfg(target_arch = "x86_64")]
+const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
+
+/// Writes `lut[src[i]]` into `dst[i]` and returns `true` if any written byte equals `0xFF`.
+///
+/// Encoders map absent symbols to `0xFF`, so the result flags a symbol missing from the tree.
+#[inline]
+pub(crate) fn map_bytes_lut(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+    debug_assert!(dst.len() >= src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set.
+            return unsafe { x86_512::map_bytes_lut_avx512(src, lut, dst) };
+        }
+    }
+    let mut hit = 0u8;
+    for (d, &s) in dst.iter_mut().zip(src) {
+        let v = lut[usize::from(s)];
+        hit |= u8::from(v == 0xFF);
+        *d = v;
+    }
+    hit != 0
 }
 
 /// Packs `n` codes (`ranks[i] - base_rank`, each in `0..(1 << depth)`) into `ceil(n * depth / 8)` bytes.

@@ -358,6 +358,10 @@ fn write_sparse_indices(bm: &[u8], len: usize, xor_flip: bool, dst: &mut Vec<u8>
 
 /// Writes an `n`-bit node bitmap into `dst` using canonical 32-lane static byte-rANS when `PHA`
 /// is enabled and profitable, reusing `rans_words` to avoid per-node heap allocations.
+///
+/// Alignment padding is relative to `dst[origin..]`, the start of the block being written, so
+/// a block can be written at any offset of a larger buffer.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn write_node_bitmap(
     bm: &[u8],
     len: usize,
@@ -366,6 +370,7 @@ pub(crate) fn write_node_bitmap(
     pha_enabled: bool,
     rans_words: &mut Vec<u16>,
     dst: &mut Vec<u8>,
+    origin: usize,
 ) {
     let nbytes = len.div_ceil(8);
     if k_right == 0 {
@@ -390,7 +395,7 @@ pub(crate) fn write_node_bitmap(
         (k_left, true)
     };
 
-    let marker_pos = dst.len();
+    let marker_pos = dst.len() - origin;
 
     // 1. Ultra-sparse minority bit list (`<= 1.56%` minority): pad 0..=1 byte so `n_minor: u16`
     //    and `indices: [u16]` start at an even (`% 2 == 0`) offset for natural `u16` loads.
@@ -406,7 +411,7 @@ pub(crate) fn write_node_bitmap(
         if sparse_pad > 0 {
             dst.push(0);
         }
-        debug_assert!(dst.len().is_multiple_of(2));
+        debug_assert!((dst.len() - origin).is_multiple_of(2));
         dst.extend_from_slice(&(n_minor as u16).to_le_bytes());
         write_sparse_indices(bm, len, xor_flip, dst);
         return;
@@ -433,11 +438,9 @@ pub(crate) fn write_node_bitmap(
             if rans_pad > 0 {
                 dst.extend_from_slice(&[0u8; 3][..rans_pad]);
             }
-            debug_assert_eq!(dst.len(), coded_len_pos);
-            debug_assert!(dst.len().is_multiple_of(2));
+            debug_assert_eq!(dst.len() - origin, coded_len_pos);
             dst.extend_from_slice(&(coded_len as u16).to_le_bytes());
-            debug_assert_eq!(dst.len(), states_pos);
-            debug_assert!(dst.len().is_multiple_of(4));
+            debug_assert_eq!(dst.len() - origin, states_pos);
             dst.reserve(coded_len);
             for state in states {
                 dst.extend_from_slice(&state.to_le_bytes());
