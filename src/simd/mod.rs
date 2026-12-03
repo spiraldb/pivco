@@ -809,6 +809,12 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
             unsafe { x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr()) };
             return;
         }
+        if packed.len() >= (n * usize::from(d)).div_ceil(8) && x86::features().avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`, `packed` covers `n` codes and
+            // `out.len() == n`.
+            unsafe { x86::unpack_flat_d7_avx2(n, packed, c2s, out) };
+            return;
+        }
     }
     unpack_flat_wide_scalar(d, n, packed, c2s, out);
 }
@@ -961,15 +967,19 @@ pub(crate) fn partition_ranks_by_pivot(
                 x86_512::partition_ranks_avx512(ranks, pivot_rank, bm_out, left_out, right_out)
             };
         }
-        if len >= 16
+        if len >= 32
             && bm_out.len() >= len.div_ceil(8)
             && left_out.len() >= len + 8
             && right_out.len() >= len + 8
             && x86::features().avx2
+            && x86::features().popcnt
         {
-            // SAFETY: Runtime CPUID verified `avx2`.
+            // SAFETY: Runtime CPUID verified `avx2` and `popcnt`, and both outputs hold 8 bytes
+            // past `len`.
             return unsafe {
-                x86::partition_ranks_avx2(ranks, pivot_rank, bm_out, left_out, right_out)
+                x86::partition_ranks_avx2::<true, true>(
+                    ranks, pivot_rank, bm_out, left_out, right_out,
+                )
             };
         }
     }
@@ -1010,6 +1020,35 @@ pub(crate) fn partition_ranks_for_children(
                         ranks, pivot_rank, bm_out, left_out, right_out,
                     ),
                     (false, false) => x86_512::partition_ranks_sides_avx512::<false, false>(
+                        ranks, pivot_rank, bm_out, left_out, right_out,
+                    ),
+                }
+            };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let len = ranks.len();
+        if len >= 32
+            && !(need_left && need_right)
+            && bm_out.len() >= len.div_ceil(8)
+            && left_out.len() >= len + 8
+            && right_out.len() >= len + 8
+            && !x86::features().avx512
+            && x86::features().avx2
+            && x86::features().popcnt
+        {
+            // SAFETY: Runtime CPUID verified `avx2` and `popcnt`, and both outputs hold 8 bytes
+            // past `len`.
+            return unsafe {
+                match (need_left, need_right) {
+                    (true, _) => x86::partition_ranks_avx2::<true, false>(
+                        ranks, pivot_rank, bm_out, left_out, right_out,
+                    ),
+                    (false, true) => x86::partition_ranks_avx2::<false, true>(
+                        ranks, pivot_rank, bm_out, left_out, right_out,
+                    ),
+                    (false, false) => x86::partition_ranks_avx2::<false, false>(
                         ranks, pivot_rank, bm_out, left_out, right_out,
                     ),
                 }
@@ -1124,6 +1163,10 @@ pub(crate) fn map_bytes_lut(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool
         if x86::features().avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set.
             return unsafe { x86_512::map_bytes_lut_avx512(src, lut, dst) };
+        }
+        if x86::features().avx2 && src.len() >= 64 {
+            // SAFETY: Runtime CPUID verified `avx2`.
+            return unsafe { x86::map_bytes_lut_avx2(src, lut, dst) };
         }
     }
     let mut hit = 0u8;

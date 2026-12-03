@@ -37,28 +37,31 @@ pub fn histogram(bytes: &[u8]) -> [u64; MAX_SYMBOLS] {
 
 /// Adds byte frequency counts of `bytes` into `counts` (matching `pivco_histogram`).
 ///
-/// Uses 4 independent stripes to eliminate store-to-load forwarding stalls on skewed inputs.
+/// Without a SIMD kernel, counts in eight independent stripes so that skewed input does not
+/// serialize on store-to-load forwarding.
 pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
     if crate::simd::accumulate_histogram_simd(bytes, counts) {
         return;
     }
-    let mut c0 = [0u64; MAX_SYMBOLS];
-    let mut c1 = [0u64; MAX_SYMBOLS];
-    let mut c2 = [0u64; MAX_SYMBOLS];
-    let mut c3 = [0u64; MAX_SYMBOLS];
-
-    let (chunks, tail) = bytes.as_chunks::<4>();
-    for &[b0, b1, b2, b3] in chunks {
-        c0[usize::from(b0)] += 1;
-        c1[usize::from(b1)] += 1;
-        c2[usize::from(b2)] += 1;
-        c3[usize::from(b3)] += 1;
-    }
-    for &b in tail {
-        c0[usize::from(b)] += 1;
-    }
-    for i in 0..MAX_SYMBOLS {
-        counts[i] = counts[i].saturating_add(c0[i] + c1[i] + c2[i] + c3[i]);
+    // Eight stripes of `u32` counters, each fed one byte of every 8-byte word: on skewed input
+    // consecutive bytes hit the same counter, and eight independent stripes keep those
+    // increments from waiting on each other. Chunks of at most `u32::MAX` bytes keep the stripes
+    // from overflowing.
+    for part in bytes.chunks(u32::MAX as usize) {
+        let mut c = [[0u32; MAX_SYMBOLS]; 8];
+        let (words, tail) = part.as_chunks::<8>();
+        for w in words {
+            for (k, &b) in w.iter().enumerate() {
+                c[k][usize::from(b)] += 1;
+            }
+        }
+        for &b in tail {
+            c[0][usize::from(b)] += 1;
+        }
+        for (i, count) in counts.iter_mut().enumerate() {
+            let sum: u64 = c.iter().map(|s| u64::from(s[i])).sum();
+            *count = count.saturating_add(sum);
+        }
     }
 }
 

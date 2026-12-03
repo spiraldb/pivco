@@ -6,6 +6,7 @@
 use super::with_each_simd_level;
 use crate::Result;
 use crate::simd::MERGE_OVERREAD;
+use crate::simd::PARTITION_SLACK;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_cst_scalar;
 use crate::simd::merge_cst_vec;
@@ -23,6 +24,7 @@ use crate::simd::pack_64_bytes01_scalar;
 use crate::simd::pack_flat_codes;
 use crate::simd::pack_flat_codes_scalar;
 use crate::simd::partition_ranks_by_pivot;
+use crate::simd::partition_ranks_for_children;
 use crate::simd::partition_ranks_scalar;
 use crate::simd::popcount_bits;
 use crate::simd::popcount_bits_scalar;
@@ -301,30 +303,60 @@ fn test_simd_pack_flat_codes_matches_scalar() {
 }
 
 #[test]
-fn test_simd_partition_ranks_matches_scalar() {
-    let mut rng = StdRng::seed_from_u64(0x9A71_7100);
-    let lengths = [
-        0usize, 1, 7, 8, 15, 16, 17, 31, 32, 63, 64, 65, 127, 128, 255, 513,
-    ];
-    for pivot in [0u8, 1, 16, 127, 128, 255] {
-        for &n in &lengths {
-            let ranks: Vec<u8> = (0..n).map(|_| rng.random::<u8>()).collect();
-            let bm_bytes = n.div_ceil(8);
-            let mut bm_exp = vec![0u8; bm_bytes];
-            let mut l_exp = vec![0u8; n + 8];
-            let mut r_exp = vec![0u8; n + 8];
-            let k_exp = partition_ranks_scalar(&ranks, pivot, &mut bm_exp, &mut l_exp, &mut r_exp);
-
-            let mut bm_act = vec![0u8; bm_bytes];
-            let mut l_act = vec![0u8; n + 8];
-            let mut r_act = vec![0u8; n + 8];
-            let k_act =
-                partition_ranks_by_pivot(&ranks, pivot, &mut bm_act, &mut l_act, &mut r_act);
-
-            assert_eq!(k_act, k_exp, "pivot={pivot}, n={n}");
-            assert_eq!(bm_act, bm_exp, "pivot={pivot}, n={n}");
-            assert_eq!(&l_act[..n - k_exp], &l_exp[..n - k_exp]);
-            assert_eq!(&r_act[..k_exp], &r_exp[..k_exp]);
+fn test_simd_partition_ranks_matches_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x9A71_7100);
+        let lengths = [
+            0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 255, 513,
+        ];
+        for pivot in [0u8, 1, 16, 127, 128, 255] {
+            for &n in &lengths {
+                let ranks: Vec<u8> = (0..n).map(|_| rng.random::<u8>()).collect();
+                let bm_bytes = n.div_ceil(8);
+                let mut bm_exp = vec![0u8; bm_bytes];
+                let mut l_exp = vec![0u8; n + PARTITION_SLACK];
+                let mut r_exp = vec![0u8; n + PARTITION_SLACK];
+                let k_exp =
+                    partition_ranks_scalar(&ranks, pivot, &mut bm_exp, &mut l_exp, &mut r_exp);
+                // Every combination of sides a node's children need, `(true, true)` being
+                // `partition_ranks_by_pivot`.
+                for (need_left, need_right) in
+                    [(true, true), (true, false), (false, true), (false, false)]
+                {
+                    let mut bm_act = vec![0u8; bm_bytes];
+                    let mut l_act = vec![0u8; n + PARTITION_SLACK];
+                    let mut r_act = vec![0u8; n + PARTITION_SLACK];
+                    let k_act = partition_ranks_for_children(
+                        &ranks,
+                        pivot,
+                        &mut bm_act,
+                        &mut l_act,
+                        &mut r_act,
+                        need_left,
+                        need_right,
+                    );
+                    let ctx =
+                        alloc::format!("pivot={pivot}, n={n}, sides=({need_left}, {need_right})");
+                    assert_eq!(k_act, k_exp, "{ctx}");
+                    assert_eq!(bm_act, bm_exp, "{ctx}");
+                    if need_left {
+                        assert_eq!(&l_act[..n - k_exp], &l_exp[..n - k_exp], "{ctx}");
+                    }
+                    if need_right {
+                        assert_eq!(&r_act[..k_exp], &r_exp[..k_exp], "{ctx}");
+                    }
+                }
+                let mut bm_act = vec![0u8; bm_bytes];
+                let mut l_act = vec![0u8; n + 8];
+                let mut r_act = vec![0u8; n + 8];
+                let k_act =
+                    partition_ranks_by_pivot(&ranks, pivot, &mut bm_act, &mut l_act, &mut r_act);
+                assert_eq!(k_act, k_exp, "pivot={pivot}, n={n}");
+                assert_eq!(bm_act, bm_exp, "pivot={pivot}, n={n}");
+                assert_eq!(&l_act[..n - k_exp], &l_exp[..n - k_exp]);
+                assert_eq!(&r_act[..k_exp], &r_exp[..k_exp]);
+            }
         }
-    }
+        Ok(())
+    })
 }
