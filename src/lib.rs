@@ -44,6 +44,7 @@ pub use codec::MAX_BLOCK_VALUES;
 pub use codec::MIN_BLOCK_SHIFT;
 pub use codec::PivcoBlockOffset;
 pub use codec::PivcoOptions;
+pub use codec::RankPredicate;
 pub use codec::Validity;
 pub use codec::block_header_stride;
 pub use codec::encode_primitive_slice;

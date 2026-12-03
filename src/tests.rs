@@ -27,6 +27,7 @@ use crate::MAX_SYMS;
 use crate::PivcoOptions;
 use crate::PivcoTree;
 use crate::PivcoTreeMode;
+use crate::RankPredicate;
 use crate::Result;
 use crate::Validity;
 use crate::bitmap_rans::compute_bernoulli_freqs;
@@ -617,6 +618,87 @@ fn test_estimate_compressed_bits_tracks_modes_and_validates_inputs() -> Result<(
     );
     assert!(estimate_compressed_bits(&skewed, total, 0, PivcoOptions::pha()).is_err());
     assert!(estimate_compressed_bits(&skewed, total - 1, 4_096, PivcoOptions::pha()).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_codec_roundtrip_nullable_point_access_and_spine_compare() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0xC0DE_C001);
+    let len = 5_000usize;
+    let values: Vec<u64> = (0..len)
+        .map(|i| match i % 10 {
+            0..=5 => 0,
+            6..=7 => 1,
+            8 => 2,
+            _ => rng.random_range(3..5_000),
+        })
+        .collect();
+
+    // Build an offset validity bitmask with a mix of set and unset runs.
+    let bit_offset = 5usize;
+    let mut mask_bytes = vec![0u8; (bit_offset + len).div_ceil(8)];
+    let mut is_valid = vec![false; len];
+    for (i, valid_slot) in is_valid.iter_mut().enumerate() {
+        let valid = i % 7 != 0;
+        *valid_slot = valid;
+        if valid {
+            let abs = bit_offset + i;
+            mask_bytes[abs >> 3] |= 1u8 << (abs & 7);
+        }
+    }
+
+    for opts in [
+        PivcoOptions::ph(),
+        PivcoOptions::pha(),
+        PivcoOptions::op_pha(),
+    ] {
+        let enc = encode_primitive_slice(
+            &values,
+            false,
+            Validity::Bitmask {
+                bytes: &mask_bytes,
+                bit_offset,
+            },
+            opts,
+        )?;
+        let headers = headers_to_le_bytes(&enc.block_headers);
+        let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+        let max_ebits = compute_tree_max_ebits(&enc.tree);
+        let reader = BlockReader {
+            tree: &enc.tree,
+            headers_bytes: &headers,
+            tree_payload: &enc.tree_payload,
+            raw_bits: &raw_bytes,
+            tree_base_offset: 0,
+            raw_base_word_offset: 0,
+            block_shift: enc.block_shift,
+            offset: 0,
+            len,
+            last_block_len: enc.last_block_len,
+            has_extra_bits: max_ebits > 0,
+            max_ebits,
+        };
+        let decoded = decode_all_u64(&reader)?;
+        let bv = reader.block_values();
+
+        for i in 0..len {
+            if is_valid[i] {
+                assert_eq!(decoded[i], values[i], "decode mismatch at {i} for {opts:?}");
+            }
+            if i % 97 == 0 {
+                let pt = reader.decode_value_at(i / bv, i % bv)?;
+                assert_eq!(pt, decoded[i], "scalar_at mismatch at {i} for {opts:?}");
+            }
+        }
+
+        // Verify spine predicate pushdown for `== 0`.
+        let rank0 = enc.tree.sym_to_rank()[0];
+        let eq0_bits = reader.evaluate_spine_predicate(RankPredicate::Eq(rank0), false)?;
+        for (i, &dec) in decoded.iter().enumerate() {
+            let bit = (eq0_bits[i >> 3] >> (i & 7)) & 1 != 0;
+            assert_eq!(bit, dec == 0, "spine Eq(0) mismatch at {i} for {opts:?}");
+        }
+    }
     Ok(())
 }
 

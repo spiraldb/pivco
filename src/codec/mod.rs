@@ -4,12 +4,13 @@
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
 //! Core `Pow2-Bin + PIVCO` block wire layout, encoder, bottom-up SIMD wavelet-tree decoder,
-//! and shared compression-ratio estimator.
+//! direct spine-walking bitmap predicate pushdown, and shared compression-ratio estimator.
 
 #![expect(clippy::cast_possible_truncation)]
 
 mod decode;
 mod encode;
+mod spine;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -20,6 +21,7 @@ use num_traits::float::FloatCore;
 pub use encode::EncodedPivcoBuffers;
 pub use encode::Validity;
 pub use encode::encode_primitive_slice;
+pub use spine::RankPredicate;
 
 use crate::bitmap_rans::estimate_node_bitmap_bits;
 use crate::error::Result;
