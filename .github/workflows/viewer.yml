@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright the Vortex contributors
+
+# Builds the format viewer in tools/pivco-viewer and deploys it to the
+# Cloudflare Pages project pivco-viewer: https://pivco.spiraldb.com from develop,
+# and pr-<number>.pivco-viewer.pages.dev for each pull request that changes
+# the viewer or this workflow. The viewer compiles the crate itself, so changes
+# to src/ redeploy production too.
+#
+# Needs the repository secrets CLOUDFLARE_API_TOKEN (Pages: Edit) and
+# CLOUDFLARE_ACCOUNT_ID.
+
+name: Format viewer
+
+on:
+  push:
+    branches: [ "develop" ]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tools/pivco-viewer/**"
+      - ".github/workflows/viewer.yml"
+  pull_request:
+    types: [ opened, reopened, synchronize, ready_for_review ]
+    paths:
+      - "tools/pivco-viewer/**"
+      - ".github/workflows/viewer.yml"
+  workflow_dispatch: { }
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: { }
+
+jobs:
+  deploy:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      deployments: write
+    # Shows the deployment on the pull request or commit.
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'pivco-viewer-preview' || 'pivco-viewer' }}
+      url: ${{ steps.pages.outputs.pages-deployment-alias-url || steps.pages.outputs.deployment-url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Test
+        run: cargo test --manifest-path tools/pivco-viewer/Cargo.toml
+      - name: Build
+        run: tools/pivco-viewer/build.sh
+      # Fork pull requests get no secrets, so they build but do not deploy.
+      - name: Deploy to Cloudflare Pages
+        id: pages
+        if: >-
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: >-
+            pages deploy tools/pivco-viewer/dist --project-name=pivco-viewer
+            --branch=${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref_name }}
+            --commit-hash=${{ github.event.pull_request.head.sha || github.sha }}
