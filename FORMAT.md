@@ -30,8 +30,8 @@ The format has two containers that share one tree and one block layout:
  └──────────────────────────────────────────────┘
 ```
 
-[`EXAMPLES.md`](EXAMPLES.md) is a guided tour of the format: it explains the idea behind it and
-walks through each layout with real encoder output for tiny inputs.
+[`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output for tiny inputs:
+byte encoding first, then what integer encoding adds on top.
 This document is the specification, and the examples illustrate it.
 
 ## Extension rules
@@ -178,7 +178,7 @@ A rANS bitmap is laid out as:
  s is the first multiple of 4 that is at least m + 3; coded_len = 128 + 2w
 ```
 
-See [Bitmaps](EXAMPLES.md#bitmaps) in the examples for marker bytes and a sparse-ones bitmap.
+See [Bitmaps](EXAMPLES.md#bitmaps) in the examples for constant, sparse and rANS bitmaps.
 
 ## Byte container
 
@@ -196,4 +196,4 @@ The self-contained byte container is laid out as follows:
 
 Payloads use the block layout above.
 
-See [Byte container](EXAMPLES.md#byte-container) in the examples for a complete 42-byte container.
+See [Byte container](EXAMPLES.md#byte-container) in the examples for a complete 38-byte container.
