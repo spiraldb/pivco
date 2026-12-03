@@ -4,11 +4,11 @@
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
 //! Wavelet-tree builders (`Huffman` and `OrderPreserving`) + maximal flat-subtree detection +
-//! compact wire serialization for `vortex-pivco`.
+//! compact wire serialization for `pivco`.
 
 #![expect(clippy::cast_possible_truncation)]
 
-use alloc::boxed::Box;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 
@@ -74,8 +74,9 @@ pub(crate) const MAX_TREE_DEPTH: u8 = MAX_CODE_LEN;
 pub enum PivcoTreeMode {
     /// Frequency-optimal flat-aware Huffman tree (`pivco-huffman` `PIVCO_TREE_MODE_OPTIMIZED`).
     Huffman,
-    /// Alphabet-ordered probability-bisected tree (`max(left) < min(right)` at every node),
-    /// enabling direct `<` / `<=` / `>` / `>=` range predicate pushdown on node bitmaps.
+    /// Exact length-limited optimal alphabetic binary tree (`max(left) < min(right)` at every
+    /// node), minimizing expected code length while enabling direct `<` / `<=` / `>` / `>=` range
+    /// predicate pushdown on node bitmaps.
     OrderPreserving,
 }
 
@@ -205,51 +206,85 @@ pub struct PivcoTree {
     pub(crate) max_internal_depth: u8,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-enum RawTree {
+/// Most raw nodes an uncompiled binary tree over at most [`MAX_SYMBOLS`] leaves can hold
+/// (`256` leaves + `255` internal branches = `511 < 512`).
+const MAX_RAW_NODES: usize = MAX_SYMBOLS * 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawNode {
     Leaf(u8),
-    Branch(Box<RawTree>, Box<RawTree>),
-    /// A complete subtree over `2^d` (`d >= 1`) symbols in code order, kept as one allocation
-    /// rather than `2^(d+1) - 2` boxed nodes.
-    Complete(Box<[u8]>),
+    Branch {
+        left: u16,
+        right: u16,
+        /// `Some(d)` when this node roots a complete binary subtree of depth `d` (`2^d` leaves).
+        complete_depth: Option<u8>,
+    },
 }
 
-impl RawTree {
-    /// The depth `d <= limit` if this is a complete subtree of `2^d` leaves, else `None`. Stops at
-    /// the first leaf that rules it out, so the check is cheap on the lopsided upper levels.
-    fn complete_depth(&self, limit: u8) -> Option<u8> {
-        match self {
-            Self::Leaf(_) => Some(0),
-            Self::Branch(l, r) => {
-                let d = l.complete_depth(limit.checked_sub(1)?)?;
-                r.is_complete_of(d).then_some(d + 1)
-            }
-            Self::Complete(syms) => {
-                let d = syms.len().trailing_zeros() as u8;
-                (d <= limit).then_some(d)
-            }
+struct RawNodeArena {
+    nodes: [RawNode; MAX_RAW_NODES],
+    len: u16,
+}
+
+impl RawNodeArena {
+    const fn new() -> Self {
+        Self {
+            nodes: [RawNode::Leaf(0); MAX_RAW_NODES],
+            len: 0,
         }
     }
 
-    fn is_complete_of(&self, depth: u8) -> bool {
-        match self {
-            Self::Leaf(_) => depth == 0,
-            Self::Branch(l, r) => {
-                depth > 0 && l.is_complete_of(depth - 1) && r.is_complete_of(depth - 1)
-            }
-            Self::Complete(syms) => syms.len() == 1 << depth,
+    #[inline]
+    fn push_leaf(&mut self, sym: u8) -> u16 {
+        let id = self.len;
+        self.nodes[usize::from(id)] = RawNode::Leaf(sym);
+        self.len += 1;
+        id
+    }
+
+    #[inline]
+    fn push_branch(&mut self, left: u16, right: u16) -> u16 {
+        let complete_depth = match (self.complete_depth(left), self.complete_depth(right)) {
+            (Some(ld), Some(rd)) if ld == rd => Some(ld + 1),
+            _ => None,
+        };
+        let id = self.len;
+        self.nodes[usize::from(id)] = RawNode::Branch {
+            left,
+            right,
+            complete_depth,
+        };
+        self.len += 1;
+        id
+    }
+
+    #[inline]
+    fn complete_depth(&self, id: u16) -> Option<u8> {
+        match self.nodes[usize::from(id)] {
+            RawNode::Leaf(_) => Some(0),
+            RawNode::Branch { complete_depth, .. } => complete_depth,
         }
     }
 
-    fn collect_leaves(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Leaf(s) => out.push(*s),
-            Self::Branch(l, r) => {
-                l.collect_leaves(out);
-                r.collect_leaves(out);
+    fn collect_leaves(&self, id: u16, out: &mut RankVec) {
+        match self.nodes[usize::from(id)] {
+            RawNode::Leaf(s) => out.push(s),
+            RawNode::Branch { left, right, .. } => {
+                self.collect_leaves(left, out);
+                self.collect_leaves(right, out);
             }
-            Self::Complete(syms) => out.extend_from_slice(syms),
         }
+    }
+}
+
+/// Returns the minimum binary-tree depth required to represent `num_leaves` distinct symbols
+/// (`ceil(log2(num_leaves))`, or `0` for `<= 1` leaf).
+#[inline]
+pub(crate) const fn min_depth_for_leaves(num_leaves: usize) -> u8 {
+    if num_leaves <= 1 {
+        0
+    } else {
+        ((num_leaves - 1).ilog2() as u8) + 1
     }
 }
 
@@ -261,10 +296,45 @@ impl PivcoTree {
         mode: PivcoTreeMode,
         allow_flat: bool,
     ) -> Self {
-        let active: Vec<(u8, u64)> = (0..MAX_SYMBOLS)
-            .filter(|&s| counts[s] > 0)
-            .map(|s| (s as u8, counts[s]))
-            .collect();
+        Self::from_histogram_inner(counts, mode, allow_flat, MAX_CODE_LEN)
+    }
+
+    /// Builds a [`PivcoTree`] from a 256-entry byte frequency histogram with leaf depth bounded by
+    /// `max_depth` (`1..=MAX_CODE_LEN`).
+    ///
+    /// When the number of active symbols exceeds `2^max_depth`, the effective depth limit is
+    /// automatically floored to `ceil(log2(num_active_symbols))` (`<= 8`), producing the
+    /// shallowest valid binary tree for that alphabet.
+    pub fn from_histogram_with_max_depth(
+        counts: &[u64; MAX_SYMBOLS],
+        mode: PivcoTreeMode,
+        allow_flat: bool,
+        max_depth: u8,
+    ) -> Result<Self> {
+        pivco_ensure!(
+            (1..=MAX_CODE_LEN).contains(&max_depth),
+            "PivcoTree max_depth {max_depth} must be in 1..={MAX_CODE_LEN}"
+        );
+        Ok(Self::from_histogram_inner(
+            counts, mode, allow_flat, max_depth,
+        ))
+    }
+
+    fn from_histogram_inner(
+        counts: &[u64; MAX_SYMBOLS],
+        mode: PivcoTreeMode,
+        allow_flat: bool,
+        max_depth: u8,
+    ) -> Self {
+        let mut active_buf = [(0u8, 0u64); MAX_SYMBOLS];
+        let mut n_active = 0usize;
+        for (s, &c) in counts.iter().enumerate() {
+            if c > 0 {
+                active_buf[n_active] = (s as u8, c);
+                n_active += 1;
+            }
+        }
+        let active = &active_buf[..n_active];
 
         if active.is_empty() {
             return Self::single_symbol(0);
@@ -273,12 +343,16 @@ impl PivcoTree {
             return Self::single_symbol(active[0].0);
         }
 
+        let effective_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
+        let mut arena = RawNodeArena::new();
         let raw_root = match mode {
-            PivcoTreeMode::Huffman => build_huffman_raw(&active),
-            PivcoTreeMode::OrderPreserving => build_order_preserving_raw(&active, 0),
+            PivcoTreeMode::Huffman => build_huffman_raw(active, effective_max_depth, &mut arena),
+            PivcoTreeMode::OrderPreserving => {
+                build_order_preserving_raw(active, effective_max_depth, &mut arena)
+            }
         };
 
-        Self::compile_raw_tree(&raw_root, allow_flat)
+        Self::compile_raw_tree(&arena, raw_root, allow_flat)
     }
 
     /// Builds a flat-aware Huffman [`PivcoTree`] directly from per-symbol code lengths (`0` =
@@ -291,7 +365,7 @@ impl PivcoTree {
     /// [`MAX_CODE_LEN`], or if the code lengths do not form a complete prefix-free code
     /// (Kraft sum `!= 2^max_len`).
     pub fn from_code_lens(code_lens: &[u8; MAX_SYMBOLS], allow_flat: bool) -> Result<Self> {
-        let mut sym_lens: Vec<(u8, u8, u64)> = Vec::new();
+        let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::filled((0, 0, 0));
         let mut max_len = 0u8;
         for (sym, &len) in code_lens.iter().enumerate() {
             if len == 0 {
@@ -329,8 +403,47 @@ impl PivcoTree {
             "PivcoTree code_lens Kraft sum {kraft} != {scale} (incomplete or oversubscribed code)"
         );
 
-        let raw_root = build_flat_aware_tree(&sym_lens);
-        Ok(Self::compile_raw_tree(&raw_root, allow_flat))
+        let mut arena = RawNodeArena::new();
+        let raw_root = build_flat_aware_tree(&sym_lens, &mut arena);
+        Ok(Self::compile_raw_tree(&arena, raw_root, allow_flat))
+    }
+
+    /// Maximum number of nested `Internal` nodes on any root-to-leaf path (`0` when the root is
+    /// `SingleLeaf` or `Flat`), bounding per-level bitmap scratch in `DecodeWorkspace`.
+    #[inline]
+    #[must_use]
+    pub const fn max_internal_depth(&self) -> u8 {
+        self.max_internal_depth
+    }
+
+    /// Returns the number of binary `Internal` merge nodes in the compiled tree.
+    #[must_use]
+    pub fn internal_node_count(&self) -> usize {
+        self.nodes
+            .iter()
+            .filter(|n| matches!(n, PivcoNode::Internal { .. }))
+            .count()
+    }
+
+    /// Returns the number of equal-depth `Flat` (`2^d`, `d in 2..=8`) nodes in the compiled tree.
+    #[must_use]
+    pub fn flat_node_count(&self) -> usize {
+        self.nodes
+            .iter()
+            .filter(|n| matches!(n, PivcoNode::Flat { .. }))
+            .count()
+    }
+
+    /// Returns the total number of leaves covered by `Flat` subtrees in the compiled tree.
+    #[must_use]
+    pub fn flat_leaf_count(&self) -> usize {
+        self.nodes
+            .iter()
+            .map(|n| match n {
+                PivcoNode::Flat { depth, .. } => 1usize << *depth,
+                _ => 0,
+            })
+            .sum()
     }
 
     /// Returns `true` iff leaf symbols are strictly increasing in DFS rank order (`rank_to_sym`),
@@ -404,13 +517,9 @@ impl PivcoTree {
         }
     }
 
-    fn compile_raw_tree(raw_root: &RawTree, allow_flat: bool) -> Self {
-        let mut leaves = Vec::new();
-        raw_root.collect_leaves(&mut leaves);
+    fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
         let mut rank_to_sym = RankVec::filled(0);
-        for &sym in &leaves {
-            rank_to_sym.push(sym);
-        }
+        arena.collect_leaves(raw_root, &mut rank_to_sym);
         let mut sym_to_rank = [0u8; MAX_SYMBOLS];
         for (rank, &sym) in rank_to_sym.iter().enumerate() {
             sym_to_rank[usize::from(sym)] = rank as u8;
@@ -418,7 +527,7 @@ impl PivcoTree {
         let is_order_preserving = rank_to_sym.windows(2).all(|w| w[0] < w[1]);
 
         let mut nodes = NodeVec::filled(EMPTY_NODE);
-        compile_subtree(raw_root, 0, &mut 0u16, allow_flat, &mut nodes);
+        compile_subtree(arena, raw_root, 0, &mut 0u16, allow_flat, &mut nodes);
         let max_internal_depth = compute_max_internal_depth(&nodes);
         Self {
             is_order_preserving,
@@ -618,7 +727,8 @@ impl NodeWeights {
 }
 
 fn compile_subtree(
-    tree: &RawTree,
+    arena: &RawNodeArena,
+    node_id: u16,
     tree_depth: u8,
     next_rank: &mut u16,
     allow_flat: bool,
@@ -627,38 +737,20 @@ fn compile_subtree(
     let idx = nodes.len() as u16;
     nodes.push(PivcoNode::SingleLeaf { sym: 0 }); // placeholder
 
-    let expanded;
-    let tree = match tree {
-        RawTree::Complete(syms)
-            if !allow_flat
-                || !(MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH)
-                    .contains(&(syms.len().trailing_zeros() as u8)) =>
-        {
-            expanded = expand_complete(syms);
-            &expanded
-        }
-        _ => tree,
-    };
-    match tree {
-        RawTree::Leaf(sym) => {
+    match arena.nodes[usize::from(node_id)] {
+        RawNode::Leaf(sym) => {
             *next_rank += 1;
-            nodes[usize::from(idx)] = PivcoNode::SingleLeaf { sym: *sym };
+            nodes[usize::from(idx)] = PivcoNode::SingleLeaf { sym };
         }
-        RawTree::Complete(syms) => {
-            let base_rank = *next_rank as u8;
-            *next_rank += syms.len() as u16;
-            nodes[usize::from(idx)] = PivcoNode::Flat {
-                depth: syms.len().trailing_zeros() as u8,
-                base_rank,
-            };
-        }
-        RawTree::Branch(left, right) => {
-            let flat_depth = if allow_flat {
-                tree.complete_depth(MAX_FLAT_DEPTH)
-            } else {
-                None
-            };
-            if let Some(min_d) = flat_depth.filter(|&d| d >= MIN_FLAT_DEPTH) {
+        RawNode::Branch {
+            left,
+            right,
+            complete_depth,
+        } => {
+            if allow_flat
+                && let Some(min_d) =
+                    complete_depth.filter(|&d| (MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH).contains(&d))
+            {
                 // Equal depths on both sides make this a complete subtree of `2^min_d` leaves,
                 // which take consecutive ranks; `rank_to_sym` already holds them in code order.
                 let base_rank = *next_rank as u8;
@@ -670,13 +762,14 @@ fn compile_subtree(
                 return idx;
             }
 
-            let left_spec = match left.as_ref() {
-                RawTree::Leaf(s) => {
+            let left_spec = match arena.nodes[usize::from(left)] {
+                RawNode::Leaf(s) => {
                     *next_rank += 1;
-                    ChildSpec::Leaf(*s)
+                    ChildSpec::Leaf(s)
                 }
-                other => ChildSpec::Node(compile_subtree(
-                    other,
+                RawNode::Branch { .. } => ChildSpec::Node(compile_subtree(
+                    arena,
+                    left,
                     tree_depth + 1,
                     next_rank,
                     allow_flat,
@@ -684,13 +777,14 @@ fn compile_subtree(
                 )),
             };
             let pivot_rank = *next_rank as u8;
-            let right_spec = match right.as_ref() {
-                RawTree::Leaf(s) => {
+            let right_spec = match arena.nodes[usize::from(right)] {
+                RawNode::Leaf(s) => {
                     *next_rank += 1;
-                    ChildSpec::Leaf(*s)
+                    ChildSpec::Leaf(s)
                 }
-                other => ChildSpec::Node(compile_subtree(
-                    other,
+                RawNode::Branch { .. } => ChildSpec::Node(compile_subtree(
+                    arena,
+                    right,
                     tree_depth + 1,
                     next_rank,
                     allow_flat,
@@ -950,23 +1044,29 @@ fn deserialize_non_leaf(
     }
 }
 
-/// The code lengths [`PivcoTree::from_histogram`] gives `counts` in Huffman mode, without
-/// building the tree: what a tree would cost before deciding to build it.
-pub(crate) fn huffman_code_lens(counts: &[u64; MAX_SYMBOLS]) -> [u8; MAX_SYMBOLS] {
+/// The code lengths [`PivcoTree::from_histogram_with_max_depth`] gives `counts` in Huffman mode,
+/// without building the tree: what a tree would cost before deciding to build it.
+pub(crate) fn huffman_code_lens(counts: &[u64; MAX_SYMBOLS], max_depth: u8) -> [u8; MAX_SYMBOLS] {
     let mut out = [0u8; MAX_SYMBOLS];
-    let active: Vec<(u8, u64)> = (0..MAX_SYMBOLS)
-        .filter(|&s| counts[s] > 0)
-        .map(|s| (s as u8, counts[s]))
-        .collect();
-    match active[..] {
+    let mut active_buf = [(0u8, 0u64); MAX_SYMBOLS];
+    let mut n_active = 0usize;
+    for (s, &c) in counts.iter().enumerate() {
+        if c > 0 {
+            active_buf[n_active] = (s as u8, c);
+            n_active += 1;
+        }
+    }
+    let active = &active_buf[..n_active];
+    match *active {
         [] => out[0] = 1,
         [(sym, _)] => out[usize::from(sym)] = 1,
         _ => {
-            let mut sym_lens = build_lengths_two_queue(&active);
-            if sym_lens.iter().any(|&(_, len, _)| len > MAX_TREE_DEPTH) {
-                clamp_kraft_lengths(&mut sym_lens, MAX_TREE_DEPTH);
+            let eff_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
+            let mut sym_lens = build_lengths_two_queue(active);
+            if sym_lens.iter().any(|&(_, len, _)| len > eff_max_depth) {
+                clamp_kraft_lengths(&mut sym_lens, eff_max_depth);
             }
-            for (sym, len, _) in sym_lens {
+            for &(sym, len, _) in &sym_lens {
                 out[usize::from(sym)] = len;
             }
         }
@@ -974,37 +1074,31 @@ pub(crate) fn huffman_code_lens(counts: &[u64; MAX_SYMBOLS]) -> [u8; MAX_SYMBOLS
     out
 }
 
-/// Builds a length-limited (`<= 11`) flat-aware Huffman tree using van Leeuwen's `O(n)` two-queue
-/// length builder and Marcin Żukowski's set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
-fn build_huffman_raw(active: &[(u8, u64)]) -> RawTree {
+/// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
+/// two-queue length builder and Marcin Żukowski's set-bit chunk decomposition
+/// (`PIVCO_TREE_MODE_OPTIMIZED`).
+fn build_huffman_raw(active: &[(u8, u64)], max_depth: u8, arena: &mut RawNodeArena) -> u16 {
     let mut sym_lens = build_lengths_two_queue(active);
     let max_len = sym_lens.iter().map(|&(_, len, _)| len).max().unwrap_or(1);
-    if max_len > MAX_TREE_DEPTH {
-        clamp_kraft_lengths(&mut sym_lens, MAX_TREE_DEPTH);
+    if max_len > max_depth {
+        clamp_kraft_lengths(&mut sym_lens, max_depth);
     }
-    build_flat_aware_tree(&sym_lens)
+    build_flat_aware_tree(&sym_lens, arena)
 }
 
 /// Computes optimal unconstrained Huffman code lengths via van Leeuwen's `O(n)` two-queue merge.
 ///
-/// Leaves arrive in ascending symbol order; stably sorting by frequency reproduces binary-heap
+/// Leaves arrive in ascending symbol order; sorting by `(weight, sym)` reproduces binary-heap
 /// tie-breaking (`<=` prefers a leaf over an internal node on equal weight).
-fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
+fn build_lengths_two_queue(active: &[(u8, u64)]) -> InlineVec<(u8, u8, u64), MAX_SYMBOLS> {
     let n_used = active.len();
     debug_assert!((2..=MAX_SYMBOLS).contains(&n_used));
 
-    // Sort by weight, ties by symbol: what a stable sort of the symbol-ordered leaves gives.
-    // One packed key orders both and sorts as plain integers. Weights saturate at `2^56 - 1`
-    // so they fit above the symbol byte; real byte counts never get near that.
-    let mut keys = [0u64; MAX_SYMBOLS];
-    for (key, &(sym, w)) in keys.iter_mut().zip(active) {
-        *key = (w.clamp(1, MAX_PACKED_WEIGHT) << 8) | u64::from(sym);
-    }
-    keys[..n_used].sort_unstable();
     let mut leaves: [(u8, u64); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
-    for (slot, &key) in leaves.iter_mut().zip(&keys[..n_used]) {
-        *slot = (key as u8, key >> 8);
+    for (slot, &(sym, w)) in leaves[..n_used].iter_mut().zip(active) {
+        *slot = (sym, w.max(1));
     }
+    leaves[..n_used].sort_unstable_by_key(|&(sym, w)| (w, sym));
 
     // Nodes `0..n_used` are sorted leaves; `n_used..2*n_used-1` are internal nodes in creation
     // order (monotonically non-decreasing frequency).
@@ -1053,20 +1147,12 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
         depth[i] = depth[parent[i]].saturating_add(1);
     }
 
-    let mut sym_lens = Vec::with_capacity(n_used);
+    let mut sym_lens = InlineVec::filled((0, 0, 0));
     for i in 0..n_used {
         let (sym, weight) = leaves[i];
         sym_lens.push((sym, depth[i].max(1), weight));
     }
     sym_lens
-}
-
-/// Largest weight that fits in a packed `(weight << 8) | symbol` key.
-const MAX_PACKED_WEIGHT: u64 = (1 << 56) - 1;
-
-/// Orders `(w, Reverse(sym))` as one packed key, saturating `w` at [`MAX_PACKED_WEIGHT`].
-fn clamp_order(w: u64, sym: u8) -> u64 {
-    (w.min(MAX_PACKED_WEIGHT) << 8) | u64::from(!sym)
 }
 
 fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
@@ -1081,7 +1167,7 @@ fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
     // If clamping caused Kraft sum > 2^max_len, lengthen symbols with smallest weight (`< max_len`).
     if kraft > scale {
         // Order: least frequent symbols with `len < max_len` get lengthened first.
-        sym_lens.sort_unstable_by_key(|&(sym, _, w)| clamp_order(w, sym));
+        sym_lens.sort_unstable_by_key(|&(sym, _, w)| (w, Reverse(sym)));
         while kraft > scale {
             for entry in sym_lens.iter_mut() {
                 if kraft <= scale {
@@ -1098,7 +1184,7 @@ fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
     }
     // If Kraft sum < 2^max_len, shorten most frequent symbols so tree is strictly full binary.
     if kraft < scale {
-        sym_lens.sort_unstable_by_key(|&(sym, _, w)| Reverse(clamp_order(w, sym)));
+        sym_lens.sort_unstable_by_key(|&(sym, _, w)| (Reverse(w), sym));
         let mut changed = true;
         while kraft < scale && changed {
             changed = false;
@@ -1121,14 +1207,13 @@ fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
 /// without changing any symbol's code length (`pivco-huffman`'s `PIVCO_TREE_MODE_OPTIMIZED`).
 ///
 /// For each length `L`, the symbol count `c_L` is decomposed by its binary set bits high-to-low:
-/// - bits `>= 9` are split into `2^(bit - 8)` chunks of `256` (`D = 8`) rooted at `L - 8`,
 /// - bits `2..=8` form `D = bit` complete subtrees rooted at `L - bit`,
 /// - bit `1` forms a `D = 1` sibling pair rooted at `L - 1`,
 /// - bit `0` forms a singleton leaf at depth `L`.
 ///
 /// Chunks are stably sorted by root depth ascending (keeping `L` asc and larger-bit-first within
 /// ties so lone leaves always land on left children) and paired bottom-up into a full binary tree.
-fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)]) -> RawTree {
+fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)], arena: &mut RawNodeArena) -> u16 {
     // Counting sort symbols by `(len, sym)` in O(MAX_SYMBOLS).
     let mut lengths = [0u8; MAX_SYMBOLS];
     let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
@@ -1160,7 +1245,8 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)]) -> RawTree {
         }
     }
 
-    let mut chunks: Vec<(u8, RawTree)> = Vec::with_capacity(sym_lens.len());
+    let mut chunks = [(0u8, 0u16); MAX_SYMBOLS];
+    let mut n_chunks = 0usize;
     for len in 1..=max_len {
         let count = sym_count[len];
         if count == 0 {
@@ -1179,125 +1265,384 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)]) -> RawTree {
                 let num_subchunks = 1usize << (bit - chunk_bits);
                 let root_depth = (len - chunk_bits) as u8;
                 for _ in 0..num_subchunks {
-                    chunks.push((
+                    chunks[n_chunks] = (
                         root_depth,
-                        build_complete_raw_tree(&flat_items[cur..cur + chunk_syms]),
-                    ));
+                        build_complete_raw_tree(&flat_items[cur..cur + chunk_syms], arena),
+                    );
+                    n_chunks += 1;
                     cur += chunk_syms;
                 }
             } else {
                 let n_syms = 1usize << bit;
                 let root_depth = (len - bit) as u8;
-                chunks.push((
+                chunks[n_chunks] = (
                     root_depth,
-                    build_complete_raw_tree(&flat_items[cur..cur + n_syms]),
-                ));
+                    build_complete_raw_tree(&flat_items[cur..cur + n_syms], arena),
+                );
+                n_chunks += 1;
                 cur += n_syms;
             }
         }
     }
 
-    // Stable sort by root depth ascending (preserves `L` asc, larger-bit-first within each `L`).
-    chunks.sort_by_key(|&(root_depth, _)| root_depth);
-    pair_chunks_bottom_up(chunks)
+    // Stable insertion sort by root depth ascending (preserves `L` asc, larger-bit-first within
+    // each `L`, with zero heap allocations).
+    for i in 1..n_chunks {
+        let cur = chunks[i];
+        let mut j = i;
+        while j > 0 && chunks[j - 1].0 > cur.0 {
+            chunks[j] = chunks[j - 1];
+            j -= 1;
+        }
+        chunks[j] = cur;
+    }
+    pair_chunks_bottom_up(&mut chunks, n_chunks, arena)
 }
 
-fn build_complete_raw_tree(syms: &[u8]) -> RawTree {
+fn build_complete_raw_tree(syms: &[u8], arena: &mut RawNodeArena) -> u16 {
     debug_assert!(syms.len().is_power_of_two());
     if syms.len() == 1 {
-        RawTree::Leaf(syms[0])
-    } else {
-        RawTree::Complete(syms.into())
-    }
-}
-
-/// Spells out a [`RawTree::Complete`] node by node, for a subtree that is not stored flat.
-fn expand_complete(syms: &[u8]) -> RawTree {
-    if syms.len() == 1 {
-        return RawTree::Leaf(syms[0]);
+        return arena.push_leaf(syms[0]);
     }
     let mid = syms.len() / 2;
-    RawTree::Branch(
-        Box::new(expand_complete(&syms[..mid])),
-        Box::new(expand_complete(&syms[mid..])),
-    )
+    let left = build_complete_raw_tree(&syms[..mid], arena);
+    let right = build_complete_raw_tree(&syms[mid..], arena);
+    arena.push_branch(left, right)
 }
 
-fn pair_chunks_bottom_up(mut items: Vec<(u8, RawTree)>) -> RawTree {
+fn pair_chunks_bottom_up(
+    items: &mut [(u8, u16); MAX_SYMBOLS],
+    mut len: usize,
+    arena: &mut RawNodeArena,
+) -> u16 {
     // Repeatedly pair the leftmost two chunks at the deepest root depth `d` into `d - 1`.
-    // Because `items` stays sorted by `root_depth` ascending and the chunk-level Kraft sum is 1,
-    // the count at `max_d` is always even and the leftmost two chunks at `max_d` are adjacent.
-    while items.len() > 1 {
-        let max_d = items
-            .iter()
-            .map(|(d, _)| *d)
-            .max()
-            .expect("items is non-empty");
-        let pos = items
-            .iter()
-            .position(|(d, _)| *d == max_d)
-            .expect("max_d must exist in items");
-        let (_, left) = items.remove(pos);
-        let (d2, right) = items.remove(pos);
+    // Because `items[..len]` stays sorted by `root_depth` ascending and the chunk-level Kraft sum
+    // is 1, the count at `max_d` is always even and the leftmost two chunks at `max_d` are adjacent.
+    while len > 1 {
+        let mut max_d = items[0].0;
+        let mut pos = 0usize;
+        for (i, &(d, _)) in items[..len].iter().enumerate().skip(1) {
+            if d > max_d {
+                max_d = d;
+                pos = i;
+            }
+        }
+        let (_, left) = items[pos];
+        let (d2, right) = items[pos + 1];
         debug_assert_eq!(max_d, d2);
-        items.insert(
-            pos,
-            (max_d - 1, RawTree::Branch(Box::new(left), Box::new(right))),
-        );
+        items[pos] = (max_d - 1, arena.push_branch(left, right));
+        items.copy_within(pos + 2..len, pos + 1);
+        len -= 1;
     }
-    items.pop().expect("items has root tree").1
+    items[0].1
 }
 
-/// Builds an alphabet-ordered (`sym` strictly increasing left-to-right) probability-balanced binary
-/// tree (Shannon-Fano bisection) strictly bounded to `MAX_TREE_DEPTH` (`11`) so `< const` / `== const`
-/// predicates evaluate directly on the tree.
-fn build_order_preserving_raw(active_sorted: &[(u8, u64)], depth: u8) -> RawTree {
+trait DpWeight: Copy + Ord {
+    const ZERO: Self;
+    const MAX: Self;
+    fn from_u64(v: u64) -> Self;
+    fn add(self, rhs: Self) -> Self;
+    fn sub(self, rhs: Self) -> Self;
+}
+
+impl DpWeight for u64 {
+    const ZERO: Self = 0;
+    const MAX: Self = Self::MAX;
+
+    #[inline]
+    fn from_u64(v: u64) -> Self {
+        v
+    }
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        self.saturating_add(rhs)
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        self - rhs
+    }
+}
+
+impl DpWeight for u128 {
+    const ZERO: Self = 0;
+    const MAX: Self = Self::MAX;
+
+    #[inline]
+    fn from_u64(v: u64) -> Self {
+        Self::from(v)
+    }
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        self.saturating_add(rhs)
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        self - rhs
+    }
+}
+
+/// Builds an exact length-limited (`<= max_depth`) optimal alphabetic binary tree (`sym` strictly
+/// increasing left-to-right), minimizing expected code length `sum(w_i * depth_i)` so
+/// `< const` / `<= const` / `> const` / `>= const` predicates evaluate directly on the tree.
+///
+/// Uses a two-stage Knuth-Yao dynamic program:
+/// 1. Unconstrained `O(n^2)` Knuth-Yao optimal alphabetic DP. If the unconstrained optimum already
+///    satisfies `depth <= max_depth` (the common case), it is globally optimal and returned directly.
+/// 2. Otherwise, exact height-limited `O(n^2 * D)` Knuth-Yao DP (`D = max_depth`), exploiting the
+///    quadrangle inequality `opt[h][i][j - 1] <= opt[h][i][j] <= opt[h][i + 1][j]` at each height.
+fn build_order_preserving_raw(
+    active_sorted: &[(u8, u64)],
+    max_depth: u8,
+    arena: &mut RawNodeArena,
+) -> u16 {
     let n = active_sorted.len();
+    debug_assert!((1..=MAX_SYMBOLS).contains(&n));
     if n == 1 {
-        return RawTree::Leaf(active_sorted[0].0);
+        return arena.push_leaf(active_sorted[0].0);
     }
     if n == 2 {
-        return RawTree::Branch(
-            Box::new(RawTree::Leaf(active_sorted[0].0)),
-            Box::new(RawTree::Leaf(active_sorted[1].0)),
-        );
+        let left = arena.push_leaf(active_sorted[0].0);
+        let right = arena.push_leaf(active_sorted[1].0);
+        return arena.push_branch(left, right);
     }
 
-    // Bound each child's leaf count so the remaining depth budget `MAX_TREE_DEPTH - depth - 1`
-    // always suffices (`n <= 256 <= 2^11`, so `min_split <= max_split` holds inductively).
-    let remaining_child_depth = MAX_TREE_DEPTH.saturating_sub(depth + 1);
-    let max_child_leaves = 1usize << remaining_child_depth;
-    let min_split = n.saturating_sub(max_child_leaves).max(1);
-    let max_split = max_child_leaves.min(n - 1);
-
-    // Sum in `u128`: counts may saturate at `u64::MAX`, and 256 of them overflow a `u64`.
-    let total: u128 = active_sorted.iter().map(|&(_, w)| u128::from(w)).sum();
-    let half = total / 2;
-    let mut cum: u128 = active_sorted[..min_split - 1]
+    let total_u128: u128 = active_sorted
         .iter()
-        .map(|&(_, w)| u128::from(w))
+        .map(|&(_, w)| u128::from(w.max(1)))
         .sum();
-    let mut best_split = min_split;
-    let mut best_diff = u128::MAX;
-    for split in min_split..=max_split {
-        cum += u128::from(active_sorted[split - 1].1);
-        let diff = cum.abs_diff(half);
-        if diff < best_diff {
-            best_diff = diff;
-            best_split = split;
+    // Unconstrained depth is at most `n - 1 < 256`, so total weighted path length is `< 256 * total`
+    // and summing two subproblems is `< 512 * total`. Use `u64` whenever overflow is impossible.
+    if total_u128 <= u128::from(u64::MAX / 512) {
+        build_optimal_alphabetic_dp::<u64>(active_sorted, max_depth, arena)
+    } else {
+        build_optimal_alphabetic_dp::<u128>(active_sorted, max_depth, arena)
+    }
+}
+
+fn build_optimal_alphabetic_dp<W: DpWeight>(
+    active_sorted: &[(u8, u64)],
+    max_depth: u8,
+    arena: &mut RawNodeArena,
+) -> u16 {
+    let n_syms = active_sorted.len();
+    debug_assert!(n_syms >= 3 && max_depth >= 2);
+    let mut prefix = [W::ZERO; MAX_SYMBOLS + 1];
+    let mut acc = W::ZERO;
+    for (idx, &(_, w)) in active_sorted.iter().enumerate() {
+        acc = acc.add(W::from_u64(w.max(1)));
+        prefix[idx + 1] = acc;
+    }
+
+    // Stage 1: unconstrained O(n^2) Knuth-Yao DP.
+    // Iterating `j` outer ascending and `i` inner descending keeps `dp[r][j]` in a stack-local
+    // column cache `col_j` so both `dp[i][k]` and `dp[k + 1][j]` are L1-contiguous reads.
+    let mut dp = vec![W::ZERO; n_syms * n_syms];
+    let mut opt = vec![0u8; n_syms * n_syms];
+    let mut col_j = [W::ZERO; MAX_SYMBOLS];
+
+    for j in 1..n_syms {
+        col_j[j] = W::ZERO;
+        let i0 = j - 1;
+        let w2 = prefix[j + 1].sub(prefix[i0]);
+        dp[i0 * n_syms + j] = w2;
+        col_j[i0] = w2;
+        opt[i0 * n_syms + j] = i0 as u8;
+
+        for i in (0..i0).rev() {
+            let row_i = i * n_syms;
+            let lo = usize::from(opt[row_i + (j - 1)]);
+            let hi = usize::from(opt[(i + 1) * n_syms + j]).min(j - 1);
+            let mut best_cost = W::MAX;
+            let mut best_k = lo;
+            for split in lo..=hi {
+                let cost = dp[row_i + split].add(col_j[split + 1]);
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_k = split;
+                }
+            }
+            let total = prefix[j + 1].sub(prefix[i]).add(best_cost);
+            dp[row_i + j] = total;
+            col_j[i] = total;
+            opt[row_i + j] = best_k as u8;
         }
     }
 
-    RawTree::Branch(
-        Box::new(build_order_preserving_raw(
-            &active_sorted[..best_split],
-            depth + 1,
-        )),
-        Box::new(build_order_preserving_raw(
-            &active_sorted[best_split..],
-            depth + 1,
-        )),
-    )
+    if unconstrained_max_depth(&opt, n_syms, 0, n_syms - 1) <= max_depth {
+        return reconstruct_unconstrained(active_sorted, &opt, n_syms, 0, n_syms - 1, arena);
+    }
+
+    // Stage 2: exact height-limited O(n^2 * D) Knuth-Yao DP (`D = max_depth`).
+    // Reuse `dp` as `dp_prev` and store its transpose `dp_prev_t[j * n + r] = dp_prev[r * n + j]`
+    // so both subproblem reads in the inner split loop are sequential.
+    dp.fill(W::ZERO);
+    let mut dp_prev = dp;
+    let mut dp_prev_t = vec![W::ZERO; n_syms * n_syms];
+    let mut dp_curr = vec![W::ZERO; n_syms * n_syms];
+    let mut dp_curr_t = vec![W::ZERO; n_syms * n_syms];
+
+    // Height `1`: only intervals of length 1 (cost 0, already on diagonal) and length 2.
+    for i in 0..(n_syms - 1) {
+        let val = prefix[i + 2].sub(prefix[i]);
+        dp_prev[i * n_syms + (i + 1)] = val;
+        dp_prev_t[(i + 1) * n_syms + i] = val;
+    }
+
+    // `opt_tables[height - 2]` stores optimal split indices for `height` (`2..max_depth`).
+    let num_tables = usize::from(max_depth) - 2;
+    let mut opt_tables: Vec<Vec<u8>> = (0..num_tables)
+        .map(|_| vec![0u8; n_syms * n_syms])
+        .collect();
+
+    for height in 2..usize::from(max_depth) {
+        let max_child = 1usize << (height - 1);
+        let max_len_h = (1usize << height).min(n_syms);
+        let opt_h = &mut opt_tables[height - 2];
+
+        for j in 1..n_syms {
+            let min_i = (j + 1).saturating_sub(max_len_h);
+            let i0 = j - 1;
+            let w2 = prefix[j + 1].sub(prefix[i0]);
+            dp_curr[i0 * n_syms + j] = w2;
+            dp_curr_t[j * n_syms + i0] = w2;
+            opt_h[i0 * n_syms + j] = i0 as u8;
+
+            let col_base = j * n_syms;
+            for i in (min_i..i0).rev() {
+                let row_i = i * n_syms;
+                let feas_lo = i.max(j.saturating_sub(max_child));
+                let feas_hi = (j - 1).min(i + max_child - 1);
+                let lo = usize::from(opt_h[row_i + (j - 1)]).max(feas_lo);
+                let hi = usize::from(opt_h[(i + 1) * n_syms + j]).min(feas_hi);
+
+                let mut best_cost = W::MAX;
+                let mut best_k = lo;
+                for split in lo..=hi {
+                    let cost = dp_prev[row_i + split].add(dp_prev_t[col_base + (split + 1)]);
+                    if cost < best_cost {
+                        best_cost = cost;
+                        best_k = split;
+                    }
+                }
+                let total = prefix[j + 1].sub(prefix[i]).add(best_cost);
+                dp_curr[row_i + j] = total;
+                dp_curr_t[col_base + i] = total;
+                opt_h[row_i + j] = best_k as u8;
+            }
+        }
+
+        core::mem::swap(&mut dp_prev, &mut dp_curr);
+        core::mem::swap(&mut dp_prev_t, &mut dp_curr_t);
+    }
+
+    // Final height `max_depth`: only the root interval `(0, n_syms - 1)` is needed.
+    let max_child = 1usize << (usize::from(max_depth) - 1);
+    let feas_lo = (n_syms - 1).saturating_sub(max_child);
+    let feas_hi = (n_syms - 2).min(max_child - 1);
+    let col_base = (n_syms - 1) * n_syms;
+    let mut best_cost = W::MAX;
+    let mut root_k = feas_lo;
+    for split in feas_lo..=feas_hi {
+        let cost = dp_prev[split].add(dp_prev_t[col_base + (split + 1)]);
+        if cost < best_cost {
+            best_cost = cost;
+            root_k = split;
+        }
+    }
+
+    let left = reconstruct_limited(
+        active_sorted,
+        &opt_tables,
+        n_syms,
+        0,
+        root_k,
+        max_depth - 1,
+        arena,
+    );
+    let right = reconstruct_limited(
+        active_sorted,
+        &opt_tables,
+        n_syms,
+        root_k + 1,
+        n_syms - 1,
+        max_depth - 1,
+        arena,
+    );
+    arena.push_branch(left, right)
+}
+
+fn unconstrained_max_depth(opt: &[u8], n_syms: usize, lo: usize, hi: usize) -> u8 {
+    if lo == hi {
+        return 0;
+    }
+    let split = usize::from(opt[lo * n_syms + hi]);
+    1 + unconstrained_max_depth(opt, n_syms, lo, split).max(unconstrained_max_depth(
+        opt,
+        n_syms,
+        split + 1,
+        hi,
+    ))
+}
+
+fn reconstruct_unconstrained(
+    active_sorted: &[(u8, u64)],
+    opt: &[u8],
+    n_syms: usize,
+    lo: usize,
+    hi: usize,
+    arena: &mut RawNodeArena,
+) -> u16 {
+    if lo == hi {
+        return arena.push_leaf(active_sorted[lo].0);
+    }
+    let split = usize::from(opt[lo * n_syms + hi]);
+    let left = reconstruct_unconstrained(active_sorted, opt, n_syms, lo, split, arena);
+    let right = reconstruct_unconstrained(active_sorted, opt, n_syms, split + 1, hi, arena);
+    arena.push_branch(left, right)
+}
+
+fn reconstruct_limited(
+    active_sorted: &[(u8, u64)],
+    opt_tables: &[Vec<u8>],
+    n_syms: usize,
+    lo: usize,
+    hi: usize,
+    height: u8,
+    arena: &mut RawNodeArena,
+) -> u16 {
+    if lo == hi {
+        return arena.push_leaf(active_sorted[lo].0);
+    }
+    if hi == lo + 1 {
+        let left = arena.push_leaf(active_sorted[lo].0);
+        let right = arena.push_leaf(active_sorted[hi].0);
+        return arena.push_branch(left, right);
+    }
+    debug_assert!(height >= 2);
+    let split = usize::from(opt_tables[usize::from(height) - 2][lo * n_syms + hi]);
+    let left = reconstruct_limited(
+        active_sorted,
+        opt_tables,
+        n_syms,
+        lo,
+        split,
+        height - 1,
+        arena,
+    );
+    let right = reconstruct_limited(
+        active_sorted,
+        opt_tables,
+        n_syms,
+        split + 1,
+        hi,
+        height - 1,
+        arena,
+    );
+    arena.push_branch(left, right)
 }
 
 #[cfg(test)]
