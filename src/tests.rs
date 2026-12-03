@@ -33,6 +33,7 @@ use crate::Validity;
 use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::encode_static_byte_rans_into;
+use crate::bitmap_rans::write_node_bitmap;
 use crate::compute_tree_max_ebits;
 use crate::encode_pow2_bin;
 use crate::encode_primitive_slice;
@@ -1346,5 +1347,48 @@ fn decode_rare_raw_bits_into_narrow_output() -> Result<()> {
         .map(|v| u64::from(unsafe { v.assume_init() }))
         .collect();
     assert_eq!(out, values);
+    Ok(())
+}
+
+/// Clustered minority bits (whole `0xFF` bytes at ~10% density) cost far fewer bits under a
+/// low-density table than under the table matching the bit density. The encoder must pick a table
+/// no worse than the density-matched one.
+#[test]
+fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> {
+    let len = 4096usize;
+    let mut rng = StdRng::seed_from_u64(0x91A5_0002);
+    let bm: Vec<u8> = (0..len / 8)
+        .map(|_| {
+            if rng.random_range(0..10u32) == 0 {
+                0xFF
+            } else {
+                0
+            }
+        })
+        .collect();
+    let k_right: usize = bm.iter().map(|b| b.count_ones() as usize).sum();
+
+    let mut words = Vec::new();
+    let mut dst = Vec::new();
+    write_node_bitmap(&bm, len, k_right, 0, true, &mut words, &mut dst);
+    let BitmapMarker::Rans { table, .. } = BitmapMarker::from_byte(dst[0])? else {
+        panic!("expected a rANS bitmap");
+    };
+    let chosen = usize::from(table);
+
+    let density_idx = ((k_right * 128 + len) / (2 * len))
+        .saturating_sub(1)
+        .min(15);
+    let mut chosen_words = Vec::new();
+    encode_static_byte_rans_into(&bm, len, false, chosen, &mut chosen_words);
+    let mut density_words = Vec::new();
+    encode_static_byte_rans_into(&bm, len, false, density_idx, &mut density_words);
+    assert_ne!(chosen, density_idx);
+    assert!(
+        chosen_words.len() < density_words.len(),
+        "chosen table {chosen} ({} words) should beat density table {density_idx} ({} words)",
+        chosen_words.len(),
+        density_words.len()
+    );
     Ok(())
 }

@@ -81,7 +81,13 @@ struct StaticByteTable {
     dec: Box<[ByteDecodeSlot; BM_PROB_SCALE as usize]>,
     /// `dec` packed as `byte_sym | bias << 8 | freq << 19` for the SIMD decoder.
     dec_packed: Box<[u32; BM_PROB_SCALE as usize]>,
+    /// Encoder-only code length of each byte value in `1 / 2^COST_FRAC_BITS` bits
+    /// (`-log2(freq / BM_PROB_SCALE)`), used to pick the cheapest table for a bitmap.
+    cost: Box<[u32; 256]>,
 }
+
+/// Fixed-point fraction bits of [`StaticByteTable::cost`].
+const COST_FRAC_BITS: u32 = 16;
 
 static STATIC_TABLES: OnceBox<Vec<StaticByteTable>> = OnceBox::new();
 
@@ -197,10 +203,17 @@ fn build_bernoulli_table(p_num: u64) -> StaticByteTable {
             u32::from(slot.byte_sym) | (u32::from(slot.bias) << 8) | (u32::from(slot.freq) << 19);
     }
 
+    let mut cost = Box::new([0u32; 256]);
+    for (slot, &freq) in cost.iter_mut().zip(freqs.iter()) {
+        let bits = f64::from(BM_PROB_BITS) - log2_f64(f64::from(freq));
+        *slot = FloatCore::round(bits * f64::from(1u32 << COST_FRAC_BITS)) as u32;
+    }
+
     StaticByteTable {
         enc,
         dec,
         dec_packed,
+        cost,
     }
 }
 
@@ -403,8 +416,7 @@ pub(crate) fn write_node_bitmap(
     //    `coded_len: u16` sits at `states_pos - 2` (`% 2 == 0`) and `states: [u32; 32]` +
     //    `words: [u16]` start at `states_pos` (`% 4 == 0`) for natural `u32`/`u16` loads.
     if rans_mode_eligible(nbytes, len, n_minor) {
-        let p64_rounded = (n_minor * (BERNOULLI_DENOM as usize * 2) + len) / (2 * len);
-        let table_idx = p64_rounded.saturating_sub(1).min(NUM_STATIC_TABLES - 1);
+        let table_idx = cheapest_static_table(&bm[..nbytes], len, xor_flip);
         let states =
             encode_static_byte_rans_into(&bm[..nbytes], len, xor_flip, table_idx, rans_words);
         let coded_len = BM_RANS_STATE_BYTES + rans_words.len() * 2;
@@ -439,6 +451,43 @@ pub(crate) fn write_node_bitmap(
 
     dst.push(BitmapMarker::Raw.to_byte());
     dst.extend_from_slice(&bm[..nbytes]);
+}
+
+/// Returns the static table that codes `bm[..ceil(len/8)]` (after `xor_flip` and tail masking)
+/// in the fewest bits.
+///
+/// The bit density alone picks a poor table when minority bits cluster within bytes, which is
+/// common on real data, so this sums each table's exact per-byte code lengths over the bitmap's
+/// byte histogram. Ties go to the lower index. Decoders read the table id from the marker, so the
+/// choice is encoder-only.
+fn cheapest_static_table(bm: &[u8], len: usize, xor_flip: bool) -> usize {
+    let nbytes = bm.len();
+    let flip = if xor_flip { 0xFFu8 } else { 0 };
+    let mut hist = [0u32; 256];
+    for &byte in &bm[..nbytes - 1] {
+        hist[usize::from(byte ^ flip)] += 1;
+    }
+    let tail_mask = if len.trailing_zeros() >= 3 {
+        0xFFu8
+    } else {
+        (1u8 << (len & 7)) - 1
+    };
+    hist[usize::from((bm[nbytes - 1] ^ flip) & tail_mask)] += 1;
+
+    let mut best_idx = 0usize;
+    let mut best_cost = u64::MAX;
+    for (table_idx, table) in static_tables().iter().enumerate() {
+        let cost: u64 = hist
+            .iter()
+            .zip(table.cost.iter())
+            .map(|(&count, &bits)| u64::from(count) * u64::from(bits))
+            .sum();
+        if cost < best_cost {
+            best_cost = cost;
+            best_idx = table_idx;
+        }
+    }
+    best_idx
 }
 
 /// Encodes `bm[..ceil(len/8)]` using canonical 32-lane interleaved static Bernoulli byte-rANS,
