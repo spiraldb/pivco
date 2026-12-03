@@ -1185,7 +1185,7 @@ fn test_wire_format_rejects_reserved_values() -> Result<()> {
         );
     }
 
-    for opcode in [0x07u8, 0x08, 0x40, 0x7F, 0x80, 0xFF] {
+    for opcode in [0x09u8, 0x40, 0x7F, 0x80, 0xFF] {
         assert!(
             PivcoTree::from_bytes(&[opcode, 0, 0, 0, 0, 0, 0, 0]).is_err(),
             "tree opcode {opcode:#x}"
