@@ -5,6 +5,84 @@
 
 //! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec.
 //!
+//! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
+//! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
+//! fields whose unlisted values are reserved.
+//!
+//! # Wire format
+//!
+//! <div class="warning">
+//!
+//! The wire format is not stable yet, and it will likely change. Until `pivco` 1.0, any release
+//! may change the bytes it writes, and a new release may be unable to read data that an older
+//! release wrote. Store only data that you can encode again from its source.
+//!
+//! </div>
+//!
+//! Every multi-byte integer is little-endian on every target. Every bit-packed stream (node
+//! bitmaps, flat-subtree codes and Pow2-Bin extra bits) is LSB-first: bit `b` of a byte slice is
+//! `(bytes[b / 8] >> (b % 8)) & 1`.
+//!
+//! The format has two containers. They share one tree, one block payload layout and one set of
+//! bitmap encodings:
+//!
+//! ```text
+//!  Byte container, self-contained          Integer codec, embedded in a host such as Vortex
+//!  ┌───────────────────────────────┐       ┌──────────────────────────────────────────────┐
+//!  │ header (18 B)                 │       │ host metadata: tree bytes, features (u64),   │
+//!  │ tree                          │       │   block_shift, last_block_len                │
+//!  │ block offsets (u32 × (B + 1)) │       ├──────────────────────────────────────────────┤
+//!  │ block payloads                │       │ block_headers  (u32 words, B + 1 entries)    │
+//!  └───────────────────────────────┘       │ tree_payload   (block payloads, back to back)│
+//!                                          │ raw_bits       (u64 words, Pow2-Bin low bits)│
+//!                                          └──────────────────────────────────────────────┘
+//! ```
+//!
+//! - **Tree.** A tree serializes in pre-order, and every node starts with a [`TreeOpcode`]: a leaf
+//!   and its symbol, an internal node and its two children, or a flat subtree of depth `2..=8`
+//!   and its `2^depth` symbols. The tree is at most `11` levels deep, and each symbol appears at
+//!   most once.
+//! - **Block payload.** A leaf root writes an empty block, and a flat-subtree root writes one
+//!   `depth`-bit code per value padded to `4` bytes. When the root is an internal node, the active
+//!   pre-order walk splits into a `u16` header length (`hdr_len`), compact `node_headers` padded to
+//!   `4` bytes, and a `body` of bitmaps and flat-subtree codes padded to `4` bytes. Each internal
+//!   node with `n > 0` values writes a [`BitmapMarker`] in `node_headers` — plus `n_right: u16` for
+//!   non-constant markers when at least one child is not a leaf, and any sparse count or rANS
+//!   length — and writes its bitmap bytes in `body`. To skip a left subtree, a reader walks only
+//!   its `node_headers` entries and advances its `body` cursor arithmetically.
+//! - **Byte container.** A [`ContainerHeader`] holds the magic, version, feature bits, block size,
+//!   decoded length and tree length. The tree, the `u32` offsets of the `B` blocks and the block
+//!   payloads follow it.
+//! - **Integer codec.** The host stores the tree, the feature word and the block geometry. The
+//!   codec writes three buffers: per-block offsets into the other two, the block payloads of the
+//!   Pow2-Bin symbols, and the raw low bits of each value.
+//!
+//! ## Extending the format
+//!
+//! These rules describe how the format will evolve once it is stable. Until then, a release may
+//! break them.
+//!
+//! Every value the format does not list is reserved, and readers reject it instead of guessing.
+//! That covers tree opcodes, bitmap markers, rANS variants and feature bits. A value, once
+//! assigned, keeps its meaning. Readers check all of them once, when a stream or a block is
+//! loaded, so the per-value loops never branch on format options.
+//!
+//! | Change | Mechanism | Old reader on new data |
+//! | --- | --- | --- |
+//! | New tree node kind | New [`TreeOpcode`] | Rejects: unknown opcode |
+//! | New bitmap codec | New [`BitmapMarker`] | Rejects: unknown marker |
+//! | Different rANS lanes or tables | New rANS variant | Rejects: unknown variant |
+//! | Anything an old reader would misread | New [`FormatFeatures`] bit | Rejects: unsupported feature |
+//!
+//! A writer sets a feature bit only when the stream depends on it, so data that uses no new
+//! feature stays readable by every older reader.
+//!
+//! [`FORMAT.md`] specifies every byte, including the rANS bitmap framing and its static tables.
+//! [`EXAMPLES.md`] walks through the encoding of small inputs, byte by byte.
+//!
+//! [`FORMAT.md`]: https://github.com/spiraldb/pivco/blob/develop/FORMAT.md
+//! [`EXAMPLES.md`]: https://github.com/spiraldb/pivco/blob/develop/EXAMPLES.md
+//!
 //! # Attribution
 //!
 //! The bottom-up SIMD wavelet-tree codec, `SABD` two-table merge, and equal-depth flat-subtree
@@ -15,3 +93,19 @@
 //! [`pivco-huffman`]: https://github.com/MarcinZukowski/pivco-huffman
 
 #![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+mod error;
+mod format;
+mod wire;
+
+pub use error::Error;
+pub use error::Result;
+pub use format::FormatFeatures;
+pub use wire::BitmapMarker;
+pub use wire::ContainerHeader;
+pub use wire::TreeOpcode;
+
+#[cfg(test)]
+mod tests;
