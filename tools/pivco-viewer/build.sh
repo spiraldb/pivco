@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright the Vortex contributors
 #
 # Builds dist/index.html: index.html with the WebAssembly module inlined, one file that
-# opens from disk or any static host.
+# opens from disk or any static host, and dist/_headers for Cloudflare Pages.
 set -euo pipefail
 cd "$(dirname "$0")"
 rustup target add wasm32-unknown-unknown >/dev/null 2>&1 || true
@@ -21,4 +21,5 @@ page = open("index.html").read()
 assert page.count("__PIVCO_WASM_BASE64__") == 1
 open("dist/index.html", "w").write(page.replace("__PIVCO_WASM_BASE64__", wasm))
 PY
+cp _headers dist/_headers
 echo "dist/index.html: $(wc -c < dist/index.html) bytes"

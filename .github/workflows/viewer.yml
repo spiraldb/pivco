@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright the Vortex contributors
 
-# Builds the format viewer in tools/pivco-viewer and deploys it to Vercel:
-# https://pivco.vortex.dev from develop, and a preview for each pull request
-# that changes the viewer or its deploy. The viewer compiles the crate itself,
-# so changes to src/ redeploy production too.
+# Builds the format viewer in tools/pivco-viewer and deploys it to the
+# Cloudflare Pages project pivco-viewer: https://pivco.vortex.dev from develop,
+# and pr-<number>.pivco-viewer.pages.dev for each pull request that changes
+# the viewer or this workflow. The viewer compiles the crate itself, so changes
+# to src/ redeploy production too.
+#
+# Needs the repository secrets CLOUDFLARE_API_TOKEN (Pages: Edit) and
+# CLOUDFLARE_ACCOUNT_ID.
 
 name: Format viewer
 
@@ -17,34 +21,31 @@ on:
       - "Cargo.lock"
       - "tools/pivco-viewer/**"
       - ".github/workflows/viewer.yml"
-      - ".github/workflows/deploy-vercel.yml"
-      - ".github/vercel-cli/**"
   pull_request:
     types: [ opened, reopened, synchronize, ready_for_review ]
     paths:
       - "tools/pivco-viewer/**"
       - ".github/workflows/viewer.yml"
-      - ".github/workflows/deploy-vercel.yml"
-      - ".github/vercel-cli/**"
   workflow_dispatch: { }
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  # Superseded previews stop; production deploys finish (deploy-vercel.yml
-  # skips one that is older than what is live).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: { }
 
 jobs:
-  build:
-    name: Build
+  deploy:
+    name: Build and deploy
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      deployments: write
+    # Shows the deployment on the pull request or commit.
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'pivco-viewer-preview' || 'pivco-viewer' }}
+      url: ${{ steps.pages.outputs.pages-deployment-alias-url || steps.pages.outputs.deployment-url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -56,31 +57,17 @@ jobs:
         run: cargo test --manifest-path tools/pivco-viewer/Cargo.toml
       - name: Build
         run: tools/pivco-viewer/build.sh
-      - name: Upload site
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      # Fork pull requests get no secrets, so they build but do not deploy.
+      - name: Deploy to Cloudflare Pages
+        id: pages
+        if: >-
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
         with:
-          name: pivco-viewer-${{ github.run_attempt }}
-          path: tools/pivco-viewer/dist
-          if-no-files-found: error
-          retention-days: 7
-
-  # Fork pull requests get no secrets, so they build but do not deploy.
-  deploy:
-    name: Deploy to Vercel
-    needs: build
-    if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    permissions:
-      contents: read
-      deployments: write
-    uses: ./.github/workflows/deploy-vercel.yml
-    # A called workflow only sees the secrets its caller passes, including
-    # the secrets of the environment the called job deploys to.
-    secrets: inherit
-    with:
-      environment: vercel-pivco
-      artifact-ids: ${{ needs.build.outputs.artifact-id }}
-      config: tools/pivco-viewer/vercel-output-config.json
-      production: ${{ github.ref == 'refs/heads/develop' }}
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: >-
+            pages deploy tools/pivco-viewer/dist --project-name=pivco-viewer
+            --branch=${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref_name }}
+            --commit-hash=${{ github.event.pull_request.head.sha || github.sha }}
