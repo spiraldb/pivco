@@ -52,14 +52,15 @@ use core::arch::x86_64::_mm256_broadcastsi128_si256;
 use core::arch::x86_64::_mm256_castsi128_si256;
 use core::arch::x86_64::_mm256_castsi256_si128;
 use core::arch::x86_64::_mm256_cmpeq_epi8;
+use core::arch::x86_64::_mm256_cmpgt_epi64;
 use core::arch::x86_64::_mm256_cvtepu8_epi64;
 use core::arch::x86_64::_mm256_extract_epi64;
 use core::arch::x86_64::_mm256_extracti128_si256;
-use core::arch::x86_64::_mm256_i64gather_epi64;
 use core::arch::x86_64::_mm256_inserti128_si256;
 use core::arch::x86_64::_mm256_loadu_si256;
 use core::arch::x86_64::_mm256_madd_epi16;
 use core::arch::x86_64::_mm256_maddubs_epi16;
+use core::arch::x86_64::_mm256_mask_i64gather_epi64;
 use core::arch::x86_64::_mm256_max_epu8;
 use core::arch::x86_64::_mm256_movemask_epi8;
 use core::arch::x86_64::_mm256_or_si256;
@@ -104,18 +105,41 @@ use crate::pow2_bin::raw_bits_of;
 pub(super) struct X86Features {
     pub(super) popcnt: bool,
     pub(super) avx2: bool,
+    /// `AVX-512` `F`, `BW`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything the
+    /// kernels in `x86_512` use.
+    pub(super) avx512: bool,
 }
 
 #[cfg(feature = "std")]
 static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
     popcnt: std::arch::is_x86_feature_detected!("popcnt"),
     avx2: std::arch::is_x86_feature_detected!("avx2"),
+    avx512: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
 });
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Lets tests run the `AVX2` kernels on a machine that also has `AVX-512`.
+    pub(crate) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
 
 #[inline]
 pub(super) fn features() -> X86Features {
     #[cfg(feature = "std")]
     {
+        #[cfg(test)]
+        if DISABLE_AVX512.with(core::cell::Cell::get) {
+            return X86Features {
+                avx512: false,
+                ..*X86_FEATURES
+            };
+        }
         *X86_FEATURES
     }
     #[cfg(not(feature = "std"))]
@@ -123,6 +147,15 @@ pub(super) fn features() -> X86Features {
         X86Features {
             popcnt: cfg!(target_feature = "popcnt"),
             avx2: cfg!(target_feature = "avx2"),
+            avx512: cfg!(all(
+                target_feature = "avx512f",
+                target_feature = "avx512bw",
+                target_feature = "avx512vl",
+                target_feature = "avx512vbmi",
+                target_feature = "avx512vbmi2",
+                target_feature = "bmi2",
+                target_feature = "popcnt"
+            )),
         }
     }
 }
@@ -789,9 +822,9 @@ pub(super) unsafe fn pack_flat_codes_avx2(
 ///
 /// # Safety
 ///
-/// `out` must hold at least `syms.len()` values, and every value's raw field, at the offset that
-/// `bit_pos` plus the `raw_bits_of` sum of the symbols before it gives, must start at a bit
-/// offset `<= (raw.len() - 8) * 8`.
+/// `out` must hold at least `syms.len()` values, and the raw field of every value with raw bits,
+/// at the offset that `bit_pos` plus the `raw_bits_of` sum of the symbols before it gives, must
+/// start at a bit offset `<= (raw.len() - 8) * 8`. Values without raw bits load nothing.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn reconstruct_pow2_values_avx2(
     syms: &[u8],
@@ -831,12 +864,18 @@ pub(super) unsafe fn reconstruct_pow2_values_avx2(
         let offsets = _mm256_add_epi64(carry, _mm256_sub_epi64(incl, ebits));
         carry = _mm256_add_epi64(carry, _mm256_permute4x64_epi64::<0xFF>(incl));
 
-        // SAFETY: the caller guarantees each lane's 8-byte load is inside `raw`. The gather
-        // takes an `i64` base pointer, but `vpgatherqq` has no alignment requirement and scale
-        // `1` makes each lane a byte offset.
+        // SAFETY: the caller guarantees the 8-byte load of every lane with raw bits is inside
+        // `raw`; lanes without raw bits are masked off and load nothing. The gather takes an
+        // `i64` base pointer, but `vpgatherqq` has no alignment requirement and scale `1` makes
+        // each lane a byte offset.
         #[expect(clippy::cast_ptr_alignment)]
         let words = unsafe {
-            _mm256_i64gather_epi64::<1>(raw.as_ptr().cast::<i64>(), _mm256_srli_epi64::<3>(offsets))
+            _mm256_mask_i64gather_epi64::<1>(
+                zero,
+                raw.as_ptr().cast::<i64>(),
+                _mm256_srli_epi64::<3>(offsets),
+                _mm256_cmpgt_epi64(ebits, zero),
+            )
         };
         let aligned = _mm256_srlv_epi64(words, _mm256_and_si256(offsets, seven));
         let tail = _mm256_and_si256(
@@ -888,4 +927,21 @@ pub(super) unsafe fn sum_pow2_raw_bits_avx2(syms: &[u8]) -> usize {
         total += usize::from(raw_bits_of(sym));
     }
     total
+}
+
+/// Writes `map_out(src[i])` to `dst[i]`, compiled with `AVX2` so the widening and narrowing
+/// loops vectorize. `dst` and `src` have equal lengths.
+///
+/// # Safety
+///
+/// The CPU supports `AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
+    dst: &mut [core::mem::MaybeUninit<Out>],
+    src: &[In],
+    map_out: F,
+) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        d.write(map_out(s.into()));
+    }
 }

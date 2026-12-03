@@ -16,10 +16,11 @@
 #![expect(clippy::cast_possible_truncation)]
 
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
-/// Trailing readable slack bytes required behind child merge buffers so 16-byte NEON/AVX2
-/// vector loads never read out of bounds or drop out of the fast loop.
-pub(crate) const MERGE_OVERREAD: usize = 16;
+/// Trailing readable slack bytes required behind child merge buffers so full-width vector loads
+/// (64 bytes with AVX-512) never read out of bounds or drop out of the fast loop.
+pub(crate) const MERGE_OVERREAD: usize = 64;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[repr(align(16))]
@@ -289,6 +290,12 @@ unsafe fn merge_vec_vec_raw(
         }
     }
     #[cfg(target_arch = "x86_64")]
+    if x86::features().avx512 {
+        // SAFETY: Runtime CPUID verified the AVX-512 set; preconditions as above.
+        unsafe { x86_512::merge_vec_vec_avx512(bm, k, l_base, l_len, r_base, r_len, out_ptr) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
     {
         if l_len >= 16 && r_len >= 16 {
             let feats = x86::features();
@@ -434,6 +441,14 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
             unsafe { neon::merge_cst_side_neon::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr) };
             return;
         }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::features().avx512 {
+        // SAFETY: Runtime CPUID verified the AVX-512 set; preconditions as above.
+        unsafe {
+            x86_512::merge_cst_side_avx512::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr);
+        }
+        return;
     }
     #[cfg(target_arch = "x86_64")]
     {
@@ -582,6 +597,12 @@ pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, left_sym: u8, right_sym: u8, ou
     {
         // SAFETY: `cfg` guarantees NEON; `bm` covers all `k` bits and `out.len() == k`.
         unsafe { neon::merge_cst_cst_neon(bm, k, left_sym, right_sym, out) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if x86::features().avx512 {
+        // SAFETY: Runtime CPUID verified the AVX-512 set and `out.len() == k`.
+        unsafe { x86_512::merge_cst_cst_avx512(bm, k, left_sym, right_sym, out.as_mut_ptr()) };
         return;
     }
     #[cfg(target_arch = "x86_64")]
@@ -1033,6 +1054,56 @@ pub(crate) fn pack_64_bytes01_scalar(chunk64: &[u8]) -> u64 {
 mod neon;
 #[cfg(target_arch = "x86_64")]
 mod x86;
+#[cfg(target_arch = "x86_64")]
+mod x86_512;
+
+/// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
+/// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
+#[inline]
+pub(crate) fn map_into<In, Out, F>(dst: &mut [MaybeUninit<Out>], src: &[In], map_out: F)
+where
+    In: Copy + Into<u64>,
+    F: Fn(u64) -> Out,
+{
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set.
+            unsafe { x86_512::map_into(dst, src, map_out) };
+            return;
+        }
+        if feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`.
+            unsafe { x86::map_into(dst, src, map_out) };
+            return;
+        }
+    }
+    for (d, &s) in dst.iter_mut().zip(src) {
+        d.write(map_out(s.into()));
+    }
+}
+
+/// Disables the AVX-512 kernels on this thread, so tests can run the AVX2 kernels too.
+#[cfg(all(test, target_arch = "x86_64", feature = "std"))]
+pub(crate) fn set_avx512_disabled_for_tests(disabled: bool) {
+    x86::DISABLE_AVX512.with(|cell| cell.set(disabled));
+}
+
+/// Returns whether the SIMD values kernel masks its raw loads to the buffer, so callers need not
+/// keep fields away from its end.
+#[inline]
+pub(crate) fn pow2_values_kernel_is_bounded() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::features().avx512
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
 
 /// Returns whether [`reconstruct_pow2_values_prefix`] has a SIMD kernel on this CPU.
 #[inline]
@@ -1056,11 +1127,13 @@ pub(crate) fn has_pow2_values_kernel() -> bool {
 ///
 /// # Safety
 ///
-/// `out` must hold at least `syms.len()` values, and every symbol's raw field, at the offset
-/// that `bit_pos` plus the `raw_bits_of` sum of the symbols before it gives, must start at a bit
-/// offset `<= (raw.len() - 8) * 8` (so `raw.len() >= 8` unless `syms` is empty).
+/// `out` must hold at least `syms.len()` values, and no symbol has more than `max_ebits` raw
+/// bits. Unless [`pow2_values_kernel_is_bounded`] holds, every symbol that has raw bits must have
+/// its raw field, at the offset that `bit_pos` plus the `raw_bits_of` sum of the symbols before it
+/// gives, start at a bit offset `<= (raw.len() - 8) * 8`; symbols without raw bits load nothing.
 #[inline]
 pub(crate) unsafe fn reconstruct_pow2_values_prefix(
+    max_ebits: u8,
     syms: &[u8],
     raw: &[u8],
     bit_pos: usize,
@@ -1068,13 +1141,25 @@ pub(crate) unsafe fn reconstruct_pow2_values_prefix(
 ) -> (usize, usize) {
     #[cfg(target_arch = "x86_64")]
     {
-        if x86::features().avx2 {
+        let feats = x86::features();
+        if feats.avx512 && max_ebits <= x86_512::NARROW_MAX_EBITS {
+            // SAFETY: AVX-512 support was checked at runtime; the caller upholds the rest.
+            let next =
+                unsafe { x86_512::reconstruct_pow2_values_avx512_narrow(syms, raw, bit_pos, out) };
+            return (syms.len() / 16 * 16, next);
+        }
+        if feats.avx512 {
+            // SAFETY: AVX-512 support was checked at runtime; the caller upholds the rest.
+            let next = unsafe { x86_512::reconstruct_pow2_values_avx512(syms, raw, bit_pos, out) };
+            return (syms.len() / 8 * 8, next);
+        }
+        if feats.avx2 {
             // SAFETY: AVX2 support was checked at runtime; the caller upholds the rest.
             let next = unsafe { x86::reconstruct_pow2_values_avx2(syms, raw, bit_pos, out) };
             return (syms.len() / 4 * 4, next);
         }
     }
-    let _ = (syms, raw, out);
+    let _ = (max_ebits, syms, raw, out);
     (0, bit_pos)
 }
 
