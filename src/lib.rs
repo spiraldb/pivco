@@ -37,6 +37,7 @@ mod bytes;
 mod codec;
 mod error;
 mod format;
+pub mod inspect;
 mod int;
 mod simd;
 mod tree;

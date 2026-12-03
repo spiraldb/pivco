@@ -31,6 +31,8 @@ use crate::bitmap_rans::scratch_as_init;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
+use crate::inspect::Field;
+use crate::inspect::Trace;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec_in_place;
@@ -109,6 +111,17 @@ impl DecodeWorkspace {
         block_len: usize,
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
+        self.decode_block_symbols_traced(tree, block_len, block_tree_bytes, &mut ())
+    }
+
+    /// [`Self::decode_block_symbols`], reporting each node and field of the payload to `trace`.
+    pub(crate) fn decode_block_symbols_traced(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        block_tree_bytes: &[u8],
+        trace: &mut impl Trace,
+    ) -> Result<&[u8]> {
         self.ensure_for_tree(tree, block_len, true);
         let mut root = core::mem::take(&mut self.root_syms);
         let res = self.decode_block_planned(
@@ -116,6 +129,7 @@ impl DecodeWorkspace {
             block_len,
             block_tree_bytes,
             &mut root[..block_len + MERGE_OVERREAD],
+            trace,
         );
         self.root_syms = root;
         res?;
@@ -139,7 +153,7 @@ impl DecodeWorkspace {
             "Pivco block output needs {MERGE_OVERREAD} bytes of overread slack"
         );
         self.ensure_for_tree(tree, block_len, false);
-        self.decode_block_planned(tree, block_len, block_tree_bytes, out)
+        self.decode_block_planned(tree, block_len, block_tree_bytes, out, &mut ())
     }
 
     /// Plans and runs one block into `out`. The workspace must already be sized for the block
@@ -150,18 +164,22 @@ impl DecodeWorkspace {
         block_len: usize,
         block_tree_bytes: &[u8],
         out: &mut [u8],
+        trace: &mut impl Trace,
     ) -> Result<()> {
         pivco_ensure!(
             block_tree_bytes.len() < ARENA_BIT as usize,
             "Pivco block tree payload too large ({} bytes)",
             block_tree_bytes.len()
         );
-        let cursor = self.plan_block(tree, block_len, block_tree_bytes)?;
+        let cursor = self.plan_block(tree, block_len, block_tree_bytes, trace)?;
         let trailing = block_tree_bytes.len().saturating_sub(cursor);
         pivco_ensure!(
             cursor <= block_tree_bytes.len() && trailing < 4,
             "Pivco block tree_payload has unexpected trailing bytes ({trailing})"
         );
+        if trailing > 0 {
+            trace.field(cursor, block_tree_bytes.len(), Field::BlockPad);
+        }
         self.run_plan(
             tree,
             block_tree_bytes,
@@ -171,7 +189,13 @@ impl DecodeWorkspace {
     }
 
     /// Fills `plan_ops` for one block and returns the end of its tree payload.
-    fn plan_block(&mut self, tree: &PivcoTree, block_len: usize, wire: &[u8]) -> Result<usize> {
+    fn plan_block(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        wire: &[u8],
+        trace: &mut impl Trace,
+    ) -> Result<usize> {
         let Self {
             bm_stack: arena,
             plan_ops: ops,
@@ -212,6 +236,7 @@ impl DecodeWorkspace {
             if n == 0 {
                 continue;
             }
+            trace.node(node, n as usize);
             let fill = |sym: u8| PlanOp {
                 kind: OpKind::Fill,
                 out_buf,
@@ -242,6 +267,7 @@ impl DecodeWorkspace {
                         src: cursor as u32,
                         ..fill(0)
                     });
+                    trace.field(cursor, cursor + nbytes, Field::FlatCodes);
                     cursor += nbytes;
                     continue;
                 }
@@ -261,7 +287,9 @@ impl DecodeWorkspace {
                     start + nbytes <= wire.len(),
                     "Truncated PIVCO raw bitmap ({nbytes} bytes)"
                 );
+                trace.field(cursor, start, Field::BitmapMarker(BitmapMarker::Raw));
                 cursor = start + nbytes;
+                trace.field(start, cursor, Field::RawBitmap);
                 (Some(start as u32), popcount_bits(&wire[start..cursor], len))
             } else {
                 pivco_ensure!(
@@ -269,7 +297,7 @@ impl DecodeWorkspace {
                     "Pivco bitmap arena exhausted"
                 );
                 let slot = &mut arena[arena_used..];
-                let bm = NodeBitmap::read(wire, &mut cursor, len, slot)?;
+                let bm = NodeBitmap::read_traced(wire, &mut cursor, len, slot, trace)?;
                 // SAFETY: `slot` was just initialized by `NodeBitmap::read` for `bm`.
                 match unsafe { bm.into_dense(slot, len) } {
                     DenseBitmap::AllZero => (None, 0),
@@ -285,8 +313,11 @@ impl DecodeWorkspace {
                 }
             };
 
+            trace.routed(k_right);
             let left_len = if matches!(left_child, ChildSpec::Node(_)) {
-                Some(read_left_subtree_bytes(wire, &mut cursor)? as u32)
+                let len = read_left_subtree_bytes(wire, &mut cursor)?;
+                trace.field(cursor - 2, cursor, Field::LeftLen(len as u16));
+                Some(len as u32)
             } else {
                 None
             };
