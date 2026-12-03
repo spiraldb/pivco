@@ -872,11 +872,15 @@ fn detect_bits() -> usize {
     use core::arch::x86_64::__cpuid_count;
     use core::arch::x86_64::CpuidResult;
 
+    // `__cpuid_count` is safe from Rust 1.94 on, but unsafe at the crate's MSRV.
+    #[allow(unused_unsafe, reason = "`__cpuid_count` is unsafe before Rust 1.94")]
+    // SAFETY: every x86_64 CPU implements `CPUID`.
+    let cpuid = |leaf: u32, sub_leaf: u32| unsafe { __cpuid_count(leaf, sub_leaf) };
     let bit = |reg: u32, n: u32| reg >> n & 1 != 0;
-    let max_leaf = __cpuid_count(0, 0).eax;
-    let leaf1 = __cpuid_count(1, 0);
+    let max_leaf = cpuid(0, 0).eax;
+    let leaf1 = cpuid(1, 0);
     let leaf7 = if max_leaf >= 7 {
-        __cpuid_count(7, 0)
+        cpuid(7, 0)
     } else {
         CpuidResult {
             eax: 0,
