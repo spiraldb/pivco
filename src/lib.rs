@@ -3,7 +3,14 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec.
+//! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec for arbitrary byte
+//! streams (`0..=255`).
+//!
+//! - **General 256-symbol byte codec** ([`EncodedBytes`], [`ByteEncoder`], [`ByteDecoder`],
+//!   [`compress_bytes`], [`decompress_bytes`]): length-limited (`<= 11`) flat-aware Huffman trees
+//!   (`PH` raw bitmaps + `PHA` skewed-bitmap compression + equal-depth flat-subtree SIMD unpack)
+//!   and optional `OrderPreserving` trees for direct `<` / `<=` / `>` / `>=` bitmap predicate
+//!   pushdown and `O(depth)` point random access ([`decode_symbol_at`]).
 //!
 //! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
 //! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
@@ -95,17 +102,38 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![allow(
     dead_code,
-    reason = "the block codec, which lands later in the stack, uses these items"
+    unused_imports,
+    reason = "the integer codec, which lands later in the stack, uses the rest of these items"
 )]
 
 extern crate alloc;
 
+mod bytes;
+mod codec;
 mod error;
 mod format;
 mod simd;
 mod tree;
 mod wire;
 
+pub use bytes::ByteDecoder;
+pub use bytes::ByteEncoder;
+pub use bytes::ByteOptions;
+pub use bytes::BytePredicate;
+pub use bytes::DEFAULT_BYTE_BLOCK_SIZE;
+pub use bytes::EncodedBytes;
+pub use bytes::MAX_BYTE_BLOCK_SIZE;
+pub use bytes::compress_bytes;
+pub use bytes::compress_bytes_into;
+pub use bytes::decode_symbol_at;
+pub use bytes::decompress_bytes;
+pub use bytes::decompress_bytes_into;
+pub use bytes::decompressed_len;
+pub use bytes::estimate_byte_compressed_bits;
+pub use codec::DecodeWorkspace;
+pub use codec::MAX_BLOCK_SHIFT;
+pub use codec::MAX_BLOCK_VALUES;
+pub use codec::RankPredicate;
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
