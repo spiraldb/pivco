@@ -238,9 +238,9 @@ unsafe fn build_shuf32_avx2(m0: usize, m1: usize, m2: usize, m3: usize) -> __m25
         _mm256_broadcastq_epi64(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[m1].as_ptr().cast()) });
     let shuf3 =
         _mm256_broadcastq_epi64(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[m3].as_ptr().cast()) });
-    let shuf13 = _mm256_blend_epi32::<0xF0>(shuf1, shuf3);
-    let shuf13_masked = _mm256_blend_epi32::<0xCC>(zeros, shuf13);
-    _mm256_add_epi8(shuf02, shuf13_masked)
+    let shuf_hi = _mm256_blend_epi32::<0xF0>(shuf1, shuf3);
+    let shuf_hi_masked = _mm256_blend_epi32::<0xCC>(zeros, shuf_hi);
+    _mm256_add_epi8(shuf02, shuf_hi_masked)
 }
 
 /// 32B/step AVX2 PSHUFB-complement + OR merge (`x86.h:149-173`).
@@ -837,7 +837,7 @@ pub(super) unsafe fn reconstruct_pow2_values_avx2(
     let two = _mm256_set1_epi64x(2);
     let seven = _mm256_set1_epi64x(7);
     let c24 = _mm256_set1_epi64x(24);
-    let c224 = _mm256_set1_epi64x(224);
+    let big_bias = _mm256_set1_epi64x(224);
     let high_half = _mm256_setr_epi64x(0, 0, -1, -1);
 
     let mut carry = _mm256_set1_epi64x(bit_pos as i64);
@@ -848,7 +848,10 @@ pub(super) unsafe fn reconstruct_pow2_values_avx2(
         let sym = _mm256_cvtepu8_epi64(_mm_cvtsi32_si128(packed));
 
         // All-ones where `sym >= 32`: `(sym + 224) >> 8` is `1` exactly then, as `sym < 256`.
-        let big = _mm256_sub_epi64(zero, _mm256_srli_epi64::<8>(_mm256_add_epi64(sym, c224)));
+        let big = _mm256_sub_epi64(
+            zero,
+            _mm256_srli_epi64::<8>(_mm256_add_epi64(sym, big_bias)),
+        );
         // `ebits = 4 + ((sym - 32) >> 1) = (sym - 24) >> 1` for big symbols, else `0`.
         let ebits = _mm256_and_si256(big, _mm256_srli_epi64::<1>(_mm256_sub_epi64(sym, c24)));
 
