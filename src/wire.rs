@@ -22,7 +22,7 @@ pub enum TreeOpcode {
     Leaf,
     /// `0x01`: an internal node, followed by its left subtree and then its right subtree.
     Internal,
-    /// `0x02..=0x06`: an equal-depth flat subtree, followed by its `2^depth` symbols in code
+    /// `0x02..=0x08`: an equal-depth flat subtree, followed by its `2^depth` symbols in code
     /// order. The opcode is the depth.
     Flat {
         /// Depth in `MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH`.
@@ -34,13 +34,13 @@ impl TreeOpcode {
     /// Smallest flat-subtree depth.
     pub const MIN_FLAT_DEPTH: u8 = 2;
     /// Largest flat-subtree depth.
-    pub const MAX_FLAT_DEPTH: u8 = 6;
+    pub const MAX_FLAT_DEPTH: u8 = 8;
 
     /// Parses an opcode byte.
     ///
     /// # Errors
     ///
-    /// Returns an error for any byte above `0x06`, all of which are reserved.
+    /// Returns an error for any byte above `0x08`, all of which are reserved.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
         match byte {
@@ -231,7 +231,7 @@ mod tests {
     fn test_tree_opcodes_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
             let parsed = TreeOpcode::from_byte(byte);
-            assert_eq!(parsed.is_ok(), byte <= 0x06, "opcode {byte:#x}");
+            assert_eq!(parsed.is_ok(), byte <= 0x08, "opcode {byte:#x}");
             if let Ok(opcode) = parsed {
                 assert_eq!(opcode.to_byte(), byte);
             }
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(ContainerHeader::parse(&bytes)?, header);
 
         assert!(ContainerHeader::parse(&bytes[..ContainerHeader::BYTES - 1]).is_err());
-        for (offset, value) in [(0, b'X'), (4, 2), (5, 0x01), (5, 0x80)] {
+        for (offset, value) in [(0, b'X'), (4, 2), (5, 0x02), (5, 0x80)] {
             let mut bad = bytes;
             bad[offset] = value;
             assert!(
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn test_format_features_reject_unknown_bits() -> Result<()> {
         assert_eq!(FormatFeatures::from_bits(0)?, FormatFeatures::NONE);
-        for bits in [1u64, 1 << 7, 1 << 63, u64::MAX] {
+        for bits in [2u64, 1 << 7, 1 << 63, u64::MAX] {
             assert!(
                 FormatFeatures::from_bits(bits).is_err(),
                 "feature bits {bits:#x}"

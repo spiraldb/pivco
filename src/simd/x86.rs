@@ -17,7 +17,6 @@ use core::arch::x86_64::_mm_add_epi8;
 use core::arch::x86_64::_mm_and_si128;
 use core::arch::x86_64::_mm_andnot_si128;
 use core::arch::x86_64::_mm_cmpeq_epi8;
-use core::arch::x86_64::_mm_cvtsi32_si128;
 use core::arch::x86_64::_mm_load_si128;
 use core::arch::x86_64::_mm_loadl_epi64;
 use core::arch::x86_64::_mm_loadu_si128;
@@ -42,7 +41,6 @@ use core::arch::x86_64::_mm_storel_epi64;
 use core::arch::x86_64::_mm_storeu_si128;
 use core::arch::x86_64::_mm_xor_si128;
 use core::arch::x86_64::_mm256_add_epi8;
-use core::arch::x86_64::_mm256_add_epi64;
 use core::arch::x86_64::_mm256_and_si256;
 use core::arch::x86_64::_mm256_andnot_si256;
 use core::arch::x86_64::_mm256_blend_epi32;
@@ -52,37 +50,25 @@ use core::arch::x86_64::_mm256_broadcastsi128_si256;
 use core::arch::x86_64::_mm256_castsi128_si256;
 use core::arch::x86_64::_mm256_castsi256_si128;
 use core::arch::x86_64::_mm256_cmpeq_epi8;
-use core::arch::x86_64::_mm256_cvtepu8_epi64;
-use core::arch::x86_64::_mm256_extract_epi64;
 use core::arch::x86_64::_mm256_extracti128_si256;
-use core::arch::x86_64::_mm256_i64gather_epi64;
 use core::arch::x86_64::_mm256_inserti128_si256;
 use core::arch::x86_64::_mm256_loadu_si256;
 use core::arch::x86_64::_mm256_madd_epi16;
 use core::arch::x86_64::_mm256_maddubs_epi16;
-use core::arch::x86_64::_mm256_max_epu8;
 use core::arch::x86_64::_mm256_movemask_epi8;
 use core::arch::x86_64::_mm256_or_si256;
 use core::arch::x86_64::_mm256_permute2x128_si256;
-use core::arch::x86_64::_mm256_permute4x64_epi64;
-use core::arch::x86_64::_mm256_sad_epu8;
 use core::arch::x86_64::_mm256_set1_epi8;
 use core::arch::x86_64::_mm256_set1_epi16;
 use core::arch::x86_64::_mm256_set1_epi32;
 use core::arch::x86_64::_mm256_set1_epi64x;
 use core::arch::x86_64::_mm256_setr_epi8;
-use core::arch::x86_64::_mm256_setr_epi64x;
 use core::arch::x86_64::_mm256_setzero_si256;
 use core::arch::x86_64::_mm256_shuffle_epi8;
-use core::arch::x86_64::_mm256_slli_si256;
-use core::arch::x86_64::_mm256_sllv_epi64;
 use core::arch::x86_64::_mm256_srli_epi16;
 use core::arch::x86_64::_mm256_srli_epi64;
-use core::arch::x86_64::_mm256_srlv_epi64;
 use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi8;
-use core::arch::x86_64::_mm256_sub_epi64;
-use core::arch::x86_64::_mm256_subs_epu8;
 use core::arch::x86_64::_mm256_unpackhi_epi8;
 use core::arch::x86_64::_mm256_unpacklo_epi8;
 use core::arch::x86_64::_mm256_xor_si256;
@@ -98,32 +84,81 @@ use super::X86_MERGE_SHUF1;
 use super::merge_cst_side_tail_raw;
 use super::merge_vec_vec_tail_raw;
 use super::unpack_flat_tail_scalar;
-use crate::pow2_bin::raw_bits_of;
 
 #[derive(Clone, Copy)]
-pub(super) struct X86Features {
-    pub(super) popcnt: bool,
-    pub(super) avx2: bool,
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per runtime-detected feature set"
+)]
+pub(crate) struct X86Features {
+    pub(crate) popcnt: bool,
+    pub(crate) avx2: bool,
+    /// `AVX-512` `F`, `BW`, `DQ`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything
+    /// the kernels in `x86_512` use.
+    pub(crate) avx512: bool,
+    /// `avx512` plus `AVX512_VPOPCNTDQ`.
+    pub(crate) avx512_vpopcnt: bool,
+    /// `avx512` plus `GFNI` and `AVX512_BITALG`, for the positional histogram.
+    pub(crate) avx512_hist: bool,
 }
 
 #[cfg(feature = "std")]
 static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
     popcnt: std::arch::is_x86_feature_detected!("popcnt"),
     avx2: std::arch::is_x86_feature_detected!("avx2"),
+    avx512: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
+    avx512_vpopcnt: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
+        && std::arch::is_x86_feature_detected!("avx512vpopcntdq")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
+    avx512_hist: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
+        && std::arch::is_x86_feature_detected!("gfni")
+        && std::arch::is_x86_feature_detected!("avx512bitalg")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
 });
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Lets tests run the `AVX2` kernels on a machine that also has `AVX-512`.
+    pub(crate) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
 #[inline]
-pub(super) fn features() -> X86Features {
+pub(crate) fn features() -> X86Features {
     #[cfg(feature = "std")]
     {
+        #[cfg(test)]
+        if DISABLE_AVX512.with(core::cell::Cell::get) {
+            return X86Features {
+                avx512: false,
+                avx512_vpopcnt: false,
+                avx512_hist: false,
+                ..*X86_FEATURES
+            };
+        }
         *X86_FEATURES
     }
     #[cfg(not(feature = "std"))]
     {
-        X86Features {
-            popcnt: cfg!(target_feature = "popcnt"),
-            avx2: cfg!(target_feature = "avx2"),
-        }
+        cpuid_features()
     }
 }
 
@@ -780,112 +815,126 @@ pub(super) unsafe fn pack_flat_codes_avx2(
     idx
 }
 
-/// Reconstructs `Pow2-Bin` values `BASE[sym] | raw` for the first `syms.len() / 4 * 4` symbols,
-/// four 64-bit lanes at a time, reading raw fields from `raw` starting at bit `bit_pos`. Returns
-/// the bit position after the last value written.
-///
-/// Values are correct for symbols `< MAX_SYMS` with at most `57` raw bits, so that one unaligned
-/// 8-byte load covers each field. Other symbols give wrong values: out-of-range shifts yield zero.
+/// Writes `map_out(src[i])` to `dst[i]`, compiled with `AVX2` so the widening and narrowing
+/// loops vectorize. `dst` and `src` have equal lengths.
 ///
 /// # Safety
 ///
-/// `out` must hold at least `syms.len()` values, and every value's raw field, at the offset that
-/// `bit_pos` plus the `raw_bits_of` sum of the symbols before it gives, must start at a bit
-/// offset `<= (raw.len() - 8) * 8`.
+/// The CPU supports `AVX2`.
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn reconstruct_pow2_values_avx2(
-    syms: &[u8],
-    raw: &[u8],
-    bit_pos: usize,
-    out: &mut [u64],
-) -> usize {
-    let zero = _mm256_setzero_si256();
-    let one = _mm256_set1_epi64x(1);
-    let two = _mm256_set1_epi64x(2);
-    let seven = _mm256_set1_epi64x(7);
-    let c24 = _mm256_set1_epi64x(24);
-    let big_bias = _mm256_set1_epi64x(224);
-    let high_half = _mm256_setr_epi64x(0, 0, -1, -1);
-
-    let mut carry = _mm256_set1_epi64x(bit_pos as i64);
-    let mut i = 0usize;
-    while i + 4 <= syms.len() {
-        // SAFETY: `i + 4 <= syms.len()`.
-        let packed = unsafe { syms.as_ptr().add(i).cast::<i32>().read_unaligned() };
-        let sym = _mm256_cvtepu8_epi64(_mm_cvtsi32_si128(packed));
-
-        // All-ones where `sym >= 32`: `(sym + 224) >> 8` is `1` exactly then, as `sym < 256`.
-        let big = _mm256_sub_epi64(
-            zero,
-            _mm256_srli_epi64::<8>(_mm256_add_epi64(sym, big_bias)),
-        );
-        // `ebits = 4 + ((sym - 32) >> 1) = (sym - 24) >> 1` for big symbols, else `0`.
-        let ebits = _mm256_and_si256(big, _mm256_srli_epi64::<1>(_mm256_sub_epi64(sym, c24)));
-
-        // Exclusive prefix sum of `ebits` plus the running bit position.
-        let pairs = _mm256_add_epi64(ebits, _mm256_slli_si256::<8>(ebits));
-        let incl = _mm256_add_epi64(
-            pairs,
-            _mm256_and_si256(_mm256_permute4x64_epi64::<0x50>(pairs), high_half),
-        );
-        let offsets = _mm256_add_epi64(carry, _mm256_sub_epi64(incl, ebits));
-        carry = _mm256_add_epi64(carry, _mm256_permute4x64_epi64::<0xFF>(incl));
-
-        // SAFETY: the caller guarantees each lane's 8-byte load is inside `raw`. The gather
-        // takes an `i64` base pointer, but `vpgatherqq` has no alignment requirement and scale
-        // `1` makes each lane a byte offset.
-        #[expect(clippy::cast_ptr_alignment)]
-        let words = unsafe {
-            _mm256_i64gather_epi64::<1>(raw.as_ptr().cast::<i64>(), _mm256_srli_epi64::<3>(offsets))
-        };
-        let aligned = _mm256_srlv_epi64(words, _mm256_and_si256(offsets, seven));
-        let tail = _mm256_and_si256(
-            aligned,
-            _mm256_sub_epi64(_mm256_sllv_epi64(one, ebits), one),
-        );
-
-        // `BASE[sym]` is `sym` below 32, else `(2 + (sym & 1)) << ebits`; small symbols have
-        // `ebits == 0`, so shifting the selected leading bits covers both cases.
-        let leading = _mm256_or_si256(
-            _mm256_and_si256(big, _mm256_add_epi64(two, _mm256_and_si256(sym, one))),
-            _mm256_andnot_si256(big, sym),
-        );
-        let value = _mm256_or_si256(_mm256_sllv_epi64(leading, ebits), tail);
-
-        // SAFETY: the caller guarantees `out` holds `syms.len()` values.
-        unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(i).cast(), value) };
-        i += 4;
+pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
+    dst: &mut [core::mem::MaybeUninit<Out>],
+    src: &[In],
+    map_out: F,
+) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        d.write(map_out(s.into()));
     }
-    _mm256_extract_epi64::<0>(carry) as usize
 }
 
-/// Sums `raw_bits_of(sym)` over `syms` (`sym >= 32 ? (sym - 24) >> 1 : 0`), 32 symbols at a time.
-#[target_feature(enable = "avx2")]
-pub(super) unsafe fn sum_pow2_raw_bits_avx2(syms: &[u8]) -> usize {
-    let zero = _mm256_setzero_si256();
-    let c24 = _mm256_set1_epi8(24);
-    let c32 = _mm256_set1_epi8(32);
-    let low7 = _mm256_set1_epi8(0x7F);
-    let mut acc = zero;
-    let mut i = 0usize;
-    while i + 32 <= syms.len() {
-        // SAFETY: `i + 32 <= syms.len()`.
-        let sym = unsafe { _mm256_loadu_si256(syms.as_ptr().add(i).cast()) };
-        let big = _mm256_cmpeq_epi8(_mm256_max_epu8(sym, c32), sym);
-        // Bytes have no shift, so shift 16-bit lanes and clear the bit carried in from above.
-        let halved = _mm256_and_si256(_mm256_srli_epi16::<1>(_mm256_subs_epu8(sym, c24)), low7);
-        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(_mm256_and_si256(big, halved), zero));
-        i += 32;
+/// Detects the kernels' feature sets with `CPUID` and `XGETBV`, for `no_std` builds where
+/// `is_x86_feature_detected!` is unavailable. The result is cached after the first call.
+#[cfg(not(feature = "std"))]
+fn cpuid_features() -> X86Features {
+    use core::num::NonZeroUsize;
+
+    use once_cell::race::OnceNonZeroUsize;
+
+    static BITS: OnceNonZeroUsize = OnceNonZeroUsize::new();
+    let bits = BITS
+        .get_or_init(|| NonZeroUsize::new(detect_bits() | 1).unwrap_or(NonZeroUsize::MIN))
+        .get();
+    let has = |b: usize| bits & b != 0;
+    X86Features {
+        popcnt: has(POPCNT),
+        avx2: has(AVX2),
+        avx512: has(AVX512),
+        avx512_vpopcnt: has(AVX512) && has(VPOPCNT),
+        avx512_hist: has(AVX512) && has(HIST),
     }
-    let lanes = [
-        _mm256_extract_epi64::<0>(acc),
-        _mm256_extract_epi64::<1>(acc),
-        _mm256_extract_epi64::<2>(acc),
-        _mm256_extract_epi64::<3>(acc),
-    ];
-    let mut total = lanes.iter().map(|&lane| lane as usize).sum::<usize>();
-    for &sym in &syms[i..] {
-        total += usize::from(raw_bits_of(sym));
+}
+
+#[cfg(not(feature = "std"))]
+const POPCNT: usize = 1 << 1;
+#[cfg(not(feature = "std"))]
+const AVX2: usize = 1 << 2;
+#[cfg(not(feature = "std"))]
+const AVX512: usize = 1 << 3;
+#[cfg(not(feature = "std"))]
+const VPOPCNT: usize = 1 << 4;
+#[cfg(not(feature = "std"))]
+const HIST: usize = 1 << 5;
+
+/// Reads `CPUID` leaves 1 and 7 and, when the OS enables `XSAVE`, the register state it saves
+/// (`XCR0`): a vector extension is usable only if the OS saves its registers.
+#[cfg(not(feature = "std"))]
+fn detect_bits() -> usize {
+    use core::arch::x86_64::__cpuid_count;
+    use core::arch::x86_64::CpuidResult;
+
+    // `__cpuid_count` is safe from Rust 1.94 on, but unsafe at the crate's MSRV.
+    #[allow(unused_unsafe, reason = "`__cpuid_count` is unsafe before Rust 1.94")]
+    // SAFETY: every x86_64 CPU implements `CPUID`.
+    let cpuid = |leaf: u32, sub_leaf: u32| unsafe { __cpuid_count(leaf, sub_leaf) };
+    let bit = |reg: u32, n: u32| reg >> n & 1 != 0;
+    let max_leaf = cpuid(0, 0).eax;
+    let leaf1 = cpuid(1, 0);
+    let leaf7 = if max_leaf >= 7 {
+        cpuid(7, 0)
+    } else {
+        CpuidResult {
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+        }
+    };
+    let xcr0 = if bit(leaf1.ecx, 27) {
+        // SAFETY: CPUID.1:ECX.OSXSAVE[bit 27] says the OS enabled `XGETBV`.
+        unsafe { xgetbv0() }
+    } else {
+        0
+    };
+    let os_avx = xcr0 & 0b110 == 0b110;
+    let os_avx512 = os_avx && xcr0 & 0b1110_0000 == 0b1110_0000;
+
+    let popcnt = bit(leaf1.ecx, 23);
+    let avx2 = os_avx && bit(leaf1.ecx, 28) && bit(leaf7.ebx, 5);
+    let bmi2 = bit(leaf7.ebx, 8);
+    let avx512 = os_avx512
+        && avx2
+        && popcnt
+        && bmi2
+        && bit(leaf7.ebx, 16) // avx512f
+        && bit(leaf7.ebx, 17) // avx512dq
+        && bit(leaf7.ebx, 30) // avx512bw
+        && bit(leaf7.ebx, 31) // avx512vl
+        && bit(leaf7.ecx, 1) // avx512vbmi
+        && bit(leaf7.ecx, 6); // avx512vbmi2
+    let mut bits = 0;
+    if popcnt {
+        bits |= POPCNT;
     }
-    total
+    if avx2 {
+        bits |= AVX2;
+    }
+    if avx512 {
+        bits |= AVX512;
+    }
+    if bit(leaf7.ecx, 14) {
+        bits |= VPOPCNT;
+    }
+    if bit(leaf7.ecx, 8) && bit(leaf7.ecx, 12) {
+        bits |= HIST; // gfni and avx512bitalg
+    }
+    bits
+}
+
+/// # Safety
+/// The OS must have enabled `XGETBV` (`CPUID.1:ECX.OSXSAVE`).
+#[cfg(not(feature = "std"))]
+#[target_feature(enable = "xsave")]
+unsafe fn xgetbv0() -> u64 {
+    // SAFETY: the caller checked OSXSAVE.
+    unsafe { core::arch::x86_64::_xgetbv(0) }
 }

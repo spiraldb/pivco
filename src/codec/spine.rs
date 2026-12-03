@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright the Vortex contributors
+// SPDX-FileCopyrightText: 2026 Marcin Żukowski
+// SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
+
+//! Direct spine-walking bitmap predicate pushdown (`Eq` / `NotEq` and `Lt`..`Gte`).
+
+#![expect(clippy::cast_possible_truncation)]
+
+use core::mem::MaybeUninit;
+
+use crate::error::Result;
+use crate::error::pivco_ensure;
+use crate::error::pivco_ensure_eq;
+
+use super::DecodeWorkspace;
+use super::read_left_subtree_bytes;
+use crate::bitmap_rans::DenseBitmap;
+use crate::bitmap_rans::NodeBitmap;
+use crate::simd::MERGE_OVERREAD;
+use crate::simd::merge_cst_cst;
+use crate::simd::merge_cst_vec_in_place;
+use crate::simd::merge_vec_cst_in_place;
+use crate::simd::popcount_bits;
+use crate::simd::unpack_flat_codes;
+use crate::tree::ChildSpec;
+use crate::tree::PivcoNode;
+use crate::tree::PivcoTree;
+
+/// Spine predicate target in DFS rank space (`0..num_leaves`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankPredicate {
+    /// `rank == target_rank` (valid in all tree modes).
+    Eq(u8),
+    /// `rank < split_rank` (exact range `< threshold` in `OrderPreserving` mode).
+    Lt(u8),
+}
+
+impl DecodeWorkspace {
+    pub(crate) fn eval_spine_block(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        pred: RankPredicate,
+        block_tree_bytes: &[u8],
+    ) -> Result<&[u8]> {
+        self.ensure_for_tree(tree, block_len, true);
+        let mut cursor = 0usize;
+        eval_spine_node(
+            tree,
+            0,
+            0,
+            tree.rank_to_sym.len() as u16,
+            block_len,
+            pred,
+            block_tree_bytes,
+            &mut cursor,
+            &mut self.root_syms[..block_len + MERGE_OVERREAD],
+            &mut self.bm_stack,
+            self.bm_stride,
+        )?;
+        Ok(&self.root_syms[..block_len])
+    }
+}
+
+/// Returns `Some(invert)` if `pred` is 100% answered by the root node's bitmap (`false` => `bit == 1`
+/// is true, `true` => `bit == 0` is true), or `None` if deeper nodes are required.
+pub(crate) fn root_only_decision(tree: &PivcoTree, pred: RankPredicate) -> Option<bool> {
+    let PivcoNode::Internal {
+        pivot_rank,
+        left_child,
+        right_child,
+        ..
+    } = &tree.nodes[0]
+    else {
+        return None;
+    };
+
+    match pred {
+        RankPredicate::Eq(target_rank) => {
+            if target_rank == 0 && *pivot_rank == 1 && matches!(left_child, ChildSpec::Leaf(_)) {
+                Some(true) // bit == 0 => true!
+            } else if target_rank == *pivot_rank
+                && usize::from(*pivot_rank) + 1 == tree.rank_to_sym.len()
+                && matches!(right_child, ChildSpec::Leaf(_))
+            {
+                Some(false) // bit == 1 => true!
+            } else {
+                None
+            }
+        }
+        RankPredicate::Lt(split_rank) => (split_rank == *pivot_rank).then_some(true),
+    }
+}
+
+#[inline]
+fn rank_outcome(lo_rank: u16, hi_rank: u16, pred: RankPredicate) -> Option<u8> {
+    match pred {
+        RankPredicate::Eq(t) => {
+            let t = u16::from(t);
+            if t < lo_rank || t >= hi_rank {
+                Some(0)
+            } else if lo_rank + 1 == hi_rank && lo_rank == t {
+                Some(1)
+            } else {
+                None
+            }
+        }
+        RankPredicate::Lt(s) => {
+            let s = u16::from(s);
+            if hi_rank <= s {
+                Some(1)
+            } else if lo_rank >= s {
+                Some(0)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn eval_spine_node(
+    tree: &PivcoTree,
+    node_idx: u16,
+    lo_rank: u16,
+    hi_rank: u16,
+    n: usize,
+    pred: RankPredicate,
+    wire: &[u8],
+    cursor: &mut usize,
+    out01: &mut [u8],
+    bm_stack: &mut [MaybeUninit<u8>],
+    bm_stride: usize,
+) -> Result<()> {
+    if n == 0 {
+        return Ok(());
+    }
+    if let Some(cst) = rank_outcome(lo_rank, hi_rank, pred) {
+        out01[..n].fill(cst);
+        return Ok(());
+    }
+
+    match &tree.nodes[usize::from(node_idx)] {
+        PivcoNode::SingleLeaf { .. } => {
+            let v = rank_outcome(lo_rank, hi_rank, pred).unwrap_or(0);
+            out01[..n].fill(v);
+            Ok(())
+        }
+        PivcoNode::Flat {
+            depth, base_rank, ..
+        } => {
+            let nbytes = (n * usize::from(*depth)).div_ceil(8);
+            pivco_ensure!(*cursor + nbytes <= wire.len(), "Truncated Pivco flat eval");
+            let packed = &wire[*cursor..*cursor + nbytes];
+            *cursor += nbytes;
+            let mut c2s_mask = [0u8; 256];
+            for (code, slot) in c2s_mask.iter_mut().enumerate().take(1usize << *depth) {
+                let rank = *base_rank + (code as u8);
+                *slot = match pred {
+                    RankPredicate::Eq(target) => u8::from(rank == target),
+                    RankPredicate::Lt(split) => u8::from(rank < split),
+                };
+            }
+            unpack_flat_codes(*depth, n, packed, &c2s_mask, &mut out01[..n]);
+            Ok(())
+        }
+        PivcoNode::Internal {
+            pivot_rank,
+            left_child,
+            right_child,
+            ..
+        } => {
+            pivco_ensure!(bm_stack.len() >= bm_stride, "Pivco spine stack overflow");
+            let (bm_head, bm_tail) = bm_stack.split_at_mut(bm_stride);
+            let bm = NodeBitmap::read(wire, cursor, n, bm_head)?;
+            let left_bytes = if matches!(left_child, ChildSpec::Node(_)) {
+                Some(read_left_subtree_bytes(wire, cursor)?)
+            } else {
+                None
+            };
+            let pivot = u16::from(*pivot_rank);
+            let left_const = rank_outcome(lo_rank, pivot, pred);
+            let right_const = rank_outcome(pivot, hi_rank, pred);
+
+            // SAFETY: `bm_head` was just initialized by `NodeBitmap::read` for `bm`.
+            match unsafe { bm.into_dense(bm_head, n) } {
+                DenseBitmap::AllZero => {
+                    if let Some(lc) = left_const {
+                        out01[..n].fill(lc);
+                        return Ok(());
+                    }
+                    match *left_child {
+                        ChildSpec::Leaf(_) => unreachable!("single-rank leaf has Some(left_const)"),
+                        ChildSpec::Node(l_idx) => eval_spine_node(
+                            tree, l_idx, lo_rank, pivot, n, pred, wire, cursor, out01, bm_tail,
+                            bm_stride,
+                        ),
+                    }
+                }
+                DenseBitmap::AllOne => {
+                    if let Some(lb) = left_bytes {
+                        pivco_ensure_eq!(lb, 0, "AllOne Pivco node must have 0 left_subtree_bytes");
+                    }
+                    if let Some(rc) = right_const {
+                        out01[..n].fill(rc);
+                        return Ok(());
+                    }
+                    match *right_child {
+                        ChildSpec::Leaf(_) => {
+                            unreachable!("single-rank leaf has Some(right_const)")
+                        }
+                        ChildSpec::Node(r_idx) => eval_spine_node(
+                            tree, r_idx, pivot, hi_rank, n, pred, wire, cursor, out01, bm_tail,
+                            bm_stride,
+                        ),
+                    }
+                }
+                DenseBitmap::Bytes(bm_slice) => {
+                    let k_right = popcount_bits(bm_slice, n);
+                    let k_left = n - k_right;
+                    if k_left == 0
+                        && let Some(lb) = left_bytes
+                    {
+                        pivco_ensure_eq!(
+                            lb,
+                            0,
+                            "Empty left subtree must have 0 left_subtree_bytes"
+                        );
+                    }
+                    match (left_const, right_const) {
+                        (Some(lc), Some(rc)) => {
+                            merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
+                            Ok(())
+                        }
+                        (None, Some(rc)) => {
+                            match *left_child {
+                                ChildSpec::Leaf(_) => {
+                                    unreachable!("single-rank leaf has Some(left_const)")
+                                }
+                                ChildSpec::Node(l_idx) => eval_spine_node(
+                                    tree,
+                                    l_idx,
+                                    lo_rank,
+                                    pivot,
+                                    k_left,
+                                    pred,
+                                    wire,
+                                    cursor,
+                                    &mut out01[k_right..],
+                                    bm_tail,
+                                    bm_stride,
+                                )?,
+                            }
+                            // SAFETY: `k_right == popcount_bits(bm_slice, n)`.
+                            unsafe { merge_vec_cst_in_place(bm_slice, n, k_right, rc, out01) };
+                            Ok(())
+                        }
+                        (Some(lc), None) => {
+                            *cursor += left_bytes.unwrap_or(0);
+                            match *right_child {
+                                ChildSpec::Leaf(_) => {
+                                    unreachable!("single-rank leaf has Some(right_const)")
+                                }
+                                ChildSpec::Node(r_idx) => eval_spine_node(
+                                    tree,
+                                    r_idx,
+                                    pivot,
+                                    hi_rank,
+                                    k_right,
+                                    pred,
+                                    wire,
+                                    cursor,
+                                    &mut out01[k_left..],
+                                    bm_tail,
+                                    bm_stride,
+                                )?,
+                            }
+                            // SAFETY: `k_left == n - popcount_bits(bm_slice, n)`.
+                            unsafe { merge_cst_vec_in_place(bm_slice, n, lc, k_left, out01) };
+                            Ok(())
+                        }
+                        (None, None) => {
+                            unreachable!("Eq(t) and Lt(s) have at most one non-constant child")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
