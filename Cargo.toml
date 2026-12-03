@@ -26,6 +26,7 @@ all = { level = "deny", priority = -1 }
 # enable pedantic lint group with overrides
 pedantic = { level = "deny", priority = -1 }
 cast_possible_truncation = "allow"
+missing_errors_doc = "allow"
 needless_range_loop = "allow"
 # opt-in to members of the "restrictions" lint group
 if_then_some_else_none = "deny"

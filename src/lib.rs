@@ -24,11 +24,34 @@ extern crate alloc;
 
 mod error;
 mod format;
+#[allow(
+    dead_code,
+    reason = "the raw-bits helpers are used by the decode kernels later in the stack"
+)]
+mod pow2_bin;
+mod tree;
 mod wire;
 
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
+pub use pow2_bin::EBITS_TABLE;
+pub use pow2_bin::MAX_SYMS;
+pub use pow2_bin::encode_pow2_bin;
+pub use pow2_bin::max_nonneg_u64;
+pub use pow2_bin::pow2_sym_and_ebits;
+pub use pow2_bin::sym_max_value;
+pub use tree::EMPTY_TREE_BYTES;
+pub use tree::MAX_CODE_LEN;
+pub use tree::MAX_SYMBOLS;
+pub use tree::PivcoTree;
+pub use tree::PivcoTreeMode;
+pub use tree::accumulate_histogram;
+pub use tree::compute_tree_max_ebits;
+pub use tree::histogram;
 pub use wire::BitmapMarker;
 pub use wire::ContainerHeader;
 pub use wire::TreeOpcode;
+
+#[cfg(test)]
+mod tests;
