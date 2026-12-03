@@ -5,6 +5,10 @@
 
 //! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec.
 //!
+//! This version defines the wire format only: see `FORMAT.md` for the byte layout and
+//! extension rules, [`FormatFeatures`] for the stream feature bits, and [`TreeOpcode`],
+//! [`BitmapMarker`] and [`ContainerHeader`] for the fields whose unlisted values are reserved.
+//!
 //! # Attribution
 //!
 //! The bottom-up SIMD wavelet-tree codec, `SABD` two-table merge, and equal-depth flat-subtree
@@ -15,3 +19,16 @@
 //! [`pivco-huffman`]: https://github.com/MarcinZukowski/pivco-huffman
 
 #![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+mod error;
+mod format;
+mod wire;
+
+pub use error::Error;
+pub use error::Result;
+pub use format::FormatFeatures;
+pub use wire::BitmapMarker;
+pub use wire::ContainerHeader;
+pub use wire::TreeOpcode;

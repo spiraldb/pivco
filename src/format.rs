@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+//! Wire-format feature flags.
+//!
+//! Every PIVCO stream carries a [`FormatFeatures`] word next to its tree. A reader checks it once,
+//! when the stream is loaded, and rejects any bit it does not implement. Decoding loops never
+//! look at it, so reserving these bits costs nothing per value.
+//!
+//! A feature bit is for a change that an old reader could otherwise misread: a different header
+//! stride, a new payload section, a different flat-subtree layout. Changes that an old reader
+//! already rejects on its own, such as a new tree opcode or bitmap marker, need no bit. See
+//! `FORMAT.md` for the byte layout and the full extension rules.
+
+use core::fmt;
+
+use crate::Result;
+use crate::error::pivco_ensure;
+
+/// Set of optional wire-format features a PIVCO stream uses.
+///
+/// No feature is defined yet, so every stream written today has no bits set. A writer sets a
+/// bit only when the stream depends on that feature, so streams that do not use a newer feature
+/// stay readable by older readers.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct FormatFeatures(u64);
+
+impl FormatFeatures {
+    /// No optional features: the baseline format every reader decodes.
+    pub const NONE: Self = Self(0);
+
+    /// Every feature this version of the crate can decode.
+    pub const SUPPORTED: Self = Self(0);
+
+    /// Returns the raw feature bits, as stored on the wire.
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// Parses feature bits read from the wire, rejecting any bit this reader does not support.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bits` sets any bit outside [`Self::SUPPORTED`].
+    #[inline]
+    pub fn from_bits(bits: u64) -> Result<Self> {
+        let unsupported = bits & !Self::SUPPORTED.0;
+        pivco_ensure!(
+            unsupported == 0,
+            "Unsupported PIVCO format features {unsupported:#x}; a newer pivco version wrote this data"
+        );
+        Ok(Self(bits))
+    }
+
+    /// Returns whether no feature bit is set.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns whether every feature in `other` is also in `self`.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl fmt::Debug for FormatFeatures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FormatFeatures({:#x})", self.0)
+    }
+}
