@@ -109,8 +109,8 @@ use crate::pow2_bin::raw_bits_of;
 pub(super) struct X86Features {
     pub(super) popcnt: bool,
     pub(super) avx2: bool,
-    /// `AVX-512` `F`, `BW`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything the
-    /// kernels in `x86_512` use.
+    /// `AVX-512` `F`, `BW`, `DQ`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything
+    /// the kernels in `x86_512` use.
     pub(super) avx512: bool,
     /// `avx512` plus `AVX512_VPOPCNTDQ`.
     pub(super) avx512_vpopcnt: bool,
@@ -127,6 +127,7 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
         && std::arch::is_x86_feature_detected!("avx512vl")
         && std::arch::is_x86_feature_detected!("avx512vbmi")
         && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
         && std::arch::is_x86_feature_detected!("bmi2")
         && std::arch::is_x86_feature_detected!("popcnt"),
     avx512_vpopcnt: std::arch::is_x86_feature_detected!("avx512f")
@@ -134,6 +135,7 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
         && std::arch::is_x86_feature_detected!("avx512vl")
         && std::arch::is_x86_feature_detected!("avx512vbmi")
         && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
         && std::arch::is_x86_feature_detected!("avx512vpopcntdq")
         && std::arch::is_x86_feature_detected!("bmi2")
         && std::arch::is_x86_feature_detected!("popcnt"),
@@ -142,6 +144,7 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
         && std::arch::is_x86_feature_detected!("avx512vl")
         && std::arch::is_x86_feature_detected!("avx512vbmi")
         && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
         && std::arch::is_x86_feature_detected!("gfni")
         && std::arch::is_x86_feature_detected!("avx512bitalg")
         && std::arch::is_x86_feature_detected!("bmi2")
@@ -180,6 +183,7 @@ pub(super) fn features() -> X86Features {
                 target_feature = "avx512vl",
                 target_feature = "avx512vbmi",
                 target_feature = "avx512vbmi2",
+                target_feature = "avx512dq",
                 target_feature = "bmi2",
                 target_feature = "popcnt"
             )),
@@ -189,6 +193,7 @@ pub(super) fn features() -> X86Features {
                 target_feature = "avx512vl",
                 target_feature = "avx512vbmi",
                 target_feature = "avx512vbmi2",
+                target_feature = "avx512dq",
                 target_feature = "avx512vpopcntdq",
                 target_feature = "bmi2",
                 target_feature = "popcnt"
@@ -199,6 +204,7 @@ pub(super) fn features() -> X86Features {
                 target_feature = "avx512vl",
                 target_feature = "avx512vbmi",
                 target_feature = "avx512vbmi2",
+                target_feature = "avx512dq",
                 target_feature = "gfni",
                 target_feature = "avx512bitalg",
                 target_feature = "bmi2",

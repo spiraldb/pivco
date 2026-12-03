@@ -1023,6 +1023,52 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
 #[cfg(target_arch = "x86_64")]
 const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 
+/// Struct-of-arrays encode table of one static byte-rANS model.
+pub(crate) struct RansEncTables {
+    pub(crate) x_max: [u32; 256],
+    pub(crate) freq: [u32; 256],
+    pub(crate) cumfreq: [u32; 256],
+    pub(crate) recip: [u64; 256],
+}
+
+/// Runs the 32-lane static byte-rANS encoder over `bm[..nbytes]` with a SIMD kernel, pushing
+/// renormalization words to `emitted_rev` exactly as the scalar encoder does. Returns `false`
+/// without touching anything when no kernel applies.
+#[inline]
+pub(crate) fn encode_byte_rans_simd(
+    bm: &[u8],
+    flip: u8,
+    tail_mask: u8,
+    tables: &RansEncTables,
+    states: &mut [u32; 32],
+    emitted_rev: &mut Vec<u16>,
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx512 && !bm.is_empty() {
+            let n_stripes = bm.len().div_ceil(32);
+            emitted_rev.reserve(n_stripes * 32 + 16);
+            // SAFETY: Runtime CPUID verified the AVX-512 set, and `emitted_rev` has room for one
+            // word per lane per stripe plus a 16-word store overhang.
+            unsafe {
+                let base = emitted_rev.len();
+                let written = x86_512::encode_byte_rans_avx512(
+                    bm,
+                    flip,
+                    tail_mask,
+                    tables,
+                    states,
+                    emitted_rev.as_mut_ptr().add(base),
+                );
+                emitted_rev.set_len(base + written);
+            }
+            return true;
+        }
+    }
+    let _ = (bm, flip, tail_mask, tables, states, emitted_rev);
+    false
+}
+
 /// Writes `lut[src[i]]` into `dst[i]` and returns `true` if any written byte equals `0xFF`.
 ///
 /// Encoders map absent symbols to `0xFF`, so the result flags a symbol missing from the tree.

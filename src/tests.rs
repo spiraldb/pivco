@@ -950,6 +950,50 @@ fn test_compress_bytes_into_any_offset_roundtrips() -> Result<()> {
 }
 
 #[test]
+fn test_byte_rans_encode_is_identical_at_every_simd_level() {
+    let mut rng = StdRng::seed_from_u64(0x7261_6e73);
+    let mut cases = Vec::new();
+    for len in [1usize, 7, 8, 9, 255, 256, 257, 1000, 4096, 32_768] {
+        for density in [2u32, 10, 30] {
+            let nbytes = len.div_ceil(8);
+            let bm: Vec<u8> = (0..nbytes)
+                .map(|_| {
+                    (0..8).fold(0u8, |b, i| {
+                        b | (u8::from(rng.random_range(0..100) < density) << i)
+                    })
+                })
+                .collect();
+            for xor_flip in [false, true] {
+                for table_idx in [0usize, 5, 15] {
+                    cases.push((bm.clone(), len, xor_flip, table_idx));
+                }
+            }
+        }
+    }
+    let run = || {
+        cases
+            .iter()
+            .map(|(bm, len, xor_flip, table_idx)| {
+                let mut words = Vec::new();
+                let states =
+                    encode_static_byte_rans_into(bm, *len, *xor_flip, *table_idx, &mut words);
+                (states, words)
+            })
+            .collect::<Vec<_>>()
+    };
+    let simd = run();
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    {
+        crate::simd::set_avx512_disabled_for_tests(true);
+        let scalar = run();
+        crate::simd::set_avx512_disabled_for_tests(false);
+        assert!(simd == scalar, "SIMD and scalar byte-rANS encoders differ");
+    }
+    // The encoder must actually emit words for the comparison to cover renormalization.
+    assert!(simd.iter().any(|(_, words)| words.len() > 64));
+}
+
+#[test]
 fn test_histogram_matches_naive_counts() {
     let mut rng = StdRng::seed_from_u64(0x6869_7374);
     let uniform: Vec<u8> = (0..200_003).map(|_| rng.random()).collect();

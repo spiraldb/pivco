@@ -17,6 +17,7 @@
 )]
 
 use core::arch::x86_64::__m512i;
+use core::arch::x86_64::_bzhi_u32;
 use core::arch::x86_64::_bzhi_u64;
 use core::arch::x86_64::_mm_cvtsi64_si128;
 use core::arch::x86_64::_mm_cvtsi128_si64;
@@ -29,7 +30,16 @@ use core::arch::x86_64::_mm_maskz_loadu_epi8;
 use core::arch::x86_64::_mm_set1_epi8;
 use core::arch::x86_64::_mm_storeu_si128;
 use core::arch::x86_64::_mm_xor_si128;
+use core::arch::x86_64::_mm256_and_si256;
+use core::arch::x86_64::_mm256_castsi256_si128;
+use core::arch::x86_64::_mm256_extracti128_si256;
+use core::arch::x86_64::_mm256_loadu_si256;
+use core::arch::x86_64::_mm256_maskz_loadu_epi8;
 use core::arch::x86_64::_mm256_maskz_loadu_epi16;
+use core::arch::x86_64::_mm256_maskz_mov_epi8;
+use core::arch::x86_64::_mm256_maskz_xor_epi32;
+use core::arch::x86_64::_mm256_set1_epi8;
+use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm512_add_epi8;
 use core::arch::x86_64::_mm512_add_epi16;
 use core::arch::x86_64::_mm512_add_epi32;
@@ -38,14 +48,18 @@ use core::arch::x86_64::_mm512_alignr_epi32;
 use core::arch::x86_64::_mm512_alignr_epi64;
 use core::arch::x86_64::_mm512_and_si512;
 use core::arch::x86_64::_mm512_bslli_epi128;
+use core::arch::x86_64::_mm512_castsi256_si512;
 use core::arch::x86_64::_mm512_castsi512_si256;
 use core::arch::x86_64::_mm512_cmpeq_epi8_mask;
 use core::arch::x86_64::_mm512_cmpge_epu8_mask;
+use core::arch::x86_64::_mm512_cmpge_epu32_mask;
 use core::arch::x86_64::_mm512_cmpgt_epu32_mask;
 use core::arch::x86_64::_mm512_cmpgt_epu64_mask;
 use core::arch::x86_64::_mm512_cmplt_epu32_mask;
 use core::arch::x86_64::_mm512_cvtepi32_epi8;
+use core::arch::x86_64::_mm512_cvtepi32_epi16;
 use core::arch::x86_64::_mm512_cvtepi64_epi8;
+use core::arch::x86_64::_mm512_cvtepi64_epi32;
 use core::arch::x86_64::_mm512_cvtepu8_epi32;
 use core::arch::x86_64::_mm512_cvtepu8_epi64;
 use core::arch::x86_64::_mm512_cvtepu16_epi32;
@@ -54,14 +68,18 @@ use core::arch::x86_64::_mm512_extracti32x4_epi32;
 use core::arch::x86_64::_mm512_extracti64x4_epi64;
 use core::arch::x86_64::_mm512_gf2p8affine_epi64_epi8;
 use core::arch::x86_64::_mm512_i32gather_epi32;
+use core::arch::x86_64::_mm512_i32gather_epi64;
+use core::arch::x86_64::_mm512_inserti64x4;
 use core::arch::x86_64::_mm512_loadu_si512;
 use core::arch::x86_64::_mm512_mask_blend_epi8;
 use core::arch::x86_64::_mm512_mask_blend_epi32;
 use core::arch::x86_64::_mm512_mask_blend_epi64;
 use core::arch::x86_64::_mm512_mask_expand_epi8;
 use core::arch::x86_64::_mm512_mask_or_epi32;
+use core::arch::x86_64::_mm512_mask_srli_epi32;
 use core::arch::x86_64::_mm512_mask_storeu_epi8;
 use core::arch::x86_64::_mm512_maskz_compress_epi8;
+use core::arch::x86_64::_mm512_maskz_compress_epi32;
 use core::arch::x86_64::_mm512_maskz_expand_epi8;
 use core::arch::x86_64::_mm512_maskz_expand_epi32;
 use core::arch::x86_64::_mm512_maskz_loadu_epi8;
@@ -70,10 +88,12 @@ use core::arch::x86_64::_mm512_maskz_srli_epi32;
 use core::arch::x86_64::_mm512_maskz_srli_epi64;
 use core::arch::x86_64::_mm512_movepi8_mask;
 use core::arch::x86_64::_mm512_mullo_epi32;
+use core::arch::x86_64::_mm512_mullo_epi64;
 use core::arch::x86_64::_mm512_multishift_epi64_epi8;
 use core::arch::x86_64::_mm512_or_si512;
 use core::arch::x86_64::_mm512_permutex2var_epi8;
 use core::arch::x86_64::_mm512_permutexvar_epi8;
+use core::arch::x86_64::_mm512_permutexvar_epi32;
 use core::arch::x86_64::_mm512_popcnt_epi8;
 use core::arch::x86_64::_mm512_popcnt_epi64;
 use core::arch::x86_64::_mm512_reduce_add_epi64;
@@ -1215,4 +1235,112 @@ pub(super) unsafe fn histogram_avx512(bytes: &[u8], counts: &mut [u64; 256], scr
     for &b in &bytes[pos..] {
         counts[usize::from(b)] += 1;
     }
+}
+
+/// Lane order `15..=0`, to emit renormalization words from the highest lane down.
+static REV16: [u32; 16] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+
+/// One 16-lane step of the static byte-rANS encoder: renormalizes lanes whose state reaches
+/// `x_max`, writing their low words from the highest lane down to `out`, then codes `idx`.
+/// Returns the number of words written.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vbmi2,popcnt")]
+unsafe fn rans_step16(
+    st: &mut __m512i,
+    idx: __m512i,
+    t: &super::RansEncTables,
+    rev: __m512i,
+    out: *mut u16,
+) -> usize {
+    // SAFETY (gathers): every index is a byte, inside the 256-entry tables.
+    let x_max = unsafe { _mm512_i32gather_epi32::<4>(idx, t.x_max.as_ptr().cast()) };
+    let emit = _mm512_cmpge_epu32_mask(*st, x_max);
+    let rev_st = _mm512_permutexvar_epi32(rev, *st);
+    let words = _mm512_cvtepi32_epi16(_mm512_maskz_compress_epi32(emit.reverse_bits(), rev_st));
+    // SAFETY: the caller leaves 16 words of room at `out`.
+    unsafe { _mm256_storeu_si256(out.cast(), words) };
+    let s = _mm512_mask_srli_epi32(*st, emit, *st, 16);
+    let (freq, cum, recip_lo, recip_hi) = unsafe {
+        (
+            _mm512_i32gather_epi32::<4>(idx, t.freq.as_ptr().cast()),
+            _mm512_i32gather_epi32::<4>(idx, t.cumfreq.as_ptr().cast()),
+            _mm512_i32gather_epi64::<8>(_mm512_castsi512_si256(idx), t.recip.as_ptr().cast()),
+            _mm512_i32gather_epi64::<8>(
+                _mm512_extracti64x4_epi64::<1>(idx),
+                t.recip.as_ptr().cast(),
+            ),
+        )
+    };
+    let q_lo = _mm512_srli_epi64::<43>(_mm512_mullo_epi64(
+        _mm512_cvtepu32_epi64(_mm512_castsi512_si256(s)),
+        recip_lo,
+    ));
+    let q_hi = _mm512_srli_epi64::<43>(_mm512_mullo_epi64(
+        _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64::<1>(s)),
+        recip_hi,
+    ));
+    let q = _mm512_inserti64x4::<1>(
+        _mm512_castsi256_si512(_mm512_cvtepi64_epi32(q_lo)),
+        _mm512_cvtepi64_epi32(q_hi),
+    );
+    let rem = _mm512_sub_epi32(s, _mm512_mullo_epi32(q, freq));
+    *st = _mm512_add_epi32(_mm512_add_epi32(_mm512_slli_epi32::<11>(q), cum), rem);
+    emit.count_ones() as usize
+}
+
+/// 32-lane static byte-rANS encoder, 32 bitmap bytes per step with gathers for the per-byte
+/// model. Stripes run last to first and lanes high to low, as in the scalar encoder.
+/// Returns the number of words written to `out`.
+///
+/// # Safety
+///
+/// `out` must have room for one word per lane per stripe plus 16.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx512vbmi2,bmi2,popcnt")]
+pub(super) unsafe fn encode_byte_rans_avx512(
+    bm: &[u8],
+    flip: u8,
+    tail_mask: u8,
+    t: &super::RansEncTables,
+    states: &mut [u32; 32],
+    out: *mut u16,
+) -> usize {
+    let nbytes = bm.len();
+    let rev = unsafe { _mm512_loadu_si512(REV16.as_ptr().cast()) };
+    let vflip = _mm256_set1_epi8(flip as i8);
+    // SAFETY: `states` is 32 `u32`s.
+    let (mut lo, mut hi) = unsafe {
+        (
+            _mm512_loadu_si512(states.as_ptr().cast()),
+            _mm512_loadu_si512(states.as_ptr().add(16).cast()),
+        )
+    };
+    let mut written = 0usize;
+    let n_stripes = nbytes.div_ceil(32);
+    for stripe in (0..n_stripes).rev() {
+        let base = stripe * 32;
+        let live = (nbytes - base).min(32);
+        let mask = _bzhi_u32(!0, live as u32);
+        // SAFETY: the masked load reads `bm[base..base + live]`.
+        let mut v = unsafe { _mm256_maskz_loadu_epi8(mask, bm.as_ptr().add(base).cast()) };
+        v = _mm256_maskz_xor_epi32(0xFF, v, _mm256_maskz_mov_epi8(mask, vflip));
+        if base + live == nbytes && tail_mask != 0xFF {
+            let mut m = [0xFFu8; 32];
+            m[live - 1] = tail_mask;
+            // SAFETY: `m` is 32 bytes.
+            v = _mm256_and_si256(v, unsafe { _mm256_loadu_si256(m.as_ptr().cast()) });
+        }
+        let idx_lo = _mm512_cvtepu8_epi32(_mm256_castsi256_si128(v));
+        let idx_hi = _mm512_cvtepu8_epi32(_mm256_extracti128_si256::<1>(v));
+        // SAFETY: each step writes at most 16 words; the caller sized `out` for that.
+        unsafe {
+            written += rans_step16(&mut hi, idx_hi, t, rev, out.add(written));
+            written += rans_step16(&mut lo, idx_lo, t, rev, out.add(written));
+        }
+    }
+    // SAFETY: `states` is 32 `u32`s.
+    unsafe {
+        _mm512_storeu_si512(states.as_mut_ptr().cast(), lo);
+        _mm512_storeu_si512(states.as_mut_ptr().add(16).cast(), hi);
+    }
+    written
 }

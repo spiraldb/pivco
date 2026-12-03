@@ -30,7 +30,9 @@ use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 
+use crate::simd::RansEncTables;
 use crate::simd::decode_byte_rans;
+use crate::simd::encode_byte_rans_simd;
 use crate::simd::popcount_bits;
 use crate::wire::BitmapMarker;
 
@@ -84,7 +86,13 @@ struct StaticByteTable {
     /// Encoder-only code length of each byte value in `1 / 2^COST_FRAC_BITS` bits
     /// (`-log2(freq / BM_PROB_SCALE)`), used to pick the cheapest table for a bitmap.
     cost: Box<[u32; 256]>,
+    /// `enc` as separate arrays for the SIMD encoder's gathers.
+    enc_soa: Box<RansEncTables>,
 }
+
+/// How far below the table-cost prediction a byte-rANS payload can come out: renormalization
+/// rounds each lane's output to 16-bit words.
+const RANS_ESTIMATE_SLACK_BYTES: usize = 2 * BM_LANES;
 
 /// Fixed-point fraction bits of [`StaticByteTable::cost`].
 const COST_FRAC_BITS: u32 = 16;
@@ -209,11 +217,24 @@ fn build_bernoulli_table(p_num: u64) -> StaticByteTable {
         *slot = FloatCore::round(bits * f64::from(1u32 << COST_FRAC_BITS)) as u32;
     }
 
+    let mut enc_soa = Box::new(RansEncTables {
+        x_max: [0; 256],
+        freq: [0; 256],
+        cumfreq: [0; 256],
+        recip: [0; 256],
+    });
+    for (i, info) in enc.iter().enumerate() {
+        enc_soa.x_max[i] = info.x_max;
+        enc_soa.freq[i] = info.freq;
+        enc_soa.cumfreq[i] = info.cumfreq;
+        enc_soa.recip[i] = info.recip;
+    }
     StaticByteTable {
         enc,
         dec,
         dec_packed,
         cost,
+        enc_soa,
     }
 }
 
@@ -421,7 +442,16 @@ pub(crate) fn write_node_bitmap(
     //    `coded_len: u16` sits at `states_pos - 2` (`% 2 == 0`) and `states: [u32; 32]` +
     //    `words: [u16]` start at `states_pos` (`% 4 == 0`) for natural `u32`/`u16` loads.
     if rans_mode_eligible(nbytes, len, n_minor) {
-        let table_idx = cheapest_static_table(&bm[..nbytes], len, xor_flip);
+        let (table_idx, cost_bits) = cheapest_static_table(&bm[..nbytes], len, xor_flip);
+        // The table costs predict the coded size to within a few words per lane, so skip
+        // encoding a bitmap whose prediction fails the gate even with that slack.
+        let est_coded = (BM_RANS_STATE_BYTES + (cost_bits as usize).div_ceil(8))
+            .saturating_sub(RANS_ESTIMATE_SLACK_BYTES);
+        if !rans_passes_commit_gate(len, depth, est_coded, est_coded, nbytes) {
+            dst.push(BitmapMarker::Raw.to_byte());
+            dst.extend_from_slice(&bm[..nbytes]);
+            return;
+        }
         let states =
             encode_static_byte_rans_into(&bm[..nbytes], len, xor_flip, table_idx, rans_words);
         let coded_len = BM_RANS_STATE_BYTES + rans_words.len() * 2;
@@ -463,12 +493,24 @@ pub(crate) fn write_node_bitmap(
 /// common on real data, so this sums each table's exact per-byte code lengths over the bitmap's
 /// byte histogram. Ties go to the lower index. Decoders read the table id from the marker, so the
 /// choice is encoder-only.
-fn cheapest_static_table(bm: &[u8], len: usize, xor_flip: bool) -> usize {
+/// Returns the static table that codes `bm` in the fewest bits, and that cost in bits.
+fn cheapest_static_table(bm: &[u8], len: usize, xor_flip: bool) -> (usize, u64) {
     let nbytes = bm.len();
     let flip = if xor_flip { 0xFFu8 } else { 0 };
+    // Four stripes keep runs of one byte value from serializing on a single counter.
+    let mut stripes = [[0u32; 256]; 4];
+    let (quads, rest) = bm[..nbytes - 1].as_chunks::<4>();
+    for q in quads {
+        for (stripe, &byte) in stripes.iter_mut().zip(q) {
+            stripe[usize::from(byte ^ flip)] += 1;
+        }
+    }
+    for &byte in rest {
+        stripes[0][usize::from(byte ^ flip)] += 1;
+    }
     let mut hist = [0u32; 256];
-    for &byte in &bm[..nbytes - 1] {
-        hist[usize::from(byte ^ flip)] += 1;
+    for (i, h) in hist.iter_mut().enumerate() {
+        *h = stripes[0][i] + stripes[1][i] + stripes[2][i] + stripes[3][i];
     }
     let tail_mask = if len.trailing_zeros() >= 3 {
         0xFFu8
@@ -490,7 +532,7 @@ fn cheapest_static_table(bm: &[u8], len: usize, xor_flip: bool) -> usize {
             best_idx = table_idx;
         }
     }
-    best_idx
+    (best_idx, best_cost >> COST_FRAC_BITS)
 }
 
 /// Encodes `bm[..ceil(len/8)]` using canonical 32-lane interleaved static Bernoulli byte-rANS,
@@ -514,21 +556,34 @@ pub(crate) fn encode_static_byte_rans_into(
 
     let n_stripes = nbytes.div_ceil(BM_LANES);
     let mut states = [BM_RANS_L; BM_LANES];
+    let flip = if xor_flip { 0xFFu8 } else { 0 };
+    if encode_byte_rans_simd(
+        &bm[..nbytes],
+        flip,
+        tail_mask,
+        &table.enc_soa,
+        &mut states,
+        emitted_rev,
+    ) {
+        return states;
+    }
+    // Each lane emits at most one word per stripe.
+    emitted_rev.reserve(n_stripes * BM_LANES);
+    let mut stripe_bytes = [0u8; BM_LANES];
 
     for stripe in (0..n_stripes).rev() {
         let base = stripe * BM_LANES;
+        let end = (base + BM_LANES).min(nbytes);
+        // Only the last stripe is partial; its missing lanes code byte 0.
+        stripe_bytes.fill(0);
+        for (dst, &b) in stripe_bytes.iter_mut().zip(&bm[base..end]) {
+            *dst = b ^ flip;
+        }
+        if end == nbytes {
+            stripe_bytes[nbytes - 1 - base] &= tail_mask;
+        }
         for lane in (0..BM_LANES).rev() {
-            let pos = base + lane;
-            let sym_byte = if pos < nbytes {
-                let mut raw = if xor_flip { !bm[pos] } else { bm[pos] };
-                if pos + 1 == nbytes {
-                    raw &= tail_mask;
-                }
-                raw
-            } else {
-                0u8
-            };
-            let info = table.enc[usize::from(sym_byte)];
+            let info = table.enc[usize::from(stripe_bytes[lane])];
             let mut state = states[lane];
             if state >= info.x_max {
                 emitted_rev.push(state as u16);
