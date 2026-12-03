@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright the Vortex contributors
 
 # Builds the format viewer in tools/pivco-viewer and deploys it to the
-# Cloudflare Pages project pivco-viewer: https://pivco.vortex.dev from develop,
+# Cloudflare Pages project pivco-viewer: https://pivco.spiraldb.com from develop,
 # and pr-<number>.pivco-viewer.pages.dev for each pull request that changes
 # the viewer or this workflow. The viewer compiles the crate itself, so changes
 # to src/ redeploy production too.
