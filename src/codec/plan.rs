@@ -11,10 +11,13 @@
 //!
 //! 1. A plan loop walks the node bitmaps in wire (pre)order with an explicit stack. It reads raw
 //!    bitmaps in place, decodes sparse and rANS bitmaps into a bump arena, counts ones, assigns
-//!    each child its `out`/`scratch` regions exactly as the recursive decoder did, and appends
-//!    one [`PlanOp`] per kernel call in postorder.
-//! 2. An execute loop runs the ops in order. Every op names its buffers by offset, so the loop is
-//!    a flat `match` with no parsing.
+//!    each child its `out`/`scratch` regions, and appends one [`PlanOp`] per kernel call as it
+//!    reaches the node.
+//! 2. An execute loop runs the ops backwards, so each merge runs after the ops of its subtrees.
+//!    Every op names its buffers by offset, so the loop is a flat `match` with no parsing.
+//!
+//! Sibling subtrees write disjoint parts of the two buffers, so the order between them does not
+//! matter.
 //!
 //! The arena fits every non-raw bitmap of a block: the nodes at one internal depth split the
 //! block's values between them, so their bitmaps take at most `bm_stride` bytes plus one
@@ -96,8 +99,6 @@ pub(crate) enum Frame {
     },
     /// The left subtree starting at `start` must have taken exactly `len` bytes.
     CheckLeft { start: u32, len: u32 },
-    /// Both children are planned: append the parent's merge.
-    Emit(PlanOp),
 }
 
 impl DecodeWorkspace {
@@ -147,10 +148,6 @@ impl DecodeWorkspace {
 
         while let Some(frame) = next.take().or_else(|| stack.pop()) {
             let (node, out_buf, n, out_off, scr_off) = match frame {
-                Frame::Emit(op) => {
-                    ops.push(op);
-                    continue;
-                }
                 Frame::CheckLeft { start, len } => {
                     pivco_ensure_eq!(
                         cursor - start as usize,
@@ -297,14 +294,15 @@ impl DecodeWorkspace {
                 src,
                 ..fill(0)
             };
-            // Children are pushed in reverse so the left one (first on the wire) pops first, and
-            // the merge pops after both, keeping the recursive decoder's kernel order.
+            // The merge is recorded before its children and the plan runs backwards, so every
+            // merge runs after both of its subtrees. The left child (first on the wire) is
+            // planned next and the right one waits on the stack.
             match (left_child, right_child) {
                 (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
                     ops.push(merge(OpKind::CstCst, l_sym, r_sym, 0));
                 }
                 (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
-                    stack.push(Frame::Emit(merge(OpKind::CstVec, l_sym, 0, k_left)));
+                    ops.push(merge(OpKind::CstVec, l_sym, 0, k_left));
                     next = Some(visit(
                         r_idx,
                         out_buf,
@@ -314,7 +312,7 @@ impl DecodeWorkspace {
                     ));
                 }
                 (ChildSpec::Node(l_idx), ChildSpec::Leaf(r_sym)) => {
-                    stack.push(Frame::Emit(merge(OpKind::VecCst, 0, r_sym, k_right)));
+                    ops.push(merge(OpKind::VecCst, 0, r_sym, k_right));
                     if let Some(lb) = left_len {
                         stack.push(check_left(lb));
                     }
@@ -328,9 +326,11 @@ impl DecodeWorkspace {
                 }
                 (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) => {
                     if k_left >= k_right {
-                        // The larger left child decodes in place at `out[k_right..]`, then the
-                        // right one into `scratch[..k_right]` with `out[..k_right]` as partner.
-                        stack.push(Frame::Emit(merge(OpKind::VecVecLeft, 0, 0, k_right)));
+                        // The larger left child decodes in place at `out[k_right..]` with
+                        // `scratch[k_right..]` as partner, and the right one into
+                        // `scratch[..k_right]` with `out[..k_right]`: the two touch disjoint
+                        // bytes, so they can run in either order.
+                        ops.push(merge(OpKind::VecVecLeft, 0, 0, k_right));
                         stack.push(visit(r_idx, other, k_right, scr_off, out_off));
                         if let Some(lb) = left_len {
                             stack.push(check_left(lb));
@@ -340,12 +340,13 @@ impl DecodeWorkspace {
                             out_buf,
                             k_left,
                             out_off + k_right as u32,
-                            scr_off,
+                            scr_off + k_right as u32,
                         ));
                     } else {
-                        // The smaller left child decodes into `scratch[..k_left]`, then the
-                        // larger right one in place at `out[k_left..]` with `scratch[k_left..]`.
-                        stack.push(Frame::Emit(merge(OpKind::VecVecRight, 0, 0, k_left)));
+                        // The smaller left child decodes into `scratch[..k_left]` with
+                        // `out[..k_left]` as partner, and the larger right one in place at
+                        // `out[k_left..]` with `scratch[k_left..]`.
+                        ops.push(merge(OpKind::VecVecRight, 0, 0, k_left));
                         stack.push(visit(
                             r_idx,
                             out_buf,
@@ -373,7 +374,8 @@ impl DecodeWorkspace {
             plan_ops: ops,
             ..
         } = self;
-        for op in ops.iter() {
+        // Children were recorded after their merge, so running backwards runs them first.
+        for op in ops.iter().rev() {
             let (out, other) = if op.out_buf == 0 {
                 (&mut root_syms[..], &scratch[..])
             } else {
