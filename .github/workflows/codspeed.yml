@@ -78,6 +78,10 @@ jobs:
     name: "Benchmark with Codspeed (simulation)"
     needs: [changes]
     if: needs.changes.outputs.run-codspeed == 'true'
+    permissions:
+      contents: read
+      # Authenticates the upload to CodSpeed with OIDC instead of a stored token.
+      id-token: write
     timeout-minutes: 45
     # Simulation counts instructions under Valgrind, so it needs no metal, only a fixed CPU.
     # Forks, which cannot use RunsOn, take a GitHub-hosted runner.
@@ -110,7 +114,6 @@ jobs:
           MALLOC_TOP_PAD_: "67108864"
         with:
           run: cargo codspeed run
-          token: ${{ secrets.CODSPEED_TOKEN }}
           mode: "simulation"
           # Cached package restoration fails on dangling libc6-dbg documentation symlinks.
           cache-instruments: "false"
@@ -120,6 +123,10 @@ jobs:
   bench-codspeed-walltime:
     needs: [changes]
     if: github.repository == 'spiraldb/pivco' && needs.changes.outputs.run-codspeed-walltime == 'true'
+    permissions:
+      contents: read
+      # Authenticates the upload to CodSpeed with OIDC instead of a stored token.
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -171,5 +178,4 @@ jobs:
           DIVAN_SAMPLE_COUNT: "1000"
         with:
           run: bash scripts/bench-taskset.sh cargo codspeed run
-          token: ${{ secrets.CODSPEED_TOKEN }}
           mode: "walltime"
