@@ -29,7 +29,8 @@ already a symbol, so the input goes straight into the tree without pre-mapping. 
 
 1. counts how often each byte occurs and builds a tree over the bytes that appear
    ([Tree](#tree));
-2. cuts the input into blocks and writes each block as one bitmap per internal tree node
+2. cuts the input into blocks and splits each internal-root block into compact pre-order node
+   headers followed by a 4-byte-aligned body of bitmaps and flat codes
    ([Block payload](#block-payload));
 3. stores each bitmap in whichever form suits it: raw, constant, a sparse position list or rANS
    ([Bitmaps](#bitmaps));
@@ -37,7 +38,7 @@ already a symbol, so the input goes straight into the tree without pre-mapping. 
    ([Byte container](#byte-container)).
 
 The running example is the four-byte slice `abac` (`61 62 61 63`).
-`compress_bytes(b"abac", ByteOptions::ph())` writes 38 bytes, and each section explains one piece
+`compress_bytes(b"abac", ByteOptions::ph())` writes 46 bytes, and each section explains one piece
 of them.
 
 ### The idea
@@ -105,25 +106,36 @@ See [Tree](FORMAT.md#tree) in the spec.
 
 ### Block payload
 
-A block payload visits the tree in the same pre-order. Each internal node that receives `n > 0`
-values writes an `n`-bit bitmap starting with a marker byte (`00` = raw). No element counts are
-stored on the wire: the root's `n` is the block length, its right child receives `n_right =
-popcount(bitmap)` values, and its left child receives `n_left = n - n_right`. Leaves and nodes with
-`0` values write nothing. Finally, `0`–`3` zero bytes pad the block payload to a 4-byte multiple.
+A block of `n > 0` values dispatches on the root of the tree. A leaf root writes `0` bytes; a
+flat-subtree root writes packed codes padded to `4` bytes. When the root is an internal node, the
+pre-order walk splits into two sections:
 
-For `abac` (`n = 4`), the block payload is the 4 bytes `00 0a 00 02`:
+1. `hdr_len: u16`, `node_headers` (`hdr_len` bytes of per-node metadata), and `0`–`3` zero pad
+   bytes up to 4-byte block offset `b0 = (2 + hdr_len + 3) & !3`;
+2. `body` (the node bitmaps and any child flat-subtree codes in the same pre-order), followed by
+   `0`–`3` zero pad bytes to a 4-byte multiple.
+
+Each internal node receiving `n > 0` values writes a marker byte (`00` = raw) in `node_headers` and
+its `n`-bit bitmap in `body`. Let `both_leaves` be true when both of the node's tree children are
+leaves (`00`). For non-constant markers, if `!both_leaves` (at least one child is an internal node
+or flat subtree), `n_right: u16` follows immediately in `node_headers` so a reader knows both child
+counts (`n_left = n - n_right` and `n_right`) before reading any bitmap; when `both_leaves` is true,
+`n_right` is omitted. Leaves and nodes receiving `0` values write nothing to either section.
+
+For `abac` (`n = 4`), the block payload is the 12 bytes `04 00 00 02 00 00 00 00 0a 02 00 00`:
 
 ```text
- offset  bytes  node              n   meaning
- 0       00     root: marker      4   raw bitmap (ceil(4 / 8) = 1 byte follows)
- 1       0a     root: bitmap          0b0000_1010 -> bits 0..3 are 0, 1, 0, 1 (upper 4 bits 0)
- -              left leaf 'a'     2   leaf writes nothing
- 2       00     right: marker     2   raw bitmap (ceil(2 / 8) = 1 byte follows)
- 3       02     right: bitmap         0b0000_0010 -> bits 0..1 are 0, 1 (upper 6 bits 0)
- -              leaves 'b', 'c'   1   leaves write nothing
+ offset  bytes     section        node (n)   meaning
+ 0..2    04 00     hdr_len                   4 bytes of node_headers follow; b0 = (2 + 4 + 3) & !3 = 8
+ 2       00        node_headers   root (4)   raw bitmap marker
+ 3..5    02 00     node_headers   root (4)   n_right = 2 (right child is internal, so !both_leaves)
+ -                 -              leaf 'a'   receives n_left = 2 values; leaf writes nothing
+ 5       00        node_headers   right (2)  raw bitmap marker (both children are leaves: no n_right)
+ 6..8    00 00     header pad                2 zero pad bytes to 4-byte offset b0 = 8
+ 8       0a        body (b = 0)   root (4)   0b0000_1010 -> bits 0..3 are 0, 1, 0, 1 (upper 4 bits 0)
+ 9       02        body (b = 1)   right (2)  0b0000_0010 -> bits 0..1 are 0, 1 (upper 6 bits 0)
+ 10..12  00 00     body pad                  2 zero pad bytes to 4-byte block boundary
 ```
-
-The payload is already 4 bytes, so 0 pad bytes follow.
 
 **Decoding the whole block (bottom-up).** Each leaf of `k` values yields `k` copies of its symbol,
 and each internal node walks its bitmap, taking the next left value on `0` and the next right value
@@ -143,35 +155,47 @@ to index `p - rank1(p)`. Reading position `3` of `abac`:
  right   p = 1   bit = 1                  -> right leaf: 'c'
 ```
 
-#### `left_len`
+#### Skipping a left subtree
 
-In `abac`, the root's left child is leaf `'a'`, which writes 0 bytes, so the right child starts
-immediately after the root bitmap. When an internal node's left child is **not** a leaf (i.e. it is
-another internal node or a flat subtree), its encoded byte length depends on how its bitmaps were
-compressed. In that case a `u16` field `left_len` immediately follows the node's bitmap (even if
-`n_left == 0`, in which case `left_len = 0`), allowing a reader that only needs the right child to
-jump straight over the left subtree.
+In `abac`, the root's left child is leaf `'a'`, which writes `0` bytes, so the right child's bitmap
+starts immediately after the root bitmap in `body`. When an internal node's left child is **not** a
+leaf (i.e. it is another internal node or a flat subtree), a reader visiting only the right child
+still needs to find where the right child's `node_headers` and `body` start. Because `node_headers`
+records `n_right` at every `!both_leaves` branch and every marker's `body` byte size is determined
+by `(n, marker)` and its header fields alone, the reader walks the left subtree's compact
+`node_headers` entries and advances its `body` cursor arithmetically — without reading the skipped
+bitmaps.
 
 With flat subtrees disabled (`ByteOptions { allow_flat: false, ..ByteOptions::ph() }`), `abcd`
 builds the balanced tree `01 01 00 61 00 62 01 00 63 00 64` (root with two internal children) and
-writes the 8-byte payload `00 0c 02 00 00 02 00 02`:
+writes the 12-byte payload `05 00 00 02 00 00 00 00 0c 02 02 00`:
 
 ```text
- offset  bytes  field
- 0       00 0c  root bitmap (raw): 0b0000_1100 -> bits 0, 0, 1, 1 ('c', 'd' go right)
- 2       02 00  left_len = 2 (root's left child is an internal node)
- 4       00 02  left subtree  (values a, b): raw bitmap, bits 0, 1
- 6       00 02  right subtree (values c, d): raw bitmap, bits 0, 1
+ offset  bytes     field
+ 0..2    05 00     hdr_len = 5 (b0 = (2 + 5 + 3) & !3 = 8)
+ 2..5    00 02 00  root header (n = 4, !both_leaves): raw marker, n_right = 2 (n_left = 2)
+ 5       00        left subtree header (n = 2, both_leaves): raw marker
+ 6       00        right subtree header (n = 2, both_leaves): raw marker
+ 7       00        1 zero pad byte to b0 = 8
+ 8       0c        root body (b = 0): 0b0000_1100 -> bits 0, 0, 1, 1 ('c', 'd' go right)
+ 9       02        left subtree body  (b = 1, values a, b): raw bitmap, bits 0, 1
+ 10      02        right subtree body (b = 2, values c, d): raw bitmap, bits 0, 1
+ 11      00        1 zero pad byte to 4-byte block boundary
 ```
 
-To read position `3`: the root bit is `1` and `rank1(3) = 1`, moving to index `1` of the right
-child. The right subtree starts at offset `4 + left_len = 6`, skipping bytes `4..6` untouched; bit
-`1` of `02` is `1`, yielding `'d'`.
+To read position `3`: at the root (`n = 4`), `n_right = 2` (`n_left = 2`), body byte `8` (`0c`) has
+bit `3 = 1` and `rank1(3) = 1`, moving to index `1` of the right child. To skip the left subtree
+(`n_left = 2`), the reader inspects header byte `5` (`00` = raw) and advances its `body` cursor from
+offset `9` by `ceil(2 / 8) = 1` byte to offset `10`, leaving byte `9` untouched; bit `1` of `02` at
+offset `10` is `1`, yielding `'d'`.
 
 #### Flat subtree
 
 A flat subtree of depth `d` writes no marker and no bitmaps — only `n` consecutive `d`-bit codes,
-packed LSB-first into `ceil(n * d / 8)` bytes.
+packed LSB-first into `ceil(n * d / 8)` bytes. When the flat subtree is the **root** of the tree,
+the block carries `0` header bytes and consists solely of those packed code bytes padded to `4`
+bytes; when it is a **child** inside an internal-root tree, it writes nothing to `node_headers` and
+appends its `ceil(n * d / 8)` code bytes to `body`.
 
 With the flat tree `02 61 62 63 64`, `abcd` writes the 4-byte payload `e4 00 00 00`:
 
@@ -188,19 +212,22 @@ See [Block payload](FORMAT.md#block-payload) in the spec.
 
 ### Bitmaps
 
-Every internal node with `n > 0` values writes one bitmap. All alignment pads inside a bitmap are
-measured from offset `0` of the containing block payload:
+Every internal node with `n > 0` values writes a marker byte in `node_headers` (followed by
+`n_right: u16` for non-constant markers when `!both_leaves`) and any bitmap bytes in `body`. Because
+`body` starts at 4-byte-aligned block offset `b0 = (2 + hdr_len + 3) & !3`, body offset `b` has the
+same alignment modulo `4` as block offset `b0 + b`:
 
-| Marker | Encoding | Payload after marker |
-| --- | --- | --- |
-| `00` | Raw | `ceil(n / 8)` bytes |
-| `01` | All zero (`n_right = 0`) | Nothing |
-| `02` | All one (`n_right = n`) | Nothing |
-| `03` | Sparse ones | `0`–`1` zero pad byte to even block offset, `count: u16`, `count` ascending `u16` positions |
-| `04` | Sparse zeros | As `03`, listing the `0` positions |
-| `80`–`ff` | rANS | `0`–`3` zero pad bytes, `coded_len: u16`, 32 `u32` lane states, `u16` renorm words |
+| Marker | Encoding | In `node_headers` (after `marker` and optional `n_right`) | In `body` (at offset `b`) |
+| --- | --- | --- | --- |
+| `00` | Raw | Nothing | `ceil(n / 8)` bytes |
+| `01` | All zero (`n_right = 0`) | Nothing (`n_right` omitted) | Nothing |
+| `02` | All one (`n_right = n`) | Nothing (`n_right` omitted) | Nothing |
+| `03` | Sparse ones | `count: u16` if `both_leaves` (else `count = n_right`) | `b & 1` zero pad byte, `count` ascending `u16` positions |
+| `04` | Sparse zeros | `count: u16` if `both_leaves` (else `count = n - n_right`) | As `03`, listing the `0` positions |
+| `80`–`ff` | rANS | `coded_len: u16` | `(4 - (b & 3)) & 3` zero pad bytes, 32 `u32` lane states, `u16` renorm words |
 
-In every representation, a reader knows where the bitmap ends without decoding all `n` bits.
+In every representation, `node_headers` alone determines how many bytes the bitmap occupies in
+`body`.
 
 #### All zero and all one
 
@@ -209,50 +236,63 @@ elsewhere. Encoding `abacbcbcaaaa` with 4-byte blocks (`ByteOptions::ph().with_b
 shares the `abac` tree `01 00 61 01 00 62 00 63` across three blocks:
 
 ```text
- block 0  "abac"  00 0a 00 02   raw root (0 1 0 1) + raw right node (0 1)
- block 1  "bcbc"  02            root: all one (all 4 values go right; left child is leaf 'a')
-                  00 0a         right: raw, bits 0 1 0 1 -> b c b c
-                  00            1 zero pad byte to 4-byte boundary
- block 2  "aaaa"  01            root: all zero (all 4 values go to leaf 'a')
-                  00 00 00      3 zero pad bytes; right node gets 0 values and writes nothing
+ block 0  "abac" (12 B)  04 00  00 02 00 00  00 00  0a 02  00 00
+                         hdr_len = 4: root raw (n_right = 2) + right raw; body: 0a, 02
+ block 1  "bcbc"  (8 B)  02 00     hdr_len = 2 (b0 = 4, 0 header pad bytes)
+                         02        root header: all one (all 4 go right; left leaf 'a' skipped)
+                         00        right header: raw (both_leaves)
+                         0a        body: right raw bitmap, bits 0 1 0 1 -> b c b c
+                         00 00 00  3 zero pad bytes to 4-byte boundary
+ block 2  "aaaa"  (4 B)  01 00     hdr_len = 1 (b0 = 4)
+                         01        root header: all zero (all 4 go to leaf 'a')
+                         00        1 header pad byte to b0 = 4; body is empty (right gets 0 values)
 ```
 
 #### Sparse ones
 
 Sparse bitmaps (`03` and `04`) list minority bit positions as strictly increasing `u16` indices
 whenever `count * 64 <= n`. Encoding 128 `'a'`s with a single `'b'` at index `64` under
-`ByteOptions::pha()` builds the tree `01 00 61 00 62` and writes the 8-byte block payload
-`03 00 01 00 40 00 00 00` (versus 17 bytes raw):
+`ByteOptions::pha()` builds the tree `01 00 61 00 62` (`both_leaves = true`) and writes the 12-byte
+block payload `03 00 03 01 00 00 00 00 40 00 00 00` (versus 20 bytes raw):
 
 ```text
- offset  bytes  field
- 0       03     marker: sparse ones
- 1       00     1 pad byte so count sits at an even block offset (offset 2)
- 2       01 00  count = 1  (satisfies 1 * 64 <= 128)
- 4       40 00  position 64 (0x0040)
- 6       00 00  2 zero pad bytes to 4-byte block boundary
+ offset  bytes     field
+ 0..2    03 00     hdr_len = 3 (b0 = (2 + 3 + 3) & !3 = 8)
+ 2       03        root header: sparse ones marker
+ 3..5    01 00     root header: count = 1 (both_leaves, so count follows; 1 * 64 <= 128)
+ 5..8    00 00 00  3 zero pad bytes to b0 = 8
+ 8..10   40 00     body (b = 0, already 2-byte aligned): position 64 (0x0040)
+ 10..12  00 00     2 zero pad bytes to 4-byte block boundary
 ```
 
-Had the marker landed on an odd block offset (for instance offset `1`), `count` would already sit at
-offset `2` and no pad byte would be written. Marker `04` uses the identical layout for rare `0`
-bits.
+When `!both_leaves` is true (as in [Several blocks](#several-blocks) below), `n_right: u16` is
+already written after the marker, so `count` is not repeated (`count = n_right` for `03`,
+`count = n - n_right` for `04`). If an earlier node left `body` at an odd offset `b`, `1` zero pad
+byte (`b & 1`) precedes the `u16` position list so every `u16` is 2-byte aligned. Marker `04` uses
+the identical layout for rare `0` bits.
 
 #### rANS
 
 When a bitmap is skewed (`<= 34%` minority bits) yet too dense for a sparse position list, `pha()`
 can entropy-code its bytes with 32-lane static Bernoulli byte-rANS. Encoding 2,048 bytes where index
-`i` is `'b'` when `i % 20 == 7` and `'a'` otherwise (`103` ones out of `2,048` bits) compresses the
-root bitmap from 257 raw bytes to 184 bytes:
+`i` is `'b'` when `i % 20 == 7` and `'a'` otherwise (`103` ones out of `2,048` bits) builds the tree
+`01 00 61 00 62` (`both_leaves = true`) and shrinks the block payload from 260 raw bytes to 188
+bytes (`180` coded body bytes versus `256` raw bitmap bytes):
 
 ```text
  offset    bytes          field
- 0         83             marker 0b1000_0011: rANS, flip = 0, variant = 0, table = 3 (p = 4/64)
- 1         00             1 pad byte: states start at s = (0 + 6) & !3 = 4, coded_len at s - 2 = 2
- 2..4      b4 00          coded_len = 180 = 128 (states) + 2 * 26 (renorm words)
- 4..132    3c 37 02 00    32 initial u32 lane states: lane 0 = 0x0002373c,
-           ae 4c 26 00      lane 1 = 0x00264cae, ..., lane 31 = 0x00264cae
- 132..184  85 54 85 54    26 u16 renormalization words, ending ... 78 17 5a 5a
+ 0..2      03 00          hdr_len = 3 (b0 = (2 + 3 + 3) & !3 = 8)
+ 2         83             root header: marker 0b1000_0011 (rANS, flip = 0, variant = 0, table = 3)
+ 3..5      b4 00          root header: coded_len = 180 = 128 (states) + 2 * 26 (renorm words)
+ 5..8      00 00 00       3 zero pad bytes to b0 = 8
+ 8..136    3c 37 02 00    body (b = 0, already 4-byte aligned): 32 initial u32 lane states:
+           ae 4c 26 00      lane 0 = 0x0002373c, lane 1 = 0x00264cae, ..., lane 31 = 0x00264cae
+ 136..188  85 54 85 54    26 u16 renormalization words, ending ... 78 17 5a 5a
 ```
+
+Had `!both_leaves` been true, `n_right: u16` (`67 00`) would appear between `83` and `b4 00` in
+`node_headers`; had an earlier node left `body` at a non-multiple-of-`4` offset `b`,
+`(4 - (b & 3)) & 3` zero pad bytes would align `lane states` to `s = (b + 3) & !3`.
 
 The 2,048-bit bitmap is 256 bytes, or `8` stripes of `32` bytes. Each of the 32 lanes decodes one
 bitmap byte (8 bits) per stripe using static Bernoulli table `3` (`p = 4/64`), pulling the next
@@ -278,15 +318,15 @@ See [Bitmaps](FORMAT.md#bitmaps) in the spec.
 
 The byte container wraps a fixed 18-byte header, the serialized tree, `B + 1` `u32` block offsets
 (relative to the start of the payloads) and the `B` block payloads into a single byte slice. Here
-are all 38 bytes of `compress_bytes(b"abac", ByteOptions::ph())`:
+are all 46 bytes of `compress_bytes(b"abac", ByteOptions::ph())`:
 
 ```text
  offset 0    50 56 43 4f   01   00   00 80   04 00 00 00 00 00 00 00   08 00   header (18 B)
              └── PVCO ─┘   v1  feat  └─┬─┘   └─────── len: 4 ──────┘   └─┬─┘
                                      32768                         tree_len: 8
  offset 18   01 00 61 01 00 62 00 63                                           tree (8 B)
- offset 26   00 00 00 00   04 00 00 00                                         block offsets: [0, 4]
- offset 34   00 0a 00 02                                                       block 0 payload (4 B)
+ offset 26   00 00 00 00   0c 00 00 00                                         block offsets: [0, 12]
+ offset 34   04 00 00 02 00 00 00 00 0a 02 00 00                               block 0 payload (12 B)
 ```
 
 Header bytes `6..8` store `block_size = 32,768` (`00 80`), the default on x86\_64 and Linux
@@ -297,9 +337,9 @@ offsets[b + 1]` slices block `b`'s payload directly.
 Two other cases show how the container scales down and up:
 
 - **Multi-block**: `abacbcbcaaaa` (`len = 12`) with `block_size = 4` from
-  [All zero and all one](#all-zero-and-all-one) is 54 bytes — 18-byte header (`block_size = 04 00`,
-  `len = 0c 00 ...`), 8-byte tree, four `u32` offsets `[0, 4, 8, 12]` (16 bytes), and three 4-byte
-  payloads starting at offset `42`.
+  [All zero and all one](#all-zero-and-all-one) is 66 bytes — 18-byte header (`block_size = 04 00`,
+  `len = 0c 00 ...`), 8-byte tree, four `u32` offsets `[0, 12, 20, 24]` (16 bytes), and three
+  payloads (`12 + 8 + 4 = 24` bytes) starting at offset `42`.
 - **Empty slice (`b""`)**: 20 bytes total — 18-byte header with `len = 0` and `tree_len = 2`,
   followed by the dummy tree `00 00`, with **no** block offsets and **no** payload bytes.
 
@@ -384,9 +424,9 @@ encoder produces:
 ```text
  host metadata  block_shift = 12 (4096/block), last_block_len = 4, features = 0
  tree           01 00 03 01 00 23 00 29                      same shape as abac (3, 35, 41)
- tree_payload   00 0a 00 02                                  identical 4 bytes to abac
+ tree_payload   04 00 00 02 00 00 00 00 0a 02 00 00          identical 12 bytes to abac
  block_headers  00 00 00 00  00 00 00 00                     block 0: payload 0, raw word 0
-                04 00 00 00  01 00 00 00                     sentinel: 4 B payload, 1 u64 word
+                0c 00 00 00  01 00 00 00                     sentinel: 12 B payload, 1 u64 word
  raw_bits       04 1d 00 00 00 00 00 00                      [0x0000_0000_0000_1d04]
 ```
 
@@ -420,20 +460,22 @@ of lengths `1,024`, `1,024` and `452`:
 ```text
  offset  bytes                        tree_payload offset   raw_bits word offset
  0       00 00 00 00  00 00 00 00     0                     0      block 0 (1,024 values)
- 8       1c 00 00 00  02 00 00 00     28                    2      block 1 (1,024 values)
- 16      38 00 00 00  04 00 00 00     56                    4      block 2 (452 values)
- 24      48 00 00 00  05 00 00 00     72                    5      sentinel (buffer ends)
+ 8       20 00 00 00  02 00 00 00     32                    2      block 1 (1,024 values)
+ 16      40 00 00 00  04 00 00 00     64                    4      block 2 (452 values)
+ 24      54 00 00 00  05 00 00 00     84                    5      sentinel (buffer ends)
 ```
 
-- **`tree_payload`** (72 bytes): blocks 0 and 1 each hold 10 non-`7` values (24-byte sparse-ones
-  root bitmap + 3 bytes of ten 2-bit flat codes + 1 pad byte = 28 bytes each); block 2 holds 5
-  non-`7` values (16 bytes, at `tree_payload[56..72]`):
+- **`tree_payload`** (84 bytes): blocks 0 and 1 each hold 10 non-`7` values (8-byte header section
+  `03 00 03 0a 00 00 00 00` + 20 bytes of ten `u16` positions + 3 bytes of ten 2-bit flat codes +
+  1 pad byte = 32 bytes each); block 2 holds 5 non-`7` values (20 bytes, at `tree_payload[64..84]`):
 
 ```text
  offset  bytes                           field (within block 2, n = 452)
- 0..4    03 00 05 00                     root: sparse ones, 1 pad byte, count = 5
- 4..14   33 00 97 00 fb 00 5f 01 c3 01   positions 51, 151, 251, 351, 451
- 14..16  ff 03                           flat depth 2: five 2-bit codes (all 11 = code 3 = sym 45)
+ 0..2    03 00                           hdr_len = 3 (b0 = (2 + 3 + 3) & !3 = 8)
+ 2..5    03 05 00                        root header (!both_leaves): sparse ones, n_right = 5 (= count)
+ 5..8    00 00 00                        3 zero pad bytes to b0 = 8
+ 8..18   33 00 97 00 fb 00 5f 01 c3 01   body (b = 0..10): positions 51, 151, 251, 351, 451
+ 18..20  ff 03                           body (b = 10..12): five 2-bit flat codes (all 11 = sym 45)
 ```
 
 - **`raw_bits`** (5 `u64` words):
@@ -446,12 +488,13 @@ of lengths `1,024`, `1,024` and `452`:
 **Random access to a single index (`i = 2299`) without touching blocks 0 or 1:**
 
 1. **Locate the block**: `b = 2299 >> 10 = 2`, in-block offset `p = 2299 & 1023 = 251`.
-2. **Slice block 2's buffers** from `block_headers` entries `2` and `3`: `tree_payload[56..72]` and
+2. **Slice block 2's buffers** from `block_headers` entries `2` and `3`: `tree_payload[64..84]` and
    `raw_bits[4..5]`. Since `b == B - 1`, the block length is `last_block_len = 452`.
-3. **Decode symbol at `p = 251`**: in the root's sparse-ones list `[51, 151, 251, 351, 451]`, `251`
-   is found at index `2`, so bit `251` is `1` and `rank1(251) = 2`. In the right child's flat
-   codes `ff 03` (`0x03ff`), code `2` occupies bits `4..=5`, which is `0b11 = 3` → symbol `45`
-   (`base = 3072`, `e = 10`).
+3. **Decode symbol at `p = 251`**: `hdr_len = 3` places `body` at offset `8`, and the root header
+   `03 05 00` gives sparse ones with `n_right = count = 5`. In the sparse-ones list `[51, 151, 251,
+   351, 451]` at `8..18`, `251` is found at index `2`, so bit `251` is `1` and `rank1(251) = 2`.
+   Past the `5 * 2 = 10`-byte list sit the right child's flat codes `ff 03` (`0x03ff`) at `18..20`,
+   where code `2` occupies bits `4..=5`, which is `0b11 = 3` → symbol `45` (`base = 3072`, `e = 10`).
 4. **Sum preceding extra bits in block 2**: only positions `51` and `151` precede `251` among
    symbols `>= 32` (all other prior positions are leaf `7` with `0` extra bits), and both decode to
    symbol `45` (`10` bits each), giving bit offset `10 + 10 = 20` within `raw_bits[4]`.

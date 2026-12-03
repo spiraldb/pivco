@@ -34,9 +34,15 @@ runs:
     - name: Rust Compile Cache Config
       shell: bash
       run: |
-        echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
-        echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
         echo "CARGO_INCREMENTAL=0" >> $GITHUB_ENV
+        # The GitHub Actions cache sometimes refuses reads ("Egress is over the account limit"),
+        # and sccache then fails every rustc call. Build without it rather than fail the job.
+        if SCCACHE_GHA_ENABLED=true sccache --start-server; then
+          echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
+          echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
+        else
+          echo "::warning::sccache could not reach its cache; building without it"
+        fi
     - name: Export Path
       shell: bash
       run: echo "PATH=$PATH" >> $GITHUB_ENV

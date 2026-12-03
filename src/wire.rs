@@ -8,16 +8,17 @@
 //! value it does not list instead of guessing. The enums are `#[non_exhaustive]` because later
 //! versions add variants.
 //!
-//! A tree opcode starts each node of a serialized tree. A bitmap marker starts the bitmap of each
-//! internal node in a block payload:
+//! A tree opcode starts each node of a serialized tree. Inside a block whose root is an internal
+//! node, the active pre-order walk splits into compact `node_headers` (starting each active
+//! internal node with a [`BitmapMarker`]) followed by 4-byte-aligned `body` data:
 //!
 //! ```text
-//!  internal node with n > 0 values in a block payload
-//!  ┌───────────────┬──────────────────────────┬───────────────┬────────────────┐
-//!  │ bitmap        │ left_len: u16            │ left subtree  │ right subtree  │
-//!  │ (marker byte, │ only if the left child   │ payload       │ payload        │
-//!  │ then n bits)  │ is not a leaf            │ (n_left vals) │ (n_right vals) │
-//!  └───────────────┴──────────────────────────┴───────────────┴────────────────┘
+//!  block payload (root is an internal node, n > 0 values)
+//!  ┌───────────────┬──────────────────────┬─────────────┬──────────────────────────────┬─────────────┐
+//!  │ hdr_len: u16  │ node_headers         │ pad 0..3    │ body (bitmaps & flat codes)  │ pad 0..3    │
+//!  │ (2 bytes)     │ (hdr_len bytes,      │ (zeros to   │ (starts at block offset      │ (zeros to   │
+//!  │               │  pre-order metadata) │  4B align)  │  b0 = (2 + hdr_len + 3) & !3)│  4B align)  │
+//!  └───────────────┴──────────────────────┴─────────────┴──────────────────────────────┴─────────────┘
 //! ```
 
 use crate::Result;
@@ -107,22 +108,24 @@ impl TreeOpcode {
     }
 }
 
-/// Marker byte that starts each node bitmap in a block payload.
+/// Marker byte that starts each internal node's entry in `node_headers`.
 ///
-/// A bitmap has one bit per value that reaches its node: `0` sends the value to the left child
-/// and `1` to the right child. The writer picks the cheapest encoding for each bitmap, and
-/// readers accept any valid one. Alignment is measured from the start of the block payload, and
-/// a marker at block offset `m` is followed by:
+/// A bitmap has one bit per value (`n > 0`) that reaches its internal node: `0` sends the value to
+/// the left child and `1` to the right child. The writer picks the cheapest encoding for each
+/// bitmap, and readers accept any valid one. For non-constant markers, `n_right: u16` follows
+/// immediately in `node_headers` whenever at least one child of the node is not a leaf
+/// (`!both_leaves`), followed by any count or length; the bitmap bytes live in the 4-byte-aligned
+/// `body` section (at body offset `b`):
 ///
-/// | Marker | Encoding | Followed by |
-/// | --- | --- | --- |
-/// | `0x00` | [`Raw`](Self::Raw) | `ceil(n / 8)` bytes, LSB-first |
-/// | `0x01` | [`AllZero`](Self::AllZero) | Nothing |
-/// | `0x02` | [`AllOne`](Self::AllOne) | Nothing |
-/// | `0x03` | [`SparseOnes`](Self::SparseOnes) | Zero pad to 2-byte alignment, `count: u16`, then `count` ascending `u16` positions of the one bits |
-/// | `0x04` | [`SparseZeros`](Self::SparseZeros) | As `0x03`, listing the zero bits |
-/// | `0x05..=0x7F` | Reserved | — |
-/// | `0x80..=0xFF` | [`Rans`](Self::Rans) | Zero pad, `coded_len: u16`, 32 `u32` lane states at a 4-byte boundary, then `u16` renormalization words |
+/// | Marker | Encoding | In `node_headers` (after `marker` and optional `n_right: u16`) | In `body` (at offset `b`) |
+/// | --- | --- | --- | --- |
+/// | `0x00` | [`Raw`](Self::Raw) | Nothing | `ceil(n / 8)` bytes, LSB-first |
+/// | `0x01` | [`AllZero`](Self::AllZero) | Nothing (`n_right` omitted; `n_right = 0`) | Nothing |
+/// | `0x02` | [`AllOne`](Self::AllOne) | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
+/// | `0x03` | [`SparseOnes`](Self::SparseOnes) | `count: u16` if `both_leaves` (else `count = n_right`) | `b & 1` zero pad byte, then `count` ascending `u16` positions of the one bits |
+/// | `0x04` | [`SparseZeros`](Self::SparseZeros) | `count: u16` if `both_leaves` (else `count = n - n_right`) | As `0x03`, listing the zero bits |
+/// | `0x05..=0x7F` | Reserved | — | — |
+/// | `0x80..=0xFF` | [`Rans`](Self::Rans) | `coded_len: u16` | `(4 - (b & 3)) & 3` zero pad bytes, 32 `u32` lane states, then `u16` renormalization words |
 ///
 /// A rANS marker packs its parameters into the byte:
 ///
@@ -154,15 +157,15 @@ impl TreeOpcode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BitmapMarker {
-    /// `0x00`: `ceil(n / 8)` bitmap bytes, least significant bit first.
+    /// `0x00`: `ceil(n / 8)` bitmap bytes in `body`, least significant bit first.
     Raw,
-    /// `0x01`: every bit is zero; nothing follows.
+    /// `0x01`: every bit is zero; nothing else in `node_headers` or `body`.
     AllZero,
-    /// `0x02`: every bit is one; nothing follows.
+    /// `0x02`: every bit is one; nothing else in `node_headers` or `body`.
     AllOne,
-    /// `0x03`: the positions of the one bits, as a sorted `u16` list.
+    /// `0x03`: the positions of the one bits, as a sorted `u16` list in `body`.
     SparseOnes,
-    /// `0x04`: the positions of the zero bits, as a sorted `u16` list.
+    /// `0x04`: the positions of the zero bits, as a sorted `u16` list in `body`.
     SparseZeros,
     /// `0x80 | flip << 6 | variant << 4 | table`: interleaved byte-rANS. Only variant `0`, 32
     /// lanes with `u32` states, is defined.
