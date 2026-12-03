@@ -1392,3 +1392,71 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
     );
     Ok(())
 }
+
+/// Block decode must round-trip every bitmap kind and tree shape, and must reject or tolerate
+/// any corrupted payload without panicking.
+#[test]
+fn test_block_decode_roundtrips_and_survives_corruption() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x504C_414E);
+    let mut samples: Vec<Vec<u8>> = Vec::new();
+    // Uniform bytes (raw bitmaps, flat subtrees), a skewed alphabet (all-one/all-zero and sparse
+    // bitmaps), long runs (rANS bitmaps), and odd lengths.
+    samples.push((0..4_096).map(|_| rng.random::<u8>()).collect());
+    samples.push(
+        (0..4_096)
+            .map(|_| match rng.random_range(0..1_000u32) {
+                0..=979 => b'a',
+                980..=995 => b'b',
+                r => b'c' + (r % 4) as u8,
+            })
+            .collect(),
+    );
+    let mut runs = Vec::with_capacity(4_096);
+    while runs.len() < 4_096 {
+        let sym = rng.random_range(0..12u8);
+        let len = rng.random_range(1..200usize);
+        runs.extend(core::iter::repeat_n(sym, len));
+    }
+    runs.truncate(4_096);
+    samples.push(runs);
+    samples.push((0..1_001).map(|_| rng.random_range(0..3u8) * 7).collect());
+    samples.push(vec![9]);
+
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0xC0_22_09_7E);
+        let modes = [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving];
+        for (sample, mode) in samples.iter().flat_map(|s| modes.map(|m| (s, m))) {
+            let tree = PivcoTree::from_histogram(&crate::histogram(sample), mode, true);
+            let mut wire = Vec::new();
+            crate::ByteEncoder::new().encode_block(&tree, sample, true, &mut wire)?;
+            let mut decoder = crate::ByteDecoder::for_tree(&tree, sample.len());
+            assert_eq!(
+                decoder.decode_block_slice(&tree, &wire, sample.len())?,
+                &sample[..]
+            );
+
+            for _ in 0..if wire.is_empty() { 0 } else { 200 } {
+                let mut bad = wire.clone();
+                match rng.random_range(0..3u32) {
+                    0 => bad.truncate(rng.random_range(0..wire.len())),
+                    1 => {
+                        let at = rng.random_range(0..bad.len());
+                        bad[at] ^= 1 << rng.random_range(0..8u32);
+                    }
+                    _ => {
+                        let at = rng.random_range(0..bad.len());
+                        bad[at] = rng.random();
+                    }
+                }
+                // Either an error or some decoded block; never a panic or an out-of-bounds read.
+                let _ = decoder.decode_block_slice(&tree, &bad, sample.len());
+            }
+            // The decoder still works after rejecting corrupt blocks.
+            assert_eq!(
+                decoder.decode_block_slice(&tree, &wire, sample.len())?,
+                &sample[..]
+            );
+        }
+        Ok(())
+    })
+}

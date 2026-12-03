@@ -10,6 +10,7 @@
 
 mod decode;
 mod encode;
+mod plan;
 mod spine;
 
 use alloc::vec;
@@ -583,6 +584,12 @@ pub(super) fn read_left_subtree_bytes(wire: &[u8], cursor: &mut usize) -> Result
     Ok(len)
 }
 
+/// Bytes that hold every non-raw bitmap of one block: the nodes at each internal depth split the
+/// block's values, so their bitmaps fit in `bm_stride` plus one rounding byte per node.
+fn bitmap_arena_bytes(tree: &PivcoTree, bm_stride: usize) -> usize {
+    usize::from(tree.max_internal_depth) * bm_stride + tree.nodes.len()
+}
+
 /// L1-resident reusable in-place ping-pong scratch buffers for multi-block `vortex-pivco` decoding
 /// and spine predicate pushdown.
 ///
@@ -594,10 +601,14 @@ pub struct DecodeWorkspace {
     pub(super) root_syms: Vec<u8>,
     /// Ping-pong partner symbol scratch buffer (`block_values + MERGE_OVERREAD`).
     pub(super) scratch: Vec<u8>,
-    /// Flat per-internal-level bitmap scratch (`max_internal_depth * bm_stride`), lazily written.
+    /// Bitmap scratch: per-level slots for spine walks, a bump arena for block plans.
     pub(super) bm_stack: Vec<MaybeUninit<u8>>,
     /// Byte stride of one bitmap level (`block_values.div_ceil(8)`).
     pub(super) bm_stride: usize,
+    /// Kernel calls of the block being decoded, reused across blocks.
+    pub(super) plan_ops: Vec<plan::PlanOp>,
+    /// Pending nodes of the block being planned, reused across blocks.
+    pub(super) plan_stack: Vec<plan::Frame>,
 }
 
 impl DecodeWorkspace {
@@ -606,12 +617,13 @@ impl DecodeWorkspace {
     pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {
         let sym_cap = block_values + MERGE_OVERREAD;
         let bm_stride = block_values.div_ceil(8);
-        let bm_levels = usize::from(tree.max_internal_depth);
         Self {
             root_syms: vec![0u8; sym_cap],
             scratch: vec![0u8; sym_cap],
-            bm_stack: vec![MaybeUninit::uninit(); bm_levels * bm_stride],
+            bm_stack: vec![MaybeUninit::uninit(); bitmap_arena_bytes(tree, bm_stride)],
             bm_stride,
+            plan_ops: Vec::new(),
+            plan_stack: Vec::new(),
         }
     }
 
@@ -634,7 +646,7 @@ impl DecodeWorkspace {
         if self.bm_stride < needed_stride {
             self.bm_stride = needed_stride;
         }
-        let needed_bm = usize::from(tree.max_internal_depth) * self.bm_stride;
+        let needed_bm = bitmap_arena_bytes(tree, self.bm_stride);
         if self.bm_stack.len() < needed_bm {
             self.bm_stack.resize(needed_bm, MaybeUninit::uninit());
         }
