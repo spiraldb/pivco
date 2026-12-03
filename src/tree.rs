@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: Copyright the Vortex contributors
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
@@ -308,8 +308,14 @@ impl PivcoTree {
             !sym_lens.is_empty(),
             "PivcoTree code_lens must have at least one active symbol"
         );
-        if sym_lens.len() == 1 {
-            return Ok(Self::single_symbol(sym_lens[0].0));
+        if let [(sym, len, _)] = sym_lens[..] {
+            // A lone symbol's tree is a single leaf, which `code_lens` reports as length 1.
+            pivco_ensure_eq!(
+                len,
+                1,
+                "PivcoTree code_lens gives lone symbol {sym} length {len}, not 1"
+            );
+            return Ok(Self::single_symbol(sym));
         }
 
         let scale = 1u64 << max_len;
@@ -944,8 +950,6 @@ fn deserialize_non_leaf(
     }
 }
 
-/// Builds a length-limited (`<= 11`) flat-aware Huffman tree using van Leeuwen's `O(n)` two-queue
-/// length builder and Marcin Żukowski's set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
 /// The code lengths [`PivcoTree::from_histogram`] gives `counts` in Huffman mode, without
 /// building the tree: what a tree would cost before deciding to build it.
 pub(crate) fn huffman_code_lens(counts: &[u64; MAX_SYMBOLS]) -> [u8; MAX_SYMBOLS] {
@@ -970,6 +974,8 @@ pub(crate) fn huffman_code_lens(counts: &[u64; MAX_SYMBOLS]) -> [u8; MAX_SYMBOLS
     out
 }
 
+/// Builds a length-limited (`<= 11`) flat-aware Huffman tree using van Leeuwen's `O(n)` two-queue
+/// length builder and Marcin Żukowski's set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
 fn build_huffman_raw(active: &[(u8, u64)]) -> RawTree {
     let mut sym_lens = build_lengths_two_queue(active);
     let max_len = sym_lens.iter().map(|&(_, len, _)| len).max().unwrap_or(1);
@@ -988,11 +994,11 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
     debug_assert!((2..=MAX_SYMBOLS).contains(&n_used));
 
     // Sort by weight, ties by symbol: what a stable sort of the symbol-ordered leaves gives.
-    // Weights are byte counts, far below `2^56`, so one packed key orders both and sorts as
-    // plain integers.
+    // One packed key orders both and sorts as plain integers. Weights saturate at `2^56 - 1`
+    // so they fit above the symbol byte; real byte counts never get near that.
     let mut keys = [0u64; MAX_SYMBOLS];
     for (key, &(sym, w)) in keys.iter_mut().zip(active) {
-        *key = (w.max(1) << 8) | u64::from(sym);
+        *key = (w.clamp(1, MAX_PACKED_WEIGHT) << 8) | u64::from(sym);
     }
     keys[..n_used].sort_unstable();
     let mut leaves: [(u8, u64); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
@@ -1055,9 +1061,12 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> Vec<(u8, u8, u64)> {
     sym_lens
 }
 
-/// Orders `(w, Reverse(sym))` as one packed key: weights are byte counts, far below `2^56`.
+/// Largest weight that fits in a packed `(weight << 8) | symbol` key.
+const MAX_PACKED_WEIGHT: u64 = (1 << 56) - 1;
+
+/// Orders `(w, Reverse(sym))` as one packed key, saturating `w` at [`MAX_PACKED_WEIGHT`].
 fn clamp_order(w: u64, sym: u8) -> u64 {
-    (w << 8) | u64::from(!sym)
+    (w.min(MAX_PACKED_WEIGHT) << 8) | u64::from(!sym)
 }
 
 fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
@@ -1261,13 +1270,17 @@ fn build_order_preserving_raw(active_sorted: &[(u8, u64)], depth: u8) -> RawTree
     let min_split = n.saturating_sub(max_child_leaves).max(1);
     let max_split = max_child_leaves.min(n - 1);
 
-    let total: u64 = active_sorted.iter().map(|&(_, w)| w).sum();
+    // Sum in `u128`: counts may saturate at `u64::MAX`, and 256 of them overflow a `u64`.
+    let total: u128 = active_sorted.iter().map(|&(_, w)| u128::from(w)).sum();
     let half = total / 2;
-    let mut cum: u64 = active_sorted[..min_split - 1].iter().map(|&(_, w)| w).sum();
+    let mut cum: u128 = active_sorted[..min_split - 1]
+        .iter()
+        .map(|&(_, w)| u128::from(w))
+        .sum();
     let mut best_split = min_split;
-    let mut best_diff = u64::MAX;
+    let mut best_diff = u128::MAX;
     for split in min_split..=max_split {
-        cum += active_sorted[split - 1].1;
+        cum += u128::from(active_sorted[split - 1].1);
         let diff = cum.abs_diff(half);
         if diff < best_diff {
             best_diff = diff;

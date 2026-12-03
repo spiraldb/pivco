@@ -90,3 +90,43 @@ fn test_tree_rejects_reserved_opcodes() {
         );
     }
 }
+
+/// Counts near `u64::MAX` must neither overflow the order-preserving split sums nor collide in
+/// the packed `(weight << 8) | symbol` sort keys.
+#[test]
+fn test_tree_handles_huge_counts() -> Result<()> {
+    let mut saturated = [1u64; 256];
+    saturated[0] = u64::MAX;
+    saturated[255] = u64::MAX;
+    let mut past_packing = [0u64; 256];
+    past_packing[3] = 1 << 56;
+    past_packing[7] = (1 << 56) + 1;
+    past_packing[9] = 5;
+    for counts in [saturated, past_packing] {
+        for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
+            let tree = PivcoTree::from_histogram(&counts, mode, true);
+            let lens = tree.code_lens();
+            for (sym, (&len, &count)) in lens.iter().zip(&counts).enumerate() {
+                assert_eq!(len > 0, count > 0, "symbol {sym} in {mode:?}");
+            }
+            let decoded = PivcoTree::from_bytes(&tree.to_bytes())?;
+            assert_eq!(tree.rank_to_sym, decoded.rank_to_sym);
+            if mode == PivcoTreeMode::Huffman {
+                let heaviest = (0..256).max_by_key(|&s| counts[s]).unwrap();
+                let shortest = lens.iter().filter(|&&l| l > 0).min().unwrap();
+                assert_eq!(lens[heaviest], *shortest, "{mode:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_code_lens_rejects_long_lone_symbol() -> Result<()> {
+    let mut lens = [0u8; 256];
+    lens[42] = 7;
+    assert!(PivcoTree::from_code_lens(&lens, true).is_err());
+    lens[42] = 1;
+    assert_eq!(PivcoTree::from_code_lens(&lens, true)?.code_lens(), lens);
+    Ok(())
+}
