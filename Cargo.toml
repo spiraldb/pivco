@@ -25,6 +25,13 @@ divan = { package = "codspeed-divan-compat", version = "6.1" }
 rand = "0.9"
 rstest = "0.25"
 
+[[bench]]
+name = "bytes"
+harness = false
+
+[profile.bench]
+codegen-units = 1
+
 [package.metadata.docs.rs]
 all-features = true
 
