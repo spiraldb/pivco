@@ -239,7 +239,22 @@ impl ByteEncoder {
     /// encoder's scratch buffers.
     ///
     /// The container is written in place: no intermediate payload buffer is built or copied.
+    /// On error, `out` is truncated back to its original length.
     pub fn compress_into(
+        &mut self,
+        input: &[u8],
+        opts: ByteOptions,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let start = out.len();
+        let result = self.write_container(input, opts, out);
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
+    }
+
+    fn write_container(
         &mut self,
         input: &[u8],
         opts: ByteOptions,

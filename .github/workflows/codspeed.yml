@@ -35,7 +35,10 @@ env:
 jobs:
   changes:
     name: "Detect benchmark changes"
-    if: github.event.pull_request.draft != true
+    # Adding any other label must not run the benchmarks again.
+    if: >-
+      github.event.pull_request.draft != true
+      && (github.event.action != 'labeled' || github.event.label.name == 'bench/codspeed')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -67,6 +70,8 @@ jobs:
               - "scripts/bench-taskset.sh"
               - "scripts/setup-benchmark.sh"
               - ".github/actions/setup-codspeed/**"
+              - ".github/actions/setup-rust/**"
+              - ".github/actions/system-info/**"
               - ".github/workflows/codspeed.yml"
             code:
               - "**/*.rs"
@@ -84,9 +89,10 @@ jobs:
       id-token: write
     timeout-minutes: 45
     # Simulation counts instructions under Valgrind, so it needs no metal, only a fixed CPU.
-    # Forks, which cannot use RunsOn, take a GitHub-hosted runner.
+    # Forks and pull requests from forks, which cannot use RunsOn, take a GitHub-hosted runner.
     runs-on: >-
       ${{ github.repository == 'spiraldb/pivco'
+          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
           && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot=false/tag=bench-codspeed', github.run_id)
           || 'ubuntu-latest' }}
     steps:
@@ -121,7 +127,11 @@ jobs:
   # separate build VM as vortex does.
   bench-codspeed-walltime:
     needs: [changes]
-    if: github.repository == 'spiraldb/pivco' && needs.changes.outputs.run-codspeed-walltime == 'true'
+    # Pull requests from forks cannot hold metal hosts.
+    if: >-
+      github.repository == 'spiraldb/pivco'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.changes.outputs.run-codspeed-walltime == 'true'
     permissions:
       contents: read
       # Authenticates the upload to CodSpeed with OIDC instead of a stored token.

@@ -6,8 +6,8 @@
 set -Eeu -o pipefail -x
 
 if [ "$EUID" -ne 0 ]; then
-    echo "Environment setup script for benchmarks should run as root."
-    exit 0
+    echo "Environment setup script for benchmarks must run as root." >&2
+    exit 1
 fi
 
 # Write a value to a sysfs file, skipping hosts where the file is absent or read-only
@@ -57,7 +57,7 @@ sysctl -w kernel.sched_autogroup_enabled=0 || true
 sysctl -w kernel.timer_migration=0 || true
 
 # Reduce kernel logging to minimum
-dmesg -n 1
+dmesg -n 1 || true
 
 # Stop background services that could wake up mid-benchmark (Ubuntu-specific list).
 # Masking prevents them from being restarted by other services.
@@ -98,34 +98,22 @@ else
     BENCH_CPUS="$(IFS=,; echo "${bench[*]}")"
 fi
 
-# Don't pin NIC queue IRQs. Pinning them serializes packet processing, and for
-# S3 tests like fineweb-s3 network is the bottlenenck.
-declare -A NET_IRQS=()
-bench_cpu_arr=()
-while IFS= read -r cpu; do bench_cpu_arr+=("$cpu"); done < <(expand_cpulist "$BENCH_CPUS")
-i=0
-for msi in /sys/class/net/*/device/msi_irqs/*; do
-  [[ -e "$msi" && ${#bench_cpu_arr[@]} -gt 0 ]] || continue
-  irq="${msi##*/}"
-  NET_IRQS["$irq"]=1
-  echo "${bench_cpu_arr[i % ${#bench_cpu_arr[@]}]}" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
-  i=$((i + 1))
-done
-
-# Pin all non-NIC queue IRQs to housekeeping CPUs. Some IRQs are kernel-managed
-# and reject writes with EPERM even as root.
+# Pin all IRQs to housekeeping CPUs. The benchmarks do no network IO, so NIC queues
+# need no CPUs of their own. Some IRQs are kernel-managed and reject writes with
+# EPERM even as root.
 for f in /proc/irq/[0-9]*/smp_affinity_list; do
-  irq="${f#/proc/irq/}"
-  irq="${irq%%/*}"
-  [[ -n "${NET_IRQS[$irq]:-}" ]] && continue
   echo "$HOUSEKEEPING_CPUS" > "$f" 2>/dev/null || true
 done
 
 # Steer unbound kernel workqueues (writeback etc.) to the housekeeping CPUs. The
-# sysfs file takes a hex cpumask rather than a cpulist.
+# sysfs file takes a hex cpumask rather than a cpulist, written as comma-separated
+# 32-bit groups, most significant first, as the kernel's bitmap parser requires.
 if command -v python3 >/dev/null 2>&1; then
-    wq_mask="$(expand_cpulist "$HOUSEKEEPING_CPUS" \
-        | python3 -c 'import sys; print(f"{sum(1 << int(l) for l in sys.stdin):x}")' || true)"
+    wq_mask="$(expand_cpulist "$HOUSEKEEPING_CPUS" | python3 -c '
+import sys
+m = sum(1 << int(l) for l in sys.stdin)
+print(",".join(f"{(m >> s) & 0xffffffff:08x}" for s in reversed(range(0, m.bit_length() or 1, 32))))
+' || true)"
     sysfs_write /sys/devices/virtual/workqueue/cpumask "$wq_mask"
 fi
 
