@@ -21,7 +21,9 @@ num-traits = { version = "0.2", default-features = false }
 once_cell = { version = "1.21", default-features = false, features = ["alloc", "race"] }
 
 [dev-dependencies]
+divan = { package = "codspeed-divan-compat", version = "6.1" }
 rand = "0.9"
+rstest = "0.25"
 
 [lints.rust]
 warnings = "deny"
@@ -42,7 +44,6 @@ too_many_lines = "allow"
 # opt-in to members of the "restrictions" lint group
 if_then_some_else_none = "deny"
 mem_forget = "deny"
-multiple_inherent_impl = "deny"
 or_fun_call = "deny"
 panic = "deny"
 same_name_method = "deny"
