@@ -172,7 +172,8 @@ impl ByteOptions {
 /// per-block heap allocations.
 pub struct ByteEncoder {
     ranks_root: Vec<u8>,
-    part_arena: Vec<u8>,
+    /// One partition buffer per tree level, grown on demand (see `encode_subtree`).
+    part_arena: Vec<Vec<u8>>,
     bm_scratch: Vec<u8>,
     rans_words: Vec<u16>,
 }
@@ -196,9 +197,6 @@ impl ByteEncoder {
         let cap = max_block_len.clamp(1, MAX_BYTE_BLOCK_SIZE);
         Self {
             ranks_root: vec![0u8; cap + PARTITION_SLACK],
-            // Grown on first use to what the tree's depth needs, which is often a few levels
-            // rather than `MAX_STACK_DEPTH`: zeroing the full arena is most of the setup cost
-            // of a one-shot `compress_bytes` call on a small input.
             part_arena: Vec::new(),
             bm_scratch: vec![0u8; cap.div_ceil(8)],
             rans_words: Vec::with_capacity(cap / 16),
@@ -212,9 +210,9 @@ impl ByteEncoder {
         if self.ranks_root.len() < needed_ranks {
             self.ranks_root.resize(needed_ranks, 0);
         }
-        let needed_arena = 2 * internal_levels.min(MAX_STACK_DEPTH) * (block_len + PARTITION_SLACK);
-        if self.part_arena.len() < needed_arena {
-            self.part_arena.resize(needed_arena, 0);
+        let levels = internal_levels.min(MAX_STACK_DEPTH);
+        if self.part_arena.len() < levels {
+            self.part_arena.resize_with(levels, Vec::new);
         }
         let needed_bm = block_len.div_ceil(8);
         if self.bm_scratch.len() < needed_bm {

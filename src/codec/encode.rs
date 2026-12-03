@@ -30,7 +30,7 @@ pub(crate) fn encode_subtree(
     pha_enabled: bool,
     bm_scratch: &mut [u8],
     rans_words: &mut Vec<u16>,
-    arena: &mut [u8],
+    arena: &mut [Vec<u8>],
     dst: &mut Vec<u8>,
     origin: usize,
 ) -> Result<()> {
@@ -53,9 +53,16 @@ pub(crate) fn encode_subtree(
             left_child,
             right_child,
         } => {
+            // One buffer per tree level, grown to the largest node met at that level: deep levels
+            // hold few ranks, so this zeroes far less than sizing every level for a full block.
+            let (level, rest2) = arena
+                .split_first_mut()
+                .ok_or_else(|| pivco_err!("Pivco tree is deeper than its partition arena"))?;
             let stride = n + PARTITION_SLACK;
-            let (left_buf, rest1) = arena.split_at_mut(stride);
-            let (right_buf, rest2) = rest1.split_at_mut(stride);
+            if level.len() < 2 * stride {
+                level.resize(2 * stride, 0);
+            }
+            let (left_buf, right_buf) = level.split_at_mut(stride);
             let k_right = partition_ranks_for_children(
                 ranks,
                 *pivot_rank,

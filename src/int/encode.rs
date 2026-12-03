@@ -346,7 +346,7 @@ where
 
 struct EncodeScratch {
     ranks_root: Vec<u8>,
-    part_arena: Vec<u8>,
+    part_arena: Vec<Vec<u8>>,
     bm_scratch: [u8; MAX_BM_BYTES],
     rans_words: Vec<u16>,
     tree_bytes: Vec<u8>,
@@ -357,7 +357,7 @@ impl EncodeScratch {
     fn new(block_values: usize) -> Self {
         Self {
             ranks_root: vec![0u8; block_values + PARTITION_SLACK],
-            part_arena: vec![0u8; 2 * MAX_STACK_DEPTH * (block_values + PARTITION_SLACK)],
+            part_arena: vec![Vec::new(); MAX_STACK_DEPTH],
             bm_scratch: [0u8; MAX_BM_BYTES],
             rans_words: Vec::with_capacity(block_values / 16),
             tree_bytes: Vec::with_capacity(block_values),
