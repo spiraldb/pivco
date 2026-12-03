@@ -9,6 +9,68 @@
 //! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
 //! fields whose unlisted values are reserved.
 //!
+//! # Wire format
+//!
+//! Every multi-byte integer is little-endian on every target. Every bit-packed stream (node
+//! bitmaps, flat-subtree codes and Pow2-Bin extra bits) is LSB-first: bit `b` of a byte slice is
+//! `(bytes[b / 8] >> (b % 8)) & 1`.
+//!
+//! The format has two containers. They share one tree, one block payload layout and one set of
+//! bitmap encodings:
+//!
+//! ```text
+//!  Byte container, self-contained          Integer codec, embedded in a host such as Vortex
+//!  ┌───────────────────────────────┐       ┌──────────────────────────────────────────────┐
+//!  │ header (18 B)                 │       │ host metadata: tree bytes, features (u64),   │
+//!  │ tree                          │       │   block_shift, last_block_len                │
+//!  │ block offsets (u32 × (B + 1)) │       ├──────────────────────────────────────────────┤
+//!  │ block payloads                │       │ block_headers  (u32 words, B + 1 entries)    │
+//!  └───────────────────────────────┘       │ tree_payload   (block payloads, back to back)│
+//!                                          │ raw_bits       (u64 words, Pow2-Bin low bits)│
+//!                                          └──────────────────────────────────────────────┘
+//! ```
+//!
+//! - **Tree.** A tree serializes in pre-order, and every node starts with a [`TreeOpcode`]: a leaf
+//!   and its symbol, an internal node and its two children, or a flat subtree of depth `2..=8`
+//!   and its `2^depth` symbols. The tree is at most `11` levels deep, and each symbol appears at
+//!   most once.
+//! - **Block payload.** A block of values visits the tree in pre-order. Each internal node that
+//!   receives `n > 0` values writes an `n`-bit bitmap that routes each value left (`0`) or right
+//!   (`1`). The bitmap starts with a [`BitmapMarker`] that says how it is coded. A `u16` byte
+//!   length of the left subtree's payload follows when the left child is not a leaf, so a reader
+//!   can skip to the right child. Then come the left and the right payloads. A flat subtree
+//!   writes one `depth`-bit code per value, and a leaf writes nothing. Zero bytes pad each block to
+//!   a multiple of `4`.
+//! - **Byte container.** A [`ContainerHeader`] holds the magic, version, feature bits, block size,
+//!   decoded length and tree length. The tree, the `u32` offsets of the `B` blocks and the block
+//!   payloads follow it.
+//! - **Integer codec.** The host stores the tree, the feature word and the block geometry. The
+//!   codec writes three buffers: per-block offsets into the other two, the block payloads of the
+//!   Pow2-Bin symbols, and the raw low bits of each value.
+//!
+//! ## Extending the format
+//!
+//! Every value the format does not list is reserved, and readers reject it instead of guessing.
+//! That covers tree opcodes, bitmap markers, rANS variants and feature bits. A value, once
+//! assigned, keeps its meaning. Readers check all of them once, when a stream or a block is
+//! loaded, so the per-value loops never branch on format options.
+//!
+//! | Change | Mechanism | Old reader on new data |
+//! | --- | --- | --- |
+//! | New tree node kind | New [`TreeOpcode`] | Rejects: unknown opcode |
+//! | New bitmap codec | New [`BitmapMarker`] | Rejects: unknown marker |
+//! | Different rANS lanes or tables | New rANS variant | Rejects: unknown variant |
+//! | Anything an old reader would misread | New [`FormatFeatures`] bit | Rejects: unsupported feature |
+//!
+//! A writer sets a feature bit only when the stream depends on it, so data that uses no new
+//! feature stays readable by every older reader.
+//!
+//! [`FORMAT.md`] specifies every byte, including the rANS bitmap framing and its static tables.
+//! [`EXAMPLES.md`] walks through the encoding of small inputs, byte by byte.
+//!
+//! [`FORMAT.md`]: https://github.com/spiraldb/pivco/blob/develop/FORMAT.md
+//! [`EXAMPLES.md`]: https://github.com/spiraldb/pivco/blob/develop/EXAMPLES.md
+//!
 //! # Attribution
 //!
 //! The bottom-up SIMD wavelet-tree codec, `SABD` two-table merge, and equal-depth flat-subtree

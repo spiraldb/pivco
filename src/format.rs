@@ -21,6 +21,31 @@ use crate::error::pivco_ensure;
 ///
 /// A writer sets a bit only when the stream depends on that feature, so streams that do not use
 /// a newer feature stay readable by older readers.
+///
+/// | Bit | Name | Applies to | Meaning |
+/// | --- | --- | --- | --- |
+/// | `0` | [`SEGMENT_TREES`](Self::SEGMENT_TREES) | Byte container | Blocks switch between several trees |
+/// | `1..=63` | Reserved | — | Readers reject them |
+///
+/// Where the bits live depends on the container:
+///
+/// - **Byte container:** byte `5` of the [`ContainerHeader`](crate::ContainerHeader), which holds
+///   bits `0..=7`.
+/// - **Integer codec:** a `u64` that the host stores next to the tree bytes. The host must check
+///   it with [`from_bits`](Self::from_bits) before it reads any buffer.
+///
+/// # Examples
+///
+/// ```
+/// use pivco::FormatFeatures;
+///
+/// let features = FormatFeatures::from_bits(0b1)?;
+/// assert!(features.contains(FormatFeatures::SEGMENT_TREES));
+///
+/// // Bit 1 is reserved, so data that sets it came from a newer writer.
+/// assert!(FormatFeatures::from_bits(0b10).is_err());
+/// # Ok::<(), pivco::Error>(())
+/// ```
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct FormatFeatures(u64);
 
