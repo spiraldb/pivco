@@ -102,12 +102,18 @@ use super::unpack_flat_tail_scalar;
 use crate::pow2_bin::raw_bits_of;
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per runtime-detected feature set"
+)]
 pub(super) struct X86Features {
     pub(super) popcnt: bool,
     pub(super) avx2: bool,
     /// `AVX-512` `F`, `BW`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything the
     /// kernels in `x86_512` use.
     pub(super) avx512: bool,
+    /// `avx512` plus `AVX512_VPOPCNTDQ`.
+    pub(super) avx512_vpopcnt: bool,
 }
 
 #[cfg(feature = "std")]
@@ -119,6 +125,14 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
         && std::arch::is_x86_feature_detected!("avx512vl")
         && std::arch::is_x86_feature_detected!("avx512vbmi")
         && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
+    avx512_vpopcnt: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512vpopcntdq")
         && std::arch::is_x86_feature_detected!("bmi2")
         && std::arch::is_x86_feature_detected!("popcnt"),
 });
@@ -137,6 +151,7 @@ pub(super) fn features() -> X86Features {
         if DISABLE_AVX512.with(core::cell::Cell::get) {
             return X86Features {
                 avx512: false,
+                avx512_vpopcnt: false,
                 ..*X86_FEATURES
             };
         }
@@ -153,6 +168,16 @@ pub(super) fn features() -> X86Features {
                 target_feature = "avx512vl",
                 target_feature = "avx512vbmi",
                 target_feature = "avx512vbmi2",
+                target_feature = "bmi2",
+                target_feature = "popcnt"
+            )),
+            avx512_vpopcnt: cfg!(all(
+                target_feature = "avx512f",
+                target_feature = "avx512bw",
+                target_feature = "avx512vl",
+                target_feature = "avx512vbmi",
+                target_feature = "avx512vbmi2",
+                target_feature = "avx512vpopcntdq",
                 target_feature = "bmi2",
                 target_feature = "popcnt"
             )),

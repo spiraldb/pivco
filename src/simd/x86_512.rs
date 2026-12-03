@@ -66,6 +66,8 @@ use core::arch::x86_64::_mm512_mullo_epi32;
 use core::arch::x86_64::_mm512_multishift_epi64_epi8;
 use core::arch::x86_64::_mm512_or_si512;
 use core::arch::x86_64::_mm512_permutexvar_epi8;
+use core::arch::x86_64::_mm512_popcnt_epi64;
+use core::arch::x86_64::_mm512_reduce_add_epi64;
 use core::arch::x86_64::_mm512_sad_epu8;
 use core::arch::x86_64::_mm512_set_epi32;
 use core::arch::x86_64::_mm512_set_epi64;
@@ -770,4 +772,37 @@ pub(super) unsafe fn unpack_flat_avx512(
         i += 64;
         byte += step;
     }
+}
+
+/// Counts the one bits among the first `k` bits of `bm`, 512 bits per `VPOPCNTQ` step; the tail
+/// load is masked to the bytes that hold bits below `k`.
+///
+/// # Safety
+///
+/// `bm` holds at least `k.div_ceil(8)` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vpopcntdq,bmi2")]
+pub(super) unsafe fn popcount_bits_avx512(bm: &[u8], k: usize) -> usize {
+    let full_bytes = k >> 3;
+    let ptr = bm.as_ptr();
+    let mut acc = _mm512_setzero_si512();
+    let mut i = 0usize;
+    while i + 64 <= full_bytes {
+        // SAFETY: `i + 64 <= full_bytes <= bm.len()`.
+        acc = _mm512_add_epi64(
+            acc,
+            _mm512_popcnt_epi64(unsafe { _mm512_loadu_si512(ptr.add(i).cast()) }),
+        );
+        i += 64;
+    }
+    if i < full_bytes {
+        // SAFETY: the masked load reads `bm[i..full_bytes]`.
+        let tail = unsafe { _mm512_maskz_loadu_epi8(low_mask(full_bytes - i), ptr.add(i).cast()) };
+        acc = _mm512_add_epi64(acc, _mm512_popcnt_epi64(tail));
+    }
+    let mut total = _mm512_reduce_add_epi64(acc) as usize;
+    let partial = k & 7;
+    if partial != 0 {
+        total += (bm[full_bytes] & ((1u8 << partial) - 1)).count_ones() as usize;
+    }
+    total
 }

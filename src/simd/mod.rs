@@ -234,6 +234,10 @@ pub(crate) fn popcount_bits(bm: &[u8], k: usize) -> usize {
     }
     #[cfg(target_arch = "x86_64")]
     {
+        if bm.len() >= k.div_ceil(8) && x86::features().avx512_vpopcnt {
+            // SAFETY: Runtime CPUID verified `avx512f+bw+vpopcntdq`; `bm` covers `k` bits.
+            return unsafe { x86_512::popcount_bits_avx512(bm, k) };
+        }
         if k >= 64 && bm.len() >= k.div_ceil(8) && x86::features().popcnt {
             // SAFETY: Runtime CPUID verified `popcnt`.
             return unsafe { x86::popcount_bits_x86(bm, k) };
