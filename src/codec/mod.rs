@@ -3,14 +3,17 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! Core `Pow2-Bin + PIVCO` block wire layout, encoder, and shared compression-ratio estimator.
+//! Core `Pow2-Bin + PIVCO` block wire layout, encoder, bottom-up SIMD wavelet-tree decoder,
+//! and shared compression-ratio estimator.
 
 #![expect(clippy::cast_possible_truncation)]
 
+mod decode;
 mod encode;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
@@ -25,6 +28,7 @@ use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::pow2_bin::EBITS_TABLE;
 use crate::pow2_bin::MAX_SYMS;
+use crate::simd::MERGE_OVERREAD;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
@@ -60,6 +64,22 @@ pub const fn block_header_stride(has_extra_bits: bool) -> usize {
         BLOCK_HEADER_BYTES_WITH_EXTRA
     } else {
         BLOCK_HEADER_BYTES_NO_EXTRA
+    }
+}
+
+/// Returns the encoded element count of block `block_idx` in a chunk with `num_blocks` blocks.
+#[inline]
+#[must_use]
+pub const fn block_len_for(
+    block_idx: usize,
+    num_blocks: usize,
+    block_values: usize,
+    last_block_len: u16,
+) -> usize {
+    if block_idx + 1 < num_blocks {
+        block_values
+    } else {
+        last_block_len as usize
     }
 }
 
@@ -330,6 +350,289 @@ impl PivcoBlockOffset {
         dst.push(self.tree_byte_offset.to_le());
         if has_extra_bits {
             dst.push(self.raw_word_offset.to_le());
+        }
+    }
+}
+
+/// Host-pinned view over encoded PIVCO buffers and metadata used by block decode, point access,
+/// and spine predicate pushdown.
+#[derive(Clone, Copy)]
+pub struct BlockReader<'a> {
+    /// Compiled chunk-level wavelet tree.
+    pub tree: &'a PivcoTree,
+    /// Raw little-endian bytes of `block_headers`.
+    pub headers_bytes: &'a [u8],
+    /// Contiguous pre-order wavelet-tree node streams across all blocks.
+    pub tree_payload: &'a [u8],
+    /// Contiguous little-endian `u64` words of verbatim extra bits.
+    pub raw_bits: &'a [u8],
+    /// Base byte offset subtracted from each header's `tree_byte_offset`.
+    pub tree_base_offset: u32,
+    /// Base `u64`-word offset subtracted from each header's `raw_word_offset`.
+    pub raw_base_word_offset: u32,
+    /// `log2(block_values)` in `10..=13`.
+    pub block_shift: u8,
+    /// In-block starting element offset of this slice.
+    pub offset: u16,
+    /// Logical element length of this slice.
+    pub len: usize,
+    /// Encoded element count of the final block.
+    pub last_block_len: u16,
+    /// Whether `raw_bits` and 8-byte block headers are present.
+    pub has_extra_bits: bool,
+    /// Maximum `ebits` of any leaf symbol in `tree`.
+    pub max_ebits: u8,
+}
+
+impl<'a> BlockReader<'a> {
+    /// Returns the number of elements per full block (`1 << block_shift`).
+    #[inline]
+    #[must_use]
+    pub const fn block_values(&self) -> usize {
+        1usize << self.block_shift
+    }
+
+    /// Returns the number of blocks covered by this view.
+    #[inline]
+    #[must_use]
+    pub const fn num_blocks(&self) -> usize {
+        if self.len == 0 {
+            0
+        } else {
+            (self.offset as usize + self.len).div_ceil(1usize << self.block_shift)
+        }
+    }
+
+    /// Returns the encoded element count of block `block_idx`.
+    #[inline]
+    #[must_use]
+    pub const fn block_len(&self, block_idx: usize) -> usize {
+        block_len_for(
+            block_idx,
+            self.num_blocks(),
+            self.block_values(),
+            self.last_block_len,
+        )
+    }
+
+    #[inline]
+    pub(super) fn block_tree_slice(&self, block_idx: usize) -> &'a [u8] {
+        let start_hdr =
+            PivcoBlockOffset::read_at(self.headers_bytes, block_idx, self.has_extra_bits);
+        let end_hdr =
+            PivcoBlockOffset::read_at(self.headers_bytes, block_idx + 1, self.has_extra_bits);
+        let base = self.tree_base_offset as usize;
+        let rel_start = (start_hdr.tree_byte_offset as usize) - base;
+        let rel_end = (end_hdr.tree_byte_offset as usize) - base;
+        &self.tree_payload[rel_start..rel_end]
+    }
+
+    #[inline]
+    pub(super) fn block_raw_slice(&self, block_idx: usize) -> &'a [u8] {
+        let start_hdr = PivcoBlockOffset::read_at(self.headers_bytes, block_idx, true);
+        let end_hdr = PivcoBlockOffset::read_at(self.headers_bytes, block_idx + 1, true);
+        let base = self.raw_base_word_offset as usize;
+        let rel_start = ((start_hdr.raw_word_offset as usize) - base) * 8;
+        let rel_end = ((end_hdr.raw_word_offset as usize) - base) * 8;
+        &self.raw_bits[rel_start..rel_end]
+    }
+}
+
+/// Validates all `(expected_blocks + 1)` sentinel entries in `block_headers` against
+/// `tree_payload_len`, `raw_bits_len`, `tree_base_offset`, `raw_base_word_offset`, and
+/// `has_extra_bits`.
+pub fn validate_block_headers(
+    headers_bytes: &[u8],
+    tree_payload_len: usize,
+    raw_bits_len: usize,
+    tree_base_offset: u32,
+    raw_base_word_offset: u32,
+    expected_blocks: usize,
+    has_extra_bits: bool,
+) -> Result<()> {
+    if expected_blocks == 0 {
+        pivco_ensure!(
+            headers_bytes.is_empty(),
+            "Empty PivcoArray must have empty block_headers"
+        );
+        pivco_ensure_eq!(
+            tree_payload_len,
+            0,
+            "Empty PivcoArray must have empty tree_payload"
+        );
+        pivco_ensure_eq!(raw_bits_len, 0, "Empty PivcoArray must have empty raw_bits");
+        pivco_ensure_eq!(
+            tree_base_offset,
+            0,
+            "Empty PivcoArray must have tree_base_offset == 0"
+        );
+        pivco_ensure_eq!(
+            raw_base_word_offset,
+            0,
+            "Empty PivcoArray must have raw_base_word_offset == 0"
+        );
+        return Ok(());
+    }
+
+    pivco_ensure!(
+        tree_base_offset.is_multiple_of(4),
+        "Pivco tree_base_offset ({tree_base_offset}) must be 4-byte aligned"
+    );
+
+    let stride = block_header_stride(has_extra_bits);
+    pivco_ensure_eq!(
+        headers_bytes.len(),
+        (expected_blocks + 1) * stride,
+        "Pivco block_headers byte length mismatch"
+    );
+
+    let first = PivcoBlockOffset::read_at(headers_bytes, 0, has_extra_bits);
+    pivco_ensure!(
+        first.tree_byte_offset.is_multiple_of(4),
+        "Pivco hdr[0].tree_byte_offset ({}) must be 4-byte aligned",
+        first.tree_byte_offset
+    );
+    pivco_ensure!(
+        first.tree_byte_offset >= tree_base_offset,
+        "Pivco hdr[0].tree_byte_offset ({}) precedes tree_base_offset ({tree_base_offset})",
+        first.tree_byte_offset
+    );
+    if has_extra_bits {
+        pivco_ensure!(
+            first.raw_word_offset >= raw_base_word_offset,
+            "Pivco hdr[0].raw_word_offset ({}) precedes raw_base_word_offset ({raw_base_word_offset})",
+            first.raw_word_offset
+        );
+    } else {
+        pivco_ensure_eq!(
+            raw_base_word_offset,
+            0,
+            "Pivco raw_base_word_offset must be 0 when !has_extra_bits"
+        );
+        pivco_ensure_eq!(
+            raw_bits_len,
+            0,
+            "Pivco raw_bits must be empty when !has_extra_bits"
+        );
+    }
+
+    let mut prev = first;
+    for b in 0..expected_blocks {
+        let next = PivcoBlockOffset::read_at(headers_bytes, b + 1, has_extra_bits);
+        pivco_ensure!(
+            next.tree_byte_offset.is_multiple_of(4),
+            "Pivco hdr[{}].tree_byte_offset ({}) must be 4-byte aligned",
+            b + 1,
+            next.tree_byte_offset
+        );
+        pivco_ensure!(
+            prev.tree_byte_offset <= next.tree_byte_offset,
+            "Pivco block {b} tree_byte_offset not monotonic ({} > {})",
+            prev.tree_byte_offset,
+            next.tree_byte_offset
+        );
+        if has_extra_bits {
+            pivco_ensure!(
+                prev.raw_word_offset <= next.raw_word_offset,
+                "Pivco block {b} raw_word_offset not monotonic ({} > {})",
+                prev.raw_word_offset,
+                next.raw_word_offset
+            );
+        }
+        prev = next;
+    }
+
+    let needed_tree_len = (prev.tree_byte_offset - tree_base_offset) as usize;
+    pivco_ensure!(
+        needed_tree_len <= tree_payload_len,
+        "Pivco hdr[B].tree_byte_offset - tree_base_offset ({needed_tree_len}) exceeds tree_payload length ({tree_payload_len})"
+    );
+
+    if has_extra_bits {
+        let needed_raw_words = (prev.raw_word_offset - raw_base_word_offset) as usize;
+        let needed_raw_bytes = needed_raw_words
+            .checked_mul(8)
+            .ok_or_else(|| pivco_err!("Pivco raw_bits byte length overflow"))?;
+        pivco_ensure!(
+            needed_raw_bytes <= raw_bits_len,
+            "Pivco (hdr[B].raw_word_offset - raw_base_word_offset) * 8 ({needed_raw_bytes}) exceeds raw_bits length ({raw_bits_len})"
+        );
+    }
+
+    Ok(())
+}
+
+/// Reads the `u16` byte length of an internal node's serialized left subtree (`O(1)` skip header)
+/// and validates that the referenced byte range stays within `wire`.
+#[inline]
+pub(super) fn read_left_subtree_bytes(wire: &[u8], cursor: &mut usize) -> Result<usize> {
+    pivco_ensure!(
+        *cursor + 2 <= wire.len(),
+        "Truncated Pivco left_subtree_bytes header"
+    );
+    let len = usize::from(u16::from_le_bytes([wire[*cursor], wire[*cursor + 1]]));
+    *cursor += 2;
+    pivco_ensure!(
+        *cursor + len <= wire.len(),
+        "Pivco left_subtree_bytes ({len}) exceeds payload bounds"
+    );
+    Ok(len)
+}
+
+/// L1-resident reusable in-place ping-pong scratch buffers for multi-block `vortex-pivco` decoding
+/// and spine predicate pushdown.
+///
+/// Larger children decode in-place into `out`'s tail while smaller children ping-pong through
+/// `scratch`, bounding both symbol buffers to `block_values + MERGE_OVERREAD` regardless of tree
+/// alphabet width (`~13.5 KiB` worst-case at `4,096` rows and `150` leaves).
+pub struct DecodeWorkspace {
+    /// Decoded root symbol buffer (`block_values + MERGE_OVERREAD`).
+    pub(super) root_syms: Vec<u8>,
+    /// Ping-pong partner symbol scratch buffer (`block_values + MERGE_OVERREAD`).
+    pub(super) scratch: Vec<u8>,
+    /// Flat per-internal-level bitmap scratch (`max_internal_depth * bm_stride`), lazily written.
+    pub(super) bm_stack: Vec<MaybeUninit<u8>>,
+    /// Byte stride of one bitmap level (`block_values.div_ceil(8)`).
+    pub(super) bm_stride: usize,
+}
+
+impl DecodeWorkspace {
+    /// Allocates an L1-resident workspace sized tightly to `tree` and `block_values`.
+    #[must_use]
+    pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {
+        let sym_cap = block_values + MERGE_OVERREAD;
+        let bm_stride = block_values.div_ceil(8);
+        let bm_levels = usize::from(tree.max_internal_depth);
+        Self {
+            root_syms: vec![0u8; sym_cap],
+            scratch: vec![0u8; sym_cap],
+            bm_stack: vec![MaybeUninit::uninit(); bm_levels * bm_stride],
+            bm_stride,
+        }
+    }
+
+    /// Total heap bytes reserved across the ping-pong symbol and bitmap scratch buffers.
+    #[must_use]
+    pub fn allocated_bytes(&self) -> usize {
+        self.root_syms.len() + self.scratch.len() + self.bm_stack.len()
+    }
+
+    #[inline]
+    pub(super) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize) {
+        let sym_cap = block_len + MERGE_OVERREAD;
+        if self.root_syms.len() < sym_cap {
+            self.root_syms.resize(sym_cap, 0);
+        }
+        if self.scratch.len() < sym_cap {
+            self.scratch.resize(sym_cap, 0);
+        }
+        let needed_stride = block_len.div_ceil(8);
+        if self.bm_stride < needed_stride {
+            self.bm_stride = needed_stride;
+        }
+        let needed_bm = usize::from(tree.max_internal_depth) * self.bm_stride;
+        if self.bm_stack.len() < needed_bm {
+            self.bm_stack.resize(needed_bm, MaybeUninit::uninit());
         }
     }
 }

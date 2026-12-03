@@ -42,7 +42,6 @@ too_many_lines = "allow"
 # opt-in to members of the "restrictions" lint group
 if_then_some_else_none = "deny"
 mem_forget = "deny"
-multiple_inherent_impl = "deny"
 or_fun_call = "deny"
 panic = "deny"
 same_name_method = "deny"

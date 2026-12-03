@@ -22,10 +22,6 @@
 
 extern crate alloc;
 
-#[allow(
-    dead_code,
-    reason = "the codec added later in the stack codes its node bitmaps with these"
-)]
 mod bitmap_rans;
 mod codec;
 mod error;
@@ -39,7 +35,9 @@ mod simd;
 mod tree;
 mod wire;
 
+pub use codec::BlockReader;
 pub use codec::DEFAULT_BLOCK_SHIFT;
+pub use codec::DecodeWorkspace;
 pub use codec::EncodedPivcoBuffers;
 pub use codec::MAX_BLOCK_SHIFT;
 pub use codec::MAX_BLOCK_VALUES;
@@ -50,6 +48,7 @@ pub use codec::Validity;
 pub use codec::block_header_stride;
 pub use codec::encode_primitive_slice;
 pub use codec::estimate_compressed_bits;
+pub use codec::validate_block_headers;
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;

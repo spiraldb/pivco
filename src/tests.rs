@@ -15,17 +15,22 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
+use crate::BlockReader;
+use crate::DecodeWorkspace;
 use crate::MAX_SYMS;
 use crate::PivcoOptions;
 use crate::PivcoTree;
 use crate::PivcoTreeMode;
 use crate::Result;
 use crate::Validity;
+use crate::bitmap_rans::compute_bernoulli_freqs;
+use crate::compute_tree_max_ebits;
 use crate::encode_pow2_bin;
 use crate::encode_primitive_slice;
 use crate::estimate_compressed_bits;
@@ -52,6 +57,52 @@ use crate::simd::popcount_bits;
 use crate::simd::popcount_bits_scalar;
 use crate::simd::unpack_flat_codes;
 use crate::simd::unpack_flat_codes_scalar;
+use crate::wire::BitmapMarker;
+
+fn decode_all_u64(reader: &BlockReader<'_>) -> Result<Vec<u64>> {
+    let mut ws = DecodeWorkspace::for_tree(reader.tree, reader.block_values());
+    let mut out = vec![MaybeUninit::<u64>::uninit(); reader.len];
+    let bv = reader.block_values();
+    let offset = usize::from(reader.offset);
+    let total_end = offset + reader.len;
+    let mut dst_pos = 0usize;
+    for block_idx in 0..reader.num_blocks() {
+        let block_abs_start = block_idx * bv;
+        let in_block_start = if block_idx == 0 { offset } else { 0 };
+        let in_block_end = (total_end - block_abs_start).min(bv);
+        let n = in_block_end - in_block_start;
+        reader.decode_range_into(
+            block_idx,
+            in_block_start,
+            in_block_end,
+            &mut ws,
+            &mut out[dst_pos..dst_pos + n],
+            |u| u,
+        )?;
+        dst_pos += n;
+    }
+    // SAFETY: every element of `out[..reader.len]` was initialized by `decode_range_into`.
+    Ok(out
+        .into_iter()
+        .map(|v| unsafe { v.assume_init() })
+        .collect())
+}
+
+fn headers_to_le_bytes(words: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(words.len() * 4);
+    for &w in words {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+fn raw_words_to_le_bytes(words: &[u64]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(words.len() * 8);
+    for &w in words {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    out
+}
 
 #[test]
 fn test_tree_wire_roundtrip_and_validation() -> Result<()> {
@@ -92,6 +143,162 @@ fn test_tree_wire_roundtrip_and_validation() -> Result<()> {
     let (sym, ebits, _) = encode_pow2_bin(u64::MAX);
     assert_eq!(sym, (MAX_SYMS - 1) as u8);
     assert_eq!(ebits, 62);
+    Ok(())
+}
+
+fn fnv1a_128(bytes: &[u8]) -> u128 {
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for &b in bytes {
+        hash ^= u128::from(b);
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    hash
+}
+
+#[test]
+fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
+    const PINNED: [(u128, [u16; 4]); 16] = [
+        (0x91d9_fa87_5923_30cb_b4cc_b39b_046d_c53d, [1779, 2, 1, 1]),
+        (0xa7a1_cafc_913e_de26_ec8c_409f_f035_ac31, [1567, 29, 1, 1]),
+        (0x582e_232d_e7eb_198f_f475_a3aa_9571_9ae4, [1379, 52, 1, 1]),
+        (0x451f_14cf_22d0_d122_7ad6_4716_ee2e_7dbd, [1214, 73, 1, 1]),
+        (0xd55c_229b_df34_4d0b_2706_8576_72ca_8f2f, [1063, 85, 1, 1]),
+        (0x3f3e_b281_9d79_297b_eb45_c92f_cb65_17be, [927, 92, 1, 1]),
+        (0x4c20_73fa_e00d_953c_0577_35a5_b508_7324, [808, 96, 1, 1]),
+        (0xb785_5b15_4cc3_8970_83ed_ed82_5c27_d119, [702, 98, 1, 1]),
+        (0xbea1_a964_4f30_bbbd_976b_e0cf_08fe_eddd, [608, 99, 1, 1]),
+        (0x5648_cd72_d9df_a6d1_f72a_6e3e_6aab_7f77, [525, 96, 1, 1]),
+        (0x4fbf_4d7b_1f77_74ec_973b_e434_c60c_1bae, [452, 93, 1, 1]),
+        (0x3509_bf57_9813_da99_1ef0_ed5c_9815_52ea, [389, 89, 1, 1]),
+        (0xcc3b_ad7d_c514_978e_66f8_9514_0de3_270a, [333, 85, 1, 1]),
+        (0x6692_93c5_0712_d20d_da7f_42fb_fcfc_5d1c, [284, 79, 2, 1]),
+        (0x8767_17d6_92ab_f4eb_514d_a378_a0c5_d9cd, [241, 74, 2, 1]),
+        (0xdb06_a16e_14ab_542f_4bb8_7237_e2cf_8161, [205, 68, 2, 1]),
+    ];
+
+    for (table_idx, &(expected_hash, expected_samples)) in PINNED.iter().enumerate() {
+        let freqs = compute_bernoulli_freqs((table_idx + 1) as u64);
+        assert_eq!(freqs.iter().map(|&f| u32::from(f)).sum::<u32>(), 2048);
+        let mut le_bytes = [0u8; 512];
+        for (i, &f) in freqs.iter().enumerate() {
+            le_bytes[i * 2..i * 2 + 2].copy_from_slice(&f.to_le_bytes());
+        }
+        assert_eq!(fnv1a_128(&le_bytes), expected_hash);
+        assert_eq!(
+            [freqs[0x00], freqs[0x01], freqs[0x0F], freqs[0xFF]],
+            expected_samples
+        );
+    }
+
+    let raw_vals: Vec<u32> = (0..128u32).map(|i| i & 1).collect();
+    let mut all_const_vals = vec![0u32; 1024];
+    all_const_vals.extend(core::iter::repeat_n(1u32, 1024));
+    let mut sparse_one_vals = vec![0u32; 2048];
+    for idx in [17usize, 503, 1029, 2001] {
+        sparse_one_vals[idx] = 1;
+    }
+    let mut sparse_zero_vals = vec![1u32; 2048];
+    for idx in [19usize, 509, 1031, 2003] {
+        sparse_zero_vals[idx] = 0;
+    }
+    let mut rng = StdRng::seed_from_u64(0x91A5_0001);
+    let rans_vals: Vec<u32> = (0..4096)
+        .map(|_| u32::from(rng.random_range(0..100u32) < 10))
+        .collect();
+
+    let cases = [
+        (
+            "raw",
+            raw_vals,
+            10u8,
+            BitmapMarker::Raw.to_byte(),
+            8usize,
+            0x9c9b_b7d2_9465_995b_e47d_da30_756f_9b19u128,
+            20usize,
+            0xc377_3c18_fb73_cb7b_e1fd_b982_5d9b_26bdu128,
+        ),
+        (
+            "all_zero_one",
+            all_const_vals,
+            10,
+            BitmapMarker::AllZero.to_byte(),
+            12,
+            0x0770_fc1a_976d_2f23_958e_3fae_44c4_b191,
+            8,
+            0x59c6_7af5_0465_9956_a33c_86e2_207a_66ee,
+        ),
+        (
+            "sparse_one",
+            sparse_one_vals,
+            11,
+            BitmapMarker::SparseOnes.to_byte(),
+            8,
+            0x9cd7_557a_f465_995b_e47d_da42_cc2f_26a1,
+            12,
+            0xf1a2_eeb7_a91b_a82d_199c_4315_f242_aa36,
+        ),
+        (
+            "sparse_zero",
+            sparse_zero_vals,
+            11,
+            BitmapMarker::SparseZeros.to_byte(),
+            8,
+            0x9cd7_557a_f465_995b_e47d_da42_cc2f_26a1,
+            12,
+            0x20b6_7ba9_6a53_d308_16fc_519b_94ab_817d,
+        ),
+        (
+            "static_rans",
+            rans_vals,
+            12,
+            0x86,
+            8,
+            0x9dc5_c791_a965_995b_e47d_da8c_2550_677e,
+            364,
+            0xc918_bd93_e68a_22db_c1f1_4cd8_488f_1207,
+        ),
+    ];
+
+    for (name, vals, shift, marker, hdr_len, hdr_hash, pay_len, pay_hash) in cases {
+        let enc = encode_primitive_slice(
+            &vals,
+            false,
+            Validity::AllValid,
+            PivcoOptions::pha().with_block_shift(shift),
+        )?;
+        let headers = headers_to_le_bytes(&enc.block_headers);
+        let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+        let payload = &enc.tree_payload;
+        assert_eq!(payload[0], marker, "{name}: marker mismatch");
+        if name == "all_zero_one" {
+            assert_eq!(payload[4], BitmapMarker::AllOne.to_byte());
+        }
+        assert_eq!(headers.len(), hdr_len, "{name}: header len");
+        assert_eq!(fnv1a_128(&headers), hdr_hash, "{name}: header hash");
+        assert_eq!(payload.len(), pay_len, "{name}: payload len");
+        assert_eq!(fnv1a_128(payload), pay_hash, "{name}: payload hash");
+
+        let max_ebits = compute_tree_max_ebits(&enc.tree);
+        let reader = BlockReader {
+            tree: &enc.tree,
+            headers_bytes: &headers,
+            tree_payload: payload,
+            raw_bits: &raw_bytes,
+            tree_base_offset: 0,
+            raw_base_word_offset: 0,
+            block_shift: enc.block_shift,
+            offset: 0,
+            len: vals.len(),
+            last_block_len: enc.last_block_len,
+            has_extra_bits: max_ebits > 0,
+            max_ebits,
+        };
+        let decoded: Vec<u32> = decode_all_u64(&reader)?
+            .into_iter()
+            .map(|u| u as u32)
+            .collect();
+        assert_eq!(decoded, vals, "{name}: roundtrip mismatch");
+    }
     Ok(())
 }
 
@@ -413,6 +620,79 @@ fn test_estimate_compressed_bits_tracks_modes_and_validates_inputs() -> Result<(
     Ok(())
 }
 
+/// Small fixed input whose encodings are pinned byte for byte below.
+const GOLDEN_VALUES: [u64; 14] = [2, 4, 2, 4, 3, 7, 6, 0, 5, 1, 5, 1, 8, 1];
+
+fn reader_for<'a>(
+    enc: &'a crate::EncodedPivcoBuffers,
+    headers: &'a [u8],
+    payload: &'a [u8],
+) -> BlockReader<'a> {
+    BlockReader {
+        tree: &enc.tree,
+        headers_bytes: headers,
+        tree_payload: payload,
+        raw_bits: &[],
+        tree_base_offset: 0,
+        raw_base_word_offset: 0,
+        block_shift: enc.block_shift,
+        offset: 0,
+        len: GOLDEN_VALUES.len(),
+        last_block_len: enc.last_block_len,
+        has_extra_bits: false,
+        max_ebits: 0,
+    }
+}
+
+/// Options, tree bytes, block headers and payload of one pinned encoding.
+type GoldenCase = (PivcoOptions, &'static [u8], [u32; 2], &'static [u8]);
+
+/// Pins the integer wire format. If this fails, the change breaks existing data: keep the old
+/// bytes decodable and add a new wire ID or feature bit instead of updating the expectations.
+#[test]
+fn test_wire_format_golden_bytes() -> Result<()> {
+    let cases: [GoldenCase; 2] = [
+        (
+            PivcoOptions::ph().with_block_shift(10),
+            &[
+                0x01, 0x02, 0x02, 0x04, 0x05, 0x08, 0x01, 0x00, 0x01, 0x02, 0x00, 0x03, 0x06, 0x07,
+            ],
+            [0, 12],
+            &[
+                0x00, 0xf0, 0x2a, 0x02, 0x00, 0x44, 0x3a, 0x00, 0x0f, 0x2d, 0x00, 0x00,
+            ],
+        ),
+        (
+            PivcoOptions::op_pha().with_block_shift(10),
+            &[
+                0x01, 0x02, 0x00, 0x01, 0x02, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x05, 0x01, 0x00,
+                0x06, 0x01, 0x00, 0x07, 0x00, 0x08,
+            ],
+            [0, 16],
+            &[
+                0x00, 0x6a, 0x15, 0x02, 0x00, 0x3a, 0x15, 0x00, 0x7c, 0x00, 0x13, 0x00, 0x05, 0x00,
+                0x02, 0x00,
+            ],
+        ),
+    ];
+    for (opts, tree, headers, payload) in cases {
+        let enc = encode_primitive_slice(&GOLDEN_VALUES, false, Validity::AllValid, opts)?;
+        assert_eq!(enc.features, crate::FormatFeatures::NONE, "{opts:?}");
+        assert_eq!(enc.tree.to_bytes(), tree, "tree bytes for {opts:?}");
+        assert_eq!(enc.block_headers, headers, "block headers for {opts:?}");
+        assert_eq!(enc.tree_payload, payload, "payload for {opts:?}");
+        assert_eq!(enc.raw_bits, [] as [u64; 0]);
+
+        // The pinned bytes decode on their own, without the encoder's in-memory tree.
+        let decoded_tree = PivcoTree::from_bytes_bounded(tree, MAX_SYMS)?;
+        let headers = headers_to_le_bytes(&headers);
+        let mut reader = reader_for(&enc, &headers, payload);
+        reader.tree = &decoded_tree;
+        assert_eq!(decode_all_u64(&reader)?, GOLDEN_VALUES);
+    }
+    Ok(())
+}
+
 #[test]
 fn test_pow2_raw_bits_formula_and_simd_sum_match_table() {
     for sym in 0..MAX_SYMS {
@@ -476,4 +756,74 @@ fn test_simd_pow2_values_match_scalar() {
             }
         }
     }
+}
+
+/// Decodes sub-ranges that start and end mid-block, so the SIMD value path runs with a nonzero
+/// starting bit offset and hands raw fields in each block's last 8 bytes to the scalar reader.
+#[test]
+fn test_decode_ranges_with_raw_bits() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x0DEC_0DE5);
+    for (bits, block_shift) in [(16u32, 10u8), (31, 10), (56, 12), (63, 10)] {
+        let len = 3_000usize;
+        let values: Vec<u64> = (0..len)
+            .map(|i| {
+                // Runs of small values put several fields at the same offset near block ends.
+                if i % 50 < 10 {
+                    rng.random_range(0..32)
+                } else {
+                    rng.random_range(0..(1u64 << bits))
+                }
+            })
+            .collect();
+        let enc = encode_primitive_slice(
+            &values,
+            false,
+            Validity::AllValid,
+            PivcoOptions::pha().with_block_shift(block_shift),
+        )?;
+        let headers = headers_to_le_bytes(&enc.block_headers);
+        let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+        let max_ebits = compute_tree_max_ebits(&enc.tree);
+        let reader = BlockReader {
+            tree: &enc.tree,
+            headers_bytes: &headers,
+            tree_payload: &enc.tree_payload,
+            raw_bits: &raw_bytes,
+            tree_base_offset: 0,
+            raw_base_word_offset: 0,
+            block_shift: enc.block_shift,
+            offset: 0,
+            len,
+            last_block_len: enc.last_block_len,
+            has_extra_bits: max_ebits > 0,
+            max_ebits,
+        };
+        let mut ws = DecodeWorkspace::for_tree(&enc.tree, reader.block_values());
+        for block_idx in 0..reader.num_blocks() {
+            let block_len = reader.block_len(block_idx);
+            let block_start = block_idx * reader.block_values();
+            for (start, end) in [
+                (0, block_len),
+                (1, block_len),
+                (0, block_len - 3),
+                (5, 6),
+                (7, 300),
+            ] {
+                let end = end.min(block_len);
+                let mut out = vec![MaybeUninit::<u64>::uninit(); end - start];
+                reader.decode_range_into(block_idx, start, end, &mut ws, &mut out, |u| u)?;
+                // SAFETY: `decode_range_into` initialized every element.
+                let out: Vec<u64> = out
+                    .into_iter()
+                    .map(|v| unsafe { v.assume_init() })
+                    .collect();
+                assert_eq!(
+                    out,
+                    values[block_start + start..block_start + end],
+                    "bits={bits} block={block_idx} range={start}..{end}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
