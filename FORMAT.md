@@ -10,6 +10,13 @@ This document defines the bytes that `pivco` writes and the rules for extending 
 tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte container header
 ([`ContainerHeader`]). Its tests check that each parser accepts exactly the values listed here.
 
+> [!WARNING]
+> **The format is not stable yet, and it will likely change.** Until `pivco` 1.0, any release
+> may change these bytes, and a new release may be unable to read data that an older release
+> wrote. Store only data that you can encode again from its source. The
+> [extension rules](#extension-rules) describe how the format will evolve once it is stable;
+> until then, a release may break them.
+
 [`TreeOpcode`]: src/wire.rs
 [`BitmapMarker`]: src/wire.rs
 [`ContainerHeader`]: src/wire.rs
