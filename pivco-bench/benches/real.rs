@@ -4,13 +4,8 @@
 //! `pivco` against the C `pivco-huffman` on real data: byte container encode and decode on real
 //! files.
 //!
-//! Each `pivco` benchmark has a C twin with the same arguments: the byte container against
-//! `pivcohuf_compress_ex` / `pivcohuf_decompress` in both `PH` and `PHA` modes. Integer decode
-//! joins when `pivco` has it. Inputs come from `scripts/fetch-bench-data.sh`; see
-//! `BENCHMARKING.md`.
-//!
-//! The C twins run under a plain `cargo bench` only. CodSpeed tracks `pivco` alone, and the
-//! `bench/vs-c` pull request label compares the two with `examples/vs_c.rs` instead.
+//! CI measures one mode per input plus the Auto encoder on Mozilla. Local runs include every
+//! mode and, when the reference is available, its C counterparts. See `BENCHMARKING.md`.
 
 #![allow(clippy::unwrap_used)]
 
@@ -83,8 +78,33 @@ fn cases<T>(inputs: &'static [Input<T>], modes: &[Mode]) -> Vec<Case<T>> {
         .collect()
 }
 
-fn byte_cases() -> Vec<Case<u8>> {
-    cases(byte_inputs(), &ALL_MODES)
+fn byte_cases(encode: bool) -> Vec<Case<u8>> {
+    let inputs = byte_inputs();
+    if option_env!("PIVCO_BENCH_CI").is_none() {
+        return cases(inputs, &ALL_MODES);
+    }
+
+    let mut selected = Vec::new();
+    for (name, mode) in [
+        ("silesia.mozilla", Mode::Ph),
+        ("silesia.dickens", Mode::Pha),
+        ("hits.IsRefresh.u8", Mode::Ph),
+        ("hits.AdvEngineID.u8", Mode::Pha),
+        ("hits.CounterID.u8", Mode::Pha),
+    ] {
+        let input = inputs
+            .iter()
+            .find(|i| i.name == name)
+            .unwrap_or_else(|| panic!("missing CI input {name}; run scripts/fetch-bench-data.sh"));
+        selected.push(Case { input, mode });
+        if encode && name == "silesia.mozilla" {
+            selected.push(Case {
+                input,
+                mode: Mode::PhaAuto,
+            });
+        }
+    }
+    selected
 }
 
 #[cfg(all(pivco_c, not(codspeed)))]
@@ -103,7 +123,7 @@ const fn byte_options(mode: Mode) -> ByteOptions {
     }
 }
 
-#[divan::bench(args = byte_cases(), name = concat!("bytes_encode", env!("PIVCO_BENCH_SUFFIX")))]
+#[divan::bench(args = byte_cases(true), name = concat!("bytes_encode", env!("PIVCO_BENCH_SUFFIX")))]
 fn bytes_encode(bencher: Bencher, case: Case<u8>) {
     let input = &case.input.data;
     let opts = byte_options(case.mode);
@@ -117,7 +137,7 @@ fn bytes_encode(bencher: Bencher, case: Case<u8>) {
         });
 }
 
-#[divan::bench(args = byte_cases(), name = concat!("bytes_decode", env!("PIVCO_BENCH_SUFFIX")))]
+#[divan::bench(args = byte_cases(false), name = concat!("bytes_decode", env!("PIVCO_BENCH_SUFFIX")))]
 fn bytes_decode(bencher: Bencher, case: Case<u8>) {
     let input = &case.input.data;
     let encoded = pivco::compress_bytes(input, byte_options(case.mode)).unwrap();
