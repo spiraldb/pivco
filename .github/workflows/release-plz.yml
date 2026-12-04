@@ -12,7 +12,10 @@ on:
 jobs:
   release-plz:
     name: Release-plz
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ github.repository == 'spiraldb/pivco'
+          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/tag=ci-release-plz', github.run_id)
+          || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

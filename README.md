@@ -8,12 +8,18 @@ A Rust implementation of the [PIVCO-Huffman](https://github.com/MarcinZukowski/p
 
 PIVCO-Huffman applies PIVoted COding to Huffman coding: instead of decoding symbols one at a time via table lookup, it processes an entire block of symbols simultaneously using bottom-up SIMD wavelet-tree merges (`PH`), optional skewed-bitmap compression (`PHA`), and equal-depth flat-subtree SIMD unpacking.
 
-## Stability
+## Stability & Versioning
 
 > [!WARNING]
-> The wire format is not stable yet, and it will likely change. Until `pivco` 1.0, any release
-> may change the bytes it writes, and a new release may be unable to read data that an older
-> release wrote. Store only data that you can encode again from its source.
+> **The wire format is not stable yet.** While the format is still evolving, `pivco` publishes
+> SemVer prereleases (`0.1.0-unstable.1`, `0.1.0-unstable.2`, …). Any `-unstable.N` release may
+> break wire compatibility with previous `-unstable.M` releases, and Cargo will not automatically
+> upgrade across prereleases. Store only data that you can encode again from its source.
+>
+> Once the wire format is finalized, the `-unstable.N` suffix will be dropped (`0.1.0`, and later
+> `1.0.0` for long-term wire stability). `release-plz` automatically increments `-unstable.N` and
+> marks GitHub releases with a prerelease suffix as pre-releases (`git_release_type = "auto"` in
+> `release-plz.toml`).
 
 ## Attribution
 

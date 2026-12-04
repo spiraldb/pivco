@@ -1,6 +1,6 @@
 [package]
 name = "pivco"
-version = "0.0.1"
+version = "0.1.0-unstable.1"
 description = "Rust implementation of the PIVCO-Huffman wavelet-tree compression codec"
 license = "Apache-2.0"
 repository = "https://github.com/spiraldb/pivco"
@@ -10,7 +10,7 @@ keywords = ["pivco", "huffman", "compression", "codec", "wavelet-tree"]
 categories = ["compression"]
 edition = "2024"
 rust-version = "1.91"
-exclude = [".github/*", "renovate.json", ".git/*", "tools/*"]
+exclude = [".github/*", "release-plz.toml", "renovate.json", ".git/*", "tools/*"]
 
 [features]
 default = []
