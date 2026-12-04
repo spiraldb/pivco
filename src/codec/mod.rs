@@ -181,7 +181,7 @@ fn estimate_subtree_bits_scaled(
 /// Splits an internal-root block payload into `(node_headers, body)`, validating `hdr_len`,
 /// `b0 = (2 + hdr_len + 3) & !3 <= wire.len()`, and zero header pad bytes `wire[2 + hdr_len..b0]`.
 #[inline]
-pub(super) fn split_internal_block(wire: &[u8]) -> Result<(&[u8], &[u8])> {
+pub(crate) fn split_internal_block(wire: &[u8]) -> Result<(&[u8], &[u8])> {
     pivco_ensure!(
         wire.len() >= 2,
         "Truncated PIVCO internal block header ({} bytes)",

@@ -32,6 +32,7 @@ use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::inspect::Trace;
 use crate::simd::RansEncTables;
 use crate::simd::decode_byte_rans;
 use crate::simd::encode_byte_rans_simd;
@@ -865,6 +866,19 @@ pub(crate) fn decode_static_byte_rans<'o>(
     table_idx: usize,
     out: &'o mut [MaybeUninit<u8>],
 ) -> Result<&'o mut [u8]> {
+    decode_static_byte_rans_traced(payload, len, xor_flip, table_idx, out, &mut ())
+}
+
+/// [`decode_static_byte_rans`], reporting each lane step to `trace` when it asks for them, in
+/// which case the scalar decoder runs.
+pub(crate) fn decode_static_byte_rans_traced<'o>(
+    payload: &[u8],
+    len: usize,
+    xor_flip: bool,
+    table_idx: usize,
+    out: &'o mut [MaybeUninit<u8>],
+    trace: &mut impl Trace,
+) -> Result<&'o mut [u8]> {
     pivco_ensure!(
         payload.len() >= BM_RANS_STATE_BYTES
             && (payload.len() - BM_RANS_STATE_BYTES).is_multiple_of(2),
@@ -887,14 +901,19 @@ pub(crate) fn decode_static_byte_rans<'o>(
     let nbytes = out.len();
     let xor_mask = if xor_flip { 0xFFu8 } else { 0x00u8 };
     // The SIMD decoder, where there is one, does every stripe; the scalar loop then has none.
-    let n_stripes = match decode_byte_rans(
-        &mut states,
-        &table.dec_packed,
-        words,
-        xor_mask,
-        BM_RANS_L,
-        out,
-    ) {
+    let simd = if trace.wants_rans_steps() {
+        None
+    } else {
+        decode_byte_rans(
+            &mut states,
+            &table.dec_packed,
+            words,
+            xor_mask,
+            BM_RANS_L,
+            out,
+        )
+    };
+    let n_stripes = match simd {
         Some(read) => {
             word_pos = read?;
             0
@@ -943,12 +962,22 @@ pub(crate) fn decode_static_byte_rans<'o>(
                     let word = u32::from(u16::from_le_bytes(*unsafe {
                         words.get_unchecked(word_pos)
                     }));
+                    trace.rans_step(
+                        base + lane,
+                        states[sub_off + lane],
+                        need.then_some(word_pos),
+                    );
                     states[sub_off + lane] = if need { (state << 16) | word } else { state };
                     word_pos += usize::from(need);
                 }
             } else {
                 for lane in 0..8 {
                     let mut state = next[lane];
+                    trace.rans_step(
+                        base + lane,
+                        states[sub_off + lane],
+                        (state < BM_RANS_L).then_some(word_pos),
+                    );
                     if state < BM_RANS_L {
                         pivco_ensure!(
                             word_pos < words.len(),

@@ -26,6 +26,8 @@ use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::format::FormatFeatures;
+use crate::inspect::Field;
+use crate::inspect::Trace;
 
 /// Opcode byte that starts each node of a serialized tree.
 ///
@@ -292,6 +294,11 @@ impl ContainerHeader {
     /// Returns an error if `bytes` is shorter than the header, the magic or version differ, or
     /// the header sets a feature bit this reader does not support.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::parse_traced(bytes, &mut ())
+    }
+
+    /// [`Self::parse`], reporting each field to `trace` as it is read.
+    pub(crate) fn parse_traced(bytes: &[u8], trace: &mut impl Trace) -> Result<Self> {
         pivco_ensure!(
             bytes.len() >= Self::BYTES,
             "Truncated Pivco byte container header"
@@ -301,6 +308,8 @@ impl ContainerHeader {
             &Self::MAGIC,
             "Invalid Pivco byte container magic"
         );
+        trace.field(0, 4, Field::Magic);
+        trace.field(4, 5, Field::Version(bytes[4]));
         pivco_ensure_eq!(
             bytes[4],
             Self::VERSION,
@@ -310,12 +319,17 @@ impl ContainerHeader {
         let features = FormatFeatures::from_bits(u64::from(bytes[5]))?;
         let mut len = [0u8; 8];
         len.copy_from_slice(&bytes[8..16]);
-        Ok(Self {
+        let header = Self {
             features,
             block_size: u16::from_le_bytes([bytes[6], bytes[7]]),
             len: u64::from_le_bytes(len),
             tree_len: u16::from_le_bytes([bytes[16], bytes[17]]),
-        })
+        };
+        trace.field(5, 6, Field::Features(features));
+        trace.field(6, 8, Field::BlockSize(header.block_size));
+        trace.field(8, 16, Field::Len(header.len));
+        trace.field(16, 18, Field::TreeLen(header.tree_len));
+        Ok(header)
     }
 
     /// Serializes the header.
