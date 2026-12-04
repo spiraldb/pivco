@@ -169,6 +169,20 @@ nothing to `node_headers` and nothing to `body`:
      - **In `body`**: the marker's bitmap payload is written (see [Bitmaps](#bitmaps)).
      - **Children**: visit the left child with `n_left = n - n_right` values (if `n_left > 0`), then
        the right child with `n_right` values (if `n_right > 0`).
+  4. **When `marker` is `0x05` (`RawQuad`)**: valid **only** when **both** tree children `L` and `R`
+     of this node are internal nodes (`0x01`), encoding the 2-level (`4`-way) split across the four
+     grandchildren `(C0, C1, C2, C3) = (L.left, L.right, R.left, R.right)`:
+     - **In `node_headers`**: `n1: u16, n2: u16, n3: u16` (`6` bytes immediately after `0x05`,
+       omitting `n_right`; `n1 + n2 + n3 <= n`, and `n0 = n - (n1 + n2 + n3)`).
+     - **In `body`**: two consecutive `ceil(n / 8)`-byte LSB-first bitplanes `plane0` and `plane1`
+       (unused high bits of each final byte `0`): bit `i` of `plane0` is `1` iff value `i` belongs
+       to `R` (`C2 | C3`), and bit `i` of `plane1` is `1` iff value `i` belongs to an odd grandchild
+       (`C1 | C3`), so `(plane0[i] << 1) | plane1[i]` in `0..=3` selects `C0, C1, C2, C3`. Readers
+       verify `popcount(~plane0 & plane1) == n1`, `popcount(plane0 & ~plane1) == n2` and
+       `popcount(plane0 & plane1) == n3` in `0..n`.
+     - **Children**: skip `L` and `R` and visit `C0` (`n0` values, if `n0 > 0`), `C1` (`n1` values,
+       if `n1 > 0`), `C2` (`n2` values, if `n2 > 0`), then `C3` (`n3` values, if `n3 > 0`) in
+       pre-order.
 
 Framing and validation:
 
@@ -203,6 +217,7 @@ iff both tree children are `0x00`):
 | `0x02` | All one | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
 | `0x03` | Sparse ones | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n_right`, so no second `u16` is written); requires `count * 64 <= n` | `b & 1` (`0` or `1`) zero pad byte to 2-byte alignment, then `count` strictly ascending `u16` positions (`< n`) of the `1` bits |
 | `0x04` | Sparse zeros | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n - n_right`, so no second `u16` is written); requires `count * 64 <= n` | As `0x03`, listing the `0` bits |
+| `0x05` | Raw quad (`4`-way) | `n1: u16, n2: u16, n3: u16` (`n_right` omitted; valid only when both children are `0x01`, with `n1 + n2 + n3 <= n` and `n0 = n - (n1 + n2 + n3)`) | `plane0` (`ceil(n / 8)` bytes, `C2 \| C3`), then `plane1` (`ceil(n / 8)` bytes, `C1 \| C3`), LSB-first (unused high bits `0`) |
 | `0x80`–`0xFF` | rANS | `coded_len: u16` (`>= 128` and even) | `(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes to 4-byte alignment, then `coded_len` bytes (see below) |
 | Others | Reserved | — | — |
 

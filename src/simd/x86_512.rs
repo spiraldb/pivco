@@ -1370,3 +1370,296 @@ pub(super) unsafe fn merge_cst_cstcst_avx512<const INVERT: bool>(
         )
     }
 }
+///
+/// # Safety
+/// `plane0` and `plane1` each hold at least `k.div_ceil(8)` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vpopcntdq,bmi2")]
+pub(super) unsafe fn quad_counts_avx512(plane0: &[u8], plane1: &[u8], k: usize) -> [usize; 4] {
+    let full_bytes = k >> 3;
+    let p0 = plane0.as_ptr();
+    let p1 = plane1.as_ptr();
+    let mut a0 = _mm512_setzero_si512();
+    let mut a1 = _mm512_setzero_si512();
+    let mut a3 = _mm512_setzero_si512();
+    let mut i = 0usize;
+    while i + 64 <= full_bytes {
+        // SAFETY: `i + 64 <= full_bytes <= plane0.len(), plane1.len()`.
+        unsafe {
+            let v0 = _mm512_loadu_si512(p0.add(i).cast());
+            let v1 = _mm512_loadu_si512(p1.add(i).cast());
+            a0 = _mm512_add_epi64(a0, _mm512_popcnt_epi64(v0));
+            a1 = _mm512_add_epi64(a1, _mm512_popcnt_epi64(v1));
+            a3 = _mm512_add_epi64(a3, _mm512_popcnt_epi64(_mm512_and_si512(v0, v1)));
+        }
+        i += 64;
+    }
+    if i < full_bytes {
+        let lm = low_mask(full_bytes - i);
+        // SAFETY: Masked loads read only `plane0[i..full_bytes]` and `plane1[i..full_bytes]`.
+        unsafe {
+            let v0 = _mm512_maskz_loadu_epi8(lm, p0.add(i).cast());
+            let v1 = _mm512_maskz_loadu_epi8(lm, p1.add(i).cast());
+            a0 = _mm512_add_epi64(a0, _mm512_popcnt_epi64(v0));
+            a1 = _mm512_add_epi64(a1, _mm512_popcnt_epi64(v1));
+            a3 = _mm512_add_epi64(a3, _mm512_popcnt_epi64(_mm512_and_si512(v0, v1)));
+        }
+    }
+    let mut s_p0 = _mm512_reduce_add_epi64(a0) as usize;
+    let mut s_p1 = _mm512_reduce_add_epi64(a1) as usize;
+    let mut s_3 = _mm512_reduce_add_epi64(a3) as usize;
+    let partial = k & 7;
+    if partial != 0 {
+        let mask = (1u8 << partial) - 1;
+        let b0 = plane0[full_bytes] & mask;
+        let b1 = plane1[full_bytes] & mask;
+        s_p0 += b0.count_ones() as usize;
+        s_p1 += b1.count_ones() as usize;
+        s_3 += (b0 & b1).count_ones() as usize;
+    }
+    let c3 = s_3;
+    let c2 = s_p0 - s_3;
+    let c1 = s_p1 - s_3;
+    let c0 = k - (s_p0 + s_p1 - s_3);
+    [c0, c1, c2, c3]
+}
+
+/// `VPEXPANDB` 4-way (`RawQuad`) bottom-up merge: 64 symbols per step, blending any leaf quadrants
+/// and expanding active vector streams with `VPEXPANDB`.
+///
+/// # Safety
+/// Same bounds and raw-pointer provenance invariants as `merge_quad_raw`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi2,popcnt,bmi2")]
+pub(super) unsafe fn merge_quad_avx512(
+    plane0: &[u8],
+    plane1: &[u8],
+    k: usize,
+    vec_mask: u8,
+    leaf_c2s: [u8; 4],
+    streams: [*const u8; 4],
+    caps: [usize; 4],
+    out_ptr: *mut u8,
+) -> [usize; 4] {
+    let p0 = plane0.as_ptr();
+    let p1 = plane1.as_ptr();
+    let vl = [
+        _mm512_set1_epi8(leaf_c2s[0] as i8),
+        _mm512_set1_epi8(leaf_c2s[1] as i8),
+        _mm512_set1_epi8(leaf_c2s[2] as i8),
+        _mm512_set1_epi8(leaf_c2s[3] as i8),
+    ];
+    let v0_active = (vec_mask & 1) != 0;
+    let v1_active = (vec_mask & 2) != 0;
+    let v2_active = (vec_mask & 4) != 0;
+    let v3_active = (vec_mask & 8) != 0;
+    let mut counts = [0usize; 4];
+    let mut idx = 0usize;
+
+    // SAFETY: Full loads run only while `counts[q] + 64 <= caps[q]` for every active stream and
+    // `idx + 64 <= k`; the tail loop masks loads to remaining bytes in each stream.
+    unsafe {
+        while idx + 64 <= k {
+            if (v0_active && counts[0] + 64 > caps[0])
+                || (v1_active && counts[1] + 64 > caps[1])
+                || (v2_active && counts[2] + 64 > caps[2])
+                || (v3_active && counts[3] + 64 > caps[3])
+            {
+                break;
+            }
+            let m0 = bm_word(p0, idx);
+            let m1 = bm_word(p1, idx);
+            let mq = [!m0 & !m1, !m0 & m1, m0 & !m1, m0 & m1];
+            let mut acc = if vec_mask == 0x0F {
+                _mm512_setzero_si512()
+            } else {
+                let v01 = _mm512_mask_blend_epi8(m1, vl[0], vl[1]);
+                let v23 = _mm512_mask_blend_epi8(m1, vl[2], vl[3]);
+                _mm512_mask_blend_epi8(m0, v01, v23)
+            };
+            if v0_active {
+                let v = _mm512_loadu_si512(streams[0].add(counts[0]).cast());
+                acc = _mm512_mask_expand_epi8(acc, mq[0], v);
+            }
+            if v1_active {
+                let v = _mm512_loadu_si512(streams[1].add(counts[1]).cast());
+                acc = _mm512_mask_expand_epi8(acc, mq[1], v);
+            }
+            if v2_active {
+                let v = _mm512_loadu_si512(streams[2].add(counts[2]).cast());
+                acc = _mm512_mask_expand_epi8(acc, mq[2], v);
+            }
+            if v3_active {
+                let v = _mm512_loadu_si512(streams[3].add(counts[3]).cast());
+                acc = _mm512_mask_expand_epi8(acc, mq[3], v);
+            }
+            _mm512_storeu_si512(out_ptr.add(idx).cast(), acc);
+            counts[0] += mq[0].count_ones() as usize;
+            counts[1] += mq[1].count_ones() as usize;
+            counts[2] += mq[2].count_ones() as usize;
+            counts[3] += mq[3].count_ones() as usize;
+            idx += 64;
+        }
+
+        while idx < k {
+            let (m0, valid) = bm_step(p0, idx, k);
+            let (m1, _) = bm_step(p1, idx, k);
+            let mq = [
+                !m0 & !m1 & valid,
+                !m0 & m1 & valid,
+                m0 & !m1 & valid,
+                m0 & m1 & valid,
+            ];
+            let mut acc = if vec_mask == 0x0F {
+                _mm512_setzero_si512()
+            } else {
+                let v01 = _mm512_mask_blend_epi8(m1, vl[0], vl[1]);
+                let v23 = _mm512_mask_blend_epi8(m1, vl[2], vl[3]);
+                _mm512_mask_blend_epi8(m0, v01, v23)
+            };
+            for q in 0..4 {
+                let pop = mq[q].count_ones() as usize;
+                if ((vec_mask >> q) & 1) != 0 {
+                    let avail = caps[q].saturating_sub(counts[q]).min(pop);
+                    let v = _mm512_maskz_loadu_epi8(
+                        low_mask(avail),
+                        streams[q].wrapping_add(counts[q].min(caps[q])).cast(),
+                    );
+                    acc = _mm512_mask_expand_epi8(acc, mq[q], v);
+                }
+                counts[q] += pop;
+            }
+            _mm512_mask_storeu_epi8(out_ptr.add(idx).cast(), valid, acc);
+            idx += 64;
+        }
+    }
+    counts
+}
+
+/// 1-pass AVX-512 4-way (`RawQuad`) partition: 64 ranks per step with `VPCOMPRESSB`.
+///
+/// # Safety
+/// The CPU must support the module's AVX-512 set, `plane0_out`/`plane1_out` must hold
+/// `ranks.len().div_ceil(8)` bytes, and every active `out_ptrs[q]` must hold
+/// `ranks.len() + PARTITION_SLACK` writable bytes.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi2,bmi2,popcnt")]
+pub(super) unsafe fn part_quad_avx512(
+    ranks: &[u8],
+    piv_l: u8,
+    piv_p: u8,
+    piv_r: u8,
+    plane0_out: &mut [u8],
+    plane1_out: &mut [u8],
+    emit_mask: u8,
+    out_ptrs: [*mut u8; 4],
+) -> [usize; 4] {
+    let len = ranks.len();
+    debug_assert!(plane0_out.len() >= len.div_ceil(8) && plane1_out.len() >= len.div_ceil(8));
+    let rp = ranks.as_ptr();
+    let p0 = plane0_out.as_mut_ptr();
+    let p1 = plane1_out.as_mut_ptr();
+    let vpiv_l = _mm512_set1_epi8(piv_l as i8);
+    let vpiv_p = _mm512_set1_epi8(piv_p as i8);
+    let vpiv_r = _mm512_set1_epi8(piv_r as i8);
+    let e0 = (emit_mask & 1) != 0;
+    let e1 = (emit_mask & 2) != 0;
+    let e2 = (emit_mask & 4) != 0;
+    let e3 = (emit_mask & 8) != 0;
+    let mut counts = [0usize; 4];
+    let mut idx = 0usize;
+
+    while idx + 64 <= len {
+        // SAFETY: `idx + 64 <= len` bounds loads and 8-byte plane stores; each active output has
+        // 64 bytes of slack past `len`.
+        unsafe {
+            let v = _mm512_loadu_si512(rp.add(idx).cast());
+            let m0 = _mm512_cmpge_epu8_mask(v, vpiv_p);
+            let vpiv1 = _mm512_mask_blend_epi8(m0, vpiv_l, vpiv_r);
+            let m1 = _mm512_cmpge_epu8_mask(v, vpiv1);
+            core::ptr::write_unaligned(p0.add(idx >> 3).cast::<u64>(), m0.to_le());
+            core::ptr::write_unaligned(p1.add(idx >> 3).cast::<u64>(), m1.to_le());
+            let m00 = !m0 & !m1;
+            let m01 = !m0 & m1;
+            let m10 = m0 & !m1;
+            let m11 = m0 & m1;
+            if e0 {
+                _mm512_storeu_si512(
+                    out_ptrs[0].add(counts[0]).cast(),
+                    _mm512_maskz_compress_epi8(m00, v),
+                );
+            }
+            if e1 {
+                _mm512_storeu_si512(
+                    out_ptrs[1].add(counts[1]).cast(),
+                    _mm512_maskz_compress_epi8(m01, v),
+                );
+            }
+            if e2 {
+                _mm512_storeu_si512(
+                    out_ptrs[2].add(counts[2]).cast(),
+                    _mm512_maskz_compress_epi8(m10, v),
+                );
+            }
+            if e3 {
+                _mm512_storeu_si512(
+                    out_ptrs[3].add(counts[3]).cast(),
+                    _mm512_maskz_compress_epi8(m11, v),
+                );
+            }
+            counts[0] += m00.count_ones() as usize;
+            counts[1] += m01.count_ones() as usize;
+            counts[2] += m10.count_ones() as usize;
+            counts[3] += m11.count_ones() as usize;
+        }
+        idx += 64;
+    }
+
+    if idx < len {
+        let rem = len - idx;
+        let live = _bzhi_u64(!0, rem as u32);
+        let tail_bytes = rem.div_ceil(8);
+        // SAFETY: Masked load reads `rem` bytes; plane writes cover `tail_bytes`; active outputs
+        // keep 64 bytes of slack past `len`.
+        unsafe {
+            let v = _mm512_maskz_loadu_epi8(live, rp.add(idx).cast());
+            let m0 = _mm512_cmpge_epu8_mask(v, vpiv_p) & live;
+            let vpiv1 = _mm512_mask_blend_epi8(m0, vpiv_l, vpiv_r);
+            let m1 = _mm512_cmpge_epu8_mask(v, vpiv1) & live;
+            core::ptr::copy_nonoverlapping(m0.to_le_bytes().as_ptr(), p0.add(idx >> 3), tail_bytes);
+            core::ptr::copy_nonoverlapping(m1.to_le_bytes().as_ptr(), p1.add(idx >> 3), tail_bytes);
+            let m00 = !m0 & !m1 & live;
+            let m01 = !m0 & m1 & live;
+            let m10 = m0 & !m1 & live;
+            let m11 = m0 & m1 & live;
+            if e0 {
+                _mm512_storeu_si512(
+                    out_ptrs[0].add(counts[0]).cast(),
+                    _mm512_maskz_compress_epi8(m00, v),
+                );
+            }
+            if e1 {
+                _mm512_storeu_si512(
+                    out_ptrs[1].add(counts[1]).cast(),
+                    _mm512_maskz_compress_epi8(m01, v),
+                );
+            }
+            if e2 {
+                _mm512_storeu_si512(
+                    out_ptrs[2].add(counts[2]).cast(),
+                    _mm512_maskz_compress_epi8(m10, v),
+                );
+            }
+            if e3 {
+                _mm512_storeu_si512(
+                    out_ptrs[3].add(counts[3]).cast(),
+                    _mm512_maskz_compress_epi8(m11, v),
+                );
+            }
+            counts[0] += m00.count_ones() as usize;
+            counts[1] += m01.count_ones() as usize;
+            counts[2] += m10.count_ones() as usize;
+            counts[3] += m11.count_ones() as usize;
+        }
+    }
+    counts
+}

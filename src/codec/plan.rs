@@ -35,6 +35,8 @@ use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_cstcst;
 use crate::simd::merge_cst_side;
 use crate::simd::merge_cst_side_in_arena;
+use crate::simd::merge_quad;
+use crate::simd::merge_quad_in_arena;
 use crate::simd::merge_vec_vec;
 use crate::simd::merge_vec_vec_in_arena;
 use crate::simd::popcount_bits;
@@ -83,6 +85,9 @@ enum OpKind {
     VecVecLeft,
     /// Merge the left child at `other[scr..scr + k]` with the right child at `out[k..]`.
     VecVecRight,
+    /// Fused 2-level (`4`-way) `RawQuad` merge from `wire[src..src + 2 * nbytes]` and counts at
+    /// `wire[k..k + 6]`, reading active `Vec` grandchildren (`a = vec_mask`) from `other[scr..]`.
+    RawQuad,
 }
 
 /// One kernel call of a block plan (`20` bytes). Offsets index the block's two ping-pong buffers:
@@ -193,6 +198,7 @@ pub(crate) fn decode_block_with_slices(
             | OpKind::CstCstCst
             | OpKind::CstCstLeaf
             | OpKind::SparseCstCst
+            | OpKind::RawQuad
     ) || ops.len() > 1
         || used_scratch;
     let (sym_slice, root_off, scr_off) = if need_sym {
@@ -370,6 +376,7 @@ impl DecodeWorkspace {
                 | OpKind::CstCstCst
                 | OpKind::CstCstLeaf
                 | OpKind::SparseCstCst
+                | OpKind::RawQuad
         ) || ops.len() > 1
             || used_scratch;
         let (root_off, scr_off) = if need_sym {
@@ -534,6 +541,84 @@ fn plan_block(
                 "PIVCO node n_right ({nr}) exceeds node length ({len})"
             );
             (Some(start as u32), nr)
+        } else if hdr[hcur] == BitmapMarker::RawQuad.to_byte() {
+            let (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) = (left_child, right_child) else {
+                return Err(pivco_err!(
+                    "PIVCO RawQuad marker requires two internal child nodes"
+                ));
+            };
+            let (
+                PivcoNode::Internal {
+                    left_child: c0,
+                    right_child: c1,
+                    ..
+                },
+                PivcoNode::Internal {
+                    left_child: c2,
+                    right_child: c3,
+                    ..
+                },
+            ) = (
+                &tree.nodes[usize::from(l_idx)],
+                &tree.nodes[usize::from(r_idx)],
+            )
+            else {
+                return Err(pivco_err!(
+                    "PIVCO RawQuad marker requires two internal child nodes"
+                ));
+            };
+            pivco_ensure!(hcur + 7 <= hdr.len(), "Truncated PIVCO RawQuad header");
+            let counts_wire_off = (2 + hcur + 1) as u16;
+            let n1 = usize::from(u16::from_le_bytes([hdr[hcur + 1], hdr[hcur + 2]]));
+            let n2 = usize::from(u16::from_le_bytes([hdr[hcur + 3], hdr[hcur + 4]]));
+            let n3 = usize::from(u16::from_le_bytes([hdr[hcur + 5], hdr[hcur + 6]]));
+            hcur += 7;
+            let n123 = n1 + n2 + n3;
+            pivco_ensure!(
+                n123 <= len,
+                "PIVCO RawQuad counts ({n1}+{n2}+{n3}) exceed node length ({len})"
+            );
+            let n0 = len - n123;
+            let start = b0 + bcur;
+            pivco_ensure!(
+                bcur + 2 * nbytes <= body.len(),
+                "Truncated PIVCO RawQuad bitplanes ({} bytes)",
+                2 * nbytes
+            );
+            bcur += 2 * nbytes;
+
+            let specs = [*c0, *c1, *c2, *c3];
+            let ns = [n0, n1, n2, n3];
+            let mut vec_mask = 0u8;
+            let mut sub_offs = [0u16; 4];
+            let mut cur = 0u16;
+            for q in 0..4 {
+                if matches!(specs[q], ChildSpec::Node(_)) && ns[q] > 0 {
+                    vec_mask |= 1u8 << q;
+                    sub_offs[q] = cur;
+                    cur += ns[q] as u16;
+                }
+            }
+            if vec_mask != 0 {
+                used_scratch = true;
+            }
+            push_op(PlanOp {
+                kind: OpKind::RawQuad,
+                a: vec_mask,
+                k: counts_wire_off,
+                src: start as u32,
+                ..fill(0)
+            });
+            let other = 1 - out_buf;
+            for q in (0..4).rev() {
+                if ((vec_mask >> q) & 1) != 0
+                    && let ChildSpec::Node(c_idx) = specs[q]
+                {
+                    let off = sub_offs[q];
+                    push_frame!(visit(c_idx, other, ns[q], scr_off + off, out_off + off));
+                }
+            }
+            continue;
         } else {
             let marker = BitmapMarker::from_byte(hdr[hcur])?;
             match marker {
@@ -623,7 +708,7 @@ fn plan_block(
                     }
                     (Some(at), hdr_nr.unwrap_or(0))
                 }
-                BitmapMarker::Raw => unreachable!(),
+                BitmapMarker::Raw | BitmapMarker::RawQuad => unreachable!(),
             }
         };
 
@@ -1148,7 +1233,124 @@ fn run_plan_exact(
             }
             Ok(())
         }
+        OpKind::RawQuad => exec_raw_quad_exact(op, tree, wire, sym_arena, scr_off, caller_out),
     }
+}
+
+#[inline]
+fn decode_raw_quad_meta(
+    op: PlanOp,
+    tree: &PivcoTree,
+    wire: &[u8],
+    other_off: usize,
+) -> ([usize; 4], [u8; 4], [usize; 4]) {
+    let n = usize::from(op.n);
+    let h_off = usize::from(op.k);
+    let hdr6 = &wire[h_off..h_off + 6];
+    let n1 = usize::from(u16::from_le_bytes([hdr6[0], hdr6[1]]));
+    let n2 = usize::from(u16::from_le_bytes([hdr6[2], hdr6[3]]));
+    let n3 = usize::from(u16::from_le_bytes([hdr6[4], hdr6[5]]));
+    let n0 = n - (n1 + n2 + n3);
+    let expected = [n0, n1, n2, n3];
+
+    let PivcoNode::Internal {
+        left_child: ChildSpec::Node(l_idx),
+        right_child: ChildSpec::Node(r_idx),
+        ..
+    } = tree.nodes[usize::from(op.node)]
+    else {
+        unreachable!()
+    };
+    let PivcoNode::Internal {
+        left_child: c0,
+        right_child: c1,
+        ..
+    } = tree.nodes[usize::from(l_idx)]
+    else {
+        unreachable!()
+    };
+    let PivcoNode::Internal {
+        left_child: c2,
+        right_child: c3,
+        ..
+    } = tree.nodes[usize::from(r_idx)]
+    else {
+        unreachable!()
+    };
+    let specs = [c0, c1, c2, c3];
+    let vec_mask = op.a;
+    let mut leaf_c2s = [0u8; 4];
+    let mut src_offs = [0usize; 4];
+    let mut cur_scr = other_off + usize::from(op.scr_off);
+    for q in 0..4 {
+        if ((vec_mask >> q) & 1) != 0 {
+            src_offs[q] = cur_scr;
+            cur_scr += expected[q];
+        } else if let ChildSpec::Leaf(sym) = specs[q] {
+            leaf_c2s[q] = sym;
+        }
+    }
+    (expected, leaf_c2s, src_offs)
+}
+
+#[inline]
+fn check_raw_quad_result(
+    plane0: &[u8],
+    plane1: &[u8],
+    n: usize,
+    actual: [usize; 4],
+    expected: [usize; 4],
+) -> Result<()> {
+    if actual != expected || !clean_bm_tail(plane0, n) || !clean_bm_tail(plane1, n) {
+        if !clean_bm_tail(plane0, n) {
+            return Err(bitmap_err(plane0, n));
+        }
+        if !clean_bm_tail(plane1, n) {
+            return Err(bitmap_err(plane1, n));
+        }
+        return Err(pivco_err!("Corrupt PIVCO RawQuad bitmap popcount mismatch"));
+    }
+    Ok(())
+}
+
+#[inline]
+fn exec_raw_quad_exact(
+    op: PlanOp,
+    tree: &PivcoTree,
+    wire: &[u8],
+    sym_arena: &[u8],
+    other_off: usize,
+    out: &mut [u8],
+) -> Result<()> {
+    let n = usize::from(op.n);
+    let nbytes = n.div_ceil(8);
+    let src = op.src as usize;
+    let plane0 = &wire[src..src + nbytes];
+    let plane1 = &wire[src + nbytes..src + 2 * nbytes];
+    let (expected, leaf_c2s, src_offs) = decode_raw_quad_meta(op, tree, wire, other_off);
+    let actual = merge_quad(plane0, plane1, n, op.a, leaf_c2s, sym_arena, src_offs, out);
+    check_raw_quad_result(plane0, plane1, n, actual, expected)
+}
+
+#[inline]
+fn exec_raw_quad_in_arena(
+    op: PlanOp,
+    tree: &PivcoTree,
+    wire: &[u8],
+    sym_arena: &mut [u8],
+    other_off: usize,
+    dst_off: usize,
+) -> Result<()> {
+    let n = usize::from(op.n);
+    let nbytes = n.div_ceil(8);
+    let src = op.src as usize;
+    let plane0 = &wire[src..src + nbytes];
+    let plane1 = &wire[src + nbytes..src + 2 * nbytes];
+    let (expected, leaf_c2s, src_offs) = decode_raw_quad_meta(op, tree, wire, other_off);
+    let actual = merge_quad_in_arena(
+        plane0, plane1, n, op.a, leaf_c2s, dst_off, src_offs, sym_arena,
+    );
+    check_raw_quad_result(plane0, plane1, n, actual, expected)
 }
 
 /// Fast-path for `SingleLeaf` and `Flat` root trees, decoding straight into `out[..block_len]`
@@ -1337,6 +1539,7 @@ fn exec_plan_op(
             }
             Ok(())
         }
+        OpKind::RawQuad => exec_raw_quad_in_arena(op, tree, wire, sym_arena, other_base, dst_off),
     }
 }
 
@@ -1439,6 +1642,64 @@ fn trace_block_wire(
                 trace.routed(len);
                 if let ChildSpec::Node(r_idx) = right_child {
                     stack.push((r_idx, len));
+                }
+            }
+            BitmapMarker::RawQuad => {
+                let (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) = (left_child, right_child)
+                else {
+                    return Err(pivco_err!(
+                        "PIVCO RawQuad marker requires two internal child nodes"
+                    ));
+                };
+                let (
+                    PivcoNode::Internal {
+                        left_child: c0,
+                        right_child: c1,
+                        ..
+                    },
+                    PivcoNode::Internal {
+                        left_child: c2,
+                        right_child: c3,
+                        ..
+                    },
+                ) = (
+                    &tree.nodes[usize::from(l_idx)],
+                    &tree.nodes[usize::from(r_idx)],
+                )
+                else {
+                    return Err(pivco_err!(
+                        "PIVCO RawQuad marker requires two internal child nodes"
+                    ));
+                };
+                pivco_ensure!(
+                    hcur + 6 <= hdr.len(),
+                    "Truncated PIVCO RawQuad counts header"
+                );
+                let n1 = u16::from_le_bytes([hdr[hcur], hdr[hcur + 1]]);
+                let n2 = u16::from_le_bytes([hdr[hcur + 2], hdr[hcur + 3]]);
+                let n3 = u16::from_le_bytes([hdr[hcur + 4], hdr[hcur + 5]]);
+                trace.field(2 + hcur, 8 + hcur, Field::RawQuadCounts { n1, n2, n3 });
+                hcur += 6;
+                let (n1, n2, n3) = (usize::from(n1), usize::from(n2), usize::from(n3));
+                let n0 = len
+                    .checked_sub(n1 + n2 + n3)
+                    .ok_or_else(|| pivco_err!("PIVCO RawQuad child counts exceed node length"))?;
+                trace.routed(n2 + n3);
+                pivco_ensure!(
+                    bcur + 2 * nbytes <= body.len(),
+                    "Truncated PIVCO RawQuad bitplanes ({} bytes)",
+                    2 * nbytes
+                );
+                trace.field(b0 + bcur, b0 + bcur + nbytes, Field::RawBitmap);
+                trace.field(b0 + bcur + nbytes, b0 + bcur + 2 * nbytes, Field::RawBitmap);
+                trace.bitmap(node, &body[bcur..bcur + nbytes]);
+                bcur += 2 * nbytes;
+                for (spec, nq) in [(*c3, n3), (*c2, n2), (*c1, n1), (*c0, n0)] {
+                    if nq > 0
+                        && let ChildSpec::Node(c_idx) = spec
+                    {
+                        stack.push((c_idx, nq));
+                    }
                 }
             }
             non_const => {
@@ -1555,7 +1816,7 @@ fn trace_block_wire(
                         trace.bitmap(node, dense);
                         bcur += c_len;
                     }
-                    BitmapMarker::AllZero | BitmapMarker::AllOne => {
+                    BitmapMarker::AllZero | BitmapMarker::AllOne | BitmapMarker::RawQuad => {
                         unreachable!()
                     }
                 }

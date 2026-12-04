@@ -403,7 +403,7 @@ where
 struct EncodeScratch {
     ranks_root: Vec<u8>,
     alt_buf: Vec<u8>,
-    bm_scratch: [u8; MAX_BM_BYTES],
+    bm_scratch: [u8; 2 * MAX_BM_BYTES],
     rans_words: Vec<u16>,
     hdr_buf: Vec<u8>,
     bit_writer: BitWriter,
@@ -413,8 +413,8 @@ impl EncodeScratch {
     fn new(block_values: usize) -> Self {
         Self {
             ranks_root: vec![0u8; block_values + PARTITION_SLACK],
-            alt_buf: vec![0u8; block_values + PARTITION_SLACK],
-            bm_scratch: [0u8; MAX_BM_BYTES],
+            alt_buf: vec![0u8; 2 * (block_values + PARTITION_SLACK)],
+            bm_scratch: [0u8; 2 * MAX_BM_BYTES],
             rans_words: Vec::with_capacity(block_values / 16),
             hdr_buf: Vec::with_capacity(64),
             bit_writer: BitWriter::with_capacity(0),

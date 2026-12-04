@@ -164,6 +164,15 @@ pub enum Field {
     RansWords,
     /// Packed codes of a flat subtree.
     FlatCodes,
+    /// `RawQuad` fused 2-level child counts (`n1`, `n2`, `n3` as three `u16`s).
+    RawQuadCounts {
+        /// Count routed to child `C1` (`left -> right`).
+        n1: u16,
+        /// Count routed to child `C2` (`right -> left`).
+        n2: u16,
+        /// Count routed to child `C3` (`right -> right`).
+        n3: u16,
+    },
     /// Zero bytes padding a block payload to a multiple of 4.
     BlockPad,
 }
@@ -175,6 +184,7 @@ impl Field {
             self,
             Self::BitmapMarker(_)
                 | Self::NRight(_)
+                | Self::RawQuadCounts { .. }
                 | Self::RawBitmap
                 | Self::SparsePad
                 | Self::SparseCount(_)

@@ -13,15 +13,18 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_err;
 
 use super::MAX_BM_BYTES;
+use super::read_raw_quad_planes;
 use super::split_internal_block;
 use super::verify_zero_tail_pad;
 use crate::bitmap_rans::NodeBitmap;
 use crate::bitmap_rans::skip_node_bitmap;
 use crate::simd::popcount_bits;
+use crate::simd::quad_counts;
 use crate::tree::ChildSpec;
 use crate::tree::NodeWeights;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::wire::BitmapMarker;
 
 /// Optional root-rANS cache `(bm_buf, after_hcur, after_bcur, cached_n_right)` for callers that
 /// follow a root decode with [`prefix_weight_sum`].
@@ -68,11 +71,35 @@ pub(crate) fn skip_subtree(
                     })?;
             }
             PivcoNode::Internal {
+                pivot_rank,
                 left_child,
                 right_child,
                 ..
             } => {
                 pivco_ensure!(*hcur < hdr.len(), "Truncated PIVCO node_headers in skip");
+                if hdr[*hcur] == BitmapMarker::RawQuad.to_byte() {
+                    let (specs, ns, _, _, _) = read_raw_quad_planes(
+                        tree,
+                        *pivot_rank,
+                        *left_child,
+                        *right_child,
+                        hdr,
+                        hcur,
+                        body,
+                        bcur,
+                        n,
+                    )?;
+                    for q in (0..4).rev() {
+                        if ns[q] > 0
+                            && let ChildSpec::Node(c_idx) = specs[q]
+                        {
+                            pivco_ensure!(sp < stack.len(), "PIVCO skip_subtree stack overflow");
+                            stack[sp] = (c_idx, ns[q]);
+                            sp += 1;
+                        }
+                    }
+                    continue;
+                }
                 let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                     && matches!(right_child, ChildSpec::Leaf(_));
                 let (constant, k_right) = skip_node_bitmap(hdr, hcur, body, bcur, n, both_leaves)?;
@@ -229,11 +256,46 @@ pub(crate) fn decode_symbol_at_inner(
                 ));
             }
             PivcoNode::Internal {
+                pivot_rank,
                 left_child,
                 right_child,
                 ..
             } => {
                 pivco_ensure!(hcur < hdr.len(), "Truncated PIVCO node bitmap marker");
+                if hdr[hcur] == BitmapMarker::RawQuad.to_byte() {
+                    let (specs, ns, _, plane0, plane1) = read_raw_quad_planes(
+                        tree,
+                        *pivot_rank,
+                        *left_child,
+                        *right_child,
+                        hdr,
+                        &mut hcur,
+                        body,
+                        &mut bcur,
+                        len,
+                    )?;
+                    let b0 = (plane0[pos >> 3] >> (pos & 7)) & 1;
+                    let b1 = (plane1[pos >> 3] >> (pos & 7)) & 1;
+                    let q = usize::from((b0 << 1) | b1);
+                    match specs[q] {
+                        ChildSpec::Leaf(sym) => return Ok((sym, cached_root)),
+                        ChildSpec::Node(c_idx) => {
+                            for j in 0..q {
+                                if ns[j] > 0
+                                    && let ChildSpec::Node(skip_idx) = specs[j]
+                                {
+                                    skip_subtree(
+                                        tree, skip_idx, ns[j], hdr, &mut hcur, body, &mut bcur,
+                                    )?;
+                                }
+                            }
+                            pos = quad_counts(plane0, plane1, pos)[q];
+                            len = ns[q];
+                            node_idx = c_idx;
+                            continue;
+                        }
+                    }
+                }
                 let is_root = node_idx == 0;
                 let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                     && matches!(right_child, ChildSpec::Leaf(_));
@@ -431,10 +493,72 @@ fn prefix_weight_sum_node(
             Ok(sum)
         }
         PivcoNode::Internal {
+            pivot_rank,
             left_child,
             right_child,
             ..
         } => {
+            if cached_bm.is_none() && hdr.get(*hcur) == Some(&BitmapMarker::RawQuad.to_byte()) {
+                let (specs, ns, _, plane0, plane1) = read_raw_quad_planes(
+                    tree,
+                    *pivot_rank,
+                    *left_child,
+                    *right_child,
+                    hdr,
+                    hcur,
+                    body,
+                    bcur,
+                    len,
+                )?;
+                pivco_ensure!(
+                    quad_counts(plane0, plane1, len) == ns,
+                    "Corrupt PIVCO RawQuad bitmap popcount mismatch"
+                );
+                let pfxs = quad_counts(plane0, plane1, prefix_len);
+                let mut total_sum = 0usize;
+                for q in 0..4 {
+                    let need_after_q = advance_end
+                        || ((q + 1)..4).any(|j| {
+                            pfxs[j] > 0 && ns[j] > 0 && matches!(specs[j], ChildSpec::Node(_))
+                        });
+                    total_sum += match specs[q] {
+                        ChildSpec::Leaf(sym) => {
+                            pfxs[q] * usize::from(weights.per_sym[usize::from(sym)])
+                        }
+                        ChildSpec::Node(c_idx) => {
+                            if ns[q] == 0 {
+                                0
+                            } else if pfxs[q] == 0 {
+                                if need_after_q {
+                                    skip_subtree(tree, c_idx, ns[q], hdr, hcur, body, bcur)?;
+                                }
+                                0
+                            } else if let Some(uw) = weights.uniform[usize::from(c_idx)] {
+                                if need_after_q {
+                                    skip_subtree(tree, c_idx, ns[q], hdr, hcur, body, bcur)?;
+                                }
+                                pfxs[q] * usize::from(uw)
+                            } else {
+                                prefix_weight_sum_node(
+                                    tree,
+                                    weights,
+                                    c_idx,
+                                    ns[q],
+                                    pfxs[q],
+                                    None,
+                                    hdr,
+                                    hcur,
+                                    body,
+                                    bcur,
+                                    bm_scratch,
+                                    need_after_q,
+                                )?
+                            }
+                        }
+                    };
+                }
+                return Ok(total_sum);
+            }
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
 

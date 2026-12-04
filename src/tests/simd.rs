@@ -23,6 +23,7 @@ use crate::simd::pack_64_bytes01;
 use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_for_children;
 use crate::simd::popcount_bits;
+use crate::simd::test_only;
 use crate::simd::test_only::map_bytes_lut_scalar;
 use crate::simd::test_only::merge_cst_cst_scalar;
 use crate::simd::test_only::merge_cst_vec_scalar;
@@ -1026,4 +1027,218 @@ fn test_simd_pack_eq_cst_cstcst_and_in_place_partition() -> Result<()> {
         }
         Ok(())
     })
+}
+
+#[test]
+fn test_simd_raw_quad_merge_and_part_match_scalar() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x51A0_00AD);
+    let lengths = [
+        0usize, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 191, 192, 193,
+        255, 256, 513,
+    ];
+    for &n in &lengths {
+        let ranks: Vec<u8> = (0..n).map(|_| rng.random::<u8>()).collect();
+        let nbytes = n.div_ceil(8);
+        let (piv_l, piv_p, piv_r) = (64u8, 128u8, 192u8);
+
+        if n >= 64 {
+            let exp_s = crate::simd::quad_stratified64(&ranks, piv_l, piv_p, piv_r);
+            with_each_simd_level(|| {
+                let s = crate::simd::quad_stratified64(&ranks, piv_l, piv_p, piv_r);
+                assert_eq!(s, exp_s, "quad_stratified64 n={n}");
+                Ok(())
+            })?;
+        }
+
+        // Test every `emit_mask` in `0..16` across SIMD levels.
+        for emit_mask in 0u8..16 {
+            let mut ref_p0 = vec![0u8; nbytes];
+            let mut ref_p1 = vec![0u8; nbytes];
+            let mut ref_bufs: [Vec<u8>; 4] = core::array::from_fn(|q| {
+                if ((emit_mask >> q) & 1) != 0 {
+                    vec![0u8; n + crate::simd::PARTITION_SLACK]
+                } else {
+                    Vec::new()
+                }
+            });
+            let ref_ptrs = core::array::from_fn(|q| {
+                if ((emit_mask >> q) & 1) != 0 {
+                    ref_bufs[q].as_mut_ptr()
+                } else {
+                    core::ptr::null_mut()
+                }
+            });
+            let ref_ns = unsafe {
+                test_only::part_quad_raw(
+                    &ranks,
+                    piv_l,
+                    piv_p,
+                    piv_r,
+                    &mut ref_p0,
+                    &mut ref_p1,
+                    emit_mask,
+                    ref_ptrs,
+                )
+            };
+
+            with_each_simd_level(|| {
+                let mut p0 = vec![0xAAu8; nbytes];
+                let mut p1 = vec![0x55u8; nbytes];
+                let mut bufs: [Vec<u8>; 4] = core::array::from_fn(|q| {
+                    if ((emit_mask >> q) & 1) != 0 {
+                        vec![0u8; n + crate::simd::PARTITION_SLACK]
+                    } else {
+                        Vec::new()
+                    }
+                });
+                let ptrs = core::array::from_fn(|q| {
+                    if ((emit_mask >> q) & 1) != 0 {
+                        bufs[q].as_mut_ptr()
+                    } else {
+                        core::ptr::null_mut()
+                    }
+                });
+                let ns = unsafe {
+                    test_only::part_quad_raw(
+                        &ranks, piv_l, piv_p, piv_r, &mut p0, &mut p1, emit_mask, ptrs,
+                    )
+                };
+                if n > 0 && (n & 7) != 0 {
+                    let mask = (1u8 << (n & 7)) - 1;
+                    assert_eq!(p0[nbytes - 1] & !mask, 0);
+                    assert_eq!(p1[nbytes - 1] & !mask, 0);
+                }
+                let qc = crate::simd::quad_counts(&p0, &p1, n);
+                assert_eq!(qc, ns, "quad_counts mismatch n={n} emit_mask={emit_mask}");
+                assert_eq!(ns, ref_ns, "part_quad ns n={n} mask={emit_mask}");
+                assert_eq!(p0, ref_p0, "part_quad p0 n={n} mask={emit_mask}");
+                assert_eq!(p1, ref_p1, "part_quad p1 n={n} mask={emit_mask}");
+                for q in 0..4 {
+                    if ((emit_mask >> q) & 1) != 0 {
+                        assert_eq!(
+                            &bufs[q][..ns[q]],
+                            &ref_bufs[q][..ns[q]],
+                            "part_quad stream {q} n={n} mask={emit_mask}"
+                        );
+                    }
+                }
+                Ok(())
+            })?;
+        }
+
+        // Test `merge_quad_raw` across all 16 `vec_mask` values, including all-zero leaf symbols
+        // (`leaf_c2s == [0; 4]`) and arbitrary leaf symbols, plus truncated `caps` fallback!
+        let mut p0 = vec![0u8; nbytes];
+        let mut p1 = vec![0u8; nbytes];
+        let mut streams_data: [Vec<u8>; 4] =
+            core::array::from_fn(|_| vec![0u8; n + crate::simd::PARTITION_SLACK]);
+        let ptrs = core::array::from_fn(|q| streams_data[q].as_mut_ptr());
+        let ns = unsafe {
+            test_only::part_quad_raw(&ranks, piv_l, piv_p, piv_r, &mut p0, &mut p1, 0x0F, ptrs)
+        };
+        for q in 0..4 {
+            streams_data[q].truncate(ns[q]);
+            streams_data[q].resize(ns[q] + MERGE_OVERREAD, 0);
+        }
+
+        for vec_mask in 0u8..16 {
+            for zero_leaves in [false, true] {
+                let leaf_syms = if zero_leaves {
+                    [0u8; 4]
+                } else {
+                    [11u8, 22, 33, 44]
+                };
+                let mut leaf_c2s = [0u8; 4];
+                let mut streams = [core::ptr::null::<u8>(); 4];
+                let mut caps = [0usize; 4];
+                for q in 0..4 {
+                    if ((vec_mask >> q) & 1) != 0 {
+                        streams[q] = streams_data[q].as_ptr();
+                        caps[q] = streams_data[q].len();
+                    } else {
+                        leaf_c2s[q] = leaf_syms[q];
+                    }
+                }
+
+                let mut exp_out = vec![0xEEu8; n];
+                let exp_ns = unsafe {
+                    test_only::merge_quad_raw(
+                        &p0,
+                        &p1,
+                        n,
+                        vec_mask,
+                        leaf_c2s,
+                        streams,
+                        caps,
+                        exp_out.as_mut_ptr(),
+                    )
+                };
+                assert_eq!(exp_ns, ns);
+
+                with_each_simd_level(|| {
+                    let mut out = vec![0xEEu8; n];
+                    let act_ns = unsafe {
+                        test_only::merge_quad_raw(
+                            &p0,
+                            &p1,
+                            n,
+                            vec_mask,
+                            leaf_c2s,
+                            streams,
+                            caps,
+                            out.as_mut_ptr(),
+                        )
+                    };
+                    assert_eq!(act_ns, ns, "merge_quad counts n={n} vec_mask={vec_mask}");
+                    if vec_mask == 0x0F {
+                        assert_eq!(out, ranks, "4-vec roundtrip n={n}");
+                    }
+                    assert_eq!(out, exp_out, "merge_quad out n={n} vec_mask={vec_mask}");
+                    Ok(())
+                })?;
+
+                // Also test small `caps` (forcing SIMD loop to exit early into scalar tail).
+                if vec_mask != 0 && n >= 64 {
+                    let mut short_caps = caps;
+                    for q in 0..4 {
+                        if ((vec_mask >> q) & 1) != 0 {
+                            short_caps[q] = ns[q].saturating_sub(5).max(1);
+                        }
+                    }
+                    let mut exp_short = vec![0xEEu8; n];
+                    let _ = unsafe {
+                        test_only::merge_quad_raw(
+                            &p0,
+                            &p1,
+                            n,
+                            vec_mask,
+                            leaf_c2s,
+                            streams,
+                            short_caps,
+                            exp_short.as_mut_ptr(),
+                        )
+                    };
+                    with_each_simd_level(|| {
+                        let mut out = vec![0xEEu8; n];
+                        let act_ns = unsafe {
+                            test_only::merge_quad_raw(
+                                &p0,
+                                &p1,
+                                n,
+                                vec_mask,
+                                leaf_c2s,
+                                streams,
+                                short_caps,
+                                out.as_mut_ptr(),
+                            )
+                        };
+                        assert_eq!(act_ns, ns);
+                        assert_eq!(out, exp_short, "short_caps n={n} vec_mask={vec_mask}");
+                        Ok(())
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
 }

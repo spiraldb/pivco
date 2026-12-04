@@ -314,6 +314,79 @@ fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {
     sum
 }
 
+/// Counts exact occurrences `[c0, c1, c2, c3]` of `(00, 01, 10, 11)` (`(plane0_bit << 1) |
+/// plane1_bit`) in the first `k` bits of `(plane0, plane1)`.
+#[inline]
+pub(crate) fn quad_counts(plane0: &[u8], plane1: &[u8], k: usize) -> [usize; 4] {
+    if k == 0 {
+        return [0; 4];
+    }
+    let nbytes = k.div_ceil(8);
+    debug_assert!(plane0.len() >= nbytes && plane1.len() >= nbytes);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests()
+            && (64..=524_280).contains(&k)
+            && plane0.len() >= nbytes
+            && plane1.len() >= nbytes
+        {
+            // SAFETY: `cfg` guarantees NEON; `plane0` and `plane1` cover `k` bits.
+            return unsafe { neon::quad_counts_neon(plane0, plane1, k) };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if plane0.len() >= nbytes && plane1.len() >= nbytes {
+            let feats = x86::features();
+            if feats.avx512_vpopcnt {
+                // SAFETY: Runtime CPUID verified `avx512f+bw+vpopcntdq`; planes cover `k` bits.
+                return unsafe { x86_512::quad_counts_avx512(plane0, plane1, k) };
+            }
+            if k >= 64 && feats.popcnt {
+                // SAFETY: Runtime CPUID verified `popcnt`; planes cover `k` bits.
+                return unsafe { x86::quad_counts_x86(plane0, plane1, k) };
+            }
+        }
+    }
+    quad_counts_scalar(plane0, plane1, k)
+}
+
+#[inline]
+pub(crate) fn quad_counts_scalar(plane0: &[u8], plane1: &[u8], k: usize) -> [usize; 4] {
+    let full_bytes = k >> 3;
+    let rem_bits = k & 7;
+    let mut s_p0 = 0usize;
+    let mut s_p1 = 0usize;
+    let mut s_3 = 0usize;
+    let (c0_u64, t0) = plane0[..full_bytes].as_chunks::<8>();
+    let (c1_u64, t1) = plane1[..full_bytes].as_chunks::<8>();
+    for (&a, &b) in c0_u64.iter().zip(c1_u64.iter()) {
+        let w0 = u64::from_le_bytes(a);
+        let w1 = u64::from_le_bytes(b);
+        s_p0 += w0.count_ones() as usize;
+        s_p1 += w1.count_ones() as usize;
+        s_3 += (w0 & w1).count_ones() as usize;
+    }
+    for (&b0, &b1) in t0.iter().zip(t1.iter()) {
+        s_p0 += usize::from(POPCNT8[usize::from(b0)]);
+        s_p1 += usize::from(POPCNT8[usize::from(b1)]);
+        s_3 += usize::from(POPCNT8[usize::from(b0 & b1)]);
+    }
+    if rem_bits > 0 {
+        let mask = (1u8 << rem_bits) - 1;
+        let b0 = plane0[full_bytes] & mask;
+        let b1 = plane1[full_bytes] & mask;
+        s_p0 += usize::from(POPCNT8[usize::from(b0)]);
+        s_p1 += usize::from(POPCNT8[usize::from(b1)]);
+        s_3 += usize::from(POPCNT8[usize::from(b0 & b1)]);
+    }
+    let c3 = s_3;
+    let c2 = s_p0 - s_3;
+    let c1 = s_p1 - s_3;
+    let c0 = k - (s_p0 + s_p1 - s_3);
+    [c0, c1, c2, c3]
+}
+
 /// Raw-pointer inner dispatcher for bounded 2-way merge (`left` or `right` may alias `out`).
 ///
 /// Returns `rc`, the exact number of `1`-bits in `bm[0..k]`. Reads from `l_base` and `r_base`
@@ -965,6 +1038,463 @@ unsafe fn merge_cst_cstcst_raw<const INVERT: bool>(
     }
     // SAFETY: Caller guarantees `bm_p` and `out_ptr` bounds.
     unsafe { merge_cst_cstcst_scalar_raw::<INVERT>(bm_p, bm_c, k, cst_sym, s1, s2, out_ptr) }
+}
+
+/// 4-way (`RawQuad`) bottom-up merge reading active `Vec` grandchildren from `other[src_offs[q]..]`
+/// and writing `k` merged bytes to `out[..k]`, returning the exact observed counts `[c0, c1, c2, c3]`.
+#[inline]
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn merge_quad(
+    plane0: &[u8],
+    plane1: &[u8],
+    k: usize,
+    vec_mask: u8,
+    leaf_c2s: [u8; 4],
+    other: &[u8],
+    src_offs: [usize; 4],
+    out: &mut [u8],
+) -> [usize; 4] {
+    let out = &mut out[..k];
+    assert!(
+        plane0.len() * 8 >= k && plane1.len() * 8 >= k,
+        "quad bitmap too short for k={k}"
+    );
+    let mut streams = [core::ptr::null::<u8>(); 4];
+    let mut caps = [0usize; 4];
+    for q in 0..4 {
+        if ((vec_mask >> q) & 1) != 0 {
+            assert!(
+                src_offs[q] <= other.len() && leaf_c2s[q] == 0,
+                "invalid RawQuad stream offset or leaf_c2s"
+            );
+            // SAFETY: `src_offs[q] <= other.len()`.
+            streams[q] = unsafe { other.as_ptr().add(src_offs[q]) };
+            caps[q] = other.len() - src_offs[q];
+        }
+    }
+    // SAFETY: `out` holds `k` writable bytes, `plane0`/`plane1` cover `k` bits, and each active
+    // stream is valid for `caps[q]` readable bytes.
+    unsafe {
+        merge_quad_raw(
+            plane0,
+            plane1,
+            k,
+            vec_mask,
+            leaf_c2s,
+            streams,
+            caps,
+            out.as_mut_ptr(),
+        )
+    }
+}
+
+/// In-arena 4-way (`RawQuad`) bottom-up merge reading active `Vec` grandchildren from
+/// `arena[src_offs[q]..]` and writing `k` merged bytes to `arena[dst_off..dst_off + k]`.
+#[inline]
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn merge_quad_in_arena(
+    plane0: &[u8],
+    plane1: &[u8],
+    k: usize,
+    vec_mask: u8,
+    leaf_c2s: [u8; 4],
+    dst_off: usize,
+    src_offs: [usize; 4],
+    arena: &mut [u8],
+) -> [usize; 4] {
+    assert!(
+        plane0.len() * 8 >= k && plane1.len() * 8 >= k,
+        "quad bitmap too short for k={k}"
+    );
+    assert!(dst_off + k <= arena.len(), "RawQuad dst_off out of bounds");
+    let base = arena.as_mut_ptr();
+    let mut streams = [core::ptr::null::<u8>(); 4];
+    let mut caps = [0usize; 4];
+    for q in 0..4 {
+        if ((vec_mask >> q) & 1) != 0 {
+            assert!(
+                src_offs[q] <= arena.len() && leaf_c2s[q] == 0,
+                "invalid RawQuad arena stream offset or leaf_c2s"
+            );
+            // SAFETY: `src_offs[q] <= arena.len()`.
+            streams[q] = unsafe { base.add(src_offs[q]).cast_const() };
+            caps[q] = arena.len() - src_offs[q];
+        }
+    }
+    // SAFETY: All pointers derive from `base` within `arena.len()`.
+    unsafe {
+        merge_quad_raw(
+            plane0,
+            plane1,
+            k,
+            vec_mask,
+            leaf_c2s,
+            streams,
+            caps,
+            base.add(dst_off),
+        )
+    }
+}
+
+/// In-place 4-way (`RawQuad`) merge for a single active grandchild `aq` residing at `out[sub_off..]`,
+/// writing `k` merged bytes to `out[..k]`.
+#[inline]
+pub(crate) fn merge_quad_in_place_single(
+    plane0: &[u8],
+    plane1: &[u8],
+    k: usize,
+    aq: usize,
+    sub_off: usize,
+    leaf_c2s: [u8; 4],
+    out: &mut [u8],
+) -> [usize; 4] {
+    assert!(
+        plane0.len() * 8 >= k && plane1.len() * 8 >= k,
+        "quad bitmap too short for k={k}"
+    );
+    assert!(
+        aq < 4 && sub_off <= out.len() && out.len() >= k && leaf_c2s[aq] == 0,
+        "invalid in-place RawQuad single-child bounds"
+    );
+    let mut streams = [core::ptr::null::<u8>(); 4];
+    let mut caps = [0usize; 4];
+    let out_ptr = out.as_mut_ptr();
+    caps[aq] = out.len() - sub_off;
+    // SAFETY: `streams[aq]` derives from `out_ptr` at `sub_off <= out.len()` with `caps[aq]`
+    // readable bytes, and `out_ptr` holds `>= k` writable bytes.
+    unsafe {
+        streams[aq] = out_ptr.add(sub_off).cast_const();
+        merge_quad_raw(
+            plane0,
+            plane1,
+            k,
+            1u8 << aq,
+            leaf_c2s,
+            streams,
+            caps,
+            out_ptr,
+        )
+    }
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments)]
+unsafe fn merge_quad_raw(
+    plane0: &[u8],
+    plane1: &[u8],
+    k: usize,
+    vec_mask: u8,
+    leaf_c2s: [u8; 4],
+    streams: [*const u8; 4],
+    caps: [usize; 4],
+    out_ptr: *mut u8,
+) -> [usize; 4] {
+    if k == 0 {
+        return [0; 4];
+    }
+    debug_assert!(plane0.len() * 8 >= k && plane1.len() * 8 >= k);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            let all_ge16 = (0..4).all(|q| ((vec_mask >> q) & 1) == 0 || caps[q] >= 16);
+            if all_ge16 {
+                // SAFETY: `cfg` guarantees NEON; caller guarantees `plane0`, `plane1`, `streams`,
+                // and `out_ptr` bounds, and every active `Vec` stream has `caps[q] >= 16`.
+                return unsafe {
+                    neon::merge_quad_neon(
+                        plane0, plane1, k, vec_mask, leaf_c2s, streams, caps, out_ptr,
+                    )
+                };
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set; caller guarantees bounds.
+            return unsafe {
+                x86_512::merge_quad_avx512(
+                    plane0, plane1, k, vec_mask, leaf_c2s, streams, caps, out_ptr,
+                )
+            };
+        }
+        if k >= 16 && feats.avx2 && feats.popcnt {
+            // SAFETY: Runtime CPUID verified `avx2+popcnt`; caller guarantees bounds.
+            return unsafe {
+                x86::merge_quad_avx2(
+                    plane0, plane1, k, vec_mask, leaf_c2s, streams, caps, out_ptr,
+                )
+            };
+        }
+    }
+    // SAFETY: Caller guarantees valid pointer/slice bounds; tail clamps within `caps[q]`.
+    unsafe {
+        merge_quad_tail_scalar(
+            plane0, plane1, 0, k, vec_mask, leaf_c2s, streams, caps, [0; 4], out_ptr,
+        )
+    }
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn merge_quad_tail_scalar(
+    plane0: &[u8],
+    plane1: &[u8],
+    mut idx: usize,
+    k: usize,
+    vec_mask: u8,
+    leaf_c2s: [u8; 4],
+    streams: [*const u8; 4],
+    caps: [usize; 4],
+    mut counts: [usize; 4],
+    out_ptr: *mut u8,
+) -> [usize; 4] {
+    while idx < k {
+        let byte_idx = idx >> 3;
+        let bit_off = idx & 7;
+        let b0 = (plane0[byte_idx] >> bit_off) & 1;
+        let b1 = (plane1[byte_idx] >> bit_off) & 1;
+        let q = usize::from((b0 << 1) | b1);
+        let cur = counts[q];
+        counts[q] = cur + 1;
+        let val = if ((vec_mask >> q) & 1) != 0 {
+            if cur < caps[q] {
+                // SAFETY: `cur < caps[q]`.
+                unsafe { *streams[q].add(cur) }
+            } else {
+                0
+            }
+        } else {
+            leaf_c2s[q]
+        };
+        // SAFETY: `idx < k` and `out_ptr` holds `k` bytes.
+        unsafe { *out_ptr.add(idx) = val };
+        idx += 1;
+    }
+    counts
+}
+
+/// Counts `r >= pivot_rank` across 4 stratified 16-byte slices (`64` elements total) of `ranks`
+/// (`ranks.len() >= 64`), used as an `O(1)` skew pre-filter before `part_quad` in `PHA` mode.
+#[inline]
+pub(crate) fn quad_stratified64(ranks: &[u8], piv_l: u8, piv_p: u8, piv_r: u8) -> [usize; 4] {
+    let n = ranks.len();
+    debug_assert!(n >= 64);
+    debug_assert!(piv_l < piv_p && piv_p < piv_r);
+    let o1 = (n / 3) & !15;
+    let o2 = ((2 * n) / 3) & !15;
+    let o3 = n - 16;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON and `0, o1, o2, o3 <= n - 16`.
+            return unsafe {
+                neon::quad_stratified64_neon(ranks.as_ptr(), o1, o2, o3, piv_l, piv_p, piv_r)
+            };
+        }
+    }
+    let mut c = [0usize; 4];
+    for base in [0, o1, o2, o3] {
+        for &r in &ranks[base..base + 16] {
+            let b0 = usize::from(r >= piv_p);
+            let b1 = if b0 != 0 {
+                usize::from(r >= piv_r)
+            } else {
+                usize::from(r >= piv_l)
+            };
+            c[(b0 << 1) | b1] += 1;
+        }
+    }
+    c
+}
+
+/// 1-pass 4-way (`RawQuad`) partition writing `plane0` / `plane1` bitplanes and routing each active
+/// grandchild `q` (`(emit_mask >> q) & 1 != 0`) into `alt_buf[slot_of[q] * stride..]`.
+#[inline]
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn part_quad(
+    ranks: &[u8],
+    piv_l: u8,
+    piv_p: u8,
+    piv_r: u8,
+    plane0_out: &mut [u8],
+    plane1_out: &mut [u8],
+    emit_mask: u8,
+    alt_buf: &mut [u8],
+    slot_of: [usize; 4],
+    stride: usize,
+) -> [usize; 4] {
+    let len = ranks.len();
+    if len == 0 {
+        return [0; 4];
+    }
+    let nbytes = len.div_ceil(8);
+    assert!(
+        plane0_out.len() >= nbytes && plane1_out.len() >= nbytes,
+        "part_quad bitplane buffer too short"
+    );
+    assert!(
+        piv_l < piv_p && piv_p < piv_r,
+        "part_quad pivots out of order"
+    );
+    assert!(
+        emit_mask == 0 || stride >= len + PARTITION_SLACK,
+        "part_quad stride too small"
+    );
+    let alt_base = alt_buf.as_mut_ptr();
+    let mut out_ptrs = [core::ptr::null_mut::<u8>(); 4];
+    for q in 0..4 {
+        if ((emit_mask >> q) & 1) != 0 {
+            let end = (slot_of[q] + 1).checked_mul(stride);
+            assert!(
+                end.is_some_and(|e| e <= alt_buf.len()),
+                "part_quad alt_buf too short"
+            );
+            for prev in 0..q {
+                if ((emit_mask >> prev) & 1) != 0 {
+                    assert_ne!(slot_of[q], slot_of[prev], "duplicate part_quad slot");
+                }
+            }
+            // SAFETY: `slot_of[q] * stride + stride <= alt_buf.len()` and active slots are distinct.
+            out_ptrs[q] = unsafe { alt_base.add(slot_of[q] * stride) };
+        }
+    }
+    // SAFETY: All bounds and disjointness invariants were checked above.
+    unsafe {
+        part_quad_raw(
+            ranks, piv_l, piv_p, piv_r, plane0_out, plane1_out, emit_mask, out_ptrs,
+        )
+    }
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments)]
+unsafe fn part_quad_raw(
+    ranks: &[u8],
+    piv_l: u8,
+    piv_p: u8,
+    piv_r: u8,
+    plane0_out: &mut [u8],
+    plane1_out: &mut [u8],
+    emit_mask: u8,
+    out_ptrs: [*mut u8; 4],
+) -> [usize; 4] {
+    let len = ranks.len();
+    if len == 0 {
+        return [0; 4];
+    }
+    let nbytes = len.div_ceil(8);
+    debug_assert!(plane0_out.len() >= nbytes && plane1_out.len() >= nbytes);
+    debug_assert!(piv_l < piv_p && piv_p < piv_r);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && len >= 16 {
+            // SAFETY: `cfg` guarantees NEON; caller guarantees `plane0_out`, `plane1_out`, and
+            // `out_ptrs` bounds.
+            return unsafe {
+                neon::part_quad_neon(
+                    ranks,
+                    piv_l,
+                    piv_p,
+                    piv_r,
+                    &mut plane0_out[..nbytes],
+                    &mut plane1_out[..nbytes],
+                    emit_mask,
+                    out_ptrs,
+                )
+            };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set; caller guarantees `out_ptrs` have
+            // `PARTITION_SLACK` (`64`) bytes of trailing slack past `len`.
+            return unsafe {
+                x86_512::part_quad_avx512(
+                    ranks,
+                    piv_l,
+                    piv_p,
+                    piv_r,
+                    &mut plane0_out[..nbytes],
+                    &mut plane1_out[..nbytes],
+                    emit_mask,
+                    out_ptrs,
+                )
+            };
+        }
+        if len >= 16 && feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`; caller guarantees `out_ptrs` have
+            // `PARTITION_SLACK` bytes of trailing slack past `len`.
+            return unsafe {
+                x86::part_quad_avx2(
+                    ranks,
+                    piv_l,
+                    piv_p,
+                    piv_r,
+                    &mut plane0_out[..nbytes],
+                    &mut plane1_out[..nbytes],
+                    emit_mask,
+                    out_ptrs,
+                )
+            };
+        }
+    }
+    // SAFETY: Caller guarantees valid pointer/slice bounds.
+    unsafe {
+        part_quad_scalar_raw(
+            ranks,
+            piv_l,
+            piv_p,
+            piv_r,
+            &mut plane0_out[..nbytes],
+            &mut plane1_out[..nbytes],
+            emit_mask,
+            out_ptrs,
+        )
+    }
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments)]
+unsafe fn part_quad_scalar_raw(
+    ranks: &[u8],
+    piv_l: u8,
+    piv_p: u8,
+    piv_r: u8,
+    plane0_out: &mut [u8],
+    plane1_out: &mut [u8],
+    emit_mask: u8,
+    out_ptrs: [*mut u8; 4],
+) -> [usize; 4] {
+    plane0_out.fill(0);
+    plane1_out.fill(0);
+    let mut counts = [0usize; 4];
+    for (idx, &r) in ranks.iter().enumerate() {
+        let b0 = u8::from(r >= piv_p);
+        let b1 = if b0 != 0 {
+            u8::from(r >= piv_r)
+        } else {
+            u8::from(r >= piv_l)
+        };
+        let bit = 1u8 << (idx & 7);
+        if b0 != 0 {
+            plane0_out[idx >> 3] |= bit;
+        }
+        if b1 != 0 {
+            plane1_out[idx >> 3] |= bit;
+        }
+        let q = usize::from((b0 << 1) | b1);
+        let c = counts[q];
+        counts[q] = c + 1;
+        if ((emit_mask >> q) & 1) != 0 {
+            // SAFETY: `c < ranks.len()` and `out_ptrs[q]` holds `ranks.len() + PARTITION_SLACK`.
+            unsafe { *out_ptrs[q].add(c) = r };
+        }
+    }
+    counts
 }
 
 #[inline]
@@ -2432,5 +2962,43 @@ pub(crate) mod test_only {
     #[cfg(all(target_arch = "aarch64", feature = "std"))]
     pub(crate) fn set_neon_disabled(disabled: bool) {
         super::DISABLE_NEON_FAST.with(|cell| cell.set(disabled));
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) unsafe fn part_quad_raw(
+        ranks: &[u8],
+        piv_l: u8,
+        piv_p: u8,
+        piv_r: u8,
+        plane0_out: &mut [u8],
+        plane1_out: &mut [u8],
+        emit_mask: u8,
+        out_ptrs: [*mut u8; 4],
+    ) -> [usize; 4] {
+        // SAFETY: Forwarded from unit test caller.
+        unsafe {
+            super::part_quad_raw(
+                ranks, piv_l, piv_p, piv_r, plane0_out, plane1_out, emit_mask, out_ptrs,
+            )
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) unsafe fn merge_quad_raw(
+        plane0: &[u8],
+        plane1: &[u8],
+        k: usize,
+        vec_mask: u8,
+        leaf_c2s: [u8; 4],
+        streams: [*const u8; 4],
+        caps: [usize; 4],
+        out_ptr: *mut u8,
+    ) -> [usize; 4] {
+        // SAFETY: Forwarded from unit test caller.
+        unsafe {
+            super::merge_quad_raw(
+                plane0, plane1, k, vec_mask, leaf_c2s, streams, caps, out_ptr,
+            )
+        }
     }
 }

@@ -29,6 +29,7 @@ use num_traits::float::FloatCore;
 
 use crate::bytes::log2_f64;
 use crate::error::Result;
+use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::inspect::Trace;
@@ -657,6 +658,48 @@ pub(crate) fn write_node_bitmap(
     push_raw(hdr_out, body_out);
 }
 
+/// Sound `O(1)` check returning `true` iff a node of `len` elements with `k_right` right-going
+/// elements at `depth` could possibly emit a compressed (`AllZero`, `AllOne`, `Sparse`, or `Rans`)
+/// bitmap under `PHA` rather than `Raw`.
+#[inline]
+pub(crate) fn node_may_compress_pha(
+    len: usize,
+    k_right: usize,
+    depth: usize,
+    both_leaves: bool,
+) -> bool {
+    if k_right == 0 || k_right == len {
+        return true;
+    }
+    let nbytes = len.div_ceil(8);
+    if nbytes < BM_PHA_MIN_BYTES {
+        return false;
+    }
+    let n_minor = k_right.min(len - k_right);
+    let sparse_min = (if both_leaves { 2 } else { 0 }) + n_minor * 2;
+    if sparse_mode_eligible(len, n_minor, sparse_min, nbytes) {
+        return true;
+    }
+    if rans_mode_eligible(nbytes, len, n_minor)
+        && rans_passes_commit_gate(
+            len,
+            depth,
+            BM_RANS_STATE_BYTES,
+            2 + BM_RANS_STATE_BYTES,
+            nbytes,
+        )
+    {
+        let min_bits = min_possible_rans_bits(nbytes, n_minor);
+        let min_coded = (BM_RANS_STATE_BYTES + (min_bits as usize).div_ceil(8))
+            .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
+            .max(BM_RANS_STATE_BYTES);
+        if rans_passes_commit_gate(len, depth, min_coded, 2 + min_coded, nbytes) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Sound `O(1)` lower bound on bit cost across all 16 static tables for any bitmap of `nbytes`
 /// bytes containing `n_minor` minority bits, rejecting hopeless nodes before touching `bm`.
 #[inline]
@@ -1249,6 +1292,9 @@ pub(crate) fn skip_node_bitmap(
     match marker {
         BitmapMarker::AllZero => Ok((Some(false), 0)),
         BitmapMarker::AllOne => Ok((Some(true), len)),
+        BitmapMarker::RawQuad => {
+            pivco_bail!("PIVCO RawQuad marker requires two internal child nodes")
+        }
         non_const => {
             let k_right = if both_leaves {
                 0
@@ -1336,7 +1382,7 @@ pub(crate) fn skip_node_bitmap(
                     }
                     *bcur += pad + c_len;
                 }
-                BitmapMarker::AllZero | BitmapMarker::AllOne => {
+                BitmapMarker::AllZero | BitmapMarker::AllOne | BitmapMarker::RawQuad => {
                     unreachable!()
                 }
             }
@@ -1395,6 +1441,9 @@ impl<'a> NodeBitmap<'a> {
         match marker {
             BitmapMarker::AllZero => Ok((Self::AllZero, Some(0))),
             BitmapMarker::AllOne => Ok((Self::AllOne, Some(len))),
+            BitmapMarker::RawQuad => {
+                pivco_bail!("PIVCO RawQuad marker requires two internal child nodes")
+            }
             non_const => {
                 let hdr_n_right = if both_leaves {
                     None
@@ -1446,7 +1495,7 @@ impl<'a> NodeBitmap<'a> {
                         )?;
                         Ok((Self::Decoded(dense), hdr_n_right))
                     }
-                    BitmapMarker::AllZero | BitmapMarker::AllOne => {
+                    BitmapMarker::AllZero | BitmapMarker::AllOne | BitmapMarker::RawQuad => {
                         unreachable!()
                     }
                 }

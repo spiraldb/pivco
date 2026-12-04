@@ -39,6 +39,7 @@ use crate::simd::MERGE_OVERREAD;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::wire::BitmapMarker;
 
 const _: () = assert!(crate::bytes::MAX_BYTE_BLOCK_SIZE <= u16::MAX as usize);
 
@@ -175,6 +176,92 @@ fn estimate_subtree_bits_scaled(
             bm_bits + l_bits + r_bits
         }
     }
+}
+
+/// Validates and reads a `BitmapMarker::RawQuad` (`0x05`) node across `hdr[*hcur..]` and
+/// `body[*bcur..]`, returning `(grandchildren, [n0, n1, n2, n3], [piv_l, piv_p, piv_r], plane0, plane1)`.
+#[expect(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn read_raw_quad_planes<'a>(
+    tree: &PivcoTree,
+    piv_p: u8,
+    left_child: ChildSpec,
+    right_child: ChildSpec,
+    hdr: &[u8],
+    hcur: &mut usize,
+    body: &'a [u8],
+    bcur: &mut usize,
+    len: usize,
+) -> Result<([ChildSpec; 4], [usize; 4], [u8; 3], &'a [u8], &'a [u8])> {
+    debug_assert_eq!(
+        hdr.get(*hcur).copied(),
+        Some(BitmapMarker::RawQuad.to_byte())
+    );
+    let (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) = (left_child, right_child) else {
+        return Err(pivco_err!(
+            "PIVCO RawQuad marker requires two internal child nodes"
+        ));
+    };
+    let (
+        PivcoNode::Internal {
+            pivot_rank: piv_l,
+            left_child: c0,
+            right_child: c1,
+            ..
+        },
+        PivcoNode::Internal {
+            pivot_rank: piv_r,
+            left_child: c2,
+            right_child: c3,
+            ..
+        },
+    ) = (
+        &tree.nodes[usize::from(l_idx)],
+        &tree.nodes[usize::from(r_idx)],
+    )
+    else {
+        return Err(pivco_err!(
+            "PIVCO RawQuad marker requires two internal child nodes"
+        ));
+    };
+    pivco_ensure!(*hcur + 7 <= hdr.len(), "Truncated PIVCO RawQuad header");
+    let n1 = usize::from(u16::from_le_bytes([hdr[*hcur + 1], hdr[*hcur + 2]]));
+    let n2 = usize::from(u16::from_le_bytes([hdr[*hcur + 3], hdr[*hcur + 4]]));
+    let n3 = usize::from(u16::from_le_bytes([hdr[*hcur + 5], hdr[*hcur + 6]]));
+    *hcur += 7;
+    let n123 = n1 + n2 + n3;
+    pivco_ensure!(
+        n123 <= len,
+        "PIVCO RawQuad counts ({n1}+{n2}+{n3}) exceed node length ({len})"
+    );
+    let n0 = len - n123;
+    let nbytes = len.div_ceil(8);
+    pivco_ensure!(
+        *bcur + 2 * nbytes <= body.len(),
+        "Truncated PIVCO RawQuad bitplanes ({} bytes)",
+        2 * nbytes
+    );
+    let plane0 = &body[*bcur..*bcur + nbytes];
+    let plane1 = &body[*bcur + nbytes..*bcur + 2 * nbytes];
+    if len & 7 != 0 {
+        pivco_ensure_eq!(
+            plane0[nbytes - 1] >> (len & 7),
+            0,
+            "Non-zero PIVCO raw bitmap tail padding"
+        );
+        pivco_ensure_eq!(
+            plane1[nbytes - 1] >> (len & 7),
+            0,
+            "Non-zero PIVCO raw bitmap tail padding"
+        );
+    }
+    *bcur += 2 * nbytes;
+    Ok((
+        [*c0, *c1, *c2, *c3],
+        [n0, n1, n2, n3],
+        [*piv_l, piv_p, *piv_r],
+        plane0,
+        plane1,
+    ))
 }
 
 /// Splits an internal-root block payload into `(node_headers, body)`, validating `hdr_len`,

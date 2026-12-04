@@ -126,7 +126,8 @@ impl TreeOpcode {
 /// | `0x02` | [`AllOne`](Self::AllOne) | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
 /// | `0x03` | [`SparseOnes`](Self::SparseOnes) | `count: u16` if `both_leaves` (else `count = n_right`) | `b & 1` zero pad byte, then `count` ascending `u16` positions of the one bits |
 /// | `0x04` | [`SparseZeros`](Self::SparseZeros) | `count: u16` if `both_leaves` (else `count = n - n_right`) | As `0x03`, listing the zero bits |
-/// | `0x05..=0x7F` | Reserved | — | — |
+/// | `0x05` | [`RawQuad`](Self::RawQuad) | `n1: u16, n2: u16, n3: u16` (`n_right` omitted; both children must be `Internal`) | `plane0` (`ceil(n / 8)` B), then `plane1` (`ceil(n / 8)` B), LSB-first |
+/// | `0x06..=0x7F` | Reserved | — | — |
 /// | `0x80..=0xFF` | [`Rans`](Self::Rans) | `coded_len: u16` | `(4 - (b & 3)) & 3` zero pad bytes, 32 `u32` lane states, then `u16` renormalization words |
 ///
 /// A rANS marker packs its parameters into the byte:
@@ -169,6 +170,10 @@ pub enum BitmapMarker {
     SparseOnes,
     /// `0x04`: the positions of the zero bits, as a sorted `u16` list in `body`.
     SparseZeros,
+    /// `0x05`: fused 2-level (`4`-way) split across four grandchildren when both children are
+    /// internal nodes (`n1, n2, n3: u16` in `node_headers`; two raw `ceil(n / 8)`-byte bitplanes
+    /// `plane0` and `plane1` in `body`).
+    RawQuad,
     /// `0x80 | flip << 6 | variant << 4 | table`: interleaved byte-rANS. Only variant `0`, 32
     /// lanes with `u32` states, is defined.
     Rans {
@@ -192,7 +197,7 @@ impl BitmapMarker {
     ///
     /// # Errors
     ///
-    /// Returns an error for `0x05..=0x7F` and for rANS markers with a nonzero variant, all of
+    /// Returns an error for `0x06..=0x7F` and for rANS markers with a nonzero variant, all of
     /// which are reserved.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
@@ -202,6 +207,7 @@ impl BitmapMarker {
             0x02 => Ok(Self::AllOne),
             0x03 => Ok(Self::SparseOnes),
             0x04 => Ok(Self::SparseZeros),
+            0x05 => Ok(Self::RawQuad),
             _ if byte & Self::RANS_BIT != 0 => {
                 pivco_ensure!(
                     byte & Self::RANS_VARIANT_MASK == 0,
@@ -226,6 +232,7 @@ impl BitmapMarker {
             Self::AllOne => 0x02,
             Self::SparseOnes => 0x03,
             Self::SparseZeros => 0x04,
+            Self::RawQuad => 0x05,
             Self::Rans { flip, table } => {
                 let flip_bit = if flip { Self::RANS_FLIP_BIT } else { 0 };
                 Self::RANS_BIT | flip_bit | (table & Self::RANS_TABLE_MASK)
@@ -378,13 +385,14 @@ mod tests {
     #[test]
     fn test_bitmap_markers_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
-            let listed = byte <= 0x04 || (byte & 0x80 != 0 && byte & 0x30 == 0);
+            let listed = byte <= 0x05 || (byte & 0x80 != 0 && byte & 0x30 == 0);
             let parsed = BitmapMarker::from_byte(byte);
             assert_eq!(parsed.is_ok(), listed, "marker {byte:#x}");
             if let Ok(marker) = parsed {
                 assert_eq!(marker.to_byte(), byte);
             }
         }
+        assert_eq!(BitmapMarker::from_byte(0x05)?, BitmapMarker::RawQuad);
         assert_eq!(
             BitmapMarker::from_byte(0xC7)?,
             BitmapMarker::Rans {
