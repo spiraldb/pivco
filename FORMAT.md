@@ -11,11 +11,12 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
 ([`ContainerHeader`]). Its tests check that each parser accepts exactly the values listed here.
 
 > [!WARNING]
-> **The format is not stable yet, and it will likely change.** Until `pivco` 1.0, any release
-> may change these bytes, and a new release may be unable to read data that an older release
-> wrote. Store only data that you can encode again from its source. The
-> [extension rules](#extension-rules) describe how the format will evolve once it is stable;
-> until then, a release may break them.
+> **The format is not stable yet, and it will likely change.** While the wire format is under
+> active development, releases carry a SemVer prerelease tag (`0.1.0-unstable.1`,
+> `0.1.0-unstable.2`, …). Any `-unstable.N` release may change these bytes and break compatibility
+> with earlier `-unstable.M` releases. Store only data that you can encode again from its source.
+> Once the wire format is frozen, the `-unstable.N` suffix will be dropped (`0.1.0` / `1.0.0`),
+> and the [extension rules](#extension-rules) will govern all subsequent changes.
 
 [`TreeOpcode`]: src/wire.rs
 [`BitmapMarker`]: src/wire.rs
