@@ -55,6 +55,7 @@ use core::arch::aarch64::veor_u8;
 use core::arch::aarch64::veorq_u8;
 use core::arch::aarch64::vext_u16;
 use core::arch::aarch64::vextq_f32;
+use core::arch::aarch64::vextq_u16;
 use core::arch::aarch64::vextq_u32;
 use core::arch::aarch64::vfmaq_f32;
 use core::arch::aarch64::vget_high_u8;
@@ -76,6 +77,7 @@ use core::arch::aarch64::vld1q_s8;
 use core::arch::aarch64::vld1q_s16;
 use core::arch::aarch64::vld1q_s32;
 use core::arch::aarch64::vld1q_u8;
+use core::arch::aarch64::vld1q_u16;
 use core::arch::aarch64::vld1q_u32;
 use core::arch::aarch64::vmaxvq_u8;
 use core::arch::aarch64::vminvq_u8;
@@ -113,6 +115,7 @@ use core::arch::aarch64::vreinterpretq_u32_u8;
 use core::arch::aarch64::vreinterpretq_u32_u16;
 use core::arch::aarch64::vreinterpretq_u32_u64;
 use core::arch::aarch64::vreinterpretq_u64_u32;
+use core::arch::aarch64::vrev64q_u16;
 use core::arch::aarch64::vrev64q_u32;
 use core::arch::aarch64::vsetq_lane_s64;
 use core::arch::aarch64::vsetq_lane_u8;
@@ -3347,4 +3350,142 @@ pub(super) unsafe fn encode_byte_rans_neon(
         vst1q_u32(sp_mut.add(28), rev4_u32(s7));
     }
     written
+}
+
+/// Reverses `words_rev` (`u16` words) and writes them in little-endian byte order to `dst_bytes`,
+/// 8 words (`16` bytes) per NEON `vrev64q_u16` + `vextq_u16::<4>` vector store.
+///
+/// # Safety
+/// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn reverse_copy_u16_le_neon(words_rev: &[u16], dst_bytes: *mut u8) {
+    let mut i = words_rev.len();
+    let mut out_off = 0usize;
+    let src_ptr = words_rev.as_ptr();
+    while i >= 16 {
+        i -= 16;
+        // SAFETY: `i + 16 <= words_rev.len()` and `out_off + 32 <= words_rev.len() * 2`.
+        unsafe {
+            let v_lo = vld1q_u16(src_ptr.add(i));
+            let v_hi = vld1q_u16(src_ptr.add(i + 8));
+            let r_hi = vrev64q_u16(v_hi);
+            let r_lo = vrev64q_u16(v_lo);
+            vst1q_u8(
+                dst_bytes.add(out_off),
+                vreinterpretq_u8_u16(vextq_u16::<4>(r_hi, r_hi)),
+            );
+            vst1q_u8(
+                dst_bytes.add(out_off + 16),
+                vreinterpretq_u8_u16(vextq_u16::<4>(r_lo, r_lo)),
+            );
+        }
+        out_off += 32;
+    }
+    if i >= 8 {
+        i -= 8;
+        // SAFETY: `i + 8 <= words_rev.len()` and `out_off + 16 <= words_rev.len() * 2`.
+        unsafe {
+            let v = vld1q_u16(src_ptr.add(i));
+            let r = vrev64q_u16(v);
+            vst1q_u8(
+                dst_bytes.add(out_off),
+                vreinterpretq_u8_u16(vextq_u16::<4>(r, r)),
+            );
+        }
+        out_off += 16;
+    }
+    while i > 0 {
+        i -= 1;
+        let bytes = words_rev[i].to_le_bytes();
+        // SAFETY: `out_off + 2 <= words_rev.len() * 2`.
+        unsafe {
+            *dst_bytes.add(out_off) = bytes[0];
+            *dst_bytes.add(out_off + 1) = bytes[1];
+        }
+        out_off += 2;
+    }
+}
+
+/// Counts `[w == 0, w == 1, w == 2, w == 3, w == 8]` where `w = (b ^ flip).count_ones()` across
+/// `bytes` in NEON registers with zero stack memory.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn count_pop01238_bytes_neon(bytes: &[u8], flip: u8) -> [usize; 5] {
+    let zero = vdupq_n_u8(0);
+    let ff = vdupq_n_u8(0xFF);
+    let (use_raw_invert, t0, t1, t2, t3, t8) = match flip {
+        0x00 => (true, zero, vdupq_n_u8(1), vdupq_n_u8(2), vdupq_n_u8(3), ff),
+        0xFF => (true, ff, vdupq_n_u8(7), vdupq_n_u8(6), vdupq_n_u8(5), zero),
+        _ => (false, zero, vdupq_n_u8(1), vdupq_n_u8(2), vdupq_n_u8(3), ff),
+    };
+    let vflip = vdupq_n_u8(flip);
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let mut pos = 0usize;
+    let mut totals = [0usize; 5];
+
+    // Drain u8 lane counters every `120 * 32 = 3,840` bytes (`240 <= 255` vectors per drain),
+    // combining each pair of `-1` (`0xFF`) equality masks via `vaddq_u8` before `vsubq_u8` to
+    // halve accumulator dependency chains.
+    while pos + 32 <= len {
+        let round_end = (len - pos).min(120 * 32) & !31;
+        let stop = pos + round_end;
+        let mut c0 = zero;
+        let mut c1 = zero;
+        let mut c2 = zero;
+        let mut c3 = zero;
+        let mut c8 = zero;
+        while pos < stop {
+            // SAFETY: `pos + 32 <= stop <= len`.
+            let (v0, v1) = unsafe { (vld1q_u8(ptr.add(pos)), vld1q_u8(ptr.add(pos + 16))) };
+            let (x0, x1) = if use_raw_invert {
+                (v0, v1)
+            } else {
+                (veorq_u8(v0, vflip), veorq_u8(v1, vflip))
+            };
+            let w0 = vcntq_u8(x0);
+            let w1 = vcntq_u8(x1);
+            c0 = vsubq_u8(c0, vaddq_u8(vceqq_u8(x0, t0), vceqq_u8(x1, t0)));
+            c1 = vsubq_u8(c1, vaddq_u8(vceqq_u8(w0, t1), vceqq_u8(w1, t1)));
+            c2 = vsubq_u8(c2, vaddq_u8(vceqq_u8(w0, t2), vceqq_u8(w1, t2)));
+            c3 = vsubq_u8(c3, vaddq_u8(vceqq_u8(w0, t3), vceqq_u8(w1, t3)));
+            c8 = vsubq_u8(c8, vaddq_u8(vceqq_u8(x0, t8), vceqq_u8(x1, t8)));
+            pos += 32;
+        }
+        totals[0] += vaddlvq_u16(vpaddlq_u8(c0)) as usize;
+        totals[1] += vaddlvq_u16(vpaddlq_u8(c1)) as usize;
+        totals[2] += vaddlvq_u16(vpaddlq_u8(c2)) as usize;
+        totals[3] += vaddlvq_u16(vpaddlq_u8(c3)) as usize;
+        totals[4] += vaddlvq_u16(vpaddlq_u8(c8)) as usize;
+    }
+
+    if pos + 16 <= len {
+        // SAFETY: `pos + 16 <= len`.
+        let v = unsafe { vld1q_u8(ptr.add(pos)) };
+        let x = if use_raw_invert {
+            v
+        } else {
+            veorq_u8(v, vflip)
+        };
+        let w = vcntq_u8(x);
+        totals[0] += vaddlvq_u16(vpaddlq_u8(vsubq_u8(zero, vceqq_u8(x, t0)))) as usize;
+        totals[1] += vaddlvq_u16(vpaddlq_u8(vsubq_u8(zero, vceqq_u8(w, t1)))) as usize;
+        totals[2] += vaddlvq_u16(vpaddlq_u8(vsubq_u8(zero, vceqq_u8(w, t2)))) as usize;
+        totals[3] += vaddlvq_u16(vpaddlq_u8(vsubq_u8(zero, vceqq_u8(w, t3)))) as usize;
+        totals[4] += vaddlvq_u16(vpaddlq_u8(vsubq_u8(zero, vceqq_u8(x, t8)))) as usize;
+        pos += 16;
+    }
+
+    for &b in &bytes[pos..] {
+        let w = (b ^ flip).count_ones();
+        match w {
+            0 => totals[0] += 1,
+            1 => totals[1] += 1,
+            2 => totals[2] += 1,
+            3 => totals[3] += 1,
+            8 => totals[4] += 1,
+            _ => {}
+        }
+    }
+    totals
 }

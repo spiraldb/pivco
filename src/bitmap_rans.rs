@@ -35,8 +35,10 @@ use crate::error::pivco_err;
 use crate::inspect::Trace;
 use crate::simd::RansEncSlot16;
 use crate::simd::RansEncTables;
+use crate::simd::count_pop01238_bytes;
 use crate::simd::decode_byte_rans;
 use crate::simd::encode_byte_rans_simd;
+use crate::simd::reverse_copy_u16_le;
 use crate::wire::BitmapMarker;
 
 /// Canonical 32-lane interleaved byte-rANS width (`1` CUDA warp).
@@ -87,25 +89,26 @@ struct StaticByteTable {
     dec: Box<[ByteDecodeSlot; BM_PROB_SCALE as usize]>,
     /// `dec` packed as `byte_sym | bias << 8 | freq << 19` for the SIMD decoder.
     dec_packed: Box<[u32; BM_PROB_SCALE as usize]>,
-    /// Encoder-only code length of each byte value in `1 / 2^COST_FRAC_BITS` bits
-    /// (`-log2(freq / BM_PROB_SCALE)`), used to pick the cheapest table for a bitmap.
-    cost: Box<[u32; 256]>,
     /// `enc` as separate arrays for the SIMD encoder's gathers.
     enc_soa: Box<RansEncTables>,
 }
 
 struct StaticByteCatalog {
     tables: [StaticByteTable; NUM_STATIC_TABLES],
-    /// Transposed `[byte_val][table_idx]` fixed-point bit costs so zero-count byte bins skip all
-    /// 16 tables at once and non-zero bins vectorize across all 16 tables in one cache line.
-    costs_by_sym: [[u32; NUM_STATIC_TABLES]; 256],
+    /// Average fixed-point bit cost (`COST_FRAC_BITS`) per byte popcount `w in 0..=8` for each of
+    /// the 16 static Bernoulli tables, used for zero-stack table selection.
+    pop_costs: [[u32; NUM_STATIC_TABLES]; 9],
+    /// Exact `cost_t(0x00)` per static table `t`, used for the `O(1)` commit-gate lower bound.
+    min_zero_cost: [u32; NUM_STATIC_TABLES],
+    /// Exact `min_{b != 0} ((cost_t(b) - cost_t(0x00)) / popcnt(b))` per static table `t`.
+    min_bit_slope: [u32; NUM_STATIC_TABLES],
 }
 
 /// How far below the table-cost prediction a byte-rANS payload can come out: renormalization
 /// rounds each lane's output to 16-bit words.
 const RANS_ESTIMATE_SLACK_BYTES: usize = 2 * BM_LANES;
 
-/// Fixed-point fraction bits of [`StaticByteTable::cost`].
+/// Fixed-point fraction bits of [`StaticByteCatalog::pop_costs`].
 const COST_FRAC_BITS: u32 = 16;
 
 static STATIC_CATALOG: AtomicPtr<StaticByteCatalog> = AtomicPtr::new(ptr::null_mut());
@@ -123,17 +126,46 @@ fn static_catalog() -> &'static StaticByteCatalog {
 
 #[cold]
 fn init_static_catalog() -> &'static StaticByteCatalog {
-    let tables: [StaticByteTable; NUM_STATIC_TABLES] =
-        core::array::from_fn(|table_idx| build_bernoulli_table((table_idx + 1) as u64));
-    let mut costs_by_sym = [[0u32; NUM_STATIC_TABLES]; 256];
-    for (table_idx, table) in tables.iter().enumerate() {
-        for (sym, &c) in table.cost.iter().enumerate() {
-            costs_by_sym[sym][table_idx] = c;
+    let mut costs_per_table = [[0u32; 256]; NUM_STATIC_TABLES];
+    let tables: [StaticByteTable; NUM_STATIC_TABLES] = core::array::from_fn(|table_idx| {
+        let (table, cost) = build_bernoulli_table((table_idx + 1) as u64);
+        costs_per_table[table_idx] = cost;
+        table
+    });
+    let mut pop_sums = [[0u64; NUM_STATIC_TABLES]; 9];
+    let mut pop_counts = [0u64; 9];
+    for sym in 0..256usize {
+        let w = (sym as u8).count_ones() as usize;
+        pop_counts[w] += 1;
+        for t in 0..NUM_STATIC_TABLES {
+            pop_sums[w][t] += u64::from(costs_per_table[t][sym]);
+        }
+    }
+    let mut pop_costs = [[0u32; NUM_STATIC_TABLES]; 9];
+    for w in 0..9 {
+        let cnt = pop_counts[w];
+        for t in 0..NUM_STATIC_TABLES {
+            pop_costs[w][t] = ((pop_sums[w][t] + cnt / 2) / cnt) as u32;
+        }
+    }
+    let mut min_zero_cost = [0u32; NUM_STATIC_TABLES];
+    let mut min_bit_slope = [u32::MAX; NUM_STATIC_TABLES];
+    for t in 0..NUM_STATIC_TABLES {
+        let c0 = costs_per_table[t][0];
+        min_zero_cost[t] = c0;
+        for sym in 1..256usize {
+            let ones = (sym as u8).count_ones();
+            let slope = costs_per_table[t][sym].saturating_sub(c0) / ones;
+            if slope < min_bit_slope[t] {
+                min_bit_slope[t] = slope;
+            }
         }
     }
     let new_ptr = Box::into_raw(Box::new(StaticByteCatalog {
         tables,
-        costs_by_sym,
+        pop_costs,
+        min_zero_cost,
+        min_bit_slope,
     }));
     match STATIC_CATALOG.compare_exchange(
         ptr::null_mut(),
@@ -222,7 +254,7 @@ pub(crate) fn compute_bernoulli_freqs(p_num: u64) -> [u16; 256] {
     freqs
 }
 
-fn build_bernoulli_table(p_num: u64) -> StaticByteTable {
+fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
     let freqs = compute_bernoulli_freqs(p_num);
 
     let mut enc: Box<[ByteEncodeInfo; 256]> = vec![ByteEncodeInfo::default(); 256]
@@ -269,7 +301,7 @@ fn build_bernoulli_table(p_num: u64) -> StaticByteTable {
             u32::from(slot.byte_sym) | (u32::from(slot.bias) << 8) | (u32::from(slot.freq) << 19);
     }
 
-    let mut cost = Box::new([0u32; 256]);
+    let mut cost = [0u32; 256];
     for (slot, &freq) in cost.iter_mut().zip(freqs.iter()) {
         let bits = f64::from(BM_PROB_BITS) - log2_f64(f64::from(freq));
         *slot = FloatCore::round(bits * f64::from(1u32 << COST_FRAC_BITS)) as u32;
@@ -304,13 +336,15 @@ fn build_bernoulli_table(p_num: u64) -> StaticByteTable {
             freq_cum: freq_u32 | (cum_u32 << 16),
         };
     }
-    StaticByteTable {
-        enc,
-        dec,
-        dec_packed,
+    (
+        StaticByteTable {
+            enc,
+            dec,
+            dec_packed,
+            enc_soa,
+        },
         cost,
-        enc_soa,
-    }
+    )
 }
 
 /// Shared sparse-mode eligibility predicate used by both encoder and cost estimator.
@@ -347,9 +381,14 @@ fn rans_passes_commit_gate(
     {
         return false;
     }
-    let lhs = 100u128 * (depth as u128 * len as u128 + total_after_marker as u128 * 8);
-    let rhs = (BM_RANS_SPEED_GATE_PCT as u128) * ((depth + 1) as u128) * (len as u128);
-    lhs <= rhs
+    // Algebraic form of `100 * (depth * len + total_after_marker * 8) <= 94 * (depth + 1) * len`:
+    // `800 * total_after_marker <= (94 - 6 * depth) * len`.
+    let Some(budget_pct) =
+        BM_RANS_SPEED_GATE_PCT.checked_sub((100 - BM_RANS_SPEED_GATE_PCT) * depth)
+    else {
+        return false;
+    };
+    (total_after_marker as u64) * 800 <= (budget_pct as u64) * (len as u64)
 }
 
 /// Estimates the bit cost of one internal wavelet-tree node (`len` values, `k_right` ones) under
@@ -402,39 +441,59 @@ pub(crate) fn estimate_node_bitmap_bits(
     raw_bits
 }
 
-/// Emits strictly increasing `u16` minority bit positions `< len` via word-wise `trailing_zeros`.
-fn write_sparse_indices(bm: &[u8], len: usize, xor_flip: bool, dst: &mut Vec<u8>) {
-    let nbytes = len.div_ceil(8);
-    let (u64_chunks, tail) = bm[..nbytes].as_chunks::<8>();
-    let mut base_bit = 0usize;
+/// Emits `n_minor` strictly increasing `u16` minority bit positions `< len` via word-wise
+/// `trailing_zeros` straight into pre-reserved `dst` capacity.
+fn write_sparse_indices(bm: &[u8], len: usize, n_minor: usize, xor_flip: bool, dst: &mut Vec<u8>) {
+    let start_len = dst.len();
+    let byte_len = n_minor * 2;
+    dst.reserve(byte_len);
+    // SAFETY: `dst` reserved `n_minor * 2` bytes; `bm` has `n_minor` minority bits in `0..len`.
+    unsafe {
+        let out_ptr = dst.as_mut_ptr().add(start_len).cast::<[u8; 2]>();
+        let mut written = 0usize;
+        let nbytes = len.div_ceil(8);
+        let (u64_chunks, tail) = bm[..nbytes].as_chunks::<8>();
+        let mut base_bit = 0usize;
 
-    for &chunk in u64_chunks {
-        let raw = u64::from_le_bytes(chunk);
-        let mut word = if xor_flip { !raw } else { raw };
-        let remaining = len - base_bit;
-        if remaining < 64 {
-            word &= (1u64 << remaining) - 1;
+        for &chunk in u64_chunks {
+            let raw = u64::from_le_bytes(chunk);
+            let mut word = if xor_flip { !raw } else { raw };
+            let remaining = len - base_bit;
+            if remaining < 64 {
+                word &= (1u64 << remaining) - 1;
+            }
+            while word != 0 {
+                let tz = word.trailing_zeros() as usize;
+                debug_assert!(written < n_minor);
+                out_ptr
+                    .add(written)
+                    .write(((base_bit + tz) as u16).to_le_bytes());
+                written += 1;
+                word &= word - 1;
+            }
+            base_bit += 64;
         }
-        while word != 0 {
-            let tz = word.trailing_zeros() as usize;
-            dst.extend_from_slice(&((base_bit + tz) as u16).to_le_bytes());
-            word &= word - 1;
-        }
-        base_bit += 64;
-    }
 
-    for &byte in tail {
-        let mut b = if xor_flip { !byte } else { byte };
-        let remaining = len - base_bit;
-        if remaining < 8 {
-            b &= (1u8 << remaining) - 1;
+        for &byte in tail {
+            let mut b = if xor_flip { !byte } else { byte };
+            let remaining = len - base_bit;
+            if remaining < 8 {
+                b &= (1u8 << remaining) - 1;
+            }
+            while b != 0 {
+                let tz = b.trailing_zeros() as usize;
+                debug_assert!(written < n_minor);
+                out_ptr
+                    .add(written)
+                    .write(((base_bit + tz) as u16).to_le_bytes());
+                written += 1;
+                b &= b - 1;
+            }
+            base_bit += 8;
         }
-        while b != 0 {
-            let tz = b.trailing_zeros() as usize;
-            dst.extend_from_slice(&((base_bit + tz) as u16).to_le_bytes());
-            b &= b - 1;
-        }
-        base_bit += 8;
+
+        debug_assert_eq!(written, n_minor);
+        dst.set_len(start_len + byte_len);
     }
 }
 
@@ -506,56 +565,86 @@ pub(crate) fn write_split_node_bitmap(
             body_out.push(0);
         }
         debug_assert!(body_out.len().is_multiple_of(2));
-        write_sparse_indices(bm, len, xor_flip, body_out);
+        write_sparse_indices(bm, len, n_minor, xor_flip, body_out);
         return Ok(());
     }
 
     // 2. 32-lane static Bernoulli byte-rANS: `coded_len: u16` in `node_headers`, and
     //    `(4 - (b & 3)) & 3` zero pad bytes + `states: [u32; 32]` + `words: [u16]` in `body`.
     if rans_mode_eligible(nbytes, len, n_minor) {
-        let (table_idx, cost_bits) = cheapest_static_table(&bm[..nbytes], len, xor_flip);
-        let est_coded = (BM_RANS_STATE_BYTES + (cost_bits as usize).div_ceil(8))
-            .saturating_sub(RANS_ESTIMATE_SLACK_BYTES);
-        if rans_passes_commit_gate(len, depth, est_coded, est_coded + 2, nbytes) {
-            let states =
-                encode_static_byte_rans_into(&bm[..nbytes], len, xor_flip, table_idx, rans_words);
-            let coded_len = BM_RANS_STATE_BYTES + rans_words.len() * 2;
-            let rans_pad = (4 - (body_pos & 3)) & 3;
-            let total_after_marker = 2 + rans_pad + coded_len;
-            if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
-                let marker = BitmapMarker::Rans {
-                    flip: xor_flip,
-                    table: table_idx as u8,
-                };
-                hdr_out.push(marker.to_byte());
-                if !both_leaves {
-                    hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
+        let rans_pad = (4 - (body_pos & 3)) & 3;
+        // `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2 >= BM_RANS_STATE_BYTES` (`128`),
+        // so reject in `O(1)` before touching the catalog or `bm` whenever even 0 emitted words
+        // cannot satisfy the commit gate at `(len, depth)`.
+        let state_gate = rans_passes_commit_gate(
+            len,
+            depth,
+            BM_RANS_STATE_BYTES,
+            2 + rans_pad + BM_RANS_STATE_BYTES,
+            nbytes,
+        );
+        let min_coded = if state_gate {
+            let min_bits = min_possible_rans_bits(nbytes, n_minor);
+            (BM_RANS_STATE_BYTES + (min_bits as usize).div_ceil(8))
+                .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
+                .max(BM_RANS_STATE_BYTES)
+        } else {
+            usize::MAX
+        };
+        if state_gate
+            && rans_passes_commit_gate(len, depth, min_coded, 2 + rans_pad + min_coded, nbytes)
+        {
+            let (table_idx, cost_bits) =
+                cheapest_static_table(&bm[..nbytes], len, n_minor, xor_flip);
+            let est_coded = (BM_RANS_STATE_BYTES + (cost_bits as usize).div_ceil(8))
+                .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
+                .max(BM_RANS_STATE_BYTES);
+            if rans_passes_commit_gate(len, depth, est_coded, 2 + rans_pad + est_coded, nbytes) {
+                let states = encode_static_byte_rans_into(
+                    &bm[..nbytes],
+                    len,
+                    xor_flip,
+                    table_idx,
+                    rans_words,
+                );
+                let coded_len = BM_RANS_STATE_BYTES + rans_words.len() * 2;
+                let total_after_marker = 2 + rans_pad + coded_len;
+                if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
+                    let marker = BitmapMarker::Rans {
+                        flip: xor_flip,
+                        table: table_idx as u8,
+                    };
+                    hdr_out.push(marker.to_byte());
+                    if !both_leaves {
+                        hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
+                    }
+                    hdr_out.extend_from_slice(&(coded_len as u16).to_le_bytes());
+                    if rans_pad > 0 {
+                        body_out.extend_from_slice(&[0u8; 3][..rans_pad]);
+                    }
+                    debug_assert!(body_out.len().is_multiple_of(4));
+                    let out_start = body_out.len();
+                    body_out.reserve(coded_len);
+                    // SAFETY: `body_out` reserved `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2`
+                    // bytes; all `coded_len` bytes are written before `set_len`.
+                    unsafe {
+                        let out_ptr = body_out.as_mut_ptr().add(out_start);
+                        #[cfg(target_endian = "little")]
+                        core::ptr::copy_nonoverlapping(
+                            states.as_ptr().cast::<u8>(),
+                            out_ptr,
+                            BM_RANS_STATE_BYTES,
+                        );
+                        #[cfg(not(target_endian = "little"))]
+                        for (idx, state) in states.iter().enumerate() {
+                            let le = state.to_le_bytes();
+                            core::ptr::copy_nonoverlapping(le.as_ptr(), out_ptr.add(idx * 4), 4);
+                        }
+                        reverse_copy_u16_le(rans_words, out_ptr.add(BM_RANS_STATE_BYTES));
+                        body_out.set_len(out_start + coded_len);
+                    }
+                    return Ok(());
                 }
-                hdr_out.extend_from_slice(&(coded_len as u16).to_le_bytes());
-                if rans_pad > 0 {
-                    body_out.extend_from_slice(&[0u8; 3][..rans_pad]);
-                }
-                debug_assert!(body_out.len().is_multiple_of(4));
-                let out_start = body_out.len();
-                body_out.resize(out_start + coded_len, 0);
-                let out_slice = &mut body_out[out_start..out_start + coded_len];
-                for (slot, state) in out_slice[..BM_RANS_STATE_BYTES]
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(states)
-                {
-                    *slot = state.to_le_bytes();
-                }
-                for (slot, &word) in out_slice[BM_RANS_STATE_BYTES..]
-                    .as_chunks_mut::<2>()
-                    .0
-                    .iter_mut()
-                    .zip(rans_words.iter().rev())
-                {
-                    *slot = word.to_le_bytes();
-                }
-                return Ok(());
             }
         }
     }
@@ -568,66 +657,89 @@ pub(crate) fn write_split_node_bitmap(
     Ok(())
 }
 
-/// Returns the static table that codes `bm[..ceil(len/8)]` (after `xor_flip` and tail masking)
-/// in the fewest bits, and that cost in bits.
+/// Sound `O(1)` lower bound on bit cost across all 16 static tables for any bitmap of `nbytes`
+/// bytes containing `n_minor` minority bits, rejecting hopeless nodes before touching `bm`.
+#[inline]
+fn min_possible_rans_bits(nbytes: usize, n_minor: usize) -> u64 {
+    let cat = static_catalog();
+    let nb = nbytes as u64;
+    let nm = n_minor as u64;
+    let mut best = u64::MAX;
+    for t in 0..NUM_STATIC_TABLES {
+        let lb = nb * u64::from(cat.min_zero_cost[t]) + nm * u64::from(cat.min_bit_slope[t]);
+        if lb < best {
+            best = lb;
+        }
+    }
+    best >> COST_FRAC_BITS
+}
+
+/// Selects the static table that minimizes coded bits for `bm[..ceil(len/8)]` (after `xor_flip`
+/// and tail masking) and returns `(table_idx, cost_bits)` with zero stack histogram allocation.
 ///
-/// The bit density alone picks a poor table when minority bits cluster within bytes, which is
-/// common on real data, so this sums each table's exact per-byte code lengths over the bitmap's
-/// byte histogram. Ties go to the lower index. Decoders read the table id from the marker, so the
-/// choice is encoder-only.
-fn cheapest_static_table(bm: &[u8], len: usize, xor_flip: bool) -> (usize, u64) {
+/// Since every static Bernoulli byte table assigns nearly identical code lengths to bytes sharing
+/// the same popcount `w in 0..=8`, counting exact popcount bins `{0, 1, 2, 3, 8}` in SIMD registers
+/// and bracketing any remaining `4..=7`-bit bytes using the already-known `n_minor` total matches
+/// the full 256-bin byte histogram on both Bernoulli and clustered bitmaps.
+fn cheapest_static_table(bm: &[u8], len: usize, n_minor: usize, xor_flip: bool) -> (usize, u64) {
     let nbytes = bm.len();
-    let flip = if xor_flip { 0xFFu8 } else { 0 };
-    let flip32 = if xor_flip { u32::MAX } else { 0 };
-    // Four u16 stripes (2 KiB in L1; `nbytes <= MAX_BM_BYTES = 4,096 < u16::MAX`) minimize
-    // stack zeroing overhead on short node bitmaps while avoiding store-to-load stalls.
-    let mut s0 = [0u16; 256];
-    let mut s1 = [0u16; 256];
-    let mut s2 = [0u16; 256];
-    let mut s3 = [0u16; 256];
-    let (quads, rest) = bm[..nbytes - 1].as_chunks::<4>();
-    for &chunk in quads {
-        let w = u32::from_le_bytes(chunk) ^ flip32;
-        s0[usize::from(w as u8)] += 1;
-        s1[usize::from((w >> 8) as u8)] += 1;
-        s2[usize::from((w >> 16) as u8)] += 1;
-        s3[usize::from((w >> 24) as u8)] += 1;
-    }
-    for &byte in rest {
-        s0[usize::from(byte ^ flip)] += 1;
-    }
+    let flip = if xor_flip { 0xFFu8 } else { 0x00u8 };
+    let mut c = count_pop01238_bytes(&bm[..nbytes - 1], flip);
     let tail_mask = if len.trailing_zeros() >= 3 {
         0xFFu8
     } else {
         (1u8 << (len & 7)) - 1
     };
-    s0[usize::from((bm[nbytes - 1] ^ flip) & tail_mask)] += 1;
+    let last_w = ((bm[nbytes - 1] ^ flip) & tail_mask).count_ones();
+    match last_w {
+        0 => c[0] += 1,
+        1 => c[1] += 1,
+        2 => c[2] += 1,
+        3 => c[3] += 1,
+        8 => c[4] += 1,
+        _ => {}
+    }
 
-    let costs_by_sym = &static_catalog().costs_by_sym;
-    // Max possible cost is `4,096 * (11 << 8) = 11,534,336 < u32::MAX`, so `[u32; 16]` fits in
-    // four 128-bit SIMD accumulators (`vmlaq_u32`) with zero overflow.
-    let mut table_costs = [0u32; NUM_STATIC_TABLES];
-    for sym in 0..256 {
-        let count =
-            u32::from(s0[sym]) + u32::from(s1[sym]) + u32::from(s2[sym]) + u32::from(s3[sym]);
-        if count == 0 {
+    let mut h = [0u64; 9];
+    h[0] = c[0] as u64;
+    h[1] = c[1] as u64;
+    h[2] = c[2] as u64;
+    h[3] = c[3] as u64;
+    h[8] = c[4] as u64;
+
+    let used_bytes = c[0] + c[1] + c[2] + c[3] + c[4];
+    let rem_bytes = nbytes.saturating_sub(used_bytes);
+    let used_ones = c[1] + 2 * c[2] + 3 * c[3] + 8 * c[4];
+    let rem_ones = n_minor.saturating_sub(used_ones);
+    if let Some(avg) = rem_ones.checked_div(rem_bytes) {
+        let lo = avg.clamp(4, 6);
+        let cnt_hi = rem_ones.saturating_sub(lo * rem_bytes).min(rem_bytes);
+        h[lo] = (rem_bytes - cnt_hi) as u64;
+        h[lo + 1] = cnt_hi as u64;
+    }
+
+    let pop_costs = &static_catalog().pop_costs;
+    let mut table_costs = [0u64; NUM_STATIC_TABLES];
+    for w in 0..9 {
+        let cnt = h[w];
+        if cnt == 0 {
             continue;
         }
-        let row = &costs_by_sym[sym];
+        let row = &pop_costs[w];
         for t in 0..NUM_STATIC_TABLES {
-            table_costs[t] = table_costs[t].wrapping_add(count.wrapping_mul(row[t]));
+            table_costs[t] += cnt * u64::from(row[t]);
         }
     }
 
     let mut best_idx = 0usize;
-    let mut best_cost = u32::MAX;
-    for (table_idx, &cost) in table_costs.iter().enumerate() {
+    let mut best_cost = u64::MAX;
+    for (t, &cost) in table_costs.iter().enumerate() {
         if cost < best_cost {
             best_cost = cost;
-            best_idx = table_idx;
+            best_idx = t;
         }
     }
-    (best_idx, u64::from(best_cost >> COST_FRAC_BITS))
+    (best_idx, best_cost >> COST_FRAC_BITS)
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -895,13 +1007,18 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
     let table = &static_tables()[table_idx];
     let dec = &table.dec;
     let mut states = [0u32; BM_LANES];
+    let mut bad_init = false;
     for (lane_state, chunk) in states
         .iter_mut()
         .zip(payload[..BM_RANS_STATE_BYTES].as_chunks::<4>().0.iter())
     {
         let s = u32::from_le_bytes(*chunk);
-        pivco_ensure!(s >= BM_RANS_L, "Invalid PIVCO byte-rANS initial state {s}");
+        bad_init |= s < BM_RANS_L;
         *lane_state = s;
+    }
+    if bad_init {
+        let bad = states.iter().copied().find(|&s| s < BM_RANS_L).unwrap_or(0);
+        return Err(pivco_err!("Invalid PIVCO byte-rANS initial state {bad}"));
     }
     let words = payload[BM_RANS_STATE_BYTES..].as_chunks::<2>().0;
     let mut word_pos = 0usize;
@@ -1007,10 +1124,11 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
         words.len(),
         "Trailing words in PIVCO byte-rANS stream"
     );
-    pivco_ensure!(
-        states.iter().all(|&s| s == BM_RANS_L),
-        "Corrupt PIVCO byte-rANS terminal lane state"
-    );
+    let mut bad_term = 0u32;
+    for &s in &states {
+        bad_term |= s ^ BM_RANS_L;
+    }
+    pivco_ensure!(bad_term == 0, "Corrupt PIVCO byte-rANS terminal lane state");
 
     // SAFETY: Every element in `0..nbytes` was written above across `0..n_stripes`.
     let init = unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), nbytes) };

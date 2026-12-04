@@ -1930,6 +1930,90 @@ pub(crate) fn decode_byte_rans(
     None
 }
 
+/// Reverses `words_rev` (`u16` words) and writes them in little-endian byte order to `dst_bytes`.
+///
+/// # Safety
+/// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
+#[inline]
+pub(crate) unsafe fn reverse_copy_u16_le(words_rev: &[u16], dst_bytes: *mut u8) {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON on little-endian `aarch64`; caller upholds `dst_bytes`.
+            unsafe { neon::reverse_copy_u16_le_neon(words_rev, dst_bytes) };
+            return;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if words_rev.len() >= 32 && feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set; caller upholds `dst_bytes`.
+            unsafe { x86_512::reverse_copy_u16_le_avx512(words_rev, dst_bytes) };
+            return;
+        }
+        if words_rev.len() >= 16 && feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`; caller upholds `dst_bytes`.
+            unsafe { x86::reverse_copy_u16_le_avx2(words_rev, dst_bytes) };
+            return;
+        }
+    }
+    for (idx, &word) in words_rev.iter().rev().enumerate() {
+        let le = word.to_le_bytes();
+        // SAFETY: `idx * 2 + 2 <= words_rev.len() * 2`.
+        unsafe {
+            *dst_bytes.add(idx * 2) = le[0];
+            *dst_bytes.add(idx * 2 + 1) = le[1];
+        }
+    }
+}
+
+/// Counts `[w == 0, w == 1, w == 2, w == 3, w == 8]` where `w = (b ^ flip).count_ones()` across
+/// `bytes` with SIMD when available, using zero stack memory.
+#[inline]
+pub(crate) fn count_pop01238_bytes(bytes: &[u8], flip: u8) -> [usize; 5] {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && bytes.len() >= 16 {
+            // SAFETY: `cfg` guarantees NEON.
+            return unsafe { neon::count_pop01238_bytes_neon(bytes, flip) };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512_hist {
+            // SAFETY: Runtime CPUID verified `avx512f+bw+bitalg+bmi2+popcnt`.
+            return unsafe { x86_512::count_pop01238_bytes_avx512(bytes, flip) };
+        }
+        if bytes.len() >= 32 && feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`.
+            return unsafe { x86::count_pop01238_bytes_avx2(bytes, flip) };
+        }
+    }
+    count_pop01238_bytes_scalar(bytes, flip)
+}
+
+#[inline]
+pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] {
+    let mut totals = [0usize; 5];
+    for &b in bytes {
+        match POPCNT8[usize::from(b ^ flip)] {
+            0 => totals[0] += 1,
+            1 => totals[1] += 1,
+            2 => totals[2] += 1,
+            3 => totals[3] += 1,
+            8 => totals[4] += 1,
+            _ => {}
+        }
+    }
+    totals
+}
+
 #[cfg(test)]
 pub(crate) mod test_only {
     use alloc::vec::Vec;
