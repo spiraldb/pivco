@@ -264,9 +264,9 @@ pub struct DecodeWorkspace {
 }
 
 impl DecodeWorkspace {
-    /// Creates an empty workspace that allocates its buffers lazily on first use.
+    /// Creates an empty workspace that allocates nothing until a decode grows it.
     #[must_use]
-    pub(crate) const fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self {
             root_syms: Vec::new(),
             scratch: Vec::new(),
@@ -287,8 +287,10 @@ impl DecodeWorkspace {
             scratch: vec![0u8; sym_cap],
             bm_stack: vec![MaybeUninit::uninit(); bitmap_arena_bytes(tree, bm_stride)],
             bm_stride,
-            plan_ops: Vec::new(),
-            plan_stack: Vec::new(),
+            // A node plans at most a merge and two leaf fills and defers at most two frames, so
+            // decoding a block under `tree` never grows these.
+            plan_ops: Vec::with_capacity(3 * tree.nodes.len() + 1),
+            plan_stack: Vec::with_capacity(2 * tree.nodes.len() + 1),
         }
     }
 

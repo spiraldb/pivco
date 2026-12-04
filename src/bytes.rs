@@ -44,7 +44,7 @@ use crate::joint::JointEffort;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::map_bytes_lut;
-use crate::simd::pack_64_bytes01;
+use crate::simd::pack_bytes01_words;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
@@ -642,7 +642,7 @@ pub enum BytePredicate {
 
 /// Writes LSB-first packed bits into a possibly uninitialized byte buffer, one `u64` word at a
 /// time.
-struct PackedBits<'a> {
+pub(crate) struct PackedBits<'a> {
     out: &'a mut [MaybeUninit<u8>],
     written: usize,
     acc: u64,
@@ -657,7 +657,7 @@ fn write_word(dst: &mut [MaybeUninit<u8>], word: u64) {
 }
 
 impl<'a> PackedBits<'a> {
-    const fn new(out: &'a mut [MaybeUninit<u8>]) -> Self {
+    pub(crate) const fn new(out: &'a mut [MaybeUninit<u8>]) -> Self {
         Self {
             out,
             written: 0,
@@ -690,17 +690,19 @@ impl<'a> PackedBits<'a> {
     }
 
     /// Appends one bit per byte of `bytes01` (each `0` or `1`), xor-ed with `negate`.
-    fn push_bytes01(&mut self, bytes01: &[u8], negate: bool) {
+    #[inline]
+    pub(crate) fn push_bytes01(&mut self, bytes01: &[u8], negate: bool) {
         let mut i = 0usize;
         while self.acc_bits != 0 && i < bytes01.len() {
             self.push_bit((bytes01[i] != 0) ^ negate);
             i += 1;
         }
         let xor = if negate { !0u64 } else { 0 };
-        let rest = &bytes01[i..];
-        let words = rest.len() / 64;
-        self.push_words(words, |w| pack_64_bytes01(&rest[w * 64..w * 64 + 64]) ^ xor);
-        for &b in &rest[words * 64..] {
+        let (chunks, tail) = bytes01[i..].as_chunks::<64>();
+        let dst = &mut self.out[self.written..self.written + chunks.len() * 8];
+        pack_bytes01_words(chunks, xor, dst.as_chunks_mut::<8>().0);
+        self.written += chunks.len() * 8;
+        for &b in tail {
             self.push_bit((b != 0) ^ negate);
         }
     }
@@ -720,7 +722,7 @@ impl<'a> PackedBits<'a> {
 
     /// Flushes the partial word, leaving bits past the last pushed one cleared, and checks that
     /// every byte of the buffer was written.
-    fn finish(self) -> Result<()> {
+    pub(crate) fn finish(self) -> Result<()> {
         let trailing = (self.acc_bits as usize).div_ceil(8);
         let bytes = self.acc.to_le_bytes();
         for (d, &b) in self.out[self.written..self.written + trailing]

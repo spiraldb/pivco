@@ -1492,6 +1492,23 @@ pub(crate) fn pack_64_bytes01(bytes01: &[u8]) -> u64 {
     pack_64_bytes01_scalar(chunk64)
 }
 
+/// Packs each 64-byte chunk of `0/1` bytes as [`pack_64_bytes01`] does, xor-ed with `xor`, into
+/// the matching little-endian word of `dst`, checking CPU features once for the whole run.
+#[inline]
+pub(crate) fn pack_bytes01_words(chunks: &[[u8; 64]], xor: u64, dst: &mut [[MaybeUninit<u8>; 8]]) {
+    #[cfg(target_arch = "x86_64")]
+    if x86::features().avx2 {
+        // SAFETY: Runtime CPUID verified `avx2`.
+        unsafe { x86::pack_bytes01_words_avx2(chunks, xor, dst) };
+        return;
+    }
+    for (d, c) in dst.iter_mut().zip(chunks) {
+        *d = (pack_64_bytes01(c) ^ xor)
+            .to_le_bytes()
+            .map(MaybeUninit::new);
+    }
+}
+
 /// Portable scalar SWAR implementation of [`pack_64_bytes01`].
 #[inline]
 fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
