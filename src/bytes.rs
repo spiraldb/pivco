@@ -45,11 +45,13 @@ use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::map_bytes_lut;
 use crate::simd::pack_bytes01_words;
+use crate::simd::try_encode_flat_root;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 use crate::tree::PivcoTreeMode;
+use crate::tree::apply_joint_code_lens;
 use crate::tree::histogram;
 use crate::tree::huffman_code_lens;
 use crate::wire::ContainerHeader;
@@ -438,6 +440,29 @@ impl ByteEncoder {
                 out.resize(start + n + pad, 0);
                 let _ = map_bytes_lut(symbols, &tree.sym_to_rank, &mut out[start..start + n]);
                 return Ok(());
+            }
+            PivcoNode::Flat {
+                depth: d @ 2..=7,
+                base_rank: 0,
+            } => {
+                let start = out.len();
+                if let Some(missing) =
+                    try_encode_flat_root(d, symbols, &tree.sym_to_rank, tree.has_all_256, out)
+                {
+                    if missing {
+                        out.truncate(start);
+                        let sym = symbols
+                            .iter()
+                            .copied()
+                            .find(|&b| tree.sym_to_rank[usize::from(b)] == 0xFF)
+                            .unwrap_or_default();
+                        return Err(pivco_err!("Byte {sym:#04x} is not present in PivcoTree"));
+                    }
+                    let nbytes = out.len() - start;
+                    let pad = (4 - (nbytes & 3)) & 3;
+                    out.resize(out.len() + pad, 0);
+                    return Ok(());
+                }
             }
             PivcoNode::SingleLeaf { sym } => {
                 if let Some(bad) = symbols.iter().copied().find(|&b| b != sym) {
@@ -1726,7 +1751,39 @@ fn plan_trees(
     } else {
         (None, histogram(input))
     };
-    let mut trees = vec![build(&total)?];
+    let effective_effort = if opts.allow_flat && opts.tree_mode == PivcoTreeMode::Huffman {
+        opts.joint_effort
+    } else {
+        JointEffort::Plain
+    };
+    let (first_tree, baseline_lens) = if effective_effort == JointEffort::Plain {
+        let t0 = build(&total)?;
+        let l0 = t0.code_lens();
+        (t0, l0)
+    } else {
+        let base = huffman_code_lens(
+            &total,
+            max_depth,
+            JointEffort::Plain,
+            opts.pha_enabled,
+            block_size,
+        );
+        let joint = apply_joint_code_lens(
+            &total,
+            &base,
+            max_depth,
+            effective_effort,
+            opts.pha_enabled,
+            block_size,
+        );
+        let t0 = match PivcoTree::from_code_lens(&joint, opts.allow_flat) {
+            Ok(tree) => tree,
+            Err(_) => build(&total)?,
+        };
+        debug_assert_eq!(t0.to_bytes(), build(&total)?.to_bytes());
+        (t0, base)
+    };
+    let mut trees = vec![first_tree];
     let first_tree_bits = 8 * trees[0].serialized_len() as u64;
     if max_seg_bits <= first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS {
         return Ok(TreePlan {
@@ -1738,7 +1795,7 @@ fn plan_trees(
     // A segment's own tree is assumed to miss its entropy by as much per byte as the first tree
     // misses the whole input's, and to take as many bytes to store: building one only pays when
     // the tree in force misses by more than that.
-    let first_excess = coded_bits(&total, &lens[0]).saturating_sub(entropy_bits(&total));
+    let first_excess = coded_bits(&total, &baseline_lens).saturating_sub(entropy_bits(&total));
     let num_segs = input.len().div_ceil(seg_len);
     let mut seg_tree = Vec::with_capacity(num_segs);
     let mut current = 0usize;
@@ -1758,47 +1815,75 @@ fn plan_trees(
             best = 0;
             best_bits = first_bits;
         }
+        let ref_bits = if best == 0 && effective_effort != JointEffort::Plain {
+            coded_bits(counts, &baseline_lens).min(best_bits)
+        } else {
+            best_bits
+        };
         let seg_len = counts.iter().sum::<u64>();
         let own_excess = first_excess.saturating_mul(seg_len) / input.len() as u64;
         if u16::try_from(trees.len()).is_ok()
-            && best_bits.saturating_sub(entropy_bits(counts))
+            && ref_bits.saturating_sub(entropy_bits(counts))
                 > own_excess + first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS
         {
-            // Price the segment's own code lengths before building its tree, assuming the
-            // tree takes as many bytes as the first one.
-            let own_lens = match opts.tree_mode {
-                PivcoTreeMode::Huffman => huffman_code_lens(
-                    counts,
-                    max_depth,
-                    if opts.allow_flat {
-                        opts.joint_effort
-                    } else {
-                        JointEffort::Plain
-                    },
-                    opts.pha_enabled,
-                    block_size,
-                ),
-                PivcoTreeMode::OrderPreserving => build(counts)?.code_lens(),
-            };
-            let own_bits = coded_bits(counts, &own_lens);
-            if own_bits.saturating_add(first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS) < best_bits {
-                let own = match opts.tree_mode {
-                    // The same tree `build` gives, without working out the lengths again.
-                    PivcoTreeMode::Huffman => {
-                        match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
-                            Ok(tree) => tree,
-                            Err(_) => build(counts)?,
+            // Price plain Huffman lengths before running joint optimization, and keep an
+            // `OrderPreserving` candidate rather than solving its DP twice.
+            match opts.tree_mode {
+                PivcoTreeMode::Huffman => {
+                    let plain_lens = huffman_code_lens(
+                        counts,
+                        max_depth,
+                        JointEffort::Plain,
+                        opts.pha_enabled,
+                        block_size,
+                    );
+                    let plain_bits = coded_bits(counts, &plain_lens);
+                    if plain_bits.saturating_add(first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS)
+                        < ref_bits
+                    {
+                        let own_lens = if effective_effort == JointEffort::Plain {
+                            plain_lens
+                        } else {
+                            apply_joint_code_lens(
+                                counts,
+                                &plain_lens,
+                                max_depth,
+                                effective_effort,
+                                opts.pha_enabled,
+                                block_size,
+                            )
+                        };
+                        let own_bits = coded_bits(counts, &own_lens);
+                        if own_bits.saturating_add(first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS)
+                            < best_bits
+                        {
+                            let own = match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
+                                Ok(tree) => tree,
+                                Err(_) => build(counts)?,
+                            };
+                            debug_assert_eq!(own.to_bytes(), build(counts)?.to_bytes());
+                            let total_own = own_bits.saturating_add(
+                                8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS,
+                            );
+                            if total_own < best_bits {
+                                trees.push(own);
+                                lens.push(own_lens);
+                                best = trees.len() - 1;
+                            }
                         }
                     }
-                    PivcoTreeMode::OrderPreserving => build(counts)?,
-                };
-                debug_assert_eq!(own.to_bytes(), build(counts)?.to_bytes());
-                let own_bits = own_bits
-                    .saturating_add(8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS);
-                if own_bits < best_bits {
-                    trees.push(own);
-                    lens.push(own_lens);
-                    best = trees.len() - 1;
+                }
+                PivcoTreeMode::OrderPreserving => {
+                    let own = build(counts)?;
+                    let own_lens = own.code_lens();
+                    let total_own = coded_bits(counts, &own_lens).saturating_add(
+                        8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS,
+                    );
+                    if total_own < best_bits {
+                        trees.push(own);
+                        lens.push(own_lens);
+                        best = trees.len() - 1;
+                    }
                 }
             }
         }

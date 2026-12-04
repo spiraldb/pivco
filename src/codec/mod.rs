@@ -263,6 +263,12 @@ pub struct DecodeWorkspace {
     pub(super) plan_stack: Vec<plan::Frame>,
 }
 
+/// Odd 64-byte-multiple base offsets (`pivco_huffman_common.h:139-150`) so `base + 16,384` sits
+/// mid-page on 16 KiB-page hosts (avoiding ~25-cycle page-split SIMD tail over-reads on Apple
+/// Silicon) and `root_syms`, `scratch`, and `caller_out` never 4K/16K-alias in L1D.
+pub(super) const ROOT_SYM_OFFSET: usize = 64 * 19;
+pub(super) const SCRATCH_SYM_OFFSET: usize = 64 * 39;
+
 impl DecodeWorkspace {
     /// Creates an empty workspace that allocates nothing until a decode grows it.
     #[must_use]
@@ -283,8 +289,8 @@ impl DecodeWorkspace {
         let sym_cap = block_values + MERGE_OVERREAD;
         let bm_stride = block_values.div_ceil(8);
         Self {
-            root_syms: vec![0u8; sym_cap],
-            scratch: vec![0u8; sym_cap],
+            root_syms: vec![0u8; ROOT_SYM_OFFSET + sym_cap],
+            scratch: vec![0u8; SCRATCH_SYM_OFFSET + sym_cap],
             bm_stack: vec![MaybeUninit::uninit(); bitmap_arena_bytes(tree, bm_stride)],
             bm_stride,
             // A node plans at most a merge and two leaf fills and defers at most two frames, so
@@ -306,11 +312,11 @@ impl DecodeWorkspace {
     #[inline]
     pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
         let sym_cap = block_len + MERGE_OVERREAD;
-        if into_root && self.root_syms.len() < sym_cap {
-            self.root_syms.resize(sym_cap, 0);
+        if into_root && self.root_syms.len() < ROOT_SYM_OFFSET + sym_cap {
+            self.root_syms.resize(ROOT_SYM_OFFSET + sym_cap, 0);
         }
-        if tree.max_internal_depth > 0 && self.scratch.len() < sym_cap {
-            self.scratch.resize(sym_cap, 0);
+        if tree.max_internal_depth > 0 && self.scratch.len() < SCRATCH_SYM_OFFSET + sym_cap {
+            self.scratch.resize(SCRATCH_SYM_OFFSET + sym_cap, 0);
         }
         let needed_stride = block_len.div_ceil(8);
         if self.bm_stride < needed_stride {

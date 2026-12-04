@@ -33,6 +33,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::inspect::Trace;
+use crate::simd::RansEncSlot16;
 use crate::simd::RansEncTables;
 use crate::simd::decode_byte_rans;
 use crate::simd::encode_byte_rans_simd;
@@ -279,24 +280,29 @@ fn build_bernoulli_table(p_num: u64) -> StaticByteTable {
         freq: [0; 256],
         cumfreq: [0; 256],
         recip: [0; 256],
-        recip32: [0; 256],
-        neg_rshift: [0; 256],
+        slots16: [RansEncSlot16::default(); 256],
     });
     for (i, info) in enc.iter().enumerate() {
         let freq_u32 = u32::from(info.freq);
-        let (recip32, neg_rshift) = if freq_u32.is_power_of_two() {
-            (1u32, -i64::from(freq_u32.trailing_zeros()))
+        let cum_u32 = u32::from(info.cumfreq);
+        let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
+            let l = freq_u32.trailing_zeros() as i32;
+            (1u32 << 31, -(31 + l))
         } else {
-            let shift = 32 + freq_u32.ilog2();
-            let r32 = (((1u64 << shift) / u64::from(freq_u32)) + 1) as u32;
-            (r32, -i64::from(shift))
+            let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
+            let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
+            (m as u32, -(31 + l))
         };
         enc_soa.x_max[i] = info.x_max;
         enc_soa.freq[i] = freq_u32;
-        enc_soa.cumfreq[i] = u32::from(info.cumfreq);
+        enc_soa.cumfreq[i] = cum_u32;
         enc_soa.recip[i] = info.recip;
-        enc_soa.recip32[i] = recip32;
-        enc_soa.neg_rshift[i] = neg_rshift;
+        enc_soa.slots16[i] = RansEncSlot16 {
+            x_max: info.x_max,
+            mul32,
+            neg_sh,
+            freq_cum: freq_u32 | (cum_u32 << 16),
+        };
     }
     StaticByteTable {
         enc,
@@ -598,29 +604,30 @@ fn cheapest_static_table(bm: &[u8], len: usize, xor_flip: bool) -> (usize, u64) 
     s0[usize::from((bm[nbytes - 1] ^ flip) & tail_mask)] += 1;
 
     let costs_by_sym = &static_catalog().costs_by_sym;
-    let mut table_costs = [0u64; NUM_STATIC_TABLES];
+    // Max possible cost is `4,096 * (11 << 8) = 11,534,336 < u32::MAX`, so `[u32; 16]` fits in
+    // four 128-bit SIMD accumulators (`vmlaq_u32`) with zero overflow.
+    let mut table_costs = [0u32; NUM_STATIC_TABLES];
     for sym in 0..256 {
         let count =
             u32::from(s0[sym]) + u32::from(s1[sym]) + u32::from(s2[sym]) + u32::from(s3[sym]);
         if count == 0 {
             continue;
         }
-        let count64 = u64::from(count);
         let row = &costs_by_sym[sym];
         for t in 0..NUM_STATIC_TABLES {
-            table_costs[t] += count64 * u64::from(row[t]);
+            table_costs[t] = table_costs[t].wrapping_add(count.wrapping_mul(row[t]));
         }
     }
 
     let mut best_idx = 0usize;
-    let mut best_cost = u64::MAX;
+    let mut best_cost = u32::MAX;
     for (table_idx, &cost) in table_costs.iter().enumerate() {
         if cost < best_cost {
             best_cost = cost;
             best_idx = table_idx;
         }
     }
-    (best_idx, best_cost >> COST_FRAC_BITS)
+    (best_idx, u64::from(best_cost >> COST_FRAC_BITS))
 }
 
 #[expect(clippy::too_many_arguments)]

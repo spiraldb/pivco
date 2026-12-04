@@ -336,7 +336,14 @@ fn solve_slot_dp(
     let mut border = [0usize; JL_MAX_FLAT];
     let nb = dp_take_order(lam, kap, bcap, &mut border)?;
 
-    let w = (sigma >> 1) + 2;
+    // Align row stride `w` to the register-resident SIMD sweep widths (`20` for `sigma <= 32`,
+    // `36` for `sigma <= 64`) so `dp_sweep_row_simd` loads/stores full SIMD groups directly in
+    // place without bounce buffers.
+    let w = if sigma <= 32 {
+        20
+    } else {
+        ((sigma >> 1) + 2).max(36)
+    };
     let dpt_stride = w.max(MIN_SIMD_DPT_STRIDE);
     let plane = (sigma + 1) * w;
     let dpt_len = 2 * (bcap + 1) * dpt_stride;
@@ -455,21 +462,29 @@ fn solve_slot_dp_inner(
             let p = t & 1;
             let row_off = t * w;
             let prow_off = arch_l_off + row_off;
-            // SAFETY: Every `cost[row_off..=row_off + jcap]` was initialized either by the level-1
-            // priming loop above (`l == 1`) or by level `l - 1`'s doubling transition (`l >= 2`).
-            let row = unsafe {
-                core::slice::from_raw_parts_mut(
-                    cost[row_off..=row_off + jcap].as_mut_ptr().cast::<f32>(),
-                    jcap + 1,
-                )
+            let simd_len = if jcap < 20 {
+                20
+            } else if jcap < 36 {
+                36
+            } else {
+                jcap + 1
             };
-            let prow = &mut arch[prow_off..=prow_off + jcap];
             let dpt_p_off = p * (bcap + 1) * dpt_stride;
             let dpt_p_end = dpt_p_off + (bcap + 1) * dpt_stride;
 
+            // SAFETY: Every `cost[row_off..row_off + simd_len]` was initialized either by the
+            // level-1 priming loop (`l == 1`) or by level `l - 1`'s doubling transition (`l >= 2`),
+            // with `+inf` beyond `jcap`.
+            let simd_row = unsafe {
+                core::slice::from_raw_parts_mut(
+                    cost[row_off..row_off + simd_len].as_mut_ptr().cast::<f32>(),
+                    simd_len,
+                )
+            };
+            let simd_picks = &mut arch[prow_off..prow_off + simd_len];
             if crate::simd::dp_sweep_row_simd(
-                row,
-                prow,
+                simd_row,
+                simd_picks,
                 jcap,
                 border,
                 bmax,
@@ -482,6 +497,9 @@ fn solve_slot_dp_inner(
             ) {
                 continue;
             }
+
+            let row = &mut simd_row[..=jcap];
+            let prow = &mut simd_picks[..=jcap];
 
             prow.fill(MaybeUninit::new(0));
             // SAFETY: `prow[..=jcap]` was just initialized to `0`.
@@ -533,15 +551,22 @@ fn solve_slot_dp_inner(
             };
             let pp = tp & 1;
             let nrow_off = tp * w;
+            let row_end = if jcap2 < 20 {
+                20
+            } else if jcap2 < 36 {
+                36
+            } else {
+                jcap2 + 1
+            };
             let t0 = usize::midpoint(tp, pp);
             if thi[l] < t0 {
-                cost[nrow_off..=nrow_off + jcap2].fill(MaybeUninit::new(f32::INFINITY));
+                cost[nrow_off..nrow_off + row_end].fill(MaybeUninit::new(f32::INFINITY));
                 continue;
             }
             let jlo = tlo[l].saturating_sub(t0);
             let jhi2 = (thi[l] - t0).min(jcap2);
-            if jhi2 < jcap2 {
-                cost[nrow_off + jhi2 + 1..=nrow_off + jcap2].fill(MaybeUninit::new(f32::INFINITY));
+            if jhi2 + 1 < row_end {
+                cost[nrow_off + jhi2 + 1..nrow_off + row_end].fill(MaybeUninit::new(f32::INFINITY));
             }
             if jlo > 0 {
                 cost[nrow_off..nrow_off + jlo].fill(MaybeUninit::new(f32::INFINITY));

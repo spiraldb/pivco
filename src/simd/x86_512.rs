@@ -434,7 +434,7 @@ pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 2
 ///
 /// `out` holds at least `(ranks.len() * 7).div_ceil(8)` bytes.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
-pub(super) unsafe fn pack_flat_d7_avx512(ranks: &[u8], base_rank: u8, out: &mut [u8]) -> usize {
+pub(super) unsafe fn pack_flat_d7_avx512(ranks: &[u8], base_rank: u8, out_ptr: *mut u8) -> usize {
     let base = _mm512_set1_epi8(base_rank as i8);
     let low7 = _mm512_set1_epi16(0x7F);
     let low14 = _mm512_set1_epi32(0x3FFF);
@@ -460,11 +460,7 @@ pub(super) unsafe fn pack_flat_d7_avx512(ranks: &[u8], base_rank: u8, out: &mut 
                 _mm512_slli_epi64::<28>(_mm512_srli_epi64::<32>(t)),
             );
             let packed = _mm512_permutexvar_epi8(gather, t);
-            _mm512_mask_storeu_epi8(
-                out.as_mut_ptr().add(i / 8 * 7).cast(),
-                (1u64 << 56) - 1,
-                packed,
-            );
+            _mm512_mask_storeu_epi8(out_ptr.add(i / 8 * 7).cast(), (1u64 << 56) - 1, packed);
         }
         i += 64;
     }

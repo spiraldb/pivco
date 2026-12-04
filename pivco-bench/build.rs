@@ -11,6 +11,11 @@ fn main() {
     println!("cargo::rerun-if-env-changed=PIVCO_BENCH_DATA");
     println!("cargo::rerun-if-env-changed=PIVCO_BENCH_REQUIRE_C");
 
+    println!("cargo::rerun-if-env-changed=PIVCO_BENCH_CI");
+    if env::var_os("PIVCO_BENCH_CI").is_some() {
+        return;
+    }
+
     let data = env::var_os("PIVCO_BENCH_DATA").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.bench-data"),
         PathBuf::from,

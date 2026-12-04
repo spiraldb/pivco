@@ -8,9 +8,9 @@
 
 #![expect(clippy::cast_possible_truncation)]
 
-use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Reverse;
+use core::mem::MaybeUninit;
 
 use crate::bytes::DEFAULT_BYTE_BLOCK_SIZE;
 use crate::error::Result;
@@ -42,9 +42,12 @@ pub fn histogram(bytes: &[u8]) -> [u64; MAX_SYMBOLS] {
 
 /// Adds byte frequency counts of `bytes` into `counts` (matching `pivco_histogram`).
 ///
-/// Uses 8 independent `u32` stripes in L1 (`8 KiB`) with 64-bit word loads to space same-bin
-/// store-to-load dependencies 8 instructions apart on heavily skewed inputs (`proba80`).
+/// Uses 8 cache-line-skewed `u32` stripes (`272` `u32`s = `1,088` bytes per stripe, `8.5 KiB` in
+/// L1D) fed by two independent `u64` cursors so skewed inputs (`proba80`) never hit `4,096`-byte
+/// `addr[11:0]` store-to-load forwarding aliasing or L1D cache-set thrashing.
 pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+    const HIST_STRIDE: usize = MAX_SYMBOLS + 16;
+
     if crate::simd::accumulate_histogram_simd(bytes, counts) {
         return;
     }
@@ -57,39 +60,54 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
 
     // Chunk by `2^30` bytes so no `u32` bin can ever overflow before folding into `u64`.
     for sub in bytes.chunks(1usize << 30) {
-        let mut c0 = [0u32; MAX_SYMBOLS];
-        let mut c1 = [0u32; MAX_SYMBOLS];
-        let mut c2 = [0u32; MAX_SYMBOLS];
-        let mut c3 = [0u32; MAX_SYMBOLS];
-        let mut c4 = [0u32; MAX_SYMBOLS];
-        let mut c5 = [0u32; MAX_SYMBOLS];
-        let mut c6 = [0u32; MAX_SYMBOLS];
-        let mut c7 = [0u32; MAX_SYMBOLS];
-
+        let mut s = [[0u32; HIST_STRIDE]; 8];
         let (words, tail) = sub.as_chunks::<8>();
-        for chunk in words {
-            let w = u64::from_le_bytes(*chunk);
-            c0[(w & 0xFF) as usize] += 1;
-            c1[((w >> 8) & 0xFF) as usize] += 1;
-            c2[((w >> 16) & 0xFF) as usize] += 1;
-            c3[((w >> 24) & 0xFF) as usize] += 1;
-            c4[((w >> 32) & 0xFF) as usize] += 1;
-            c5[((w >> 40) & 0xFF) as usize] += 1;
-            c6[((w >> 48) & 0xFF) as usize] += 1;
-            c7[(w >> 56) as usize] += 1;
+        let half = words.len() / 2;
+        let (lo_words, hi_words) = words.split_at(half);
+
+        for (&c_lo, &c_hi) in lo_words.iter().zip(hi_words) {
+            let w0 = u64::from_le_bytes(c_lo);
+            let w1 = u64::from_le_bytes(c_hi);
+            s[0][(w0 & 0xFF) as usize] += 1;
+            s[1][((w0 >> 8) & 0xFF) as usize] += 1;
+            s[2][((w0 >> 16) & 0xFF) as usize] += 1;
+            s[3][((w0 >> 24) & 0xFF) as usize] += 1;
+            s[4][(w1 & 0xFF) as usize] += 1;
+            s[5][((w1 >> 8) & 0xFF) as usize] += 1;
+            s[6][((w1 >> 16) & 0xFF) as usize] += 1;
+            s[7][((w1 >> 24) & 0xFF) as usize] += 1;
+            s[0][((w0 >> 32) & 0xFF) as usize] += 1;
+            s[1][((w0 >> 40) & 0xFF) as usize] += 1;
+            s[2][((w0 >> 48) & 0xFF) as usize] += 1;
+            s[3][(w0 >> 56) as usize] += 1;
+            s[4][((w1 >> 32) & 0xFF) as usize] += 1;
+            s[5][((w1 >> 40) & 0xFF) as usize] += 1;
+            s[6][((w1 >> 48) & 0xFF) as usize] += 1;
+            s[7][(w1 >> 56) as usize] += 1;
+        }
+        if let Some(&odd_word) = hi_words.get(half) {
+            let w = u64::from_le_bytes(odd_word);
+            s[0][(w & 0xFF) as usize] += 1;
+            s[1][((w >> 8) & 0xFF) as usize] += 1;
+            s[2][((w >> 16) & 0xFF) as usize] += 1;
+            s[3][((w >> 24) & 0xFF) as usize] += 1;
+            s[4][((w >> 32) & 0xFF) as usize] += 1;
+            s[5][((w >> 40) & 0xFF) as usize] += 1;
+            s[6][((w >> 48) & 0xFF) as usize] += 1;
+            s[7][(w >> 56) as usize] += 1;
         }
         for &b in tail {
-            c0[usize::from(b)] += 1;
+            s[0][usize::from(b)] += 1;
         }
         for i in 0..MAX_SYMBOLS {
-            let sum = u64::from(c0[i])
-                + u64::from(c1[i])
-                + u64::from(c2[i])
-                + u64::from(c3[i])
-                + u64::from(c4[i])
-                + u64::from(c5[i])
-                + u64::from(c6[i])
-                + u64::from(c7[i]);
+            let sum = u64::from(s[0][i])
+                + u64::from(s[1][i])
+                + u64::from(s[2][i])
+                + u64::from(s[3][i])
+                + u64::from(s[4][i])
+                + u64::from(s[5][i])
+                + u64::from(s[6][i])
+                + u64::from(s[7][i]);
             counts[i] = counts[i].saturating_add(sum);
         }
     }
@@ -1471,6 +1489,33 @@ pub(crate) fn huffman_code_lens(
     out
 }
 
+/// Applies joint flat-shape optimization directly to precomputed `plain_lens`, avoiding a second
+/// two-queue Huffman length build when the caller already priced `plain_lens`.
+pub(crate) fn apply_joint_code_lens(
+    counts: &[u64; MAX_SYMBOLS],
+    plain_lens: &[u8; MAX_SYMBOLS],
+    max_depth: u8,
+    effort: JointEffort,
+    pha_enabled: bool,
+    block_size: usize,
+) -> [u8; MAX_SYMBOLS] {
+    let mut out = *plain_lens;
+    let n_active = counts.iter().filter(|&&c| c > 0).count();
+    if n_active >= 2 && effort != JointEffort::Plain {
+        let eff_max_depth = max_depth.max(min_depth_for_leaves(n_active));
+        let _ = joint_optimize_lengths_bounded(
+            counts,
+            &mut out,
+            effort,
+            pha_enabled,
+            block_size,
+            MAX_SYMBOLS,
+            eff_max_depth,
+        );
+    }
+    out
+}
+
 /// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
 /// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
 /// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
@@ -1740,6 +1785,26 @@ trait DpWeight: Copy + Ord {
     fn sub(self, rhs: Self) -> Self;
 }
 
+impl DpWeight for u32 {
+    const ZERO: Self = 0;
+    const MAX: Self = Self::MAX;
+
+    #[inline]
+    fn from_u64(v: u64) -> Self {
+        v as Self
+    }
+
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        self + rhs
+    }
+
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        self - rhs
+    }
+}
+
 impl DpWeight for u64 {
     const ZERO: Self = 0;
     const MAX: Self = Self::MAX;
@@ -1780,15 +1845,25 @@ impl DpWeight for u128 {
     }
 }
 
+#[inline]
+fn uninit_vec<T>(len: usize) -> Vec<MaybeUninit<T>> {
+    let mut v = Vec::with_capacity(len);
+    // SAFETY: Elements are `MaybeUninit<T>`, which requires no initialization.
+    unsafe { v.set_len(len) };
+    v
+}
+
 /// Builds an exact length-limited (`<= max_depth`) optimal alphabetic binary tree (`sym` strictly
 /// increasing left-to-right), minimizing expected code length `sum(w_i * depth_i)` so
 /// `< const` / `<= const` / `> const` / `>= const` predicates evaluate directly on the tree.
 ///
-/// Uses a two-stage Knuth-Yao dynamic program:
-/// 1. Unconstrained `O(n^2)` Knuth-Yao optimal alphabetic DP. If the unconstrained optimum already
-///    satisfies `depth <= max_depth` (the common case), it is globally optimal and returned directly.
-/// 2. Otherwise, exact height-limited `O(n^2 * D)` Knuth-Yao DP (`D = max_depth`), exploiting the
-///    quadrangle inequality `opt[h][i][j - 1] <= opt[h][i][j] <= opt[h][i + 1][j]` at each height.
+/// Uses a two-stage anti-diagonal Knuth-Yao dynamic program:
+/// 1. Unconstrained `O(n^2)` Knuth-Yao optimal alphabetic DP with anti-diagonal traversal (zero
+///    loop-carried dependency across `i`) and branchless 2-split peel. If the unconstrained
+///    optimum already satisfies `depth <= max_depth`, it is globally optimal and returned directly.
+/// 2. Otherwise, exact height-limited Knuth-Yao DP (`D = max_depth`), exploiting the quadrangle
+///    inequality at heights `2..=D - 2` and `O(n log n)` monotone divide-and-conquer on the
+///    prefix/suffix rows at height `D - 1`.
 fn build_order_preserving_raw(
     active_sorted: &[(u8, u64)],
     max_depth: u8,
@@ -1805,52 +1880,315 @@ fn build_order_preserving_raw(
         return arena.push_branch(left, right);
     }
 
-    let total_u128: u128 = active_sorted
-        .iter()
-        .map(|&(_, w)| u128::from(w.max(1)))
-        .sum();
+    let mut min_w = u64::MAX;
+    let mut max_w = 0u64;
+    let mut total_u128 = 0u128;
+    for &(_, raw_w) in active_sorted {
+        let w = raw_w.max(1);
+        if w < min_w {
+            min_w = w;
+        }
+        if w > max_w {
+            max_w = w;
+        }
+        total_u128 += u128::from(w);
+    }
+
+    // Exact global optimality shortcuts:
+    // 1. Power-of-two alphabet (`n = 2^k`) with `2 * min_w >= max_w`: no sibling pair at depth
+    //    `>= k + 1` can beat any leaf at depth `<= k - 1` (`w_c - (w_a + w_b) <= max_w - 2*min_w <= 0`),
+    //    so uniform depth `k` (`<= max_depth`) is globally optimal among ALL binary trees.
+    if n.is_power_of_two() && min_w.saturating_mul(2) >= max_w {
+        for (slot, &(sym, _)) in arena.complete_syms[..n].iter_mut().zip(active_sorted) {
+            *slot = sym;
+        }
+        return arena.push_complete(0, n.trailing_zeros() as u8);
+    }
+    // 2. Identical weights (`min_w == max_w`) for arbitrary `n`: `build_uniform_alphabetic`
+    //    reproduces Knuth-Yao's exact smallest-split tie-breaking in `O(n)`.
+    if min_w == max_w {
+        return build_uniform_alphabetic(active_sorted, arena);
+    }
+
     // Unconstrained depth is at most `n - 1 < 256`, so total weighted path length is `< 256 * total`
-    // and summing two subproblems is `< 512 * total`. Use `u64` whenever overflow is impossible.
-    if total_u128 <= u128::from(u64::MAX / 512) {
+    // and summing two subproblems is `< 512 * total`. Use `u32` (4 B/cell) up to `total <= 8,388,607`.
+    if total_u128 <= u128::from(u32::MAX / 512) {
+        build_optimal_alphabetic_dp::<u32>(active_sorted, max_depth, arena)
+    } else if total_u128 <= u128::from(u64::MAX / 512) {
         build_optimal_alphabetic_dp::<u64>(active_sorted, max_depth, arena)
     } else {
         build_optimal_alphabetic_dp::<u128>(active_sorted, max_depth, arena)
     }
 }
 
+/// Exact `O(n)` optimal alphabetic tree when all active weights are equal (`min_w == max_w`):
+/// achieves the global information-theoretic minimum `w * (n * floor(log2 n) + 2 * (n - 2^floor(log2 n)))`
+/// at depth `<= ceil(log2 n) <= max_depth`, breaking ties towards the smallest split index
+/// `left_len = (n - 2^k).max(2^{k-1})` identically to Knuth-Yao DP.
+fn build_uniform_alphabetic(active_sorted: &[(u8, u64)], arena: &mut RawNodeArena) -> u16 {
+    let n = active_sorted.len();
+    if n == 1 {
+        return arena.push_leaf(active_sorted[0].0);
+    }
+    if n == 2 {
+        let l = arena.push_leaf(active_sorted[0].0);
+        let r = arena.push_leaf(active_sorted[1].0);
+        return arena.push_branch(l, r);
+    }
+    let left_len = if n.is_power_of_two() {
+        n >> 1
+    } else {
+        let hi_pow2 = n.next_power_of_two() >> 1;
+        (n - hi_pow2).max(hi_pow2 >> 1)
+    };
+    let left = build_uniform_alphabetic(&active_sorted[..left_len], arena);
+    let right = build_uniform_alphabetic(&active_sorted[left_len..], arena);
+    arena.push_branch(left, right)
+}
+
+/// Evaluates `min_{split in lo..=hi} (dp_row[split] + dp_col[split + 1])` (breaking ties towards
+/// smaller `split`) with a branchless 2-split peel so `|lo..=hi| in {1, 2}` (~88% of cells) takes
+/// zero conditional branches.
+///
+/// # Safety
+/// `lo <= hi`, `dp_row[lo..=hi]` must be initialized, and `dp_col[lo + 1..=hi + 1]` must be initialized.
+#[inline]
+unsafe fn min_split_peeled<W: DpWeight>(
+    dp_row: &[MaybeUninit<W>],
+    dp_col: &[MaybeUninit<W>],
+    lo: usize,
+    hi: usize,
+) -> (W, usize) {
+    debug_assert!(lo <= hi);
+    let mut best_cost = unsafe {
+        dp_row
+            .get_unchecked(lo)
+            .assume_init()
+            .add(dp_col.get_unchecked(lo + 1).assume_init())
+    };
+    let mut best_k = lo;
+    let s1 = (lo + 1).min(hi);
+    let c1 = unsafe {
+        dp_row
+            .get_unchecked(s1)
+            .assume_init()
+            .add(dp_col.get_unchecked(s1 + 1).assume_init())
+    };
+    if c1 < best_cost {
+        best_cost = c1;
+        best_k = s1;
+    }
+    if lo + 2 <= hi {
+        for split in (lo + 2)..=hi {
+            let cost = unsafe {
+                dp_row
+                    .get_unchecked(split)
+                    .assume_init()
+                    .add(dp_col.get_unchecked(split + 1).assume_init())
+            };
+            if cost < best_cost {
+                best_cost = cost;
+                best_k = split;
+            }
+        }
+    }
+    (best_cost, best_k)
+}
+
+const MAX_SMALL_SYMS: usize = 64;
+const MAX_SMALL_TRI_CELLS: usize = (MAX_SMALL_SYMS * (MAX_SMALL_SYMS + 1)) / 2;
+
+#[inline]
+fn build_tri_row_bases(n_syms: usize) -> [usize; MAX_SYMBOLS] {
+    let mut bases = [0usize; MAX_SYMBOLS];
+    let mut cursor = 0usize;
+    for (i, slot) in bases.iter_mut().enumerate().take(n_syms) {
+        *slot = cursor - i;
+        cursor += n_syms - i;
+    }
+    bases
+}
+
+#[inline]
+fn build_tri_col_offsets(n_syms: usize) -> [usize; MAX_SYMBOLS] {
+    let mut cols = [0usize; MAX_SYMBOLS];
+    let mut cursor = 0usize;
+    for (j, slot) in cols.iter_mut().enumerate().take(n_syms) {
+        *slot = cursor;
+        cursor += j + 1;
+    }
+    cols
+}
+
+/// Stage 1 unconstrained `O(n^2)` anti-diagonal Knuth-Yao DP over packed upper-triangular
+/// row-major `dp` and column-major `dp_col` (`32,896` cells each at `n = 256` = `257 KiB` total
+/// for `u32`, eliminating both 1024B L1D set aliasing and macOS's `1 MiB` `vm_allocate` threshold).
+///
+/// Traversing by anti-diagonal `d = j - i` eliminates the serial `opt[i + 1, j] -> opt[i, j]`
+/// store-to-load forwarding chain across `i`, while `min_split_peeled` handles `|lo..=hi| in {1, 2}`
+/// branchlessly.
 fn run_stage1_alphabetic_dp<W: DpWeight>(
     prefix: &[W],
     n_syms: usize,
-    dp: &mut [W],
-    opt: &mut [u8],
+    row_base: &[usize; MAX_SYMBOLS],
+    col_off: &[usize; MAX_SYMBOLS],
+    dp: &mut [MaybeUninit<W>],
+    dp_col: &mut [MaybeUninit<W>],
+    opt: &mut [MaybeUninit<u8>],
 ) {
-    let mut col_j = [W::ZERO; MAX_SYMBOLS];
-    for j in 1..n_syms {
-        col_j[j] = W::ZERO;
-        let i0 = j - 1;
-        let w2 = prefix[j + 1].sub(prefix[i0]);
-        dp[i0 * n_syms + j] = w2;
-        col_j[i0] = w2;
-        opt[i0 * n_syms + j] = i0 as u8;
+    for i in 0..n_syms {
+        dp[row_base[i] + i].write(W::ZERO);
+        dp_col[col_off[i] + i].write(W::ZERO);
+    }
+    for i in 0..(n_syms - 1) {
+        let w2 = prefix[i + 2].sub(prefix[i]);
+        dp[row_base[i] + (i + 1)].write(w2);
+        dp_col[col_off[i + 1] + i].write(w2);
+        opt[row_base[i] + (i + 1)].write(i as u8);
+    }
 
-        for i in (0..i0).rev() {
-            let row_i = i * n_syms;
-            let lo = usize::from(opt[row_i + (j - 1)]);
-            let hi = usize::from(opt[(i + 1) * n_syms + j]).min(j - 1);
-            let mut best_cost = W::MAX;
-            let mut best_k = lo;
-            for split in lo..=hi {
-                let cost = dp[row_i + split].add(col_j[split + 1]);
-                if cost < best_cost {
-                    best_cost = cost;
-                    best_k = split;
-                }
-            }
+    for d in 2..n_syms {
+        for i in 0..(n_syms - d) {
+            let j = i + d;
+            let rb_i = row_base[i];
+            let co_j = col_off[j];
+            // SAFETY: `(i, j - 1)` and `(i + 1, j)` lie on anti-diagonal `d - 1`, written above.
+            let lo = usize::from(unsafe { opt.get_unchecked(rb_i + (j - 1)).assume_init() });
+            let hi = usize::from(unsafe { opt.get_unchecked(row_base[i + 1] + j).assume_init() })
+                .min(j - 1)
+                .max(lo);
+            // SAFETY: Every `split in lo..=hi` has `split - i < d` and `j - (split + 1) < d`.
+            let (best_cost, best_k) =
+                unsafe { min_split_peeled(&dp[rb_i..], &dp_col[co_j..], lo, hi) };
             let total = prefix[j + 1].sub(prefix[i]).add(best_cost);
-            dp[row_i + j] = total;
-            col_j[i] = total;
-            opt[row_i + j] = best_k as u8;
+            dp[rb_i + j].write(total);
+            dp_col[co_j + i].write(total);
+            opt[rb_i + j].write(best_k as u8);
         }
+    }
+}
+
+/// Divide-and-conquer monotone optima for prefix intervals `(0, j)` (`j in j_lo..=j_hi`, `j >= 2`)
+/// at `height = max_depth - 1`.
+#[expect(clippy::too_many_arguments)]
+fn dc_prefix_row<W: DpWeight>(
+    prefix: &[W],
+    dp_prev_row0: &[MaybeUninit<W>],
+    dp_prev_col: &[MaybeUninit<W>],
+    col_off: &[usize; MAX_SYMBOLS],
+    max_child: usize,
+    j_lo: usize,
+    j_hi: usize,
+    k_lo: usize,
+    k_hi: usize,
+    dp_prefix: &mut [W; MAX_SYMBOLS],
+    opt_prefix: &mut [u8; MAX_SYMBOLS],
+) {
+    if j_lo > j_hi {
+        return;
+    }
+    let j_mid = usize::midpoint(j_lo, j_hi);
+    let lo = k_lo.max(j_mid.saturating_sub(max_child));
+    let hi = k_hi.min(j_mid - 1).min(max_child - 1).max(lo);
+    // SAFETY: `lo..=hi` lies inside the feasible band (`<= max_child`) initialized in `dp_prev`.
+    let (best_cost, best_k) =
+        unsafe { min_split_peeled(dp_prev_row0, &dp_prev_col[col_off[j_mid]..], lo, hi) };
+    dp_prefix[j_mid] = prefix[j_mid + 1].sub(prefix[0]).add(best_cost);
+    opt_prefix[j_mid] = best_k as u8;
+
+    if j_mid > j_lo {
+        dc_prefix_row(
+            prefix,
+            dp_prev_row0,
+            dp_prev_col,
+            col_off,
+            max_child,
+            j_lo,
+            j_mid - 1,
+            k_lo,
+            best_k,
+            dp_prefix,
+            opt_prefix,
+        );
+    }
+    if j_mid < j_hi {
+        dc_prefix_row(
+            prefix,
+            dp_prev_row0,
+            dp_prev_col,
+            col_off,
+            max_child,
+            j_mid + 1,
+            j_hi,
+            best_k,
+            k_hi,
+            dp_prefix,
+            opt_prefix,
+        );
+    }
+}
+
+/// Divide-and-conquer monotone optima for suffix intervals `(i, n_syms - 1)` (`i in i_lo..=i_hi`,
+/// `i <= n_syms - 3`) at `height = max_depth - 1`.
+#[expect(clippy::too_many_arguments)]
+fn dc_suffix_col<W: DpWeight>(
+    prefix: &[W],
+    dp_prev: &[MaybeUninit<W>],
+    dp_prev_last_col: &[MaybeUninit<W>],
+    row_base: &[usize; MAX_SYMBOLS],
+    n_syms: usize,
+    max_child: usize,
+    i_lo: usize,
+    i_hi: usize,
+    k_lo: usize,
+    k_hi: usize,
+    dp_suffix: &mut [W; MAX_SYMBOLS],
+    opt_suffix: &mut [u8; MAX_SYMBOLS],
+) {
+    if i_lo > i_hi {
+        return;
+    }
+    let last = n_syms - 1;
+    let i_mid = usize::midpoint(i_lo, i_hi);
+    let lo = k_lo.max(i_mid).max(last.saturating_sub(max_child));
+    let hi = k_hi.min(last - 1).min(i_mid + max_child - 1).max(lo);
+    // SAFETY: `lo..=hi` lies inside the feasible band (`<= max_child`) initialized in `dp_prev`.
+    let (best_cost, best_k) =
+        unsafe { min_split_peeled(&dp_prev[row_base[i_mid]..], dp_prev_last_col, lo, hi) };
+    dp_suffix[i_mid] = prefix[n_syms].sub(prefix[i_mid]).add(best_cost);
+    opt_suffix[i_mid] = best_k as u8;
+
+    if i_mid > i_lo {
+        dc_suffix_col(
+            prefix,
+            dp_prev,
+            dp_prev_last_col,
+            row_base,
+            n_syms,
+            max_child,
+            i_lo,
+            i_mid - 1,
+            k_lo,
+            best_k,
+            dp_suffix,
+            opt_suffix,
+        );
+    }
+    if i_mid < i_hi {
+        dc_suffix_col(
+            prefix,
+            dp_prev,
+            dp_prev_last_col,
+            row_base,
+            n_syms,
+            max_child,
+            i_mid + 1,
+            i_hi,
+            best_k,
+            k_hi,
+            dp_suffix,
+            opt_suffix,
+        );
     }
 }
 
@@ -1861,6 +2199,9 @@ fn build_optimal_alphabetic_dp<W: DpWeight>(
 ) -> u16 {
     let n_syms = active_sorted.len();
     debug_assert!(n_syms >= 3 && max_depth >= 2);
+    let tri_len = (n_syms * (n_syms + 1)) / 2;
+    let row_base = build_tri_row_bases(n_syms);
+    let col_off = build_tri_col_offsets(n_syms);
     let mut prefix = [W::ZERO; MAX_SYMBOLS + 1];
     let mut acc = W::ZERO;
     for (idx, &(_, w)) in active_sorted.iter().enumerate() {
@@ -1868,139 +2209,266 @@ fn build_optimal_alphabetic_dp<W: DpWeight>(
         prefix[idx + 1] = acc;
     }
 
-    // Stage 1: unconstrained O(n^2) Knuth-Yao DP. Keep `n_syms <= 64` completely on the stack!
-    if n_syms <= 64 {
-        let mut dp_s = [W::ZERO; 64 * 64];
-        let mut opt_s = [0u8; 64 * 64];
+    // Stage 1: unconstrained O(n^2) anti-diagonal packed upper-triangular DP.
+    // Keep `n_syms <= 64` (`2,080` cells = `18 KiB` for `u32`) on the stack; for larger alphabets
+    // allocate `2 * tri_len` (`<= 257 KiB` for `u32`, well inside thread-local magazine cache with
+    // zero `vm_allocate` syscalls or page faults) and reuse it directly as Stage 2's `prev_half`.
+    let mut prev_buf: Vec<MaybeUninit<W>> = Vec::new();
+    // Stage 2 alone is exact (its feasible set holds every tree of height `<= max_depth`), so
+    // Stage 1 is only a shortcut. Once `n_syms > 2^(max_depth - 2)`, a non-near-uniform input
+    // (near-uniform ones took the `O(n)` shortcuts above) virtually never has an unconstrained
+    // optimum that shallow, so Stage 1 would be wasted work.
+    let try_stage1 = n_syms <= (1usize << (max_depth - 2));
+    if try_stage1 && n_syms <= MAX_SMALL_SYMS {
+        let mut dp_s = [MaybeUninit::<W>::uninit(); MAX_SMALL_TRI_CELLS];
+        let mut dp_col_s = [MaybeUninit::<W>::uninit(); MAX_SMALL_TRI_CELLS];
+        let mut opt_s = [MaybeUninit::<u8>::uninit(); MAX_SMALL_TRI_CELLS];
         run_stage1_alphabetic_dp(
             &prefix[..=n_syms],
             n_syms,
-            &mut dp_s[..n_syms * n_syms],
-            &mut opt_s[..n_syms * n_syms],
+            &row_base,
+            &col_off,
+            &mut dp_s[..tri_len],
+            &mut dp_col_s[..tri_len],
+            &mut opt_s[..tri_len],
         );
-        if unconstrained_max_depth(&opt_s[..n_syms * n_syms], n_syms, 0, n_syms - 1) <= max_depth {
+        if unconstrained_max_depth(&opt_s[..tri_len], &row_base, 0, n_syms - 1) <= max_depth {
             return reconstruct_unconstrained(
                 active_sorted,
-                &opt_s[..n_syms * n_syms],
-                n_syms,
+                &opt_s[..tri_len],
+                &row_base,
                 0,
                 n_syms - 1,
                 arena,
             );
         }
-    } else {
-        let mut dp = vec![W::ZERO; n_syms * n_syms];
-        let mut opt = vec![0u8; n_syms * n_syms];
-        run_stage1_alphabetic_dp(&prefix[..=n_syms], n_syms, &mut dp, &mut opt);
-        if unconstrained_max_depth(&opt, n_syms, 0, n_syms - 1) <= max_depth {
-            return reconstruct_unconstrained(active_sorted, &opt, n_syms, 0, n_syms - 1, arena);
+    } else if try_stage1 {
+        prev_buf = uninit_vec::<W>(2 * tri_len);
+        let mut opt = uninit_vec::<u8>(tri_len);
+        let (dp, dp_col) = prev_buf.split_at_mut(tri_len);
+        run_stage1_alphabetic_dp(
+            &prefix[..=n_syms],
+            n_syms,
+            &row_base,
+            &col_off,
+            dp,
+            dp_col,
+            &mut opt,
+        );
+        if unconstrained_max_depth(&opt, &row_base, 0, n_syms - 1) <= max_depth {
+            return reconstruct_unconstrained(active_sorted, &opt, &row_base, 0, n_syms - 1, arena);
         }
     }
 
-    // Stage 2: exact height-limited O(n^2 * D) Knuth-Yao DP (`D = max_depth`).
-    let mut dp_prev = vec![W::ZERO; n_syms * n_syms];
-    let mut dp_prev_t = vec![W::ZERO; n_syms * n_syms];
-    let mut dp_curr = vec![W::ZERO; n_syms * n_syms];
-    let mut dp_curr_t = vec![W::ZERO; n_syms * n_syms];
+    // Stage 2: exact height-limited packed upper-triangular DP (`2 * 257 KiB`, each `< 512 KiB`
+    // magazine threshold so neither buffer triggers `MALLOC_LARGE` `vm_allocate`).
+    if prev_buf.is_empty() {
+        prev_buf = uninit_vec::<W>(2 * tri_len);
+    }
+    let mut curr_buf = uninit_vec::<W>(2 * tri_len);
+    let (mut dp_prev, mut dp_prev_col) = prev_buf.split_at_mut(tri_len);
+    let (mut dp_curr, mut dp_curr_col) = curr_buf.split_at_mut(tri_len);
 
-    // Height `1`: only intervals of length 1 (cost 0, already on diagonal) and length 2.
+    for i in 0..n_syms {
+        dp_prev[row_base[i] + i].write(W::ZERO);
+        dp_prev_col[col_off[i] + i].write(W::ZERO);
+        dp_curr[row_base[i] + i].write(W::ZERO);
+        dp_curr_col[col_off[i] + i].write(W::ZERO);
+    }
     for i in 0..(n_syms - 1) {
         let val = prefix[i + 2].sub(prefix[i]);
-        dp_prev[i * n_syms + (i + 1)] = val;
-        dp_prev_t[(i + 1) * n_syms + i] = val;
+        dp_prev[row_base[i] + (i + 1)].write(val);
+        dp_prev_col[col_off[i + 1] + i].write(val);
+        dp_curr[row_base[i] + (i + 1)].write(val);
+        dp_curr_col[col_off[i + 1] + i].write(val);
     }
 
-    // `opt_tables[height - 2]` stores optimal split indices for `height` (`2..max_depth`).
-    let num_tables = usize::from(max_depth) - 2;
-    let mut opt_tables: Vec<Vec<u8>> = (0..num_tables)
-        .map(|_| vec![0u8; n_syms * n_syms])
-        .collect();
+    let md = usize::from(max_depth);
+    let full_tables = md.saturating_sub(3);
+    let mut opt_buf = uninit_vec::<u8>(full_tables * tri_len);
 
-    for height in 2..usize::from(max_depth) {
+    // Heights `2 ..= max_depth - 2`: anti-diagonal band DP over packed upper triangles.
+    for height in 2..md.saturating_sub(1) {
         let max_child = 1usize << (height - 1);
         let max_len_h = (1usize << height).min(n_syms);
-        let opt_h = &mut opt_tables[height - 2];
+        let opt_h = &mut opt_buf[(height - 2) * tri_len..(height - 1) * tri_len];
 
-        for j in 1..n_syms {
-            let min_i = (j + 1).saturating_sub(max_len_h);
-            let i0 = j - 1;
-            let w2 = prefix[j + 1].sub(prefix[i0]);
-            dp_curr[i0 * n_syms + j] = w2;
-            dp_curr_t[j * n_syms + i0] = w2;
-            opt_h[i0 * n_syms + j] = i0 as u8;
+        for i in 0..(n_syms - 1) {
+            opt_h[row_base[i] + (i + 1)].write(i as u8);
+        }
 
-            let col_base = j * n_syms;
-            for i in (min_i..i0).rev() {
-                let row_i = i * n_syms;
+        for d in 2..max_len_h {
+            for i in 0..(n_syms - d) {
+                let j = i + d;
+                let rb_i = row_base[i];
+                let co_j = col_off[j];
                 let feas_lo = i.max(j.saturating_sub(max_child));
                 let feas_hi = (j - 1).min(i + max_child - 1);
-                let lo = usize::from(opt_h[row_i + (j - 1)]).max(feas_lo);
-                let hi = usize::from(opt_h[(i + 1) * n_syms + j]).min(feas_hi);
-
-                let mut best_cost = W::MAX;
-                let mut best_k = lo;
-                for split in lo..=hi {
-                    let cost = dp_prev[row_i + split].add(dp_prev_t[col_base + (split + 1)]);
-                    if cost < best_cost {
-                        best_cost = cost;
-                        best_k = split;
-                    }
-                }
+                // SAFETY: `(i, j - 1)` and `(i + 1, j)` lie on anti-diagonal `d - 1`, written above.
+                let lo = usize::from(unsafe { opt_h.get_unchecked(rb_i + (j - 1)).assume_init() })
+                    .max(feas_lo);
+                let hi =
+                    usize::from(unsafe { opt_h.get_unchecked(row_base[i + 1] + j).assume_init() })
+                        .min(feas_hi)
+                        .max(lo);
+                // SAFETY: Every `split in lo..=hi` has child lengths `<= max_child`, written in `dp_prev`.
+                let (best_cost, best_k) =
+                    unsafe { min_split_peeled(&dp_prev[rb_i..], &dp_prev_col[co_j..], lo, hi) };
                 let total = prefix[j + 1].sub(prefix[i]).add(best_cost);
-                dp_curr[row_i + j] = total;
-                dp_curr_t[col_base + i] = total;
-                opt_h[row_i + j] = best_k as u8;
+                dp_curr[rb_i + j].write(total);
+                dp_curr_col[co_j + i].write(total);
+                opt_h[rb_i + j].write(best_k as u8);
             }
         }
 
         core::mem::swap(&mut dp_prev, &mut dp_curr);
-        core::mem::swap(&mut dp_prev_t, &mut dp_curr_t);
+        core::mem::swap(&mut dp_prev_col, &mut dp_curr_col);
     }
 
-    // Final height `max_depth`: only the root interval `(0, n_syms - 1)` is needed.
-    let max_child = 1usize << (usize::from(max_depth) - 1);
-    let feas_lo = (n_syms - 1).saturating_sub(max_child);
-    let feas_hi = (n_syms - 2).min(max_child - 1);
-    let col_base = (n_syms - 1) * n_syms;
+    // Height `max_depth - 1`: compute prefix `(0, split)` and suffix `(split + 1, n_syms - 1)`
+    // in `O(n log n)` via monotone D&C.
+    let root_max_child = 1usize << (md - 1);
+    let root_feas_lo = (n_syms - 1).saturating_sub(root_max_child);
+    let root_feas_hi = (n_syms - 2).min(root_max_child - 1);
+
+    let mut dp_prefix = [W::ZERO; MAX_SYMBOLS];
+    let mut opt_prefix = [0u8; MAX_SYMBOLS];
+    let mut dp_suffix = [W::ZERO; MAX_SYMBOLS];
+    let mut opt_suffix = [0u8; MAX_SYMBOLS];
+
+    dp_prefix[0] = W::ZERO;
+    dp_prefix[1] = prefix[2].sub(prefix[0]);
+    dp_suffix[n_syms - 1] = W::ZERO;
+    dp_suffix[n_syms - 2] = prefix[n_syms].sub(prefix[n_syms - 2]);
+
+    if md >= 3 {
+        let sub_max_child = 1usize << (md - 2);
+        let j_lo = root_feas_lo.max(2);
+        if j_lo <= root_feas_hi {
+            dc_prefix_row(
+                &prefix[..=n_syms],
+                &dp_prev[..n_syms],
+                dp_prev_col,
+                &col_off,
+                sub_max_child,
+                j_lo,
+                root_feas_hi,
+                0,
+                sub_max_child - 1,
+                &mut dp_prefix,
+                &mut opt_prefix,
+            );
+        }
+        let i_lo = root_feas_lo + 1;
+        let i_hi = (root_feas_hi + 1).min(n_syms.saturating_sub(3));
+        if i_lo <= i_hi {
+            dc_suffix_col(
+                &prefix[..=n_syms],
+                dp_prev,
+                &dp_prev_col[col_off[n_syms - 1]..],
+                &row_base,
+                n_syms,
+                sub_max_child,
+                i_lo,
+                i_hi,
+                (n_syms - 1).saturating_sub(sub_max_child),
+                n_syms - 2,
+                &mut dp_suffix,
+                &mut opt_suffix,
+            );
+        }
+    }
+
     let mut best_cost = W::MAX;
-    let mut root_k = feas_lo;
-    for split in feas_lo..=feas_hi {
-        let cost = dp_prev[split].add(dp_prev_t[col_base + (split + 1)]);
+    let mut root_k = root_feas_lo;
+    for split in root_feas_lo..=root_feas_hi {
+        let cost = dp_prefix[split].add(dp_suffix[split + 1]);
         if cost < best_cost {
             best_cost = cost;
             root_k = split;
         }
     }
 
-    let left = reconstruct_limited(
-        active_sorted,
-        &opt_tables,
-        n_syms,
-        0,
-        root_k,
-        max_depth - 1,
-        arena,
-    );
-    let right = reconstruct_limited(
-        active_sorted,
-        &opt_tables,
-        n_syms,
-        root_k + 1,
-        n_syms - 1,
-        max_depth - 1,
-        arena,
-    );
+    let left = if root_k == 0 {
+        arena.push_leaf(active_sorted[0].0)
+    } else if root_k == 1 {
+        let l = arena.push_leaf(active_sorted[0].0);
+        let r = arena.push_leaf(active_sorted[1].0);
+        arena.push_branch(l, r)
+    } else {
+        let lk = usize::from(opt_prefix[root_k]);
+        let l = reconstruct_limited(
+            active_sorted,
+            &opt_buf,
+            &row_base,
+            tri_len,
+            0,
+            lk,
+            max_depth - 2,
+            arena,
+        );
+        let r = reconstruct_limited(
+            active_sorted,
+            &opt_buf,
+            &row_base,
+            tri_len,
+            lk + 1,
+            root_k,
+            max_depth - 2,
+            arena,
+        );
+        arena.push_branch(l, r)
+    };
+
+    let r_start = root_k + 1;
+    let right = if r_start == n_syms - 1 {
+        arena.push_leaf(active_sorted[n_syms - 1].0)
+    } else if r_start == n_syms - 2 {
+        let l = arena.push_leaf(active_sorted[n_syms - 2].0);
+        let r = arena.push_leaf(active_sorted[n_syms - 1].0);
+        arena.push_branch(l, r)
+    } else {
+        let rk = usize::from(opt_suffix[r_start]);
+        let l = reconstruct_limited(
+            active_sorted,
+            &opt_buf,
+            &row_base,
+            tri_len,
+            r_start,
+            rk,
+            max_depth - 2,
+            arena,
+        );
+        let r = reconstruct_limited(
+            active_sorted,
+            &opt_buf,
+            &row_base,
+            tri_len,
+            rk + 1,
+            n_syms - 1,
+            max_depth - 2,
+            arena,
+        );
+        arena.push_branch(l, r)
+    };
+
     arena.push_branch(left, right)
 }
 
-fn unconstrained_max_depth(opt: &[u8], n_syms: usize, lo: usize, hi: usize) -> u8 {
+fn unconstrained_max_depth(
+    opt: &[MaybeUninit<u8>],
+    row_base: &[usize; MAX_SYMBOLS],
+    lo: usize,
+    hi: usize,
+) -> u8 {
     if lo == hi {
         return 0;
     }
-    let split = usize::from(opt[lo * n_syms + hi]);
-    1 + unconstrained_max_depth(opt, n_syms, lo, split).max(unconstrained_max_depth(
+    // SAFETY: `lo < hi` was written by `run_stage1_alphabetic_dp`.
+    let split = usize::from(unsafe { opt[row_base[lo] + hi].assume_init() });
+    1 + unconstrained_max_depth(opt, row_base, lo, split).max(unconstrained_max_depth(
         opt,
-        n_syms,
+        row_base,
         split + 1,
         hi,
     ))
@@ -2008,8 +2476,8 @@ fn unconstrained_max_depth(opt: &[u8], n_syms: usize, lo: usize, hi: usize) -> u
 
 fn reconstruct_unconstrained(
     active_sorted: &[(u8, u64)],
-    opt: &[u8],
-    n_syms: usize,
+    opt: &[MaybeUninit<u8>],
+    row_base: &[usize; MAX_SYMBOLS],
     lo: usize,
     hi: usize,
     arena: &mut RawNodeArena,
@@ -2017,16 +2485,19 @@ fn reconstruct_unconstrained(
     if lo == hi {
         return arena.push_leaf(active_sorted[lo].0);
     }
-    let split = usize::from(opt[lo * n_syms + hi]);
-    let left = reconstruct_unconstrained(active_sorted, opt, n_syms, lo, split, arena);
-    let right = reconstruct_unconstrained(active_sorted, opt, n_syms, split + 1, hi, arena);
+    // SAFETY: `lo < hi` was written by `run_stage1_alphabetic_dp`.
+    let split = usize::from(unsafe { opt[row_base[lo] + hi].assume_init() });
+    let left = reconstruct_unconstrained(active_sorted, opt, row_base, lo, split, arena);
+    let right = reconstruct_unconstrained(active_sorted, opt, row_base, split + 1, hi, arena);
     arena.push_branch(left, right)
 }
 
+#[expect(clippy::too_many_arguments)]
 fn reconstruct_limited(
     active_sorted: &[(u8, u64)],
-    opt_tables: &[Vec<u8>],
-    n_syms: usize,
+    opt_buf: &[MaybeUninit<u8>],
+    row_base: &[usize; MAX_SYMBOLS],
+    tri_len: usize,
     lo: usize,
     hi: usize,
     height: u8,
@@ -2041,11 +2512,14 @@ fn reconstruct_limited(
         return arena.push_branch(left, right);
     }
     debug_assert!(height >= 2);
-    let split = usize::from(opt_tables[usize::from(height) - 2][lo * n_syms + hi]);
+    let table_off = (usize::from(height) - 2) * tri_len;
+    // SAFETY: `(lo, hi)` (`hi - lo >= 2`) at `height in 2..=max_depth - 2` was written in Stage 2.
+    let split = usize::from(unsafe { opt_buf[table_off + row_base[lo] + hi].assume_init() });
     let left = reconstruct_limited(
         active_sorted,
-        opt_tables,
-        n_syms,
+        opt_buf,
+        row_base,
+        tri_len,
         lo,
         split,
         height - 1,
@@ -2053,8 +2527,9 @@ fn reconstruct_limited(
     );
     let right = reconstruct_limited(
         active_sorted,
-        opt_tables,
-        n_syms,
+        opt_buf,
+        row_base,
+        tri_len,
         split + 1,
         hi,
         height - 1,
