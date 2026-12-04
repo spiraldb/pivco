@@ -91,8 +91,8 @@ fn test_tree_rejects_reserved_opcodes() {
     }
 }
 
-/// Counts near `u64::MAX` must neither overflow the order-preserving split sums nor collide in
-/// the packed `(weight << 8) | symbol` sort keys.
+/// Counts near `u64::MAX` must neither overflow the order-preserving DP sums nor collide in
+/// leaf sort keys.
 #[test]
 fn test_tree_handles_huge_counts() -> Result<()> {
     let mut saturated = [1u64; 256];
@@ -128,5 +128,300 @@ fn test_code_lens_rejects_long_lone_symbol() -> Result<()> {
     assert!(PivcoTree::from_code_lens(&lens, true).is_err());
     lens[42] = 1;
     assert_eq!(PivcoTree::from_code_lens(&lens, true)?.code_lens(), lens);
+    Ok(())
+}
+
+pub(super) fn verify_kraft_and_depth(
+    tree: &PivcoTree,
+    counts: &[u64; crate::MAX_SYMBOLS],
+    max_syms: usize,
+    max_depth: u8,
+) -> Result<()> {
+    let lens = tree.code_lens();
+    let mut max_len = 0u8;
+    let mut n_coded = 0usize;
+    for (sym, &len) in lens.iter().enumerate() {
+        if counts[sym] > 0 {
+            assert!(
+                (1..=max_depth).contains(&len),
+                "active symbol {sym} has invalid code length {len} (max {max_depth})"
+            );
+        }
+        if len > 0 {
+            assert!(
+                sym < max_syms,
+                "coded symbol {sym} exceeds max_syms {max_syms}"
+            );
+            assert!(len <= max_depth);
+            max_len = max_len.max(len);
+            n_coded += 1;
+        }
+    }
+    if n_coded >= 2 {
+        let scale = 1u64 << max_len;
+        let kraft: u64 = lens
+            .iter()
+            .filter(|&&l| l > 0)
+            .map(|&l| 1u64 << (max_len - l))
+            .sum();
+        assert_eq!(kraft, scale, "Kraft sum mismatch");
+    }
+    let wire = tree.to_bytes();
+    let decoded = PivcoTree::from_bytes_bounded(&wire, max_syms)?;
+    assert_eq!(decoded, *tree);
+    if n_coded >= 2 {
+        let from_lens = PivcoTree::from_code_lens(&lens, true)?;
+        let rebuilt_sum: u64 = from_lens
+            .code_lens()
+            .iter()
+            .filter(|&&l| l > 0)
+            .map(|&l| 1u64 << (max_len - l))
+            .sum();
+        assert_eq!(rebuilt_sum, 1u64 << max_len);
+    }
+    Ok(())
+}
+
+fn weighted_path_len(tree: &PivcoTree, counts: &[u64; crate::MAX_SYMBOLS]) -> u128 {
+    let lens = tree.code_lens();
+    counts
+        .iter()
+        .enumerate()
+        .filter(|&(_, &w)| w > 0)
+        .map(|(sym, &w)| u128::from(w) * u128::from(lens[sym]))
+        .sum()
+}
+
+/// Reference `O(n^3 * D)` brute-force height-limited alphabetic DP (no Knuth-Yao pruning)
+/// used to verify exact optimality of `OrderPreserving` tree construction.
+fn reference_limited_alphabetic_cost(active: &[(u8, u64)], max_depth: u8) -> u128 {
+    let n = active.len();
+    if n <= 1 {
+        return 0;
+    }
+    let mut prefix = vec![0u128; n + 1];
+    for (i, &(_, w)) in active.iter().enumerate() {
+        prefix[i + 1] = prefix[i] + u128::from(w.max(1));
+    }
+    let mut prev = vec![u128::MAX / 4; n * n];
+    for i in 0..n {
+        prev[i * n + i] = 0;
+    }
+    for _ in 1..=max_depth {
+        let mut curr = vec![u128::MAX / 4; n * n];
+        for i in 0..n {
+            curr[i * n + i] = 0;
+        }
+        for len in 2..=n {
+            for i in 0..=(n - len) {
+                let j = i + len - 1;
+                let w_ij = prefix[j + 1] - prefix[i];
+                let mut best = u128::MAX / 4;
+                for k in i..j {
+                    let cand = prev[i * n + k].saturating_add(prev[(k + 1) * n + j]);
+                    if cand < best {
+                        best = cand;
+                    }
+                }
+                if best < u128::MAX / 8 {
+                    curr[i * n + j] = w_ij + best;
+                }
+            }
+        }
+        prev = curr;
+    }
+    prev[n - 1]
+}
+
+fn greedy_alphabetic_cost(active_sorted: &[(u8, u64)], depth: u8, max_depth: u8) -> u128 {
+    let n = active_sorted.len();
+    if n <= 1 {
+        return u128::from(active_sorted.first().map_or(0, |&(_, w)| w)) * u128::from(depth.max(1));
+    }
+    if n == 2 {
+        return (u128::from(active_sorted[0].1) + u128::from(active_sorted[1].1))
+            * u128::from(depth + 1);
+    }
+    let remaining_child_depth = max_depth.saturating_sub(depth + 1);
+    let max_child_leaves = 1usize << remaining_child_depth;
+    let min_split = n.saturating_sub(max_child_leaves).max(1);
+    let max_split = max_child_leaves.min(n - 1);
+
+    let total: u128 = active_sorted.iter().map(|&(_, w)| u128::from(w)).sum();
+    let half = total / 2;
+    let mut cum: u128 = active_sorted[..min_split - 1]
+        .iter()
+        .map(|&(_, w)| u128::from(w))
+        .sum();
+    let mut best_split = min_split;
+    let mut best_diff = u128::MAX;
+    for split in min_split..=max_split {
+        cum += u128::from(active_sorted[split - 1].1);
+        let diff = cum.abs_diff(half);
+        if diff < best_diff {
+            best_diff = diff;
+            best_split = split;
+        }
+    }
+    greedy_alphabetic_cost(&active_sorted[..best_split], depth + 1, max_depth)
+        + greedy_alphabetic_cost(&active_sorted[best_split..], depth + 1, max_depth)
+}
+
+#[test]
+fn test_order_preserving_dp_matches_exact_bruteforce_and_max_depth() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x0A1B_2C3D);
+
+    for &(n, skewed, max_depth) in &[
+        (2usize, false, 11u8),
+        (4, true, 2),
+        (5, true, 11),
+        (12, false, 6),
+        (24, true, 9),
+        (40, true, 9),
+        (48, false, 11),
+    ] {
+        let mut counts = [0u64; crate::MAX_SYMBOLS];
+        for i in 0..n {
+            let sym = (i * 5) % crate::MAX_SYMBOLS;
+            counts[sym] = if skewed {
+                1u64 << rng.random_range(0..20u32)
+            } else {
+                rng.random_range(1..10_000)
+            };
+        }
+        let active: Vec<(u8, u64)> = (0..crate::MAX_SYMBOLS)
+            .filter(|&s| counts[s] > 0)
+            .map(|s| (s as u8, counts[s]))
+            .collect();
+        let eff_d = max_depth.max(crate::tree::min_depth_for_leaves(active.len()));
+
+        let tree = PivcoTree::from_histogram_with_max_depth(
+            &counts,
+            PivcoTreeMode::OrderPreserving,
+            true,
+            max_depth,
+        )?;
+        assert!(tree.is_order_preserving());
+        verify_kraft_and_depth(&tree, &counts, crate::MAX_SYMBOLS, eff_d)?;
+        assert_eq!(
+            weighted_path_len(&tree, &counts),
+            reference_limited_alphabetic_cost(&active, eff_d)
+        );
+
+        let huf = PivcoTree::from_histogram_with_max_depth(
+            &counts,
+            PivcoTreeMode::Huffman,
+            true,
+            max_depth,
+        )?;
+        verify_kraft_and_depth(&huf, &counts, crate::MAX_SYMBOLS, eff_d)?;
+    }
+
+    // Adversarial Fibonacci weights across max_depth = 8, 9, 11 (forces Stage 2 height-limited DP).
+    let mut fib = [0u64; crate::MAX_SYMBOLS];
+    let mut a = 1u64;
+    let mut b = 1u64;
+    for slot in &mut fib[..45] {
+        *slot = a;
+        let next = a.saturating_add(b);
+        a = b;
+        b = next;
+    }
+    let active_fib: Vec<(u8, u64)> = (0..45).map(|s| (s as u8, fib[s])).collect();
+    for md in [8u8, 9, 11] {
+        let tree_fib = PivcoTree::from_histogram_with_max_depth(
+            &fib,
+            PivcoTreeMode::OrderPreserving,
+            true,
+            md,
+        )?;
+        assert!(tree_fib.is_order_preserving());
+        verify_kraft_and_depth(&tree_fib, &fib, crate::MAX_SYMBOLS, md)?;
+        assert_eq!(
+            weighted_path_len(&tree_fib, &fib),
+            reference_limited_alphabetic_cost(&active_fib, md)
+        );
+    }
+
+    // Extreme u64::MAX weights (exercises the u128 overflow-safe DP path).
+    let mut huge = [0u64; crate::MAX_SYMBOLS];
+    for i in 0..20 {
+        huge[i * 10] = u64::MAX / (1u64 << i.min(18));
+    }
+    let active_huge: Vec<(u8, u64)> = (0..crate::MAX_SYMBOLS)
+        .filter(|&s| huge[s] > 0)
+        .map(|s| (s as u8, huge[s]))
+        .collect();
+    let tree_huge = PivcoTree::from_histogram(&huge, PivcoTreeMode::OrderPreserving, true);
+    assert!(tree_huge.is_order_preserving());
+    verify_kraft_and_depth(&tree_huge, &huge, crate::MAX_SYMBOLS, crate::MAX_CODE_LEN)?;
+    assert_eq!(
+        weighted_path_len(&tree_huge, &huge),
+        reference_limited_alphabetic_cost(&active_huge, crate::MAX_CODE_LEN)
+    );
+
+    assert!(
+        PivcoTree::from_histogram_with_max_depth(&fib, PivcoTreeMode::Huffman, true, 0).is_err()
+    );
+    assert!(
+        PivcoTree::from_histogram_with_max_depth(&fib, PivcoTreeMode::Huffman, true, 12).is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_order_preserving_dp_beats_greedy_and_max_depth_options_roundtrip() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x5EED_CAFE);
+    let mut strictly_better = 0usize;
+
+    for &n in &[16usize, 64, 150, 256] {
+        let mut h_log = [0u64; crate::MAX_SYMBOLS];
+        for slot in h_log.iter_mut().take(n) {
+            *slot = 1u64 << rng.random_range(0..24u32);
+        }
+        let active: Vec<(u8, u64)> = (0..n).map(|s| (s as u8, h_log[s])).collect();
+        for md in [9u8, crate::MAX_CODE_LEN] {
+            let eff_d = md.max(crate::tree::min_depth_for_leaves(n));
+            let opt_tree = PivcoTree::from_histogram_with_max_depth(
+                &h_log,
+                PivcoTreeMode::OrderPreserving,
+                true,
+                md,
+            )?;
+            assert!(opt_tree.is_order_preserving());
+            verify_kraft_and_depth(&opt_tree, &h_log, crate::MAX_SYMBOLS, eff_d)?;
+            let opt_cost = weighted_path_len(&opt_tree, &h_log);
+            let greedy_cost = greedy_alphabetic_cost(&active, 0, eff_d);
+            assert!(opt_cost <= greedy_cost);
+            if opt_cost < greedy_cost {
+                strictly_better += 1;
+            }
+        }
+    }
+    assert!(strictly_better > 0);
+
+    // End-to-end ByteOptions (including multi-segment streams) with max_depth.
+    let mut segmented = b"The quick brown fox jumps over the lazy dog!\n".repeat(400);
+    segmented.extend((0..16_384u32).map(|i| (0x80 + (i % 40)) as u8));
+    for opts in [
+        crate::ByteOptions::ph()
+            .with_block_size(1_024)
+            .with_segment_blocks(2)
+            .with_max_depth(9),
+        crate::ByteOptions::op_ph()
+            .with_block_size(1_024)
+            .with_segment_blocks(2)
+            .with_max_depth(8),
+    ] {
+        let compressed = crate::compress_bytes(&segmented, opts)?;
+        assert_eq!(crate::decompress_bytes(&compressed)?, segmented);
+        let enc = crate::EncodedBytes::encode(&segmented, opts)?;
+        for tree in enc.trees() {
+            assert!(tree.code_lens().iter().all(|&d| d <= opts.max_depth.max(8)));
+        }
+    }
+    assert!(
+        crate::compress_bytes(&segmented, crate::ByteOptions::ph().with_max_depth(12)).is_err()
+    );
     Ok(())
 }
