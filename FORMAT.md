@@ -291,12 +291,18 @@ What follows the tree depends on `len`:
 
 - **When `len == 0`**: nothing follows; the container ends at byte `18 + tree_len` (writers emit
   tree `00 00`, producing a 20-byte container).
-- **When `len > 0`**: let `B = ceil(len / block_size)` be the block count.
-  - **Block offsets** (`4 * (B + 1)` bytes): `B + 1` non-decreasing `u32` offsets, each a multiple
-    of `4`, starting at `0` and ending at `payload.len()`.
-  - **Payloads**: `B` back-to-back [block payloads](#block-payload). Block `b` covers
-    `payload[offsets[b]..offsets[b + 1]]` and decodes `block_size` bytes (or
-    `len - (B - 1) * block_size` bytes for block `B - 1`).
+- **When `len > 0`**: let `B = ceil(len / block_size)` be the block count, and let
+  `n_b = min(block_size, len - b * block_size)` be block `b`'s decoded byte length (`0 <= b < B`).
+  - **Block offsets** (`4 * (B + 1)` bytes): `B + 1` `u32` entries `e_0, e_1, ..., e_B`. Entry `e_0`
+    must be `0`. For `i >= 1`, bits `0`–`30` (`off_i = e_i & 0x7FFF_FFFF`) hold a non-decreasing
+    byte offset into `payload` (`< 2 GiB`, a multiple of `4`, with `off_B == payload.len()`), and
+    bit `31` (`raw_b = (e_{b + 1} & 0x8000_0000) != 0`) flags whether block `b` is stored raw.
+  - **Payloads**: `B` back-to-back block slices `payload[off_b..off_{b + 1}]`:
+    - When `raw_b` is `false`: a compressed [block payload](#block-payload) decoding `n_b` bytes.
+    - When `raw_b` is `true` (**raw block bypass**): `off_{b + 1} - off_b` must equal
+      `(n_b + 3) & !3`, holding the `n_b` uncompressed bytes verbatim followed by `(4 - (n_b & 3)) & 3`
+      zero pad bytes (`0` per-block header bytes; writers emit a raw block whenever the 4-byte-aligned
+      compressed block would not be strictly smaller than the 4-byte-aligned raw block).
 
 See [Byte container](EXAMPLES.md#byte-container) in the examples for a complete 46-byte container.
 

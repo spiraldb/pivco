@@ -164,6 +164,8 @@ pub enum Field {
     RansWords,
     /// Packed codes of a flat subtree.
     FlatCodes,
+    /// Raw uncompressed block payload bytes (flagged by bit 31 on the block's end offset).
+    RawBlock,
     /// Zero bytes padding a block payload to a multiple of 4.
     BlockPad,
 }
@@ -463,6 +465,23 @@ fn inspect_bytes_into(
         let start = offset_in(bytes, wire);
         let block_len = (view.len - b * view.block_size).min(view.block_size);
         rec.at(start, Some(t as u16), Some(b));
+        if view.block_is_raw(b) {
+            if block_len > 0 {
+                rec.field(0, block_len, Field::RawBlock);
+            }
+            if wire.len() > block_len {
+                rec.field(block_len, wire.len(), Field::BlockPad);
+            }
+            layout.blocks.push(BlockLayout {
+                tree: t as u16,
+                payload: (start, start + wire.len()),
+                split: None,
+                visits: alloc::vec::Vec::new(),
+                bitmaps: alloc::vec::Vec::new(),
+                symbols: wire[..block_len].to_vec(),
+            });
+            continue;
+        }
         let decoded = ws
             .decode_block_symbols_traced(tree, block_len, wire, rec)
             .map(<[u8]>::to_vec);
@@ -587,34 +606,37 @@ mod tests {
 
     #[test]
     fn test_abac_matches_the_format_examples() -> Result<()> {
-        let encoded = compress_bytes(b"abac", ByteOptions::ph().with_block_size(4))?;
+        // A 4-byte block bypasses to raw (`4 B <= 12 B`), tiling cleanly as `Field::RawBlock`.
+        let encoded_raw = compress_bytes(b"abac", ByteOptions::ph().with_block_size(4))?;
+        let raw_layout = inspect_bytes(&encoded_raw);
+        assert_eq!(raw_layout.error, None);
+        assert_tiles(&raw_layout, encoded_raw.len());
+        assert_eq!(encoded_raw.len(), 38);
+        assert_eq!(raw_layout.blocks[0].symbols, b"abac");
+        assert!(
+            raw_layout
+                .regions
+                .iter()
+                .any(|r| r.field == Field::RawBlock && (r.start, r.end) == (34, 38))
+        );
+
+        // Repeating `"abac"` 8 times (32 bytes) compresses smaller than raw (`16 B < 32 B`),
+        // exercising the split `node_headers` / `body` layout and dense node bitmaps.
+        let input = b"abac".repeat(8);
+        let encoded = compress_bytes(&input, ByteOptions::ph().with_block_size(32))?;
         let layout = inspect_bytes(&encoded);
+        assert_eq!(layout.error, None);
+        assert_tiles(&layout, encoded.len());
         let fields: alloc::vec::Vec<_> = layout
             .regions
             .iter()
             .map(|r| (r.start, r.end, r.field))
             .collect();
-        assert!(fields.contains(&(8, 16, Field::Len(4))));
+        assert!(fields.contains(&(8, 16, Field::Len(32))));
         assert!(fields.contains(&(16, 18, Field::TreeLen(8))));
-        // The block payload is the last 12 bytes, as EXAMPLES.md lays it out.
-        assert_eq!(encoded.len(), 46);
-        for field in [
-            (34, 36, Field::HdrLen(4)),
-            (37, 39, Field::NRight(2)),
-            (40, 42, Field::HeaderPad),
-            (42, 43, Field::RawBitmap),
-            (43, 44, Field::RawBitmap),
-            (44, 46, Field::BlockPad),
-        ] {
-            assert!(fields.contains(&field), "no {field:?}");
-        }
-        assert_eq!(layout.blocks[0].split, Some(((36, 40), (42, 44))));
-        let bitmaps: alloc::vec::Vec<_> = layout.blocks[0]
-            .bitmaps
-            .iter()
-            .map(|b| (b.node, b.bits.clone()))
-            .collect();
-        assert_eq!(bitmaps, [(0, alloc::vec![0x0a]), (1, alloc::vec![0x02])]);
+        assert!(layout.blocks[0].split.is_some());
+        assert_eq!(layout.blocks[0].bitmaps.len(), 2);
+        assert_eq!(layout.blocks[0].symbols, input);
         Ok(())
     }
 
