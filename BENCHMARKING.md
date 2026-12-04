@@ -6,7 +6,10 @@ SPDX-FileCopyrightText: Copyright the Vortex contributors
 # Benchmarking
 
 `pivco` uses Divan microbenchmarks for its encode, decode, point access and predicate entry
-points. They live in `benches/` (`bytes.rs` for the byte container), and CI runs them on CodSpeed.
+points. They live in `benches/` (`bytes.rs` for the byte container) and use seeded synthetic
+inputs. The `pivco-bench/` crate measures the same byte entry points on real data, side by side
+with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). CI runs all of them
+on CodSpeed.
 
 ## Microbenchmarks
 
@@ -19,6 +22,60 @@ cargo bench
 Add `RUSTFLAGS='-C target-cpu=native'` so the build uses the host CPU's instruction set.
 
 Pass a filter after `--` to run only the matching cases, such as `-- decode`.
+
+## Real data against C
+
+`pivco-bench/` is a separate, unpublished crate in the workspace, so the C toolchain it needs never
+reaches users of `pivco`. Its inputs and the C source are downloaded on demand into `.bench-data/`
+(about 140 MB, ignored by Git):
+
+```bash
+scripts/fetch-bench-data.sh
+cargo bench -p pivco-bench
+cargo run --release -p pivco-bench --example ratios   # compression ratios, as a table
+```
+
+The fetch script needs Python 3 and Git, and uses `uv` when it is installed. It pins every download
+by SHA-256, and builds nothing itself: `pivco-bench/build.rs` builds the C library with CMake when
+its source is present. Without it, only the `pivco` benchmarks are built and a warning says so. Set
+`PIVCO_BENCH_REQUIRE_C=1` to make that an error, as CI does.
+
+| Benchmark | What it runs |
+|---|---|
+| `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
+| `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
+
+Each case is named `<input>/<mode>`. Only `ph` runs until `pivco` has `PHA`. All inputs are real
+data:
+
+| Inputs | Source |
+|---|---|
+| `ref.*` (10) | The C repository's `extras/datasets/`: web HTML, a JPEG, JSON, C source, Apache logs, FASTA, CSV, Chinese text, Calgary `pic`, and gzip output as a near-uniform case |
+| `silesia.*` (8) | The [Silesia corpus](https://sun.aei.polsl.pl/~sdeor/index.php?page=silesia): prose, executables, images, a chemical database, a star catalog, source and XML |
+| `hits.<column>` (4) | ClickBench `hits_0.parquet` string columns, one value per line |
+| `hits.<column>.u8` (6) | ClickBench integer columns whose range after frame-of-reference fits a byte: a skewed flag, a binary column, two skewed enums, a near-constant sorted column and a near-full byte alphabet |
+
+The fetch script also stores integer columns for the integer codec's benchmarks, which land with
+it. Each input covers a distribution shape the others do not; `scripts/fetch_bench_data.py` says
+why each one is there and which near-duplicates were left out. Add an input only when it brings a
+new shape.
+
+Every run, CodSpeed included, uses only the five inputs in `DEFAULT_BYTE_INPUTS`
+(`pivco-bench/src/lib.rs`), chosen to span the set's compression ratios from 1.2x to 62x: 20
+benchmarks per mode. Set `PIVCO_BENCH_INPUTS=all` to run every fetched input:
+
+```bash
+PIVCO_BENCH_INPUTS=all cargo bench -p pivco-bench
+``` Add an input to that
+list only when a shape it covers regresses without CodSpeed noticing.
+
+Inputs are cut to 512 KiB so that one iteration of the slowest case stays under 1 ms. Set
+`PIVCO_BENCH_MAX_BYTES` to change the cut, or to `0` for everything the fetch script stores (8 MiB
+per byte input), when you compare locally. Use `PIVCO_BENCH_DATA` to keep the data somewhere else.
+
+The C library is built as it ships, with an SSE4.1 floor and its AVX2, AVX-512 or NEON kernels
+chosen at run time, whatever `RUSTFLAGS` says. Force a C tier with `PIVCO_PRIMS`, for example
+`PIVCO_PRIMS=x86_avx2_intel`.
 
 ### Separate setup from measured work
 
@@ -115,8 +172,9 @@ many positions per iteration, as `bytes_get` does.
 ### Keep incompatible benchmarks out of automatic runs
 
 Simulation excludes system-call time and measures one cold iteration. Use automatic reports to track
-maintained `pivco` entry points. Keep reference implementations available for local comparisons,
-gated with `#[cfg(not(codspeed))]`.
+maintained `pivco` entry points. The C `pivco-huffman` in `pivco-bench/` is the one reference that
+runs in CodSpeed, so that its numbers sit beside ours on the same host. Keep other reference
+implementations available for local comparisons, gated with `#[cfg(not(codspeed))]`.
 
 Use `#[cfg(not(codspeed))]` for a benchmark that cannot produce useful CodSpeed measurements. When
 only one input case is unreliable, filter the benchmark's argument list instead. Record the reason
