@@ -16,8 +16,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, ubuntu-24.04-arm ]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: ubuntu-latest
+            family: c7i.2xlarge
+            image: ubuntu24-full-x64
+            tag: ci-build-x64
+          - os: ubuntu-24.04-arm
+            family: c7g.2xlarge
+            image: ubuntu24-full-arm64
+            tag: ci-build-arm64
+    runs-on: >-
+      ${{ github.repository == 'spiraldb/pivco'
+          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && format('runs-on={0}/family={1}/image={2}/tag={3}', github.run_id, matrix.family, matrix.image, matrix.tag)
+          || matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust
@@ -52,7 +64,11 @@ jobs:
 
   docs:
     name: Docs
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ github.repository == 'spiraldb/pivco'
+          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/tag=ci-docs', github.run_id)
+          || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust
@@ -64,7 +80,11 @@ jobs:
 
   msrv:
     name: MSRV
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ github.repository == 'spiraldb/pivco'
+          && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/tag=ci-msrv', github.run_id)
+          || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust
