@@ -9,15 +9,14 @@ name: Fuzz
 # size cap and no secrets. An object lives for the stack's retention window (10 days by default),
 # which the nightly run renews by saving a new key each night.
 #
-# - Pull requests: the stable smoke tests, then two minutes of each target, starting from the
-#   corpus the last nightly run saved.
-# - Nightly: an hour of each target; the corpus is then minimized (`cargo fuzz cmin`) and saved.
+# - Pull requests: only the stable smoke tests, which run every target on fixed inputs in about a
+#   minute. Nothing fuzzes on a pull request or a push.
+# - Nightly: 8 hours of each target, starting from the corpus the last run saved; the corpus is
+#   then minimized (`cargo fuzz cmin`) and saved.
 # - Manual: `max_time` seconds of each target, up to 25 hours, minimized and saved the same way.
 #   Forks, which cannot use RunsOn, fall back to GitHub-hosted runners and their 6-hour limit.
 
 on:
-  push:
-    branches: [ "develop" ]
   pull_request:
     paths:
       - "src/**"
@@ -31,7 +30,7 @@ on:
       max_time:
         description: "Seconds to fuzz each target (90000 is 25 hours)"
         required: false
-        default: "3600"
+        default: "28800"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -51,12 +50,8 @@ env:
 jobs:
   smoke:
     name: Fuzz targets (stable smoke tests)
-    runs-on: >-
-      ${{ github.repository == 'spiraldb/pivco'
-          && format('runs-on={0}/family=c7i.xlarge/image=ubuntu24-full-x64/tag=fuzz-smoke', github.run_id)
-          || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
-      - uses: runs-on/action@v2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-rust
       - name: Run every target on fixed inputs
@@ -71,13 +66,14 @@ jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
     needs: smoke
-    # A long manual run is never spot, so that a reclaimed host does not lose it.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Runs are hours long, so never on spot, where a reclaimed host would lose one.
     runs-on: >-
       ${{ github.repository == 'spiraldb/pivco'
-          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot={1}/extras=s3-cache/tag=fuzz-{2}',
-                    github.run_id, github.event_name != 'workflow_dispatch', matrix.target)
+          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot=false/extras=s3-cache/tag=fuzz-{1}',
+                    github.run_id, matrix.target)
           || 'ubuntu-latest' }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 1560 || 90 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 1560 || 540 }}
     strategy:
       fail-fast: false
       matrix:
@@ -89,10 +85,7 @@ jobs:
           - parse
           - corrupt_bytes
     env:
-      MAX_TIME: >-
-        ${{ github.event_name == 'pull_request' && '120'
-            || github.event_name == 'push' && '300'
-            || inputs.max_time || '3600' }}
+      MAX_TIME: ${{ inputs.max_time || '28800' }}
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -152,11 +145,11 @@ jobs:
           retention-days: 30
 
       - name: Minimize corpus
-        if: success() && github.event_name != 'pull_request'
+        if: success()
         run: cargo fuzz cmin --target "$FUZZ_TARGET" --release --debug-assertions ${{ matrix.target }}
 
       - name: Save corpus
-        if: success() && github.event_name != 'pull_request'
+        if: success()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus/${{ matrix.target }}
