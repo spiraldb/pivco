@@ -9,10 +9,10 @@ name: Benchmark against C
 # carries the label. `workflow_dispatch` runs it for any branch, with the table in the job summary
 # only.
 #
-# One c7i.2xlarge (Sapphire Rapids, 8 vCPUs), never spot, so runs compare on the same CPU. The
-# base branch is measured on the same host in the same job, so its column is free of host noise
-# between runs. The spec is spelled out in the job label rather than named in
-# `.github/runs-on.yml`, which RunsOn reads only from the default branch.
+# Runs on both c7i.2xlarge (Sapphire Rapids, AVX-512) and c7g.2xlarge (Graviton3, NEON), never spot,
+# so runs compare on the same CPU. The base branch is measured on the same host in the same job, so
+# its column is free of host noise between runs. The spec is spelled out in the job label rather than
+# named in `.github/runs-on.yml`, which RunsOn reads only from the default branch.
 
 # A newer push replaces the run in progress. Adding any other label runs nothing, so it gets a group
 # of its own rather than cancelling that run.
@@ -37,7 +37,6 @@ env:
 
 jobs:
   vs-c:
-    name: "pivco vs C (all inputs)"
     # Adding any other label must not run it, and pull requests from forks cannot use RunsOn or
     # write the comment.
     if: >-
@@ -46,17 +45,31 @@ jobs:
           || (github.event.pull_request.head.repo.full_name == github.repository
               && contains(github.event.pull_request.labels.*.name, 'bench/vs-c')
               && (github.event.action != 'labeled' || github.event.label.name == 'bench/vs-c')))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every AVX-512 extension Sapphire Rapids implements, as on the CodSpeed avx512 leg. The C
+          # side picks its kernels at run time whatever these say.
+          - features: avx512
+            family: c7i.2xlarge
+            image: ubuntu24-full-x64
+            rustflags: >-
+              -C target-feature=+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vnni,+avx512bitalg,+avx512vpopcntdq,+avx512bf16,+avx512fp16
+          # Graviton3 (ARM64 NEON), matching the CodSpeed neon leg.
+          - features: neon
+            family: c7g.2xlarge
+            image: ubuntu24-full-arm64
+            rustflags: "-C target-feature=+neon"
+    name: "pivco vs C (${{ matrix.features }})"
     runs-on: >-
-      runs-on=${{ github.run_id }}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot=false/tag=bench-vs-c
+      runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=${{ matrix.image }}/spot=false/tag=bench-vs-c-${{ matrix.features }}
     timeout-minutes: 60
     permissions:
       contents: read
       pull-requests: write
     env:
-      # Every AVX-512 extension Sapphire Rapids implements, as on the CodSpeed avx512 leg. The C
-      # side picks its kernels at run time whatever these say.
-      RUSTFLAGS: >-
-        -C target-feature=+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vnni,+avx512bitalg,+avx512vpopcntdq,+avx512bf16,+avx512fp16
+      RUSTFLAGS: ${{ matrix.rustflags }}
       PIVCO_BENCH_DATA: ${{ github.workspace }}/.bench-data
       PIVCO_BENCH_REQUIRE_C: "1"
       PIVCO_BENCH_INPUTS: all
@@ -107,6 +120,8 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FEATURES: ${{ matrix.features }}
+          FAMILY: ${{ matrix.family }}
         run: |
           base_args=()
           if [[ -s base.tsv ]]; then
@@ -114,8 +129,9 @@ jobs:
             base_note=" against base \`${BASE_SHA:0:7}\`"
           fi
           python3 scripts/vs_c_report.py head.tsv "${base_args[@]}" \
-            --title "pivco vs C on all inputs" \
-            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on c7i.2xlarge, whole inputs, median of 21 alternating samples. [Run]($RUN_URL)" \
+            --marker "<!-- pivco-bench-vs-c-${FEATURES} -->" \
+            --title "pivco vs C on all inputs (${FEATURES})" \
+            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, median of 21 alternating samples. [Run]($RUN_URL)" \
             > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Post comment
@@ -123,9 +139,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          MARKER: "<!-- pivco-bench-vs-c-${{ matrix.features }} -->"
         run: |
           id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- pivco-bench-vs-c -->"))) | .id' | head -n1)
+            | jq -r --arg marker "$MARKER" '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith($marker))) | .id' | head -n1)
           if [[ -n "$id" ]]; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@report.md > /dev/null
           else
