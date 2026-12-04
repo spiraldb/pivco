@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+// SPDX-FileCopyrightText: Copyright the Vortex contributors
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
 //! Wavelet-tree builders (`Huffman` and `OrderPreserving`) + maximal flat-subtree detection +
-//! compact wire serialization for `pivco`.
+//! compact wire serialization for `vortex-pivco`.
 
 #![expect(clippy::cast_possible_truncation)]
 
 use alloc::vec::Vec;
-use core::cmp::Reverse;
 use core::mem::MaybeUninit;
 
 use crate::bytes::DEFAULT_BYTE_BLOCK_SIZE;
@@ -40,11 +39,15 @@ pub fn histogram(bytes: &[u8]) -> [u64; MAX_SYMBOLS] {
     counts
 }
 
+/// Padded stripe stride (`256 + 16 = 272` `u32`s = `1,088` bytes) so multi-stripe histograms
+/// never suffer 1 KiB L1D bank conflicts or 4 KiB load-store-queue false-aliasing stalls.
+const HIST_STRIDE: usize = MAX_SYMBOLS + 16;
+
 /// Adds byte frequency counts of `bytes` into `counts` (matching `pivco_histogram`).
 ///
-/// Uses 8 cache-line-skewed `u32` stripes (`272` `u32`s = `1,088` bytes per stripe, `8.5 KiB` in
-/// L1D) fed by two independent `u64` cursors so skewed inputs (`proba80`) never hit `4,096`-byte
-/// `addr[11:0]` store-to-load forwarding aliasing or L1D cache-set thrashing.
+/// Uses padded `u32` L1 stripes (`4 × 272` `u32` up to `8 KiB` inputs and `8 × 272` `u32` above
+/// that) to avoid halfword store-to-load forwarding stalls and 1 KiB / 4 KiB cache-bank / LSQ
+/// aliasing, plus a short-circuiting 64-byte repeated-word run coalescer for zero/constant runs.
 pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
     const HIST_STRIDE: usize = MAX_SYMBOLS + 16;
 
@@ -58,59 +61,213 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
         return;
     }
 
+    if bytes.len() <= 8_192 {
+        let mut h = [[0u32; HIST_STRIDE]; 4];
+        let _ = accumulate_4stripe_u32(bytes, &mut h);
+        for i in 0..MAX_SYMBOLS {
+            let sum =
+                u64::from(h[0][i]) + u64::from(h[1][i]) + u64::from(h[2][i]) + u64::from(h[3][i]);
+            counts[i] = counts[i].saturating_add(sum);
+        }
+        return;
+    }
+
     // Chunk by `2^30` bytes so no `u32` bin can ever overflow before folding into `u64`.
     for sub in bytes.chunks(1usize << 30) {
-        let mut s = [[0u32; HIST_STRIDE]; 8];
-        let (words, tail) = sub.as_chunks::<8>();
-        let half = words.len() / 2;
-        let (lo_words, hi_words) = words.split_at(half);
+        let mut h = [[0u32; HIST_STRIDE]; 8];
 
-        for (&c_lo, &c_hi) in lo_words.iter().zip(hi_words) {
-            let w0 = u64::from_le_bytes(c_lo);
-            let w1 = u64::from_le_bytes(c_hi);
-            s[0][(w0 & 0xFF) as usize] += 1;
-            s[1][((w0 >> 8) & 0xFF) as usize] += 1;
-            s[2][((w0 >> 16) & 0xFF) as usize] += 1;
-            s[3][((w0 >> 24) & 0xFF) as usize] += 1;
-            s[4][(w1 & 0xFF) as usize] += 1;
-            s[5][((w1 >> 8) & 0xFF) as usize] += 1;
-            s[6][((w1 >> 16) & 0xFF) as usize] += 1;
-            s[7][((w1 >> 24) & 0xFF) as usize] += 1;
-            s[0][((w0 >> 32) & 0xFF) as usize] += 1;
-            s[1][((w0 >> 40) & 0xFF) as usize] += 1;
-            s[2][((w0 >> 48) & 0xFF) as usize] += 1;
-            s[3][(w0 >> 56) as usize] += 1;
-            s[4][((w1 >> 32) & 0xFF) as usize] += 1;
-            s[5][((w1 >> 40) & 0xFF) as usize] += 1;
-            s[6][((w1 >> 48) & 0xFF) as usize] += 1;
-            s[7][(w1 >> 56) as usize] += 1;
+        macro_rules! count_u64_8 {
+            ($w:expr, $inc:expr) => {{
+                let w: u64 = $w;
+                let inc: u32 = $inc;
+                // SAFETY: Every `(w >> shift) & 0xFF` is `< 256 < HIST_STRIDE`.
+                unsafe {
+                    *h[0].get_unchecked_mut((w & 0xFF) as usize) += inc;
+                    *h[1].get_unchecked_mut(((w >> 8) & 0xFF) as usize) += inc;
+                    *h[2].get_unchecked_mut(((w >> 16) & 0xFF) as usize) += inc;
+                    *h[3].get_unchecked_mut(((w >> 24) & 0xFF) as usize) += inc;
+                    *h[4].get_unchecked_mut(((w >> 32) & 0xFF) as usize) += inc;
+                    *h[5].get_unchecked_mut(((w >> 40) & 0xFF) as usize) += inc;
+                    *h[6].get_unchecked_mut(((w >> 48) & 0xFF) as usize) += inc;
+                    *h[7].get_unchecked_mut((w >> 56) as usize) += inc;
+                }
+            }};
         }
-        if let Some(&odd_word) = hi_words.get(half) {
-            let w = u64::from_le_bytes(odd_word);
-            s[0][(w & 0xFF) as usize] += 1;
-            s[1][((w >> 8) & 0xFF) as usize] += 1;
-            s[2][((w >> 16) & 0xFF) as usize] += 1;
-            s[3][((w >> 24) & 0xFF) as usize] += 1;
-            s[4][((w >> 32) & 0xFF) as usize] += 1;
-            s[5][((w >> 40) & 0xFF) as usize] += 1;
-            s[6][((w >> 48) & 0xFF) as usize] += 1;
-            s[7][(w >> 56) as usize] += 1;
+
+        let (blocks64, rem64) = sub.as_chunks::<64>();
+        let mut blk_idx = 0usize;
+        while blk_idx < blocks64.len() {
+            let qw = blocks64[blk_idx].as_chunks::<8>().0;
+            let w0 = u64::from_le_bytes(qw[0]);
+            let w1 = u64::from_le_bytes(qw[1]);
+            let w2 = u64::from_le_bytes(qw[2]);
+            let w3 = u64::from_le_bytes(qw[3]);
+            if ((w0 ^ w1) | (w2 ^ w3) | (w0 ^ w2)) == 0 {
+                let w4 = u64::from_le_bytes(qw[4]);
+                let w5 = u64::from_le_bytes(qw[5]);
+                let w6 = u64::from_le_bytes(qw[6]);
+                let w7 = u64::from_le_bytes(qw[7]);
+                if ((w0 ^ w4) | (w0 ^ w5) | (w0 ^ w6) | (w0 ^ w7)) == 0 {
+                    let mut run = 8u32;
+                    blk_idx += 1;
+                    while blk_idx < blocks64.len() {
+                        let nq = blocks64[blk_idx].as_chunks::<8>().0;
+                        let diff = (w0 ^ u64::from_le_bytes(nq[0]))
+                            | (w0 ^ u64::from_le_bytes(nq[1]))
+                            | (w0 ^ u64::from_le_bytes(nq[2]))
+                            | (w0 ^ u64::from_le_bytes(nq[3]))
+                            | (w0 ^ u64::from_le_bytes(nq[4]))
+                            | (w0 ^ u64::from_le_bytes(nq[5]))
+                            | (w0 ^ u64::from_le_bytes(nq[6]))
+                            | (w0 ^ u64::from_le_bytes(nq[7]));
+                        if diff != 0 {
+                            break;
+                        }
+                        run += 8;
+                        blk_idx += 1;
+                    }
+                    count_u64_8!(w0, run);
+                    continue;
+                }
+                count_u64_8!(w0, 4);
+                count_u64_8!(w4, 1);
+                count_u64_8!(w5, 1);
+                count_u64_8!(w6, 1);
+                count_u64_8!(w7, 1);
+                blk_idx += 1;
+                continue;
+            }
+            let w4 = u64::from_le_bytes(qw[4]);
+            let w5 = u64::from_le_bytes(qw[5]);
+            let w6 = u64::from_le_bytes(qw[6]);
+            let w7 = u64::from_le_bytes(qw[7]);
+            count_u64_8!(w0, 1);
+            count_u64_8!(w1, 1);
+            count_u64_8!(w2, 1);
+            count_u64_8!(w3, 1);
+            count_u64_8!(w4, 1);
+            count_u64_8!(w5, 1);
+            count_u64_8!(w6, 1);
+            count_u64_8!(w7, 1);
+            blk_idx += 1;
+        }
+        let (words, tail) = rem64.as_chunks::<8>();
+        for chunk in words {
+            count_u64_8!(u64::from_le_bytes(*chunk), 1);
         }
         for &b in tail {
-            s[0][usize::from(b)] += 1;
+            h[0][usize::from(b)] += 1;
         }
         for i in 0..MAX_SYMBOLS {
-            let sum = u64::from(s[0][i])
-                + u64::from(s[1][i])
-                + u64::from(s[2][i])
-                + u64::from(s[3][i])
-                + u64::from(s[4][i])
-                + u64::from(s[5][i])
-                + u64::from(s[6][i])
-                + u64::from(s[7][i]);
+            let sum = u64::from(h[0][i])
+                + u64::from(h[1][i])
+                + u64::from(h[2][i])
+                + u64::from(h[3][i])
+                + u64::from(h[4][i])
+                + u64::from(h[5][i])
+                + u64::from(h[6][i])
+                + u64::from(h[7][i]);
             counts[i] = counts[i].saturating_add(sum);
         }
     }
+}
+
+#[inline]
+fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) -> usize {
+    let mut eq_pairs = 0usize;
+    let (blocks16, rem16) = bytes.as_chunks::<16>();
+    for blk in blocks16 {
+        let qw = blk.as_chunks::<8>().0;
+        let w0 = u64::from_le_bytes(qw[0]);
+        let w1 = u64::from_le_bytes(qw[1]);
+        eq_pairs += usize::from(w0 == w1);
+        // SAFETY: Every `(w >> shift) & 0xFF` is `< 256 < HIST_STRIDE`.
+        unsafe {
+            *h[0].get_unchecked_mut((w0 & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w0 >> 8) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w0 >> 16) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut(((w0 >> 24) & 0xFF) as usize) += 1;
+
+            *h[0].get_unchecked_mut((w1 & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w1 >> 8) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w1 >> 16) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut(((w1 >> 24) & 0xFF) as usize) += 1;
+
+            *h[0].get_unchecked_mut(((w0 >> 32) & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w0 >> 40) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w0 >> 48) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut((w0 >> 56) as usize) += 1;
+
+            *h[0].get_unchecked_mut(((w1 >> 32) & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w1 >> 40) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w1 >> 48) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut((w1 >> 56) as usize) += 1;
+        }
+    }
+    for &b in rem16 {
+        h[0][usize::from(b)] += 1;
+    }
+    eq_pairs
+}
+
+/// Stratified quasi-random segment histogram sampler: partitions `bytes` (`>= 32_768` B) into
+/// `128` (`>= 64 KiB`) or `64` (`32..64 KiB`) equal buckets and samples one `192`-byte slice per
+/// bucket at a golden-ratio jittered offset.
+///
+/// First probes `8` evenly spaced `192`-byte slices (`1.5 KiB`); if `12..78` out of `96` 16-byte
+/// pairs have `w0 == w1` (bimodal run-correlated data where `p * (1 - p)` run variance is high),
+/// returns `None` immediately so the caller runs exact [`accumulate_histogram`]. Otherwise returns
+/// `Some(active)` where `active` is the number of non-zero bins in `counts`.
+pub(crate) fn sample_histogram_stratified(
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+) -> Option<usize> {
+    const SLICE_LEN: usize = 192;
+    let seg_len = bytes.len();
+    let num_slices = if seg_len >= 65_536 { 128usize } else { 64usize };
+    let sample_bytes = (SLICE_LEN * num_slices) as u64;
+    debug_assert!(seg_len >= num_slices * SLICE_LEN);
+
+    let mut h = [[0u32; HIST_STRIDE]; 4];
+    let bucket = seg_len / num_slices;
+    let room = bucket - SLICE_LEN;
+    let probe_step = num_slices / 8;
+
+    // 1.5 KiB probe across 8 octants (`8 * 12 = 96` 16-byte pairs).
+    let mut probe_eq = accumulate_4stripe_u32(&bytes[..SLICE_LEN], &mut h);
+    for oct in 1..8usize {
+        let s = oct * probe_step;
+        let jitter = ((s.wrapping_mul(0x9E37_79B9) >> 16) & 0xFFFF) * room / 65_536;
+        let off = s * bucket + jitter;
+        probe_eq += accumulate_4stripe_u32(&bytes[off..off + SLICE_LEN], &mut h);
+    }
+    if (9..78).contains(&probe_eq) {
+        return None;
+    }
+
+    for s in 1..(num_slices - 1) {
+        if s.is_multiple_of(probe_step) {
+            continue;
+        }
+        let jitter = ((s.wrapping_mul(0x9E37_79B9) >> 16) & 0xFFFF) * room / 65_536;
+        let off = s * bucket + jitter;
+        let _ = accumulate_4stripe_u32(&bytes[off..off + SLICE_LEN], &mut h);
+    }
+    let _ = accumulate_4stripe_u32(&bytes[seg_len - SLICE_LEN..], &mut h);
+
+    let scale_num = seg_len as u64;
+    let round = sample_bytes / 2;
+    let mut active = 0usize;
+    for i in 0..MAX_SYMBOLS {
+        let sum = u64::from(h[0][i]) + u64::from(h[1][i]) + u64::from(h[2][i]) + u64::from(h[3][i]);
+        if sum == 0 {
+            counts[i] = 0;
+        } else {
+            counts[i] = ((sum.saturating_mul(scale_num) + round) / sample_bytes).max(1);
+            active += 1;
+        }
+    }
+    Some(active)
 }
 
 /// Maximum tree depth (`<= 11`, matching `pivco-huffman`'s `PIVCO_MAX_CODE_LEN = 11`).
@@ -166,18 +323,19 @@ pub(crate) const MAX_TREE_NODES: usize = MAX_SYMBOLS;
 /// subtree's code-to-symbol table can be borrowed as a full `[u8; 256]`.
 const RANK_TO_SYM_CAP: usize = MAX_SYMBOLS + 256;
 
-/// Fixed-capacity vector stored inline, so that building or parsing a tree allocates nothing.
+/// Fixed-capacity vector stored inline with uninitialized spare slots, so that building or parsing
+/// a tree neither allocates on the heap nor zero-fills unused capacity.
 #[derive(Clone, Copy)]
 pub(crate) struct InlineVec<T: Copy, const N: usize> {
     len: u16,
-    buf: [T; N],
+    buf: [MaybeUninit<T>; N],
 }
 
 impl<T: Copy, const N: usize> InlineVec<T, N> {
-    const fn filled(fill: T) -> Self {
+    const fn new() -> Self {
         Self {
             len: 0,
-            buf: [fill; N],
+            buf: [MaybeUninit::uninit(); N],
         }
     }
 
@@ -190,7 +348,9 @@ impl<T: Copy, const N: usize> InlineVec<T, N> {
     /// Appends `value`. Callers keep `len < N`: trees are bounded by their unique symbols.
     #[inline]
     fn push(&mut self, value: T) {
-        self.buf[usize::from(self.len)] = value;
+        let idx = usize::from(self.len);
+        assert!(idx < N, "InlineVec capacity overflow");
+        self.buf[idx].write(value);
         self.len += 1;
     }
 }
@@ -200,14 +360,18 @@ impl<T: Copy, const N: usize> core::ops::Deref for InlineVec<T, N> {
 
     #[inline]
     fn deref(&self) -> &[T] {
-        &self.buf[..usize::from(self.len)]
+        let len = usize::from(self.len);
+        // SAFETY: Elements `0..self.len` were initialized via `push`.
+        unsafe { core::slice::from_raw_parts(self.buf.as_ptr().cast::<T>(), len) }
     }
 }
 
 impl<T: Copy, const N: usize> core::ops::DerefMut for InlineVec<T, N> {
     #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
-        &mut self.buf[..usize::from(self.len)]
+        let len = usize::from(self.len);
+        // SAFETY: Elements `0..self.len` were initialized via `push`.
+        unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<T>(), len) }
     }
 }
 
@@ -234,11 +398,91 @@ impl<T: Copy + core::fmt::Debug, const N: usize> core::fmt::Debug for InlineVec<
     }
 }
 
+/// Zero-padded inline rank-to-symbol buffer: entries past `len` remain `0` so any flat subtree's
+/// 256-byte code-to-symbol window can be borrowed directly without bounds copying.
+#[derive(Clone, Copy)]
+pub(crate) struct RankVec {
+    len: u16,
+    buf: [u8; RANK_TO_SYM_CAP],
+}
+
+impl RankVec {
+    const fn zeroed() -> Self {
+        Self {
+            len: 0,
+            buf: [0; RANK_TO_SYM_CAP],
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        let prev = usize::from(self.len);
+        if prev > 0 {
+            self.buf[..prev].fill(0);
+            self.len = 0;
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, value: u8) {
+        let idx = usize::from(self.len);
+        assert!(idx < RANK_TO_SYM_CAP, "RankVec capacity overflow");
+        self.buf[idx] = value;
+        self.len += 1;
+    }
+}
+
+impl core::ops::Deref for RankVec {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        &self.buf[..usize::from(self.len)]
+    }
+}
+
+impl PartialEq for RankVec {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for RankVec {}
+
+impl core::fmt::Debug for RankVec {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
-type RankVec = InlineVec<u8, RANK_TO_SYM_CAP>;
 type UniformVec = InlineVec<Option<u8>, MAX_TREE_NODES>;
 
 const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
+
+/// How [`PivcoTree::write_to`] / [`PivcoTree::to_bytes`] encodes this tree on the wire.
+///
+/// Preserves exact `from_bytes` -> `to_bytes` byte roundtrips (whether the stream carried a
+/// pre-order tree or a `0x0A` canonical-nibbles table) while letting built trees choose `0x0A`
+/// whenever their shape is canonical flat-aware and `129` bytes is strictly shorter than pre-order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeWireEncoding {
+    PreOrder,
+    CanonicalNibbles,
+}
+
+/// Wire byte length of a [`TreeOpcode::CanonicalNibbles`] root (`1` opcode + `128` nibble bytes).
+const CANONICAL_NIBBLES_WIRE_LEN: usize = 1 + TreeOpcode::CANONICAL_NIBBLES_BYTES;
+
+const IDENTITY_RAMP: [u8; MAX_SYMBOLS] = {
+    let mut r = [0u8; MAX_SYMBOLS];
+    let mut i = 0;
+    while i < MAX_SYMBOLS {
+        r[i] = i as u8;
+        i += 1;
+    }
+    r
+};
 
 /// Compiled chunk-level wavelet tree shared across all blocks in an encoded byte or integer stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +494,8 @@ pub struct PivcoTree {
     pub(crate) has_all_256: bool,
     /// `true` iff the root is `Flat { depth: 8, base_rank: 0 }` with identity mapping `rank_to_sym[i] == i`.
     pub(crate) is_identity_flat8: bool,
+    /// Wire encoding used by [`Self::write_to`] / [`Self::serialized_len`].
+    pub(crate) wire_encoding: TreeWireEncoding,
     /// DFS pre-order execution nodes (`nodes[0]` is the root).
     pub(crate) nodes: NodeVec,
     /// Maps symbol `0..256` -> contiguous DFS leaf rank `0..num_leaves` (`0xFF` sentinel for absent symbols).
@@ -259,11 +505,19 @@ pub struct PivcoTree {
     /// Maximum number of nested `Internal` nodes on any root-to-leaf path (`0` when root is
     /// `SingleLeaf` or `Flat`), bounding per-level bitmap scratch in `DecodeWorkspace`.
     pub(crate) max_internal_depth: u8,
+    /// Largest leaf symbol value in `rank_to_sym` (`0` when empty), letting trusted encoder LUTs
+    /// use 1-table (`< 64`) or 2-table (`< 128`) NEON shuffles instead of 4-table 256-entry shuffles.
+    pub(crate) max_sym: u8,
 }
 
 /// Most raw nodes an uncompiled binary tree over at most [`MAX_SYMBOLS`] leaves can hold
 /// (`256` leaves + `255` internal branches = `511 < 512`).
 const MAX_RAW_NODES: usize = MAX_SYMBOLS * 2;
+
+/// Tight upper bound on raw nodes pushed by [`build_flat_aware_from_code_lens`]: each of the `11`
+/// code lengths (`1..=11`) emits at most `6` binary set-bit chunks (`c_L <= 256` has `<= 8` bits,
+/// and `256` itself is `1` bit -> `<= 55` chunks total -> `<= 55 + 54 = 109 < 128` raw nodes).
+const MAX_FLAT_AWARE_RAW_NODES: usize = 128;
 
 #[derive(Clone, Copy)]
 enum RawNode {
@@ -281,18 +535,18 @@ enum RawNode {
     },
 }
 
-/// Stack-resident arena for zero-heap-allocation `PivcoTree` construction (`<= 511` nodes).
-struct RawNodeArena {
-    nodes: [RawNode; MAX_RAW_NODES],
+/// Stack-resident arena for zero-heap-allocation `PivcoTree` construction (`<= CAP` nodes).
+struct RawNodeArena<const CAP: usize = MAX_RAW_NODES> {
+    nodes: [RawNode; CAP],
     complete_syms: [u8; MAX_SYMBOLS],
     len: u16,
 }
 
-impl RawNodeArena {
+impl<const CAP: usize> RawNodeArena<CAP> {
     #[inline]
     const fn new() -> Self {
         Self {
-            nodes: [RawNode::Leaf(0); MAX_RAW_NODES],
+            nodes: [RawNode::Leaf(0); CAP],
             complete_syms: [0u8; MAX_SYMBOLS],
             len: 0,
         }
@@ -504,15 +758,15 @@ impl PivcoTree {
         }
 
         let effective_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
-        let mut arena = RawNodeArena::new();
-        let raw_root = match mode {
+        match mode {
             PivcoTreeMode::Huffman => {
                 let effective_effort = if allow_flat {
                     effort
                 } else {
                     JointEffort::Plain
                 };
-                build_huffman_raw(
+                let mut arena = RawNodeArena::<MAX_FLAT_AWARE_RAW_NODES>::new();
+                let raw_root = build_huffman_raw(
                     counts,
                     active,
                     effective_max_depth,
@@ -521,27 +775,28 @@ impl PivcoTree {
                     block_size,
                     max_syms,
                     &mut arena,
-                )
+                );
+                Self::compile_raw_tree(&arena, raw_root, allow_flat, allow_flat)
             }
             PivcoTreeMode::OrderPreserving => {
-                build_order_preserving_raw(active, effective_max_depth, &mut arena)
+                let mut arena = RawNodeArena::<MAX_RAW_NODES>::new();
+                let raw_root = build_order_preserving_raw(active, effective_max_depth, &mut arena);
+                Self::compile_raw_tree(&arena, raw_root, allow_flat, false)
             }
-        };
-
-        Self::compile_raw_tree(&arena, raw_root, allow_flat)
+        }
     }
 
     /// Builds a flat-aware Huffman [`PivcoTree`] directly from per-symbol code lengths (`0` =
     /// unused, `1..=11` = code length), matching `pivco_build_table_from_code_lens` in
     /// `pivco-huffman`.
     ///
-    /// # Errors
-    ///
     /// Returns an error if no symbol has a non-zero length, if any length exceeds
     /// [`MAX_CODE_LEN`], or if the code lengths do not form a complete prefix-free code
     /// (Kraft sum `!= 2^max_len`).
     pub fn from_code_lens(code_lens: &[u8; MAX_SYMBOLS], allow_flat: bool) -> Result<Self> {
-        let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::filled((0, 0, 0));
+        let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
+        let mut n_active = 0usize;
+        let mut lone_sym = 0u8;
         let mut max_len = 0u8;
         for (sym, &len) in code_lens.iter().enumerate() {
             if len == 0 {
@@ -551,37 +806,51 @@ impl PivcoTree {
                 len <= MAX_TREE_DEPTH,
                 "PivcoTree code length {len} for symbol {sym} exceeds max {MAX_TREE_DEPTH}"
             );
+            sym_count[usize::from(len)] += 1;
+            n_active += 1;
+            lone_sym = sym as u8;
             max_len = max_len.max(len);
-            sym_lens.push((sym as u8, len, 1));
         }
         pivco_ensure!(
-            !sym_lens.is_empty(),
+            n_active > 0,
             "PivcoTree code_lens must have at least one active symbol"
         );
-        if let [(sym, len, _)] = sym_lens[..] {
+        if n_active == 1 {
             // A lone symbol's tree is a single leaf, which `code_lens` reports as length 1.
             pivco_ensure_eq!(
-                len,
+                max_len,
                 1,
-                "PivcoTree code_lens gives lone symbol {sym} length {len}, not 1"
+                "PivcoTree code_lens gives lone symbol {lone_sym} length {max_len}, not 1"
             );
-            return Ok(Self::single_symbol(sym));
+            return Ok(Self::single_symbol(lone_sym));
         }
 
         let scale = 1u64 << max_len;
-        let kraft: u64 = sym_lens
+        let mut kraft = 0u64;
+        for (len, &c) in sym_count
             .iter()
-            .map(|&(_, len, _)| 1u64 << (max_len - len))
-            .sum();
+            .enumerate()
+            .take(usize::from(max_len) + 1)
+            .skip(1)
+        {
+            kraft += (c as u64) << (usize::from(max_len) - len);
+        }
         pivco_ensure_eq!(
             kraft,
             scale,
             "PivcoTree code_lens Kraft sum {kraft} != {scale} (incomplete or oversubscribed code)"
         );
 
-        let mut arena = RawNodeArena::new();
-        let raw_root = build_flat_aware_tree(&sym_lens, &mut arena);
-        Ok(Self::compile_raw_tree(&arena, raw_root, allow_flat))
+        let mut arena = RawNodeArena::<MAX_FLAT_AWARE_RAW_NODES>::new();
+        let raw_root = build_flat_aware_from_code_lens(
+            code_lens,
+            &sym_count,
+            usize::from(max_len),
+            &mut arena,
+        );
+        Ok(Self::compile_raw_tree(
+            &arena, raw_root, allow_flat, allow_flat,
+        ))
     }
 
     /// Maximum number of nested `Internal` nodes on any root-to-leaf path (`0` when the root is
@@ -680,26 +949,57 @@ impl PivcoTree {
     pub fn single_symbol(sym: u8) -> Self {
         let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
         sym_to_rank[usize::from(sym)] = 0;
-        let mut nodes = NodeVec::filled(EMPTY_NODE);
+        let mut nodes = NodeVec::new();
         nodes.push(PivcoNode::SingleLeaf { sym });
-        let mut rank_to_sym = RankVec::filled(0);
+        let mut rank_to_sym = RankVec::zeroed();
         rank_to_sym.push(sym);
         Self {
             is_order_preserving: true,
             has_all_256: false,
             is_identity_flat8: false,
+            wire_encoding: TreeWireEncoding::PreOrder,
             nodes,
             sym_to_rank,
             rank_to_sym,
             max_internal_depth: 0,
+            max_sym: sym,
         }
     }
 
-    fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
-        let mut rank_to_sym = RankVec::filled(0);
+    /// Minimal valid placeholder tree (`single_symbol(0)`) with uninitialized spare node capacity,
+    /// suitable for [`ByteDecoder::new`] and [`Self::from_bytes_bounded`] before [`Self::parse_into`].
+    #[inline]
+    pub(crate) const fn placeholder() -> Self {
         let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
-        let mut nodes = NodeVec::filled(EMPTY_NODE);
-        compile_arena_subtree(
+        sym_to_rank[0] = 0;
+        let mut nodes = NodeVec::new();
+        nodes.buf[0] = MaybeUninit::new(PivcoNode::SingleLeaf { sym: 0 });
+        nodes.len = 1;
+        let mut rank_to_sym = RankVec::zeroed();
+        rank_to_sym.len = 1;
+        Self {
+            is_order_preserving: true,
+            has_all_256: false,
+            is_identity_flat8: false,
+            wire_encoding: TreeWireEncoding::PreOrder,
+            nodes,
+            sym_to_rank,
+            rank_to_sym,
+            max_internal_depth: 0,
+            max_sym: 0,
+        }
+    }
+
+    fn compile_raw_tree<const CAP: usize>(
+        arena: &RawNodeArena<CAP>,
+        raw_root: u16,
+        allow_flat: bool,
+        canonical_flat: bool,
+    ) -> Self {
+        let mut rank_to_sym = RankVec::zeroed();
+        let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
+        let mut nodes = NodeVec::new();
+        compile_arena_subtree::<CAP, true>(
             arena,
             raw_root,
             0,
@@ -721,18 +1021,29 @@ impl PivcoTree {
                 }
             );
         let max_internal_depth = compute_max_internal_depth(&nodes);
-        Self {
+        let max_sym = rank_to_sym.iter().copied().max().unwrap_or(0);
+        let mut tree = Self {
             is_order_preserving,
             has_all_256,
             is_identity_flat8,
+            wire_encoding: TreeWireEncoding::PreOrder,
             nodes,
             sym_to_rank,
             rank_to_sym,
             max_internal_depth,
+            max_sym,
+        };
+        if (canonical_flat || is_identity_flat8)
+            && tree.rank_to_sym.len() >= 2
+            && CANONICAL_NIBBLES_WIRE_LEN < serialized_node_len(&tree, 0)
+        {
+            tree.wire_encoding = TreeWireEncoding::CanonicalNibbles;
         }
+        tree
     }
 
-    /// Compactly serializes the tree as pre-order node opcodes (`0x00` = leaf, `0x01` = internal,
+    /// Compactly serializes the tree (`0x0A` + `128` packed code-length nibble bytes for wide
+    /// canonical flat-aware trees, or pre-order node opcodes `0x00` = leaf, `0x01` = internal,
     /// `0x02..=0x08` = flat subtree of depth `d` followed by `2^d` symbol bytes).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -741,36 +1052,45 @@ impl PivcoTree {
         out
     }
 
-    /// Appends the serialized pre-order opcode bytes of `self` to `out` without allocating a
-    /// temporary `Vec`.
+    /// Appends the serialized wire bytes of `self` to `out` without allocating a temporary `Vec`.
     pub(crate) fn write_to(&self, out: &mut Vec<u8>) {
-        serialize_node(self, 0, out);
+        match self.wire_encoding {
+            TreeWireEncoding::PreOrder => serialize_node(self, 0, out),
+            TreeWireEncoding::CanonicalNibbles => {
+                out.push(TreeOpcode::CanonicalNibbles.to_byte());
+                if self.is_identity_flat8 {
+                    out.extend_from_slice(&[0x88u8; TreeOpcode::CANONICAL_NIBBLES_BYTES]);
+                } else {
+                    let lens = self.code_lens();
+                    let mut packed = [0u8; TreeOpcode::CANONICAL_NIBBLES_BYTES];
+                    for (i, slot) in packed.iter_mut().enumerate() {
+                        *slot = (lens[2 * i] & 0x0F) | (lens[2 * i + 1] << 4);
+                    }
+                    out.extend_from_slice(&packed);
+                }
+            }
+        }
     }
 
     /// Exact byte length that [`Self::to_bytes`] writes, without allocating.
     #[must_use]
     pub(crate) fn serialized_len(&self) -> usize {
-        serialized_node_len(self, 0)
+        match self.wire_encoding {
+            TreeWireEncoding::PreOrder => serialized_node_len(self, 0),
+            TreeWireEncoding::CanonicalNibbles => CANONICAL_NIBBLES_WIRE_LEN,
+        }
     }
 
     /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, accepting
     /// any byte symbol in `0..=255`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `bytes` is not a valid serialized tree.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         Self::from_bytes_bounded(bytes, MAX_SYMBOLS)
     }
 
     /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, rejecting
     /// any leaf symbol `>= max_syms`, for streams whose alphabet is smaller than a byte.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `bytes` is not a valid serialized tree or holds a symbol `>= max_syms`.
     pub fn from_bytes_bounded(bytes: &[u8], max_syms: usize) -> Result<Self> {
-        let mut tree = Self::single_symbol(0);
+        let mut tree = Self::placeholder();
         tree.parse_into(bytes, max_syms)?;
         Ok(tree)
     }
@@ -793,14 +1113,29 @@ impl PivcoTree {
         max_syms: usize,
         trace: &mut impl Trace,
     ) -> Result<()> {
-        let result = self.parse_into_inner(bytes, max_syms, trace);
+        let result = self.parse_into_inner::<true>(bytes, max_syms, trace);
         if result.is_err() {
-            *self = Self::single_symbol(0);
+            *self = Self::placeholder();
         }
         result
     }
 
-    fn parse_into_inner(
+    /// Lightweight decode-only variant of [`Self::parse_into`] for `ByteDecoder` (`max_syms = 256`).
+    ///
+    /// Validates every wire invariant (opcodes, tree depth `<= 11`, duplicate symbols, trailing
+    /// bytes) and populates `nodes`, `rank_to_sym`, `max_internal_depth`, `has_all_256`, and
+    /// `is_identity_flat8`, while skipping encoder- and predicate-only work (`sym_to_rank` 256-byte
+    /// memset/scatter and `is_order_preserving`). Must only be called on a decoder-private tree.
+    pub(crate) fn parse_for_decode_into(&mut self, bytes: &[u8]) -> Result<()> {
+        let result = self.parse_into_inner::<false>(bytes, MAX_SYMBOLS, &mut ());
+        if result.is_err() {
+            *self = Self::placeholder();
+        }
+        result
+    }
+
+    #[inline]
+    fn parse_into_inner<const FULL: bool>(
         &mut self,
         bytes: &[u8],
         max_syms: usize,
@@ -811,13 +1146,33 @@ impl PivcoTree {
             (1..=MAX_SYMBOLS).contains(&max_syms),
             "PivcoTree max_syms {max_syms} must be in 1..={MAX_SYMBOLS}"
         );
+        if bytes[0] == TreeOpcode::CanonicalNibbles.to_byte() {
+            trace.field(
+                0,
+                1,
+                Field::TreeOpcode {
+                    node: NodeRef::Node(0),
+                    opcode: TreeOpcode::CanonicalNibbles,
+                    depth: 0,
+                },
+            );
+            let res = self.parse_canonical_nibbles::<FULL>(&bytes[1..], max_syms);
+            if res.is_ok() {
+                trace.field(1, bytes.len(), Field::CanonicalNibbles);
+            }
+            return res;
+        }
         let mut pos = 0usize;
-        let mut seen = [false; MAX_SYMBOLS];
-        self.sym_to_rank = [0xFFu8; MAX_SYMBOLS];
+        let mut seen = [0u64; 4];
+        if FULL {
+            self.sym_to_rank = [0xFFu8; MAX_SYMBOLS];
+        }
+        self.is_identity_flat8 = false;
         self.rank_to_sym.clear();
         self.nodes.clear();
+        let mut max_internal_depth = 0u8;
 
-        deserialize_root(
+        deserialize_root::<FULL>(
             bytes,
             &mut pos,
             max_syms,
@@ -825,22 +1180,178 @@ impl PivcoTree {
             &mut self.sym_to_rank,
             &mut self.rank_to_sym,
             &mut self.nodes,
+            &mut max_internal_depth,
             trace,
         )?;
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
         self.has_all_256 = self.rank_to_sym.len() == MAX_SYMBOLS;
-        self.is_order_preserving = self.rank_to_sym.windows(2).all(|w| w[0] < w[1]);
-        self.is_identity_flat8 = self.has_all_256
-            && self.is_order_preserving
-            && matches!(
-                self.nodes[0],
-                PivcoNode::Flat {
-                    depth: 8,
-                    base_rank: 0
-                }
+        if FULL {
+            self.is_order_preserving = self.rank_to_sym.windows(2).all(|w| w[0] < w[1]);
+            self.is_identity_flat8 = self.has_all_256
+                && self.is_order_preserving
+                && matches!(
+                    self.nodes[0],
+                    PivcoNode::Flat {
+                        depth: 8,
+                        base_rank: 0
+                    }
+                );
+        } else {
+            self.is_order_preserving = false;
+            self.is_identity_flat8 = self.has_all_256
+                && matches!(
+                    self.nodes[0],
+                    PivcoNode::Flat {
+                        depth: 8,
+                        base_rank: 0
+                    }
+                )
+                && self
+                    .rank_to_sym
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &s)| usize::from(s) == i);
+        }
+        debug_assert_eq!(max_internal_depth, compute_max_internal_depth(&self.nodes));
+        self.max_internal_depth = max_internal_depth;
+        if FULL {
+            self.max_sym = self.rank_to_sym.iter().copied().max().unwrap_or(0);
+        } else {
+            self.max_sym = 0;
+        }
+        self.wire_encoding = TreeWireEncoding::PreOrder;
+        Ok(())
+    }
+
+    fn parse_canonical_nibbles<const FULL: bool>(
+        &mut self,
+        nibbles: &[u8],
+        max_syms: usize,
+    ) -> Result<()> {
+        pivco_ensure!(
+            nibbles.len() >= TreeOpcode::CANONICAL_NIBBLES_BYTES,
+            "Unexpected EOF reading PivcoTree canonical nibbles"
+        );
+        pivco_ensure_eq!(
+            nibbles.len(),
+            TreeOpcode::CANONICAL_NIBBLES_BYTES,
+            "Trailing bytes in PivcoTree metadata"
+        );
+
+        // Fast path for the uniform 256-symbol identity `Flat(8)` table (`[0x88; 128]`): skips
+        // unpacking, histogramming, arena construction, and `compile_arena_subtree` completely, and
+        // when `self` already holds the identity `Flat(8)` table (e.g. reused `ByteDecoder`) skips
+        // copying the 256-byte ramps as well.
+        if nibbles == [0x88u8; TreeOpcode::CANONICAL_NIBBLES_BYTES] {
+            pivco_ensure!(
+                max_syms == MAX_SYMBOLS,
+                "PivcoTree leaf symbol {max_syms} >= {max_syms}"
             );
+            let already_populated = self.is_identity_flat8;
+            if !already_populated {
+                self.rank_to_sym.buf[..MAX_SYMBOLS].copy_from_slice(&IDENTITY_RAMP);
+                self.rank_to_sym.len = MAX_SYMBOLS as u16;
+                self.nodes.clear();
+                self.nodes.push(PivcoNode::Flat {
+                    depth: 8,
+                    base_rank: 0,
+                });
+                self.has_all_256 = true;
+                self.is_identity_flat8 = true;
+                self.max_internal_depth = 0;
+            }
+            if FULL {
+                if !already_populated || !self.is_order_preserving {
+                    self.sym_to_rank = IDENTITY_RAMP;
+                    self.is_order_preserving = true;
+                    self.max_sym = 255;
+                }
+            } else {
+                self.is_order_preserving = false;
+                self.max_sym = 0;
+            }
+            self.wire_encoding = TreeWireEncoding::CanonicalNibbles;
+            return Ok(());
+        }
+
+        // Branchless unpack + 16-bin nibble histogram: bins `12..16` catch any nibble `> 11` in
+        // a single post-loop check instead of branching 256 times inside the unpack loop.
+        let mut code_lens = [0u8; MAX_SYMBOLS];
+        let mut hist = [0usize; 16];
+        for (i, &b) in nibbles.iter().enumerate() {
+            let l0 = b & 0x0F;
+            let l1 = b >> 4;
+            code_lens[2 * i] = l0;
+            code_lens[2 * i + 1] = l1;
+            hist[usize::from(l0)] += 1;
+            hist[usize::from(l1)] += 1;
+        }
+        if (hist[12] | hist[13] | hist[14] | hist[15]) != 0 {
+            return Err(canonical_nibble_len_error(&code_lens));
+        }
+        if max_syms < MAX_SYMBOLS && code_lens[max_syms..].iter().any(|&l| l != 0) {
+            return Err(canonical_nibble_bound_error(&code_lens, max_syms));
+        }
+
+        let n_active = MAX_SYMBOLS - hist[0];
+        pivco_ensure!(
+            n_active >= 2,
+            "PivcoTree canonical nibbles requires at least 2 active symbols (got {n_active})"
+        );
+
+        let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
+        let mut max_len = 0usize;
+        for (len, &c) in hist
+            .iter()
+            .enumerate()
+            .take(usize::from(MAX_TREE_DEPTH) + 1)
+            .skip(1)
+        {
+            sym_count[len] = c;
+            if c != 0 {
+                max_len = len;
+            }
+        }
+        let scale = 1u64 << max_len;
+        let mut kraft = 0u64;
+        for (len, &c) in sym_count.iter().enumerate().take(max_len + 1).skip(1) {
+            kraft += (c as u64) << (max_len - len);
+        }
+        pivco_ensure_eq!(
+            kraft,
+            scale,
+            "PivcoTree canonical nibbles Kraft sum {kraft} != {scale}"
+        );
+
+        let mut arena = RawNodeArena::<MAX_FLAT_AWARE_RAW_NODES>::new();
+        let raw_root = build_flat_aware_from_code_lens(&code_lens, &sym_count, max_len, &mut arena);
+
+        self.has_all_256 = hist[0] == 0;
+        if FULL && !self.has_all_256 {
+            self.sym_to_rank = [0xFFu8; MAX_SYMBOLS];
+        }
+        self.is_identity_flat8 = false;
+        self.rank_to_sym.clear();
+        self.nodes.clear();
+        compile_arena_subtree::<MAX_FLAT_AWARE_RAW_NODES, FULL>(
+            &arena,
+            raw_root,
+            0,
+            true,
+            &mut self.rank_to_sym,
+            &mut self.sym_to_rank,
+            &mut self.nodes,
+        );
+        if FULL {
+            self.is_order_preserving = self.rank_to_sym.windows(2).all(|w| w[0] < w[1]);
+            self.max_sym = self.rank_to_sym.iter().copied().max().unwrap_or(0);
+        } else {
+            self.is_order_preserving = false;
+            self.max_sym = 0;
+        }
         self.max_internal_depth = compute_max_internal_depth(&self.nodes);
+        self.wire_encoding = TreeWireEncoding::CanonicalNibbles;
         Ok(())
     }
 }
@@ -916,7 +1427,7 @@ pub(crate) struct NodeWeights {
 impl NodeWeights {
     /// Computes the uniform weight of every node of `tree` under `per_sym`.
     pub(crate) fn new(tree: &PivcoTree, per_sym: &[u8; MAX_SYMBOLS]) -> Self {
-        let mut uniform = UniformVec::filled(None);
+        let mut uniform = UniformVec::new();
         let nodes = &tree.nodes;
         for _ in 0..nodes.len() {
             uniform.push(None);
@@ -959,46 +1470,58 @@ impl NodeWeights {
 }
 
 #[inline]
-fn record_leaf_rank(sym: u8, rank_to_sym: &mut RankVec, sym_to_rank: &mut [u8; MAX_SYMBOLS]) {
-    let rank = rank_to_sym.len() as u8;
-    sym_to_rank[usize::from(sym)] = rank;
+fn record_leaf_rank<const FULL: bool>(
+    sym: u8,
+    rank_to_sym: &mut RankVec,
+    sym_to_rank: &mut [u8; MAX_SYMBOLS],
+) {
+    if FULL {
+        let rank = rank_to_sym.len() as u8;
+        sym_to_rank[usize::from(sym)] = rank;
+    }
     rank_to_sym.push(sym);
 }
 
 #[inline]
-fn record_leaf_slice(syms: &[u8], rank_to_sym: &mut RankVec, sym_to_rank: &mut [u8; MAX_SYMBOLS]) {
+fn record_leaf_slice<const FULL: bool>(
+    syms: &[u8],
+    rank_to_sym: &mut RankVec,
+    sym_to_rank: &mut [u8; MAX_SYMBOLS],
+) {
     let base = rank_to_sym.len();
     rank_to_sym.buf[base..base + syms.len()].copy_from_slice(syms);
     rank_to_sym.len += syms.len() as u16;
-    for (off, &sym) in syms.iter().enumerate() {
-        sym_to_rank[usize::from(sym)] = (base + off) as u8;
+    if FULL {
+        for (off, &sym) in syms.iter().enumerate() {
+            sym_to_rank[usize::from(sym)] = (base + off) as u8;
+        }
     }
 }
 
-fn emit_arena_leaves(
-    arena: &RawNodeArena,
+fn emit_arena_leaves<const CAP: usize, const FULL: bool>(
+    arena: &RawNodeArena<CAP>,
     node_id: u16,
     rank_to_sym: &mut RankVec,
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
 ) {
     match arena.nodes[usize::from(node_id)] {
-        RawNode::Leaf(sym) => record_leaf_rank(sym, rank_to_sym, sym_to_rank),
+        RawNode::Leaf(sym) => record_leaf_rank::<FULL>(sym, rank_to_sym, sym_to_rank),
         RawNode::Complete { start, depth } => {
             let s = usize::from(start);
-            record_leaf_slice(
+            record_leaf_slice::<FULL>(
                 &arena.complete_syms[s..s + (1usize << depth)],
                 rank_to_sym,
                 sym_to_rank,
             );
         }
         RawNode::Branch { left, right, .. } => {
-            emit_arena_leaves(arena, left, rank_to_sym, sym_to_rank);
-            emit_arena_leaves(arena, right, rank_to_sym, sym_to_rank);
+            emit_arena_leaves::<CAP, FULL>(arena, left, rank_to_sym, sym_to_rank);
+            emit_arena_leaves::<CAP, FULL>(arena, right, rank_to_sym, sym_to_rank);
         }
     }
 }
 
-fn compile_complete_unflat(
+fn compile_complete_unflat<const FULL: bool>(
     syms: &[u8],
     tree_depth: u8,
     rank_to_sym: &mut RankVec,
@@ -1009,9 +1532,9 @@ fn compile_complete_unflat(
     let idx = nodes.len() as u16;
     nodes.push(EMPTY_NODE);
     if syms.len() == 2 {
-        record_leaf_rank(syms[0], rank_to_sym, sym_to_rank);
+        record_leaf_rank::<FULL>(syms[0], rank_to_sym, sym_to_rank);
         let pivot_rank = rank_to_sym.len() as u8;
-        record_leaf_rank(syms[1], rank_to_sym, sym_to_rank);
+        record_leaf_rank::<FULL>(syms[1], rank_to_sym, sym_to_rank);
         nodes[usize::from(idx)] = PivcoNode::Internal {
             tree_depth,
             pivot_rank,
@@ -1020,7 +1543,7 @@ fn compile_complete_unflat(
         };
     } else {
         let mid = syms.len() / 2;
-        let left_idx = compile_complete_unflat(
+        let left_idx = compile_complete_unflat::<FULL>(
             &syms[..mid],
             tree_depth + 1,
             rank_to_sym,
@@ -1028,7 +1551,7 @@ fn compile_complete_unflat(
             nodes,
         );
         let pivot_rank = rank_to_sym.len() as u8;
-        let right_idx = compile_complete_unflat(
+        let right_idx = compile_complete_unflat::<FULL>(
             &syms[mid..],
             tree_depth + 1,
             rank_to_sym,
@@ -1045,8 +1568,8 @@ fn compile_complete_unflat(
     idx
 }
 
-fn compile_arena_subtree(
-    arena: &RawNodeArena,
+fn compile_arena_subtree<const CAP: usize, const FULL: bool>(
+    arena: &RawNodeArena<CAP>,
     node_id: u16,
     tree_depth: u8,
     allow_flat: bool,
@@ -1057,7 +1580,7 @@ fn compile_arena_subtree(
     match arena.nodes[usize::from(node_id)] {
         RawNode::Leaf(sym) => {
             let idx = nodes.len() as u16;
-            record_leaf_rank(sym, rank_to_sym, sym_to_rank);
+            record_leaf_rank::<FULL>(sym, rank_to_sym, sym_to_rank);
             nodes.push(PivcoNode::SingleLeaf { sym });
             idx
         }
@@ -1067,11 +1590,11 @@ fn compile_arena_subtree(
             if allow_flat && (MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH).contains(&depth) {
                 let idx = nodes.len() as u16;
                 let base_rank = rank_to_sym.len() as u8;
-                record_leaf_slice(syms, rank_to_sym, sym_to_rank);
+                record_leaf_slice::<FULL>(syms, rank_to_sym, sym_to_rank);
                 nodes.push(PivcoNode::Flat { depth, base_rank });
                 idx
             } else {
-                compile_complete_unflat(syms, tree_depth, rank_to_sym, sym_to_rank, nodes)
+                compile_complete_unflat::<FULL>(syms, tree_depth, rank_to_sym, sym_to_rank, nodes)
             }
         }
         RawNode::Branch {
@@ -1083,7 +1606,7 @@ fn compile_arena_subtree(
             if allow_flat && min_d == max_d && (MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH).contains(&min_d) {
                 let idx = nodes.len() as u16;
                 let base_rank = rank_to_sym.len() as u8;
-                emit_arena_leaves(arena, node_id, rank_to_sym, sym_to_rank);
+                emit_arena_leaves::<CAP, FULL>(arena, node_id, rank_to_sym, sym_to_rank);
                 nodes.push(PivcoNode::Flat {
                     depth: min_d,
                     base_rank,
@@ -1094,10 +1617,10 @@ fn compile_arena_subtree(
             let idx = nodes.len() as u16;
             nodes.push(EMPTY_NODE);
             let left_spec = if let RawNode::Leaf(sym) = arena.nodes[usize::from(left)] {
-                record_leaf_rank(sym, rank_to_sym, sym_to_rank);
+                record_leaf_rank::<FULL>(sym, rank_to_sym, sym_to_rank);
                 ChildSpec::Leaf(sym)
             } else {
-                ChildSpec::Node(compile_arena_subtree(
+                ChildSpec::Node(compile_arena_subtree::<CAP, FULL>(
                     arena,
                     left,
                     tree_depth + 1,
@@ -1109,10 +1632,10 @@ fn compile_arena_subtree(
             };
             let pivot_rank = rank_to_sym.len() as u8;
             let right_spec = if let RawNode::Leaf(sym) = arena.nodes[usize::from(right)] {
-                record_leaf_rank(sym, rank_to_sym, sym_to_rank);
+                record_leaf_rank::<FULL>(sym, rank_to_sym, sym_to_rank);
                 ChildSpec::Leaf(sym)
             } else {
-                ChildSpec::Node(compile_arena_subtree(
+                ChildSpec::Node(compile_arena_subtree::<CAP, FULL>(
                     arena,
                     right,
                     tree_depth + 1,
@@ -1196,6 +1719,32 @@ fn serialize_node(tree: &PivcoTree, idx: u16, out: &mut Vec<u8>) {
     }
 }
 
+#[cold]
+fn canonical_nibble_len_error(code_lens: &[u8; MAX_SYMBOLS]) -> crate::error::Error {
+    for (sym, &len) in code_lens.iter().enumerate() {
+        if len > MAX_TREE_DEPTH {
+            return pivco_err!(
+                "PivcoTree canonical nibbles code length {len} for symbol {sym} exceeds max {MAX_TREE_DEPTH}"
+            );
+        }
+    }
+    pivco_err!("PivcoTree canonical nibbles code length exceeds max {MAX_TREE_DEPTH}")
+}
+
+#[cold]
+fn canonical_nibble_bound_error(
+    code_lens: &[u8; MAX_SYMBOLS],
+    max_syms: usize,
+) -> crate::error::Error {
+    for (off, &len) in code_lens[max_syms..].iter().enumerate() {
+        if len != 0 {
+            let sym = max_syms + off;
+            return pivco_err!("PivcoTree leaf symbol {sym} >= {max_syms}");
+        }
+    }
+    pivco_err!("PivcoTree leaf symbol >= {max_syms}")
+}
+
 /// The error for a flat run with a symbol out of range or repeated, worded as
 /// [`read_validated_sym`] words it.
 #[cold]
@@ -1213,11 +1762,12 @@ fn flat_symbol_error(syms: &[u8], max_syms: usize) -> crate::error::Error {
     pivco_err!("Duplicate leaf symbol in PivcoTree flat subtree")
 }
 
-fn read_validated_sym(
+#[inline]
+fn read_validated_sym<const FULL: bool>(
     bytes: &[u8],
     pos: &mut usize,
     max_syms: usize,
-    seen: &mut [bool; MAX_SYMBOLS],
+    seen: &mut [u64; 4],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut RankVec,
     trace: &mut impl Trace,
@@ -1228,25 +1778,30 @@ fn read_validated_sym(
     let rank = rank_to_sym.len() as u8;
     trace.field(*pos - 1, *pos, Field::TreeSymbol { sym, rank });
     pivco_ensure!(
-        usize::from(sym) < max_syms,
+        max_syms == MAX_SYMBOLS || usize::from(sym) < max_syms,
         "PivcoTree leaf symbol {sym} >= {max_syms}"
     );
-    pivco_ensure!(!seen[usize::from(sym)], "Duplicate leaf symbol {sym}");
-    seen[usize::from(sym)] = true;
-    sym_to_rank[usize::from(sym)] = rank;
+    let word = usize::from(sym >> 6);
+    let bit = 1u64 << (sym & 63);
+    pivco_ensure!(seen[word] & bit == 0, "Duplicate leaf symbol {sym}");
+    seen[word] |= bit;
+    if FULL {
+        sym_to_rank[usize::from(sym)] = rank;
+    }
     rank_to_sym.push(sym);
     Ok(sym)
 }
 
 #[expect(clippy::too_many_arguments)]
-fn deserialize_root(
+fn deserialize_root<const FULL: bool>(
     bytes: &[u8],
     pos: &mut usize,
     max_syms: usize,
-    seen: &mut [bool; MAX_SYMBOLS],
+    seen: &mut [u64; 4],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut RankVec,
     nodes: &mut NodeVec,
+    max_internal_depth: &mut u8,
     trace: &mut impl Trace,
 ) -> Result<()> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
@@ -1261,11 +1816,19 @@ fn deserialize_root(
             },
         );
         *pos += 1;
-        let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym, trace)?;
+        let sym = read_validated_sym::<FULL>(
+            bytes,
+            pos,
+            max_syms,
+            seen,
+            sym_to_rank,
+            rank_to_sym,
+            trace,
+        )?;
         nodes.push(PivcoNode::SingleLeaf { sym });
         Ok(())
     } else {
-        let _ = deserialize_non_leaf(
+        let _ = deserialize_non_leaf::<FULL>(
             bytes,
             pos,
             0,
@@ -1274,6 +1837,7 @@ fn deserialize_root(
             sym_to_rank,
             rank_to_sym,
             nodes,
+            max_internal_depth,
             trace,
         )?;
         Ok(())
@@ -1281,15 +1845,16 @@ fn deserialize_root(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn deserialize_child(
+fn deserialize_child<const FULL: bool>(
     bytes: &[u8],
     pos: &mut usize,
     tree_depth: u8,
     max_syms: usize,
-    seen: &mut [bool; MAX_SYMBOLS],
+    seen: &mut [u64; 4],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut RankVec,
     nodes: &mut NodeVec,
+    max_internal_depth: &mut u8,
     trace: &mut impl Trace,
 ) -> Result<ChildSpec> {
     pivco_ensure!(
@@ -1299,7 +1864,15 @@ fn deserialize_child(
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
     if TreeOpcode::from_byte(bytes[*pos])? == TreeOpcode::Leaf {
         *pos += 1;
-        let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym, trace)?;
+        let sym = read_validated_sym::<FULL>(
+            bytes,
+            pos,
+            max_syms,
+            seen,
+            sym_to_rank,
+            rank_to_sym,
+            trace,
+        )?;
         trace.field(
             *pos - 2,
             *pos - 1,
@@ -1311,7 +1884,7 @@ fn deserialize_child(
         );
         Ok(ChildSpec::Leaf(sym))
     } else {
-        let idx = deserialize_non_leaf(
+        let idx = deserialize_non_leaf::<FULL>(
             bytes,
             pos,
             tree_depth,
@@ -1320,6 +1893,7 @@ fn deserialize_child(
             sym_to_rank,
             rank_to_sym,
             nodes,
+            max_internal_depth,
             trace,
         )?;
         Ok(ChildSpec::Node(idx))
@@ -1327,15 +1901,16 @@ fn deserialize_child(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn deserialize_non_leaf(
+fn deserialize_non_leaf<const FULL: bool>(
     bytes: &[u8],
     pos: &mut usize,
     tree_depth: u8,
     max_syms: usize,
-    seen: &mut [bool; MAX_SYMBOLS],
+    seen: &mut [u64; 4],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut RankVec,
     nodes: &mut NodeVec,
+    max_internal_depth: &mut u8,
     trace: &mut impl Trace,
 ) -> Result<u16> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
@@ -1360,9 +1935,10 @@ fn deserialize_non_leaf(
                 nodes.len() < MAX_TREE_NODES,
                 "PivcoTree has more than {MAX_TREE_NODES} nodes"
             );
+            *max_internal_depth = (*max_internal_depth).max(tree_depth + 1);
             let idx = nodes.len() as u16;
             nodes.push(PivcoNode::SingleLeaf { sym: 0 }); // placeholder
-            let left_child = deserialize_child(
+            let left_child = deserialize_child::<FULL>(
                 bytes,
                 pos,
                 tree_depth + 1,
@@ -1371,10 +1947,11 @@ fn deserialize_non_leaf(
                 sym_to_rank,
                 rank_to_sym,
                 nodes,
+                max_internal_depth,
                 trace,
             )?;
             let pivot_rank = rank_to_sym.len() as u8;
-            let right_child = deserialize_child(
+            let right_child = deserialize_child::<FULL>(
                 bytes,
                 pos,
                 tree_depth + 1,
@@ -1383,6 +1960,7 @@ fn deserialize_non_leaf(
                 sym_to_rank,
                 rank_to_sym,
                 nodes,
+                max_internal_depth,
                 trace,
             )?;
             nodes[usize::from(idx)] = PivcoNode::Internal {
@@ -1403,17 +1981,21 @@ fn deserialize_non_leaf(
                 bytes.len().saturating_sub(*pos) >= count,
                 "Unexpected EOF reading PivcoTree flat subtree of depth {d}"
             );
-            let base_rank = rank_to_sym.len() as u8;
-            // One pass over the run with the checks folded together, then one error check:
-            // flat runs hold up to 256 symbols, and this is most of a tree's parse.
+            let base = rank_to_sym.len();
+            let base_rank = base as u8;
             let syms = &bytes[*pos..*pos + count];
+            rank_to_sym.buf[base..base + count].copy_from_slice(syms);
+            rank_to_sym.len += count as u16;
             let mut bad = false;
-            for &sym in syms {
+            for (off, &sym) in syms.iter().enumerate() {
                 let i = usize::from(sym);
-                bad |= i >= max_syms || seen[i];
-                seen[i] = true;
-                sym_to_rank[i] = rank_to_sym.len() as u8;
-                rank_to_sym.push(sym);
+                let word = usize::from(sym >> 6);
+                let bit = 1u64 << (sym & 63);
+                bad |= (max_syms < MAX_SYMBOLS && i >= max_syms) || (seen[word] & bit != 0);
+                seen[word] |= bit;
+                if FULL {
+                    sym_to_rank[i] = (base + off) as u8;
+                }
             }
             if bad {
                 return Err(flat_symbol_error(syms, max_syms));
@@ -1439,6 +2021,9 @@ fn deserialize_non_leaf(
             Ok(idx)
         }
         TreeOpcode::Leaf => pivco_bail!("PivcoTree leaf where a subtree was expected"),
+        TreeOpcode::CanonicalNibbles => {
+            pivco_bail!("PivcoTree canonical nibbles opcode 0x0a is only valid at the root")
+        }
     }
 }
 
@@ -1466,13 +2051,7 @@ pub(crate) fn huffman_code_lens(
         [(sym, _)] => out[usize::from(sym)] = 1,
         _ => {
             let eff_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
-            let mut sym_lens = build_lengths_two_queue(active);
-            if sym_lens.iter().any(|&(_, len, _)| len > eff_max_depth) {
-                clamp_kraft_lengths(&mut sym_lens, eff_max_depth);
-            }
-            for &(sym, len, _) in &sym_lens {
-                out[usize::from(sym)] = len;
-            }
+            let _ = compute_huffman_lengths(active, eff_max_depth, &mut out);
             if effort != JointEffort::Plain {
                 let _ = joint_optimize_lengths_bounded(
                     counts,
@@ -1520,7 +2099,7 @@ pub(crate) fn apply_joint_code_lens(
 /// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
 /// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
 #[expect(clippy::too_many_arguments)]
-fn build_huffman_raw(
+fn build_huffman_raw<const CAP: usize>(
     counts: &[u64; MAX_SYMBOLS],
     active: &[(u8, u64)],
     max_depth: u8,
@@ -1528,19 +2107,12 @@ fn build_huffman_raw(
     pha_enabled: bool,
     block_size: usize,
     max_syms: usize,
-    arena: &mut RawNodeArena,
+    arena: &mut RawNodeArena<CAP>,
 ) -> u16 {
-    let mut sym_lens = build_lengths_two_queue(active);
-    let max_len = sym_lens.iter().map(|&(_, len, _)| len).max().unwrap_or(1);
-    if max_len > max_depth {
-        clamp_kraft_lengths(&mut sym_lens, max_depth);
-    }
-    if effort != JointEffort::Plain {
-        let mut code_lens = [0u8; MAX_SYMBOLS];
-        for &(sym, len, _) in &sym_lens {
-            code_lens[usize::from(sym)] = len;
-        }
-        if joint_optimize_lengths_bounded(
+    let mut code_lens = [0u8; MAX_SYMBOLS];
+    let (mut sym_count, mut max_len) = compute_huffman_lengths(active, max_depth, &mut code_lens);
+    if effort != JointEffort::Plain
+        && joint_optimize_lengths_bounded(
             counts,
             &mut code_lens,
             effort,
@@ -1548,38 +2120,136 @@ fn build_huffman_raw(
             block_size,
             max_syms,
             max_depth,
-        ) {
-            sym_lens.clear();
-            for (sym, &len) in code_lens.iter().enumerate() {
-                if len > 0 {
-                    sym_lens.push((sym as u8, len, counts[sym]));
+        )
+    {
+        sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
+        max_len = 0;
+        for &len in &code_lens {
+            if len > 0 {
+                let l = usize::from(len);
+                sym_count[l] += 1;
+                if l > max_len {
+                    max_len = l;
                 }
             }
         }
     }
-    build_flat_aware_tree(&sym_lens, arena)
+    build_flat_aware_from_code_lens(&code_lens, &sym_count, max_len, arena)
 }
 
-/// Computes optimal unconstrained Huffman code lengths via van Leeuwen's `O(n)` two-queue merge.
-///
-/// Leaves arrive in ascending symbol order; sorting by `(weight, sym)` reproduces binary-heap
-/// tie-breaking (`<=` prefers a leaf over an internal node on equal weight).
-fn build_lengths_two_queue(active: &[(u8, u64)]) -> InlineVec<(u8, u8, u64), MAX_SYMBOLS> {
-    let n_used = active.len();
-    debug_assert!((2..=MAX_SYMBOLS).contains(&n_used));
-
-    let mut leaves: [(u8, u64); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
-    for (slot, &(sym, w)) in leaves[..n_used].iter_mut().zip(active) {
-        *slot = (sym, w.max(1));
+#[inline]
+fn radix_scatter_u64(src: &[u64], dst: &mut [u64], shift: u32) {
+    let mut count = [0u16; 256];
+    for &k in src {
+        count[((k >> shift) & 0xFF) as usize] += 1;
     }
-    leaves[..n_used].sort_unstable_by_key(|&(sym, w)| (w, sym));
+    // If every element shares the same byte at this digit, the pass is an identity permutation.
+    let mut pos = [0u16; 256];
+    let mut acc = 0u16;
+    for (b, &c) in count.iter().enumerate() {
+        if usize::from(c) == src.len() {
+            dst.copy_from_slice(src);
+            return;
+        }
+        pos[b] = acc;
+        acc += c;
+    }
+    for &k in src {
+        let b = ((k >> shift) & 0xFF) as usize;
+        let idx = usize::from(pos[b]);
+        dst[idx] = k;
+        pos[b] = (idx + 1) as u16;
+    }
+}
+
+/// Sorts `keys[..n_used]` ascending where each entry packs `(weight_clamped << 8) | u64::from(sym)`
+/// (`weight_clamped = weight.max(1).min(u64::MAX >> 8)`).
+///
+/// Uses branch-predictable insertion sort for tiny alphabets (`<= 40`) and an 8-bit LSD radix sort
+/// over the active weight bytes above byte `0` (`sym` is already strictly ascending in `active`, so
+/// starting from `active` in symbol order makes byte `0` pre-sorted for free!).
+fn sort_packed_leaves(active: &[(u8, u64)], keys: &mut [u64; MAX_SYMBOLS]) -> usize {
+    let n_used = active.len();
+    let mut max_w = 0u64;
+    for (slot, &(sym, w)) in keys[..n_used].iter_mut().zip(active) {
+        let wc = w.clamp(1, u64::MAX >> 8);
+        max_w |= wc;
+        *slot = (wc << 8) | u64::from(sym);
+    }
+    if n_used <= 40 || max_w == 0 {
+        for i in 1..n_used {
+            let v = keys[i];
+            let mut j = i;
+            while j > 0 && keys[j - 1] > v {
+                keys[j] = keys[j - 1];
+                j -= 1;
+            }
+            keys[j] = v;
+        }
+        return n_used;
+    }
+
+    // `active` arrives in strictly ascending `sym` order, so byte 0 (`sym`) is already sorted!
+    // Stable LSD radix passes over weight bytes `1..=num_w_bytes` therefore produce exact `(w, sym)`
+    // order in `1..=4` linear passes on all real segment histograms (`w < 2^32`).
+    let num_w_bytes = ((64 - max_w.leading_zeros()).div_ceil(8) as usize).clamp(1, 7);
+    let mut tmp = [0u64; MAX_SYMBOLS];
+    let mut in_tmp = false;
+    for pass in 0..num_w_bytes {
+        let shift = ((pass + 1) * 8) as u32;
+        if in_tmp {
+            radix_scatter_u64(&tmp[..n_used], &mut keys[..n_used], shift);
+        } else {
+            radix_scatter_u64(&keys[..n_used], &mut tmp[..n_used], shift);
+        }
+        in_tmp = !in_tmp;
+    }
+    if in_tmp {
+        keys[..n_used].copy_from_slice(&tmp[..n_used]);
+    }
+    n_used
+}
+
+/// Computes optimal length-limited (`<= max_depth`) Huffman code lengths via van Leeuwen's `O(n)`
+/// two-queue merge + `O(n)` Kraft clamping, writing per-symbol lengths directly into `code_lens`
+/// and returning `(sym_count_by_len, max_len)`.
+fn compute_huffman_lengths(
+    active: &[(u8, u64)],
+    max_depth: u8,
+    code_lens: &mut [u8; MAX_SYMBOLS],
+) -> ([usize; MAX_TREE_DEPTH as usize + 1], usize) {
+    debug_assert!((2..=MAX_SYMBOLS).contains(&active.len()));
+
+    let mut keys = [0u64; MAX_SYMBOLS];
+    let n_used = sort_packed_leaves(active, &mut keys);
 
     // Nodes `0..n_used` are sorted leaves; `n_used..2*n_used-1` are internal nodes in creation
     // order (monotonically non-decreasing frequency).
     let mut nfreq = [0u64; MAX_SYMBOLS * 2];
     let mut parent = [0u16; MAX_SYMBOLS * 2];
     for i in 0..n_used {
-        nfreq[i] = leaves[i].1;
+        // Recover unclamped `u64` weight when any count exceeded `u64::MAX >> 8` (`>= 2^56`).
+        let sym = (keys[i] & 0xFF) as u8;
+        let w_shifted = keys[i] >> 8;
+        nfreq[i] = if w_shifted < (u64::MAX >> 8) {
+            w_shifted
+        } else {
+            active
+                .binary_search_by_key(&sym, |&(s, _)| s)
+                .map_or(w_shifted, |idx| active[idx].1.max(1))
+        };
+    }
+    // If extreme weights `>= 2^56` tied after clamping, finish ordering `0..n_used` by exact `(w, sym)`.
+    if nfreq[n_used - 1] >= (u64::MAX >> 8) {
+        let mut order: [(u64, u8); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
+        for i in 0..n_used {
+            order[i] = (nfreq[i], (keys[i] & 0xFF) as u8);
+        }
+        order[..n_used].sort_unstable();
+        for i in 0..n_used {
+            nfreq[i] = order[i].0;
+            keys[i] = (order[i].0.min(u64::MAX >> 8) << 8) | u64::from(order[i].1);
+        }
     }
 
     let mut leaf_head = 0usize;
@@ -1621,52 +2291,108 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> InlineVec<(u8, u8, u64), MAX
         depth[i] = depth[usize::from(parent[i])].saturating_add(1);
     }
 
-    let mut sym_lens = InlineVec::filled((0, 0, 0));
+    let mut leaf_lens = [0u8; MAX_SYMBOLS];
+    let mut needs_clamp = false;
     for i in 0..n_used {
-        let (sym, weight) = leaves[i];
-        sym_lens.push((sym, depth[i].max(1), weight));
+        let d = depth[i].max(1);
+        leaf_lens[i] = d;
+        needs_clamp |= d > max_depth;
     }
-    sym_lens
+
+    if needs_clamp {
+        clamp_kraft_lengths_presorted(
+            &mut keys[..n_used],
+            &mut nfreq[..n_used],
+            &mut leaf_lens[..n_used],
+            max_depth,
+        );
+    }
+
+    let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut max_len = 0usize;
+    for i in 0..n_used {
+        let sym = (keys[i] & 0xFF) as usize;
+        let len = leaf_lens[i];
+        let l = usize::from(len);
+        code_lens[sym] = len;
+        sym_count[l] += 1;
+        if l > max_len {
+            max_len = l;
+        }
+    }
+    (sym_count, max_len)
 }
 
-fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
+/// Reverses contiguous equal-weight runs in `(keys, weights, lens)` in `O(n)` time, converting
+/// `(w asc, sym asc)` into `(w asc, sym desc)` (so reversing the whole slice yields
+/// `(w desc, sym asc)`!) without calling `sort_unstable_by_key`.
+#[inline]
+fn reverse_equal_weight_runs(keys: &mut [u64], weights: &[u64], lens: &mut [u8]) {
+    let n = keys.len();
+    let mut i = 0usize;
+    while i < n {
+        let w = weights[i];
+        let mut j = i + 1;
+        while j < n && weights[j] == w {
+            j += 1;
+        }
+        if j - i > 1 {
+            keys[i..j].reverse();
+            lens[i..j].reverse();
+        }
+        i = j;
+    }
+}
+
+/// Clamps pre-sorted leaves (`(w asc, sym asc)`) to `<= max_len` in `O(n)` without re-sorting,
+/// producing the **exact** same per-symbol code lengths as sorting by `(w, Reverse(sym))` for
+/// lengthening and `(Reverse(w), sym)` for shortening.
+fn clamp_kraft_lengths_presorted(
+    keys: &mut [u64],
+    weights: &mut [u64],
+    lens: &mut [u8],
+    max_len: u8,
+) {
     let scale = 1i64 << max_len;
     let mut kraft = 0i64;
-    for entry in sym_lens.iter_mut() {
-        if entry.1 > max_len {
-            entry.1 = max_len;
+    for len in lens.iter_mut() {
+        if *len > max_len {
+            *len = max_len;
         }
-        kraft += 1i64 << (max_len - entry.1);
+        kraft += 1i64 << (max_len - *len);
     }
-    // If clamping caused Kraft sum > 2^max_len, lengthen symbols with smallest weight (`< max_len`).
+    let mut flipped_ties = false;
     if kraft > scale {
-        // Order: least frequent symbols with `len < max_len` get lengthened first.
-        sym_lens.sort_unstable_by_key(|&(sym, _, w)| (w, Reverse(sym)));
+        // Flip equal-weight runs once so `(w asc, sym asc)` becomes `(w asc, sym desc)`.
+        reverse_equal_weight_runs(keys, weights, lens);
+        flipped_ties = true;
         while kraft > scale {
-            for entry in sym_lens.iter_mut() {
+            for len in lens.iter_mut() {
                 if kraft <= scale {
                     break;
                 }
-                if entry.1 < max_len {
-                    let old_w = 1i64 << (max_len - entry.1);
-                    entry.1 += 1;
-                    let new_w = 1i64 << (max_len - entry.1);
+                if *len < max_len {
+                    let old_w = 1i64 << (max_len - *len);
+                    *len += 1;
+                    let new_w = 1i64 << (max_len - *len);
                     kraft -= old_w - new_w;
                 }
             }
         }
     }
-    // If Kraft sum < 2^max_len, shorten most frequent symbols so tree is strictly full binary.
     if kraft < scale {
-        sym_lens.sort_unstable_by_key(|&(sym, _, w)| (Reverse(w), sym));
+        // Iterating `(w asc, sym desc)` in reverse visits `(w desc, sym asc)` directly!
+        if !flipped_ties {
+            reverse_equal_weight_runs(keys, weights, lens);
+        }
         let mut changed = true;
         while kraft < scale && changed {
             changed = false;
-            for entry in sym_lens.iter_mut() {
-                if entry.1 > 1 {
-                    let delta = 1i64 << (max_len - entry.1);
+            for len in lens.iter_mut().rev() {
+                if *len > 1 {
+                    let delta = 1i64 << (max_len - *len);
                     if kraft + delta <= scale {
-                        entry.1 -= 1;
+                        *len -= 1;
                         kraft += delta;
                         changed = true;
                     }
@@ -1688,20 +2414,12 @@ fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
 /// Chunks are bucketed by root depth `0..=MAX_TREE_DEPTH` (preserving `L` asc and larger-bit-first
 /// within ties so lone leaves always land on left children) and paired bottom-up in `O(chunks)`
 /// time with zero heap allocations.
-fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)], arena: &mut RawNodeArena) -> u16 {
-    // Counting sort symbols by `(len, sym)` directly into `arena.complete_syms` in O(MAX_SYMBOLS).
-    let mut lengths = [0u8; MAX_SYMBOLS];
-    let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
-    let mut max_len = 0usize;
-    for &(sym, len, _) in sym_lens {
-        let len_usize = usize::from(len);
-        lengths[usize::from(sym)] = len;
-        sym_count[len_usize] += 1;
-        if len_usize > max_len {
-            max_len = len_usize;
-        }
-    }
-
+fn build_flat_aware_from_code_lens<const CAP: usize>(
+    code_lens: &[u8; MAX_SYMBOLS],
+    sym_count: &[usize; MAX_TREE_DEPTH as usize + 1],
+    max_len: usize,
+    arena: &mut RawNodeArena<CAP>,
+) -> u16 {
     let mut per_len_start = [0usize; MAX_TREE_DEPTH as usize + 2];
     let mut cursor = [0usize; MAX_TREE_DEPTH as usize + 2];
     let mut acc = 0usize;
@@ -1711,7 +2429,7 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)], arena: &mut RawNodeArena) -
         acc += sym_count[len];
     }
     per_len_start[max_len + 1] = acc;
-    for (sym, &len) in lengths.iter().enumerate() {
+    for (sym, &len) in code_lens.iter().enumerate() {
         if len > 0 {
             let len_usize = usize::from(len);
             arena.complete_syms[cursor[len_usize]] = sym as u8;
@@ -1719,7 +2437,9 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)], arena: &mut RawNodeArena) -
         }
     }
 
-    let mut buckets = [[0u16; MAX_SYMBOLS]; MAX_TREE_DEPTH as usize + 1];
+    // At most `55` set-bit chunks exist across all `11` lengths, so no depth bucket can ever
+    // exceed `64` entries (`1.5 KiB` stack vs `6 KiB` for `[u16; 256] * 12`).
+    let mut buckets = [[0u16; 64]; MAX_TREE_DEPTH as usize + 1];
     let mut bucket_len = [0usize; MAX_TREE_DEPTH as usize + 1];
     for len in 1..=max_len {
         let count = sym_count[len];
