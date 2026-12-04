@@ -8,6 +8,8 @@ use crate::Result;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::accumulate_histogram_simd;
+use crate::simd::decode_byte_rans;
+use crate::simd::encode_byte_rans_simd;
 use crate::simd::map_bytes_lut;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec;
@@ -36,6 +38,7 @@ use crate::simd::test_only::unpack_flat_wide_scalar;
 use crate::simd::unpack_flat_codes;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -766,4 +769,114 @@ fn test_simd_accumulate_histogram() -> Result<()> {
 
         Ok(())
     })
+}
+
+#[test]
+fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
+    use crate::bitmap_rans::BM_RANS_L;
+    use crate::bitmap_rans::static_enc_dec_tables;
+
+    // 1. Verify the 32-bit reciprocal (`recip32` + `neg_rshift`) matches exact integer division
+    //    `s / freq` across all 16 static Bernoulli tables at every boundary state `s < x_max`.
+    for table_idx in 0..16usize {
+        let (enc_soa, _) = static_enc_dec_tables(table_idx);
+        for sym in 0..256usize {
+            let freq = enc_soa.freq[sym];
+            let x_max = enc_soa.x_max[sym];
+            let recip32 = u64::from(enc_soa.recip32[sym]);
+            let rshift = (-enc_soa.neg_rshift[sym]) as u32;
+            for s in [
+                0u32,
+                1,
+                freq.saturating_sub(1),
+                freq,
+                freq + 1,
+                BM_RANS_L,
+                x_max - freq,
+                x_max - 1,
+            ] {
+                if s < x_max {
+                    let got = ((u64::from(s) * recip32) >> rshift) as u32;
+                    assert_eq!(
+                        got,
+                        s / freq,
+                        "table={table_idx} sym={sym} freq={freq} s={s}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Round-trip `encode_byte_rans_simd` -> `decode_byte_rans` across bit lengths, tail masks,
+    //    `flip` values, and tables, plus verify truncated renormalization stream rejection.
+    let mut rng = StdRng::seed_from_u64(0x514D_D2A5);
+    for table_idx in [0usize, 3, 7, 15] {
+        let (enc_soa, dec_packed) = static_enc_dec_tables(table_idx);
+        for len in [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029] {
+            let nbytes = len.div_ceil(8);
+            let tail_mask = if len.is_multiple_of(8) {
+                0xFFu8
+            } else {
+                (1u8 << (len & 7)) - 1
+            };
+            for flip in [0x00u8, 0xFFu8] {
+                let mut bm = vec![0u8; nbytes];
+                for (i, slot) in bm.iter_mut().enumerate() {
+                    let raw = if i % 11 == 0 {
+                        0xFFu8
+                    } else if i % 3 == 0 {
+                        0x00u8
+                    } else {
+                        1u8 << (rng.random_range(0..8u32))
+                    };
+                    *slot = raw ^ flip;
+                }
+                bm[nbytes - 1] &= tail_mask;
+
+                let mut states = [BM_RANS_L; 32];
+                let mut words_rev = Vec::new();
+                if encode_byte_rans_simd(&bm, flip, tail_mask, enc_soa, &mut states, &mut words_rev)
+                {
+                    let words: Vec<[u8; 2]> =
+                        words_rev.iter().rev().map(|w| w.to_le_bytes()).collect();
+                    let mut dec_states = states;
+                    let mut out = vec![MaybeUninit::<u8>::uninit(); nbytes];
+                    if let Some(res) = decode_byte_rans(
+                        &mut dec_states,
+                        dec_packed,
+                        &words,
+                        flip,
+                        BM_RANS_L,
+                        &mut out,
+                    ) {
+                        let used = res?;
+                        assert_eq!(used, words.len());
+                        assert_eq!(dec_states, [BM_RANS_L; 32]);
+                        let mut decoded: Vec<u8> = out
+                            .iter()
+                            // SAFETY: `decode_byte_rans` initialized all `nbytes` bytes.
+                            .map(|b| unsafe { b.assume_init() })
+                            .collect();
+                        decoded[nbytes - 1] &= tail_mask;
+                        assert_eq!(decoded, bm, "table={table_idx} len={len} flip={flip:#x}");
+
+                        if !words.is_empty() {
+                            let mut bad_states = states;
+                            let mut bad_out = vec![MaybeUninit::<u8>::uninit(); nbytes];
+                            let trunc = decode_byte_rans(
+                                &mut bad_states,
+                                dec_packed,
+                                &words[..words.len() - 1],
+                                flip,
+                                BM_RANS_L,
+                                &mut bad_out,
+                            );
+                            assert!(matches!(trunc, Some(Err(_))));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

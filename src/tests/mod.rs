@@ -15,6 +15,7 @@
 
 mod bytes;
 mod format;
+mod rans;
 mod simd;
 mod tree;
 

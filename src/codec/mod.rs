@@ -29,6 +29,7 @@ pub(crate) use encode::encode_block_ranks;
 pub use spine::RankPredicate;
 pub(crate) use spine::root_only_decision;
 
+use crate::bitmap_rans::estimate_node_bitmap_bits;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -49,21 +50,7 @@ pub const MAX_BLOCK_VALUES: usize = 1 << MAX_BLOCK_SHIFT;
 /// Maximum bytes in one block's bitmap (`32,768 / 8 = 4,096`).
 pub(crate) const MAX_BM_BYTES: usize = crate::bytes::MAX_BYTE_BLOCK_SIZE / 8;
 
-/// Estimates the bit cost of one `PH` internal node under the Inside-Block Split layout:
-/// `8` bits for the marker (`AllZero` / `AllOne` when constant), plus `16` bits for `n_right`
-/// (when `!both_leaves`) and `n` raw bitmap bits when non-constant.
-#[inline]
-fn estimate_ph_node_bits(n: usize, k_right: usize, both_leaves: bool) -> usize {
-    if n == 0 {
-        return 0;
-    }
-    if k_right == 0 || k_right == n {
-        8
-    } else {
-        8 + if both_leaves { 0 } else { 16 } + n
-    }
-}
-
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn estimate_subtree_bits(
     tree: &PivcoTree,
     node_idx: u16,
@@ -72,6 +59,7 @@ pub(crate) fn estimate_subtree_bits(
     rank_counts: &[u64],
     total_rows: usize,
     block_len: usize,
+    pha_enabled: bool,
 ) -> f64 {
     let total_sample: u128 = rank_counts.iter().map(|&c| u128::from(c)).sum();
     if total_sample == 0 || total_rows == 0 {
@@ -87,6 +75,7 @@ pub(crate) fn estimate_subtree_bits(
         total_rows,
         block_len,
         row_scale,
+        pha_enabled,
     )
 }
 
@@ -100,6 +89,7 @@ fn estimate_subtree_bits_scaled(
     total_rows: usize,
     block_len: usize,
     row_scale: f64,
+    pha_enabled: bool,
 ) -> f64 {
     let n_sample: u128 = rank_counts[lo_rank..hi_rank]
         .iter()
@@ -113,10 +103,10 @@ fn estimate_subtree_bits_scaled(
         PivcoNode::SingleLeaf { .. } => 0.0,
         PivcoNode::Flat { depth, .. } => n_est * f64::from(*depth),
         PivcoNode::Internal {
+            tree_depth,
             pivot_rank,
             left_child,
             right_child,
-            ..
         } => {
             let piv = usize::from(*pivot_rank);
             let k_left_sample: u128 = rank_counts[lo_rank..piv]
@@ -126,6 +116,7 @@ fn estimate_subtree_bits_scaled(
             let k_right_sample = n_sample - k_left_sample;
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
+            let depth = usize::from(*tree_depth);
             let root_hdr_bits = if node_idx == 0 { 16usize } else { 0usize };
 
             let num_blocks = if total_rows > block_len {
@@ -145,8 +136,13 @@ fn estimate_subtree_bits_scaled(
                     .clamp(1.0, n_block.saturating_sub(1).max(1) as f64) as usize
             };
             let bm_bits = ((root_hdr_bits
-                + estimate_ph_node_bits(n_block, k_right_block, both_leaves))
-                as f64)
+                + estimate_node_bitmap_bits(
+                    n_block,
+                    k_right_block,
+                    depth,
+                    both_leaves,
+                    pha_enabled,
+                )) as f64)
                 * num_blocks;
 
             let l_bits = match left_child {
@@ -160,6 +156,7 @@ fn estimate_subtree_bits_scaled(
                     total_rows,
                     block_len,
                     row_scale,
+                    pha_enabled,
                 ),
             };
             let r_bits = match right_child {
@@ -173,6 +170,7 @@ fn estimate_subtree_bits_scaled(
                     total_rows,
                     block_len,
                     row_scale,
+                    pha_enabled,
                 ),
             };
             bm_bits + l_bits + r_bits
@@ -222,10 +220,26 @@ pub(super) fn verify_zero_tail_pad(wire: &[u8], used: usize) -> Result<()> {
     Ok(())
 }
 
-/// Bytes that hold every non-raw bitmap of one block: the nodes at each internal depth split the
-/// block's values, so their bitmaps fit in `bm_stride` plus one rounding byte per node.
+/// Reads one little-endian `u16` from `hdr[*hcur..]` and advances `*hcur`.
+#[inline]
+pub(super) fn read_hdr_u16(hdr: &[u8], hcur: &mut usize) -> Result<u16> {
+    let end = hcur
+        .checked_add(2)
+        .filter(|&e| e <= hdr.len())
+        .ok_or_else(|| pivco_err!("Truncated PIVCO block node_headers u16"))?;
+    let val = u16::from_le_bytes([hdr[*hcur], hdr[*hcur + 1]]);
+    *hcur = end;
+    Ok(val)
+}
+
+/// Reusable L1 bitmap buffer bytes for materializing a single `Sparse*` or `Rans` node bitmap
+/// immediately before its SIMD merge (`0` when the tree has no internal nodes).
 fn bitmap_arena_bytes(tree: &PivcoTree, bm_stride: usize) -> usize {
-    usize::from(tree.max_internal_depth) * bm_stride + tree.nodes.len()
+    if tree.max_internal_depth > 0 {
+        bm_stride
+    } else {
+        0
+    }
 }
 
 /// L1-resident reusable in-place ping-pong scratch buffers for multi-block `pivco` decoding and

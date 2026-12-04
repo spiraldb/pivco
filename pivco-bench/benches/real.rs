@@ -5,8 +5,8 @@
 //! files.
 //!
 //! Each `pivco` benchmark has a C twin with the same arguments: the byte container against
-//! `pivcohuf_compress_ex` / `pivcohuf_decompress`. Only `PH` runs for now; `PHA` and integer
-//! decode join when `pivco` has them. Inputs come from `scripts/fetch-bench-data.sh`; see
+//! `pivcohuf_compress_ex` / `pivcohuf_decompress` in both `PH` and `PHA` modes. Integer decode
+//! joins when `pivco` has it. Inputs come from `scripts/fetch-bench-data.sh`; see
 //! `BENCHMARKING.md`.
 
 #![allow(clippy::unwrap_used)]
@@ -27,12 +27,14 @@ fn main() {
 #[derive(Clone, Copy)]
 enum Mode {
     Ph,
+    Pha,
 }
 
 impl Display for Mode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Ph => write!(f, "ph"),
+            Self::Pha => write!(f, "pha"),
         }
     }
 }
@@ -53,7 +55,7 @@ impl<T> Display for Case<T> {
 fn cases<T>(inputs: &'static [Input<T>]) -> Vec<Case<T>> {
     inputs
         .iter()
-        .flat_map(|input| [Mode::Ph].map(|mode| Case { input, mode }))
+        .flat_map(|input| [Mode::Ph, Mode::Pha].map(|mode| Case { input, mode }))
         .collect()
 }
 
@@ -64,6 +66,7 @@ fn byte_cases() -> Vec<Case<u8>> {
 const fn byte_options(mode: Mode) -> ByteOptions {
     match mode {
         Mode::Ph => ByteOptions::ph(),
+        Mode::Pha => ByteOptions::pha(),
     }
 }
 
@@ -104,7 +107,7 @@ fn bytes_decode(bencher: Bencher, case: Case<u8>) {
 fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
     use pivco_bench::c;
     let input = &case.input.data;
-    let pha = false;
+    let pha = matches!(case.mode, Mode::Pha);
     let mut out = vec![0u8; c::compress_bound(input.len())];
     bencher
         .counter(BytesCount::new(input.len()))
@@ -117,7 +120,7 @@ fn c_bytes_decode(bencher: Bencher, case: Case<u8>) {
     use pivco_bench::c;
     let input = &case.input.data;
     let mut encoded = vec![0u8; c::compress_bound(input.len())];
-    let len = c::compress(input, false, &mut encoded);
+    let len = c::compress(input, matches!(case.mode, Mode::Pha), &mut encoded);
     encoded.truncate(len);
     let mut out = vec![0u8; input.len()];
     assert_eq!(c::decompress(&encoded, &mut out), input.len());

@@ -574,6 +574,10 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
             .with_block_size(1_024)
             .with_segment_blocks(2)
             .with_joint_effort(JointEffort::Auto),
+        ByteOptions::pha()
+            .with_block_size(1_024)
+            .with_segment_blocks(2)
+            .with_joint_effort(JointEffort::Auto),
         ByteOptions::ph()
             .with_block_size(1_024)
             .with_segment_blocks(2)
