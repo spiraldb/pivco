@@ -933,3 +933,129 @@ fn test_unaligned_blocks_packed_bits_and_into_bounds() -> Result<()> {
     empty_ph.decode_range_into(0, 0, &mut dec, &mut [])?;
     Ok(())
 }
+
+#[test]
+fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
+    // 1. Identity `Flat(8)`: all 256 symbols with uniform counts -> `0x08` with `0..=255`.
+    let uniform_counts = [100u64; 256];
+    let id_tree = PivcoTree::from_histogram(&uniform_counts, PivcoTreeMode::Huffman, true);
+    assert!(id_tree.is_identity_flat8);
+    assert!(id_tree.has_all_256);
+
+    // 2. Permuted `Flat(8)`: wire opcode `0x08` followed by reversed symbol table `255..=0`.
+    let mut perm_tree_bytes = Vec::with_capacity(257);
+    perm_tree_bytes.push(crate::TreeOpcode::Flat { depth: 8 }.to_byte());
+    for s in (0..=255u8).rev() {
+        perm_tree_bytes.push(s);
+    }
+    let perm_tree = PivcoTree::from_bytes(&perm_tree_bytes)?;
+    assert!(!perm_tree.is_identity_flat8);
+    assert!(perm_tree.has_all_256);
+    assert_eq!(perm_tree.rank_of(255), Some(0));
+    assert_eq!(perm_tree.rank_of(0), Some(255));
+
+    let mut enc = ByteEncoder::new();
+    let mut dec = ByteDecoder::new();
+    for len in [1usize, 17, 64, 257, 4_096, 16_384] {
+        let pad = (4 - (len & 3)) & 3;
+        let input: Vec<u8> = (0..len)
+            .map(|i| (i.wrapping_mul(131).wrapping_add(7) & 0xFF) as u8)
+            .collect();
+
+        // Identity Flat(8): encoded block bytes are verbatim `input` + 0..3 zero pad bytes.
+        let mut id_wire = Vec::new();
+        enc.encode_block(&id_tree, &input, &mut id_wire)?;
+        assert_eq!(id_wire.len(), len + pad);
+        assert_eq!(&id_wire[..len], &input[..]);
+        assert!(id_wire[len..].iter().all(|&b| b == 0));
+        let mut id_out = vec![0xAAu8; len];
+        dec.decode_block(&id_tree, &id_wire, len, &mut id_out)?;
+        assert_eq!(id_out, input);
+
+        // Permuted Flat(8): encoded block bytes are `255 - b` + 0..3 zero pad bytes.
+        let mut perm_wire = Vec::new();
+        enc.encode_block(&perm_tree, &input, &mut perm_wire)?;
+        let expected_perm: Vec<u8> = input.iter().map(|&b| 255 - b).collect();
+        assert_eq!(perm_wire.len(), len + pad);
+        assert_eq!(&perm_wire[..len], &expected_perm[..]);
+        assert!(perm_wire[len..].iter().all(|&b| b == 0));
+        let mut perm_out = vec![0x55u8; len];
+        dec.decode_block(&perm_tree, &perm_wire, len, &mut perm_out)?;
+        assert_eq!(perm_out, input);
+
+        // Verify zero-pad enforcement on Flat(8) fast paths (`decode_block` and `decode_block_slice`).
+        if pad > 0 {
+            let mut bad_id = id_wire.clone();
+            bad_id[len] = 1;
+            assert!(
+                dec.decode_block(&id_tree, &bad_id, len, &mut id_out)
+                    .is_err()
+            );
+            assert!(dec.decode_block_slice(&id_tree, &bad_id, len).is_err());
+
+            let mut bad_perm = perm_wire.clone();
+            bad_perm[len + pad - 1] = 0x80;
+            assert!(
+                dec.decode_block(&perm_tree, &bad_perm, len, &mut perm_out)
+                    .is_err()
+            );
+            assert!(dec.decode_block_slice(&perm_tree, &bad_perm, len).is_err());
+        }
+        let mut extra_id = id_wire;
+        extra_id.extend_from_slice(&[0, 0, 0, 0]);
+        assert!(
+            dec.decode_block(&id_tree, &extra_id, len, &mut id_out)
+                .is_err()
+        );
+    }
+
+    // 3. Direct single-block exact decode across CstCst, CstVec, VecCst, VecVecLeft, VecVecRight,
+    //    and corrupt root `n_right` popcount rejection in `ByteDecoder::decode_block`.
+    let tree_abac = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x01, 0x00, b'b', 0x00, b'c'])?;
+    let mut bad_abac: [u8; 12] = [
+        0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x02, 0x00, 0x00,
+    ];
+    let mut exact4 = [0u8; 4];
+    assert!(
+        dec.decode_block(&tree_abac, &bad_abac, 4, &mut exact4)
+            .is_err()
+    );
+    bad_abac[8] = 0x0a;
+    dec.decode_block(&tree_abac, &bad_abac, 4, &mut exact4)?;
+    assert_eq!(&exact4, b"abac");
+
+    let bal_tree = PivcoTree::from_bytes(&[
+        0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x01, 0x00, b'c', 0x00, b'd',
+    ])?;
+    for skew_right in [false, true] {
+        let block: Vec<u8> = (0..137usize)
+            .map(|i| {
+                if skew_right {
+                    if i % 5 == 0 {
+                        b"ab"[i % 2]
+                    } else {
+                        b"cd"[i % 2]
+                    }
+                } else if i % 5 == 0 {
+                    b"cd"[i % 2]
+                } else {
+                    b"ab"[i % 2]
+                }
+            })
+            .collect();
+        let mut wire = Vec::new();
+        enc.encode_block(&bal_tree, &block, &mut wire)?;
+        let mut out_exact = vec![0xEEu8; block.len()];
+        dec.decode_block(&bal_tree, &wire, block.len(), &mut out_exact)?;
+        assert_eq!(out_exact, block);
+
+        // Corrupt root `n_right` byte in `wire[3..5]` -> `run_plan_exact` must reject!
+        let mut bad_wire = wire.clone();
+        bad_wire[3] ^= 1;
+        assert!(
+            dec.decode_block(&bal_tree, &bad_wire, block.len(), &mut out_exact)
+                .is_err()
+        );
+    }
+    Ok(())
+}
