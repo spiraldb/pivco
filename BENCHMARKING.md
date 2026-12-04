@@ -88,7 +88,7 @@ Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-
 `pivco` and C on every input, whole, on one c7i.2xlarge, and posts one comment, updated on each
 later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
 better), encode time and decode time (below 1 is faster). The comment opens with the geometric
-mean per mode and the cases furthest behind C, and keeps every case in a collapsed table. The base
+mean per mode, for integer columns and for text and binary inputs apart, and the cases furthest behind C, and keeps every case in a collapsed table. The base
 branch is measured on the same host in the same job, in its own columns. Remove the label to stop the runs.
 
 The same table locally:

@@ -58,16 +58,26 @@ def main():
 
     metrics = ("ratio", "encode", "decode")
     modes = [m for m in ("ph", "pha") if any(k[1] == m for k in head)]
-    groups = [(m, [k for k in head if k[1] == m]) for m in modes] + [
-        ("all", list(head))
+    # Integer columns (`*.u8`) include near-constant ones where per-segment trees win by several
+    # times over C's single table, so they would swamp the text and binary inputs in one mean.
+    kinds = [
+        ("integer columns", lambda name: name.endswith(".u8")),
+        ("text and binary", lambda name: not name.endswith(".u8")),
     ]
+    groups = []
+    for kind, test in kinds:
+        for m in modes:
+            keys = [k for k in head if k[1] == m and test(k[0])]
+            if keys:
+                groups.append((kind, m, keys))
+    groups.append(("all", "", list(head)))
 
     def means(table, keys, ms):
         keys = [k for k in keys if k in table]
         return {m: geomean(table[k][m] for k in keys) if keys else None for m in ms}
 
     # Summary: one row per mode, geometric means only.
-    cols = ["mode", "ratio", "encode", "decode"]
+    cols = ["inputs", "mode", "ratio", "encode", "decode"]
     if base is not None:
         cols += ["encode on base", "decode on base"]
     lines = [
@@ -84,11 +94,12 @@ def main():
         ),
         "",
         "| " + " | ".join(cols) + " |",
-        "|---|" + "|".join(["---:"] * (len(cols) - 1)) + "|",
+        "|---|---|" + "|".join(["---:"] * (len(cols) - 2)) + "|",
     ]
-    for label, keys in groups:
+    for label, mode, keys in groups:
         h = means(head, keys, metrics)
-        cells = [f"**{label}**" if label == "all" else label] + [
+        n = len({k[0] for k in keys})
+        cells = [f"**{label}**" if label == "all" else f"{label} ({n})", mode] + [
             fmt(h[m]) for m in metrics
         ]
         if base is not None:
