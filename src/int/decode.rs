@@ -123,8 +123,6 @@ impl<'a> WideBitReader<'a> {
 impl BlockReader<'_> {
     /// Decodes elements `[in_block_start..in_block_end)` of `block_idx` directly into `dst_slice`,
     /// applying `map_out` to each reconstructed `u64` value in register.
-    /// Decodes a range of elements `start..start + out.len()` into `out`, transforming each decoded
-    /// `u64` value with `transform`.
     pub fn decode_range_into<Out, F>(
         &self,
         block_idx: usize,
@@ -271,8 +269,7 @@ impl BlockReader<'_> {
 
     /// Decodes a single unsigned integer value at `(block_idx, pos_in_block)` with zero heap
     /// allocation and zero upfront stack `memset`.
-    /// Decodes a single element at logical index `index` using top-down `O(depth)` wavelet-tree
-    /// traversal without decoding the full block.
+    /// Walks the wavelet tree top-down in `O(depth)` without decoding the rest of the block.
     pub fn decode_value_at(&self, block_idx: usize, pos_in_block: usize) -> Result<u64> {
         let block_len = self.block_len(block_idx);
         pivco_ensure!(
