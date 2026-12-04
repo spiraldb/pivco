@@ -291,7 +291,11 @@ impl DecodeWorkspace {
         let bm_stride = block_values.div_ceil(8);
         Self {
             root_syms: vec![0u8; ROOT_SYM_OFFSET + sym_cap],
-            scratch: vec![0u8; SCRATCH_SYM_OFFSET + sym_cap],
+            scratch: if tree.has_vec_vec {
+                vec![0u8; SCRATCH_SYM_OFFSET + sym_cap]
+            } else {
+                Vec::new()
+            },
             bm_stack: vec![MaybeUninit::uninit(); bitmap_arena_bytes(tree, bm_stride)],
             bm_stride,
             // A node plans at most a merge and two leaf fills and defers at most two frames, so
@@ -316,7 +320,7 @@ impl DecodeWorkspace {
         if into_root && self.root_syms.len() < ROOT_SYM_OFFSET + sym_cap {
             self.root_syms.resize(ROOT_SYM_OFFSET + sym_cap, 0);
         }
-        if tree.max_internal_depth > 0 && self.scratch.len() < SCRATCH_SYM_OFFSET + sym_cap {
+        if tree.has_vec_vec && self.scratch.len() < SCRATCH_SYM_OFFSET + sym_cap {
             self.scratch.resize(SCRATCH_SYM_OFFSET + sym_cap, 0);
         }
         let needed_stride = block_len.div_ceil(8);

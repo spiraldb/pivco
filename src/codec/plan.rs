@@ -600,7 +600,11 @@ impl DecodeWorkspace {
             plan_ops: ops,
             ..
         } = self;
-        let scratch = &mut scratch[SCRATCH_SYM_OFFSET..];
+        let scratch = if tree.has_vec_vec {
+            &mut scratch[SCRATCH_SYM_OFFSET..]
+        } else {
+            &mut []
+        };
         for op in ops.iter().rev() {
             exec_plan_op(*op, tree, wire, root_syms, scratch, bm_stack)?;
         }
@@ -627,7 +631,11 @@ impl DecodeWorkspace {
         let Some((&op, tail)) = ops.split_first() else {
             return Ok(());
         };
-        let scratch = &mut scratch[SCRATCH_SYM_OFFSET..];
+        let scratch = if tree.has_vec_vec {
+            &mut scratch[SCRATCH_SYM_OFFSET..]
+        } else {
+            &mut []
+        };
         let root_buf =
             &mut root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD];
         for child_op in tail.iter().rev() {

@@ -675,7 +675,7 @@ impl ByteDecoder {
         let mut checked_lo = 0u64;
         if self.tree_spans.len() > 64 {
             for &(lo, hi) in &self.tree_spans[64..] {
-                self.tree.parse_into(&encoded[lo..hi], MAX_SYMBOLS)?;
+                self.tree.parse_for_decode_into(&encoded[lo..hi])?;
             }
         }
         let mut current = usize::MAX;
@@ -683,7 +683,7 @@ impl ByteDecoder {
             let t = view.block_tree(b);
             if t != current {
                 let (lo, hi) = self.tree_spans[t];
-                self.tree.parse_into(&encoded[lo..hi], MAX_SYMBOLS)?;
+                self.tree.parse_for_decode_into(&encoded[lo..hi])?;
                 if t < 64 {
                     checked_lo |= 1u64 << t;
                 }
@@ -707,7 +707,7 @@ impl ByteDecoder {
         }
         for (t, &(lo, hi)) in self.tree_spans.iter().take(64).enumerate() {
             if (checked_lo >> t) & 1 == 0 {
-                self.tree.parse_into(&encoded[lo..hi], MAX_SYMBOLS)?;
+                self.tree.parse_for_decode_into(&encoded[lo..hi])?;
             }
         }
         Ok(view.len)
