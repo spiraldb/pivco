@@ -74,11 +74,12 @@ jobs:
     concurrency:
       group: fuzz-corpus-${{ matrix.target }}
       cancel-in-progress: false
-    # Runs are hours long, so never on spot, where a reclaimed host would lose one.
+    # The nightly run is on spot, and checkpoints its corpus every hour so that a reclaimed host
+    # loses at most an hour of it. A manual run is on demand, since it may be asked to run for a day.
     runs-on: >-
       ${{ github.repository == 'spiraldb/pivco'
-          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot=false/tag=fuzz-{1}',
-                    github.run_id, matrix.target)
+          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot={1}/tag=fuzz-{2}',
+                    github.run_id, github.event_name == 'schedule', matrix.target)
           || 'ubuntu-latest' }}
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 1560 || 540 }}
     strategy:
@@ -144,6 +145,16 @@ jobs:
         shell: bash
         run: |
           mkdir -p "fuzz/corpus/${{ matrix.target }}" "fuzz/artifacts/${{ matrix.target }}"
+          if [ "$HAVE_CORPUS_KEYS" = true ]; then
+            # Corpus files are never changed once written, so an archive of the files listed at
+            # one moment is consistent while the fuzzers add more.
+            ( while sleep 3600; do
+                find "$CORPUS_DIR" -type f > checkpoint.list
+                tar --zstd -cf checkpoint.tar.zst -T checkpoint.list
+                aws s3 cp --only-show-errors checkpoint.tar.zst "s3://$CORPUS_BUCKET/$CORPUS_KEY" \
+                  && echo "Checkpointed $(wc -l < checkpoint.list) corpus files" >&2
+              done ) &
+          fi
           # Fork mode runs one fuzzer per core, merges what each finds into the corpus, and stops
           # at the first crash.
           cargo fuzz run --target "$FUZZ_TARGET" --release --debug-assertions ${{ matrix.target }} \
