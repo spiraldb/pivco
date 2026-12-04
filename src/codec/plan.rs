@@ -429,39 +429,31 @@ impl DecodeWorkspace {
                 }
                 OpKind::CstCst => merge_cst_cst(bm(), n, op.a, op.b, &mut out[..n]),
                 OpKind::CstVec => {
-                    // SAFETY: `out.len() >= n` and `k <= n`; merge clamps out-of-bounds reads.
-                    let vc = unsafe { merge_cst_vec_in_place(bm(), n, op.a, k, out) };
+                    let vc = merge_cst_vec_in_place(bm(), n, op.a, k, out);
                     pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
                 }
                 OpKind::VecCst => {
-                    // SAFETY: `out.len() >= n` and `k <= n`; merge clamps out-of-bounds reads.
-                    let vc = unsafe { merge_vec_cst_in_place(bm(), n, k, op.b, out) };
+                    let vc = merge_vec_cst_in_place(bm(), n, k, op.b, out);
                     pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
                 }
                 OpKind::VecVecLeft => {
-                    // SAFETY: `out.len() >= n` and `k <= n`; merge clamps out-of-bounds reads.
-                    let rc = unsafe {
-                        merge_vec_vec_in_place_left(
-                            bm(),
-                            n,
-                            k,
-                            &other[scr..scr + k + MERGE_OVERREAD],
-                            out,
-                        )
-                    };
+                    let rc = merge_vec_vec_in_place_left(
+                        bm(),
+                        n,
+                        k,
+                        &other[scr..scr + k + MERGE_OVERREAD],
+                        out,
+                    );
                     pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
                 }
                 OpKind::VecVecRight => {
-                    // SAFETY: `out.len() >= n` and `k <= n`; merge clamps out-of-bounds reads.
-                    let rc = unsafe {
-                        merge_vec_vec_in_place_right(
-                            bm(),
-                            n,
-                            &other[scr..scr + k + MERGE_OVERREAD],
-                            k,
-                            out,
-                        )
-                    };
+                    let rc = merge_vec_vec_in_place_right(
+                        bm(),
+                        n,
+                        &other[scr..scr + k + MERGE_OVERREAD],
+                        k,
+                        out,
+                    );
                     pivco_ensure_eq!(rc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
                 }
             }

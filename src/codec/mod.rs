@@ -6,6 +6,7 @@
 //! The symbol codec: one block of leaf ranks in, one wavelet-tree payload out, and back. Shared by
 //! the byte container and the integer codec; it knows nothing about what the symbols mean.
 
+#![forbid(unsafe_code)]
 #![expect(clippy::cast_possible_truncation)]
 
 mod decode;
@@ -72,13 +73,45 @@ pub(crate) fn estimate_subtree_bits(
     total_rows: usize,
     block_len: usize,
 ) -> f64 {
-    let n_sample: u64 = rank_counts[lo_rank..hi_rank].iter().sum();
+    let total_sample: u128 = rank_counts.iter().map(|&c| u128::from(c)).sum();
+    if total_sample == 0 || total_rows == 0 {
+        return 0.0;
+    }
+    let row_scale = (total_rows as f64) / (total_sample as f64);
+    estimate_subtree_bits_scaled(
+        tree,
+        node_idx,
+        lo_rank,
+        hi_rank,
+        rank_counts,
+        total_rows,
+        block_len,
+        row_scale,
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+fn estimate_subtree_bits_scaled(
+    tree: &PivcoTree,
+    node_idx: u16,
+    lo_rank: usize,
+    hi_rank: usize,
+    rank_counts: &[u64],
+    total_rows: usize,
+    block_len: usize,
+    row_scale: f64,
+) -> f64 {
+    let n_sample: u128 = rank_counts[lo_rank..hi_rank]
+        .iter()
+        .map(|&c| u128::from(c))
+        .sum();
     if n_sample == 0 {
         return 0.0;
     }
+    let n_est = (n_sample as f64) * row_scale;
     match &tree.nodes[usize::from(node_idx)] {
         PivcoNode::SingleLeaf { .. } => 0.0,
-        PivcoNode::Flat { depth, .. } => (n_sample as f64) * f64::from(*depth),
+        PivcoNode::Flat { depth, .. } => n_est * f64::from(*depth),
         PivcoNode::Internal {
             pivot_rank,
             left_child,
@@ -86,42 +119,39 @@ pub(crate) fn estimate_subtree_bits(
             ..
         } => {
             let piv = usize::from(*pivot_rank);
-            let k_left_sample: u64 = rank_counts[lo_rank..piv].iter().sum();
+            let k_left_sample: u128 = rank_counts[lo_rank..piv]
+                .iter()
+                .map(|&c| u128::from(c))
+                .sum();
             let k_right_sample = n_sample - k_left_sample;
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
             let root_hdr_bits = if node_idx == 0 { 16usize } else { 0usize };
 
-            let bm_bits = if total_rows > block_len {
-                let num_blocks = (total_rows as f64) / (block_len as f64);
-                let n_block = FloatCore::round((n_sample as f64) / num_blocks)
-                    .clamp(1.0, block_len as f64) as usize;
-                let k_right_block = if k_right_sample == 0 {
-                    0
-                } else if k_right_sample == n_sample {
-                    n_block
-                } else {
-                    FloatCore::round(
-                        ((k_right_sample as f64) * (n_block as f64)) / (n_sample as f64),
-                    )
-                    .clamp(1.0, n_block.saturating_sub(1).max(1) as f64)
-                        as usize
-                };
-                ((root_hdr_bits + estimate_ph_node_bits(n_block, k_right_block, both_leaves))
-                    as f64)
-                    * num_blocks
+            let num_blocks = if total_rows > block_len {
+                (total_rows as f64) / (block_len as f64)
             } else {
-                (root_hdr_bits
-                    + estimate_ph_node_bits(
-                        n_sample as usize,
-                        k_right_sample as usize,
-                        both_leaves,
-                    )) as f64
+                1.0
             };
+            let max_in_block = total_rows.min(block_len);
+            let n_block =
+                FloatCore::round(n_est / num_blocks).clamp(1.0, max_in_block as f64) as usize;
+            let k_right_block = if k_right_sample == 0 {
+                0
+            } else if k_right_sample == n_sample {
+                n_block
+            } else {
+                FloatCore::round(((k_right_sample as f64) / (n_sample as f64)) * (n_block as f64))
+                    .clamp(1.0, n_block.saturating_sub(1).max(1) as f64) as usize
+            };
+            let bm_bits = ((root_hdr_bits
+                + estimate_ph_node_bits(n_block, k_right_block, both_leaves))
+                as f64)
+                * num_blocks;
 
             let l_bits = match left_child {
                 ChildSpec::Leaf(_) => 0.0,
-                ChildSpec::Node(l_idx) => estimate_subtree_bits(
+                ChildSpec::Node(l_idx) => estimate_subtree_bits_scaled(
                     tree,
                     *l_idx,
                     lo_rank,
@@ -129,11 +159,12 @@ pub(crate) fn estimate_subtree_bits(
                     rank_counts,
                     total_rows,
                     block_len,
+                    row_scale,
                 ),
             };
             let r_bits = match right_child {
                 ChildSpec::Leaf(_) => 0.0,
-                ChildSpec::Node(r_idx) => estimate_subtree_bits(
+                ChildSpec::Node(r_idx) => estimate_subtree_bits_scaled(
                     tree,
                     *r_idx,
                     piv,
@@ -141,6 +172,7 @@ pub(crate) fn estimate_subtree_bits(
                     rank_counts,
                     total_rows,
                     block_len,
+                    row_scale,
                 ),
             };
             bm_bits + l_bits + r_bits
