@@ -36,7 +36,7 @@ fn test_examples_md_golden_hex_vectors() -> Result<()> {
         0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x02, 0x00, 0x00,
     ];
     assert_eq!(enc_abac.payload(), &expected_abac_block);
-    assert_eq!(enc_abac.block_offsets(), &[0, 12]);
+    assert!(enc_abac.block_offsets().eq([0, 12]));
 
     let container_abac = crate::compress_bytes(b"abac", opts_32k)?;
     let expected_abac_container: [u8; 46] = [
@@ -94,7 +94,7 @@ fn test_examples_md_golden_hex_vectors() -> Result<()> {
         enc_multi.tree().to_bytes(),
         [0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00, 0x63]
     );
-    assert_eq!(enc_multi.block_offsets(), &[0, 12, 20, 24]);
+    assert!(enc_multi.block_offsets().eq([0, 12, 20, 24]));
     assert_eq!(&enc_multi.payload()[0..12], &expected_abac_block);
     assert_eq!(
         &enc_multi.payload()[12..20],
@@ -647,9 +647,7 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
             assert_eq!(enc.decode()?, input);
 
             let block_tree = enc.block_tree(0).clone();
-            let block_off0 = enc.block_offsets()[0] as usize;
-            let block_off1 = enc.block_offsets()[1] as usize;
-            let block_wire = enc.payload()[block_off0..block_off1].to_vec();
+            let block_wire = enc.as_view().block_payload(0).to_vec();
             let mut decoder = ByteDecoder::for_tree(&block_tree, block_len);
 
             // 1. Every single prefix truncation of the container and of block 0 must fail cleanly

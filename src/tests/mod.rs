@@ -14,6 +14,7 @@
 )]
 
 mod bytes;
+mod bytes_view;
 mod format;
 mod rans;
 mod simd;
