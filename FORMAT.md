@@ -98,43 +98,14 @@ See [Feature bits](EXAMPLES.md#feature-bits) in the examples.
 
 ## Tree
 
-A tree serializes in pre-order, or — at the root only — as a compact 128-byte canonical code-length
-table (`0x0A`). Each node starts with a one-byte opcode:
+A tree serializes in pre-order. Each node starts with a one-byte opcode:
 
 | Opcode | Node | Followed by |
 | --- | --- | --- |
 | `0x00` | Leaf | Symbol (1 byte) |
 | `0x01` | Internal node | Left child, then right child |
 | `0x02`–`0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order (`0..2^d`) |
-| `0x0A` | Canonical code-length nibbles (**root only**) | `128` bytes: byte `i` (`0..128`) packs `len[2*i] \| (len[2*i + 1] << 4)` |
 | Others | Reserved | — |
-
-### Canonical code-length nibbles (`0x0A`)
-
-Opcode `0x0A` is valid **only at the root** of a serialized tree (`129` bytes total) and encodes the
-per-symbol code lengths `len[0..256]` (`0` = absent, `1..=11` = code length; nibbles `12..=15` are
-invalid):
-
-- At least **two** symbols must have `len[s] > 0`, every active symbol must satisfy `s < max_syms`,
-  and the active lengths must form a complete prefix-free code (`sum_{len[s] > 0} 2^(max_len - len[s]) == 2^max_len`).
-- Readers deterministically reconstruct the flat-aware Huffman tree from `len[0..256]` via
-  set-bit chunk decomposition:
-  1. Group active symbols by code length `L` (`1..=max_len`), ordered by ascending symbol value `s`
-     within each length `L`.
-  2. Decompose each length's symbol count `c_L` by its set bits `b` from **high to low**:
-     - `b > 8`: `2^(b - 8)` complete `Flat(8)` subtrees of `256` consecutive symbols, each rooted at
-       depth `L - 8`;
-     - `2 <= b <= 8`: one `Flat(b)` subtree of `2^b` consecutive symbols rooted at depth `L - b`;
-     - `b = 1`: one internal sibling pair of `2` consecutive leaf symbols rooted at depth `L - 1`;
-     - `b = 0`: one leaf symbol at depth `L`.
-     Append each chunk to bucket `root_depth`. Iterating `L = 1..=max_len` and set bits high-to-low
-     places shallower-leaf chunks before deeper ones at every depth.
-  3. For `d = max_len` down to `1`, pair adjacent entries `(bucket[d][2*k], bucket[d][2*k + 1])` into
-     an internal node (collapsing two `Flat(d')` / sibling-pair children of equal depth `< 8` into
-     `Flat(d' + 1)`) and append each merged node to `bucket[d - 1]`. `bucket[0][0]` is the root.
-
-Writers emit `0x0A` whenever a tree has this canonical flat-aware shape (including the identity
-`Flat(8)` ramp `[0x88; 128]`) and `129` bytes is strictly shorter than the pre-order encoding.
 
 Validity rules:
 
@@ -155,10 +126,10 @@ See [Tree](EXAMPLES.md#tree) in the examples.
 A block of `n > 0` values dispatches on the root of the tree:
 
 - **Leaf root (`0x00`)**: the block payload is **empty** (`0` bytes).
-- **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: `n` `d`-bit codes packed into
-  `ceil(n * d / 8)` bytes using the [hybrid vertical flat layout](#flat-subtrees), followed by
-  `0`–`3` zero pad bytes to a multiple of `4` bytes (`0` header overhead; at `d = 8` with symbols in
-  byte order `0..=255`, the payload is the block itself padded to `4` bytes).
+- **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: one `d`-bit code per value, packed LSB-first
+  into `ceil(n * d / 8)` bytes (unused high bits of the last byte `0`), followed by `0`–`3` zero pad
+  bytes to a multiple of `4` bytes (`0` header overhead; at `d = 8` with symbols in byte order
+  `0..=255`, the payload is the block itself padded to `4` bytes).
 - **Internal-node root (`0x01`)**: splits the active pre-order walk into **node headers**
   (`node_headers`) followed by 4-byte-aligned **body data** (`body`):
 
@@ -176,8 +147,8 @@ nothing to `node_headers` and nothing to `body`:
 
 - **Leaf (`0x00`)**: writes nothing to `node_headers` and nothing to `body`.
 - **Flat subtree of depth `d` (`0x02`–`0x08`) with `n > 0` values**: writes nothing to
-  `node_headers`, and writes `ceil(n * d / 8)` packed code bytes to `body` using the
-  [hybrid vertical flat layout](#flat-subtrees).
+  `node_headers`, and writes `ceil(n * d / 8)` LSB-first packed code bytes to `body` (unused high
+  bits of the last byte `0`).
 - **Internal node (`0x01`) with `n > 0` values**: represents an `n`-bit [bitmap](#bitmaps) where `0`
   routes a value to the left child and `1` routes it to the right child, preserving relative order
   (`n_right` ones go right; `n_left = n - n_right` zeros go left). Let `both_leaves` be true if and
@@ -198,20 +169,6 @@ nothing to `node_headers` and nothing to `body`:
      - **In `body`**: the marker's bitmap payload is written (see [Bitmaps](#bitmaps)).
      - **Children**: visit the left child with `n_left = n - n_right` values (if `n_left > 0`), then
        the right child with `n_right` values (if `n_right > 0`).
-  4. **When `marker` is `0x05` (`RawQuad`)**: valid **only** when **both** tree children `L` and `R`
-     of this node are internal nodes (`0x01`), encoding the 2-level (`4`-way) split across the four
-     grandchildren `(C0, C1, C2, C3) = (L.left, L.right, R.left, R.right)`:
-     - **In `node_headers`**: `n1: u16, n2: u16, n3: u16` (`6` bytes immediately after `0x05`,
-       omitting `n_right`; `n1 + n2 + n3 <= n`, and `n0 = n - (n1 + n2 + n3)`).
-     - **In `body`**: two consecutive `ceil(n / 8)`-byte LSB-first bitplanes `plane0` and `plane1`
-       (unused high bits of each final byte `0`): bit `i` of `plane0` is `1` iff value `i` belongs
-       to `R` (`C2 | C3`), and bit `i` of `plane1` is `1` iff value `i` belongs to an odd grandchild
-       (`C1 | C3`), so `(plane0[i] << 1) | plane1[i]` in `0..=3` selects `C0, C1, C2, C3`. Readers
-       verify `popcount(~plane0 & plane1) == n1`, `popcount(plane0 & ~plane1) == n2` and
-       `popcount(plane0 & plane1) == n3` in `0..n`.
-     - **Children**: skip `L` and `R` and visit `C0` (`n0` values, if `n0 > 0`), `C1` (`n1` values,
-       if `n1 > 0`), `C2` (`n2` values, if `n2 > 0`), then `C3` (`n3` values, if `n3 > 0`) in
-       pre-order.
 
 Framing and validation:
 
@@ -227,24 +184,6 @@ Framing and validation:
 
 See [Block payload](EXAMPLES.md#block-payload) in the examples, including skipping a left subtree
 and a flat subtree.
-
-### Flat subtrees
-
-A flat region of `n` `d`-bit codes occupies `ceil(n * d / 8)` bytes regardless of layout:
-
-- **`d = 8` or `n < 128`**: all `n` codes are packed contiguously LSB-first (natural row-major
-  order), with unused high bits of the final byte `0`.
-- **`d in 2..=7` and `n >= 128` (hybrid vertical layout)**:
-  1. `n512 = (n >= 512) ? (n & !511) : 0` leading codes are stored in `512`-value (`64`-lane)
-     byte-column-major vertical blocks of `64 * d` bytes each. Within a block of `8 * L` codes
-     (`L = 64`), code `v` (`0..8*L`) belongs to lane `l = v % L` at step `s = v / L` (`0..8`), placed
-     at bit `s * d` of lane `l`'s `d`-byte little-endian substream, with byte `j` (`0..d`) of lane
-     `l` stored at `block_base + L * j + l`.
-  2. From the remainder `r = n - n512`, `n128 = (r >= 128) ? (r & !127) : 0` codes (`0`, `128`,
-     `256` or `384`) are stored in `128`-value (`16`-lane, `L = 16`) vertical blocks of `16 * d`
-     bytes each using the same column-major rule.
-  3. The trailing `n - n512 - n128` (`< 128`) codes are packed LSB-first in natural order into the
-     remaining `ceil((n - n512 - n128) * d / 8)` bytes, with unused high bits of the final byte `0`.
 
 ## Bitmaps
 
@@ -264,7 +203,6 @@ iff both tree children are `0x00`):
 | `0x02` | All one | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
 | `0x03` | Sparse ones | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n_right`, so no second `u16` is written); requires `count * 64 <= n` | `b & 1` (`0` or `1`) zero pad byte to 2-byte alignment, then `count` strictly ascending `u16` positions (`< n`) of the `1` bits |
 | `0x04` | Sparse zeros | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n - n_right`, so no second `u16` is written); requires `count * 64 <= n` | As `0x03`, listing the `0` bits |
-| `0x05` | Raw quad (`4`-way) | `n1: u16, n2: u16, n3: u16` (`n_right` omitted; valid only when both children are `0x01`, with `n1 + n2 + n3 <= n` and `n0 = n - (n1 + n2 + n3)`) | `plane0` (`ceil(n / 8)` bytes, `C2 \| C3`), then `plane1` (`ceil(n / 8)` bytes, `C1 \| C3`), LSB-first (unused high bits `0`) |
 | `0x80`–`0xFF` | rANS | `coded_len: u16` (`>= 128` and even) | `(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes to 4-byte alignment, then `coded_len` bytes (see below) |
 | Others | Reserved | — | — |
 
@@ -353,18 +291,12 @@ What follows the tree depends on `len`:
 
 - **When `len == 0`**: nothing follows; the container ends at byte `18 + tree_len` (writers emit
   tree `00 00`, producing a 20-byte container).
-- **When `len > 0`**: let `B = ceil(len / block_size)` be the block count, and let
-  `n_b = min(block_size, len - b * block_size)` be block `b`'s decoded byte length (`0 <= b < B`).
-  - **Block offsets** (`4 * (B + 1)` bytes): `B + 1` `u32` entries `e_0, e_1, ..., e_B`. Entry `e_0`
-    must be `0`. For `i >= 1`, bits `0`–`30` (`off_i = e_i & 0x7FFF_FFFF`) hold a non-decreasing
-    byte offset into `payload` (`< 2 GiB`, a multiple of `4`, with `off_B == payload.len()`), and
-    bit `31` (`raw_b = (e_{b + 1} & 0x8000_0000) != 0`) flags whether block `b` is stored raw.
-  - **Payloads**: `B` back-to-back block slices `payload[off_b..off_{b + 1}]`:
-    - When `raw_b` is `false`: a compressed [block payload](#block-payload) decoding `n_b` bytes.
-    - When `raw_b` is `true` (**raw block bypass**): `off_{b + 1} - off_b` must equal
-      `(n_b + 3) & !3`, holding the `n_b` uncompressed bytes verbatim followed by `(4 - (n_b & 3)) & 3`
-      zero pad bytes (`0` per-block header bytes; writers emit a raw block whenever the 4-byte-aligned
-      compressed block payload would be `>= (n_b + 3) & !3`).
+- **When `len > 0`**: let `B = ceil(len / block_size)` be the block count.
+  - **Block offsets** (`4 * (B + 1)` bytes): `B + 1` non-decreasing `u32` offsets, each a multiple
+    of `4`, starting at `0` and ending at `payload.len()`.
+  - **Payloads**: `B` back-to-back [block payloads](#block-payload). Block `b` covers
+    `payload[offsets[b]..offsets[b + 1]]` and decodes `block_size` bytes (or
+    `len - (B - 1) * block_size` bytes for block `B - 1`).
 
 See [Byte container](EXAMPLES.md#byte-container) in the examples for a complete 46-byte container.
 
@@ -380,13 +312,12 @@ With `SEGMENT_TREES` set, the first tree is followed by:
 
 A reader rejects an index above `k`. Without the bit, every block uses the first tree.
 
-The encoder splits the input into segments of `segment_blocks` blocks (default
-`131,072 / block_size` = `128 KiB` per segment: `8` blocks of `16 KiB` on Apple Silicon, `4` blocks
-of `32 KiB` elsewhere, matching `pivco-huffman`). Segment `0` builds the first tree (`0`) from its
-own histogram; each subsequent segment keeps the best existing tree or adds a tree of its own when
-its own code lengths save more than a fixed 128-byte switching margin (`1,024` bits), collapsing
-back to a single whole-input tree only if multiple trees do not pay for their wire framing. Inputs
-of one segment or less never set the bit, so their bytes are the same as before the feature existed.
+The encoder splits the input into segments of `segment_blocks` blocks (default `4`, which is
+128 KiB at the default block size, as in `pivco-huffman`). Each segment keeps the tree in force,
+goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
+counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
+lengths. Inputs of one segment or less never set the bit, so their bytes are the same as before
+the feature existed.
 
 ## Integer codec
 
