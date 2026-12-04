@@ -21,6 +21,7 @@ num-traits = { version = "0.2", default-features = false }
 
 [dev-dependencies]
 divan = { package = "codspeed-divan-compat", version = "6.1" }
+hegeltest = "0.54.3"
 rand = "0.9"
 
 [[bench]]

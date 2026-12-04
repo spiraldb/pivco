@@ -670,21 +670,33 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
             let mut decoder = ByteDecoder::for_tree(&block_tree, block_len);
 
             // 1. Every single prefix truncation of the container and of block 0 must fail cleanly
-            // without panicking.
-            for cut in 0..container.len() {
+            // without panicking (strided under Miri to stay within CI time budgets).
+            let container_step = if cfg!(miri) {
+                (container.len() / 16).max(1)
+            } else {
+                1
+            };
+            for cut in (0..container.len()).step_by(container_step) {
                 assert!(
                     crate::decompress_bytes(&container[..cut]).is_err(),
                     "truncated container at {cut}/{} unexpectedly succeeded",
                     container.len()
                 );
             }
-            for cut in 0..block_wire.len().saturating_sub(3) {
+            let block_cut_end = block_wire.len().saturating_sub(3);
+            let block_step = if cfg!(miri) {
+                (block_cut_end / 16).max(1)
+            } else {
+                1
+            };
+            for cut in (0..block_cut_end).step_by(block_step) {
                 let _ = decoder.decode_block_slice(&block_tree, &block_wire[..cut], block_len);
                 let _ = crate::decode_symbol_at(&block_tree, &block_wire[..cut], block_len, 0);
             }
 
             // 2. 2,000 random mutations across container + block APIs: never panic!
-            for iter in 0..2_000usize {
+            let fuzz_iters = if cfg!(miri) { 20usize } else { 2_000usize };
+            for iter in 0..fuzz_iters {
                 let mut bad_container = container.clone();
                 let num_flips = rng.random_range(1..=3usize);
                 for _ in 0..num_flips {
