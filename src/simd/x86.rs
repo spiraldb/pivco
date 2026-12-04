@@ -3,7 +3,13 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! `x86_64` runtime-dispatched AVX2 + POPCNT SIMD wavelet-tree kernels.
+//! `x86_64` runtime-dispatched AVX2 + POPCNT SIMD kernels and CPUID feature detection.
+
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
 
 use core::arch::x86_64::__m128i;
 use core::arch::x86_64::__m256i;
@@ -13,7 +19,6 @@ use core::arch::x86_64::_mm_and_si128;
 use core::arch::x86_64::_mm_andnot_si128;
 use core::arch::x86_64::_mm_cmpeq_epi8;
 use core::arch::x86_64::_mm_cvtsi128_si64;
-use core::arch::x86_64::_mm_extract_epi64;
 use core::arch::x86_64::_mm_load_si128;
 use core::arch::x86_64::_mm_loadl_epi64;
 use core::arch::x86_64::_mm_loadu_si128;
@@ -85,21 +90,74 @@ use super::merge_vec_vec_tail_raw;
 use super::unpack_flat_tail_scalar;
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one flag per runtime-detected feature set"
+)]
 pub(super) struct X86Features {
     pub(super) popcnt: bool,
     pub(super) avx2: bool,
+    /// `AVX-512` `F`, `BW`, `DQ`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything
+    /// the kernels in `x86_512` use.
+    pub(super) avx512: bool,
+    /// `avx512` plus `AVX512_VPOPCNTDQ`.
+    pub(super) avx512_vpopcnt: bool,
+    /// `avx512` plus `GFNI` and `AVX512_BITALG`, for the positional histogram.
+    pub(super) avx512_hist: bool,
 }
 
 #[cfg(feature = "std")]
 static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
     popcnt: std::arch::is_x86_feature_detected!("popcnt"),
     avx2: std::arch::is_x86_feature_detected!("avx2"),
+    avx512: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
+    avx512_vpopcnt: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
+        && std::arch::is_x86_feature_detected!("avx512vpopcntdq")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
+    avx512_hist: std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512bw")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+        && std::arch::is_x86_feature_detected!("avx512vbmi")
+        && std::arch::is_x86_feature_detected!("avx512vbmi2")
+        && std::arch::is_x86_feature_detected!("avx512dq")
+        && std::arch::is_x86_feature_detected!("gfni")
+        && std::arch::is_x86_feature_detected!("avx512bitalg")
+        && std::arch::is_x86_feature_detected!("bmi2")
+        && std::arch::is_x86_feature_detected!("popcnt"),
 });
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Lets tests run the `AVX2` kernels on a machine that also has `AVX-512`.
+    pub(super) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
 
 #[inline]
 pub(super) fn features() -> X86Features {
     #[cfg(feature = "std")]
     {
+        #[cfg(test)]
+        if DISABLE_AVX512.with(core::cell::Cell::get) {
+            return X86Features {
+                avx512: false,
+                avx512_vpopcnt: false,
+                avx512_hist: false,
+                ..*X86_FEATURES
+            };
+        }
         *X86_FEATURES
     }
     #[cfg(not(feature = "std"))]
@@ -108,45 +166,47 @@ pub(super) fn features() -> X86Features {
     }
 }
 
-/// AVX2 `VPSHUFB` nibble-lookup + `VPSADBW` popcount (`64` bytes/iter) with `POPCNT` tail.
-#[allow(
-    dead_code,
-    reason = "skipped when compiled with `+avx512vpopcntdq`, where scalar uses inline VPOPCNTQ"
-)]
+/// 64B/iter AVX2 `VPSHUFB` + `VPSADBW` popcount with `POPCNT` tail.
 #[target_feature(enable = "avx2,popcnt")]
 pub(super) unsafe fn popcount_bits_avx2(bm: &[u8], k: usize) -> usize {
     let full_bytes = k >> 3;
     let partial_bits = k & 7;
     let bm_ptr = bm.as_ptr();
     let lut = _mm256_setr_epi8(
-        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, //
-        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4,
+        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3,
+        3, 4,
     );
-    let lo_mask = _mm256_set1_epi8(0x0F);
+    let low_mask = _mm256_set1_epi8(0x0F);
     let zero = _mm256_setzero_si256();
-    let mut acc = _mm256_setzero_si256();
+    let mut acc = zero;
     let mut pos = 0usize;
 
     while pos + 64 <= full_bytes {
-        let v0 = unsafe { _mm256_loadu_si256(bm_ptr.add(pos).cast()) };
-        let v1 = unsafe { _mm256_loadu_si256(bm_ptr.add(pos + 32).cast()) };
-        let c0 = _mm256_add_epi8(
-            _mm256_shuffle_epi8(lut, _mm256_and_si256(v0, lo_mask)),
-            _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16::<4>(v0), lo_mask)),
-        );
-        let c1 = _mm256_add_epi8(
-            _mm256_shuffle_epi8(lut, _mm256_and_si256(v1, lo_mask)),
-            _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16::<4>(v1), lo_mask)),
-        );
-        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(_mm256_add_epi8(c0, c1), zero));
-        pos += 64;
+        let batches = ((full_bytes - pos) >> 6).min(15);
+        let mut local = zero;
+        for _ in 0..batches {
+            let v0 = unsafe { _mm256_loadu_si256(bm_ptr.add(pos).cast()) };
+            let v1 = unsafe { _mm256_loadu_si256(bm_ptr.add(pos + 32).cast()) };
+            let c0 = _mm256_add_epi8(
+                _mm256_shuffle_epi8(lut, _mm256_and_si256(v0, low_mask)),
+                _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16::<4>(v0), low_mask)),
+            );
+            let c1 = _mm256_add_epi8(
+                _mm256_shuffle_epi8(lut, _mm256_and_si256(v1, low_mask)),
+                _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16::<4>(v1), low_mask)),
+            );
+            local = _mm256_add_epi8(local, _mm256_add_epi8(c0, c1));
+            pos += 64;
+        }
+        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(local, zero));
     }
 
     let sum128 = _mm_add_epi64(
         _mm256_castsi256_si128(acc),
         _mm256_extracti128_si256::<1>(acc),
     );
-    let mut sum = (_mm_cvtsi128_si64(sum128) as usize) + (_mm_extract_epi64::<1>(sum128) as usize);
+    let mut sum = (_mm_cvtsi128_si64(sum128) as usize)
+        + (_mm_cvtsi128_si64(_mm_srli_si128::<8>(sum128)) as usize);
 
     while pos + 8 <= full_bytes {
         let word = unsafe { bm_ptr.add(pos).cast::<u64>().read_unaligned() };
@@ -246,8 +306,7 @@ pub(super) unsafe fn merge_vec_vec_avx2(
         idx += 32;
     }
     while idx + 16 <= k && lc + 16 <= l_len && rc + 16 <= r_len {
-        let m16 =
-            usize::from(unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le());
+        let m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le() as usize;
         unsafe {
             merge_vv_step16(
                 out_ptr.add(idx),
@@ -821,6 +880,9 @@ fn cpuid_features() -> X86Features {
     X86Features {
         popcnt: has(POPCNT),
         avx2: has(AVX2),
+        avx512: has(AVX512),
+        avx512_vpopcnt: has(AVX512) && has(VPOPCNT),
+        avx512_hist: has(AVX512) && has(HIST),
     }
 }
 
@@ -828,6 +890,12 @@ fn cpuid_features() -> X86Features {
 const POPCNT: usize = 1 << 1;
 #[cfg(not(feature = "std"))]
 const AVX2: usize = 1 << 2;
+#[cfg(not(feature = "std"))]
+const AVX512: usize = 1 << 3;
+#[cfg(not(feature = "std"))]
+const VPOPCNT: usize = 1 << 4;
+#[cfg(not(feature = "std"))]
+const HIST: usize = 1 << 5;
 
 /// Reads `CPUID` leaves 1 and 7 and, when the OS enables `XSAVE`, the register state it saves
 /// (`XCR0`): a vector extension is usable only if the OS saves its registers.
@@ -860,15 +928,36 @@ fn detect_bits() -> usize {
         0
     };
     let os_avx = xcr0 & 0b110 == 0b110;
+    let os_avx512 = os_avx && xcr0 & 0b1110_0000 == 0b1110_0000;
 
     let popcnt = bit(leaf1.ecx, 23);
     let avx2 = os_avx && bit(leaf1.ecx, 28) && bit(leaf7.ebx, 5);
+    let bmi2 = bit(leaf7.ebx, 8);
+    let avx512 = os_avx512
+        && avx2
+        && popcnt
+        && bmi2
+        && bit(leaf7.ebx, 16) // avx512f
+        && bit(leaf7.ebx, 17) // avx512dq
+        && bit(leaf7.ebx, 30) // avx512bw
+        && bit(leaf7.ebx, 31) // avx512vl
+        && bit(leaf7.ecx, 1) // avx512vbmi
+        && bit(leaf7.ecx, 6); // avx512vbmi2
     let mut bits = 0;
     if popcnt {
         bits |= POPCNT;
     }
     if avx2 {
         bits |= AVX2;
+    }
+    if avx512 {
+        bits |= AVX512;
+    }
+    if bit(leaf7.ecx, 14) {
+        bits |= VPOPCNT;
+    }
+    if bit(leaf7.ecx, 8) && bit(leaf7.ecx, 12) {
+        bits |= HIST; // gfni and avx512bitalg
     }
     bits
 }

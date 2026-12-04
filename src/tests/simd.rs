@@ -615,4 +615,13 @@ fn test_simd_lut_and_histogram_helpers() {
     let mut counts = [7u64; 256];
     assert!(!accumulate_histogram_simd(&input, &mut counts));
     assert_eq!(counts, [7u64; 256]);
+
+    // Large input (>= 16 KiB) with near-u64::MAX initial counts must saturate, never wrap/panic.
+    let mut big_counts = [u64::MAX - 5; 256];
+    let mut big_input = vec![42u8; 20 * 1024 + 13];
+    big_input[20 * 1024 + 10] = 99;
+    crate::accumulate_histogram(&big_input, &mut big_counts);
+    assert_eq!(big_counts[42], u64::MAX);
+    assert_eq!(big_counts[99], u64::MAX - 4);
+    assert_eq!(big_counts[0], u64::MAX - 5);
 }
