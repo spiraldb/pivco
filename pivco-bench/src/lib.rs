@@ -74,20 +74,23 @@ fn read_dir(sub: &str) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// The byte inputs CodSpeed runs, one per distribution shape. Each runs encode and decode for
-/// `pivco` and C in every mode, on every leg. Local runs use every input.
+/// The byte inputs CodSpeed runs, chosen to span the compression ratios of the whole set rather
+/// than its file types: the text inputs all compress 1.4-1.8x, so one stands for them. Each runs
+/// encode and decode for `pivco` and C in every mode, on every leg. Local runs use every input.
 ///
-/// | Input | Shape |
-/// |---|---|
-/// | `silesia.dickens` | English prose |
-/// | `ref.json_api.json` | Structured text |
-/// | `hits.URL` | ClickBench strings |
-/// | `hits.SearchEngineID.u8` | Skewed integer enum, long tail |
+/// | Input | Shape | `PH` ratio |
+/// |---|---|---:|
+/// | `silesia.mozilla` | Executable, near-uniform bytes | 1.2 |
+/// | `silesia.dickens` | English prose, standing for every text input | 1.75 |
+/// | `hits.IsRefresh.u8` | Binary flag, two symbols | 8 |
+/// | `hits.AdvEngineID.u8` | Very skewed enum, where `PHA` gains most over `PH` | 7.7 |
+/// | `hits.CounterID.u8` | Near-constant sorted column, mostly flat runs | 62 |
 pub const CODSPEED_BYTE_INPUTS: &[&str] = &[
-    "hits.SearchEngineID.u8",
-    "hits.URL",
-    "ref.json_api.json",
+    "hits.AdvEngineID.u8",
+    "hits.CounterID.u8",
+    "hits.IsRefresh.u8",
     "silesia.dickens",
+    "silesia.mozilla",
 ];
 
 /// Byte streams: the C repository's datasets (`ref.*`), Silesia (`silesia.*`), ClickBench
