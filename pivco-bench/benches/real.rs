@@ -48,7 +48,7 @@ const ALL_MODES: [Mode; 6] = [
 ];
 
 #[cfg(all(pivco_c, not(codspeed)))]
-const C_MODES: [Mode; 2] = [Mode::Ph, Mode::Pha];
+const C_MODES: [Mode; 4] = [Mode::Ph, Mode::Pha, Mode::PhaAuto, Mode::PhaExact];
 
 impl Display for Mode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -140,11 +140,18 @@ fn bytes_decode(bencher: Bencher, case: Case<u8>) {
 fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
     use pivco_bench::c;
     let input = &case.input.data;
-    let pha = matches!(case.mode, Mode::Pha);
+    let opts = byte_options(case.mode);
     let mut out = vec![0u8; c::compress_bound(input.len())];
     bencher
         .counter(BytesCount::new(input.len()))
-        .bench_local(|| divan::black_box(c::compress(divan::black_box(input), pha, &mut out)));
+        .bench_local(|| {
+            divan::black_box(c::compress_with_effort(
+                divan::black_box(input),
+                opts.pha_enabled,
+                opts.joint_effort,
+                &mut out,
+            ))
+        });
 }
 
 #[cfg(all(pivco_c, not(codspeed)))]
@@ -152,8 +159,9 @@ fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
 fn c_bytes_decode(bencher: Bencher, case: Case<u8>) {
     use pivco_bench::c;
     let input = &case.input.data;
+    let opts = byte_options(case.mode);
     let mut encoded = vec![0u8; c::compress_bound(input.len())];
-    let len = c::compress(input, matches!(case.mode, Mode::Pha), &mut encoded);
+    let len = c::compress_with_effort(input, opts.pha_enabled, opts.joint_effort, &mut encoded);
     encoded.truncate(len);
     let mut out = vec![0u8; input.len()];
     assert_eq!(c::decompress(&encoded, &mut out), input.len());

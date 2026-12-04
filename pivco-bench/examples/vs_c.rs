@@ -35,6 +35,7 @@ fn main() {
     use std::hint::black_box;
 
     use pivco::ByteOptions;
+    use pivco::JointEffort;
     use pivco_bench::byte_inputs;
     use pivco_bench::c;
 
@@ -50,18 +51,25 @@ fn main() {
     println!(
         "input\tmode\tbytes\tours_size\tc_size\tours_encode_ns\tc_encode_ns\tours_decode_ns\tc_decode_ns"
     );
+    let modes = [
+        ("ph", ByteOptions::ph()),
+        ("pha", ByteOptions::pha()),
+        (
+            "pha-auto",
+            ByteOptions::pha().with_joint_effort(JointEffort::Auto),
+        ),
+        (
+            "pha-exact",
+            ByteOptions::pha().with_joint_effort(JointEffort::Exact),
+        ),
+    ];
     for input in inputs {
         let data = &input.data[..];
-        for (mode, pha) in [("ph", false), ("pha", true)] {
-            let opts = if pha {
-                ByteOptions::pha()
-            } else {
-                ByteOptions::ph()
-            };
-
+        for (mode, opts) in modes {
             let ours_encoded = pivco::compress_bytes(data, opts).unwrap();
             let mut c_encoded = vec![0u8; c::compress_bound(data.len())];
-            let c_size = c::compress(data, pha, &mut c_encoded);
+            let c_size =
+                c::compress_with_effort(data, opts.pha_enabled, opts.joint_effort, &mut c_encoded);
             c_encoded.truncate(c_size);
 
             let mut ours_out = Vec::new();
@@ -75,7 +83,12 @@ fn main() {
                     black_box(&ours_out);
                 },
                 || {
-                    black_box(c::compress(black_box(data), pha, &mut c_out));
+                    black_box(c::compress_with_effort(
+                        black_box(data),
+                        opts.pha_enabled,
+                        opts.joint_effort,
+                        &mut c_out,
+                    ));
                 },
             );
 

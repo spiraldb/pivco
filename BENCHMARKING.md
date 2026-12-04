@@ -51,8 +51,9 @@ The `c_*` benchmarks run under a plain `cargo bench` only. CodSpeed builds leave
 how far `pivco` is from C.
 
 Each `pivco` case is named `<input>/<mode>`, across `ph`, `pha`, `op-ph`, `op-pha`, `pha-auto`
-(`JointEffort::Auto`), and `pha-exact` (`JointEffort::Exact`); the C twins run `ph` and `pha`. All
-inputs are real data:
+(`JointEffort::Auto`), and `pha-exact` (`JointEffort::Exact`); the C twins and `examples/vs_c.rs`
+cover every mode the C library supports (`ph`, `pha`, `pha-auto`, `pha-exact`; C has no
+order-preserving trees). All inputs are real data:
 
 | Inputs | Source |
 |---|---|

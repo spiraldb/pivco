@@ -57,7 +57,11 @@ def main():
     base = load(args.base) if args.base else None
 
     metrics = ("ratio", "encode", "decode")
-    modes = [m for m in ("ph", "pha") if any(k[1] == m for k in head)]
+    modes = [
+        m
+        for m in ("ph", "pha", "pha-auto", "pha-exact")
+        if any(k[1] == m for k in head)
+    ]
     # Integer columns (`*.u8`) include near-constant ones where per-segment trees win by several
     # times over C's single table, so they would swamp the text and binary inputs in one mean.
     kinds = [
