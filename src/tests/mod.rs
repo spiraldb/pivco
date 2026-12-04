@@ -13,4 +13,13 @@
     clippy::use_debug
 )]
 
+mod bytes;
 mod format;
+mod simd;
+mod tree;
+
+use crate::Result;
+
+fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
+    f()
+}
