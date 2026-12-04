@@ -24,6 +24,32 @@ Add `RUSTFLAGS='-C target-cpu=native'` so the build uses the host CPU's instruct
 
 Pass a filter after `--` to run only the matching cases, such as `-- decode`.
 
+## Local CodSpeed CLI
+
+Install the CLI version pinned by the `codspeed` package in `Cargo.lock` (currently 6.1.0).
+Fetch the inputs once, then build the local walltime suite:
+
+```bash
+cargo install cargo-codspeed --version 6.1.0 --locked
+scripts/fetch-bench-data.sh
+cargo codspeed build --locked -m walltime --profile bench
+cargo codspeed run -m walltime -- --list
+```
+
+Divan’s `--list` prints benchmark groups. Use `--test` to print every input and mode and run
+each once. To select an individual case, including one outside CI, pass a regex against the
+benchmark name. For example, this selects the mixed-input Exact decoder:
+
+```bash
+cargo codspeed run -m walltime -- --test
+cargo codspeed run -m walltime --bench bytes -- --test 'bytes_decode.*pha-exact'
+cargo codspeed run -m walltime --bench bytes 'bytes_decode.*pha-exact'
+```
+
+Set `PIVCO_BENCH_INPUTS=all` on the **run** command to include all 28 real inputs.
+To reproduce the CI selection, set `PIVCO_BENCH_CI=1` on the **build** command and list
+again. Rebuild with the variable unset to restore the full local suite.
+
 ## Real data against C
 
 `pivco-bench/` is a separate, unpublished crate in the workspace, so the C toolchain it needs never
@@ -46,9 +72,8 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
 | `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
 
-The `c_*` benchmarks run under a plain `cargo bench` only. CodSpeed builds leave them out
-(`cfg(codspeed)`), because CodSpeed reports each benchmark's change against its base and cannot show
-how far `pivco` is from C.
+Local walltime builds include the C twins when the reference is present. Both CodSpeed CI
+builds set `PIVCO_BENCH_CI` to select the Rust cases and skip building the C reference.
 
 Each `pivco` case is named `<input>/<mode>`, across `ph`, `pha`, `op-ph`, `op-pha`, `pha-auto`
 (`JointEffort::Auto`), and `pha-exact` (`JointEffort::Exact`); the C twins and `examples/vs_c.rs`
@@ -67,9 +92,9 @@ it. Each input covers a distribution shape the others do not; `scripts/fetch_ben
 why each one is there and which near-duplicates were left out. Add an input only when it brings a
 new shape.
 
-Every Divan run, CodSpeed included, uses only the five inputs in `DEFAULT_BYTE_INPUTS`
-(`pivco-bench/src/lib.rs`), chosen to span the set's compression ratios from 1.2x to 62x: 20
-benchmarks per mode. Set `PIVCO_BENCH_INPUTS=all` to run every fetched input:
+Local Divan runs default to the five inputs in `DEFAULT_BYTE_INPUTS`
+(`pivco-bench/src/lib.rs`), chosen to span the set's compression ratios from 1.2x to 62x.
+Set `PIVCO_BENCH_INPUTS=all` to run every fetched input:
 
 ```bash
 PIVCO_BENCH_INPUTS=all cargo bench -p pivco-bench
@@ -77,7 +102,7 @@ PIVCO_BENCH_INPUTS=all cargo bench -p pivco-bench
 
 Add an input to that list only when a shape it covers regresses without CodSpeed noticing.
 
-Inputs are cut to 512 KiB so that one iteration of the slowest case stays under 1 ms. Set
+Inputs are capped at 512 KiB by default. Set
 `PIVCO_BENCH_MAX_BYTES` to change the cut, or to `0` for everything the fetch script stores (8 MiB
 per byte input), when you compare locally. Use `PIVCO_BENCH_DATA` to keep the data somewhere else.
 
@@ -88,7 +113,7 @@ chosen at run time, whatever `RUSTFLAGS` says. Force a C tier with `PIVCO_PRIMS`
 ## Comparing with C in a pull request
 
 Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
-`pivco` and C on every input, whole, on one c7i.2xlarge, and posts one comment, updated on each
+`pivco` and C on every input, whole, on AVX-512 and NEON hosts, and updates the reports on each
 later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
 better), encode time and decode time (below 1 is faster). The comment opens with geometric means
 per mode, for integer columns and for text and binary inputs apart, and the cases furthest behind
@@ -202,15 +227,10 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. Use automatic reports to track
-maintained `pivco` entry points. The C `pivco-huffman` in `pivco-bench/` is the one reference that
-runs in CodSpeed, so that its numbers sit beside ours on the same host. Keep other reference
-implementations available for local comparisons, gated with `#[cfg(not(codspeed))]`.
-
-Use `#[cfg(not(codspeed))]` for a benchmark that cannot produce useful CodSpeed measurements. When
-only one input case is unreliable, filter the benchmark's argument list instead. Record the reason
-beside the exclusion and keep the supporting measurements in the PR. Keep CI commands independent of
-individual benchmark names.
+Simulation excludes system-call time and measures one cold iteration. CI measures the 22 Rust
+workloads listed in [AGENTS.md](AGENTS.md). Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
+Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
+paired reference measurements.
 
 ### Investigate reports on unchanged code
 
