@@ -46,6 +46,8 @@ use crate::tree::PivcoTree;
 use crate::wire::BitmapMarker;
 
 use super::DecodeWorkspace;
+use super::ROOT_SYM_OFFSET;
+use super::SCRATCH_SYM_OFFSET;
 use super::read_hdr_u16;
 use super::split_internal_block;
 use super::verify_zero_tail_pad;
@@ -126,23 +128,23 @@ impl DecodeWorkspace {
                 tree,
                 block_len,
                 block_tree_bytes,
-                &mut self.root_syms[..block_len],
+                &mut self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len],
             )
         {
             res?;
-            return Ok(&self.root_syms[..block_len]);
+            return Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len]);
         }
         let mut root = core::mem::take(&mut self.root_syms);
         let res = self.decode_block_planned(
             tree,
             block_len,
             block_tree_bytes,
-            &mut root[..block_len + MERGE_OVERREAD],
+            &mut root[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD],
             &mut (),
         );
         self.root_syms = root;
         res?;
-        Ok(&self.root_syms[..block_len])
+        Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len])
     }
 
     /// [`Self::decode_block_symbols`], reporting each node, field and dense node bitmap of the
@@ -598,6 +600,7 @@ impl DecodeWorkspace {
             plan_ops: ops,
             ..
         } = self;
+        let scratch = &mut scratch[SCRATCH_SYM_OFFSET..];
         for op in ops.iter().rev() {
             exec_plan_op(*op, tree, wire, root_syms, scratch, bm_stack)?;
         }
@@ -624,7 +627,9 @@ impl DecodeWorkspace {
         let Some((&op, tail)) = ops.split_first() else {
             return Ok(());
         };
-        let root_buf = &mut root_syms[..block_len + MERGE_OVERREAD];
+        let scratch = &mut scratch[SCRATCH_SYM_OFFSET..];
+        let root_buf =
+            &mut root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD];
         for child_op in tail.iter().rev() {
             exec_plan_op(*child_op, tree, wire, root_buf, scratch, bm_stack)?;
         }

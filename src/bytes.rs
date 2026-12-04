@@ -45,6 +45,7 @@ use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::map_bytes_lut;
 use crate::simd::pack_64_bytes01;
+use crate::simd::try_encode_flat_root;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
@@ -439,6 +440,29 @@ impl ByteEncoder {
                 out.resize(start + n + pad, 0);
                 let _ = map_bytes_lut(symbols, &tree.sym_to_rank, &mut out[start..start + n]);
                 return Ok(());
+            }
+            PivcoNode::Flat {
+                depth: d @ 2..=7,
+                base_rank: 0,
+            } => {
+                let start = out.len();
+                if let Some(missing) =
+                    try_encode_flat_root(d, symbols, &tree.sym_to_rank, tree.has_all_256, out)
+                {
+                    if missing {
+                        out.truncate(start);
+                        let sym = symbols
+                            .iter()
+                            .copied()
+                            .find(|&b| tree.sym_to_rank[usize::from(b)] == 0xFF)
+                            .unwrap_or_default();
+                        return Err(pivco_err!("Byte {sym:#04x} is not present in PivcoTree"));
+                    }
+                    let nbytes = out.len() - start;
+                    let pad = (4 - (nbytes & 3)) & 3;
+                    out.resize(out.len() + pad, 0);
+                    return Ok(());
+                }
             }
             PivcoNode::SingleLeaf { sym } => {
                 if let Some(bad) = symbols.iter().copied().find(|&b| b != sym) {

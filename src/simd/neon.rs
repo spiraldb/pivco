@@ -999,6 +999,30 @@ pub(super) unsafe fn unpack_flat_d7_neon(
     let out_ptr = out.as_mut_ptr();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
+    while idx + 32 <= len && byte_pos + 30 <= packed.len() {
+        let win0 = unsafe { vld1q_u8(p_ptr.add(byte_pos)) };
+        let win1 = unsafe { vld1q_u8(p_ptr.add(byte_pos + 14)) };
+        let vl0 = vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(win0, g_lo)), sh);
+        let vh0 = vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(win0, g_hi)), sh);
+        let vl1 = vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(win1, g_lo)), sh);
+        let vh1 = vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(win1, g_hi)), sh);
+        let c0 = vandq_u8(
+            vuzp1q_u8(vreinterpretq_u8_u16(vl0), vreinterpretq_u8_u16(vh0)),
+            m7f,
+        );
+        let c1 = vandq_u8(
+            vuzp1q_u8(vreinterpretq_u8_u16(vl1), vreinterpretq_u8_u16(vh1)),
+            m7f,
+        );
+        let s0 = vorrq_u8(vqtbl4q_u8(lo, c0), vqtbl4q_u8(hi, vsubq_u8(c0, sub64)));
+        let s1 = vorrq_u8(vqtbl4q_u8(lo, c1), vqtbl4q_u8(hi, vsubq_u8(c1, sub64)));
+        unsafe {
+            vst1q_u8(out_ptr.add(idx), s0);
+            vst1q_u8(out_ptr.add(idx + 16), s1);
+        }
+        idx += 32;
+        byte_pos += 28;
+    }
     while idx + 16 <= len && byte_pos + 16 <= packed.len() {
         let win = unsafe { vld1q_u8(p_ptr.add(byte_pos)) };
         let vl = vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(win, g_lo)), sh);
@@ -1130,18 +1154,20 @@ pub(super) unsafe fn map_bytes_lut_neon(src: &[u8], lut: &[u8; 256], dst: &mut [
     hit
 }
 
-/// NEON SIMD flat packers for `D in 2..=8` (`neon.h:1189-1291` + `neon_pack.h`).
+/// NEON SIMD flat packers for `D in 2..=7` (`neon.h:1189-1291` + `neon_pack.h`).
+///
+/// # Safety
+/// `out_ptr` must be valid for `total_bytes` byte writes.
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn pack_flat_codes_neon(
     depth: u8,
     ranks: &[u8],
     base_rank: u8,
-    out: &mut [u8],
+    out_ptr: *mut u8,
+    total_bytes: usize,
 ) -> usize {
     let len = ranks.len();
-    let total_bytes = out.len();
     let r_ptr = ranks.as_ptr();
-    let out_ptr = out.as_mut_ptr();
     let mut idx = 0usize;
 
     match depth {
@@ -1232,6 +1258,31 @@ pub(super) unsafe fn pack_flat_codes_neon(
             let compact = unsafe { vld1q_u8(COMPACT.as_ptr()) };
             let vbase = vdupq_n_u8(base_rank);
             let vmask = vdupq_n_u8(0x1F);
+            while idx + 32 <= len && ((idx * 5) >> 3) + 26 <= total_bytes {
+                let c0 = vandq_u8(vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx)) }, vbase), vmask);
+                let c1 = vandq_u8(
+                    vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx + 16)) }, vbase),
+                    vmask,
+                );
+                let a16 = vreinterpretq_u16_u8(vshlq_u8(c0, s1));
+                let b16 = vreinterpretq_u16_u8(vshlq_u8(c1, s1));
+                let a32 = vreinterpretq_u32_u16(vshlq_u16(a16, s2));
+                let b32 = vreinterpretq_u32_u16(vshlq_u16(b16, s2));
+                let a64 = vshrq_n_u64::<4>(vreinterpretq_u64_u32(vshlq_u32(a32, s3)));
+                let b64 = vshrq_n_u64::<4>(vreinterpretq_u64_u32(vshlq_u32(b32, s3)));
+                let dst_off = (idx * 5) >> 3;
+                unsafe {
+                    vst1q_u8(
+                        out_ptr.add(dst_off),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(a64), compact),
+                    );
+                    vst1q_u8(
+                        out_ptr.add(dst_off + 10),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(b64), compact),
+                    );
+                }
+                idx += 32;
+            }
             while idx + 16 <= len && ((idx * 5) >> 3) + 16 <= total_bytes {
                 let cb = vandq_u8(vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx)) }, vbase), vmask);
                 let w16 = vreinterpretq_u16_u8(vshlq_u8(cb, s1));
@@ -1259,6 +1310,31 @@ pub(super) unsafe fn pack_flat_codes_neon(
             let compact = unsafe { vld1q_u8(COMPACT.as_ptr()) };
             let vbase = vdupq_n_u8(base_rank);
             let vmask = vdupq_n_u8(0x3F);
+            while idx + 32 <= len && ((idx * 6) >> 3) + 28 <= total_bytes {
+                let c0 = vandq_u8(vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx)) }, vbase), vmask);
+                let c1 = vandq_u8(
+                    vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx + 16)) }, vbase),
+                    vmask,
+                );
+                let a16 = vreinterpretq_u16_u8(vshlq_u8(c0, s1));
+                let b16 = vreinterpretq_u16_u8(vshlq_u8(c1, s1));
+                let a32 = vreinterpretq_u32_u16(vshlq_u16(a16, s2));
+                let b32 = vreinterpretq_u32_u16(vshlq_u16(b16, s2));
+                let a64 = vreinterpretq_u64_u32(vshlq_u32(a32, s3));
+                let b64 = vreinterpretq_u64_u32(vshlq_u32(b32, s3));
+                let dst_off = (idx * 6) >> 3;
+                unsafe {
+                    vst1q_u8(
+                        out_ptr.add(dst_off),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(a64), compact),
+                    );
+                    vst1q_u8(
+                        out_ptr.add(dst_off + 12),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(b64), compact),
+                    );
+                }
+                idx += 32;
+            }
             while idx + 16 <= len && ((idx * 6) >> 3) + 16 <= total_bytes {
                 let cb = vandq_u8(vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx)) }, vbase), vmask);
                 let w16 = vreinterpretq_u16_u8(vshlq_u8(cb, s1));
@@ -1284,6 +1360,31 @@ pub(super) unsafe fn pack_flat_codes_neon(
             let compact = unsafe { vld1q_u8(COMPACT.as_ptr()) };
             let vbase = vdupq_n_u8(base_rank);
             let vmask = vdupq_n_u8(0x7F);
+            while idx + 32 <= len && ((idx * 7) >> 3) + 30 <= total_bytes {
+                let c0 = vandq_u8(vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx)) }, vbase), vmask);
+                let c1 = vandq_u8(
+                    vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx + 16)) }, vbase),
+                    vmask,
+                );
+                let a16 = vreinterpretq_u16_u8(vshlq_u8(c0, s1));
+                let b16 = vreinterpretq_u16_u8(vshlq_u8(c1, s1));
+                let a32 = vreinterpretq_u32_u16(vshlq_u16(a16, s2));
+                let b32 = vreinterpretq_u32_u16(vshlq_u16(b16, s2));
+                let a64 = vshrq_n_u64::<4>(vreinterpretq_u64_u32(vshlq_u32(a32, s3)));
+                let b64 = vshrq_n_u64::<4>(vreinterpretq_u64_u32(vshlq_u32(b32, s3)));
+                let dst_off = (idx * 7) >> 3;
+                unsafe {
+                    vst1q_u8(
+                        out_ptr.add(dst_off),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(a64), compact),
+                    );
+                    vst1q_u8(
+                        out_ptr.add(dst_off + 14),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(b64), compact),
+                    );
+                }
+                idx += 32;
+            }
             while idx + 16 <= len && ((idx * 7) >> 3) + 16 <= total_bytes {
                 let cb = vandq_u8(vsubq_u8(unsafe { vld1q_u8(r_ptr.add(idx)) }, vbase), vmask);
                 let w16 = vreinterpretq_u16_u8(vshlq_u8(cb, s1));
@@ -1298,38 +1399,411 @@ pub(super) unsafe fn pack_flat_codes_neon(
                 idx += 16;
             }
         }
-        8 => {
-            if base_rank == 0 {
-                out[..len].copy_from_slice(ranks);
-                return len;
-            }
-            let vb = vdupq_n_u8(base_rank);
+        _ => {}
+    }
+    idx
+}
+
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn lut256_lookup_16(
+    v: uint8x16_t,
+    t0: uint8x16x4_t,
+    t1: uint8x16x4_t,
+    t2: uint8x16x4_t,
+    t3: uint8x16x4_t,
+    s64: uint8x16_t,
+    s128: uint8x16_t,
+    s192: uint8x16_t,
+) -> uint8x16_t {
+    // Unsigned wrap property: `v - base` (`base in {0, 64, 128, 192}`) lands in `0..64` iff
+    // `base <= v < base + 64`, and wraps into `64..=255` otherwise, where `vqtbl4q_u8` yields `0`.
+    let r0 = vqtbl4q_u8(t0, v);
+    let r1 = vqtbl4q_u8(t1, vsubq_u8(v, s64));
+    let r2 = vqtbl4q_u8(t2, vsubq_u8(v, s128));
+    let r3 = vqtbl4q_u8(t3, vsubq_u8(v, s192));
+    vorrq_u8(vorrq_u8(r0, r1), vorrq_u8(r2, r3))
+}
+/// Fused NEON 256-entry LUT lookup + flat bit-packing (`depth in 2..=7, base_rank == 0`) directly
+/// from `symbols` into `out_ptr` (`cap_bytes` capacity), skipping `ranks_root` entirely.
+///
+/// # Safety
+/// The CPU must support NEON and `out_ptr` must be valid for `cap_bytes` byte writes.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn encode_flat_root_neon<const CHECK_FF: bool>(
+    depth: u8,
+    symbols: &[u8],
+    lut: &[u8; 256],
+    out_ptr: *mut u8,
+    cap_bytes: usize,
+) -> core::result::Result<usize, ()> {
+    let len = symbols.len();
+    let lp = lut.as_ptr();
+    // SAFETY: `lut` holds 256 bytes (`16 * 16`).
+    let (t0, t1, t2, t3) = unsafe {
+        (
+            uint8x16x4_t(
+                vld1q_u8(lp),
+                vld1q_u8(lp.add(16)),
+                vld1q_u8(lp.add(32)),
+                vld1q_u8(lp.add(48)),
+            ),
+            uint8x16x4_t(
+                vld1q_u8(lp.add(64)),
+                vld1q_u8(lp.add(80)),
+                vld1q_u8(lp.add(96)),
+                vld1q_u8(lp.add(112)),
+            ),
+            uint8x16x4_t(
+                vld1q_u8(lp.add(128)),
+                vld1q_u8(lp.add(144)),
+                vld1q_u8(lp.add(160)),
+                vld1q_u8(lp.add(176)),
+            ),
+            uint8x16x4_t(
+                vld1q_u8(lp.add(192)),
+                vld1q_u8(lp.add(208)),
+                vld1q_u8(lp.add(224)),
+                vld1q_u8(lp.add(240)),
+            ),
+        )
+    };
+    let s64 = vdupq_n_u8(64);
+    let s128 = vdupq_n_u8(128);
+    let s192 = vdupq_n_u8(192);
+    let vff = vdupq_n_u8(0xFF);
+    let mut err = vdupq_n_u8(0);
+    let sp = symbols.as_ptr();
+    let mut idx = 0usize;
+
+    match depth {
+        2 => {
+            static SH: [i8; 16] = [0, 2, 4, 6, 0, 2, 4, 6, 0, 2, 4, 6, 0, 2, 4, 6];
+            let sh = unsafe { vld1q_s8(SH.as_ptr()) };
             while idx + 64 <= len {
                 unsafe {
-                    vst1q_u8(out_ptr.add(idx), vsubq_u8(vld1q_u8(r_ptr.add(idx)), vb));
+                    let m0 =
+                        lut256_lookup_16(vld1q_u8(sp.add(idx)), t0, t1, t2, t3, s64, s128, s192);
+                    let m1 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 16)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    let m2 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 32)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    let m3 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 48)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    if CHECK_FF {
+                        let e01 = vorrq_u8(vceqq_u8(m0, vff), vceqq_u8(m1, vff));
+                        let e23 = vorrq_u8(vceqq_u8(m2, vff), vceqq_u8(m3, vff));
+                        err = vorrq_u8(err, vorrq_u8(e01, e23));
+                    }
+                    let folded = vpaddq_u8(
+                        vpaddq_u8(vshlq_u8(m0, sh), vshlq_u8(m1, sh)),
+                        vpaddq_u8(vshlq_u8(m2, sh), vshlq_u8(m3, sh)),
+                    );
+                    vst1q_u8(out_ptr.add(idx >> 2), folded);
+                }
+                idx += 64;
+            }
+        }
+        3 => {
+            static SHP: [i8; 16] = [0, 3, 0, 3, 0, 3, 0, 3, 0, 3, 0, 3, 0, 3, 0, 3];
+            static S1: [i8; 16] = [2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0];
+            static S2: [i16; 8] = [2, -2, 2, -2, 2, -2, 2, -2];
+            static S3: [i32; 4] = [4, -4, 4, -4];
+            static COMPACT: [u8; 16] = [
+                1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 0xFF, 0xFF, 0xFF, 0xFF,
+            ];
+            let shp = unsafe { vld1q_s8(SHP.as_ptr()) };
+            let s1 = unsafe { vld1q_s8(S1.as_ptr()) };
+            let s2 = unsafe { vld1q_s16(S2.as_ptr()) };
+            let s3 = unsafe { vld1q_s32(S3.as_ptr()) };
+            let compact = unsafe { vld1q_u8(COMPACT.as_ptr()) };
+            while idx + 32 <= len && ((idx * 3) >> 3) + 16 <= cap_bytes {
+                unsafe {
+                    let m0 =
+                        lut256_lookup_16(vld1q_u8(sp.add(idx)), t0, t1, t2, t3, s64, s128, s192);
+                    let m1 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 16)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    if CHECK_FF {
+                        err = vorrq_u8(err, vorrq_u8(vceqq_u8(m0, vff), vceqq_u8(m1, vff)));
+                    }
+                    let pair = vpaddq_u8(vshlq_u8(m0, shp), vshlq_u8(m1, shp));
+                    let w16 = vreinterpretq_u16_u8(vshlq_u8(pair, s1));
+                    let w32 = vreinterpretq_u32_u16(vshlq_u16(w16, s2));
+                    let w64 = vreinterpretq_u64_u32(vshlq_u32(w32, s3));
                     vst1q_u8(
-                        out_ptr.add(idx + 16),
-                        vsubq_u8(vld1q_u8(r_ptr.add(idx + 16)), vb),
+                        out_ptr.add((idx * 3) >> 3),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(w64), compact),
+                    );
+                }
+                idx += 32;
+            }
+        }
+        4 => {
+            static SH: [i8; 16] = [0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4, 0, 4];
+            let sh = unsafe { vld1q_s8(SH.as_ptr()) };
+            while idx + 64 <= len {
+                unsafe {
+                    let m0 =
+                        lut256_lookup_16(vld1q_u8(sp.add(idx)), t0, t1, t2, t3, s64, s128, s192);
+                    let m1 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 16)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    let m2 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 32)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    let m3 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 48)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    if CHECK_FF {
+                        let e01 = vorrq_u8(vceqq_u8(m0, vff), vceqq_u8(m1, vff));
+                        let e23 = vorrq_u8(vceqq_u8(m2, vff), vceqq_u8(m3, vff));
+                        err = vorrq_u8(err, vorrq_u8(e01, e23));
+                    }
+                    vst1q_u8(
+                        out_ptr.add(idx >> 1),
+                        vpaddq_u8(vshlq_u8(m0, sh), vshlq_u8(m1, sh)),
                     );
                     vst1q_u8(
-                        out_ptr.add(idx + 32),
-                        vsubq_u8(vld1q_u8(r_ptr.add(idx + 32)), vb),
-                    );
-                    vst1q_u8(
-                        out_ptr.add(idx + 48),
-                        vsubq_u8(vld1q_u8(r_ptr.add(idx + 48)), vb),
+                        out_ptr.add((idx >> 1) + 16),
+                        vpaddq_u8(vshlq_u8(m2, sh), vshlq_u8(m3, sh)),
                     );
                 }
                 idx += 64;
             }
-            while idx + 16 <= len {
-                unsafe { vst1q_u8(out_ptr.add(idx), vsubq_u8(vld1q_u8(r_ptr.add(idx)), vb)) };
-                idx += 16;
+            while idx + 32 <= len {
+                unsafe {
+                    let m0 =
+                        lut256_lookup_16(vld1q_u8(sp.add(idx)), t0, t1, t2, t3, s64, s128, s192);
+                    let m1 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 16)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    if CHECK_FF {
+                        err = vorrq_u8(err, vorrq_u8(vceqq_u8(m0, vff), vceqq_u8(m1, vff)));
+                    }
+                    vst1q_u8(
+                        out_ptr.add(idx >> 1),
+                        vpaddq_u8(vshlq_u8(m0, sh), vshlq_u8(m1, sh)),
+                    );
+                }
+                idx += 32;
+            }
+        }
+        5 => {
+            static SH1: [i8; 16] = [3, 0, 3, 0, 3, 0, 3, 0, 3, 0, 3, 0, 3, 0, 3, 0];
+            static SH2: [i16; 8] = [3, -3, 3, -3, 3, -3, 3, -3];
+            static SH3: [i32; 4] = [6, -6, 6, -6];
+            static COMPACT: [u8; 16] = [
+                1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            ];
+            let s1 = unsafe { vld1q_s8(SH1.as_ptr()) };
+            let s2 = unsafe { vld1q_s16(SH2.as_ptr()) };
+            let s3 = unsafe { vld1q_s32(SH3.as_ptr()) };
+            let compact = unsafe { vld1q_u8(COMPACT.as_ptr()) };
+            let vmask = vdupq_n_u8(0x1F);
+            while idx + 32 <= len && ((idx * 5) >> 3) + 26 <= cap_bytes {
+                unsafe {
+                    let m0 =
+                        lut256_lookup_16(vld1q_u8(sp.add(idx)), t0, t1, t2, t3, s64, s128, s192);
+                    let m1 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 16)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    if CHECK_FF {
+                        err = vorrq_u8(err, vorrq_u8(vceqq_u8(m0, vff), vceqq_u8(m1, vff)));
+                    }
+                    let c0 = if CHECK_FF { vandq_u8(m0, vmask) } else { m0 };
+                    let c1 = if CHECK_FF { vandq_u8(m1, vmask) } else { m1 };
+                    let a16 = vreinterpretq_u16_u8(vshlq_u8(c0, s1));
+                    let b16 = vreinterpretq_u16_u8(vshlq_u8(c1, s1));
+                    let a32 = vreinterpretq_u32_u16(vshlq_u16(a16, s2));
+                    let b32 = vreinterpretq_u32_u16(vshlq_u16(b16, s2));
+                    let a64 = vshrq_n_u64::<4>(vreinterpretq_u64_u32(vshlq_u32(a32, s3)));
+                    let b64 = vshrq_n_u64::<4>(vreinterpretq_u64_u32(vshlq_u32(b32, s3)));
+                    let dst_off = (idx * 5) >> 3;
+                    vst1q_u8(
+                        out_ptr.add(dst_off),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(a64), compact),
+                    );
+                    vst1q_u8(
+                        out_ptr.add(dst_off + 10),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(b64), compact),
+                    );
+                }
+                idx += 32;
+            }
+        }
+        6 => {
+            static SH1: [i8; 16] = [2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0];
+            static SH2: [i16; 8] = [2, -2, 2, -2, 2, -2, 2, -2];
+            static SH3: [i32; 4] = [4, -4, 4, -4];
+            static COMPACT: [u8; 16] = [
+                1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 0xFF, 0xFF, 0xFF, 0xFF,
+            ];
+            let s1 = unsafe { vld1q_s8(SH1.as_ptr()) };
+            let s2 = unsafe { vld1q_s16(SH2.as_ptr()) };
+            let s3 = unsafe { vld1q_s32(SH3.as_ptr()) };
+            let compact = unsafe { vld1q_u8(COMPACT.as_ptr()) };
+            let vmask = vdupq_n_u8(0x3F);
+            while idx + 32 <= len && ((idx * 6) >> 3) + 28 <= cap_bytes {
+                unsafe {
+                    let m0 =
+                        lut256_lookup_16(vld1q_u8(sp.add(idx)), t0, t1, t2, t3, s64, s128, s192);
+                    let m1 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 16)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    if CHECK_FF {
+                        err = vorrq_u8(err, vorrq_u8(vceqq_u8(m0, vff), vceqq_u8(m1, vff)));
+                    }
+                    let c0 = if CHECK_FF { vandq_u8(m0, vmask) } else { m0 };
+                    let c1 = if CHECK_FF { vandq_u8(m1, vmask) } else { m1 };
+                    let a16 = vreinterpretq_u16_u8(vshlq_u8(c0, s1));
+                    let b16 = vreinterpretq_u16_u8(vshlq_u8(c1, s1));
+                    let a32 = vreinterpretq_u32_u16(vshlq_u16(a16, s2));
+                    let b32 = vreinterpretq_u32_u16(vshlq_u16(b16, s2));
+                    let a64 = vreinterpretq_u64_u32(vshlq_u32(a32, s3));
+                    let b64 = vreinterpretq_u64_u32(vshlq_u32(b32, s3));
+                    let dst_off = (idx * 6) >> 3;
+                    vst1q_u8(
+                        out_ptr.add(dst_off),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(a64), compact),
+                    );
+                    vst1q_u8(
+                        out_ptr.add(dst_off + 12),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(b64), compact),
+                    );
+                }
+                idx += 32;
+            }
+        }
+        7 => {
+            static SH1: [i8; 16] = [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0];
+            static SH2: [i16; 8] = [1, -1, 1, -1, 1, -1, 1, -1];
+            static SH3: [i32; 4] = [2, -2, 2, -2];
+            static COMPACT: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 0xFF, 0xFF];
+            let s1 = unsafe { vld1q_s8(SH1.as_ptr()) };
+            let s2 = unsafe { vld1q_s16(SH2.as_ptr()) };
+            let s3 = unsafe { vld1q_s32(SH3.as_ptr()) };
+            let compact = unsafe { vld1q_u8(COMPACT.as_ptr()) };
+            let vmask = vdupq_n_u8(0x7F);
+            while idx + 32 <= len && ((idx * 7) >> 3) + 30 <= cap_bytes {
+                unsafe {
+                    let m0 =
+                        lut256_lookup_16(vld1q_u8(sp.add(idx)), t0, t1, t2, t3, s64, s128, s192);
+                    let m1 = lut256_lookup_16(
+                        vld1q_u8(sp.add(idx + 16)),
+                        t0,
+                        t1,
+                        t2,
+                        t3,
+                        s64,
+                        s128,
+                        s192,
+                    );
+                    if CHECK_FF {
+                        err = vorrq_u8(err, vorrq_u8(vceqq_u8(m0, vff), vceqq_u8(m1, vff)));
+                    }
+                    let c0 = if CHECK_FF { vandq_u8(m0, vmask) } else { m0 };
+                    let c1 = if CHECK_FF { vandq_u8(m1, vmask) } else { m1 };
+                    let a16 = vreinterpretq_u16_u8(vshlq_u8(c0, s1));
+                    let b16 = vreinterpretq_u16_u8(vshlq_u8(c1, s1));
+                    let a32 = vreinterpretq_u32_u16(vshlq_u16(a16, s2));
+                    let b32 = vreinterpretq_u32_u16(vshlq_u16(b16, s2));
+                    let a64 = vshrq_n_u64::<4>(vreinterpretq_u64_u32(vshlq_u32(a32, s3)));
+                    let b64 = vshrq_n_u64::<4>(vreinterpretq_u64_u32(vshlq_u32(b32, s3)));
+                    let dst_off = (idx * 7) >> 3;
+                    vst1q_u8(
+                        out_ptr.add(dst_off),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(a64), compact),
+                    );
+                    vst1q_u8(
+                        out_ptr.add(dst_off + 14),
+                        vqtbl1q_u8(vreinterpretq_u8_u64(b64), compact),
+                    );
+                }
+                idx += 32;
             }
         }
         _ => {}
     }
-    idx
+
+    if CHECK_FF && vmaxvq_u8(err) != 0 {
+        return Err(());
+    }
+    Ok(idx)
 }
 
 #[target_feature(enable = "neon")]
