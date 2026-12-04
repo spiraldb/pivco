@@ -261,18 +261,20 @@ mod x86_fused {
         let lut128 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
         let lut = _mm512_broadcast_i32x4(lut128);
         let mask0f = _mm512_set1_epi8(0x0F);
-        // Permute 32 packed bytes [b0..b31] -> [b0,b0,b1,b1,...,b31,b31]
-        let dup_idx = _mm512_setr_epi8(
+        const DUP_IDX: [u8; 64] = [
             0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
             13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24,
             24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31,
-        );
-        // Same, shifted by 1 nibble (odd start): [b0_hi, b1_lo, b1_hi, b2_lo, ...]
-        let dup_idx_odd = _mm512_setr_epi8(
+        ];
+        const DUP_IDX_ODD: [u8; 64] = [
             0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
             13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24,
             24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32,
-        );
+        ];
+        // SAFETY: `DUP_IDX` and `DUP_IDX_ODD` are 64-byte arrays.
+        let dup_idx = unsafe { _mm512_loadu_si512(DUP_IDX.as_ptr().cast()) };
+        // SAFETY: `DUP_IDX_ODD` is a 64-byte array.
+        let dup_idx_odd = unsafe { _mm512_loadu_si512(DUP_IDX_ODD.as_ptr().cast()) };
         let odd_mask: u64 = 0xAAAA_AAAA_AAAA_AAAA;
         let even_mask: u64 = 0x5555_5555_5555_5555;
 
@@ -416,11 +418,13 @@ mod x86_fused {
         let lut128 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
         let lut = _mm512_broadcast_i32x4(lut128);
         let mask0f = _mm512_set1_epi8(0x0F);
-        let dup_idx = _mm512_setr_epi8(
+        const DUP_IDX: [u8; 64] = [
             0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
             13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24,
             24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31,
-        );
+        ];
+        // SAFETY: `DUP_IDX` is a 64-byte array.
+        let dup_idx = unsafe { _mm512_loadu_si512(DUP_IDX.as_ptr().cast()) };
         let odd_mask: u64 = 0xAAAA_AAAA_AAAA_AAAA;
 
         let pp = packed.as_ptr();
