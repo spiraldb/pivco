@@ -1,7 +1,7 @@
 name: Benchmark against C
 
 # Compares pivco with the C pivco-huffman on every real-data input, outside CodSpeed, and posts the
-# quotients (pivco ÷ C) for both AVX-512 and NEON as one sticky pull request comment. CodSpeed tracks pivco's own speed over
+# quotients (pivco ÷ C) for x86_v4 (AVX-512), x86_v3 (AVX2), and NEON as one sticky pull request comment. CodSpeed tracks pivco's own speed over
 # time; this answers "how far are we from C", which CodSpeed cannot show, since it reports only
 # each benchmark's change against its base.
 #
@@ -9,7 +9,8 @@ name: Benchmark against C
 # carries the label. `workflow_dispatch` runs it for any branch, with the table in the job summary
 # only.
 #
-# Runs on both c7i.2xlarge (Sapphire Rapids, AVX-512) and c7g.2xlarge (Graviton3, NEON), never spot,
+# Runs on c7i.2xlarge (Sapphire Rapids, AVX-512), c6a.2xlarge (EPYC Milan, AVX2 without AVX-512),
+# and c7g.2xlarge (Graviton3, NEON), never spot,
 # so runs compare on the same CPU. The base branch is measured on the same host in the same job, so
 # its column is free of host noise between runs. The spec is spelled out in the job label rather than
 # named in `.github/runs-on.yml`, which RunsOn reads only from the default branch.
@@ -49,19 +50,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Every AVX-512 extension Sapphire Rapids implements, as on the CodSpeed avx512 leg. The C
-          # side picks its kernels at run time whatever these say.
-          - features: avx512
+          # Sapphire Rapids (x86-64-v4 / AVX-512). Both pivco and C pick their AVX-512 kernels at
+          # run time.
+          - features: x86_v4
+            label: "x86_v4 (avx512)"
             family: c7i.2xlarge
             image: ubuntu24-full-x64
-            rustflags: >-
-              -C target-feature=+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vnni,+avx512bitalg,+avx512vpopcntdq,+avx512bf16,+avx512fp16
+            rustflags: "-C target-cpu=x86-64-v4"
+          # AMD EPYC Milan (Zen 3, x86-64-v3 / AVX2 without AVX-512), so both pivco and C runtime
+          # dispatch pick their AVX2 kernels.
+          - features: x86_v3
+            label: "x86_v3 (avx2)"
+            family: c6a.2xlarge
+            image: ubuntu24-full-x64
+            rustflags: "-C target-cpu=x86-64-v3"
           # Graviton3 (ARM64 NEON), matching the CodSpeed neon leg.
           - features: neon
+            label: "neon"
             family: c7g.2xlarge
             image: ubuntu24-full-arm64
             rustflags: "-C target-feature=+neon"
-    name: "pivco vs C (${{ matrix.features }})"
+    name: "pivco vs C — ${{ matrix.label }}"
     runs-on: >-
       runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=${{ matrix.image }}/spot=false/tag=bench-vs-c-${{ matrix.features }}
     timeout-minutes: 60
@@ -121,6 +130,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           FEATURES: ${{ matrix.features }}
+          LABEL: ${{ matrix.label }}
           FAMILY: ${{ matrix.family }}
         run: |
           base_args=()
@@ -130,7 +140,7 @@ jobs:
           fi
           python3 scripts/vs_c_report.py head.tsv "${base_args[@]}" \
             --marker "<!-- pivco-bench-vs-c-${FEATURES} -->" \
-            --title "pivco vs C on all inputs (${FEATURES})" \
+            --title "pivco vs C on all inputs — ${LABEL}" \
             --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, median of 21 alternating samples. [Run]($RUN_URL)" \
             > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
@@ -142,7 +152,7 @@ jobs:
           path: report.md
           retention-days: 7
 
-  # Both legs' tables go into one sticky comment, upserted by this job once both have finished, so
+  # All legs' tables go into one sticky comment, upserted by this job once all have finished, so
   # the legs never race to write it.
   comment:
     needs: vs-c
@@ -165,7 +175,7 @@ jobs:
         id: combine
         run: |
           found=0
-          for f in reports/vs-c-report-avx512/report.md reports/vs-c-report-neon/report.md; do
+          for f in reports/vs-c-report-x86_v4/report.md reports/vs-c-report-x86_v3/report.md reports/vs-c-report-neon/report.md; do
             [[ -s "$f" ]] || continue
             if [[ $found == 1 ]]; then printf '\n---\n\n' >> comment.md; fi
             cat "$f" >> comment.md
