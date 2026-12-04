@@ -36,6 +36,13 @@ jobs:
         run: |
             cargo test --workspace --all-features
             cargo test --workspace
+      - name: Rust Test (x86_64 AVX2 + POPCNT)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          RUSTFLAGS: "-C target-feature=+avx2,+popcnt"
+        run: |
+            cargo test --workspace --all-features
+            cargo test --workspace
 
   docs:
     name: Docs
