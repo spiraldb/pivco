@@ -528,6 +528,13 @@ fn solve_slot_dp_inner(
             if jlo > 0 {
                 cost[nrow_off..nrow_off + jlo].fill(MaybeUninit::new(f32::INFINITY));
             }
+            if jlo <= jhi2
+                && crate::simd::dp_double_row_simd(
+                    cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                )
+            {
+                continue;
+            }
             for jp2 in (jlo..=jhi2).rev() {
                 let k1 = 2 * jp2 + pp;
                 let t1 = t0 + jp2;
