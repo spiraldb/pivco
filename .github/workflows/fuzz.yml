@@ -4,10 +4,12 @@ name: Fuzz
 # with debug assertions, RunsOn runners, a corpus that persists between runs, libFuzzer's fork
 # mode across every core, and crash artifacts uploaded for reproduction.
 #
-# vortex keeps its corpora in R2 behind repository secrets. Here they are in the RunsOn stack's
-# S3 bucket instead: `extras=s3-cache` sends the unchanged `actions/cache` steps there, with no
-# size cap and no secrets. An object lives for the stack's retention window (10 days by default),
-# which the nightly run renews by saving a new key each night.
+# The corpora live in an R2 bucket of their own, `pivco-fuzz-corpus`, as vortex keeps its in
+# `vortex-fuzz-corpus`, so that no cache expiry or cleanup of a shared bucket can delete them: one
+# archive per target, `corpus/<target>.tar.zst`. The jobs read and write it with the
+# `R2_FUZZ_ACCESS_KEY_ID` and `R2_FUZZ_SECRET_ACCESS_KEY` secrets, which vortex uses too; give
+# their token access to this bucket. Without them, each run starts from an empty corpus and
+# saves nothing.
 #
 # - Pull requests: only the stable smoke tests, which run every target on fixed inputs in about a
 #   minute. Nothing fuzzes on a pull request or a push.
@@ -67,10 +69,15 @@ jobs:
     name: Fuzz ${{ matrix.target }}
     needs: smoke
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # One run at a time writes each target's corpus, so a manual run and the nightly one do not
+    # overwrite each other's finds.
+    concurrency:
+      group: fuzz-corpus-${{ matrix.target }}
+      cancel-in-progress: false
     # Runs are hours long, so never on spot, where a reclaimed host would lose one.
     runs-on: >-
       ${{ github.repository == 'spiraldb/pivco'
-          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot=false/extras=s3-cache/tag=fuzz-{1}',
+          && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot=false/tag=fuzz-{1}',
                     github.run_id, matrix.target)
           || 'ubuntu-latest' }}
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 1560 || 540 }}
@@ -86,8 +93,15 @@ jobs:
           - corrupt_bytes
     env:
       MAX_TIME: ${{ inputs.max_time || '28800' }}
+      CORPUS_BUCKET: pivco-fuzz-corpus
+      HAVE_CORPUS_KEYS: ${{ secrets.R2_FUZZ_ACCESS_KEY_ID != '' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_FUZZ_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_FUZZ_SECRET_ACCESS_KEY }}
+      AWS_REGION: auto
+      AWS_ENDPOINT_URL: https://01e9655179bbec953276890b183039bc.r2.cloudflarestorage.com
+      CORPUS_DIR: fuzz/corpus/${{ matrix.target }}
+      CORPUS_KEY: corpus/${{ matrix.target }}.tar.zst
     steps:
-      - uses: runs-on/action@v2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install nightly toolchain
@@ -100,11 +114,21 @@ jobs:
           tool: cargo-fuzz
 
       - name: Restore corpus
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
-          restore-keys: fuzz-corpus-${{ matrix.target }}-
+        if: env.HAVE_CORPUS_KEYS == 'true'
+        run: |
+          mkdir -p "$CORPUS_DIR"
+          if aws s3 cp "s3://$CORPUS_BUCKET/$CORPUS_KEY" corpus.tar.zst; then
+            tar --zstd -xf corpus.tar.zst
+            rm corpus.tar.zst
+          elif aws s3api head-object --bucket "$CORPUS_BUCKET" --key "$CORPUS_KEY" 2>&1 | grep -q '(404)'; then
+            echo "No saved corpus; starting from an empty one"
+          else
+            # Any other failure stops the job, so that it cannot save a fresh corpus over the
+            # stored one.
+            echo "::error::Could not read the stored corpus"
+            exit 1
+          fi
+          find "$CORPUS_DIR" -type f | wc -l
 
       - name: Build
         # Release with debug assertions and AddressSanitizer, as `cargo fuzz` defaults to.
@@ -116,6 +140,7 @@ jobs:
         run: cargo run --release --no-default-features --example seed_parse -- corpus/parse
 
       - name: Fuzz for ${{ env.MAX_TIME }}s
+        id: fuzz
         shell: bash
         run: |
           mkdir -p "fuzz/corpus/${{ matrix.target }}" "fuzz/artifacts/${{ matrix.target }}"
@@ -144,13 +169,17 @@ jobs:
             fuzz.log
           retention-days: 30
 
+      # The corpus is saved after a crash too, so that a crash late in a long run does not lose
+      # what the run found before it.
       - name: Minimize corpus
-        if: success()
+        id: cmin
+        if: always() && steps.fuzz.outcome != 'skipped'
+        continue-on-error: true
         run: cargo fuzz cmin --target "$FUZZ_TARGET" --release --debug-assertions ${{ matrix.target }}
 
       - name: Save corpus
-        if: success()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+        if: always() && steps.fuzz.outcome != 'skipped' && env.HAVE_CORPUS_KEYS == 'true'
+        run: |
+          find "$CORPUS_DIR" -type f | wc -l
+          tar --zstd -cf corpus.tar.zst "$CORPUS_DIR"
+          aws s3 cp corpus.tar.zst "s3://$CORPUS_BUCKET/$CORPUS_KEY"
