@@ -10,6 +10,8 @@
 //!   [`compress_bytes`], [`decompress_bytes`]): length-limited (`<= 11`) flat-aware Huffman trees
 //!   (`PH` raw bitmaps + equal-depth flat-subtree unpack) and optional `OrderPreserving` trees for direct `<` / `<=` / `>` / `>=` bitmap predicate
 //!   pushdown and `O(depth)` point random access ([`decode_symbol_at`]).
+//! - **Zero-copy borrowed view** ([`BytesView`]): every [`EncodedBytes`] read, served from trees,
+//!   block offsets and a payload that a host such as a columnar array stores in buffers of its own.
 //!
 //! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
 //! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
@@ -121,6 +123,7 @@ pub use bytes::ByteDecoder;
 pub use bytes::ByteEncoder;
 pub use bytes::ByteOptions;
 pub use bytes::BytePredicate;
+pub use bytes::BytesView;
 pub use bytes::DEFAULT_BYTE_BLOCK_SIZE;
 pub use bytes::EncodedBytes;
 pub use bytes::MAX_BYTE_BLOCK_SIZE;
