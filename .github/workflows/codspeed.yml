@@ -12,9 +12,13 @@ name: Codspeed Benchmarking
 # - Push to develop: every commit gets its own group, so baseline runs never cancel and never
 #   queue behind each other. Otherwise a burst of merges leaves later commits without a finished
 #   baseline, and CodSpeed falls back to an older comparison base.
+# - Adding any label other than `bench/codspeed` (such as `bench/vs-c`) runs nothing, so it gets a
+#   group of its own rather than cancelling the run in progress.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.event_name == 'push' && format('{0}-{1}', github.ref, github.sha)
+    ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/codspeed'
+        && format('label-{0}', github.run_id)
+        || github.event_name == 'push' && format('{0}-{1}', github.ref, github.sha)
         || format('{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
 

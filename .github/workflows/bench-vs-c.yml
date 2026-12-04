@@ -14,8 +14,13 @@ name: Benchmark against C
 # between runs. The spec is spelled out in the job label rather than named in
 # `.github/runs-on.yml`, which RunsOn reads only from the default branch.
 
+# A newer push replaces the run in progress. Adding any other label runs nothing, so it gets a group
+# of its own rather than cancelling that run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/vs-c'
+        && format('label-{0}', github.run_id)
+        || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 on:
