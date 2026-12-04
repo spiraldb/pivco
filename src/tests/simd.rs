@@ -1029,3 +1029,117 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn test_simd_pack_eq_cst_cstcst_and_in_place_partition() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x51D0_BEEF);
+
+        // 1. `pack_eq_bytes`
+        for len in [
+            0usize, 1, 7, 8, 9, 15, 16, 31, 32, 33, 63, 64, 65, 127, 128, 135,
+        ] {
+            let src: Vec<u8> = (0..len)
+                .map(|i| if (i * 17 + 3) % 5 == 0 { 0x42 } else { 0x19 })
+                .collect();
+            let nbytes = len.div_ceil(8);
+            let mut bm = vec![0xFFu8; nbytes];
+            let rc = crate::simd::pack_eq_bytes(&src, 0x42, &mut bm);
+            let mut exp_bm = vec![0u8; nbytes];
+            let mut exp_rc = 0usize;
+            for (i, &b) in src.iter().enumerate() {
+                if b == 0x42 {
+                    exp_bm[i >> 3] |= 1u8 << (i & 7);
+                    exp_rc += 1;
+                }
+            }
+            assert_eq!(rc, exp_rc, "pack_eq_bytes rc len={len}");
+            assert_eq!(bm, exp_bm, "pack_eq_bytes bm len={len}");
+        }
+
+        // 2. `merge_cst_cstcst` (`INVERT = false` and `true`, full and truncated `bm_c`)
+        for k in [
+            0usize, 1, 7, 8, 15, 16, 17, 31, 32, 63, 64, 65, 127, 128, 193, 260,
+        ] {
+            let nbytes = k.div_ceil(8);
+            let bm_p: Vec<u8> = (0..nbytes).map(|_| rng.random::<u8>()).collect();
+            let bm_c: Vec<u8> = (0..nbytes).map(|_| rng.random::<u8>()).collect();
+            let short_c = &bm_c[..(nbytes / 2)];
+            for c_slice in [bm_c.as_slice(), short_c] {
+                for invert in [false, true] {
+                    let mut exp = vec![0u8; k];
+                    let exp_c_bit = if invert {
+                        crate::simd::test_only::merge_cst_cstcst_scalar::<true>(
+                            &bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut exp,
+                        )
+                    } else {
+                        crate::simd::test_only::merge_cst_cstcst_scalar::<false>(
+                            &bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut exp,
+                        )
+                    };
+                    let mut act = vec![0xEEu8; k];
+                    let got = if invert {
+                        crate::simd::merge_cst_cstcst::<true>(
+                            &bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut act,
+                        )
+                    } else {
+                        crate::simd::merge_cst_cstcst::<false>(
+                            &bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut act,
+                        )
+                    };
+                    assert_eq!(
+                        got, exp_c_bit,
+                        "merge_cst_cstcst c_bit k={k} invert={invert}"
+                    );
+                    assert_eq!(act, exp, "merge_cst_cstcst out k={k} invert={invert}");
+                }
+            }
+        }
+
+        // 3. `partition_ranks_in_place_for_children` across all `(need_left, need_right)` modes
+        for len in [
+            0usize, 1, 7, 8, 15, 16, 31, 63, 64, 65, 127, 128, 191, 256, 300,
+        ] {
+            let ranks: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
+            let pivot = 128u8;
+            let nbytes = len.div_ceil(8);
+            let mut exp_bm = vec![0u8; nbytes];
+            let mut exp_l = vec![0u8; len + crate::simd::PARTITION_SLACK];
+            let mut exp_r = vec![0u8; len + crate::simd::PARTITION_SLACK];
+            let exp_rc = crate::simd::test_only::partition_ranks_scalar(
+                &ranks,
+                pivot,
+                &mut exp_bm,
+                &mut exp_l,
+                &mut exp_r,
+            );
+            let exp_lc = len - exp_rc;
+            for (need_left, need_right) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut buf = vec![0u8; len + crate::simd::PARTITION_SLACK];
+                buf[..len].copy_from_slice(&ranks);
+                let mut right_out = vec![0u8; len + crate::simd::PARTITION_SLACK];
+                let mut bm = vec![0xFFu8; nbytes];
+                let rc = crate::simd::partition_ranks_in_place_for_children(
+                    &mut buf,
+                    len,
+                    pivot,
+                    &mut bm,
+                    &mut right_out,
+                    need_left,
+                    need_right,
+                );
+                assert_eq!(rc, exp_rc, "in-place partition rc len={len}");
+                assert_eq!(bm, exp_bm, "in-place partition bm len={len}");
+                if need_left {
+                    assert_eq!(&buf[..exp_lc], &exp_l[..exp_lc], "left len={len}");
+                }
+                if need_right {
+                    assert_eq!(&right_out[..exp_rc], &exp_r[..exp_rc], "right len={len}");
+                }
+            }
+        }
+        Ok(())
+    })
+}

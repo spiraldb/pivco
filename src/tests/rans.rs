@@ -24,7 +24,7 @@ use crate::bitmap_rans::BM_PROB_SCALE;
 use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::encode_static_byte_rans_into;
-use crate::bitmap_rans::write_split_node_bitmap;
+use crate::bitmap_rans::write_node_bitmap;
 use crate::codec::MAX_BM_BYTES;
 use crate::codec::decode_symbol_at_inner;
 use crate::codec::prefix_weight_sum;
@@ -216,9 +216,9 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
     let mut words = Vec::new();
     let mut hdr = Vec::new();
     let mut body = Vec::new();
-    write_split_node_bitmap(
-        &bm, len, k_right, 0, true, true, &mut words, &mut hdr, &mut body,
-    )?;
+    write_node_bitmap(
+        &bm, len, k_right, 0, true, true, &mut words, &mut hdr, &mut body, 0,
+    );
     let BitmapMarker::Rans { table, .. } = BitmapMarker::from_byte(hdr[0])? else {
         panic!("expected a rANS bitmap");
     };

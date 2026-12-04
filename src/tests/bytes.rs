@@ -1253,3 +1253,119 @@ fn test_fused_flat_root_depths_match_and_reject_absent_symbols() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_fused_3leaf_cst_cstcst_and_cstcst_leaf_roundtrip() -> Result<()> {
+    // Construct explicit `(Leaf(10), CstCst(20, 30))` and `(CstCst(10, 20), Leaf(30))` trees,
+    // plus nested trees containing both, and verify round-trip across Raw, AllZero/AllOne,
+    // Sparse, and rANS child bitmaps at boundary and odd lengths under all SIMD levels.
+    let tree_right = PivcoTree::from_bytes(&[0x01, 0x00, 10, 0x01, 0x00, 20, 0x00, 30])?;
+    let tree_left = PivcoTree::from_bytes(&[0x01, 0x01, 0x00, 10, 0x00, 20, 0x00, 30])?;
+    let tree_nested = PivcoTree::from_bytes(&[
+        0x01, // root Internal
+        0x01, 0x00, 10, 0x01, 0x00, 20, 0x00, 30, // left: (Leaf(10), CstCst(20, 30))
+        0x01, 0x01, 0x00, 40, 0x00, 50, 0x00, 60, // right: (CstCst(40, 50), Leaf(60))
+    ])?;
+
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x33_4C_45_41_46);
+        let mut enc = ByteEncoder::new();
+        let mut dec = ByteDecoder::new();
+
+        for tree in [&tree_right, &tree_left] {
+            for &len in &[1usize, 7, 8, 15, 16, 63, 64, 127, 128, 255, 513, 2048, 2500] {
+                for dist in 0..4 {
+                    let input: Vec<u8> = (0..len)
+                        .map(|i| match dist {
+                            0 => [10u8, 20, 30][rng.random_range(0..3)],
+                            1 => {
+                                if i % 2 == 0 {
+                                    10
+                                } else {
+                                    20
+                                }
+                            }
+                            2 => {
+                                if i % 2 == 0 {
+                                    20
+                                } else {
+                                    30
+                                }
+                            }
+                            _ => {
+                                let r = rng.random_range(0..100);
+                                if r < 50 {
+                                    10
+                                } else if r < 97 {
+                                    20
+                                } else {
+                                    30
+                                }
+                            }
+                        })
+                        .collect();
+                    for pha in [false, true] {
+                        let mut wire = Vec::new();
+                        enc.encode_block(tree, &input, pha, &mut wire)?;
+                        let mut out = vec![0xCCu8; len];
+                        dec.decode_block(tree, &wire, len, &mut out)?;
+                        assert_eq!(out, input, "len={len} dist={dist} pha={pha}");
+                        assert_eq!(dec.decode_block_slice(tree, &wire, len)?, &input[..]);
+                    }
+                }
+            }
+        }
+
+        // Verify corrupt parent popcount / dirty tail bits are rejected on fused 3-leaf paths too.
+        let sample: Vec<u8> = (0..130).map(|i| [10u8, 20, 30][i % 3]).collect();
+        for tree in [&tree_right, &tree_left] {
+            let mut wire = Vec::new();
+            enc.encode_block(tree, &sample, false, &mut wire)?;
+            let hdr_len = usize::from(u16::from_le_bytes([wire[0], wire[1]]));
+            let b0 = (2 + hdr_len + 3) & !3;
+            let mut bad_pop = wire.clone();
+            bad_pop[b0] ^= 1;
+            let mut out = vec![0u8; sample.len()];
+            assert!(
+                dec.decode_block(tree, &bad_pop, sample.len(), &mut out)
+                    .is_err()
+            );
+            assert!(
+                dec.decode_block_slice(tree, &bad_pop, sample.len())
+                    .is_err()
+            );
+            let parent_bytes = sample.len().div_ceil(8);
+            let mut bad_child_tail = wire.clone();
+            let last_child = b0 + parent_bytes + (87usize).div_ceil(8) - 1;
+            bad_child_tail[last_child] |= 0x80;
+            assert!(
+                dec.decode_block(tree, &bad_child_tail, sample.len(), &mut out)
+                    .is_err()
+            );
+            assert!(
+                dec.decode_block_slice(tree, &bad_child_tail, sample.len())
+                    .is_err()
+            );
+        }
+
+        // Multi-block container round-trip with nested 3-leaf subtrees on both sides.
+        let syms = [10u8, 20, 30, 40, 50, 60];
+        let nested_in: Vec<u8> = (0..6_000)
+            .map(|_| syms[rng.random_range(0..syms.len())])
+            .collect();
+        for pha in [false, true] {
+            let opts = if pha {
+                ByteOptions::pha()
+            } else {
+                ByteOptions::ph()
+            }
+            .with_block_size(1_500);
+            let eb = EncodedBytes::encode_with_tree(&nested_in, tree_nested.clone(), opts)?;
+            let container = eb.to_bytes()?;
+            let mut out = vec![0u8; nested_in.len()];
+            crate::decompress_bytes_into(&container, &mut out)?;
+            assert_eq!(out, nested_in);
+        }
+        Ok(())
+    })
+}
