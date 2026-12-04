@@ -24,12 +24,14 @@ fn main() {
 #[derive(Clone, Copy)]
 enum Mode {
     Ph,
+    Pha,
 }
 
 impl Mode {
     const fn byte_options(self) -> ByteOptions {
         match self {
             Self::Ph => ByteOptions::ph(),
+            Self::Pha => ByteOptions::pha(),
         }
     }
 }
@@ -38,6 +40,7 @@ impl Display for Mode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Ph => write!(f, "ph"),
+            Self::Pha => write!(f, "pha"),
         }
     }
 }
@@ -92,7 +95,7 @@ fn gen_mixed_bytes() -> Vec<u8> {
 }
 
 #[divan::bench(
-    args = [Mode::Ph],
+    args = [Mode::Ph, Mode::Pha],
     name = concat!("bytes_encode", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_encode(bencher: Bencher, mode: Mode) {
@@ -109,7 +112,7 @@ fn bytes_encode(bencher: Bencher, mode: Mode) {
 }
 
 #[divan::bench(
-    args = [Mode::Ph],
+    args = [Mode::Ph, Mode::Pha],
     name = concat!("bytes_decode", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_decode(bencher: Bencher, mode: Mode) {
@@ -125,7 +128,7 @@ fn bytes_decode(bencher: Bencher, mode: Mode) {
 }
 
 #[divan::bench(
-    args = [Mode::Ph],
+    args = [Mode::Ph, Mode::Pha],
     name = concat!("bytes_predicate", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_predicate(bencher: Bencher, mode: Mode) {
@@ -141,7 +144,7 @@ fn bytes_predicate(bencher: Bencher, mode: Mode) {
 }
 
 #[divan::bench(
-    args = [Mode::Ph],
+    args = [Mode::Ph, Mode::Pha],
     name = concat!("bytes_get", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_get(bencher: Bencher, mode: Mode) {

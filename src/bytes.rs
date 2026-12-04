@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! General 256-symbol (`0..=255`) PIVCO-Huffman byte codec (`PH` and `OP-PH`).
+//! General 256-symbol (`0..=255`) PIVCO-Huffman byte codec (`PH`, `PHA`, `OP-PH`, and `OP-PHA`).
 //!
 //! Modeled directly on Marcin Żukowski's [`pivco-huffman`] reference C implementation and paper
 //! (*"PivCo-Huffman"*, `arXiv:2606.05765`):
@@ -69,11 +69,14 @@ pub const DEFAULT_SEGMENT_BLOCKS: usize = 4;
 /// Maximum per-block byte count supported by the byte codec (`32,768`).
 pub const MAX_BYTE_BLOCK_SIZE: usize = 32_768;
 
-/// Configuration for the 256-symbol PIVCO-Huffman byte codec (`PH` / `OP-PH`).
+/// Configuration for the 256-symbol PIVCO-Huffman byte codec (`PH` / `PHA` / `OP-PH` / `OP-PHA`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ByteOptions {
     /// Tree construction strategy (`Huffman` or `OrderPreserving`).
     pub tree_mode: PivcoTreeMode,
+    /// Enable adaptive skewed per-node bitmap compression (`PHA`: sparse indices + 32-lane static
+    /// byte-rANS). Disable (`PH`) for maximum decode throughput.
+    pub pha_enabled: bool,
     /// Enable equal-depth flat-subtree (`D in 2..=8`) packing.
     pub allow_flat: bool,
     /// Number of bytes per independent block (`1..=MAX_BYTE_BLOCK_SIZE`, or `0` for
@@ -93,22 +96,30 @@ pub struct ByteOptions {
 
 impl Default for ByteOptions {
     fn default() -> Self {
-        Self::ph()
+        Self::pha()
     }
 }
 
 impl ByteOptions {
-    /// Raw wavelet-tree bitmaps + flat subtrees (`PH` mode: Optimized Huffman).
+    /// Raw wavelet-tree bitmaps + flat subtrees (`PH` mode: peak decode bandwidth, zero rANS).
     #[must_use]
     pub const fn ph() -> Self {
         Self {
             tree_mode: PivcoTreeMode::Huffman,
+            pha_enabled: false,
             allow_flat: true,
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
         }
+    }
+
+    /// Adaptive skewed-bitmap wavelet tree (`PHA` mode: breaks Huffman's `1.0` bit/symbol floor
+    /// on skewed distributions while preserving fast SIMD decode).
+    #[must_use]
+    pub const fn pha() -> Self {
+        Self::ph().with_pha(true)
     }
 
     /// Order-preserving alphabet tree + raw wavelet-tree bitmaps (`OP-PH` mode: enables direct
@@ -117,12 +128,27 @@ impl ByteOptions {
     pub const fn op_ph() -> Self {
         Self {
             tree_mode: PivcoTreeMode::OrderPreserving,
+            pha_enabled: false,
             allow_flat: true,
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
         }
+    }
+
+    /// Order-preserving alphabet tree + adaptive skewed-bitmap coding (`OP-PHA` mode: enables
+    /// direct `<` / `<=` / `>` / `>=` predicate pushdown on encoded byte blocks).
+    #[must_use]
+    pub const fn op_pha() -> Self {
+        Self::op_ph().with_pha(true)
+    }
+
+    /// Overrides `pha_enabled`.
+    #[must_use]
+    pub const fn with_pha(mut self, pha_enabled: bool) -> Self {
+        self.pha_enabled = pha_enabled;
+        self
     }
 
     /// Overrides `tree_mode`.
@@ -203,6 +229,7 @@ pub struct ByteEncoder {
     ranks_root: Vec<u8>,
     part_arena: Vec<u8>,
     bm_scratch: Vec<u8>,
+    rans_words: Vec<u16>,
     hdr_buf: Vec<u8>,
     body_buf: Vec<u8>,
 }
@@ -220,6 +247,7 @@ impl ByteEncoder {
             ranks_root: Vec::new(),
             part_arena: Vec::new(),
             bm_scratch: Vec::new(),
+            rans_words: Vec::new(),
             hdr_buf: Vec::new(),
             body_buf: Vec::new(),
         }
@@ -241,6 +269,7 @@ impl ByteEncoder {
             // on one-shot `compress_bytes` calls over shallow trees.
             part_arena: Vec::new(),
             bm_scratch: vec![0u8; cap.div_ceil(8)],
+            rans_words: Vec::with_capacity(cap / 16),
             hdr_buf: Vec::with_capacity(64),
             body_buf: Vec::with_capacity(cap),
         }
@@ -273,6 +302,7 @@ impl ByteEncoder {
         &mut self,
         tree_of: impl Fn(usize) -> &'t PivcoTree,
         input: &[u8],
+        pha_enabled: bool,
         block_size: usize,
         out: &mut Vec<u8>,
         mut on_offset: impl FnMut(u32),
@@ -284,7 +314,7 @@ impl ByteEncoder {
         };
         for (b, chunk) in input.chunks(block_size).enumerate() {
             on_offset(offset(out)?);
-            self.encode_block(tree_of(b), chunk, out)?;
+            self.encode_block(tree_of(b), chunk, pha_enabled, out)?;
             debug_assert_eq!((out.len() - base) & 3, 0);
         }
         on_offset(offset(out)?);
@@ -359,7 +389,7 @@ impl ByteEncoder {
                 .map_err(|_| pivco_err!("Pivco byte payload exceeds 4 GiB u32 offset limit"))?;
             let p = offsets_start + 4 * block_idx;
             out[p..p + 4].copy_from_slice(&off.to_le_bytes());
-            self.encode_block(plan.tree_of(block_idx), chunk, out)?;
+            self.encode_block(plan.tree_of(block_idx), chunk, opts.pha_enabled, out)?;
             debug_assert_eq!((out.len() - payload_base) & 3, 0);
         }
         let end_off = u32::try_from(out.len() - payload_base)
@@ -378,6 +408,7 @@ impl ByteEncoder {
         &mut self,
         tree: &PivcoTree,
         symbols: &[u8],
+        pha_enabled: bool,
         out: &mut Vec<u8>,
     ) -> Result<()> {
         let n = symbols.len();
@@ -431,8 +462,10 @@ impl ByteEncoder {
         encode_block_ranks(
             tree,
             &self.ranks_root[..n],
+            pha_enabled,
             &mut self.bm_scratch,
             &mut self.part_arena,
+            &mut self.rans_words,
             &mut self.hdr_buf,
             &mut self.body_buf,
             out,
@@ -836,6 +869,7 @@ impl EncodedBytes {
         encoder.encode_payload(
             |b| plan.tree_of(b),
             input,
+            opts.pha_enabled,
             block_size,
             &mut payload,
             |off| block_offsets.push(off),
@@ -1296,7 +1330,7 @@ fn plan_trees(
             opts.allow_flat,
             max_depth,
             opts.joint_effort,
-            false,
+            opts.pha_enabled,
             block_size,
         )
     };
@@ -1379,7 +1413,7 @@ fn plan_trees(
                     } else {
                         JointEffort::Plain
                     },
-                    false,
+                    opts.pha_enabled,
                     block_size,
                 ),
                 PivcoTreeMode::OrderPreserving => build(counts)?.code_lens(),
@@ -1442,7 +1476,7 @@ fn coded_bits(counts: &[u64; MAX_SYMBOLS], lens: &[u8; MAX_SYMBOLS]) -> u64 {
 
 /// Self-contained `no_std` IEEE-754 `log2(x)` for positive finite `f64`.
 #[inline]
-fn log2_f64(x: f64) -> f64 {
+pub(crate) fn log2_f64(x: f64) -> f64 {
     if x <= 0.0 {
         return 0.0;
     }
@@ -1772,7 +1806,7 @@ pub fn estimate_byte_compressed_bits(
         opts.allow_flat,
         max_depth,
         opts.joint_effort,
-        false,
+        opts.pha_enabled,
         block_len,
     )?;
     let mut rank_counts = vec![0u64; tree.rank_to_sym().len()];
@@ -1795,6 +1829,7 @@ pub fn estimate_byte_compressed_bits(
         &rank_counts,
         total_len,
         block_len,
+        opts.pha_enabled,
     );
     let total_bits = FloatCore::ceil(tree_bits).min(usize::MAX as f64) as usize;
     Ok((total_bits, tree.is_order_preserving()))

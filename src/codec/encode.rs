@@ -3,11 +3,12 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! Inside-Block Split `PH` block encoder: partitions a block's leaf ranks down the tree and
-//! emits a 4-byte-padded block payload matching `FORMAT.md`.
+//! Inside-Block Split `PH` / `PHA` block encoder: partitions a block's leaf ranks down the tree
+//! and emits a 4-byte-padded block payload matching `FORMAT.md`.
 
 use alloc::vec::Vec;
 
+use crate::bitmap_rans::write_split_node_bitmap;
 use crate::error::Result;
 use crate::error::pivco_err;
 use crate::simd::PARTITION_SLACK;
@@ -17,18 +18,20 @@ use crate::tree::ChildSpec;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
-use crate::wire::BitmapMarker;
 
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 pub(crate) const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
 
 /// Encodes one non-empty block of leaf `ranks` (`1..=MAX_BYTE_BLOCK_SIZE`) under `tree` into
 /// `dst`, padded to a multiple of `4` bytes.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn encode_block_ranks(
     tree: &PivcoTree,
     ranks: &[u8],
+    pha_enabled: bool,
     bm_scratch: &mut [u8],
     arena: &mut [u8],
+    rans_words: &mut Vec<u16>,
     hdr_buf: &mut Vec<u8>,
     body_buf: &mut Vec<u8>,
     dst: &mut Vec<u8>,
@@ -53,7 +56,17 @@ pub(crate) fn encode_block_ranks(
         PivcoNode::Internal { .. } => {
             hdr_buf.clear();
             body_buf.clear();
-            encode_internal_node(tree, 0, ranks, bm_scratch, arena, hdr_buf, body_buf)?;
+            encode_internal_node(
+                tree,
+                0,
+                ranks,
+                pha_enabled,
+                bm_scratch,
+                arena,
+                rans_words,
+                hdr_buf,
+                body_buf,
+            )?;
 
             let hdr_len = hdr_buf.len();
             let hdr_len_u16 = u16::try_from(hdr_len)
@@ -73,12 +86,15 @@ pub(crate) fn encode_block_ranks(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn encode_internal_node(
     tree: &PivcoTree,
     node_idx: u16,
     ranks: &[u8],
+    pha_enabled: bool,
     bm_scratch: &mut [u8],
     arena: &mut [u8],
+    rans_words: &mut Vec<u16>,
     hdr_out: &mut Vec<u8>,
     body_out: &mut Vec<u8>,
 ) -> Result<()> {
@@ -96,10 +112,10 @@ fn encode_internal_node(
             Ok(())
         }
         PivcoNode::Internal {
+            tree_depth,
             pivot_rank,
             left_child,
             right_child,
-            ..
         } => {
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
@@ -120,64 +136,48 @@ fn encode_internal_node(
                 bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
             }
 
-            if k_right == 0 {
-                hdr_out.push(BitmapMarker::AllZero.to_byte());
-                if let ChildSpec::Node(l_idx) = *left_child {
-                    encode_internal_node(
-                        tree,
-                        l_idx,
-                        &left_buf[..n],
-                        bm_scratch,
-                        rest2,
-                        hdr_out,
-                        body_out,
-                    )?;
-                }
-            } else if k_right == n {
-                hdr_out.push(BitmapMarker::AllOne.to_byte());
-                if let ChildSpec::Node(r_idx) = *right_child {
-                    encode_internal_node(
-                        tree,
-                        r_idx,
-                        &right_buf[..n],
-                        bm_scratch,
-                        rest2,
-                        hdr_out,
-                        body_out,
-                    )?;
-                }
-            } else {
-                let k_left = n - k_right;
-                hdr_out.push(BitmapMarker::Raw.to_byte());
-                if !both_leaves {
-                    let kr_u16 = u16::try_from(k_right)
-                        .map_err(|_| pivco_err!("PIVCO node n_right {k_right} exceeds u16::MAX"))?;
-                    hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
-                }
-                body_out.extend_from_slice(&bm_scratch[..nbytes]);
+            write_split_node_bitmap(
+                &bm_scratch[..nbytes],
+                n,
+                k_right,
+                usize::from(*tree_depth),
+                both_leaves,
+                pha_enabled,
+                rans_words,
+                hdr_out,
+                body_out,
+            )?;
 
-                if let ChildSpec::Node(l_idx) = *left_child {
-                    encode_internal_node(
-                        tree,
-                        l_idx,
-                        &left_buf[..k_left],
-                        bm_scratch,
-                        rest2,
-                        hdr_out,
-                        body_out,
-                    )?;
-                }
-                if let ChildSpec::Node(r_idx) = *right_child {
-                    encode_internal_node(
-                        tree,
-                        r_idx,
-                        &right_buf[..k_right],
-                        bm_scratch,
-                        rest2,
-                        hdr_out,
-                        body_out,
-                    )?;
-                }
+            let k_left = n - k_right;
+            if k_left > 0
+                && let ChildSpec::Node(l_idx) = *left_child
+            {
+                encode_internal_node(
+                    tree,
+                    l_idx,
+                    &left_buf[..k_left],
+                    pha_enabled,
+                    bm_scratch,
+                    rest2,
+                    rans_words,
+                    hdr_out,
+                    body_out,
+                )?;
+            }
+            if k_right > 0
+                && let ChildSpec::Node(r_idx) = *right_child
+            {
+                encode_internal_node(
+                    tree,
+                    r_idx,
+                    &right_buf[..k_right],
+                    pha_enabled,
+                    bm_scratch,
+                    rest2,
+                    rans_words,
+                    hdr_out,
+                    body_out,
+                )?;
             }
             Ok(())
         }

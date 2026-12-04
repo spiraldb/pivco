@@ -19,18 +19,27 @@ fn ratio(input: usize, encoded: usize) -> String {
 
 fn main() {
     if cfg!(pivco_c) {
-        println!("| input | bytes | pivco ph | C ph | C pha |");
-        println!("|---|---:|---:|---:|---:|");
+        println!("| input | bytes | pivco ph | pivco pha | C ph | C pha |");
+        println!("|---|---:|---:|---:|---:|---:|");
     } else {
-        println!("| input | bytes | pivco ph |");
-        println!("|---|---:|---:|");
+        println!("| input | bytes | pivco ph | pivco pha |");
+        println!("|---|---:|---:|---:|");
     }
     for input in byte_inputs() {
         let n = input.data.len();
-        let ours = pivco::compress_bytes(&input.data, ByteOptions::ph())
+        let ours_ph = pivco::compress_bytes(&input.data, ByteOptions::ph())
             .unwrap()
             .len();
-        let mut row = format!("| {} | {n} | {} ", input.name, ratio(n, ours));
+        let ours_pha = pivco::compress_bytes(&input.data, ByteOptions::pha())
+            .unwrap()
+            .len();
+        #[cfg_attr(not(pivco_c), allow(unused_mut))]
+        let mut row = format!(
+            "| {} | {n} | {} | {} ",
+            input.name,
+            ratio(n, ours_ph),
+            ratio(n, ours_pha)
+        );
         #[cfg(pivco_c)]
         {
             use pivco_bench::c;

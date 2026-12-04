@@ -3,15 +3,16 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! SIMD wavelet-tree decode merge, flat-subtree pack/unpack, encoder partition, LUT, and histogram
-//! kernels adapted from Marcin Żukowski's Apache-2.0 `pivco-huffman` (`src/prims/`):
+//! SIMD wavelet-tree decode merge, flat-subtree pack/unpack, encoder partition, LUT, histogram,
+//! and 32-lane static byte-rANS kernels adapted from Marcin Żukowski's Apache-2.0 `pivco-huffman`
+//! (`src/prims/`):
 //! - `aarch64` NEON: 64B/iter `vcntq` popcount, 1-iter software-pipelined `SABD` two-table
 //!   `vqtbl2q` merges, 64B/iter table-free `vqtbl1q` `merge_cst_cst`, `d in 2..=8` flat pack and
 //!   unpack (including 16-wide `ryg` `d = 7`), 16-register 256-entry LUT gather, node-specialized
 //!   encoder partitions (`build_bitmap_ge_neon`, `partition_one_side_neon`, `p16rev`
-//!   `partition_ranks_neon`), and 8-stripe histogram.
+//!   `partition_ranks_neon`), 32-lane byte-rANS encode/decode, and 8-stripe histogram.
 //! - `x86_64` runtime-dispatched: `AVX-512` (`VPEXPANDB`, `VPCOMPRESSB`, `VPMULTISHIFTQB`,
-//!   `VPERMI2B`, `VPOPCNTQ`, and `GFNI`+`BITALG` histogram) and `AVX2` (`+ POPCNT`).
+//!   `VPERMI2B`, `VPOPCNTQ`, gather rANS, and `GFNI`+`BITALG` histogram) and `AVX2` (`+ POPCNT`).
 //! - Portable bounded scalar fallbacks on all other targets.
 
 use alloc::vec::Vec;
@@ -1538,6 +1539,137 @@ pub(crate) fn dp_sweep_row_simd(
         row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
     );
     false
+}
+
+/// Struct-of-arrays encode table of one static byte-rANS model.
+pub(crate) struct RansEncTables {
+    pub(crate) x_max: [u32; 256],
+    pub(crate) freq: [u32; 256],
+    pub(crate) cumfreq: [u32; 256],
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub(crate) recip: [u64; 256],
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub(crate) recip32: [u32; 256],
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub(crate) neg_rshift: [i64; 256],
+}
+
+/// Runs the 32-lane static byte-rANS encoder over `bm` with a SIMD kernel, pushing renormalization
+/// words to `emitted_rev` in the exact same order as the scalar encoder. Returns `false` without
+/// touching anything when no SIMD kernel applies.
+#[inline]
+pub(crate) fn encode_byte_rans_simd(
+    bm: &[u8],
+    flip: u8,
+    tail_mask: u8,
+    tables: &RansEncTables,
+    states: &mut [u32; 32],
+    emitted_rev: &mut Vec<u16>,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !bm.is_empty() && !neon_disabled_for_tests() {
+            let n_stripes = bm.len().div_ceil(32);
+            emitted_rev.reserve(n_stripes * 32 + 8);
+            // SAFETY: `aarch64` guarantees NEON, and `emitted_rev` has room for 8-word overhang.
+            unsafe {
+                let base = emitted_rev.len();
+                let written = neon::encode_byte_rans_neon(
+                    bm,
+                    flip,
+                    tail_mask,
+                    tables,
+                    states,
+                    emitted_rev.as_mut_ptr().add(base),
+                );
+                emitted_rev.set_len(base + written);
+            }
+            return true;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx512 && !bm.is_empty() {
+            let n_stripes = bm.len().div_ceil(32);
+            emitted_rev.reserve(n_stripes * 32 + 16);
+            // SAFETY: Runtime CPUID verified the AVX-512 set, and `emitted_rev` has room for one
+            // word per lane per stripe plus a 16-word store overhang.
+            unsafe {
+                let base = emitted_rev.len();
+                let written = x86_512::encode_byte_rans_avx512(
+                    bm,
+                    flip,
+                    tail_mask,
+                    tables,
+                    states,
+                    emitted_rev.as_mut_ptr().add(base),
+                );
+                emitted_rev.set_len(base + written);
+            }
+            return true;
+        }
+    }
+    let _ = (bm, flip, tail_mask, tables, states, emitted_rev);
+    false
+}
+
+/// Decodes a 32-lane static byte-rANS bitmap stream with SIMD when this CPU has a kernel for it.
+/// Returns `None` without touching anything when it has none. Otherwise every byte of `out` is
+/// written, `states` holds the final lane states and the result is the number of words read, or
+/// an error when the stream runs out of renormalization words.
+///
+/// `table[slot]` packs `byte | bias << 8 | freq << 19` for each of the 2048 slots.
+#[inline]
+pub(crate) fn decode_byte_rans(
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    out: &mut [MaybeUninit<u8>],
+) -> Option<crate::error::Result<usize>> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
+            let read = unsafe {
+                neon::decode_byte_rans_neon(
+                    states,
+                    table,
+                    words,
+                    xor_mask,
+                    rans_l,
+                    out.as_mut_ptr().cast(),
+                    out.len(),
+                )
+            };
+            return Some(read.ok_or_else(|| {
+                crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
+            }));
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx512 {
+            // SAFETY: AVX-512 support was checked at runtime; `out` holds `out.len()` bytes.
+            let read = unsafe {
+                x86_512::decode_byte_rans_avx512(
+                    states,
+                    table,
+                    words,
+                    xor_mask,
+                    rans_l,
+                    out.as_mut_ptr().cast(),
+                    out.len(),
+                )
+            };
+            return Some(read.ok_or_else(|| {
+                crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
+            }));
+        }
+    }
+    let _ = (states, table, words, xor_mask, rans_l, out);
+    None
 }
 
 #[cfg(test)]

@@ -107,6 +107,7 @@
 
 extern crate alloc;
 
+mod bitmap_rans;
 mod bytes;
 mod codec;
 mod error;

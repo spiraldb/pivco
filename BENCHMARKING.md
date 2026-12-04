@@ -45,8 +45,7 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
 | `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
 
-Each case is named `<input>/<mode>`. Only `ph` runs until `pivco` has `PHA`. All inputs are real
-data:
+Each case is named `<input>/<mode>`, with `ph` or `pha`. All inputs are real data:
 
 | Inputs | Source |
 |---|---|
@@ -145,8 +144,8 @@ intended measurement.
 ### Parameterize workloads
 
 Use Divan's `args` for distinct workloads, and keep shared parameter lists in named constants when
-several benchmarks share them. The byte-container benchmarks take a `Mode` argument (`ph`) so new
-modes can join the list without renaming existing series.
+several benchmarks share them. The byte-container benchmarks take a `Mode` argument (`ph`, `pha`) so
+new modes can join the list without renaming existing series.
 
 A benchmark name identifies its history in CodSpeed. Renaming a benchmark starts a new history.
 
