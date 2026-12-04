@@ -85,6 +85,7 @@ use core::arch::x86_64::_mm512_multishift_epi64_epi8;
 use core::arch::x86_64::_mm512_or_si512;
 use core::arch::x86_64::_mm512_permutex2var_epi8;
 use core::arch::x86_64::_mm512_permutexvar_epi8;
+use core::arch::x86_64::_mm512_permutexvar_epi16;
 use core::arch::x86_64::_mm512_permutexvar_epi32;
 use core::arch::x86_64::_mm512_popcnt_epi8;
 use core::arch::x86_64::_mm512_popcnt_epi64;
@@ -108,6 +109,7 @@ use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_ternarylogic_epi32;
+use core::arch::x86_64::_mm512_xor_si512;
 use core::mem::MaybeUninit;
 
 /// Mask of the low `n` bits (`n <= 64`).
@@ -1207,5 +1209,91 @@ pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
 ) {
     for (d, &s) in dst.iter_mut().zip(src) {
         d.write(map_out(s.into()));
+    }
+}
+
+/// Counts `[w == 0, w == 1, w == 2, w == 3, w == 8]` where `w = (b ^ flip).count_ones()` across
+/// `bytes`, 64 bytes per `VPOPCNTB` step.
+///
+/// # Safety
+/// The CPU must support `AVX512F+BW+BITALG`, `BMI2`, and `POPCNT`.
+#[target_feature(enable = "avx512f,avx512bw,avx512bitalg,bmi2,popcnt")]
+pub(super) unsafe fn count_pop01238_bytes_avx512(bytes: &[u8], flip: u8) -> [usize; 5] {
+    let vflip = _mm512_set1_epi8(flip as i8);
+    let c0 = _mm512_setzero_si512();
+    let c1 = _mm512_set1_epi8(1);
+    let c2 = _mm512_set1_epi8(2);
+    let c3 = _mm512_set1_epi8(3);
+    let c8 = _mm512_set1_epi8(8);
+    let mut totals = [0usize; 5];
+    let mut idx = 0usize;
+    let ptr = bytes.as_ptr();
+    while idx + 64 <= bytes.len() {
+        // SAFETY: `idx + 64 <= bytes.len()`.
+        let v = _mm512_xor_si512(unsafe { _mm512_loadu_si512(ptr.add(idx).cast()) }, vflip);
+        let p = _mm512_popcnt_epi8(v);
+        totals[0] += _mm512_cmpeq_epi8_mask(p, c0).count_ones() as usize;
+        totals[1] += _mm512_cmpeq_epi8_mask(p, c1).count_ones() as usize;
+        totals[2] += _mm512_cmpeq_epi8_mask(p, c2).count_ones() as usize;
+        totals[3] += _mm512_cmpeq_epi8_mask(p, c3).count_ones() as usize;
+        totals[4] += _mm512_cmpeq_epi8_mask(p, c8).count_ones() as usize;
+        idx += 64;
+    }
+    if idx < bytes.len() {
+        let live = low_mask(bytes.len() - idx);
+        // SAFETY: Masked load reads only `bytes[idx..]`.
+        let v = _mm512_xor_si512(
+            unsafe { _mm512_maskz_loadu_epi8(live, ptr.add(idx).cast()) },
+            vflip,
+        );
+        let p = _mm512_popcnt_epi8(v);
+        totals[0] += (_mm512_cmpeq_epi8_mask(p, c0) & live).count_ones() as usize;
+        totals[1] += (_mm512_cmpeq_epi8_mask(p, c1) & live).count_ones() as usize;
+        totals[2] += (_mm512_cmpeq_epi8_mask(p, c2) & live).count_ones() as usize;
+        totals[3] += (_mm512_cmpeq_epi8_mask(p, c3) & live).count_ones() as usize;
+        totals[4] += (_mm512_cmpeq_epi8_mask(p, c8) & live).count_ones() as usize;
+    }
+    totals
+}
+
+/// Word-reversal index `31..=0` for [`reverse_copy_u16_le_avx512`].
+static REV32_U16: [u16; 32] = {
+    let mut t = [0u16; 32];
+    let mut i = 0;
+    while i < 32 {
+        t[i] = (31 - i) as u16;
+        i += 1;
+    }
+    t
+};
+
+/// Reverses `words_rev` (`u16` words) and writes them in little-endian byte order to `dst_bytes`,
+/// 32 words (64 bytes) per `VPERMW` step.
+///
+/// # Safety
+/// The CPU must support `AVX512F+BW` and `dst_bytes` must be valid for `words_rev.len() * 2` writes.
+#[target_feature(enable = "avx512f,avx512bw")]
+pub(super) unsafe fn reverse_copy_u16_le_avx512(words_rev: &[u16], dst_bytes: *mut u8) {
+    // SAFETY: `REV32_U16` is 64 bytes.
+    let rev = unsafe { _mm512_loadu_si512(REV32_U16.as_ptr().cast()) };
+    let mut rem = words_rev.len();
+    let mut out = dst_bytes;
+    while rem >= 32 {
+        rem -= 32;
+        // SAFETY: `rem + 32 <= words_rev.len()` and `out` has at least 64 bytes left.
+        unsafe {
+            let v = _mm512_loadu_si512(words_rev.as_ptr().add(rem).cast());
+            _mm512_storeu_si512(out.cast(), _mm512_permutexvar_epi16(rev, v));
+            out = out.add(64);
+        }
+    }
+    for &word in words_rev[..rem].iter().rev() {
+        let le = word.to_le_bytes();
+        // SAFETY: `out` has 2 bytes left per remaining word.
+        unsafe {
+            *out = le[0];
+            *out.add(1) = le[1];
+            out = out.add(2);
+        }
     }
 }

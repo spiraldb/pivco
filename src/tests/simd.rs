@@ -881,3 +881,35 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_simd_reverse_copy_u16_le() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x2E71_161E);
+        for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 71] {
+            let words: Vec<u16> = (0..len).map(|_| rng.random::<u16>()).collect();
+            let expected: Vec<u8> = words.iter().rev().flat_map(|w| w.to_le_bytes()).collect();
+            let mut actual = vec![0xAAu8; len * 2];
+            // SAFETY: `actual` has `len * 2` writable bytes.
+            unsafe { crate::simd::reverse_copy_u16_le(&words, actual.as_mut_ptr()) };
+            assert_eq!(actual, expected, "len={len}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_simd_count_pop01238_bytes_matches_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0xC001_0123);
+        for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 3840, 4096] {
+            let data: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
+            for flip in [0x00u8, 0xFF, 0x5A] {
+                let expected = crate::simd::count_pop01238_bytes_scalar(&data, flip);
+                let actual = crate::simd::count_pop01238_bytes(&data, flip);
+                assert_eq!(actual, expected, "len={len} flip={flip:#x}");
+            }
+        }
+        Ok(())
+    })
+}

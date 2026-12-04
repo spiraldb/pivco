@@ -1137,3 +1137,85 @@ pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
         d.write(map_out(s.into()));
     }
 }
+
+/// Counts `[w == 0, w == 1, w == 2, w == 3, w == 8]` where `w = (b ^ flip).count_ones()` across
+/// `bytes`, 32 bytes per AVX2 `VPSHUFB` nibble-popcount step.
+///
+/// # Safety
+/// The CPU must support `AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn count_pop01238_bytes_avx2(bytes: &[u8], flip: u8) -> [usize; 5] {
+    let vflip = _mm256_set1_epi8(flip as i8);
+    let lut = _mm256_setr_epi8(
+        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4, 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3,
+        3, 4,
+    );
+    let m0f = _mm256_set1_epi8(0x0F);
+    let c0 = _mm256_setzero_si256();
+    let c1 = _mm256_set1_epi8(1);
+    let c2 = _mm256_set1_epi8(2);
+    let c3 = _mm256_set1_epi8(3);
+    let c8 = _mm256_set1_epi8(8);
+    let mut totals = [0usize; 5];
+    let mut idx = 0usize;
+    let ptr = bytes.as_ptr();
+    while idx + 32 <= bytes.len() {
+        // SAFETY: `idx + 32 <= bytes.len()`.
+        let v = _mm256_xor_si256(unsafe { _mm256_loadu_si256(ptr.add(idx).cast()) }, vflip);
+        let lo = _mm256_shuffle_epi8(lut, _mm256_and_si256(v, m0f));
+        let hi = _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16::<4>(v), m0f));
+        let p = _mm256_add_epi8(lo, hi);
+        totals[0] += (_mm256_movemask_epi8(_mm256_cmpeq_epi8(p, c0)) as u32).count_ones() as usize;
+        totals[1] += (_mm256_movemask_epi8(_mm256_cmpeq_epi8(p, c1)) as u32).count_ones() as usize;
+        totals[2] += (_mm256_movemask_epi8(_mm256_cmpeq_epi8(p, c2)) as u32).count_ones() as usize;
+        totals[3] += (_mm256_movemask_epi8(_mm256_cmpeq_epi8(p, c3)) as u32).count_ones() as usize;
+        totals[4] += (_mm256_movemask_epi8(_mm256_cmpeq_epi8(p, c8)) as u32).count_ones() as usize;
+        idx += 32;
+    }
+    for &b in &bytes[idx..] {
+        match POPCNT8[usize::from(b ^ flip)] {
+            0 => totals[0] += 1,
+            1 => totals[1] += 1,
+            2 => totals[2] += 1,
+            3 => totals[3] += 1,
+            8 => totals[4] += 1,
+            _ => {}
+        }
+    }
+    totals
+}
+
+/// Reverses `words_rev` (`u16` words) and writes them in little-endian byte order to `dst_bytes`,
+/// 16 words (32 bytes) per AVX2 step.
+///
+/// # Safety
+/// The CPU must support `AVX2` and `dst_bytes` must be valid for `words_rev.len() * 2` writes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn reverse_copy_u16_le_avx2(words_rev: &[u16], dst_bytes: *mut u8) {
+    let shuf = _mm256_setr_epi8(
+        14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1, 14, 15, 12, 13, 10, 11, 8, 9, 6, 7,
+        4, 5, 2, 3, 0, 1,
+    );
+    let mut rem = words_rev.len();
+    let mut out = dst_bytes;
+    while rem >= 16 {
+        rem -= 16;
+        // SAFETY: `rem + 16 <= words_rev.len()` and `out` has at least 32 bytes left.
+        unsafe {
+            let v = _mm256_loadu_si256(words_rev.as_ptr().add(rem).cast());
+            let s = _mm256_shuffle_epi8(v, shuf);
+            let r = _mm256_permute2x128_si256::<0x01>(s, s);
+            _mm256_storeu_si256(out.cast(), r);
+            out = out.add(32);
+        }
+    }
+    for &word in words_rev[..rem].iter().rev() {
+        let le = word.to_le_bytes();
+        // SAFETY: `out` has 2 bytes left per remaining word.
+        unsafe {
+            *out = le[0];
+            *out.add(1) = le[1];
+            out = out.add(2);
+        }
+    }
+}
