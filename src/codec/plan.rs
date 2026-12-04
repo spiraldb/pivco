@@ -18,7 +18,8 @@
 
 use core::mem::MaybeUninit;
 
-use crate::bitmap_rans::decode_static_byte_rans;
+use crate::bitmap_rans::BM_RANS_STATE_BYTES;
+use crate::bitmap_rans::decode_static_byte_rans_traced;
 use crate::bitmap_rans::parse_rans_body;
 use crate::bitmap_rans::parse_sparse_body;
 use crate::bitmap_rans::scatter_sparse_indices;
@@ -26,6 +27,8 @@ use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::inspect::Field;
+use crate::inspect::Trace;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::map_bytes_lut;
 use crate::simd::merge_cst_cst;
@@ -135,9 +138,45 @@ impl DecodeWorkspace {
             block_len,
             block_tree_bytes,
             &mut root[..block_len + MERGE_OVERREAD],
+            &mut (),
         );
         self.root_syms = root;
         res?;
+        Ok(&self.root_syms[..block_len])
+    }
+
+    /// [`Self::decode_block_symbols`], reporting each node, field and dense node bitmap of the
+    /// payload to `trace`. Trivial roots take the planned path too, so their fields are reported.
+    pub(crate) fn decode_block_symbols_traced(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        block_tree_bytes: &[u8],
+        trace: &mut impl Trace,
+    ) -> Result<&[u8]> {
+        self.ensure_for_tree(tree, block_len, true);
+        let mut root = core::mem::take(&mut self.root_syms);
+        let res = self.decode_block_planned(
+            tree,
+            block_len,
+            block_tree_bytes,
+            &mut root[..block_len + MERGE_OVERREAD],
+            trace,
+        );
+        self.root_syms = root;
+        res?;
+        let Self {
+            bm_stack,
+            plan_ops: ops,
+            ..
+        } = self;
+        for op in ops.iter() {
+            if !matches!(op.kind, OpKind::Fill | OpKind::Flat) {
+                let bm =
+                    materialize_plan_bm(*op, op.n as usize, block_tree_bytes, bm_stack, trace)?;
+                trace.bitmap(op.node, bm);
+            }
+        }
         Ok(&self.root_syms[..block_len])
     }
 
@@ -164,7 +203,7 @@ impl DecodeWorkspace {
             return res;
         }
         self.ensure_for_tree(tree, block_len, false);
-        self.decode_block_planned(tree, block_len, block_tree_bytes, out)
+        self.decode_block_planned(tree, block_len, block_tree_bytes, out, &mut ())
     }
 
     /// Decodes a single block directly into an exact-length `out` (`out.len() == block_len`)
@@ -191,7 +230,7 @@ impl DecodeWorkspace {
             "Pivco block tree payload too large ({} bytes)",
             block_tree_bytes.len()
         );
-        self.plan_block(tree, block_len, block_tree_bytes)?;
+        self.plan_block(tree, block_len, block_tree_bytes, &mut ())?;
         self.run_plan_exact(tree, block_len, block_tree_bytes, out)
     }
 
@@ -203,13 +242,14 @@ impl DecodeWorkspace {
         block_len: usize,
         block_tree_bytes: &[u8],
         out: &mut [u8],
+        trace: &mut impl Trace,
     ) -> Result<()> {
         pivco_ensure!(
             u32::try_from(block_tree_bytes.len()).is_ok(),
             "Pivco block tree payload too large ({} bytes)",
             block_tree_bytes.len()
         );
-        self.plan_block(tree, block_len, block_tree_bytes)?;
+        self.plan_block(tree, block_len, block_tree_bytes, trace)?;
         self.run_plan(
             tree,
             block_tree_bytes,
@@ -220,7 +260,13 @@ impl DecodeWorkspace {
     /// Fills `plan_ops` for one block and validates framing, `node_headers` fields, `body`
     /// zero alignment pad bytes, and `body` slice bounds without materializing `Sparse*` or
     /// `Rans` bitmaps.
-    fn plan_block(&mut self, tree: &PivcoTree, block_len: usize, wire: &[u8]) -> Result<()> {
+    fn plan_block(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        wire: &[u8],
+        trace: &mut impl Trace,
+    ) -> Result<()> {
         let Self {
             plan_ops: ops,
             plan_stack: stack,
@@ -229,6 +275,7 @@ impl DecodeWorkspace {
         ops.clear();
         stack.clear();
         if block_len == 0 {
+            trace_tail_pad(trace, wire, 0, 0);
             verify_zero_tail_pad(wire, 0)?;
             return Ok(());
         }
@@ -250,6 +297,8 @@ impl DecodeWorkspace {
 
         match &tree.nodes[0] {
             PivcoNode::SingleLeaf { sym } => {
+                trace.node(0, block_len);
+                trace_tail_pad(trace, wire, 0, 0);
                 verify_zero_tail_pad(wire, 0)?;
                 ops.push(root_fill(*sym));
                 return Ok(());
@@ -261,6 +310,9 @@ impl DecodeWorkspace {
                     "Truncated PIVCO flat root ({nbytes} bytes > {})",
                     wire.len()
                 );
+                trace.node(0, block_len);
+                trace.field(0, nbytes, Field::FlatCodes);
+                trace_tail_pad(trace, wire, 0, nbytes);
                 verify_zero_tail_pad(wire, nbytes)?;
                 ops.push(PlanOp {
                     kind: OpKind::Flat,
@@ -275,6 +327,10 @@ impl DecodeWorkspace {
 
         let (hdr, body) = split_internal_block(wire)?;
         let b0 = wire.len() - body.len();
+        trace.field(0, 2, Field::HdrLen(hdr.len() as u16));
+        if b0 > 2 + hdr.len() {
+            trace.field(2 + hdr.len(), b0, Field::HeaderPad);
+        }
         let mut hcur = 0usize;
         let mut bcur = 0usize;
         let visit = |node: u16, out_buf: u8, n: usize, out_off: u32, scr_off: u32| Frame {
@@ -297,6 +353,7 @@ impl DecodeWorkspace {
             if n == 0 {
                 continue;
             }
+            trace.node(node, n as usize);
             let fill = |sym: u8| PlanOp {
                 kind: OpKind::Fill,
                 out_buf,
@@ -331,6 +388,7 @@ impl DecodeWorkspace {
                         src: (b0 + bcur) as u32,
                         ..fill(0)
                     });
+                    trace.field(b0 + bcur, b0 + next_bcur, Field::FlatCodes);
                     bcur = next_bcur;
                     continue;
                 }
@@ -344,10 +402,12 @@ impl DecodeWorkspace {
             pivco_ensure!(hcur < hdr.len(), "Truncated PIVCO block node_headers");
             let marker_byte = hdr[hcur];
             let marker = BitmapMarker::from_byte(marker_byte)?;
+            trace.field(2 + hcur, 3 + hcur, Field::BitmapMarker(marker));
             hcur += 1;
 
             match marker {
                 BitmapMarker::AllZero => {
+                    trace.routed(0);
                     match left_child {
                         ChildSpec::Leaf(sym) => ops.push(fill(sym)),
                         ChildSpec::Node(l_idx) => {
@@ -357,6 +417,7 @@ impl DecodeWorkspace {
                     continue;
                 }
                 BitmapMarker::AllOne => {
+                    trace.routed(len);
                     match right_child {
                         ChildSpec::Leaf(sym) => ops.push(fill(sym)),
                         ChildSpec::Node(r_idx) => {
@@ -376,7 +437,10 @@ impl DecodeWorkspace {
             let k_right = if both_leaves {
                 0
             } else {
-                let kr = usize::from(read_hdr_u16(hdr, &mut hcur)?);
+                let kr = read_hdr_u16(hdr, &mut hcur)?;
+                trace.field(hcur, 2 + hcur, Field::NRight(kr));
+                trace.routed(usize::from(kr));
+                let kr = usize::from(kr);
                 pivco_ensure!(
                     kr <= len,
                     "PIVCO node n_right ({kr}) exceeds node length ({len})"
@@ -392,19 +456,27 @@ impl DecodeWorkspace {
                         .filter(|&end| end <= body.len())
                         .ok_or_else(|| pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)"))?;
                     let at = (b0 + bcur) as u32;
+                    trace.field(b0 + bcur, b0 + next_bcur, Field::RawBitmap);
                     bcur = next_bcur;
                     (BmSource::Raw, 0u16, at)
                 }
                 sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
                     let invert = sparse == BitmapMarker::SparseZeros;
                     let count = if both_leaves {
-                        usize::from(read_hdr_u16(hdr, &mut hcur)?)
+                        let count = read_hdr_u16(hdr, &mut hcur)?;
+                        trace.field(hcur, 2 + hcur, Field::SparseCount(count));
+                        usize::from(count)
                     } else if invert {
                         len - k_right
                     } else {
                         k_right
                     };
+                    let pad_start = bcur;
                     let (idx_start, _) = parse_sparse_body(body, &mut bcur, count, len)?;
+                    if idx_start > pad_start {
+                        trace.field(b0 + pad_start, b0 + idx_start, Field::SparsePad);
+                    }
+                    trace.field(b0 + idx_start, b0 + bcur, Field::SparsePositions);
                     let src_kind = if invert {
                         BmSource::SparseZeros
                     } else {
@@ -414,8 +486,16 @@ impl DecodeWorkspace {
                 }
                 BitmapMarker::Rans { flip, table } => {
                     let coded_len_u16 = read_hdr_u16(hdr, &mut hcur)?;
+                    trace.field(hcur, 2 + hcur, Field::RansCodedLen(coded_len_u16));
+                    let pad_start = bcur;
                     let (states_start, _) =
                         parse_rans_body(body, &mut bcur, usize::from(coded_len_u16))?;
+                    if states_start > pad_start {
+                        trace.field(b0 + pad_start, b0 + states_start, Field::RansPad);
+                    }
+                    let words_start = b0 + states_start + BM_RANS_STATE_BYTES;
+                    trace.field(b0 + states_start, words_start, Field::RansStates);
+                    trace.field(words_start, b0 + bcur, Field::RansWords);
                     (
                         BmSource::Rans { flip, table },
                         coded_len_u16,
@@ -504,6 +584,7 @@ impl DecodeWorkspace {
             "PIVCO block node_headers has {} trailing bytes",
             hdr.len().saturating_sub(hcur)
         );
+        trace_tail_pad(trace, body, b0, bcur);
         verify_zero_tail_pad(body, bcur)
     }
 
@@ -565,21 +646,21 @@ impl DecodeWorkspace {
                 unpack_flat_codes(op.a, block_len, &wire[src..src + nbytes], c2s, caller_out);
             }
             OpKind::CstCst => {
-                let bm = materialize_plan_bm(op, block_len, wire, bm_stack)?;
+                let bm = materialize_plan_bm(op, block_len, wire, bm_stack, &mut ())?;
                 merge_cst_cst(bm, block_len, op.a, op.b, caller_out);
             }
             OpKind::CstVec => {
-                let bm = materialize_plan_bm(op, block_len, wire, bm_stack)?;
+                let bm = materialize_plan_bm(op, block_len, wire, bm_stack, &mut ())?;
                 let vc = merge_cst_vec(bm, block_len, op.a, &root_buf[k..], caller_out);
                 pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
             }
             OpKind::VecCst => {
-                let bm = materialize_plan_bm(op, block_len, wire, bm_stack)?;
+                let bm = materialize_plan_bm(op, block_len, wire, bm_stack, &mut ())?;
                 let vc = merge_vec_cst(bm, block_len, &root_buf[k..], op.b, caller_out);
                 pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
             }
             OpKind::VecVecLeft => {
-                let bm = materialize_plan_bm(op, block_len, wire, bm_stack)?;
+                let bm = materialize_plan_bm(op, block_len, wire, bm_stack, &mut ())?;
                 let rc = merge_vec_vec(
                     bm,
                     block_len,
@@ -590,7 +671,7 @@ impl DecodeWorkspace {
                 pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
             }
             OpKind::VecVecRight => {
-                let bm = materialize_plan_bm(op, block_len, wire, bm_stack)?;
+                let bm = materialize_plan_bm(op, block_len, wire, bm_stack, &mut ())?;
                 let rc = merge_vec_vec(
                     bm,
                     block_len,
@@ -667,12 +748,20 @@ fn try_decode_trivial_root(
     }
 }
 
+/// Reports `wire[used..]`, the zero tail pad of a block or its body at `base`, if there is one.
+fn trace_tail_pad(trace: &mut impl Trace, wire: &[u8], base: usize, used: usize) {
+    if used < wire.len() {
+        trace.field(base + used, base + wire.len(), Field::BlockPad);
+    }
+}
+
 #[inline]
 fn materialize_plan_bm<'a>(
     op: PlanOp,
     len: usize,
     wire: &'a [u8],
     bm_buf: &'a mut [MaybeUninit<u8>],
+    trace: &mut impl Trace,
 ) -> Result<&'a [u8]> {
     let nbytes = len.div_ceil(8);
     let src = op.src as usize;
@@ -700,12 +789,13 @@ fn materialize_plan_bm<'a>(
         }
         BmSource::Rans { flip, table } => {
             let coded_len = usize::from(op.bm_len);
-            let dense = decode_static_byte_rans(
+            let dense = decode_static_byte_rans_traced(
                 &wire[src..src + coded_len],
                 len,
                 flip,
                 usize::from(table),
                 &mut bm_buf[..nbytes],
+                trace,
             )?;
             Ok(dense)
         }
@@ -742,27 +832,27 @@ fn exec_plan_op(
             unpack_flat_codes(op.a, n, &wire[src..src + nbytes], c2s, &mut out[..n]);
         }
         OpKind::CstCst => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf)?;
+            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
             merge_cst_cst(bm, n, op.a, op.b, &mut out[..n]);
         }
         OpKind::CstVec => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf)?;
+            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
             let vc = merge_cst_vec_in_place(bm, n, op.a, k, out);
             pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
         }
         OpKind::VecCst => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf)?;
+            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
             let vc = merge_vec_cst_in_place(bm, n, k, op.b, out);
             pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
         }
         OpKind::VecVecLeft => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf)?;
+            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
             let rc =
                 merge_vec_vec_in_place_left(bm, n, k, &other[scr..scr + k + MERGE_OVERREAD], out);
             pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
         }
         OpKind::VecVecRight => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf)?;
+            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
             let rc =
                 merge_vec_vec_in_place_right(bm, n, &other[scr..scr + k + MERGE_OVERREAD], k, out);
             pivco_ensure_eq!(rc, n - k, "Corrupt PIVCO bitmap popcount mismatch");

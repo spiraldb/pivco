@@ -18,6 +18,9 @@ use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::inspect::Field;
+use crate::inspect::NodeRef;
+use crate::inspect::Trace;
 use crate::joint::JointEffort;
 use crate::joint::joint_optimize_lengths_bounded;
 use crate::wire::TreeOpcode;
@@ -762,14 +765,29 @@ impl PivcoTree {
     /// # Errors
     /// Returns an error if the metadata is malformed, as [`PivcoTree::from_bytes_bounded`] does.
     pub fn parse_into(&mut self, bytes: &[u8], max_syms: usize) -> Result<()> {
-        let result = self.parse_into_inner(bytes, max_syms);
+        self.parse_traced(bytes, max_syms, &mut ())
+    }
+
+    /// [`Self::parse_into`], reporting each opcode and symbol to `trace` as it is read.
+    pub(crate) fn parse_traced(
+        &mut self,
+        bytes: &[u8],
+        max_syms: usize,
+        trace: &mut impl Trace,
+    ) -> Result<()> {
+        let result = self.parse_into_inner(bytes, max_syms, trace);
         if result.is_err() {
             *self = Self::single_symbol(0);
         }
         result
     }
 
-    fn parse_into_inner(&mut self, bytes: &[u8], max_syms: usize) -> Result<()> {
+    fn parse_into_inner(
+        &mut self,
+        bytes: &[u8],
+        max_syms: usize,
+        trace: &mut impl Trace,
+    ) -> Result<()> {
         pivco_ensure!(!bytes.is_empty(), "Empty PivcoTree metadata");
         pivco_ensure!(
             (1..=MAX_SYMBOLS).contains(&max_syms),
@@ -789,6 +807,7 @@ impl PivcoTree {
             &mut self.sym_to_rank,
             &mut self.rank_to_sym,
             &mut self.nodes,
+            trace,
         )?;
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
@@ -1183,22 +1202,25 @@ fn read_validated_sym(
     seen: &mut [bool; MAX_SYMBOLS],
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut RankVec,
+    trace: &mut impl Trace,
 ) -> Result<u8> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF reading PivcoTree leaf");
     let sym = bytes[*pos];
     *pos += 1;
+    let rank = rank_to_sym.len() as u8;
+    trace.field(*pos - 1, *pos, Field::TreeSymbol { sym, rank });
     pivco_ensure!(
         usize::from(sym) < max_syms,
         "PivcoTree leaf symbol {sym} >= {max_syms}"
     );
     pivco_ensure!(!seen[usize::from(sym)], "Duplicate leaf symbol {sym}");
     seen[usize::from(sym)] = true;
-    let rank = rank_to_sym.len() as u8;
     sym_to_rank[usize::from(sym)] = rank;
     rank_to_sym.push(sym);
     Ok(sym)
 }
 
+#[expect(clippy::too_many_arguments)]
 fn deserialize_root(
     bytes: &[u8],
     pos: &mut usize,
@@ -1207,11 +1229,21 @@ fn deserialize_root(
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut RankVec,
     nodes: &mut NodeVec,
+    trace: &mut impl Trace,
 ) -> Result<()> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
     if TreeOpcode::from_byte(bytes[*pos])? == TreeOpcode::Leaf {
+        trace.field(
+            *pos,
+            *pos + 1,
+            Field::TreeOpcode {
+                node: NodeRef::Node(0),
+                opcode: TreeOpcode::Leaf,
+                depth: 0,
+            },
+        );
         *pos += 1;
-        let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
+        let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym, trace)?;
         nodes.push(PivcoNode::SingleLeaf { sym });
         Ok(())
     } else {
@@ -1224,6 +1256,7 @@ fn deserialize_root(
             sym_to_rank,
             rank_to_sym,
             nodes,
+            trace,
         )?;
         Ok(())
     }
@@ -1239,6 +1272,7 @@ fn deserialize_child(
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut RankVec,
     nodes: &mut NodeVec,
+    trace: &mut impl Trace,
 ) -> Result<ChildSpec> {
     pivco_ensure!(
         tree_depth <= MAX_TREE_DEPTH,
@@ -1247,7 +1281,16 @@ fn deserialize_child(
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
     if TreeOpcode::from_byte(bytes[*pos])? == TreeOpcode::Leaf {
         *pos += 1;
-        let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym)?;
+        let sym = read_validated_sym(bytes, pos, max_syms, seen, sym_to_rank, rank_to_sym, trace)?;
+        trace.field(
+            *pos - 2,
+            *pos - 1,
+            Field::TreeOpcode {
+                node: NodeRef::Leaf(sym),
+                opcode: TreeOpcode::Leaf,
+                depth: tree_depth,
+            },
+        );
         Ok(ChildSpec::Leaf(sym))
     } else {
         let idx = deserialize_non_leaf(
@@ -1259,6 +1302,7 @@ fn deserialize_child(
             sym_to_rank,
             rank_to_sym,
             nodes,
+            trace,
         )?;
         Ok(ChildSpec::Node(idx))
     }
@@ -1274,9 +1318,19 @@ fn deserialize_non_leaf(
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     rank_to_sym: &mut RankVec,
     nodes: &mut NodeVec,
+    trace: &mut impl Trace,
 ) -> Result<u16> {
     pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
     let opcode = TreeOpcode::from_byte(bytes[*pos])?;
+    trace.field(
+        *pos,
+        *pos + 1,
+        Field::TreeOpcode {
+            node: NodeRef::Node(nodes.len() as u16),
+            opcode,
+            depth: tree_depth,
+        },
+    );
     *pos += 1;
     match opcode {
         TreeOpcode::Internal => {
@@ -1299,6 +1353,7 @@ fn deserialize_non_leaf(
                 sym_to_rank,
                 rank_to_sym,
                 nodes,
+                trace,
             )?;
             let pivot_rank = rank_to_sym.len() as u8;
             let right_child = deserialize_child(
@@ -1310,6 +1365,7 @@ fn deserialize_non_leaf(
                 sym_to_rank,
                 rank_to_sym,
                 nodes,
+                trace,
             )?;
             nodes[usize::from(idx)] = PivcoNode::Internal {
                 tree_depth,
@@ -1344,6 +1400,14 @@ fn deserialize_non_leaf(
             if bad {
                 return Err(flat_symbol_error(syms, max_syms));
             }
+            trace.field(
+                *pos,
+                *pos + count,
+                Field::FlatSymbols {
+                    node: nodes.len() as u16,
+                    base_rank,
+                },
+            );
             *pos += count;
             pivco_ensure!(
                 nodes.len() < MAX_TREE_NODES,

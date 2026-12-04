@@ -112,6 +112,7 @@ mod bytes;
 mod codec;
 mod error;
 mod format;
+pub mod inspect;
 mod joint;
 mod simd;
 mod tree;

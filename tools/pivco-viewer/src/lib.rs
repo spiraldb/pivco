@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright the Vortex contributors
+
+//! WebAssembly exports for the PIVCO format viewer.
+//!
+//! The viewer page holds no format knowledge of its own beyond prose: every byte range, decoded
+//! value and tree it shows comes from `pivco::inspect`, which records what `pivco`'s own decoder
+//! reads. This crate only encodes inputs with `pivco` and turns layouts into JSON.
+//!
+//! The exports use the C ABI with no generated glue: the page copies inputs into memory from
+//! [`pv_alloc`], calls an export, and reads its result from [`pv_out_ptr`] and [`pv_out_len`].
+
+use std::cell::RefCell;
+use std::fmt::Write as _;
+
+use pivco::BitmapMarker;
+use pivco::ByteOptions;
+use pivco::TreeOpcode;
+use pivco::inspect::Field;
+use pivco::inspect::Layout;
+use pivco::inspect::NodeBitmap;
+use pivco::inspect::NodeRef;
+use pivco::inspect::TreeNode;
+use pivco::inspect::inspect_bytes;
+use pivco::inspect::tree_nodes;
+use serde_json::Value;
+use serde_json::json;
+
+thread_local! {
+    static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+fn set_out(bytes: Vec<u8>) {
+    OUT.with(|o| *o.borrow_mut() = bytes);
+}
+
+/// Allocates `len` bytes for the page to write an input into.
+#[unsafe(no_mangle)]
+pub extern "C" fn pv_alloc(len: usize) -> *mut u8 {
+    let mut buf = Vec::<u8>::with_capacity(len);
+    let ptr = buf.as_mut_ptr();
+    std::mem::forget(buf);
+    ptr
+}
+
+/// Frees memory from [`pv_alloc`].
+///
+/// # Safety
+///
+/// `ptr` and `len` must come from one call to [`pv_alloc`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pv_free(ptr: *mut u8, len: usize) {
+    // SAFETY: the caller passes a pointer and capacity from `pv_alloc`.
+    drop(unsafe { Vec::from_raw_parts(ptr, 0, len) });
+}
+
+/// Start of the last result.
+#[unsafe(no_mangle)]
+pub extern "C" fn pv_out_ptr() -> *const u8 {
+    OUT.with(|o| o.borrow().as_ptr())
+}
+
+/// Length of the last result.
+#[unsafe(no_mangle)]
+pub extern "C" fn pv_out_len() -> usize {
+    OUT.with(|o| o.borrow().len())
+}
+
+/// # Safety
+///
+/// `ptr..ptr + len` must be initialized memory from [`pv_alloc`], or `len` must be `0`.
+unsafe fn input<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        &[]
+    } else {
+        // SAFETY: guaranteed by the caller.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// Inspects a byte container. The result is the layout as JSON.
+///
+/// # Safety
+///
+/// As [`input`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pv_inspect_bytes(ptr: *const u8, len: usize) {
+    // SAFETY: as documented.
+    let bytes = unsafe { input(ptr, len) };
+    set_out(inspect_bytes_json(bytes).into_bytes());
+}
+
+/// Compresses bytes into a container, with flat subtrees only if `allow_flat` is nonzero. Returns `0` with the container as the result, or `1`
+/// with an error message.
+///
+/// # Safety
+///
+/// As [`input`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pv_compress_bytes(
+    ptr: *const u8,
+    len: usize,
+    mode: u32,
+    block_size: u32,
+    segment_blocks: u32,
+    allow_flat: u32,
+) -> u32 {
+    // SAFETY: as documented.
+    let bytes = unsafe { input(ptr, len) };
+    let opts = match mode {
+        0 => ByteOptions::ph(),
+        2 => ByteOptions::op_pha(),
+        _ => ByteOptions::pha(),
+    }
+    .with_block_size(block_size as usize)
+    .with_segment_blocks(segment_blocks as usize)
+    .with_allow_flat(allow_flat != 0);
+    finish(pivco::compress_bytes(bytes, opts).map_err(|e| e.to_string()))
+}
+
+fn finish(result: Result<Vec<u8>, String>) -> u32 {
+    match result {
+        Ok(out) => {
+            set_out(out);
+            0
+        }
+        Err(msg) => {
+            set_out(msg.into_bytes());
+            1
+        }
+    }
+}
+
+/// Lowercase hex of `bytes`, two digits a byte.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+/// The layout of a byte container, as JSON.
+#[must_use]
+pub fn inspect_bytes_json(bytes: &[u8]) -> String {
+    layout_json(&inspect_bytes(bytes)).to_string()
+}
+
+fn node_ref(r: NodeRef) -> String {
+    match r {
+        NodeRef::Node(i) => format!("n{i}"),
+        NodeRef::Leaf(s) => format!("l{s}"),
+    }
+}
+
+fn field_json(f: Field) -> (&'static str, Value) {
+    match f {
+        Field::Magic => ("magic", json!({})),
+        Field::Version(v) => ("version", json!({ "value": v })),
+        Field::Features(v) => ("features", json!({ "value": v.bits() })),
+        Field::BlockSize(v) => ("block_size", json!({ "value": v })),
+        Field::Len(v) => ("len", json!({ "value": v.to_string() })),
+        Field::TreeLen(v) => ("tree_len", json!({ "value": v })),
+        Field::TreeOpcode {
+            node,
+            opcode,
+            depth,
+        } => {
+            let (op, flat) = match opcode {
+                TreeOpcode::Leaf => ("leaf", None),
+                TreeOpcode::Internal => ("internal", None),
+                TreeOpcode::Flat { depth } => ("flat", Some(depth)),
+                _ => ("unknown", None),
+            };
+            (
+                "opcode",
+                json!({ "ref": node_ref(node), "op": op, "flat_depth": flat, "depth": depth }),
+            )
+        }
+        Field::TreeSymbol { sym, rank } => ("symbol", json!({ "sym": sym, "rank": rank })),
+        Field::FlatSymbols { node, base_rank } => (
+            "flat_symbols",
+            json!({ "ref": format!("n{node}"), "base_rank": base_rank }),
+        ),
+        Field::ExtraTrees(k) => ("extra_trees", json!({ "value": k })),
+        Field::ExtraTreeLen { tree } => ("extra_tree_len", json!({ "tree": tree })),
+        Field::BlockTree { block, tree } => ("block_tree", json!({ "block": block, "tree": tree })),
+        Field::BlockOffset { entry, offset } => {
+            ("block_offset", json!({ "entry": entry, "value": offset }))
+        }
+        Field::BitmapMarker(m) => {
+            let info = match m {
+                BitmapMarker::Raw => json!({ "type": "raw" }),
+                BitmapMarker::AllZero => json!({ "type": "all_zero" }),
+                BitmapMarker::AllOne => json!({ "type": "all_one" }),
+                BitmapMarker::SparseOnes => json!({ "type": "sparse_ones" }),
+                BitmapMarker::SparseZeros => json!({ "type": "sparse_zeros" }),
+                BitmapMarker::Rans { flip, table } => {
+                    json!({ "type": "rans", "flip": flip, "table": table })
+                }
+                _ => json!({ "type": "unknown" }),
+            };
+            ("marker", info)
+        }
+        Field::HdrLen(v) => ("hdr_len", json!({ "value": v })),
+        Field::HeaderPad => ("header_pad", json!({})),
+        Field::NRight(v) => ("n_right", json!({ "value": v })),
+        Field::RawBitmap => ("raw_bitmap", json!({})),
+        Field::SparsePad => ("sparse_pad", json!({})),
+        Field::SparseCount(c) => ("sparse_count", json!({ "value": c })),
+        Field::SparsePositions => ("sparse_positions", json!({})),
+        Field::RansPad => ("rans_pad", json!({})),
+        Field::RansCodedLen(c) => ("rans_coded_len", json!({ "value": c })),
+        Field::RansStates => ("rans_states", json!({})),
+        Field::RansWords => ("rans_words", json!({})),
+        Field::FlatCodes => ("flat_codes", json!({})),
+        Field::BlockPad => ("block_pad", json!({})),
+        _ => ("unknown", json!({})),
+    }
+}
+
+fn tree_node_json(n: &TreeNode) -> Value {
+    match n {
+        TreeNode::SingleLeaf { sym } => json!({ "k": "single", "sym": sym }),
+        TreeNode::Flat { depth, symbols } => {
+            json!({ "k": "flat", "depth": depth, "syms": symbols })
+        }
+        TreeNode::Internal { depth, left, right } => json!({
+            "k": "internal", "depth": depth, "l": node_ref(*left), "r": node_ref(*right),
+        }),
+    }
+}
+
+/// A node's dense bitmap as hex, with its rANS steps as `[byte, state, word]` (`word` is `-1`
+/// when the lane read none).
+fn bitmap_json(b: &NodeBitmap) -> Value {
+    json!({
+        "node": b.node,
+        "bits": hex(&b.bits),
+        "rans": b.rans_steps.iter().map(|s| json!([s.byte, s.state, s.word.map_or(-1, |w| w as i64)])).collect::<Vec<_>>(),
+    })
+}
+
+fn layout_json(layout: &Layout) -> Value {
+    let regions: Vec<Value> = layout
+        .regions
+        .iter()
+        .map(|r| {
+            let (kind, info) = field_json(r.field);
+            json!([r.start, r.end, kind, info, r.tree, r.block, r.node])
+        })
+        .collect();
+    let trees: Vec<Value> = layout
+        .trees
+        .iter()
+        .map(|t| {
+            json!({
+                "nodes": tree_nodes(t).iter().map(tree_node_json).collect::<Vec<_>>(),
+                "rank_to_sym": t.rank_to_sym(),
+                "order_preserving": t.is_order_preserving(),
+            })
+        })
+        .collect();
+    let blocks: Vec<Value> = layout
+        .blocks
+        .iter()
+        .map(|b| {
+            json!({
+                "tree": b.tree,
+                "payload": [b.payload.0, b.payload.1],
+                "split": b.split.map(|(h, body)| [h.0, h.1, body.0, body.1]),
+                "visits": b.visits.iter().map(|v| json!([v.node, v.n, v.n_right])).collect::<Vec<_>>(),
+                "bitmaps": b.bitmaps.iter().map(bitmap_json).collect::<Vec<_>>(),
+                "symbols": hex(&b.symbols),
+            })
+        })
+        .collect();
+    json!({
+        "error": layout.error.as_ref().map(|e| e.message().to_owned()),
+        "regions": regions,
+        "trees": trees,
+        "blocks": blocks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inspect_bytes_json;
+    use serde_json::Value;
+
+    #[test]
+    fn abac_layout_has_bitmaps_and_split() {
+        let enc = pivco::compress_bytes(b"abac", pivco::ByteOptions::ph()).unwrap_or_default();
+        let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap_or_default();
+        assert_eq!(v["error"], Value::Null);
+        assert_eq!(v["blocks"][0]["symbols"], "61626163");
+        assert_eq!(v["blocks"][0]["split"], serde_json::json!([36, 40, 42, 46]));
+        assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "0a");
+    }
+}
