@@ -19,6 +19,8 @@ name: Fuzz
 #   Forks, which cannot use RunsOn, fall back to GitHub-hosted runners and their 6-hour limit.
 
 on:
+  push:
+    branches: [ "claude/project-thread-34g62a-fuzz-test" ]
   pull_request:
     paths:
       - "src/**"
@@ -68,7 +70,7 @@ jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
     needs: smoke
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     # One run at a time writes each target's corpus, so a manual run and the nightly one do not
     # overwrite each other's finds.
     concurrency:
@@ -93,7 +95,7 @@ jobs:
           - parse
           - corrupt_bytes
     env:
-      MAX_TIME: ${{ inputs.max_time || '28800' }}
+      MAX_TIME: ${{ github.event_name == 'push' && '120' || inputs.max_time || '28800' }}
       CORPUS_BUCKET: pivco-fuzz-corpus
       HAVE_CORPUS_KEYS: ${{ secrets.R2_FUZZ_ACCESS_KEY_ID != '' }}
       AWS_ACCESS_KEY_ID: ${{ secrets.R2_FUZZ_ACCESS_KEY_ID }}
