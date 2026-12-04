@@ -1211,3 +1211,15 @@ pub(crate) fn scan_sparse_prefix(
         Ok(minor_before)
     }
 }
+
+/// Returns `&scratch[..nbytes]` as an initialized byte slice once a bitmap was decoded into it.
+///
+/// # Safety
+///
+/// `scratch.len() >= nbytes` and every byte in `scratch[..nbytes]` must be initialized.
+#[inline]
+pub(crate) unsafe fn scratch_as_init(scratch: &[MaybeUninit<u8>], nbytes: usize) -> &[u8] {
+    debug_assert!(scratch.len() >= nbytes);
+    // SAFETY: Caller guarantees `scratch[..nbytes]` is in-bounds and initialized.
+    unsafe { core::slice::from_raw_parts(scratch.as_ptr().cast::<u8>(), nbytes) }
+}
