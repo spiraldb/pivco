@@ -1330,10 +1330,37 @@ where
     }
 }
 
+/// Highest SIMD kernel level a thread may use. Only tests and the fuzzer change it, so that they
+/// run every kernel a machine has, not only the widest one.
+#[cfg(any(feature = "__fuzz", all(test, target_arch = "x86_64", feature = "std")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelCap {
+    /// Every kernel this machine supports.
+    Native,
+    /// No `AVX-512` kernels: `AVX2` and narrower.
+    NoAvx512,
+    /// No runtime-detected kernels at all. On `aarch64` the `NEON` kernels are chosen at compile
+    /// time and still run.
+    Scalar,
+}
+
+/// Caps the SIMD kernels this thread uses at `cap`. Has no effect without `std` or off `x86_64`.
+#[cfg(any(feature = "__fuzz", all(test, target_arch = "x86_64", feature = "std")))]
+pub fn set_kernel_cap(cap: KernelCap) {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    x86::KERNEL_CAP.with(|cell| cell.set(cap));
+    #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+    let _ = cap;
+}
+
 /// Disables the AVX-512 kernels on this thread, so tests can run the AVX2 kernels too.
 #[cfg(all(test, target_arch = "x86_64", feature = "std"))]
 pub(crate) fn set_avx512_disabled_for_tests(disabled: bool) {
-    x86::DISABLE_AVX512.with(|cell| cell.set(disabled));
+    set_kernel_cap(if disabled {
+        KernelCap::NoAvx512
+    } else {
+        KernelCap::Native
+    });
 }
 
 /// Decodes a 32-lane static byte-rANS bitmap stream with SIMD when this CPU has a kernel for it.

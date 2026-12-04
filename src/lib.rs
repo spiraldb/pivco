@@ -168,5 +168,13 @@ pub use wire::BitmapMarker;
 pub use wire::ContainerHeader;
 pub use wire::TreeOpcode;
 
+/// Hooks for `pivco`'s own fuzzer. Not part of the public API: they may change in any release.
+#[cfg(feature = "__fuzz")]
+#[doc(hidden)]
+pub mod __fuzz {
+    pub use crate::simd::KernelCap;
+    pub use crate::simd::set_kernel_cap;
+}
+
 #[cfg(test)]
 mod tests;
