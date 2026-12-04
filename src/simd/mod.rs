@@ -2086,10 +2086,28 @@ pub(crate) fn decode_byte_rans(
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if x86::features().avx512 {
+        let feats = x86::features();
+        if feats.avx512 {
             // SAFETY: AVX-512 support was checked at runtime; `out` holds `out.len()` bytes.
             let read = unsafe {
                 x86_512::decode_byte_rans_avx512(
+                    states,
+                    table,
+                    words,
+                    xor_mask,
+                    rans_l,
+                    out.as_mut_ptr().cast(),
+                    out.len(),
+                )
+            };
+            return Some(read.ok_or_else(|| {
+                crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
+            }));
+        }
+        if feats.avx2 && feats.popcnt {
+            // SAFETY: Runtime CPUID verified `avx2+popcnt`; `out` holds `out.len()` bytes.
+            let read = unsafe {
+                x86::decode_byte_rans_avx2(
                     states,
                     table,
                     words,
