@@ -30,7 +30,7 @@ use crate::error::pivco_err;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 use crate::simd::MERGE_OVERREAD;
-use crate::simd::map_bytes_lut;
+use crate::simd::map_bytes_lut_unchecked;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec;
 use crate::simd::merge_cst_vec_in_place;
@@ -736,7 +736,7 @@ fn try_decode_trivial_root(
                 out[..block_len].copy_from_slice(&wire[..block_len]);
             } else if *depth == 8 {
                 let c2s = tree.flat_c2s(*base_rank);
-                let _ = map_bytes_lut(&wire[..block_len], c2s, &mut out[..block_len]);
+                map_bytes_lut_unchecked(&wire[..block_len], c2s, &mut out[..block_len]);
             } else {
                 let c2s = tree.flat_c2s(*base_rank);
                 unpack_flat_codes(

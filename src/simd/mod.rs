@@ -905,7 +905,7 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
         if c2s.iter().enumerate().all(|(i, &s)| usize::from(s) == i) {
             out.copy_from_slice(codes);
         } else {
-            map_bytes_lut(codes, c2s, out);
+            map_bytes_lut_unchecked(codes, c2s, out);
         }
         return;
     }
@@ -1297,14 +1297,6 @@ const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 /// leaving `counts` untouched) when no SIMD kernel applies so the caller counts with scalar code.
 #[inline]
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if bytes.len() >= 4096 {
-            // SAFETY: `aarch64` guarantees NEON.
-            unsafe { neon::accumulate_histogram_neon(bytes, counts) };
-            return true;
-        }
-    }
     #[cfg(target_arch = "x86_64")]
     {
         if bytes.len() >= HIST_SIMD_MIN_BYTES && x86::features().avx512_hist {
@@ -1325,45 +1317,231 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
     false
 }
 
-/// Writes `lut[input[i]]` into `out[i]` and returns `true` if any written byte equals `0xFF`.
+/// Writes `lut[src[i]]` into `dst[i]` and returns `true` if any written byte equals `0xFF`.
 ///
 /// Encoders map absent symbols to `0xFF`, so the result flags a symbol that may be missing from
 /// the tree. When the tree holds all 256 symbols, `0xFF` is also the last real rank, so a `true`
 /// result is not proof of a missing symbol: callers must check the tree's symbol count first.
 #[inline]
-pub(crate) fn map_bytes_lut(input: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
-    let out = &mut out[..input.len()];
+pub(crate) fn map_bytes_lut(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+    map_bytes_lut_inner::<true>(src, lut, dst)
+}
+
+/// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF` (for full 256-leaf trees and
+/// `Flat(8)` decode).
+#[inline]
+pub(crate) fn map_bytes_lut_unchecked(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) {
+    let _ = map_bytes_lut_inner::<false>(src, lut, dst);
+}
+
+/// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF`, exploiting `max_sym` when every
+/// byte in `src` is known to be `<= max_sym` (1-table `64B/iter` NEON shuffle for `< 64`, 2-table
+/// `64B/iter` for `< 128`, 3-table `64B/iter` for `< 192`, and 48B/iter parallel NEON + GPR above).
+#[inline]
+pub(crate) fn map_bytes_lut_bounded(src: &[u8], lut: &[u8; 256], max_sym: u8, dst: &mut [u8]) {
+    assert!(dst.len() >= src.len(), "LUT output buffer too short");
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        // SAFETY: `aarch64` guarantees NEON and `out.len() == input.len()`.
-        return unsafe { neon::map_bytes_lut_neon(input, lut, out) };
+        if !neon_disabled_for_tests() && src.len() >= 16 && max_sym < 192 {
+            // SAFETY: `cfg` guarantees NEON and `dst.len() >= src.len()`.
+            unsafe { neon::map_bytes_lut_bounded_neon(src, lut, max_sym, dst.as_mut_ptr()) };
+            return;
+        }
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if x86::features().avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set and `out.len() == input.len()`.
-            return unsafe { x86_512::map_bytes_lut_avx512(input, lut, out) };
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set and `dst.len() >= src.len()`.
+            let _ =
+                unsafe { x86_512::map_bytes_lut_bounded_avx512::<false>(src, lut, max_sym, dst) };
+            return;
         }
-        if x86::features().avx2 && input.len() >= 64 {
-            // SAFETY: Runtime CPUID verified `avx2` and `out.len() == input.len()`.
-            return unsafe { x86::map_bytes_lut_avx2(input, lut, out) };
+        if src.len() >= 32 && feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2` and `dst.len() >= src.len()`.
+            let _ = unsafe { x86::map_bytes_lut_bounded_avx2::<false>(src, lut, max_sym, dst) };
+            return;
         }
     }
-    #[allow(unreachable_code)]
-    map_bytes_lut_scalar(input, lut, out)
+    let _ = max_sym;
+    map_bytes_lut_unchecked(src, lut, dst);
+}
+
+/// Writes `lut[src[i]]` into `dst[i]` and returns `true` iff any mapped byte equals `0xFF`,
+/// exploiting `max_sym` (`lut[usize::from(max_sym) + 1..]` must all be `0xFF`) to use 1-table
+/// (`< 64`), 2-table (`< 128`), or 3-table (`< 192`) `64B/iter` NEON shuffles, and 48B/iter
+/// parallel `4 × vqtbl4q` + GPR gathers above that.
+#[inline]
+pub(crate) fn map_bytes_lut_checked(
+    src: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    dst: &mut [u8],
+) -> bool {
+    assert!(dst.len() >= src.len(), "LUT output buffer too short");
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && src.len() >= 16 && max_sym < 192 {
+            debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
+            // SAFETY: `cfg` guarantees NEON, `max_sym < 192`, `lut` past `max_sym` is `0xFF`,
+            // and `dst.len() >= src.len()`.
+            return unsafe {
+                neon::map_bytes_lut_bounded_checked_neon(src, lut, max_sym, dst.as_mut_ptr())
+            };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
+            // SAFETY: Runtime CPUID verified the AVX-512 set, `lut` past `max_sym` is `0xFF`, and
+            // `dst.len() >= src.len()`.
+            return unsafe {
+                x86_512::map_bytes_lut_bounded_avx512::<true>(src, lut, max_sym, dst)
+            };
+        }
+        if src.len() >= 32 && feats.avx2 {
+            debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
+            // SAFETY: Runtime CPUID verified `avx2`, `lut` past `max_sym` is `0xFF`, and
+            // `dst.len() >= src.len()`.
+            return unsafe { x86::map_bytes_lut_bounded_avx2::<true>(src, lut, max_sym, dst) };
+        }
+    }
+    let _ = max_sym;
+    map_bytes_lut(src, lut, dst)
+}
+
+/// Returns `true` iff every byte in `bytes` equals `expected`.
+#[inline]
+pub(crate) fn all_bytes_eq(bytes: &[u8], expected: u8) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && bytes.len() >= 16 {
+            // SAFETY: `cfg` guarantees NEON.
+            return unsafe { neon::all_bytes_eq_neon(bytes, expected) };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if bytes.len() >= 64 && feats.avx512 {
+            // SAFETY: Runtime CPUID verified `avx512f+bw+bmi2`.
+            return unsafe { x86_512::all_bytes_eq_avx512(bytes, expected) };
+        }
+        if bytes.len() >= 32 && feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`.
+            return unsafe { x86::all_bytes_eq_avx2(bytes, expected) };
+        }
+    }
+    let rep = u64::from(expected) * 0x0101_0101_0101_0101;
+    let (words, tail) = bytes.as_chunks::<8>();
+    for chunk in words {
+        if u64::from_le_bytes(*chunk) != rep {
+            return false;
+        }
+    }
+    tail.iter().all(|&b| b == expected)
+}
+
+/// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]` (clearing
+/// trailing bits past `src.len()`) and returns `k_right` (number of matching bytes).
+#[inline]
+pub(crate) fn pack_eq_bytes(src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> usize {
+    let len = src.len();
+    let nbytes = len.div_ceil(8);
+    assert!(bm_out.len() >= nbytes);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && len >= 8 {
+            // SAFETY: `cfg` guarantees NEON and `bm_out` holds `nbytes` writable bytes.
+            return unsafe { neon::pack_eq_bytes_neon(src, target_sym, &mut bm_out[..nbytes]) };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set and `bm_out` holds `nbytes` bytes.
+            return unsafe {
+                x86_512::pack_eq_bytes_avx512(src, target_sym, &mut bm_out[..nbytes])
+            };
+        }
+        if len >= 32 && feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2` and `bm_out` holds `nbytes` bytes.
+            return unsafe { x86::pack_eq_bytes_avx2(src, target_sym, &mut bm_out[..nbytes]) };
+        }
+    }
+    bm_out[..nbytes].fill(0);
+    let mut rc = 0usize;
+    for (idx, &b) in src.iter().enumerate() {
+        if b == target_sym {
+            bm_out[idx >> 3] |= 1u8 << (idx & 7);
+            rc += 1;
+        }
+    }
+    rc
 }
 
 /// Portable scalar implementation of [`map_bytes_lut`].
+#[cfg(test)]
 #[inline]
-fn map_bytes_lut_scalar(input: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
-    let out = &mut out[..input.len()];
+fn map_bytes_lut_scalar(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+    assert!(dst.len() >= src.len(), "LUT output buffer too short");
+    unsafe { map_bytes_lut_scalar_raw::<true>(src, lut, dst.as_mut_ptr()) }
+}
+
+#[inline]
+unsafe fn map_bytes_lut_scalar_raw<const CHECK_FF: bool>(
+    src: &[u8],
+    lut: &[u8; 256],
+    dst_ptr: *mut u8,
+) -> bool {
     let mut hit = 0u8;
-    for (d, &s) in out.iter_mut().zip(input) {
+    for (i, &s) in src.iter().enumerate() {
         let v = lut[usize::from(s)];
-        hit |= u8::from(v == 0xFF);
-        *d = v;
+        if CHECK_FF {
+            hit |= u8::from(v == 0xFF);
+        }
+        unsafe { *dst_ptr.add(i) = v };
     }
-    hit != 0
+    CHECK_FF && hit != 0
+}
+
+#[inline]
+fn map_bytes_lut_inner<const CHECK_FF: bool>(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+    assert!(dst.len() >= src.len(), "LUT output buffer too short");
+    unsafe { map_bytes_lut_raw::<CHECK_FF>(src, lut, dst.as_mut_ptr()) }
+}
+
+#[inline]
+unsafe fn map_bytes_lut_raw<const CHECK_FF: bool>(
+    src: &[u8],
+    lut: &[u8; 256],
+    dst_ptr: *mut u8,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && src.len() >= 16 {
+            // SAFETY: `cfg` guarantees NEON and caller guarantees `dst_ptr` holds `src.len()` bytes.
+            return unsafe { neon::map_bytes_lut_neon::<CHECK_FF>(src, lut, dst_ptr) };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set.
+            let dst = unsafe { core::slice::from_raw_parts_mut(dst_ptr, src.len()) };
+            return unsafe { x86_512::map_bytes_lut_avx512::<CHECK_FF>(src, lut, dst) };
+        }
+        if feats.avx2 && src.len() >= 64 {
+            // SAFETY: Runtime CPUID verified `avx2` and `dst_ptr` holds `src.len()` bytes.
+            let dst = unsafe { core::slice::from_raw_parts_mut(dst_ptr, src.len()) };
+            return unsafe { x86::map_bytes_lut_avx2::<CHECK_FF>(src, lut, dst) };
+        }
+    }
+    unsafe { map_bytes_lut_scalar_raw::<CHECK_FF>(src, lut, dst_ptr) }
 }
 
 /// Fused symbol-to-code LUT + flat bit-packer for root `Flat(d)` (`d in 2..=7`, `base_rank == 0`).

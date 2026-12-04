@@ -32,6 +32,7 @@ use crate::codec::MAX_STACK_DEPTH;
 use crate::codec::RankPredicate;
 use crate::codec::decode_symbol_at_block;
 use crate::codec::encode_block_ranks;
+use crate::codec::encode_two_leaf_block_trusted;
 use crate::codec::estimate_subtree_bits;
 use crate::error::Result;
 use crate::error::pivco_ensure;
@@ -43,9 +44,13 @@ use crate::inspect::Trace;
 use crate::joint::JointEffort;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
-use crate::simd::map_bytes_lut;
+use crate::simd::all_bytes_eq;
+use crate::simd::map_bytes_lut_bounded;
+use crate::simd::map_bytes_lut_checked;
+use crate::simd::map_bytes_lut_unchecked;
 use crate::simd::pack_bytes01_words;
 use crate::simd::try_encode_flat_root;
+use crate::tree::ChildSpec;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
@@ -328,7 +333,7 @@ impl ByteEncoder {
             }
             true
         } else {
-            self.encode_block(tree, chunk, pha_enabled, out)?;
+            self.encode_block_inner(tree, chunk, pha_enabled, true, out)?;
             let enc_padded = out.len() - block_start;
             if enc_padded >= raw_padded {
                 out.truncate(block_start);
@@ -474,14 +479,25 @@ impl ByteEncoder {
         pha_enabled: bool,
         out: &mut Vec<u8>,
     ) -> Result<()> {
+        self.encode_block_inner(tree, symbols, pha_enabled, false, out)
+    }
+
+    fn encode_block_inner(
+        &mut self,
+        tree: &PivcoTree,
+        symbols: &[u8],
+        pha_enabled: bool,
+        trusted_symbols: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
         let n = symbols.len();
         pivco_ensure!(
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&n),
             "Pivco byte block length {n} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
 
-        // Fast-path root `Flat(8)` (`256` symbols, `1` byte per code, 4-byte zero-padded) and
-        // `SingleLeaf` (`0` payload bytes):
+        // Fast-path root `Flat(8)` (`256` symbols, `1` byte per code, 4-byte zero-padded),
+        // `SingleLeaf` (`0` payload bytes), and trusted 2-leaf internal roots:
         // - Identity order (`sym_to_rank[i] == i`): payload is `symbols` verbatim + 0..3 zero pad bytes.
         // - Permuted order (`base_rank == 0`): map `symbols` straight into `out` + 0..3 zero pad bytes.
         if tree.is_identity_flat8 {
@@ -498,7 +514,7 @@ impl ByteEncoder {
                 let start = out.len();
                 let pad = (4 - (n & 3)) & 3;
                 out.resize(start + n + pad, 0);
-                let _ = map_bytes_lut(symbols, &tree.sym_to_rank, &mut out[start..start + n]);
+                map_bytes_lut_unchecked(symbols, &tree.sym_to_rank, &mut out[start..start + n]);
                 return Ok(());
             }
             PivcoNode::Flat {
@@ -525,18 +541,54 @@ impl ByteEncoder {
                 }
             }
             PivcoNode::SingleLeaf { sym } => {
-                if let Some(bad) = symbols.iter().copied().find(|&b| b != sym) {
+                if !trusted_symbols && !all_bytes_eq(symbols, sym) {
+                    let bad = symbols
+                        .iter()
+                        .copied()
+                        .find(|&b| b != sym)
+                        .unwrap_or_default();
                     return Err(pivco_err!("Byte {bad:#04x} is not present in PivcoTree"));
                 }
                 return Ok(());
+            }
+            PivcoNode::Internal {
+                left_child: ChildSpec::Leaf(_),
+                right_child: ChildSpec::Leaf(right_sym),
+                ..
+            } if trusted_symbols => {
+                let needed_bm = n.div_ceil(8);
+                if self.bm_scratch.len() < needed_bm {
+                    self.bm_scratch.resize(needed_bm, 0);
+                }
+                return encode_two_leaf_block_trusted(
+                    symbols,
+                    right_sym,
+                    pha_enabled,
+                    &mut self.bm_scratch,
+                    &mut self.rans_words,
+                    &mut self.hdr_buf,
+                    &mut self.body_buf,
+                    out,
+                );
             }
             PivcoNode::Flat { .. } | PivcoNode::Internal { .. } => {}
         }
 
         self.ensure_capacity(n, usize::from(tree.max_internal_depth));
 
-        let missing = map_bytes_lut(symbols, &tree.sym_to_rank, &mut self.ranks_root[..n]);
-        if missing && !tree.has_all_256 {
+        if trusted_symbols || tree.has_all_256 {
+            map_bytes_lut_bounded(
+                symbols,
+                &tree.sym_to_rank,
+                tree.max_sym,
+                &mut self.ranks_root[..n],
+            );
+        } else if map_bytes_lut_checked(
+            symbols,
+            &tree.sym_to_rank,
+            tree.max_sym,
+            &mut self.ranks_root[..n],
+        ) {
             let sym = symbols
                 .iter()
                 .copied()

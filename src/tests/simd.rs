@@ -749,13 +749,17 @@ fn test_simd_accumulate_histogram() -> Result<()> {
 
             let mut actual = [7u64; 256];
             let used_simd = accumulate_histogram_simd(&data, &mut actual);
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-            assert!(used_simd, "expected NEON histogram for len={len}");
             if used_simd {
                 assert_eq!(actual, expected, "histogram mismatch for len={len}");
             } else {
                 assert_eq!(actual, [7u64; 256]);
             }
+            let mut full_actual = [7u64; 256];
+            crate::accumulate_histogram(&data, &mut full_actual);
+            assert_eq!(
+                full_actual, expected,
+                "accumulate_histogram mismatch for len={len}"
+            );
         }
 
         // Large input (>= 16 KiB) with near-u64::MAX initial counts must saturate, never wrap/panic.
@@ -910,6 +914,118 @@ fn test_simd_count_pop01238_bytes_matches_scalar() -> Result<()> {
                 assert_eq!(actual, expected, "len={len} flip={flip:#x}");
             }
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
+    use crate::simd::all_bytes_eq;
+    use crate::simd::map_bytes_lut_bounded;
+    use crate::simd::map_bytes_lut_checked;
+    use crate::simd::map_bytes_lut_unchecked;
+    use crate::simd::pack_eq_bytes;
+
+    with_each_simd_level(|| {
+        // 1. `map_bytes_lut_checked`, `map_bytes_lut_bounded`, and `map_bytes_lut_unchecked`
+        //    across `< 16`, `< 32`, `< 64`, `< 128`, `< 192`, and `>= 192` max_sym tiers.
+        for max_sym in [0u8, 15, 31, 63, 64, 127, 128, 191, 192, 254] {
+            let mut lut = [0xFFu8; 256];
+            let mut rank = 0u8;
+            for s in 0..=max_sym {
+                if s != 17 && s != 93 {
+                    lut[usize::from(s)] = rank;
+                    rank = rank.wrapping_add(1).min(254);
+                }
+            }
+            for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65, 145] {
+                let mut src: Vec<u8> = (0..len)
+                    .map(|i| {
+                        let mut v = ((i * 37 + 5) % (usize::from(max_sym) + 1)) as u8;
+                        if v == 17 || v == 93 {
+                            v = 0;
+                        }
+                        v
+                    })
+                    .collect();
+                let mut exp = vec![0u8; len];
+                assert!(!map_bytes_lut_scalar(&src, &lut, &mut exp));
+
+                let mut act_checked = vec![0u8; len];
+                assert!(!map_bytes_lut_checked(
+                    &src,
+                    &lut,
+                    max_sym,
+                    &mut act_checked
+                ));
+                assert_eq!(act_checked, exp);
+
+                let mut act_bounded = vec![0u8; len];
+                map_bytes_lut_bounded(&src, &lut, max_sym, &mut act_bounded);
+                assert_eq!(act_bounded, exp);
+
+                let mut act_unchecked = vec![0u8; len];
+                map_bytes_lut_unchecked(&src, &lut, &mut act_unchecked);
+                assert_eq!(act_unchecked, exp);
+
+                for bad_pos in 0..len.min(66) {
+                    let saved = src[bad_pos];
+                    for &bad_byte in &[17u8, 93u8, max_sym.saturating_add(1).max(17)] {
+                        if lut[usize::from(bad_byte)] != 0xFF {
+                            continue;
+                        }
+                        src[bad_pos] = bad_byte;
+                        assert!(
+                            map_bytes_lut_checked(&src, &lut, max_sym, &mut act_checked),
+                            "missed bad byte {bad_byte} at pos={bad_pos}, len={len}, max_sym={max_sym}"
+                        );
+                    }
+                    src[bad_pos] = saved;
+                }
+            }
+        }
+
+        // 2. `all_bytes_eq` across aligned and tail lengths.
+        for len in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 139] {
+            let mut buf = vec![0x5Au8; len];
+            assert!(all_bytes_eq(&buf, 0x5A));
+            if len > 0 {
+                assert!(!all_bytes_eq(&buf, 0x5B));
+            }
+            for pos in 0..len {
+                buf[pos] = 0x5B;
+                assert!(
+                    !all_bytes_eq(&buf, 0x5A),
+                    "missed diff at pos={pos}, len={len}"
+                );
+                buf[pos] = 0x5A;
+            }
+        }
+
+        // 3. `pack_eq_bytes` across scalar, 8B, 16B, 32B, 64B, and 128B+ paths.
+        let mut rng = StdRng::seed_from_u64(0x2EAF_51ED);
+        for len in [
+            0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 300,
+        ] {
+            let src: Vec<u8> = (0..len)
+                .map(|_| if rng.random_bool(0.35) { 0x42 } else { 0x19 })
+                .collect();
+            let nbytes = len.div_ceil(8);
+            let mut exp_bm = vec![0u8; nbytes];
+            let mut exp_cnt = 0usize;
+            for (i, &b) in src.iter().enumerate() {
+                if b == 0x42 {
+                    exp_bm[i >> 3] |= 1u8 << (i & 7);
+                    exp_cnt += 1;
+                }
+            }
+            // Pre-fill with `0xFF` to verify trailing bits past `len` are cleared.
+            let mut act_bm = vec![0xFFu8; nbytes];
+            let act_cnt = pack_eq_bytes(&src, 0x42, &mut act_bm);
+            assert_eq!(act_cnt, exp_cnt, "count mismatch at len={len}");
+            assert_eq!(act_bm, exp_bm, "bitmap mismatch at len={len}");
+        }
+
         Ok(())
     })
 }

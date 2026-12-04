@@ -40,14 +40,16 @@ pub fn histogram(bytes: &[u8]) -> [u64; MAX_SYMBOLS] {
     counts
 }
 
+/// Padded stripe stride (`256 + 16 = 272` `u32`s = `1,088` bytes) so multi-stripe histograms
+/// never suffer 1 KiB L1D bank conflicts or 4 KiB load-store-queue false-aliasing stalls.
+const HIST_STRIDE: usize = MAX_SYMBOLS + 16;
+
 /// Adds byte frequency counts of `bytes` into `counts` (matching `pivco_histogram`).
 ///
-/// Uses 8 cache-line-skewed `u32` stripes (`272` `u32`s = `1,088` bytes per stripe, `8.5 KiB` in
-/// L1D) fed by two independent `u64` cursors so skewed inputs (`proba80`) never hit `4,096`-byte
-/// `addr[11:0]` store-to-load forwarding aliasing or L1D cache-set thrashing.
+/// Uses padded `u32` L1 stripes (`4 × 272` `u32` up to `8 KiB` inputs and `8 × 272` `u32` above
+/// that) to avoid halfword store-to-load forwarding stalls and 1 KiB / 4 KiB cache-bank / LSQ
+/// aliasing, plus a short-circuiting 64-byte repeated-word run coalescer for zero/constant runs.
 pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
-    const HIST_STRIDE: usize = MAX_SYMBOLS + 16;
-
     if crate::simd::accumulate_histogram_simd(bytes, counts) {
         return;
     }
@@ -58,58 +60,149 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
         return;
     }
 
-    // Chunk by `2^30` bytes so no `u32` bin can ever overflow before folding into `u64`.
-    for sub in bytes.chunks(1usize << 30) {
-        let mut s = [[0u32; HIST_STRIDE]; 8];
-        let (words, tail) = sub.as_chunks::<8>();
-        let half = words.len() / 2;
-        let (lo_words, hi_words) = words.split_at(half);
-
-        for (&c_lo, &c_hi) in lo_words.iter().zip(hi_words) {
-            let w0 = u64::from_le_bytes(c_lo);
-            let w1 = u64::from_le_bytes(c_hi);
-            s[0][(w0 & 0xFF) as usize] += 1;
-            s[1][((w0 >> 8) & 0xFF) as usize] += 1;
-            s[2][((w0 >> 16) & 0xFF) as usize] += 1;
-            s[3][((w0 >> 24) & 0xFF) as usize] += 1;
-            s[4][(w1 & 0xFF) as usize] += 1;
-            s[5][((w1 >> 8) & 0xFF) as usize] += 1;
-            s[6][((w1 >> 16) & 0xFF) as usize] += 1;
-            s[7][((w1 >> 24) & 0xFF) as usize] += 1;
-            s[0][((w0 >> 32) & 0xFF) as usize] += 1;
-            s[1][((w0 >> 40) & 0xFF) as usize] += 1;
-            s[2][((w0 >> 48) & 0xFF) as usize] += 1;
-            s[3][(w0 >> 56) as usize] += 1;
-            s[4][((w1 >> 32) & 0xFF) as usize] += 1;
-            s[5][((w1 >> 40) & 0xFF) as usize] += 1;
-            s[6][((w1 >> 48) & 0xFF) as usize] += 1;
-            s[7][(w1 >> 56) as usize] += 1;
-        }
-        if let Some(&odd_word) = hi_words.get(half) {
-            let w = u64::from_le_bytes(odd_word);
-            s[0][(w & 0xFF) as usize] += 1;
-            s[1][((w >> 8) & 0xFF) as usize] += 1;
-            s[2][((w >> 16) & 0xFF) as usize] += 1;
-            s[3][((w >> 24) & 0xFF) as usize] += 1;
-            s[4][((w >> 32) & 0xFF) as usize] += 1;
-            s[5][((w >> 40) & 0xFF) as usize] += 1;
-            s[6][((w >> 48) & 0xFF) as usize] += 1;
-            s[7][(w >> 56) as usize] += 1;
-        }
-        for &b in tail {
-            s[0][usize::from(b)] += 1;
-        }
+    if bytes.len() <= 8_192 {
+        let mut h = [[0u32; HIST_STRIDE]; 4];
+        accumulate_4stripe_u32(bytes, &mut h);
         for i in 0..MAX_SYMBOLS {
-            let sum = u64::from(s[0][i])
-                + u64::from(s[1][i])
-                + u64::from(s[2][i])
-                + u64::from(s[3][i])
-                + u64::from(s[4][i])
-                + u64::from(s[5][i])
-                + u64::from(s[6][i])
-                + u64::from(s[7][i]);
+            let sum =
+                u64::from(h[0][i]) + u64::from(h[1][i]) + u64::from(h[2][i]) + u64::from(h[3][i]);
             counts[i] = counts[i].saturating_add(sum);
         }
+        return;
+    }
+
+    // Chunk by `2^30` bytes so no `u32` bin can ever overflow before folding into `u64`.
+    for sub in bytes.chunks(1usize << 30) {
+        let mut h = [[0u32; HIST_STRIDE]; 8];
+
+        macro_rules! count_u64_8 {
+            ($w:expr, $inc:expr) => {{
+                let w: u64 = $w;
+                let inc: u32 = $inc;
+                // SAFETY: Every `(w >> shift) & 0xFF` is `< 256 < HIST_STRIDE`.
+                unsafe {
+                    *h[0].get_unchecked_mut((w & 0xFF) as usize) += inc;
+                    *h[1].get_unchecked_mut(((w >> 8) & 0xFF) as usize) += inc;
+                    *h[2].get_unchecked_mut(((w >> 16) & 0xFF) as usize) += inc;
+                    *h[3].get_unchecked_mut(((w >> 24) & 0xFF) as usize) += inc;
+                    *h[4].get_unchecked_mut(((w >> 32) & 0xFF) as usize) += inc;
+                    *h[5].get_unchecked_mut(((w >> 40) & 0xFF) as usize) += inc;
+                    *h[6].get_unchecked_mut(((w >> 48) & 0xFF) as usize) += inc;
+                    *h[7].get_unchecked_mut((w >> 56) as usize) += inc;
+                }
+            }};
+        }
+
+        let (blocks64, rem64) = sub.as_chunks::<64>();
+        let mut blk_idx = 0usize;
+        while blk_idx < blocks64.len() {
+            let qw = blocks64[blk_idx].as_chunks::<8>().0;
+            let w0 = u64::from_le_bytes(qw[0]);
+            let w1 = u64::from_le_bytes(qw[1]);
+            let w2 = u64::from_le_bytes(qw[2]);
+            let w3 = u64::from_le_bytes(qw[3]);
+            if ((w0 ^ w1) | (w2 ^ w3) | (w0 ^ w2)) == 0 {
+                let w4 = u64::from_le_bytes(qw[4]);
+                let w5 = u64::from_le_bytes(qw[5]);
+                let w6 = u64::from_le_bytes(qw[6]);
+                let w7 = u64::from_le_bytes(qw[7]);
+                if ((w0 ^ w4) | (w0 ^ w5) | (w0 ^ w6) | (w0 ^ w7)) == 0 {
+                    let mut run = 8u32;
+                    blk_idx += 1;
+                    while blk_idx < blocks64.len() {
+                        let nq = blocks64[blk_idx].as_chunks::<8>().0;
+                        let diff = (w0 ^ u64::from_le_bytes(nq[0]))
+                            | (w0 ^ u64::from_le_bytes(nq[1]))
+                            | (w0 ^ u64::from_le_bytes(nq[2]))
+                            | (w0 ^ u64::from_le_bytes(nq[3]))
+                            | (w0 ^ u64::from_le_bytes(nq[4]))
+                            | (w0 ^ u64::from_le_bytes(nq[5]))
+                            | (w0 ^ u64::from_le_bytes(nq[6]))
+                            | (w0 ^ u64::from_le_bytes(nq[7]));
+                        if diff != 0 {
+                            break;
+                        }
+                        run += 8;
+                        blk_idx += 1;
+                    }
+                    count_u64_8!(w0, run);
+                    continue;
+                }
+                count_u64_8!(w0, 4);
+                count_u64_8!(w4, 1);
+                count_u64_8!(w5, 1);
+                count_u64_8!(w6, 1);
+                count_u64_8!(w7, 1);
+                blk_idx += 1;
+                continue;
+            }
+            let w4 = u64::from_le_bytes(qw[4]);
+            let w5 = u64::from_le_bytes(qw[5]);
+            let w6 = u64::from_le_bytes(qw[6]);
+            let w7 = u64::from_le_bytes(qw[7]);
+            count_u64_8!(w0, 1);
+            count_u64_8!(w1, 1);
+            count_u64_8!(w2, 1);
+            count_u64_8!(w3, 1);
+            count_u64_8!(w4, 1);
+            count_u64_8!(w5, 1);
+            count_u64_8!(w6, 1);
+            count_u64_8!(w7, 1);
+            blk_idx += 1;
+        }
+        let (words, tail) = rem64.as_chunks::<8>();
+        for chunk in words {
+            count_u64_8!(u64::from_le_bytes(*chunk), 1);
+        }
+        for &b in tail {
+            h[0][usize::from(b)] += 1;
+        }
+        for i in 0..MAX_SYMBOLS {
+            let sum = u64::from(h[0][i])
+                + u64::from(h[1][i])
+                + u64::from(h[2][i])
+                + u64::from(h[3][i])
+                + u64::from(h[4][i])
+                + u64::from(h[5][i])
+                + u64::from(h[6][i])
+                + u64::from(h[7][i]);
+            counts[i] = counts[i].saturating_add(sum);
+        }
+    }
+}
+
+#[inline]
+fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) {
+    let (blocks16, rem16) = bytes.as_chunks::<16>();
+    for blk in blocks16 {
+        let qw = blk.as_chunks::<8>().0;
+        let w0 = u64::from_le_bytes(qw[0]);
+        let w1 = u64::from_le_bytes(qw[1]);
+        // SAFETY: Every `(w >> shift) & 0xFF` is `< 256 < HIST_STRIDE`.
+        unsafe {
+            *h[0].get_unchecked_mut((w0 & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w0 >> 8) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w0 >> 16) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut(((w0 >> 24) & 0xFF) as usize) += 1;
+
+            *h[0].get_unchecked_mut((w1 & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w1 >> 8) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w1 >> 16) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut(((w1 >> 24) & 0xFF) as usize) += 1;
+
+            *h[0].get_unchecked_mut(((w0 >> 32) & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w0 >> 40) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w0 >> 48) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut((w0 >> 56) as usize) += 1;
+
+            *h[0].get_unchecked_mut(((w1 >> 32) & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w1 >> 40) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w1 >> 48) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut((w1 >> 56) as usize) += 1;
+        }
+    }
+    for &b in rem16 {
+        h[0][usize::from(b)] += 1;
     }
 }
 
@@ -259,6 +352,9 @@ pub struct PivcoTree {
     /// Maximum number of nested `Internal` nodes on any root-to-leaf path (`0` when root is
     /// `SingleLeaf` or `Flat`), bounding per-level bitmap scratch in `DecodeWorkspace`.
     pub(crate) max_internal_depth: u8,
+    /// Largest symbol byte present as a leaf in this tree (`0` for an empty/single-zero tree),
+    /// allowing bounded SIMD LUT gathers (`< 64`, `< 128`, `< 192`).
+    pub(crate) max_sym: u8,
 }
 
 /// Most raw nodes an uncompiled binary tree over at most [`MAX_SYMBOLS`] leaves can hold
@@ -692,6 +788,7 @@ impl PivcoTree {
             sym_to_rank,
             rank_to_sym,
             max_internal_depth: 0,
+            max_sym: sym,
         }
     }
 
@@ -721,6 +818,7 @@ impl PivcoTree {
                 }
             );
         let max_internal_depth = compute_max_internal_depth(&nodes);
+        let max_sym = rank_to_sym.iter().copied().max().unwrap_or(0);
         Self {
             is_order_preserving,
             has_all_256,
@@ -729,6 +827,7 @@ impl PivcoTree {
             sym_to_rank,
             rank_to_sym,
             max_internal_depth,
+            max_sym,
         }
     }
 
@@ -841,6 +940,7 @@ impl PivcoTree {
                 }
             );
         self.max_internal_depth = compute_max_internal_depth(&self.nodes);
+        self.max_sym = self.rank_to_sym.iter().copied().max().unwrap_or(0);
         Ok(())
     }
 }
