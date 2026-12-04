@@ -74,9 +74,9 @@ fn read_dir(sub: &str) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// The byte inputs CodSpeed runs, chosen to span the compression ratios of the whole set rather
-/// than its file types: the text inputs all compress 1.4-1.8x, so one stands for them. Each runs
-/// encode and decode for `pivco` and C in every mode, on every leg. Local runs use every input.
+/// The byte inputs every run uses unless `PIVCO_BENCH_INPUTS=all`, CodSpeed included. They are
+/// chosen to span the compression ratios of the whole set rather than its file types: the text
+/// inputs all compress 1.4-1.8x, so one stands for them.
 ///
 /// | Input | Shape | `PH` ratio |
 /// |---|---|---:|
@@ -85,7 +85,7 @@ fn read_dir(sub: &str) -> Vec<(String, Vec<u8>)> {
 /// | `hits.IsRefresh.u8` | Binary flag, two symbols | 8 |
 /// | `hits.AdvEngineID.u8` | Very skewed enum, where `PHA` gains most over `PH` | 7.7 |
 /// | `hits.CounterID.u8` | Near-constant sorted column, mostly flat runs | 62 |
-pub const CODSPEED_BYTE_INPUTS: &[&str] = &[
+pub const DEFAULT_BYTE_INPUTS: &[&str] = &[
     "hits.AdvEngineID.u8",
     "hits.CounterID.u8",
     "hits.IsRefresh.u8",
@@ -94,15 +94,21 @@ pub const CODSPEED_BYTE_INPUTS: &[&str] = &[
 ];
 
 /// Byte streams: the C repository's datasets (`ref.*`), Silesia (`silesia.*`), ClickBench
-/// strings, and ClickBench integer columns that fit a byte (`hits.*`, `hits.*.u8`). Under
-/// CodSpeed, only [`CODSPEED_BYTE_INPUTS`].
+/// strings, and ClickBench integer columns that fit a byte (`hits.*`, `hits.*.u8`). Only
+/// [`DEFAULT_BYTE_INPUTS`] unless `PIVCO_BENCH_INPUTS=all`.
 pub fn byte_inputs() -> &'static [Input<u8>] {
     static INPUTS: OnceLock<Vec<Input<u8>>> = OnceLock::new();
     INPUTS.get_or_init(|| {
         let max = cap("PIVCO_BENCH_MAX_BYTES", DEFAULT_MAX_BYTES);
+        let all = match env::var("PIVCO_BENCH_INPUTS") {
+            Ok(v) if v == "all" => true,
+            Ok(v) if v == "default" => false,
+            Ok(v) => panic!("PIVCO_BENCH_INPUTS={v} is not `all` or `default`"),
+            Err(_) => false,
+        };
         read_dir("bytes")
             .into_iter()
-            .filter(|(name, _)| !cfg!(codspeed) || CODSPEED_BYTE_INPUTS.contains(&name.as_str()))
+            .filter(|(name, _)| all || DEFAULT_BYTE_INPUTS.contains(&name.as_str()))
             .map(|(name, mut data)| {
                 data.truncate(max);
                 Input { name, data }

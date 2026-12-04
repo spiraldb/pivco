@@ -60,9 +60,13 @@ it. Each input covers a distribution shape the others do not; `scripts/fetch_ben
 why each one is there and which near-duplicates were left out. Add an input only when it brings a
 new shape.
 
-CodSpeed runs only the five inputs in `CODSPEED_BYTE_INPUTS` (`pivco-bench/src/lib.rs`), chosen
-to span the set's compression ratios from 1.2x to 62x, so each leg reports 20 benchmarks per mode
-rather than four per input. Add an input to that
+Every run, CodSpeed included, uses only the five inputs in `DEFAULT_BYTE_INPUTS`
+(`pivco-bench/src/lib.rs`), chosen to span the set's compression ratios from 1.2x to 62x: 20
+benchmarks per mode. Set `PIVCO_BENCH_INPUTS=all` to run every fetched input:
+
+```bash
+PIVCO_BENCH_INPUTS=all cargo bench -p pivco-bench
+``` Add an input to that
 list only when a shape it covers regresses without CodSpeed noticing.
 
 Inputs are cut to 512 KiB so that one iteration of the slowest case stays under 1 ms. Set
