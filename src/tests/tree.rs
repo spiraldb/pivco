@@ -808,6 +808,7 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
 
 /// The AVX-512 slot-DP kernels must give the scalar loops' rows bit for bit, including on
 /// non-finite costs, so that `JointEffort` lengths never depend on the CPU.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 #[test]
 fn test_dp_kernels_match_scalar_bits() {
     use core::mem::MaybeUninit;
