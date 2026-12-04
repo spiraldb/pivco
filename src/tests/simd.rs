@@ -23,6 +23,7 @@ use crate::simd::pack_64_bytes01;
 use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_for_children;
 use crate::simd::popcount_bits;
+use crate::simd::read_flat_code;
 use crate::simd::test_only::map_bytes_lut_scalar;
 use crate::simd::test_only::merge_cst_cst_scalar;
 use crate::simd::test_only::merge_cst_vec_scalar;
@@ -274,13 +275,15 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
             }
         }
 
-        // Depths `2..=8`: sweep every length `0..=550` comparing `pack_flat_codes` against
-        // `pack_flat_codes_scalar` and `unpack_flat_codes` against `unpack_flat_wide_scalar`
-        // (and `unpack_flat_codes_scalar` for `d <= 6`).
+        // Depths `2..=8`: sweep every length `0..=550` plus multi-512/128/tail boundary lengths,
+        // comparing `pack_flat_codes` against `pack_flat_codes_scalar`, verifying `read_flat_code`,
+        // and comparing `unpack_flat_codes` against `unpack_flat_wide_scalar` (and
+        // `unpack_flat_codes_scalar` for `d <= 6`).
         let mut identity = [0u8; 256];
         for (i, slot) in identity.iter_mut().enumerate() {
             *slot = i as u8;
         }
+        let extra_lengths = [640usize, 647, 1_024, 1_159];
         for depth in 2u8..=8 {
             let cardinality = 1usize << depth;
             let mut c2s = [0u8; 256];
@@ -292,7 +295,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                 if depth < 8 && usize::from(base) + cardinality > 256 {
                     continue;
                 }
-                for n in 0..=550usize {
+                for n in (0..=550usize).chain(extra_lengths) {
                     let ranks: Vec<u8> = (0..n)
                         .map(|_| base.wrapping_add(rng.random_range(0..cardinality) as u8))
                         .collect();
@@ -306,6 +309,13 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                     );
 
                     let packed = &packed_simd[3..];
+                    for (idx, &r) in ranks.iter().enumerate() {
+                        assert_eq!(
+                            read_flat_code(packed, n, depth, idx),
+                            usize::from(r.wrapping_sub(base)),
+                            "read_flat_code depth={depth}, base={base}, n={n}, idx={idx}"
+                        );
+                    }
                     for table in [&c2s, &identity] {
                         let mut expected = vec![0u8; n];
                         let mut actual = vec![0u8; n];

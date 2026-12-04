@@ -126,10 +126,10 @@ See [Tree](EXAMPLES.md#tree) in the examples.
 A block of `n > 0` values dispatches on the root of the tree:
 
 - **Leaf root (`0x00`)**: the block payload is **empty** (`0` bytes).
-- **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: one `d`-bit code per value, packed LSB-first
-  into `ceil(n * d / 8)` bytes (unused high bits of the last byte `0`), followed by `0`–`3` zero pad
-  bytes to a multiple of `4` bytes (`0` header overhead; at `d = 8` with symbols in byte order
-  `0..=255`, the payload is the block itself padded to `4` bytes).
+- **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: `n` `d`-bit codes packed into
+  `ceil(n * d / 8)` bytes using the [hybrid vertical flat layout](#flat-subtrees), followed by
+  `0`–`3` zero pad bytes to a multiple of `4` bytes (`0` header overhead; at `d = 8` with symbols in
+  byte order `0..=255`, the payload is the block itself padded to `4` bytes).
 - **Internal-node root (`0x01`)**: splits the active pre-order walk into **node headers**
   (`node_headers`) followed by 4-byte-aligned **body data** (`body`):
 
@@ -147,8 +147,8 @@ nothing to `node_headers` and nothing to `body`:
 
 - **Leaf (`0x00`)**: writes nothing to `node_headers` and nothing to `body`.
 - **Flat subtree of depth `d` (`0x02`–`0x08`) with `n > 0` values**: writes nothing to
-  `node_headers`, and writes `ceil(n * d / 8)` LSB-first packed code bytes to `body` (unused high
-  bits of the last byte `0`).
+  `node_headers`, and writes `ceil(n * d / 8)` packed code bytes to `body` using the
+  [hybrid vertical flat layout](#flat-subtrees).
 - **Internal node (`0x01`) with `n > 0` values**: represents an `n`-bit [bitmap](#bitmaps) where `0`
   routes a value to the left child and `1` routes it to the right child, preserving relative order
   (`n_right` ones go right; `n_left = n - n_right` zeros go left). Let `both_leaves` be true if and
@@ -184,6 +184,24 @@ Framing and validation:
 
 See [Block payload](EXAMPLES.md#block-payload) in the examples, including skipping a left subtree
 and a flat subtree.
+
+### Flat subtrees
+
+A flat region of `n` `d`-bit codes occupies `ceil(n * d / 8)` bytes regardless of layout:
+
+- **`d = 8` or `n < 128`**: all `n` codes are packed contiguously LSB-first (natural row-major
+  order), with unused high bits of the final byte `0`.
+- **`d in 2..=7` and `n >= 128` (hybrid vertical layout)**:
+  1. `n512 = (n >= 512) ? (n & !511) : 0` leading codes are stored in `512`-value (`64`-lane)
+     byte-column-major vertical blocks of `64 * d` bytes each. Within a block of `8 * L` codes
+     (`L = 64`), code `v` (`0..8*L`) belongs to lane `l = v % L` at step `s = v / L` (`0..8`), placed
+     at bit `s * d` of lane `l`'s `d`-byte little-endian substream, with byte `j` (`0..d`) of lane
+     `l` stored at `block_base + L * j + l`.
+  2. From the remainder `r = n - n512`, `n128 = (r >= 128) ? (r & !127) : 0` codes (`0`, `128`,
+     `256` or `384`) are stored in `128`-value (`16`-lane, `L = 16`) vertical blocks of `16 * d`
+     bytes each using the same column-major rule.
+  3. The trailing `n - n512 - n128` (`< 128`) codes are packed LSB-first in natural order into the
+     remaining `ceil((n - n512 - n128) * d / 8)` bytes, with unused high bits of the final byte `0`.
 
 ## Bitmaps
 

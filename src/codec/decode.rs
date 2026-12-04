@@ -18,6 +18,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::simd::popcount_bits;
+use crate::simd::read_flat_code;
 use crate::tree::ChildSpec;
 use crate::tree::NodeWeights;
 use crate::tree::PivcoNode;
@@ -174,16 +175,8 @@ pub(super) fn skip_subtree(
 }
 
 #[inline]
-fn decode_flat_at(packed: &[u8], depth_usize: usize, pos: usize, c2s: &[u8; 256]) -> u8 {
-    let bit_pos = pos * depth_usize;
-    let byte_idx = bit_pos >> 3;
-    let bit_off = bit_pos & 7;
-    let mut val = u32::from(packed[byte_idx]);
-    if bit_off + depth_usize > 8 && byte_idx + 1 < packed.len() {
-        val |= u32::from(packed[byte_idx + 1]) << 8;
-    }
-    let code = ((val >> bit_off) & ((1u32 << depth_usize) - 1)) as usize;
-    c2s[code]
+fn decode_flat_at(packed: &[u8], len: usize, depth: u8, pos: usize, c2s: &[u8; 256]) -> u8 {
+    c2s[read_flat_code(packed, len, depth, pos)]
 }
 
 /// Decodes a single symbol byte at `pos_in_block` inside an encoded wavelet-tree block via
@@ -235,7 +228,13 @@ pub(crate) fn decode_symbol_at_inner(
             verify_zero_tail_pad(payload_bytes, nbytes)?;
             let c2s = tree.flat_c2s(*base_rank);
             return Ok((
-                decode_flat_at(&payload_bytes[..nbytes], depth_usize, pos_in_block, c2s),
+                decode_flat_at(
+                    &payload_bytes[..nbytes],
+                    block_len,
+                    *depth,
+                    pos_in_block,
+                    c2s,
+                ),
                 false,
             ));
         }
@@ -266,7 +265,7 @@ pub(crate) fn decode_symbol_at_inner(
                     .ok_or_else(|| pivco_err!("Truncated PIVCO flat subtree ({nbytes} bytes)"))?;
                 let c2s = tree.flat_c2s(*base_rank);
                 return Ok((
-                    decode_flat_at(&body[bcur..end], depth_usize, pos, c2s),
+                    decode_flat_at(&body[bcur..end], len, *depth, pos, c2s),
                     did_cache_root,
                 ));
             }
@@ -501,7 +500,7 @@ pub(crate) fn prefix_weight_sum(
             let packed = &payload_bytes[..nbytes];
             let mut sum = 0usize;
             for idx in 0..prefix_len {
-                let sym = decode_flat_at(packed, depth_usize, idx, c2s);
+                let sym = decode_flat_at(packed, block_len, *depth, idx, c2s);
                 sum += usize::from(weights.per_sym[usize::from(sym)]);
             }
             return Ok(sum);
@@ -580,7 +579,7 @@ fn prefix_weight_sum_node(
             *bcur = end;
             let mut sum = 0usize;
             for idx in 0..prefix_len {
-                let sym = decode_flat_at(packed, depth_usize, idx, c2s);
+                let sym = decode_flat_at(packed, len, *depth, idx, c2s);
                 sum += usize::from(weights.per_sym[usize::from(sym)]);
             }
             Ok(sum)

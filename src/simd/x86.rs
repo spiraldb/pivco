@@ -41,6 +41,7 @@ use core::arch::x86_64::_mm_srli_si128;
 use core::arch::x86_64::_mm_srlv_epi32;
 use core::arch::x86_64::_mm_storel_epi64;
 use core::arch::x86_64::_mm_storeu_si128;
+use core::arch::x86_64::_mm_sub_epi8;
 use core::arch::x86_64::_mm_xor_si128;
 use core::arch::x86_64::_mm256_add_epi8;
 use core::arch::x86_64::_mm256_add_epi64;
@@ -1216,6 +1217,1356 @@ pub(super) unsafe fn reverse_copy_u16_le_avx2(words_rev: &[u16], dst_bytes: *mut
             *out = le[0];
             *out.add(1) = le[1];
             out = out.add(2);
+        }
+    }
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn pair_128_to_256(lo: __m128i, hi: __m128i) -> __m256i {
+    _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo), hi)
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn map256_d5(v: __m256i, t0: __m256i, t1: __m256i) -> __m256i {
+    _mm256_blendv_epi8(
+        _mm256_shuffle_epi8(t0, v),
+        _mm256_shuffle_epi8(t1, v),
+        _mm256_slli_epi16::<3>(v),
+    )
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn map256_d6(v: __m256i, t: &[__m256i; 4]) -> __m256i {
+    let s3 = _mm256_slli_epi16::<3>(v);
+    let lo = _mm256_blendv_epi8(
+        _mm256_shuffle_epi8(t[0], v),
+        _mm256_shuffle_epi8(t[1], v),
+        s3,
+    );
+    let hi = _mm256_blendv_epi8(
+        _mm256_shuffle_epi8(t[2], v),
+        _mm256_shuffle_epi8(t[3], v),
+        s3,
+    );
+    _mm256_blendv_epi8(lo, hi, _mm256_slli_epi16::<2>(v))
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn map256_d7(v: __m256i, t: &[__m256i; 8]) -> __m256i {
+    let s3 = _mm256_slli_epi16::<3>(v);
+    let s2 = _mm256_slli_epi16::<2>(v);
+    let q0 = _mm256_blendv_epi8(
+        _mm256_blendv_epi8(
+            _mm256_shuffle_epi8(t[0], v),
+            _mm256_shuffle_epi8(t[1], v),
+            s3,
+        ),
+        _mm256_blendv_epi8(
+            _mm256_shuffle_epi8(t[2], v),
+            _mm256_shuffle_epi8(t[3], v),
+            s3,
+        ),
+        s2,
+    );
+    let q1 = _mm256_blendv_epi8(
+        _mm256_blendv_epi8(
+            _mm256_shuffle_epi8(t[4], v),
+            _mm256_shuffle_epi8(t[5], v),
+            s3,
+        ),
+        _mm256_blendv_epi8(
+            _mm256_shuffle_epi8(t[6], v),
+            _mm256_shuffle_epi8(t[7], v),
+            s3,
+        ),
+        s2,
+    );
+    _mm256_blendv_epi8(q0, q1, _mm256_slli_epi16::<1>(v))
+}
+
+/// Fused AVX2 decode of 128-value (`16`-lane) vertical flat blocks (`d in 2..=7`).
+///
+/// Pairs consecutive 16-byte step vectors into 256-bit registers so `vpshufb` + `vpblendvb`
+/// table lookups and 32-byte output stores run at full 32-lane width (`x86_vertical.h`).
+///
+/// # Safety
+/// The CPU must support `AVX2`, `n_v` must be a multiple of `128`,
+/// `packed.len() >= (n_v * d) >> 3`, and `dst` must be valid for `n_v` byte writes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn vert_merge_avx2(
+    d: u8,
+    n_v: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    dst: *mut u8,
+) {
+    let bm = packed.as_ptr();
+    let cp = c2s.as_ptr();
+    let blocks = n_v >> 7;
+
+    match d {
+        2 => {
+            let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) });
+            let m03 = _mm256_set1_epi8(0x03);
+            for b in 0..blocks {
+                let r01 = unsafe { _mm256_loadu_si256(bm.add(b * 32).cast()) };
+                let o = unsafe { dst.add(b << 7) };
+                let s04 = _mm256_shuffle_epi8(t0, _mm256_and_si256(r01, m03));
+                let s15 =
+                    _mm256_shuffle_epi8(t0, _mm256_and_si256(_mm256_srli_epi16::<2>(r01), m03));
+                let s26 =
+                    _mm256_shuffle_epi8(t0, _mm256_and_si256(_mm256_srli_epi16::<4>(r01), m03));
+                let s37 =
+                    _mm256_shuffle_epi8(t0, _mm256_and_si256(_mm256_srli_epi16::<6>(r01), m03));
+                unsafe {
+                    _mm256_storeu_si256(o.cast(), _mm256_permute2x128_si256::<0x20>(s04, s15));
+                    _mm256_storeu_si256(
+                        o.add(32).cast(),
+                        _mm256_permute2x128_si256::<0x20>(s26, s37),
+                    );
+                    _mm256_storeu_si256(
+                        o.add(64).cast(),
+                        _mm256_permute2x128_si256::<0x31>(s04, s15),
+                    );
+                    _mm256_storeu_si256(
+                        o.add(96).cast(),
+                        _mm256_permute2x128_si256::<0x31>(s26, s37),
+                    );
+                }
+            }
+        }
+        3 => {
+            let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) });
+            let m07 = _mm_set1_epi8(0x07);
+            let m03 = _mm_set1_epi8(0x03);
+            let m04 = _mm_set1_epi8(0x04);
+            let m01 = _mm_set1_epi8(0x01);
+            let m06 = _mm_set1_epi8(0x06);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 48) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = unsafe { _mm_loadu_si128(blk.cast()) };
+                let r1 = unsafe { _mm_loadu_si128(blk.add(16).cast()) };
+                let r2 = unsafe { _mm_loadu_si128(blk.add(32).cast()) };
+                let c0 = _mm_and_si128(r0, m07);
+                let c1 = _mm_and_si128(_mm_srli_epi16::<3>(r0), m07);
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r0), m03),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r1), m04),
+                );
+                let c3 = _mm_and_si128(_mm_srli_epi16::<1>(r1), m07);
+                let c4 = _mm_and_si128(_mm_srli_epi16::<4>(r1), m07);
+                let c5 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<7>(r1), m01),
+                    _mm_and_si128(_mm_slli_epi16::<1>(r2), m06),
+                );
+                let c6 = _mm_and_si128(_mm_srli_epi16::<2>(r2), m07);
+                let c7 = _mm_and_si128(_mm_srli_epi16::<5>(r2), m07);
+                unsafe {
+                    _mm256_storeu_si256(o.cast(), _mm256_shuffle_epi8(t0, pair_128_to_256(c0, c1)));
+                    _mm256_storeu_si256(
+                        o.add(32).cast(),
+                        _mm256_shuffle_epi8(t0, pair_128_to_256(c2, c3)),
+                    );
+                    _mm256_storeu_si256(
+                        o.add(64).cast(),
+                        _mm256_shuffle_epi8(t0, pair_128_to_256(c4, c5)),
+                    );
+                    _mm256_storeu_si256(
+                        o.add(96).cast(),
+                        _mm256_shuffle_epi8(t0, pair_128_to_256(c6, c7)),
+                    );
+                }
+            }
+        }
+        4 => {
+            let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) });
+            let m0f = _mm256_set1_epi8(0x0F);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 64) };
+                let o = unsafe { dst.add(b << 7) };
+                let r01 = unsafe { _mm256_loadu_si256(blk.cast()) };
+                let r23 = unsafe { _mm256_loadu_si256(blk.add(32).cast()) };
+                let s02 = _mm256_shuffle_epi8(t0, _mm256_and_si256(r01, m0f));
+                let s13 =
+                    _mm256_shuffle_epi8(t0, _mm256_and_si256(_mm256_srli_epi16::<4>(r01), m0f));
+                let s46 = _mm256_shuffle_epi8(t0, _mm256_and_si256(r23, m0f));
+                let s57 =
+                    _mm256_shuffle_epi8(t0, _mm256_and_si256(_mm256_srli_epi16::<4>(r23), m0f));
+                unsafe {
+                    _mm256_storeu_si256(o.cast(), _mm256_permute2x128_si256::<0x20>(s02, s13));
+                    _mm256_storeu_si256(
+                        o.add(32).cast(),
+                        _mm256_permute2x128_si256::<0x31>(s02, s13),
+                    );
+                    _mm256_storeu_si256(
+                        o.add(64).cast(),
+                        _mm256_permute2x128_si256::<0x20>(s46, s57),
+                    );
+                    _mm256_storeu_si256(
+                        o.add(96).cast(),
+                        _mm256_permute2x128_si256::<0x31>(s46, s57),
+                    );
+                }
+            }
+        }
+        5 => {
+            let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) });
+            let t1 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(16).cast()) });
+            let m1f = _mm_set1_epi8(0x1F);
+            let m07 = _mm_set1_epi8(0x07);
+            let m18 = _mm_set1_epi8(0x18);
+            let m01 = _mm_set1_epi8(0x01);
+            let m1e = _mm_set1_epi8(0x1E);
+            let m0f = _mm_set1_epi8(0x0F);
+            let m10 = _mm_set1_epi8(0x10);
+            let m03 = _mm_set1_epi8(0x03);
+            let m1c = _mm_set1_epi8(0x1C);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 80) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = unsafe { _mm_loadu_si128(blk.cast()) };
+                let r1 = unsafe { _mm_loadu_si128(blk.add(16).cast()) };
+                let r2 = unsafe { _mm_loadu_si128(blk.add(32).cast()) };
+                let r3 = unsafe { _mm_loadu_si128(blk.add(48).cast()) };
+                let r4 = unsafe { _mm_loadu_si128(blk.add(64).cast()) };
+                let c0 = _mm_and_si128(r0, m1f);
+                let c1 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<5>(r0), m07),
+                    _mm_and_si128(_mm_slli_epi16::<3>(r1), m18),
+                );
+                let c2 = _mm_and_si128(_mm_srli_epi16::<2>(r1), m1f);
+                let c3 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<7>(r1), m01),
+                    _mm_and_si128(_mm_slli_epi16::<1>(r2), m1e),
+                );
+                let c4 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(r2), m0f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(r3), m10),
+                );
+                let c5 = _mm_and_si128(_mm_srli_epi16::<1>(r3), m1f);
+                let c6 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r3), m03),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r4), m1c),
+                );
+                let c7 = _mm_and_si128(_mm_srli_epi16::<3>(r4), m1f);
+                unsafe {
+                    _mm256_storeu_si256(o.cast(), map256_d5(pair_128_to_256(c0, c1), t0, t1));
+                    _mm256_storeu_si256(
+                        o.add(32).cast(),
+                        map256_d5(pair_128_to_256(c2, c3), t0, t1),
+                    );
+                    _mm256_storeu_si256(
+                        o.add(64).cast(),
+                        map256_d5(pair_128_to_256(c4, c5), t0, t1),
+                    );
+                    _mm256_storeu_si256(
+                        o.add(96).cast(),
+                        map256_d5(pair_128_to_256(c6, c7), t0, t1),
+                    );
+                }
+            }
+        }
+        6 => {
+            let t = [
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(16).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(32).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(48).cast()) }),
+            ];
+            let m3f = _mm_set1_epi8(0x3F);
+            let m03 = _mm_set1_epi8(0x03);
+            let m3c = _mm_set1_epi8(0x3C);
+            let m0f = _mm_set1_epi8(0x0F);
+            let m30 = _mm_set1_epi8(0x30);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 96) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = unsafe { _mm_loadu_si128(blk.cast()) };
+                let r1 = unsafe { _mm_loadu_si128(blk.add(16).cast()) };
+                let r2 = unsafe { _mm_loadu_si128(blk.add(32).cast()) };
+                let r3 = unsafe { _mm_loadu_si128(blk.add(48).cast()) };
+                let r4 = unsafe { _mm_loadu_si128(blk.add(64).cast()) };
+                let r5 = unsafe { _mm_loadu_si128(blk.add(80).cast()) };
+                let c0 = _mm_and_si128(r0, m3f);
+                let c1 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r0), m03),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r1), m3c),
+                );
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(r1), m0f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(r2), m30),
+                );
+                let c3 = _mm_and_si128(_mm_srli_epi16::<2>(r2), m3f);
+                let c4 = _mm_and_si128(r3, m3f);
+                let c5 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r3), m03),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r4), m3c),
+                );
+                let c6 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(r4), m0f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(r5), m30),
+                );
+                let c7 = _mm_and_si128(_mm_srli_epi16::<2>(r5), m3f);
+                unsafe {
+                    _mm256_storeu_si256(o.cast(), map256_d6(pair_128_to_256(c0, c1), &t));
+                    _mm256_storeu_si256(o.add(32).cast(), map256_d6(pair_128_to_256(c2, c3), &t));
+                    _mm256_storeu_si256(o.add(64).cast(), map256_d6(pair_128_to_256(c4, c5), &t));
+                    _mm256_storeu_si256(o.add(96).cast(), map256_d6(pair_128_to_256(c6, c7), &t));
+                }
+            }
+        }
+        _ => {
+            let t = [
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(16).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(32).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(48).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(64).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(80).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(96).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(112).cast()) }),
+            ];
+            let m7f = _mm_set1_epi8(0x7F);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 112) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = unsafe { _mm_loadu_si128(blk.cast()) };
+                let r1 = unsafe { _mm_loadu_si128(blk.add(16).cast()) };
+                let r2 = unsafe { _mm_loadu_si128(blk.add(32).cast()) };
+                let r3 = unsafe { _mm_loadu_si128(blk.add(48).cast()) };
+                let r4 = unsafe { _mm_loadu_si128(blk.add(64).cast()) };
+                let r5 = unsafe { _mm_loadu_si128(blk.add(80).cast()) };
+                let r6 = unsafe { _mm_loadu_si128(blk.add(96).cast()) };
+                let c0 = _mm_and_si128(r0, m7f);
+                let c1 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<7>(r0), _mm_set1_epi8(0x01)),
+                    _mm_and_si128(_mm_slli_epi16::<1>(r1), _mm_set1_epi8(0x7E)),
+                );
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r1), _mm_set1_epi8(0x03)),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r2), _mm_set1_epi8(0x7C)),
+                );
+                let c3 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<5>(r2), _mm_set1_epi8(0x07)),
+                    _mm_and_si128(_mm_slli_epi16::<3>(r3), _mm_set1_epi8(0x78)),
+                );
+                let c4 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(r3), _mm_set1_epi8(0x0F)),
+                    _mm_and_si128(_mm_slli_epi16::<4>(r4), _mm_set1_epi8(0x70)),
+                );
+                let c5 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<3>(r4), _mm_set1_epi8(0x1F)),
+                    _mm_and_si128(_mm_slli_epi16::<5>(r5), _mm_set1_epi8(0x60)),
+                );
+                let c6 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<2>(r5), _mm_set1_epi8(0x3F)),
+                    _mm_and_si128(_mm_slli_epi16::<6>(r6), _mm_set1_epi8(0x40)),
+                );
+                let c7 = _mm_and_si128(_mm_srli_epi16::<1>(r6), m7f);
+                unsafe {
+                    _mm256_storeu_si256(o.cast(), map256_d7(pair_128_to_256(c0, c1), &t));
+                    _mm256_storeu_si256(o.add(32).cast(), map256_d7(pair_128_to_256(c2, c3), &t));
+                    _mm256_storeu_si256(o.add(64).cast(), map256_d7(pair_128_to_256(c4, c5), &t));
+                    _mm256_storeu_si256(o.add(96).cast(), map256_d7(pair_128_to_256(c6, c7), &t));
+                }
+            }
+        }
+    }
+}
+
+/// Fused AVX2 decode of 512-value (`64`-lane) vertical flat blocks (`d in 2..=7`), processing
+/// two 32-lane half-rows per block (`vert512_merge_ymm` in `x86_vertical.h:700-1200`).
+///
+/// # Safety
+/// The CPU must support `AVX2`, `n_v` must be a multiple of `512`,
+/// `packed.len() >= (n_v * d) >> 3`, and `dst` must be valid for `n_v` byte writes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn vert512_merge_avx2(
+    d: u8,
+    n_v: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    dst: *mut u8,
+) {
+    let bm = packed.as_ptr();
+    let cp = c2s.as_ptr();
+    let blocks = n_v >> 9;
+
+    match d {
+        2 => {
+            let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) });
+            let m03 = _mm256_set1_epi8(0x03);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 128) };
+                let o = unsafe { dst.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let oh = unsafe { o.add(32 * h) };
+                    let r0 = unsafe { _mm256_loadu_si256(bh.cast()) };
+                    let r1 = unsafe { _mm256_loadu_si256(bh.add(64).cast()) };
+                    unsafe {
+                        _mm256_storeu_si256(
+                            oh.cast(),
+                            _mm256_shuffle_epi8(t0, _mm256_and_si256(r0, m03)),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(64).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<2>(r0), m03),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(128).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<4>(r0), m03),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(192).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<6>(r0), m03),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(256).cast(),
+                            _mm256_shuffle_epi8(t0, _mm256_and_si256(r1, m03)),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(320).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<2>(r1), m03),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(384).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<4>(r1), m03),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(448).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<6>(r1), m03),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        3 => {
+            let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) });
+            let m07 = _mm256_set1_epi8(0x07);
+            let m03 = _mm256_set1_epi8(0x03);
+            let m04 = _mm256_set1_epi8(0x04);
+            let m01 = _mm256_set1_epi8(0x01);
+            let m06 = _mm256_set1_epi8(0x06);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 192) };
+                let o = unsafe { dst.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let oh = unsafe { o.add(32 * h) };
+                    let r0 = unsafe { _mm256_loadu_si256(bh.cast()) };
+                    let r1 = unsafe { _mm256_loadu_si256(bh.add(64).cast()) };
+                    let r2 = unsafe { _mm256_loadu_si256(bh.add(128).cast()) };
+                    let v2 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<6>(r0), m03),
+                        _mm256_and_si256(_mm256_slli_epi16::<2>(r1), m04),
+                    );
+                    let v5 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<7>(r1), m01),
+                        _mm256_and_si256(_mm256_slli_epi16::<1>(r2), m06),
+                    );
+                    unsafe {
+                        _mm256_storeu_si256(
+                            oh.cast(),
+                            _mm256_shuffle_epi8(t0, _mm256_and_si256(r0, m07)),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(64).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<3>(r0), m07),
+                            ),
+                        );
+                        _mm256_storeu_si256(oh.add(128).cast(), _mm256_shuffle_epi8(t0, v2));
+                        _mm256_storeu_si256(
+                            oh.add(192).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<1>(r1), m07),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(256).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<4>(r1), m07),
+                            ),
+                        );
+                        _mm256_storeu_si256(oh.add(320).cast(), _mm256_shuffle_epi8(t0, v5));
+                        _mm256_storeu_si256(
+                            oh.add(384).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<2>(r2), m07),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(448).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<5>(r2), m07),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        4 => {
+            let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) });
+            let m0f = _mm256_set1_epi8(0x0F);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 256) };
+                let o = unsafe { dst.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let oh = unsafe { o.add(32 * h) };
+                    let r0 = unsafe { _mm256_loadu_si256(bh.cast()) };
+                    let r1 = unsafe { _mm256_loadu_si256(bh.add(64).cast()) };
+                    let r2 = unsafe { _mm256_loadu_si256(bh.add(128).cast()) };
+                    let r3 = unsafe { _mm256_loadu_si256(bh.add(192).cast()) };
+                    unsafe {
+                        _mm256_storeu_si256(
+                            oh.cast(),
+                            _mm256_shuffle_epi8(t0, _mm256_and_si256(r0, m0f)),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(64).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<4>(r0), m0f),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(128).cast(),
+                            _mm256_shuffle_epi8(t0, _mm256_and_si256(r1, m0f)),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(192).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<4>(r1), m0f),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(256).cast(),
+                            _mm256_shuffle_epi8(t0, _mm256_and_si256(r2, m0f)),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(320).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<4>(r2), m0f),
+                            ),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(384).cast(),
+                            _mm256_shuffle_epi8(t0, _mm256_and_si256(r3, m0f)),
+                        );
+                        _mm256_storeu_si256(
+                            oh.add(448).cast(),
+                            _mm256_shuffle_epi8(
+                                t0,
+                                _mm256_and_si256(_mm256_srli_epi16::<4>(r3), m0f),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        5 => {
+            let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) });
+            let t1 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(16).cast()) });
+            let m1f = _mm256_set1_epi8(0x1F);
+            let m07 = _mm256_set1_epi8(0x07);
+            let m18 = _mm256_set1_epi8(0x18);
+            let m01 = _mm256_set1_epi8(0x01);
+            let m1e = _mm256_set1_epi8(0x1E);
+            let m0f = _mm256_set1_epi8(0x0F);
+            let m10 = _mm256_set1_epi8(0x10);
+            let m03 = _mm256_set1_epi8(0x03);
+            let m1c = _mm256_set1_epi8(0x1C);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 320) };
+                let o = unsafe { dst.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let oh = unsafe { o.add(32 * h) };
+                    let r0 = unsafe { _mm256_loadu_si256(bh.cast()) };
+                    let r1 = unsafe { _mm256_loadu_si256(bh.add(64).cast()) };
+                    let r2 = unsafe { _mm256_loadu_si256(bh.add(128).cast()) };
+                    let r3 = unsafe { _mm256_loadu_si256(bh.add(192).cast()) };
+                    let r4 = unsafe { _mm256_loadu_si256(bh.add(256).cast()) };
+                    let v0 = _mm256_and_si256(r0, m1f);
+                    let v1 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<5>(r0), m07),
+                        _mm256_and_si256(_mm256_slli_epi16::<3>(r1), m18),
+                    );
+                    let v2 = _mm256_and_si256(_mm256_srli_epi16::<2>(r1), m1f);
+                    let v3 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<7>(r1), m01),
+                        _mm256_and_si256(_mm256_slli_epi16::<1>(r2), m1e),
+                    );
+                    let v4 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(r2), m0f),
+                        _mm256_and_si256(_mm256_slli_epi16::<4>(r3), m10),
+                    );
+                    let v5 = _mm256_and_si256(_mm256_srli_epi16::<1>(r3), m1f);
+                    let v6 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<6>(r3), m03),
+                        _mm256_and_si256(_mm256_slli_epi16::<2>(r4), m1c),
+                    );
+                    let v7 = _mm256_and_si256(_mm256_srli_epi16::<3>(r4), m1f);
+                    unsafe {
+                        _mm256_storeu_si256(oh.cast(), map256_d5(v0, t0, t1));
+                        _mm256_storeu_si256(oh.add(64).cast(), map256_d5(v1, t0, t1));
+                        _mm256_storeu_si256(oh.add(128).cast(), map256_d5(v2, t0, t1));
+                        _mm256_storeu_si256(oh.add(192).cast(), map256_d5(v3, t0, t1));
+                        _mm256_storeu_si256(oh.add(256).cast(), map256_d5(v4, t0, t1));
+                        _mm256_storeu_si256(oh.add(320).cast(), map256_d5(v5, t0, t1));
+                        _mm256_storeu_si256(oh.add(384).cast(), map256_d5(v6, t0, t1));
+                        _mm256_storeu_si256(oh.add(448).cast(), map256_d5(v7, t0, t1));
+                    }
+                }
+            }
+        }
+        6 => {
+            let t = [
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(16).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(32).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(48).cast()) }),
+            ];
+            let m3f = _mm256_set1_epi8(0x3F);
+            let m03 = _mm256_set1_epi8(0x03);
+            let m3c = _mm256_set1_epi8(0x3C);
+            let m0f = _mm256_set1_epi8(0x0F);
+            let m30 = _mm256_set1_epi8(0x30);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 384) };
+                let o = unsafe { dst.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let oh = unsafe { o.add(32 * h) };
+                    let r0 = unsafe { _mm256_loadu_si256(bh.cast()) };
+                    let r1 = unsafe { _mm256_loadu_si256(bh.add(64).cast()) };
+                    let r2 = unsafe { _mm256_loadu_si256(bh.add(128).cast()) };
+                    let r3 = unsafe { _mm256_loadu_si256(bh.add(192).cast()) };
+                    let r4 = unsafe { _mm256_loadu_si256(bh.add(256).cast()) };
+                    let r5 = unsafe { _mm256_loadu_si256(bh.add(320).cast()) };
+                    let v0 = _mm256_and_si256(r0, m3f);
+                    let v1 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<6>(r0), m03),
+                        _mm256_and_si256(_mm256_slli_epi16::<2>(r1), m3c),
+                    );
+                    let v2 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(r1), m0f),
+                        _mm256_and_si256(_mm256_slli_epi16::<4>(r2), m30),
+                    );
+                    let v3 = _mm256_and_si256(_mm256_srli_epi16::<2>(r2), m3f);
+                    let v4 = _mm256_and_si256(r3, m3f);
+                    let v5 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<6>(r3), m03),
+                        _mm256_and_si256(_mm256_slli_epi16::<2>(r4), m3c),
+                    );
+                    let v6 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(r4), m0f),
+                        _mm256_and_si256(_mm256_slli_epi16::<4>(r5), m30),
+                    );
+                    let v7 = _mm256_and_si256(_mm256_srli_epi16::<2>(r5), m3f);
+                    unsafe {
+                        _mm256_storeu_si256(oh.cast(), map256_d6(v0, &t));
+                        _mm256_storeu_si256(oh.add(64).cast(), map256_d6(v1, &t));
+                        _mm256_storeu_si256(oh.add(128).cast(), map256_d6(v2, &t));
+                        _mm256_storeu_si256(oh.add(192).cast(), map256_d6(v3, &t));
+                        _mm256_storeu_si256(oh.add(256).cast(), map256_d6(v4, &t));
+                        _mm256_storeu_si256(oh.add(320).cast(), map256_d6(v5, &t));
+                        _mm256_storeu_si256(oh.add(384).cast(), map256_d6(v6, &t));
+                        _mm256_storeu_si256(oh.add(448).cast(), map256_d6(v7, &t));
+                    }
+                }
+            }
+        }
+        _ => {
+            let t = [
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(16).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(32).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(48).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(64).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(80).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(96).cast()) }),
+                _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(cp.add(112).cast()) }),
+            ];
+            let m7f = _mm256_set1_epi8(0x7F);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 448) };
+                let o = unsafe { dst.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let oh = unsafe { o.add(32 * h) };
+                    let r0 = unsafe { _mm256_loadu_si256(bh.cast()) };
+                    let r1 = unsafe { _mm256_loadu_si256(bh.add(64).cast()) };
+                    let r2 = unsafe { _mm256_loadu_si256(bh.add(128).cast()) };
+                    let r3 = unsafe { _mm256_loadu_si256(bh.add(192).cast()) };
+                    let r4 = unsafe { _mm256_loadu_si256(bh.add(256).cast()) };
+                    let r5 = unsafe { _mm256_loadu_si256(bh.add(320).cast()) };
+                    let r6 = unsafe { _mm256_loadu_si256(bh.add(384).cast()) };
+                    let v0 = _mm256_and_si256(r0, m7f);
+                    let v1 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<7>(r0), _mm256_set1_epi8(0x01)),
+                        _mm256_and_si256(_mm256_slli_epi16::<1>(r1), _mm256_set1_epi8(0x7E)),
+                    );
+                    let v2 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<6>(r1), _mm256_set1_epi8(0x03)),
+                        _mm256_and_si256(_mm256_slli_epi16::<2>(r2), _mm256_set1_epi8(0x7C)),
+                    );
+                    let v3 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<5>(r2), _mm256_set1_epi8(0x07)),
+                        _mm256_and_si256(_mm256_slli_epi16::<3>(r3), _mm256_set1_epi8(0x78)),
+                    );
+                    let v4 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(r3), _mm256_set1_epi8(0x0F)),
+                        _mm256_and_si256(_mm256_slli_epi16::<4>(r4), _mm256_set1_epi8(0x70)),
+                    );
+                    let v5 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<3>(r4), _mm256_set1_epi8(0x1F)),
+                        _mm256_and_si256(_mm256_slli_epi16::<5>(r5), _mm256_set1_epi8(0x60)),
+                    );
+                    let v6 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<2>(r5), _mm256_set1_epi8(0x3F)),
+                        _mm256_and_si256(_mm256_slli_epi16::<6>(r6), _mm256_set1_epi8(0x40)),
+                    );
+                    let v7 = _mm256_and_si256(_mm256_srli_epi16::<1>(r6), m7f);
+                    unsafe {
+                        _mm256_storeu_si256(oh.cast(), map256_d7(v0, &t));
+                        _mm256_storeu_si256(oh.add(64).cast(), map256_d7(v1, &t));
+                        _mm256_storeu_si256(oh.add(128).cast(), map256_d7(v2, &t));
+                        _mm256_storeu_si256(oh.add(192).cast(), map256_d7(v3, &t));
+                        _mm256_storeu_si256(oh.add(256).cast(), map256_d7(v4, &t));
+                        _mm256_storeu_si256(oh.add(320).cast(), map256_d7(v5, &t));
+                        _mm256_storeu_si256(oh.add(384).cast(), map256_d7(v6, &t));
+                        _mm256_storeu_si256(oh.add(448).cast(), map256_d7(v7, &t));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Packs `ranks.len()` (`128`-multiple) codes into 16-lane vertical flat blocks without reading or
+/// pre-zeroing `out` (`vert_pack_x86v` in `x86_vertical.h:146-208`).
+///
+/// # Safety
+/// The CPU must support `AVX2`, `ranks.len()` must be a multiple of `128`, every
+/// `ranks[i].wrapping_sub(base_rank)` must be `< (1 << d)`, and `out` must be valid for writes of
+/// `(ranks.len() * d) >> 3` bytes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn vert_pack_avx2(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    let rp = ranks.as_ptr();
+    let blocks = ranks.len() >> 7;
+    let base128 = _mm_set1_epi8(base_rank as i8);
+    let base256 = _mm256_set1_epi8(base_rank as i8);
+
+    match d {
+        2 => {
+            for b in 0..blocks {
+                let r = unsafe { rp.add(b << 7) };
+                let blk = unsafe { out.add(b * 32) };
+                let v04 = _mm256_sub_epi8(unsafe { load_halves_256(r, r.add(64)) }, base256);
+                let v15 =
+                    _mm256_sub_epi8(unsafe { load_halves_256(r.add(16), r.add(80)) }, base256);
+                let v26 =
+                    _mm256_sub_epi8(unsafe { load_halves_256(r.add(32), r.add(96)) }, base256);
+                let v37 =
+                    _mm256_sub_epi8(unsafe { load_halves_256(r.add(48), r.add(112)) }, base256);
+                let c01 = _mm256_or_si256(
+                    _mm256_or_si256(v04, _mm256_slli_epi16::<2>(v15)),
+                    _mm256_or_si256(_mm256_slli_epi16::<4>(v26), _mm256_slli_epi16::<6>(v37)),
+                );
+                unsafe { _mm256_storeu_si256(blk.cast(), c01) };
+            }
+        }
+        3 => {
+            let mc0 = _mm_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm_set1_epi8(0x3F);
+            let m80 = _mm_set1_epi8(0x80u8 as i8);
+            let m7f = _mm_set1_epi8(0x7F);
+            for b in 0..blocks {
+                let r = unsafe { rp.add(b << 7) };
+                let blk = unsafe { out.add(b * 48) };
+                let v0 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.cast()) }, base128);
+                let v1 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(16).cast()) }, base128);
+                let v2 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(32).cast()) }, base128);
+                let v3 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(48).cast()) }, base128);
+                let v4 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(64).cast()) }, base128);
+                let v5 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(80).cast()) }, base128);
+                let v6 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(96).cast()) }, base128);
+                let v7 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(112).cast()) }, base128);
+                let c0 = _mm_or_si128(
+                    _mm_or_si128(v0, _mm_slli_epi16::<3>(v1)),
+                    _mm_and_si128(_mm_slli_epi16::<6>(v2), mc0),
+                );
+                let c1 = _mm_or_si128(
+                    _mm_or_si128(
+                        _mm_and_si128(_mm_srli_epi16::<2>(v2), m3f),
+                        _mm_slli_epi16::<1>(v3),
+                    ),
+                    _mm_or_si128(
+                        _mm_slli_epi16::<4>(v4),
+                        _mm_and_si128(_mm_slli_epi16::<7>(v5), m80),
+                    ),
+                );
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<1>(v5), m7f),
+                    _mm_or_si128(_mm_slli_epi16::<2>(v6), _mm_slli_epi16::<5>(v7)),
+                );
+                unsafe {
+                    _mm_storeu_si128(blk.cast(), c0);
+                    _mm_storeu_si128(blk.add(16).cast(), c1);
+                    _mm_storeu_si128(blk.add(32).cast(), c2);
+                }
+            }
+        }
+        4 => {
+            for b in 0..blocks {
+                let r = unsafe { rp.add(b << 7) };
+                let blk = unsafe { out.add(b * 64) };
+                let v02 = _mm256_sub_epi8(unsafe { load_halves_256(r, r.add(32)) }, base256);
+                let v13 =
+                    _mm256_sub_epi8(unsafe { load_halves_256(r.add(16), r.add(48)) }, base256);
+                let v46 =
+                    _mm256_sub_epi8(unsafe { load_halves_256(r.add(64), r.add(96)) }, base256);
+                let v57 =
+                    _mm256_sub_epi8(unsafe { load_halves_256(r.add(80), r.add(112)) }, base256);
+                unsafe {
+                    _mm256_storeu_si256(
+                        blk.cast(),
+                        _mm256_or_si256(v02, _mm256_slli_epi16::<4>(v13)),
+                    );
+                    _mm256_storeu_si256(
+                        blk.add(32).cast(),
+                        _mm256_or_si256(v46, _mm256_slli_epi16::<4>(v57)),
+                    );
+                }
+            }
+        }
+        5 => {
+            let me0 = _mm_set1_epi8(0xE0u8 as i8);
+            let m1f = _mm_set1_epi8(0x1F);
+            let m80 = _mm_set1_epi8(0x80u8 as i8);
+            let m7f = _mm_set1_epi8(0x7F);
+            let mf0 = _mm_set1_epi8(0xF0u8 as i8);
+            let m0f = _mm_set1_epi8(0x0F);
+            let mc0 = _mm_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm_set1_epi8(0x3F);
+            for b in 0..blocks {
+                let r = unsafe { rp.add(b << 7) };
+                let blk = unsafe { out.add(b * 80) };
+                let v0 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.cast()) }, base128);
+                let v1 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(16).cast()) }, base128);
+                let v2 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(32).cast()) }, base128);
+                let v3 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(48).cast()) }, base128);
+                let v4 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(64).cast()) }, base128);
+                let v5 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(80).cast()) }, base128);
+                let v6 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(96).cast()) }, base128);
+                let v7 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(112).cast()) }, base128);
+                let c0 = _mm_or_si128(v0, _mm_and_si128(_mm_slli_epi16::<5>(v1), me0));
+                let c1 = _mm_or_si128(
+                    _mm_or_si128(
+                        _mm_and_si128(_mm_srli_epi16::<3>(v1), m1f),
+                        _mm_slli_epi16::<2>(v2),
+                    ),
+                    _mm_and_si128(_mm_slli_epi16::<7>(v3), m80),
+                );
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<1>(v3), m7f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(v4), mf0),
+                );
+                let c3 = _mm_or_si128(
+                    _mm_or_si128(
+                        _mm_and_si128(_mm_srli_epi16::<4>(v4), m0f),
+                        _mm_slli_epi16::<1>(v5),
+                    ),
+                    _mm_and_si128(_mm_slli_epi16::<6>(v6), mc0),
+                );
+                let c4 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<2>(v6), m3f),
+                    _mm_slli_epi16::<3>(v7),
+                );
+                unsafe {
+                    _mm_storeu_si128(blk.cast(), c0);
+                    _mm_storeu_si128(blk.add(16).cast(), c1);
+                    _mm_storeu_si128(blk.add(32).cast(), c2);
+                    _mm_storeu_si128(blk.add(48).cast(), c3);
+                    _mm_storeu_si128(blk.add(64).cast(), c4);
+                }
+            }
+        }
+        6 => {
+            let mc0 = _mm_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm_set1_epi8(0x3F);
+            let mf0 = _mm_set1_epi8(0xF0u8 as i8);
+            let m0f = _mm_set1_epi8(0x0F);
+            for b in 0..blocks {
+                let r = unsafe { rp.add(b << 7) };
+                let blk = unsafe { out.add(b * 96) };
+                let v0 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.cast()) }, base128);
+                let v1 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(16).cast()) }, base128);
+                let v2 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(32).cast()) }, base128);
+                let v3 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(48).cast()) }, base128);
+                let v4 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(64).cast()) }, base128);
+                let v5 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(80).cast()) }, base128);
+                let v6 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(96).cast()) }, base128);
+                let v7 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(112).cast()) }, base128);
+                let c0 = _mm_or_si128(v0, _mm_and_si128(_mm_slli_epi16::<6>(v1), mc0));
+                let c1 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<2>(v1), m3f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(v2), mf0),
+                );
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(v2), m0f),
+                    _mm_slli_epi16::<2>(v3),
+                );
+                let c3 = _mm_or_si128(v4, _mm_and_si128(_mm_slli_epi16::<6>(v5), mc0));
+                let c4 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<2>(v5), m3f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(v6), mf0),
+                );
+                let c5 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(v6), m0f),
+                    _mm_slli_epi16::<2>(v7),
+                );
+                unsafe {
+                    _mm_storeu_si128(blk.cast(), c0);
+                    _mm_storeu_si128(blk.add(16).cast(), c1);
+                    _mm_storeu_si128(blk.add(32).cast(), c2);
+                    _mm_storeu_si128(blk.add(48).cast(), c3);
+                    _mm_storeu_si128(blk.add(64).cast(), c4);
+                    _mm_storeu_si128(blk.add(80).cast(), c5);
+                }
+            }
+        }
+        _ => {
+            for b in 0..blocks {
+                let r = unsafe { rp.add(b << 7) };
+                let blk = unsafe { out.add(b * 112) };
+                let v0 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.cast()) }, base128);
+                let v1 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(16).cast()) }, base128);
+                let v2 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(32).cast()) }, base128);
+                let v3 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(48).cast()) }, base128);
+                let v4 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(64).cast()) }, base128);
+                let v5 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(80).cast()) }, base128);
+                let v6 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(96).cast()) }, base128);
+                let v7 = _mm_sub_epi8(unsafe { _mm_loadu_si128(r.add(112).cast()) }, base128);
+                let c0 = _mm_or_si128(
+                    v0,
+                    _mm_and_si128(_mm_slli_epi16::<7>(v1), _mm_set1_epi8(0x80u8 as i8)),
+                );
+                let c1 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<1>(v1), _mm_set1_epi8(0x7F)),
+                    _mm_and_si128(_mm_slli_epi16::<6>(v2), _mm_set1_epi8(0xC0u8 as i8)),
+                );
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<2>(v2), _mm_set1_epi8(0x3F)),
+                    _mm_and_si128(_mm_slli_epi16::<5>(v3), _mm_set1_epi8(0xE0u8 as i8)),
+                );
+                let c3 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<3>(v3), _mm_set1_epi8(0x1F)),
+                    _mm_and_si128(_mm_slli_epi16::<4>(v4), _mm_set1_epi8(0xF0u8 as i8)),
+                );
+                let c4 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(v4), _mm_set1_epi8(0x0F)),
+                    _mm_and_si128(_mm_slli_epi16::<3>(v5), _mm_set1_epi8(0xF8u8 as i8)),
+                );
+                let c5 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<5>(v5), _mm_set1_epi8(0x07)),
+                    _mm_and_si128(_mm_slli_epi16::<2>(v6), _mm_set1_epi8(0xFCu8 as i8)),
+                );
+                let c6 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(v6), _mm_set1_epi8(0x03)),
+                    _mm_slli_epi16::<1>(v7),
+                );
+                unsafe {
+                    _mm_storeu_si128(blk.cast(), c0);
+                    _mm_storeu_si128(blk.add(16).cast(), c1);
+                    _mm_storeu_si128(blk.add(32).cast(), c2);
+                    _mm_storeu_si128(blk.add(48).cast(), c3);
+                    _mm_storeu_si128(blk.add(64).cast(), c4);
+                    _mm_storeu_si128(blk.add(80).cast(), c5);
+                    _mm_storeu_si128(blk.add(96).cast(), c6);
+                }
+            }
+        }
+    }
+}
+
+/// Packs `ranks.len()` (`512`-multiple) codes into 64-lane vertical flat blocks via two 32-lane
+/// half-rows per block without reading or pre-zeroing `out` (`vert512_pack_ymm_intel` in
+/// `x86_vertical.h:1202-1456`).
+///
+/// # Safety
+/// The CPU must support `AVX2`, `ranks.len()` must be a multiple of `512`, every
+/// `ranks[i].wrapping_sub(base_rank)` must be `< (1 << d)`, and `out` must be valid for writes of
+/// `(ranks.len() * d) >> 3` bytes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn vert512_pack_avx2(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    let basev = _mm256_set1_epi8(base_rank as i8);
+    let rp = ranks.as_ptr();
+    let blocks = ranks.len() >> 9;
+
+    match d {
+        2 => {
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 128) };
+                let r = unsafe { rp.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let rh = unsafe { r.add(32 * h) };
+                    let v0 = _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.cast()) }, basev);
+                    let v1 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(64).cast()) }, basev);
+                    let v2 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(128).cast()) }, basev);
+                    let v3 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(192).cast()) }, basev);
+                    let v4 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(256).cast()) }, basev);
+                    let v5 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(320).cast()) }, basev);
+                    let v6 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(384).cast()) }, basev);
+                    let v7 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(448).cast()) }, basev);
+                    let c0 = _mm256_or_si256(
+                        _mm256_or_si256(v0, _mm256_slli_epi16::<2>(v1)),
+                        _mm256_or_si256(_mm256_slli_epi16::<4>(v2), _mm256_slli_epi16::<6>(v3)),
+                    );
+                    let c1 = _mm256_or_si256(
+                        _mm256_or_si256(v4, _mm256_slli_epi16::<2>(v5)),
+                        _mm256_or_si256(_mm256_slli_epi16::<4>(v6), _mm256_slli_epi16::<6>(v7)),
+                    );
+                    unsafe {
+                        _mm256_storeu_si256(bh.cast(), c0);
+                        _mm256_storeu_si256(bh.add(64).cast(), c1);
+                    }
+                }
+            }
+        }
+        3 => {
+            let mc0 = _mm256_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm256_set1_epi8(0x3F);
+            let m80 = _mm256_set1_epi8(0x80u8 as i8);
+            let m7f = _mm256_set1_epi8(0x7F);
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 192) };
+                let r = unsafe { rp.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let rh = unsafe { r.add(32 * h) };
+                    let v0 = _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.cast()) }, basev);
+                    let v1 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(64).cast()) }, basev);
+                    let v2 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(128).cast()) }, basev);
+                    let v3 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(192).cast()) }, basev);
+                    let v4 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(256).cast()) }, basev);
+                    let v5 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(320).cast()) }, basev);
+                    let v6 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(384).cast()) }, basev);
+                    let v7 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(448).cast()) }, basev);
+                    let c0 = _mm256_or_si256(
+                        _mm256_or_si256(v0, _mm256_slli_epi16::<3>(v1)),
+                        _mm256_and_si256(_mm256_slli_epi16::<6>(v2), mc0),
+                    );
+                    let c1 = _mm256_or_si256(
+                        _mm256_or_si256(
+                            _mm256_and_si256(_mm256_srli_epi16::<2>(v2), m3f),
+                            _mm256_slli_epi16::<1>(v3),
+                        ),
+                        _mm256_or_si256(
+                            _mm256_slli_epi16::<4>(v4),
+                            _mm256_and_si256(_mm256_slli_epi16::<7>(v5), m80),
+                        ),
+                    );
+                    let c2 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<1>(v5), m7f),
+                        _mm256_or_si256(_mm256_slli_epi16::<2>(v6), _mm256_slli_epi16::<5>(v7)),
+                    );
+                    unsafe {
+                        _mm256_storeu_si256(bh.cast(), c0);
+                        _mm256_storeu_si256(bh.add(64).cast(), c1);
+                        _mm256_storeu_si256(bh.add(128).cast(), c2);
+                    }
+                }
+            }
+        }
+        4 => {
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 256) };
+                let r = unsafe { rp.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let rh = unsafe { r.add(32 * h) };
+                    let v0 = _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.cast()) }, basev);
+                    let v1 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(64).cast()) }, basev);
+                    let v2 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(128).cast()) }, basev);
+                    let v3 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(192).cast()) }, basev);
+                    let v4 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(256).cast()) }, basev);
+                    let v5 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(320).cast()) }, basev);
+                    let v6 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(384).cast()) }, basev);
+                    let v7 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(448).cast()) }, basev);
+                    unsafe {
+                        _mm256_storeu_si256(
+                            bh.cast(),
+                            _mm256_or_si256(v0, _mm256_slli_epi16::<4>(v1)),
+                        );
+                        _mm256_storeu_si256(
+                            bh.add(64).cast(),
+                            _mm256_or_si256(v2, _mm256_slli_epi16::<4>(v3)),
+                        );
+                        _mm256_storeu_si256(
+                            bh.add(128).cast(),
+                            _mm256_or_si256(v4, _mm256_slli_epi16::<4>(v5)),
+                        );
+                        _mm256_storeu_si256(
+                            bh.add(192).cast(),
+                            _mm256_or_si256(v6, _mm256_slli_epi16::<4>(v7)),
+                        );
+                    }
+                }
+            }
+        }
+        5 => {
+            let me0 = _mm256_set1_epi8(0xE0u8 as i8);
+            let m1f = _mm256_set1_epi8(0x1F);
+            let m80 = _mm256_set1_epi8(0x80u8 as i8);
+            let m7f = _mm256_set1_epi8(0x7F);
+            let mf0 = _mm256_set1_epi8(0xF0u8 as i8);
+            let m0f = _mm256_set1_epi8(0x0F);
+            let mc0 = _mm256_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm256_set1_epi8(0x3F);
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 320) };
+                let r = unsafe { rp.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let rh = unsafe { r.add(32 * h) };
+                    let v0 = _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.cast()) }, basev);
+                    let v1 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(64).cast()) }, basev);
+                    let v2 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(128).cast()) }, basev);
+                    let v3 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(192).cast()) }, basev);
+                    let v4 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(256).cast()) }, basev);
+                    let v5 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(320).cast()) }, basev);
+                    let v6 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(384).cast()) }, basev);
+                    let v7 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(448).cast()) }, basev);
+                    let c0 = _mm256_or_si256(v0, _mm256_and_si256(_mm256_slli_epi16::<5>(v1), me0));
+                    let c1 = _mm256_or_si256(
+                        _mm256_or_si256(
+                            _mm256_and_si256(_mm256_srli_epi16::<3>(v1), m1f),
+                            _mm256_slli_epi16::<2>(v2),
+                        ),
+                        _mm256_and_si256(_mm256_slli_epi16::<7>(v3), m80),
+                    );
+                    let c2 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<1>(v3), m7f),
+                        _mm256_and_si256(_mm256_slli_epi16::<4>(v4), mf0),
+                    );
+                    let c3 = _mm256_or_si256(
+                        _mm256_or_si256(
+                            _mm256_and_si256(_mm256_srli_epi16::<4>(v4), m0f),
+                            _mm256_slli_epi16::<1>(v5),
+                        ),
+                        _mm256_and_si256(_mm256_slli_epi16::<6>(v6), mc0),
+                    );
+                    let c4 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<2>(v6), m3f),
+                        _mm256_slli_epi16::<3>(v7),
+                    );
+                    unsafe {
+                        _mm256_storeu_si256(bh.cast(), c0);
+                        _mm256_storeu_si256(bh.add(64).cast(), c1);
+                        _mm256_storeu_si256(bh.add(128).cast(), c2);
+                        _mm256_storeu_si256(bh.add(192).cast(), c3);
+                        _mm256_storeu_si256(bh.add(256).cast(), c4);
+                    }
+                }
+            }
+        }
+        6 => {
+            let mc0 = _mm256_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm256_set1_epi8(0x3F);
+            let mf0 = _mm256_set1_epi8(0xF0u8 as i8);
+            let m0f = _mm256_set1_epi8(0x0F);
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 384) };
+                let r = unsafe { rp.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let rh = unsafe { r.add(32 * h) };
+                    let v0 = _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.cast()) }, basev);
+                    let v1 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(64).cast()) }, basev);
+                    let v2 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(128).cast()) }, basev);
+                    let v3 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(192).cast()) }, basev);
+                    let v4 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(256).cast()) }, basev);
+                    let v5 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(320).cast()) }, basev);
+                    let v6 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(384).cast()) }, basev);
+                    let v7 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(448).cast()) }, basev);
+                    let c0 = _mm256_or_si256(v0, _mm256_and_si256(_mm256_slli_epi16::<6>(v1), mc0));
+                    let c1 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<2>(v1), m3f),
+                        _mm256_and_si256(_mm256_slli_epi16::<4>(v2), mf0),
+                    );
+                    let c2 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(v2), m0f),
+                        _mm256_slli_epi16::<2>(v3),
+                    );
+                    let c3 = _mm256_or_si256(v4, _mm256_and_si256(_mm256_slli_epi16::<6>(v5), mc0));
+                    let c4 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<2>(v5), m3f),
+                        _mm256_and_si256(_mm256_slli_epi16::<4>(v6), mf0),
+                    );
+                    let c5 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(v6), m0f),
+                        _mm256_slli_epi16::<2>(v7),
+                    );
+                    unsafe {
+                        _mm256_storeu_si256(bh.cast(), c0);
+                        _mm256_storeu_si256(bh.add(64).cast(), c1);
+                        _mm256_storeu_si256(bh.add(128).cast(), c2);
+                        _mm256_storeu_si256(bh.add(192).cast(), c3);
+                        _mm256_storeu_si256(bh.add(256).cast(), c4);
+                        _mm256_storeu_si256(bh.add(320).cast(), c5);
+                    }
+                }
+            }
+        }
+        _ => {
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 448) };
+                let r = unsafe { rp.add(b << 9) };
+                for h in 0..2usize {
+                    let bh = unsafe { blk.add(32 * h) };
+                    let rh = unsafe { r.add(32 * h) };
+                    let v0 = _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.cast()) }, basev);
+                    let v1 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(64).cast()) }, basev);
+                    let v2 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(128).cast()) }, basev);
+                    let v3 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(192).cast()) }, basev);
+                    let v4 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(256).cast()) }, basev);
+                    let v5 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(320).cast()) }, basev);
+                    let v6 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(384).cast()) }, basev);
+                    let v7 =
+                        _mm256_sub_epi8(unsafe { _mm256_loadu_si256(rh.add(448).cast()) }, basev);
+                    let c0 = _mm256_or_si256(
+                        v0,
+                        _mm256_and_si256(
+                            _mm256_slli_epi16::<7>(v1),
+                            _mm256_set1_epi8(0x80u8 as i8),
+                        ),
+                    );
+                    let c1 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<1>(v1), _mm256_set1_epi8(0x7F)),
+                        _mm256_and_si256(
+                            _mm256_slli_epi16::<6>(v2),
+                            _mm256_set1_epi8(0xC0u8 as i8),
+                        ),
+                    );
+                    let c2 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<2>(v2), _mm256_set1_epi8(0x3F)),
+                        _mm256_and_si256(
+                            _mm256_slli_epi16::<5>(v3),
+                            _mm256_set1_epi8(0xE0u8 as i8),
+                        ),
+                    );
+                    let c3 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<3>(v3), _mm256_set1_epi8(0x1F)),
+                        _mm256_and_si256(
+                            _mm256_slli_epi16::<4>(v4),
+                            _mm256_set1_epi8(0xF0u8 as i8),
+                        ),
+                    );
+                    let c4 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(v4), _mm256_set1_epi8(0x0F)),
+                        _mm256_and_si256(
+                            _mm256_slli_epi16::<3>(v5),
+                            _mm256_set1_epi8(0xF8u8 as i8),
+                        ),
+                    );
+                    let c5 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<5>(v5), _mm256_set1_epi8(0x07)),
+                        _mm256_and_si256(
+                            _mm256_slli_epi16::<2>(v6),
+                            _mm256_set1_epi8(0xFCu8 as i8),
+                        ),
+                    );
+                    let c6 = _mm256_or_si256(
+                        _mm256_and_si256(_mm256_srli_epi16::<6>(v6), _mm256_set1_epi8(0x03)),
+                        _mm256_slli_epi16::<1>(v7),
+                    );
+                    unsafe {
+                        _mm256_storeu_si256(bh.cast(), c0);
+                        _mm256_storeu_si256(bh.add(64).cast(), c1);
+                        _mm256_storeu_si256(bh.add(128).cast(), c2);
+                        _mm256_storeu_si256(bh.add(192).cast(), c3);
+                        _mm256_storeu_si256(bh.add(256).cast(), c4);
+                        _mm256_storeu_si256(bh.add(320).cast(), c5);
+                        _mm256_storeu_si256(bh.add(384).cast(), c6);
+                    }
+                }
+            }
         }
     }
 }

@@ -807,8 +807,171 @@ fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8])
     }
 }
 
+/// Number of leading codes in a `Flat(d)` region of length `n` stored in 512-value (`64`-lane)
+/// vertical blocks (`pivco_vert_n512` in `pivco_huffman_vertical.h`).
+#[inline]
+pub(crate) const fn vert_n512(n: usize, d: u8) -> usize {
+    if d >= 2 && d <= 7 && n >= 512 {
+        n & !511
+    } else {
+        0
+    }
+}
+
+/// Number of codes in the post-512 remainder `n` stored in 128-value (`16`-lane) vertical blocks
+/// (`pivco_vert_n` in `pivco_huffman_vertical.h`).
+#[inline]
+pub(crate) const fn vert_n128(n: usize, d: u8) -> usize {
+    if d >= 2 && d <= 7 && n >= 128 {
+        n & !127
+    } else {
+        0
+    }
+}
+
+/// Reads a single `depth`-bit code at logical index `pos` (`pos < len`) from a hybrid-vertical
+/// flat region `packed` (`ceil(len * depth / 8)` bytes).
+#[inline]
+pub(crate) fn read_flat_code(packed: &[u8], len: usize, depth: u8, pos: usize) -> usize {
+    debug_assert!(pos < len);
+    if depth == 8 {
+        return usize::from(packed[pos]);
+    }
+    let du = usize::from(depth);
+    let mask = (1usize << du) - 1;
+    let n512 = vert_n512(len, depth);
+    if pos < n512 {
+        let b = pos >> 9;
+        let v = pos & 511;
+        let lane = v & 63;
+        let bit = (v >> 6) * du;
+        let j = bit >> 3;
+        let off = bit & 7;
+        let blk_off = b * 64 * du;
+        let mut w = usize::from(packed[blk_off + 64 * j + lane]);
+        if off + du > 8 {
+            w |= usize::from(packed[blk_off + 64 * (j + 1) + lane]) << 8;
+        }
+        return (w >> off) & mask;
+    }
+
+    let rem = len - n512;
+    let n128 = vert_n128(rem, depth);
+    let bytes512 = (n512 * du) >> 3;
+    if pos < n512 + n128 {
+        let rel = pos - n512;
+        let b = rel >> 7;
+        let v = rel & 127;
+        let lane = v & 15;
+        let bit = (v >> 4) * du;
+        let j = bit >> 3;
+        let off = bit & 7;
+        let blk_off = bytes512 + b * 16 * du;
+        let mut w = usize::from(packed[blk_off + 16 * j + lane]);
+        if off + du > 8 {
+            w |= usize::from(packed[blk_off + 16 * (j + 1) + lane]) << 8;
+        }
+        return (w >> off) & mask;
+    }
+
+    let bytes_vert = bytes512 + ((n128 * du) >> 3);
+    let nat_pos = pos - n512 - n128;
+    let bit_pos = nat_pos * du;
+    let byte_idx = bytes_vert + (bit_pos >> 3);
+    let bit_off = bit_pos & 7;
+    let mut w = usize::from(packed[byte_idx]);
+    if bit_off + du > 8 && byte_idx + 1 < packed.len() {
+        w |= usize::from(packed[byte_idx + 1]) << 8;
+    }
+    (w >> bit_off) & mask
+}
+
+#[inline]
+unsafe fn vert_merge_scalar_raw_w<const LN: usize>(
+    d: u8,
+    n_v: usize,
+    packed: &[u8],
+    c2s: &[u8],
+    out_ptr: *mut u8,
+) {
+    let du = usize::from(d);
+    let mask = (1u32 << du) - 1;
+    let bv = LN * 8;
+    debug_assert!(n_v.is_multiple_of(bv));
+    debug_assert!(c2s.len() >= (1usize << du));
+    for b in 0..(n_v / bv) {
+        let blk = &packed[b * LN * du..(b + 1) * LN * du];
+        // SAFETY: `b * bv + bv <= n_v` and `out_ptr` is valid for `n_v` byte writes.
+        let out_blk = unsafe { out_ptr.add(b * bv) };
+        for v in 0..bv {
+            let lane = v % LN;
+            let bit = (v / LN) * du;
+            let j = bit >> 3;
+            let off = bit & 7;
+            let mut w = u32::from(blk[LN * j + lane]);
+            if off + du > 8 {
+                w |= u32::from(blk[LN * (j + 1) + lane]) << 8;
+            }
+            // SAFETY: `v < bv` and `out_blk` is valid for `bv` byte writes.
+            unsafe { *out_blk.add(v) = c2s[((w >> off) & mask) as usize] };
+        }
+    }
+}
+
+#[inline]
+unsafe fn vert_pack_scalar_w<const LN: usize>(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    let du = usize::from(d);
+    let mask = (1u32 << du) - 1;
+    let bv = LN * 8;
+    let n_v = ranks.len();
+    debug_assert!(n_v.is_multiple_of(bv));
+    for b in 0..(n_v / bv) {
+        // SAFETY: `out` is valid for `(n_v * du) >> 3` byte writes.
+        let blk = unsafe { out.add(b * LN * du) };
+        // SAFETY: `blk` holds `LN * du` writable bytes.
+        unsafe { core::ptr::write_bytes(blk, 0, LN * du) };
+        let r_blk = &ranks[b * bv..(b + 1) * bv];
+        for (v, &r) in r_blk.iter().enumerate() {
+            let val = u32::from(r.wrapping_sub(base_rank)) & mask;
+            let lane = v % LN;
+            let bit = (v / LN) * du;
+            let j = bit >> 3;
+            let off = bit & 7;
+            // SAFETY: `LN * j + lane < LN * du`, and when `off + du > 8`, `j + 1 < du`.
+            unsafe {
+                *blk.add(LN * j + lane) |= (val << off) as u8;
+                if off + du > 8 {
+                    *blk.add(LN * (j + 1) + lane) |= (val >> (8 - off)) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Scalar reference pack of 128-value (`16`-lane) vertical flat blocks.
+///
+/// # Safety
+/// `ranks.len()` must be a multiple of `128` and `out` must be valid for writes of
+/// `(ranks.len() * d) >> 3` bytes.
+#[inline]
+pub(crate) unsafe fn vert_pack_scalar(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    // SAFETY: Preconditions match `vert_pack_scalar_w::<16>`.
+    unsafe { vert_pack_scalar_w::<16>(d, ranks, base_rank, out) };
+}
+
+/// Scalar reference pack of 512-value (`64`-lane) vertical flat blocks.
+///
+/// # Safety
+/// `ranks.len()` must be a multiple of `512` and `out` must be valid for writes of
+/// `(ranks.len() * d) >> 3` bytes.
+#[inline]
+pub(crate) unsafe fn vert512_pack_scalar(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    // SAFETY: Preconditions match `vert_pack_scalar_w::<64>`.
+    unsafe { vert_pack_scalar_w::<64>(d, ranks, base_rank, out) };
+}
+
 /// Unpacks `n` packed `d`-bit codes (`d in 2..=8`) from `packed` through `c2s[0..(1 << d)]` into
-/// `out[..n]`.
+/// `out[..n]` using the hybrid `512` / `128` / natural vertical flat layout (`d in 2..=7`).
 #[inline]
 pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
     let out = &mut out[..n];
@@ -817,44 +980,128 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
         packed.len() >= (n * usize::from(d)).div_ceil(8),
         "packed flat-code buffer too short"
     );
-    if d >= 7 {
-        unpack_flat_wide(d, n, packed, c2s, out);
+    if n == 0 {
+        return;
+    }
+    if d == 8 {
+        let codes = &packed[..n];
+        if c2s.iter().enumerate().all(|(i, &s)| usize::from(s) == i) {
+            out.copy_from_slice(codes);
+        } else {
+            map_bytes_lut(codes, c2s, out);
+        }
+        return;
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if !neon_disabled_for_tests() {
+        // SAFETY: `cfg` guarantees NEON, `packed` covers `n` `d`-bit codes, and `out.len() == n`.
+        unsafe { neon::unpack_flat_codes_neon(d, n, packed, c2s, out.as_mut_ptr()) };
+        return;
+    }
+
+    let du = usize::from(d);
+    let n512 = vert_n512(n, d);
+    let rem = n - n512;
+    let n128 = vert_n128(rem, d);
+    let nat = rem - n128;
+    let bytes512 = (n512 * du) >> 3;
+    let bytes128 = (n128 * du) >> 3;
+
+    if n512 > 0 {
+        // SAFETY: `n512` is a multiple of `512`, `bytes512 == (n512 * du) >> 3`, and `out` covers `n512`.
+        unsafe { vert512_merge_raw(d, n512, &packed[..bytes512], c2s, out.as_mut_ptr()) };
+    }
+    if n128 > 0 {
+        // SAFETY: `n128` is a multiple of `128`, `bytes128 == (n128 * du) >> 3`, and `out[n512..]` covers `n128`.
+        unsafe {
+            vert_merge_raw(
+                d,
+                n128,
+                &packed[bytes512..bytes512 + bytes128],
+                c2s,
+                out[n512..].as_mut_ptr(),
+            );
+        }
+    }
+    if nat > 0 {
+        unpack_flat_nat(
+            d,
+            nat,
+            &packed[bytes512 + bytes128..],
+            c2s,
+            &mut out[n512 + n128..],
+        );
+    }
+}
+
+#[inline]
+unsafe fn vert512_merge_raw(d: u8, n512: usize, bm512: &[u8], c2s: &[u8; 256], out512: *mut u8) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set; pointer/slice bounds checked by caller.
+            unsafe { x86_512::vert512_merge_avx512(d, n512, bm512, c2s, out512) };
+            return;
+        }
+        if feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`; pointer/slice bounds checked by caller.
+            unsafe { x86::vert512_merge_avx2(d, n512, bm512, c2s, out512) };
+            return;
+        }
+    }
+    // SAFETY: Caller verified `n512`, `bm512`, and `out512` bounds.
+    unsafe { vert_merge_scalar_raw_w::<64>(d, n512, bm512, c2s, out512) };
+}
+
+#[inline]
+unsafe fn vert_merge_raw(d: u8, n128: usize, bm128: &[u8], c2s: &[u8; 256], out128: *mut u8) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set; pointer/slice bounds checked by caller.
+            unsafe { x86_512::vert_merge_avx512(d, n128, bm128, c2s, out128) };
+            return;
+        }
+        if feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`; pointer/slice bounds checked by caller.
+            unsafe { x86::vert_merge_avx2(d, n128, bm128, c2s, out128) };
+            return;
+        }
+    }
+    // SAFETY: Caller verified `n128`, `bm128`, and `out128` bounds.
+    unsafe { vert_merge_scalar_raw_w::<16>(d, n128, bm128, c2s, out128) };
+}
+
+/// Unpacks `n` natural-layout `d`-bit codes (`d in 2..=7`, typically the `< 128` tail) into `out`.
+#[inline]
+fn unpack_flat_nat(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
+    let out = &mut out[..n];
+    if d == 7 {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if x86::features().avx512 {
+                // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
+                // `out.len() == n`.
+                unsafe { x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr()) };
+                return;
+            }
+            if packed.len() >= (n * 7).div_ceil(8) && x86::features().avx2 {
+                // SAFETY: Runtime CPUID verified `avx2`, `packed` covers `n` codes and
+                // `out.len() == n`.
+                unsafe { x86::unpack_flat_d7_avx2(n, packed, c2s, out) };
+                return;
+            }
+        }
+        // SAFETY: `out.len() == n` and `packed` covers `n` codes.
+        unsafe { unpack_flat_nat_wide_scalar_raw(7, n, packed, c2s, out.as_mut_ptr()) };
         return;
     }
     let Some(c2s_64) = c2s.first_chunk::<64>() else {
         return;
     };
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        match d {
-            2 if n >= 16 => {
-                // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
-                unsafe { neon::unpack_flat_d2_neon(n, packed, c2s_64, out) };
-                return;
-            }
-            3 if n >= 8 => {
-                // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
-                unsafe { neon::unpack_flat_d3_neon(n, packed, c2s_64, out) };
-                return;
-            }
-            4 if n >= 16 => {
-                // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
-                unsafe { neon::unpack_flat_d4_neon(n, packed, c2s_64, out) };
-                return;
-            }
-            5 if n >= 8 => {
-                // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
-                unsafe { neon::unpack_flat_d5_neon(n, packed, c2s_64, out) };
-                return;
-            }
-            6 if n >= 8 => {
-                // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
-                unsafe { neon::unpack_flat_d6_neon(n, packed, c2s_64, out) };
-                return;
-            }
-            _ => {}
-        }
-    }
     #[cfg(target_arch = "x86_64")]
     {
         if x86::features().avx512 {
@@ -894,67 +1141,90 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
             }
         }
     }
-    unpack_flat_codes_scalar(d, n, packed, c2s_64, out);
+    unpack_flat_tail_scalar(usize::from(d), 0, n, packed, c2s_64, out);
 }
 
-/// Depth-7 and depth-8 flat subtrees. A depth-8 subtree is the whole 256-symbol tree, so its
-/// codes are bytes: an identity table makes decode a copy, and any other table a byte lookup.
-fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
-    if d == 8 {
-        let codes = &packed[..n];
-        if c2s.iter().enumerate().all(|(i, &s)| usize::from(s) == i) {
-            out.copy_from_slice(codes);
-        } else {
-            map_bytes_lut(codes, c2s, out);
-        }
-        return;
+#[inline]
+unsafe fn unpack_flat_nat_wide_scalar_raw(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out_ptr: *mut u8,
+) {
+    let du = usize::from(d);
+    let mask = (1u16 << d) - 1;
+    for i in 0..n {
+        let bit = i * du;
+        let byte = bit >> 3;
+        let lo = u16::from(packed[byte]);
+        let hi = packed.get(byte + 1).copied().map_or(0, u16::from);
+        let code = ((lo | (hi << 8)) >> (bit & 7)) & mask;
+        // SAFETY: `i < n` and `out_ptr` is valid for `n` byte writes.
+        unsafe { *out_ptr.add(i) = c2s[usize::from(code)] };
     }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if d == 7 && n >= 16 {
-            // SAFETY: `aarch64` provides NEON, `packed` covers `n` codes, and `out.len() == n`.
-            unsafe { neon::unpack_flat_d7_neon(n, packed, c2s, out) };
-            return;
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if x86::features().avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
-            // `out.len() == n`.
-            unsafe { x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr()) };
-            return;
-        }
-        if packed.len() >= (n * usize::from(d)).div_ceil(8) && x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`, `packed` covers `n` codes and
-            // `out.len() == n`.
-            unsafe { x86::unpack_flat_d7_avx2(n, packed, c2s, out) };
-            return;
-        }
-    }
-    unpack_flat_wide_scalar(d, n, packed, c2s, out);
 }
 
-/// Scalar unpack for any depth `2..=8`, reading codes LSB-first through a 16-bit window.
+/// Scalar unpack for any depth `2..=8` over the hybrid `512` / `128` / natural flat layout.
+#[cfg(test)]
 fn unpack_flat_wide_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
     assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
     assert!(
         packed.len() >= (n * usize::from(d)).div_ceil(8),
         "packed flat-code buffer too short"
     );
+    let out = &mut out[..n];
+    if n == 0 {
+        return;
+    }
+    if d == 8 {
+        for (o, &code) in out.iter_mut().zip(&packed[..n]) {
+            *o = c2s[usize::from(code)];
+        }
+        return;
+    }
     let du = usize::from(d);
-    let mask = (1u16 << d) - 1;
-    for (i, o) in out[..n].iter_mut().enumerate() {
-        let bit = i * du;
-        let byte = bit >> 3;
-        let lo = u16::from(packed[byte]);
-        let hi = packed.get(byte + 1).copied().map_or(0, u16::from);
-        let code = ((lo | (hi << 8)) >> (bit & 7)) & mask;
-        *o = c2s[usize::from(code)];
+    let n512 = vert_n512(n, d);
+    let rem = n - n512;
+    let n128 = vert_n128(rem, d);
+    let nat = rem - n128;
+    let bytes512 = (n512 * du) >> 3;
+    let bytes128 = (n128 * du) >> 3;
+    if n512 > 0 {
+        // SAFETY: `n512` is a multiple of `512` and `out[..n512]` holds `n512` writable bytes.
+        unsafe {
+            vert_merge_scalar_raw_w::<64>(d, n512, &packed[..bytes512], c2s, out.as_mut_ptr());
+        }
+    }
+    if n128 > 0 {
+        // SAFETY: `n128` is a multiple of `128` and `out[n512..n512 + n128]` holds `n128` bytes.
+        unsafe {
+            vert_merge_scalar_raw_w::<16>(
+                d,
+                n128,
+                &packed[bytes512..bytes512 + bytes128],
+                c2s,
+                out[n512..].as_mut_ptr(),
+            );
+        }
+    }
+    if nat > 0 {
+        // SAFETY: `out[n512 + n128..]` holds `nat` writable bytes.
+        unsafe {
+            unpack_flat_nat_wide_scalar_raw(
+                d,
+                nat,
+                &packed[bytes512 + bytes128..],
+                c2s,
+                out[n512 + n128..].as_mut_ptr(),
+            );
+        }
     }
 }
 
-/// Portable scalar unpack for flat subtrees of depth `2..=6` (`2^d <= 64` symbols).
+/// Portable scalar unpack for flat subtrees of depth `2..=6` (`2^d <= 64` symbols) over the hybrid
+/// `512` / `128` / natural flat layout.
+#[cfg(test)]
 #[inline]
 fn unpack_flat_codes_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     assert!(
@@ -965,7 +1235,45 @@ fn unpack_flat_codes_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 64], out:
         packed.len() >= (n * usize::from(d)).div_ceil(8),
         "packed flat-code buffer too short"
     );
-    unpack_flat_tail_scalar(usize::from(d), 0, n, packed, c2s, &mut out[..n]);
+    let out = &mut out[..n];
+    if n == 0 {
+        return;
+    }
+    let du = usize::from(d);
+    let n512 = vert_n512(n, d);
+    let rem = n - n512;
+    let n128 = vert_n128(rem, d);
+    let nat = rem - n128;
+    let bytes512 = (n512 * du) >> 3;
+    let bytes128 = (n128 * du) >> 3;
+    if n512 > 0 {
+        // SAFETY: `n512` is a multiple of `512` and `out[..n512]` holds `n512` writable bytes.
+        unsafe {
+            vert_merge_scalar_raw_w::<64>(d, n512, &packed[..bytes512], c2s, out.as_mut_ptr());
+        }
+    }
+    if n128 > 0 {
+        // SAFETY: `n128` is a multiple of `128` and `out[n512..n512 + n128]` holds `n128` bytes.
+        unsafe {
+            vert_merge_scalar_raw_w::<16>(
+                d,
+                n128,
+                &packed[bytes512..bytes512 + bytes128],
+                c2s,
+                out[n512..].as_mut_ptr(),
+            );
+        }
+    }
+    if nat > 0 {
+        unpack_flat_tail_scalar(
+            du,
+            0,
+            nat,
+            &packed[bytes512 + bytes128..],
+            c2s,
+            &mut out[n512 + n128..],
+        );
+    }
 }
 
 #[inline]
@@ -1383,7 +1691,7 @@ pub(crate) fn try_encode_flat_root(
     debug_assert!((2..=7).contains(&d));
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        if !neon_disabled_for_tests() && symbols.len() >= 32 {
+        if !neon_disabled_for_tests() && symbols.len() >= 32 && symbols.len() < 128 {
             let len = symbols.len();
             let depth_usize = usize::from(d);
             let start_len = dst.len();
@@ -1445,7 +1753,7 @@ pub(crate) fn try_encode_flat_root(
 }
 
 /// Packs `n` codes (`ranks[i] - base_rank`, each in `0..(1 << d)`) into `ceil(n * d / 8)` bytes
-/// appended to `dst`.
+/// appended to `dst` using the hybrid `512` / `128` / natural vertical flat layout (`d in 2..=7`).
 pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
     assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
     debug_assert!(
@@ -1455,35 +1763,29 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
         "pack_flat_codes rank out of range for d={d}, base_rank={base_rank}"
     );
     let len = ranks.len();
-    let depth_usize = usize::from(d);
-    let start_len = dst.len();
-    let nbytes = (len * depth_usize).div_ceil(8);
+    if len == 0 {
+        return;
+    }
     if d == 8 && base_rank == 0 {
         dst.extend_from_slice(ranks);
         return;
     }
-    // Reserve 16 bytes of store slack past `nbytes` so SIMD packers can write whole 16-byte vectors
-    // without zero-filling `dst[start_len..start_len + nbytes]` up front.
-    dst.reserve(nbytes + 16);
-    // SAFETY: `dst` has at least `nbytes + 16` spare bytes after `start_len`.
-    let out_ptr = unsafe { dst.as_mut_ptr().add(start_len) };
-
-    #[cfg_attr(
-        not(any(
-            target_arch = "x86_64",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )),
-        expect(unused_mut, reason = "only SIMD paths advance `done`")
-    )]
-    let mut done = 0usize;
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if len >= 16 {
-            // SAFETY: `cfg` guarantees NEON and all SIMD stores stay within `nbytes + 16` bytes.
-            done = unsafe { neon::pack_flat_codes_neon(d, ranks, base_rank, out_ptr, nbytes + 16) };
-        }
-    }
+    let depth_usize = usize::from(d);
+    let start_len = dst.len();
+    let nbytes = (len * depth_usize).div_ceil(8);
     if d == 8 {
+        dst.reserve(nbytes + 16);
+        // SAFETY: `dst` has at least `nbytes + 16` spare bytes after `start_len`.
+        let out_ptr = unsafe { dst.as_mut_ptr().add(start_len) };
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        let done = if !neon_disabled_for_tests() && len >= 16 {
+            // SAFETY: `cfg` guarantees NEON and all SIMD stores stay within `nbytes + 16` bytes.
+            unsafe { neon::pack_flat_codes_neon(d, ranks, base_rank, out_ptr, nbytes + 16) }
+        } else {
+            0
+        };
+        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+        let done = 0usize;
         for (i, &r) in ranks[done..len].iter().enumerate() {
             // SAFETY: `done + i < len == nbytes`.
             unsafe { *out_ptr.add(done + i) = r.wrapping_sub(base_rank) };
@@ -1492,37 +1794,202 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
         unsafe { dst.set_len(start_len + nbytes) };
         return;
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if d == 7 && len >= 64 && x86::features().avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set and `out_ptr` holds `nbytes` bytes.
-            done = unsafe { x86_512::pack_flat_d7_avx512(ranks, base_rank, out_ptr) };
-        }
-        if len >= 32 && d <= 6 && x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
-            done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
+
+    let n512 = vert_n512(len, d);
+    let rem = len - n512;
+    let n128 = vert_n128(rem, d);
+    let nat = rem - n128;
+    let bytes512 = (n512 * depth_usize) >> 3;
+    let bytes128 = (n128 * depth_usize) >> 3;
+
+    // Reserve 16 bytes of store slack past `nbytes` so natural-tail SIMD packers can write whole
+    // 16-byte vectors without zero-filling `dst[start_len..start_len + nbytes]` up front.
+    dst.reserve(nbytes + 16);
+    // SAFETY: `dst` has at least `nbytes + 16` spare bytes after `start_len`.
+    let base_ptr = unsafe { dst.as_mut_ptr().add(start_len) };
+
+    if n512 > 0 {
+        // SAFETY: `n512` is a multiple of `512` and `base_ptr` is valid for `bytes512` byte writes.
+        unsafe { vert512_pack(d, &ranks[..n512], base_rank, base_ptr) };
+    }
+    if n128 > 0 {
+        // SAFETY: `n128` is a multiple of `128` and `base_ptr.add(bytes512)` is valid for `bytes128` writes.
+        unsafe {
+            vert_pack(
+                d,
+                &ranks[n512..n512 + n128],
+                base_rank,
+                base_ptr.add(bytes512),
+            );
         }
     }
-    if done < len {
-        // SAFETY: Every SIMD packer advances `done` by a multiple of 8 (`done * d` is byte-aligned)
-        // and `out_ptr` has `nbytes` reserved bytes.
-        unsafe { pack_flat_codes_tail_raw(d, ranks, done, base_rank, out_ptr) };
+    if nat > 0 {
+        let nat_bytes = nbytes - bytes512 - bytes128;
+        // SAFETY: `base_ptr.add(bytes512 + bytes128)` has `nat_bytes + 16` spare bytes.
+        unsafe {
+            pack_flat_nat_raw(
+                d,
+                &ranks[n512 + n128..],
+                base_rank,
+                base_ptr.add(bytes512 + bytes128),
+                nat_bytes + 16,
+            );
+        }
     }
     // SAFETY: Every byte in `start_len..start_len + nbytes` was initialized above.
     unsafe { dst.set_len(start_len + nbytes) };
 }
 
+/// # Safety
+/// `ranks.len()` must be a multiple of `512`, every `ranks[i].wrapping_sub(base_rank)` must be
+/// `< (1 << depth)`, and `out` must be valid for writes of `(ranks.len() * depth) >> 3` bytes.
+#[inline]
+unsafe fn vert512_pack(depth: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if !neon_disabled_for_tests() {
+        // SAFETY: `cfg` guarantees NEON and caller upholds pointer/range preconditions.
+        unsafe { neon::vert512_pack_neon(depth, ranks, base_rank, out) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set; caller upholds preconditions.
+            unsafe { x86_512::vert512_pack_avx512(depth, ranks, base_rank, out) };
+            return;
+        }
+        if feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`; caller upholds preconditions.
+            unsafe { x86::vert512_pack_avx2(depth, ranks, base_rank, out) };
+            return;
+        }
+    }
+    // SAFETY: Caller upholds pointer/range preconditions.
+    unsafe { vert512_pack_scalar(depth, ranks, base_rank, out) };
+}
+
+/// # Safety
+/// `ranks.len()` must be a multiple of `128`, every `ranks[i].wrapping_sub(base_rank)` must be
+/// `< (1 << depth)`, and `out` must be valid for writes of `(ranks.len() * depth) >> 3` bytes.
+#[inline]
+unsafe fn vert_pack(depth: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if !neon_disabled_for_tests() {
+        // SAFETY: `cfg` guarantees NEON and caller upholds pointer/range preconditions.
+        unsafe { neon::vert_pack_neon(depth, ranks, base_rank, out) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set; caller upholds preconditions.
+            unsafe { x86_512::vert_pack_avx512(depth, ranks, base_rank, out) };
+            return;
+        }
+        if feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`; caller upholds preconditions.
+            unsafe { x86::vert_pack_avx2(depth, ranks, base_rank, out) };
+            return;
+        }
+    }
+    // SAFETY: Caller upholds pointer/range preconditions.
+    unsafe { vert_pack_scalar(depth, ranks, base_rank, out) };
+}
+
+#[inline]
+unsafe fn pack_flat_nat_raw(
+    depth: u8,
+    ranks: &[u8],
+    base_rank: u8,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) {
+    let len = ranks.len();
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let done = if !neon_disabled_for_tests() && len >= 16 {
+        // SAFETY: `cfg` guarantees NEON and all SIMD stores stay within `out_ptr[..out_cap]`.
+        unsafe { neon::pack_flat_codes_neon(depth, ranks, base_rank, out_ptr, out_cap) }
+    } else {
+        0
+    };
+    #[cfg(target_arch = "x86_64")]
+    let done = if depth == 7 && len >= 64 && x86::features().avx512 {
+        // SAFETY: Runtime CPUID verified the AVX-512 set and `out_ptr` holds `out_cap` bytes.
+        unsafe { x86_512::pack_flat_d7_avx512(ranks, base_rank, out_ptr) }
+    } else if len >= 32 && depth <= 6 && x86::features().avx2 {
+        // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `out_cap` bytes.
+        unsafe { x86::pack_flat_codes_avx2(depth, ranks, base_rank, out_ptr, out_cap) }
+    } else {
+        0
+    };
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    let done = {
+        let _ = out_cap;
+        0usize
+    };
+    if done < len {
+        // SAFETY: Every SIMD packer advances `done` by a multiple of 8 (`done * depth` is
+        // byte-aligned) and `out_ptr` has `ceil(len * depth / 8)` reserved bytes.
+        unsafe { pack_flat_codes_tail_raw(depth, ranks, done, base_rank, out_ptr) };
+    }
+}
+
 /// Portable scalar implementation of [`pack_flat_codes`].
+#[cfg(test)]
 #[inline]
 fn pack_flat_codes_scalar(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
     assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
+    let len = ranks.len();
+    if len == 0 {
+        return;
+    }
+    if d == 8 {
+        dst.extend(ranks.iter().map(|&r| r.wrapping_sub(base_rank)));
+        return;
+    }
     let depth_usize = usize::from(d);
     let start_len = dst.len();
-    let nbytes = (ranks.len() * depth_usize).div_ceil(8);
+    let nbytes = (len * depth_usize).div_ceil(8);
+    let n512 = vert_n512(len, d);
+    let rem = len - n512;
+    let n128 = vert_n128(rem, d);
+    let nat = rem - n128;
+    let bytes512 = (n512 * depth_usize) >> 3;
+    let bytes128 = (n128 * depth_usize) >> 3;
     dst.resize(start_len + nbytes, 0);
     // SAFETY: `dst[start_len..]` has `nbytes` initialized bytes.
-    unsafe {
-        pack_flat_codes_tail_raw(d, ranks, 0, base_rank, dst.as_mut_ptr().add(start_len));
+    let base_ptr = unsafe { dst.as_mut_ptr().add(start_len) };
+    if n512 > 0 {
+        // SAFETY: `base_ptr` is valid for `bytes512` byte writes.
+        unsafe { vert512_pack_scalar(d, &ranks[..n512], base_rank, base_ptr) };
+    }
+    if n128 > 0 {
+        // SAFETY: `base_ptr.add(bytes512)` is valid for `bytes128` byte writes.
+        unsafe {
+            vert_pack_scalar(
+                d,
+                &ranks[n512..n512 + n128],
+                base_rank,
+                base_ptr.add(bytes512),
+            );
+        }
+    }
+    if nat > 0 {
+        // SAFETY: `base_ptr.add(bytes512 + bytes128)` is valid for the remaining natural bytes.
+        unsafe {
+            pack_flat_codes_tail_raw(
+                d,
+                &ranks[n512 + n128..],
+                0,
+                base_rank,
+                base_ptr.add(bytes512 + bytes128),
+            );
+        }
     }
 }
 

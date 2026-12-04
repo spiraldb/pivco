@@ -131,6 +131,8 @@ use core::arch::aarch64::vshlq_u64;
 use core::arch::aarch64::vshrq_n_u8;
 use core::arch::aarch64::vshrq_n_u32;
 use core::arch::aarch64::vshrq_n_u64;
+use core::arch::aarch64::vsliq_n_u8;
+use core::arch::aarch64::vsriq_n_u8;
 use core::arch::aarch64::vst1_u8;
 use core::arch::aarch64::vst1_u16;
 use core::arch::aarch64::vst1q_f32;
@@ -3488,4 +3490,1409 @@ pub(super) unsafe fn count_pop01238_bytes_neon(bytes: &[u8], flip: u8) -> [usize
         }
     }
     totals
+}
+
+// ============================================================================
+// Hybrid Vertical Flat-Region Kernels (`D in 2..=7`)
+// - Compile-time immediate `vshrq_n_u8` + single-instruction `vsliq_n_u8` on
+//   byte-straddling steps (eliminating shift-table vectors + `vorrq_u8`).
+// - `vqtbx4q_u8` high-half lookup on `D = 7` (eliminating `vorrq_u8`).
+// - 2-quarter (`+0` and `+16`) paired `ldp`/`stp` interleaving in `vert512_*`
+//   to hide `vqtbl4q`/`vqtbx4q` latency and coalesce 32-byte cache-line accesses.
+// ============================================================================
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_merge_subblock_d2(blk: *const u8, out: *mut u8, tab: uint8x16_t, maskv: uint8x16_t) {
+    let (c0, c1) = unsafe { (vld1q_u8(blk), vld1q_u8(blk.add(16))) };
+    unsafe {
+        vst1q_u8(out, vqtbl1q_u8(tab, vandq_u8(c0, maskv)));
+        vst1q_u8(
+            out.add(16),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<2>(c0), maskv)),
+        );
+        vst1q_u8(
+            out.add(32),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<4>(c0), maskv)),
+        );
+        vst1q_u8(out.add(48), vqtbl1q_u8(tab, vshrq_n_u8::<6>(c0)));
+        vst1q_u8(out.add(64), vqtbl1q_u8(tab, vandq_u8(c1, maskv)));
+        vst1q_u8(
+            out.add(80),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<2>(c1), maskv)),
+        );
+        vst1q_u8(
+            out.add(96),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<4>(c1), maskv)),
+        );
+        vst1q_u8(out.add(112), vqtbl1q_u8(tab, vshrq_n_u8::<6>(c1)));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert512_merge_pair_d2(blk: *const u8, out: *mut u8, tab: uint8x16_t, maskv: uint8x16_t) {
+    let (a0, b0, a1, b1) = unsafe {
+        (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(64)),
+            vld1q_u8(blk.add(80)),
+        )
+    };
+    unsafe {
+        vst1q_u8(out, vqtbl1q_u8(tab, vandq_u8(a0, maskv)));
+        vst1q_u8(out.add(16), vqtbl1q_u8(tab, vandq_u8(b0, maskv)));
+        vst1q_u8(
+            out.add(64),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<2>(a0), maskv)),
+        );
+        vst1q_u8(
+            out.add(80),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<2>(b0), maskv)),
+        );
+        vst1q_u8(
+            out.add(128),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<4>(a0), maskv)),
+        );
+        vst1q_u8(
+            out.add(144),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<4>(b0), maskv)),
+        );
+        vst1q_u8(out.add(192), vqtbl1q_u8(tab, vshrq_n_u8::<6>(a0)));
+        vst1q_u8(out.add(208), vqtbl1q_u8(tab, vshrq_n_u8::<6>(b0)));
+        vst1q_u8(out.add(256), vqtbl1q_u8(tab, vandq_u8(a1, maskv)));
+        vst1q_u8(out.add(272), vqtbl1q_u8(tab, vandq_u8(b1, maskv)));
+        vst1q_u8(
+            out.add(320),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<2>(a1), maskv)),
+        );
+        vst1q_u8(
+            out.add(336),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<2>(b1), maskv)),
+        );
+        vst1q_u8(
+            out.add(384),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<4>(a1), maskv)),
+        );
+        vst1q_u8(
+            out.add(400),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<4>(b1), maskv)),
+        );
+        vst1q_u8(out.add(448), vqtbl1q_u8(tab, vshrq_n_u8::<6>(a1)));
+        vst1q_u8(out.add(464), vqtbl1q_u8(tab, vshrq_n_u8::<6>(b1)));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_merge_subblock_d3(blk: *const u8, out: *mut u8, tab: uint8x16_t, maskv: uint8x16_t) {
+    let (c0, c1, c2) = unsafe { (vld1q_u8(blk), vld1q_u8(blk.add(16)), vld1q_u8(blk.add(32))) };
+    let k0 = vandq_u8(c0, maskv);
+    let k1 = vandq_u8(vshrq_n_u8::<3>(c0), maskv);
+    let k2 = vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(c0), c1), maskv);
+    let k3 = vandq_u8(vshrq_n_u8::<1>(c1), maskv);
+    let k4 = vandq_u8(vshrq_n_u8::<4>(c1), maskv);
+    let k5 = vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(c1), c2), maskv);
+    let k6 = vandq_u8(vshrq_n_u8::<2>(c2), maskv);
+    let k7 = vshrq_n_u8::<5>(c2);
+    unsafe {
+        vst1q_u8(out, vqtbl1q_u8(tab, k0));
+        vst1q_u8(out.add(16), vqtbl1q_u8(tab, k1));
+        vst1q_u8(out.add(32), vqtbl1q_u8(tab, k2));
+        vst1q_u8(out.add(48), vqtbl1q_u8(tab, k3));
+        vst1q_u8(out.add(64), vqtbl1q_u8(tab, k4));
+        vst1q_u8(out.add(80), vqtbl1q_u8(tab, k5));
+        vst1q_u8(out.add(96), vqtbl1q_u8(tab, k6));
+        vst1q_u8(out.add(112), vqtbl1q_u8(tab, k7));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert512_merge_pair_d3(blk: *const u8, out: *mut u8, tab: uint8x16_t, maskv: uint8x16_t) {
+    let (a0, b0, a1, b1, a2, b2) = unsafe {
+        (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(64)),
+            vld1q_u8(blk.add(80)),
+            vld1q_u8(blk.add(128)),
+            vld1q_u8(blk.add(144)),
+        )
+    };
+    unsafe {
+        vst1q_u8(out, vqtbl1q_u8(tab, vandq_u8(a0, maskv)));
+        vst1q_u8(out.add(16), vqtbl1q_u8(tab, vandq_u8(b0, maskv)));
+        vst1q_u8(
+            out.add(64),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<3>(a0), maskv)),
+        );
+        vst1q_u8(
+            out.add(80),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<3>(b0), maskv)),
+        );
+        vst1q_u8(
+            out.add(128),
+            vqtbl1q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(a0), a1), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(144),
+            vqtbl1q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(b0), b1), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(192),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<1>(a1), maskv)),
+        );
+        vst1q_u8(
+            out.add(208),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<1>(b1), maskv)),
+        );
+        vst1q_u8(
+            out.add(256),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<4>(a1), maskv)),
+        );
+        vst1q_u8(
+            out.add(272),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<4>(b1), maskv)),
+        );
+        vst1q_u8(
+            out.add(320),
+            vqtbl1q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(a1), a2), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(336),
+            vqtbl1q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(b1), b2), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(384),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<2>(a2), maskv)),
+        );
+        vst1q_u8(
+            out.add(400),
+            vqtbl1q_u8(tab, vandq_u8(vshrq_n_u8::<2>(b2), maskv)),
+        );
+        vst1q_u8(out.add(448), vqtbl1q_u8(tab, vshrq_n_u8::<5>(a2)));
+        vst1q_u8(out.add(464), vqtbl1q_u8(tab, vshrq_n_u8::<5>(b2)));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_merge_subblock_d4(blk: *const u8, out: *mut u8, tab: uint8x16_t, maskv: uint8x16_t) {
+    let (c0, c1, c2, c3) = unsafe {
+        (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(32)),
+            vld1q_u8(blk.add(48)),
+        )
+    };
+    unsafe {
+        vst1q_u8(out, vqtbl1q_u8(tab, vandq_u8(c0, maskv)));
+        vst1q_u8(out.add(16), vqtbl1q_u8(tab, vshrq_n_u8::<4>(c0)));
+        vst1q_u8(out.add(32), vqtbl1q_u8(tab, vandq_u8(c1, maskv)));
+        vst1q_u8(out.add(48), vqtbl1q_u8(tab, vshrq_n_u8::<4>(c1)));
+        vst1q_u8(out.add(64), vqtbl1q_u8(tab, vandq_u8(c2, maskv)));
+        vst1q_u8(out.add(80), vqtbl1q_u8(tab, vshrq_n_u8::<4>(c2)));
+        vst1q_u8(out.add(96), vqtbl1q_u8(tab, vandq_u8(c3, maskv)));
+        vst1q_u8(out.add(112), vqtbl1q_u8(tab, vshrq_n_u8::<4>(c3)));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert512_merge_pair_d4(blk: *const u8, out: *mut u8, tab: uint8x16_t, maskv: uint8x16_t) {
+    let (a0, b0, a1, b1, a2, b2, a3, b3) = unsafe {
+        (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(64)),
+            vld1q_u8(blk.add(80)),
+            vld1q_u8(blk.add(128)),
+            vld1q_u8(blk.add(144)),
+            vld1q_u8(blk.add(192)),
+            vld1q_u8(blk.add(208)),
+        )
+    };
+    unsafe {
+        vst1q_u8(out, vqtbl1q_u8(tab, vandq_u8(a0, maskv)));
+        vst1q_u8(out.add(16), vqtbl1q_u8(tab, vandq_u8(b0, maskv)));
+        vst1q_u8(out.add(64), vqtbl1q_u8(tab, vshrq_n_u8::<4>(a0)));
+        vst1q_u8(out.add(80), vqtbl1q_u8(tab, vshrq_n_u8::<4>(b0)));
+        vst1q_u8(out.add(128), vqtbl1q_u8(tab, vandq_u8(a1, maskv)));
+        vst1q_u8(out.add(144), vqtbl1q_u8(tab, vandq_u8(b1, maskv)));
+        vst1q_u8(out.add(192), vqtbl1q_u8(tab, vshrq_n_u8::<4>(a1)));
+        vst1q_u8(out.add(208), vqtbl1q_u8(tab, vshrq_n_u8::<4>(b1)));
+        vst1q_u8(out.add(256), vqtbl1q_u8(tab, vandq_u8(a2, maskv)));
+        vst1q_u8(out.add(272), vqtbl1q_u8(tab, vandq_u8(b2, maskv)));
+        vst1q_u8(out.add(320), vqtbl1q_u8(tab, vshrq_n_u8::<4>(a2)));
+        vst1q_u8(out.add(336), vqtbl1q_u8(tab, vshrq_n_u8::<4>(b2)));
+        vst1q_u8(out.add(384), vqtbl1q_u8(tab, vandq_u8(a3, maskv)));
+        vst1q_u8(out.add(400), vqtbl1q_u8(tab, vandq_u8(b3, maskv)));
+        vst1q_u8(out.add(448), vqtbl1q_u8(tab, vshrq_n_u8::<4>(a3)));
+        vst1q_u8(out.add(464), vqtbl1q_u8(tab, vshrq_n_u8::<4>(b3)));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_merge_subblock_d5(
+    blk: *const u8,
+    out: *mut u8,
+    tab: uint8x16x2_t,
+    maskv: uint8x16_t,
+) {
+    let (c0, c1, c2, c3, c4) = unsafe {
+        (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(32)),
+            vld1q_u8(blk.add(48)),
+            vld1q_u8(blk.add(64)),
+        )
+    };
+    let k0 = vandq_u8(c0, maskv);
+    let k1 = vandq_u8(vsliq_n_u8::<3>(vshrq_n_u8::<5>(c0), c1), maskv);
+    let k2 = vandq_u8(vshrq_n_u8::<2>(c1), maskv);
+    let k3 = vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(c1), c2), maskv);
+    let k4 = vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(c2), c3), maskv);
+    let k5 = vandq_u8(vshrq_n_u8::<1>(c3), maskv);
+    let k6 = vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(c3), c4), maskv);
+    let k7 = vshrq_n_u8::<3>(c4);
+    unsafe {
+        vst1q_u8(out, vqtbl2q_u8(tab, k0));
+        vst1q_u8(out.add(16), vqtbl2q_u8(tab, k1));
+        vst1q_u8(out.add(32), vqtbl2q_u8(tab, k2));
+        vst1q_u8(out.add(48), vqtbl2q_u8(tab, k3));
+        vst1q_u8(out.add(64), vqtbl2q_u8(tab, k4));
+        vst1q_u8(out.add(80), vqtbl2q_u8(tab, k5));
+        vst1q_u8(out.add(96), vqtbl2q_u8(tab, k6));
+        vst1q_u8(out.add(112), vqtbl2q_u8(tab, k7));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert512_merge_pair_d5(
+    blk: *const u8,
+    out: *mut u8,
+    tab: uint8x16x2_t,
+    maskv: uint8x16_t,
+) {
+    let (a0, b0, a1, b1, a2, b2, a3, b3, a4, b4) = unsafe {
+        (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(64)),
+            vld1q_u8(blk.add(80)),
+            vld1q_u8(blk.add(128)),
+            vld1q_u8(blk.add(144)),
+            vld1q_u8(blk.add(192)),
+            vld1q_u8(blk.add(208)),
+            vld1q_u8(blk.add(256)),
+            vld1q_u8(blk.add(272)),
+        )
+    };
+    unsafe {
+        vst1q_u8(out, vqtbl2q_u8(tab, vandq_u8(a0, maskv)));
+        vst1q_u8(out.add(16), vqtbl2q_u8(tab, vandq_u8(b0, maskv)));
+        vst1q_u8(
+            out.add(64),
+            vqtbl2q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<3>(vshrq_n_u8::<5>(a0), a1), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(80),
+            vqtbl2q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<3>(vshrq_n_u8::<5>(b0), b1), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(128),
+            vqtbl2q_u8(tab, vandq_u8(vshrq_n_u8::<2>(a1), maskv)),
+        );
+        vst1q_u8(
+            out.add(144),
+            vqtbl2q_u8(tab, vandq_u8(vshrq_n_u8::<2>(b1), maskv)),
+        );
+        vst1q_u8(
+            out.add(192),
+            vqtbl2q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(a1), a2), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(208),
+            vqtbl2q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(b1), b2), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(256),
+            vqtbl2q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(a2), a3), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(272),
+            vqtbl2q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(b2), b3), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(320),
+            vqtbl2q_u8(tab, vandq_u8(vshrq_n_u8::<1>(a3), maskv)),
+        );
+        vst1q_u8(
+            out.add(336),
+            vqtbl2q_u8(tab, vandq_u8(vshrq_n_u8::<1>(b3), maskv)),
+        );
+        vst1q_u8(
+            out.add(384),
+            vqtbl2q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(a3), a4), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(400),
+            vqtbl2q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(b3), b4), maskv),
+            ),
+        );
+        vst1q_u8(out.add(448), vqtbl2q_u8(tab, vshrq_n_u8::<3>(a4)));
+        vst1q_u8(out.add(464), vqtbl2q_u8(tab, vshrq_n_u8::<3>(b4)));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_merge_subblock_d6(
+    blk: *const u8,
+    out: *mut u8,
+    tab: uint8x16x4_t,
+    maskv: uint8x16_t,
+) {
+    let (c0, c1, c2, c3, c4, c5) = unsafe {
+        (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(32)),
+            vld1q_u8(blk.add(48)),
+            vld1q_u8(blk.add(64)),
+            vld1q_u8(blk.add(80)),
+        )
+    };
+    let k0 = vandq_u8(c0, maskv);
+    let k1 = vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(c0), c1), maskv);
+    let k2 = vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(c1), c2), maskv);
+    let k3 = vshrq_n_u8::<2>(c2);
+    let k4 = vandq_u8(c3, maskv);
+    let k5 = vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(c3), c4), maskv);
+    let k6 = vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(c4), c5), maskv);
+    let k7 = vshrq_n_u8::<2>(c5);
+    unsafe {
+        vst1q_u8(out, vqtbl4q_u8(tab, k0));
+        vst1q_u8(out.add(16), vqtbl4q_u8(tab, k1));
+        vst1q_u8(out.add(32), vqtbl4q_u8(tab, k2));
+        vst1q_u8(out.add(48), vqtbl4q_u8(tab, k3));
+        vst1q_u8(out.add(64), vqtbl4q_u8(tab, k4));
+        vst1q_u8(out.add(80), vqtbl4q_u8(tab, k5));
+        vst1q_u8(out.add(96), vqtbl4q_u8(tab, k6));
+        vst1q_u8(out.add(112), vqtbl4q_u8(tab, k7));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert512_merge_pair_d6(
+    blk: *const u8,
+    out: *mut u8,
+    tab: uint8x16x4_t,
+    maskv: uint8x16_t,
+) {
+    unsafe {
+        let (a0, b0, a1, b1, a2, b2) = (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(64)),
+            vld1q_u8(blk.add(80)),
+            vld1q_u8(blk.add(128)),
+            vld1q_u8(blk.add(144)),
+        );
+        vst1q_u8(out, vqtbl4q_u8(tab, vandq_u8(a0, maskv)));
+        vst1q_u8(out.add(16), vqtbl4q_u8(tab, vandq_u8(b0, maskv)));
+        vst1q_u8(
+            out.add(64),
+            vqtbl4q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(a0), a1), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(80),
+            vqtbl4q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(b0), b1), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(128),
+            vqtbl4q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(a1), a2), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(144),
+            vqtbl4q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(b1), b2), maskv),
+            ),
+        );
+        vst1q_u8(out.add(192), vqtbl4q_u8(tab, vshrq_n_u8::<2>(a2)));
+        vst1q_u8(out.add(208), vqtbl4q_u8(tab, vshrq_n_u8::<2>(b2)));
+
+        let (a3, b3, a4, b4, a5, b5) = (
+            vld1q_u8(blk.add(192)),
+            vld1q_u8(blk.add(208)),
+            vld1q_u8(blk.add(256)),
+            vld1q_u8(blk.add(272)),
+            vld1q_u8(blk.add(320)),
+            vld1q_u8(blk.add(336)),
+        );
+        vst1q_u8(out.add(256), vqtbl4q_u8(tab, vandq_u8(a3, maskv)));
+        vst1q_u8(out.add(272), vqtbl4q_u8(tab, vandq_u8(b3, maskv)));
+        vst1q_u8(
+            out.add(320),
+            vqtbl4q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(a3), a4), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(336),
+            vqtbl4q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(b3), b4), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(384),
+            vqtbl4q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(a4), a5), maskv),
+            ),
+        );
+        vst1q_u8(
+            out.add(400),
+            vqtbl4q_u8(
+                tab,
+                vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(b4), b5), maskv),
+            ),
+        );
+        vst1q_u8(out.add(448), vqtbl4q_u8(tab, vshrq_n_u8::<2>(a5)));
+        vst1q_u8(out.add(464), vqtbl4q_u8(tab, vshrq_n_u8::<2>(b5)));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_merge_subblock_d7(
+    blk: *const u8,
+    out: *mut u8,
+    lo: uint8x16x4_t,
+    hi: uint8x16x4_t,
+    s64: uint8x16_t,
+    maskv: uint8x16_t,
+) {
+    let map =
+        |codes: uint8x16_t| vorrq_u8(vqtbl4q_u8(lo, codes), vqtbl4q_u8(hi, vsubq_u8(codes, s64)));
+    unsafe {
+        let (c0, c1, c2, c3) = (
+            vld1q_u8(blk),
+            vld1q_u8(blk.add(16)),
+            vld1q_u8(blk.add(32)),
+            vld1q_u8(blk.add(48)),
+        );
+        vst1q_u8(out, map(vandq_u8(c0, maskv)));
+        vst1q_u8(
+            out.add(16),
+            map(vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(c0), c1), maskv)),
+        );
+        vst1q_u8(
+            out.add(32),
+            map(vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(c1), c2), maskv)),
+        );
+        let (c4, c5, c6) = (
+            vld1q_u8(blk.add(64)),
+            vld1q_u8(blk.add(80)),
+            vld1q_u8(blk.add(96)),
+        );
+        vst1q_u8(
+            out.add(48),
+            map(vandq_u8(vsliq_n_u8::<3>(vshrq_n_u8::<5>(c2), c3), maskv)),
+        );
+        vst1q_u8(
+            out.add(64),
+            map(vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(c3), c4), maskv)),
+        );
+        vst1q_u8(
+            out.add(80),
+            map(vandq_u8(vsliq_n_u8::<5>(vshrq_n_u8::<3>(c4), c5), maskv)),
+        );
+        vst1q_u8(
+            out.add(96),
+            map(vandq_u8(vsliq_n_u8::<6>(vshrq_n_u8::<2>(c5), c6), maskv)),
+        );
+        vst1q_u8(out.add(112), map(vshrq_n_u8::<1>(c6)));
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert512_merge_pair_d7(
+    blk: *const u8,
+    out: *mut u8,
+    lo: uint8x16x4_t,
+    hi: uint8x16x4_t,
+    s64: uint8x16_t,
+    maskv: uint8x16_t,
+) {
+    let map =
+        |codes: uint8x16_t| vorrq_u8(vqtbl4q_u8(lo, codes), vqtbl4q_u8(hi, vsubq_u8(codes, s64)));
+    unsafe {
+        let (a0, b0) = (vld1q_u8(blk), vld1q_u8(blk.add(16)));
+        let (a1, b1) = (vld1q_u8(blk.add(64)), vld1q_u8(blk.add(80)));
+        vst1q_u8(out, map(vandq_u8(a0, maskv)));
+        vst1q_u8(out.add(16), map(vandq_u8(b0, maskv)));
+
+        let (a2, b2) = (vld1q_u8(blk.add(128)), vld1q_u8(blk.add(144)));
+        vst1q_u8(
+            out.add(64),
+            map(vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(a0), a1), maskv)),
+        );
+        vst1q_u8(
+            out.add(80),
+            map(vandq_u8(vsliq_n_u8::<1>(vshrq_n_u8::<7>(b0), b1), maskv)),
+        );
+
+        let (a3, b3) = (vld1q_u8(blk.add(192)), vld1q_u8(blk.add(208)));
+        vst1q_u8(
+            out.add(128),
+            map(vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(a1), a2), maskv)),
+        );
+        vst1q_u8(
+            out.add(144),
+            map(vandq_u8(vsliq_n_u8::<2>(vshrq_n_u8::<6>(b1), b2), maskv)),
+        );
+
+        let (a4, b4) = (vld1q_u8(blk.add(256)), vld1q_u8(blk.add(272)));
+        vst1q_u8(
+            out.add(192),
+            map(vandq_u8(vsliq_n_u8::<3>(vshrq_n_u8::<5>(a2), a3), maskv)),
+        );
+        vst1q_u8(
+            out.add(208),
+            map(vandq_u8(vsliq_n_u8::<3>(vshrq_n_u8::<5>(b2), b3), maskv)),
+        );
+
+        let (a5, b5) = (vld1q_u8(blk.add(320)), vld1q_u8(blk.add(336)));
+        vst1q_u8(
+            out.add(256),
+            map(vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(a3), a4), maskv)),
+        );
+        vst1q_u8(
+            out.add(272),
+            map(vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(b3), b4), maskv)),
+        );
+
+        let (a6, b6) = (vld1q_u8(blk.add(384)), vld1q_u8(blk.add(400)));
+        vst1q_u8(
+            out.add(320),
+            map(vandq_u8(vsliq_n_u8::<5>(vshrq_n_u8::<3>(a4), a5), maskv)),
+        );
+        vst1q_u8(
+            out.add(336),
+            map(vandq_u8(vsliq_n_u8::<5>(vshrq_n_u8::<3>(b4), b5), maskv)),
+        );
+
+        vst1q_u8(
+            out.add(384),
+            map(vandq_u8(vsliq_n_u8::<6>(vshrq_n_u8::<2>(a5), a6), maskv)),
+        );
+        vst1q_u8(
+            out.add(400),
+            map(vandq_u8(vsliq_n_u8::<6>(vshrq_n_u8::<2>(b5), b6), maskv)),
+        );
+
+        vst1q_u8(out.add(448), map(vshrq_n_u8::<1>(a6)));
+        vst1q_u8(out.add(464), map(vshrq_n_u8::<1>(b6)));
+    }
+}
+
+/// Unified NEON decode of hybrid `512` / `128` / natural `Flat(d)` regions (`d in 2..=7`), loading
+/// `c2s` vectors and bitmask constants once across all three stages.
+///
+/// # Safety
+/// The CPU must support NEON, `d` must be in `2..=7`, `packed.len() >= (n * usize::from(d)).div_ceil(8)`,
+/// and `dst` must be valid for `n` byte writes.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn unpack_flat_codes_neon(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    dst: *mut u8,
+) {
+    let bm = packed.as_ptr();
+    let cp = c2s.as_ptr();
+    let blocks512 = n >> 9;
+    let n512 = blocks512 << 9;
+    let rem512 = n - n512;
+    let blocks128 = rem512 >> 7;
+    let n128 = blocks128 << 7;
+    let nat = rem512 - n128;
+    let du = usize::from(d);
+    let bytes512 = (n512 * du) >> 3;
+    let bytes128 = (n128 * du) >> 3;
+    let c2s64 = c2s
+        .first_chunk::<64>()
+        .unwrap_or_else(|| unreachable!("256-byte c2s holds 64 bytes"));
+
+    match d {
+        2 => {
+            let tab = unsafe { vld1q_u8(cp) };
+            let maskv = vdupq_n_u8(0x03);
+            for b in 0..blocks512 {
+                unsafe {
+                    vert512_merge_pair_d2(bm.add(b * 128), dst.add(b << 9), tab, maskv);
+                    vert512_merge_pair_d2(bm.add(b * 128 + 32), dst.add((b << 9) + 32), tab, maskv);
+                }
+            }
+            for b in 0..blocks128 {
+                unsafe {
+                    vert_merge_subblock_d2(
+                        bm.add(bytes512 + b * 32),
+                        dst.add(n512 + (b << 7)),
+                        tab,
+                        maskv,
+                    );
+                }
+            }
+            if nat > 0 {
+                let tail_packed = unsafe { packed.get_unchecked(bytes512 + bytes128..) };
+                let tail_out =
+                    unsafe { core::slice::from_raw_parts_mut(dst.add(n512 + n128), nat) };
+                if nat >= 16 {
+                    unsafe { unpack_flat_d2_neon(nat, tail_packed, c2s64, tail_out) };
+                } else {
+                    super::unpack_flat_tail_scalar(2, 0, nat, tail_packed, c2s64, tail_out);
+                }
+            }
+        }
+        3 => {
+            let tab = unsafe { vld1q_u8(cp) };
+            let maskv = vdupq_n_u8(0x07);
+            for b in 0..blocks512 {
+                unsafe {
+                    vert512_merge_pair_d3(bm.add(b * 192), dst.add(b << 9), tab, maskv);
+                    vert512_merge_pair_d3(bm.add(b * 192 + 32), dst.add((b << 9) + 32), tab, maskv);
+                }
+            }
+            for b in 0..blocks128 {
+                unsafe {
+                    vert_merge_subblock_d3(
+                        bm.add(bytes512 + b * 48),
+                        dst.add(n512 + (b << 7)),
+                        tab,
+                        maskv,
+                    );
+                }
+            }
+            if nat > 0 {
+                let tail_packed = unsafe { packed.get_unchecked(bytes512 + bytes128..) };
+                let tail_out =
+                    unsafe { core::slice::from_raw_parts_mut(dst.add(n512 + n128), nat) };
+                if nat >= 8 {
+                    unsafe { unpack_flat_d3_neon(nat, tail_packed, c2s64, tail_out) };
+                } else {
+                    super::unpack_flat_tail_scalar(3, 0, nat, tail_packed, c2s64, tail_out);
+                }
+            }
+        }
+        4 => {
+            let tab = unsafe { vld1q_u8(cp) };
+            let maskv = vdupq_n_u8(0x0F);
+            for b in 0..blocks512 {
+                unsafe {
+                    vert512_merge_pair_d4(bm.add(b * 256), dst.add(b << 9), tab, maskv);
+                    vert512_merge_pair_d4(bm.add(b * 256 + 32), dst.add((b << 9) + 32), tab, maskv);
+                }
+            }
+            for b in 0..blocks128 {
+                unsafe {
+                    vert_merge_subblock_d4(
+                        bm.add(bytes512 + b * 64),
+                        dst.add(n512 + (b << 7)),
+                        tab,
+                        maskv,
+                    );
+                }
+            }
+            if nat > 0 {
+                let tail_packed = unsafe { packed.get_unchecked(bytes512 + bytes128..) };
+                let tail_out =
+                    unsafe { core::slice::from_raw_parts_mut(dst.add(n512 + n128), nat) };
+                if nat >= 16 {
+                    unsafe { unpack_flat_d4_neon(nat, tail_packed, c2s64, tail_out) };
+                } else {
+                    super::unpack_flat_tail_scalar(4, 0, nat, tail_packed, c2s64, tail_out);
+                }
+            }
+        }
+        5 => {
+            let tab = uint8x16x2_t(unsafe { vld1q_u8(cp) }, unsafe { vld1q_u8(cp.add(16)) });
+            let maskv = vdupq_n_u8(0x1F);
+            for b in 0..blocks512 {
+                unsafe {
+                    vert512_merge_pair_d5(bm.add(b * 320), dst.add(b << 9), tab, maskv);
+                    vert512_merge_pair_d5(bm.add(b * 320 + 32), dst.add((b << 9) + 32), tab, maskv);
+                }
+            }
+            for b in 0..blocks128 {
+                unsafe {
+                    vert_merge_subblock_d5(
+                        bm.add(bytes512 + b * 80),
+                        dst.add(n512 + (b << 7)),
+                        tab,
+                        maskv,
+                    );
+                }
+            }
+            if nat > 0 {
+                let tail_packed = unsafe { packed.get_unchecked(bytes512 + bytes128..) };
+                let tail_out =
+                    unsafe { core::slice::from_raw_parts_mut(dst.add(n512 + n128), nat) };
+                if nat >= 8 {
+                    unsafe { unpack_flat_d5_neon(nat, tail_packed, c2s64, tail_out) };
+                } else {
+                    super::unpack_flat_tail_scalar(5, 0, nat, tail_packed, c2s64, tail_out);
+                }
+            }
+        }
+        6 => {
+            let tab = uint8x16x4_t(
+                unsafe { vld1q_u8(cp) },
+                unsafe { vld1q_u8(cp.add(16)) },
+                unsafe { vld1q_u8(cp.add(32)) },
+                unsafe { vld1q_u8(cp.add(48)) },
+            );
+            let maskv = vdupq_n_u8(0x3F);
+            for b in 0..blocks512 {
+                unsafe {
+                    vert512_merge_pair_d6(bm.add(b * 384), dst.add(b << 9), tab, maskv);
+                    vert512_merge_pair_d6(bm.add(b * 384 + 32), dst.add((b << 9) + 32), tab, maskv);
+                }
+            }
+            for b in 0..blocks128 {
+                unsafe {
+                    vert_merge_subblock_d6(
+                        bm.add(bytes512 + b * 96),
+                        dst.add(n512 + (b << 7)),
+                        tab,
+                        maskv,
+                    );
+                }
+            }
+            if nat > 0 {
+                let tail_packed = unsafe { packed.get_unchecked(bytes512 + bytes128..) };
+                let tail_out =
+                    unsafe { core::slice::from_raw_parts_mut(dst.add(n512 + n128), nat) };
+                if nat >= 8 {
+                    unsafe { unpack_flat_d6_neon(nat, tail_packed, c2s64, tail_out) };
+                } else {
+                    super::unpack_flat_tail_scalar(6, 0, nat, tail_packed, c2s64, tail_out);
+                }
+            }
+        }
+        _ => {
+            let lo = uint8x16x4_t(
+                unsafe { vld1q_u8(cp) },
+                unsafe { vld1q_u8(cp.add(16)) },
+                unsafe { vld1q_u8(cp.add(32)) },
+                unsafe { vld1q_u8(cp.add(48)) },
+            );
+            let hi = uint8x16x4_t(
+                unsafe { vld1q_u8(cp.add(64)) },
+                unsafe { vld1q_u8(cp.add(80)) },
+                unsafe { vld1q_u8(cp.add(96)) },
+                unsafe { vld1q_u8(cp.add(112)) },
+            );
+            let s64 = vdupq_n_u8(64);
+            let maskv = vdupq_n_u8(0x7F);
+            for b in 0..blocks512 {
+                unsafe {
+                    vert512_merge_pair_d7(bm.add(b * 448), dst.add(b << 9), lo, hi, s64, maskv);
+                    vert512_merge_pair_d7(
+                        bm.add(b * 448 + 32),
+                        dst.add((b << 9) + 32),
+                        lo,
+                        hi,
+                        s64,
+                        maskv,
+                    );
+                }
+            }
+            for b in 0..blocks128 {
+                unsafe {
+                    vert_merge_subblock_d7(
+                        bm.add(bytes512 + b * 112),
+                        dst.add(n512 + (b << 7)),
+                        lo,
+                        hi,
+                        s64,
+                        maskv,
+                    );
+                }
+            }
+            if nat > 0 {
+                let tail_packed = unsafe { packed.get_unchecked(bytes512 + bytes128..) };
+                let tail_out =
+                    unsafe { core::slice::from_raw_parts_mut(dst.add(n512 + n128), nat) };
+                if nat >= 16 {
+                    unsafe { unpack_flat_d7_neon(nat, tail_packed, c2s, tail_out) };
+                } else {
+                    unsafe {
+                        super::unpack_flat_nat_wide_scalar_raw(
+                            7,
+                            nat,
+                            tail_packed,
+                            c2s,
+                            tail_out.as_mut_ptr(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn ld16_sub<const BASE_ZERO: bool>(p: *const u8, basev: uint8x16_t) -> uint8x16_t {
+    let v = unsafe { vld1q_u8(p) };
+    if BASE_ZERO { v } else { vsubq_u8(v, basev) }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_pack_subblock_d2<const BASE_ZERO: bool>(
+    blk: *mut u8,
+    r: *const u8,
+    basev: uint8x16_t,
+) {
+    let v0 = unsafe { ld16_sub::<BASE_ZERO>(r, basev) };
+    let v1 = unsafe { ld16_sub::<BASE_ZERO>(r.add(16), basev) };
+    let v2 = unsafe { ld16_sub::<BASE_ZERO>(r.add(32), basev) };
+    let v3 = unsafe { ld16_sub::<BASE_ZERO>(r.add(48), basev) };
+    let v4 = unsafe { ld16_sub::<BASE_ZERO>(r.add(64), basev) };
+    let v5 = unsafe { ld16_sub::<BASE_ZERO>(r.add(80), basev) };
+    let v6 = unsafe { ld16_sub::<BASE_ZERO>(r.add(96), basev) };
+    let v7 = unsafe { ld16_sub::<BASE_ZERO>(r.add(112), basev) };
+    let mut c0 = v0;
+    c0 = vsliq_n_u8::<2>(c0, v1);
+    c0 = vsliq_n_u8::<4>(c0, v2);
+    c0 = vsliq_n_u8::<6>(c0, v3);
+    let mut c1 = v4;
+    c1 = vsliq_n_u8::<2>(c1, v5);
+    c1 = vsliq_n_u8::<4>(c1, v6);
+    c1 = vsliq_n_u8::<6>(c1, v7);
+    unsafe {
+        vst1q_u8(blk, c0);
+        vst1q_u8(blk.add(16), c1);
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_pack_subblock_d3<const BASE_ZERO: bool>(
+    blk: *mut u8,
+    r: *const u8,
+    basev: uint8x16_t,
+) {
+    let v0 = unsafe { ld16_sub::<BASE_ZERO>(r, basev) };
+    let v1 = unsafe { ld16_sub::<BASE_ZERO>(r.add(16), basev) };
+    let v2 = unsafe { ld16_sub::<BASE_ZERO>(r.add(32), basev) };
+    let v3 = unsafe { ld16_sub::<BASE_ZERO>(r.add(48), basev) };
+    let v4 = unsafe { ld16_sub::<BASE_ZERO>(r.add(64), basev) };
+    let v5 = unsafe { ld16_sub::<BASE_ZERO>(r.add(80), basev) };
+    let v6 = unsafe { ld16_sub::<BASE_ZERO>(r.add(96), basev) };
+    let v7 = unsafe { ld16_sub::<BASE_ZERO>(r.add(112), basev) };
+    let mut c0 = v0;
+    c0 = vsliq_n_u8::<3>(c0, v1);
+    c0 = vsliq_n_u8::<6>(c0, v2);
+    let mut c1 = vshrq_n_u8::<2>(v2);
+    c1 = vsliq_n_u8::<1>(c1, v3);
+    c1 = vsliq_n_u8::<4>(c1, v4);
+    c1 = vsliq_n_u8::<7>(c1, v5);
+    let mut c2 = vshrq_n_u8::<1>(v5);
+    c2 = vsliq_n_u8::<2>(c2, v6);
+    c2 = vsliq_n_u8::<5>(c2, v7);
+    unsafe {
+        vst1q_u8(blk, c0);
+        vst1q_u8(blk.add(16), c1);
+        vst1q_u8(blk.add(32), c2);
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_pack_subblock_d4<const BASE_ZERO: bool>(
+    blk: *mut u8,
+    r: *const u8,
+    basev: uint8x16_t,
+) {
+    let v0 = unsafe { ld16_sub::<BASE_ZERO>(r, basev) };
+    let v1 = unsafe { ld16_sub::<BASE_ZERO>(r.add(16), basev) };
+    let v2 = unsafe { ld16_sub::<BASE_ZERO>(r.add(32), basev) };
+    let v3 = unsafe { ld16_sub::<BASE_ZERO>(r.add(48), basev) };
+    let v4 = unsafe { ld16_sub::<BASE_ZERO>(r.add(64), basev) };
+    let v5 = unsafe { ld16_sub::<BASE_ZERO>(r.add(80), basev) };
+    let v6 = unsafe { ld16_sub::<BASE_ZERO>(r.add(96), basev) };
+    let v7 = unsafe { ld16_sub::<BASE_ZERO>(r.add(112), basev) };
+    let c0 = vsliq_n_u8::<4>(v0, v1);
+    let c1 = vsliq_n_u8::<4>(v2, v3);
+    let c2 = vsliq_n_u8::<4>(v4, v5);
+    let c3 = vsliq_n_u8::<4>(v6, v7);
+    unsafe {
+        vst1q_u8(blk, c0);
+        vst1q_u8(blk.add(16), c1);
+        vst1q_u8(blk.add(32), c2);
+        vst1q_u8(blk.add(48), c3);
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_pack_subblock_d5<const BASE_ZERO: bool>(
+    blk: *mut u8,
+    r: *const u8,
+    basev: uint8x16_t,
+) {
+    let v0 = unsafe { ld16_sub::<BASE_ZERO>(r, basev) };
+    let v1 = unsafe { ld16_sub::<BASE_ZERO>(r.add(16), basev) };
+    let v2 = unsafe { ld16_sub::<BASE_ZERO>(r.add(32), basev) };
+    let v3 = unsafe { ld16_sub::<BASE_ZERO>(r.add(48), basev) };
+    let v4 = unsafe { ld16_sub::<BASE_ZERO>(r.add(64), basev) };
+    let v5 = unsafe { ld16_sub::<BASE_ZERO>(r.add(80), basev) };
+    let v6 = unsafe { ld16_sub::<BASE_ZERO>(r.add(96), basev) };
+    let v7 = unsafe { ld16_sub::<BASE_ZERO>(r.add(112), basev) };
+    let c0 = vsliq_n_u8::<5>(v0, v1);
+    let mut c1 = vshrq_n_u8::<3>(v1);
+    c1 = vsliq_n_u8::<2>(c1, v2);
+    c1 = vsliq_n_u8::<7>(c1, v3);
+    let c2 = vsliq_n_u8::<4>(vshrq_n_u8::<1>(v3), v4);
+    let mut c3 = vshrq_n_u8::<4>(v4);
+    c3 = vsliq_n_u8::<1>(c3, v5);
+    c3 = vsliq_n_u8::<6>(c3, v6);
+    let c4 = vsliq_n_u8::<3>(vshrq_n_u8::<2>(v6), v7);
+    unsafe {
+        vst1q_u8(blk, c0);
+        vst1q_u8(blk.add(16), c1);
+        vst1q_u8(blk.add(32), c2);
+        vst1q_u8(blk.add(48), c3);
+        vst1q_u8(blk.add(64), c4);
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_pack_subblock_d6<const BASE_ZERO: bool>(
+    blk: *mut u8,
+    r: *const u8,
+    basev: uint8x16_t,
+) {
+    let v0 = unsafe { ld16_sub::<BASE_ZERO>(r, basev) };
+    let v1 = unsafe { ld16_sub::<BASE_ZERO>(r.add(16), basev) };
+    let v2 = unsafe { ld16_sub::<BASE_ZERO>(r.add(32), basev) };
+    let v3 = unsafe { ld16_sub::<BASE_ZERO>(r.add(48), basev) };
+    let v4 = unsafe { ld16_sub::<BASE_ZERO>(r.add(64), basev) };
+    let v5 = unsafe { ld16_sub::<BASE_ZERO>(r.add(80), basev) };
+    let v6 = unsafe { ld16_sub::<BASE_ZERO>(r.add(96), basev) };
+    let v7 = unsafe { ld16_sub::<BASE_ZERO>(r.add(112), basev) };
+    let c0 = vsliq_n_u8::<6>(v0, v1);
+    let c1 = vsliq_n_u8::<4>(vshrq_n_u8::<2>(v1), v2);
+    let c2 = vsliq_n_u8::<2>(vshrq_n_u8::<4>(v2), v3);
+    let c3 = vsliq_n_u8::<6>(v4, v5);
+    let c4 = vsliq_n_u8::<4>(vshrq_n_u8::<2>(v5), v6);
+    let c5 = vsliq_n_u8::<2>(vshrq_n_u8::<4>(v6), v7);
+    unsafe {
+        vst1q_u8(blk, c0);
+        vst1q_u8(blk.add(16), c1);
+        vst1q_u8(blk.add(32), c2);
+        vst1q_u8(blk.add(48), c3);
+        vst1q_u8(blk.add(64), c4);
+        vst1q_u8(blk.add(80), c5);
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_pack_subblock_d7<const BASE_ZERO: bool>(
+    blk: *mut u8,
+    r: *const u8,
+    basev: uint8x16_t,
+) {
+    let v0 = unsafe { ld16_sub::<BASE_ZERO>(r, basev) };
+    let v1 = unsafe { ld16_sub::<BASE_ZERO>(r.add(16), basev) };
+    let v2 = unsafe { ld16_sub::<BASE_ZERO>(r.add(32), basev) };
+    let v3 = unsafe { ld16_sub::<BASE_ZERO>(r.add(48), basev) };
+    let v4 = unsafe { ld16_sub::<BASE_ZERO>(r.add(64), basev) };
+    let v5 = unsafe { ld16_sub::<BASE_ZERO>(r.add(80), basev) };
+    let v6 = unsafe { ld16_sub::<BASE_ZERO>(r.add(96), basev) };
+    let v7 = unsafe { ld16_sub::<BASE_ZERO>(r.add(112), basev) };
+    let c0 = vsliq_n_u8::<7>(v0, v1);
+    let c1 = vsliq_n_u8::<6>(vshrq_n_u8::<1>(v1), v2);
+    let c2 = vsliq_n_u8::<5>(vshrq_n_u8::<2>(v2), v3);
+    let c3 = vsliq_n_u8::<4>(vshrq_n_u8::<3>(v3), v4);
+    let c4 = vsliq_n_u8::<3>(vshrq_n_u8::<4>(v4), v5);
+    let c5 = vsliq_n_u8::<2>(vshrq_n_u8::<5>(v5), v6);
+    let c6 = vsliq_n_u8::<1>(vshrq_n_u8::<6>(v6), v7);
+    unsafe {
+        vst1q_u8(blk, c0);
+        vst1q_u8(blk.add(16), c1);
+        vst1q_u8(blk.add(32), c2);
+        vst1q_u8(blk.add(48), c3);
+        vst1q_u8(blk.add(64), c4);
+        vst1q_u8(blk.add(80), c5);
+        vst1q_u8(blk.add(96), c6);
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert_pack_neon_impl<const BASE_ZERO: bool>(
+    d: u8,
+    ranks: &[u8],
+    base_rank: u8,
+    out: *mut u8,
+) {
+    let basev = vdupq_n_u8(base_rank);
+    let rp = ranks.as_ptr();
+    let blocks = ranks.len() >> 7;
+    match d {
+        2 => {
+            for b in 0..blocks {
+                unsafe {
+                    vert_pack_subblock_d2::<BASE_ZERO>(out.add(b * 32), rp.add(b << 7), basev);
+                }
+            }
+        }
+        3 => {
+            for b in 0..blocks {
+                unsafe {
+                    vert_pack_subblock_d3::<BASE_ZERO>(out.add(b * 48), rp.add(b << 7), basev);
+                }
+            }
+        }
+        4 => {
+            for b in 0..blocks {
+                unsafe {
+                    vert_pack_subblock_d4::<BASE_ZERO>(out.add(b * 64), rp.add(b << 7), basev);
+                }
+            }
+        }
+        5 => {
+            for b in 0..blocks {
+                unsafe {
+                    vert_pack_subblock_d5::<BASE_ZERO>(out.add(b * 80), rp.add(b << 7), basev);
+                }
+            }
+        }
+        6 => {
+            for b in 0..blocks {
+                unsafe {
+                    vert_pack_subblock_d6::<BASE_ZERO>(out.add(b * 96), rp.add(b << 7), basev);
+                }
+            }
+        }
+        _ => {
+            for b in 0..blocks {
+                unsafe {
+                    vert_pack_subblock_d7::<BASE_ZERO>(out.add(b * 112), rp.add(b << 7), basev);
+                }
+            }
+        }
+    }
+}
+
+/// Packs `ranks.len()` (`128`-multiple) codes into 16-lane vertical flat blocks without reading or
+/// pre-zeroing `out`.
+///
+/// # Safety
+/// The CPU must support NEON, `ranks.len()` must be a multiple of `128`, every `ranks[i] - base_rank`
+/// must be `< (1 << d)`, and `out` must be valid for writes of `(ranks.len() * d) >> 3` bytes.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn vert_pack_neon(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    if base_rank == 0 {
+        unsafe { vert_pack_neon_impl::<true>(d, ranks, 0, out) };
+    } else {
+        unsafe { vert_pack_neon_impl::<false>(d, ranks, base_rank, out) };
+    }
+}
+
+type Quad16 = (uint8x16_t, uint8x16_t, uint8x16_t, uint8x16_t);
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn ld64_sub<const BASE_ZERO: bool>(ptr: *const u8, basev: uint8x16_t) -> Quad16 {
+    let (q0, q1, q2, q3) = unsafe {
+        (
+            vld1q_u8(ptr),
+            vld1q_u8(ptr.add(16)),
+            vld1q_u8(ptr.add(32)),
+            vld1q_u8(ptr.add(48)),
+        )
+    };
+    if BASE_ZERO {
+        (q0, q1, q2, q3)
+    } else {
+        (
+            vsubq_u8(q0, basev),
+            vsubq_u8(q1, basev),
+            vsubq_u8(q2, basev),
+            vsubq_u8(q3, basev),
+        )
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn st64_quad(p: *mut u8, q: Quad16) {
+    unsafe {
+        vst1q_u8(p, q.0);
+        vst1q_u8(p.add(16), q.1);
+        vst1q_u8(p.add(32), q.2);
+        vst1q_u8(p.add(48), q.3);
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+fn sli4<const N: i32>(acc: Quad16, v: Quad16) -> Quad16 {
+    (
+        vsliq_n_u8::<N>(acc.0, v.0),
+        vsliq_n_u8::<N>(acc.1, v.1),
+        vsliq_n_u8::<N>(acc.2, v.2),
+        vsliq_n_u8::<N>(acc.3, v.3),
+    )
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+fn shr4<const N: i32>(v: Quad16) -> Quad16 {
+    (
+        vshrq_n_u8::<N>(v.0),
+        vshrq_n_u8::<N>(v.1),
+        vshrq_n_u8::<N>(v.2),
+        vshrq_n_u8::<N>(v.3),
+    )
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn vert512_pack_neon_impl<const BASE_ZERO: bool>(
+    d: u8,
+    ranks: &[u8],
+    base_rank: u8,
+    out: *mut u8,
+) {
+    let basev = vdupq_n_u8(base_rank);
+    let rp = ranks.as_ptr();
+    let blocks = ranks.len() >> 9;
+    match d {
+        2 => {
+            for b in 0..blocks {
+                unsafe {
+                    let r = rp.add(b << 9);
+                    let o = out.add(b * 128);
+                    let v0 = ld64_sub::<BASE_ZERO>(r, basev);
+                    let v1 = ld64_sub::<BASE_ZERO>(r.add(64), basev);
+                    let mut c0 = sli4::<2>(v0, v1);
+                    let v2 = ld64_sub::<BASE_ZERO>(r.add(128), basev);
+                    c0 = sli4::<4>(c0, v2);
+                    let v3 = ld64_sub::<BASE_ZERO>(r.add(192), basev);
+                    st64_quad(o, sli4::<6>(c0, v3));
+
+                    let v4 = ld64_sub::<BASE_ZERO>(r.add(256), basev);
+                    let v5 = ld64_sub::<BASE_ZERO>(r.add(320), basev);
+                    let mut c1 = sli4::<2>(v4, v5);
+                    let v6 = ld64_sub::<BASE_ZERO>(r.add(384), basev);
+                    c1 = sli4::<4>(c1, v6);
+                    let v7 = ld64_sub::<BASE_ZERO>(r.add(448), basev);
+                    st64_quad(o.add(64), sli4::<6>(c1, v7));
+                }
+            }
+        }
+        3 => {
+            for b in 0..blocks {
+                unsafe {
+                    let r = rp.add(b << 9);
+                    let o = out.add(b * 192);
+                    let v0 = ld64_sub::<BASE_ZERO>(r, basev);
+                    let v1 = ld64_sub::<BASE_ZERO>(r.add(64), basev);
+                    let c0 = sli4::<3>(v0, v1);
+                    let v2 = ld64_sub::<BASE_ZERO>(r.add(128), basev);
+                    st64_quad(o, sli4::<6>(c0, v2));
+
+                    let mut c1 = shr4::<2>(v2);
+                    let v3 = ld64_sub::<BASE_ZERO>(r.add(192), basev);
+                    c1 = sli4::<1>(c1, v3);
+                    let v4 = ld64_sub::<BASE_ZERO>(r.add(256), basev);
+                    c1 = sli4::<4>(c1, v4);
+                    let v5 = ld64_sub::<BASE_ZERO>(r.add(320), basev);
+                    st64_quad(o.add(64), sli4::<7>(c1, v5));
+
+                    let mut c2 = shr4::<1>(v5);
+                    let v6 = ld64_sub::<BASE_ZERO>(r.add(384), basev);
+                    c2 = sli4::<2>(c2, v6);
+                    let v7 = ld64_sub::<BASE_ZERO>(r.add(448), basev);
+                    st64_quad(o.add(128), sli4::<5>(c2, v7));
+                }
+            }
+        }
+        4 => {
+            for b in 0..blocks {
+                unsafe {
+                    let r = rp.add(b << 9);
+                    let o = out.add(b * 256);
+                    let v0 = ld64_sub::<BASE_ZERO>(r, basev);
+                    let v1 = ld64_sub::<BASE_ZERO>(r.add(64), basev);
+                    st64_quad(o, sli4::<4>(v0, v1));
+                    let v2 = ld64_sub::<BASE_ZERO>(r.add(128), basev);
+                    let v3 = ld64_sub::<BASE_ZERO>(r.add(192), basev);
+                    st64_quad(o.add(64), sli4::<4>(v2, v3));
+                    let v4 = ld64_sub::<BASE_ZERO>(r.add(256), basev);
+                    let v5 = ld64_sub::<BASE_ZERO>(r.add(320), basev);
+                    st64_quad(o.add(128), sli4::<4>(v4, v5));
+                    let v6 = ld64_sub::<BASE_ZERO>(r.add(384), basev);
+                    let v7 = ld64_sub::<BASE_ZERO>(r.add(448), basev);
+                    st64_quad(o.add(192), sli4::<4>(v6, v7));
+                }
+            }
+        }
+        5 => {
+            for b in 0..blocks {
+                unsafe {
+                    let r = rp.add(b << 9);
+                    let o = out.add(b * 320);
+                    let v0 = ld64_sub::<BASE_ZERO>(r, basev);
+                    let v1 = ld64_sub::<BASE_ZERO>(r.add(64), basev);
+                    st64_quad(o, sli4::<5>(v0, v1));
+
+                    let mut c1 = shr4::<3>(v1);
+                    let v2 = ld64_sub::<BASE_ZERO>(r.add(128), basev);
+                    c1 = sli4::<2>(c1, v2);
+                    let v3 = ld64_sub::<BASE_ZERO>(r.add(192), basev);
+                    st64_quad(o.add(64), sli4::<7>(c1, v3));
+
+                    let v4 = ld64_sub::<BASE_ZERO>(r.add(256), basev);
+                    st64_quad(o.add(128), sli4::<4>(shr4::<1>(v3), v4));
+
+                    let mut c3 = shr4::<4>(v4);
+                    let v5 = ld64_sub::<BASE_ZERO>(r.add(320), basev);
+                    c3 = sli4::<1>(c3, v5);
+                    let v6 = ld64_sub::<BASE_ZERO>(r.add(384), basev);
+                    st64_quad(o.add(192), sli4::<6>(c3, v6));
+
+                    let v7 = ld64_sub::<BASE_ZERO>(r.add(448), basev);
+                    st64_quad(o.add(256), sli4::<3>(shr4::<2>(v6), v7));
+                }
+            }
+        }
+        6 => {
+            for b in 0..blocks {
+                unsafe {
+                    let r = rp.add(b << 9);
+                    let o = out.add(b * 384);
+                    let v0 = ld64_sub::<BASE_ZERO>(r, basev);
+                    let v1 = ld64_sub::<BASE_ZERO>(r.add(64), basev);
+                    st64_quad(o, sli4::<6>(v0, v1));
+                    let v2 = ld64_sub::<BASE_ZERO>(r.add(128), basev);
+                    st64_quad(o.add(64), sli4::<4>(shr4::<2>(v1), v2));
+                    let v3 = ld64_sub::<BASE_ZERO>(r.add(192), basev);
+                    st64_quad(o.add(128), sli4::<2>(shr4::<4>(v2), v3));
+
+                    let v4 = ld64_sub::<BASE_ZERO>(r.add(256), basev);
+                    let v5 = ld64_sub::<BASE_ZERO>(r.add(320), basev);
+                    st64_quad(o.add(192), sli4::<6>(v4, v5));
+                    let v6 = ld64_sub::<BASE_ZERO>(r.add(384), basev);
+                    st64_quad(o.add(256), sli4::<4>(shr4::<2>(v5), v6));
+                    let v7 = ld64_sub::<BASE_ZERO>(r.add(448), basev);
+                    st64_quad(o.add(320), sli4::<2>(shr4::<4>(v6), v7));
+                }
+            }
+        }
+        _ => {
+            for b in 0..blocks {
+                unsafe {
+                    let r = rp.add(b << 9);
+                    let o = out.add(b * 448);
+                    let v0 = ld64_sub::<BASE_ZERO>(r, basev);
+                    let v1 = ld64_sub::<BASE_ZERO>(r.add(64), basev);
+                    st64_quad(o, sli4::<7>(v0, v1));
+                    let v2 = ld64_sub::<BASE_ZERO>(r.add(128), basev);
+                    st64_quad(o.add(64), sli4::<6>(shr4::<1>(v1), v2));
+                    let v3 = ld64_sub::<BASE_ZERO>(r.add(192), basev);
+                    st64_quad(o.add(128), sli4::<5>(shr4::<2>(v2), v3));
+                    let v4 = ld64_sub::<BASE_ZERO>(r.add(256), basev);
+                    st64_quad(o.add(192), sli4::<4>(shr4::<3>(v3), v4));
+                    let v5 = ld64_sub::<BASE_ZERO>(r.add(320), basev);
+                    st64_quad(o.add(256), sli4::<3>(shr4::<4>(v4), v5));
+                    let v6 = ld64_sub::<BASE_ZERO>(r.add(384), basev);
+                    st64_quad(o.add(320), sli4::<2>(shr4::<5>(v5), v6));
+                    let v7 = ld64_sub::<BASE_ZERO>(r.add(448), basev);
+                    st64_quad(o.add(384), sli4::<1>(shr4::<6>(v6), v7));
+                }
+            }
+        }
+    }
+}
+
+/// Packs `ranks.len()` (`512`-multiple) codes into 64-lane (4 interleaved 16-lane quarters)
+/// vertical flat blocks using row-streaming 64-byte full-cache-line loads/stores and 4-wide
+/// `vsliq_n_u8` ILP without reading or pre-zeroing `out`.
+///
+/// # Safety
+/// The CPU must support NEON, `ranks.len()` must be a multiple of `512`, every `ranks[i] - base_rank`
+/// must be `< (1 << d)`, and `out` must be valid for writes of `(ranks.len() * d) >> 3` bytes.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn vert512_pack_neon(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    if base_rank == 0 {
+        unsafe { vert512_pack_neon_impl::<true>(d, ranks, 0, out) };
+    } else {
+        unsafe { vert512_pack_neon_impl::<false>(d, ranks, base_rank, out) };
+    }
 }

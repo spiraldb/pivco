@@ -9,21 +9,29 @@
 //! 64 ranks per step with `VPCOMPRESSB`, histograms accumulate bit-plane counters with `GFNI` and
 //! `AVX512_BITALG`, and rANS node bitmaps encode/decode 16 lanes per step with gathers.
 
+use core::arch::x86_64::__m128i;
 use core::arch::x86_64::__m512i;
 use core::arch::x86_64::_CMP_GT_OQ;
 use core::arch::x86_64::_CMP_LT_OQ;
 use core::arch::x86_64::_bzhi_u32;
 use core::arch::x86_64::_bzhi_u64;
+use core::arch::x86_64::_mm_and_si128;
 use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_loadu_si64;
+use core::arch::x86_64::_mm_loadu_si128;
 use core::arch::x86_64::_mm_mask_storeu_epi8;
 use core::arch::x86_64::_mm_maskz_loadu_epi8;
+use core::arch::x86_64::_mm_or_si128;
 use core::arch::x86_64::_mm_set1_epi8;
+use core::arch::x86_64::_mm_slli_epi16;
+use core::arch::x86_64::_mm_srli_epi16;
 use core::arch::x86_64::_mm_storeu_si128;
 use core::arch::x86_64::_mm_xor_si128;
 use core::arch::x86_64::_mm256_and_si256;
+use core::arch::x86_64::_mm256_castsi128_si256;
 use core::arch::x86_64::_mm256_castsi256_si128;
 use core::arch::x86_64::_mm256_extracti128_si256;
+use core::arch::x86_64::_mm256_inserti128_si256;
 use core::arch::x86_64::_mm256_loadu_si256;
 use core::arch::x86_64::_mm256_mask_storeu_epi16;
 use core::arch::x86_64::_mm256_maskz_loadu_epi8;
@@ -40,6 +48,7 @@ use core::arch::x86_64::_mm512_add_epi32;
 use core::arch::x86_64::_mm512_add_epi64;
 use core::arch::x86_64::_mm512_add_ps;
 use core::arch::x86_64::_mm512_and_si512;
+use core::arch::x86_64::_mm512_broadcast_i32x4;
 use core::arch::x86_64::_mm512_castsi256_si512;
 use core::arch::x86_64::_mm512_castsi512_si256;
 use core::arch::x86_64::_mm512_cmp_ps_mask;
@@ -96,8 +105,10 @@ use core::arch::x86_64::_mm512_set1_epi16;
 use core::arch::x86_64::_mm512_set1_epi32;
 use core::arch::x86_64::_mm512_set1_epi64;
 use core::arch::x86_64::_mm512_set1_ps;
+use core::arch::x86_64::_mm512_setr_epi32;
 use core::arch::x86_64::_mm512_setzero_ps;
 use core::arch::x86_64::_mm512_setzero_si512;
+use core::arch::x86_64::_mm512_shuffle_i32x4;
 use core::arch::x86_64::_mm512_slli_epi16;
 use core::arch::x86_64::_mm512_slli_epi32;
 use core::arch::x86_64::_mm512_slli_epi64;
@@ -105,6 +116,7 @@ use core::arch::x86_64::_mm512_sllv_epi64;
 use core::arch::x86_64::_mm512_srli_epi16;
 use core::arch::x86_64::_mm512_srli_epi32;
 use core::arch::x86_64::_mm512_srli_epi64;
+use core::arch::x86_64::_mm512_srlv_epi16;
 use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
@@ -1294,6 +1306,926 @@ pub(super) unsafe fn reverse_copy_u16_le_avx512(words_rev: &[u16], dst_bytes: *m
             *out = le[0];
             *out.add(1) = le[1];
             out = out.add(2);
+        }
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512vl")]
+#[inline]
+unsafe fn pack_4x128(c0: __m128i, c1: __m128i, c2: __m128i, c3: __m128i) -> __m512i {
+    let lo = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(c0), c1);
+    let hi = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(c2), c3);
+    _mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi)
+}
+
+/// Fused AVX-512 (`VBMI`) decode of 128-value (`16`-lane) vertical flat blocks (`d in 2..=7`),
+/// mapping 64 extracted codes per step in a single `VPERMB` (`d <= 6`) or `VPERMI2B` (`d == 7`).
+///
+/// # Safety
+/// The CPU must support the module's AVX-512 set (`F`, `BW`, `VL`, `VBMI`), `n_v` must be a
+/// multiple of `128`, `packed.len() >= (n_v * d) >> 3`, and `dst` must be valid for `n_v` byte writes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi")]
+pub(super) unsafe fn vert_merge_avx512(
+    d: u8,
+    n_v: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    dst: *mut u8,
+) {
+    let bm = packed.as_ptr();
+    let cp = c2s.as_ptr();
+    let blocks = n_v >> 7;
+    let tab = unsafe { _mm512_loadu_si512(cp.cast()) };
+
+    match d {
+        2 => {
+            let shifts = _mm512_setr_epi32(
+                0,
+                0,
+                0,
+                0,
+                0x0002_0002,
+                0x0002_0002,
+                0x0002_0002,
+                0x0002_0002,
+                0x0004_0004,
+                0x0004_0004,
+                0x0004_0004,
+                0x0004_0004,
+                0x0006_0006,
+                0x0006_0006,
+                0x0006_0006,
+                0x0006_0006,
+            );
+            let m03 = _mm512_set1_epi8(0x03);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 32) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = _mm512_broadcast_i32x4(unsafe { _mm_loadu_si128(blk.cast()) });
+                let r1 = _mm512_broadcast_i32x4(unsafe { _mm_loadu_si128(blk.add(16).cast()) });
+                let v0 = _mm512_and_si512(_mm512_srlv_epi16(r0, shifts), m03);
+                let v1 = _mm512_and_si512(_mm512_srlv_epi16(r1, shifts), m03);
+                unsafe {
+                    _mm512_storeu_si512(o.cast(), _mm512_permutexvar_epi8(v0, tab));
+                    _mm512_storeu_si512(o.add(64).cast(), _mm512_permutexvar_epi8(v1, tab));
+                }
+            }
+        }
+        3 => {
+            let m07 = _mm_set1_epi8(0x07);
+            let m03 = _mm_set1_epi8(0x03);
+            let m04 = _mm_set1_epi8(0x04);
+            let m01 = _mm_set1_epi8(0x01);
+            let m06 = _mm_set1_epi8(0x06);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 48) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = unsafe { _mm_loadu_si128(blk.cast()) };
+                let r1 = unsafe { _mm_loadu_si128(blk.add(16).cast()) };
+                let r2 = unsafe { _mm_loadu_si128(blk.add(32).cast()) };
+                let c0 = _mm_and_si128(r0, m07);
+                let c1 = _mm_and_si128(_mm_srli_epi16::<3>(r0), m07);
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r0), m03),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r1), m04),
+                );
+                let c3 = _mm_and_si128(_mm_srli_epi16::<1>(r1), m07);
+                let c4 = _mm_and_si128(_mm_srli_epi16::<4>(r1), m07);
+                let c5 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<7>(r1), m01),
+                    _mm_and_si128(_mm_slli_epi16::<1>(r2), m06),
+                );
+                let c6 = _mm_and_si128(_mm_srli_epi16::<2>(r2), m07);
+                let c7 = _mm_and_si128(_mm_srli_epi16::<5>(r2), m07);
+                unsafe {
+                    _mm512_storeu_si512(
+                        o.cast(),
+                        _mm512_permutexvar_epi8(pack_4x128(c0, c1, c2, c3), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(64).cast(),
+                        _mm512_permutexvar_epi8(pack_4x128(c4, c5, c6, c7), tab),
+                    );
+                }
+            }
+        }
+        4 => {
+            let m0f = _mm512_set1_epi8(0x0F);
+            for b in 0..blocks {
+                let r = unsafe { _mm512_loadu_si512(bm.add(b * 64).cast()) };
+                let o = unsafe { dst.add(b << 7) };
+                let slo = _mm512_permutexvar_epi8(_mm512_and_si512(r, m0f), tab);
+                let shi =
+                    _mm512_permutexvar_epi8(_mm512_and_si512(_mm512_srli_epi16::<4>(r), m0f), tab);
+                let t0 = _mm512_shuffle_i32x4::<0x44>(slo, shi);
+                let t1 = _mm512_shuffle_i32x4::<0xEE>(slo, shi);
+                unsafe {
+                    _mm512_storeu_si512(o.cast(), _mm512_shuffle_i32x4::<0xD8>(t0, t0));
+                    _mm512_storeu_si512(o.add(64).cast(), _mm512_shuffle_i32x4::<0xD8>(t1, t1));
+                }
+            }
+        }
+        5 => {
+            let m1f = _mm_set1_epi8(0x1F);
+            let m07 = _mm_set1_epi8(0x07);
+            let m18 = _mm_set1_epi8(0x18);
+            let m01 = _mm_set1_epi8(0x01);
+            let m1e = _mm_set1_epi8(0x1E);
+            let m0f = _mm_set1_epi8(0x0F);
+            let m10 = _mm_set1_epi8(0x10);
+            let m03 = _mm_set1_epi8(0x03);
+            let m1c = _mm_set1_epi8(0x1C);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 80) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = unsafe { _mm_loadu_si128(blk.cast()) };
+                let r1 = unsafe { _mm_loadu_si128(blk.add(16).cast()) };
+                let r2 = unsafe { _mm_loadu_si128(blk.add(32).cast()) };
+                let r3 = unsafe { _mm_loadu_si128(blk.add(48).cast()) };
+                let r4 = unsafe { _mm_loadu_si128(blk.add(64).cast()) };
+                let c0 = _mm_and_si128(r0, m1f);
+                let c1 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<5>(r0), m07),
+                    _mm_and_si128(_mm_slli_epi16::<3>(r1), m18),
+                );
+                let c2 = _mm_and_si128(_mm_srli_epi16::<2>(r1), m1f);
+                let c3 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<7>(r1), m01),
+                    _mm_and_si128(_mm_slli_epi16::<1>(r2), m1e),
+                );
+                let c4 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(r2), m0f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(r3), m10),
+                );
+                let c5 = _mm_and_si128(_mm_srli_epi16::<1>(r3), m1f);
+                let c6 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r3), m03),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r4), m1c),
+                );
+                let c7 = _mm_and_si128(_mm_srli_epi16::<3>(r4), m1f);
+                unsafe {
+                    _mm512_storeu_si512(
+                        o.cast(),
+                        _mm512_permutexvar_epi8(pack_4x128(c0, c1, c2, c3), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(64).cast(),
+                        _mm512_permutexvar_epi8(pack_4x128(c4, c5, c6, c7), tab),
+                    );
+                }
+            }
+        }
+        6 => {
+            let m3f = _mm_set1_epi8(0x3F);
+            let m03 = _mm_set1_epi8(0x03);
+            let m3c = _mm_set1_epi8(0x3C);
+            let m0f = _mm_set1_epi8(0x0F);
+            let m30 = _mm_set1_epi8(0x30);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 96) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = unsafe { _mm_loadu_si128(blk.cast()) };
+                let r1 = unsafe { _mm_loadu_si128(blk.add(16).cast()) };
+                let r2 = unsafe { _mm_loadu_si128(blk.add(32).cast()) };
+                let r3 = unsafe { _mm_loadu_si128(blk.add(48).cast()) };
+                let r4 = unsafe { _mm_loadu_si128(blk.add(64).cast()) };
+                let r5 = unsafe { _mm_loadu_si128(blk.add(80).cast()) };
+                let c0 = _mm_and_si128(r0, m3f);
+                let c1 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r0), m03),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r1), m3c),
+                );
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(r1), m0f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(r2), m30),
+                );
+                let c3 = _mm_and_si128(_mm_srli_epi16::<2>(r2), m3f);
+                let c4 = _mm_and_si128(r3, m3f);
+                let c5 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r3), m03),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r4), m3c),
+                );
+                let c6 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(r4), m0f),
+                    _mm_and_si128(_mm_slli_epi16::<4>(r5), m30),
+                );
+                let c7 = _mm_and_si128(_mm_srli_epi16::<2>(r5), m3f);
+                unsafe {
+                    _mm512_storeu_si512(
+                        o.cast(),
+                        _mm512_permutexvar_epi8(pack_4x128(c0, c1, c2, c3), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(64).cast(),
+                        _mm512_permutexvar_epi8(pack_4x128(c4, c5, c6, c7), tab),
+                    );
+                }
+            }
+        }
+        _ => {
+            let thi = unsafe { _mm512_loadu_si512(cp.add(64).cast()) };
+            let m7f = _mm_set1_epi8(0x7F);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 112) };
+                let o = unsafe { dst.add(b << 7) };
+                let r0 = unsafe { _mm_loadu_si128(blk.cast()) };
+                let r1 = unsafe { _mm_loadu_si128(blk.add(16).cast()) };
+                let r2 = unsafe { _mm_loadu_si128(blk.add(32).cast()) };
+                let r3 = unsafe { _mm_loadu_si128(blk.add(48).cast()) };
+                let r4 = unsafe { _mm_loadu_si128(blk.add(64).cast()) };
+                let r5 = unsafe { _mm_loadu_si128(blk.add(80).cast()) };
+                let r6 = unsafe { _mm_loadu_si128(blk.add(96).cast()) };
+                let c0 = _mm_and_si128(r0, m7f);
+                let c1 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<7>(r0), _mm_set1_epi8(0x01)),
+                    _mm_and_si128(_mm_slli_epi16::<1>(r1), _mm_set1_epi8(0x7E)),
+                );
+                let c2 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<6>(r1), _mm_set1_epi8(0x03)),
+                    _mm_and_si128(_mm_slli_epi16::<2>(r2), _mm_set1_epi8(0x7C)),
+                );
+                let c3 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<5>(r2), _mm_set1_epi8(0x07)),
+                    _mm_and_si128(_mm_slli_epi16::<3>(r3), _mm_set1_epi8(0x78)),
+                );
+                let c4 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<4>(r3), _mm_set1_epi8(0x0F)),
+                    _mm_and_si128(_mm_slli_epi16::<4>(r4), _mm_set1_epi8(0x70)),
+                );
+                let c5 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<3>(r4), _mm_set1_epi8(0x1F)),
+                    _mm_and_si128(_mm_slli_epi16::<5>(r5), _mm_set1_epi8(0x60)),
+                );
+                let c6 = _mm_or_si128(
+                    _mm_and_si128(_mm_srli_epi16::<2>(r5), _mm_set1_epi8(0x3F)),
+                    _mm_and_si128(_mm_slli_epi16::<6>(r6), _mm_set1_epi8(0x40)),
+                );
+                let c7 = _mm_and_si128(_mm_srli_epi16::<1>(r6), m7f);
+                unsafe {
+                    _mm512_storeu_si512(
+                        o.cast(),
+                        _mm512_permutex2var_epi8(tab, pack_4x128(c0, c1, c2, c3), thi),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(64).cast(),
+                        _mm512_permutex2var_epi8(tab, pack_4x128(c4, c5, c6, c7), thi),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Fused AVX-512 (`VBMI`) decode of 512-value (`64`-lane) vertical flat blocks (`d in 2..=7`),
+/// decoding 64 consecutive symbols per step with uniform shifts + `VPERMB` / `VPERMI2B`
+/// (`vert512_merge_zmm` in `x86_vertical.h:234-476`).
+///
+/// # Safety
+/// The CPU must support the module's AVX-512 set (`F`, `BW`, `VL`, `VBMI`), `n_v` must be a
+/// multiple of `512`, `packed.len() >= (n_v * d) >> 3`, and `dst` must be valid for `n_v` byte writes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi")]
+pub(super) unsafe fn vert512_merge_avx512(
+    d: u8,
+    n_v: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    dst: *mut u8,
+) {
+    let bm = packed.as_ptr();
+    let cp = c2s.as_ptr();
+    let blocks = n_v >> 9;
+    let tab = unsafe { _mm512_loadu_si512(cp.cast()) };
+
+    match d {
+        2 => {
+            let m03 = _mm512_set1_epi8(0x03);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 128) };
+                let o = unsafe { dst.add(b << 9) };
+                let r0 = unsafe { _mm512_loadu_si512(blk.cast()) };
+                let r1 = unsafe { _mm512_loadu_si512(blk.add(64).cast()) };
+                unsafe {
+                    _mm512_storeu_si512(
+                        o.cast(),
+                        _mm512_permutexvar_epi8(_mm512_and_si512(r0, m03), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(64).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<2>(r0), m03),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(128).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<4>(r0), m03),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(192).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<6>(r0), m03),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(256).cast(),
+                        _mm512_permutexvar_epi8(_mm512_and_si512(r1, m03), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(320).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<2>(r1), m03),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(384).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<4>(r1), m03),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(448).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<6>(r1), m03),
+                            tab,
+                        ),
+                    );
+                }
+            }
+        }
+        3 => {
+            let m07 = _mm512_set1_epi8(0x07);
+            let m03 = _mm512_set1_epi8(0x03);
+            let m04 = _mm512_set1_epi8(0x04);
+            let m01 = _mm512_set1_epi8(0x01);
+            let m06 = _mm512_set1_epi8(0x06);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 192) };
+                let o = unsafe { dst.add(b << 9) };
+                let r0 = unsafe { _mm512_loadu_si512(blk.cast()) };
+                let r1 = unsafe { _mm512_loadu_si512(blk.add(64).cast()) };
+                let r2 = unsafe { _mm512_loadu_si512(blk.add(128).cast()) };
+                let v2 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<6>(r0), m03),
+                    _mm512_and_si512(_mm512_slli_epi16::<2>(r1), m04),
+                );
+                let v5 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<7>(r1), m01),
+                    _mm512_and_si512(_mm512_slli_epi16::<1>(r2), m06),
+                );
+                unsafe {
+                    _mm512_storeu_si512(
+                        o.cast(),
+                        _mm512_permutexvar_epi8(_mm512_and_si512(r0, m07), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(64).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<3>(r0), m07),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(o.add(128).cast(), _mm512_permutexvar_epi8(v2, tab));
+                    _mm512_storeu_si512(
+                        o.add(192).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<1>(r1), m07),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(256).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<4>(r1), m07),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(o.add(320).cast(), _mm512_permutexvar_epi8(v5, tab));
+                    _mm512_storeu_si512(
+                        o.add(384).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<2>(r2), m07),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(448).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<5>(r2), m07),
+                            tab,
+                        ),
+                    );
+                }
+            }
+        }
+        4 => {
+            let m0f = _mm512_set1_epi8(0x0F);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 256) };
+                let o = unsafe { dst.add(b << 9) };
+                let r0 = unsafe { _mm512_loadu_si512(blk.cast()) };
+                let r1 = unsafe { _mm512_loadu_si512(blk.add(64).cast()) };
+                let r2 = unsafe { _mm512_loadu_si512(blk.add(128).cast()) };
+                let r3 = unsafe { _mm512_loadu_si512(blk.add(192).cast()) };
+                unsafe {
+                    _mm512_storeu_si512(
+                        o.cast(),
+                        _mm512_permutexvar_epi8(_mm512_and_si512(r0, m0f), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(64).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<4>(r0), m0f),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(128).cast(),
+                        _mm512_permutexvar_epi8(_mm512_and_si512(r1, m0f), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(192).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<4>(r1), m0f),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(256).cast(),
+                        _mm512_permutexvar_epi8(_mm512_and_si512(r2, m0f), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(320).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<4>(r2), m0f),
+                            tab,
+                        ),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(384).cast(),
+                        _mm512_permutexvar_epi8(_mm512_and_si512(r3, m0f), tab),
+                    );
+                    _mm512_storeu_si512(
+                        o.add(448).cast(),
+                        _mm512_permutexvar_epi8(
+                            _mm512_and_si512(_mm512_srli_epi16::<4>(r3), m0f),
+                            tab,
+                        ),
+                    );
+                }
+            }
+        }
+        5 => {
+            let m1f = _mm512_set1_epi8(0x1F);
+            let m07 = _mm512_set1_epi8(0x07);
+            let m18 = _mm512_set1_epi8(0x18);
+            let m01 = _mm512_set1_epi8(0x01);
+            let m1e = _mm512_set1_epi8(0x1E);
+            let m0f = _mm512_set1_epi8(0x0F);
+            let m10 = _mm512_set1_epi8(0x10);
+            let m03 = _mm512_set1_epi8(0x03);
+            let m1c = _mm512_set1_epi8(0x1C);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 320) };
+                let o = unsafe { dst.add(b << 9) };
+                let r0 = unsafe { _mm512_loadu_si512(blk.cast()) };
+                let r1 = unsafe { _mm512_loadu_si512(blk.add(64).cast()) };
+                let r2 = unsafe { _mm512_loadu_si512(blk.add(128).cast()) };
+                let r3 = unsafe { _mm512_loadu_si512(blk.add(192).cast()) };
+                let r4 = unsafe { _mm512_loadu_si512(blk.add(256).cast()) };
+                let v0 = _mm512_and_si512(r0, m1f);
+                let v1 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<5>(r0), m07),
+                    _mm512_and_si512(_mm512_slli_epi16::<3>(r1), m18),
+                );
+                let v2 = _mm512_and_si512(_mm512_srli_epi16::<2>(r1), m1f);
+                let v3 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<7>(r1), m01),
+                    _mm512_and_si512(_mm512_slli_epi16::<1>(r2), m1e),
+                );
+                let v4 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<4>(r2), m0f),
+                    _mm512_and_si512(_mm512_slli_epi16::<4>(r3), m10),
+                );
+                let v5 = _mm512_and_si512(_mm512_srli_epi16::<1>(r3), m1f);
+                let v6 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<6>(r3), m03),
+                    _mm512_and_si512(_mm512_slli_epi16::<2>(r4), m1c),
+                );
+                let v7 = _mm512_and_si512(_mm512_srli_epi16::<3>(r4), m1f);
+                unsafe {
+                    _mm512_storeu_si512(o.cast(), _mm512_permutexvar_epi8(v0, tab));
+                    _mm512_storeu_si512(o.add(64).cast(), _mm512_permutexvar_epi8(v1, tab));
+                    _mm512_storeu_si512(o.add(128).cast(), _mm512_permutexvar_epi8(v2, tab));
+                    _mm512_storeu_si512(o.add(192).cast(), _mm512_permutexvar_epi8(v3, tab));
+                    _mm512_storeu_si512(o.add(256).cast(), _mm512_permutexvar_epi8(v4, tab));
+                    _mm512_storeu_si512(o.add(320).cast(), _mm512_permutexvar_epi8(v5, tab));
+                    _mm512_storeu_si512(o.add(384).cast(), _mm512_permutexvar_epi8(v6, tab));
+                    _mm512_storeu_si512(o.add(448).cast(), _mm512_permutexvar_epi8(v7, tab));
+                }
+            }
+        }
+        6 => {
+            let m3f = _mm512_set1_epi8(0x3F);
+            let m03 = _mm512_set1_epi8(0x03);
+            let m3c = _mm512_set1_epi8(0x3C);
+            let m0f = _mm512_set1_epi8(0x0F);
+            let m30 = _mm512_set1_epi8(0x30);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 384) };
+                let o = unsafe { dst.add(b << 9) };
+                let r0 = unsafe { _mm512_loadu_si512(blk.cast()) };
+                let r1 = unsafe { _mm512_loadu_si512(blk.add(64).cast()) };
+                let r2 = unsafe { _mm512_loadu_si512(blk.add(128).cast()) };
+                let r3 = unsafe { _mm512_loadu_si512(blk.add(192).cast()) };
+                let r4 = unsafe { _mm512_loadu_si512(blk.add(256).cast()) };
+                let r5 = unsafe { _mm512_loadu_si512(blk.add(320).cast()) };
+                let v0 = _mm512_and_si512(r0, m3f);
+                let v1 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<6>(r0), m03),
+                    _mm512_and_si512(_mm512_slli_epi16::<2>(r1), m3c),
+                );
+                let v2 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<4>(r1), m0f),
+                    _mm512_and_si512(_mm512_slli_epi16::<4>(r2), m30),
+                );
+                let v3 = _mm512_and_si512(_mm512_srli_epi16::<2>(r2), m3f);
+                let v4 = _mm512_and_si512(r3, m3f);
+                let v5 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<6>(r3), m03),
+                    _mm512_and_si512(_mm512_slli_epi16::<2>(r4), m3c),
+                );
+                let v6 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<4>(r4), m0f),
+                    _mm512_and_si512(_mm512_slli_epi16::<4>(r5), m30),
+                );
+                let v7 = _mm512_and_si512(_mm512_srli_epi16::<2>(r5), m3f);
+                unsafe {
+                    _mm512_storeu_si512(o.cast(), _mm512_permutexvar_epi8(v0, tab));
+                    _mm512_storeu_si512(o.add(64).cast(), _mm512_permutexvar_epi8(v1, tab));
+                    _mm512_storeu_si512(o.add(128).cast(), _mm512_permutexvar_epi8(v2, tab));
+                    _mm512_storeu_si512(o.add(192).cast(), _mm512_permutexvar_epi8(v3, tab));
+                    _mm512_storeu_si512(o.add(256).cast(), _mm512_permutexvar_epi8(v4, tab));
+                    _mm512_storeu_si512(o.add(320).cast(), _mm512_permutexvar_epi8(v5, tab));
+                    _mm512_storeu_si512(o.add(384).cast(), _mm512_permutexvar_epi8(v6, tab));
+                    _mm512_storeu_si512(o.add(448).cast(), _mm512_permutexvar_epi8(v7, tab));
+                }
+            }
+        }
+        _ => {
+            let thi = unsafe { _mm512_loadu_si512(cp.add(64).cast()) };
+            let m7f = _mm512_set1_epi8(0x7F);
+            for b in 0..blocks {
+                let blk = unsafe { bm.add(b * 448) };
+                let o = unsafe { dst.add(b << 9) };
+                let r0 = unsafe { _mm512_loadu_si512(blk.cast()) };
+                let r1 = unsafe { _mm512_loadu_si512(blk.add(64).cast()) };
+                let r2 = unsafe { _mm512_loadu_si512(blk.add(128).cast()) };
+                let r3 = unsafe { _mm512_loadu_si512(blk.add(192).cast()) };
+                let r4 = unsafe { _mm512_loadu_si512(blk.add(256).cast()) };
+                let r5 = unsafe { _mm512_loadu_si512(blk.add(320).cast()) };
+                let r6 = unsafe { _mm512_loadu_si512(blk.add(384).cast()) };
+                let v0 = _mm512_and_si512(r0, m7f);
+                let v1 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<7>(r0), _mm512_set1_epi8(0x01)),
+                    _mm512_and_si512(_mm512_slli_epi16::<1>(r1), _mm512_set1_epi8(0x7E)),
+                );
+                let v2 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<6>(r1), _mm512_set1_epi8(0x03)),
+                    _mm512_and_si512(_mm512_slli_epi16::<2>(r2), _mm512_set1_epi8(0x7C)),
+                );
+                let v3 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<5>(r2), _mm512_set1_epi8(0x07)),
+                    _mm512_and_si512(_mm512_slli_epi16::<3>(r3), _mm512_set1_epi8(0x78)),
+                );
+                let c4 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<4>(r3), _mm512_set1_epi8(0x0F)),
+                    _mm512_and_si512(_mm512_slli_epi16::<4>(r4), _mm512_set1_epi8(0x70)),
+                );
+                let v5 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<3>(r4), _mm512_set1_epi8(0x1F)),
+                    _mm512_and_si512(_mm512_slli_epi16::<5>(r5), _mm512_set1_epi8(0x60)),
+                );
+                let v6 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<2>(r5), _mm512_set1_epi8(0x3F)),
+                    _mm512_and_si512(_mm512_slli_epi16::<6>(r6), _mm512_set1_epi8(0x40)),
+                );
+                let v7 = _mm512_and_si512(_mm512_srli_epi16::<1>(r6), m7f);
+                unsafe {
+                    _mm512_storeu_si512(o.cast(), _mm512_permutex2var_epi8(tab, v0, thi));
+                    _mm512_storeu_si512(o.add(64).cast(), _mm512_permutex2var_epi8(tab, v1, thi));
+                    _mm512_storeu_si512(o.add(128).cast(), _mm512_permutex2var_epi8(tab, v2, thi));
+                    _mm512_storeu_si512(o.add(192).cast(), _mm512_permutex2var_epi8(tab, v3, thi));
+                    _mm512_storeu_si512(o.add(256).cast(), _mm512_permutex2var_epi8(tab, c4, thi));
+                    _mm512_storeu_si512(o.add(320).cast(), _mm512_permutex2var_epi8(tab, v5, thi));
+                    _mm512_storeu_si512(o.add(384).cast(), _mm512_permutex2var_epi8(tab, v6, thi));
+                    _mm512_storeu_si512(o.add(448).cast(), _mm512_permutex2var_epi8(tab, v7, thi));
+                }
+            }
+        }
+    }
+}
+
+/// Packs `ranks.len()` (`128`-multiple) codes into 16-lane vertical flat blocks under AVX-512
+/// without reading or pre-zeroing `out`.
+///
+/// # Safety
+/// The CPU must support the module's AVX-512 set (`F`, `BW`, `VL`, `VBMI`), `ranks.len()` must be
+/// a multiple of `128`, every `ranks[i].wrapping_sub(base_rank)` must be `< (1 << d)`, and `out`
+/// must be valid for writes of `(ranks.len() * d) >> 3` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi")]
+pub(super) unsafe fn vert_pack_avx512(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    if d == 4 {
+        let basev = _mm512_set1_epi8(base_rank as i8);
+        let rp = ranks.as_ptr();
+        let blocks = ranks.len() >> 7;
+        for b in 0..blocks {
+            let r = unsafe { rp.add(b << 7) };
+            let blk = unsafe { out.add(b * 64) };
+            let r_lo = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.cast()) }, basev);
+            let r_hi = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(64).cast()) }, basev);
+            let u0 = _mm512_shuffle_i32x4::<0xD8>(r_lo, r_lo);
+            let u1 = _mm512_shuffle_i32x4::<0xD8>(r_hi, r_hi);
+            let even = _mm512_shuffle_i32x4::<0x44>(u0, u1);
+            let odd = _mm512_shuffle_i32x4::<0xEE>(u0, u1);
+            unsafe {
+                _mm512_storeu_si512(
+                    blk.cast(),
+                    _mm512_or_si512(even, _mm512_slli_epi16::<4>(odd)),
+                );
+            }
+        }
+        return;
+    }
+    // SAFETY: AVX-512 implies AVX2, and all preconditions match `vert_pack_avx2`.
+    unsafe { super::x86::vert_pack_avx2(d, ranks, base_rank, out) };
+}
+
+/// Packs `ranks.len()` (`512`-multiple) codes into 64-lane vertical flat blocks in full 512-bit
+/// `zmm` columns without reading or pre-zeroing `out` (`vert512_pack_zmm` in
+/// `x86_vertical.h:478-693`).
+///
+/// # Safety
+/// The CPU must support the module's AVX-512 set (`F`, `BW`, `VL`, `VBMI`), `ranks.len()` must be
+/// a multiple of `512`, every `ranks[i].wrapping_sub(base_rank)` must be `< (1 << d)`, and `out`
+/// must be valid for writes of `(ranks.len() * d) >> 3` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi")]
+pub(super) unsafe fn vert512_pack_avx512(d: u8, ranks: &[u8], base_rank: u8, out: *mut u8) {
+    let basev = _mm512_set1_epi8(base_rank as i8);
+    let rp = ranks.as_ptr();
+    let blocks = ranks.len() >> 9;
+
+    match d {
+        2 => {
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 128) };
+                let r = unsafe { rp.add(b << 9) };
+                let v0 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.cast()) }, basev);
+                let v1 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(64).cast()) }, basev);
+                let v2 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(128).cast()) }, basev);
+                let v3 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(192).cast()) }, basev);
+                let v4 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(256).cast()) }, basev);
+                let v5 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(320).cast()) }, basev);
+                let v6 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(384).cast()) }, basev);
+                let v7 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(448).cast()) }, basev);
+                let c0 = _mm512_or_si512(
+                    _mm512_or_si512(v0, _mm512_slli_epi16::<2>(v1)),
+                    _mm512_or_si512(_mm512_slli_epi16::<4>(v2), _mm512_slli_epi16::<6>(v3)),
+                );
+                let c1 = _mm512_or_si512(
+                    _mm512_or_si512(v4, _mm512_slli_epi16::<2>(v5)),
+                    _mm512_or_si512(_mm512_slli_epi16::<4>(v6), _mm512_slli_epi16::<6>(v7)),
+                );
+                unsafe {
+                    _mm512_storeu_si512(blk.cast(), c0);
+                    _mm512_storeu_si512(blk.add(64).cast(), c1);
+                }
+            }
+        }
+        3 => {
+            let mc0 = _mm512_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm512_set1_epi8(0x3F);
+            let m80 = _mm512_set1_epi8(0x80u8 as i8);
+            let m7f = _mm512_set1_epi8(0x7F);
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 192) };
+                let r = unsafe { rp.add(b << 9) };
+                let v0 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.cast()) }, basev);
+                let v1 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(64).cast()) }, basev);
+                let v2 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(128).cast()) }, basev);
+                let v3 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(192).cast()) }, basev);
+                let v4 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(256).cast()) }, basev);
+                let v5 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(320).cast()) }, basev);
+                let v6 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(384).cast()) }, basev);
+                let v7 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(448).cast()) }, basev);
+                let c0 = _mm512_or_si512(
+                    _mm512_or_si512(v0, _mm512_slli_epi16::<3>(v1)),
+                    _mm512_and_si512(_mm512_slli_epi16::<6>(v2), mc0),
+                );
+                let c1 = _mm512_or_si512(
+                    _mm512_or_si512(
+                        _mm512_and_si512(_mm512_srli_epi16::<2>(v2), m3f),
+                        _mm512_slli_epi16::<1>(v3),
+                    ),
+                    _mm512_or_si512(
+                        _mm512_slli_epi16::<4>(v4),
+                        _mm512_and_si512(_mm512_slli_epi16::<7>(v5), m80),
+                    ),
+                );
+                let c2 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<1>(v5), m7f),
+                    _mm512_or_si512(_mm512_slli_epi16::<2>(v6), _mm512_slli_epi16::<5>(v7)),
+                );
+                unsafe {
+                    _mm512_storeu_si512(blk.cast(), c0);
+                    _mm512_storeu_si512(blk.add(64).cast(), c1);
+                    _mm512_storeu_si512(blk.add(128).cast(), c2);
+                }
+            }
+        }
+        4 => {
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 256) };
+                let r = unsafe { rp.add(b << 9) };
+                let v0 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.cast()) }, basev);
+                let v1 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(64).cast()) }, basev);
+                let v2 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(128).cast()) }, basev);
+                let v3 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(192).cast()) }, basev);
+                let v4 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(256).cast()) }, basev);
+                let v5 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(320).cast()) }, basev);
+                let v6 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(384).cast()) }, basev);
+                let v7 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(448).cast()) }, basev);
+                unsafe {
+                    _mm512_storeu_si512(
+                        blk.cast(),
+                        _mm512_or_si512(v0, _mm512_slli_epi16::<4>(v1)),
+                    );
+                    _mm512_storeu_si512(
+                        blk.add(64).cast(),
+                        _mm512_or_si512(v2, _mm512_slli_epi16::<4>(v3)),
+                    );
+                    _mm512_storeu_si512(
+                        blk.add(128).cast(),
+                        _mm512_or_si512(v4, _mm512_slli_epi16::<4>(v5)),
+                    );
+                    _mm512_storeu_si512(
+                        blk.add(192).cast(),
+                        _mm512_or_si512(v6, _mm512_slli_epi16::<4>(v7)),
+                    );
+                }
+            }
+        }
+        5 => {
+            let me0 = _mm512_set1_epi8(0xE0u8 as i8);
+            let m1f = _mm512_set1_epi8(0x1F);
+            let m80 = _mm512_set1_epi8(0x80u8 as i8);
+            let m7f = _mm512_set1_epi8(0x7F);
+            let mf0 = _mm512_set1_epi8(0xF0u8 as i8);
+            let m0f = _mm512_set1_epi8(0x0F);
+            let mc0 = _mm512_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm512_set1_epi8(0x3F);
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 320) };
+                let r = unsafe { rp.add(b << 9) };
+                let v0 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.cast()) }, basev);
+                let v1 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(64).cast()) }, basev);
+                let v2 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(128).cast()) }, basev);
+                let v3 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(192).cast()) }, basev);
+                let v4 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(256).cast()) }, basev);
+                let v5 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(320).cast()) }, basev);
+                let v6 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(384).cast()) }, basev);
+                let v7 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(448).cast()) }, basev);
+                let c0 = _mm512_or_si512(v0, _mm512_and_si512(_mm512_slli_epi16::<5>(v1), me0));
+                let c1 = _mm512_or_si512(
+                    _mm512_or_si512(
+                        _mm512_and_si512(_mm512_srli_epi16::<3>(v1), m1f),
+                        _mm512_slli_epi16::<2>(v2),
+                    ),
+                    _mm512_and_si512(_mm512_slli_epi16::<7>(v3), m80),
+                );
+                let c2 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<1>(v3), m7f),
+                    _mm512_and_si512(_mm512_slli_epi16::<4>(v4), mf0),
+                );
+                let c3 = _mm512_or_si512(
+                    _mm512_or_si512(
+                        _mm512_and_si512(_mm512_srli_epi16::<4>(v4), m0f),
+                        _mm512_slli_epi16::<1>(v5),
+                    ),
+                    _mm512_and_si512(_mm512_slli_epi16::<6>(v6), mc0),
+                );
+                let c4 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<2>(v6), m3f),
+                    _mm512_slli_epi16::<3>(v7),
+                );
+                unsafe {
+                    _mm512_storeu_si512(blk.cast(), c0);
+                    _mm512_storeu_si512(blk.add(64).cast(), c1);
+                    _mm512_storeu_si512(blk.add(128).cast(), c2);
+                    _mm512_storeu_si512(blk.add(192).cast(), c3);
+                    _mm512_storeu_si512(blk.add(256).cast(), c4);
+                }
+            }
+        }
+        6 => {
+            let mc0 = _mm512_set1_epi8(0xC0u8 as i8);
+            let m3f = _mm512_set1_epi8(0x3F);
+            let mf0 = _mm512_set1_epi8(0xF0u8 as i8);
+            let m0f = _mm512_set1_epi8(0x0F);
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 384) };
+                let r = unsafe { rp.add(b << 9) };
+                let v0 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.cast()) }, basev);
+                let v1 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(64).cast()) }, basev);
+                let v2 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(128).cast()) }, basev);
+                let v3 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(192).cast()) }, basev);
+                let v4 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(256).cast()) }, basev);
+                let v5 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(320).cast()) }, basev);
+                let v6 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(384).cast()) }, basev);
+                let v7 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(448).cast()) }, basev);
+                let c0 = _mm512_or_si512(v0, _mm512_and_si512(_mm512_slli_epi16::<6>(v1), mc0));
+                let c1 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<2>(v1), m3f),
+                    _mm512_and_si512(_mm512_slli_epi16::<4>(v2), mf0),
+                );
+                let c2 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<4>(v2), m0f),
+                    _mm512_slli_epi16::<2>(v3),
+                );
+                let c3 = _mm512_or_si512(v4, _mm512_and_si512(_mm512_slli_epi16::<6>(v5), mc0));
+                let c4 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<2>(v5), m3f),
+                    _mm512_and_si512(_mm512_slli_epi16::<4>(v6), mf0),
+                );
+                let c5 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<4>(v6), m0f),
+                    _mm512_slli_epi16::<2>(v7),
+                );
+                unsafe {
+                    _mm512_storeu_si512(blk.cast(), c0);
+                    _mm512_storeu_si512(blk.add(64).cast(), c1);
+                    _mm512_storeu_si512(blk.add(128).cast(), c2);
+                    _mm512_storeu_si512(blk.add(192).cast(), c3);
+                    _mm512_storeu_si512(blk.add(256).cast(), c4);
+                    _mm512_storeu_si512(blk.add(320).cast(), c5);
+                }
+            }
+        }
+        _ => {
+            for b in 0..blocks {
+                let blk = unsafe { out.add(b * 448) };
+                let r = unsafe { rp.add(b << 9) };
+                let v0 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.cast()) }, basev);
+                let v1 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(64).cast()) }, basev);
+                let v2 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(128).cast()) }, basev);
+                let v3 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(192).cast()) }, basev);
+                let v4 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(256).cast()) }, basev);
+                let v5 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(320).cast()) }, basev);
+                let v6 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(384).cast()) }, basev);
+                let v7 = _mm512_sub_epi8(unsafe { _mm512_loadu_si512(r.add(448).cast()) }, basev);
+                let c0 = _mm512_or_si512(
+                    v0,
+                    _mm512_and_si512(_mm512_slli_epi16::<7>(v1), _mm512_set1_epi8(0x80u8 as i8)),
+                );
+                let c1 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<1>(v1), _mm512_set1_epi8(0x7F)),
+                    _mm512_and_si512(_mm512_slli_epi16::<6>(v2), _mm512_set1_epi8(0xC0u8 as i8)),
+                );
+                let c2 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<2>(v2), _mm512_set1_epi8(0x3F)),
+                    _mm512_and_si512(_mm512_slli_epi16::<5>(v3), _mm512_set1_epi8(0xE0u8 as i8)),
+                );
+                let c3 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<3>(v3), _mm512_set1_epi8(0x1F)),
+                    _mm512_and_si512(_mm512_slli_epi16::<4>(v4), _mm512_set1_epi8(0xF0u8 as i8)),
+                );
+                let c4 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<4>(v4), _mm512_set1_epi8(0x0F)),
+                    _mm512_and_si512(_mm512_slli_epi16::<3>(v5), _mm512_set1_epi8(0xF8u8 as i8)),
+                );
+                let c5 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<5>(v5), _mm512_set1_epi8(0x07)),
+                    _mm512_and_si512(_mm512_slli_epi16::<2>(v6), _mm512_set1_epi8(0xFCu8 as i8)),
+                );
+                let c6 = _mm512_or_si512(
+                    _mm512_and_si512(_mm512_srli_epi16::<6>(v6), _mm512_set1_epi8(0x03)),
+                    _mm512_slli_epi16::<1>(v7),
+                );
+                unsafe {
+                    _mm512_storeu_si512(blk.cast(), c0);
+                    _mm512_storeu_si512(blk.add(64).cast(), c1);
+                    _mm512_storeu_si512(blk.add(128).cast(), c2);
+                    _mm512_storeu_si512(blk.add(192).cast(), c3);
+                    _mm512_storeu_si512(blk.add(256).cast(), c4);
+                    _mm512_storeu_si512(blk.add(320).cast(), c5);
+                    _mm512_storeu_si512(blk.add(384).cast(), c6);
+                }
+            }
         }
     }
 }
