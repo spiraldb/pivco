@@ -372,7 +372,7 @@ pub struct BlockReader<'a> {
     pub tree: &'a IntTree,
     /// Raw little-endian bytes of `block_headers`.
     pub headers_bytes: &'a [u8],
-    /// Contiguous pre-order wavelet-tree node streams across all blocks.
+    /// Each block's wavelet-tree payload in the split block layout (`FORMAT.md`), concatenated.
     pub tree_payload: &'a [u8],
     /// Contiguous little-endian `u64` words of verbatim extra bits.
     pub raw_bits: &'a [u8],

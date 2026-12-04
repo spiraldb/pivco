@@ -168,7 +168,8 @@ pub struct EncodedPivcoBuffers {
     pub features: FormatFeatures,
     /// 4-byte-aligned sentinel offset table (`(num_blocks + 1) * (1 or 2)` `u32` words, little-endian; empty when `len == 0`).
     pub block_headers: Vec<u32>,
-    /// Byte-packed contiguous pre-order wavelet-tree node streams across all blocks (4-byte padded).
+    /// Each block's wavelet-tree payload in the split block layout (`FORMAT.md`), 4-byte padded and
+    /// concatenated.
     pub tree_payload: Vec<u8>,
     /// 8-byte-aligned contiguous little-endian `u64` words of verbatim extra bits (empty when `!has_extra_bits`).
     pub raw_bits: Vec<u64>,
