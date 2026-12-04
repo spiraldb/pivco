@@ -80,6 +80,10 @@ pub struct ByteOptions {
     /// input). A segment switches tree only when its own tree saves more than it costs to
     /// store, as `pivco-huffman`'s per-128 KB tables do.
     pub segment_blocks: usize,
+    /// Maximum wavelet-tree depth (`1..=MAX_CODE_LEN`, or `0` for `MAX_CODE_LEN = 11`).
+    /// Automatically floored to `ceil(log2(num_active_symbols))` when the active alphabet
+    /// requires more than `2^max_depth` leaves.
+    pub max_depth: u8,
 }
 
 impl Default for ByteOptions {
@@ -97,6 +101,7 @@ impl ByteOptions {
             allow_flat: true,
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
+            max_depth: MAX_TREE_DEPTH,
         }
     }
 
@@ -109,6 +114,7 @@ impl ByteOptions {
             allow_flat: true,
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
+            max_depth: MAX_TREE_DEPTH,
         }
     }
 
@@ -140,6 +146,13 @@ impl ByteOptions {
         self
     }
 
+    /// Overrides `max_depth` (`1..=MAX_CODE_LEN`, or `0` for `MAX_CODE_LEN`).
+    #[must_use]
+    pub const fn with_max_depth(mut self, max_depth: u8) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
     fn resolved_block_size(self) -> Result<usize> {
         let bs = if self.block_size == 0 {
             DEFAULT_BYTE_BLOCK_SIZE
@@ -151,6 +164,19 @@ impl ByteOptions {
             "Pivco byte block_size {bs} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
         Ok(bs)
+    }
+
+    fn resolved_max_depth(self) -> Result<u8> {
+        let md = if self.max_depth == 0 {
+            MAX_TREE_DEPTH
+        } else {
+            self.max_depth
+        };
+        pivco_ensure!(
+            (1..=MAX_TREE_DEPTH).contains(&md),
+            "Pivco byte max_depth {md} must be in 1..={MAX_TREE_DEPTH}"
+        );
+        Ok(md)
     }
 }
 
@@ -262,12 +288,13 @@ impl ByteEncoder {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         let block_size = opts.resolved_block_size()?;
+        let max_depth = opts.resolved_max_depth()?;
         let len = input.len();
         if len == 0 {
             out.extend_from_slice(&EncodedBytes::encode(input, opts)?.to_bytes()?);
             return Ok(());
         }
-        let plan = plan_trees(input, opts, block_size);
+        let plan = plan_trees(input, opts, block_size, max_depth)?;
         let num_blocks = len.div_ceil(block_size);
         let trees_section = plan.section_bytes()?;
         let first_tree = plan.trees[0].to_bytes();
@@ -711,7 +738,8 @@ impl EncodedBytes {
     /// histogram.
     pub fn encode(input: &[u8], opts: ByteOptions) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
-        let plan = plan_trees(input, opts, block_size);
+        let max_depth = opts.resolved_max_depth()?;
+        let plan = plan_trees(input, opts, block_size, max_depth)?;
         Self::encode_with_plan(input, plan, opts)
     }
 
@@ -730,6 +758,7 @@ impl EncodedBytes {
 
     fn encode_with_plan(input: &[u8], plan: TreePlan, opts: ByteOptions) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
+        let _ = opts.resolved_max_depth()?;
         let len = input.len();
         if len == 0 {
             return Ok(Self {
@@ -1194,26 +1223,31 @@ const MIN_SEGMENT_LEN_FOR_ONE_PASS: usize = 4096;
 /// Plans which tree codes each block: one tree from the whole input's histogram, plus a tree of
 /// its own for any `segment_blocks`-block segment where that tree saves more than it costs to
 /// store. Costs use each tree's code lengths, as `pivco-huffman` does.
-fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
+fn plan_trees(
+    input: &[u8],
+    opts: ByteOptions,
+    block_size: usize,
+    max_depth: u8,
+) -> Result<TreePlan> {
     let build = |counts: &[u64; MAX_SYMBOLS]| {
-        PivcoTree::from_histogram(counts, opts.tree_mode, opts.allow_flat)
+        PivcoTree::from_histogram_with_max_depth(counts, opts.tree_mode, opts.allow_flat, max_depth)
     };
     let seg_len = opts.segment_blocks.saturating_mul(block_size);
     if seg_len == 0 || input.len() <= seg_len {
-        return TreePlan {
-            trees: vec![build(&histogram(input))],
+        return Ok(TreePlan {
+            trees: vec![build(&histogram(input))?],
             block_trees: Vec::new(),
-        };
+        });
     }
 
-    // A segment codes at most `MAX_TREE_DEPTH` bits per byte, so when even that cannot clear the
+    // A segment codes at most `max_depth` bits per byte, so when even that cannot clear the
     // switching margin, no segment can ever get its own tree.
-    let max_seg_bits = u64::from(MAX_TREE_DEPTH).saturating_mul(seg_len as u64);
+    let max_seg_bits = u64::from(max_depth).saturating_mul(seg_len as u64);
     if max_seg_bits <= SEGMENT_TREE_MIN_GAIN_BITS {
-        return TreePlan {
-            trees: vec![build(&histogram(input))],
+        return Ok(TreePlan {
+            trees: vec![build(&histogram(input))?],
             block_trees: Vec::new(),
-        };
+        });
     }
 
     let (seg_hists, total) = if seg_len >= MIN_SEGMENT_LEN_FOR_ONE_PASS {
@@ -1228,13 +1262,13 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
     } else {
         (None, histogram(input))
     };
-    let mut trees = vec![build(&total)];
+    let mut trees = vec![build(&total)?];
     let first_tree_bits = 8 * trees[0].to_bytes().len() as u64;
     if max_seg_bits <= first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS {
-        return TreePlan {
+        return Ok(TreePlan {
             trees,
             block_trees: Vec::new(),
-        };
+        });
     }
     let mut lens = vec![trees[0].code_lens()];
     // A segment's own tree is assumed to miss its entropy by as much per byte as the first tree
@@ -1269,18 +1303,22 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
             // Price the segment's own code lengths before building its tree, assuming the
             // tree takes as many bytes as the first one.
             let own_lens = match opts.tree_mode {
-                PivcoTreeMode::Huffman => huffman_code_lens(counts),
-                PivcoTreeMode::OrderPreserving => build(counts).code_lens(),
+                PivcoTreeMode::Huffman => huffman_code_lens(counts, max_depth),
+                PivcoTreeMode::OrderPreserving => build(counts)?.code_lens(),
             };
             let own_bits = coded_bits(counts, &own_lens);
             if own_bits.saturating_add(first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS) < best_bits {
                 let own = match opts.tree_mode {
                     // The same tree `build` gives, without working out the lengths again.
-                    PivcoTreeMode::Huffman => PivcoTree::from_code_lens(&own_lens, opts.allow_flat)
-                        .unwrap_or_else(|_| build(counts)),
-                    PivcoTreeMode::OrderPreserving => build(counts),
+                    PivcoTreeMode::Huffman => {
+                        match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
+                            Ok(tree) => tree,
+                            Err(_) => build(counts)?,
+                        }
+                    }
+                    PivcoTreeMode::OrderPreserving => build(counts)?,
                 };
-                debug_assert_eq!(own.to_bytes(), build(counts).to_bytes());
+                debug_assert_eq!(own.to_bytes(), build(counts)?.to_bytes());
                 let own_bits = own_bits
                     .saturating_add(8 * own.to_bytes().len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS);
                 if own_bits < best_bits {
@@ -1294,16 +1332,16 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
         seg_tree.push(best as u16);
     }
     if trees.len() == 1 {
-        return TreePlan {
+        return Ok(TreePlan {
             trees,
             block_trees: Vec::new(),
-        };
+        });
     }
     let num_blocks = input.len().div_ceil(block_size);
     let block_trees = (0..num_blocks)
         .map(|b| seg_tree[b / opts.segment_blocks])
         .collect();
-    TreePlan { trees, block_trees }
+    Ok(TreePlan { trees, block_trees })
 }
 
 /// Least saving, beyond its own bytes, for which a segment gets its own tree: about what
@@ -1646,11 +1684,17 @@ pub fn estimate_byte_compressed_bits(
         (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
         "Pivco byte block_len {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
     );
+    let max_depth = opts.resolved_max_depth()?;
     if total_len == 0 {
         return Ok((0, true));
     }
 
-    let tree = PivcoTree::from_histogram(counts, opts.tree_mode, opts.allow_flat);
+    let tree = PivcoTree::from_histogram_with_max_depth(
+        counts,
+        opts.tree_mode,
+        opts.allow_flat,
+        max_depth,
+    )?;
     let mut rank_counts = vec![0u64; tree.rank_to_sym().len()];
     let mut count_sum = 0u64;
     for (rank, &sym) in tree.rank_to_sym().iter().enumerate() {
