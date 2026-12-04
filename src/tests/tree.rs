@@ -1011,3 +1011,34 @@ fn test_order_preserving_large_alphabet_skips_unconstrained_stage() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn test_accumulate_histogram_size_tiers_and_repeated_word_runs() {
+    let mut data = Vec::with_capacity(20_000);
+    // 192B repeated 8-byte pattern (`run = 24` in 64B coalescer).
+    for _ in 0..24 {
+        data.extend_from_slice(b"ABCD1234");
+    }
+    // 64B block where first 32B match (`w0..=w3` equal) and second 32B differ.
+    for _ in 0..4 {
+        data.extend_from_slice(b"ZZZZZZZZ");
+    }
+    for i in 0..32u8 {
+        data.push(i.wrapping_mul(7));
+    }
+    // Fill past 8_192B boundary with mixed bytes + another 256B zero run + odd tail.
+    while data.len() < 12_000 {
+        data.push(((data.len() * 131 + 19) & 0xFF) as u8);
+    }
+    data.extend(core::iter::repeat_n(0u8, 256));
+    data.extend_from_slice(&[250, 251, 252, 253, 254]);
+
+    for end in [0usize, 17, 255, 256, 4_096, 8_192, 8_193, data.len()] {
+        let slice = &data[..end];
+        let mut expected = [0u64; 256];
+        for &b in slice {
+            expected[usize::from(b)] += 1;
+        }
+        assert_eq!(crate::histogram(slice), expected, "mismatch at len={end}");
+    }
+}

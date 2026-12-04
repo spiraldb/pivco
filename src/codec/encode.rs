@@ -12,6 +12,7 @@ use crate::bitmap_rans::write_split_node_bitmap;
 use crate::error::Result;
 use crate::error::pivco_err;
 use crate::simd::PARTITION_SLACK;
+use crate::simd::pack_eq_bytes;
 use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_for_children;
 use crate::tree::ChildSpec;
@@ -21,6 +22,56 @@ use crate::tree::PivcoTree;
 
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 pub(crate) const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
+
+/// Fast path for a 2-leaf root internal node when every byte in `symbols` is already known to be
+/// one of the tree's two leaves: packs `symbols[i] == right_sym` directly into `bm_scratch` and
+/// emits the 4-byte-padded block payload into `dst` without touching `ranks_root` or `part_arena`.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn encode_two_leaf_block_trusted(
+    symbols: &[u8],
+    right_sym: u8,
+    pha_enabled: bool,
+    bm_scratch: &mut [u8],
+    rans_words: &mut Vec<u16>,
+    hdr_buf: &mut Vec<u8>,
+    body_buf: &mut Vec<u8>,
+    dst: &mut Vec<u8>,
+) -> Result<()> {
+    let n = symbols.len();
+    if n == 0 {
+        return Ok(());
+    }
+    let nbytes = n.div_ceil(8);
+    hdr_buf.clear();
+    body_buf.clear();
+    let k_right = pack_eq_bytes(symbols, right_sym, &mut bm_scratch[..nbytes]);
+    write_split_node_bitmap(
+        &bm_scratch[..nbytes],
+        n,
+        k_right,
+        0,
+        true,
+        pha_enabled,
+        rans_words,
+        hdr_buf,
+        body_buf,
+    )?;
+
+    let hdr_len = hdr_buf.len();
+    let hdr_len_u16 = u16::try_from(hdr_len)
+        .map_err(|_| pivco_err!("PIVCO block hdr_len {hdr_len} exceeds u16::MAX"))?;
+    let b0 = (2 + hdr_len + 3) & !3;
+    let hdr_pad = b0 - (2 + hdr_len);
+    let body_pad = (4 - (body_buf.len() & 3)) & 3;
+
+    dst.reserve(b0 + body_buf.len() + body_pad);
+    dst.extend_from_slice(&hdr_len_u16.to_le_bytes());
+    dst.extend_from_slice(hdr_buf);
+    dst.extend(core::iter::repeat_n(0u8, hdr_pad));
+    dst.extend_from_slice(body_buf);
+    dst.extend(core::iter::repeat_n(0u8, body_pad));
+    Ok(())
+}
 
 /// Encodes one non-empty block of leaf `ranks` (`1..=MAX_BYTE_BLOCK_SIZE`) under `tree` into
 /// `dst`, padded to a multiple of `4` bytes.

@@ -1042,7 +1042,11 @@ fn lut_avx2<const K: usize>(rows: &[__m256i; K], idx: __m256i) -> __m256i {
 /// # Safety
 /// The CPU must support AVX2, and `dst` must hold `src.len()` bytes.
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn map_bytes_lut_avx2(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+pub(super) unsafe fn map_bytes_lut_avx2<const CHECK_FF: bool>(
+    src: &[u8],
+    lut: &[u8; 256],
+    dst: &mut [u8],
+) -> bool {
     let len = src.len();
     debug_assert!(dst.len() >= len);
     let rows = lut_rows_avx2::<16>(lut);
@@ -1054,7 +1058,9 @@ pub(super) unsafe fn map_bytes_lut_avx2(src: &[u8], lut: &[u8; 256], dst: &mut [
         unsafe {
             let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
             let r = lut_avx2(&rows, v);
-            hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
+            if CHECK_FF {
+                hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
+            }
             _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
         }
         idx += 32;
@@ -1062,10 +1068,209 @@ pub(super) unsafe fn map_bytes_lut_avx2(src: &[u8], lut: &[u8; 256], dst: &mut [
     let mut tail = 0u8;
     for (d, &s) in dst[idx..len].iter_mut().zip(&src[idx..]) {
         let v = lut[usize::from(s)];
-        tail |= u8::from(v == 0xFF);
+        if CHECK_FF {
+            tail |= u8::from(v == 0xFF);
+        }
         *d = v;
     }
-    _mm256_movemask_epi8(hit) != 0 || tail != 0
+    CHECK_FF && (_mm256_movemask_epi8(hit) != 0 || tail != 0)
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn map256_d5(v: __m256i, t0: __m256i, t1: __m256i) -> __m256i {
+    _mm256_blendv_epi8(
+        _mm256_shuffle_epi8(t0, v),
+        _mm256_shuffle_epi8(t1, v),
+        _mm256_slli_epi16::<3>(v),
+    )
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn map256_d6(v: __m256i, t: &[__m256i; 4]) -> __m256i {
+    let s3 = _mm256_slli_epi16::<3>(v);
+    let lo = _mm256_blendv_epi8(
+        _mm256_shuffle_epi8(t[0], v),
+        _mm256_shuffle_epi8(t[1], v),
+        s3,
+    );
+    let hi = _mm256_blendv_epi8(
+        _mm256_shuffle_epi8(t[2], v),
+        _mm256_shuffle_epi8(t[3], v),
+        s3,
+    );
+    _mm256_blendv_epi8(lo, hi, _mm256_slli_epi16::<2>(v))
+}
+
+/// Bounded AVX2 LUT map exploiting `max_sym < 16`, `< 32`, `< 64`, or `< 128`.
+/// When `CHECK_FF` is `true`, bytes `> max_sym` map to `0xFF` and returns `true` iff any output
+/// byte is `0xFF`.
+///
+/// # Safety
+/// The CPU must support AVX2, `dst` must hold `src.len()` bytes, and when `CHECK_FF` is `true`,
+/// `lut[usize::from(max_sym) + 1..]` must all be `0xFF`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn map_bytes_lut_bounded_avx2<const CHECK_FF: bool>(
+    src: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    dst: &mut [u8],
+) -> bool {
+    let len = src.len();
+    debug_assert!(dst.len() >= len);
+    if max_sym >= 128 {
+        // SAFETY: Same preconditions as `map_bytes_lut_avx2`.
+        return unsafe { map_bytes_lut_avx2::<CHECK_FF>(src, lut, dst) };
+    }
+    let zero = _mm256_setzero_si256();
+    let ff = _mm256_set1_epi8(-1);
+    let mut hit = _mm256_setzero_si256();
+    let mut idx = 0usize;
+    if max_sym < 16 {
+        // SAFETY: `lut` has 256 bytes.
+        let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().cast()) });
+        let hi_mask = _mm256_set1_epi8(0xF0u8 as i8);
+        while idx + 32 <= len {
+            // SAFETY: `idx + 32 <= len`.
+            unsafe {
+                let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
+                let mut r = _mm256_shuffle_epi8(t0, v);
+                if CHECK_FF {
+                    let in_range = _mm256_cmpeq_epi8(_mm256_and_si256(v, hi_mask), zero);
+                    r = _mm256_blendv_epi8(ff, r, in_range);
+                    hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
+                }
+                _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
+            }
+            idx += 32;
+        }
+    } else if max_sym < 32 {
+        // SAFETY: `lut` has 256 bytes.
+        let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().cast()) });
+        let t1 =
+            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().add(16).cast()) });
+        let hi_mask = _mm256_set1_epi8(0xE0u8 as i8);
+        while idx + 32 <= len {
+            // SAFETY: `idx + 32 <= len`.
+            unsafe {
+                let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
+                let mut r = map256_d5(v, t0, t1);
+                if CHECK_FF {
+                    let in_range = _mm256_cmpeq_epi8(_mm256_and_si256(v, hi_mask), zero);
+                    r = _mm256_blendv_epi8(ff, r, in_range);
+                    hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
+                }
+                _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
+            }
+            idx += 32;
+        }
+    } else if max_sym < 64 {
+        // SAFETY: `lut` has 256 bytes.
+        let t = [
+            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().cast()) }),
+            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().add(16).cast()) }),
+            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().add(32).cast()) }),
+            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().add(48).cast()) }),
+        ];
+        let hi_mask = _mm256_set1_epi8(0xC0u8 as i8);
+        while idx + 32 <= len {
+            // SAFETY: `idx + 32 <= len`.
+            unsafe {
+                let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
+                let mut r = map256_d6(v, &t);
+                if CHECK_FF {
+                    let in_range = _mm256_cmpeq_epi8(_mm256_and_si256(v, hi_mask), zero);
+                    r = _mm256_blendv_epi8(ff, r, in_range);
+                    hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
+                }
+                _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
+            }
+            idx += 32;
+        }
+    } else {
+        let rows = lut_rows_avx2::<8>(lut);
+        while idx + 32 <= len {
+            // SAFETY: `idx + 32 <= len`.
+            unsafe {
+                let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
+                let mut r = lut_avx2(&rows, v);
+                if CHECK_FF {
+                    r = _mm256_blendv_epi8(r, ff, v);
+                    hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
+                }
+                _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
+            }
+            idx += 32;
+        }
+    }
+    let mut tail = 0u8;
+    for (d, &s) in dst[idx..len].iter_mut().zip(&src[idx..]) {
+        let v = lut[usize::from(s)];
+        if CHECK_FF {
+            tail |= u8::from(v == 0xFF);
+        }
+        *d = v;
+    }
+    CHECK_FF && (_mm256_movemask_epi8(hit) != 0 || tail != 0)
+}
+
+/// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]`, clearing
+/// trailing bits past `src.len()`, and returns the number of matching bytes.
+///
+/// # Safety
+/// The CPU must support `AVX2` and `bm_out.len() >= src.len().div_ceil(8)`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn pack_eq_bytes_avx2(src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> usize {
+    let len = src.len();
+    let nbytes = len.div_ceil(8);
+    debug_assert!(bm_out.len() >= nbytes);
+    let vt = _mm256_set1_epi8(target_sym as i8);
+    let sp = src.as_ptr();
+    let bp = bm_out.as_mut_ptr();
+    let mut idx = 0usize;
+    let mut rc = 0usize;
+    while idx + 32 <= len {
+        // SAFETY: `idx + 32 <= len` bounds both the 32-byte load and the 4-byte bitmap store.
+        unsafe {
+            let v = _mm256_loadu_si256(sp.add(idx).cast());
+            let m = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, vt)) as u32;
+            core::ptr::write_unaligned(bp.add(idx >> 3).cast::<u32>(), m.to_le());
+            rc += m.count_ones() as usize;
+        }
+        idx += 32;
+    }
+    if idx < len {
+        bm_out[idx >> 3..nbytes].fill(0);
+        while idx < len {
+            if src[idx] == target_sym {
+                bm_out[idx >> 3] |= 1u8 << (idx & 7);
+                rc += 1;
+            }
+            idx += 1;
+        }
+    }
+    rc
+}
+
+/// Returns `true` iff every byte in `bytes` equals `expected`, scanning 32 bytes per AVX2 step.
+///
+/// # Safety
+/// The CPU must support `AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn all_bytes_eq_avx2(bytes: &[u8], expected: u8) -> bool {
+    let ve = _mm256_set1_epi8(expected as i8);
+    let ptr = bytes.as_ptr();
+    let mut idx = 0usize;
+    while idx + 32 <= bytes.len() {
+        // SAFETY: `idx + 32 <= bytes.len()`.
+        let v = unsafe { _mm256_loadu_si256(ptr.add(idx).cast()) };
+        if _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, ve)) != -1 {
+            return false;
+        }
+        idx += 32;
+    }
+    bytes[idx..].iter().all(|&b| b == expected)
 }
 
 /// Unpacks `len` 7-bit codes (LSB first) through `c2s`, 32 per step: two groups of 7 bytes per

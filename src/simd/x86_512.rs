@@ -48,6 +48,7 @@ use core::arch::x86_64::_mm512_cmpeq_epi32_mask;
 use core::arch::x86_64::_mm512_cmpge_epu8_mask;
 use core::arch::x86_64::_mm512_cmpge_epu32_mask;
 use core::arch::x86_64::_mm512_cmplt_epu32_mask;
+use core::arch::x86_64::_mm512_cmpneq_epi8_mask;
 use core::arch::x86_64::_mm512_cmpneq_epi32_mask;
 use core::arch::x86_64::_mm512_cvtepi32_epi8;
 use core::arch::x86_64::_mm512_cvtepi32_epi16;
@@ -608,13 +609,17 @@ pub(super) unsafe fn partition_ranks_sides_avx512<const LEFT: bool, const RIGHT:
 }
 
 /// Maps 64 bytes per step through a 256-entry table with two `VPERMI2B` lookups and a blend on
-/// each byte's top bit. Returns `true` if any output byte is `0xFF`.
+/// each byte's top bit. When `CHECK_FF` is `true`, returns `true` iff any output byte is `0xFF`.
 ///
 /// # Safety
 /// The CPU must support the AVX-512 set this module targets, and `dst` must hold `src.len()`
 /// bytes.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
-pub(super) unsafe fn map_bytes_lut_avx512(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+pub(super) unsafe fn map_bytes_lut_avx512<const CHECK_FF: bool>(
+    src: &[u8],
+    lut: &[u8; 256],
+    dst: &mut [u8],
+) -> bool {
     let len = src.len();
     debug_assert!(dst.len() >= len);
     // SAFETY: `lut` is 256 bytes, read as four 64-byte vectors.
@@ -643,12 +648,176 @@ pub(super) unsafe fn map_bytes_lut_avx512(src: &[u8], lut: &[u8; 256], dst: &mut
             let lo = _mm512_permutex2var_epi8(t0, v, t1);
             let hi = _mm512_permutex2var_epi8(t2, v, t3);
             let r = _mm512_mask_blend_epi8(_mm512_movepi8_mask(v), lo, hi);
-            hit |= _mm512_cmpeq_epi8_mask(r, ff) & live;
+            if CHECK_FF {
+                hit |= _mm512_cmpeq_epi8_mask(r, ff) & live;
+            }
             _mm512_mask_storeu_epi8(dst.as_mut_ptr().add(idx).cast(), live, r);
         }
         idx += 64;
     }
-    hit != 0
+    CHECK_FF && hit != 0
+}
+
+/// Bounded AVX-512 LUT map exploiting `max_sym < 64` (single `VPERMB`) or `max_sym < 128`
+/// (single `VPERMI2B`). When `CHECK_FF` is `true`, bytes `> max_sym` are forced to `0xFF` and
+/// returns `true` iff any output byte is `0xFF`.
+///
+/// # Safety
+/// The CPU must support `AVX512F+BW+VL+VBMI` and `BMI2`, `dst` must hold `src.len()` bytes, and
+/// when `CHECK_FF` is `true`, `lut[usize::from(max_sym) + 1..]` must all be `0xFF`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn map_bytes_lut_bounded_avx512<const CHECK_FF: bool>(
+    src: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    dst: &mut [u8],
+) -> bool {
+    let len = src.len();
+    debug_assert!(dst.len() >= len);
+    if max_sym >= 128 {
+        // SAFETY: Same preconditions as `map_bytes_lut_avx512`.
+        return unsafe { map_bytes_lut_avx512::<CHECK_FF>(src, lut, dst) };
+    }
+    let ff = _mm512_set1_epi8(-1);
+    let mut hit = 0u64;
+    let mut idx = 0usize;
+    if max_sym < 64 {
+        // SAFETY: `lut` has 256 bytes.
+        let t0 = unsafe { _mm512_loadu_si512(lut.as_ptr().cast()) };
+        let c64 = _mm512_set1_epi8(64);
+        while idx + 64 <= len {
+            // SAFETY: `idx + 64 <= len` for both `src` and `dst`.
+            unsafe {
+                let v = _mm512_loadu_si512(src.as_ptr().add(idx).cast());
+                let mut r = _mm512_permutexvar_epi8(v, t0);
+                if CHECK_FF {
+                    let oob = _mm512_cmpge_epu8_mask(v, c64);
+                    r = _mm512_mask_blend_epi8(oob, r, ff);
+                    hit |= _mm512_cmpeq_epi8_mask(r, ff);
+                }
+                _mm512_storeu_si512(dst.as_mut_ptr().add(idx).cast(), r);
+            }
+            idx += 64;
+        }
+        if idx < len {
+            let live = _bzhi_u64(!0, (len - idx) as u32);
+            // SAFETY: Masked load/store touch only `live` bytes in bounds.
+            unsafe {
+                let v = _mm512_maskz_loadu_epi8(live, src.as_ptr().add(idx).cast());
+                let mut r = _mm512_permutexvar_epi8(v, t0);
+                if CHECK_FF {
+                    let oob = _mm512_cmpge_epu8_mask(v, c64);
+                    r = _mm512_mask_blend_epi8(oob, r, ff);
+                    hit |= _mm512_cmpeq_epi8_mask(r, ff) & live;
+                }
+                _mm512_mask_storeu_epi8(dst.as_mut_ptr().add(idx).cast(), live, r);
+            }
+        }
+    } else {
+        // SAFETY: `lut` has 256 bytes.
+        let (t0, t1) = unsafe {
+            (
+                _mm512_loadu_si512(lut.as_ptr().cast()),
+                _mm512_loadu_si512(lut.as_ptr().add(64).cast()),
+            )
+        };
+        while idx + 64 <= len {
+            // SAFETY: `idx + 64 <= len` for both `src` and `dst`.
+            unsafe {
+                let v = _mm512_loadu_si512(src.as_ptr().add(idx).cast());
+                let mut r = _mm512_permutex2var_epi8(t0, v, t1);
+                if CHECK_FF {
+                    let oob = _mm512_movepi8_mask(v);
+                    r = _mm512_mask_blend_epi8(oob, r, ff);
+                    hit |= _mm512_cmpeq_epi8_mask(r, ff);
+                }
+                _mm512_storeu_si512(dst.as_mut_ptr().add(idx).cast(), r);
+            }
+            idx += 64;
+        }
+        if idx < len {
+            let live = _bzhi_u64(!0, (len - idx) as u32);
+            // SAFETY: Masked load/store touch only `live` bytes in bounds.
+            unsafe {
+                let v = _mm512_maskz_loadu_epi8(live, src.as_ptr().add(idx).cast());
+                let mut r = _mm512_permutex2var_epi8(t0, v, t1);
+                if CHECK_FF {
+                    let oob = _mm512_movepi8_mask(v);
+                    r = _mm512_mask_blend_epi8(oob, r, ff);
+                    hit |= _mm512_cmpeq_epi8_mask(r, ff) & live;
+                }
+                _mm512_mask_storeu_epi8(dst.as_mut_ptr().add(idx).cast(), live, r);
+            }
+        }
+    }
+    CHECK_FF && hit != 0
+}
+
+/// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]`, clearing
+/// trailing bits past `src.len()`, and returns the number of matching bytes.
+///
+/// # Safety
+/// The CPU must support `AVX512F+BW`, `BMI2`, and `POPCNT`, and `bm_out.len() >= src.len().div_ceil(8)`.
+#[target_feature(enable = "avx512f,avx512bw,bmi2,popcnt")]
+pub(super) unsafe fn pack_eq_bytes_avx512(src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> usize {
+    let len = src.len();
+    debug_assert!(bm_out.len() >= len.div_ceil(8));
+    let vt = _mm512_set1_epi8(target_sym as i8);
+    let sp = src.as_ptr();
+    let bp = bm_out.as_mut_ptr();
+    let mut idx = 0usize;
+    let mut rc = 0usize;
+    while idx + 64 <= len {
+        // SAFETY: `idx + 64 <= len` bounds both the 64-byte load and the 8-byte bitmap store.
+        unsafe {
+            let v = _mm512_loadu_si512(sp.add(idx).cast());
+            let m = _mm512_cmpeq_epi8_mask(v, vt);
+            core::ptr::write_unaligned(bp.add(idx >> 3).cast::<u64>(), m.to_le());
+            rc += m.count_ones() as usize;
+        }
+        idx += 64;
+    }
+    if idx < len {
+        let rem = len - idx;
+        let live = _bzhi_u64(!0, rem as u32);
+        // SAFETY: Masked load reads only `rem` bytes; copy writes only `rem.div_ceil(8)` bytes.
+        unsafe {
+            let v = _mm512_maskz_loadu_epi8(live, sp.add(idx).cast());
+            let m = _mm512_cmpeq_epi8_mask(v, vt) & live;
+            let bytes = m.to_le_bytes();
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), bp.add(idx >> 3), rem.div_ceil(8));
+            rc += m.count_ones() as usize;
+        }
+    }
+    rc
+}
+
+/// Returns `true` iff every byte in `bytes` equals `expected`, scanning 64 bytes per AVX-512 step.
+///
+/// # Safety
+/// The CPU must support `AVX512F+BW` and `BMI2`.
+#[target_feature(enable = "avx512f,avx512bw,bmi2")]
+pub(super) unsafe fn all_bytes_eq_avx512(bytes: &[u8], expected: u8) -> bool {
+    let ve = _mm512_set1_epi8(expected as i8);
+    let ptr = bytes.as_ptr();
+    let mut idx = 0usize;
+    while idx + 64 <= bytes.len() {
+        // SAFETY: `idx + 64 <= bytes.len()`.
+        let v = unsafe { _mm512_loadu_si512(ptr.add(idx).cast()) };
+        if _mm512_cmpneq_epi8_mask(v, ve) != 0 {
+            return false;
+        }
+        idx += 64;
+    }
+    if idx < bytes.len() {
+        let live = low_mask(bytes.len() - idx);
+        // SAFETY: Masked load reads only `bytes[idx..]`.
+        let v = unsafe { _mm512_maskz_loadu_epi8(live, ptr.add(idx).cast()) };
+        if (_mm512_cmpneq_epi8_mask(v, ve) & live) != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Full adder over 512 one-bit counters: returns `(carry, sum)` of `x + y + z`.
