@@ -850,8 +850,33 @@ impl<'a> PackedBits<'a> {
         }
     }
 
+    /// Appends `n` packed LSB-first bits from `bm`, xor-ed with `invert`.
+    #[inline]
+    pub(crate) fn push_packed_bits(&mut self, bm: &[u8], n: usize, invert: bool) {
+        if self.acc_bits == 0 {
+            let full_words = n / 64;
+            let xor = if invert { !0u64 } else { 0 };
+            let (words, _) = bm[..full_words * 8].as_chunks::<8>();
+            self.push_words(full_words, |w| u64::from_le_bytes(words[w]) ^ xor);
+            let rem = n & 63;
+            if rem > 0 {
+                let tail_bytes = rem.div_ceil(8);
+                let mut buf = [0u8; 8];
+                buf[..tail_bytes].copy_from_slice(&bm[full_words * 8..full_words * 8 + tail_bytes]);
+                let mask = (1u64 << rem) - 1;
+                self.acc = (u64::from_le_bytes(buf) ^ xor) & mask;
+                self.acc_bits = rem as u32;
+            }
+            return;
+        }
+        for i in 0..n {
+            let bit = ((bm[i >> 3] >> (i & 7)) & 1) != 0;
+            self.push_bit(bit ^ invert);
+        }
+    }
+
     /// Appends `n` copies of `bit`.
-    fn push_const(&mut self, mut n: usize, bit: bool) {
+    pub(crate) fn push_const(&mut self, mut n: usize, bit: bool) {
         while self.acc_bits != 0 && n > 0 {
             self.push_bit(bit);
             n -= 1;
@@ -1709,15 +1734,14 @@ impl<'a> BytesView<'a> {
             match resolved {
                 ResolvedBytePred::Const(val) => bits.push_const(block_len, val),
                 ResolvedBytePred::Spine { pred, negate } => {
-                    bits.push_bytes01(
-                        ws.eval_spine_block(
-                            &self.trees[t],
-                            block_len,
-                            pred,
-                            self.block_payload(block_idx),
-                        )?,
+                    ws.eval_spine_block_into_bits(
+                        &self.trees[t],
+                        block_len,
+                        pred,
                         negate,
-                    );
+                        self.block_payload(block_idx),
+                        &mut bits,
+                    )?;
                 }
             }
         }
