@@ -1,0 +1,798 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+//! `x86_64` AVX-512 wavelet-tree kernels (`F`, `BW`, `VL`, `VBMI`, `VBMI2`, plus `BMI2` and
+//! `POPCNT`).
+//!
+//! Merges move 64 symbols per step with `VPEXPANDB`, reading each bitmap word straight from
+//! memory. Flat subtrees unpack 64 codes per step with `VPMULTISHIFTQB`, rank partitions compress
+//! 64 ranks per step with `VPCOMPRESSB`, and histograms accumulate bit-plane counters with `GFNI`
+//! and `AVX512_BITALG`.
+
+use core::arch::x86_64::__m512i;
+use core::arch::x86_64::_bzhi_u64;
+use core::arch::x86_64::_mm_cvtsi128_si64;
+use core::arch::x86_64::_mm_loadu_si64;
+use core::arch::x86_64::_mm_maskz_loadu_epi8;
+use core::arch::x86_64::_mm512_add_epi8;
+use core::arch::x86_64::_mm512_add_epi16;
+use core::arch::x86_64::_mm512_add_epi64;
+use core::arch::x86_64::_mm512_and_si512;
+use core::arch::x86_64::_mm512_cmpeq_epi8_mask;
+use core::arch::x86_64::_mm512_cmpge_epu8_mask;
+use core::arch::x86_64::_mm512_cvtepu8_epi64;
+use core::arch::x86_64::_mm512_gf2p8affine_epi64_epi8;
+use core::arch::x86_64::_mm512_loadu_si512;
+use core::arch::x86_64::_mm512_mask_blend_epi8;
+use core::arch::x86_64::_mm512_mask_expand_epi8;
+use core::arch::x86_64::_mm512_mask_storeu_epi8;
+use core::arch::x86_64::_mm512_maskz_compress_epi8;
+use core::arch::x86_64::_mm512_maskz_expand_epi8;
+use core::arch::x86_64::_mm512_maskz_loadu_epi8;
+use core::arch::x86_64::_mm512_movepi8_mask;
+use core::arch::x86_64::_mm512_multishift_epi64_epi8;
+use core::arch::x86_64::_mm512_or_si512;
+use core::arch::x86_64::_mm512_permutex2var_epi8;
+use core::arch::x86_64::_mm512_permutexvar_epi8;
+use core::arch::x86_64::_mm512_popcnt_epi8;
+use core::arch::x86_64::_mm512_popcnt_epi64;
+use core::arch::x86_64::_mm512_reduce_add_epi64;
+use core::arch::x86_64::_mm512_set1_epi8;
+use core::arch::x86_64::_mm512_set1_epi16;
+use core::arch::x86_64::_mm512_set1_epi32;
+use core::arch::x86_64::_mm512_set1_epi64;
+use core::arch::x86_64::_mm512_setzero_si512;
+use core::arch::x86_64::_mm512_slli_epi16;
+use core::arch::x86_64::_mm512_slli_epi32;
+use core::arch::x86_64::_mm512_slli_epi64;
+use core::arch::x86_64::_mm512_sllv_epi64;
+use core::arch::x86_64::_mm512_srli_epi16;
+use core::arch::x86_64::_mm512_srli_epi32;
+use core::arch::x86_64::_mm512_srli_epi64;
+use core::arch::x86_64::_mm512_storeu_si512;
+use core::arch::x86_64::_mm512_sub_epi8;
+use core::arch::x86_64::_mm512_ternarylogic_epi32;
+use core::mem::MaybeUninit;
+
+/// Mask of the low `n` bits (`n <= 64`).
+#[inline]
+#[target_feature(enable = "bmi2")]
+fn low_mask(n: usize) -> u64 {
+    _bzhi_u64(u64::MAX, n as u32)
+}
+
+/// Bitmap bits `idx..idx + 64`.
+///
+/// # Safety
+///
+/// `idx` is a multiple of 8 and `bm` holds at least `idx / 8 + 8` bytes.
+#[inline]
+unsafe fn bm_word(bm: *const u8, idx: usize) -> u64 {
+    // SAFETY: the caller guarantees the 8 bytes are in bounds.
+    unsafe { bm.add(idx >> 3).cast::<u64>().read_unaligned() }.to_le()
+}
+
+/// Bitmap bits `idx..idx + rem` (`0 < rem < 64`), reading only the bytes that hold them.
+///
+/// # Safety
+///
+/// `idx` is a multiple of 8 and `bm` holds at least `(idx + rem).div_ceil(8)` bytes.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,bmi2")]
+unsafe fn bm_tail(bm: *const u8, idx: usize, rem: usize) -> u64 {
+    let lm = low_mask(rem.div_ceil(8)) as u16;
+    // SAFETY: the masked load reads only the `rem.div_ceil(8)` bytes the caller guarantees.
+    let v = unsafe { _mm_maskz_loadu_epi8(lm, bm.add(idx >> 3).cast()) };
+    (_mm_cvtsi128_si64(v) as u64) & low_mask(rem)
+}
+
+/// Bitmap bits `idx..min(idx + 64, k)` and the mask of valid lanes.
+///
+/// # Safety
+///
+/// As [`bm_word`] or [`bm_tail`]; `bm` covers `k` bits.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,bmi2")]
+unsafe fn bm_step(bm: *const u8, idx: usize, k: usize) -> (u64, u64) {
+    let rem = k - idx;
+    if rem >= 64 {
+        // SAFETY: `idx + 64 <= k`, so the word is inside the bitmap.
+        (unsafe { bm_word(bm, idx) }, u64::MAX)
+    } else {
+        // SAFETY: as above, for the `rem` bits left.
+        (unsafe { bm_tail(bm, idx, rem) }, low_mask(rem))
+    }
+}
+
+/// Mask-blend `merge_cst_cst`: one blend and one store per 64 symbols.
+///
+/// # Safety
+///
+/// `bm` covers `k` bits and `out` is valid for `k` writes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,bmi2")]
+pub(super) unsafe fn merge_cst_cst_avx512(
+    bm: &[u8],
+    k: usize,
+    left_sym: u8,
+    right_sym: u8,
+    out: *mut u8,
+) {
+    let l = _mm512_set1_epi8(left_sym as i8);
+    let r = _mm512_set1_epi8(right_sym as i8);
+    let bmp = bm.as_ptr();
+    let mut idx = 0usize;
+    // SAFETY: every step stays inside `bm[..k.div_ceil(8)]` and `out[..k]`.
+    unsafe {
+        while idx + 64 <= k {
+            let m = bm_word(bmp, idx);
+            _mm512_storeu_si512(out.add(idx).cast(), _mm512_mask_blend_epi8(m, l, r));
+            idx += 64;
+        }
+        if idx < k {
+            let (m, valid) = bm_step(bmp, idx, k);
+            _mm512_mask_storeu_epi8(out.add(idx).cast(), valid, _mm512_mask_blend_epi8(m, l, r));
+        }
+    }
+}
+
+/// `VPEXPANDB` constant-plus-vector merge (`INVERT = false`: one bits take the vector).
+/// Returns the total vector elements selected by `bm[..k]` (`vc`).
+///
+/// # Safety
+///
+/// As `merge_cst_side_raw`: `v_base` is valid for `v_len` reads, `out` is valid for `k` writes,
+/// and any in-place `v_base` is derived from `out`. Tail loads are clamped to `v_len`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi2,popcnt,bmi2")]
+pub(super) unsafe fn merge_cst_side_avx512<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    out: *mut u8,
+) -> usize {
+    let cst = _mm512_set1_epi8(cst_sym as i8);
+    let bmp = bm.as_ptr();
+    let mut vc = 0usize;
+    let mut idx = 0usize;
+    // SAFETY: full loads run only while `vc + 64 <= v_len`; the tail clamps masked loads to
+    // `v_len` so even corrupted bitmaps never read out of bounds.
+    unsafe {
+        while idx + 64 <= k && vc + 64 <= v_len {
+            let raw = bm_word(bmp, idx);
+            let m = if INVERT { !raw } else { raw };
+            let v = _mm512_loadu_si512(v_base.add(vc).cast());
+            _mm512_storeu_si512(out.add(idx).cast(), _mm512_mask_expand_epi8(cst, m, v));
+            vc += m.count_ones() as usize;
+            idx += 64;
+        }
+        while idx < k {
+            let (raw, valid) = bm_step(bmp, idx, k);
+            let m = if INVERT { !raw & valid } else { raw };
+            let pop = m.count_ones() as usize;
+            let avail_v = v_len.saturating_sub(vc).min(pop);
+            let ptr_v = v_base.wrapping_add(vc.min(v_len));
+            let v = _mm512_maskz_loadu_epi8(low_mask(avail_v), ptr_v.cast());
+            _mm512_mask_storeu_epi8(
+                out.add(idx).cast(),
+                valid,
+                _mm512_mask_expand_epi8(cst, m, v),
+            );
+            vc += pop;
+            idx += 64;
+        }
+    }
+    vc
+}
+
+/// `VPEXPANDB` two-way merge: zeros take the next `left` symbol, ones the next `right` symbol.
+/// Returns the total right elements selected by `bm[..k]` (`rc`).
+///
+/// # Safety
+///
+/// As `merge_vec_vec_raw`. Tail loads are clamped to `l_len` and `r_len`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi2,popcnt,bmi2")]
+pub(super) unsafe fn merge_vec_vec_avx512(
+    bm: &[u8],
+    k: usize,
+    l_base: *const u8,
+    l_len: usize,
+    r_base: *const u8,
+    r_len: usize,
+    out: *mut u8,
+) -> usize {
+    let bmp = bm.as_ptr();
+    let mut rc = 0usize;
+    let mut idx = 0usize;
+    // SAFETY: as `merge_cst_side_avx512`, for both children.
+    unsafe {
+        while idx + 64 <= k {
+            let lc = idx - rc;
+            if lc + 64 > l_len || rc + 64 > r_len {
+                break;
+            }
+            let m = bm_word(bmp, idx);
+            let lv = _mm512_loadu_si512(l_base.add(lc).cast());
+            let rv = _mm512_loadu_si512(r_base.add(rc).cast());
+            let v = _mm512_mask_expand_epi8(_mm512_maskz_expand_epi8(!m, lv), m, rv);
+            _mm512_storeu_si512(out.add(idx).cast(), v);
+            rc += m.count_ones() as usize;
+            idx += 64;
+        }
+        while idx < k {
+            let lc = idx - rc;
+            let (m, valid) = bm_step(bmp, idx, k);
+            let ones = m.count_ones() as usize;
+            let zeros = valid.count_ones() as usize - ones;
+            let avail_l = l_len.saturating_sub(lc).min(zeros);
+            let avail_r = r_len.saturating_sub(rc).min(ones);
+            let l_ptr = l_base.wrapping_add(lc.min(l_len));
+            let r_ptr = r_base.wrapping_add(rc.min(r_len));
+            let lv = _mm512_maskz_loadu_epi8(low_mask(avail_l), l_ptr.cast());
+            let rv = _mm512_maskz_loadu_epi8(low_mask(avail_r), r_ptr.cast());
+            let v = _mm512_mask_expand_epi8(_mm512_maskz_expand_epi8(!m & valid, lv), m, rv);
+            _mm512_mask_storeu_epi8(out.add(idx).cast(), valid, v);
+            rc += ones;
+            idx += 64;
+        }
+    }
+    rc
+}
+
+/// Loads the 64-byte raw window at `start_byte`, masked to the end of `raw`.
+///
+/// # Safety
+///
+/// None beyond the target features: the load never touches bytes outside `raw`.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,bmi2")]
+unsafe fn raw_window(raw: &[u8], start_byte: usize) -> __m512i {
+    if start_byte + 64 <= raw.len() {
+        // SAFETY: `start_byte + 64 <= raw.len()`.
+        unsafe { _mm512_loadu_si512(raw.as_ptr().add(start_byte).cast()) }
+    } else {
+        let avail = raw.len().saturating_sub(start_byte);
+        let ptr = raw.as_ptr().wrapping_add(start_byte.min(raw.len()));
+        // SAFETY: the masked load only touches `raw[start_byte..start_byte + avail]`.
+        unsafe { _mm512_maskz_loadu_epi8(low_mask(avail), ptr.cast()) }
+    }
+}
+
+/// Per code width `d`: the `VPERMB` index that gives qword `q` bytes `d * q..d * q + 8` of a
+/// 64-code chunk, and the `VPMULTISHIFTQB` bit offset `d * (j % 8)` of code `j` in its qword.
+const fn flat_tables() -> [([u8; 64], [u8; 64]); 8] {
+    let mut tables = [([0u8; 64], [0u8; 64]); 8];
+    let mut d = 2;
+    while d <= 7 {
+        let mut j = 0;
+        while j < 64 {
+            let src = d * (j / 8) + j % 8;
+            tables[d].0[j] = if src < 63 { src as u8 } else { 63 };
+            tables[d].1[j] = (d * (j % 8)) as u8;
+            j += 1;
+        }
+        d += 1;
+    }
+    tables
+}
+
+static FLAT_TABLES: [([u8; 64], [u8; 64]); 8] = flat_tables();
+
+/// Unpacks `n` `d`-bit codes (`2 <= d <= 6`, packed LSB first) through `c2s` into `out`, 64 codes
+/// per step: `VPERMB` gives each 8-code qword the `d` bytes that hold its codes,
+/// `VPMULTISHIFTQB` moves each code to its own byte, and a second `VPERMB` maps codes to symbols.
+///
+/// # Safety
+///
+/// `packed` holds at least `(n * d).div_ceil(8)` bytes and `out` is valid for `n` writes. Loads
+/// are masked to `packed`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn unpack_flat_avx512(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 64],
+    out: *mut u8,
+) {
+    let du = usize::from(d);
+    let (spread, shifts) = &FLAT_TABLES[du];
+    // SAFETY: the tables hold 64 bytes each.
+    let (spread, shifts, lut) = unsafe {
+        (
+            _mm512_loadu_si512(spread.as_ptr().cast()),
+            _mm512_loadu_si512(shifts.as_ptr().cast()),
+            _mm512_loadu_si512(c2s.as_ptr().cast()),
+        )
+    };
+    let code_mask = _mm512_set1_epi8(((1u16 << d) - 1) as i8);
+    let step = 8 * du;
+    let mut i = 0usize;
+    let mut byte = 0usize;
+    while i < n {
+        // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
+        let src = unsafe { raw_window(packed, byte) };
+        let codes = _mm512_and_si512(
+            _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
+            code_mask,
+        );
+        let syms = _mm512_permutexvar_epi8(codes, lut);
+        if i + 64 <= n {
+            // SAFETY: `i + 64 <= n`.
+            unsafe { _mm512_storeu_si512(out.add(i).cast(), syms) };
+        } else {
+            // SAFETY: the masked store writes `out[i..n]`.
+            unsafe { _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), syms) };
+        }
+        i += 64;
+        byte += step;
+    }
+}
+
+/// Unpacks `n` 7-bit codes through the 128-entry `c2s` into `out`, 64 codes per step, as
+/// [`unpack_flat_avx512`] does but looking codes up with a two-table `VPERMI2B`.
+///
+/// # Safety
+///
+/// `packed` holds at least `(n * 7).div_ceil(8)` bytes and `out` is valid for `n` writes. Loads
+/// are masked to `packed`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 256], out: *mut u8) {
+    let (spread, shifts) = &FLAT_TABLES[7];
+    // SAFETY: the tables hold 64 bytes each and `c2s` 256.
+    let (spread, shifts, lut_lo, lut_hi) = unsafe {
+        (
+            _mm512_loadu_si512(spread.as_ptr().cast()),
+            _mm512_loadu_si512(shifts.as_ptr().cast()),
+            _mm512_loadu_si512(c2s.as_ptr().cast()),
+            _mm512_loadu_si512(c2s.as_ptr().add(64).cast()),
+        )
+    };
+    let code_mask = _mm512_set1_epi8(0x7F);
+    let mut i = 0usize;
+    let mut byte = 0usize;
+    while i < n {
+        // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
+        let src = unsafe { raw_window(packed, byte) };
+        let codes = _mm512_and_si512(
+            _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
+            code_mask,
+        );
+        let syms = _mm512_permutex2var_epi8(lut_lo, codes, lut_hi);
+        if i + 64 <= n {
+            // SAFETY: `i + 64 <= n`.
+            unsafe { _mm512_storeu_si512(out.add(i).cast(), syms) };
+        } else {
+            // SAFETY: the masked store writes `out[i..n]`.
+            unsafe { _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), syms) };
+        }
+        i += 64;
+        byte += 56;
+    }
+}
+
+/// Packs 7-bit codes (`ranks[i] - base_rank`) 64 at a time into 56 bytes: shifts merge byte
+/// pairs into 14-bit, then 28-bit, then 56-bit fields, and `VPERMB` drops each qword's top byte.
+/// Returns how many codes it packed, a multiple of 64.
+///
+/// # Safety
+///
+/// `out` holds at least `(ranks.len() * 7).div_ceil(8)` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn pack_flat_d7_avx512(ranks: &[u8], base_rank: u8, out: &mut [u8]) -> usize {
+    let base = _mm512_set1_epi8(base_rank as i8);
+    let low7 = _mm512_set1_epi16(0x7F);
+    let low14 = _mm512_set1_epi32(0x3FFF);
+    let low28 = _mm512_set1_epi64(0x0FFF_FFFF);
+    // SAFETY: the table holds 64 bytes.
+    let gather = unsafe { _mm512_loadu_si512(PACK7_GATHER.as_ptr().cast()) };
+    let mut i = 0usize;
+    while i + 64 <= ranks.len() {
+        // SAFETY: `i + 64 <= ranks.len()`, and 64 codes fill `out[i / 8 * 7..][..56]`, which
+        // lies inside `out` because it holds `ranks.len() * 7 / 8` bytes.
+        unsafe {
+            let v = _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+            let t = _mm512_or_si512(
+                _mm512_and_si512(v, low7),
+                _mm512_slli_epi16::<7>(_mm512_srli_epi16::<8>(v)),
+            );
+            let t = _mm512_or_si512(
+                _mm512_and_si512(t, low14),
+                _mm512_slli_epi32::<14>(_mm512_srli_epi32::<16>(t)),
+            );
+            let t = _mm512_or_si512(
+                _mm512_and_si512(t, low28),
+                _mm512_slli_epi64::<28>(_mm512_srli_epi64::<32>(t)),
+            );
+            let packed = _mm512_permutexvar_epi8(gather, t);
+            _mm512_mask_storeu_epi8(
+                out.as_mut_ptr().add(i / 8 * 7).cast(),
+                (1u64 << 56) - 1,
+                packed,
+            );
+        }
+        i += 64;
+    }
+    i
+}
+
+/// `VPERMB` index that keeps the low seven bytes of each qword, packed together.
+static PACK7_GATHER: [u8; 64] = {
+    let mut t = [0u8; 64];
+    let mut j = 0;
+    while j < 56 {
+        t[j] = ((j / 7) * 8 + j % 7) as u8;
+        j += 1;
+    }
+    t
+};
+
+/// Counts the one bits among the first `k` bits of `bm`, 512 bits per `VPOPCNTQ` step; the tail
+/// load is masked to the bytes that hold bits below `k`.
+///
+/// # Safety
+///
+/// `bm` holds at least `k.div_ceil(8)` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vpopcntdq,bmi2")]
+pub(super) unsafe fn popcount_bits_avx512(bm: &[u8], k: usize) -> usize {
+    let full_bytes = k >> 3;
+    let ptr = bm.as_ptr();
+    let mut acc = _mm512_setzero_si512();
+    let mut i = 0usize;
+    while i + 64 <= full_bytes {
+        // SAFETY: `i + 64 <= full_bytes <= bm.len()`.
+        acc = _mm512_add_epi64(
+            acc,
+            _mm512_popcnt_epi64(unsafe { _mm512_loadu_si512(ptr.add(i).cast()) }),
+        );
+        i += 64;
+    }
+    if i < full_bytes {
+        // SAFETY: the masked load reads `bm[i..full_bytes]`.
+        let tail = unsafe { _mm512_maskz_loadu_epi8(low_mask(full_bytes - i), ptr.add(i).cast()) };
+        acc = _mm512_add_epi64(acc, _mm512_popcnt_epi64(tail));
+    }
+    let mut total = _mm512_reduce_add_epi64(acc) as usize;
+    let partial = k & 7;
+    if partial != 0 {
+        total += (bm[full_bytes] & ((1u8 << partial) - 1)).count_ones() as usize;
+    }
+    total
+}
+
+/// AVX-512 encoder partition: 64 ranks per step, compressing each side with `VPCOMPRESSB` into
+/// a register and storing whole vectors. Returns `k_right`.
+///
+/// # Safety
+/// The CPU must support the AVX-512 set this module targets, `bm_out` must hold
+/// `ranks.len().div_ceil(8)` bytes, and `left_out` and `right_out` must each hold
+/// `ranks.len() + 64` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
+pub(super) unsafe fn partition_ranks_avx512(
+    ranks: &[u8],
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    left_out: &mut [u8],
+    right_out: &mut [u8],
+) -> usize {
+    // SAFETY: the caller's contract is this function's.
+    unsafe {
+        partition_ranks_sides_avx512::<true, true>(ranks, pivot_rank, bm_out, left_out, right_out)
+    }
+}
+
+/// [`partition_ranks_avx512`] that writes only the sides a child will read: a leaf child never
+/// reads its ranks, so its compress and store are skipped (`LEFT`/`RIGHT` false). The bitmap and
+/// return value are the same.
+///
+/// # Safety
+/// As [`partition_ranks_avx512`], for each side that is written.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
+pub(super) unsafe fn partition_ranks_sides_avx512<const LEFT: bool, const RIGHT: bool>(
+    ranks: &[u8],
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    left_out: &mut [u8],
+    right_out: &mut [u8],
+) -> usize {
+    let len = ranks.len();
+    debug_assert!(bm_out.len() >= len.div_ceil(8));
+    debug_assert!(!LEFT || left_out.len() >= len + 64);
+    debug_assert!(!RIGHT || right_out.len() >= len + 64);
+    let vpivot = _mm512_set1_epi8(pivot_rank as i8);
+    let src = ranks.as_ptr();
+    let l_dst = left_out.as_mut_ptr();
+    let r_dst = right_out.as_mut_ptr();
+    let bm = bm_out.as_mut_ptr();
+    let mut lc = 0usize;
+    let mut rc = 0usize;
+    let mut idx = 0usize;
+    while idx + 64 <= len {
+        // SAFETY: `idx + 64 <= len` bounds the load and the 8-byte bitmap store; both outputs
+        // have 64 bytes of slack past their counts.
+        unsafe {
+            let v = _mm512_loadu_si512(src.add(idx).cast());
+            let m = _mm512_cmpge_epu8_mask(v, vpivot);
+            core::ptr::write_unaligned(bm.add(idx >> 3).cast::<u64>(), m.to_le());
+            if RIGHT {
+                _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_maskz_compress_epi8(m, v));
+            }
+            if LEFT {
+                _mm512_storeu_si512(l_dst.add(lc).cast(), _mm512_maskz_compress_epi8(!m, v));
+            }
+            let k = m.count_ones() as usize;
+            rc += k;
+            lc += 64 - k;
+        }
+        idx += 64;
+    }
+    if idx < len {
+        let rem = len - idx;
+        let live = _bzhi_u64(!0, rem as u32);
+        // SAFETY: the masked load reads only `rem` bytes; the bitmap write covers the
+        // `rem.div_ceil(8)` bytes left; both outputs keep 64 bytes of slack.
+        unsafe {
+            let v = _mm512_maskz_loadu_epi8(live, src.add(idx).cast());
+            let m = _mm512_cmpge_epu8_mask(v, vpivot) & live;
+            let bytes = m.to_le_bytes();
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), bm.add(idx >> 3), rem.div_ceil(8));
+            if RIGHT {
+                _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_maskz_compress_epi8(m, v));
+            }
+            if LEFT {
+                _mm512_storeu_si512(
+                    l_dst.add(lc).cast(),
+                    _mm512_maskz_compress_epi8(!m & live, v),
+                );
+            }
+            let k = m.count_ones() as usize;
+            rc += k;
+            lc += rem - k;
+        }
+    }
+    debug_assert_eq!(lc + rc, len);
+    rc
+}
+
+/// Maps 64 bytes per step through a 256-entry table with two `VPERMI2B` lookups and a blend on
+/// each byte's top bit. Returns `true` if any output byte is `0xFF`.
+///
+/// # Safety
+/// The CPU must support the AVX-512 set this module targets, and `dst` must hold `src.len()`
+/// bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn map_bytes_lut_avx512(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+    let len = src.len();
+    debug_assert!(dst.len() >= len);
+    // SAFETY: `lut` is 256 bytes, read as four 64-byte vectors.
+    let (t0, t1, t2, t3) = unsafe {
+        let p = lut.as_ptr();
+        (
+            _mm512_loadu_si512(p.cast()),
+            _mm512_loadu_si512(p.add(64).cast()),
+            _mm512_loadu_si512(p.add(128).cast()),
+            _mm512_loadu_si512(p.add(192).cast()),
+        )
+    };
+    let ff = _mm512_set1_epi8(-1);
+    let mut hit = 0u64;
+    let mut idx = 0usize;
+    while idx < len {
+        let rem = len - idx;
+        let live = if rem >= 64 {
+            !0u64
+        } else {
+            _bzhi_u64(!0, rem as u32)
+        };
+        // SAFETY: the masked load and store touch only the `live` bytes in bounds.
+        unsafe {
+            let v = _mm512_maskz_loadu_epi8(live, src.as_ptr().add(idx).cast());
+            let lo = _mm512_permutex2var_epi8(t0, v, t1);
+            let hi = _mm512_permutex2var_epi8(t2, v, t3);
+            let r = _mm512_mask_blend_epi8(_mm512_movepi8_mask(v), lo, hi);
+            hit |= _mm512_cmpeq_epi8_mask(r, ff) & live;
+            _mm512_mask_storeu_epi8(dst.as_mut_ptr().add(idx).cast(), live, r);
+        }
+        idx += 64;
+    }
+    hit != 0
+}
+
+/// Full adder over 512 one-bit counters: returns `(carry, sum)` of `x + y + z`.
+#[inline]
+#[target_feature(enable = "avx512f")]
+fn full_add(x: __m512i, y: __m512i, z: __m512i) -> (__m512i, __m512i) {
+    let sum = _mm512_ternarylogic_epi32::<0x96>(z, y, x);
+    let carry = _mm512_ternarylogic_epi32::<0x8E>(sum, y, x);
+    (carry, sum)
+}
+
+/// Bit-plane transpose order for [`hist_consume_bin`].
+static HIST_TP: [u8; 64] = {
+    let mut t = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        t[i] = ((i % 8) * 8 + i / 8) as u8;
+        i += 1;
+    }
+    t
+};
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512vl")]
+unsafe fn hist_load_one_hot(one: __m512i, p: *const u8, off: usize) -> __m512i {
+    let raw = unsafe { _mm_loadu_si64(p.add(off)) };
+    _mm512_sllv_epi64(one, _mm512_cvtepu8_epi64(raw))
+}
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,gfni,avx512bitalg")]
+fn hist_fold_plane(bitrev: __m512i, tp: __m512i, v: __m512i) -> __m512i {
+    _mm512_popcnt_epi8(_mm512_gf2p8affine_epi64_epi8::<0>(
+        bitrev,
+        _mm512_permutexvar_epi8(tp, v),
+    ))
+}
+
+/// Counts `n` six-bit morsels in `data` into 64 `u16` counters at `hist16`.
+///
+/// `data` must have `0..n` initialized and hold `n` rounded up to 64 bytes; this pads the tail
+/// with `0xFF`, which shifts to zero and so counts nothing.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,gfni,avx512bitalg")]
+unsafe fn hist_consume_bin(data: &mut [MaybeUninit<u8>], n: usize, hist16: &mut [u16]) {
+    let tail = n & 63;
+    let mut blocks = n.div_ceil(64);
+    if tail != 0 {
+        data[n..(n - tail) + 64].fill(MaybeUninit::new(0xFF));
+    }
+    let one = _mm512_set1_epi64(1);
+    let tp = unsafe { _mm512_loadu_si512(HIST_TP.as_ptr().cast()) };
+    let bitrev = _mm512_set1_epi64(0x8040_2010_0804_0201_u64 as i64);
+    let mut h0 = _mm512_setzero_si512();
+    let mut h1 = _mm512_setzero_si512();
+    let mut w0 = _mm512_setzero_si512();
+    let mut w1 = _mm512_setzero_si512();
+    let mut w2 = _mm512_setzero_si512();
+    let mut p = data.as_ptr().cast::<u8>();
+    // SAFETY: `blocks * 64` bytes of `data` are initialized (`0..n` by caller, `n..blocks*64` above).
+    unsafe {
+        while blocks > 0 {
+            let m = blocks.min(31);
+            blocks -= m;
+            let mut w = _mm512_setzero_si512();
+            for _ in 0..m {
+                let x0 = hist_load_one_hot(one, p, 0);
+                let x1 = hist_load_one_hot(one, p, 8);
+                let x2 = hist_load_one_hot(one, p, 16);
+                let x3 = hist_load_one_hot(one, p, 24);
+                let x4 = hist_load_one_hot(one, p, 32);
+                let x5 = hist_load_one_hot(one, p, 40);
+                let x6 = hist_load_one_hot(one, p, 48);
+                let x7 = hist_load_one_hot(one, p, 56);
+                p = p.add(64);
+                let (x1, x2) = full_add(x0, x1, x2);
+                let (x4, x5) = full_add(x3, x4, x5);
+                let (x7, nw0) = full_add(x6, x7, w0);
+                let (x5, nw0) = full_add(x2, x5, nw0);
+                w0 = nw0;
+                let (x4, x7) = full_add(x1, x4, x7);
+                let (x5, nw1) = full_add(x7, x5, w1);
+                w1 = nw1;
+                let (w3, nw2) = full_add(x5, x4, w2);
+                w2 = nw2;
+                let w3 = _mm512_permutexvar_epi8(tp, w3);
+                let w3 = _mm512_gf2p8affine_epi64_epi8::<0>(bitrev, w3);
+                w = _mm512_add_epi8(w, _mm512_popcnt_epi8(w3));
+            }
+            h0 = _mm512_add_epi16(h0, _mm512_and_si512(w, _mm512_set1_epi16(0xFF)));
+            h1 = _mm512_add_epi16(h1, _mm512_srli_epi16::<8>(w));
+        }
+        let w0 = hist_fold_plane(bitrev, tp, w0);
+        let w1 = hist_fold_plane(bitrev, tp, w1);
+        let w2 = hist_fold_plane(bitrev, tp, w2);
+        let w = _mm512_add_epi8(
+            _mm512_add_epi8(w0, _mm512_add_epi8(w1, w1)),
+            _mm512_slli_epi64::<2>(w2),
+        );
+        let h0 = _mm512_add_epi16(
+            _mm512_slli_epi16::<3>(h0),
+            _mm512_and_si512(w, _mm512_set1_epi16(0xFF)),
+        );
+        let h1 = _mm512_add_epi16(_mm512_slli_epi16::<3>(h1), _mm512_srli_epi16::<8>(w));
+        let hp = hist16.as_mut_ptr();
+        _mm512_storeu_si512(
+            hp.cast(),
+            _mm512_add_epi16(h0, _mm512_loadu_si512(hp.cast())),
+        );
+        _mm512_storeu_si512(
+            hp.add(32).cast(),
+            _mm512_add_epi16(h1, _mm512_loadu_si512(hp.add(32).cast())),
+        );
+    }
+}
+
+/// Bytes per top-two-bit bin buffer in [`histogram_avx512`].
+const HIST_BIN_BYTES: usize = 16 * 1024;
+
+/// Scratch bytes [`histogram_avx512`] needs: four bin buffers.
+pub(super) const HIST_SCRATCH_BYTES: usize = 4 * HIST_BIN_BYTES;
+
+/// Positional (bit-plane) byte histogram, adding into `counts`.
+///
+/// Port of Harold Aptroot's AVX-512 histogram (MIT License, Copyright (c) 2026 Harold Aptroot,
+/// <https://gitlab.com/-/snippets/3745720>), as used by `pivco-huffman`'s
+/// `histogram_chunk_avx512`. Bytes are split by their top two bits into four buffers with
+/// `VPCOMPRESSB`, the low six bits become one-hot 64-bit lanes, and full-adder trees of
+/// `VPTERNLOGD` count them 512 at a time.
+///
+/// # Safety
+/// The CPU must support the AVX-512 set this module targets plus `GFNI` and `AVX512_BITALG`.
+#[target_feature(
+    enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,gfni,avx512bitalg,popcnt"
+)]
+pub(super) unsafe fn histogram_avx512(
+    bytes: &[u8],
+    counts: &mut [u64; 256],
+    scratch: &mut [MaybeUninit<u8>],
+) {
+    debug_assert!(scratch.len() >= 4 * HIST_BIN_BYTES);
+    let (bins, _) = scratch.split_at_mut(4 * HIST_BIN_BYTES);
+    let (b0, rest) = bins.split_at_mut(HIST_BIN_BYTES);
+    let (b1, rest) = rest.split_at_mut(HIST_BIN_BYTES);
+    let (b2, b3) = rest.split_at_mut(HIST_BIN_BYTES);
+    let bufs = [b0, b1, b2, b3];
+    let morsel = _mm512_set1_epi64(0x2010_0102_0408_0000);
+    let mut pos = 0usize;
+    while bytes.len() - pos >= 64 {
+        let mut hist16 = [0u16; 256];
+        let round = (bytes.len() - pos).min(65_472) & !63;
+        let mut cnt = [0usize; 4];
+        let mut i = 0usize;
+        while i < round {
+            // SAFETY: `pos + i + 64 <= bytes.len()`; each buffer keeps 64 bytes of slack past
+            // its count because it is drained at `HIST_BIN_BYTES - 64`.
+            unsafe {
+                let data = _mm512_loadu_si512(bytes.as_ptr().add(pos + i).cast());
+                let bit7 = _mm512_movepi8_mask(data);
+                let bit6 = _mm512_movepi8_mask(_mm512_add_epi8(data, data));
+                let masks = [!(bit6 | bit7), bit6 & !bit7, bit7 & !bit6, bit7 & bit6];
+                let d = _mm512_gf2p8affine_epi64_epi8::<0>(data, morsel);
+                for b in 0..4 {
+                    _mm512_storeu_si512(
+                        bufs[b].as_mut_ptr().add(cnt[b]).cast(),
+                        _mm512_maskz_compress_epi8(masks[b], d),
+                    );
+                    cnt[b] += masks[b].count_ones() as usize;
+                    if cnt[b] >= HIST_BIN_BYTES - 64 {
+                        hist_consume_bin(bufs[b], cnt[b], &mut hist16[64 * b..]);
+                        cnt[b] = 0;
+                    }
+                }
+            }
+            i += 64;
+        }
+        pos += round;
+        for b in 0..4 {
+            if cnt[b] != 0 {
+                // SAFETY: as above.
+                unsafe { hist_consume_bin(bufs[b], cnt[b], &mut hist16[64 * b..]) };
+            }
+        }
+        // `hist16` holds each group of 64 counters as interleaved even and odd halves.
+        for g in (0..256).step_by(64) {
+            for j in 0..16 {
+                let lo = hist16[g + 2 * j];
+                let hi = hist16[g + 2 * j + 1];
+                let lo2 = hist16[g + 32 + 2 * j];
+                let hi2 = hist16[g + 32 + 2 * j + 1];
+                counts[g + j] = counts[g + j].saturating_add(u64::from(lo));
+                counts[g + 16 + j] = counts[g + 16 + j].saturating_add(u64::from(hi));
+                counts[g + 32 + j] = counts[g + 32 + j].saturating_add(u64::from(lo2));
+                counts[g + 48 + j] = counts[g + 48 + j].saturating_add(u64::from(hi2));
+            }
+        }
+    }
+    for &b in &bytes[pos..] {
+        let slot = usize::from(b);
+        counts[slot] = counts[slot].saturating_add(1);
+    }
+}
