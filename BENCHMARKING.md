@@ -50,7 +50,10 @@ The `c_*` benchmarks run under a plain `cargo bench` only. CodSpeed builds leave
 (`cfg(codspeed)`), because CodSpeed reports each benchmark's change against its base and cannot show
 how far `pivco` is from C.
 
-Each case is named `<input>/<mode>`, with `ph` or `pha`. All inputs are real data:
+Each `pivco` case is named `<input>/<mode>`, across `ph`, `pha`, `op-ph`, `op-pha`, `pha-auto`
+(`JointEffort::Auto`), and `pha-exact` (`JointEffort::Exact`); the C twins and `examples/vs_c.rs`
+cover every mode the C library supports (`ph`, `pha`, `pha-auto`, `pha-exact`; C has no
+order-preserving trees). All inputs are real data:
 
 | Inputs | Source |
 |---|---|

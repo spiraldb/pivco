@@ -13,6 +13,7 @@ use divan::Bencher;
 use pivco::ByteOptions;
 use pivco::BytePredicate;
 use pivco::EncodedBytes;
+use pivco::JointEffort;
 use rand::Rng;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -25,13 +26,32 @@ fn main() {
 enum Mode {
     Ph,
     Pha,
+    OpPh,
+    OpPha,
+    PhaAuto,
+    PhaExact,
 }
+
+const ALL_MODES: [Mode; 6] = [
+    Mode::Ph,
+    Mode::Pha,
+    Mode::OpPh,
+    Mode::OpPha,
+    Mode::PhaAuto,
+    Mode::PhaExact,
+];
+
+const OP_MODES: [Mode; 2] = [Mode::OpPh, Mode::OpPha];
 
 impl Mode {
     const fn byte_options(self) -> ByteOptions {
         match self {
             Self::Ph => ByteOptions::ph(),
             Self::Pha => ByteOptions::pha(),
+            Self::OpPh => ByteOptions::op_ph(),
+            Self::OpPha => ByteOptions::op_pha(),
+            Self::PhaAuto => ByteOptions::pha().with_joint_effort(JointEffort::Auto),
+            Self::PhaExact => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
         }
     }
 }
@@ -41,6 +61,10 @@ impl Display for Mode {
         match self {
             Self::Ph => write!(f, "ph"),
             Self::Pha => write!(f, "pha"),
+            Self::OpPh => write!(f, "op-ph"),
+            Self::OpPha => write!(f, "op-pha"),
+            Self::PhaAuto => write!(f, "pha-auto"),
+            Self::PhaExact => write!(f, "pha-exact"),
         }
     }
 }
@@ -95,7 +119,7 @@ fn gen_mixed_bytes() -> Vec<u8> {
 }
 
 #[divan::bench(
-    args = [Mode::Ph, Mode::Pha],
+    args = ALL_MODES,
     name = concat!("bytes_encode", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_encode(bencher: Bencher, mode: Mode) {
@@ -112,7 +136,7 @@ fn bytes_encode(bencher: Bencher, mode: Mode) {
 }
 
 #[divan::bench(
-    args = [Mode::Ph, Mode::Pha],
+    args = ALL_MODES,
     name = concat!("bytes_decode", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_decode(bencher: Bencher, mode: Mode) {
@@ -128,7 +152,7 @@ fn bytes_decode(bencher: Bencher, mode: Mode) {
 }
 
 #[divan::bench(
-    args = [Mode::Ph, Mode::Pha],
+    args = ALL_MODES,
     name = concat!("bytes_predicate", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_predicate(bencher: Bencher, mode: Mode) {
@@ -144,7 +168,23 @@ fn bytes_predicate(bencher: Bencher, mode: Mode) {
 }
 
 #[divan::bench(
-    args = [Mode::Ph, Mode::Pha],
+    args = OP_MODES,
+    name = concat!("bytes_range_predicate", env!("PIVCO_BENCH_SUFFIX")),
+)]
+fn bytes_range_predicate(bencher: Bencher, mode: Mode) {
+    let input = gen_mixed_bytes();
+    let encoded = EncodedBytes::encode(&input, mode.byte_options()).unwrap();
+    bencher
+        .counter(divan::counter::BytesCount::new(input.len()))
+        .bench_local(|| {
+            divan::black_box(&encoded)
+                .evaluate_predicate(divan::black_box(BytePredicate::Lt(b'm')))
+                .unwrap()
+        });
+}
+
+#[divan::bench(
+    args = ALL_MODES,
     name = concat!("bytes_get", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_get(bencher: Bencher, mode: Mode) {

@@ -144,17 +144,43 @@ pub fn int_inputs() -> &'static [Input<u64>] {
 #[cfg(pivco_c)]
 pub mod c {
     use core::ffi::c_int;
+    use core::ffi::c_void;
+
+    use pivco::DEFAULT_BYTE_BLOCK_SIZE;
+    use pivco::JointEffort;
 
     const PIVCOHUF_OK: c_int = 0;
 
+    /// Matches `pivco_cfg_t` in `pivco_huffman.h` (at commit `16b48fcf`).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PivcoCfg {
+        tree_mode: c_int,
+        effort: c_int,
+        fse_enabled: c_int,
+        fse_static_enabled: c_int,
+        fse_nibble_enabled: c_int,
+        fse_k1_enabled: c_int,
+        fse_k2_enabled: c_int,
+        fse_dhuf0_enabled: c_int,
+        fse_dnph_enabled: c_int,
+        fse_snph_enabled: c_int,
+        flat_layout: c_int,
+        krt: c_int,
+        shake_steps: c_int,
+    }
+
     unsafe extern "C" {
+        static pivco_cfg_default: PivcoCfg;
         fn pivcohuf_compress_bound(in_len: usize) -> usize;
-        fn pivcohuf_compress_ex(
+        fn pivcohuf_compress_cfg(
             input: *const u8,
             in_len: usize,
             out: *mut u8,
             out_len: *mut usize,
-            use_ans: c_int,
+            cfg: *const PivcoCfg,
+            block_size: usize,
+            timing: *mut c_void,
         ) -> c_int;
         fn pivcohuf_decompress(
             input: *const u8,
@@ -177,20 +203,47 @@ pub mod c {
     /// # Panics
     /// If `out` is too small or the C side reports an error.
     pub fn compress(input: &[u8], pha: bool, out: &mut [u8]) -> usize {
+        compress_with_effort(input, pha, JointEffort::Plain, out)
+    }
+
+    /// Compresses `input` into `out` with explicit `pha` and `effort` settings via
+    /// `pivcohuf_compress_cfg`, returning the encoded length.
+    ///
+    /// # Panics
+    /// If `out` is too small or the C side reports an error.
+    pub fn compress_with_effort(
+        input: &[u8],
+        pha: bool,
+        effort: JointEffort,
+        out: &mut [u8],
+    ) -> usize {
         assert!(out.len() >= compress_bound(input.len()));
+        // SAFETY: `pivco_cfg_default` is a read-only `const pivco_cfg_t` exported by
+        // `libpivco_huffman`.
+        let mut cfg = unsafe { pivco_cfg_default };
+        cfg.fse_enabled = c_int::from(pha);
+        cfg.effort = match effort {
+            JointEffort::Plain => 0,  // PIVCO_EFFORT_PLAIN
+            JointEffort::Coarse => 1, // PIVCO_EFFORT_BALANCED
+            JointEffort::Auto => 2,   // PIVCO_EFFORT_FASTER_DECOMPRESS
+            JointEffort::Exact => 3,  // PIVCO_EFFORT_FASTEST_DECOMPRESS
+            _ => 0,
+        };
         let mut len = out.len();
-        // SAFETY: both pointers are valid for the lengths passed with them, and the C side
-        // writes at most `len` bytes to `out`.
+        // SAFETY: all pointers are valid for the lengths passed with them, `timing` is nullable,
+        // and the C side writes at most `len` bytes to `out`.
         let rc = unsafe {
-            pivcohuf_compress_ex(
+            pivcohuf_compress_cfg(
                 input.as_ptr(),
                 input.len(),
                 out.as_mut_ptr(),
                 &raw mut len,
-                c_int::from(pha),
+                &raw const cfg,
+                DEFAULT_BYTE_BLOCK_SIZE,
+                core::ptr::null_mut(),
             )
         };
-        assert_eq!(rc, PIVCOHUF_OK, "pivcohuf_compress_ex failed");
+        assert_eq!(rc, PIVCOHUF_OK, "pivcohuf_compress_cfg failed");
         len
     }
 
