@@ -460,3 +460,36 @@ fn test_byte_container_rejects_reserved_features() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_decompress_rejects_lengths_the_container_cannot_hold() -> Result<()> {
+    // A header claiming 2^62 bytes, with a single-leaf tree and no block offsets: an 20-byte
+    // input must be rejected before anything that size is allocated.
+    let header = crate::ContainerHeader {
+        features: crate::FormatFeatures::NONE,
+        block_size: 32_768,
+        len: 1 << 62,
+        tree_len: 2,
+    };
+    let mut bytes = header.to_bytes()?.to_vec();
+    bytes.extend_from_slice(&[0x00, 0x07]);
+    assert!(crate::decompressed_len(&bytes).is_err());
+    assert!(crate::decompress_bytes(&bytes).is_err());
+
+    // With 1-byte blocks, a length of `u64::MAX` is `u64::MAX` blocks, one more offset than
+    // `usize` counts: the offset count must not wrap to an empty table.
+    let mut wrap = bytes.clone();
+    wrap[6..8].copy_from_slice(&1u16.to_le_bytes());
+    wrap[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(crate::decompressed_len(&wrap).is_err());
+    assert!(crate::decompress_bytes(&wrap).is_err());
+
+    // The same claim backed by a block offset table is accepted, at most 32,768 bytes per offset.
+    let mut ok = bytes[..crate::ContainerHeader::BYTES].to_vec();
+    ok[8..16].copy_from_slice(&(2 * 32_768u64 + 5).to_le_bytes());
+    ok.extend_from_slice(&[0x00, 0x07]);
+    ok.extend_from_slice(&[0u8; 4 * 4]);
+    assert_eq!(crate::decompressed_len(&ok)?, 2 * 32_768 + 5);
+    assert_eq!(crate::decompress_bytes(&ok)?, vec![7u8; 2 * 32_768 + 5]);
+    Ok(())
+}

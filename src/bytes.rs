@@ -1052,6 +1052,17 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
         };
     }
 
+    // A segment codes at most `MAX_TREE_DEPTH` bits per byte, so when even that does not pay for
+    // a tree, no segment can switch and the per-segment pass below would only cost time: about
+    // as much as encoding, for small blocks. A tree takes at least no bytes, so this bound holds
+    // before the first tree is built, and the exact one is checked once it is.
+    let max_seg_bits = u64::from(MAX_TREE_DEPTH) * seg_len as u64;
+    if max_seg_bits <= SEGMENT_TREE_MIN_GAIN_BITS {
+        return TreePlan {
+            trees: vec![build(&histogram(input))],
+            block_trees: Vec::new(),
+        };
+    }
     let seg_counts: Vec<[u64; MAX_SYMBOLS]> = input.chunks(seg_len).map(histogram).collect();
     let mut total = [0u64; MAX_SYMBOLS];
     for counts in &seg_counts {
@@ -1060,12 +1071,18 @@ fn plan_trees(input: &[u8], opts: ByteOptions, block_size: usize) -> TreePlan {
         }
     }
     let mut trees = vec![build(&total)];
+    let first_tree_bits = 8 * trees[0].to_bytes().len() as u64;
+    if max_seg_bits <= first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS {
+        return TreePlan {
+            trees,
+            block_trees: Vec::new(),
+        };
+    }
     let mut lens = vec![trees[0].code_lens()];
     // A segment's own tree is assumed to miss its entropy by as much per byte as the first tree
     // misses the whole input's, and to take as many bytes to store: building one only pays when
     // the tree in force misses by more than that.
     let first_excess = coded_bits(&total, &lens[0]).saturating_sub(entropy_bits(&total));
-    let first_tree_bits = 8 * trees[0].to_bytes().len() as u64;
     let mut seg_tree = Vec::with_capacity(seg_counts.len());
     let mut current = 0usize;
     for counts in &seg_counts {
@@ -1276,9 +1293,9 @@ impl<'a> ContainerView<'a> {
             });
         }
 
-        let num_offsets = num_blocks + 1;
-        let offsets_bytes = num_offsets
-            .checked_mul(4)
+        let offsets_bytes = num_blocks
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| pivco_err!("Pivco block_offsets byte length overflow"))?;
         let payload_start = pos
             .checked_add(offsets_bytes)
@@ -1393,11 +1410,14 @@ fn decode_block_at(
     }
 }
 
-/// Returns the decompressed length recorded in a [`compress_bytes`] container header.
+/// Returns the decompressed length of a [`compress_bytes`] container.
+///
+/// The container's header, tree section and block offsets are validated first, so the length is
+/// at most `MAX_BYTE_BLOCK_SIZE` bytes per 4 bytes of `encoded`, and it is safe to allocate an
+/// output buffer of that size for untrusted input. The trees and block payloads are checked only
+/// when the container is decoded.
 pub fn decompressed_len(encoded: &[u8]) -> Result<usize> {
-    let header = ContainerHeader::parse(encoded)?;
-    usize::try_from(header.len)
-        .map_err(|_| pivco_err!("Pivco byte length {} exceeds usize", header.len))
+    Ok(ContainerView::parse(encoded, &mut Vec::new(), &mut ())?.len)
 }
 
 /// Compresses `input` bytes into a self-contained PIVCO-Huffman binary buffer.
