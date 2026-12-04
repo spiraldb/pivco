@@ -51,6 +51,7 @@ def main():
     ap.add_argument("--base")
     ap.add_argument("--title", default="pivco vs C")
     ap.add_argument("--footer", default="")
+    ap.add_argument("--marker", default=MARKER)
     args = ap.parse_args()
 
     head = load(args.head)
@@ -85,7 +86,7 @@ def main():
     if base is not None:
         cols += ["encode on base", "decode on base"]
     lines = [
-        MARKER,
+        args.marker,
         f"## {args.title}",
         "",
         "pivco ÷ C, geometric mean over "
