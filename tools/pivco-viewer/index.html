@@ -735,6 +735,7 @@ function showContainer(c) { load(c, inspectBytes(c)); }
 function runBytes(input) { try { showContainer(compress(input, byteOpts())); } catch (e) { fail(e); } }
 $("go-bytes").addEventListener("click", () => runBytes(new TextEncoder().encode($("t-bytes").value)));
 async function openFile(f) {
+  if (f.size > 4 << 20) { fail(`${f.name} is ${f.size.toLocaleString()} bytes; the viewer opens files up to 4 MiB.`); return; }
   const b = new Uint8Array(await f.arrayBuffer());
   if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x56 && b[2] === 0x43 && b[3] === 0x4f) showContainer(b); else runBytes(b);
 }

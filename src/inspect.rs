@@ -17,6 +17,7 @@ use crate::Result;
 use crate::bytes::ContainerView;
 use crate::codec::DecodeWorkspace;
 use crate::codec::split_internal_block;
+use crate::error::pivco_ensure;
 use crate::tree::ChildSpec;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::PivcoNode;
@@ -396,16 +397,58 @@ fn offset_in(whole: &[u8], part: &[u8]) -> usize {
 /// fields lies. A malformed container is reported up to the field that failed.
 #[must_use]
 pub fn inspect_bytes(bytes: &[u8]) -> Layout {
+    inspect_bytes_limited(bytes, Limits::NONE)
+}
+
+/// Bounds on what [`inspect_bytes_limited`] records, since a small container can declare a huge
+/// decoded length or many tiny trees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Most decoded bytes.
+    pub max_len: usize,
+    /// Most trees.
+    pub max_trees: usize,
+}
+
+impl Limits {
+    /// No bounds.
+    pub const NONE: Self = Self {
+        max_len: usize::MAX,
+        max_trees: usize::MAX,
+    };
+}
+
+/// [`inspect_bytes`], stopping with an error before decoding a container that exceeds `limits`.
+/// The container's header and offsets are still reported.
+#[must_use]
+pub fn inspect_bytes_limited(bytes: &[u8], limits: Limits) -> Layout {
     let mut layout = Layout::default();
     let mut rec = Recorder::default();
-    layout.error = inspect_bytes_into(bytes, &mut rec, &mut layout).err();
+    layout.error = inspect_bytes_into(bytes, limits, &mut rec, &mut layout).err();
     layout.regions = rec.regions;
     layout
 }
 
-fn inspect_bytes_into(bytes: &[u8], rec: &mut Recorder, layout: &mut Layout) -> Result<()> {
+fn inspect_bytes_into(
+    bytes: &[u8],
+    limits: Limits,
+    rec: &mut Recorder,
+    layout: &mut Layout,
+) -> Result<()> {
     let mut spans = Vec::new();
     let view = ContainerView::parse(bytes, Some(&mut spans), rec)?;
+    pivco_ensure!(
+        view.len <= limits.max_len,
+        "Container decodes to {} bytes, over the inspect limit of {}",
+        view.len,
+        limits.max_len
+    );
+    pivco_ensure!(
+        spans.len() <= limits.max_trees,
+        "Container has {} trees, over the inspect limit of {}",
+        spans.len(),
+        limits.max_trees
+    );
     for (t, &(lo, hi)) in spans.iter().enumerate() {
         rec.at(lo, Some(t as u16), None);
         let mut tree = PivcoTree::single_symbol(0);
@@ -429,10 +472,15 @@ fn inspect_bytes_into(bytes: &[u8], rec: &mut Recorder, layout: &mut Layout) -> 
             .map(|(hdr, body)| {
                 let hdr_start = offset_in(bytes, hdr);
                 let body_start = offset_in(bytes, body);
-                (
-                    (hdr_start, hdr_start + hdr.len()),
-                    (body_start, body_start + body.len()),
-                )
+                // FORMAT.md draws the trailing block pad outside body.
+                let body_end = rec
+                    .regions
+                    .iter()
+                    .rev()
+                    .take_while(|r| r.block == Some(b))
+                    .find(|r| r.field == Field::BlockPad && r.start >= body_start)
+                    .map_or(body_start + body.len(), |r| r.start);
+                ((hdr_start, hdr_start + hdr.len()), (body_start, body_end))
             });
         rec.rans_steps.clear();
         layout.blocks.push(BlockLayout {
@@ -560,13 +608,34 @@ mod tests {
         ] {
             assert!(fields.contains(&field), "no {field:?}");
         }
-        assert_eq!(layout.blocks[0].split, Some(((36, 40), (42, 46))));
+        assert_eq!(layout.blocks[0].split, Some(((36, 40), (42, 44))));
         let bitmaps: alloc::vec::Vec<_> = layout.blocks[0]
             .bitmaps
             .iter()
             .map(|b| (b.node, b.bits.clone()))
             .collect();
         assert_eq!(bitmaps, [(0, alloc::vec![0x0a]), (1, alloc::vec![0x02])]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_limits_stop_before_decoding() -> Result<()> {
+        let encoded = compress_bytes(&[7u8; 10_000], ByteOptions::ph())?;
+        let limited = super::inspect_bytes_limited(
+            &encoded,
+            super::Limits {
+                max_len: 9_999,
+                max_trees: 1,
+            },
+        );
+        assert!(limited.error.is_some());
+        assert!(limited.blocks.is_empty() && limited.trees.is_empty());
+        assert!(
+            limited
+                .regions
+                .iter()
+                .any(|r| r.field == Field::Len(10_000))
+        );
         Ok(())
     }
 

@@ -18,13 +18,24 @@ use pivco::ByteOptions;
 use pivco::TreeOpcode;
 use pivco::inspect::Field;
 use pivco::inspect::Layout;
+use pivco::inspect::Limits;
 use pivco::inspect::NodeBitmap;
 use pivco::inspect::NodeRef;
 use pivco::inspect::TreeNode;
-use pivco::inspect::inspect_bytes;
+use pivco::inspect::inspect_bytes_limited;
 use pivco::inspect::tree_nodes;
 use serde_json::Value;
 use serde_json::json;
+
+/// Most bytes the page compresses or decodes: the layout of every decoded byte goes to the page
+/// as JSON, so larger inputs could exhaust the tab.
+pub const MAX_LEN: usize = 4 << 20;
+
+/// What the page inspects: [`MAX_LEN`] decoded bytes, and at most one tree per 4 KiB of them.
+const LIMITS: Limits = Limits {
+    max_len: MAX_LEN,
+    max_trees: 1024,
+};
 
 thread_local! {
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -107,6 +118,12 @@ pub unsafe extern "C" fn pv_compress_bytes(
 ) -> u32 {
     // SAFETY: as documented.
     let bytes = unsafe { input(ptr, len) };
+    if bytes.len() > MAX_LEN {
+        return finish(Err(format!(
+            "{} bytes is over the viewer's {MAX_LEN}-byte limit",
+            bytes.len()
+        )));
+    }
     let opts = match mode {
         0 => ByteOptions::ph(),
         2 => ByteOptions::op_pha(),
@@ -144,7 +161,7 @@ pub fn hex(bytes: &[u8]) -> String {
 /// The layout of a byte container, as JSON.
 #[must_use]
 pub fn inspect_bytes_json(bytes: &[u8]) -> String {
-    layout_json(&inspect_bytes(bytes)).to_string()
+    layout_json(&inspect_bytes_limited(bytes, LIMITS)).to_string()
 }
 
 fn node_ref(r: NodeRef) -> String {
@@ -295,7 +312,7 @@ mod tests {
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap_or_default();
         assert_eq!(v["error"], Value::Null);
         assert_eq!(v["blocks"][0]["symbols"], "61626163");
-        assert_eq!(v["blocks"][0]["split"], serde_json::json!([36, 40, 42, 46]));
+        assert_eq!(v["blocks"][0]["split"], serde_json::json!([36, 40, 42, 44]));
         assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "0a");
     }
 }
