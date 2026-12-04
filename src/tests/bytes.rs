@@ -25,7 +25,8 @@ use rand::rngs::StdRng;
 
 #[test]
 fn test_examples_md_golden_hex_vectors() -> Result<()> {
-    // 1. EXAMPLES.md: `b"abac"` block payload (12 B) and 46-byte container (`block_size = 32_768`).
+    // 1. EXAMPLES.md: `b"abac"` wavelet block payload (12 B) via `ByteEncoder::encode_block`,
+    //    and container with `RAW_BLOCK_BIT` bypass (`4 B < 12 B` -> 38-byte container).
     let opts_32k = ByteOptions::ph().with_block_size(32_768);
     let enc_abac = EncodedBytes::encode(b"abac", opts_32k)?;
     assert_eq!(
@@ -35,17 +36,22 @@ fn test_examples_md_golden_hex_vectors() -> Result<()> {
     let expected_abac_block: [u8; 12] = [
         0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x02, 0x00, 0x00,
     ];
-    assert_eq!(enc_abac.payload(), &expected_abac_block);
-    assert!(enc_abac.block_offsets().eq([0, 12]));
+    let mut enc = ByteEncoder::new();
+    let mut abac_block = Vec::new();
+    enc.encode_block(enc_abac.tree(), b"abac", false, &mut abac_block)?;
+    assert_eq!(abac_block, expected_abac_block);
+    assert_eq!(enc_abac.payload(), b"abac");
+    assert!(enc_abac.block_offsets().eq([0, 4 | (1u32 << 31)]));
 
     let container_abac = crate::compress_bytes(b"abac", opts_32k)?;
-    let expected_abac_container: [u8; 46] = [
+    let expected_abac_container: [u8; 38] = [
         // header (18 B): PVCO v1, features = 0, block_size = 32768, len = 4, tree_len = 8
         0x50, 0x56, 0x43, 0x4f, 0x01, 0x00, 0x00, 0x80, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x08, 0x00, // tree (8 B)
-        0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00, 0x63, // block offsets [0, 12] (8 B)
-        0x00, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, // block 0 payload (12 B)
-        0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x02, 0x00, 0x00,
+        0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00,
+        0x63, // block offsets [0, 4 | RAW_BLOCK_BIT] (8 B)
+        0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x80, // block 0 raw payload (4 B)
+        0x61, 0x62, 0x61, 0x63,
     ];
     assert_eq!(container_abac, expected_abac_container);
     assert_eq!(crate::decompress_bytes(&container_abac)?, b"abac");
@@ -65,8 +71,10 @@ fn test_examples_md_golden_hex_vectors() -> Result<()> {
             0x01, 0x01, 0x00, 0x61, 0x00, 0x62, 0x01, 0x00, 0x63, 0x00, 0x64
         ]
     );
+    let mut abcd_bal_block = Vec::new();
+    enc.encode_block(enc_abcd_bal.tree(), b"abcd", false, &mut abcd_bal_block)?;
     assert_eq!(
-        enc_abcd_bal.payload(),
+        abcd_bal_block,
         &[
             0x05, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x02, 0x02, 0x00
         ]
@@ -81,29 +89,40 @@ fn test_examples_md_golden_hex_vectors() -> Result<()> {
         enc_abcd_flat.tree().to_bytes(),
         [0x02, 0x61, 0x62, 0x63, 0x64]
     );
-    assert_eq!(enc_abcd_flat.payload(), &[0xe4, 0x00, 0x00, 0x00]);
+    let mut abcd_flat_block = Vec::new();
+    enc.encode_block(enc_abcd_flat.tree(), b"abcd", false, &mut abcd_flat_block)?;
+    assert_eq!(abcd_flat_block, &[0xe4, 0x00, 0x00, 0x00]);
+    assert_eq!(enc_abcd_flat.payload(), b"abcd");
     for (i, &b) in b"abcd".iter().enumerate() {
         assert_eq!(enc_abcd_flat.get(i)?, b);
     }
     assert_eq!(enc_abcd_flat.decode()?, b"abcd");
 
-    // 3. EXAMPLES.md: `b"abacbcbcaaaa"` with `block_size = 4` -> 66-byte container.
+    // 3. EXAMPLES.md: `b"abacbcbcaaaa"` with `block_size = 4`: all three 4-byte blocks bypass to
+    //    raw (`4 B <= 12 B / 8 B / 4 B`), while `encode_block` produces the exact wavelet payloads.
     let opts_b4 = ByteOptions::ph().with_block_size(4);
     let enc_multi = EncodedBytes::encode(b"abacbcbcaaaa", opts_b4)?;
     assert_eq!(
         enc_multi.tree().to_bytes(),
         [0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00, 0x63]
     );
-    assert!(enc_multi.block_offsets().eq([0, 12, 20, 24]));
-    assert_eq!(&enc_multi.payload()[0..12], &expected_abac_block);
-    assert_eq!(
-        &enc_multi.payload()[12..20],
-        &[0x02, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x00, 0x00]
-    );
-    assert_eq!(&enc_multi.payload()[20..24], &[0x01, 0x00, 0x01, 0x00]);
+    assert!(enc_multi.block_offsets().eq([
+        0,
+        0x04 | (1u32 << 31),
+        0x08 | (1u32 << 31),
+        0x0c | (1u32 << 31),
+    ]));
+    assert_eq!(enc_multi.payload(), b"abacbcbcaaaa");
+
+    let mut b1_block = Vec::new();
+    enc.encode_block(enc_multi.tree(), b"bcbc", false, &mut b1_block)?;
+    assert_eq!(b1_block, &[0x02, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x00, 0x00]);
+    let mut b2_block = Vec::new();
+    enc.encode_block(enc_multi.tree(), b"aaaa", false, &mut b2_block)?;
+    assert_eq!(b2_block, &[0x01, 0x00, 0x01, 0x00]);
 
     let wire_multi = crate::compress_bytes(b"abacbcbcaaaa", opts_b4)?;
-    assert_eq!(wire_multi.len(), 66);
+    assert_eq!(wire_multi.len(), 54);
     assert_eq!(wire_multi, enc_multi.to_bytes()?);
     assert_eq!(crate::decompress_bytes(&wire_multi)?, b"abacbcbcaaaa");
     for (i, &b) in b"abacbcbcaaaa".iter().enumerate() {

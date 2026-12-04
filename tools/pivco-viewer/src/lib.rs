@@ -232,6 +232,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::RansStates => ("rans_states", json!({})),
         Field::RansWords => ("rans_words", json!({})),
         Field::FlatCodes => ("flat_codes", json!({})),
+        Field::RawBlock => ("raw_block", json!({})),
         Field::BlockPad => ("block_pad", json!({})),
         _ => ("unknown", json!({})),
     }
@@ -308,11 +309,17 @@ mod tests {
 
     #[test]
     fn abac_layout_has_bitmaps_and_split() {
-        let enc = pivco::compress_bytes(b"abac", pivco::ByteOptions::ph()).unwrap_or_default();
+        let enc_raw = pivco::compress_bytes(b"abac", pivco::ByteOptions::ph()).unwrap_or_default();
+        let v_raw: Value = serde_json::from_str(&inspect_bytes_json(&enc_raw)).unwrap_or_default();
+        assert_eq!(v_raw["error"], Value::Null);
+        assert_eq!(v_raw["blocks"][0]["symbols"], "61626163");
+        assert_eq!(v_raw["blocks"][0]["split"], Value::Null);
+
+        let input = b"abac".repeat(8);
+        let enc = pivco::compress_bytes(&input, pivco::ByteOptions::ph()).unwrap_or_default();
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap_or_default();
         assert_eq!(v["error"], Value::Null);
-        assert_eq!(v["blocks"][0]["symbols"], "61626163");
-        assert_eq!(v["blocks"][0]["split"], serde_json::json!([36, 40, 42, 44]));
-        assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "0a");
+        assert!(v["blocks"][0]["split"].is_array());
+        assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "aaaaaaaa");
     }
 }
