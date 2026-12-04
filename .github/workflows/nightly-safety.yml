@@ -1,0 +1,65 @@
+name: Nightly Safety (Miri, ASan, Hegel)
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch: { }
+  pull_request:
+    paths:
+      - ".github/workflows/nightly-safety.yml"
+      - "tests/hegel_props.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+
+permissions:
+  contents: read
+
+jobs:
+  miri:
+    name: Miri (UB & Stacked Borrows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          shared-key: "nightly-miri"
+      - name: Run unit tests under Miri
+        run: cargo +nightly miri test -p pivco --lib --features std
+
+  asan:
+    name: ASan + Hegel (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64 AVX2
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-Zsanitizer=address -C target-feature=+avx2,+popcnt"
+          - name: aarch64 NEON
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            rustflags: "-Zsanitizer=address -C target-feature=+neon"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+        with:
+          toolchain: nightly
+          targets: ${{ matrix.target }}
+          components: rust-src
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          shared-key: "nightly-asan-${{ matrix.target }}"
+      - name: Run unit and Hegel property tests under ASan
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+          ASAN_OPTIONS: "detect_leaks=0"
+          HEGEL_TEST_CASES: ${{ github.event_name == 'pull_request' && '100' || '500' }}
+        run: cargo +nightly test --target ${{ matrix.target }} -p pivco --lib --test hegel_props --features std
