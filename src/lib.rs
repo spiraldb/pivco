@@ -22,7 +22,7 @@
 //! <div class="warning">
 //!
 //! The wire format is not stable yet, and it will likely change. While the format is under active
-//! development, releases carry a SemVer prerelease tag (`0.1.0-unstable.1`, `0.1.0-unstable.2`,
+//! development, releases carry a `SemVer` prerelease tag (`0.1.0-unstable.1`, `0.1.0-unstable.2`,
 //! …). Any `-unstable.N` release may change the bytes it writes, and a new release may be unable
 //! to read data written by an older one. Store only data that you can encode again from its
 //! source. Once the wire format is frozen, the `-unstable.N` suffix will be dropped.
