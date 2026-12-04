@@ -99,6 +99,19 @@ impl IntTree {
         Ok(Self::new(PivcoTree::from_bytes_bounded(bytes, MAX_SYMS)?))
     }
 
+    /// Re-parses serialized tree bytes into `self` without allocating or moving the tree, as
+    /// [`PivcoTree::parse_into`] does, and refreshes the derived raw widths.
+    ///
+    /// # Errors
+    /// Returns an error if the bytes are malformed or hold a symbol outside the `Pow2-Bin`
+    /// alphabet. `self` then holds [`PivcoTree::single_symbol`]`(0)`.
+    pub fn parse_into(&mut self, bytes: &[u8]) -> Result<()> {
+        let result = self.tree.parse_into(bytes, MAX_SYMS);
+        self.raw_widths = NodeWeights::new(&self.tree, &RAW_WIDTHS);
+        self.max_ebits = compute_tree_max_ebits(&self.tree);
+        result
+    }
+
     /// The wavelet tree.
     #[must_use]
     pub const fn tree(&self) -> &PivcoTree {

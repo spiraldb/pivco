@@ -6,8 +6,10 @@
 use super::with_each_simd_level;
 use crate::BlockReader;
 use crate::DecodeWorkspace;
+use crate::IntTree;
 use crate::MAX_SYMS;
 use crate::PivcoOptions;
+use crate::PivcoTree;
 use crate::RankPredicate;
 use crate::Result;
 use crate::Validity;
@@ -208,6 +210,42 @@ fn codec_roundtrip_nullable_point_access_and_spine_compare() -> Result<()> {
             let bit = (eq0_bits[i >> 3] >> (i & 7)) & 1 != 0;
             assert_eq!(bit, dec == 0, "spine Eq(0) mismatch at {i} for {opts:?}");
         }
+
+        // The reusable variant writes the same bits on sliced views through one workspace and
+        // one output buffer.
+        let mut ws = DecodeWorkspace::empty();
+        let mut bits = vec![0xA5u8; len.div_ceil(8)];
+        for (offset, slice_len) in [
+            (0, len),
+            (3, 1_000),
+            (bv - 5, (2 * bv + 7).min(len - bv + 5)),
+        ] {
+            let sliced = BlockReader {
+                offset: u16::try_from(offset).unwrap_or_else(|_| unreachable!()),
+                len: slice_len,
+                // The slice's final block is a full block unless it is the encoding's last.
+                last_block_len: if (offset + slice_len).div_ceil(bv) == len.div_ceil(bv) {
+                    enc.last_block_len
+                } else {
+                    u16::try_from(bv).unwrap_or_else(|_| unreachable!())
+                },
+                ..reader
+            };
+            for negate in [false, true] {
+                let pred = RankPredicate::Eq(rank0);
+                sliced.evaluate_spine_predicate_into(pred, negate, &mut ws, &mut bits)?;
+                let out = &bits[..slice_len.div_ceil(8)];
+                assert_eq!(out, sliced.evaluate_spine_predicate(pred, negate)?);
+                for i in 0..slice_len {
+                    let bit = (out[i >> 3] >> (i & 7)) & 1 != 0;
+                    assert_eq!(bit, (decoded[offset + i] == 0) ^ negate, "slice at {i}");
+                }
+            }
+        }
+
+        let mut reparsed = IntTree::new(PivcoTree::single_symbol(0));
+        reparsed.parse_into(&enc.tree.to_bytes())?;
+        assert_eq!(reparsed, enc.tree);
     }
     Ok(())
 }

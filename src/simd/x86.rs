@@ -84,6 +84,7 @@ use core::arch::x86_64::_mm256_unpackhi_epi8;
 use core::arch::x86_64::_mm256_unpacklo_epi8;
 use core::arch::x86_64::_mm256_xor_si256;
 use core::arch::x86_64::_popcnt64;
+use core::mem::MaybeUninit;
 #[cfg(feature = "std")]
 use std::sync::LazyLock;
 
@@ -667,6 +668,21 @@ pub(super) unsafe fn unpack_flat_d6_avx2(
         byte_pos += 12;
     }
     unpack_flat_tail_scalar(6, idx, len, packed, c2s, out);
+}
+
+/// [`pack_64_bytes01_avx2`] over every chunk, xor-ed with `xor`, into the matching little-endian
+/// word of `dst`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn pack_bytes01_words_avx2(
+    chunks: &[[u8; 64]],
+    xor: u64,
+    dst: &mut [[MaybeUninit<u8>; 8]],
+) {
+    for (d, c) in dst.iter_mut().zip(chunks) {
+        // SAFETY: The caller verified AVX2, and `c` holds 64 bytes.
+        let word = unsafe { pack_64_bytes01_avx2(c) } ^ xor;
+        *d = word.to_le_bytes().map(MaybeUninit::new);
+    }
 }
 
 #[target_feature(enable = "avx2")]
