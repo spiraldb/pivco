@@ -897,6 +897,12 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
             unsafe { x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr()) };
             return;
         }
+        if packed.len() >= (n * usize::from(d)).div_ceil(8) && x86::features().avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`, `packed` covers `n` codes and
+            // `out.len() == n`.
+            unsafe { x86::unpack_flat_d7_avx2(n, packed, c2s, out) };
+            return;
+        }
     }
     unpack_flat_wide_scalar(d, n, packed, c2s, out);
 }
@@ -1309,6 +1315,10 @@ pub(crate) fn map_bytes_lut(input: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bo
         if x86::features().avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set and `out.len() == input.len()`.
             return unsafe { x86_512::map_bytes_lut_avx512(input, lut, out) };
+        }
+        if x86::features().avx2 && input.len() >= 64 {
+            // SAFETY: Runtime CPUID verified `avx2` and `out.len() == input.len()`.
+            return unsafe { x86::map_bytes_lut_avx2(input, lut, out) };
         }
     }
     #[allow(unreachable_code)]

@@ -56,19 +56,26 @@ use core::arch::x86_64::_mm256_cmpeq_epi8;
 use core::arch::x86_64::_mm256_extracti128_si256;
 use core::arch::x86_64::_mm256_inserti128_si256;
 use core::arch::x86_64::_mm256_loadu_si256;
+use core::arch::x86_64::_mm256_loadu2_m128i;
 use core::arch::x86_64::_mm256_madd_epi16;
 use core::arch::x86_64::_mm256_maddubs_epi16;
+use core::arch::x86_64::_mm256_max_epu8;
 use core::arch::x86_64::_mm256_movemask_epi8;
+use core::arch::x86_64::_mm256_mullo_epi16;
 use core::arch::x86_64::_mm256_or_si256;
+use core::arch::x86_64::_mm256_packus_epi16;
 use core::arch::x86_64::_mm256_permute2x128_si256;
+use core::arch::x86_64::_mm256_permute4x64_epi64;
 use core::arch::x86_64::_mm256_sad_epu8;
 use core::arch::x86_64::_mm256_set1_epi8;
 use core::arch::x86_64::_mm256_set1_epi16;
 use core::arch::x86_64::_mm256_set1_epi32;
 use core::arch::x86_64::_mm256_set1_epi64x;
 use core::arch::x86_64::_mm256_setr_epi8;
+use core::arch::x86_64::_mm256_setr_epi16;
 use core::arch::x86_64::_mm256_setzero_si256;
 use core::arch::x86_64::_mm256_shuffle_epi8;
+use core::arch::x86_64::_mm256_slli_epi16;
 use core::arch::x86_64::_mm256_srli_epi16;
 use core::arch::x86_64::_mm256_srli_epi64;
 use core::arch::x86_64::_mm256_storeu_si256;
@@ -969,4 +976,132 @@ fn detect_bits() -> usize {
 unsafe fn xgetbv0() -> u64 {
     // SAFETY: the caller checked OSXSAVE.
     unsafe { core::arch::x86_64::_xgetbv(0) }
+}
+
+/// Broadcasts the 16-byte rows of a `K * 16`-entry table to both 128-bit lanes, for
+/// [`lut_avx2`].
+#[inline]
+#[target_feature(enable = "avx2")]
+fn lut_rows_avx2<const K: usize>(table: &[u8]) -> [__m256i; K] {
+    core::array::from_fn(|k| {
+        let row: &[u8; 16] = table[16 * k..16 * k + 16]
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("a 16-byte row"));
+        // SAFETY: `row` is 16 readable bytes.
+        _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(row.as_ptr().cast()) })
+    })
+}
+
+/// Looks up every byte of `idx` in a `K * 16`-entry table (`K` is 8 or 16): a `VPSHUFB` per
+/// 16-entry row on the low four bits, then a tree of `VPBLENDVB` on bits 4 and up. Bytes of
+/// `idx` must be below `K * 16`.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn lut_avx2<const K: usize>(rows: &[__m256i; K], idx: __m256i) -> __m256i {
+    debug_assert!(K == 8 || K == 16);
+    let lo = _mm256_and_si256(idx, _mm256_set1_epi8(0x0F));
+    let mut v: [__m256i; K] = core::array::from_fn(|k| _mm256_shuffle_epi8(rows[k], lo));
+    // `VPBLENDVB` selects on each byte's top bit, so shift bit `b` of each byte up to bit 7.
+    // A 16-bit shift is fine: the bits that cross from the low byte land below bit 7.
+    let mut width = K;
+    let mut shift = 3;
+    while width > 1 {
+        let sel = match shift {
+            3 => _mm256_slli_epi16::<3>(idx),
+            2 => _mm256_slli_epi16::<2>(idx),
+            1 => _mm256_slli_epi16::<1>(idx),
+            _ => idx,
+        };
+        for i in 0..width / 2 {
+            v[i] = _mm256_blendv_epi8(v[2 * i], v[2 * i + 1], sel);
+        }
+        width /= 2;
+        shift -= 1;
+    }
+    v[0]
+}
+
+/// Maps 32 bytes per step through a 256-entry table. Returns `true` if any output byte is
+/// `0xFF`.
+///
+/// # Safety
+/// The CPU must support AVX2, and `dst` must hold `src.len()` bytes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn map_bytes_lut_avx2(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
+    let len = src.len();
+    debug_assert!(dst.len() >= len);
+    let rows = lut_rows_avx2::<16>(lut);
+    let ff = _mm256_set1_epi8(-1);
+    let mut hit = _mm256_setzero_si256();
+    let mut idx = 0usize;
+    while idx + 32 <= len {
+        // SAFETY: `idx + 32 <= len` for both `src` and `dst`.
+        unsafe {
+            let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
+            let r = lut_avx2(&rows, v);
+            hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
+            _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
+        }
+        idx += 32;
+    }
+    let mut tail = 0u8;
+    for (d, &s) in dst[idx..len].iter_mut().zip(&src[idx..]) {
+        let v = lut[usize::from(s)];
+        tail |= u8::from(v == 0xFF);
+        *d = v;
+    }
+    _mm256_movemask_epi8(hit) != 0 || tail != 0
+}
+
+/// Unpacks `len` 7-bit codes (LSB first) through `c2s`, 32 per step: two groups of 7 bytes per
+/// 256-bit register become eight 16-bit lanes each, a `VPMULLW` by a power of two moves each
+/// code to its lane's high byte, and a 128-entry lookup maps the codes.
+///
+/// # Safety
+/// The CPU must support AVX2, `out.len() >= len` and `packed` must hold `ceil(7 * len / 8)`
+/// bytes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn unpack_flat_d7_avx2(
+    len: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out: &mut [u8],
+) {
+    debug_assert!(out.len() >= len);
+    let rows = lut_rows_avx2::<8>(c2s);
+    // Code `j` of a 7-byte group starts at bit `7 * j`: in byte `7 * j / 8`, at offset
+    // `o = 7 * j % 8`. Pair that byte with the next one, and multiply by `2^(8 - o)` to put the
+    // code's bits at the top of the 16-bit lane.
+    let pairs = _mm256_setr_epi8(
+        0, 1, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 0, 1, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6,
+        6, 7,
+    );
+    let mul = _mm256_setr_epi16(256, 2, 4, 8, 16, 32, 64, 128, 256, 2, 4, 8, 16, 32, 64, 128);
+    let m7f = _mm256_set1_epi8(0x7F);
+    let p = packed.as_ptr();
+    let mut idx = 0usize;
+    let mut byte = 0usize;
+    // Each step reads 16 bytes from `byte + 21`.
+    while idx + 32 <= len && byte + 37 <= packed.len() {
+        // SAFETY: `byte + 37 <= packed.len()` and `idx + 32 <= len <= out.len()`.
+        unsafe {
+            let a = _mm256_loadu2_m128i(p.add(byte + 7).cast(), p.add(byte).cast());
+            let b = _mm256_loadu2_m128i(p.add(byte + 21).cast(), p.add(byte + 14).cast());
+            let a = _mm256_srli_epi16::<8>(_mm256_mullo_epi16(_mm256_shuffle_epi8(a, pairs), mul));
+            let b = _mm256_srli_epi16::<8>(_mm256_mullo_epi16(_mm256_shuffle_epi8(b, pairs), mul));
+            // Lanes hold groups 0 and 2, then 1 and 3: put them back in order.
+            let codes = _mm256_permute4x64_epi64::<0xD8>(_mm256_packus_epi16(a, b));
+            let syms = lut_avx2(&rows, _mm256_and_si256(codes, m7f));
+            _mm256_storeu_si256(out.as_mut_ptr().add(idx).cast(), syms);
+        }
+        idx += 32;
+        byte += 28;
+    }
+    for (i, o) in out[idx..len].iter_mut().enumerate() {
+        let bit = (idx + i) * 7;
+        let b = bit >> 3;
+        let lo = u16::from(packed[b]);
+        let hi = packed.get(b + 1).map_or(0, |&x| u16::from(x));
+        *o = c2s[usize::from(((lo | (hi << 8)) >> (bit & 7)) & 0x7F)];
+    }
 }
