@@ -18,6 +18,7 @@ use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_loadu_si64;
 use core::arch::x86_64::_mm_mask_storeu_epi8;
 use core::arch::x86_64::_mm_maskz_loadu_epi8;
+use core::arch::x86_64::_mm_or_si128;
 use core::arch::x86_64::_mm_set1_epi8;
 use core::arch::x86_64::_mm_storeu_si128;
 use core::arch::x86_64::_mm_xor_si128;
@@ -77,6 +78,7 @@ use core::arch::x86_64::_mm512_maskz_compress_epi32;
 use core::arch::x86_64::_mm512_maskz_expand_epi8;
 use core::arch::x86_64::_mm512_maskz_expand_epi32;
 use core::arch::x86_64::_mm512_maskz_loadu_epi8;
+use core::arch::x86_64::_mm512_maskz_loadu_epi32;
 use core::arch::x86_64::_mm512_maskz_loadu_ps;
 use core::arch::x86_64::_mm512_movepi8_mask;
 use core::arch::x86_64::_mm512_mul_ps;
@@ -110,6 +112,7 @@ use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_ternarylogic_epi32;
+use core::arch::x86_64::_mm512_test_epi8_mask;
 use core::arch::x86_64::_mm512_xor_si512;
 use core::mem::MaybeUninit;
 
@@ -1241,13 +1244,11 @@ pub(super) unsafe fn encode_byte_rans_avx512(
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 pub(super) unsafe fn dp_sweep_row_avx512(
     row: &mut [f32],
-    prow: &mut [MaybeUninit<u16>],
+    prow: &mut [MaybeUninit<u8>],
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_row: &[f32; 9],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -1255,7 +1256,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
     debug_assert!(row.len() > jcap && prow.len() > jcap);
     prow[..=jcap].fill(MaybeUninit::new(0));
     let rp = row.as_mut_ptr();
-    let pp = prow.as_mut_ptr().cast::<u16>();
+    let pp = prow.as_mut_ptr().cast::<u8>();
     let vtc = _mm512_set1_ps(tc1);
     let vneg_inf = _mm512_set1_ps(f32::NEG_INFINITY);
     for &b in border {
@@ -1267,9 +1268,8 @@ pub(super) unsafe fn dp_sweep_row_avx512(
             continue;
         }
         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
-        let va = _mm512_set1_ps(a);
-        let vbit = _mm256_set1_epi16((1u16 << b) as i16);
+        let va = _mm512_set1_ps(a_row[b]);
+        let vbit = _mm_set1_epi8((1u8 << (b - 1)) as i8);
         // SAFETY: `b * dpt_stride + j` stays in `dpt_parity` for every `j <= jcap` (caller).
         let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
         let mut end = jcap - jstep + 1;
@@ -1282,7 +1282,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
                 let src = _mm512_maskz_loadu_ps(m, rp.add(start));
                 let dp = _mm512_maskz_loadu_ps(m, dpb.add(start));
                 let dst = _mm512_maskz_loadu_ps(m, rp.add(start + jstep));
-                let psrc = _mm256_maskz_loadu_epi16(m, pp.add(start).cast());
+                let psrc = _mm_maskz_loadu_epi8(m, pp.add(start).cast());
                 let cand = _mm512_add_ps(_mm512_add_ps(src, _mm512_mul_ps(va, dp)), vtc);
                 // The scalar sweep skips non-finite sources. `+inf` and NaN candidates already fail
                 // the compare; `-inf` needs its own mask.
@@ -1290,77 +1290,78 @@ pub(super) unsafe fn dp_sweep_row_avx512(
                     & _mm512_cmp_ps_mask::<_CMP_GT_OQ>(src, vneg_inf)
                     & m;
                 _mm512_mask_storeu_ps(rp.add(start + jstep), take, cand);
-                _mm256_mask_storeu_epi16(
-                    pp.add(start + jstep).cast(),
-                    take,
-                    _mm256_or_si256(psrc, vbit),
-                );
+                _mm_mask_storeu_epi8(pp.add(start + jstep).cast(), take, _mm_or_si128(psrc, vbit));
             }
             end = start;
         }
     }
 }
 
-/// `AVX-512` `solve_slot_dp` doubling transition for one destination row: for every
-/// `jp2 in jlo..=jhi2`, `cost[nrow_off + jp2]` takes the source `cost[t1 * w + src_j]` with
-/// `t1 = t0 + jp2`, plus the lone-leaf take `a0 * dp0[k1] + tcz` when `t1` and `k1 = 2 * jp2 + pp`
-/// differ in parity (and `+inf` when that take has no leaf, `k1 == 0`).
-///
-/// Sources lie on other rows, except the lane `t1 == tp` that reads its own destination, which a
-/// gather reads before the store. Sums round in the scalar order, so results are bit-identical.
+/// `AVX-512` `solve_slot_dp` doubling transition for one destination row over triangular
+/// `row_off[t]` storage: for every `jp2 in jlo..=jhi2` (in descending chunks to match the scalar
+/// `.rev()` loop when `t0 + jp2 == tp`), `cost[nrow_off + jp2] = cost[row_off[t0 + jp2] + src_j] + extra`,
+/// with `+inf` at `jp2 == 0` when `pp == 0 && base_odd == 1`.
 ///
 /// # Safety
 ///
 /// Requires `AVX512F`; every source index the scalar loop reads is initialized and in `cost`,
-/// `nrow_off + jhi2 < cost.len()`, and `2 * jhi2 + pp < dp0.len()`.
-#[expect(clippy::too_many_arguments, clippy::many_single_char_names)]
+/// `nrow_off + jhi2 < cost.len()`, `t0 + jhi2 < row_off.len()`, and `2 * jhi2 + pp < add_b0.len()`.
+#[expect(clippy::too_many_arguments)]
 #[target_feature(enable = "avx512f")]
 pub(super) unsafe fn dp_double_row_avx512(
     cost: &mut [MaybeUninit<f32>],
-    w: usize,
+    row_off: &[u32],
     nrow_off: usize,
     jlo: usize,
     jhi2: usize,
     t0: usize,
     pp: usize,
-    a0: f32,
-    tcz: f32,
-    dp0: &[f32],
+    base_odd: usize,
+    add_b0: &[f32],
 ) {
-    debug_assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    debug_assert!(
+        nrow_off + jhi2 < cost.len() && t0 + jhi2 < row_off.len() && 2 * jhi2 + pp < add_b0.len()
+    );
     let base = cost.as_mut_ptr().cast::<f32>();
     let iota = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
     let one = _mm512_set1_epi32(1);
     let vpp = _mm512_set1_epi32(pp as i32);
-    let vt0 = _mm512_set1_epi32(t0 as i32);
-    let vw = _mm512_set1_epi32(w as i32);
-    let va0 = _mm512_set1_ps(a0);
-    let vtc = _mm512_set1_ps(tcz);
     let vinf = _mm512_set1_ps(f32::INFINITY);
-    let mut j0 = jlo;
-    while j0 <= jhi2 {
-        let n = (jhi2 + 1 - j0).min(16);
+    let vzero = _mm512_setzero_ps();
+    let sub = 1 - pp;
+    let j_start = usize::from(jlo == 0 && pp == 0 && base_odd == 1);
+    let j_begin = jlo.max(j_start);
+    let mut end = jhi2 + 1;
+    while end > j_begin {
+        let start = end.saturating_sub(16).max(j_begin);
+        let n = end - start;
         let valid: u16 = ((1u32 << n) - 1) as u16;
-        let j = _mm512_add_epi32(_mm512_set1_epi32(j0 as i32), iota);
-        let t1 = _mm512_add_epi32(vt0, j);
+        let j = _mm512_add_epi32(_mm512_set1_epi32(start as i32), iota);
+        let odd_mask: u16 = (if ((base_odd ^ start) & 1) != 0 {
+            0x5555u16
+        } else {
+            0xAAAAu16
+        }) & valid;
+        let src_j = if sub != 0 {
+            _mm512_mask_sub_epi32(j, odd_mask, j, one)
+        } else {
+            j
+        };
         let k1 = _mm512_add_epi32(_mm512_add_epi32(j, j), vpp);
-        // Lone-leaf take where `t1` and `k1` (parity `pp`) differ in parity: it reads
-        // `src_j = jp2 + pp - 1`, the plain transition `src_j = jp2`.
-        let take = _mm512_cmpneq_epi32_mask(_mm512_and_si512(t1, one), vpp) & valid;
-        let src = _mm512_mask_sub_epi32(j, take, j, _mm512_sub_epi32(one, vpp));
-        let idx = _mm512_add_epi32(_mm512_mullo_epi32(t1, vw), src);
-        let no_leaf = _mm512_cmpeq_epi32_mask(k1, _mm512_setzero_si512()) & take;
-        // SAFETY: lanes in `valid & !no_leaf` read exactly the elements the scalar loop reads,
-        // and lanes in `take` read `dp0[k1]` with `k1 <= 2 * jhi2 + pp` (caller).
+        // SAFETY: lanes in `valid` cover `start..end`, so `t0 + start..t0 + end` is inside
+        // `row_off`, `idx` reads initialized `cost` slots, and `k1 <= 2 * jhi2 + pp < add_b0.len()`.
         unsafe {
-            let g = _mm512_mask_i32gather_ps::<4>(vinf, valid & !no_leaf, idx, base.cast());
-            let d =
-                _mm512_mask_i32gather_ps::<4>(_mm512_setzero_ps(), take, k1, dp0.as_ptr().cast());
-            let with_leaf = _mm512_add_ps(_mm512_add_ps(g, _mm512_mul_ps(va0, d)), vtc);
-            let val = _mm512_mask_blend_ps(take, g, with_leaf);
-            _mm512_mask_storeu_ps(base.add(nrow_off + j0), valid, val);
+            let ro = _mm512_maskz_loadu_epi32(valid, row_off.as_ptr().add(t0 + start).cast());
+            let idx = _mm512_add_epi32(ro, src_j);
+            let g = _mm512_mask_i32gather_ps::<4>(vinf, valid, idx, base.cast());
+            let extra = _mm512_mask_i32gather_ps::<4>(vzero, odd_mask, k1, add_b0.as_ptr().cast());
+            let val = _mm512_add_ps(g, extra);
+            _mm512_mask_storeu_ps(base.add(nrow_off + start), valid, val);
         }
-        j0 += 16;
+        end = start;
+    }
+    if j_start == 1 && jlo == 0 {
+        cost[nrow_off] = MaybeUninit::new(f32::INFINITY);
     }
 }
 
@@ -1465,4 +1466,72 @@ pub(super) unsafe fn reverse_copy_u16_le_avx512(words_rev: &[u16], dst_bytes: *m
             out = out.add(2);
         }
     }
+}
+
+/// Bit-mask table for [`patch_unseen_counts_avx512`]: entry `i` holds `1u8 << (i & 7)`.
+static BIT_MASK_64: [u8; 64] = {
+    let mut t = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        t[i] = 1u8 << (i & 7);
+        i += 1;
+    }
+    t
+};
+
+/// Scans `bytes` 64 bytes per step against the 256-bit `unseen_bm`, updating `counts` for any
+/// unseen symbol hit and stopping early once `unseen_hits > max_unseen`.
+///
+/// # Safety
+/// The CPU must support `AVX512F+BW+VBMI`, `BMI2`, and `POPCNT`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi,bmi2,popcnt")]
+pub(super) unsafe fn patch_unseen_counts_avx512(
+    bytes: &[u8],
+    unseen_bm: &[u8; 32],
+    counts: &mut [u64; 256],
+    max_unseen: usize,
+) -> usize {
+    // SAFETY: `unseen_bm` is 32 bytes and `BIT_MASK_64` is 64 bytes.
+    let (bm_vec, bit_tbl) = unsafe {
+        let bm256 = _mm256_loadu_si256(unseen_bm.as_ptr().cast());
+        (
+            _mm512_castsi256_si512(bm256),
+            _mm512_loadu_si512(BIT_MASK_64.as_ptr().cast()),
+        )
+    };
+    let m1f = _mm512_set1_epi8(0x1F);
+    let m07 = _mm512_set1_epi8(0x07);
+    let ptr = bytes.as_ptr();
+    let mut idx = 0usize;
+    let mut unseen_hits = 0usize;
+
+    while idx + 64 <= bytes.len() {
+        // SAFETY: `idx + 64 <= bytes.len()`.
+        let v = unsafe { _mm512_loadu_si512(ptr.add(idx).cast()) };
+        let byte_idx = _mm512_and_si512(_mm512_srli_epi16::<3>(v), m1f);
+        let bm_byte = _mm512_permutexvar_epi8(byte_idx, bm_vec);
+        let bit_val = _mm512_permutexvar_epi8(_mm512_and_si512(v, m07), bit_tbl);
+        let mut hit = _mm512_test_epi8_mask(bm_byte, bit_val);
+        while hit != 0 {
+            let tz = hit.trailing_zeros() as usize;
+            counts[usize::from(bytes[idx + tz])] += 1;
+            unseen_hits += 1;
+            if unseen_hits > max_unseen {
+                return unseen_hits;
+            }
+            hit &= hit - 1;
+        }
+        idx += 64;
+    }
+
+    for &b in &bytes[idx..] {
+        if (unseen_bm[usize::from(b) >> 3] >> (b & 7)) & 1 != 0 {
+            counts[usize::from(b)] += 1;
+            unseen_hits += 1;
+            if unseen_hits > max_unseen {
+                return unseen_hits;
+            }
+        }
+    }
+    unseen_hits
 }
