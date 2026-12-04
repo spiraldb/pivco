@@ -745,3 +745,59 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes() -> Result<()> {
     }
     Ok(())
 }
+
+/// The `AVX-512` slot-DP row sweep picks the same code lengths as the scalar sweep, bit for bit,
+/// on every alphabet size and effort tier.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[test]
+fn test_joint_lengths_match_scalar_dp_sweep() {
+    use rand::Rng;
+    use rand::SeedableRng;
+
+    use crate::JointEffort;
+    use crate::MAX_SYMBOLS;
+    use crate::joint_optimize_lengths;
+
+    if !crate::simd::test_only::has_avx512() {
+        return;
+    }
+    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+    for sigma in [
+        2usize, 3, 7, 16, 33, 64, 65, 80, 81, 100, 128, 129, 200, 256,
+    ] {
+        for _ in 0..4 {
+            let mut counts = [0u64; MAX_SYMBOLS];
+            let skew = rng.random_range(0.5f64..3.0);
+            for (i, c) in counts.iter_mut().take(sigma).enumerate() {
+                *c = 1
+                    + (rng.random_range(1.0f64..1000.0) * 1e5 / ((i + 1) as f64).powf(skew)) as u64;
+            }
+            let lens = crate::tree::huffman_code_lens(
+                &counts,
+                crate::MAX_CODE_LEN,
+                JointEffort::Plain,
+                false,
+                32_768,
+            );
+            for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+                for pha in [false, true] {
+                    let run = |disabled: bool| {
+                        crate::simd::test_only::set_avx512_disabled(disabled);
+                        let mut l = lens;
+                        let adopted = joint_optimize_lengths(
+                            &counts,
+                            &mut l,
+                            effort,
+                            pha,
+                            32_768,
+                            MAX_SYMBOLS,
+                        );
+                        crate::simd::test_only::set_avx512_disabled(false);
+                        (adopted, l)
+                    };
+                    assert_eq!(run(false), run(true), "sigma={sigma} {effort:?} pha={pha}");
+                }
+            }
+        }
+    }
+}
