@@ -74,24 +74,20 @@ fn read_dir(sub: &str) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// The byte inputs CodSpeed runs: one per distribution shape, so that every PR measures four
-/// benchmarks per input per leg rather than the whole set. Local runs use every input.
+/// The byte inputs CodSpeed runs, one per distribution shape. Each runs encode and decode for
+/// `pivco` and C in every mode, on every leg. Local runs use every input.
 ///
 /// | Input | Shape |
 /// |---|---|
 /// | `silesia.dickens` | English prose |
 /// | `ref.json_api.json` | Structured text |
-/// | `silesia.x-ray` | Medical image, wide alphabet |
 /// | `hits.URL` | ClickBench strings |
-/// | `hits.IsRefresh.u8` | Skewed flag, two symbols |
-/// | `hits.SearchEngineID.u8` | Skewed enum, long tail |
+/// | `hits.SearchEngineID.u8` | Skewed integer enum, long tail |
 pub const CODSPEED_BYTE_INPUTS: &[&str] = &[
-    "hits.IsRefresh.u8",
     "hits.SearchEngineID.u8",
     "hits.URL",
     "ref.json_api.json",
     "silesia.dickens",
-    "silesia.x-ray",
 ];
 
 /// Byte streams: the C repository's datasets (`ref.*`), Silesia (`silesia.*`), ClickBench
