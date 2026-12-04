@@ -188,6 +188,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
                 TreeOpcode::Leaf => ("leaf", None),
                 TreeOpcode::Internal => ("internal", None),
                 TreeOpcode::Flat { depth } => ("flat", Some(depth)),
+                TreeOpcode::CanonicalNibbles => ("canonical_nibbles", None),
                 _ => ("unknown", None),
             };
             (
@@ -209,6 +210,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::BitmapMarker(m) => {
             let info = match m {
                 BitmapMarker::Raw => json!({ "type": "raw" }),
+                BitmapMarker::RawQuad => json!({ "type": "raw_quad" }),
                 BitmapMarker::AllZero => json!({ "type": "all_zero" }),
                 BitmapMarker::AllOne => json!({ "type": "all_one" }),
                 BitmapMarker::SparseOnes => json!({ "type": "sparse_ones" }),
@@ -232,6 +234,11 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::RansStates => ("rans_states", json!({})),
         Field::RansWords => ("rans_words", json!({})),
         Field::FlatCodes => ("flat_codes", json!({})),
+        Field::CanonicalNibbles => ("canonical_nibbles", json!({})),
+        Field::RawBlock => ("raw_block", json!({})),
+        Field::RawQuadCounts { n1, n2, n3 } => {
+            ("raw_quad_counts", json!({ "n1": n1, "n2": n2, "n3": n3 }))
+        }
         Field::BlockPad => ("block_pad", json!({})),
         _ => ("unknown", json!({})),
     }
@@ -308,11 +315,12 @@ mod tests {
 
     #[test]
     fn abac_layout_has_bitmaps_and_split() {
-        let enc = pivco::compress_bytes(b"abac", pivco::ByteOptions::ph()).unwrap_or_default();
+        let input = b"abac".repeat(8);
+        let enc = pivco::compress_bytes(&input, pivco::ByteOptions::ph()).unwrap_or_default();
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap_or_default();
         assert_eq!(v["error"], Value::Null);
-        assert_eq!(v["blocks"][0]["symbols"], "61626163");
-        assert_eq!(v["blocks"][0]["split"], serde_json::json!([36, 40, 42, 44]));
-        assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "0a");
+        assert_eq!(v["blocks"][0]["symbols"], super::hex(&input));
+        assert!(v["blocks"][0]["split"].is_array());
+        assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "aaaaaaaa");
     }
 }

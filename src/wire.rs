@@ -29,16 +29,17 @@ use crate::format::FormatFeatures;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 
-/// Opcode byte that starts each node of a serialized tree.
-///
-/// A tree serializes in pre-order:
+/// Opcode byte that starts each node of a serialized tree (or, at the root, a compact 128-byte
+/// canonical code-length table).
 ///
 /// | Opcode | Node | Followed by |
 /// | --- | --- | --- |
 /// | `0x00` | Leaf | Its symbol (1 byte) |
 /// | `0x01` | Internal node | Left child, then right child |
 /// | `0x02..=0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order |
-/// | `0x09..=0xFF` | Reserved | — |
+/// | `0x09` | Reserved | — |
+/// | `0x0A` | [`CanonicalNibbles`](Self::CanonicalNibbles) (root only) | `128` packed nibble bytes (`lens[2*i] \| (lens[2*i+1] << 4)`) |
+/// | `0x0B..=0xFF` | Reserved | — |
 ///
 /// A valid tree is at most `11` levels deep, counting the root as depth `0` and a flat subtree of
 /// depth `d` as `d` levels. Each symbol appears at most once, and the root consumes every byte of
@@ -74,6 +75,10 @@ pub enum TreeOpcode {
         /// Depth in `MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH`.
         depth: u8,
     },
+    /// `0x0A` (root only): `128` packed nibble bytes encoding the `256` per-symbol code lengths
+    /// (`0` = absent, `1..=11` = code length; byte `i` holds `len[2*i] | (len[2*i + 1] << 4)`),
+    /// reconstructed into the canonical flat-aware Huffman tree.
+    CanonicalNibbles,
 }
 
 impl TreeOpcode {
@@ -81,18 +86,21 @@ impl TreeOpcode {
     pub const MIN_FLAT_DEPTH: u8 = 2;
     /// Largest flat-subtree depth.
     pub const MAX_FLAT_DEPTH: u8 = 8;
+    /// Payload length in bytes following [`Self::CanonicalNibbles`] (`256` 4-bit code lengths).
+    pub const CANONICAL_NIBBLES_BYTES: usize = 128;
 
     /// Parses an opcode byte.
     ///
     /// # Errors
     ///
-    /// Returns an error for any byte above `0x08`, all of which are reserved.
+    /// Returns an error for `0x09` and any byte above `0x0A`, all of which are reserved.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
         match byte {
             0x00 => Ok(Self::Leaf),
             0x01 => Ok(Self::Internal),
             Self::MIN_FLAT_DEPTH..=Self::MAX_FLAT_DEPTH => Ok(Self::Flat { depth: byte }),
+            0x0A => Ok(Self::CanonicalNibbles),
             _ => pivco_bail!("Invalid PivcoTree opcode {byte:#x}"),
         }
     }
@@ -106,6 +114,7 @@ impl TreeOpcode {
             Self::Leaf => 0x00,
             Self::Internal => 0x01,
             Self::Flat { depth } => depth,
+            Self::CanonicalNibbles => 0x0A,
         }
     }
 }
@@ -126,7 +135,8 @@ impl TreeOpcode {
 /// | `0x02` | [`AllOne`](Self::AllOne) | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
 /// | `0x03` | [`SparseOnes`](Self::SparseOnes) | `count: u16` if `both_leaves` (else `count = n_right`) | `b & 1` zero pad byte, then `count` ascending `u16` positions of the one bits |
 /// | `0x04` | [`SparseZeros`](Self::SparseZeros) | `count: u16` if `both_leaves` (else `count = n - n_right`) | As `0x03`, listing the zero bits |
-/// | `0x05..=0x7F` | Reserved | — | — |
+/// | `0x05` | [`RawQuad`](Self::RawQuad) | `n1: u16, n2: u16, n3: u16` (`n_right` omitted; both children must be `Internal`) | `plane0` (`ceil(n / 8)` B), then `plane1` (`ceil(n / 8)` B), LSB-first |
+/// | `0x06..=0x7F` | Reserved | — | — |
 /// | `0x80..=0xFF` | [`Rans`](Self::Rans) | `coded_len: u16` | `(4 - (b & 3)) & 3` zero pad bytes, 32 `u32` lane states, then `u16` renormalization words |
 ///
 /// A rANS marker packs its parameters into the byte:
@@ -169,6 +179,11 @@ pub enum BitmapMarker {
     SparseOnes,
     /// `0x04`: the positions of the zero bits, as a sorted `u16` list in `body`.
     SparseZeros,
+    /// `0x05`: 2-level (`4`-way) raw bitplanes `plane0` and `plane1` (`ceil(n / 8)` bytes each in
+    /// `body`, LSB-first) collapsing an internal node and its two internal child nodes into one
+    /// 4-grandchild split; followed in `node_headers` by `n1: u16, n2: u16, n3: u16` (`n0 = n -
+    /// (n1 + n2 + n3)`), omitting `n_right`.
+    RawQuad,
     /// `0x80 | flip << 6 | variant << 4 | table`: interleaved byte-rANS. Only variant `0`, 32
     /// lanes with `u32` states, is defined.
     Rans {
@@ -192,7 +207,7 @@ impl BitmapMarker {
     ///
     /// # Errors
     ///
-    /// Returns an error for `0x05..=0x7F` and for rANS markers with a nonzero variant, all of
+    /// Returns an error for `0x06..=0x7F` and for rANS markers with a nonzero variant, all of
     /// which are reserved.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
@@ -202,6 +217,7 @@ impl BitmapMarker {
             0x02 => Ok(Self::AllOne),
             0x03 => Ok(Self::SparseOnes),
             0x04 => Ok(Self::SparseZeros),
+            0x05 => Ok(Self::RawQuad),
             _ if byte & Self::RANS_BIT != 0 => {
                 pivco_ensure!(
                     byte & Self::RANS_VARIANT_MASK == 0,
@@ -226,6 +242,7 @@ impl BitmapMarker {
             Self::AllOne => 0x02,
             Self::SparseOnes => 0x03,
             Self::SparseZeros => 0x04,
+            Self::RawQuad => 0x05,
             Self::Rans { flip, table } => {
                 let flip_bit = if flip { Self::RANS_FLIP_BIT } else { 0 };
                 Self::RANS_BIT | flip_bit | (table & Self::RANS_TABLE_MASK)
@@ -366,25 +383,28 @@ mod tests {
     fn test_tree_opcodes_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
             let parsed = TreeOpcode::from_byte(byte);
-            assert_eq!(parsed.is_ok(), byte <= 0x08, "opcode {byte:#x}");
+            let expected = byte <= 0x08 || byte == 0x0A;
+            assert_eq!(parsed.is_ok(), expected, "opcode {byte:#x}");
             if let Ok(opcode) = parsed {
                 assert_eq!(opcode.to_byte(), byte);
             }
         }
         assert_eq!(TreeOpcode::from_byte(0x04)?, TreeOpcode::Flat { depth: 4 });
+        assert_eq!(TreeOpcode::from_byte(0x0A)?, TreeOpcode::CanonicalNibbles);
         Ok(())
     }
 
     #[test]
     fn test_bitmap_markers_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
-            let listed = byte <= 0x04 || (byte & 0x80 != 0 && byte & 0x30 == 0);
+            let listed = byte <= 0x05 || (byte & 0x80 != 0 && byte & 0x30 == 0);
             let parsed = BitmapMarker::from_byte(byte);
             assert_eq!(parsed.is_ok(), listed, "marker {byte:#x}");
             if let Ok(marker) = parsed {
                 assert_eq!(marker.to_byte(), byte);
             }
         }
+        assert_eq!(BitmapMarker::from_byte(0x05)?, BitmapMarker::RawQuad);
         assert_eq!(
             BitmapMarker::from_byte(0xC7)?,
             BitmapMarker::Rans {
