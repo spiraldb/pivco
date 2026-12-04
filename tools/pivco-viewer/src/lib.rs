@@ -209,6 +209,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::BitmapMarker(m) => {
             let info = match m {
                 BitmapMarker::Raw => json!({ "type": "raw" }),
+                BitmapMarker::RawQuad => json!({ "type": "raw_quad" }),
                 BitmapMarker::AllZero => json!({ "type": "all_zero" }),
                 BitmapMarker::AllOne => json!({ "type": "all_one" }),
                 BitmapMarker::SparseOnes => json!({ "type": "sparse_ones" }),
@@ -232,6 +233,9 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::RansStates => ("rans_states", json!({})),
         Field::RansWords => ("rans_words", json!({})),
         Field::FlatCodes => ("flat_codes", json!({})),
+        Field::RawQuadCounts { n1, n2, n3 } => {
+            ("raw_quad_counts", json!({ "n1": n1, "n2": n2, "n3": n3 }))
+        }
         Field::BlockPad => ("block_pad", json!({})),
         _ => ("unknown", json!({})),
     }

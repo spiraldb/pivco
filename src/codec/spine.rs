@@ -14,6 +14,7 @@ use crate::error::pivco_ensure_eq;
 use super::DecodeWorkspace;
 use super::grow_sym_arena;
 use super::page_split_shift;
+use super::read_raw_quad_planes;
 use super::skip_subtree;
 use super::split_internal_block;
 use super::sym_arena_bytes;
@@ -23,12 +24,16 @@ use crate::bitmap_rans::read_dense_bitmap_into_bytes;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec_in_place;
+use crate::simd::merge_quad;
+use crate::simd::merge_quad_in_place_single;
 use crate::simd::merge_vec_cst_in_place;
 use crate::simd::popcount_bits;
+use crate::simd::quad_counts;
 use crate::simd::unpack_flat_codes;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::wire::BitmapMarker;
 
 /// Spine predicate target in DFS rank space (`0..num_leaves`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +244,77 @@ fn eval_spine_node(
             right_child,
             ..
         } => {
+            if hdr.get(*hcur) == Some(&BitmapMarker::RawQuad.to_byte()) {
+                let (specs, ns, [piv_l, piv_p, piv_r], plane0, plane1) = read_raw_quad_planes(
+                    tree,
+                    *pivot_rank,
+                    *left_child,
+                    *right_child,
+                    hdr,
+                    hcur,
+                    body,
+                    bcur,
+                    n,
+                )?;
+                pivco_ensure_eq!(
+                    quad_counts(plane0, plane1, n),
+                    ns,
+                    "Corrupt PIVCO RawQuad bitmap popcount mismatch"
+                );
+                let bounds = [
+                    lo_rank,
+                    u16::from(piv_l),
+                    u16::from(piv_p),
+                    u16::from(piv_r),
+                    hi_rank,
+                ];
+                let outcomes: [Option<u8>; 4] =
+                    core::array::from_fn(|q| rank_outcome(bounds[q], bounds[q + 1], pred));
+                let leaf_c2s = [
+                    outcomes[0].unwrap_or(0),
+                    outcomes[1].unwrap_or(0),
+                    outcomes[2].unwrap_or(0),
+                    outcomes[3].unwrap_or(0),
+                ];
+                if let Some(aq) = outcomes.iter().position(Option::is_none) {
+                    for j in 0..aq {
+                        if ns[j] > 0
+                            && let ChildSpec::Node(c_idx) = specs[j]
+                        {
+                            skip_subtree(tree, c_idx, ns[j], hdr, hcur, body, bcur)?;
+                        }
+                    }
+                    if ns[aq] > 0 {
+                        let ChildSpec::Node(c_idx) = specs[aq] else {
+                            unreachable!("single-rank leaf has Some outcome")
+                        };
+                        let sub_off = n - ns[aq];
+                        eval_spine_node(
+                            tree,
+                            c_idx,
+                            bounds[aq],
+                            bounds[aq + 1],
+                            ns[aq],
+                            pred,
+                            hdr,
+                            hcur,
+                            body,
+                            bcur,
+                            &mut out01[sub_off..],
+                            bm_stack,
+                            bm_stride,
+                        )?;
+                        let _ = merge_quad_in_place_single(
+                            plane0, plane1, n, aq, sub_off, leaf_c2s, out01,
+                        );
+                    } else {
+                        let _ = merge_quad(plane0, plane1, n, 0, leaf_c2s, &[], [0; 4], out01);
+                    }
+                } else {
+                    let _ = merge_quad(plane0, plane1, n, 0, leaf_c2s, &[], [0; 4], out01);
+                }
+                return Ok(());
+            }
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
             pivco_ensure!(bm_stack.len() >= bm_stride, "Pivco spine stack overflow");

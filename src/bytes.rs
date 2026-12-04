@@ -276,7 +276,7 @@ impl ByteEncoder {
             ranks_root: vec![0u8; cap + PARTITION_SLACK],
             // Grown on first internal-node use to a single ping-pong partner buffer.
             part_arena: Vec::new(),
-            bm_scratch: vec![0u8; cap.div_ceil(8)],
+            bm_scratch: vec![0u8; 2 * cap.div_ceil(8)],
             rans_words: Vec::with_capacity(cap / 16),
             hdr_buf: Vec::new(),
         }
@@ -292,10 +292,15 @@ impl ByteEncoder {
             self.ranks_root.resize(stride, 0);
         }
         if internal_levels > 0 {
-            if self.part_arena.len() < stride {
-                self.part_arena.resize(stride, 0);
+            let needed_part = if internal_levels >= 2 && block_len >= 128 {
+                2 * stride
+            } else {
+                stride
+            };
+            if self.part_arena.len() < needed_part {
+                self.part_arena.resize(needed_part, 0);
             }
-            let needed_bm = block_len.div_ceil(8);
+            let needed_bm = 2 * block_len.div_ceil(8);
             if self.bm_scratch.len() < needed_bm {
                 self.bm_scratch.resize(needed_bm, 0);
             }

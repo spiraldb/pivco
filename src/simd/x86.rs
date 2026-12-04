@@ -98,6 +98,7 @@ use super::X86_MERGE_SHUF0;
 use super::X86_MERGE_SHUF1;
 use super::merge_cst_cstcst_tail_scalar;
 use super::merge_cst_side_tail_raw;
+use super::merge_quad_tail_scalar;
 use super::merge_vec_vec_tail_raw;
 use super::unpack_flat_tail_scalar;
 
@@ -1313,4 +1314,291 @@ pub(super) unsafe fn merge_cst_cstcst_avx2<const INVERT: bool>(
     unsafe {
         merge_cst_cstcst_tail_scalar::<INVERT>(bm_p, bm_c, idx, k, c_bit, cst_sym, s1, s2, out_ptr)
     }
+}
+
+/// 4-way unrolled `POPCNT` for 2-bitplane `quad_counts` (256 elements per iteration).
+///
+/// # Safety
+/// The CPU must support `POPCNT`, and `plane0` / `plane1` must hold at least `k.div_ceil(8)` bytes.
+#[target_feature(enable = "popcnt")]
+pub(super) unsafe fn quad_counts_x86(plane0: &[u8], plane1: &[u8], k: usize) -> [usize; 4] {
+    let full_bytes = k >> 3;
+    let partial_bits = k & 7;
+    let p0 = plane0.as_ptr();
+    let p1 = plane1.as_ptr();
+    let mut pos = 0usize;
+    let mut s_p0 = 0usize;
+    let mut s_p1 = 0usize;
+    let mut s_3 = 0usize;
+
+    while pos + 32 <= full_bytes {
+        // SAFETY: `pos + 32 <= full_bytes <= plane0.len(), plane1.len()`.
+        unsafe {
+            for off in [0usize, 8, 16, 24] {
+                let w0 = p0.add(pos + off).cast::<u64>().read_unaligned();
+                let w1 = p1.add(pos + off).cast::<u64>().read_unaligned();
+                s_p0 += _popcnt64(w0 as i64) as usize;
+                s_p1 += _popcnt64(w1 as i64) as usize;
+                s_3 += _popcnt64((w0 & w1) as i64) as usize;
+            }
+        }
+        pos += 32;
+    }
+    while pos + 8 <= full_bytes {
+        // SAFETY: `pos + 8 <= full_bytes`.
+        unsafe {
+            let w0 = p0.add(pos).cast::<u64>().read_unaligned();
+            let w1 = p1.add(pos).cast::<u64>().read_unaligned();
+            s_p0 += _popcnt64(w0 as i64) as usize;
+            s_p1 += _popcnt64(w1 as i64) as usize;
+            s_3 += _popcnt64((w0 & w1) as i64) as usize;
+        }
+        pos += 8;
+    }
+    while pos < full_bytes {
+        let b0 = plane0[pos];
+        let b1 = plane1[pos];
+        s_p0 += usize::from(POPCNT8[usize::from(b0)]);
+        s_p1 += usize::from(POPCNT8[usize::from(b1)]);
+        s_3 += usize::from(POPCNT8[usize::from(b0 & b1)]);
+        pos += 1;
+    }
+    if partial_bits > 0 {
+        let mask = (1u8 << partial_bits) - 1;
+        let b0 = plane0[full_bytes] & mask;
+        let b1 = plane1[full_bytes] & mask;
+        s_p0 += usize::from(POPCNT8[usize::from(b0)]);
+        s_p1 += usize::from(POPCNT8[usize::from(b1)]);
+        s_3 += usize::from(POPCNT8[usize::from(b0 & b1)]);
+    }
+    let c3 = s_3;
+    let c2 = s_p0 - s_3;
+    let c1 = s_p1 - s_3;
+    let c0 = k - (s_p0 + s_p1 - s_3);
+    [c0, c1, c2, c3]
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn expand_bits16_sse(m16: u16) -> __m128i {
+    // SAFETY: `MERGE_BITS_TAB` has 256 8-byte rows.
+    let lo = unsafe { _mm_loadl_epi64(MERGE_BITS_TAB.0[usize::from(m16 & 0xFF)].as_ptr().cast()) };
+    let hi = unsafe { _mm_loadl_epi64(MERGE_BITS_TAB.0[usize::from(m16 >> 8)].as_ptr().cast()) };
+    _mm_unpacklo_epi64(lo, hi)
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn build_shuf16_sse(lo: usize, hi: usize) -> __m128i {
+    // SAFETY: `X86_MERGE_SHUF0` and `X86_MERGE_SHUF1` have 256 rows.
+    let shuf0 = unsafe { _mm_load_si128(X86_MERGE_SHUF0.0[lo].as_ptr().cast()) };
+    let shuf1 =
+        _mm_slli_si128::<8>(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[hi].as_ptr().cast()) });
+    _mm_add_epi8(shuf0, shuf1)
+}
+
+/// 16B/step AVX2 4-way (`RawQuad`) bottom-up merge using `PSHUFB` + `VPBLENDVB`.
+///
+/// # Safety
+/// Same bounds and raw-pointer provenance invariants as `merge_quad_raw`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2,popcnt")]
+pub(super) unsafe fn merge_quad_avx2(
+    plane0: &[u8],
+    plane1: &[u8],
+    k: usize,
+    vec_mask: u8,
+    leaf_c2s: [u8; 4],
+    streams: [*const u8; 4],
+    caps: [usize; 4],
+    out_ptr: *mut u8,
+) -> [usize; 4] {
+    let p0 = plane0.as_ptr();
+    let p1 = plane1.as_ptr();
+    let v0_active = (vec_mask & 1) != 0;
+    let v1_active = (vec_mask & 2) != 0;
+    let v2_active = (vec_mask & 4) != 0;
+    let v3_active = (vec_mask & 8) != 0;
+    let vl = [
+        _mm_set1_epi8(if v0_active { 0 } else { leaf_c2s[0] as i8 }),
+        _mm_set1_epi8(if v1_active { 0 } else { leaf_c2s[1] as i8 }),
+        _mm_set1_epi8(if v2_active { 0 } else { leaf_c2s[2] as i8 }),
+        _mm_set1_epi8(if v3_active { 0 } else { leaf_c2s[3] as i8 }),
+    ];
+    let mut counts = [0usize; 4];
+    let mut idx = 0usize;
+
+    while idx + 16 <= k {
+        if (v0_active && counts[0] + 16 > caps[0])
+            || (v1_active && counts[1] + 16 > caps[1])
+            || (v2_active && counts[2] + 16 > caps[2])
+            || (v3_active && counts[3] + 16 > caps[3])
+        {
+            break;
+        }
+        // SAFETY: `idx + 16 <= k` bounds 2-byte plane reads and 16-byte output store; each active
+        // stream has at least 16 bytes remaining.
+        unsafe {
+            let m0 = p0.add(idx >> 3).cast::<u16>().read_unaligned().to_le();
+            let m1 = p1.add(idx >> 3).cast::<u16>().read_unaligned().to_le();
+            let mq = [!m0 & !m1, !m0 & m1, m0 & !m1, m0 & m1];
+            let mut acc = if vec_mask == 0x0F {
+                _mm_setzero_si128()
+            } else {
+                let b0 = expand_bits16_sse(m0);
+                let b1 = expand_bits16_sse(m1);
+                let v01 = _mm_blendv_epi8(vl[0], vl[1], b1);
+                let v23 = _mm_blendv_epi8(vl[2], vl[3], b1);
+                _mm_blendv_epi8(v01, v23, b0)
+            };
+            if v0_active {
+                let shuf = build_shuf16_sse(usize::from(mq[0] & 0xFF), usize::from(mq[0] >> 8));
+                let v = _mm_loadu_si128(streams[0].add(counts[0]).cast());
+                acc = _mm_or_si128(acc, _mm_shuffle_epi8(v, shuf));
+            }
+            if v1_active {
+                let shuf = build_shuf16_sse(usize::from(mq[1] & 0xFF), usize::from(mq[1] >> 8));
+                let v = _mm_loadu_si128(streams[1].add(counts[1]).cast());
+                acc = _mm_or_si128(acc, _mm_shuffle_epi8(v, shuf));
+            }
+            if v2_active {
+                let shuf = build_shuf16_sse(usize::from(mq[2] & 0xFF), usize::from(mq[2] >> 8));
+                let v = _mm_loadu_si128(streams[2].add(counts[2]).cast());
+                acc = _mm_or_si128(acc, _mm_shuffle_epi8(v, shuf));
+            }
+            if v3_active {
+                let shuf = build_shuf16_sse(usize::from(mq[3] & 0xFF), usize::from(mq[3] >> 8));
+                let v = _mm_loadu_si128(streams[3].add(counts[3]).cast());
+                acc = _mm_or_si128(acc, _mm_shuffle_epi8(v, shuf));
+            }
+            _mm_storeu_si128(out_ptr.add(idx).cast(), acc);
+            counts[0] += _popcnt64(i64::from(mq[0])) as usize;
+            counts[1] += _popcnt64(i64::from(mq[1])) as usize;
+            counts[2] += _popcnt64(i64::from(mq[2])) as usize;
+            counts[3] += _popcnt64(i64::from(mq[3])) as usize;
+        }
+        idx += 16;
+    }
+
+    // SAFETY: Caller guarantees valid pointer/slice bounds; tail clamps within `caps[q]`.
+    unsafe {
+        merge_quad_tail_scalar(
+            plane0, plane1, idx, k, vec_mask, leaf_c2s, streams, caps, counts, out_ptr,
+        )
+    }
+}
+
+/// 16B/step AVX2 1-pass 4-way (`RawQuad`) partition using `COMPRESS_RIGHT_TAB`.
+///
+/// # Safety
+/// The CPU must support `AVX2`, `plane0_out`/`plane1_out` must hold `ranks.len().div_ceil(8)`
+/// bytes, and each active `out_ptrs[q]` must hold `ranks.len() + PARTITION_SLACK` writable bytes.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn part_quad_avx2(
+    ranks: &[u8],
+    piv_l: u8,
+    piv_p: u8,
+    piv_r: u8,
+    plane0_out: &mut [u8],
+    plane1_out: &mut [u8],
+    emit_mask: u8,
+    out_ptrs: [*mut u8; 4],
+) -> [usize; 4] {
+    let len = ranks.len();
+    let nbytes = len.div_ceil(8);
+    debug_assert!(plane0_out.len() >= nbytes && plane1_out.len() >= nbytes);
+    let rp = ranks.as_ptr();
+    let p0 = plane0_out.as_mut_ptr();
+    let p1 = plane1_out.as_mut_ptr();
+    let vpiv_l = _mm_set1_epi8(piv_l as i8);
+    let vpiv_p = _mm_set1_epi8(piv_p as i8);
+    let vpiv_r = _mm_set1_epi8(piv_r as i8);
+    let mut counts = [0usize; 4];
+    let mut idx = 0usize;
+
+    while idx + 16 <= len {
+        // SAFETY: `idx + 16 <= len` bounds loads and 2-byte plane stores; each active output has
+        // at least 8 bytes of slack past `len`.
+        unsafe {
+            let vec = _mm_loadu_si128(rp.add(idx).cast());
+            let cmp0 = _mm_cmpeq_epi8(_mm_min_epu8(vec, vpiv_p), vpiv_p);
+            let vpiv1 = _mm_blendv_epi8(vpiv_l, vpiv_r, cmp0);
+            let cmp1 = _mm_cmpeq_epi8(_mm_min_epu8(vec, vpiv1), vpiv1);
+            let m0 = _mm_movemask_epi8(cmp0) as u16;
+            let m1 = _mm_movemask_epi8(cmp1) as u16;
+            core::ptr::write_unaligned(p0.add(idx >> 3).cast::<u16>(), m0.to_le());
+            core::ptr::write_unaligned(p1.add(idx >> 3).cast::<u16>(), m1.to_le());
+
+            let m0_lo = usize::from(m0 & 0xFF);
+            let m1_lo = usize::from(m1 & 0xFF);
+            let quad_lo = [
+                (!m0_lo & !m1_lo) & 0xFF,
+                (!m0_lo & m1_lo) & 0xFF,
+                (m0_lo & !m1_lo) & 0xFF,
+                (m0_lo & m1_lo) & 0xFF,
+            ];
+            for q in 0..4 {
+                if ((emit_mask >> q) & 1) != 0 {
+                    let shuf = _mm_loadl_epi64(COMPRESS_RIGHT_TAB.0[quad_lo[q]].as_ptr().cast());
+                    _mm_storel_epi64(
+                        out_ptrs[q].add(counts[q]).cast(),
+                        _mm_shuffle_epi8(vec, shuf),
+                    );
+                }
+                counts[q] += usize::from(POPCNT8[quad_lo[q]]);
+            }
+
+            let vhi = _mm_srli_si128::<8>(vec);
+            let m0_hi = usize::from(m0 >> 8);
+            let m1_hi = usize::from(m1 >> 8);
+            let quad_hi = [
+                (!m0_hi & !m1_hi) & 0xFF,
+                (!m0_hi & m1_hi) & 0xFF,
+                (m0_hi & !m1_hi) & 0xFF,
+                (m0_hi & m1_hi) & 0xFF,
+            ];
+            for q in 0..4 {
+                if ((emit_mask >> q) & 1) != 0 {
+                    let shuf = _mm_loadl_epi64(COMPRESS_RIGHT_TAB.0[quad_hi[q]].as_ptr().cast());
+                    _mm_storel_epi64(
+                        out_ptrs[q].add(counts[q]).cast(),
+                        _mm_shuffle_epi8(vhi, shuf),
+                    );
+                }
+                counts[q] += usize::from(POPCNT8[quad_hi[q]]);
+            }
+        }
+        idx += 16;
+    }
+
+    if idx < len {
+        plane0_out[idx >> 3..nbytes].fill(0);
+        plane1_out[idx >> 3..nbytes].fill(0);
+        while idx < len {
+            let r = ranks[idx];
+            let b0 = u8::from(r >= piv_p);
+            let b1 = if b0 != 0 {
+                u8::from(r >= piv_r)
+            } else {
+                u8::from(r >= piv_l)
+            };
+            let bit = 1u8 << (idx & 7);
+            if b0 != 0 {
+                plane0_out[idx >> 3] |= bit;
+            }
+            if b1 != 0 {
+                plane1_out[idx >> 3] |= bit;
+            }
+            let q = usize::from((b0 << 1) | b1);
+            let c = counts[q];
+            counts[q] = c + 1;
+            if ((emit_mask >> q) & 1) != 0 {
+                // SAFETY: `c < len` and `out_ptrs[q]` holds `len + PARTITION_SLACK`.
+                unsafe { *out_ptrs[q].add(c) = r };
+            }
+            idx += 1;
+        }
+    }
+    counts
 }
