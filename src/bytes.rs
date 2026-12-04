@@ -2254,6 +2254,25 @@ impl<'a> ContainerView<'a> {
         let num_blocks = len.div_ceil(block_size);
 
         let mut pos = tree_end;
+        if len == 0 {
+            pivco_ensure!(
+                !header.features.contains(FormatFeatures::SEGMENT_TREES),
+                "Empty Pivco byte container must not set SEGMENT_TREES"
+            );
+            pivco_ensure_eq!(
+                pos,
+                bytes.len(),
+                "Empty Pivco byte container must not have trailing payload bytes"
+            );
+            return Ok(Self {
+                len: 0,
+                block_size,
+                block_trees: &[],
+                offsets: &[],
+                payload: &[],
+            });
+        }
+
         let mut block_trees: &[u8] = &[];
         if header.features.contains(FormatFeatures::SEGMENT_TREES) {
             let extra = read_u16(bytes, &mut pos)?;
@@ -2305,21 +2324,6 @@ impl<'a> ContainerView<'a> {
             pos = idx_end;
         }
 
-        if len == 0 {
-            pivco_ensure_eq!(
-                pos,
-                bytes.len(),
-                "Empty Pivco byte container must not have trailing payload bytes"
-            );
-            return Ok(Self {
-                len: 0,
-                block_size,
-                block_trees,
-                offsets: &[],
-                payload: &[],
-            });
-        }
-
         let offsets_bytes = num_blocks
             .checked_add(1)
             .and_then(|n| n.checked_mul(4))
@@ -2335,12 +2339,14 @@ impl<'a> ContainerView<'a> {
         let offsets = &bytes[pos..payload_start];
         let payload = &bytes[payload_start..];
         for (i, c) in offsets.as_chunks::<4>().0.iter().enumerate() {
+            let raw_entry = u32::from_le_bytes(*c);
             trace.field(
                 pos + 4 * i,
                 pos + 4 * i + 4,
                 Field::BlockOffset {
                     entry: i,
-                    offset: u32::from_le_bytes(*c),
+                    offset: raw_entry & BLOCK_OFFSET_MASK,
+                    is_raw: (raw_entry & RAW_BLOCK_BIT) != 0,
                 },
             );
         }

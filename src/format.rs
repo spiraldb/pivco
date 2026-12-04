@@ -30,17 +30,21 @@ use crate::error::pivco_ensure;
 /// Where the bits live depends on the container:
 ///
 /// - **Byte container:** byte `5` of the [`ContainerHeader`](crate::ContainerHeader), which holds
-///   bits `0..=7`.
+///   bits `0..=7`. Readers validate it with [`from_bits_for_bytes`](Self::from_bits_for_bytes).
 /// - **Integer codec:** a `u64` that the host stores next to the tree bytes. The host must check
-///   it with [`from_bits`](Self::from_bits) before it reads any buffer.
+///   it with [`from_bits_for_int`](Self::from_bits_for_int) before reading any buffer (which
+///   rejects byte-only bits such as [`SEGMENT_TREES`](Self::SEGMENT_TREES)).
 ///
 /// # Examples
 ///
 /// ```
 /// use pivco::FormatFeatures;
 ///
-/// let features = FormatFeatures::from_bits(0b1)?;
+/// let features = FormatFeatures::from_bits_for_bytes(0b1)?;
 /// assert!(features.contains(FormatFeatures::SEGMENT_TREES));
+///
+/// // Integer streams do not support byte-only SEGMENT_TREES (bit 0).
+/// assert!(FormatFeatures::from_bits_for_int(0b1).is_err());
 ///
 /// // Bit 1 is reserved, so data that sets it came from a newer writer.
 /// assert!(FormatFeatures::from_bits(0b10).is_err());
@@ -57,8 +61,14 @@ impl FormatFeatures {
     /// extra trees and a tree index per block after its first tree. See `FORMAT.md`.
     pub const SEGMENT_TREES: Self = Self(1);
 
-    /// Every feature this version of the crate can decode.
-    pub const SUPPORTED: Self = Self(1);
+    /// Every feature this version of the crate can decode in a byte container.
+    pub const SUPPORTED_BYTES: Self = Self::SEGMENT_TREES;
+
+    /// Every feature this version of the crate can decode in the integer codec.
+    pub const SUPPORTED_INT: Self = Self::NONE;
+
+    /// Every feature this version of the crate can decode across all containers.
+    pub const SUPPORTED: Self = Self(Self::SUPPORTED_BYTES.0 | Self::SUPPORTED_INT.0);
 
     /// Returns the raw feature bits, as stored on the wire.
     #[inline]
@@ -67,7 +77,10 @@ impl FormatFeatures {
         self.0
     }
 
-    /// Parses feature bits read from the wire, rejecting any bit this reader does not support.
+    /// Parses feature bits read from the wire, rejecting any bit this crate does not support.
+    ///
+    /// Prefer the container-scoped [`Self::from_bits_for_bytes`] or [`Self::from_bits_for_int`]
+    /// when validating a specific container type.
     ///
     /// # Errors
     ///
@@ -78,6 +91,39 @@ impl FormatFeatures {
         pivco_ensure!(
             unsupported == 0,
             "Unsupported PIVCO format features {unsupported:#x}; a newer pivco version wrote this data"
+        );
+        Ok(Self(bits))
+    }
+
+    /// Parses feature bits for a byte container, rejecting any bit outside
+    /// [`Self::SUPPORTED_BYTES`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bits` sets any bit not supported by the byte container.
+    #[inline]
+    pub fn from_bits_for_bytes(bits: u64) -> Result<Self> {
+        let unsupported = bits & !Self::SUPPORTED_BYTES.0;
+        pivco_ensure!(
+            unsupported == 0,
+            "Unsupported PIVCO byte container format features {unsupported:#x}; a newer pivco version wrote this data"
+        );
+        Ok(Self(bits))
+    }
+
+    /// Parses feature bits for an integer stream, rejecting any bit outside
+    /// [`Self::SUPPORTED_INT`] (including byte-container-only bits such as
+    /// [`Self::SEGMENT_TREES`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `bits` sets any bit not supported by the integer codec.
+    #[inline]
+    pub fn from_bits_for_int(bits: u64) -> Result<Self> {
+        let unsupported = bits & !Self::SUPPORTED_INT.0;
+        pivco_ensure!(
+            unsupported == 0,
+            "Unsupported PIVCO integer format features {unsupported:#x}; a newer pivco version wrote this data"
         );
         Ok(Self(bits))
     }

@@ -22,6 +22,7 @@
 //! ```
 
 use crate::Result;
+use crate::bytes::MAX_BYTE_BLOCK_SIZE;
 use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -291,8 +292,9 @@ impl ContainerHeader {
     ///
     /// # Errors
     ///
-    /// Returns an error if `bytes` is shorter than the header, the magic or version differ, or
-    /// the header sets a feature bit this reader does not support.
+    /// Returns an error if `bytes` is shorter than the header, the magic or version differ,
+    /// `block_size` is outside `1..=MAX_BYTE_BLOCK_SIZE`, or the header sets a feature bit the
+    /// byte container does not support.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Self::parse_traced(bytes, &mut ())
     }
@@ -316,17 +318,22 @@ impl ContainerHeader {
             "Unsupported Pivco byte container version {}",
             bytes[4]
         );
-        let features = FormatFeatures::from_bits(u64::from(bytes[5]))?;
+        let features = FormatFeatures::from_bits_for_bytes(u64::from(bytes[5]))?;
+        let block_size = u16::from_le_bytes([bytes[6], bytes[7]]);
+        trace.field(5, 6, Field::Features(features));
+        trace.field(6, 8, Field::BlockSize(block_size));
+        pivco_ensure!(
+            (1..=MAX_BYTE_BLOCK_SIZE).contains(&usize::from(block_size)),
+            "Invalid Pivco byte block_size {block_size}"
+        );
         let mut len = [0u8; 8];
         len.copy_from_slice(&bytes[8..16]);
         let header = Self {
             features,
-            block_size: u16::from_le_bytes([bytes[6], bytes[7]]),
+            block_size,
             len: u64::from_le_bytes(len),
             tree_len: u16::from_le_bytes([bytes[16], bytes[17]]),
         };
-        trace.field(5, 6, Field::Features(features));
-        trace.field(6, 8, Field::BlockSize(header.block_size));
         trace.field(8, 16, Field::Len(header.len));
         trace.field(16, 18, Field::TreeLen(header.tree_len));
         Ok(header)
@@ -416,16 +423,39 @@ mod tests {
                 "byte {offset} = {value:#x}"
             );
         }
+        for bad_bs in [0u16, 32_769, u16::MAX] {
+            let mut bad = bytes;
+            bad[6..8].copy_from_slice(&bad_bs.to_le_bytes());
+            assert!(ContainerHeader::parse(&bad).is_err(), "block_size {bad_bs}");
+        }
         Ok(())
     }
 
     #[test]
     fn test_format_features_reject_unknown_bits() -> Result<()> {
         assert_eq!(FormatFeatures::from_bits(0)?, FormatFeatures::NONE);
+        assert_eq!(
+            FormatFeatures::from_bits_for_bytes(0)?,
+            FormatFeatures::NONE
+        );
+        assert_eq!(
+            FormatFeatures::from_bits_for_bytes(1)?,
+            FormatFeatures::SEGMENT_TREES
+        );
+        assert_eq!(FormatFeatures::from_bits_for_int(0)?, FormatFeatures::NONE);
+        assert!(FormatFeatures::from_bits_for_int(1).is_err());
         for bits in [2u64, 1 << 7, 1 << 63, u64::MAX] {
             assert!(
                 FormatFeatures::from_bits(bits).is_err(),
                 "feature bits {bits:#x}"
+            );
+            assert!(
+                FormatFeatures::from_bits_for_bytes(bits).is_err(),
+                "byte feature bits {bits:#x}"
+            );
+            assert!(
+                FormatFeatures::from_bits_for_int(bits).is_err(),
+                "int feature bits {bits:#x}"
             );
         }
         Ok(())
