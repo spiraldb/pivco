@@ -58,7 +58,11 @@ data:
 The fetch script also stores integer columns for the integer codec's benchmarks, which land with
 it. Each input covers a distribution shape the others do not; `scripts/fetch_bench_data.py` says
 why each one is there and which near-duplicates were left out. Add an input only when it brings a
-new shape: a byte input adds four benchmarks per mode to every CodSpeed leg.
+new shape.
+
+CodSpeed runs only the six inputs in `CODSPEED_BYTE_INPUTS` (`pivco-bench/src/lib.rs`), one per
+distribution shape, so each leg reports 24 benchmarks rather than one per input. Add an input to that
+list only when a shape it covers regresses without CodSpeed noticing.
 
 Inputs are cut to 512 KiB so that one iteration of the slowest case stays under 1 ms. Set
 `PIVCO_BENCH_MAX_BYTES` to change the cut, or to `0` for everything the fetch script stores (8 MiB

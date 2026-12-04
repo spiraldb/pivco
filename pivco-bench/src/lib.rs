@@ -74,14 +74,36 @@ fn read_dir(sub: &str) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// The byte inputs CodSpeed runs: one per distribution shape, so that every PR measures four
+/// benchmarks per input per leg rather than the whole set. Local runs use every input.
+///
+/// | Input | Shape |
+/// |---|---|
+/// | `silesia.dickens` | English prose |
+/// | `ref.json_api.json` | Structured text |
+/// | `silesia.x-ray` | Medical image, wide alphabet |
+/// | `hits.URL` | ClickBench strings |
+/// | `hits.IsRefresh.u8` | Skewed flag, two symbols |
+/// | `hits.SearchEngineID.u8` | Skewed enum, long tail |
+pub const CODSPEED_BYTE_INPUTS: &[&str] = &[
+    "hits.IsRefresh.u8",
+    "hits.SearchEngineID.u8",
+    "hits.URL",
+    "ref.json_api.json",
+    "silesia.dickens",
+    "silesia.x-ray",
+];
+
 /// Byte streams: the C repository's datasets (`ref.*`), Silesia (`silesia.*`), ClickBench
-/// strings, and ClickBench integer columns that fit a byte (`hits.*`, `hits.*.u8`).
+/// strings, and ClickBench integer columns that fit a byte (`hits.*`, `hits.*.u8`). Under
+/// CodSpeed, only [`CODSPEED_BYTE_INPUTS`].
 pub fn byte_inputs() -> &'static [Input<u8>] {
     static INPUTS: OnceLock<Vec<Input<u8>>> = OnceLock::new();
     INPUTS.get_or_init(|| {
         let max = cap("PIVCO_BENCH_MAX_BYTES", DEFAULT_MAX_BYTES);
         read_dir("bytes")
             .into_iter()
+            .filter(|(name, _)| !cfg!(codspeed) || CODSPEED_BYTE_INPUTS.contains(&name.as_str()))
             .map(|(name, mut data)| {
                 data.truncate(max);
                 Input { name, data }
