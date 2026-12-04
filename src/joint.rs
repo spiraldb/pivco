@@ -828,8 +828,10 @@ fn solve_slot_dp_with_precomp(
 }
 
 /// Runs the lambda cascade on stack-resident `MaybeUninit` triangular buffers sized to `sp`.
-/// When `stop_on_first` is true (`JointEffort::Fast`), stops immediately if `lam_hi` (`0.26`) is
-/// accepted, running `lam_lo` (`0.095`) only when `lam_hi` exceeded the bit budget!
+/// For wide alphabets (`sp > 26`), runs a single balanced solve (`0.105`) to avoid wasting a full
+/// `O(sp^2)` DP pass on `lam_hi` (`0.26`) when it exceeds the bit budget; for narrow alphabets
+/// (`sp <= 26`), tries `lam_hi` (`0.26`) first and falls back to `lam_lo` (`0.095`) only if
+/// `lam_hi` is rejected.
 #[expect(clippy::too_many_arguments)]
 fn run_dp_cascade<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
     p_prefix: &[u64],
@@ -842,7 +844,6 @@ fn run_dp_cascade<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
     kap: &[f64],
     gamma_blocks: f64,
     same_tc0: bool,
-    stop_on_first: bool,
     eval_bl: F,
 ) {
     if sp <= FAST_DP_SIGMA {
@@ -863,7 +864,6 @@ fn run_dp_cascade<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
             kap,
             gamma_blocks,
             same_tc0,
-            stop_on_first,
             &mut dpt,
             &mut dp0,
             &mut jcap_tab,
@@ -885,7 +885,6 @@ fn run_dp_cascade<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
             kap,
             gamma_blocks,
             same_tc0,
-            stop_on_first,
             eval_bl,
         );
     } else {
@@ -900,7 +899,6 @@ fn run_dp_cascade<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
             kap,
             gamma_blocks,
             same_tc0,
-            stop_on_first,
             eval_bl,
         );
     }
@@ -919,7 +917,6 @@ fn run_dp_cascade_med<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
     kap: &[f64],
     gamma_blocks: f64,
     same_tc0: bool,
-    stop_on_first: bool,
     eval_bl: F,
 ) {
     const STRIDE: usize = (MED_DP_SIGMA >> 1) + 4;
@@ -940,7 +937,6 @@ fn run_dp_cascade_med<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
         kap,
         gamma_blocks,
         same_tc0,
-        stop_on_first,
         &mut dpt,
         &mut dp0,
         &mut jcap_tab,
@@ -965,7 +961,6 @@ fn run_dp_cascade_full<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
     kap: &[f64],
     gamma_blocks: f64,
     same_tc0: bool,
-    stop_on_first: bool,
     eval_bl: F,
 ) {
     const JSTRIDE: usize = MAX_SYMBOLS + 2;
@@ -985,7 +980,6 @@ fn run_dp_cascade_full<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
         kap,
         gamma_blocks,
         same_tc0,
-        stop_on_first,
         &mut dpt,
         &mut dp0,
         &mut jcap_tab,
@@ -1009,7 +1003,6 @@ fn run_dp_cascade_buf<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
     kap: &[f64],
     gamma_blocks: f64,
     same_tc0: bool,
-    stop_on_first: bool,
     dpt: &mut [MaybeUninit<f32>],
     dp0: &mut [MaybeUninit<f32>],
     jcap_tab: &mut [MaybeUninit<i16>],
@@ -1038,9 +1031,9 @@ fn run_dp_cascade_buf<F: FnMut(&[u16; MAX_TREE_DEPTH as usize + 1]) -> bool>(
     };
     let mut prev_bl = [0u16; MAX_TREE_DEPTH as usize + 1];
     let mut has_prev = false;
-    let fast_single_lam = [0.105];
-    let lambdas: &[f64] = if stop_on_first && sp > 26 {
-        &fast_single_lam
+    let single_lam = [0.105];
+    let lambdas: &[f64] = if sp > 26 {
+        &single_lam
     } else {
         &JL_LAMBDAS_HI_FIRST
     };
@@ -1793,7 +1786,6 @@ pub(crate) fn joint_optimize_lengths_bounded(
             &JL_KAPPA_EFF,
             gamma_blocks,
             false,
-            is_fast,
             |bl| try_counts(*bl, false),
         );
     } else {
@@ -1817,7 +1809,6 @@ pub(crate) fn joint_optimize_lengths_bounded(
             &JL_KAPPA_EFF[glog..],
             gamma_blocks,
             true,
-            is_fast,
             |bl| {
                 let mut cnt = [0u16; MAX_TREE_DEPTH as usize + 1];
                 for &sym in &leaves_init[..m_peel] {
