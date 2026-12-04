@@ -928,3 +928,86 @@ fn test_dp_kernels_match_scalar_bits() {
         );
     }
 }
+
+#[test]
+fn test_order_preserving_balanced_pow2_and_uniform_shortcuts_match_dp() -> Result<()> {
+    // 1. Power-of-two `n` with `2 * min_w >= max_w` (`n = 16, 64, 256`): verify `allow_flat = true`
+    //    emits a single `Flat(k)` root and `allow_flat = false` matches exact reference cost.
+    let mut rng = StdRng::seed_from_u64(0xB41A_2CE0);
+    for &n in &[16usize, 64, 256] {
+        let mut counts = [0u64; crate::MAX_SYMBOLS];
+        for slot in counts.iter_mut().take(n) {
+            *slot = rng.random_range(3_000..=5_900);
+        }
+        let active: Vec<(u8, u64)> = (0..n).map(|s| (s as u8, counts[s])).collect();
+        let k = n.trailing_zeros() as u8;
+        for allow_flat in [true, false] {
+            let tree = PivcoTree::from_histogram_with_max_depth(
+                &counts,
+                PivcoTreeMode::OrderPreserving,
+                allow_flat,
+                9,
+            )?;
+            assert!(tree.is_order_preserving());
+            verify_kraft_and_depth(&tree, &counts, crate::MAX_SYMBOLS, 9)?;
+            assert_eq!(
+                weighted_path_len(&tree, &counts),
+                reference_limited_alphabetic_cost(&active, 9)
+            );
+            if allow_flat {
+                assert_eq!(tree.flat_node_count(), 1);
+                assert_eq!(tree.flat_leaf_count(), n);
+                assert!(tree.code_lens()[..n].iter().all(|&len| len == k));
+            }
+        }
+    }
+
+    // 2. Non-power-of-two identical weights (`n = 3, 5, 6, 7, 13, 37, 99`) must match exact DP cost.
+    for &n in &[3usize, 5, 6, 7, 13, 37, 99] {
+        let mut counts = [0u64; crate::MAX_SYMBOLS];
+        counts[..n].fill(42);
+        let active: Vec<(u8, u64)> = (0..n).map(|s| (s as u8, 42)).collect();
+        let tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::OrderPreserving, true);
+        assert!(tree.is_order_preserving());
+        verify_kraft_and_depth(&tree, &counts, crate::MAX_SYMBOLS, crate::MAX_CODE_LEN)?;
+        assert_eq!(
+            weighted_path_len(&tree, &counts),
+            reference_limited_alphabetic_cost(&active, crate::MAX_CODE_LEN),
+            "uniform n={n}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_order_preserving_large_alphabet_skips_unconstrained_stage() -> Result<()> {
+    // `n > 2^(max_depth - 2)` goes straight to the height-limited DP; it must still be optimal,
+    // including mildly skewed inputs whose unconstrained optimum fits within `max_depth`.
+    let mut rng = StdRng::seed_from_u64(0x0B5E_57A6);
+    for &(n, max_depth, lo, hi) in &[
+        (40usize, 7u8, 1u64, 100_000u64),
+        (200, 9, 1, 80_000),
+        (256, 9, 1_000, 3_500),
+        (129, 9, 500, 1_200),
+    ] {
+        let mut counts = [0u64; crate::MAX_SYMBOLS];
+        for slot in counts.iter_mut().take(n) {
+            *slot = rng.random_range(lo..=hi);
+        }
+        let active: Vec<(u8, u64)> = (0..n).map(|s| (s as u8, counts[s])).collect();
+        let tree = PivcoTree::from_histogram_with_max_depth(
+            &counts,
+            PivcoTreeMode::OrderPreserving,
+            false,
+            max_depth,
+        )?;
+        assert!(tree.is_order_preserving());
+        verify_kraft_and_depth(&tree, &counts, crate::MAX_SYMBOLS, max_depth)?;
+        assert_eq!(
+            weighted_path_len(&tree, &counts),
+            reference_limited_alphabetic_cost(&active, max_depth),
+            "n={n} max_depth={max_depth}"
+        );
+    }
+    Ok(())
+}
