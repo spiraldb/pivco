@@ -301,12 +301,20 @@ impl ByteEncoder {
             self.ranks_root.resize(stride, 0);
         }
         let levels = internal_levels.min(MAX_STACK_DEPTH);
-        if self.part_arena.len() < levels {
-            self.part_arena.resize_with(levels, Vec::new);
-        }
-        let needed_bm = block_len.div_ceil(8);
-        if self.bm_scratch.len() < needed_bm {
-            self.bm_scratch.resize(needed_bm, 0);
+        if levels > 0 {
+            if self.part_arena.len() < levels {
+                self.part_arena.resize_with(levels, Vec::new);
+            }
+            let needed_bm = block_len.div_ceil(8);
+            if self.bm_scratch.len() < needed_bm {
+                self.bm_scratch.resize(needed_bm, 0);
+            }
+            if self.hdr_buf.capacity() < 256 {
+                self.hdr_buf.reserve(256 - self.hdr_buf.len());
+            }
+            if self.body_buf.capacity() < block_len {
+                self.body_buf.reserve(block_len - self.body_buf.len());
+            }
         }
     }
 

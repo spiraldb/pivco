@@ -168,27 +168,63 @@ fn encode_internal_node(
             left_child,
             right_child,
         } => {
-            let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
-                && matches!(right_child, ChildSpec::Leaf(_));
+            let need_left = matches!(left_child, ChildSpec::Node(_));
+            let need_right = matches!(right_child, ChildSpec::Node(_));
+            let both_leaves = !need_left && !need_right;
             let nbytes = n.div_ceil(8);
+            if both_leaves {
+                let k_right = partition_ranks_for_children(
+                    ranks,
+                    *pivot_rank,
+                    &mut bm_scratch[..nbytes],
+                    &mut [],
+                    &mut [],
+                    false,
+                    false,
+                );
+                if n & 7 != 0 {
+                    bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
+                }
+                return write_split_node_bitmap(
+                    &bm_scratch[..nbytes],
+                    n,
+                    k_right,
+                    usize::from(*tree_depth),
+                    true,
+                    pha_enabled,
+                    rans_words,
+                    hdr_out,
+                    body_out,
+                );
+            }
             // One buffer per tree level, grown to the largest node met at that level: deep levels
-            // hold few ranks, so this zeroes far less than sizing every level for a full block.
+            // hold few ranks, and one-sided internal nodes only need a single `stride` slice.
             let (level, rest2) = arena
                 .split_first_mut()
                 .ok_or_else(|| pivco_err!("Pivco tree is deeper than its partition arena"))?;
             let stride = n + PARTITION_SLACK;
-            if level.len() < 2 * stride {
-                level.resize(2 * stride, 0);
+            let need_len = if need_left && need_right {
+                2 * stride
+            } else {
+                stride
+            };
+            if level.len() < need_len {
+                level.resize(need_len, 0);
             }
-            let (left_buf, right_buf) = level.split_at_mut(stride);
+            let (left_buf, right_buf) = match (need_left, need_right) {
+                (true, true) => level.split_at_mut(stride),
+                (true, false) => (&mut level[..stride], &mut [][..]),
+                (false, true) => (&mut [][..], &mut level[..stride]),
+                (false, false) => unreachable!("both_leaves returned above"),
+            };
             let k_right = partition_ranks_for_children(
                 ranks,
                 *pivot_rank,
                 &mut bm_scratch[..nbytes],
                 left_buf,
                 right_buf,
-                matches!(left_child, ChildSpec::Node(_)),
-                matches!(right_child, ChildSpec::Node(_)),
+                need_left,
+                need_right,
             );
             if n & 7 != 0 {
                 bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
@@ -199,7 +235,7 @@ fn encode_internal_node(
                 n,
                 k_right,
                 usize::from(*tree_depth),
-                both_leaves,
+                false,
                 pha_enabled,
                 rans_words,
                 hdr_out,
