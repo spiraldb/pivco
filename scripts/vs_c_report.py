@@ -4,8 +4,9 @@
 # SPDX-FileCopyrightText: Copyright the Vortex contributors
 
 """Render the TSV from `pivco-bench/examples/vs_c.rs` as the Markdown comment that the
-`bench/vs-c` label posts: pivco ÷ C for compression ratio, encode time and decode time, with a
-geometric mean per mode and overall, and optionally the same quotients measured on the base branch.
+`bench/vs-c` label posts: pivco ÷ C for compression ratio, encode time and decode time. The
+comment opens with the geometric means per mode and the cases furthest behind C, and keeps every
+case in a collapsed table. With `--base`, it adds the same quotients measured on the base branch.
 
     python3 scripts/vs_c_report.py head.tsv [--base base.tsv] [--title TEXT] [--footer TEXT]
 """
@@ -55,48 +56,78 @@ def main():
     head = load(args.head)
     base = load(args.base) if args.base else None
 
-    cols = ["input", "mode", "ratio", "encode", "decode", "decode GB/s"]
+    metrics = ("ratio", "encode", "decode")
+    modes = [m for m in ("ph", "pha") if any(k[1] == m for k in head)]
+    groups = [(m, [k for k in head if k[1] == m]) for m in modes] + [
+        ("all", list(head))
+    ]
+
+    def means(table, keys, ms):
+        keys = [k for k in keys if k in table]
+        return {m: geomean(table[k][m] for k in keys) if keys else None for m in ms}
+
+    # Summary: one row per mode, geometric means only.
+    cols = ["mode", "ratio", "encode", "decode"]
     if base is not None:
-        cols += ["base encode", "base decode"]
+        cols += ["encode on base", "decode on base"]
     lines = [
         MARKER,
         f"## {args.title}",
         "",
-        "Each column is pivco ÷ C on the same input. **ratio** above 1 means pivco compresses "
-        "better; **encode** and **decode** below 1 mean pivco is faster. "
-        + ("**base** columns are the same quotients for the base branch, from the same machine. " if base else "")
-        + "Geometric means are at the bottom.",
+        "pivco ÷ C, geometric mean over "
+        + f"{len({k[0] for k in head})} inputs. **ratio** above 1: pivco compresses better. "
+        "**encode**, **decode** below 1: pivco is faster."
+        + (
+            " The base columns are the base branch, measured in the same job."
+            if base
+            else ""
+        ),
         "",
         "| " + " | ".join(cols) + " |",
-        "|" + "|".join(["---", "---"] + ["---:"] * (len(cols) - 2)) + "|",
+        "|---|" + "|".join(["---:"] * (len(cols) - 1)) + "|",
     ]
-
-    def row(name, mode, h, b):
-        gbs = h["bytes"] / h["ours_decode_ns"]  # bytes per nanosecond is GB/s
-        cells = [name, mode, fmt(h["ratio"]), fmt(h["encode"]), fmt(h["decode"]), fmt(gbs)]
+    for label, keys in groups:
+        h = means(head, keys, metrics)
+        cells = [f"**{label}**" if label == "all" else label] + [
+            fmt(h[m]) for m in metrics
+        ]
         if base is not None:
-            cells += [fmt(b["encode"]) if b else "–", fmt(b["decode"]) if b else "–"]
-        return "| " + " | ".join(cells) + " |"
+            b = means(base, keys, ("encode", "decode"))
+            cells += [fmt(b["encode"]), fmt(b["decode"])]
+        lines.append("| " + " | ".join(cells) + " |")
 
+    # The cases furthest behind C, which are where the work is.
+    def worst(m, n=3):
+        ks = sorted(head, key=lambda k: head[k][m], reverse=True)[:n]
+        return ", ".join(
+            f"`{k[0]}` {k[1]} {fmt(head[k][m])}" for k in ks if head[k][m] > 1
+        )
+
+    lines.append("")
+    for m in ("encode", "decode"):
+        w = worst(m)
+        if w:
+            lines.append(f"Slowest {m} against C: {w}.  ")
+
+    # Every input and mode, collapsed.
+    cols = ["input", "mode", "ratio", "encode", "decode", "decode GB/s"]
+    if base is not None:
+        cols += ["encode on base", "decode on base"]
+    lines += [
+        "",
+        f"<details><summary>All {len(head)} cases</summary>",
+        "",
+        "| " + " | ".join(cols) + " |",
+        "|---|---|" + "|".join(["---:"] * (len(cols) - 2)) + "|",
+    ]
     for (name, mode), h in sorted(head.items()):
-        lines.append(row(f"`{name}`", mode, h, base.get((name, mode)) if base else None))
-
-    def summary(label, keys):
-        h = {m: geomean(head[k][m] for k in keys) for m in ("ratio", "encode", "decode")}
-        b = None
+        gbs = h["bytes"] / h["ours_decode_ns"]  # bytes per nanosecond is GB/s
+        cells = [f"`{name}`", mode] + [fmt(h[m]) for m in metrics] + [fmt(gbs)]
         if base is not None:
-            common = [k for k in keys if k in base]
-            b = {m: geomean(base[k][m] for k in common) for m in ("encode", "decode")} if common else None
-        cells = [f"**{label}**", "", f"**{fmt(h['ratio'])}**", f"**{fmt(h['encode'])}**", f"**{fmt(h['decode'])}**", ""]
-        if base is not None:
+            b = base.get((name, mode))
             cells += [fmt(b["encode"]) if b else "–", fmt(b["decode"]) if b else "–"]
-        return "| " + " | ".join(cells) + " |"
-
-    for mode in ("ph", "pha"):
-        keys = [k for k in head if k[1] == mode]
-        if keys:
-            lines.append(summary(f"geomean {mode}", keys))
-    lines.append(summary("geomean", list(head)))
+        lines.append("| " + " | ".join(cells) + " |")
+    lines += ["", "</details>"]
 
     if args.footer:
         lines += ["", args.footer]
