@@ -1,0 +1,128 @@
+name: Benchmark against C
+
+# Compares pivco with the C pivco-huffman on every real-data input, outside CodSpeed, and posts the
+# quotients (pivco ÷ C) as one sticky pull request comment. CodSpeed tracks pivco's own speed over
+# time; this answers "how far are we from C", which CodSpeed cannot show, since it reports only
+# each benchmark's change against its base.
+#
+# Runs when a pull request is labelled `bench/vs-c`, and on every push to a pull request that
+# carries the label. `workflow_dispatch` runs it for any branch, with the table in the job summary
+# only.
+#
+# One c7i.2xlarge (Sapphire Rapids, 8 vCPUs), never spot, so runs compare on the same CPU. The
+# base branch is measured on the same host in the same job, so its column is free of host noise
+# between runs. The spec is spelled out in the job label rather than named in
+# `.github/runs-on.yml`, which RunsOn reads only from the default branch.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+  workflow_dispatch: { }
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  vs-c:
+    name: "pivco vs C (all inputs)"
+    # Adding any other label must not run it, and pull requests from forks cannot use RunsOn or
+    # write the comment.
+    if: >-
+      github.repository == 'spiraldb/pivco'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event.pull_request.head.repo.full_name == github.repository
+              && contains(github.event.pull_request.labels.*.name, 'bench/vs-c')
+              && (github.event.action != 'labeled' || github.event.label.name == 'bench/vs-c')))
+    runs-on: >-
+      runs-on=${{ github.run_id }}/family=c7i.2xlarge/image=ubuntu24-full-x64/spot=false/tag=bench-vs-c
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      # Every AVX-512 extension Sapphire Rapids implements, as on the CodSpeed avx512 leg. The C
+      # side picks its kernels at run time whatever these say.
+      RUSTFLAGS: >-
+        -C target-feature=+avx512f,+avx512bw,+avx512cd,+avx512dq,+avx512vl,+avx512ifma,+avx512vbmi,+avx512vbmi2,+avx512vnni,+avx512bitalg,+avx512vpopcntdq,+avx512bf16,+avx512fp16
+      PIVCO_BENCH_DATA: ${{ github.workspace }}/.bench-data
+      PIVCO_BENCH_REQUIRE_C: "1"
+      PIVCO_BENCH_INPUTS: all
+      # Whole files (up to the 8 MiB the fetch script stores), since no 1 ms budget applies here.
+      PIVCO_BENCH_MAX_BYTES: "0"
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/system-info
+      - name: Cache benchmark data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bench-data
+          key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
+      - name: Fetch benchmark data
+        run: scripts/fetch-bench-data.sh
+      - name: Build
+        run: cargo build --locked --release -p pivco-bench --example vs_c
+      # The base branch runs this branch's `vs_c.rs`, so both columns use the same method, and so
+      # the comparison works before `vs_c.rs` reaches the base. If the base no longer builds with
+      # it, the base columns are left out.
+      - name: Build base
+        id: base
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          cp pivco-bench/examples/vs_c.rs "$RUNNER_TEMP/base/pivco-bench/examples/vs_c.rs"
+          cd "$RUNNER_TEMP/base"
+          cargo build --locked --release -p pivco-bench --example vs_c --target-dir "$GITHUB_WORKSPACE/target/base"
+      # Pinning clocks and reserving CPUs must come after the builds, which would otherwise run on
+      # the housekeeping CPUs alone. The benchmark is single-threaded, so it takes one CPU.
+      - name: Setup benchmark environment
+        run: sudo bash scripts/setup-benchmark.sh
+      - name: Run
+        env:
+          BENCH_MAX_CPUS: "1"
+        run: bash scripts/bench-taskset.sh target/release/examples/vs_c | tee head.tsv
+      - name: Run base
+        if: steps.base.outcome == 'success'
+        continue-on-error: true
+        env:
+          BENCH_MAX_CPUS: "1"
+        run: bash scripts/bench-taskset.sh target/base/release/examples/vs_c | tee base.tsv
+      - name: Report
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          base_args=()
+          if [[ -s base.tsv ]]; then
+            base_args=(--base base.tsv)
+            base_note=" against base \`${BASE_SHA:0:7}\`"
+          fi
+          python3 scripts/vs_c_report.py head.tsv "${base_args[@]}" \
+            --title "pivco vs C on all inputs" \
+            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on c7i.2xlarge, whole inputs, median of 21 alternating samples. [Run]($RUN_URL)" \
+            > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Post comment
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- pivco-bench-vs-c -->"))) | .id' | head -n1)
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@report.md > /dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@report.md > /dev/null
+          fi

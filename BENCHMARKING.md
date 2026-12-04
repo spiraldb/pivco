@@ -8,8 +8,9 @@ SPDX-FileCopyrightText: Copyright the Vortex contributors
 `pivco` uses Divan microbenchmarks for its encode, decode, point access and predicate entry
 points. They live in `benches/` (`bytes.rs` for the byte container) and use seeded synthetic
 inputs. The `pivco-bench/` crate measures the same byte entry points on real data, side by side
-with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). CI runs all of them
-on CodSpeed.
+with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). CI runs the `pivco`
+benchmarks on CodSpeed, and compares with C only on request (see [Comparing with C in a pull
+request](#comparing-with-c-in-a-pull-request)).
 
 ## Microbenchmarks
 
@@ -38,12 +39,16 @@ cargo run --release -p pivco-bench --example ratios   # compression ratios, as a
 The fetch script needs Python 3 and Git, and uses `uv` when it is installed. It pins every download
 by SHA-256, and builds nothing itself: `pivco-bench/build.rs` builds the C library with CMake when
 its source is present. Without it, only the `pivco` benchmarks are built and a warning says so. Set
-`PIVCO_BENCH_REQUIRE_C=1` to make that an error, as CI does.
+`PIVCO_BENCH_REQUIRE_C=1` to make that an error, as the comparison workflow does.
 
 | Benchmark | What it runs |
 |---|---|
 | `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
 | `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
+
+The `c_*` benchmarks run under a plain `cargo bench` only. CodSpeed builds leave them out
+(`cfg(codspeed)`), because CodSpeed reports each benchmark's change against its base and cannot show
+how far `pivco` is from C.
 
 Each case is named `<input>/<mode>`, with `ph` or `pha`. All inputs are real data:
 
@@ -59,14 +64,15 @@ it. Each input covers a distribution shape the others do not; `scripts/fetch_ben
 why each one is there and which near-duplicates were left out. Add an input only when it brings a
 new shape.
 
-Every run, CodSpeed included, uses only the five inputs in `DEFAULT_BYTE_INPUTS`
+Every Divan run, CodSpeed included, uses only the five inputs in `DEFAULT_BYTE_INPUTS`
 (`pivco-bench/src/lib.rs`), chosen to span the set's compression ratios from 1.2x to 62x: 20
 benchmarks per mode. Set `PIVCO_BENCH_INPUTS=all` to run every fetched input:
 
 ```bash
 PIVCO_BENCH_INPUTS=all cargo bench -p pivco-bench
-``` Add an input to that
-list only when a shape it covers regresses without CodSpeed noticing.
+```
+
+Add an input to that list only when a shape it covers regresses without CodSpeed noticing.
 
 Inputs are cut to 512 KiB so that one iteration of the slowest case stays under 1 ms. Set
 `PIVCO_BENCH_MAX_BYTES` to change the cut, or to `0` for everything the fetch script stores (8 MiB
@@ -75,6 +81,27 @@ per byte input), when you compare locally. Use `PIVCO_BENCH_DATA` to keep the da
 The C library is built as it ships, with an SSE4.1 floor and its AVX2, AVX-512 or NEON kernels
 chosen at run time, whatever `RUSTFLAGS` says. Force a C tier with `PIVCO_PRIMS`, for example
 `PIVCO_PRIMS=x86_avx2_intel`.
+
+## Comparing with C in a pull request
+
+Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
+`pivco` and C on every input, whole, on one c7i.2xlarge, and posts one comment, updated on each
+later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
+better), encode time and decode time (below 1 is faster), with geometric means. The base branch is
+measured on the same host in the same job, in its own columns. Remove the label to stop the runs.
+
+The same table locally:
+
+```bash
+PIVCO_BENCH_INPUTS=all PIVCO_BENCH_MAX_BYTES=0 \
+  cargo run --release -p pivco-bench --example vs_c > vs_c.tsv
+python3 scripts/vs_c_report.py vs_c.tsv
+```
+
+`examples/vs_c.rs` alternates batches of `pivco` and C calls on the same input and keeps the
+median of 21 samples (`PIVCO_VS_C_SAMPLES`), so drift on the host hits both sides alike.
+
+## Writing benchmarks
 
 ### Separate setup from measured work
 

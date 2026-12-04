@@ -8,6 +8,9 @@
 //! `pivcohuf_compress_ex` / `pivcohuf_decompress` in both `PH` and `PHA` modes. Integer decode
 //! joins when `pivco` has it. Inputs come from `scripts/fetch-bench-data.sh`; see
 //! `BENCHMARKING.md`.
+//!
+//! The C twins run under a plain `cargo bench` only. CodSpeed tracks `pivco` alone, and the
+//! `bench/vs-c` pull request label compares the two with `examples/vs_c.rs` instead.
 
 #![allow(clippy::unwrap_used)]
 
@@ -102,7 +105,7 @@ fn bytes_decode(bencher: Bencher, case: Case<u8>) {
         });
 }
 
-#[cfg(pivco_c)]
+#[cfg(all(pivco_c, not(codspeed)))]
 #[divan::bench(args = byte_cases(), name = concat!("c_bytes_encode", env!("PIVCO_BENCH_SUFFIX")))]
 fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
     use pivco_bench::c;
@@ -114,7 +117,7 @@ fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
         .bench_local(|| divan::black_box(c::compress(divan::black_box(input), pha, &mut out)));
 }
 
-#[cfg(pivco_c)]
+#[cfg(all(pivco_c, not(codspeed)))]
 #[divan::bench(args = byte_cases(), name = concat!("c_bytes_decode", env!("PIVCO_BENCH_SUFFIX")))]
 fn c_bytes_decode(bencher: Bencher, case: Case<u8>) {
     use pivco_bench::c;
