@@ -16,16 +16,17 @@ mod spine;
 
 use alloc::vec;
 use alloc::vec::Vec;
-use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
-pub(crate) use decode::RootBmCache;
 pub(crate) use decode::decode_symbol_at_block;
 pub(crate) use decode::decode_symbol_at_inner;
 pub(crate) use decode::prefix_weight_sum;
-pub(crate) use encode::MAX_STACK_DEPTH;
+pub(crate) use decode::skip_subtree;
 pub(crate) use encode::encode_block_ranks;
+pub(crate) use encode::encode_two_leaf_block_trusted;
+pub(crate) use plan::PlanOp;
+pub(crate) use plan::decode_block_with_slices;
 pub use spine::RankPredicate;
 pub(crate) use spine::root_only_decision;
 
@@ -44,7 +45,7 @@ const _: () = assert!(crate::bytes::MAX_BYTE_BLOCK_SIZE <= u16::MAX as usize);
 /// Maximum supported `log2(block_values)` (`2^13 = 8,192`).
 pub const MAX_BLOCK_SHIFT: u8 = 13;
 
-/// Maximum number of elements per block in the integer codec (`8,192`).
+/// Maximum number of elements per block (`8,192`).
 pub const MAX_BLOCK_VALUES: usize = 1 << MAX_BLOCK_SHIFT;
 
 /// Maximum bytes in one block's bitmap (`32,768 / 8 = 4,096`).
@@ -116,7 +117,6 @@ fn estimate_subtree_bits_scaled(
             let k_right_sample = n_sample - k_left_sample;
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
-            let depth = usize::from(*tree_depth);
             let root_hdr_bits = if node_idx == 0 { 16usize } else { 0usize };
 
             let num_blocks = if total_rows > block_len {
@@ -124,22 +124,21 @@ fn estimate_subtree_bits_scaled(
             } else {
                 1.0
             };
-            let max_in_block = total_rows.min(block_len);
             let n_block =
-                FloatCore::round(n_est / num_blocks).clamp(1.0, max_in_block as f64) as usize;
+                FloatCore::round(n_est / num_blocks).clamp(1.0, block_len as f64) as usize;
             let k_right_block = if k_right_sample == 0 {
                 0
             } else if k_right_sample == n_sample {
                 n_block
             } else {
-                FloatCore::round(((k_right_sample as f64) / (n_sample as f64)) * (n_block as f64))
+                FloatCore::round(((k_right_sample as f64) * (n_block as f64)) / (n_sample as f64))
                     .clamp(1.0, n_block.saturating_sub(1).max(1) as f64) as usize
             };
             let bm_bits = ((root_hdr_bits
                 + estimate_node_bitmap_bits(
                     n_block,
                     k_right_block,
-                    depth,
+                    usize::from(*tree_depth),
                     both_leaves,
                     pha_enabled,
                 )) as f64)
@@ -220,111 +219,112 @@ pub(super) fn verify_zero_tail_pad(wire: &[u8], used: usize) -> Result<()> {
     Ok(())
 }
 
-/// Reads one little-endian `u16` from `hdr[*hcur..]` and advances `*hcur`.
+/// Bytes that hold every non-raw bitmap of one block: the nodes at each internal depth split the
+/// block's values, so their bitmaps fit in `bm_stride` plus one rounding byte per node.
 #[inline]
-pub(super) fn read_hdr_u16(hdr: &[u8], hcur: &mut usize) -> Result<u16> {
-    let end = hcur
-        .checked_add(2)
-        .filter(|&e| e <= hdr.len())
-        .ok_or_else(|| pivco_err!("Truncated PIVCO block node_headers u16"))?;
-    let val = u16::from_le_bytes([hdr[*hcur], hdr[*hcur + 1]]);
-    *hcur = end;
-    Ok(val)
+pub(crate) fn bitmap_arena_bytes(tree: &PivcoTree, bm_stride: usize) -> usize {
+    usize::from(tree.max_internal_depth) * bm_stride + tree.nodes.len()
 }
 
-/// Reusable L1 bitmap buffer bytes for materializing a single `Sparse*` or `Rans` node bitmap
-/// immediately before its SIMD merge (`0` when the tree has no internal nodes).
-fn bitmap_arena_bytes(tree: &PivcoTree, bm_stride: usize) -> usize {
-    if tree.max_internal_depth > 0 {
-        bm_stride
+/// Headroom bytes reserved per symbol workspace half so `base + block_len` can shift by 512 bytes
+/// whenever it would fall inside Apple Silicon's `[-64, +256)` 16 KiB page-boundary split band.
+pub(crate) const PAGE_SPLIT_HEADROOM: usize = 512;
+
+/// Returns `512` if `addr + block_len` lies within `[-64, +256)` of a 16 KiB page boundary, else `0`.
+#[inline]
+pub(crate) const fn page_split_shift(addr: usize, block_len: usize) -> usize {
+    let end_rem = addr.wrapping_add(block_len) & 16_383;
+    if end_rem.wrapping_add(64) & 16_383 < 320 {
+        PAGE_SPLIT_HEADROOM
     } else {
         0
     }
 }
 
-/// L1-resident reusable in-place ping-pong scratch buffers for multi-block `pivco` decoding and
-/// spine predicate pushdown.
+/// Byte capacity required in `sym_arena` for one (`need_second == false`) or both (`true`)
+/// page-shifted ping-pong halves of `block_len` symbols, plus `block_len` trailing guard bytes so
+/// every in-arena source pointer (`<= half_base + block_len`) has `>= block_len + MERGE_OVERREAD`
+/// initialized readable bytes and SIMD merge loops run without per-iteration pointer-limit checks.
+#[inline]
+pub(crate) const fn sym_arena_bytes(block_len: usize, need_second: bool) -> usize {
+    let one = block_len + MERGE_OVERREAD + PAGE_SPLIT_HEADROOM;
+    (if need_second { 2 * one } else { one }) + block_len
+}
+
+/// Grows a zero-initialized buffer to at least `needed` bytes in a single allocation.
+#[inline]
+pub(crate) fn grow_sym_arena(buf: &mut Vec<u8>, needed: usize) {
+    if buf.len() < needed {
+        if buf.is_empty() {
+            *buf = vec![0u8; needed];
+        } else {
+            buf.resize(needed, 0);
+        }
+    }
+}
+
+/// L1-resident reusable in-place ping-pong scratch buffers for multi-block `pivco` decoding
+/// and spine predicate pushdown.
 ///
 /// Larger children decode in-place into `out`'s tail while smaller children ping-pong through
 /// `scratch`, bounding both symbol buffers to `block_values + MERGE_OVERREAD` regardless of tree
-/// alphabet width (`~13.5 KiB` worst-case at `4,096` rows and `150` leaves).
+/// alphabet width. Buffers are shifted away from 16 KiB page boundaries, and `bm_stack` is
+/// allocated lazily only when non-raw bitmaps are decoded.
 pub struct DecodeWorkspace {
-    /// Decoded root symbol buffer (`block_values + MERGE_OVERREAD`).
-    pub(super) root_syms: Vec<u8>,
-    /// Ping-pong partner symbol scratch buffer (`block_values + MERGE_OVERREAD`).
-    pub(super) scratch: Vec<u8>,
-    /// Bitmap scratch: per-level slots for spine walks, a bump arena for block plans.
-    pub(super) bm_stack: Vec<MaybeUninit<u8>>,
+    /// Page-shifted ping-pong symbol workspace (`root_syms` + optional `scratch`).
+    pub(super) sym_arena: Vec<u8>,
+    /// Bitmap scratch: per-level slots for spine walks, a bump arena for non-raw block bitmaps.
+    pub(super) bm_stack: Vec<u8>,
     /// Byte stride of one bitmap level (`block_values.div_ceil(8)`).
     pub(super) bm_stride: usize,
-    /// Kernel calls of the block being decoded, reused across blocks.
+    /// Reusable block plan buffer (`MAX_TREE_NODES` slots), lazily allocated on first internal root.
     pub(super) plan_ops: Vec<plan::PlanOp>,
-    /// Pending nodes of the block being planned, reused across blocks.
-    pub(super) plan_stack: Vec<plan::Frame>,
 }
 
-/// Odd 64-byte-multiple base offsets (`pivco_huffman_common.h:139-150`) so `base + 16,384` sits
-/// mid-page on 16 KiB-page hosts (avoiding ~25-cycle page-split SIMD tail over-reads on Apple
-/// Silicon) and `root_syms`, `scratch`, and `caller_out` never 4K/16K-alias in L1D.
-pub(super) const ROOT_SYM_OFFSET: usize = 64 * 19;
-pub(super) const SCRATCH_SYM_OFFSET: usize = 64 * 39;
-
 impl DecodeWorkspace {
-    /// Creates an empty workspace that allocates nothing until a decode grows it.
+    /// Creates an empty [`DecodeWorkspace`] that performs zero heap allocations until needed.
+    #[inline]
     #[must_use]
     pub const fn empty() -> Self {
         Self {
-            root_syms: Vec::new(),
-            scratch: Vec::new(),
+            sym_arena: Vec::new(),
             bm_stack: Vec::new(),
             bm_stride: 0,
             plan_ops: Vec::new(),
-            plan_stack: Vec::new(),
         }
     }
 
     /// Allocates an L1-resident workspace sized tightly to `tree` and `block_values`.
     #[must_use]
     pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {
-        let sym_cap = block_values + MERGE_OVERREAD;
-        let bm_stride = block_values.div_ceil(8);
+        if block_values == 0 {
+            return Self::empty();
+        }
+        let mut sym_arena = Vec::new();
+        if tree.max_internal_depth > 0 {
+            let has_vec_vec = tree.nodes.iter().any(|n| {
+                matches!(
+                    n,
+                    PivcoNode::Internal {
+                        left_child: ChildSpec::Node(_),
+                        right_child: ChildSpec::Node(_),
+                        ..
+                    }
+                )
+            });
+            grow_sym_arena(&mut sym_arena, sym_arena_bytes(block_values, has_vec_vec));
+        }
         Self {
-            root_syms: vec![0u8; ROOT_SYM_OFFSET + sym_cap],
-            scratch: vec![0u8; SCRATCH_SYM_OFFSET + sym_cap],
-            bm_stack: vec![MaybeUninit::uninit(); bitmap_arena_bytes(tree, bm_stride)],
-            bm_stride,
-            // A node plans at most a merge and two leaf fills and defers at most two frames, so
-            // decoding a block under `tree` never grows these.
-            plan_ops: Vec::with_capacity(3 * tree.nodes.len() + 1),
-            plan_stack: Vec::with_capacity(2 * tree.nodes.len() + 1),
+            sym_arena,
+            bm_stack: Vec::new(),
+            bm_stride: block_values.div_ceil(8),
+            plan_ops: Vec::new(),
         }
     }
 
     /// Total heap bytes reserved across the ping-pong symbol and bitmap scratch buffers.
     #[must_use]
     pub fn allocated_bytes(&self) -> usize {
-        self.root_syms.len() + self.scratch.len() + self.bm_stack.len()
-    }
-
-    /// Grows the buffers a block of `block_len` values under `tree` needs: `root_syms` only when
-    /// the block decodes into it (`into_root`), and `scratch` only when the tree has an internal
-    /// node, as a flat or single-leaf root decodes straight into its output.
-    #[inline]
-    pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
-        let sym_cap = block_len + MERGE_OVERREAD;
-        if into_root && self.root_syms.len() < ROOT_SYM_OFFSET + sym_cap {
-            self.root_syms.resize(ROOT_SYM_OFFSET + sym_cap, 0);
-        }
-        if tree.max_internal_depth > 0 && self.scratch.len() < SCRATCH_SYM_OFFSET + sym_cap {
-            self.scratch.resize(SCRATCH_SYM_OFFSET + sym_cap, 0);
-        }
-        let needed_stride = block_len.div_ceil(8);
-        if self.bm_stride < needed_stride {
-            self.bm_stride = needed_stride;
-        }
-        let needed_bm = bitmap_arena_bytes(tree, self.bm_stride);
-        if self.bm_stack.len() < needed_bm {
-            self.bm_stack.resize(needed_bm, MaybeUninit::uninit());
-        }
+        self.sym_arena.capacity() + self.bm_stack.capacity()
     }
 }

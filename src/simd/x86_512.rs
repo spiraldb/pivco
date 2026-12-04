@@ -110,6 +110,7 @@ use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_ternarylogic_epi32;
 use core::arch::x86_64::_mm512_xor_si512;
+use core::arch::x86_64::_pdep_u64;
 use core::mem::MaybeUninit;
 
 /// Mask of the low `n` bits (`n <= 64`).
@@ -517,45 +518,23 @@ pub(super) unsafe fn popcount_bits_avx512(bm: &[u8], k: usize) -> usize {
 /// a register and storing whole vectors. Returns `k_right`.
 ///
 /// # Safety
-/// The CPU must support the AVX-512 set this module targets, `bm_out` must hold
-/// `ranks.len().div_ceil(8)` bytes, and `left_out` and `right_out` must each hold
-/// `ranks.len() + 64` bytes.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
-pub(super) unsafe fn partition_ranks_avx512(
-    ranks: &[u8],
-    pivot_rank: u8,
-    bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
-) -> usize {
-    // SAFETY: the caller's contract is this function's.
-    unsafe {
-        partition_ranks_sides_avx512::<true, true>(ranks, pivot_rank, bm_out, left_out, right_out)
-    }
-}
-
-/// [`partition_ranks_avx512`] that writes only the sides a child will read: a leaf child never
-/// reads its ranks, so its compress and store are skipped (`LEFT`/`RIGHT` false). The bitmap and
-/// return value are the same.
+/// Partitions `src[..len]` around `pivot_rank`, writing only the sides enabled by `LEFT`/`RIGHT`.
 ///
 /// # Safety
-/// As [`partition_ranks_avx512`], for each side that is written.
+/// The CPU must support the AVX-512 set this module targets, `bm_out` must hold
+/// `len.div_ceil(8)` bytes, and each enabled output (`LEFT`/`RIGHT`) must hold
+/// `len + 64` bytes (`l_dst` may alias `src` for in-place left compaction).
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
 pub(super) unsafe fn partition_ranks_sides_avx512<const LEFT: bool, const RIGHT: bool>(
-    ranks: &[u8],
+    src: *const u8,
+    len: usize,
     pivot_rank: u8,
     bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
+    l_dst: *mut u8,
+    r_dst: *mut u8,
 ) -> usize {
-    let len = ranks.len();
     debug_assert!(bm_out.len() >= len.div_ceil(8));
-    debug_assert!(!LEFT || left_out.len() >= len + 64);
-    debug_assert!(!RIGHT || right_out.len() >= len + 64);
     let vpivot = _mm512_set1_epi8(pivot_rank as i8);
-    let src = ranks.as_ptr();
-    let l_dst = left_out.as_mut_ptr();
-    let r_dst = right_out.as_mut_ptr();
     let bm = bm_out.as_mut_ptr();
     let mut lc = 0usize;
     let mut rc = 0usize;
@@ -1295,5 +1274,99 @@ pub(super) unsafe fn reverse_copy_u16_le_avx512(words_rev: &[u16], dst_bytes: *m
             *out.add(1) = le[1];
             out = out.add(2);
         }
+    }
+}
+
+/// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]`
+/// and returns `k_right` (number of matching bytes).
+///
+/// # Safety
+/// The CPU must support `AVX512F+BW`, `BMI2`, and `POPCNT`, and `bm_out.len() >= src.len().div_ceil(8)`.
+#[target_feature(enable = "avx512f,avx512bw,bmi2,popcnt")]
+pub(super) unsafe fn pack_eq_bytes_avx512(src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> usize {
+    let len = src.len();
+    debug_assert!(bm_out.len() >= len.div_ceil(8));
+    let vt = _mm512_set1_epi8(target_sym as i8);
+    let sp = src.as_ptr();
+    let bp = bm_out.as_mut_ptr();
+    let mut idx = 0usize;
+    let mut rc = 0usize;
+    while idx + 64 <= len {
+        // SAFETY: `idx + 64 <= len` bounds both the 64-byte load and the 8-byte bitmap store.
+        unsafe {
+            let v = _mm512_loadu_si512(sp.add(idx).cast());
+            let m = _mm512_cmpeq_epi8_mask(v, vt);
+            core::ptr::write_unaligned(bp.add(idx >> 3).cast::<u64>(), m.to_le());
+            rc += m.count_ones() as usize;
+        }
+        idx += 64;
+    }
+    if idx < len {
+        let rem = len - idx;
+        let live = _bzhi_u64(!0, rem as u32);
+        // SAFETY: Masked load reads only `rem` bytes; copy writes only `rem.div_ceil(8)` bytes.
+        unsafe {
+            let v = _mm512_maskz_loadu_epi8(live, sp.add(idx).cast());
+            let m = _mm512_cmpeq_epi8_mask(v, vt) & live;
+            let bytes = m.to_le_bytes();
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), bp.add(idx >> 3), rem.div_ceil(8));
+            rc += m.count_ones() as usize;
+        }
+    }
+    rc
+}
+
+/// 64B/step AVX-512 fused 2-level 3-leaf merge (`merge_cst_cstcst`).
+///
+/// # Safety
+/// `bm_p.len() * 8 >= k` and `out_ptr` is valid for `k` byte writes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,bmi2,popcnt")]
+pub(super) unsafe fn merge_cst_cstcst_avx512<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    k: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out_ptr: *mut u8,
+) -> usize {
+    let vcst = _mm512_set1_epi8(cst_sym as i8);
+    let vs1 = _mm512_set1_epi8(s1 as i8);
+    let vs2 = _mm512_set1_epi8(s2 as i8);
+    let bp = bm_p.as_ptr();
+    let bc = bm_c.as_ptr();
+    let c_len = bm_c.len();
+    let mut c_bit = 0usize;
+    let mut idx = 0usize;
+
+    while idx + 64 <= k && (c_bit >> 3) + 9 <= c_len {
+        // SAFETY: `idx + 64 <= k` bounds `bm_word` and the 64-byte store; `(c_bit >> 3) + 9 <= c_len`
+        // bounds both the 8-byte unaligned load and the 9th byte read.
+        unsafe {
+            let raw = bm_word(bp, idx);
+            let m_child = if INVERT { !raw } else { raw };
+            let nc = m_child.count_ones() as usize;
+            let byte_off = c_bit >> 3;
+            let shift = (c_bit & 7) as u32;
+            let lo = bc.add(byte_off).cast::<u64>().read_unaligned().to_le();
+            let bits_c = if shift == 0 {
+                lo
+            } else {
+                (lo >> shift) | (u64::from(*bc.add(byte_off + 8)) << (64 - shift))
+            };
+            let exp_c = _pdep_u64(bits_c, m_child);
+            let child_syms = _mm512_mask_blend_epi8(exp_c, vs1, vs2);
+            let out = _mm512_mask_blend_epi8(m_child, vcst, child_syms);
+            _mm512_storeu_si512(out_ptr.add(idx).cast(), out);
+            c_bit += nc;
+        }
+        idx += 64;
+    }
+
+    // SAFETY: Caller guarantees `bm_p` and `out_ptr` bounds; tail clamps `bm_c` reads.
+    unsafe {
+        super::merge_cst_cstcst_tail_scalar::<INVERT>(
+            bm_p, bm_c, idx, k, c_bit, cst_sym, s1, s2, out_ptr,
+        )
     }
 }

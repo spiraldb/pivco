@@ -17,6 +17,7 @@ use core::arch::x86_64::_mm_add_epi8;
 use core::arch::x86_64::_mm_add_epi64;
 use core::arch::x86_64::_mm_and_si128;
 use core::arch::x86_64::_mm_andnot_si128;
+use core::arch::x86_64::_mm_blendv_epi8;
 use core::arch::x86_64::_mm_cmpeq_epi8;
 use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_load_si128;
@@ -41,6 +42,7 @@ use core::arch::x86_64::_mm_srli_si128;
 use core::arch::x86_64::_mm_srlv_epi32;
 use core::arch::x86_64::_mm_storel_epi64;
 use core::arch::x86_64::_mm_storeu_si128;
+use core::arch::x86_64::_mm_unpacklo_epi64;
 use core::arch::x86_64::_mm_xor_si128;
 use core::arch::x86_64::_mm256_add_epi8;
 use core::arch::x86_64::_mm256_add_epi64;
@@ -90,9 +92,11 @@ use std::sync::LazyLock;
 
 use super::COMPRESS_LEFT_TAB;
 use super::COMPRESS_RIGHT_TAB;
+use super::MERGE_BITS_TAB;
 use super::POPCNT8;
 use super::X86_MERGE_SHUF0;
 use super::X86_MERGE_SHUF1;
+use super::merge_cst_cstcst_tail_scalar;
 use super::merge_cst_side_tail_raw;
 use super::merge_vec_vec_tail_raw;
 use super::unpack_flat_tail_scalar;
@@ -697,16 +701,15 @@ pub(super) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
 }
 
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
-    ranks: &[u8],
+pub(super) unsafe fn partition_ranks_avx2<const EMIT_LEFT: bool, const EMIT_RIGHT: bool>(
+    r_ptr: *const u8,
+    len: usize,
     pivot_rank: u8,
     bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
+    l_dst: *mut u8,
+    r_dst: *mut u8,
 ) -> usize {
-    let len = ranks.len();
     let vpivot = _mm_set1_epi8(pivot_rank as i8);
-    let r_ptr = ranks.as_ptr();
     let mut lc = 0usize;
     let mut rc = 0usize;
     let mut idx = 0usize;
@@ -721,51 +724,31 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
         bm_out[idx >> 3] = m0 as u8;
         bm_out[(idx >> 3) + 1] = m1 as u8;
 
-        let pop0 = usize::from(POPCNT8[m0]);
-        if KEEP_LEFT {
+        if EMIT_LEFT {
             let l_shuf0 = unsafe { _mm_loadl_epi64(COMPRESS_LEFT_TAB.0[m0].as_ptr().cast()) };
-            unsafe {
-                _mm_storel_epi64(
-                    left_out.as_mut_ptr().add(lc).cast(),
-                    _mm_shuffle_epi8(vec, l_shuf0),
-                );
-            }
-            lc += 8 - pop0;
+            unsafe { _mm_storel_epi64(l_dst.add(lc).cast(), _mm_shuffle_epi8(vec, l_shuf0)) };
         }
-        if KEEP_RIGHT {
+        if EMIT_RIGHT {
             let r_shuf0 = unsafe { _mm_loadl_epi64(COMPRESS_RIGHT_TAB.0[m0].as_ptr().cast()) };
-            unsafe {
-                _mm_storel_epi64(
-                    right_out.as_mut_ptr().add(rc).cast(),
-                    _mm_shuffle_epi8(vec, r_shuf0),
-                );
-            }
+            unsafe { _mm_storel_epi64(r_dst.add(rc).cast(), _mm_shuffle_epi8(vec, r_shuf0)) };
         }
+        let pop0 = usize::from(POPCNT8[m0]);
+        lc += 8 - pop0;
         rc += pop0;
 
-        let pop1 = usize::from(POPCNT8[m1]);
-        if KEEP_LEFT || KEEP_RIGHT {
+        if EMIT_LEFT || EMIT_RIGHT {
             let vhi = _mm_srli_si128::<8>(vec);
-            if KEEP_LEFT {
+            if EMIT_LEFT {
                 let l_shuf1 = unsafe { _mm_loadl_epi64(COMPRESS_LEFT_TAB.0[m1].as_ptr().cast()) };
-                unsafe {
-                    _mm_storel_epi64(
-                        left_out.as_mut_ptr().add(lc).cast(),
-                        _mm_shuffle_epi8(vhi, l_shuf1),
-                    );
-                }
-                lc += 8 - pop1;
+                unsafe { _mm_storel_epi64(l_dst.add(lc).cast(), _mm_shuffle_epi8(vhi, l_shuf1)) };
             }
-            if KEEP_RIGHT {
+            if EMIT_RIGHT {
                 let r_shuf1 = unsafe { _mm_loadl_epi64(COMPRESS_RIGHT_TAB.0[m1].as_ptr().cast()) };
-                unsafe {
-                    _mm_storel_epi64(
-                        right_out.as_mut_ptr().add(rc).cast(),
-                        _mm_shuffle_epi8(vhi, r_shuf1),
-                    );
-                }
+                unsafe { _mm_storel_epi64(r_dst.add(rc).cast(), _mm_shuffle_epi8(vhi, r_shuf1)) };
             }
         }
+        let pop1 = usize::from(POPCNT8[m1]);
+        lc += 8 - pop1;
         rc += pop1;
 
         idx += 16;
@@ -774,15 +757,17 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
     if idx < len {
         bm_out[idx >> 3..len.div_ceil(8)].fill(0);
         while idx < len {
-            let rank = ranks[idx];
+            let rank = unsafe { *r_ptr.add(idx) };
             if rank >= pivot_rank {
                 bm_out[idx >> 3] |= 1u8 << (idx & 7);
-                if KEEP_RIGHT {
-                    right_out[rc] = rank;
+                if EMIT_RIGHT {
+                    unsafe { *r_dst.add(rc) = rank };
                 }
                 rc += 1;
-            } else if KEEP_LEFT {
-                left_out[lc] = rank;
+            } else {
+                if EMIT_LEFT {
+                    unsafe { *l_dst.add(lc) = rank };
+                }
                 lc += 1;
             }
             idx += 1;
@@ -1217,5 +1202,115 @@ pub(super) unsafe fn reverse_copy_u16_le_avx2(words_rev: &[u16], dst_bytes: *mut
             *out.add(1) = le[1];
             out = out.add(2);
         }
+    }
+}
+
+/// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]`
+/// and returns `k_right` (number of matching bytes).
+///
+/// # Safety
+/// The CPU must support `AVX2` and `bm_out.len() >= src.len().div_ceil(8)`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn pack_eq_bytes_avx2(src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> usize {
+    let len = src.len();
+    let nbytes = len.div_ceil(8);
+    debug_assert!(bm_out.len() >= nbytes);
+    let vt = _mm256_set1_epi8(target_sym as i8);
+    let sp = src.as_ptr();
+    let bp = bm_out.as_mut_ptr();
+    let mut idx = 0usize;
+    let mut rc = 0usize;
+    while idx + 32 <= len {
+        // SAFETY: `idx + 32 <= len` bounds both the 32-byte load and the 4-byte bitmap store.
+        unsafe {
+            let v = _mm256_loadu_si256(sp.add(idx).cast());
+            let m = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, vt)) as u32;
+            core::ptr::write_unaligned(bp.add(idx >> 3).cast::<u32>(), m.to_le());
+            rc += m.count_ones() as usize;
+        }
+        idx += 32;
+    }
+    if idx < len {
+        bm_out[idx >> 3..nbytes].fill(0);
+        while idx < len {
+            if src[idx] == target_sym {
+                bm_out[idx >> 3] |= 1u8 << (idx & 7);
+                rc += 1;
+            }
+            idx += 1;
+        }
+    }
+    rc
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn expand_bits16_sse(m16: u16) -> __m128i {
+    // SAFETY: `MERGE_BITS_TAB` has 256 8-byte rows.
+    let lo = unsafe { _mm_loadl_epi64(MERGE_BITS_TAB.0[usize::from(m16 & 0xFF)].as_ptr().cast()) };
+    let hi = unsafe { _mm_loadl_epi64(MERGE_BITS_TAB.0[usize::from(m16 >> 8)].as_ptr().cast()) };
+    _mm_unpacklo_epi64(lo, hi)
+}
+
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn build_shuf16_sse(lo: usize, hi: usize) -> __m128i {
+    // SAFETY: `X86_MERGE_SHUF0` and `X86_MERGE_SHUF1` have 256 rows.
+    let shuf0 = unsafe { _mm_load_si128(X86_MERGE_SHUF0.0[lo].as_ptr().cast()) };
+    let shuf1 =
+        _mm_slli_si128::<8>(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[hi].as_ptr().cast()) });
+    _mm_add_epi8(shuf0, shuf1)
+}
+
+/// 16B/step AVX2 fused 2-level 3-leaf merge (`merge_cst_cstcst`).
+///
+/// # Safety
+/// `bm_p.len() * 8 >= k` and `out_ptr` is valid for `k` byte writes.
+#[target_feature(enable = "avx2,popcnt")]
+pub(super) unsafe fn merge_cst_cstcst_avx2<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    k: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out_ptr: *mut u8,
+) -> usize {
+    let ones = _mm_set1_epi8(-1);
+    let vcst = _mm_set1_epi8(cst_sym as i8);
+    let vs1 = _mm_set1_epi8(s1 as i8);
+    let vs2 = _mm_set1_epi8(s2 as i8);
+    let bp = bm_p.as_ptr();
+    let bc = bm_c.as_ptr();
+    let c_len = bm_c.len();
+    let mut c_bit = 0usize;
+    let mut idx = 0usize;
+
+    while idx + 16 <= k && (c_bit >> 3) + 3 <= c_len {
+        // SAFETY: `idx + 16 <= k` bounds 2-byte `bm_p` read and 16-byte store; `(c_bit >> 3) + 3 <= c_len`
+        // bounds the 3-byte `bm_c` read.
+        unsafe {
+            let raw = bp.add(idx >> 3).cast::<u16>().read_unaligned().to_le();
+            let m_child = if INVERT { !raw } else { raw };
+            let nc = _popcnt64(i64::from(m_child)) as usize;
+            let byte_off = c_bit >> 3;
+            let w = u32::from(*bc.add(byte_off))
+                | (u32::from(*bc.add(byte_off + 1)) << 8)
+                | (u32::from(*bc.add(byte_off + 2)) << 16);
+            let bits_c = (w >> (c_bit & 7)) as u16;
+            let c_mask = expand_bits16_sse(bits_c);
+            let c_syms = _mm_blendv_epi8(vs1, vs2, c_mask);
+            let shuf = build_shuf16_sse(usize::from(m_child & 0xFF), usize::from(m_child >> 8));
+            let rv = _mm_shuffle_epi8(c_syms, shuf);
+            let rc = _mm_shuffle_epi8(vcst, _mm_xor_si128(shuf, ones));
+            _mm_storeu_si128(out_ptr.add(idx).cast(), _mm_or_si128(rv, rc));
+            c_bit += nc;
+        }
+        idx += 16;
+    }
+
+    // SAFETY: Caller guarantees `bm_p` and `out_ptr` bounds; tail clamps `bm_c` reads.
+    unsafe {
+        merge_cst_cstcst_tail_scalar::<INVERT>(bm_p, bm_c, idx, k, c_bit, cst_sym, s1, s2, out_ptr)
     }
 }
