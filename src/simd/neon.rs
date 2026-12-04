@@ -5,34 +5,46 @@
 
 //! `aarch64` NEON SIMD decode and encode kernels for `pivco`.
 
+use core::arch::aarch64::float32x4_t;
 use core::arch::aarch64::uint8x8_t;
 use core::arch::aarch64::uint8x16_t;
 use core::arch::aarch64::uint8x16x2_t;
 use core::arch::aarch64::uint8x16x4_t;
+use core::arch::aarch64::uint16x4_t;
 use core::arch::aarch64::vabdq_s8;
 use core::arch::aarch64::vaddlvq_u16;
+use core::arch::aarch64::vaddq_f32;
 use core::arch::aarch64::vaddq_u8;
 use core::arch::aarch64::vaddq_u16;
 use core::arch::aarch64::vaddw_u8;
 use core::arch::aarch64::vand_u8;
 use core::arch::aarch64::vandq_u8;
 use core::arch::aarch64::vandq_u16;
+use core::arch::aarch64::vbsl_u16;
+use core::arch::aarch64::vbslq_f32;
 use core::arch::aarch64::vceqq_u8;
 use core::arch::aarch64::vcgeq_u8;
+use core::arch::aarch64::vcltq_f32;
 use core::arch::aarch64::vcnt_u8;
 use core::arch::aarch64::vcntq_u8;
 use core::arch::aarch64::vcombine_u8;
 use core::arch::aarch64::vdup_n_u8;
+use core::arch::aarch64::vdup_n_u16;
+use core::arch::aarch64::vdupq_n_f32;
 use core::arch::aarch64::vdupq_n_u8;
 use core::arch::aarch64::vdupq_n_u16;
 use core::arch::aarch64::vdupq_n_u32;
 use core::arch::aarch64::vdupq_n_u64;
+use core::arch::aarch64::vext_u16;
+use core::arch::aarch64::vextq_f32;
+use core::arch::aarch64::vfmaq_f32;
 use core::arch::aarch64::vget_high_u8;
 use core::arch::aarch64::vget_lane_u64;
 use core::arch::aarch64::vget_low_s8;
 use core::arch::aarch64::vget_low_u8;
 use core::arch::aarch64::vgetq_lane_u32;
 use core::arch::aarch64::vld1_u8;
+use core::arch::aarch64::vld1q_f32;
 use core::arch::aarch64::vld1q_s8;
 use core::arch::aarch64::vld1q_s16;
 use core::arch::aarch64::vld1q_s32;
@@ -40,7 +52,9 @@ use core::arch::aarch64::vld1q_u8;
 use core::arch::aarch64::vmaxvq_u8;
 use core::arch::aarch64::vminvq_u8;
 use core::arch::aarch64::vmovn_u16;
+use core::arch::aarch64::vmovn_u32;
 use core::arch::aarch64::vmvn_u8;
+use core::arch::aarch64::vorr_u16;
 use core::arch::aarch64::vorrq_u8;
 use core::arch::aarch64::vpaddlq_u8;
 use core::arch::aarch64::vpaddq_u8;
@@ -70,6 +84,8 @@ use core::arch::aarch64::vshlq_u32;
 use core::arch::aarch64::vshrq_n_u8;
 use core::arch::aarch64::vshrq_n_u64;
 use core::arch::aarch64::vst1_u8;
+use core::arch::aarch64::vst1_u16;
+use core::arch::aarch64::vst1q_f32;
 use core::arch::aarch64::vst1q_u8;
 use core::arch::aarch64::vst2q_u8;
 use core::arch::aarch64::vst4q_u8;
@@ -1683,5 +1699,272 @@ pub(super) unsafe fn accumulate_histogram_neon(bytes: &[u8], counts: &mut [u64; 
                 + u64::from(s7[i]);
             counts[i] = counts[i].saturating_add(sum);
         }
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn dp_take4(r: &mut float32x4_t, pk: &mut uint16x4_t, cand: float32x4_t, kq: uint16x4_t) {
+    let m = vcltq_f32(cand, *r);
+    *r = vbslq_f32(m, cand, *r);
+    *pk = vbsl_u16(vmovn_u32(m), kq, *pk);
+}
+
+/// Register-resident NEON 0/1 row knapsack sweep for `solve_slot_dp` when `jcap < 36`
+/// (`5 × float32x4_t` for `jcap < 20`, `9 × float32x4_t` for `20 <= jcap < 36`).
+///
+/// # Safety
+/// The CPU must support NEON, `jcap < 36`, `row.len() > jcap`, `prow.len() > jcap`, and for each
+/// `b <= bmax` in `border`, `dpt_parity` must contain `(b + 1) * dpt_stride` floats with
+/// `dpt_stride >= 36`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn dp_sweep_row_neon(
+    row: &mut [f32],
+    prow: &mut [core::mem::MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    level: usize,
+    lam: f64,
+    kap: &[f64],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) {
+    debug_assert!(jcap < 36 && dpt_stride >= 36);
+    let mut r_buf = [f32::INFINITY; 36];
+    let mut p_buf = [0u16; 36];
+    r_buf[..=jcap].copy_from_slice(&row[..=jcap]);
+
+    let vinf = vdupq_n_f32(f32::INFINITY);
+    let z16 = vdup_n_u16(0);
+    let vtc = vdupq_n_f32(tc1);
+
+    if jcap < 20 {
+        // SAFETY: `r_buf` has 36 >= 20 initialized `f32` elements.
+        let (mut r0, mut r1, mut r2, mut r3, mut r4) = unsafe {
+            (
+                vld1q_f32(r_buf.as_ptr()),
+                vld1q_f32(r_buf.as_ptr().add(4)),
+                vld1q_f32(r_buf.as_ptr().add(8)),
+                vld1q_f32(r_buf.as_ptr().add(12)),
+                vld1q_f32(r_buf.as_ptr().add(16)),
+            )
+        };
+        let (mut p0, mut p1, mut p2, mut p3, mut p4) = (z16, z16, z16, z16, z16);
+
+        for &b in border {
+            if b > bmax {
+                continue;
+            }
+            let jstep = 1usize << (b - 1);
+            if jcap < jstep {
+                continue;
+            }
+            let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            let va = vdupq_n_f32(a);
+            let vbit = vdup_n_u16(1u16 << b);
+            let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
+            // SAFETY: `dpt_stride >= 36 >= 20`.
+            let (c0, c1, c2, c3, c4) = unsafe {
+                (
+                    vaddq_f32(vfmaq_f32(r0, vld1q_f32(dpb), va), vtc),
+                    vaddq_f32(vfmaq_f32(r1, vld1q_f32(dpb.add(4)), va), vtc),
+                    vaddq_f32(vfmaq_f32(r2, vld1q_f32(dpb.add(8)), va), vtc),
+                    vaddq_f32(vfmaq_f32(r3, vld1q_f32(dpb.add(12)), va), vtc),
+                    vaddq_f32(vfmaq_f32(r4, vld1q_f32(dpb.add(16)), va), vtc),
+                )
+            };
+            let (q0, q1, q2, q3, q4) = (
+                vorr_u16(p0, vbit),
+                vorr_u16(p1, vbit),
+                vorr_u16(p2, vbit),
+                vorr_u16(p3, vbit),
+                vorr_u16(p4, vbit),
+            );
+            // SAFETY: `dp_take4` requires NEON, enabled on this function.
+            unsafe {
+                match jstep {
+                    1 => {
+                        dp_take4(
+                            &mut r4,
+                            &mut p4,
+                            vextq_f32::<3>(c3, c4),
+                            vext_u16::<3>(q3, q4),
+                        );
+                        dp_take4(
+                            &mut r3,
+                            &mut p3,
+                            vextq_f32::<3>(c2, c3),
+                            vext_u16::<3>(q2, q3),
+                        );
+                        dp_take4(
+                            &mut r2,
+                            &mut p2,
+                            vextq_f32::<3>(c1, c2),
+                            vext_u16::<3>(q1, q2),
+                        );
+                        dp_take4(
+                            &mut r1,
+                            &mut p1,
+                            vextq_f32::<3>(c0, c1),
+                            vext_u16::<3>(q0, q1),
+                        );
+                        dp_take4(
+                            &mut r0,
+                            &mut p0,
+                            vextq_f32::<3>(vinf, c0),
+                            vext_u16::<3>(z16, q0),
+                        );
+                    }
+                    2 => {
+                        dp_take4(
+                            &mut r4,
+                            &mut p4,
+                            vextq_f32::<2>(c3, c4),
+                            vext_u16::<2>(q3, q4),
+                        );
+                        dp_take4(
+                            &mut r3,
+                            &mut p3,
+                            vextq_f32::<2>(c2, c3),
+                            vext_u16::<2>(q2, q3),
+                        );
+                        dp_take4(
+                            &mut r2,
+                            &mut p2,
+                            vextq_f32::<2>(c1, c2),
+                            vext_u16::<2>(q1, q2),
+                        );
+                        dp_take4(
+                            &mut r1,
+                            &mut p1,
+                            vextq_f32::<2>(c0, c1),
+                            vext_u16::<2>(q0, q1),
+                        );
+                        dp_take4(
+                            &mut r0,
+                            &mut p0,
+                            vextq_f32::<2>(vinf, c0),
+                            vext_u16::<2>(z16, q0),
+                        );
+                    }
+                    4 => {
+                        dp_take4(&mut r4, &mut p4, c3, q3);
+                        dp_take4(&mut r3, &mut p3, c2, q2);
+                        dp_take4(&mut r2, &mut p2, c1, q1);
+                        dp_take4(&mut r1, &mut p1, c0, q0);
+                    }
+                    8 => {
+                        dp_take4(&mut r4, &mut p4, c2, q2);
+                        dp_take4(&mut r3, &mut p3, c1, q1);
+                        dp_take4(&mut r2, &mut p2, c0, q0);
+                    }
+                    _ => {
+                        dp_take4(&mut r4, &mut p4, c0, q0);
+                    }
+                }
+            }
+        }
+        // SAFETY: `r_buf` and `p_buf` hold 36 >= 20 elements.
+        unsafe {
+            vst1q_f32(r_buf.as_mut_ptr(), r0);
+            vst1q_f32(r_buf.as_mut_ptr().add(4), r1);
+            vst1q_f32(r_buf.as_mut_ptr().add(8), r2);
+            vst1q_f32(r_buf.as_mut_ptr().add(12), r3);
+            vst1q_f32(r_buf.as_mut_ptr().add(16), r4);
+            vst1_u16(p_buf.as_mut_ptr(), p0);
+            vst1_u16(p_buf.as_mut_ptr().add(4), p1);
+            vst1_u16(p_buf.as_mut_ptr().add(8), p2);
+            vst1_u16(p_buf.as_mut_ptr().add(12), p3);
+            vst1_u16(p_buf.as_mut_ptr().add(16), p4);
+        }
+    } else {
+        let mut r: [float32x4_t; 9] = [vinf; 9];
+        let mut pk: [uint16x4_t; 9] = [z16; 9];
+        for g in 0..9 {
+            // SAFETY: `r_buf` has 36 elements (`9 * 4`).
+            r[g] = unsafe { vld1q_f32(r_buf.as_ptr().add(4 * g)) };
+        }
+
+        for &b in border {
+            if b > bmax {
+                continue;
+            }
+            let jstep = 1usize << (b - 1);
+            if jcap < jstep {
+                continue;
+            }
+            let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            let va = vdupq_n_f32(a);
+            let vbit = vdup_n_u16(1u16 << b);
+            let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
+
+            let mut cand = [vinf; 9];
+            let mut kq = [z16; 9];
+            for g in 0..9 {
+                // SAFETY: `dpt_stride >= 36 == 9 * 4`.
+                cand[g] = unsafe { vaddq_f32(vfmaq_f32(r[g], vld1q_f32(dpb.add(4 * g)), va), vtc) };
+                kq[g] = vorr_u16(pk[g], vbit);
+            }
+
+            // SAFETY: `dp_take4` requires NEON, enabled on this function.
+            unsafe {
+                match jstep {
+                    1 => {
+                        for g in (1..9).rev() {
+                            dp_take4(
+                                &mut r[g],
+                                &mut pk[g],
+                                vextq_f32::<3>(cand[g - 1], cand[g]),
+                                vext_u16::<3>(kq[g - 1], kq[g]),
+                            );
+                        }
+                        dp_take4(
+                            &mut r[0],
+                            &mut pk[0],
+                            vextq_f32::<3>(vinf, cand[0]),
+                            vext_u16::<3>(z16, kq[0]),
+                        );
+                    }
+                    2 => {
+                        for g in (1..9).rev() {
+                            dp_take4(
+                                &mut r[g],
+                                &mut pk[g],
+                                vextq_f32::<2>(cand[g - 1], cand[g]),
+                                vext_u16::<2>(kq[g - 1], kq[g]),
+                            );
+                        }
+                        dp_take4(
+                            &mut r[0],
+                            &mut pk[0],
+                            vextq_f32::<2>(vinf, cand[0]),
+                            vext_u16::<2>(z16, kq[0]),
+                        );
+                    }
+                    _ => {
+                        let shift_g = jstep >> 2;
+                        for g in (shift_g..9).rev() {
+                            dp_take4(&mut r[g], &mut pk[g], cand[g - shift_g], kq[g - shift_g]);
+                        }
+                    }
+                }
+            }
+        }
+
+        for g in 0..9 {
+            // SAFETY: `r_buf` and `p_buf` have 36 elements (`9 * 4`).
+            unsafe {
+                vst1q_f32(r_buf.as_mut_ptr().add(4 * g), r[g]);
+                vst1_u16(p_buf.as_mut_ptr().add(4 * g), pk[g]);
+            }
+        }
+    }
+
+    row[..=jcap].copy_from_slice(&r_buf[..=jcap]);
+    for (dst, &val) in prow[..=jcap].iter_mut().zip(&p_buf[..=jcap]) {
+        dst.write(val);
     }
 }

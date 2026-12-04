@@ -21,9 +21,13 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::simd::MERGE_OVERREAD;
+use crate::simd::map_bytes_lut;
 use crate::simd::merge_cst_cst;
+use crate::simd::merge_cst_vec;
 use crate::simd::merge_cst_vec_in_place;
+use crate::simd::merge_vec_cst;
 use crate::simd::merge_vec_cst_in_place;
+use crate::simd::merge_vec_vec;
 use crate::simd::merge_vec_vec_in_place_left;
 use crate::simd::merge_vec_vec_in_place_right;
 use crate::simd::unpack_flat_codes;
@@ -92,6 +96,17 @@ impl DecodeWorkspace {
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
         self.ensure_for_tree(tree, block_len, true);
+        if block_len > 0
+            && let Some(res) = try_decode_trivial_root(
+                tree,
+                block_len,
+                block_tree_bytes,
+                &mut self.root_syms[..block_len],
+            )
+        {
+            res?;
+            return Ok(&self.root_syms[..block_len]);
+        }
         let mut root = core::mem::take(&mut self.root_syms);
         let res = self.decode_block_planned(
             tree,
@@ -120,8 +135,42 @@ impl DecodeWorkspace {
             out.len() >= block_len + MERGE_OVERREAD,
             "Pivco block output needs {MERGE_OVERREAD} bytes of overread slack"
         );
+        if block_len > 0
+            && let Some(res) =
+                try_decode_trivial_root(tree, block_len, block_tree_bytes, &mut out[..block_len])
+        {
+            return res;
+        }
         self.ensure_for_tree(tree, block_len, false);
         self.decode_block_planned(tree, block_len, block_tree_bytes, out)
+    }
+
+    /// Decodes a single block directly into an exact-length `out` (`out.len() == block_len`)
+    /// without requiring `MERGE_OVERREAD` slack on `out` and without copying `root_syms -> out`:
+    /// subtree merges execute inside `(self.root_syms, self.scratch)` (both padded with
+    /// `MERGE_OVERREAD`) while the final root op writes straight into `out`.
+    pub(crate) fn decode_block_symbols_exact(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        block_tree_bytes: &[u8],
+        out: &mut [u8],
+    ) -> Result<()> {
+        debug_assert_eq!(out.len(), block_len);
+        if block_len == 0 {
+            return verify_zero_tail_pad(block_tree_bytes, 0);
+        }
+        if let Some(res) = try_decode_trivial_root(tree, block_len, block_tree_bytes, out) {
+            return res;
+        }
+        self.ensure_for_tree(tree, block_len, true);
+        pivco_ensure!(
+            u32::try_from(block_tree_bytes.len()).is_ok(),
+            "Pivco block tree payload too large ({} bytes)",
+            block_tree_bytes.len()
+        );
+        self.plan_block(tree, block_len, block_tree_bytes)?;
+        self.run_plan_exact(tree, block_len, block_tree_bytes, out)
     }
 
     /// Plans and runs one block into `out`. The workspace must already be sized for the block
@@ -405,59 +454,201 @@ impl DecodeWorkspace {
             ..
         } = self;
         for op in ops.iter().rev() {
-            let (out, other) = if op.out_buf == 0 {
-                (&mut *root_syms, &scratch[..])
-            } else {
-                (&mut scratch[..], &*root_syms)
-            };
-            let n = op.n as usize;
-            let k = op.k as usize;
-            let out = &mut out[op.out_off as usize..];
-            let scr = op.scr_off as usize;
-            let src = op.src as usize;
-            let bm = || &wire[src..src + n.div_ceil(8)];
-            match op.kind {
-                OpKind::Fill => out[..n].fill(op.a),
-                OpKind::Flat => {
-                    let PivcoNode::Flat { base_rank, .. } = &tree.nodes[usize::from(op.node)]
-                    else {
-                        unreachable!("flat op on a non-flat node");
-                    };
-                    let c2s = tree.flat_c2s(*base_rank);
-                    let nbytes = (n * usize::from(op.a)).div_ceil(8);
-                    unpack_flat_codes(op.a, n, &wire[src..src + nbytes], c2s, &mut out[..n]);
-                }
-                OpKind::CstCst => merge_cst_cst(bm(), n, op.a, op.b, &mut out[..n]),
-                OpKind::CstVec => {
-                    let vc = merge_cst_vec_in_place(bm(), n, op.a, k, out);
-                    pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
-                }
-                OpKind::VecCst => {
-                    let vc = merge_vec_cst_in_place(bm(), n, k, op.b, out);
-                    pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
-                }
-                OpKind::VecVecLeft => {
-                    let rc = merge_vec_vec_in_place_left(
-                        bm(),
-                        n,
-                        k,
-                        &other[scr..scr + k + MERGE_OVERREAD],
-                        out,
-                    );
-                    pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
-                }
-                OpKind::VecVecRight => {
-                    let rc = merge_vec_vec_in_place_right(
-                        bm(),
-                        n,
-                        &other[scr..scr + k + MERGE_OVERREAD],
-                        k,
-                        out,
-                    );
-                    pivco_ensure_eq!(rc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
-                }
+            exec_plan_op(*op, tree, wire, root_syms, scratch)?;
+        }
+        Ok(())
+    }
+
+    /// Runs `ops[1..]` in `(self.root_syms, self.scratch)` and writes `ops[0]` directly into
+    /// exact-length `caller_out` (`caller_out.len() == block_len`), verifying that every
+    /// `!both_leaves` merge consumed the `n_right` count recorded in `node_headers`.
+    fn run_plan_exact(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        wire: &[u8],
+        caller_out: &mut [u8],
+    ) -> Result<()> {
+        let Self {
+            root_syms,
+            scratch,
+            plan_ops: ops,
+            ..
+        } = self;
+        let Some((&op, tail)) = ops.split_first() else {
+            return Ok(());
+        };
+        let root_buf = &mut root_syms[..block_len + MERGE_OVERREAD];
+        for child_op in tail.iter().rev() {
+            exec_plan_op(*child_op, tree, wire, root_buf, scratch)?;
+        }
+
+        debug_assert_eq!(op.out_buf, 0);
+        debug_assert_eq!(op.out_off, 0);
+        debug_assert_eq!(op.n as usize, block_len);
+        let k = op.k as usize;
+        let scr = op.scr_off as usize;
+        let src = op.src as usize;
+        let bm = || &wire[src..src + block_len.div_ceil(8)];
+        match op.kind {
+            OpKind::Fill => caller_out.fill(op.a),
+            OpKind::Flat => {
+                let PivcoNode::Flat { base_rank, .. } = &tree.nodes[usize::from(op.node)] else {
+                    unreachable!("flat op on a non-flat node");
+                };
+                let c2s = tree.flat_c2s(*base_rank);
+                let nbytes = (block_len * usize::from(op.a)).div_ceil(8);
+                unpack_flat_codes(op.a, block_len, &wire[src..src + nbytes], c2s, caller_out);
+            }
+            OpKind::CstCst => merge_cst_cst(bm(), block_len, op.a, op.b, caller_out),
+            OpKind::CstVec => {
+                let vc = merge_cst_vec(bm(), block_len, op.a, &root_buf[k..], caller_out);
+                pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
+            }
+            OpKind::VecCst => {
+                let vc = merge_vec_cst(bm(), block_len, &root_buf[k..], op.b, caller_out);
+                pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
+            }
+            OpKind::VecVecLeft => {
+                let rc = merge_vec_vec(
+                    bm(),
+                    block_len,
+                    &root_buf[k..],
+                    &scratch[scr..scr + k + MERGE_OVERREAD],
+                    caller_out,
+                );
+                pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
+            }
+            OpKind::VecVecRight => {
+                let rc = merge_vec_vec(
+                    bm(),
+                    block_len,
+                    &scratch[scr..scr + k + MERGE_OVERREAD],
+                    &root_buf[k..],
+                    caller_out,
+                );
+                pivco_ensure_eq!(rc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
             }
         }
         Ok(())
     }
+}
+
+/// Fast-path for `SingleLeaf` and `Flat` root trees, decoding straight into `out[..block_len]`
+/// without touching `DecodeWorkspace` buffers while preserving all wire framing and zero-pad
+/// checks.
+#[inline]
+fn try_decode_trivial_root(
+    tree: &PivcoTree,
+    block_len: usize,
+    wire: &[u8],
+    out: &mut [u8],
+) -> Option<Result<()>> {
+    match &tree.nodes[0] {
+        PivcoNode::SingleLeaf { sym } => {
+            if u32::try_from(wire.len()).is_err() {
+                return Some(Err(pivco_err!(
+                    "Pivco block tree payload too large ({} bytes)",
+                    wire.len()
+                )));
+            }
+            if let Err(e) = verify_zero_tail_pad(wire, 0) {
+                return Some(Err(e));
+            }
+            out[..block_len].fill(*sym);
+            Some(Ok(()))
+        }
+        PivcoNode::Flat { depth, base_rank } => {
+            if u32::try_from(wire.len()).is_err() {
+                return Some(Err(pivco_err!(
+                    "Pivco block tree payload too large ({} bytes)",
+                    wire.len()
+                )));
+            }
+            let nbytes = (block_len * usize::from(*depth)).div_ceil(8);
+            if nbytes > wire.len() {
+                return Some(Err(pivco_err!(
+                    "Truncated PIVCO flat root ({nbytes} bytes > {})",
+                    wire.len()
+                )));
+            }
+            if let Err(e) = verify_zero_tail_pad(wire, nbytes) {
+                return Some(Err(e));
+            }
+            if tree.is_identity_flat8 {
+                out[..block_len].copy_from_slice(&wire[..block_len]);
+            } else if *depth == 8 {
+                let c2s = tree.flat_c2s(*base_rank);
+                let _ = map_bytes_lut(&wire[..block_len], c2s, &mut out[..block_len]);
+            } else {
+                let c2s = tree.flat_c2s(*base_rank);
+                unpack_flat_codes(
+                    *depth,
+                    block_len,
+                    &wire[..nbytes],
+                    c2s,
+                    &mut out[..block_len],
+                );
+            }
+            Some(Ok(()))
+        }
+        PivcoNode::Internal { .. } => None,
+    }
+}
+
+#[inline]
+fn exec_plan_op(
+    op: PlanOp,
+    tree: &PivcoTree,
+    wire: &[u8],
+    root_syms: &mut [u8],
+    scratch: &mut [u8],
+) -> Result<()> {
+    let (out, other) = if op.out_buf == 0 {
+        (root_syms, &scratch[..])
+    } else {
+        (scratch, &*root_syms)
+    };
+    let n = op.n as usize;
+    let k = op.k as usize;
+    let out = &mut out[op.out_off as usize..];
+    let scr = op.scr_off as usize;
+    let src = op.src as usize;
+    let bm = || &wire[src..src + n.div_ceil(8)];
+    match op.kind {
+        OpKind::Fill => out[..n].fill(op.a),
+        OpKind::Flat => {
+            let PivcoNode::Flat { base_rank, .. } = &tree.nodes[usize::from(op.node)] else {
+                unreachable!("flat op on a non-flat node");
+            };
+            let c2s = tree.flat_c2s(*base_rank);
+            let nbytes = (n * usize::from(op.a)).div_ceil(8);
+            unpack_flat_codes(op.a, n, &wire[src..src + nbytes], c2s, &mut out[..n]);
+        }
+        OpKind::CstCst => merge_cst_cst(bm(), n, op.a, op.b, &mut out[..n]),
+        OpKind::CstVec => {
+            let vc = merge_cst_vec_in_place(bm(), n, op.a, k, out);
+            pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
+        }
+        OpKind::VecCst => {
+            let vc = merge_vec_cst_in_place(bm(), n, k, op.b, out);
+            pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
+        }
+        OpKind::VecVecLeft => {
+            let rc =
+                merge_vec_vec_in_place_left(bm(), n, k, &other[scr..scr + k + MERGE_OVERREAD], out);
+            pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
+        }
+        OpKind::VecVecRight => {
+            let rc = merge_vec_vec_in_place_right(
+                bm(),
+                n,
+                &other[scr..scr + k + MERGE_OVERREAD],
+                k,
+                out,
+            );
+            pivco_ensure_eq!(rc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
+        }
+    }
+    Ok(())
 }

@@ -15,6 +15,7 @@
 //! - Portable bounded scalar fallbacks on all other targets.
 
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
@@ -1470,6 +1471,67 @@ fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
     out
 }
 
+#[cfg(all(test, target_arch = "aarch64", feature = "std"))]
+std::thread_local! {
+    /// Lets tests verify NEON slot-DP sweeps against the scalar fallback on `aarch64`.
+    static DISABLE_NEON_FAST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn neon_disabled_for_tests() -> bool {
+    #[cfg(all(test, feature = "std"))]
+    {
+        DISABLE_NEON_FAST.with(core::cell::Cell::get)
+    }
+    #[cfg(not(all(test, feature = "std")))]
+    {
+        false
+    }
+}
+
+/// Runs the `solve_slot_dp` 0/1 row knapsack sweep in SIMD registers when `jcap < 36` and a target
+/// kernel is available, returning `true` if handled.
+#[expect(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn dp_sweep_row_simd(
+    row: &mut [f32],
+    prow: &mut [MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    level: usize,
+    lam: f64,
+    kap: &[f64],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) -> bool {
+    assert!(
+        row.len() > jcap
+            && prow.len() > jcap
+            && kap.len() > bmax
+            && dpt_parity.len() >= (bmax + 1) * dpt_stride,
+        "dp_sweep_row_simd slice bounds mismatch"
+    );
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if jcap < 36 && dpt_stride >= 36 && !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
+            unsafe {
+                neon::dp_sweep_row_neon(
+                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                );
+            }
+            return true;
+        }
+    }
+    let _ = (
+        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+    );
+    false
+}
+
 #[cfg(test)]
 pub(crate) mod test_only {
     use alloc::vec::Vec;
@@ -1572,5 +1634,10 @@ pub(crate) mod test_only {
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     pub(crate) fn set_avx512_disabled(disabled: bool) {
         super::x86::DISABLE_AVX512.with(|cell| cell.set(disabled));
+    }
+
+    #[cfg(all(target_arch = "aarch64", feature = "std"))]
+    pub(crate) fn set_neon_disabled(disabled: bool) {
+        super::DISABLE_NEON_FAST.with(|cell| cell.set(disabled));
     }
 }
