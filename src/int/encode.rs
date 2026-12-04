@@ -37,7 +37,7 @@ use crate::tree::PivcoTree;
 
 struct BitWriter {
     words: Vec<u64>,
-    acc: u128,
+    lo: u64,
     bits: u32,
 }
 
@@ -45,41 +45,34 @@ impl BitWriter {
     fn with_capacity(cap_words: usize) -> Self {
         Self {
             words: Vec::with_capacity(cap_words),
-            acc: 0,
+            lo: 0,
             bits: 0,
         }
     }
 
     #[inline]
     fn write(&mut self, val: u64, nbits: u8) {
-        self.acc |= u128::from(val) << self.bits;
-        self.bits += u32::from(nbits);
-        if self.bits >= 64 {
-            self.words.push((self.acc as u64).to_le());
-            self.acc >>= 64;
-            self.bits -= 64;
+        // Invariant: `self.bits < 64` and `nbits <= 62` (`val < (1u64 << nbits)`).
+        let b = self.bits;
+        self.lo |= val << b;
+        let new_bits = b + u32::from(nbits);
+        if new_bits >= 64 {
+            self.words.push(self.lo.to_le());
+            // `nbits <= 62` and `new_bits >= 64` imply `2 <= b <= 63`, so `1 <= 64 - b <= 62`.
+            self.lo = val >> (64 - b);
+            self.bits = new_bits - 64;
+        } else {
+            self.bits = new_bits;
         }
     }
 
     #[inline]
     fn finish_word_aligned(&mut self) {
         if self.bits > 0 {
-            self.words.push((self.acc as u64).to_le());
-            self.acc = 0;
+            self.words.push(self.lo.to_le());
+            self.lo = 0;
             self.bits = 0;
         }
-    }
-
-    fn clear(&mut self) {
-        self.words.clear();
-        self.acc = 0;
-        self.bits = 0;
-    }
-
-    #[inline]
-    fn flush_into(&self, dst: &mut Vec<u64>) -> usize {
-        dst.extend_from_slice(&self.words);
-        self.words.len()
     }
 }
 
@@ -224,8 +217,25 @@ where
     };
     let words_per_header = if has_extra_bits { 2 } else { 1 };
     let mut headers_buf = Vec::with_capacity((num_blocks + 1) * words_per_header);
-    let mut tree_payload_buf = Vec::with_capacity(num_blocks * 128);
-    let mut raw_bits_words = Vec::with_capacity(if has_extra_bits { num_blocks * 16 } else { 0 });
+    let lens = tree.tree().code_lens();
+    let coded_tree_bits: u64 = counts
+        .iter()
+        .zip(lens)
+        .map(|(&c, l)| c * u64::from(l))
+        .sum();
+    let est_tree_bytes = (coded_tree_bits.div_ceil(8) as usize) + num_blocks * 16;
+    let est_raw_words = if has_extra_bits {
+        let raw_bits_sum: u64 = counts[32..]
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| c * u64::from(4 + (i as u8 >> 1)))
+            .sum();
+        (raw_bits_sum.div_ceil(64) as usize) + num_blocks
+    } else {
+        0
+    };
+    let mut tree_payload_buf = Vec::with_capacity(est_tree_bytes);
+    let mut raw_bits_words = Vec::with_capacity(est_raw_words);
 
     let mut scratch = EncodeScratch::new(block_values);
     let fill_rank = tree.sym_to_rank[usize::from(fill_sym)];
@@ -292,17 +302,63 @@ where
     match validity {
         Validity::AllValid => {
             if is_signed {
-                for &v in values {
-                    let signed = AsPrimitive::<i64>::as_(v);
-                    pivco_ensure!(
-                        signed >= 0,
-                        "Pivco::encode requires non-negative integer values (got {signed}); wrap negative arrays with ZigZag"
-                    );
-                    counts[pow2_sym_and_ebits(signed as u64).0] += 1;
+                for seg in values.chunks(1 << 28) {
+                    let mut s0 = [0u32; MAX_SYMS];
+                    let mut s1 = [0u32; MAX_SYMS];
+                    let mut s2 = [0u32; MAX_SYMS];
+                    let mut s3 = [0u32; MAX_SYMS];
+                    let (quads, tail) = seg.as_chunks::<4>();
+                    for q in quads {
+                        let a = AsPrimitive::<i64>::as_(q[0]);
+                        let b = AsPrimitive::<i64>::as_(q[1]);
+                        let c = AsPrimitive::<i64>::as_(q[2]);
+                        let d = AsPrimitive::<i64>::as_(q[3]);
+                        pivco_ensure!(
+                            (a | b | c | d) >= 0,
+                            "Pivco::encode requires non-negative integer values; wrap negative arrays with ZigZag"
+                        );
+                        s0[pow2_sym_and_ebits(a as u64).0] += 1;
+                        s1[pow2_sym_and_ebits(b as u64).0] += 1;
+                        s2[pow2_sym_and_ebits(c as u64).0] += 1;
+                        s3[pow2_sym_and_ebits(d as u64).0] += 1;
+                    }
+                    for &v in tail {
+                        let signed = AsPrimitive::<i64>::as_(v);
+                        pivco_ensure!(
+                            signed >= 0,
+                            "Pivco::encode requires non-negative integer values (got {signed}); wrap negative arrays with ZigZag"
+                        );
+                        s0[pow2_sym_and_ebits(signed as u64).0] += 1;
+                    }
+                    for i in 0..MAX_SYMS {
+                        counts[i] += u64::from(s0[i])
+                            + u64::from(s1[i])
+                            + u64::from(s2[i])
+                            + u64::from(s3[i]);
+                    }
                 }
             } else {
-                for &v in values {
-                    counts[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(v)).0] += 1;
+                for seg in values.chunks(1 << 28) {
+                    let mut s0 = [0u32; MAX_SYMS];
+                    let mut s1 = [0u32; MAX_SYMS];
+                    let mut s2 = [0u32; MAX_SYMS];
+                    let mut s3 = [0u32; MAX_SYMS];
+                    let (quads, tail) = seg.as_chunks::<4>();
+                    for q in quads {
+                        s0[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[0])).0] += 1;
+                        s1[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[1])).0] += 1;
+                        s2[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[2])).0] += 1;
+                        s3[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[3])).0] += 1;
+                    }
+                    for &v in tail {
+                        s0[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(v)).0] += 1;
+                    }
+                    for i in 0..MAX_SYMS {
+                        counts[i] += u64::from(s0[i])
+                            + u64::from(s1[i])
+                            + u64::from(s2[i])
+                            + u64::from(s3[i]);
+                    }
                 }
             }
             valid_count = len as u64;
@@ -352,7 +408,6 @@ struct EncodeScratch {
     rans_words: Vec<u16>,
     hdr_buf: Vec<u8>,
     body_buf: Vec<u8>,
-    tree_bytes: Vec<u8>,
     bit_writer: BitWriter,
 }
 
@@ -366,8 +421,7 @@ impl EncodeScratch {
             rans_words: Vec::with_capacity(block_values / 16),
             hdr_buf: Vec::with_capacity(64),
             body_buf: Vec::with_capacity(block_values),
-            tree_bytes: Vec::with_capacity(block_values),
-            bit_writer: BitWriter::with_capacity(block_values),
+            bit_writer: BitWriter::with_capacity(0),
         }
     }
 
@@ -392,9 +446,20 @@ impl EncodeScratch {
         T: Copy + AsPrimitive<i64> + AsPrimitive<u64>,
     {
         let block_len = block_end - block_start;
-        self.bit_writer.clear();
-        self.tree_bytes.clear();
+        let tree_byte_offset = u32::try_from(tree_payload_buf.len())
+            .map_err(|_| pivco_err!("Pivco tree_payload exceeds 4 GiB u32 offset limit"))?;
+        let raw_word_offset = if has_extra_bits {
+            u32::try_from(*raw_word_cursor)
+                .map_err(|_| pivco_err!("Pivco raw_bits exceeds 32 GiB u32 word-offset limit"))?
+        } else {
+            0u32
+        };
 
+        // Raw bits go straight into `raw_bits_words`: lend it to the writer for this block.
+        core::mem::swap(&mut self.bit_writer.words, raw_bits_words);
+        self.bit_writer.lo = 0;
+        self.bit_writer.bits = 0;
+        let raw_start = self.bit_writer.words.len();
         populate_block_ranks(
             &values[block_start..block_end],
             block_start,
@@ -406,7 +471,10 @@ impl EncodeScratch {
             &mut self.ranks_root[..block_len],
             &mut self.bit_writer,
         );
+        let raw_written = self.bit_writer.words.len() - raw_start;
+        core::mem::swap(&mut self.bit_writer.words, raw_bits_words);
 
+        debug_assert!(tree_payload_buf.len().is_multiple_of(4));
         encode_block_ranks(
             tree,
             &self.ranks_root[..block_len],
@@ -416,17 +484,8 @@ impl EncodeScratch {
             &mut self.rans_words,
             &mut self.hdr_buf,
             &mut self.body_buf,
-            &mut self.tree_bytes,
+            tree_payload_buf,
         )?;
-
-        let tree_byte_offset = u32::try_from(tree_payload_buf.len())
-            .map_err(|_| pivco_err!("Pivco tree_payload exceeds 4 GiB u32 offset limit"))?;
-        let raw_word_offset = if has_extra_bits {
-            u32::try_from(*raw_word_cursor)
-                .map_err(|_| pivco_err!("Pivco raw_bits exceeds 32 GiB u32 word-offset limit"))?
-        } else {
-            0u32
-        };
 
         PivcoBlockOffset {
             tree_byte_offset,
@@ -434,15 +493,13 @@ impl EncodeScratch {
         }
         .write_into(has_extra_bits, headers_buf);
 
-        debug_assert!(tree_payload_buf.len().is_multiple_of(4));
-        tree_payload_buf.extend_from_slice(&self.tree_bytes);
         let pad = (4 - (tree_payload_buf.len() & 3)) & 3;
         if pad > 0 {
             tree_payload_buf.extend_from_slice(&[0u8; 4][..pad]);
         }
 
         if has_extra_bits {
-            *raw_word_cursor += self.bit_writer.flush_into(raw_bits_words);
+            *raw_word_cursor += raw_written;
         }
 
         Ok(())

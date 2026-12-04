@@ -323,7 +323,7 @@ fn test_wire_format_golden_bytes() -> Result<()> {
 }
 
 #[test]
-fn test_pow2_raw_bits_formula_and_simd_sum_match_table() {
+fn test_pow2_raw_bits_formula_and_simd_sum_match_table() -> Result<()> {
     for sym in 0..MAX_SYMS {
         assert_eq!(
             crate::int::pow2_bin::raw_bits_of(sym as u8),
@@ -332,15 +332,20 @@ fn test_pow2_raw_bits_formula_and_simd_sum_match_table() {
         );
     }
     // The SIMD sum must equal the scalar formula for every byte value, not just valid symbols.
-    let mut rng = StdRng::seed_from_u64(0x5EB1_7500);
-    for n in [0usize, 1, 31, 32, 33, 63, 64, 65, 100, 1_000, 8_192] {
-        let syms: Vec<u8> = (0..n).map(|_| rng.random()).collect();
-        assert_eq!(
-            crate::int::simd::sum_pow2_raw_bits(&syms),
-            crate::int::pow2_bin::sum_raw_bits(&syms),
-            "n={n}"
-        );
-    }
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x5EB1_7500);
+        for n in [
+            0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 2_050, 8_192,
+        ] {
+            let syms: Vec<u8> = (0..n).map(|_| rng.random()).collect();
+            assert_eq!(
+                crate::int::simd::sum_pow2_raw_bits(&syms),
+                crate::int::pow2_bin::sum_raw_bits(&syms),
+                "n={n}"
+            );
+        }
+        Ok(())
+    })
 }
 
 #[test]
@@ -353,9 +358,9 @@ fn test_simd_pow2_values_match_scalar() -> Result<()> {
 
 fn simd_pow2_values_match_scalar() {
     let mut rng = StdRng::seed_from_u64(0x9_0002_B175);
-    // Symbols `0..140` cover every raw width up to 57 bits; `0..76` every width up to 25, the
-    // limit of the 32-bit-lane kernel; `0..56` every width up to 15, the one-pass kernel's.
-    for (max_ebits, sym_end) in [(57u8, 140u8), (25, 76), (15, 56)] {
+    // Symbols `0..140` cover every raw width up to 57 bits; `0..86` up to 30 (`u32` kernel);
+    // `0..76` up to 25 (`AVX-512` narrow); `0..56` up to 15 (byte-offset one-pass kernel).
+    for (max_ebits, sym_end) in [(57u8, 140u8), (30, 86), (25, 76), (15, 56)] {
         for n in [
             0usize, 1, 3, 4, 5, 7, 8, 9, 31, 32, 33, 63, 64, 65, 255, 256, 257,
         ] {

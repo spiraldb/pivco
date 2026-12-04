@@ -9,6 +9,12 @@ use core::mem::MaybeUninit;
 #[cfg(target_arch = "x86_64")]
 use crate::simd::x86;
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod neon;
 #[cfg(target_arch = "x86_64")]
 mod x86_256;
 #[cfg(target_arch = "x86_64")]
@@ -18,27 +24,39 @@ mod x86_512;
 /// keep fields away from its end.
 #[inline]
 pub(crate) fn pow2_values_kernel_is_bounded() -> bool {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    {
+        return true;
+    }
     #[cfg(target_arch = "x86_64")]
     {
-        x86::features().avx512
+        return x86::features().avx512;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
+    #[allow(unreachable_code)]
+    false
 }
 
 /// Returns whether [`reconstruct_pow2_values_prefix`] has a SIMD kernel on this CPU.
 #[inline]
 pub(crate) fn has_pow2_values_kernel() -> bool {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    {
+        return true;
+    }
     #[cfg(target_arch = "x86_64")]
     {
-        x86::features().avx2
+        return x86::features().avx2;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
+    #[allow(unreachable_code)]
+    false
 }
 
 /// Reconstructs `Pow2-Bin` values for a prefix of `syms` with SIMD, returning `(done, bit_pos)`:
@@ -62,6 +80,17 @@ pub(crate) unsafe fn reconstruct_pow2_values_prefix(
     bit_pos: usize,
     out: &mut [u64],
 ) -> (usize, usize) {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    {
+        if max_ebits <= neon::WIDE_MAX_EBITS {
+            let next = neon::reconstruct_pow2_values_neon(max_ebits, syms, raw, bit_pos, out);
+            return (syms.len() / 16 * 16, next);
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let feats = x86::features();
@@ -102,6 +131,32 @@ pub(crate) fn decode_pow2_values_into<Out, F: Fn(u64) -> Out>(
     map_out: F,
 ) -> Option<usize> {
     assert_eq!(syms.len(), dst.len());
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    {
+        {
+            if max_ebits <= neon::BYTE_MAX_EBITS {
+                // SAFETY: `cfg` guarantees little-endian NEON and `dst` matches `syms`.
+                return Some(unsafe {
+                    neon::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
+                });
+            }
+            if max_ebits <= neon::U32_MAX_EBITS {
+                // SAFETY: `cfg` guarantees little-endian NEON and `dst` matches `syms`.
+                return Some(unsafe {
+                    neon::decode_pow2_values_u32(syms, raw, bit_pos, dst, map_out)
+                });
+            }
+            if max_ebits <= neon::WIDE_MAX_EBITS {
+                return Some(neon::decode_pow2_values_wide(
+                    syms, raw, bit_pos, dst, map_out,
+                ));
+            }
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if x86::features().avx512 && max_ebits <= x86_512::BYTE_MAX_EBITS {
@@ -118,6 +173,17 @@ pub(crate) fn decode_pow2_values_into<Out, F: Fn(u64) -> Out>(
 /// Sums the `Pow2-Bin` raw bit counts of `syms`, as [`super::pow2_bin::sum_raw_bits`] does.
 #[inline]
 pub(crate) fn sum_pow2_raw_bits(syms: &[u8]) -> usize {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    {
+        if syms.len() >= 16 {
+            // SAFETY: `cfg` guarantees little-endian NEON.
+            return unsafe { neon::sum_pow2_raw_bits_neon(syms) };
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if syms.len() >= 64 && x86::features().avx2 {
