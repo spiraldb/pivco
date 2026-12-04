@@ -326,12 +326,11 @@ pub(crate) fn decode_symbol_at_inner(
                         let bm = &body[bcur..end];
                         bcur = end;
                         let bit = ((bm[pos >> 3] >> (pos & 7)) & 1) != 0;
-                        let ob = if both_leaves {
-                            0
-                        } else {
-                            popcount_bits(bm, pos)
-                        };
-                        (bit, ob)
+                        let chosen = if bit { *right_child } else { *left_child };
+                        if let ChildSpec::Leaf(sym) = chosen {
+                            return Ok((sym, did_cache_root));
+                        }
+                        (bit, popcount_bits(bm, pos))
                     }
                     sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
                         let invert = sparse == BitmapMarker::SparseZeros;
@@ -343,7 +342,12 @@ pub(crate) fn decode_symbol_at_inner(
                             n_right
                         };
                         let (_, idx_bytes) = parse_sparse_body(body, &mut bcur, count, len)?;
-                        scan_sparse_at(idx_bytes, len, pos, invert)?
+                        let (bit, ob) = scan_sparse_at(idx_bytes, len, pos, invert)?;
+                        let chosen = if bit { *right_child } else { *left_child };
+                        if let ChildSpec::Leaf(sym) = chosen {
+                            return Ok((sym, did_cache_root));
+                        }
+                        (bit, ob)
                     }
                     BitmapMarker::Rans { flip, table } => {
                         let coded_len = usize::from(read_hdr_u16(hdr, &mut hcur)?);
@@ -392,26 +396,16 @@ pub(crate) fn decode_symbol_at_inner(
                             );
                         }
                         let bit = ((bm[pos >> 3] >> (pos & 7)) & 1) != 0;
-                        let ob = if both_leaves {
-                            0
-                        } else {
-                            popcount_bits(bm, pos)
-                        };
-                        (bit, ob)
+                        let chosen = if bit { *right_child } else { *left_child };
+                        if let ChildSpec::Leaf(sym) = chosen {
+                            return Ok((sym, did_cache_root));
+                        }
+                        (bit, popcount_bits(bm, pos))
                     }
                     BitmapMarker::AllZero | BitmapMarker::AllOne => {
                         unreachable!("constant markers handled above")
                     }
                 };
-
-                if both_leaves {
-                    let (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) =
-                        (*left_child, *right_child)
-                    else {
-                        unreachable!("both_leaves implies two leaf children");
-                    };
-                    return Ok((if go_right { r_sym } else { l_sym }, did_cache_root));
-                }
 
                 let n_left = len - n_right;
                 if go_right {
@@ -427,14 +421,12 @@ pub(crate) fn decode_symbol_at_inner(
                     {
                         skip_subtree(tree, l_idx, n_left, hdr, &mut hcur, body, &mut bcur)?;
                     }
-                    match *right_child {
-                        ChildSpec::Leaf(sym) => return Ok((sym, did_cache_root)),
-                        ChildSpec::Node(r_idx) => {
-                            pos = ones_before;
-                            len = n_right;
-                            node_idx = r_idx;
-                        }
-                    }
+                    let ChildSpec::Node(r_idx) = *right_child else {
+                        unreachable!("leaf child returned above");
+                    };
+                    pos = ones_before;
+                    len = n_right;
+                    node_idx = r_idx;
                 } else {
                     let left_pos = pos.checked_sub(ones_before).ok_or_else(|| {
                         pivco_err!("Corrupt PIVCO bitmap rank underflow at pos {pos}")
@@ -443,14 +435,12 @@ pub(crate) fn decode_symbol_at_inner(
                         ones_before <= n_right && left_pos < n_left,
                         "Corrupt PIVCO bitmap rank at pos {pos} (ones_before={ones_before}, n_right={n_right}, n_left={n_left})"
                     );
-                    match *left_child {
-                        ChildSpec::Leaf(sym) => return Ok((sym, did_cache_root)),
-                        ChildSpec::Node(l_idx) => {
-                            pos = left_pos;
-                            len = n_left;
-                            node_idx = l_idx;
-                        }
-                    }
+                    let ChildSpec::Node(l_idx) = *left_child else {
+                        unreachable!("leaf child returned above");
+                    };
+                    pos = left_pos;
+                    len = n_left;
+                    node_idx = l_idx;
                 }
             }
         }
