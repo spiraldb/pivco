@@ -250,6 +250,19 @@ pub struct DecodeWorkspace {
 }
 
 impl DecodeWorkspace {
+    /// Creates an empty workspace that allocates its buffers lazily on first use.
+    #[must_use]
+    pub(crate) const fn empty() -> Self {
+        Self {
+            root_syms: Vec::new(),
+            scratch: Vec::new(),
+            bm_stack: Vec::new(),
+            bm_stride: 0,
+            plan_ops: Vec::new(),
+            plan_stack: Vec::new(),
+        }
+    }
+
     /// Allocates an L1-resident workspace sized tightly to `tree` and `block_values`.
     #[must_use]
     pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {

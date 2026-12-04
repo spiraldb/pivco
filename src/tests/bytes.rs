@@ -648,6 +648,9 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
             (0, input.len()),
         ] {
             assert_eq!(enc.decode_range(start, end)?, input[start..end]);
+            out.fill(0xA5);
+            enc.decode_range_into(start, end, &mut decoder, &mut out)?;
+            assert_eq!(out[..end - start], input[start..end]);
         }
         for i in (0..input.len()).step_by(97) {
             assert_eq!(enc.get(i)?, input[i], "index {i}");
@@ -658,8 +661,13 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
         if ordered {
             preds.extend([BytePredicate::Lt(b'5'), BytePredicate::Gte(b'a')]);
         }
+        let mut ws = crate::DecodeWorkspace::for_tree(enc.tree(), 0);
+        let mut reused = vec![0u8; input.len().div_ceil(8) + 3];
         for pred in preds {
             let bits = enc.evaluate_predicate(pred)?;
+            reused.fill(0xA5);
+            enc.evaluate_predicate_into(pred, &mut ws, &mut reused)?;
+            assert_eq!(reused[..bits.len()], bits, "{pred:?} into a reused buffer");
             let want: Vec<u8> = input
                 .chunks(8)
                 .map(|c| {
@@ -835,5 +843,93 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
         let wire = crate::compress_bytes(&small, opts)?;
         assert_eq!(crate::decompress_bytes(&wire)?, small);
     }
+    Ok(())
+}
+
+#[test]
+fn test_unaligned_blocks_packed_bits_and_into_bounds() -> Result<()> {
+    // Non-byte/non-word-aligned `block_size` (`7` and `13`) with segments mixing constant (`'a'`)
+    // and multi-symbol blocks so `PackedBits::push_const` and `push_bytes01` cross block boundaries
+    // at every `acc_bits != 0` residue (`0..64`).
+    let mut data = vec![b'a'; 21];
+    data.extend((0..165usize).map(|i| b"bcdef"[i * 7 % 5]));
+    data.extend(core::iter::repeat_n(b'z', 19));
+
+    for bs in [7usize, 13] {
+        for opts in [
+            ByteOptions::ph().with_block_size(bs).with_segment_blocks(3),
+            ByteOptions::op_ph()
+                .with_block_size(bs)
+                .with_segment_blocks(3),
+        ] {
+            let enc = EncodedBytes::encode(&data, opts)?;
+            let mut ws = crate::DecodeWorkspace::for_tree(enc.tree(), bs);
+            let out_bytes = data.len().div_ceil(8);
+            for pred in [
+                BytePredicate::Eq(b'a'),
+                BytePredicate::NotEq(b'a'),
+                BytePredicate::Eq(b'c'),
+                BytePredicate::NotEq(b'x'), // absent symbol -> all Const(true)
+            ] {
+                let expected = enc.evaluate_predicate(pred)?;
+                let mut buf = vec![0xAAu8; out_bytes + 5];
+                enc.evaluate_predicate_into(pred, &mut ws, &mut buf)?;
+                assert_eq!(&buf[..out_bytes], &expected[..]);
+                assert_eq!(&buf[out_bytes..], &[0xAAu8; 5]);
+                // Trailing bits above `data.len()` must be cleared to 0.
+                let rem = data.len() & 7;
+                if rem != 0 {
+                    assert_eq!(buf[out_bytes - 1] >> rem, 0);
+                }
+            }
+            if opts.tree_mode == PivcoTreeMode::OrderPreserving {
+                let expected_lt = enc.evaluate_predicate(BytePredicate::Lt(b'd'))?;
+                let mut buf = vec![0xFFu8; out_bytes];
+                enc.evaluate_predicate_into(BytePredicate::Lt(b'd'), &mut ws, &mut buf)?;
+                assert_eq!(buf, expected_lt);
+            } else {
+                let mut buf = vec![0u8; out_bytes];
+                assert!(
+                    enc.evaluate_predicate_into(BytePredicate::Lt(b'd'), &mut ws, &mut buf)
+                        .is_err()
+                );
+            }
+
+            // Short predicate output buffer is rejected without panicking.
+            let mut short = vec![0u8; out_bytes - 1];
+            assert!(
+                enc.evaluate_predicate_into(BytePredicate::Eq(b'a'), &mut ws, &mut short)
+                    .is_err()
+            );
+
+            // `decode_range_into`: unaligned spans, empty spans, short output, and OOB ranges.
+            let mut dec = ByteDecoder::new();
+            let mut range_buf = vec![0xEEu8; 50];
+            enc.decode_range_into(5, 48, &mut dec, &mut range_buf)?;
+            assert_eq!(&range_buf[..43], &data[5..48]);
+            assert_eq!(&range_buf[43..], &[0xEEu8; 7]);
+            enc.decode_range_into(0, 0, &mut dec, &mut [])?;
+            enc.decode_range_into(data.len(), data.len(), &mut dec, &mut [])?;
+            assert!(
+                enc.decode_range_into(0, 10, &mut dec, &mut [0u8; 9])
+                    .is_err()
+            );
+            assert!(
+                enc.decode_range_into(10, 9, &mut dec, &mut range_buf)
+                    .is_err()
+            );
+            assert!(
+                enc.decode_range_into(0, data.len() + 1, &mut dec, &mut vec![0u8; data.len() + 1])
+                    .is_err()
+            );
+        }
+    }
+
+    // Empty container `evaluate_predicate_into` and `decode_range_into` (including non-OP rejection).
+    let empty_ph = EncodedBytes::encode(&[], ByteOptions::ph())?;
+    let mut ws = crate::DecodeWorkspace::for_tree(empty_ph.tree(), 1);
+    empty_ph.evaluate_predicate_into(BytePredicate::Eq(0), &mut ws, &mut [])?;
+    let mut dec = ByteDecoder::new();
+    empty_ph.decode_range_into(0, 0, &mut dec, &mut [])?;
     Ok(())
 }
