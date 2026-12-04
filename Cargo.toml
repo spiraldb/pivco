@@ -32,6 +32,10 @@ harness = false
 name = "int"
 harness = false
 
+[[bench]]
+name = "multilevel"
+harness = false
+
 [profile.bench]
 codegen-units = 1
 
