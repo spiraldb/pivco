@@ -46,11 +46,10 @@
 //!                                          └──────────────────────────────────────────────┘
 //! ```
 //!
-//! - **Tree.** A tree serializes in pre-order (or, at the root of a canonical flat-aware Huffman
-//!   tree, as opcode `0x0A` followed by `128` packed code-length nibble bytes), and every node
-//!   starts with a [`TreeOpcode`]: a leaf and its symbol, an internal node and its two children, a
-//!   flat subtree of depth `2..=8` and its `2^depth` symbols, or a root `0x0A` canonical
-//!   code-length table. The tree is at most `11` levels deep, and each symbol appears at most once.
+//! - **Tree.** A tree serializes in pre-order, and every node starts with a [`TreeOpcode`]: a leaf
+//!   and its symbol, an internal node and its two children, or a flat subtree of depth `2..=8`
+//!   and its `2^depth` symbols. The tree is at most `11` levels deep, and each symbol appears at
+//!   most once.
 //! - **Block payload.** A leaf root writes an empty block, and a flat-subtree root writes one
 //!   `depth`-bit code per value padded to `4` bytes. When the root is an internal node, the active
 //!   pre-order walk splits into a `u16` header length (`hdr_len`), compact `node_headers` padded to
