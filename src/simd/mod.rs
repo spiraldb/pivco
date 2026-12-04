@@ -1569,6 +1569,13 @@ pub(crate) fn dp_double_row_simd(
     tcz: f32,
     dp0: &[f32],
 ) -> bool {
+    assert!(
+        jhi2 < w
+            && nrow_off + jhi2 < cost.len()
+            && (t0 + jhi2) * w + jhi2 < cost.len()
+            && 2 * jhi2 + pp < dp0.len(),
+        "dp_double_row_simd slice bounds mismatch"
+    );
     #[cfg(target_arch = "x86_64")]
     {
         if x86::features().avx512 && dp_sweep_avx512_enabled() && cost.len() < i32::MAX as usize {

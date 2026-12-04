@@ -10,6 +10,7 @@
 //! `AVX512_BITALG`, and rANS node bitmaps encode/decode 16 lanes per step with gathers.
 
 use core::arch::x86_64::__m512i;
+use core::arch::x86_64::_CMP_GT_OQ;
 use core::arch::x86_64::_CMP_LT_OQ;
 use core::arch::x86_64::_bzhi_u32;
 use core::arch::x86_64::_bzhi_u64;
@@ -1089,6 +1090,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
     let rp = row.as_mut_ptr();
     let pp = prow.as_mut_ptr().cast::<u16>();
     let vtc = _mm512_set1_ps(tc1);
+    let vneg_inf = _mm512_set1_ps(f32::NEG_INFINITY);
     for &b in border {
         if b > bmax {
             continue;
@@ -1115,7 +1117,11 @@ pub(super) unsafe fn dp_sweep_row_avx512(
                 let dst = _mm512_maskz_loadu_ps(m, rp.add(start + jstep));
                 let psrc = _mm256_maskz_loadu_epi16(m, pp.add(start).cast());
                 let cand = _mm512_add_ps(_mm512_add_ps(src, _mm512_mul_ps(va, dp)), vtc);
-                let take = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(cand, dst) & m;
+                // The scalar sweep skips non-finite sources. `+inf` and NaN candidates already fail
+                // the compare; `-inf` needs its own mask.
+                let take = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(cand, dst)
+                    & _mm512_cmp_ps_mask::<_CMP_GT_OQ>(src, vneg_inf)
+                    & m;
                 _mm512_mask_storeu_ps(rp.add(start + jstep), take, cand);
                 _mm256_mask_storeu_epi16(
                     pp.add(start + jstep).cast(),
