@@ -783,8 +783,9 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
         for sym in 0..256usize {
             let freq = enc_soa.freq[sym];
             let x_max = enc_soa.x_max[sym];
-            let recip32 = u64::from(enc_soa.recip32[sym]);
-            let rshift = (-enc_soa.neg_rshift[sym]) as u32;
+            let slot = enc_soa.slots16[sym];
+            let recip32 = u64::from(slot.mul32);
+            let rshift = (-slot.neg_sh) as u32;
             for s in [
                 0u32,
                 1,

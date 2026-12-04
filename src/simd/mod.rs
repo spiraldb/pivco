@@ -1739,17 +1739,28 @@ fn dp_sweep_avx512_enabled() -> bool {
     }
 }
 
-/// Struct-of-arrays encode table of one static byte-rANS model.
+/// Compact 16-byte per-symbol rANS encode slot for 4x4 NEON transpose + 32-bit reciprocal division.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RansEncSlot16 {
+    pub(crate) x_max: u32,
+    pub(crate) mul32: u32,
+    pub(crate) neg_sh: i32,
+    pub(crate) freq_cum: u32,
+}
+
+/// Struct-of-arrays and 16B-aligned slot encode tables of one static byte-rANS model.
 pub(crate) struct RansEncTables {
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) x_max: [u32; 256],
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) freq: [u32; 256],
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) cumfreq: [u32; 256],
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) recip: [u64; 256],
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub(crate) recip32: [u32; 256],
-    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub(crate) neg_rshift: [i64; 256],
+    pub(crate) slots16: [RansEncSlot16; 256],
 }
 
 /// Runs the 32-lane static byte-rANS encoder over `bm` with a SIMD kernel, pushing renormalization
@@ -1764,19 +1775,23 @@ pub(crate) fn encode_byte_rans_simd(
     states: &mut [u32; 32],
     emitted_rev: &mut Vec<u16>,
 ) -> bool {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     {
         if !bm.is_empty() && !neon_disabled_for_tests() {
             let n_stripes = bm.len().div_ceil(32);
-            emitted_rev.reserve(n_stripes * 32 + 8);
-            // SAFETY: `aarch64` guarantees NEON, and `emitted_rev` has room for 8-word overhang.
+            emitted_rev.reserve(n_stripes * 32 + 16);
+            // SAFETY: `aarch64` guarantees NEON, and `emitted_rev` has room for 16-word overhang.
             unsafe {
                 let base = emitted_rev.len();
                 let written = neon::encode_byte_rans_neon(
                     bm,
                     flip,
                     tail_mask,
-                    tables,
+                    &tables.slots16,
                     states,
                     emitted_rev.as_mut_ptr().add(base),
                 );
