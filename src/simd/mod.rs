@@ -1535,10 +1535,66 @@ pub(crate) fn dp_sweep_row_simd(
             return true;
         }
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx512 && dp_sweep_avx512_enabled() {
+            // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; `row` and `prow` hold `jcap + 1`
+            // elements and `solve_slot_dp_inner` sizes every `dpt` row to `dpt_stride > jcap`.
+            unsafe {
+                x86_512::dp_sweep_row_avx512(
+                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                );
+            }
+            return true;
+        }
+    }
     let _ = (
         row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
     );
     false
+}
+/// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
+/// returning `false` without touching `cost` when none applies.
+#[expect(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn dp_double_row_simd(
+    cost: &mut [MaybeUninit<f32>],
+    w: usize,
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if x86::features().avx512 && dp_sweep_avx512_enabled() && cost.len() < i32::MAX as usize {
+            // SAFETY: Runtime CPUID verified `AVX512F`; `solve_slot_dp_inner` passes the bounds
+            // its scalar loop reads, and `cost` indices fit `i32`.
+            unsafe {
+                x86_512::dp_double_row_avx512(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+            }
+            return true;
+        }
+    }
+    let _ = (cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn dp_sweep_avx512_enabled() -> bool {
+    #[cfg(all(test, feature = "std"))]
+    {
+        !x86::DISABLE_AVX512.with(core::cell::Cell::get)
+    }
+    #[cfg(not(all(test, feature = "std")))]
+    {
+        true
+    }
 }
 
 /// Struct-of-arrays encode table of one static byte-rANS model.
