@@ -1338,6 +1338,84 @@ fn map_bytes_lut_scalar(input: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
     hit != 0
 }
 
+/// Fused symbol-to-code LUT + flat bit-packer for root `Flat(d)` (`d in 2..=7`, `base_rank == 0`).
+///
+/// Appends `ceil(symbols.len() * d / 8)` packed bytes directly to `dst` without materializing a
+/// separate `ranks_root` buffer, returning `Some(missing)` when handled (`missing == true` iff
+/// `!has_all_256` and at least one symbol maps to `0xFF`). Returns `None` when no fused SIMD
+/// kernel applies so the caller falls back to the two-pass path.
+#[inline]
+pub(crate) fn try_encode_flat_root(
+    d: u8,
+    symbols: &[u8],
+    sym_to_rank: &[u8; 256],
+    has_all_256: bool,
+    dst: &mut Vec<u8>,
+) -> Option<bool> {
+    debug_assert!((2..=7).contains(&d));
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && symbols.len() >= 32 {
+            let len = symbols.len();
+            let depth_usize = usize::from(d);
+            let start_len = dst.len();
+            let nbytes = (len * depth_usize).div_ceil(8);
+            // Reserve 16 bytes past `nbytes` so 16-byte SIMD stores never touch unreserved memory.
+            dst.reserve(nbytes + 16);
+            // SAFETY: `dst` has at least `nbytes + 16` spare bytes, and `encode_flat_root_neon`
+            // plus `pack_flat_mapped_tail_raw` initialize every byte in `0..nbytes`.
+            let res = unsafe {
+                let out_ptr = dst.as_mut_ptr().add(start_len);
+                if has_all_256 {
+                    neon::encode_flat_root_neon::<false>(
+                        d,
+                        symbols,
+                        sym_to_rank,
+                        out_ptr,
+                        nbytes + 16,
+                    )
+                } else {
+                    neon::encode_flat_root_neon::<true>(
+                        d,
+                        symbols,
+                        sym_to_rank,
+                        out_ptr,
+                        nbytes + 16,
+                    )
+                }
+            };
+            let Ok(done) = res else {
+                return Some(true);
+            };
+            if done < len {
+                if !has_all_256
+                    && symbols[done..]
+                        .iter()
+                        .any(|&s| sym_to_rank[usize::from(s)] == 0xFF)
+                {
+                    return Some(true);
+                }
+                // SAFETY: `done` is a multiple of 8 (`done * d` is byte-aligned) and
+                // `dst[start_len..start_len + nbytes]` covers the remaining packed bytes.
+                unsafe {
+                    pack_flat_mapped_tail_raw(
+                        d,
+                        symbols,
+                        done,
+                        sym_to_rank,
+                        dst.as_mut_ptr().add(start_len),
+                    );
+                }
+            }
+            // SAFETY: Every byte in `start_len..start_len + nbytes` was initialized above.
+            unsafe { dst.set_len(start_len + nbytes) };
+            return Some(false);
+        }
+    }
+    let _ = (d, symbols, sym_to_rank, has_all_256, dst);
+    None
+}
+
 /// Packs `n` codes (`ranks[i] - base_rank`, each in `0..(1 << d)`) into `ceil(n * d / 8)` bytes
 /// appended to `dst`.
 pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
@@ -1356,8 +1434,11 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
         dst.extend_from_slice(ranks);
         return;
     }
-    dst.resize(start_len + nbytes, 0);
-    let out = &mut dst[start_len..];
+    // Reserve 16 bytes of store slack past `nbytes` so SIMD packers can write whole 16-byte vectors
+    // without zero-filling `dst[start_len..start_len + nbytes]` up front.
+    dst.reserve(nbytes + 16);
+    // SAFETY: `dst` has at least `nbytes + 16` spare bytes after `start_len`.
+    let out_ptr = unsafe { dst.as_mut_ptr().add(start_len) };
 
     #[cfg_attr(
         not(any(
@@ -1370,30 +1451,37 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if len >= 16 {
-            // SAFETY: `cfg` guarantees NEON and all SIMD stores stay within `out[..nbytes]`.
-            done = unsafe { neon::pack_flat_codes_neon(d, ranks, base_rank, out) };
+            // SAFETY: `cfg` guarantees NEON and all SIMD stores stay within `nbytes + 16` bytes.
+            done = unsafe { neon::pack_flat_codes_neon(d, ranks, base_rank, out_ptr, nbytes + 16) };
         }
     }
     if d == 8 {
-        for (o, &r) in out[done..len].iter_mut().zip(&ranks[done..len]) {
-            *o = r.wrapping_sub(base_rank);
+        for (i, &r) in ranks[done..len].iter().enumerate() {
+            // SAFETY: `done + i < len == nbytes`.
+            unsafe { *out_ptr.add(done + i) = r.wrapping_sub(base_rank) };
         }
+        // SAFETY: Every byte in `0..len == nbytes` was written above.
+        unsafe { dst.set_len(start_len + nbytes) };
         return;
     }
     #[cfg(target_arch = "x86_64")]
     {
         if d == 7 && len >= 64 && x86::features().avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set and `out` holds every packed byte.
-            done = unsafe { x86_512::pack_flat_d7_avx512(ranks, base_rank, out) };
+            // SAFETY: Runtime CPUID verified the AVX-512 set and `out_ptr` holds `nbytes` bytes.
+            done = unsafe { x86_512::pack_flat_d7_avx512(ranks, base_rank, out_ptr) };
         }
         if len >= 32 && d <= 6 && x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`.
-            done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out) };
+            // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
+            done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
         }
     }
     if done < len {
-        pack_flat_codes_tail_scalar(d, ranks, done, base_rank, out);
+        // SAFETY: Every SIMD packer advances `done` by a multiple of 8 (`done * d` is byte-aligned)
+        // and `out_ptr` has `nbytes` reserved bytes.
+        unsafe { pack_flat_codes_tail_raw(d, ranks, done, base_rank, out_ptr) };
     }
+    // SAFETY: Every byte in `start_len..start_len + nbytes` was initialized above.
+    unsafe { dst.set_len(start_len + nbytes) };
 }
 
 /// Portable scalar implementation of [`pack_flat_codes`].
@@ -1404,41 +1492,78 @@ fn pack_flat_codes_scalar(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>)
     let start_len = dst.len();
     let nbytes = (ranks.len() * depth_usize).div_ceil(8);
     dst.resize(start_len + nbytes, 0);
-    pack_flat_codes_tail_scalar(d, ranks, 0, base_rank, &mut dst[start_len..]);
+    // SAFETY: `dst[start_len..]` has `nbytes` initialized bytes.
+    unsafe {
+        pack_flat_codes_tail_raw(d, ranks, 0, base_rank, dst.as_mut_ptr().add(start_len));
+    }
 }
 
 #[inline]
-fn pack_flat_codes_tail_scalar(
+unsafe fn pack_flat_codes_tail_raw(
     depth: u8,
     ranks: &[u8],
     start: usize,
     base_rank: u8,
-    out: &mut [u8],
+    out_ptr: *mut u8,
 ) {
     let len = ranks.len();
     let depth_usize = usize::from(depth);
     let bit_pos = start * depth_usize;
+    debug_assert_eq!(bit_pos & 7, 0);
     let mut byte_idx = bit_pos >> 3;
-    let mut bits = bit_pos & 7;
-    let mut acc = if bits > 0 {
-        u64::from(out[byte_idx]) & ((1u64 << bits) - 1)
-    } else {
-        0u64
-    };
+    let mut bits = 0usize;
+    let mut acc = 0u64;
     let code_mask = (1u64 << depth_usize) - 1;
     for &rank in &ranks[start..len] {
         let code = u64::from(rank.wrapping_sub(base_rank)) & code_mask;
         acc |= code << bits;
         bits += depth_usize;
         while bits >= 8 {
-            out[byte_idx] = acc as u8;
+            // SAFETY: Caller reserved `ceil(len * depth / 8)` bytes at `out_ptr`.
+            unsafe { *out_ptr.add(byte_idx) = acc as u8 };
             acc >>= 8;
             bits -= 8;
             byte_idx += 1;
         }
     }
     if bits > 0 {
-        out[byte_idx] = acc as u8;
+        // SAFETY: Final partial byte sits at `ceil(len * depth / 8) - 1`.
+        unsafe { *out_ptr.add(byte_idx) = acc as u8 };
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+unsafe fn pack_flat_mapped_tail_raw(
+    depth: u8,
+    symbols: &[u8],
+    start: usize,
+    sym_to_rank: &[u8; 256],
+    out_ptr: *mut u8,
+) {
+    let len = symbols.len();
+    let depth_usize = usize::from(depth);
+    let bit_pos = start * depth_usize;
+    debug_assert_eq!(bit_pos & 7, 0);
+    let mut byte_idx = bit_pos >> 3;
+    let mut bits = 0usize;
+    let mut acc = 0u64;
+    let code_mask = (1u64 << depth_usize) - 1;
+    for &sym in &symbols[start..len] {
+        let code = u64::from(sym_to_rank[usize::from(sym)]) & code_mask;
+        acc |= code << bits;
+        bits += depth_usize;
+        while bits >= 8 {
+            // SAFETY: Caller reserved `ceil(len * depth / 8)` bytes at `out_ptr`.
+            unsafe { *out_ptr.add(byte_idx) = acc as u8 };
+            acc >>= 8;
+            bits -= 8;
+            byte_idx += 1;
+        }
+    }
+    if bits > 0 {
+        // SAFETY: Final partial byte sits at `ceil(len * depth / 8) - 1`.
+        unsafe { *out_ptr.add(byte_idx) = acc as u8 };
     }
 }
 

@@ -45,6 +45,22 @@ def fmt(x):
     return "–" if x is None or math.isnan(x) else f"{x:.2f}"
 
 
+def fmt_speedup(head_time, base_time):
+    """Throughput change of head over base (`+` = PR is faster, `-` = PR is slower)."""
+    if (
+        head_time is None
+        or base_time is None
+        or math.isnan(head_time)
+        or math.isnan(base_time)
+        or head_time <= 0
+    ):
+        return "–"
+    pct = (base_time / head_time - 1.0) * 100.0
+    if abs(pct) < 0.05:
+        return "0.0%"
+    return f"{pct:+.1f}%"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("head")
@@ -82,18 +98,27 @@ def main():
         return {m: geomean(table[k][m] for k in keys) if keys else None for m in ms}
 
     # Summary: one row per mode, geometric means only.
-    cols = ["inputs", "mode", "ratio", "encode", "decode"]
     if base is not None:
-        cols += ["encode on base", "decode on base"]
+        cols = [
+            "inputs",
+            "mode",
+            "ratio (vs C)",
+            "encode (vs C)",
+            "encode vs base",
+            "decode (vs C)",
+            "decode vs base",
+        ]
+    else:
+        cols = ["inputs", "mode", "ratio (vs C)", "encode (vs C)", "decode (vs C)"]
     lines = [
         args.marker,
         f"## {args.title}",
         "",
         "pivco ÷ C, geometric mean over "
-        + f"{len({k[0] for k in head})} inputs. **ratio** above 1: pivco compresses better. "
-        "**encode**, **decode** below 1: pivco is faster."
+        + f"{len({k[0] for k in head})} inputs. **ratio (vs C)** > 1: pivco compresses better. "
+        "**encode / decode (vs C)** < 1: pivco is faster than C."
         + (
-            " The base columns are the base branch, measured in the same job."
+            " **vs base**: PR speedup over the base branch measured in the same job (`+` faster, `-` slower)."
             if base
             else ""
         ),
@@ -104,12 +129,20 @@ def main():
     for label, mode, keys in groups:
         h = means(head, keys, metrics)
         n = len({k[0] for k in keys})
-        cells = [f"**{label}**" if label == "all" else f"{label} ({n})", mode] + [
-            fmt(h[m]) for m in metrics
-        ]
+        row_label = f"**{label}**" if label == "all" else f"{label} ({n})"
         if base is not None:
             b = means(base, keys, ("encode", "decode"))
-            cells += [fmt(b["encode"]), fmt(b["decode"])]
+            cells = [
+                row_label,
+                mode,
+                fmt(h["ratio"]),
+                fmt(h["encode"]),
+                fmt_speedup(h["encode"], b["encode"]),
+                fmt(h["decode"]),
+                fmt_speedup(h["decode"], b["decode"]),
+            ]
+        else:
+            cells = [row_label, mode] + [fmt(h[m]) for m in metrics]
         lines.append("| " + " | ".join(cells) + " |")
 
     # The cases furthest behind C, which are where the work is.
@@ -126,9 +159,26 @@ def main():
             lines.append(f"Slowest {m} against C: {w}.  ")
 
     # Every input and mode, collapsed.
-    cols = ["input", "mode", "ratio", "encode", "decode", "decode GB/s"]
     if base is not None:
-        cols += ["encode on base", "decode on base"]
+        cols = [
+            "input",
+            "mode",
+            "ratio (vs C)",
+            "encode (vs C)",
+            "encode vs base",
+            "decode (vs C)",
+            "decode vs base",
+            "decode GB/s",
+        ]
+    else:
+        cols = [
+            "input",
+            "mode",
+            "ratio (vs C)",
+            "encode (vs C)",
+            "decode (vs C)",
+            "decode GB/s",
+        ]
     lines += [
         "",
         f"<details><summary>All {len(head)} cases</summary>",
@@ -138,10 +188,20 @@ def main():
     ]
     for (name, mode), h in sorted(head.items()):
         gbs = h["bytes"] / h["ours_decode_ns"]  # bytes per nanosecond is GB/s
-        cells = [f"`{name}`", mode] + [fmt(h[m]) for m in metrics] + [fmt(gbs)]
         if base is not None:
             b = base.get((name, mode))
-            cells += [fmt(b["encode"]) if b else "–", fmt(b["decode"]) if b else "–"]
+            cells = [
+                f"`{name}`",
+                mode,
+                fmt(h["ratio"]),
+                fmt(h["encode"]),
+                fmt_speedup(h["encode"], b["encode"] if b else None),
+                fmt(h["decode"]),
+                fmt_speedup(h["decode"], b["decode"] if b else None),
+                fmt(gbs),
+            ]
+        else:
+            cells = [f"`{name}`", mode] + [fmt(h[m]) for m in metrics] + [fmt(gbs)]
         lines.append("| " + " | ".join(cells) + " |")
     lines += ["", "</details>"]
 

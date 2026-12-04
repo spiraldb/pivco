@@ -1,7 +1,7 @@
 name: Benchmark against C
 
 # Compares pivco with the C pivco-huffman on every real-data input, outside CodSpeed, and posts the
-# quotients (pivco ÷ C) as one sticky pull request comment. CodSpeed tracks pivco's own speed over
+# quotients (pivco ÷ C) for both AVX-512 and NEON as one sticky pull request comment. CodSpeed tracks pivco's own speed over
 # time; this answers "how far are we from C", which CodSpeed cannot show, since it reports only
 # each benchmark's change against its base.
 #
@@ -134,17 +134,48 @@ jobs:
             --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, median of 21 alternating samples. [Run]($RUN_URL)" \
             > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Post comment
+      - name: Upload report
         if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          MARKER: "<!-- pivco-bench-vs-c-${{ matrix.features }} -->"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vs-c-report-${{ matrix.features }}
+          path: report.md
+          retention-days: 7
+
+  # Both legs' tables go into one sticky comment, upserted by this job once both have finished, so
+  # the legs never race to write it.
+  comment:
+    needs: vs-c
+    if: >-
+      always()
+      && github.event_name == 'pull_request'
+      && (needs.vs-c.result == 'success' || needs.vs-c.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # A leg that failed before its report uploads nothing; the other leg's table still goes out.
+        continue-on-error: true
+        with:
+          pattern: vs-c-report-*
+          path: reports
+      - name: Combine reports
+        id: combine
         run: |
-          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" \
-            | jq -r --arg marker "$MARKER" '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith($marker))) | .id' | head -n1)
-          if [[ -n "$id" ]]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@report.md > /dev/null
-          else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@report.md > /dev/null
-          fi
+          found=0
+          for f in reports/vs-c-report-avx512/report.md reports/vs-c-report-neon/report.md; do
+            [[ -s "$f" ]] || continue
+            if [[ $found == 1 ]]; then printf '\n---\n\n' >> comment.md; fi
+            cat "$f" >> comment.md
+            found=1
+          done
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+      - name: Upsert comment
+        if: steps.combine.outputs.found == '1'
+        uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b # v3.0.1
+        with:
+          file-path: comment.md
+          comment-tag: pivco-bench-vs-c
+          mode: upsert

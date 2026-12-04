@@ -29,6 +29,7 @@ use crate::tree::PivcoTree;
 use crate::wire::BitmapMarker;
 
 use super::DecodeWorkspace;
+use super::ROOT_SYM_OFFSET;
 use super::decode::skip_subtree;
 use super::read_hdr_u16;
 use super::split_internal_block;
@@ -124,10 +125,10 @@ impl DecodeWorkspace {
             &mut hcur,
             body,
             &mut bcur,
-            &mut self.root_syms[..block_len + MERGE_OVERREAD],
+            &mut self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD],
             &mut self.bm_stack,
         )?;
-        Ok(&self.root_syms[..block_len])
+        Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len])
     }
 }
 
