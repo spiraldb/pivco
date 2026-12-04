@@ -743,3 +743,246 @@ fn test_bernoulli_rans_tables_and_pinned_wire_bytes() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_block_reader_try_new_and_validate_block_headers() -> Result<()> {
+    // 1. Valid multi-block stream with extra bits (`has_extra_bits == true`).
+    let vals: Vec<u64> = (0..2_500u64)
+        .map(|i| if i % 10 == 0 { 1000 + i } else { i % 16 })
+        .collect();
+    let enc = encode_primitive_slice(
+        &vals,
+        false,
+        Validity::AllValid,
+        PivcoOptions::pha().with_block_shift(10),
+    )?;
+    assert!(enc.tree.has_extra_bits());
+    let headers = headers_to_le_bytes(&enc.block_headers);
+    let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+
+    // Valid full view.
+    let reader = BlockReader::try_new(
+        &enc.tree,
+        enc.features.bits(),
+        &headers,
+        &enc.tree_payload,
+        &raw_bytes,
+        0,
+        0,
+        enc.block_shift,
+        0,
+        vals.len(),
+        enc.last_block_len,
+    )?;
+    assert_eq!(decode_all_u64(&reader)?, vals);
+
+    // Valid sliced view starting at an in-block offset within block 0.
+    let sliced = BlockReader::try_new(
+        &enc.tree,
+        0,
+        &headers,
+        &enc.tree_payload,
+        &raw_bytes,
+        0,
+        0,
+        enc.block_shift,
+        17,
+        vals.len() - 17,
+        enc.last_block_len,
+    )?;
+    assert_eq!(decode_all_u64(&sliced)?, &vals[17..]);
+
+    // Rejects byte-only SEGMENT_TREES (bit 0) and reserved bits.
+    for bad_feat in [1u64, 2, u64::MAX] {
+        assert!(
+            BlockReader::try_new(
+                &enc.tree,
+                bad_feat,
+                &headers,
+                &enc.tree_payload,
+                &raw_bytes,
+                0,
+                0,
+                enc.block_shift,
+                0,
+                vals.len(),
+                enc.last_block_len,
+            )
+            .is_err(),
+            "features {bad_feat:#x}"
+        );
+    }
+
+    // Rejects invalid `block_shift`.
+    for bad_shift in [0u8, 9, 14, 255] {
+        assert!(
+            BlockReader::try_new(
+                &enc.tree,
+                0,
+                &headers,
+                &enc.tree_payload,
+                &raw_bytes,
+                0,
+                0,
+                bad_shift,
+                0,
+                vals.len(),
+                enc.last_block_len,
+            )
+            .is_err(),
+            "block_shift {bad_shift}"
+        );
+    }
+
+    // Rejects `offset >= block_values`.
+    assert!(
+        BlockReader::try_new(
+            &enc.tree,
+            0,
+            &headers,
+            &enc.tree_payload,
+            &raw_bytes,
+            0,
+            0,
+            enc.block_shift,
+            1024,
+            10,
+            enc.last_block_len,
+        )
+        .is_err()
+    );
+
+    // Rejects `last_block_len == 0` or `> block_values`, or `offset + len` past `last_block_len`.
+    for bad_last in [0u16, 1025] {
+        assert!(
+            BlockReader::try_new(
+                &enc.tree,
+                0,
+                &headers,
+                &enc.tree_payload,
+                &raw_bytes,
+                0,
+                0,
+                enc.block_shift,
+                0,
+                vals.len(),
+                bad_last,
+            )
+            .is_err(),
+            "last_block_len {bad_last}"
+        );
+    }
+    assert!(
+        BlockReader::try_new(
+            &enc.tree,
+            0,
+            &headers,
+            &enc.tree_payload,
+            &raw_bytes,
+            0,
+            0,
+            enc.block_shift,
+            1,
+            vals.len(),
+            enc.last_block_len,
+        )
+        .is_err()
+    );
+
+    // Rejects unaligned `raw_bits_len` (`% 8 != 0`) when `has_extra_bits == true`.
+    let mut unaligned_raw = raw_bytes.clone();
+    unaligned_raw.push(0);
+    assert!(
+        crate::validate_block_headers(
+            &headers,
+            enc.tree_payload.len(),
+            unaligned_raw.len(),
+            0,
+            0,
+            3,
+            true,
+        )
+        .is_err()
+    );
+    assert!(
+        BlockReader::try_new(
+            &enc.tree,
+            0,
+            &headers,
+            &enc.tree_payload,
+            &unaligned_raw,
+            0,
+            0,
+            enc.block_shift,
+            0,
+            vals.len(),
+            enc.last_block_len,
+        )
+        .is_err()
+    );
+
+    // Rejects `expected_blocks` overflow in `validate_block_headers`.
+    assert!(
+        crate::validate_block_headers(
+            &headers,
+            enc.tree_payload.len(),
+            raw_bytes.len(),
+            0,
+            0,
+            usize::MAX,
+            true
+        )
+        .is_err()
+    );
+
+    // 2. Empty stream valid and invalid cases.
+    let empty_enc =
+        encode_primitive_slice::<u64>(&[], false, Validity::AllValid, PivcoOptions::pha())?;
+    let empty_reader = BlockReader::try_new(
+        &empty_enc.tree,
+        0,
+        &[],
+        &[],
+        &[],
+        0,
+        0,
+        empty_enc.block_shift,
+        0,
+        0,
+        0,
+    )?;
+    assert_eq!(decode_all_u64(&empty_reader)?, Vec::<u64>::new());
+    assert!(
+        BlockReader::try_new(
+            &empty_enc.tree,
+            0,
+            &[],
+            &[],
+            &[],
+            0,
+            0,
+            empty_enc.block_shift,
+            1,
+            0,
+            0,
+        )
+        .is_err()
+    );
+    assert!(
+        BlockReader::try_new(
+            &empty_enc.tree,
+            0,
+            &[],
+            &[],
+            &[],
+            0,
+            0,
+            empty_enc.block_shift,
+            0,
+            0,
+            1,
+        )
+        .is_err()
+    );
+    Ok(())
+}

@@ -135,8 +135,10 @@ pub enum Field {
     BlockOffset {
         /// Entry index.
         entry: usize,
-        /// Offset in bytes.
+        /// Masked 4-byte-aligned offset in bytes (bits `0..=30`).
         offset: u32,
+        /// Whether bit `31` (`RAW_BLOCK_BIT`) is set, flagging block `entry - 1` as raw.
+        is_raw: bool,
     },
     /// Byte length of an internal-root block's `node_headers`.
     HdrLen(u16),
@@ -246,6 +248,8 @@ pub struct NodeBitmap {
 pub struct BlockLayout {
     /// Tree that codes the block.
     pub tree: u16,
+    /// Whether the block is stored as raw uncompressed bytes (`RAW_BLOCK_BIT`).
+    pub is_raw: bool,
     /// Byte range of its payload in the container.
     pub payload: (usize, usize),
     /// For an internal root, the byte ranges of `node_headers` and `body`.
@@ -474,6 +478,7 @@ fn inspect_bytes_into(
             }
             layout.blocks.push(BlockLayout {
                 tree: t as u16,
+                is_raw: true,
                 payload: (start, start + wire.len()),
                 split: None,
                 visits: alloc::vec::Vec::new(),
@@ -504,6 +509,7 @@ fn inspect_bytes_into(
         rec.rans_steps.clear();
         layout.blocks.push(BlockLayout {
             tree: t as u16,
+            is_raw: false,
             payload: (start, start + wire.len()),
             split,
             visits: core::mem::take(&mut rec.visits),
@@ -612,7 +618,24 @@ mod tests {
         assert_eq!(raw_layout.error, None);
         assert_tiles(&raw_layout, encoded_raw.len());
         assert_eq!(encoded_raw.len(), 38);
+        assert!(raw_layout.blocks[0].is_raw);
         assert_eq!(raw_layout.blocks[0].symbols, b"abac");
+        assert!(raw_layout.regions.iter().any(|r| {
+            r.field
+                == Field::BlockOffset {
+                    entry: 0,
+                    offset: 0,
+                    is_raw: false,
+                }
+        }));
+        assert!(raw_layout.regions.iter().any(|r| {
+            r.field
+                == Field::BlockOffset {
+                    entry: 1,
+                    offset: 4,
+                    is_raw: true,
+                }
+        }));
         assert!(
             raw_layout
                 .regions
@@ -634,6 +657,16 @@ mod tests {
             .collect();
         assert!(fields.contains(&(8, 16, Field::Len(32))));
         assert!(fields.contains(&(16, 18, Field::TreeLen(8))));
+        assert!(fields.contains(&(
+            30,
+            34,
+            Field::BlockOffset {
+                entry: 1,
+                offset: 16,
+                is_raw: false,
+            }
+        )));
+        assert!(!layout.blocks[0].is_raw);
         assert!(layout.blocks[0].split.is_some());
         assert_eq!(layout.blocks[0].bitmaps.len(), 2);
         assert_eq!(layout.blocks[0].symbols, input);

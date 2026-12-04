@@ -1138,11 +1138,12 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
     Ok(init)
 }
 
-/// Validates that `count * 64 <= len`.
+/// Validates that `count >= 1` and `count * 64 <= len`.
 #[inline]
 pub(crate) fn validate_sparse_count(count: usize, len: usize) -> Result<()> {
     pivco_ensure!(
-        count <= len
+        count >= 1
+            && count <= len
             && count
                 .checked_mul(BM_SPARSE_MAX_RATIO_INV)
                 .is_some_and(|v| v <= len),

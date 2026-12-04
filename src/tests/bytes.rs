@@ -59,6 +59,21 @@ fn test_examples_md_golden_hex_vectors() -> Result<()> {
         assert_eq!(enc_abac.get(i)?, b);
     }
 
+    // 1b. EXAMPLES.md: `b"abac".repeat(8)` (32 B) compressed container (50 B: 16 B wavelet block).
+    let abac8 = b"abac".repeat(8);
+    let container_abac8 = crate::compress_bytes(&abac8, opts_32k)?;
+    let expected_abac8_container: [u8; 50] = [
+        // header (18 B): PVCO v1, features = 0, block_size = 32768, len = 32, tree_len = 8
+        0x50, 0x56, 0x43, 0x4f, 0x01, 0x00, 0x00, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x08, 0x00, // tree (8 B)
+        0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00, 0x63, // block offsets [0, 16] (8 B)
+        0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, // block 0 wavelet payload (16 B)
+        0x04, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0x00,
+        0x00,
+    ];
+    assert_eq!(container_abac8, expected_abac8_container);
+    assert_eq!(crate::decompress_bytes(&container_abac8)?, abac8);
+
     // 2. EXAMPLES.md: `b"abcd"` balanced tree (`allow_flat = false`) vs flat tree (`allow_flat = true`).
     let opts_no_flat = ByteOptions {
         allow_flat: false,
@@ -950,6 +965,21 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     bad_empty_seg.push(0x09); // reserved opcode
     assert!(EncodedBytes::from_bytes(&bad_empty_seg).is_err());
     assert!(crate::decompress_bytes(&bad_empty_seg).is_err());
+
+    // Even with a syntactically valid extra tree (or no extra bytes), `len == 0` with
+    // `SEGMENT_TREES` must be rejected so empty containers always end at `18 + tree_len`.
+    let mut empty_seg_valid_tree = header_empty.to_bytes()?.to_vec();
+    empty_seg_valid_tree.extend_from_slice(&[0x00, 0x00]);
+    empty_seg_valid_tree.extend_from_slice(&1u16.to_le_bytes());
+    empty_seg_valid_tree.extend_from_slice(&2u16.to_le_bytes());
+    empty_seg_valid_tree.extend_from_slice(&[0x00, b'a']);
+    assert!(EncodedBytes::from_bytes(&empty_seg_valid_tree).is_err());
+    assert!(crate::decompress_bytes(&empty_seg_valid_tree).is_err());
+
+    let mut empty_seg_bare = header_empty.to_bytes()?.to_vec();
+    empty_seg_bare.extend_from_slice(&[0x00, 0x00]);
+    assert!(EncodedBytes::from_bytes(&empty_seg_bare).is_err());
+    assert!(crate::decompress_bytes(&empty_seg_bare).is_err());
 
     // 2. `estimate_byte_compressed_bits` handles `u64::MAX` histogram counts without overflowing
     //    or wrapping `u128 -> usize`, whether `total_len <= block_len` or `total_len > block_len`.

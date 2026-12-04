@@ -511,5 +511,50 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
     );
     assert!(crate::decode_symbol_at(&two_sym_tree, &oob_sparse, 128, 0).is_err());
 
+    // 5. Non-canonical `SparseOnes` / `SparseZeros` with `count == 0` must be rejected!
+    for marker in [
+        BitmapMarker::SparseOnes.to_byte(),
+        BitmapMarker::SparseZeros.to_byte(),
+    ] {
+        let zero_sparse_both_leaves = [0x03u8, 0x00, marker, 0x00, 0x00, 0x00, 0x00, 0x00];
+        assert!(
+            dec.decode_block_slice(&two_sym_tree, &zero_sparse_both_leaves, 128)
+                .is_err()
+        );
+        assert!(crate::decode_symbol_at(&two_sym_tree, &zero_sparse_both_leaves, 128, 0).is_err());
+    }
+    // `!both_leaves` root with `SparseOnes` (`n_right = 0` => `count = 0`) and `SparseZeros`
+    // (`n_right = 128` => `count = 0`) must also be rejected.
+    let zero_sparse_ones_root = [
+        0x03u8,
+        0x00,
+        BitmapMarker::SparseOnes.to_byte(),
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+    ];
+    assert!(
+        dec.decode_block_slice(&tree, &zero_sparse_ones_root, 128)
+            .is_err()
+    );
+    assert!(crate::decode_symbol_at(&tree, &zero_sparse_ones_root, 128, 0).is_err());
+    let zero_sparse_zeros_root = [
+        0x03u8,
+        0x00,
+        BitmapMarker::SparseZeros.to_byte(),
+        128,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+    ];
+    assert!(
+        dec.decode_block_slice(&tree, &zero_sparse_zeros_root, 128)
+            .is_err()
+    );
+    assert!(crate::decode_symbol_at(&tree, &zero_sparse_zeros_root, 128, 0).is_err());
+
     Ok(())
 }

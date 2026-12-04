@@ -37,9 +37,11 @@ already a symbol, so the input goes straight into the tree without pre-mapping. 
 4. packs a fixed header, the tree, a block offset table and the block payloads into one blob
    ([Byte container](#byte-container)).
 
-The running example is the four-byte slice `abac` (`61 62 61 63`).
-`compress_bytes(b"abac", ByteOptions::ph())` writes 46 bytes, and each section explains one piece
-of them.
+The running example is the four-byte slice `abac` (`61 62 61 63`). `ByteEncoder::encode_block`
+writes its 12-byte wavelet block payload, while `compress_bytes` packs blocks into a container
+(automatically bypassing tiny blocks to raw uncompressed bytes via bit `31` of `block_offsets`
+whenever the wavelet block is not strictly smaller — 38 bytes for `abac`, and 50 bytes for `abac`
+repeated 8 times). Each section below explains one piece of those bytes.
 
 ### The idea
 
@@ -122,7 +124,8 @@ or flat subtree), `n_right: u16` follows immediately in `node_headers` so a read
 counts (`n_left = n - n_right` and `n_right`) before reading any bitmap; when `both_leaves` is true,
 `n_right` is omitted. Leaves and nodes receiving `0` values write nothing to either section.
 
-For `abac` (`n = 4`), the block payload is the 12 bytes `04 00 00 02 00 00 00 00 0a 02 00 00`:
+For `abac` (`n = 4`), `ByteEncoder::encode_block` writes the 12-byte wavelet block payload
+`04 00 00 02 00 00 00 00 0a 02 00 00`:
 
 ```text
  offset  bytes     section        node (n)   meaning
@@ -232,8 +235,8 @@ In every representation, `node_headers` alone determines how many bytes the bitm
 #### All zero and all one
 
 Because every block shares one stream-wide tree, an individual block can miss symbols that appear
-elsewhere. Encoding `abacbcbcaaaa` with 4-byte blocks (`ByteOptions::ph().with_block_size(4)`)
-shares the `abac` tree `01 00 61 01 00 62 00 63` across three blocks:
+elsewhere. Encoding the three 4-byte blocks of `abacbcbcaaaa` with `ByteEncoder::encode_block`
+under the shared `abac` tree `01 00 61 01 00 62 00 63` produces:
 
 ```text
  block 0  "abac" (12 B)  04 00  00 02 00 00  00 00  0a 02  00 00
@@ -317,29 +320,48 @@ See [Bitmaps](FORMAT.md#bitmaps) in the spec.
 ### Byte container
 
 The byte container wraps a fixed 18-byte header, the serialized tree, `B + 1` `u32` block offsets
-(relative to the start of the payloads) and the `B` block payloads into a single byte slice. Here
-are all 46 bytes of `compress_bytes(b"abac", ByteOptions::ph())`:
+(relative to the start of the payloads) and the `B` block payloads into a single byte slice. When a
+4-byte-aligned wavelet block would not be strictly smaller than the 4-byte-aligned raw block, the
+container stores the block uncompressed (**raw block bypass**) and sets bit `31` (`0x8000_0000`) on
+that block's end offset `offsets[b + 1]`.
+
+For the 4-byte input `abac`, the wavelet block is 12 bytes while raw is 4 bytes, so
+`compress_bytes(b"abac", ByteOptions::ph())` writes a **38-byte** container with raw block bypass:
 
 ```text
  offset 0    50 56 43 4f   01   00   00 80   04 00 00 00 00 00 00 00   08 00   header (18 B)
              └── PVCO ─┘   v1  feat  └─┬─┘   └─────── len: 4 ──────┘   └─┬─┘
                                      32768                         tree_len: 8
  offset 18   01 00 61 01 00 62 00 63                                           tree (8 B)
- offset 26   00 00 00 00   0c 00 00 00                                         block offsets: [0, 12]
- offset 34   04 00 00 02 00 00 00 00 0a 02 00 00                               block 0 payload (12 B)
+ offset 26   00 00 00 00   04 00 00 80                                         offsets: [0, 4 | RAW]
+ offset 34   61 62 61 63                                                       block 0 raw (4 B)
+```
+
+Repeating `abac` 8 times (32 bytes) shrinks the wavelet block to 16 bytes (`< 32` bytes raw), so
+`compress_bytes(&b"abac".repeat(8), ByteOptions::ph())` writes a **50-byte** compressed container:
+
+```text
+ offset 0    50 56 43 4f   01   00   00 80   20 00 00 00 00 00 00 00   08 00   header (18 B)
+             └── PVCO ─┘   v1  feat  └─┬─┘   └────── len: 32 ──────┘   └─┬─┘
+                                     32768                         tree_len: 8
+ offset 18   01 00 61 01 00 62 00 63                                           tree (8 B)
+ offset 26   00 00 00 00   10 00 00 00                                         offsets: [0, 16]
+ offset 34   04 00 00 10 00 00 00 00  aa aa aa aa  aa aa 00 00                 block 0 payload (16 B)
+             └─ hdr_len=4, raw, n_right=16, raw, pad ─┘  └─ root ─┘  └─ right + pad ─┘
 ```
 
 Header bytes `6..8` store `block_size = 32,768` (`00 80`), the default on x86\_64 and Linux
 (Apple Silicon defaults to `16,384`, writing `00 40`). Input is split into
-`B = ceil(len / block_size)` blocks, and the offset table holds `B + 1` entries so `offsets[b] ..
-offsets[b + 1]` slices block `b`'s payload directly.
+`B = ceil(len / block_size)` blocks, and the offset table holds `B + 1` entries so
+`(offsets[b] & 0x7fff_ffff) .. (offsets[b + 1] & 0x7fff_ffff)` slices block `b`'s payload directly.
 
 Two other cases show how the container scales down and up:
 
-- **Multi-block**: `abacbcbcaaaa` (`len = 12`) with `block_size = 4` from
-  [All zero and all one](#all-zero-and-all-one) is 66 bytes — 18-byte header (`block_size = 04 00`,
-  `len = 0c 00 ...`), 8-byte tree, four `u32` offsets `[0, 12, 20, 24]` (16 bytes), and three
-  payloads (`12 + 8 + 4 = 24` bytes) starting at offset `42`.
+- **Multi-block**: `abacbcbcaaaa` (`len = 12`) with `block_size = 4` is **54 bytes** — 18-byte
+  header (`block_size = 04 00`, `len = 0c 00 ...`), 8-byte tree, four `u32` offsets
+  `[0, 0x8000_0004, 0x8000_0008, 0x8000_000c]` (16 bytes, all three 4-byte blocks bypassing to raw
+  since `4 <= 12, 8, 4`), and 12 bytes of raw payloads (`61 62 61 63 62 63 62 63 61 61 61 61`)
+  starting at offset `42`.
 - **Empty slice (`b""`)**: 20 bytes total — 18-byte header with `len = 0` and `tree_len = 2`,
   followed by the dummy tree `00 00`, with **no** block offsets and **no** payload bytes.
 
@@ -511,10 +533,12 @@ an old reader to misinterpret bytes before reaching any opcode or marker. [`Form
 guards those changes: readers check the feature mask once at load time, and writers set a bit only
 when the encoded stream actually uses that feature.
 
-Bit `0`, `SEGMENT_TREES`, is the only one defined. A byte container sets it only when blocks
-switch trees, so a short input carries `0`: byte `5` (`00`) of the byte container header, or `0u64`
-in the host metadata of the integer codec. Calling `FormatFeatures::from_bits(0)` succeeds; calling
-`FormatFeatures::from_bits(0x2)` fails immediately with:
+Bit `0`, `SEGMENT_TREES`, is the only one defined, and it applies only to the byte container. A byte
+container sets it only when blocks switch trees, so a short input carries `0`: byte `5` (`00`) of
+the byte container header, or `0u64` in the host metadata of the integer codec. Byte containers
+validate with `FormatFeatures::from_bits_for_bytes`, while integer hosts validate with
+`FormatFeatures::from_bits_for_int` (which rejects bit `0`). Calling `FormatFeatures::from_bits(0)`
+succeeds; calling `FormatFeatures::from_bits(0x2)` fails immediately with:
 
 ```text
 Unsupported PIVCO format features 0x2; a newer pivco version wrote this data

@@ -157,7 +157,7 @@ pub struct EncodedPivcoBuffers {
     /// Compiled chunk-level wavelet tree.
     pub tree: IntTree,
     /// Optional wire-format features the buffers depend on. Persist these next to the tree and
-    /// validate them with [`FormatFeatures::from_bits`] before reading the buffers back.
+    /// validate them with [`FormatFeatures::from_bits_for_int`] before reading the buffers back.
     pub features: FormatFeatures,
     /// 4-byte-aligned sentinel offset table (`(num_blocks + 1) * (1 or 2)` `u32` words, little-endian; empty when `len == 0`).
     pub block_headers: Vec<u32>,
@@ -493,10 +493,7 @@ impl EncodeScratch {
         }
         .write_into(has_extra_bits, headers_buf);
 
-        let pad = (4 - (tree_payload_buf.len() & 3)) & 3;
-        if pad > 0 {
-            tree_payload_buf.extend_from_slice(&[0u8; 4][..pad]);
-        }
+        debug_assert!(tree_payload_buf.len().is_multiple_of(4));
 
         if has_extra_bits {
             *raw_word_cursor += raw_written;

@@ -203,9 +203,14 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::ExtraTrees(k) => ("extra_trees", json!({ "value": k })),
         Field::ExtraTreeLen { tree } => ("extra_tree_len", json!({ "tree": tree })),
         Field::BlockTree { block, tree } => ("block_tree", json!({ "block": block, "tree": tree })),
-        Field::BlockOffset { entry, offset } => {
-            ("block_offset", json!({ "entry": entry, "value": offset }))
-        }
+        Field::BlockOffset {
+            entry,
+            offset,
+            is_raw,
+        } => (
+            "block_offset",
+            json!({ "entry": entry, "value": offset, "raw": is_raw }),
+        ),
         Field::BitmapMarker(m) => {
             let info = match m {
                 BitmapMarker::Raw => json!({ "type": "raw" }),
@@ -286,6 +291,7 @@ fn layout_json(layout: &Layout) -> Value {
         .map(|b| {
             json!({
                 "tree": b.tree,
+                "raw": b.is_raw,
                 "payload": [b.payload.0, b.payload.1],
                 "split": b.split.map(|(h, body)| [h.0, h.1, body.0, body.1]),
                 "visits": b.visits.iter().map(|v| json!([v.node, v.n, v.n_right])).collect::<Vec<_>>(),
@@ -312,13 +318,23 @@ mod tests {
         let enc_raw = pivco::compress_bytes(b"abac", pivco::ByteOptions::ph()).unwrap_or_default();
         let v_raw: Value = serde_json::from_str(&inspect_bytes_json(&enc_raw)).unwrap_or_default();
         assert_eq!(v_raw["error"], Value::Null);
+        assert_eq!(v_raw["blocks"][0]["raw"], true);
         assert_eq!(v_raw["blocks"][0]["symbols"], "61626163");
         assert_eq!(v_raw["blocks"][0]["split"], Value::Null);
+        assert!(v_raw["regions"].as_array().is_some_and(|regs| {
+            regs.iter().any(|r| {
+                r[2] == "block_offset"
+                    && r[3]["entry"] == 1
+                    && r[3]["value"] == 4
+                    && r[3]["raw"] == true
+            })
+        }));
 
         let input = b"abac".repeat(8);
         let enc = pivco::compress_bytes(&input, pivco::ByteOptions::ph()).unwrap_or_default();
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap_or_default();
         assert_eq!(v["error"], Value::Null);
+        assert_eq!(v["blocks"][0]["raw"], false);
         assert!(v["blocks"][0]["split"].is_array());
         assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "aaaaaaaa");
     }

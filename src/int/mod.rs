@@ -27,12 +27,14 @@ pub use encode::EncodedPivcoBuffers;
 pub use encode::Validity;
 pub use encode::encode_primitive_slice;
 
+use crate::codec::MAX_BLOCK_SHIFT;
 use crate::codec::MAX_BLOCK_VALUES;
 use crate::codec::estimate_subtree_bits;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::format::FormatFeatures;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::NodeWeights;
 use crate::tree::PivcoTree;
@@ -391,6 +393,91 @@ pub struct BlockReader<'a> {
 }
 
 impl<'a> BlockReader<'a> {
+    /// Builds a validated [`BlockReader`] over encoded integer buffers and host metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - `features` sets any bit unsupported by the integer codec ([`FormatFeatures::from_bits_for_int`]),
+    /// - `block_shift` is outside `MIN_BLOCK_SHIFT..=MAX_BLOCK_SHIFT`,
+    /// - `offset`, `len`, or `last_block_len` are inconsistent with `block_shift`, or
+    /// - `headers_bytes` fails [`validate_block_headers`].
+    #[expect(clippy::too_many_arguments)]
+    pub fn try_new(
+        tree: &'a IntTree,
+        features: u64,
+        headers_bytes: &'a [u8],
+        tree_payload: &'a [u8],
+        raw_bits: &'a [u8],
+        tree_base_offset: u32,
+        raw_base_word_offset: u32,
+        block_shift: u8,
+        offset: u16,
+        len: usize,
+        last_block_len: u16,
+    ) -> Result<Self> {
+        let _ = FormatFeatures::from_bits_for_int(features)?;
+        pivco_ensure!(
+            (MIN_BLOCK_SHIFT..=MAX_BLOCK_SHIFT).contains(&block_shift),
+            "Pivco block_shift {block_shift} must be in {MIN_BLOCK_SHIFT}..={MAX_BLOCK_SHIFT}"
+        );
+        let block_values = 1usize << block_shift;
+        let expected_blocks = if len == 0 {
+            pivco_ensure_eq!(offset, 0, "Empty Pivco BlockReader must have offset == 0");
+            pivco_ensure_eq!(
+                last_block_len,
+                0,
+                "Empty Pivco BlockReader must have last_block_len == 0"
+            );
+            0
+        } else {
+            let offset_usize = usize::from(offset);
+            let last_len_usize = usize::from(last_block_len);
+            pivco_ensure!(
+                offset_usize < block_values,
+                "Pivco BlockReader offset ({offset}) must be < block_values ({block_values})"
+            );
+            pivco_ensure!(
+                (1..=block_values).contains(&last_len_usize),
+                "Pivco BlockReader last_block_len ({last_block_len}) must be in 1..={block_values}"
+            );
+            let end = offset_usize
+                .checked_add(len)
+                .ok_or_else(|| pivco_err!("Pivco BlockReader offset + len overflow"))?;
+            let blocks = end.div_ceil(block_values);
+            let total_encoded = (blocks - 1)
+                .checked_mul(block_values)
+                .and_then(|v| v.checked_add(last_len_usize))
+                .ok_or_else(|| pivco_err!("Pivco BlockReader total encoded length overflow"))?;
+            pivco_ensure!(
+                end <= total_encoded,
+                "Pivco BlockReader slice end ({end}) exceeds encoded block capacity ({total_encoded})"
+            );
+            blocks
+        };
+        validate_block_headers(
+            headers_bytes,
+            tree_payload.len(),
+            raw_bits.len(),
+            tree_base_offset,
+            raw_base_word_offset,
+            expected_blocks,
+            tree.has_extra_bits(),
+        )?;
+        Ok(Self {
+            tree,
+            headers_bytes,
+            tree_payload,
+            raw_bits,
+            tree_base_offset,
+            raw_base_word_offset,
+            block_shift,
+            offset,
+            len,
+            last_block_len,
+        })
+    }
+
     /// Returns the number of elements per full block (`1 << block_shift`).
     #[inline]
     #[must_use]
@@ -489,9 +576,13 @@ pub fn validate_block_headers(
     );
 
     let stride = block_header_stride(has_extra_bits);
+    let expected_headers_len = expected_blocks
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(stride))
+        .ok_or_else(|| pivco_err!("Pivco block_headers byte length overflow"))?;
     pivco_ensure_eq!(
         headers_bytes.len(),
-        (expected_blocks + 1) * stride,
+        expected_headers_len,
         "Pivco block_headers byte length mismatch"
     );
 
@@ -507,6 +598,10 @@ pub fn validate_block_headers(
         first.tree_byte_offset
     );
     if has_extra_bits {
+        pivco_ensure!(
+            raw_bits_len.is_multiple_of(8),
+            "Pivco raw_bits byte length ({raw_bits_len}) must be a multiple of 8"
+        );
         pivco_ensure!(
             first.raw_word_offset >= raw_base_word_offset,
             "Pivco hdr[0].raw_word_offset ({}) precedes raw_base_word_offset ({raw_base_word_offset})",
