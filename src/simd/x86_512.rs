@@ -113,7 +113,7 @@ use core::mem::MaybeUninit;
 /// Mask of the low `n` bits (`n <= 64`).
 #[inline]
 #[target_feature(enable = "bmi2")]
-fn low_mask(n: usize) -> u64 {
+pub(crate) fn low_mask(n: usize) -> u64 {
     _bzhi_u64(u64::MAX, n as u32)
 }
 
@@ -302,7 +302,7 @@ pub(super) unsafe fn merge_vec_vec_avx512(
 /// None beyond the target features: the load never touches bytes outside `raw`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,bmi2")]
-unsafe fn raw_window(raw: &[u8], start_byte: usize) -> __m512i {
+pub(crate) unsafe fn raw_window(raw: &[u8], start_byte: usize) -> __m512i {
     if start_byte + 64 <= raw.len() {
         // SAFETY: `start_byte + 64 <= raw.len()`.
         unsafe { _mm512_loadu_si512(raw.as_ptr().add(start_byte).cast()) }
@@ -1190,5 +1190,22 @@ pub(super) unsafe fn dp_double_row_avx512(
             _mm512_mask_storeu_ps(base.add(nrow_off + j0), valid, val);
         }
         j0 += 16;
+    }
+}
+
+/// Writes `map_out(src[i])` to `dst[i]`, compiled with AVX-512 so the widening and narrowing
+/// loops vectorize. `dst` and `src` have equal lengths.
+///
+/// # Safety
+///
+/// The CPU supports the enabled features.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
+    dst: &mut [MaybeUninit<Out>],
+    src: &[In],
+    map_out: F,
+) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        d.write(map_out(s.into()));
     }
 }

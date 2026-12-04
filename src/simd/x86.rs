@@ -101,16 +101,16 @@ use super::unpack_flat_tail_scalar;
     clippy::struct_excessive_bools,
     reason = "one flag per runtime-detected feature set"
 )]
-pub(super) struct X86Features {
-    pub(super) popcnt: bool,
-    pub(super) avx2: bool,
+pub(crate) struct X86Features {
+    pub(crate) popcnt: bool,
+    pub(crate) avx2: bool,
     /// `AVX-512` `F`, `BW`, `DQ`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything
     /// the kernels in `x86_512` use.
-    pub(super) avx512: bool,
+    pub(crate) avx512: bool,
     /// `avx512` plus `AVX512_VPOPCNTDQ`.
-    pub(super) avx512_vpopcnt: bool,
+    pub(crate) avx512_vpopcnt: bool,
     /// `avx512` plus `GFNI` and `AVX512_BITALG`, for the positional histogram.
-    pub(super) avx512_hist: bool,
+    pub(crate) avx512_hist: bool,
 }
 
 #[cfg(feature = "std")]
@@ -153,7 +153,7 @@ std::thread_local! {
 }
 
 #[inline]
-pub(super) fn features() -> X86Features {
+pub(crate) fn features() -> X86Features {
     #[cfg(feature = "std")]
     {
         #[cfg(test)]
@@ -1102,5 +1102,22 @@ pub(super) unsafe fn unpack_flat_d7_avx2(
         let lo = u16::from(packed[b]);
         let hi = packed.get(b + 1).map_or(0, |&x| u16::from(x));
         *o = c2s[usize::from(((lo | (hi << 8)) >> (bit & 7)) & 0x7F)];
+    }
+}
+
+/// Writes `map_out(src[i])` to `dst[i]`, compiled with `AVX2` so the widening and narrowing
+/// loops vectorize. `dst` and `src` have equal lengths.
+///
+/// # Safety
+///
+/// The CPU supports `AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
+    dst: &mut [core::mem::MaybeUninit<Out>],
+    src: &[In],
+    map_out: F,
+) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        d.write(map_out(s.into()));
     }
 }

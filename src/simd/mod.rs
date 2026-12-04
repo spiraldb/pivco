@@ -21,9 +21,37 @@ use core::mem::MaybeUninit;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
 #[cfg(target_arch = "x86_64")]
-mod x86;
+pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
-mod x86_512;
+pub(crate) mod x86_512;
+
+/// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
+/// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
+#[inline]
+pub(crate) fn map_into<In, Out, F>(dst: &mut [MaybeUninit<Out>], src: &[In], map_out: F)
+where
+    In: Copy + Into<u64>,
+    F: Fn(u64) -> Out,
+{
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set.
+            unsafe { x86_512::map_into(dst, src, map_out) };
+            return;
+        }
+        if feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`.
+            unsafe { x86::map_into(dst, src, map_out) };
+            return;
+        }
+    }
+    for (d, &s) in dst.iter_mut().zip(src) {
+        d.write(map_out(s.into()));
+    }
+}
 
 /// Trailing readable slack bytes required behind child merge buffers so full-width vector loads
 /// (64 bytes with AVX-512) never read out of bounds or drop out of the fast loop.

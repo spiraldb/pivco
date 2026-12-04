@@ -104,7 +104,7 @@
 #![allow(
     dead_code,
     unused_imports,
-    reason = "the integer codec, which lands later in the stack, uses the rest of these items"
+    reason = "scalar fallbacks and some helpers are reached only on some targets and features"
 )]
 
 extern crate alloc;
@@ -115,6 +115,7 @@ mod codec;
 mod error;
 mod format;
 pub mod inspect;
+mod int;
 mod joint;
 mod simd;
 mod tree;
@@ -142,6 +143,25 @@ pub use codec::RankPredicate;
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
+pub use int::BlockReader;
+pub use int::DEFAULT_BLOCK_SHIFT;
+pub use int::EncodedPivcoBuffers;
+pub use int::IntTree;
+pub use int::MIN_BLOCK_SHIFT;
+pub use int::PivcoBlockOffset;
+pub use int::PivcoOptions;
+pub use int::Validity;
+pub use int::block_header_stride;
+pub use int::compute_tree_max_ebits;
+pub use int::encode_primitive_slice;
+pub use int::estimate_compressed_bits;
+pub use int::pow2_bin::EBITS_TABLE;
+pub use int::pow2_bin::MAX_SYMS;
+pub use int::pow2_bin::encode_pow2_bin;
+pub use int::pow2_bin::max_nonneg_u64;
+pub use int::pow2_bin::pow2_sym_and_ebits;
+pub use int::pow2_bin::sym_max_value;
+pub use int::validate_block_headers;
 pub use joint::JointEffort;
 pub use joint::joint_optimize_lengths;
 pub use tree::EMPTY_TREE_BYTES;
