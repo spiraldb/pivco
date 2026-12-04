@@ -1311,9 +1311,9 @@ impl<'a> ContainerView<'a> {
             });
         }
 
-        let num_offsets = num_blocks + 1;
-        let offsets_bytes = num_offsets
-            .checked_mul(4)
+        let offsets_bytes = num_blocks
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| pivco_err!("Pivco block_offsets byte length overflow"))?;
         let payload_start = pos
             .checked_add(offsets_bytes)
