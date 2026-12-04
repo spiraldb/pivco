@@ -37,6 +37,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::format::FormatFeatures;
+use crate::joint::JointEffort;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::map_bytes_lut;
@@ -84,6 +85,8 @@ pub struct ByteOptions {
     /// Automatically floored to `ceil(log2(num_active_symbols))` when the active alphabet
     /// requires more than `2^max_depth` leaves.
     pub max_depth: u8,
+    /// Effort tier for joint Huffman code-length / flat-shape optimization (encoder-side only).
+    pub joint_effort: JointEffort,
 }
 
 impl Default for ByteOptions {
@@ -102,6 +105,7 @@ impl ByteOptions {
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
+            joint_effort: JointEffort::Plain,
         }
     }
 
@@ -115,6 +119,7 @@ impl ByteOptions {
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
+            joint_effort: JointEffort::Plain,
         }
     }
 
@@ -150,6 +155,13 @@ impl ByteOptions {
     #[must_use]
     pub const fn with_max_depth(mut self, max_depth: u8) -> Self {
         self.max_depth = max_depth;
+        self
+    }
+
+    /// Overrides `joint_effort` for joint Huffman code-length / flat-shape optimization.
+    #[must_use]
+    pub const fn with_joint_effort(mut self, effort: JointEffort) -> Self {
+        self.joint_effort = effort;
         self
     }
 
@@ -1230,7 +1242,15 @@ fn plan_trees(
     max_depth: u8,
 ) -> Result<TreePlan> {
     let build = |counts: &[u64; MAX_SYMBOLS]| {
-        PivcoTree::from_histogram_with_max_depth(counts, opts.tree_mode, opts.allow_flat, max_depth)
+        PivcoTree::from_histogram_with_options(
+            counts,
+            opts.tree_mode,
+            opts.allow_flat,
+            max_depth,
+            opts.joint_effort,
+            false,
+            block_size,
+        )
     };
     let seg_len = opts.segment_blocks.saturating_mul(block_size);
     if seg_len == 0 || input.len() <= seg_len {
@@ -1303,7 +1323,17 @@ fn plan_trees(
             // Price the segment's own code lengths before building its tree, assuming the
             // tree takes as many bytes as the first one.
             let own_lens = match opts.tree_mode {
-                PivcoTreeMode::Huffman => huffman_code_lens(counts, max_depth),
+                PivcoTreeMode::Huffman => huffman_code_lens(
+                    counts,
+                    max_depth,
+                    if opts.allow_flat {
+                        opts.joint_effort
+                    } else {
+                        JointEffort::Plain
+                    },
+                    false,
+                    block_size,
+                ),
                 PivcoTreeMode::OrderPreserving => build(counts)?.code_lens(),
             };
             let own_bits = coded_bits(counts, &own_lens);
@@ -1689,11 +1719,14 @@ pub fn estimate_byte_compressed_bits(
         return Ok((0, true));
     }
 
-    let tree = PivcoTree::from_histogram_with_max_depth(
+    let tree = PivcoTree::from_histogram_with_options(
         counts,
         opts.tree_mode,
         opts.allow_flat,
         max_depth,
+        opts.joint_effort,
+        false,
+        block_len,
     )?;
     let mut rank_counts = vec![0u64; tree.rank_to_sym().len()];
     let mut count_sum = 0u64;
