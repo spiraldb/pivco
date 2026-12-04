@@ -259,7 +259,29 @@ pub struct PivcoTree {
     /// Maximum number of nested `Internal` nodes on any root-to-leaf path (`0` when root is
     /// `SingleLeaf` or `Flat`), bounding per-level bitmap scratch in `DecodeWorkspace`.
     pub(crate) max_internal_depth: u8,
+    /// Wire serialization format (`PreOrder` or root-only `CanonicalNibbles`).
+    wire_encoding: TreeWireEncoding,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TreeWireEncoding {
+    PreOrder,
+    CanonicalNibbles,
+}
+
+/// Wire byte length of a [`TreeOpcode::CanonicalNibbles`] root (`1` opcode + `128` nibble bytes).
+const CANONICAL_NIBBLES_WIRE_LEN: usize = 1 + TreeOpcode::CANONICAL_NIBBLES_BYTES;
+
+/// Identity ramp `[0, 1, ..., 255]` for the uniform `Flat(8)` fast path.
+const IDENTITY_RAMP: [u8; MAX_SYMBOLS] = {
+    let mut a = [0u8; MAX_SYMBOLS];
+    let mut i = 0;
+    while i < MAX_SYMBOLS {
+        a[i] = i as u8;
+        i += 1;
+    }
+    a
+};
 
 /// Most raw nodes an uncompiled binary tree over at most [`MAX_SYMBOLS`] leaves can hold
 /// (`256` leaves + `255` internal branches = `511 < 512`).
@@ -528,7 +550,8 @@ impl PivcoTree {
             }
         };
 
-        Self::compile_raw_tree(&arena, raw_root, allow_flat)
+        let canonical_flat = allow_flat && mode == PivcoTreeMode::Huffman;
+        Self::compile_raw_tree(&arena, raw_root, allow_flat, canonical_flat)
     }
 
     /// Builds a flat-aware Huffman [`PivcoTree`] directly from per-symbol code lengths (`0` =
@@ -581,7 +604,9 @@ impl PivcoTree {
 
         let mut arena = RawNodeArena::new();
         let raw_root = build_flat_aware_tree(&sym_lens, &mut arena);
-        Ok(Self::compile_raw_tree(&arena, raw_root, allow_flat))
+        Ok(Self::compile_raw_tree(
+            &arena, raw_root, allow_flat, allow_flat,
+        ))
     }
 
     /// Maximum number of nested `Internal` nodes on any root-to-leaf path (`0` when the root is
@@ -692,10 +717,16 @@ impl PivcoTree {
             sym_to_rank,
             rank_to_sym,
             max_internal_depth: 0,
+            wire_encoding: TreeWireEncoding::PreOrder,
         }
     }
 
-    fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
+    fn compile_raw_tree(
+        arena: &RawNodeArena,
+        raw_root: u16,
+        allow_flat: bool,
+        canonical_flat: bool,
+    ) -> Self {
         let mut rank_to_sym = RankVec::filled(0);
         let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
         let mut nodes = NodeVec::filled(EMPTY_NODE);
@@ -721,7 +752,7 @@ impl PivcoTree {
                 }
             );
         let max_internal_depth = compute_max_internal_depth(&nodes);
-        Self {
+        let mut tree = Self {
             is_order_preserving,
             has_all_256,
             is_identity_flat8,
@@ -729,10 +760,19 @@ impl PivcoTree {
             sym_to_rank,
             rank_to_sym,
             max_internal_depth,
+            wire_encoding: TreeWireEncoding::PreOrder,
+        };
+        if (canonical_flat || is_identity_flat8)
+            && tree.rank_to_sym.len() >= 2
+            && CANONICAL_NIBBLES_WIRE_LEN < serialized_node_len(&tree, 0)
+        {
+            tree.wire_encoding = TreeWireEncoding::CanonicalNibbles;
         }
+        tree
     }
 
-    /// Compactly serializes the tree as pre-order node opcodes (`0x00` = leaf, `0x01` = internal,
+    /// Compactly serializes the tree (`0x0A` + `128` packed code-length nibble bytes for wide
+    /// canonical flat-aware trees, or pre-order node opcodes `0x00` = leaf, `0x01` = internal,
     /// `0x02..=0x08` = flat subtree of depth `d` followed by `2^d` symbol bytes).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -741,16 +781,33 @@ impl PivcoTree {
         out
     }
 
-    /// Appends the serialized pre-order opcode bytes of `self` to `out` without allocating a
-    /// temporary `Vec`.
+    /// Appends the serialized wire bytes of `self` to `out` without allocating a temporary `Vec`.
     pub(crate) fn write_to(&self, out: &mut Vec<u8>) {
-        serialize_node(self, 0, out);
+        match self.wire_encoding {
+            TreeWireEncoding::PreOrder => serialize_node(self, 0, out),
+            TreeWireEncoding::CanonicalNibbles => {
+                out.push(TreeOpcode::CanonicalNibbles.to_byte());
+                if self.is_identity_flat8 {
+                    out.extend_from_slice(&[0x88u8; TreeOpcode::CANONICAL_NIBBLES_BYTES]);
+                } else {
+                    let lens = self.code_lens();
+                    let mut packed = [0u8; TreeOpcode::CANONICAL_NIBBLES_BYTES];
+                    for (i, slot) in packed.iter_mut().enumerate() {
+                        *slot = (lens[2 * i] & 0x0F) | (lens[2 * i + 1] << 4);
+                    }
+                    out.extend_from_slice(&packed);
+                }
+            }
+        }
     }
 
     /// Exact byte length that [`Self::to_bytes`] writes, without allocating.
     #[must_use]
     pub(crate) fn serialized_len(&self) -> usize {
-        serialized_node_len(self, 0)
+        match self.wire_encoding {
+            TreeWireEncoding::PreOrder => serialized_node_len(self, 0),
+            TreeWireEncoding::CanonicalNibbles => CANONICAL_NIBBLES_WIRE_LEN,
+        }
     }
 
     /// Reconstructs a validated [`PivcoTree`] from serialized pre-order opcode bytes, accepting
@@ -811,6 +868,22 @@ impl PivcoTree {
             (1..=MAX_SYMBOLS).contains(&max_syms),
             "PivcoTree max_syms {max_syms} must be in 1..={MAX_SYMBOLS}"
         );
+        if bytes[0] == TreeOpcode::CanonicalNibbles.to_byte() {
+            trace.field(
+                0,
+                1,
+                Field::TreeOpcode {
+                    node: NodeRef::Node(0),
+                    opcode: TreeOpcode::CanonicalNibbles,
+                    depth: 0,
+                },
+            );
+            let res = self.parse_canonical_nibbles(&bytes[1..], max_syms);
+            if res.is_ok() {
+                trace.field(1, bytes.len(), Field::CanonicalNibbles);
+            }
+            return res;
+        }
         let mut pos = 0usize;
         let mut seen = [false; MAX_SYMBOLS];
         self.sym_to_rank = [0xFFu8; MAX_SYMBOLS];
@@ -841,6 +914,98 @@ impl PivcoTree {
                 }
             );
         self.max_internal_depth = compute_max_internal_depth(&self.nodes);
+        self.wire_encoding = TreeWireEncoding::PreOrder;
+        Ok(())
+    }
+
+    fn parse_canonical_nibbles(&mut self, nibbles: &[u8], max_syms: usize) -> Result<()> {
+        pivco_ensure!(
+            nibbles.len() >= TreeOpcode::CANONICAL_NIBBLES_BYTES,
+            "Unexpected EOF reading PivcoTree canonical nibbles"
+        );
+        pivco_ensure_eq!(
+            nibbles.len(),
+            TreeOpcode::CANONICAL_NIBBLES_BYTES,
+            "Trailing bytes in PivcoTree metadata"
+        );
+
+        if nibbles == [0x88u8; TreeOpcode::CANONICAL_NIBBLES_BYTES] {
+            pivco_ensure!(
+                max_syms == MAX_SYMBOLS,
+                "PivcoTree leaf symbol {max_syms} >= {max_syms}"
+            );
+            if !self.is_identity_flat8 {
+                self.rank_to_sym.buf[..MAX_SYMBOLS].copy_from_slice(&IDENTITY_RAMP);
+                self.rank_to_sym.len = MAX_SYMBOLS as u16;
+                self.sym_to_rank = IDENTITY_RAMP;
+                self.nodes.clear();
+                self.nodes.push(PivcoNode::Flat {
+                    depth: 8,
+                    base_rank: 0,
+                });
+                self.has_all_256 = true;
+                self.is_order_preserving = true;
+                self.is_identity_flat8 = true;
+                self.max_internal_depth = 0;
+            }
+            self.wire_encoding = TreeWireEncoding::CanonicalNibbles;
+            return Ok(());
+        }
+
+        let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::filled((0, 0, 0));
+        let mut max_len = 0u8;
+        for (i, &b) in nibbles.iter().enumerate() {
+            for (offset, len) in [(0usize, b & 0x0F), (1usize, b >> 4)] {
+                if len == 0 {
+                    continue;
+                }
+                let sym = 2 * i + offset;
+                pivco_ensure!(
+                    len <= MAX_TREE_DEPTH,
+                    "PivcoTree canonical code length {len} for symbol {sym} exceeds max {MAX_TREE_DEPTH}"
+                );
+                pivco_ensure!(sym < max_syms, "PivcoTree leaf symbol {sym} >= {max_syms}");
+                max_len = max_len.max(len);
+                sym_lens.push((sym as u8, len, 1));
+            }
+        }
+        pivco_ensure!(
+            sym_lens.len() >= 2,
+            "PivcoTree canonical nibbles requires at least 2 active symbols (got {})",
+            sym_lens.len()
+        );
+
+        let scale = 1u64 << max_len;
+        let kraft: u64 = sym_lens
+            .iter()
+            .map(|&(_, len, _)| 1u64 << (max_len - len))
+            .sum();
+        pivco_ensure_eq!(
+            kraft,
+            scale,
+            "PivcoTree canonical nibbles Kraft sum {kraft} != {scale}"
+        );
+
+        let mut arena = RawNodeArena::new();
+        let raw_root = build_flat_aware_tree(&sym_lens, &mut arena);
+
+        self.sym_to_rank = [0xFFu8; MAX_SYMBOLS];
+        self.rank_to_sym.clear();
+        self.nodes.clear();
+        compile_arena_subtree(
+            &arena,
+            raw_root,
+            0,
+            true,
+            &mut self.rank_to_sym,
+            &mut self.sym_to_rank,
+            &mut self.nodes,
+        );
+        self.has_all_256 = self.rank_to_sym.len() == MAX_SYMBOLS;
+        self.is_order_preserving = self.rank_to_sym.windows(2).all(|w| w[0] < w[1]);
+        self.is_identity_flat8 = false;
+        self.max_internal_depth = compute_max_internal_depth(&self.nodes);
+        self.wire_encoding = TreeWireEncoding::CanonicalNibbles;
         Ok(())
     }
 }
@@ -1439,6 +1604,9 @@ fn deserialize_non_leaf(
             Ok(idx)
         }
         TreeOpcode::Leaf => pivco_bail!("PivcoTree leaf where a subtree was expected"),
+        TreeOpcode::CanonicalNibbles => {
+            pivco_bail!("PivcoTree canonical nibbles opcode is only valid at root")
+        }
     }
 }
 

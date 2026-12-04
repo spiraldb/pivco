@@ -188,6 +188,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
                 TreeOpcode::Leaf => ("leaf", None),
                 TreeOpcode::Internal => ("internal", None),
                 TreeOpcode::Flat { depth } => ("flat", Some(depth)),
+                TreeOpcode::CanonicalNibbles => ("canonical_nibbles", None),
                 _ => ("unknown", None),
             };
             (
@@ -233,6 +234,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::RansWords => ("rans_words", json!({})),
         Field::FlatCodes => ("flat_codes", json!({})),
         Field::RawBlock => ("raw_block", json!({})),
+        Field::CanonicalNibbles => ("canonical_nibbles", json!({})),
         Field::BlockPad => ("block_pad", json!({})),
         _ => ("unknown", json!({})),
     }

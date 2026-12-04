@@ -166,6 +166,8 @@ pub enum Field {
     FlatCodes,
     /// Raw uncompressed block payload bytes (flagged by bit 31 on the block's end offset).
     RawBlock,
+    /// Packed 4-bit canonical Huffman code-length table (`128` bytes, 2 nibbles per byte).
+    CanonicalNibbles,
     /// Zero bytes padding a block payload to a multiple of 4.
     BlockPad,
 }

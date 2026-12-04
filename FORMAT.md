@@ -98,14 +98,27 @@ See [Feature bits](EXAMPLES.md#feature-bits) in the examples.
 
 ## Tree
 
-A tree serializes in pre-order. Each node starts with a one-byte opcode:
+A tree serializes in pre-order, or — at the root only — as a compact 128-byte canonical code-length
+table (`0x0A`). Each node starts with a one-byte opcode:
 
 | Opcode | Node | Followed by |
 | --- | --- | --- |
 | `0x00` | Leaf | Symbol (1 byte) |
 | `0x01` | Internal node | Left child, then right child |
 | `0x02`–`0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order (`0..2^d`) |
+| `0x0A` | Canonical code-length nibbles (**root only**) | `128` bytes: byte `i` (`0..128`) packs `len[2*i] \| (len[2*i + 1] << 4)` |
 | Others | Reserved | — |
+
+### Canonical code-length nibbles (`0x0A`)
+
+Opcode `0x0A` is valid **only at the root** of a serialized tree (`129` bytes total) and encodes the
+per-symbol code lengths `len[0..256]` (`0` = absent, `1..=11` = code length; nibbles `12..=15` are
+invalid). At least two symbols must have `len[s] > 0`, every active symbol must satisfy `s < max_syms`,
+and the active lengths must form a complete prefix-free code. Readers deterministically reconstruct
+the canonical flat-aware tree by grouping active symbols by length (ascending symbol value within
+each length) and decomposing each length's symbol count by its set bits from high to low. Writers
+emit `0x0A` when a tree has this canonical flat-aware shape and `129` bytes is strictly shorter than
+pre-order serialization.
 
 Validity rules:
 

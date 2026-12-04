@@ -74,6 +74,9 @@ pub enum TreeOpcode {
         /// Depth in `MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH`.
         depth: u8,
     },
+    /// `0x0A` (**root only**): compact canonical Huffman code-length table, followed by `128`
+    /// nibble-packed bytes (`len[2*i] | (len[2*i + 1] << 4)`).
+    CanonicalNibbles,
 }
 
 impl TreeOpcode {
@@ -81,18 +84,21 @@ impl TreeOpcode {
     pub const MIN_FLAT_DEPTH: u8 = 2;
     /// Largest flat-subtree depth.
     pub const MAX_FLAT_DEPTH: u8 = 8;
+    /// Payload length in bytes following [`Self::CanonicalNibbles`] (`256` 4-bit code lengths).
+    pub const CANONICAL_NIBBLES_BYTES: usize = 128;
 
     /// Parses an opcode byte.
     ///
     /// # Errors
     ///
-    /// Returns an error for any byte above `0x08`, all of which are reserved.
+    /// Returns an error for `0x09` and any byte above `0x0A`, all of which are reserved.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
         match byte {
             0x00 => Ok(Self::Leaf),
             0x01 => Ok(Self::Internal),
             Self::MIN_FLAT_DEPTH..=Self::MAX_FLAT_DEPTH => Ok(Self::Flat { depth: byte }),
+            0x0A => Ok(Self::CanonicalNibbles),
             _ => pivco_bail!("Invalid PivcoTree opcode {byte:#x}"),
         }
     }
@@ -106,6 +112,7 @@ impl TreeOpcode {
             Self::Leaf => 0x00,
             Self::Internal => 0x01,
             Self::Flat { depth } => depth,
+            Self::CanonicalNibbles => 0x0A,
         }
     }
 }
@@ -366,12 +373,14 @@ mod tests {
     fn test_tree_opcodes_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
             let parsed = TreeOpcode::from_byte(byte);
-            assert_eq!(parsed.is_ok(), byte <= 0x08, "opcode {byte:#x}");
+            let expected = byte <= 0x08 || byte == 0x0A;
+            assert_eq!(parsed.is_ok(), expected, "opcode {byte:#x}");
             if let Ok(opcode) = parsed {
                 assert_eq!(opcode.to_byte(), byte);
             }
         }
         assert_eq!(TreeOpcode::from_byte(0x04)?, TreeOpcode::Flat { depth: 4 });
+        assert_eq!(TreeOpcode::from_byte(0x0A)?, TreeOpcode::CanonicalNibbles);
         Ok(())
     }
 
