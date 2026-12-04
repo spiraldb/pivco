@@ -360,9 +360,7 @@ fn eval_spine_node(
                                     )?,
                                 }
                             }
-                            // SAFETY: `out01.len() >= n` and `k_right <= n`; merge clamps reads.
-                            let vc =
-                                unsafe { merge_vec_cst_in_place(bm_slice, n, k_right, rc, out01) };
+                            let vc = merge_vec_cst_in_place(bm_slice, n, k_right, rc, out01);
                             pivco_ensure_eq!(vc, k_left, "Corrupt PIVCO bitmap popcount mismatch");
                             Ok(())
                         }
@@ -392,9 +390,7 @@ fn eval_spine_node(
                                     )?,
                                 }
                             }
-                            // SAFETY: `out01.len() >= n` and `k_left <= n`; merge clamps reads.
-                            let vc =
-                                unsafe { merge_cst_vec_in_place(bm_slice, n, lc, k_left, out01) };
+                            let vc = merge_cst_vec_in_place(bm_slice, n, lc, k_left, out01);
                             pivco_ensure_eq!(vc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
                             Ok(())
                         }

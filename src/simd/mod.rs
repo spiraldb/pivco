@@ -16,7 +16,6 @@
 //!   bitmap popcount (`popcount_bits`), and 256-entry byte LUT mapping (`map_bytes_lut`).
 
 use alloc::vec::Vec;
-use core::mem::MaybeUninit;
 
 /// Trailing readable slack bytes reserved behind child merge buffers for vector over-reads.
 pub(crate) const MERGE_OVERREAD: usize = 64;
@@ -66,7 +65,7 @@ pub(crate) fn popcount_bits(bm: &[u8], bit_len: usize) -> usize {
 
 /// Portable scalar implementation of [`popcount_bits`].
 #[inline]
-pub(crate) fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {
+fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {
     assert!(
         bm.len() >= bit_len.div_ceil(8),
         "bitmap too short for bit_len={bit_len}"
@@ -173,13 +172,7 @@ pub(crate) fn merge_vec_vec(
 
 /// Portable scalar implementation of [`merge_vec_vec`].
 #[inline]
-pub(crate) fn merge_vec_vec_scalar(
-    bm: &[u8],
-    k: usize,
-    left: &[u8],
-    right: &[u8],
-    out: &mut [u8],
-) -> usize {
+fn merge_vec_vec_scalar(bm: &[u8], k: usize, left: &[u8], right: &[u8], out: &mut [u8]) -> usize {
     assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
     let out = &mut out[..k];
     // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
@@ -202,14 +195,10 @@ pub(crate) fn merge_vec_vec_scalar(
 /// in `bm[0..k]`.
 ///
 /// Reads are clamped to `buf[k_right..]` and `right` so a corrupted `k_right` that disagrees with
-/// `popcount_bits(bm, k)` never reads out of bounds or panics.
-///
-/// # Safety
-/// Calling this function is memory-safe whenever `bm` covers `k` bits and `buf.len() >= k`; it is
-/// marked `unsafe` because `buf` aliases the `left` child tail and output contents are only
-/// semantically valid when `k_right == popcount_bits(bm, k)`.
+/// `popcount_bits(bm, k)` never reads out of bounds or panics; callers compare the returned `rc`
+/// against `k_right` afterwards.
 #[inline]
-pub(crate) unsafe fn merge_vec_vec_in_place_left(
+pub(crate) fn merge_vec_vec_in_place_left(
     bm: &[u8],
     k: usize,
     k_right: usize,
@@ -236,14 +225,10 @@ pub(crate) unsafe fn merge_vec_vec_in_place_left(
 /// `bm[0..k]`.
 ///
 /// Reads are clamped to `left` and `buf[k_left..]` so a corrupted `k_left` that disagrees with
-/// `k - popcount_bits(bm, k)` never reads out of bounds or panics.
-///
-/// # Safety
-/// Calling this function is memory-safe whenever `bm` covers `k` bits and `buf.len() >= k`; it is
-/// marked `unsafe` because `buf` aliases the `right` child tail and output contents are only
-/// semantically valid when `k_left == k - popcount_bits(bm, k)`.
+/// `k - popcount_bits(bm, k)` never reads out of bounds or panics; callers compare the returned
+/// `rc` against `k - k_left` afterwards.
 #[inline]
-pub(crate) unsafe fn merge_vec_vec_in_place_right(
+pub(crate) fn merge_vec_vec_in_place_right(
     bm: &[u8],
     k: usize,
     left: &[u8],
@@ -333,13 +318,7 @@ pub(crate) fn merge_cst_vec(
 
 /// Portable scalar implementation of [`merge_cst_vec`].
 #[inline]
-pub(crate) fn merge_cst_vec_scalar(
-    bm: &[u8],
-    k: usize,
-    cst0: u8,
-    vec_right: &[u8],
-    out: &mut [u8],
-) -> usize {
+fn merge_cst_vec_scalar(bm: &[u8], k: usize, cst0: u8, vec_right: &[u8], out: &mut [u8]) -> usize {
     assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
     let out = &mut out[..k];
     // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
@@ -359,12 +338,9 @@ pub(crate) fn merge_cst_vec_scalar(
 /// In-place `merge_cst_vec` where `right` resides at `buf[k_left..]`, writing `k` merged bytes to
 /// `buf[..k]` and returning `vc`, the count of `1`-bits in `bm[0..k]`.
 ///
-/// # Safety
-/// Calling this function is memory-safe whenever `bm` covers `k` bits and `buf.len() >= k`; it is
-/// marked `unsafe` because `buf` aliases the `right` child tail and output contents are only
-/// semantically valid when `k_left == k - popcount_bits(bm, k)`.
+/// Reads are clamped to `buf[k_left..]` so a corrupted `k_left` never reads out of bounds.
 #[inline]
-pub(crate) unsafe fn merge_cst_vec_in_place(
+pub(crate) fn merge_cst_vec_in_place(
     bm: &[u8],
     k: usize,
     cst0: u8,
@@ -404,13 +380,7 @@ pub(crate) fn merge_vec_cst(
 
 /// Portable scalar implementation of [`merge_vec_cst`].
 #[inline]
-pub(crate) fn merge_vec_cst_scalar(
-    bm: &[u8],
-    k: usize,
-    vec_left: &[u8],
-    cst1: u8,
-    out: &mut [u8],
-) -> usize {
+fn merge_vec_cst_scalar(bm: &[u8], k: usize, vec_left: &[u8], cst1: u8, out: &mut [u8]) -> usize {
     assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
     let out = &mut out[..k];
     // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
@@ -430,12 +400,9 @@ pub(crate) fn merge_vec_cst_scalar(
 /// In-place `merge_vec_cst` where `left` resides at `buf[k_right..]`, writing `k` merged bytes to
 /// `buf[..k]` and returning `vc`, the count of `0`-bits in `bm[0..k]`.
 ///
-/// # Safety
-/// Calling this function is memory-safe whenever `bm` covers `k` bits and `buf.len() >= k`; it is
-/// marked `unsafe` because `buf` aliases the `left` child tail and output contents are only
-/// semantically valid when `k_right == popcount_bits(bm, k)`.
+/// Reads are clamped to `buf[k_right..]` so a corrupted `k_right` never reads out of bounds.
 #[inline]
-pub(crate) unsafe fn merge_vec_cst_in_place(
+pub(crate) fn merge_vec_cst_in_place(
     bm: &[u8],
     k: usize,
     k_right: usize,
@@ -468,7 +435,7 @@ pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [
 
 /// Portable scalar implementation of [`merge_cst_cst`].
 #[inline]
-pub(crate) fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
+fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
     assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
     let out = &mut out[..k];
     let delta = cst0 ^ cst1;
@@ -523,13 +490,7 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
 }
 
 /// Scalar unpack for any depth `2..=8`, reading codes LSB-first through a 16-bit window.
-pub(crate) fn unpack_flat_wide_scalar(
-    d: u8,
-    n: usize,
-    packed: &[u8],
-    c2s: &[u8; 256],
-    out: &mut [u8],
-) {
+fn unpack_flat_wide_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
     assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
     assert!(
         packed.len() >= (n * usize::from(d)).div_ceil(8),
@@ -549,13 +510,7 @@ pub(crate) fn unpack_flat_wide_scalar(
 
 /// Portable scalar unpack for flat subtrees of depth `2..=6` (`2^d <= 64` symbols).
 #[inline]
-pub(crate) fn unpack_flat_codes_scalar(
-    d: u8,
-    n: usize,
-    packed: &[u8],
-    c2s: &[u8; 64],
-    out: &mut [u8],
-) {
+fn unpack_flat_codes_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     assert!(
         (2..=6).contains(&d),
         "invalid narrow flat subtree depth {d}"
@@ -649,7 +604,7 @@ pub(super) fn unpack_flat_tail_scalar(
 /// `ceil(ranks.len() / 8)`-byte bitmap into `bm_out`, left ranks (`< pivot_rank`) into `left_out`,
 /// and right ranks (`>= pivot_rank`) into `right_out`. Returns `k_right`.
 #[inline]
-pub(crate) fn partition_ranks_by_pivot(
+fn partition_ranks_by_pivot(
     ranks: &[u8],
     pivot_rank: u8,
     bm_out: &mut [u8],
@@ -659,9 +614,9 @@ pub(crate) fn partition_ranks_by_pivot(
     partition_ranks_scalar(ranks, pivot_rank, bm_out, left_out, right_out)
 }
 
-/// [`partition_ranks_by_pivot`] for a node whose children may be leaves: ranks are written only
-/// to the sides marked `keep_left`/`keep_right`, as a leaf never reads its ranks. The bitmap and
-/// return value match [`partition_ranks_by_pivot`].
+/// Top-down rank partition for a node whose children may be leaves: ranks are written only to the
+/// sides marked `keep_left`/`keep_right`, as a leaf never reads its ranks. Returns `k_right`, the
+/// count of `1`-bits written to `bm_out`.
 #[inline]
 pub(crate) fn partition_ranks_for_children(
     ranks: &[u8],
@@ -672,6 +627,9 @@ pub(crate) fn partition_ranks_for_children(
     keep_left: bool,
     keep_right: bool,
 ) -> usize {
+    if keep_left && keep_right {
+        return partition_ranks_by_pivot(ranks, pivot_rank, bm_out, left_out, right_out);
+    }
     match (keep_left, keep_right) {
         (true, true) => partition_ranks_sides_scalar::<true, true>(
             ranks, pivot_rank, bm_out, left_out, right_out,
@@ -690,7 +648,7 @@ pub(crate) fn partition_ranks_for_children(
 
 /// Portable scalar implementation of [`partition_ranks_by_pivot`].
 #[inline]
-pub(crate) fn partition_ranks_scalar(
+fn partition_ranks_scalar(
     ranks: &[u8],
     pivot_rank: u8,
     bm_out: &mut [u8],
@@ -775,7 +733,7 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
 
 /// Portable scalar implementation of [`pack_flat_codes`].
 #[inline]
-pub(crate) fn pack_flat_codes_scalar(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
+fn pack_flat_codes_scalar(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
     assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
     let depth_usize = usize::from(d);
     let start_len = dst.len();
@@ -828,7 +786,7 @@ pub(crate) fn pack_64_bytes01(bytes01: &[u8]) -> u64 {
 
 /// Portable scalar SWAR implementation of [`pack_64_bytes01`].
 #[inline]
-pub(crate) fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
+fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
     let chunk64 = &bytes01[..64];
     debug_assert!(chunk64.iter().all(|&b| b <= 1));
     let mut out = 0u64;
@@ -852,15 +810,83 @@ pub(crate) fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
     out
 }
 
-/// Writes `map_out(src[i])` into `dst[i]` for every `i`.
-#[inline]
-pub(crate) fn map_into<In, Out, F>(dst: &mut [MaybeUninit<Out>], src: &[In], map_out: F)
-where
-    In: Copy + Into<u64>,
-    F: Fn(u64) -> Out,
-{
-    assert_eq!(dst.len(), src.len());
-    for (d, &s) in dst.iter_mut().zip(src) {
-        d.write(map_out(s.into()));
+#[cfg(test)]
+pub(crate) mod test_only {
+    use alloc::vec::Vec;
+
+    pub(crate) fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {
+        super::popcount_bits_scalar(bm, bit_len)
+    }
+
+    pub(crate) fn merge_vec_vec_scalar(
+        bm: &[u8],
+        k: usize,
+        left: &[u8],
+        right: &[u8],
+        out: &mut [u8],
+    ) -> usize {
+        super::merge_vec_vec_scalar(bm, k, left, right, out)
+    }
+
+    pub(crate) fn merge_cst_vec_scalar(
+        bm: &[u8],
+        k: usize,
+        cst0: u8,
+        vec_right: &[u8],
+        out: &mut [u8],
+    ) -> usize {
+        super::merge_cst_vec_scalar(bm, k, cst0, vec_right, out)
+    }
+
+    pub(crate) fn merge_vec_cst_scalar(
+        bm: &[u8],
+        k: usize,
+        vec_left: &[u8],
+        cst1: u8,
+        out: &mut [u8],
+    ) -> usize {
+        super::merge_vec_cst_scalar(bm, k, vec_left, cst1, out)
+    }
+
+    pub(crate) fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
+        super::merge_cst_cst_scalar(bm, k, cst0, cst1, out);
+    }
+
+    pub(crate) fn unpack_flat_wide_scalar(
+        d: u8,
+        n: usize,
+        packed: &[u8],
+        c2s: &[u8; 256],
+        out: &mut [u8],
+    ) {
+        super::unpack_flat_wide_scalar(d, n, packed, c2s, out);
+    }
+
+    pub(crate) fn unpack_flat_codes_scalar(
+        d: u8,
+        n: usize,
+        packed: &[u8],
+        c2s: &[u8; 64],
+        out: &mut [u8],
+    ) {
+        super::unpack_flat_codes_scalar(d, n, packed, c2s, out);
+    }
+
+    pub(crate) fn partition_ranks_scalar(
+        ranks: &[u8],
+        pivot_rank: u8,
+        bm_out: &mut [u8],
+        left_out: &mut [u8],
+        right_out: &mut [u8],
+    ) -> usize {
+        super::partition_ranks_scalar(ranks, pivot_rank, bm_out, left_out, right_out)
+    }
+
+    pub(crate) fn pack_flat_codes_scalar(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
+        super::pack_flat_codes_scalar(d, ranks, base_rank, dst);
+    }
+
+    pub(crate) fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
+        super::pack_64_bytes01_scalar(bytes01)
     }
 }
