@@ -1171,3 +1171,54 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_fused_flat_root_depths_match_and_reject_absent_symbols() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0xF1A7_B007);
+    for depth in 2u8..=7 {
+        let cardinality = 1usize << depth;
+        let mut counts = [0u64; crate::MAX_SYMBOLS];
+        for i in 0..cardinality {
+            let sym = (i * 3 + 7) % 256;
+            counts[sym] = 1_000;
+        }
+        let tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::Huffman, true);
+        assert_eq!(tree.flat_node_count(), 1);
+        assert_eq!(tree.flat_leaf_count(), cardinality);
+
+        let alphabet: Vec<u8> = (0..cardinality)
+            .map(|i| ((i * 3 + 7) % 256) as u8)
+            .collect();
+        let absent = (0u8..=255)
+            .find(|s| !alphabet.contains(s))
+            .ok_or_else(|| crate::error::pivco_err!("no absent byte"))?;
+
+        for &n in &[31usize, 32, 33, 63, 64, 65, 127, 128, 259] {
+            let block: Vec<u8> = (0..n)
+                .map(|_| alphabet[rng.random_range(0..cardinality)])
+                .collect();
+            let mut enc = ByteEncoder::new();
+            let mut wire = Vec::new();
+            enc.encode_block(&tree, &block, false, &mut wire)?;
+            assert_eq!(wire.len() % 4, 0, "depth={depth} n={n}");
+
+            let mut dec = ByteDecoder::new();
+            let mut out = vec![0u8; n];
+            dec.decode_block(&tree, &wire, n, &mut out)?;
+            assert_eq!(out, block, "depth={depth} n={n}");
+
+            let mut bad = block;
+            bad[n - 1] = absent;
+            let mut bad_wire = Vec::new();
+            assert!(
+                enc.encode_block(&tree, &bad, false, &mut bad_wire).is_err(),
+                "absent symbol should fail for depth={depth} n={n}"
+            );
+            assert!(
+                bad_wire.is_empty(),
+                "failed encode must not leave trailing bytes"
+            );
+        }
+    }
+    Ok(())
+}

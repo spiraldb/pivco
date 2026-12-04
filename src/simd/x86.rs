@@ -781,12 +781,11 @@ pub(super) unsafe fn pack_flat_codes_avx2(
     depth: u8,
     ranks: &[u8],
     base_rank: u8,
-    out: &mut [u8],
+    out_ptr: *mut u8,
+    total_bytes: usize,
 ) -> usize {
     let len = ranks.len();
-    let total_bytes = out.len();
     let r_ptr = ranks.as_ptr();
-    let out_ptr = out.as_mut_ptr();
     let vbase = _mm256_set1_epi8(base_rank as i8);
     let vmask = _mm256_set1_epi8(((1u8 << depth) - 1) as i8);
     let mut idx = 0usize;
