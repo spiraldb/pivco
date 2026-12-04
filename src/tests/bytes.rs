@@ -727,3 +727,95 @@ fn test_byte_container_rejects_reserved_features() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_decompress_rejects_lengths_the_container_cannot_hold() -> Result<()> {
+    // Header claiming 2^62 bytes with a single-leaf tree and no block offsets: must fail before
+    // allocating anything that size.
+    let header = crate::ContainerHeader {
+        features: crate::FormatFeatures::NONE,
+        block_size: 32_768,
+        len: 1 << 62,
+        tree_len: 2,
+    };
+    let mut bytes = header.to_bytes()?.to_vec();
+    bytes.extend_from_slice(&[0x00, 0x07]);
+    assert!(crate::decompressed_len(&bytes).is_err());
+    assert!(crate::decompress_bytes(&bytes).is_err());
+    assert!(EncodedBytes::from_bytes(&bytes).is_err());
+
+    // With 1-byte blocks, `len = u64::MAX` has `usize::MAX` blocks on 64-bit, one more offset
+    // than `usize` counts: `num_blocks + 1` must not wrap to 0.
+    let mut wrap = bytes.clone();
+    wrap[6..8].copy_from_slice(&1u16.to_le_bytes());
+    wrap[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(crate::decompressed_len(&wrap).is_err());
+    assert!(crate::decompress_bytes(&wrap).is_err());
+    assert!(EncodedBytes::from_bytes(&wrap).is_err());
+
+    // A claim backed by valid monotonic 4-byte-aligned block offsets and a single-leaf tree decodes.
+    let mut ok = bytes[..crate::ContainerHeader::BYTES].to_vec();
+    ok[8..16].copy_from_slice(&(2 * 32_768u64 + 5).to_le_bytes());
+    ok.extend_from_slice(&[0x00, 0x07]);
+    ok.extend_from_slice(&[0u8; 4 * 4]);
+    assert_eq!(crate::decompressed_len(&ok)?, 2 * 32_768 + 5);
+    assert_eq!(crate::decompress_bytes(&ok)?, vec![7u8; 2 * 32_768 + 5]);
+    Ok(())
+}
+
+#[test]
+fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() -> Result<()> {
+    // 1. Unreferenced extra tree containing a reserved opcode (`0xFF`) must be rejected by
+    //    `decompress_bytes` and `decompress_bytes_into`, matching `EncodedBytes::from_bytes`,
+    //    both when `len > 0` (block 0 uses tree 0) and when `len == 0`.
+    let header_nonempty = crate::ContainerHeader {
+        features: crate::FormatFeatures::SEGMENT_TREES,
+        block_size: 32_768,
+        len: 4,
+        tree_len: 2,
+    };
+    let mut bad_seg = header_nonempty.to_bytes()?.to_vec();
+    bad_seg.extend_from_slice(&[0x00, b'a']); // first tree: leaf 'a'
+    bad_seg.extend_from_slice(&1u16.to_le_bytes()); // 1 extra tree
+    bad_seg.extend_from_slice(&1u16.to_le_bytes()); // extra tree len = 1
+    bad_seg.push(0xFF); // reserved opcode in unreferenced extra tree!
+    bad_seg.extend_from_slice(&0u16.to_le_bytes()); // block 0 -> tree 0
+    bad_seg.extend_from_slice(&[0u8; 8]); // offsets [0, 0] for single-leaf block
+    assert!(EncodedBytes::from_bytes(&bad_seg).is_err());
+    assert!(crate::decompress_bytes(&bad_seg).is_err());
+    let mut out = [0u8; 4];
+    assert!(crate::decompress_bytes_into(&bad_seg, &mut out).is_err());
+
+    let header_empty = crate::ContainerHeader {
+        features: crate::FormatFeatures::SEGMENT_TREES,
+        block_size: 32_768,
+        len: 0,
+        tree_len: 2,
+    };
+    let mut bad_empty_seg = header_empty.to_bytes()?.to_vec();
+    bad_empty_seg.extend_from_slice(&[0x00, 0x00]);
+    bad_empty_seg.extend_from_slice(&1u16.to_le_bytes());
+    bad_empty_seg.extend_from_slice(&1u16.to_le_bytes());
+    bad_empty_seg.push(0x09); // reserved opcode
+    assert!(EncodedBytes::from_bytes(&bad_empty_seg).is_err());
+    assert!(crate::decompress_bytes(&bad_empty_seg).is_err());
+
+    // 2. `estimate_byte_compressed_bits` handles `u64::MAX` histogram counts without overflowing.
+    let mut huge = [0u64; crate::MAX_SYMBOLS];
+    huge[0] = u64::MAX;
+    huge[1] = 1u64 << 63;
+    huge[2] = 1u64 << 63;
+    let (bits, is_op) =
+        crate::estimate_byte_compressed_bits(&huge, 4096, 4096, ByteOptions::op_ph())?;
+    assert!(is_op);
+    assert!(bits > 0);
+
+    // 3. Small-block segment planning (`seg_len <= 93` and `94 <= seg_len < 4096`) round-trips.
+    let small = segmented_input(32);
+    for bs in [16usize, 64] {
+        let opts = ByteOptions::ph().with_block_size(bs).with_segment_blocks(2);
+        let wire = crate::compress_bytes(&small, opts)?;
+        assert_eq!(crate::decompress_bytes(&wire)?, small);
+    }
+    Ok(())
+}

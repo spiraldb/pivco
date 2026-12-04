@@ -3,39 +3,35 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-use core::mem::MaybeUninit;
-
 use super::with_each_simd_level;
 use crate::Result;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::accumulate_histogram_simd;
 use crate::simd::map_bytes_lut;
-use crate::simd::map_into;
 use crate::simd::merge_cst_cst;
-use crate::simd::merge_cst_cst_scalar;
 use crate::simd::merge_cst_vec;
 use crate::simd::merge_cst_vec_in_place;
-use crate::simd::merge_cst_vec_scalar;
 use crate::simd::merge_vec_cst;
 use crate::simd::merge_vec_cst_in_place;
-use crate::simd::merge_vec_cst_scalar;
 use crate::simd::merge_vec_vec;
 use crate::simd::merge_vec_vec_in_place_left;
 use crate::simd::merge_vec_vec_in_place_right;
-use crate::simd::merge_vec_vec_scalar;
 use crate::simd::pack_64_bytes01;
-use crate::simd::pack_64_bytes01_scalar;
 use crate::simd::pack_flat_codes;
-use crate::simd::pack_flat_codes_scalar;
-use crate::simd::partition_ranks_by_pivot;
 use crate::simd::partition_ranks_for_children;
-use crate::simd::partition_ranks_scalar;
 use crate::simd::popcount_bits;
-use crate::simd::popcount_bits_scalar;
+use crate::simd::test_only::merge_cst_cst_scalar;
+use crate::simd::test_only::merge_cst_vec_scalar;
+use crate::simd::test_only::merge_vec_cst_scalar;
+use crate::simd::test_only::merge_vec_vec_scalar;
+use crate::simd::test_only::pack_64_bytes01_scalar;
+use crate::simd::test_only::pack_flat_codes_scalar;
+use crate::simd::test_only::partition_ranks_scalar;
+use crate::simd::test_only::popcount_bits_scalar;
+use crate::simd::test_only::unpack_flat_codes_scalar;
+use crate::simd::test_only::unpack_flat_wide_scalar;
 use crate::simd::unpack_flat_codes;
-use crate::simd::unpack_flat_codes_scalar;
-use crate::simd::unpack_flat_wide_scalar;
 use alloc::vec;
 use alloc::vec::Vec;
 use rand::Rng;
@@ -161,17 +157,14 @@ fn simd_decode_merges_and_popcount_match_scalar() {
 
                 let mut ip_left = vec![0u8; k + slack];
                 ip_left[k_right..k].copy_from_slice(&left[..k_left]);
-                // SAFETY: `bm` covers `k` bits and `ip_left.len() >= k`.
-                let rc_ip_left =
-                    unsafe { merge_vec_vec_in_place_left(&bm, k, k_right, &right, &mut ip_left) };
+                let rc_ip_left = merge_vec_vec_in_place_left(&bm, k, k_right, &right, &mut ip_left);
                 assert_eq!(rc_ip_left, k_right);
                 assert_eq!(&ip_left[..k], &ref_vv[..]);
 
                 let mut ip_right = vec![0u8; k + slack];
                 ip_right[k_left..k].copy_from_slice(&right[..k_right]);
-                // SAFETY: `bm` covers `k` bits and `ip_right.len() >= k`.
                 let rc_ip_right =
-                    unsafe { merge_vec_vec_in_place_right(&bm, k, &left, k_left, &mut ip_right) };
+                    merge_vec_vec_in_place_right(&bm, k, &left, k_left, &mut ip_right);
                 assert_eq!(rc_ip_right, k_right);
                 assert_eq!(&ip_right[..k], &ref_vv[..]);
 
@@ -190,8 +183,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
 
                 let mut ip_cv = vec![0u8; k + slack];
                 ip_cv[k_left..k].copy_from_slice(&right[..k_right]);
-                // SAFETY: `bm` covers `k` bits and `ip_cv.len() >= k`.
-                let vc_ip_cv = unsafe { merge_cst_vec_in_place(&bm, k, 42, k_left, &mut ip_cv) };
+                let vc_ip_cv = merge_cst_vec_in_place(&bm, k, 42, k_left, &mut ip_cv);
                 assert_eq!(vc_ip_cv, k_right);
                 assert_eq!(&ip_cv[..k], &ref_cv[..]);
 
@@ -210,8 +202,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
 
                 let mut ip_vc = vec![0u8; k + slack];
                 ip_vc[k_right..k].copy_from_slice(&left[..k_left]);
-                // SAFETY: `bm` covers `k` bits and `ip_vc.len() >= k`.
-                let vc_ip_vc = unsafe { merge_vec_cst_in_place(&bm, k, k_right, 99, &mut ip_vc) };
+                let vc_ip_vc = merge_vec_cst_in_place(&bm, k, k_right, 99, &mut ip_vc);
                 assert_eq!(vc_ip_vc, k_left);
                 assert_eq!(&ip_vc[..k], &ref_vc[..]);
 
@@ -323,17 +314,15 @@ fn simd_merge_exhaustive_16bit() {
         assert_eq!(actual, expected, "vec_vec mask={mask:#06x}");
 
         ip_buf[ones..16].copy_from_slice(&left[..zeros]);
-        // SAFETY: `bm` has 16 bits and `ip_buf` has 16 bytes.
         assert_eq!(
-            unsafe { merge_vec_vec_in_place_left(&bm, 16, ones, &right[..ones], &mut ip_buf) },
+            merge_vec_vec_in_place_left(&bm, 16, ones, &right[..ones], &mut ip_buf),
             ones
         );
         assert_eq!(ip_buf, expected, "ip_left mask={mask:#06x}");
 
         ip_buf[zeros..16].copy_from_slice(&right[..ones]);
-        // SAFETY: `bm` has 16 bits and `ip_buf` has 16 bytes.
         assert_eq!(
-            unsafe { merge_vec_vec_in_place_right(&bm, 16, &left[..zeros], zeros, &mut ip_buf) },
+            merge_vec_vec_in_place_right(&bm, 16, &left[..zeros], zeros, &mut ip_buf),
             ones
         );
         assert_eq!(ip_buf, expected, "ip_right mask={mask:#06x}");
@@ -447,29 +436,25 @@ fn simd_merge_corrupted_counts_bounds_safe() {
                         let side: Vec<u8> = (0..side_len).map(|i| (33 + i) as u8).collect();
                         let mut buf = vec![0x77u8; k + slack];
 
-                        // SAFETY: `bm` covers `k` bits and `buf.len() >= k`; all four kernels
-                        // clamp reads against slice bounds even when `bad_count` is corrupted.
-                        unsafe {
-                            assert_eq!(
-                                merge_vec_vec_in_place_left(bm, k, bad_count, &side, &mut buf),
-                                true_ones
-                            );
-                            buf.fill(0x77);
-                            assert_eq!(
-                                merge_vec_vec_in_place_right(bm, k, &side, bad_count, &mut buf),
-                                true_ones
-                            );
-                            buf.fill(0x77);
-                            assert_eq!(
-                                merge_cst_vec_in_place(bm, k, 42, bad_count, &mut buf),
-                                true_ones
-                            );
-                            buf.fill(0x77);
-                            assert_eq!(
-                                merge_vec_cst_in_place(bm, k, bad_count, 99, &mut buf),
-                                true_zeros
-                            );
-                        }
+                        assert_eq!(
+                            merge_vec_vec_in_place_left(bm, k, bad_count, &side, &mut buf),
+                            true_ones
+                        );
+                        buf.fill(0x77);
+                        assert_eq!(
+                            merge_vec_vec_in_place_right(bm, k, &side, bad_count, &mut buf),
+                            true_ones
+                        );
+                        buf.fill(0x77);
+                        assert_eq!(
+                            merge_cst_vec_in_place(bm, k, 42, bad_count, &mut buf),
+                            true_ones
+                        );
+                        buf.fill(0x77);
+                        assert_eq!(
+                            merge_vec_cst_in_place(bm, k, bad_count, 99, &mut buf),
+                            true_zeros
+                        );
                     }
                 }
             }
@@ -561,8 +546,15 @@ fn test_simd_partition_ranks_matches_scalar() {
             let mut bm_act = vec![0u8; bm_bytes];
             let mut l_act = vec![0u8; n + PARTITION_SLACK];
             let mut r_act = vec![0u8; n + PARTITION_SLACK];
-            let k_act =
-                partition_ranks_by_pivot(&ranks, pivot, &mut bm_act, &mut l_act, &mut r_act);
+            let k_act = partition_ranks_for_children(
+                &ranks,
+                pivot,
+                &mut bm_act,
+                &mut l_act,
+                &mut r_act,
+                true,
+                true,
+            );
             assert_eq!(k_act, r_ref.len(), "pivot={pivot}, n={n}");
             assert_eq!(bm_act, bm_ref, "pivot={pivot}, n={n}");
             assert_eq!(&l_act[..l_ref.len()], &l_ref[..]);
@@ -623,11 +615,4 @@ fn test_simd_lut_and_histogram_helpers() {
     let mut counts = [7u64; 256];
     assert!(!accumulate_histogram_simd(&input, &mut counts));
     assert_eq!(counts, [7u64; 256]);
-
-    let src = [1u8, 5, 200];
-    let mut dst = [MaybeUninit::<u32>::uninit(); 3];
-    map_into(&mut dst, &src, |v| (v * 10) as u32);
-    // SAFETY: `map_into` initialized every element of `dst`.
-    let initialized = dst.map(|v| unsafe { v.assume_init() });
-    assert_eq!(initialized, [10u32, 50, 2000]);
 }

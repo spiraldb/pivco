@@ -6,6 +6,7 @@
 //! The symbol codec: one block of leaf ranks in, one wavelet-tree payload out, and back. Shared by
 //! the byte container and the integer codec; it knows nothing about what the symbols mean.
 
+#![forbid(unsafe_code)]
 #![expect(clippy::cast_possible_truncation)]
 
 mod decode;
@@ -72,7 +73,10 @@ pub(crate) fn estimate_subtree_bits(
     total_rows: usize,
     block_len: usize,
 ) -> f64 {
-    let n_sample: u64 = rank_counts[lo_rank..hi_rank].iter().sum();
+    let n_sample: u128 = rank_counts[lo_rank..hi_rank]
+        .iter()
+        .map(|&c| u128::from(c))
+        .sum();
     if n_sample == 0 {
         return 0.0;
     }
@@ -86,7 +90,10 @@ pub(crate) fn estimate_subtree_bits(
             ..
         } => {
             let piv = usize::from(*pivot_rank);
-            let k_left_sample: u64 = rank_counts[lo_rank..piv].iter().sum();
+            let k_left_sample: u128 = rank_counts[lo_rank..piv]
+                .iter()
+                .map(|&c| u128::from(c))
+                .sum();
             let k_right_sample = n_sample - k_left_sample;
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
