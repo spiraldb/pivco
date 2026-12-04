@@ -20,6 +20,7 @@ use std::fmt::Formatter;
 use divan::Bencher;
 use divan::counter::BytesCount;
 use pivco::ByteOptions;
+use pivco::JointEffort;
 use pivco_bench::Input;
 use pivco_bench::byte_inputs;
 
@@ -31,13 +32,33 @@ fn main() {
 enum Mode {
     Ph,
     Pha,
+    OpPh,
+    OpPha,
+    PhaAuto,
+    PhaExact,
 }
+
+const ALL_MODES: [Mode; 6] = [
+    Mode::Ph,
+    Mode::Pha,
+    Mode::OpPh,
+    Mode::OpPha,
+    Mode::PhaAuto,
+    Mode::PhaExact,
+];
+
+#[cfg(all(pivco_c, not(codspeed)))]
+const C_MODES: [Mode; 2] = [Mode::Ph, Mode::Pha];
 
 impl Display for Mode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Ph => write!(f, "ph"),
             Self::Pha => write!(f, "pha"),
+            Self::OpPh => write!(f, "op-ph"),
+            Self::OpPha => write!(f, "op-pha"),
+            Self::PhaAuto => write!(f, "pha-auto"),
+            Self::PhaExact => write!(f, "pha-exact"),
         }
     }
 }
@@ -55,21 +76,30 @@ impl<T> Display for Case<T> {
     }
 }
 
-fn cases<T>(inputs: &'static [Input<T>]) -> Vec<Case<T>> {
+fn cases<T>(inputs: &'static [Input<T>], modes: &[Mode]) -> Vec<Case<T>> {
     inputs
         .iter()
-        .flat_map(|input| [Mode::Ph, Mode::Pha].map(|mode| Case { input, mode }))
+        .flat_map(|input| modes.iter().copied().map(move |mode| Case { input, mode }))
         .collect()
 }
 
 fn byte_cases() -> Vec<Case<u8>> {
-    cases(byte_inputs())
+    cases(byte_inputs(), &ALL_MODES)
+}
+
+#[cfg(all(pivco_c, not(codspeed)))]
+fn c_byte_cases() -> Vec<Case<u8>> {
+    cases(byte_inputs(), &C_MODES)
 }
 
 const fn byte_options(mode: Mode) -> ByteOptions {
     match mode {
         Mode::Ph => ByteOptions::ph(),
         Mode::Pha => ByteOptions::pha(),
+        Mode::OpPh => ByteOptions::op_ph(),
+        Mode::OpPha => ByteOptions::op_pha(),
+        Mode::PhaAuto => ByteOptions::pha().with_joint_effort(JointEffort::Auto),
+        Mode::PhaExact => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
     }
 }
 
@@ -106,7 +136,7 @@ fn bytes_decode(bencher: Bencher, case: Case<u8>) {
 }
 
 #[cfg(all(pivco_c, not(codspeed)))]
-#[divan::bench(args = byte_cases(), name = concat!("c_bytes_encode", env!("PIVCO_BENCH_SUFFIX")))]
+#[divan::bench(args = c_byte_cases(), name = concat!("c_bytes_encode", env!("PIVCO_BENCH_SUFFIX")))]
 fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
     use pivco_bench::c;
     let input = &case.input.data;
@@ -118,7 +148,7 @@ fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
 }
 
 #[cfg(all(pivco_c, not(codspeed)))]
-#[divan::bench(args = byte_cases(), name = concat!("c_bytes_decode", env!("PIVCO_BENCH_SUFFIX")))]
+#[divan::bench(args = c_byte_cases(), name = concat!("c_bytes_decode", env!("PIVCO_BENCH_SUFFIX")))]
 fn c_bytes_decode(bencher: Bencher, case: Case<u8>) {
     use pivco_bench::c;
     let input = &case.input.data;
