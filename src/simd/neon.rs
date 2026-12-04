@@ -30,6 +30,7 @@ use core::arch::aarch64::vandq_u16;
 use core::arch::aarch64::vandq_u32;
 use core::arch::aarch64::vbsl_u16;
 use core::arch::aarch64::vbslq_f32;
+use core::arch::aarch64::vbslq_u8;
 use core::arch::aarch64::vbslq_u32;
 use core::arch::aarch64::vceq_u8;
 use core::arch::aarch64::vceqq_u8;
@@ -609,50 +610,54 @@ pub(super) unsafe fn merge_cst_cst_neon(
     right_sym: u8,
     out: &mut [u8],
 ) {
-    static DUP_TAB: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
-    static SHIFT_TAB: [i8; 16] = [0, -1, -2, -3, -4, -5, -6, -7, 0, -1, -2, -3, -4, -5, -6, -7];
+    static DUP0: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
+    static DUP1: [u8; 16] = [2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3];
+    static DUP2: [u8; 16] = [4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5];
+    static DUP3: [u8; 16] = [6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7];
+    static BIT_MASK: [u8; 16] = [
+        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
+        0x80,
+    ];
 
-    let lr_word = u16::from(left_sym) | (u16::from(right_sym) << 8);
-    let c2s_vec = vreinterpretq_u8_u16(vdupq_n_u16(lr_word));
-    let dup_vec = unsafe { vld1q_u8(DUP_TAB.as_ptr()) };
-    let shift_vec = unsafe { vld1q_s8(SHIFT_TAB.as_ptr()) };
-    let one_vec = vdupq_n_u8(1);
+    let l_vec = vdupq_n_u8(left_sym);
+    let r_vec = vdupq_n_u8(right_sym);
+    let dup0 = unsafe { vld1q_u8(DUP0.as_ptr()) };
+    let dup1 = unsafe { vld1q_u8(DUP1.as_ptr()) };
+    let dup2 = unsafe { vld1q_u8(DUP2.as_ptr()) };
+    let dup3 = unsafe { vld1q_u8(DUP3.as_ptr()) };
+    let bit_mask = unsafe { vld1q_u8(BIT_MASK.as_ptr()) };
+    let zero8 = vdup_n_u8(0);
     let bm_ptr = bm.as_ptr();
     let out_ptr = out.as_mut_ptr();
     let mut pos = 0usize;
 
-    // 64B/iter unrolled D=1 decode: 1 u64 load -> 4x 16B stores.
+    // 64B/iter D=1 decode: 1 SIMD 8B load -> 4x (tbl + cmtst + bsl + st1), zero GPR->SIMD moves.
     while pos + 64 <= k {
-        let w = unsafe { bm_ptr.add(pos >> 3).cast::<u64>().read_unaligned() }.to_le();
-        let b0 = vreinterpretq_u8_u16(vsetq_lane_u16::<0>(w as u16, vdupq_n_u16(0)));
-        let b1 = vreinterpretq_u8_u16(vsetq_lane_u16::<0>((w >> 16) as u16, vdupq_n_u16(0)));
-        let b2 = vreinterpretq_u8_u16(vsetq_lane_u16::<0>((w >> 32) as u16, vdupq_n_u16(0)));
-        let b3 = vreinterpretq_u8_u16(vsetq_lane_u16::<0>((w >> 48) as u16, vdupq_n_u16(0)));
-        let i0 = vandq_u8(vshlq_u8(vqtbl1q_u8(b0, dup_vec), shift_vec), one_vec);
-        let i1 = vandq_u8(vshlq_u8(vqtbl1q_u8(b1, dup_vec), shift_vec), one_vec);
-        let i2 = vandq_u8(vshlq_u8(vqtbl1q_u8(b2, dup_vec), shift_vec), one_vec);
-        let i3 = vandq_u8(vshlq_u8(vqtbl1q_u8(b3, dup_vec), shift_vec), one_vec);
+        let bm8 = unsafe { vld1_u8(bm_ptr.add(pos >> 3)) };
+        let bm16 = vcombine_u8(bm8, zero8);
+        let m0 = vtstq_u8(vqtbl1q_u8(bm16, dup0), bit_mask);
+        let m1 = vtstq_u8(vqtbl1q_u8(bm16, dup1), bit_mask);
+        let m2 = vtstq_u8(vqtbl1q_u8(bm16, dup2), bit_mask);
+        let m3 = vtstq_u8(vqtbl1q_u8(bm16, dup3), bit_mask);
         unsafe {
-            vst1q_u8(out_ptr.add(pos), vqtbl1q_u8(c2s_vec, i0));
-            vst1q_u8(out_ptr.add(pos + 16), vqtbl1q_u8(c2s_vec, i1));
-            vst1q_u8(out_ptr.add(pos + 32), vqtbl1q_u8(c2s_vec, i2));
-            vst1q_u8(out_ptr.add(pos + 48), vqtbl1q_u8(c2s_vec, i3));
+            vst1q_u8(out_ptr.add(pos), vbslq_u8(m0, r_vec, l_vec));
+            vst1q_u8(out_ptr.add(pos + 16), vbslq_u8(m1, r_vec, l_vec));
+            vst1q_u8(out_ptr.add(pos + 32), vbslq_u8(m2, r_vec, l_vec));
+            vst1q_u8(out_ptr.add(pos + 48), vbslq_u8(m3, r_vec, l_vec));
         }
         pos += 64;
     }
     while pos + 16 <= k {
         let bm_word = unsafe { bm_ptr.add(pos >> 3).cast::<u16>().read_unaligned() }.to_le();
         let bm_lo = vreinterpretq_u8_u16(vsetq_lane_u16::<0>(bm_word, vdupq_n_u16(0)));
-        let dup = vqtbl1q_u8(bm_lo, dup_vec);
-        let idx = vandq_u8(vshlq_u8(dup, shift_vec), one_vec);
-        unsafe { vst1q_u8(out_ptr.add(pos), vqtbl1q_u8(c2s_vec, idx)) };
+        let m = vtstq_u8(vqtbl1q_u8(bm_lo, dup0), bit_mask);
+        unsafe { vst1q_u8(out_ptr.add(pos), vbslq_u8(m, r_vec, l_vec)) };
         pos += 16;
     }
     if pos + 8 <= k {
-        let bm_vec = vdup_n_u8(bm[pos >> 3]);
-        let dup = vtbl1_u8(bm_vec, vget_low_u8(dup_vec));
-        let idx = vand_u8(vshl_u8(dup, vget_low_s8(shift_vec)), vget_low_u8(one_vec));
-        unsafe { vst1_u8(out_ptr.add(pos), vtbl1_u8(vget_low_u8(c2s_vec), idx)) };
+        let bm_vec = vdupq_n_u8(bm[pos >> 3]);
+        let m = vtstq_u8(bm_vec, bit_mask);
+        unsafe { vst1_u8(out_ptr.add(pos), vget_low_u8(vbslq_u8(m, r_vec, l_vec))) };
         pos += 8;
     }
     while pos < k {
