@@ -4081,16 +4081,8 @@ pub(super) unsafe fn dp_double_row_neon(
         }
     }
 
-    let vzero = vdupq_n_f32(0.0);
     if end >= j_begin + 4 {
         let odd0 = ((base_odd ^ (end - 4)) & 1) != 0;
-        let mask_arr = if odd0 {
-            [u32::MAX, 0, u32::MAX, 0]
-        } else {
-            [0, u32::MAX, 0, u32::MAX]
-        };
-        // SAFETY: local 4-element `u32` array.
-        let vmask = unsafe { vld1q_u32(mask_arr.as_ptr()) };
         if odd0 {
             while end >= j_begin + 4 {
                 let start = end - 4;
@@ -4100,9 +4092,13 @@ pub(super) unsafe fn dp_double_row_neon(
                     let g1 = *base.add(*ro.add(t0 + start + 1) as usize + start + 1);
                     let g2 = *base.add(*ro.add(t0 + start + 2) as usize + start + 2 - sub);
                     let g3 = *base.add(*ro.add(t0 + start + 3) as usize + start + 3);
-                    let g = vld1q_f32([g0, g1, g2, g3].as_ptr());
-                    let extra = vbslq_f32(vmask, vld2q_f32(ab.add(2 * start + pp)).0, vzero);
-                    vst1q_f32(base.add(nrow_off + start), vaddq_f32(g, extra));
+                    let a0 = *ab.add(2 * start + pp);
+                    let a2 = *ab.add(2 * start + pp + 4);
+                    let dst = base.add(nrow_off + start);
+                    *dst = g0 + a0;
+                    *dst.add(1) = g1;
+                    *dst.add(2) = g2 + a2;
+                    *dst.add(3) = g3;
                 }
                 end = start;
             }
@@ -4115,9 +4111,13 @@ pub(super) unsafe fn dp_double_row_neon(
                     let g1 = *base.add(*ro.add(t0 + start + 1) as usize + start + 1 - sub);
                     let g2 = *base.add(*ro.add(t0 + start + 2) as usize + start + 2);
                     let g3 = *base.add(*ro.add(t0 + start + 3) as usize + start + 3 - sub);
-                    let g = vld1q_f32([g0, g1, g2, g3].as_ptr());
-                    let extra = vbslq_f32(vmask, vld2q_f32(ab.add(2 * start + pp)).0, vzero);
-                    vst1q_f32(base.add(nrow_off + start), vaddq_f32(g, extra));
+                    let a1 = *ab.add(2 * start + pp + 2);
+                    let a3 = *ab.add(2 * start + pp + 6);
+                    let dst = base.add(nrow_off + start);
+                    *dst = g0;
+                    *dst.add(1) = g1 + a1;
+                    *dst.add(2) = g2;
+                    *dst.add(3) = g3 + a3;
                 }
                 end = start;
             }
