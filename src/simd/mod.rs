@@ -1858,37 +1858,28 @@ fn neon_disabled_for_tests() -> bool {
     }
 }
 
-/// Runs the `solve_slot_dp` 0/1 row knapsack sweep in SIMD registers when `jcap < 36` and a target
-/// kernel is available, returning `true` if handled.
+/// Runs the `solve_slot_dp` 0/1 row knapsack sweep in SIMD registers when a target kernel is
+/// available, returning `true` if handled.
 #[expect(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn dp_sweep_row_simd(
     row: &mut [f32],
-    prow: &mut [MaybeUninit<u16>],
+    prow: &mut [MaybeUninit<u8>],
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_row: &[f32; 9],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
 ) -> bool {
-    assert!(
-        row.len() > jcap
-            && prow.len() > jcap
-            && kap.len() > bmax
-            && dpt_parity.len() >= (bmax + 1) * dpt_stride,
-        "dp_sweep_row_simd slice bounds mismatch"
-    );
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        if jcap < 36 && dpt_stride >= 36 && !neon_disabled_for_tests() {
-            // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
+        if dpt_stride >= ((jcap + 4) & !3) && !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON and bounds were checked above.
             unsafe {
                 neon::dp_sweep_row_neon(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                 );
             }
             return true;
@@ -1896,71 +1887,116 @@ pub(crate) fn dp_sweep_row_simd(
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if x86::features().avx512 && dp_sweep_avx512_enabled() {
-            // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; `row` and `prow` hold `jcap + 1`
-            // elements and `solve_slot_dp_inner` sizes every `dpt` row to `dpt_stride > jcap`.
+        if x86::features().avx512 {
+            assert!(
+                row.len() > jcap
+                    && prow.len() > jcap
+                    && dpt_parity.len() >= (bmax + 1) * dpt_stride,
+                "dp_sweep_row_simd slice bounds mismatch"
+            );
+            // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; slice bounds were asserted above.
             unsafe {
                 x86_512::dp_sweep_row_avx512(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                 );
             }
             return true;
         }
     }
     let _ = (
-        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+        row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
     );
     false
 }
+
 /// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
 /// returning `false` without touching `cost` when none applies.
 #[expect(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn dp_double_row_simd(
     cost: &mut [MaybeUninit<f32>],
-    w: usize,
+    row_off: &[u32],
     nrow_off: usize,
     jlo: usize,
     jhi2: usize,
     t0: usize,
     pp: usize,
-    a0: f32,
-    tcz: f32,
-    dp0: &[f32],
+    base_odd: usize,
+    add_b0: &[f32],
 ) -> bool {
     assert!(
-        jhi2 < w
-            && nrow_off + jhi2 < cost.len()
-            && (t0 + jhi2) * w + jhi2 < cost.len()
-            && 2 * jhi2 + pp < dp0.len(),
+        nrow_off + jhi2 < cost.len() && t0 + jhi2 < row_off.len() && 2 * jhi2 + pp < add_b0.len(),
         "dp_double_row_simd slice bounds mismatch"
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if x86::features().avx512 && dp_sweep_avx512_enabled() && cost.len() < i32::MAX as usize {
+        if x86::features().avx512 && cost.len() < i32::MAX as usize {
             // SAFETY: Runtime CPUID verified `AVX512F`; `solve_slot_dp_inner` passes the bounds
             // its scalar loop reads, and `cost` indices fit `i32`.
             unsafe {
-                x86_512::dp_double_row_avx512(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+                x86_512::dp_double_row_avx512(
+                    cost, row_off, nrow_off, jlo, jhi2, t0, pp, base_odd, add_b0,
+                );
             }
             return true;
         }
     }
-    let _ = (cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+    let _ = (cost, row_off, nrow_off, jlo, jhi2, t0, pp, base_odd, add_b0);
     false
 }
 
-#[cfg(target_arch = "x86_64")]
-#[inline]
-fn dp_sweep_avx512_enabled() -> bool {
-    #[cfg(all(test, feature = "std"))]
-    {
-        !x86::DISABLE_AVX512.with(core::cell::Cell::get)
+/// Scans `bytes` for symbols whose `counts[b] == 0`, adding their exact occurrence counts in
+/// `bytes` to `counts` and stopping early once unseen occurrences exceed `max_unseen`.
+pub(crate) fn patch_unseen_counts(
+    bytes: &[u8],
+    counts: &mut [u64; 256],
+    max_unseen: usize,
+) -> usize {
+    let mut unseen_bm = [0u8; 32];
+    let mut any_unseen = false;
+    for (i, &c) in counts.iter().enumerate() {
+        if c == 0 {
+            unseen_bm[i >> 3] |= 1u8 << (i & 7);
+            any_unseen = true;
+        }
     }
-    #[cfg(not(all(test, feature = "std")))]
-    {
-        true
+    if !any_unseen {
+        return 0;
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && bytes.len() >= 64 {
+            // SAFETY: `cfg` guarantees NEON.
+            return unsafe {
+                neon::patch_unseen_counts_neon(bytes, &unseen_bm, counts, max_unseen)
+            };
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if bytes.len() >= 64 && feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set.
+            return unsafe {
+                x86_512::patch_unseen_counts_avx512(bytes, &unseen_bm, counts, max_unseen)
+            };
+        }
+        if bytes.len() >= 32 && feats.avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`.
+            return unsafe { x86::patch_unseen_counts_avx2(bytes, &unseen_bm, counts, max_unseen) };
+        }
+    }
+    let mut unseen_hits = 0usize;
+    for &b in bytes {
+        if (unseen_bm[usize::from(b) >> 3] >> (b & 7)) & 1 != 0 {
+            counts[usize::from(b)] += 1;
+            unseen_hits += 1;
+            if unseen_hits > max_unseen {
+                return unseen_hits;
+            }
+        }
+    }
+    unseen_hits
 }
 
 /// Compact 16-byte per-symbol rANS encode slot for 4x4 NEON transpose + 32-bit reciprocal division.

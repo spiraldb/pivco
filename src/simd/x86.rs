@@ -1429,3 +1429,64 @@ pub(super) unsafe fn reverse_copy_u16_le_avx2(words_rev: &[u16], dst_bytes: *mut
         }
     }
 }
+
+/// Scans `bytes` 32 bytes per AVX2 step against the 256-bit `unseen_bm`, updating `counts` for
+/// any unseen symbol hit and stopping early once `unseen_hits > max_unseen`.
+///
+/// # Safety
+/// The CPU must support `AVX2`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn patch_unseen_counts_avx2(
+    bytes: &[u8],
+    unseen_bm: &[u8; 32],
+    counts: &mut [u64; 256],
+    max_unseen: usize,
+) -> usize {
+    // SAFETY: `unseen_bm` is 32 bytes.
+    let bm_lo = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(unseen_bm.as_ptr().cast()) });
+    let bm_hi =
+        _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(unseen_bm.as_ptr().add(16).cast()) });
+    let bit_tbl = _mm256_setr_epi8(
+        1, 2, 4, 8, 16, 32, 64, -128, 1, 2, 4, 8, 16, 32, 64, -128, 1, 2, 4, 8, 16, 32, 64, -128,
+        1, 2, 4, 8, 16, 32, 64, -128,
+    );
+    let m0f = _mm256_set1_epi8(0x0F);
+    let m07 = _mm256_set1_epi8(0x07);
+    let zero = _mm256_setzero_si256();
+    let ptr = bytes.as_ptr();
+    let mut idx = 0usize;
+    let mut unseen_hits = 0usize;
+
+    while idx + 32 <= bytes.len() {
+        // SAFETY: `idx + 32 <= bytes.len()`.
+        let v = unsafe { _mm256_loadu_si256(ptr.add(idx).cast()) };
+        let byte_idx = _mm256_and_si256(_mm256_srli_epi16::<3>(v), m0f);
+        let lo_byte = _mm256_shuffle_epi8(bm_lo, byte_idx);
+        let hi_byte = _mm256_shuffle_epi8(bm_hi, byte_idx);
+        let bm_byte = _mm256_blendv_epi8(lo_byte, hi_byte, v);
+        let bit_val = _mm256_shuffle_epi8(bit_tbl, _mm256_and_si256(v, m07));
+        let is_zero = _mm256_cmpeq_epi8(_mm256_and_si256(bm_byte, bit_val), zero);
+        let mut hit = !(_mm256_movemask_epi8(is_zero) as u32);
+        while hit != 0 {
+            let tz = hit.trailing_zeros() as usize;
+            counts[usize::from(bytes[idx + tz])] += 1;
+            unseen_hits += 1;
+            if unseen_hits > max_unseen {
+                return unseen_hits;
+            }
+            hit &= hit - 1;
+        }
+        idx += 32;
+    }
+
+    for &b in &bytes[idx..] {
+        if (unseen_bm[usize::from(b) >> 3] >> (b & 7)) & 1 != 0 {
+            counts[usize::from(b)] += 1;
+            unseen_hits += 1;
+            if unseen_hits > max_unseen {
+                return unseen_hits;
+            }
+        }
+    }
+    unseen_hits
+}

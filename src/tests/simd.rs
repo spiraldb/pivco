@@ -1029,3 +1029,32 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn test_simd_patch_unseen_counts_matches_scalar() -> Result<()> {
+    use crate::simd::patch_unseen_counts;
+
+    let mut data: Vec<u8> = (0..4_200).map(|i| b'a' + (i % 16) as u8).collect();
+    data[13] = 0xFE;
+    data[1_025] = 0xFE;
+    data[2_500] = 0x03;
+    data[4_199] = 0xFF;
+
+    let mut base_counts = [0u64; 256];
+    for sym in b'a'..=(b'a' + 15) {
+        base_counts[usize::from(sym)] = 250;
+    }
+    with_each_simd_level(|| {
+        let mut c = base_counts;
+        let hits = patch_unseen_counts(&data, &mut c, 100);
+        assert_eq!(hits, 4);
+        assert_eq!(c[0xFE], 2);
+        assert_eq!(c[0x03], 1);
+        assert_eq!(c[0xFF], 1);
+
+        let mut c_cap = base_counts;
+        let capped = patch_unseen_counts(&data, &mut c_cap, 2);
+        assert!(capped > 2);
+        Ok(())
+    })
+}

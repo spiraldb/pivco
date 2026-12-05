@@ -483,8 +483,14 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     let plain_prose = PivcoTree::from_histogram(&prose, PivcoTreeMode::Huffman, true);
     verify_kraft_and_depth(&plain_prose, &prose, MAX_SYMBOLS, MAX_CODE_LEN)?;
 
+    assert_eq!(JointEffort::default(), JointEffort::Fast);
     let mut improved_prose = false;
-    for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+    for effort in [
+        JointEffort::Fast,
+        JointEffort::Coarse,
+        JointEffort::Auto,
+        JointEffort::Exact,
+    ] {
         for pha in [false, true] {
             let shaped = PivcoTree::from_histogram_with_effort(
                 &prose,
@@ -511,17 +517,19 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     let mut near_flat256 = [1000u64; MAX_SYMBOLS];
     near_flat256[0] = 1005;
     near_flat256[255] = 995;
-    let shaped_256 = PivcoTree::from_histogram_with_effort(
-        &near_flat256,
-        PivcoTreeMode::Huffman,
-        true,
-        JointEffort::Auto,
-        false,
-        DEFAULT_BYTE_BLOCK_SIZE,
-    );
-    verify_kraft_and_depth(&shaped_256, &near_flat256, MAX_SYMBOLS, MAX_CODE_LEN)?;
-    assert_eq!(shaped_256.flat_leaf_count(), 256);
-    assert_eq!(shaped_256.internal_node_count(), 0);
+    for effort in [JointEffort::Fast, JointEffort::Auto] {
+        let shaped_256 = PivcoTree::from_histogram_with_effort(
+            &near_flat256,
+            PivcoTreeMode::Huffman,
+            true,
+            effort,
+            false,
+            DEFAULT_BYTE_BLOCK_SIZE,
+        );
+        verify_kraft_and_depth(&shaped_256, &near_flat256, MAX_SYMBOLS, MAX_CODE_LEN)?;
+        assert_eq!(shaped_256.flat_leaf_count(), 256);
+        assert_eq!(shaped_256.internal_node_count(), 0);
+    }
 
     // 3. Pow2-Bin boundary test: 149 and 150 active symbols (< MAX_POW2_SYMS = 150) under grouped
     //    efforts must never emit ghost symbols >= 150.
@@ -530,7 +538,12 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         for (i, slot) in full[..active_n].iter_mut().enumerate() {
             *slot = (50_000u64 / ((i as u64) + 1)).max(1);
         }
-        for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+        for effort in [
+            JointEffort::Fast,
+            JointEffort::Coarse,
+            JointEffort::Auto,
+            JointEffort::Exact,
+        ] {
             let tree = PivcoTree::from_histogram_bounded(
                 &full,
                 PivcoTreeMode::Huffman,
@@ -550,7 +563,12 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     for (i, slot) in all256.iter_mut().enumerate() {
         *slot = (100_000u64 / ((i as u64) + 1)).max(1);
     }
-    for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+    for effort in [
+        JointEffort::Fast,
+        JointEffort::Coarse,
+        JointEffort::Auto,
+        JointEffort::Exact,
+    ] {
         let tree = PivcoTree::from_histogram_with_effort(
             &all256,
             PivcoTreeMode::Huffman,
@@ -718,7 +736,12 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes() -> Result<()> {
                 }
             }
         }
-        for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+        for effort in [
+            JointEffort::Fast,
+            JointEffort::Coarse,
+            JointEffort::Auto,
+            JointEffort::Exact,
+        ] {
             let simd_tree = PivcoTree::from_histogram_with_effort(
                 &counts,
                 PivcoTreeMode::Huffman,
@@ -833,14 +856,15 @@ fn test_dp_kernels_match_scalar_bits() {
     for _ in 0..1_000 {
         let jcap = rng.random_range(0..140usize);
         let bmax = rng.random_range(1..=8usize);
-        let level = rng.random_range(bmax..=12usize);
         let stride = jcap + 1 + rng.random_range(0..8usize);
         let mut border: Vec<usize> = (1..=8).collect();
         for i in (1..border.len()).rev() {
             border.swap(i, rng.random_range(0..=i));
         }
-        let lam = rng.random_range(0.0..4.0f64);
-        let kap: Vec<f64> = (0..=8).map(|_| rng.random_range(0.0..3.0)).collect();
+        let mut a_row = [0.0f32; 9];
+        for a in &mut a_row[1..=bmax] {
+            *a = rng.random_range(0.0..64.0f32);
+        }
         let tc1 = rng.random_range(0.0..64.0f32);
         let dpt: Vec<f32> = (0..9 * stride)
             .map(|_| rng.random_range(0.0..1e4f32))
@@ -848,13 +872,14 @@ fn test_dp_kernels_match_scalar_bits() {
         let row0: Vec<f32> = (0..=jcap).map(|_| value(&mut rng)).collect();
 
         let mut want = row0.clone();
-        let mut want_p = vec![0u16; jcap + 1];
+        let mut want_p = vec![0u8; jcap + 1];
         for &b in &border {
             if b > bmax || jcap < 1 << (b - 1) {
                 continue;
             }
             let jstep = 1usize << (b - 1);
-            let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            let a = a_row[b];
+            let bit = 1u8 << (b - 1);
             for j in (0..=jcap - jstep).rev() {
                 let v = want[j];
                 if !v.is_finite() {
@@ -863,17 +888,17 @@ fn test_dp_kernels_match_scalar_bits() {
                 let cand = v + a * dpt[b * stride + j] + tc1;
                 if cand < want[j + jstep] {
                     want[j + jstep] = cand;
-                    want_p[j + jstep] = want_p[j] | 1 << b;
+                    want_p[j + jstep] = want_p[j] | bit;
                 }
             }
         }
 
         let mut got = row0.clone();
-        let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
+        let mut got_p = vec![MaybeUninit::new(0xffu8); jcap + 1];
         assert!(crate::simd::dp_sweep_row_simd(
-            &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
+            &mut got, &mut got_p, jcap, &border, bmax, &a_row, tc1, &dpt, stride,
         ));
-        let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
+        let got_p: Vec<u8> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
         assert_eq!(
             got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
             want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
@@ -886,36 +911,36 @@ fn test_dp_kernels_match_scalar_bits() {
     for _ in 0..1_000 {
         let w = rng.random_range(1..140usize);
         let tp = rng.random_range(0..300usize);
-        let pp = tp & 1;
-        let t0 = usize::midpoint(tp, pp);
+        let pp = rng.random_range(0..=1usize);
+        let base_odd = rng.random_range(0..=1usize);
+        let t0 = rng.random_range(0..=tp);
         let jhi2 = rng.random_range(0..w);
         let jlo = rng.random_range(0..=jhi2);
         let rows = tp.max(t0 + jhi2) + 1;
+        let row_off: Vec<u32> = (0..rows).map(|r| (r * w) as u32).collect();
         let cost0: Vec<f32> = (0..rows * w).map(|_| value(&mut rng)).collect();
-        let dp0: Vec<f32> = (0..=2 * jhi2 + pp)
+        let add_b0: Vec<f32> = (0..=2 * jhi2 + pp)
             .map(|_| rng.random_range(0.0..1e4f32))
             .collect();
-        let a0 = rng.random_range(0.0..32.0f32);
-        let tcz = rng.random_range(0.0..64.0f32);
-        let nrow_off = tp * w;
+        let nrow_off = row_off[tp] as usize;
 
         let mut want = cost0.clone();
-        for jp2 in (jlo..=jhi2).rev() {
-            let k1 = 2 * jp2 + pp;
-            let t1 = t0 + jp2;
-            let val = if ((t1 ^ k1) & 1) == 0 {
-                want[t1 * w + ((k1 - (t1 & 1)) >> 1)]
-            } else if k1 == 0 {
-                f32::INFINITY
-            } else {
-                want[t1 * w + ((k1 - 1 - (t1 & 1)) >> 1)] + a0 * dp0[k1] + tcz
-            };
-            want[nrow_off + jp2] = val;
+        let sub = 1 - pp;
+        let j_start = usize::from(jlo == 0 && pp == 0 && base_odd == 1);
+        for jp2 in (jlo.max(j_start)..=jhi2).rev() {
+            let odd = (base_odd ^ jp2) & 1;
+            let src_j = jp2 - (odd & sub);
+            let base_v = want[row_off[t0 + jp2] as usize + src_j];
+            let extra = if odd != 0 { add_b0[2 * jp2 + pp] } else { 0.0 };
+            want[nrow_off + jp2] = base_v + extra;
+        }
+        if j_start == 1 && jlo == 0 {
+            want[nrow_off] = f32::INFINITY;
         }
 
         let mut got: Vec<MaybeUninit<f32>> = cost0.iter().copied().map(MaybeUninit::new).collect();
         assert!(crate::simd::dp_double_row_simd(
-            &mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+            &mut got, &row_off, nrow_off, jlo, jhi2, t0, pp, base_odd, &add_b0,
         ));
         let got: Vec<u32> = got
             .iter()
@@ -1009,6 +1034,150 @@ fn test_order_preserving_large_alphabet_skips_unconstrained_stage() -> Result<()
             "n={n} max_depth={max_depth}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn test_radix_sort_and_kraft_clamping_match_reference_sort() -> Result<()> {
+    use core::cmp::Reverse;
+
+    fn reference_huffman_lens(counts: &[u64; 256], max_depth: u8) -> [u8; 256] {
+        let mut active: Vec<(u8, u64)> = counts
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c > 0)
+            .map(|(s, &c)| (s as u8, c.max(1)))
+            .collect();
+        let mut out = [0u8; 256];
+        if active.is_empty() {
+            out[0] = 1;
+            return out;
+        }
+        if active.len() == 1 {
+            out[usize::from(active[0].0)] = 1;
+            return out;
+        }
+        let eff_max = max_depth.max(crate::tree::min_depth_for_leaves(active.len()));
+        active.sort_unstable_by_key(|&(sym, w)| (w, sym));
+        let n = active.len();
+        let mut nfreq = vec![0u64; n * 2];
+        let mut parent = vec![0usize; n * 2];
+        for i in 0..n {
+            nfreq[i] = active[i].1;
+        }
+        let (mut lh, mut ih, mut ni) = (0usize, n, n);
+        for _ in 0..(n - 1) {
+            let a = if lh < n && (ih == ni || nfreq[lh] <= nfreq[ih]) {
+                let x = lh;
+                lh += 1;
+                x
+            } else {
+                let x = ih;
+                ih += 1;
+                x
+            };
+            let b = if lh < n && (ih == ni || nfreq[lh] <= nfreq[ih]) {
+                let x = lh;
+                lh += 1;
+                x
+            } else {
+                let x = ih;
+                ih += 1;
+                x
+            };
+            nfreq[ni] = nfreq[a].saturating_add(nfreq[b]);
+            parent[a] = ni;
+            parent[b] = ni;
+            ni += 1;
+        }
+        let root = ni - 1;
+        let mut depth = vec![0u8; n * 2];
+        for i in (0..root).rev() {
+            depth[i] = depth[parent[i]] + 1;
+        }
+        let mut sym_lens: Vec<(u8, u8, u64)> = (0..n)
+            .map(|i| (active[i].0, depth[i].max(1), active[i].1))
+            .collect();
+        if sym_lens.iter().any(|&(_, l, _)| l > eff_max) {
+            let scale = 1i64 << eff_max;
+            let mut kraft = 0i64;
+            for e in &mut sym_lens {
+                e.1 = e.1.min(eff_max);
+                kraft += 1i64 << (eff_max - e.1);
+            }
+            if kraft > scale {
+                sym_lens.sort_unstable_by_key(|&(sym, _, w)| (w, Reverse(sym)));
+                while kraft > scale {
+                    for e in &mut sym_lens {
+                        if kraft <= scale {
+                            break;
+                        }
+                        if e.1 < eff_max {
+                            let old_w = 1i64 << (eff_max - e.1);
+                            e.1 += 1;
+                            kraft -= old_w - (1i64 << (eff_max - e.1));
+                        }
+                    }
+                }
+            }
+            if kraft < scale {
+                sym_lens.sort_unstable_by_key(|&(sym, _, w)| (Reverse(w), sym));
+                let mut changed = true;
+                while kraft < scale && changed {
+                    changed = false;
+                    for e in &mut sym_lens {
+                        if e.1 > 1 {
+                            let d = 1i64 << (eff_max - e.1);
+                            if kraft + d <= scale {
+                                e.1 -= 1;
+                                kraft += d;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (sym, len, _) in sym_lens {
+            out[usize::from(sym)] = len;
+        }
+        out
+    }
+
+    let mut rng = StdRng::seed_from_u64(0x5241_4458);
+    // Test across insertion-sort (`<= 40`) and radix-sort (`> 40`) sizes, heavy weight ties,
+    // clamping (`max_depth = 8..=11`), and extreme `u64::MAX` weights (`>= 2^56`).
+    for n_syms in [2usize, 17, 40, 41, 64, 129, 200, 256] {
+        for tie_heavy in [false, true] {
+            let mut counts = [0u64; 256];
+            for i in 0..n_syms {
+                let sym = (i * 173 + 29) & 0xFF;
+                counts[sym] = if tie_heavy {
+                    1u64 << rng.random_range(0..14u32)
+                } else {
+                    rng.random_range(1..10_000_000)
+                };
+            }
+            for max_depth in [8u8, 9, 11] {
+                let got = PivcoTree::from_histogram_with_max_depth(
+                    &counts,
+                    PivcoTreeMode::Huffman,
+                    true,
+                    max_depth,
+                )?
+                .code_lens();
+                let expected = reference_huffman_lens(&counts, max_depth);
+                assert_eq!(got, expected, "n={n_syms}, tie={tie_heavy}, md={max_depth}");
+            }
+        }
+    }
+
+    let mut huge = [0u64; 256];
+    for i in 0..80 {
+        huge[i * 3] = (u64::MAX - (i as u64 % 5)) >> (i % 4);
+    }
+    let got_huge = PivcoTree::from_histogram(&huge, PivcoTreeMode::Huffman, true).code_lens();
+    assert_eq!(got_huge, reference_huffman_lens(&huge, 11));
     Ok(())
 }
 
