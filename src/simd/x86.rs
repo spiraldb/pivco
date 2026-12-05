@@ -1812,7 +1812,7 @@ pub(super) unsafe fn dp_sweep_row_avx2(
 ///
 /// Requires `AVX2`; every source index the scalar loop reads is initialized and in `cost`,
 /// `nrow_off + jhi2 < cost.len()`, and `2 * jhi2 + pp < dp0.len()`.
-#[expect(clippy::too_many_arguments, clippy::many_single_char_names)]
+#[expect(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn dp_double_row_avx2(
     cost: &mut [core::mem::MaybeUninit<f32>],
@@ -1889,15 +1889,13 @@ pub(super) unsafe fn dp_double_row_avx2(
         let k1 = 2 * j0 + pp;
         // SAFETY: `j0 <= jhi2`, so `nrow_off + j0 < cost.len()` and source indices are valid.
         unsafe {
-            let val = if (t1 & 1) != pp {
-                if k1 == 0 {
-                    f32::INFINITY
-                } else {
-                    let src_j = j0 + pp - 1;
-                    (*base.add(t1 * w + src_j) + a0 * dp0[k1]) + tcz
-                }
-            } else {
+            let val = if (t1 & 1) == pp {
                 *base.add(t1 * w + j0)
+            } else if k1 == 0 {
+                f32::INFINITY
+            } else {
+                let src_j = j0 + pp - 1;
+                (*base.add(t1 * w + src_j) + a0 * dp0[k1]) + tcz
             };
             *base.add(nrow_off + j0) = val;
         }
