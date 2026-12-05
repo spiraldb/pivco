@@ -29,8 +29,9 @@ use crate::error::pivco_ensure;
 ///
 /// Where the bits live depends on the container:
 ///
-/// - **Byte container:** byte `5` of the [`ContainerHeader`](crate::ContainerHeader), which holds
-///   bits `0..=7`. Readers validate it with [`from_bits_for_bytes`](Self::from_bits_for_bytes).
+/// - **Byte container:** bytes `16..20` (`u32`) of the [`ContainerHeader`](crate::ContainerHeader),
+///   which holds bits `0..=31`. Readers validate it with
+///   [`from_bits_for_bytes`](Self::from_bits_for_bytes).
 /// - **Integer codec:** a `u64` that the host stores next to the tree bytes. The host must check
 ///   it with [`from_bits_for_int`](Self::from_bits_for_int) before reading any buffer (which
 ///   rejects byte-only bits such as [`SEGMENT_TREES`](Self::SEGMENT_TREES)).

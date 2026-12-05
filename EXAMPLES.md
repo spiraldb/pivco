@@ -40,7 +40,7 @@ already a symbol, so the input goes straight into the tree without pre-mapping. 
 The running example is the four-byte slice `abac` (`61 62 61 63`). `ByteEncoder::encode_block`
 writes its 12-byte wavelet block payload, while `compress_bytes` packs blocks into a container
 (automatically bypassing tiny blocks to raw uncompressed bytes via bit `31` of `block_offsets`
-whenever the wavelet block is not strictly smaller — 38 bytes for `abac`, and 50 bytes for `abac`
+whenever the wavelet block is not strictly smaller — 44 bytes for `abac`, and 56 bytes for `abac`
 repeated 8 times). Each section below explains one piece of those bytes.
 
 ### The idea
@@ -319,34 +319,33 @@ See [Bitmaps](FORMAT.md#bitmaps) in the spec.
 
 ### Byte container
 
-The byte container wraps a fixed 18-byte header, the serialized tree, `B + 1` `u32` block offsets
-(relative to the start of the payloads) and the `B` block payloads into a single byte slice. When a
-4-byte-aligned wavelet block would not be strictly smaller than the 4-byte-aligned raw block, the
-container stores the block uncompressed (**raw block bypass**) and sets bit `31` (`0x8000_0000`) on
-that block's end offset `offsets[b + 1]`.
+The byte container wraps a fixed 24-byte header (`8`-byte aligned), the serialized tree, `0`–`3`
+zero pad bytes to 4-byte alignment, `B + 1` `u32` block offsets (relative to the start of the
+payloads), and the `B` block payloads into a single byte slice. When a 4-byte-aligned wavelet block
+would not be strictly smaller than the 4-byte-aligned raw block, the container stores the block
+uncompressed (**raw block bypass**) and sets bit `31` (`0x8000_0000`) on that block's end offset
+`offsets[b + 1]`.
 
 For the 4-byte input `abac`, the wavelet block is 12 bytes while raw is 4 bytes, so
-`compress_bytes(b"abac", ByteOptions::ph())` writes a **38-byte** container with raw block bypass:
+`compress_bytes(b"abac", ByteOptions::ph())` writes a **44-byte** container with raw block bypass:
 
 ```text
- offset 0    50 56 43 4f   01   00   00 80   04 00 00 00 00 00 00 00   08 00   header (18 B)
-             └── PVCO ─┘   v1  feat  └─┬─┘   └─────── len: 4 ──────┘   └─┬─┘
-                                     32768                         tree_len: 8
- offset 18   01 00 61 01 00 62 00 63                                           tree (8 B)
- offset 26   00 00 00 00   04 00 00 80                                         offsets: [0, 4 | RAW]
- offset 34   61 62 61 63                                                       block 0 raw (4 B)
+ offset 0    50 56 43 4f  01 00  00 80  04 00 00 00 00 00 00 00  00 00 00 00  08 00  00 00   header (24 B)
+             └─ PVCO ──┘  v1 00  32768  └─────── len: 4 ──────┘  └─ feat: 0┘  t_len  res=0
+ offset 24   01 00 61 01 00 62 00 63                                                         tree (8 B, 4B aligned)
+ offset 32   00 00 00 00  04 00 00 80                                                        offsets: [0, 4 | RAW]
+ offset 40   61 62 61 63                                                                     block 0 raw (4 B)
 ```
 
 Repeating `abac` 8 times (32 bytes) shrinks the wavelet block to 16 bytes (`< 32` bytes raw), so
-`compress_bytes(&b"abac".repeat(8), ByteOptions::ph())` writes a **50-byte** compressed container:
+`compress_bytes(&b"abac".repeat(8), ByteOptions::ph())` writes a **56-byte** compressed container:
 
 ```text
- offset 0    50 56 43 4f   01   00   00 80   20 00 00 00 00 00 00 00   08 00   header (18 B)
-             └── PVCO ─┘   v1  feat  └─┬─┘   └────── len: 32 ──────┘   └─┬─┘
-                                     32768                         tree_len: 8
- offset 18   01 00 61 01 00 62 00 63                                           tree (8 B)
- offset 26   00 00 00 00   10 00 00 00                                         offsets: [0, 16]
- offset 34   04 00 00 10 00 00 00 00  aa aa aa aa  aa aa 00 00                 block 0 payload (16 B)
+ offset 0    50 56 43 4f  01 00  00 80  20 00 00 00 00 00 00 00  00 00 00 00  08 00  00 00   header (24 B)
+             └─ PVCO ──┘  v1 00  32768  └────── len: 32 ──────┘  └─ feat: 0┘  t_len  res=0
+ offset 24   01 00 61 01 00 62 00 63                                                         tree (8 B, 4B aligned)
+ offset 32   00 00 00 00  10 00 00 00                                                        offsets: [0, 16]
+ offset 40   04 00 00 10 00 00 00 00  aa aa aa aa  aa aa 00 00                               block 0 payload (16 B)
              └─ hdr_len=4, raw, n_right=16, raw, pad ─┘  └─ root ─┘  └─ right + pad ─┘
 ```
 
@@ -357,12 +356,12 @@ Header bytes `6..8` store `block_size = 32,768` (`00 80`), the default on x86\_6
 
 Two other cases show how the container scales down and up:
 
-- **Multi-block**: `abacbcbcaaaa` (`len = 12`) with `block_size = 4` is **54 bytes** — 18-byte
+- **Multi-block**: `abacbcbcaaaa` (`len = 12`) with `block_size = 4` is **60 bytes** — 24-byte
   header (`block_size = 04 00`, `len = 0c 00 ...`), 8-byte tree, four `u32` offsets
   `[0, 0x8000_0004, 0x8000_0008, 0x8000_000c]` (16 bytes, all three 4-byte blocks bypassing to raw
   since `4 <= 12, 8, 4`), and 12 bytes of raw payloads (`61 62 61 63 62 63 62 63 61 61 61 61`)
-  starting at offset `42`.
-- **Empty slice (`b""`)**: 20 bytes total — 18-byte header with `len = 0` and `tree_len = 2`,
+  starting at offset `48`.
+- **Empty slice (`b""`)**: 26 bytes total — 24-byte header with `len = 0` and `tree_len = 2`,
   followed by the dummy tree `00 00`, with **no** block offsets and **no** payload bytes.
 
 See [Byte container](FORMAT.md#byte-container) in the spec.
