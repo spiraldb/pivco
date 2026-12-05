@@ -50,6 +50,7 @@ use core::arch::x86_64::_mm512_cmpge_epu32_mask;
 use core::arch::x86_64::_mm512_cmplt_epu32_mask;
 use core::arch::x86_64::_mm512_cmpneq_epi8_mask;
 use core::arch::x86_64::_mm512_cmpneq_epi32_mask;
+use core::arch::x86_64::_mm512_cvtepi16_epi8;
 use core::arch::x86_64::_mm512_cvtepi32_epi8;
 use core::arch::x86_64::_mm512_cvtepi32_epi16;
 use core::arch::x86_64::_mm512_cvtepi64_epi32;
@@ -63,6 +64,8 @@ use core::arch::x86_64::_mm512_i32gather_epi32;
 use core::arch::x86_64::_mm512_i32gather_epi64;
 use core::arch::x86_64::_mm512_inserti64x4;
 use core::arch::x86_64::_mm512_loadu_si512;
+use core::arch::x86_64::_mm512_madd_epi16;
+use core::arch::x86_64::_mm512_maddubs_epi16;
 use core::arch::x86_64::_mm512_mask_blend_epi8;
 use core::arch::x86_64::_mm512_mask_blend_ps;
 use core::arch::x86_64::_mm512_mask_expand_epi8;
@@ -110,6 +113,7 @@ use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_ternarylogic_epi32;
+use core::arch::x86_64::_mm512_ternarylogic_epi64;
 use core::arch::x86_64::_mm512_xor_si512;
 use core::mem::MaybeUninit;
 
@@ -429,57 +433,113 @@ pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 2
     }
 }
 
-/// Packs 7-bit codes (`ranks[i] - base_rank`) 64 at a time into 56 bytes: shifts merge byte
-/// pairs into 14-bit, then 28-bit, then 56-bit fields, and `VPERMB` drops each qword's top byte.
-/// Returns how many codes it packed, a multiple of 64.
+/// `VPERMB` index that packs the low `D` bytes of each qword into the first `8 * D` bytes.
+const fn pack_flat_compact_tab<const D: usize>() -> [u8; 64] {
+    let mut t = [0u8; 64];
+    let mut j = 0;
+    while j < 8 * D {
+        t[j] = ((j / D) * 8 + (j % D)) as u8;
+        j += 1;
+    }
+    t
+}
+
+static PACK2_GATHER: [u8; 64] = pack_flat_compact_tab::<2>();
+static PACK3_GATHER: [u8; 64] = pack_flat_compact_tab::<3>();
+static PACK5_GATHER: [u8; 64] = pack_flat_compact_tab::<5>();
+static PACK6_GATHER: [u8; 64] = pack_flat_compact_tab::<6>();
+static PACK7_GATHER: [u8; 64] = pack_flat_compact_tab::<7>();
+
+/// Packs `ranks.len() & !63` `D`-bit codes (`D in {2, 3, 5, 6, 7}`) via `VPMADDUBSW` +
+/// `VPMADDWD` + `VPSRLQ` + `VPTERNLOGQ` + `VPERMB`, 64 codes per iteration.
 ///
 /// # Safety
-///
-/// `out` holds at least `(ranks.len() * 7).div_ceil(8)` bytes.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
-pub(super) unsafe fn pack_flat_d7_avx512(ranks: &[u8], base_rank: u8, out_ptr: *mut u8) -> usize {
+/// The CPU must support `AVX512F+BW+VBMI`, every `ranks[i].wrapping_sub(base_rank) < (1 << D)`,
+/// and `out_ptr` must have room for `ceil(ranks.len() * D / 8)` bytes.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+unsafe fn pack_flat_ryg_avx512<const D: usize, const SHIFT: u32>(
+    ranks: &[u8],
+    base_rank: u8,
+    compact: &[u8; 64],
+    out_ptr: *mut u8,
+) -> usize {
     let base = _mm512_set1_epi8(base_rank as i8);
-    let low7 = _mm512_set1_epi16(0x7F);
-    let low14 = _mm512_set1_epi32(0x3FFF);
-    let low28 = _mm512_set1_epi64(0x0FFF_FFFF);
-    // SAFETY: the table holds 64 bytes.
-    let gather = unsafe { _mm512_loadu_si512(PACK7_GATHER.as_ptr().cast()) };
+    // `c0` holds unsigned `[1, 1 << D]` byte pairs so `VPMADDUBSW(c0, cb)` treats `c0` as
+    // unsigned `u8` (up to `128` for `D = 7`) and `cb` as non-negative signed `i8` (`<= 127`).
+    let c0 = _mm512_set1_epi16((((1u16 << D) << 8) | 1) as i16);
+    let c1 = _mm512_set1_epi32((((1u32 << (2 * D)) << 16) | 1) as i32);
+    let c3 = _mm512_set1_epi64(((1u64 << (4 * D)) - 1) as i64);
+    let store_mask = (1u64 << (8 * D)) - 1;
+    // SAFETY: `compact` holds 64 bytes.
+    let gather = unsafe { _mm512_loadu_si512(compact.as_ptr().cast()) };
     let mut i = 0usize;
     while i + 64 <= ranks.len() {
-        // SAFETY: `i + 64 <= ranks.len()`, and 64 codes fill `out[i / 8 * 7..][..56]`, which
-        // lies inside `out` because it holds `ranks.len() * 7 / 8` bytes.
+        // SAFETY: `i + 64 <= ranks.len()`, and 64 codes fill `8 * D` bytes at `out[(i * D) >> 3]`.
         unsafe {
-            let v = _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
-            let t = _mm512_or_si512(
-                _mm512_and_si512(v, low7),
-                _mm512_slli_epi16::<7>(_mm512_srli_epi16::<8>(v)),
-            );
-            let t = _mm512_or_si512(
-                _mm512_and_si512(t, low14),
-                _mm512_slli_epi32::<14>(_mm512_srli_epi32::<16>(t)),
-            );
-            let t = _mm512_or_si512(
-                _mm512_and_si512(t, low28),
-                _mm512_slli_epi64::<28>(_mm512_srli_epi64::<32>(t)),
-            );
-            let packed = _mm512_permutexvar_epi8(gather, t);
-            _mm512_mask_storeu_epi8(out_ptr.add(i / 8 * 7).cast(), (1u64 << 56) - 1, packed);
+            let cb = _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+            let x = _mm512_maddubs_epi16(c0, cb);
+            let x = _mm512_madd_epi16(x, c1);
+            let xs = _mm512_srli_epi64::<SHIFT>(x);
+            // `(x & c3) | (xs & !c3)` via `VPTERNLOGQ` truth table `0xE4`.
+            let merged = _mm512_ternarylogic_epi64::<0xE4>(x, xs, c3);
+            let packed = _mm512_permutexvar_epi8(gather, merged);
+            _mm512_mask_storeu_epi8(out_ptr.add((i * D) >> 3).cast(), store_mask, packed);
         }
         i += 64;
     }
     i
 }
 
-/// `VPERMB` index that keeps the low seven bytes of each qword, packed together.
-static PACK7_GATHER: [u8; 64] = {
-    let mut t = [0u8; 64];
-    let mut j = 0;
-    while j < 56 {
-        t[j] = ((j / 7) * 8 + j % 7) as u8;
-        j += 1;
+/// Packs `ranks.len() & !63` `d`-bit codes (`d in 2..=8`) from `ranks[i] - base_rank` into
+/// `out_ptr`, 64 codes per AVX-512 step, returning the number of packed codes.
+///
+/// # Safety
+/// The CPU must support `AVX512F+BW+VBMI`, every `ranks[i].wrapping_sub(base_rank) < (1 << d)`,
+/// and `out_ptr` must have room for `ceil(ranks.len() * d / 8)` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+pub(super) unsafe fn pack_flat_codes_avx512(
+    d: u8,
+    ranks: &[u8],
+    base_rank: u8,
+    out_ptr: *mut u8,
+) -> usize {
+    // SAFETY: `AVX512F+BW+VBMI` is enabled on this function and caller upholds input/output bounds.
+    unsafe {
+        match d {
+            2 => pack_flat_ryg_avx512::<2, 24>(ranks, base_rank, &PACK2_GATHER, out_ptr),
+            3 => pack_flat_ryg_avx512::<3, 20>(ranks, base_rank, &PACK3_GATHER, out_ptr),
+            4 => {
+                let base = _mm512_set1_epi8(base_rank as i8);
+                let c0 = _mm512_set1_epi16(((16u16 << 8) | 1) as i16);
+                let mut i = 0usize;
+                while i + 64 <= ranks.len() {
+                    let cb =
+                        _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+                    let packed = _mm512_cvtepi16_epi8(_mm512_maddubs_epi16(c0, cb));
+                    _mm256_storeu_si256(out_ptr.add(i >> 1).cast(), packed);
+                    i += 64;
+                }
+                i
+            }
+            5 => pack_flat_ryg_avx512::<5, 12>(ranks, base_rank, &PACK5_GATHER, out_ptr),
+            6 => pack_flat_ryg_avx512::<6, 8>(ranks, base_rank, &PACK6_GATHER, out_ptr),
+            7 => pack_flat_ryg_avx512::<7, 4>(ranks, base_rank, &PACK7_GATHER, out_ptr),
+            8 => {
+                let base = _mm512_set1_epi8(base_rank as i8);
+                let mut i = 0usize;
+                while i + 64 <= ranks.len() {
+                    let cb =
+                        _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+                    _mm512_storeu_si512(out_ptr.add(i).cast(), cb);
+                    i += 64;
+                }
+                i
+            }
+            _ => 0,
+        }
     }
-    t
-};
+}
 
 /// Counts the one bits among the first `k` bits of `bm`, 512 bits per `VPOPCNTQ` step; the tail
 /// load is masked to the bytes that hold bits below `k`.

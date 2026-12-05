@@ -1672,11 +1672,12 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if d == 7 && len >= 64 && x86::features().avx512 {
+        let feats = x86::features();
+        if len >= 64 && feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set and `out_ptr` holds `nbytes` bytes.
-            done = unsafe { x86_512::pack_flat_d7_avx512(ranks, base_rank, out_ptr) };
+            done = unsafe { x86_512::pack_flat_codes_avx512(d, ranks, base_rank, out_ptr) };
         }
-        if len >= 32 && d <= 6 && x86::features().avx2 {
+        if done == 0 && len >= 32 && d <= 6 && feats.avx2 {
             // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
             done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
         }
