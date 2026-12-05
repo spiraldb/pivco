@@ -2702,7 +2702,6 @@ pub(super) unsafe fn dp_sweep_row_neon(
         let r_ptr = row.as_mut_ptr();
         let p_ptr = prow.as_mut_ptr().cast::<u8>();
         let vtc = vdupq_n_f32(tc1);
-        let vneg_inf = vdupq_n_f32(f32::NEG_INFINITY);
         for &b in border {
             if b > bmax {
                 continue;
@@ -2713,20 +2712,54 @@ pub(super) unsafe fn dp_sweep_row_neon(
             }
             let va = vdupq_n_f32(a_row[b]);
             let bit = 1u8 << (b - 1);
+            let vbit8 = vdup_n_u8(bit);
             let bit4 = u32::from_ne_bytes([bit; 4]);
             // SAFETY: `dpt_parity` holds `(bmax + 1) * dpt_stride` floats and `dpt_stride > jcap`.
             let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
             let mut end = jcap - jstep + 1;
-            while end >= 4 {
+            while end >= 8 {
+                let start = end - 8;
+                // SAFETY: `start + 8 <= jcap - jstep + 1`, so `start..start+8` and
+                // `start+jstep..start+jstep+8` are within `row`, `prow`, and `dpb`.
+                // Both `lo` and `hi` sources and destinations are loaded before either store,
+                // preserving exact 0/1 knapsack semantics for all `jstep >= 1`.
+                unsafe {
+                    let s_lo = vld1q_f32(r_ptr.add(start));
+                    let s_hi = vld1q_f32(r_ptr.add(start + 4));
+                    let dp_lo = vld1q_f32(dpb.add(start));
+                    let dp_hi = vld1q_f32(dpb.add(start + 4));
+                    let d_lo = vld1q_f32(r_ptr.add(start + jstep));
+                    let d_hi = vld1q_f32(r_ptr.add(start + 4 + jstep));
+                    let c_lo = vaddq_f32(vfmaq_f32(s_lo, dp_lo, va), vtc);
+                    let c_hi = vaddq_f32(vfmaq_f32(s_hi, dp_hi, va), vtc);
+                    let m_lo = vcltq_f32(c_lo, d_lo);
+                    let m_hi = vcltq_f32(c_hi, d_hi);
+                    vst1q_f32(r_ptr.add(start + 4 + jstep), vbslq_f32(m_hi, c_hi, d_hi));
+                    vst1q_f32(r_ptr.add(start + jstep), vbslq_f32(m_lo, c_lo, d_lo));
+
+                    let m8 = vmovn_u16(vcombine_u16(vmovn_u32(m_lo), vmovn_u32(m_hi)));
+                    let sp8 = vld1_u8(p_ptr.add(start));
+                    let dp8 = vld1_u8(p_ptr.add(start + jstep));
+                    vst1_u8(
+                        p_ptr.add(start + jstep),
+                        core::arch::aarch64::vbsl_u8(
+                            m8,
+                            core::arch::aarch64::vorr_u8(sp8, vbit8),
+                            dp8,
+                        ),
+                    );
+                }
+                end = start;
+            }
+            if end >= 4 {
                 let start = end - 4;
-                // SAFETY: `start + 4 <= jcap - jstep + 1`, so `start..start+4` and
-                // `start+jstep..start+jstep+4` are within `row`, `prow`, and `dpb`.
+                // SAFETY: `start + 4 <= jcap - jstep + 1`.
                 unsafe {
                     let src = vld1q_f32(r_ptr.add(start));
                     let dp = vld1q_f32(dpb.add(start));
                     let dst = vld1q_f32(r_ptr.add(start + jstep));
                     let cand = vaddq_f32(vfmaq_f32(src, dp, va), vtc);
-                    let take = vandq_u32(vcltq_f32(cand, dst), vcltq_f32(vneg_inf, src));
+                    let take = vcltq_f32(cand, dst);
                     vst1q_f32(r_ptr.add(start + jstep), vbslq_f32(take, cand, dst));
 
                     let mask4 = core::arch::aarch64::vget_lane_u32::<0>(
@@ -4048,35 +4081,47 @@ pub(super) unsafe fn dp_double_row_neon(
         }
     }
 
-    let mask_even = [0u32, u32::MAX, 0, u32::MAX];
-    let mask_odd = [u32::MAX, 0, u32::MAX, 0];
-    // SAFETY: local 4-element `u32` arrays.
     let vzero = vdupq_n_f32(0.0);
-    let vmask_even = unsafe { vld1q_u32(mask_even.as_ptr()) };
-    let vmask_odd = unsafe { vld1q_u32(mask_odd.as_ptr()) };
-
-    while end >= j_begin + 4 {
-        let start = end - 4;
-        let odd0 = ((base_odd ^ start) & 1) != 0;
-        let (s0, s1, s2, s3) = if odd0 {
-            (start - sub, start + 1, start + 2 - sub, start + 3)
+    if end >= j_begin + 4 {
+        let odd0 = ((base_odd ^ (end - 4)) & 1) != 0;
+        let mask_arr = if odd0 {
+            [u32::MAX, 0, u32::MAX, 0]
         } else {
-            (start, start + 1 - sub, start + 2, start + 3 - sub)
+            [0, u32::MAX, 0, u32::MAX]
         };
-        // SAFETY: `start + 4 <= jhi2`, so `t0 + start..+4` is in `row_off`,
-        // `2 * start + pp..+8` is in `add_b0`, and `nrow_off + start..+4` is in `cost`.
-        unsafe {
-            let g0 = *base.add(*ro.add(t0 + start) as usize + s0);
-            let g1 = *base.add(*ro.add(t0 + start + 1) as usize + s1);
-            let g2 = *base.add(*ro.add(t0 + start + 2) as usize + s2);
-            let g3 = *base.add(*ro.add(t0 + start + 3) as usize + s3);
-            let g = vld1q_f32([g0, g1, g2, g3].as_ptr());
-            let extra_all = vld2q_f32(ab.add(2 * start + pp)).0;
-            let mask = if odd0 { vmask_odd } else { vmask_even };
-            let extra = vbslq_f32(mask, extra_all, vzero);
-            vst1q_f32(base.add(nrow_off + start), vaddq_f32(g, extra));
+        // SAFETY: local 4-element `u32` array.
+        let vmask = unsafe { vld1q_u32(mask_arr.as_ptr()) };
+        if odd0 {
+            while end >= j_begin + 4 {
+                let start = end - 4;
+                // SAFETY: `start + 4 <= jhi2`, so all indices are in bounds.
+                unsafe {
+                    let g0 = *base.add(*ro.add(t0 + start) as usize + start - sub);
+                    let g1 = *base.add(*ro.add(t0 + start + 1) as usize + start + 1);
+                    let g2 = *base.add(*ro.add(t0 + start + 2) as usize + start + 2 - sub);
+                    let g3 = *base.add(*ro.add(t0 + start + 3) as usize + start + 3);
+                    let g = vld1q_f32([g0, g1, g2, g3].as_ptr());
+                    let extra = vbslq_f32(vmask, vld2q_f32(ab.add(2 * start + pp)).0, vzero);
+                    vst1q_f32(base.add(nrow_off + start), vaddq_f32(g, extra));
+                }
+                end = start;
+            }
+        } else {
+            while end >= j_begin + 4 {
+                let start = end - 4;
+                // SAFETY: `start + 4 <= jhi2`, so all indices are in bounds.
+                unsafe {
+                    let g0 = *base.add(*ro.add(t0 + start) as usize + start);
+                    let g1 = *base.add(*ro.add(t0 + start + 1) as usize + start + 1 - sub);
+                    let g2 = *base.add(*ro.add(t0 + start + 2) as usize + start + 2);
+                    let g3 = *base.add(*ro.add(t0 + start + 3) as usize + start + 3 - sub);
+                    let g = vld1q_f32([g0, g1, g2, g3].as_ptr());
+                    let extra = vbslq_f32(vmask, vld2q_f32(ab.add(2 * start + pp)).0, vzero);
+                    vst1q_f32(base.add(nrow_off + start), vaddq_f32(g, extra));
+                }
+                end = start;
+            }
         }
-        end = start;
     }
 
     while end > j_begin {
