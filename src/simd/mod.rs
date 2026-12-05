@@ -1905,6 +1905,16 @@ pub(crate) fn dp_sweep_row_simd(
             }
             return true;
         }
+        if x86::features().avx2 {
+            // SAFETY: Runtime CPUID verified `AVX2`; `row` and `prow` hold `jcap + 1` elements and
+            // `solve_slot_dp_inner` sizes every `dpt` row to `dpt_stride > jcap`.
+            unsafe {
+                x86::dp_sweep_row_avx2(
+                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                );
+            }
+            return true;
+        }
     }
     let _ = (
         row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
@@ -1941,6 +1951,14 @@ pub(crate) fn dp_double_row_simd(
             // its scalar loop reads, and `cost` indices fit `i32`.
             unsafe {
                 x86_512::dp_double_row_avx512(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+            }
+            return true;
+        }
+        if x86::features().avx2 && cost.len() < i32::MAX as usize {
+            // SAFETY: Runtime CPUID verified `AVX2`; `solve_slot_dp_inner` passes the bounds its
+            // scalar loop reads, and `cost` indices fit `i32`.
+            unsafe {
+                x86::dp_double_row_avx2(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
             }
             return true;
         }
@@ -2284,6 +2302,11 @@ pub(crate) mod test_only {
 
     pub(crate) fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
         super::pack_64_bytes01_scalar(bytes01)
+    }
+
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    pub(crate) fn has_avx2() -> bool {
+        super::x86::features().avx2
     }
 
     #[cfg(all(target_arch = "x86_64", feature = "std"))]

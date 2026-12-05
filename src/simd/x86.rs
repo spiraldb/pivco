@@ -13,10 +13,13 @@
 
 use core::arch::x86_64::__m128i;
 use core::arch::x86_64::__m256i;
+use core::arch::x86_64::_CMP_GT_OQ;
+use core::arch::x86_64::_CMP_LT_OQ;
 use core::arch::x86_64::_mm_add_epi8;
 use core::arch::x86_64::_mm_add_epi64;
 use core::arch::x86_64::_mm_and_si128;
 use core::arch::x86_64::_mm_andnot_si128;
+use core::arch::x86_64::_mm_blendv_epi8;
 use core::arch::x86_64::_mm_cmpeq_epi8;
 use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_load_si128;
@@ -26,8 +29,10 @@ use core::arch::x86_64::_mm_min_epu8;
 use core::arch::x86_64::_mm_movemask_epi8;
 use core::arch::x86_64::_mm_mullo_epi16;
 use core::arch::x86_64::_mm_or_si128;
+use core::arch::x86_64::_mm_packs_epi32;
 use core::arch::x86_64::_mm_packus_epi16;
 use core::arch::x86_64::_mm_set1_epi8;
+use core::arch::x86_64::_mm_set1_epi16;
 use core::arch::x86_64::_mm_set1_epi32;
 use core::arch::x86_64::_mm_setr_epi8;
 use core::arch::x86_64::_mm_setr_epi16;
@@ -43,43 +48,60 @@ use core::arch::x86_64::_mm_storel_epi64;
 use core::arch::x86_64::_mm_storeu_si128;
 use core::arch::x86_64::_mm_xor_si128;
 use core::arch::x86_64::_mm256_add_epi8;
+use core::arch::x86_64::_mm256_add_epi32;
 use core::arch::x86_64::_mm256_add_epi64;
+use core::arch::x86_64::_mm256_add_ps;
+use core::arch::x86_64::_mm256_and_ps;
 use core::arch::x86_64::_mm256_and_si256;
 use core::arch::x86_64::_mm256_andnot_si256;
 use core::arch::x86_64::_mm256_blend_epi32;
 use core::arch::x86_64::_mm256_blendv_epi8;
+use core::arch::x86_64::_mm256_blendv_ps;
 use core::arch::x86_64::_mm256_broadcastq_epi64;
 use core::arch::x86_64::_mm256_broadcastsi128_si256;
+use core::arch::x86_64::_mm256_castps_si256;
 use core::arch::x86_64::_mm256_castsi128_si256;
+use core::arch::x86_64::_mm256_castsi256_ps;
 use core::arch::x86_64::_mm256_castsi256_si128;
+use core::arch::x86_64::_mm256_cmp_ps;
 use core::arch::x86_64::_mm256_cmpeq_epi8;
+use core::arch::x86_64::_mm256_cmpeq_epi32;
 use core::arch::x86_64::_mm256_extracti128_si256;
 use core::arch::x86_64::_mm256_inserti128_si256;
+use core::arch::x86_64::_mm256_loadu_ps;
 use core::arch::x86_64::_mm256_loadu_si256;
 use core::arch::x86_64::_mm256_loadu2_m128i;
 use core::arch::x86_64::_mm256_madd_epi16;
 use core::arch::x86_64::_mm256_maddubs_epi16;
+use core::arch::x86_64::_mm256_mask_i32gather_ps;
 use core::arch::x86_64::_mm256_max_epu8;
 use core::arch::x86_64::_mm256_movemask_epi8;
+use core::arch::x86_64::_mm256_mul_ps;
 use core::arch::x86_64::_mm256_mullo_epi16;
+use core::arch::x86_64::_mm256_mullo_epi32;
 use core::arch::x86_64::_mm256_or_si256;
 use core::arch::x86_64::_mm256_packus_epi16;
 use core::arch::x86_64::_mm256_permute2x128_si256;
 use core::arch::x86_64::_mm256_permute4x64_epi64;
 use core::arch::x86_64::_mm256_sad_epu8;
+use core::arch::x86_64::_mm256_set_epi32;
 use core::arch::x86_64::_mm256_set1_epi8;
 use core::arch::x86_64::_mm256_set1_epi16;
 use core::arch::x86_64::_mm256_set1_epi32;
 use core::arch::x86_64::_mm256_set1_epi64x;
+use core::arch::x86_64::_mm256_set1_ps;
 use core::arch::x86_64::_mm256_setr_epi8;
 use core::arch::x86_64::_mm256_setr_epi16;
+use core::arch::x86_64::_mm256_setzero_ps;
 use core::arch::x86_64::_mm256_setzero_si256;
 use core::arch::x86_64::_mm256_shuffle_epi8;
 use core::arch::x86_64::_mm256_slli_epi16;
 use core::arch::x86_64::_mm256_srli_epi16;
 use core::arch::x86_64::_mm256_srli_epi64;
+use core::arch::x86_64::_mm256_storeu_ps;
 use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi8;
+use core::arch::x86_64::_mm256_sub_epi32;
 use core::arch::x86_64::_mm256_unpackhi_epi8;
 use core::arch::x86_64::_mm256_unpacklo_epi8;
 use core::arch::x86_64::_mm256_xor_si256;
@@ -1422,5 +1444,180 @@ pub(super) unsafe fn reverse_copy_u16_le_avx2(words_rev: &[u16], dst_bytes: *mut
             *out.add(1) = le[1];
             out = out.add(2);
         }
+    }
+}
+
+/// `AVX2` `solve_slot_dp` 0/1 row sweep: for each `b <= bmax` in `border` with `jstep = 2^(b-1) <=
+/// jcap`, updates `row[j + jstep]` with `(row[j] + a * dpt_parity[b * dpt_stride + j]) + tc1` for
+/// `j in 0..=jcap - jstep`, recording `prow[j] | (1 << b)` wherever the take wins.
+///
+/// Each 8-lane chunk reads the pre-pass `row[start..start + 8]` before writing `row[start +
+/// jstep..start + jstep + 8]` and walks downward so earlier chunks never overwrite a later chunk's
+/// sources, matching the scalar descending loop bit-for-bit (no FMA).
+///
+/// # Safety
+///
+/// Requires `AVX2`; `row` and `prow` hold at least `jcap + 1` elements and every
+/// `dpt_parity[b * dpt_stride..][..=jcap]` with `b` in `border` is in bounds.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn dp_sweep_row_avx2(
+    row: &mut [f32],
+    prow: &mut [core::mem::MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    level: usize,
+    lam: f64,
+    kap: &[f64],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) {
+    debug_assert!(row.len() > jcap && prow.len() > jcap);
+    prow[..=jcap].fill(core::mem::MaybeUninit::new(0));
+    let rp = row.as_mut_ptr();
+    let pp = prow.as_mut_ptr().cast::<u16>();
+    let vtc = _mm256_set1_ps(tc1);
+    let vneg_inf = _mm256_set1_ps(f32::NEG_INFINITY);
+    for &b in border {
+        if b > bmax {
+            continue;
+        }
+        let jstep = 1usize << (b - 1);
+        if jcap < jstep {
+            continue;
+        }
+        debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
+        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let va = _mm256_set1_ps(a);
+        let bit = 1u16 << b;
+        let vbit = _mm_set1_epi16(bit as i16);
+        // SAFETY: `b * dpt_stride + j` stays in `dpt_parity` for every `j <= jcap` (caller).
+        let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
+        let mut end = jcap - jstep + 1;
+        while end >= 8 {
+            let start = end - 8;
+            // SAFETY: `start + 8 <= jcap - jstep + 1`, so `start + jstep + 8 <= jcap + 1`,
+            // inside `row`, `prow`, and `dpt_parity[b * dpt_stride..]`.
+            unsafe {
+                let src = _mm256_loadu_ps(rp.add(start));
+                let dp = _mm256_loadu_ps(dpb.add(start));
+                let dst = _mm256_loadu_ps(rp.add(start + jstep));
+                let cand = _mm256_add_ps(_mm256_add_ps(src, _mm256_mul_ps(va, dp)), vtc);
+                let take_ps = _mm256_and_ps(
+                    _mm256_cmp_ps::<_CMP_LT_OQ>(cand, dst),
+                    _mm256_cmp_ps::<_CMP_GT_OQ>(src, vneg_inf),
+                );
+                _mm256_storeu_ps(rp.add(start + jstep), _mm256_blendv_ps(dst, cand, take_ps));
+
+                let take_i = _mm256_castps_si256(take_ps);
+                let take16 = _mm_packs_epi32(
+                    _mm256_castsi256_si128(take_i),
+                    _mm256_extracti128_si256::<1>(take_i),
+                );
+                let psrc = _mm_loadu_si128(pp.add(start).cast());
+                let pdst = _mm_loadu_si128(pp.add(start + jstep).cast());
+                let pout = _mm_blendv_epi8(pdst, _mm_or_si128(psrc, vbit), take16);
+                _mm_storeu_si128(pp.add(start + jstep).cast(), pout);
+            }
+            end = start;
+        }
+        while end > 0 {
+            end -= 1;
+            // SAFETY: `end <= jcap - jstep`, so `end + jstep <= jcap`.
+            unsafe {
+                let src = *rp.add(end);
+                if src.is_finite() {
+                    let cand = (src + a * *dpb.add(end)) + tc1;
+                    let dst = rp.add(end + jstep);
+                    if cand < *dst {
+                        *dst = cand;
+                        *pp.add(end + jstep) = *pp.add(end) | bit;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `AVX2` `solve_slot_dp` doubling transition for one destination row: for every
+/// `jp2 in jlo..=jhi2`, `cost[nrow_off + jp2]` takes `cost[t1 * w + src_j]` with `t1 = t0 + jp2`,
+/// plus `(a0 * dp0[k1]) + tcz` when `t1` and `k1 = 2 * jp2 + pp` differ in parity (and `+inf` when
+/// `k1 == 0`).
+///
+/// Sums round in the scalar order, so results are bit-identical.
+///
+/// # Safety
+///
+/// Requires `AVX2`; every source index the scalar loop reads is initialized and in `cost`,
+/// `nrow_off + jhi2 < cost.len()`, `cost.len() < i32::MAX as usize`, and
+/// `2 * jhi2 + pp < dp0.len()`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn dp_double_row_avx2(
+    cost: &mut [core::mem::MaybeUninit<f32>],
+    w: usize,
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) {
+    debug_assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    let base = cost.as_mut_ptr().cast::<f32>();
+    let iota = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+    let zero = _mm256_setzero_si256();
+    let one = _mm256_set1_epi32(1);
+    let all_ones = _mm256_set1_epi32(-1);
+    let vpp = _mm256_set1_epi32(pp as i32);
+    let vone_minus_pp = _mm256_set1_epi32(1 - pp as i32);
+    let vt0 = _mm256_set1_epi32(t0 as i32);
+    let vw = _mm256_set1_epi32(w as i32);
+    let va0 = _mm256_set1_ps(a0);
+    let vtc = _mm256_set1_ps(tcz);
+    let vinf = _mm256_set1_ps(f32::INFINITY);
+    let vzero = _mm256_setzero_ps();
+    let mut j0 = jlo;
+    while j0 + 8 <= jhi2 + 1 {
+        let j = _mm256_add_epi32(_mm256_set1_epi32(j0 as i32), iota);
+        let t1 = _mm256_add_epi32(vt0, j);
+        let k1 = _mm256_add_epi32(_mm256_add_epi32(j, j), vpp);
+        let take = _mm256_xor_si256(_mm256_cmpeq_epi32(_mm256_and_si256(t1, one), vpp), all_ones);
+        let src = _mm256_sub_epi32(j, _mm256_and_si256(take, vone_minus_pp));
+        let idx = _mm256_add_epi32(_mm256_mullo_epi32(t1, vw), src);
+        let no_leaf = _mm256_and_si256(_mm256_cmpeq_epi32(k1, zero), take);
+        let read_mask = _mm256_castsi256_ps(_mm256_xor_si256(no_leaf, all_ones));
+        let take_ps = _mm256_castsi256_ps(take);
+        // SAFETY: active lanes in `read_mask` read exactly the elements the scalar loop reads,
+        // lanes in `take_ps` read `dp0[k1]` with `k1 <= 2 * jhi2 + pp`, and `nrow_off + j0 + 8 <=
+        // nrow_off + jhi2 + 1 <= cost.len()`.
+        unsafe {
+            let g = _mm256_mask_i32gather_ps::<4>(vinf, base, idx, read_mask);
+            let d = _mm256_mask_i32gather_ps::<4>(vzero, dp0.as_ptr(), k1, take_ps);
+            let with_leaf = _mm256_add_ps(_mm256_add_ps(g, _mm256_mul_ps(va0, d)), vtc);
+            let val = _mm256_blendv_ps(g, with_leaf, take_ps);
+            _mm256_storeu_ps(base.add(nrow_off + j0), val);
+        }
+        j0 += 8;
+    }
+    while j0 <= jhi2 {
+        let k1 = 2 * j0 + pp;
+        let t1 = t0 + j0;
+        // SAFETY: identical source/destination bounds to the scalar loop in `solve_slot_dp_inner`.
+        unsafe {
+            let val = if ((t1 ^ k1) & 1) == 0 {
+                *base.add(t1 * w + j0)
+            } else if k1 == 0 {
+                f32::INFINITY
+            } else {
+                (*base.add(t1 * w + (j0 + pp - 1)) + a0 * *dp0.get_unchecked(k1)) + tcz
+            };
+            *base.add(nrow_off + j0) = val;
+        }
+        j0 += 1;
     }
 }
