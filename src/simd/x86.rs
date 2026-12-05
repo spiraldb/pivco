@@ -807,7 +807,7 @@ pub(super) unsafe fn pack_flat_codes_avx2(
     let mut idx = 0usize;
 
     match depth {
-        2 | 3 | 5 | 6 => {
+        2 | 3 | 5 | 6 | 7 => {
             let d_u32 = u32::from(depth);
             let d_usize = usize::from(depth);
             let c0 = _mm256_set1_epi16(((1i16 << d_u32) << 8) | 1);
@@ -826,9 +826,13 @@ pub(super) unsafe fn pack_flat_codes_avx2(
                     0, 1, 2, 3, 4, 8, 9, 10, 11, 12, -1, -1, -1, -1, -1, -1, 0, 1, 2, 3, 4, 8, 9,
                     10, 11, 12, -1, -1, -1, -1, -1, -1,
                 ),
-                _ => _mm256_setr_epi8(
+                6 => _mm256_setr_epi8(
                     0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, -1, -1, -1, -1, 0, 1, 2, 3, 4, 5, 8, 9,
                     10, 11, 12, 13, -1, -1, -1, -1,
+                ),
+                _ => _mm256_setr_epi8(
+                    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, -1, -1, 0, 1, 2, 3, 4, 5, 6, 8,
+                    9, 10, 11, 12, 13, 14, -1, -1,
                 ),
             };
             while idx + 32 <= len && ((idx * d_usize) >> 3) + 2 * d_usize + 16 <= total_bytes {
@@ -842,7 +846,8 @@ pub(super) unsafe fn pack_flat_codes_avx2(
                     2 => _mm256_srli_epi64::<24>(val),
                     3 => _mm256_srli_epi64::<20>(val),
                     5 => _mm256_srli_epi64::<12>(val),
-                    _ => _mm256_srli_epi64::<8>(val),
+                    6 => _mm256_srli_epi64::<8>(val),
+                    _ => _mm256_srli_epi64::<4>(val),
                 };
                 val = _mm256_or_si256(_mm256_and_si256(val, c3), _mm256_andnot_si256(c3, shifted));
                 let out_y = _mm256_shuffle_epi8(val, compact);
