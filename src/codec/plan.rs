@@ -259,7 +259,7 @@ impl DecodeWorkspace {
             &mut (),
             &mut self.plan_ops,
         )?;
-        if self.plan_ops.len() > 1 {
+        if exact_plan_needs_workspace(&self.plan_ops) {
             self.ensure_for_tree(tree, block_len, true, false);
         }
         self.run_plan_exact(tree, block_len, block_tree_bytes, out)
@@ -312,15 +312,16 @@ impl DecodeWorkspace {
             return Ok(());
         };
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-        let scratch = if tail.is_empty() {
-            &mut [][..]
-        } else {
+        let needs_ws = exact_plan_needs_workspace(ops);
+        let scratch = if needs_ws {
             &mut scratch[SCRATCH_SYM_OFFSET..]
-        };
-        let root_buf = if tail.is_empty() {
-            &mut [][..]
         } else {
+            &mut [][..]
+        };
+        let root_buf = if needs_ws {
             &mut root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD]
+        } else {
+            &mut [][..]
         };
         for child_op in tail.iter().rev() {
             exec_plan_op(*child_op, tree, wire, root_buf, scratch, &mut bm_buf)?;
@@ -477,6 +478,15 @@ impl DecodeWorkspace {
         }
         Ok(())
     }
+}
+
+#[inline]
+fn exact_plan_needs_workspace(ops: &[PlanOp]) -> bool {
+    ops.len() > 1
+        || matches!(
+            ops.first().map(|op| op.kind),
+            Some(OpKind::CstVec | OpKind::VecCst | OpKind::VecVecLeft | OpKind::VecVecRight)
+        )
 }
 
 /// Fills `ops` for one block and validates framing, `node_headers` fields, `body`
