@@ -166,6 +166,12 @@ pub(crate) fn decode_pow2_values_into<Out, F: Fn(u64) -> Out>(
                 x86_512::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
             });
         }
+        if feats.avx2 && max_ebits <= x86_256::BYTE_MAX_EBITS {
+            // SAFETY: AVX2 support was checked at runtime and `dst` matches `syms`.
+            return Some(unsafe {
+                x86_256::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
+            });
+        }
         if feats.avx2 && !feats.avx512 && max_ebits <= x86_256::WIDE_MAX_EBITS {
             // SAFETY: AVX2 support was checked at runtime and `dst` matches `syms`.
             return Some(unsafe {
