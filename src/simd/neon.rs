@@ -81,6 +81,7 @@ use core::arch::aarch64::vld1q_s32;
 use core::arch::aarch64::vld1q_u8;
 use core::arch::aarch64::vld1q_u16;
 use core::arch::aarch64::vld1q_u32;
+use core::arch::aarch64::vld2q_f32;
 use core::arch::aarch64::vmaxq_u8;
 use core::arch::aarch64::vmaxvq_u8;
 use core::arch::aarch64::vminvq_u8;
@@ -4002,4 +4003,93 @@ pub(super) unsafe fn patch_unseen_counts_neon(
         }
     }
     unseen_hits
+}
+
+/// 4-wide NEON `solve_slot_dp` doubling transition for one destination row, mirroring
+/// `dp_double_row_avx512`.
+///
+/// # Safety
+///
+/// Requires NEON; every source index the scalar loop reads is initialized and in `cost`,
+/// `nrow_off + jhi2 < cost.len()`, `t0 + jhi2 < row_off.len()`, and `2 * jhi2 + pp < add_b0.len()`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn dp_double_row_neon(
+    cost: &mut [core::mem::MaybeUninit<f32>],
+    row_off: &[u32],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    base_odd: usize,
+    add_b0: &[f32],
+) {
+    debug_assert!(
+        nrow_off + jhi2 < cost.len() && t0 + jhi2 < row_off.len() && 2 * jhi2 + pp < add_b0.len()
+    );
+    let base = cost.as_mut_ptr().cast::<f32>();
+    let ro = row_off.as_ptr();
+    let ab = add_b0.as_ptr();
+    let sub = 1 - pp;
+    let j_start = usize::from(jlo == 0 && pp == 0 && base_odd == 1);
+    let j_begin = jlo.max(j_start);
+    let mut end = jhi2 + 1;
+
+    // Peel 1 element so `end <= jhi2`, guaranteeing `vld2q_f32(ab + 2*start + pp)` stays in bounds.
+    if end > j_begin {
+        end -= 1;
+        let odd = ((base_odd ^ end) & 1) != 0;
+        let src_j = if odd { end - sub } else { end };
+        // SAFETY: `end == jhi2`, so all indices are in bounds.
+        unsafe {
+            let g = *base.add(*ro.add(t0 + end) as usize + src_j);
+            *base.add(nrow_off + end) = if odd { g + *ab.add(2 * end + pp) } else { g };
+        }
+    }
+
+    let mask_even = [0u32, u32::MAX, 0, u32::MAX];
+    let mask_odd = [u32::MAX, 0, u32::MAX, 0];
+    // SAFETY: local 4-element `u32` arrays.
+    let vzero = vdupq_n_f32(0.0);
+    let vmask_even = unsafe { vld1q_u32(mask_even.as_ptr()) };
+    let vmask_odd = unsafe { vld1q_u32(mask_odd.as_ptr()) };
+
+    while end >= j_begin + 4 {
+        let start = end - 4;
+        let odd0 = ((base_odd ^ start) & 1) != 0;
+        let (s0, s1, s2, s3) = if odd0 {
+            (start - sub, start + 1, start + 2 - sub, start + 3)
+        } else {
+            (start, start + 1 - sub, start + 2, start + 3 - sub)
+        };
+        // SAFETY: `start + 4 <= jhi2`, so `t0 + start..+4` is in `row_off`,
+        // `2 * start + pp..+8` is in `add_b0`, and `nrow_off + start..+4` is in `cost`.
+        unsafe {
+            let g0 = *base.add(*ro.add(t0 + start) as usize + s0);
+            let g1 = *base.add(*ro.add(t0 + start + 1) as usize + s1);
+            let g2 = *base.add(*ro.add(t0 + start + 2) as usize + s2);
+            let g3 = *base.add(*ro.add(t0 + start + 3) as usize + s3);
+            let g = vld1q_f32([g0, g1, g2, g3].as_ptr());
+            let extra_all = vld2q_f32(ab.add(2 * start + pp)).0;
+            let mask = if odd0 { vmask_odd } else { vmask_even };
+            let extra = vbslq_f32(mask, extra_all, vzero);
+            vst1q_f32(base.add(nrow_off + start), vaddq_f32(g, extra));
+        }
+        end = start;
+    }
+
+    while end > j_begin {
+        end -= 1;
+        let odd = ((base_odd ^ end) & 1) != 0;
+        let src_j = if odd { end - sub } else { end };
+        // SAFETY: `end < jhi2`, so all indices are in bounds.
+        unsafe {
+            let g = *base.add(*ro.add(t0 + end) as usize + src_j);
+            *base.add(nrow_off + end) = if odd { g + *ab.add(2 * end + pp) } else { g };
+        }
+    }
+    if j_start == 1 && jlo == 0 {
+        cost[nrow_off] = core::mem::MaybeUninit::new(f32::INFINITY);
+    }
 }

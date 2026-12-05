@@ -1927,6 +1927,18 @@ pub(crate) fn dp_double_row_simd(
         nrow_off + jhi2 < cost.len() && t0 + jhi2 < row_off.len() && 2 * jhi2 + pp < add_b0.len(),
         "dp_double_row_simd slice bounds mismatch"
     );
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
+            unsafe {
+                neon::dp_double_row_neon(
+                    cost, row_off, nrow_off, jlo, jhi2, t0, pp, base_odd, add_b0,
+                );
+            }
+            return true;
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if x86::features().avx512 && cost.len() < i32::MAX as usize {
