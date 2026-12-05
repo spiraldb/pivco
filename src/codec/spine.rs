@@ -13,6 +13,7 @@ use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::parse_rans_body;
 use crate::bitmap_rans::parse_sparse_body;
 use crate::bitmap_rans::scatter_sparse_indices;
+use crate::bytes::PackedBits;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -45,6 +46,135 @@ pub enum RankPredicate {
 }
 
 impl DecodeWorkspace {
+    /// Evaluates `pred` (xor-ed with `negate`) over one block directly into `bits`, bypassing
+    /// byte-per-row expansion whenever the root node answers the predicate directly or the block
+    /// is constant.
+    pub(crate) fn eval_spine_block_into_bits(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        pred: RankPredicate,
+        negate: bool,
+        block_tree_bytes: &[u8],
+        bits: &mut PackedBits<'_>,
+    ) -> Result<()> {
+        if block_len == 0 {
+            return verify_zero_tail_pad(block_tree_bytes, 0);
+        }
+        let num_leaves = tree.rank_to_sym.len() as u16;
+        if let PivcoNode::SingleLeaf { .. } = &tree.nodes[0] {
+            verify_zero_tail_pad(block_tree_bytes, 0)?;
+            let v = (rank_outcome(0, num_leaves, pred).unwrap_or(0) != 0) ^ negate;
+            bits.push_const(block_len, v);
+            return Ok(());
+        }
+        if let Some(root_invert) = root_only_decision(tree, pred) {
+            let (hdr, body) = split_internal_block(block_tree_bytes)?;
+            pivco_ensure!(!hdr.is_empty(), "Truncated PIVCO node_headers in spine");
+            let marker = BitmapMarker::from_byte(hdr[0])?;
+            let invert = root_invert ^ negate;
+            match marker {
+                BitmapMarker::AllZero => {
+                    bits.push_const(block_len, invert);
+                    return Ok(());
+                }
+                BitmapMarker::AllOne => {
+                    bits.push_const(block_len, !invert);
+                    return Ok(());
+                }
+                BitmapMarker::Raw
+                | BitmapMarker::SparseOnes
+                | BitmapMarker::SparseZeros
+                | BitmapMarker::Rans { .. } => {
+                    let PivcoNode::Internal {
+                        left_child,
+                        right_child,
+                        ..
+                    } = &tree.nodes[0]
+                    else {
+                        unreachable!("root_only_decision implies Internal root");
+                    };
+                    let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
+                        && matches!(right_child, ChildSpec::Leaf(_));
+                    let mut hcur = 1usize;
+                    let mut bcur = 0usize;
+                    let k_right = if both_leaves {
+                        0
+                    } else {
+                        let kr = usize::from(read_hdr_u16(hdr, &mut hcur)?);
+                        pivco_ensure!(
+                            kr <= block_len,
+                            "PIVCO node n_right ({kr}) exceeds node length ({block_len})"
+                        );
+                        kr
+                    };
+                    let nbytes = block_len.div_ceil(8);
+                    let bm_slice = match marker {
+                        BitmapMarker::Raw => {
+                            let end = bcur
+                                .checked_add(nbytes)
+                                .filter(|&e| e <= body.len())
+                                .ok_or_else(|| {
+                                    pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)")
+                                })?;
+                            &body[bcur..end]
+                        }
+                        sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
+                            let sparse_inv = sparse == BitmapMarker::SparseZeros;
+                            let count = if both_leaves {
+                                usize::from(read_hdr_u16(hdr, &mut hcur)?)
+                            } else if sparse_inv {
+                                block_len - k_right
+                            } else {
+                                k_right
+                            };
+                            let (_, idx_bytes) =
+                                parse_sparse_body(body, &mut bcur, count, block_len)?;
+                            if self.bm_stack.len() < nbytes {
+                                self.bm_stack.resize(nbytes, MaybeUninit::uninit());
+                            }
+                            scatter_sparse_indices(
+                                idx_bytes,
+                                block_len,
+                                sparse_inv,
+                                &mut self.bm_stack[..nbytes],
+                            )?
+                        }
+                        BitmapMarker::Rans { flip, table } => {
+                            let coded_len = usize::from(read_hdr_u16(hdr, &mut hcur)?);
+                            let (_, payload) = parse_rans_body(body, &mut bcur, coded_len)?;
+                            if self.bm_stack.len() < nbytes {
+                                self.bm_stack.resize(nbytes, MaybeUninit::uninit());
+                            }
+                            decode_static_byte_rans(
+                                payload,
+                                block_len,
+                                flip,
+                                usize::from(table),
+                                &mut self.bm_stack[..nbytes],
+                            )?
+                        }
+                        BitmapMarker::AllZero | BitmapMarker::AllOne => unreachable!(),
+                    };
+                    if !both_leaves
+                        && !matches!(marker, BitmapMarker::SparseOnes | BitmapMarker::SparseZeros)
+                    {
+                        pivco_ensure_eq!(
+                            popcount_bits(bm_slice, block_len),
+                            k_right,
+                            "Corrupt PIVCO bitmap popcount mismatch"
+                        );
+                    }
+                    bits.push_packed_bits(bm_slice, block_len, invert);
+                    return Ok(());
+                }
+            }
+        }
+        let block01 = self.eval_spine_block(tree, block_len, pred, block_tree_bytes)?;
+        bits.push_bytes01(block01, negate);
+        Ok(())
+    }
+
     pub(crate) fn eval_spine_block(
         &mut self,
         tree: &PivcoTree,
@@ -52,7 +182,10 @@ impl DecodeWorkspace {
         pred: RankPredicate,
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
-        self.ensure_for_tree(tree, block_len, true);
+        let sym_cap = ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD;
+        if self.root_syms.len() < sym_cap {
+            self.root_syms.resize(sym_cap, 0);
+        }
         let num_leaves = tree.rank_to_sym.len() as u16;
         if block_len == 0 {
             verify_zero_tail_pad(block_tree_bytes, 0)?;
@@ -112,6 +245,10 @@ impl DecodeWorkspace {
             }
         }
 
+        let nbytes = block_len.div_ceil(8);
+        if self.bm_stack.len() < nbytes {
+            self.bm_stack.resize(nbytes, MaybeUninit::uninit());
+        }
         let mut hcur = 0usize;
         let mut bcur = 0usize;
         eval_spine_node(
