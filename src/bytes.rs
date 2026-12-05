@@ -522,9 +522,13 @@ impl ByteEncoder {
                 base_rank: 0,
             } => {
                 let start = out.len();
-                if let Some(missing) =
-                    try_encode_flat_root(d, symbols, &tree.sym_to_rank, tree.has_all_256, out)
-                {
+                if let Some(missing) = try_encode_flat_root(
+                    d,
+                    symbols,
+                    &tree.sym_to_rank,
+                    trusted_symbols || tree.has_all_256,
+                    out,
+                ) {
                     if missing {
                         out.truncate(start);
                         let sym = symbols

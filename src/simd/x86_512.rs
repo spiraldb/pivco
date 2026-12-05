@@ -63,6 +63,8 @@ use core::arch::x86_64::_mm512_i32gather_epi32;
 use core::arch::x86_64::_mm512_i32gather_epi64;
 use core::arch::x86_64::_mm512_inserti64x4;
 use core::arch::x86_64::_mm512_loadu_si512;
+use core::arch::x86_64::_mm512_madd_epi16;
+use core::arch::x86_64::_mm512_maddubs_epi16;
 use core::arch::x86_64::_mm512_mask_blend_epi8;
 use core::arch::x86_64::_mm512_mask_blend_ps;
 use core::arch::x86_64::_mm512_mask_expand_epi8;
@@ -110,6 +112,7 @@ use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_ternarylogic_epi32;
+use core::arch::x86_64::_mm512_ternarylogic_epi64;
 use core::arch::x86_64::_mm512_xor_si512;
 use core::mem::MaybeUninit;
 
@@ -429,57 +432,351 @@ pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 2
     }
 }
 
-/// Packs 7-bit codes (`ranks[i] - base_rank`) 64 at a time into 56 bytes: shifts merge byte
-/// pairs into 14-bit, then 28-bit, then 56-bit fields, and `VPERMB` drops each qword's top byte.
-/// Returns how many codes it packed, a multiple of 64.
-///
-/// # Safety
-///
-/// `out` holds at least `(ranks.len() * 7).div_ceil(8)` bytes.
+const fn pack_compact_table(d: usize) -> [u8; 64] {
+    let mut t = [0u8; 64];
+    let mut j = 0;
+    while j < 8 * d {
+        t[j] = ((j / d) * 8 + j % d) as u8;
+        j += 1;
+    }
+    t
+}
+
+static PACK3_GATHER: [u8; 64] = pack_compact_table(3);
+static PACK5_GATHER: [u8; 64] = pack_compact_table(5);
+static PACK6_GATHER: [u8; 64] = pack_compact_table(6);
+static PACK7_GATHER: [u8; 64] = pack_compact_table(7);
+
+const fn pack_stride_table(stride: usize, offset: usize) -> [u8; 64] {
+    let mut t = [0u8; 64];
+    let count = 64 / stride;
+    let mut j = 0;
+    while j < count {
+        t[j] = (j * stride + offset) as u8;
+        j += 1;
+    }
+    t
+}
+
+static PACK2_SHUF0: [u8; 64] = pack_stride_table(4, 0);
+static PACK2_SHUF1: [u8; 64] = pack_stride_table(4, 1);
+static PACK2_SHUF2: [u8; 64] = pack_stride_table(4, 2);
+static PACK2_SHUF3: [u8; 64] = pack_stride_table(4, 3);
+static PACK4_SHUF0: [u8; 64] = pack_stride_table(2, 0);
+static PACK4_SHUF1: [u8; 64] = pack_stride_table(2, 1);
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
-pub(super) unsafe fn pack_flat_d7_avx512(ranks: &[u8], base_rank: u8, out_ptr: *mut u8) -> usize {
+unsafe fn pack_flat_ryg_avx512<const D: usize, const SHIFT_Q: u32>(
+    ranks: &[u8],
+    base_rank: u8,
+    out_ptr: *mut u8,
+    gather_tab: &[u8; 64],
+) -> usize {
     let base = _mm512_set1_epi8(base_rank as i8);
-    let low7 = _mm512_set1_epi16(0x7F);
-    let low14 = _mm512_set1_epi32(0x3FFF);
-    let low28 = _mm512_set1_epi64(0x0FFF_FFFF);
-    // SAFETY: the table holds 64 bytes.
-    let gather = unsafe { _mm512_loadu_si512(PACK7_GATHER.as_ptr().cast()) };
+    let c0 = _mm512_set1_epi16((((1u16 << D) << 8) | 1) as i16);
+    let c1 = _mm512_set1_epi32((((1u32 << (2 * D)) << 16) | 1) as i32);
+    let c3 = _mm512_set1_epi64(((1u64 << (4 * D)) - 1) as i64);
+    let store_mask = (1u64 << (8 * D)) - 1;
+    // SAFETY: `gather_tab` holds 64 bytes.
+    let gather = unsafe { _mm512_loadu_si512(gather_tab.as_ptr().cast()) };
     let mut i = 0usize;
     while i + 64 <= ranks.len() {
-        // SAFETY: `i + 64 <= ranks.len()`, and 64 codes fill `out[i / 8 * 7..][..56]`, which
-        // lies inside `out` because it holds `ranks.len() * 7 / 8` bytes.
+        // SAFETY: `i + 64 <= ranks.len()`, and `out_ptr` holds `ranks.len() * D / 8` bytes.
         unsafe {
-            let v = _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
-            let t = _mm512_or_si512(
-                _mm512_and_si512(v, low7),
-                _mm512_slli_epi16::<7>(_mm512_srli_epi16::<8>(v)),
-            );
-            let t = _mm512_or_si512(
-                _mm512_and_si512(t, low14),
-                _mm512_slli_epi32::<14>(_mm512_srli_epi32::<16>(t)),
-            );
-            let t = _mm512_or_si512(
-                _mm512_and_si512(t, low28),
-                _mm512_slli_epi64::<28>(_mm512_srli_epi64::<32>(t)),
-            );
-            let packed = _mm512_permutexvar_epi8(gather, t);
-            _mm512_mask_storeu_epi8(out_ptr.add(i / 8 * 7).cast(), (1u64 << 56) - 1, packed);
+            let cb = _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+            let x = _mm512_maddubs_epi16(c0, cb);
+            let x = _mm512_madd_epi16(x, c1);
+            let xs = _mm512_srli_epi64::<SHIFT_Q>(x);
+            let x = _mm512_ternarylogic_epi64::<0xE4>(x, xs, c3);
+            let packed = _mm512_permutexvar_epi8(gather, x);
+            _mm512_mask_storeu_epi8(out_ptr.add((i * D) >> 3).cast(), store_mask, packed);
         }
         i += 64;
     }
     i
 }
 
-/// `VPERMB` index that keeps the low seven bytes of each qword, packed together.
-static PACK7_GATHER: [u8; 64] = {
-    let mut t = [0u8; 64];
-    let mut j = 0;
-    while j < 56 {
-        t[j] = ((j / 7) * 8 + j % 7) as u8;
-        j += 1;
+/// Packs `d`-bit codes (`ranks[i] - base_rank`, `d in 2..=8`) 64 at a time into `8 * d` bytes.
+/// Returns how many codes it packed, a multiple of 64.
+///
+/// # Safety
+///
+/// `out_ptr` holds at least `(ranks.len() * usize::from(d)).div_ceil(8)` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn pack_flat_codes_avx512(
+    d: u8,
+    ranks: &[u8],
+    base_rank: u8,
+    out_ptr: *mut u8,
+) -> usize {
+    let base = _mm512_set1_epi8(base_rank as i8);
+    let mut i = 0usize;
+    match d {
+        2 => {
+            // SAFETY: each table holds 64 bytes.
+            let (s0, s1, s2, s3) = unsafe {
+                (
+                    _mm512_loadu_si512(PACK2_SHUF0.as_ptr().cast()),
+                    _mm512_loadu_si512(PACK2_SHUF1.as_ptr().cast()),
+                    _mm512_loadu_si512(PACK2_SHUF2.as_ptr().cast()),
+                    _mm512_loadu_si512(PACK2_SHUF3.as_ptr().cast()),
+                )
+            };
+            while i + 64 <= ranks.len() {
+                // SAFETY: `i + 64 <= ranks.len()`, writing 16 bytes at `(i * 2) >> 3`.
+                unsafe {
+                    let cb =
+                        _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+                    let g0 = _mm512_permutexvar_epi8(s0, cb);
+                    let g1 = _mm512_slli_epi32::<2>(_mm512_permutexvar_epi8(s1, cb));
+                    let g2 = _mm512_slli_epi32::<4>(_mm512_permutexvar_epi8(s2, cb));
+                    let g3 = _mm512_slli_epi32::<6>(_mm512_permutexvar_epi8(s3, cb));
+                    let packed = _mm512_or_si512(_mm512_or_si512(g0, g1), _mm512_or_si512(g2, g3));
+                    _mm512_mask_storeu_epi8(out_ptr.add((i * 2) >> 3).cast(), 0xFFFF, packed);
+                }
+                i += 64;
+            }
+            i
+        }
+        3 => {
+            let ma = _mm512_set1_epi64(0x0000_0007_0000_0007u64 as i64);
+            let mb = _mm512_set1_epi64(0x0000_0700_0000_0700u64 as i64);
+            let mc = _mm512_set1_epi64(0x0007_0000_0007_0000u64 as i64);
+            let md = _mm512_set1_epi64(0x0700_0000_0700_0000u64 as i64);
+            let ca = _mm512_set1_epi64(0x0000_0000_0008_1C00u64 as i64);
+            let cb_ctrl = _mm512_set1_epi64(0x0000_0000_0029_2105u64 as i64);
+            let cc = _mm512_set1_epi64(0x0000_0000_002E_120Au64 as i64);
+            let cd = _mm512_set1_epi64(0x0000_0000_0033_1700u64 as i64);
+            // SAFETY: `PACK3_GATHER` holds 64 bytes.
+            let gather = unsafe { _mm512_loadu_si512(PACK3_GATHER.as_ptr().cast()) };
+            while i + 64 <= ranks.len() {
+                // SAFETY: `i + 64 <= ranks.len()`, writing 24 bytes at `(i * 3) >> 3`.
+                unsafe {
+                    let cb =
+                        _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+                    let g0 = _mm512_multishift_epi64_epi8(ca, _mm512_and_si512(cb, ma));
+                    let g1 = _mm512_multishift_epi64_epi8(cb_ctrl, _mm512_and_si512(cb, mb));
+                    let g2 = _mm512_multishift_epi64_epi8(cc, _mm512_and_si512(cb, mc));
+                    let g3 = _mm512_multishift_epi64_epi8(cd, _mm512_and_si512(cb, md));
+                    let packed = _mm512_or_si512(_mm512_or_si512(g0, g1), _mm512_or_si512(g2, g3));
+                    let compact = _mm512_permutexvar_epi8(gather, packed);
+                    _mm512_mask_storeu_epi8(out_ptr.add((i * 3) >> 3).cast(), 0xFF_FFFF, compact);
+                }
+                i += 64;
+            }
+            i
+        }
+        4 => {
+            // SAFETY: each table holds 64 bytes.
+            let (s0, s1) = unsafe {
+                (
+                    _mm512_loadu_si512(PACK4_SHUF0.as_ptr().cast()),
+                    _mm512_loadu_si512(PACK4_SHUF1.as_ptr().cast()),
+                )
+            };
+            while i + 64 <= ranks.len() {
+                // SAFETY: `i + 64 <= ranks.len()`, writing 32 bytes at `(i * 4) >> 3`.
+                unsafe {
+                    let cb =
+                        _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+                    let g0 = _mm512_permutexvar_epi8(s0, cb);
+                    let g1 = _mm512_slli_epi32::<4>(_mm512_permutexvar_epi8(s1, cb));
+                    let packed = _mm512_or_si512(g0, g1);
+                    _mm512_mask_storeu_epi8(out_ptr.add((i * 4) >> 3).cast(), 0xFFFF_FFFF, packed);
+                }
+                i += 64;
+            }
+            i
+        }
+        5 => unsafe { pack_flat_ryg_avx512::<5, 12>(ranks, base_rank, out_ptr, &PACK5_GATHER) },
+        6 => unsafe { pack_flat_ryg_avx512::<6, 8>(ranks, base_rank, out_ptr, &PACK6_GATHER) },
+        7 => unsafe { pack_flat_ryg_avx512::<7, 4>(ranks, base_rank, out_ptr, &PACK7_GATHER) },
+        8 => {
+            while i + 64 <= ranks.len() {
+                // SAFETY: `i + 64 <= ranks.len()`, writing 64 bytes at `i`.
+                unsafe {
+                    let cb =
+                        _mm512_sub_epi8(_mm512_loadu_si512(ranks.as_ptr().add(i).cast()), base);
+                    _mm512_storeu_si512(out_ptr.add(i).cast(), cb);
+                }
+                i += 64;
+            }
+            i
+        }
+        _ => 0,
     }
-    t
-};
+}
+
+/// Fused AVX-512 symbol-to-rank LUT + flat `d`-bit pack (`d in 2..=7`), 64 symbols per iteration,
+/// skipping the intermediate `ranks_root` buffer. Returns `Ok(done)` (a multiple of 64) or
+/// `Err(())` if `CHECK_FF` is true and any mapped byte is `0xFF`.
+///
+/// # Safety
+///
+/// `out_ptr` holds at least `(symbols.len() * usize::from(d)).div_ceil(8)` bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+pub(super) unsafe fn encode_flat_root_avx512<const CHECK_FF: bool>(
+    d: u8,
+    symbols: &[u8],
+    sym_to_rank: &[u8; 256],
+    out_ptr: *mut u8,
+) -> Result<usize, ()> {
+    // SAFETY: `sym_to_rank` is 256 bytes, read as four 64-byte vectors.
+    let (t0, t1, t2, t3) = unsafe {
+        let p = sym_to_rank.as_ptr();
+        (
+            _mm512_loadu_si512(p.cast()),
+            _mm512_loadu_si512(p.add(64).cast()),
+            _mm512_loadu_si512(p.add(128).cast()),
+            _mm512_loadu_si512(p.add(192).cast()),
+        )
+    };
+    let ff = _mm512_set1_epi8(-1);
+    let mut hit = 0u64;
+    let mut i = 0usize;
+
+    macro_rules! map64 {
+        ($ptr:expr) => {{
+            let v = _mm512_loadu_si512($ptr);
+            let lo = _mm512_permutex2var_epi8(t0, v, t1);
+            let hi = _mm512_permutex2var_epi8(t2, v, t3);
+            let r = _mm512_mask_blend_epi8(_mm512_movepi8_mask(v), lo, hi);
+            if CHECK_FF {
+                hit |= _mm512_cmpeq_epi8_mask(r, ff);
+            }
+            r
+        }};
+    }
+
+    match d {
+        2 => {
+            // SAFETY: each table holds 64 bytes.
+            let (s0, s1, s2, s3) = unsafe {
+                (
+                    _mm512_loadu_si512(PACK2_SHUF0.as_ptr().cast()),
+                    _mm512_loadu_si512(PACK2_SHUF1.as_ptr().cast()),
+                    _mm512_loadu_si512(PACK2_SHUF2.as_ptr().cast()),
+                    _mm512_loadu_si512(PACK2_SHUF3.as_ptr().cast()),
+                )
+            };
+            while i + 64 <= symbols.len() {
+                // SAFETY: `i + 64 <= symbols.len()`, writing 16 bytes at `(i * 2) >> 3`.
+                unsafe {
+                    let cb = map64!(symbols.as_ptr().add(i).cast());
+                    let g0 = _mm512_permutexvar_epi8(s0, cb);
+                    let g1 = _mm512_slli_epi32::<2>(_mm512_permutexvar_epi8(s1, cb));
+                    let g2 = _mm512_slli_epi32::<4>(_mm512_permutexvar_epi8(s2, cb));
+                    let g3 = _mm512_slli_epi32::<6>(_mm512_permutexvar_epi8(s3, cb));
+                    let packed = _mm512_or_si512(_mm512_or_si512(g0, g1), _mm512_or_si512(g2, g3));
+                    _mm512_mask_storeu_epi8(out_ptr.add((i * 2) >> 3).cast(), 0xFFFF, packed);
+                }
+                i += 64;
+            }
+        }
+        3 => {
+            let ma = _mm512_set1_epi64(0x0000_0007_0000_0007u64 as i64);
+            let mb = _mm512_set1_epi64(0x0000_0700_0000_0700u64 as i64);
+            let mc = _mm512_set1_epi64(0x0007_0000_0007_0000u64 as i64);
+            let md = _mm512_set1_epi64(0x0700_0000_0700_0000u64 as i64);
+            let ca = _mm512_set1_epi64(0x0000_0000_0008_1C00u64 as i64);
+            let cb_ctrl = _mm512_set1_epi64(0x0000_0000_0029_2105u64 as i64);
+            let cc = _mm512_set1_epi64(0x0000_0000_002E_120Au64 as i64);
+            let cd = _mm512_set1_epi64(0x0000_0000_0033_1700u64 as i64);
+            // SAFETY: `PACK3_GATHER` holds 64 bytes.
+            let gather = unsafe { _mm512_loadu_si512(PACK3_GATHER.as_ptr().cast()) };
+            while i + 64 <= symbols.len() {
+                // SAFETY: `i + 64 <= symbols.len()`, writing 24 bytes at `(i * 3) >> 3`.
+                unsafe {
+                    let cb = map64!(symbols.as_ptr().add(i).cast());
+                    let g0 = _mm512_multishift_epi64_epi8(ca, _mm512_and_si512(cb, ma));
+                    let g1 = _mm512_multishift_epi64_epi8(cb_ctrl, _mm512_and_si512(cb, mb));
+                    let g2 = _mm512_multishift_epi64_epi8(cc, _mm512_and_si512(cb, mc));
+                    let g3 = _mm512_multishift_epi64_epi8(cd, _mm512_and_si512(cb, md));
+                    let packed = _mm512_or_si512(_mm512_or_si512(g0, g1), _mm512_or_si512(g2, g3));
+                    let compact = _mm512_permutexvar_epi8(gather, packed);
+                    _mm512_mask_storeu_epi8(out_ptr.add((i * 3) >> 3).cast(), 0xFF_FFFF, compact);
+                }
+                i += 64;
+            }
+        }
+        4 => {
+            // SAFETY: each table holds 64 bytes.
+            let (s0, s1) = unsafe {
+                (
+                    _mm512_loadu_si512(PACK4_SHUF0.as_ptr().cast()),
+                    _mm512_loadu_si512(PACK4_SHUF1.as_ptr().cast()),
+                )
+            };
+            while i + 64 <= symbols.len() {
+                // SAFETY: `i + 64 <= symbols.len()`, writing 32 bytes at `(i * 4) >> 3`.
+                unsafe {
+                    let cb = map64!(symbols.as_ptr().add(i).cast());
+                    let g0 = _mm512_permutexvar_epi8(s0, cb);
+                    let g1 = _mm512_slli_epi32::<4>(_mm512_permutexvar_epi8(s1, cb));
+                    let packed = _mm512_or_si512(g0, g1);
+                    _mm512_mask_storeu_epi8(out_ptr.add((i * 4) >> 3).cast(), 0xFFFF_FFFF, packed);
+                }
+                i += 64;
+            }
+        }
+        5..=7 => {
+            let (c0, c1, c3, gather, store_mask) = match d {
+                5 => (
+                    _mm512_set1_epi16(((1u16 << 5) << 8 | 1) as i16),
+                    _mm512_set1_epi32(((1u32 << 10) << 16 | 1) as i32),
+                    _mm512_set1_epi64(((1u64 << 20) - 1) as i64),
+                    // SAFETY: 64-byte table.
+                    unsafe { _mm512_loadu_si512(PACK5_GATHER.as_ptr().cast()) },
+                    (1u64 << 40) - 1,
+                ),
+                6 => (
+                    _mm512_set1_epi16(((1u16 << 6) << 8 | 1) as i16),
+                    _mm512_set1_epi32(((1u32 << 12) << 16 | 1) as i32),
+                    _mm512_set1_epi64(((1u64 << 24) - 1) as i64),
+                    // SAFETY: 64-byte table.
+                    unsafe { _mm512_loadu_si512(PACK6_GATHER.as_ptr().cast()) },
+                    (1u64 << 48) - 1,
+                ),
+                _ => (
+                    _mm512_set1_epi16(((1u16 << 7) << 8 | 1) as i16),
+                    _mm512_set1_epi32(((1u32 << 14) << 16 | 1) as i32),
+                    _mm512_set1_epi64(((1u64 << 28) - 1) as i64),
+                    // SAFETY: 64-byte table.
+                    unsafe { _mm512_loadu_si512(PACK7_GATHER.as_ptr().cast()) },
+                    (1u64 << 56) - 1,
+                ),
+            };
+            let d_usize = usize::from(d);
+            while i + 64 <= symbols.len() {
+                // SAFETY: `i + 64 <= symbols.len()`, writing `8 * d` bytes at `(i * d) >> 3`.
+                unsafe {
+                    let cb = map64!(symbols.as_ptr().add(i).cast());
+                    let x = _mm512_maddubs_epi16(c0, cb);
+                    let x = _mm512_madd_epi16(x, c1);
+                    let xs = match d {
+                        5 => _mm512_srli_epi64::<12>(x),
+                        6 => _mm512_srli_epi64::<8>(x),
+                        _ => _mm512_srli_epi64::<4>(x),
+                    };
+                    let x = _mm512_ternarylogic_epi64::<0xE4>(x, xs, c3);
+                    let packed = _mm512_permutexvar_epi8(gather, x);
+                    _mm512_mask_storeu_epi8(
+                        out_ptr.add((i * d_usize) >> 3).cast(),
+                        store_mask,
+                        packed,
+                    );
+                }
+                i += 64;
+            }
+        }
+        _ => return Ok(0),
+    }
+
+    if CHECK_FF && hit != 0 {
+        return Err(());
+    }
+    Ok(i)
+}
 
 /// Counts the one bits among the first `k` bits of `bm`, 512 bits per `VPOPCNTQ` step; the tail
 /// load is masked to the bytes that hold bits below `k`.
