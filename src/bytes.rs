@@ -448,6 +448,10 @@ impl ByteEncoder {
         out[header_start..header_start + ContainerHeader::BYTES]
             .copy_from_slice(&header.to_bytes()?);
 
+        // Align `block_offsets` (and `payload`) to 4 bytes relative to `header_start`.
+        let offsets_pad = (4 - ((out.len() - header_start) & 3)) & 3;
+        out.resize(out.len() + offsets_pad, 0);
+
         let offsets_start = out.len();
         out.resize(offsets_start + 4 * num_offsets, 0);
         let payload_base = out.len();
@@ -1121,6 +1125,7 @@ impl EncodedBytes {
             ContainerHeader::BYTES
                 + 512 * self.trees.len()
                 + self.block_trees.len()
+                + 3
                 + self.block_offsets.len()
                 + self.payload.len(),
         );
@@ -1137,6 +1142,10 @@ impl EncodedBytes {
             tree_len,
         };
         out[..ContainerHeader::BYTES].copy_from_slice(&header.to_bytes()?);
+        if self.len > 0 {
+            let offsets_pad = (4 - (out.len() & 3)) & 3;
+            out.resize(out.len() + offsets_pad, 0);
+        }
         out.extend_from_slice(&self.block_offsets);
         out.extend_from_slice(&self.payload);
         Ok(out)
@@ -2217,6 +2226,20 @@ impl<'a> ContainerView<'a> {
             }
             pos = idx_end;
         }
+
+        let offsets_pad = (4 - (pos & 3)) & 3;
+        let offsets_start = pos
+            .checked_add(offsets_pad)
+            .filter(|&e| e <= bytes.len())
+            .ok_or_else(|| pivco_err!("Truncated Pivco byte container offsets pad"))?;
+        pivco_ensure!(
+            bytes[pos..offsets_start].iter().all(|&b| b == 0),
+            "Non-zero Pivco byte container offsets pad byte"
+        );
+        if offsets_pad > 0 {
+            trace.field(pos, offsets_start, Field::OffsetsPad);
+        }
+        pos = offsets_start;
 
         let offsets_bytes = num_blocks
             .checked_add(1)

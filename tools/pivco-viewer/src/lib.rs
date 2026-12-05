@@ -175,6 +175,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
     match f {
         Field::Magic => ("magic", json!({})),
         Field::Version(v) => ("version", json!({ "value": v })),
+        Field::HeaderReserved => ("header_reserved", json!({})),
         Field::Features(v) => ("features", json!({ "value": v.bits() })),
         Field::BlockSize(v) => ("block_size", json!({ "value": v })),
         Field::Len(v) => ("len", json!({ "value": v.to_string() })),
@@ -203,6 +204,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::ExtraTrees(k) => ("extra_trees", json!({ "value": k })),
         Field::ExtraTreeLen { tree } => ("extra_tree_len", json!({ "tree": tree })),
         Field::BlockTree { block, tree } => ("block_tree", json!({ "block": block, "tree": tree })),
+        Field::OffsetsPad => ("offsets_pad", json!({})),
         Field::BlockOffset {
             entry,
             offset,
