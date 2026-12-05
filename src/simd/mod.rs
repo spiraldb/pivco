@@ -1094,8 +1094,9 @@ fn partition_ranks_by_pivot(
             && left_out.len() >= len + 8
             && right_out.len() >= len + 8
             && x86::features().avx2
+            && x86::features().popcnt
         {
-            // SAFETY: Runtime CPUID verified `avx2`.
+            // SAFETY: Runtime CPUID verified `avx2+popcnt`.
             return unsafe {
                 x86::partition_ranks_sides_avx2::<true, true>(
                     ranks, pivot_rank, bm_out, left_out, right_out,
@@ -1199,9 +1200,10 @@ pub(crate) fn partition_ranks_for_children(
             && (!keep_left || left_out.len() >= len + 8)
             && (!keep_right || right_out.len() >= len + 8)
             && feats.avx2
+            && feats.popcnt
         {
-            // SAFETY: Runtime CPUID verified `avx2`, and each kept output holds >= 8 trailing
-            // bytes.
+            // SAFETY: Runtime CPUID verified `avx2+popcnt`, and each kept output holds >= 8
+            // trailing bytes.
             return unsafe {
                 match (keep_left, keep_right) {
                     (true, true) => x86::partition_ranks_sides_avx2::<true, true>(
