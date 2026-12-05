@@ -73,11 +73,13 @@ use core::arch::x86_64::_mm256_set1_epi32;
 use core::arch::x86_64::_mm256_set1_epi64x;
 use core::arch::x86_64::_mm256_setr_epi8;
 use core::arch::x86_64::_mm256_setr_epi16;
+use core::arch::x86_64::_mm256_setr_epi32;
 use core::arch::x86_64::_mm256_setzero_si256;
 use core::arch::x86_64::_mm256_shuffle_epi8;
 use core::arch::x86_64::_mm256_slli_epi16;
 use core::arch::x86_64::_mm256_srli_epi16;
 use core::arch::x86_64::_mm256_srli_epi64;
+use core::arch::x86_64::_mm256_srlv_epi32;
 use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi8;
 use core::arch::x86_64::_mm256_unpackhi_epi8;
@@ -356,7 +358,6 @@ pub(super) unsafe fn merge_cst_side_avx2<const INVERT: bool>(
     v_len: usize,
     out_ptr: *mut u8,
 ) -> usize {
-    let ones = _mm256_set1_epi8(-1);
     let vcst256 = _mm256_set1_epi8(cst_sym as i8);
     let vcst128 = _mm_set1_epi8(cst_sym as i8);
     let mut vc = 0usize;
@@ -380,8 +381,9 @@ pub(super) unsafe fn merge_cst_side_avx2<const INVERT: bool>(
         };
         let vv = unsafe { load_halves_256(v_base.add(vc), v_base.add(vc + lo_pop)) };
         let rv = _mm256_shuffle_epi8(vv, vshuf);
-        let rc = _mm256_shuffle_epi8(vcst256, _mm256_xor_si256(vshuf, ones));
-        unsafe { _mm256_storeu_si256(out_ptr.add(idx).cast(), _mm256_or_si256(rc, rv)) };
+        // `vshuf` has bit 7 set for constant lanes and clear (`0..15`) for vector lanes.
+        let out_v = _mm256_blendv_epi8(rv, vcst256, vshuf);
+        unsafe { _mm256_storeu_si256(out_ptr.add(idx).cast(), out_v) };
         vc += _popcnt64(i64::from(mask)) as usize;
         idx += 32;
     }
@@ -445,7 +447,7 @@ pub(super) unsafe fn merge_cst_cst_avx2(
     }
 }
 
-/// AVX2 `vpsrlvd` transpose D=2 flat unpack (`x86_flat.h:130-142`).
+/// 32-wide AVX2 `vpsrlvd` transpose D=2 flat unpack.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn unpack_flat_d2_avx2(
     len: usize,
@@ -453,19 +455,40 @@ pub(super) unsafe fn unpack_flat_d2_avx2(
     c2s: &[u8; 64],
     out: &mut [u8],
 ) {
-    let c2s_vec = unsafe { _mm_loadl_epi64(c2s.as_ptr().cast()) };
-    let shifts = _mm_setr_epi32(0, 2, 4, 6);
-    let mask3 = _mm_set1_epi8(0x03);
-    let transpose = _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+    let c2s128 = unsafe { _mm_loadl_epi64(c2s.as_ptr().cast()) };
+    let c2s256 = _mm256_broadcastsi128_si256(c2s128);
+    let shifts256 = _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
+    let mask3_256 = _mm256_set1_epi8(0x03);
+    let transpose256 = _mm256_setr_epi8(
+        0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15, 0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10,
+        14, 3, 7, 11, 15,
+    );
     let p_ptr = packed.as_ptr();
     let out_ptr = out.as_mut_ptr();
     let mut idx = 0usize;
 
-    while idx + 16 <= len {
+    while idx + 32 <= len {
+        let lo = unsafe { p_ptr.add(idx >> 2).cast::<i32>().read_unaligned() }.to_le();
+        let hi = unsafe { p_ptr.add((idx >> 2) + 4).cast::<i32>().read_unaligned() }.to_le();
+        let words = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_set1_epi32(lo)),
+            _mm_set1_epi32(hi),
+        );
+        let shifted = _mm256_srlv_epi32(words, shifts256);
+        let codes = _mm256_and_si256(_mm256_shuffle_epi8(shifted, transpose256), mask3_256);
+        unsafe {
+            _mm256_storeu_si256(out_ptr.add(idx).cast(), _mm256_shuffle_epi8(c2s256, codes));
+        }
+        idx += 32;
+    }
+    if idx + 16 <= len {
+        let shifts = _mm_setr_epi32(0, 2, 4, 6);
+        let mask3 = _mm_set1_epi8(0x03);
+        let transpose = _mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
         let word = unsafe { p_ptr.add(idx >> 2).cast::<u32>().read_unaligned() }.to_le() as i32;
         let shifted = _mm_srlv_epi32(_mm_set1_epi32(word), shifts);
         let codes = _mm_and_si128(_mm_shuffle_epi8(shifted, transpose), mask3);
-        unsafe { _mm_storeu_si128(out_ptr.add(idx).cast(), _mm_shuffle_epi8(c2s_vec, codes)) };
+        unsafe { _mm_storeu_si128(out_ptr.add(idx).cast(), _mm_shuffle_epi8(c2s128, codes)) };
         idx += 16;
     }
     unpack_flat_tail_scalar(2, idx, len, packed, c2s, out);
@@ -572,16 +595,56 @@ pub(super) unsafe fn unpack_flat_d3_avx2(
     c2s: &[u8; 64],
     out: &mut [u8],
 ) {
-    let tab = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
+    let tab128 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
+    let tab256 = _mm256_broadcastsi128_si256(tab128);
+    let shuf0 = _mm256_setr_epi8(
+        0, 1, 0, 1, 0, 1, 1, 2, 1, 2, 1, 2, 2, -128, 2, -128, 0, 1, 0, 1, 0, 1, 1, 2, 1, 2, 1, 2,
+        2, -128, 2, -128,
+    );
+    let shuf1 = _mm256_setr_epi8(
+        3, 4, 3, 4, 3, 4, 4, 5, 4, 5, 4, 5, 5, -128, 5, -128, 3, 4, 3, 4, 3, 4, 4, 5, 4, 5, 4, 5,
+        5, -128, 5, -128,
+    );
+    let mul = _mm256_setr_epi16(
+        1 << 13,
+        1 << 10,
+        1 << 7,
+        1 << 12,
+        1 << 9,
+        1 << 6,
+        1 << 11,
+        1 << 8,
+        1 << 13,
+        1 << 10,
+        1 << 7,
+        1 << 12,
+        1 << 9,
+        1 << 6,
+        1 << 11,
+        1 << 8,
+    );
     let p_ptr = packed.as_ptr();
     let out_ptr = out.as_mut_ptr();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
 
+    while idx + 32 <= len && byte_pos + 14 <= packed.len() {
+        let v0 = unsafe { _mm_loadl_epi64(p_ptr.add(byte_pos).cast()) };
+        let v1 = unsafe { _mm_loadl_epi64(p_ptr.add(byte_pos + 6).cast()) };
+        let vec = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(v0), v1);
+        let lo = _mm256_srli_epi16::<13>(_mm256_mullo_epi16(_mm256_shuffle_epi8(vec, shuf0), mul));
+        let hi = _mm256_srli_epi16::<13>(_mm256_mullo_epi16(_mm256_shuffle_epi8(vec, shuf1), mul));
+        let codes = _mm256_packus_epi16(lo, hi);
+        unsafe {
+            _mm256_storeu_si256(out_ptr.add(idx).cast(), _mm256_shuffle_epi8(tab256, codes));
+        }
+        idx += 32;
+        byte_pos += 12;
+    }
     while idx + 16 <= len && byte_pos + 8 <= packed.len() {
         let vec = unsafe { _mm_loadl_epi64(p_ptr.add(byte_pos).cast()) };
         let codes = unsafe { extract_16_codes_d3(vec) };
-        unsafe { _mm_storeu_si128(out_ptr.add(idx).cast(), _mm_shuffle_epi8(tab, codes)) };
+        unsafe { _mm_storeu_si128(out_ptr.add(idx).cast(), _mm_shuffle_epi8(tab128, codes)) };
         idx += 16;
         byte_pos += 6;
     }
@@ -595,22 +658,70 @@ pub(super) unsafe fn unpack_flat_d5_avx2(
     c2s: &[u8; 64],
     out: &mut [u8],
 ) {
-    let tab0 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
-    let tab1 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(16).cast()) };
-    let bit4 = _mm_set1_epi8(0x10);
-    let bit7 = _mm_set1_epi8(i8::MIN);
+    let tab0_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
+    let tab1_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(16).cast()) };
+    let tab0 = _mm256_broadcastsi128_si256(tab0_128);
+    let tab1 = _mm256_broadcastsi128_si256(tab1_128);
+    let shuf0 = _mm256_setr_epi8(
+        0, 1, 0, 1, 1, 2, 1, 2, 2, 3, 3, 4, 3, 4, 4, -128, 0, 1, 0, 1, 1, 2, 1, 2, 2, 3, 3, 4, 3,
+        4, 4, -128,
+    );
+    let shuf1 = _mm256_setr_epi8(
+        5, 6, 5, 6, 6, 7, 6, 7, 7, 8, 8, 9, 8, 9, 9, -128, 5, 6, 5, 6, 6, 7, 6, 7, 7, 8, 8, 9, 8,
+        9, 9, -128,
+    );
+    let mul = _mm256_setr_epi16(
+        1 << 11,
+        1 << 6,
+        1 << 9,
+        1 << 4,
+        1 << 7,
+        1 << 10,
+        1 << 5,
+        1 << 8,
+        1 << 11,
+        1 << 6,
+        1 << 9,
+        1 << 4,
+        1 << 7,
+        1 << 10,
+        1 << 5,
+        1 << 8,
+    );
     let p_ptr = packed.as_ptr();
     let out_ptr = out.as_mut_ptr();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
 
+    while idx + 32 <= len && byte_pos + 26 <= packed.len() {
+        let vec = unsafe {
+            _mm256_loadu2_m128i(p_ptr.add(byte_pos + 10).cast(), p_ptr.add(byte_pos).cast())
+        };
+        let lo = _mm256_srli_epi16::<11>(_mm256_mullo_epi16(_mm256_shuffle_epi8(vec, shuf0), mul));
+        let hi = _mm256_srli_epi16::<11>(_mm256_mullo_epi16(_mm256_shuffle_epi8(vec, shuf1), mul));
+        let codes = _mm256_packus_epi16(lo, hi);
+        let sel4 = _mm256_slli_epi16::<3>(codes);
+        let syms = _mm256_blendv_epi8(
+            _mm256_shuffle_epi8(tab0, codes),
+            _mm256_shuffle_epi8(tab1, codes),
+            sel4,
+        );
+        unsafe { _mm256_storeu_si256(out_ptr.add(idx).cast(), syms) };
+        idx += 32;
+        byte_pos += 20;
+    }
+    let bit4 = _mm_set1_epi8(0x10);
+    let bit7 = _mm_set1_epi8(i8::MIN);
     while idx + 16 <= len && byte_pos + 16 <= packed.len() {
         let vec = unsafe { _mm_loadu_si128(p_ptr.add(byte_pos).cast()) };
         let codes = unsafe { extract_16_codes_d5(vec) };
         let hi_flag = _mm_slli_epi16::<3>(_mm_and_si128(codes, bit4));
         let idx0 = _mm_or_si128(codes, hi_flag);
         let idx1 = _mm_xor_si128(idx0, bit7);
-        let syms = _mm_or_si128(_mm_shuffle_epi8(tab0, idx0), _mm_shuffle_epi8(tab1, idx1));
+        let syms = _mm_or_si128(
+            _mm_shuffle_epi8(tab0_128, idx0),
+            _mm_shuffle_epi8(tab1_128, idx1),
+        );
         unsafe { _mm_storeu_si128(out_ptr.add(idx).cast(), syms) };
         idx += 16;
         byte_pos += 10;
@@ -625,10 +736,67 @@ pub(super) unsafe fn unpack_flat_d6_avx2(
     c2s: &[u8; 64],
     out: &mut [u8],
 ) {
-    let tab0 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
-    let tab1 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(16).cast()) };
-    let tab2 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(32).cast()) };
-    let tab3 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(48).cast()) };
+    let tab0_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
+    let tab1_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(16).cast()) };
+    let tab2_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(32).cast()) };
+    let tab3_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(48).cast()) };
+    let tab0 = _mm256_broadcastsi128_si256(tab0_128);
+    let tab1 = _mm256_broadcastsi128_si256(tab1_128);
+    let tab2 = _mm256_broadcastsi128_si256(tab2_128);
+    let tab3 = _mm256_broadcastsi128_si256(tab3_128);
+    let shuf0 = _mm256_setr_epi8(
+        0, 1, 0, 1, 1, 2, 2, -128, 3, 4, 3, 4, 4, 5, 5, -128, 0, 1, 0, 1, 1, 2, 2, -128, 3, 4, 3,
+        4, 4, 5, 5, -128,
+    );
+    let shuf1 = _mm256_setr_epi8(
+        6, 7, 6, 7, 7, 8, 8, -128, 9, 10, 9, 10, 10, 11, 11, -128, 6, 7, 6, 7, 7, 8, 8, -128, 9,
+        10, 9, 10, 10, 11, 11, -128,
+    );
+    let mul = _mm256_setr_epi16(
+        1 << 10,
+        1 << 4,
+        1 << 6,
+        1 << 8,
+        1 << 10,
+        1 << 4,
+        1 << 6,
+        1 << 8,
+        1 << 10,
+        1 << 4,
+        1 << 6,
+        1 << 8,
+        1 << 10,
+        1 << 4,
+        1 << 6,
+        1 << 8,
+    );
+    let p_ptr = packed.as_ptr();
+    let out_ptr = out.as_mut_ptr();
+    let mut idx = 0usize;
+    let mut byte_pos = 0usize;
+
+    while idx + 32 <= len && byte_pos + 28 <= packed.len() {
+        let vec = unsafe {
+            _mm256_loadu2_m128i(p_ptr.add(byte_pos + 12).cast(), p_ptr.add(byte_pos).cast())
+        };
+        let lo = _mm256_srli_epi16::<10>(_mm256_mullo_epi16(_mm256_shuffle_epi8(vec, shuf0), mul));
+        let hi = _mm256_srli_epi16::<10>(_mm256_mullo_epi16(_mm256_shuffle_epi8(vec, shuf1), mul));
+        let codes = _mm256_packus_epi16(lo, hi);
+        let r0 = _mm256_shuffle_epi8(tab0, codes);
+        let r1 = _mm256_shuffle_epi8(tab1, codes);
+        let r2 = _mm256_shuffle_epi8(tab2, codes);
+        let r3 = _mm256_shuffle_epi8(tab3, codes);
+        let sel4 = _mm256_slli_epi16::<3>(codes);
+        let sel5 = _mm256_slli_epi16::<2>(codes);
+        let syms = _mm256_blendv_epi8(
+            _mm256_blendv_epi8(r0, r1, sel4),
+            _mm256_blendv_epi8(r2, r3, sel4),
+            sel5,
+        );
+        unsafe { _mm256_storeu_si256(out_ptr.add(idx).cast(), syms) };
+        idx += 32;
+        byte_pos += 24;
+    }
     let m0f = _mm_set1_epi8(0x0F);
     let m30 = _mm_set1_epi8(0x30);
     let bit7 = _mm_set1_epi8(i8::MIN);
@@ -636,30 +804,25 @@ pub(super) unsafe fn unpack_flat_d6_avx2(
     let q1 = _mm_set1_epi8(0x10);
     let q2 = _mm_set1_epi8(0x20);
     let q3 = _mm_set1_epi8(0x30);
-    let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
-    let mut idx = 0usize;
-    let mut byte_pos = 0usize;
-
     while idx + 16 <= len && byte_pos + 16 <= packed.len() {
         let vec = unsafe { _mm_loadu_si128(p_ptr.add(byte_pos).cast()) };
         let codes = unsafe { extract_16_codes_d6(vec) };
         let lo4 = _mm_and_si128(codes, m0f);
         let qv = _mm_and_si128(codes, m30);
         let r0 = _mm_shuffle_epi8(
-            tab0,
+            tab0_128,
             _mm_or_si128(lo4, _mm_andnot_si128(_mm_cmpeq_epi8(qv, q0), bit7)),
         );
         let r1 = _mm_shuffle_epi8(
-            tab1,
+            tab1_128,
             _mm_or_si128(lo4, _mm_andnot_si128(_mm_cmpeq_epi8(qv, q1), bit7)),
         );
         let r2 = _mm_shuffle_epi8(
-            tab2,
+            tab2_128,
             _mm_or_si128(lo4, _mm_andnot_si128(_mm_cmpeq_epi8(qv, q2), bit7)),
         );
         let r3 = _mm_shuffle_epi8(
-            tab3,
+            tab3_128,
             _mm_or_si128(lo4, _mm_andnot_si128(_mm_cmpeq_epi8(qv, q3), bit7)),
         );
         let syms = _mm_or_si128(_mm_or_si128(r0, r1), _mm_or_si128(r2, r3));
