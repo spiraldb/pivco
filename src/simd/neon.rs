@@ -36,6 +36,7 @@ use core::arch::aarch64::vceqq_u8;
 use core::arch::aarch64::vcge_u8;
 use core::arch::aarch64::vcgeq_u8;
 use core::arch::aarch64::vcgeq_u32;
+use core::arch::aarch64::vcgtq_f32;
 use core::arch::aarch64::vcltq_f32;
 use core::arch::aarch64::vcltq_u32;
 use core::arch::aarch64::vcnt_u8;
@@ -74,6 +75,7 @@ use core::arch::aarch64::vgetq_lane_u64;
 use core::arch::aarch64::vld1_dup_u32;
 use core::arch::aarch64::vld1_lane_u32;
 use core::arch::aarch64::vld1_u8;
+use core::arch::aarch64::vld1_u16;
 use core::arch::aarch64::vld1q_f32;
 use core::arch::aarch64::vld1q_s8;
 use core::arch::aarch64::vld1q_s16;
@@ -94,6 +96,7 @@ use core::arch::aarch64::vmovn_u32;
 use core::arch::aarch64::vmovn_u64;
 use core::arch::aarch64::vmull_high_u32;
 use core::arch::aarch64::vmull_u32;
+use core::arch::aarch64::vmulq_f32;
 use core::arch::aarch64::vmvn_u8;
 use core::arch::aarch64::vorr_u16;
 use core::arch::aarch64::vorrq_u8;
@@ -3074,6 +3077,93 @@ pub(super) unsafe fn dp_sweep_row_neon(
             vst1_u16(p_ptr.add(24), p6);
             vst1_u16(p_ptr.add(28), p7);
             vst1_u16(p_ptr.add(32), p8);
+        }
+    }
+}
+
+/// General 4-wide NEON backward 0/1 sweep for `solve_slot_dp` rows of any `jcap` (used when
+/// `jcap >= 36`, where the register-resident `dp_sweep_row_neon` fast path does not apply).
+///
+/// Uses non-FMA `vaddq_f32(src, vmulq_f32(va, dp))` so floating-point rounding matches scalar
+/// and AVX-512 bit-for-bit.
+///
+/// # Safety
+///
+/// The CPU must support NEON, `row.len() > jcap`, `prow.len() > jcap`, and for each `b <= bmax`
+/// in `border`, `dpt_parity` must contain `(b + 1) * dpt_stride` floats with `dpt_stride > jcap`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn dp_sweep_row_neon_general(
+    row: &mut [f32],
+    prow: &mut [core::mem::MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    level: usize,
+    lam: f64,
+    kap: &[f64],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) {
+    debug_assert!(row.len() > jcap && prow.len() > jcap);
+    prow[..=jcap].fill(core::mem::MaybeUninit::new(0));
+    let rp = row.as_mut_ptr();
+    let pp = prow.as_mut_ptr().cast::<u16>();
+    let vtc = vdupq_n_f32(tc1);
+    let vneg_inf = vdupq_n_f32(f32::NEG_INFINITY);
+
+    for &b in border {
+        if b > bmax {
+            continue;
+        }
+        let jstep = 1usize << (b - 1);
+        if jcap < jstep {
+            continue;
+        }
+        debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
+        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let va = vdupq_n_f32(a);
+        let bit = 1u16 << b;
+        let vbit = vdup_n_u16(bit);
+        // SAFETY: `b * dpt_stride + j` stays in `dpt_parity` for every `j <= jcap` (caller).
+        let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
+        let mut end = jcap - jstep + 1;
+        while end >= 4 {
+            let start = end - 4;
+            // SAFETY: `start + 4 <= jcap - jstep + 1`, so `start..start+4` and
+            // `start+jstep..start+jstep+4` stay inside `row`, `prow`, and `dpt_parity`.
+            unsafe {
+                let src = vld1q_f32(rp.add(start));
+                let dp = vld1q_f32(dpb.add(start));
+                let dst = vld1q_f32(rp.add(start + jstep));
+                let psrc = vld1_u16(pp.add(start));
+                let pdst = vld1_u16(pp.add(start + jstep));
+                let cand = vaddq_f32(vaddq_f32(src, vmulq_f32(va, dp)), vtc);
+                let take = vandq_u32(vcltq_f32(cand, dst), vcgtq_f32(src, vneg_inf));
+                vst1q_f32(rp.add(start + jstep), vbslq_f32(take, cand, dst));
+                let m16 = vmovn_u32(take);
+                vst1_u16(
+                    pp.add(start + jstep),
+                    vbsl_u16(m16, vorr_u16(psrc, vbit), pdst),
+                );
+            }
+            end = start;
+        }
+        while end > 0 {
+            end -= 1;
+            // SAFETY: `end < jcap - jstep + 1`, so `end` and `end + jstep` are in bounds.
+            unsafe {
+                let src = *rp.add(end);
+                if src.is_finite() {
+                    let cand = (src + a * *dpb.add(end)) + tc1;
+                    let dst_ptr = rp.add(end + jstep);
+                    if cand < *dst_ptr {
+                        *dst_ptr = cand;
+                        *pp.add(end + jstep) = *pp.add(end) | bit;
+                    }
+                }
+            }
         }
     }
 }
