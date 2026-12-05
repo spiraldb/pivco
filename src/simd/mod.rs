@@ -1886,23 +1886,42 @@ pub(crate) fn dp_sweep_row_simd(
     );
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        if jcap < 36 && dpt_stride >= 36 && !neon_disabled_for_tests() {
-            // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
-            unsafe {
-                neon::dp_sweep_row_neon(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
-                );
+        if !neon_disabled_for_tests() {
+            if jcap < 36 && dpt_stride >= 36 {
+                // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
+                unsafe {
+                    neon::dp_sweep_row_neon(
+                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    );
+                }
+            } else {
+                // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
+                unsafe {
+                    neon::dp_sweep_row_neon_general(
+                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    );
+                }
             }
             return true;
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if x86::features().avx512 && dp_sweep_avx512_enabled() {
+        let feats = x86::features();
+        if feats.avx512 && dp_sweep_avx512_enabled() {
             // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; `row` and `prow` hold `jcap + 1`
             // elements and `solve_slot_dp_inner` sizes every `dpt` row to `dpt_stride > jcap`.
             unsafe {
                 x86_512::dp_sweep_row_avx512(
+                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                );
+            }
+            return true;
+        }
+        if feats.avx2 {
+            // SAFETY: Runtime CPUID verified `AVX2`; slice bounds were asserted above.
+            unsafe {
+                x86::dp_sweep_row_avx2(
                     row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
                 );
             }
@@ -1939,11 +1958,19 @@ pub(crate) fn dp_double_row_simd(
     );
     #[cfg(target_arch = "x86_64")]
     {
-        if x86::features().avx512 && dp_sweep_avx512_enabled() && cost.len() < i32::MAX as usize {
+        let feats = x86::features();
+        if feats.avx512 && dp_sweep_avx512_enabled() && cost.len() < i32::MAX as usize {
             // SAFETY: Runtime CPUID verified `AVX512F`; `solve_slot_dp_inner` passes the bounds
             // its scalar loop reads, and `cost` indices fit `i32`.
             unsafe {
                 x86_512::dp_double_row_avx512(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+            }
+            return true;
+        }
+        if feats.avx2 && cost.len() < i32::MAX as usize {
+            // SAFETY: Runtime CPUID verified `AVX2`; bounds match scalar and `cost` indices fit `i32`.
+            unsafe {
+                x86::dp_double_row_avx2(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
             }
             return true;
         }
