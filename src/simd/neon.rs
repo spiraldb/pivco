@@ -81,6 +81,7 @@ use core::arch::aarch64::vld1q_s32;
 use core::arch::aarch64::vld1q_u8;
 use core::arch::aarch64::vld1q_u16;
 use core::arch::aarch64::vld1q_u32;
+use core::arch::aarch64::vld2q_f32;
 use core::arch::aarch64::vmaxq_u8;
 use core::arch::aarch64::vmaxvq_u8;
 use core::arch::aarch64::vminvq_u8;
@@ -2701,7 +2702,6 @@ pub(super) unsafe fn dp_sweep_row_neon(
         let r_ptr = row.as_mut_ptr();
         let p_ptr = prow.as_mut_ptr().cast::<u8>();
         let vtc = vdupq_n_f32(tc1);
-        let vneg_inf = vdupq_n_f32(f32::NEG_INFINITY);
         for &b in border {
             if b > bmax {
                 continue;
@@ -2712,20 +2712,54 @@ pub(super) unsafe fn dp_sweep_row_neon(
             }
             let va = vdupq_n_f32(a_row[b]);
             let bit = 1u8 << (b - 1);
+            let vbit8 = vdup_n_u8(bit);
             let bit4 = u32::from_ne_bytes([bit; 4]);
             // SAFETY: `dpt_parity` holds `(bmax + 1) * dpt_stride` floats and `dpt_stride > jcap`.
             let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
             let mut end = jcap - jstep + 1;
-            while end >= 4 {
+            while end >= 8 {
+                let start = end - 8;
+                // SAFETY: `start + 8 <= jcap - jstep + 1`, so `start..start+8` and
+                // `start+jstep..start+jstep+8` are within `row`, `prow`, and `dpb`.
+                // Both `lo` and `hi` sources and destinations are loaded before either store,
+                // preserving exact 0/1 knapsack semantics for all `jstep >= 1`.
+                unsafe {
+                    let s_lo = vld1q_f32(r_ptr.add(start));
+                    let s_hi = vld1q_f32(r_ptr.add(start + 4));
+                    let dp_lo = vld1q_f32(dpb.add(start));
+                    let dp_hi = vld1q_f32(dpb.add(start + 4));
+                    let dst_lo = vld1q_f32(r_ptr.add(start + jstep));
+                    let dst_hi = vld1q_f32(r_ptr.add(start + 4 + jstep));
+                    let c_lo = vaddq_f32(vfmaq_f32(s_lo, dp_lo, va), vtc);
+                    let c_hi = vaddq_f32(vfmaq_f32(s_hi, dp_hi, va), vtc);
+                    let m_lo = vcltq_f32(c_lo, dst_lo);
+                    let m_hi = vcltq_f32(c_hi, dst_hi);
+                    vst1q_f32(r_ptr.add(start + 4 + jstep), vbslq_f32(m_hi, c_hi, dst_hi));
+                    vst1q_f32(r_ptr.add(start + jstep), vbslq_f32(m_lo, c_lo, dst_lo));
+
+                    let m8 = vmovn_u16(vcombine_u16(vmovn_u32(m_lo), vmovn_u32(m_hi)));
+                    let sp8 = vld1_u8(p_ptr.add(start));
+                    let dp8 = vld1_u8(p_ptr.add(start + jstep));
+                    vst1_u8(
+                        p_ptr.add(start + jstep),
+                        core::arch::aarch64::vbsl_u8(
+                            m8,
+                            core::arch::aarch64::vorr_u8(sp8, vbit8),
+                            dp8,
+                        ),
+                    );
+                }
+                end = start;
+            }
+            if end >= 4 {
                 let start = end - 4;
-                // SAFETY: `start + 4 <= jcap - jstep + 1`, so `start..start+4` and
-                // `start+jstep..start+jstep+4` are within `row`, `prow`, and `dpb`.
+                // SAFETY: `start + 4 <= jcap - jstep + 1`.
                 unsafe {
                     let src = vld1q_f32(r_ptr.add(start));
                     let dp = vld1q_f32(dpb.add(start));
                     let dst = vld1q_f32(r_ptr.add(start + jstep));
                     let cand = vaddq_f32(vfmaq_f32(src, dp, va), vtc);
-                    let take = vandq_u32(vcltq_f32(cand, dst), vcltq_f32(vneg_inf, src));
+                    let take = vcltq_f32(cand, dst);
                     vst1q_f32(r_ptr.add(start + jstep), vbslq_f32(take, cand, dst));
 
                     let mask4 = core::arch::aarch64::vget_lane_u32::<0>(
@@ -2995,12 +3029,56 @@ pub(super) unsafe fn dp_sweep_row_neon(
         return;
     }
 
-    let mut r = [vinf; 9];
-    let mut pk = [z16; 9];
-    for g in 0..ng {
-        // SAFETY: `row.len() >= 4 * ng`.
+    // SAFETY: `row.len() >= 4 * ng`, `prow.len() >= 4 * ng`, `dpt_stride >= 4 * ng`.
+    unsafe {
+        match ng {
+            5 => dp_sweep_reg_neon::<5>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+            6 => dp_sweep_reg_neon::<6>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+            7 => dp_sweep_reg_neon::<7>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+            8 => dp_sweep_reg_neon::<8>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+            _ => dp_sweep_reg_neon::<9>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+        }
+    }
+}
+
+/// Register-resident NEON DP row sweep for compile-time `NG` (`6..=9`, `4*NG` lanes).
+/// Computes candidates on the fly in descending group order so `r[NG]` and `pk[NG]` stay in
+/// NEON registers with zero stack spills.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn dp_sweep_reg_neon<const NG: usize>(
+    r_ptr: *mut f32,
+    p_ptr: *mut u8,
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_row: &[f32; 9],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) {
+    let vinf = vdupq_n_f32(f32::INFINITY);
+    let z16 = vdup_n_u16(0);
+    let vtc = vdupq_n_f32(tc1);
+
+    let mut r = [vinf; NG];
+    let mut pk = [z16; NG];
+    for g in 0..NG {
+        // SAFETY: caller guarantees `r_ptr` holds `4 * NG` floats.
         r[g] = unsafe { vld1q_f32(r_ptr.add(4 * g)) };
     }
+
     for &b in border {
         if b > bmax {
             continue;
@@ -3011,63 +3089,112 @@ pub(super) unsafe fn dp_sweep_row_neon(
         }
         let va = vdupq_n_f32(a_row[b]);
         let vbit = vdup_n_u16(1u16 << (b - 1));
+        // SAFETY: `dpt_parity` holds `(bmax + 1) * dpt_stride` floats and `dpt_stride >= 4 * NG`.
         let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
 
-        let mut cand = [vinf; 9];
-        let mut kq = [z16; 9];
-        for g in 0..ng {
-            // SAFETY: `dpt_stride >= 36 >= 4 * ng`.
-            cand[g] = unsafe { vaddq_f32(vfmaq_f32(r[g], vld1q_f32(dpb.add(4 * g)), va), vtc) };
-            kq[g] = vorr_u16(pk[g], vbit);
-        }
-
-        // SAFETY: `neon` is enabled on this function.
+        // SAFETY: `neon` is enabled and `4 * g < 4 * NG <= dpt_stride`.
         unsafe {
             match jstep {
                 1 => {
-                    for g in (1..ng).rev() {
+                    let mut chi = vaddq_f32(
+                        vfmaq_f32(r[NG - 1], vld1q_f32(dpb.add(4 * (NG - 1))), va),
+                        vtc,
+                    );
+                    let mut khi = vorr_u16(pk[NG - 1], vbit);
+                    for g in (1..NG).rev() {
+                        let clo = vaddq_f32(
+                            vfmaq_f32(r[g - 1], vld1q_f32(dpb.add(4 * (g - 1))), va),
+                            vtc,
+                        );
+                        let klo = vorr_u16(pk[g - 1], vbit);
                         dp_take4(
                             &mut r[g],
                             &mut pk[g],
-                            vextq_f32::<3>(cand[g - 1], cand[g]),
-                            vext_u16::<3>(kq[g - 1], kq[g]),
+                            vextq_f32::<3>(clo, chi),
+                            vext_u16::<3>(klo, khi),
                         );
+                        chi = clo;
+                        khi = klo;
                     }
                     dp_take4(
                         &mut r[0],
                         &mut pk[0],
-                        vextq_f32::<3>(vinf, cand[0]),
-                        vext_u16::<3>(z16, kq[0]),
+                        vextq_f32::<3>(vinf, chi),
+                        vext_u16::<3>(z16, khi),
                     );
                 }
                 2 => {
-                    for g in (1..ng).rev() {
+                    let mut chi = vaddq_f32(
+                        vfmaq_f32(r[NG - 1], vld1q_f32(dpb.add(4 * (NG - 1))), va),
+                        vtc,
+                    );
+                    let mut khi = vorr_u16(pk[NG - 1], vbit);
+                    for g in (1..NG).rev() {
+                        let clo = vaddq_f32(
+                            vfmaq_f32(r[g - 1], vld1q_f32(dpb.add(4 * (g - 1))), va),
+                            vtc,
+                        );
+                        let klo = vorr_u16(pk[g - 1], vbit);
                         dp_take4(
                             &mut r[g],
                             &mut pk[g],
-                            vextq_f32::<2>(cand[g - 1], cand[g]),
-                            vext_u16::<2>(kq[g - 1], kq[g]),
+                            vextq_f32::<2>(clo, chi),
+                            vext_u16::<2>(klo, khi),
                         );
+                        chi = clo;
+                        khi = klo;
                     }
                     dp_take4(
                         &mut r[0],
                         &mut pk[0],
-                        vextq_f32::<2>(vinf, cand[0]),
-                        vext_u16::<2>(z16, kq[0]),
+                        vextq_f32::<2>(vinf, chi),
+                        vext_u16::<2>(z16, khi),
                     );
                 }
+                4 => {
+                    for g in (1..NG).rev() {
+                        let c = vaddq_f32(
+                            vfmaq_f32(r[g - 1], vld1q_f32(dpb.add(4 * (g - 1))), va),
+                            vtc,
+                        );
+                        let kq = vorr_u16(pk[g - 1], vbit);
+                        dp_take4(&mut r[g], &mut pk[g], c, kq);
+                    }
+                }
+                8 => {
+                    for g in (2..NG).rev() {
+                        let c = vaddq_f32(
+                            vfmaq_f32(r[g - 2], vld1q_f32(dpb.add(4 * (g - 2))), va),
+                            vtc,
+                        );
+                        let kq = vorr_u16(pk[g - 2], vbit);
+                        dp_take4(&mut r[g], &mut pk[g], c, kq);
+                    }
+                }
+                16 => {
+                    for g in (4..NG).rev() {
+                        let c = vaddq_f32(
+                            vfmaq_f32(r[g - 4], vld1q_f32(dpb.add(4 * (g - 4))), va),
+                            vtc,
+                        );
+                        let kq = vorr_u16(pk[g - 4], vbit);
+                        dp_take4(&mut r[g], &mut pk[g], c, kq);
+                    }
+                }
                 _ => {
-                    let shift_g = jstep >> 2;
-                    for g in (shift_g..ng).rev() {
-                        dp_take4(&mut r[g], &mut pk[g], cand[g - shift_g], kq[g - shift_g]);
+                    // `jstep == 32` (`shift_g == 8`), only reachable when `NG == 9`.
+                    if NG > 8 {
+                        let c = vaddq_f32(vfmaq_f32(r[0], vld1q_f32(dpb), va), vtc);
+                        let kq = vorr_u16(pk[0], vbit);
+                        dp_take4(&mut r[8], &mut pk[8], c, kq);
                     }
                 }
             }
         }
     }
 
-    for g in 0..ng {
-        // SAFETY: `row` and `prow` hold `4 * ng` elements.
+    for g in 0..NG {
+        // SAFETY: caller guarantees `r_ptr` and `p_ptr` hold `4 * NG` elements.
         unsafe {
             vst1q_f32(r_ptr.add(4 * g), r[g]);
             store_pk4(p_ptr.add(4 * g), pk[g]);
@@ -4002,4 +4129,105 @@ pub(super) unsafe fn patch_unseen_counts_neon(
         }
     }
     unseen_hits
+}
+
+/// 4-wide NEON `solve_slot_dp` doubling transition for one destination row, mirroring
+/// `dp_double_row_avx512`.
+///
+/// # Safety
+///
+/// Requires NEON; every source index the scalar loop reads is initialized and in `cost`,
+/// `nrow_off + jhi2 < cost.len()`, `t0 + jhi2 < row_off.len()`, and `2 * jhi2 + pp < add_b0.len()`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn dp_double_row_neon(
+    cost: &mut [core::mem::MaybeUninit<f32>],
+    row_off: &[u32],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    base_odd: usize,
+    add_b0: &[f32],
+) {
+    debug_assert!(
+        nrow_off + jhi2 < cost.len() && t0 + jhi2 < row_off.len() && 2 * jhi2 + pp < add_b0.len()
+    );
+    let base = cost.as_mut_ptr().cast::<f32>();
+    let ro = row_off.as_ptr();
+    let ab = add_b0.as_ptr();
+    let sub = 1 - pp;
+    let j_start = usize::from(jlo == 0 && pp == 0 && base_odd == 1);
+    let j_begin = jlo.max(j_start);
+    let mut end = jhi2 + 1;
+
+    // Peel 1 element so `end <= jhi2`, guaranteeing `vld2q_f32(ab + 2*start + pp)` stays in bounds.
+    if end > j_begin {
+        end -= 1;
+        let odd = ((base_odd ^ end) & 1) != 0;
+        let src_j = if odd { end - sub } else { end };
+        // SAFETY: `end == jhi2`, so all indices are in bounds.
+        unsafe {
+            let g = *base.add(*ro.add(t0 + end) as usize + src_j);
+            *base.add(nrow_off + end) = if odd { g + *ab.add(2 * end + pp) } else { g };
+        }
+    }
+
+    if end >= j_begin + 4 {
+        let odd0 = ((base_odd ^ (end - 4)) & 1) != 0;
+        if odd0 {
+            while end >= j_begin + 4 {
+                let start = end - 4;
+                // SAFETY: `start + 4 <= jhi2`, so all indices are in bounds.
+                unsafe {
+                    let g0 = *base.add(*ro.add(t0 + start) as usize + start - sub);
+                    let g1 = *base.add(*ro.add(t0 + start + 1) as usize + start + 1);
+                    let g2 = *base.add(*ro.add(t0 + start + 2) as usize + start + 2 - sub);
+                    let g3 = *base.add(*ro.add(t0 + start + 3) as usize + start + 3);
+                    let a0 = *ab.add(2 * start + pp);
+                    let a2 = *ab.add(2 * start + pp + 4);
+                    let dst = base.add(nrow_off + start);
+                    *dst = g0 + a0;
+                    *dst.add(1) = g1;
+                    *dst.add(2) = g2 + a2;
+                    *dst.add(3) = g3;
+                }
+                end = start;
+            }
+        } else {
+            while end >= j_begin + 4 {
+                let start = end - 4;
+                // SAFETY: `start + 4 <= jhi2`, so all indices are in bounds.
+                unsafe {
+                    let g0 = *base.add(*ro.add(t0 + start) as usize + start);
+                    let g1 = *base.add(*ro.add(t0 + start + 1) as usize + start + 1 - sub);
+                    let g2 = *base.add(*ro.add(t0 + start + 2) as usize + start + 2);
+                    let g3 = *base.add(*ro.add(t0 + start + 3) as usize + start + 3 - sub);
+                    let a1 = *ab.add(2 * start + pp + 2);
+                    let a3 = *ab.add(2 * start + pp + 6);
+                    let dst = base.add(nrow_off + start);
+                    *dst = g0;
+                    *dst.add(1) = g1 + a1;
+                    *dst.add(2) = g2;
+                    *dst.add(3) = g3 + a3;
+                }
+                end = start;
+            }
+        }
+    }
+
+    while end > j_begin {
+        end -= 1;
+        let odd = ((base_odd ^ end) & 1) != 0;
+        let src_j = if odd { end - sub } else { end };
+        // SAFETY: `end < jhi2`, so all indices are in bounds.
+        unsafe {
+            let g = *base.add(*ro.add(t0 + end) as usize + src_j);
+            *base.add(nrow_off + end) = if odd { g + *ab.add(2 * end + pp) } else { g };
+        }
+    }
+    if j_start == 1 && jlo == 0 {
+        cost[nrow_off] = core::mem::MaybeUninit::new(f32::INFINITY);
+    }
 }
