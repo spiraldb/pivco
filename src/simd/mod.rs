@@ -1618,6 +1618,50 @@ pub(crate) fn try_encode_flat_root(
             return Some(false);
         }
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if symbols.len() >= 64 && x86::features().avx512 {
+            let len = symbols.len();
+            let depth_usize = usize::from(d);
+            let start_len = dst.len();
+            let nbytes = (len * depth_usize).div_ceil(8);
+            dst.reserve(nbytes);
+            // SAFETY: Runtime CPUID verified AVX-512 and `dst` has `nbytes` spare bytes.
+            let res = unsafe {
+                let out_ptr = dst.as_mut_ptr().add(start_len);
+                if has_all_256 {
+                    x86_512::encode_flat_root_avx512::<false>(d, symbols, sym_to_rank, out_ptr)
+                } else {
+                    x86_512::encode_flat_root_avx512::<true>(d, symbols, sym_to_rank, out_ptr)
+                }
+            };
+            let Ok(done) = res else {
+                return Some(true);
+            };
+            if done < len {
+                if !has_all_256
+                    && symbols[done..]
+                        .iter()
+                        .any(|&s| sym_to_rank[usize::from(s)] == 0xFF)
+                {
+                    return Some(true);
+                }
+                // SAFETY: `done` is a multiple of 64 (`done * d` is byte-aligned).
+                unsafe {
+                    pack_flat_mapped_tail_raw(
+                        d,
+                        symbols,
+                        done,
+                        sym_to_rank,
+                        dst.as_mut_ptr().add(start_len),
+                    );
+                }
+            }
+            // SAFETY: Every byte in `start_len..start_len + nbytes` was initialized above.
+            unsafe { dst.set_len(start_len + nbytes) };
+            return Some(false);
+        }
+    }
     let _ = (d, symbols, sym_to_rank, has_all_256, dst);
     None
 }
@@ -1661,6 +1705,28 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
             done = unsafe { neon::pack_flat_codes_neon(d, ranks, base_rank, out_ptr, nbytes + 16) };
         }
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if len >= 64 && feats.avx512 {
+            // SAFETY: Runtime CPUID verified the AVX-512 set and `out_ptr` holds `nbytes` bytes.
+            done = unsafe { x86_512::pack_flat_codes_avx512(d, ranks, base_rank, out_ptr) };
+        }
+        if len - done >= 32 && d <= 6 && feats.avx2 {
+            let out_off = (done * depth_usize) >> 3;
+            // SAFETY: Runtime CPUID verified `avx2`, `done` is a multiple of 64 (byte-aligned),
+            // and `out_ptr.add(out_off)` holds `nbytes - out_off + 16` bytes.
+            done += unsafe {
+                x86::pack_flat_codes_avx2(
+                    d,
+                    &ranks[done..],
+                    base_rank,
+                    out_ptr.add(out_off),
+                    nbytes - out_off + 16,
+                )
+            };
+        }
+    }
     if d == 8 {
         for (i, &r) in ranks[done..len].iter().enumerate() {
             // SAFETY: `done + i < len == nbytes`.
@@ -1669,17 +1735,6 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
         // SAFETY: Every byte in `0..len == nbytes` was written above.
         unsafe { dst.set_len(start_len + nbytes) };
         return;
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if d == 7 && len >= 64 && x86::features().avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set and `out_ptr` holds `nbytes` bytes.
-            done = unsafe { x86_512::pack_flat_d7_avx512(ranks, base_rank, out_ptr) };
-        }
-        if len >= 32 && d <= 6 && x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
-            done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
-        }
     }
     if done < len {
         // SAFETY: Every SIMD packer advances `done` by a multiple of 8 (`done * d` is byte-aligned)
@@ -1738,7 +1793,10 @@ unsafe fn pack_flat_codes_tail_raw(
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 #[inline]
 unsafe fn pack_flat_mapped_tail_raw(
     depth: u8,
