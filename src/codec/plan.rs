@@ -243,12 +243,15 @@ impl DecodeWorkspace {
         if let Some(res) = try_decode_trivial_root(tree, block_len, block_tree_bytes, out) {
             return res;
         }
-        self.ensure_for_tree(tree, block_len, true, false);
         pivco_ensure!(
             u32::try_from(block_tree_bytes.len()).is_ok(),
             "Pivco block tree payload too large ({} bytes)",
             block_tree_bytes.len()
         );
+        if self.plan_ops.capacity() < tree.nodes.len() {
+            self.plan_ops
+                .reserve(tree.nodes.len() - self.plan_ops.len());
+        }
         plan_block(
             tree,
             block_len,
@@ -256,6 +259,9 @@ impl DecodeWorkspace {
             &mut (),
             &mut self.plan_ops,
         )?;
+        if self.plan_ops.len() > 1 {
+            self.ensure_for_tree(tree, block_len, true, false);
+        }
         self.run_plan_exact(tree, block_len, block_tree_bytes, out)
     }
 
@@ -306,9 +312,16 @@ impl DecodeWorkspace {
             return Ok(());
         };
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-        let scratch = &mut scratch[SCRATCH_SYM_OFFSET..];
-        let root_buf =
-            &mut root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD];
+        let scratch = if tail.is_empty() {
+            &mut [][..]
+        } else {
+            &mut scratch[SCRATCH_SYM_OFFSET..]
+        };
+        let root_buf = if tail.is_empty() {
+            &mut [][..]
+        } else {
+            &mut root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD]
+        };
         for child_op in tail.iter().rev() {
             exec_plan_op(*child_op, tree, wire, root_buf, scratch, &mut bm_buf)?;
         }
@@ -329,41 +342,137 @@ impl DecodeWorkspace {
                 let nbytes = (block_len * usize::from(op.a)).div_ceil(8);
                 unpack_flat_codes(op.a, block_len, &wire[src..src + nbytes], c2s, caller_out);
             }
-            OpKind::CstCst => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                merge_cst_cst(bm, block_len, op.a, op.b, caller_out);
-            }
-            OpKind::CstVec => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                let vc = merge_cst_vec(bm, block_len, op.a, &root_buf[k..], caller_out);
-                pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
-            }
-            OpKind::VecCst => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                let vc = merge_vec_cst(bm, block_len, &root_buf[k..], op.b, caller_out);
-                pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
-            }
+            OpKind::CstCst => match op.bm_src {
+                BmSource::SparseOnes => {
+                    let byte_len = usize::from(op.bm_len) * 2;
+                    scatter_sparse_cst_cst(
+                        &wire[src..src + byte_len],
+                        block_len,
+                        op.a,
+                        op.b,
+                        caller_out,
+                    )?;
+                }
+                BmSource::SparseZeros => {
+                    let byte_len = usize::from(op.bm_len) * 2;
+                    scatter_sparse_cst_cst(
+                        &wire[src..src + byte_len],
+                        block_len,
+                        op.b,
+                        op.a,
+                        caller_out,
+                    )?;
+                }
+                _ => {
+                    let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
+                    merge_cst_cst(bm, block_len, op.a, op.b, caller_out);
+                }
+            },
+            OpKind::CstVec => match op.bm_src {
+                BmSource::SparseOnes => {
+                    let byte_len = usize::from(op.bm_len) * 2;
+                    scatter_sparse_cst_vec(
+                        &wire[src..src + byte_len],
+                        block_len,
+                        op.a,
+                        &root_buf[k..block_len],
+                        caller_out,
+                    )?;
+                }
+                BmSource::SparseZeros if k <= 64 => {
+                    let byte_len = usize::from(op.bm_len) * 2;
+                    scatter_sparse_majority_out(
+                        &wire[src..src + byte_len],
+                        block_len,
+                        k,
+                        &root_buf[k..block_len],
+                        None,
+                        op.a,
+                        caller_out,
+                    )?;
+                }
+                _ => {
+                    let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
+                    let vc = merge_cst_vec(bm, block_len, op.a, &root_buf[k..], caller_out);
+                    pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
+                }
+            },
+            OpKind::VecCst => match op.bm_src {
+                BmSource::SparseZeros => {
+                    let byte_len = usize::from(op.bm_len) * 2;
+                    scatter_sparse_cst_vec(
+                        &wire[src..src + byte_len],
+                        block_len,
+                        op.b,
+                        &root_buf[k..block_len],
+                        caller_out,
+                    )?;
+                }
+                BmSource::SparseOnes if k <= 64 => {
+                    let byte_len = usize::from(op.bm_len) * 2;
+                    scatter_sparse_majority_out(
+                        &wire[src..src + byte_len],
+                        block_len,
+                        k,
+                        &root_buf[k..block_len],
+                        None,
+                        op.b,
+                        caller_out,
+                    )?;
+                }
+                _ => {
+                    let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
+                    let vc = merge_vec_cst(bm, block_len, &root_buf[k..], op.b, caller_out);
+                    pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
+                }
+            },
             OpKind::VecVecLeft => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                let rc = merge_vec_vec(
-                    bm,
-                    block_len,
-                    &root_buf[k..],
-                    &scratch[scr..scr + k + MERGE_OVERREAD],
-                    caller_out,
-                );
-                pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
+                if matches!(op.bm_src, BmSource::SparseOnes) && k <= 64 {
+                    let byte_len = usize::from(op.bm_len) * 2;
+                    scatter_sparse_majority_out(
+                        &wire[src..src + byte_len],
+                        block_len,
+                        k,
+                        &root_buf[k..block_len],
+                        Some(&scratch[scr..scr + k]),
+                        0,
+                        caller_out,
+                    )?;
+                } else {
+                    let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
+                    let rc = merge_vec_vec(
+                        bm,
+                        block_len,
+                        &root_buf[k..],
+                        &scratch[scr..scr + k + MERGE_OVERREAD],
+                        caller_out,
+                    );
+                    pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
+                }
             }
             OpKind::VecVecRight => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                let rc = merge_vec_vec(
-                    bm,
-                    block_len,
-                    &scratch[scr..scr + k + MERGE_OVERREAD],
-                    &root_buf[k..],
-                    caller_out,
-                );
-                pivco_ensure_eq!(rc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
+                if matches!(op.bm_src, BmSource::SparseZeros) && k <= 64 {
+                    let byte_len = usize::from(op.bm_len) * 2;
+                    scatter_sparse_majority_out(
+                        &wire[src..src + byte_len],
+                        block_len,
+                        k,
+                        &root_buf[k..block_len],
+                        Some(&scratch[scr..scr + k]),
+                        0,
+                        caller_out,
+                    )?;
+                } else {
+                    let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
+                    let rc = merge_vec_vec(
+                        bm,
+                        block_len,
+                        &scratch[scr..scr + k + MERGE_OVERREAD],
+                        &root_buf[k..],
+                        caller_out,
+                    );
+                    pivco_ensure_eq!(rc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
+                }
             }
         }
         Ok(())
@@ -866,32 +975,286 @@ fn exec_plan_op(
             let nbytes = (n * usize::from(op.a)).div_ceil(8);
             unpack_flat_codes(op.a, n, &wire[src..src + nbytes], c2s, &mut out[..n]);
         }
-        OpKind::CstCst => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
-            merge_cst_cst(bm, n, op.a, op.b, &mut out[..n]);
-        }
+        OpKind::CstCst => match op.bm_src {
+            BmSource::SparseOnes => {
+                let byte_len = usize::from(op.bm_len) * 2;
+                scatter_sparse_cst_cst(&wire[src..src + byte_len], n, op.a, op.b, &mut out[..n])?;
+            }
+            BmSource::SparseZeros => {
+                let byte_len = usize::from(op.bm_len) * 2;
+                scatter_sparse_cst_cst(&wire[src..src + byte_len], n, op.b, op.a, &mut out[..n])?;
+            }
+            _ => {
+                let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
+                merge_cst_cst(bm, n, op.a, op.b, &mut out[..n]);
+            }
+        },
         OpKind::CstVec => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
-            let vc = merge_cst_vec_in_place(bm, n, op.a, k, out);
-            pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
+            let count = n - k;
+            if matches!(op.bm_src, BmSource::SparseOnes) && count <= 256 {
+                let byte_len = usize::from(op.bm_len) * 2;
+                let mut tmp = [0u8; 256];
+                tmp[..count].copy_from_slice(&out[k..n]);
+                scatter_sparse_cst_vec(
+                    &wire[src..src + byte_len],
+                    n,
+                    op.a,
+                    &tmp[..count],
+                    &mut out[..n],
+                )?;
+            } else if matches!(op.bm_src, BmSource::SparseZeros) && k <= 64 {
+                let byte_len = usize::from(op.bm_len) * 2;
+                scatter_sparse_majority_in_place(
+                    &wire[src..src + byte_len],
+                    n,
+                    k,
+                    None,
+                    op.a,
+                    &mut out[..n],
+                )?;
+            } else {
+                let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
+                let vc = merge_cst_vec_in_place(bm, n, op.a, k, out);
+                pivco_ensure_eq!(vc, count, "Corrupt PIVCO bitmap popcount mismatch");
+            }
         }
         OpKind::VecCst => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
-            let vc = merge_vec_cst_in_place(bm, n, k, op.b, out);
-            pivco_ensure_eq!(vc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
+            let count = n - k;
+            if matches!(op.bm_src, BmSource::SparseZeros) && count <= 256 {
+                let byte_len = usize::from(op.bm_len) * 2;
+                let mut tmp = [0u8; 256];
+                tmp[..count].copy_from_slice(&out[k..n]);
+                scatter_sparse_cst_vec(
+                    &wire[src..src + byte_len],
+                    n,
+                    op.b,
+                    &tmp[..count],
+                    &mut out[..n],
+                )?;
+            } else if matches!(op.bm_src, BmSource::SparseOnes) && k <= 64 {
+                let byte_len = usize::from(op.bm_len) * 2;
+                scatter_sparse_majority_in_place(
+                    &wire[src..src + byte_len],
+                    n,
+                    k,
+                    None,
+                    op.b,
+                    &mut out[..n],
+                )?;
+            } else {
+                let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
+                let vc = merge_vec_cst_in_place(bm, n, k, op.b, out);
+                pivco_ensure_eq!(vc, count, "Corrupt PIVCO bitmap popcount mismatch");
+            }
         }
         OpKind::VecVecLeft => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
-            let rc =
-                merge_vec_vec_in_place_left(bm, n, k, &other[scr..scr + k + MERGE_OVERREAD], out);
-            pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
+            if matches!(op.bm_src, BmSource::SparseOnes) && k <= 64 {
+                let byte_len = usize::from(op.bm_len) * 2;
+                scatter_sparse_majority_in_place(
+                    &wire[src..src + byte_len],
+                    n,
+                    k,
+                    Some(&other[scr..scr + k]),
+                    0,
+                    &mut out[..n],
+                )?;
+            } else {
+                let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
+                let rc = merge_vec_vec_in_place_left(
+                    bm,
+                    n,
+                    k,
+                    &other[scr..scr + k + MERGE_OVERREAD],
+                    out,
+                );
+                pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
+            }
         }
         OpKind::VecVecRight => {
-            let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
-            let rc =
-                merge_vec_vec_in_place_right(bm, n, &other[scr..scr + k + MERGE_OVERREAD], k, out);
-            pivco_ensure_eq!(rc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
+            if matches!(op.bm_src, BmSource::SparseZeros) && k <= 64 {
+                let byte_len = usize::from(op.bm_len) * 2;
+                scatter_sparse_majority_in_place(
+                    &wire[src..src + byte_len],
+                    n,
+                    k,
+                    Some(&other[scr..scr + k]),
+                    0,
+                    &mut out[..n],
+                )?;
+            } else {
+                let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
+                let rc = merge_vec_vec_in_place_right(
+                    bm,
+                    n,
+                    &other[scr..scr + k + MERGE_OVERREAD],
+                    k,
+                    out,
+                );
+                pivco_ensure_eq!(rc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
+            }
         }
+    }
+    Ok(())
+}
+
+/// Fills `out[..len]` with `maj_sym` and scatters `min_sym` at each strictly-increasing sparse
+/// index, avoiding dense bitmap materialization and `merge_cst_cst`.
+#[inline]
+fn scatter_sparse_cst_cst(
+    idx_bytes: &[u8],
+    len: usize,
+    maj_sym: u8,
+    min_sym: u8,
+    out: &mut [u8],
+) -> Result<()> {
+    out[..len].fill(maj_sym);
+    let mut prev: Option<usize> = None;
+    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
+        let idx = usize::from(u16::from_le_bytes([lo, hi]));
+        pivco_ensure!(
+            idx < len,
+            "PIVCO sparse index {idx} out of bounds for length {len}"
+        );
+        if let Some(p) = prev {
+            pivco_ensure!(
+                idx > p,
+                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
+            );
+        }
+        prev = Some(idx);
+        out[idx] = min_sym;
+    }
+    Ok(())
+}
+
+/// Fills `out[..len]` with `cst_sym` and scatters `vec_src` elements at each strictly-increasing
+/// sparse index, avoiding dense bitmap materialization and `merge_cst_vec`/`merge_vec_cst`.
+#[inline]
+fn scatter_sparse_cst_vec(
+    idx_bytes: &[u8],
+    len: usize,
+    cst_sym: u8,
+    vec_src: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
+    let count = idx_bytes.len() / 2;
+    pivco_ensure_eq!(
+        count,
+        vec_src.len(),
+        "Corrupt PIVCO bitmap popcount mismatch"
+    );
+    out[..len].fill(cst_sym);
+    let mut prev: Option<usize> = None;
+    for (&[lo, hi], &sym) in idx_bytes.as_chunks::<2>().0.iter().zip(vec_src) {
+        let idx = usize::from(u16::from_le_bytes([lo, hi]));
+        pivco_ensure!(
+            idx < len,
+            "PIVCO sparse index {idx} out of bounds for length {len}"
+        );
+        if let Some(p) = prev {
+            pivco_ensure!(
+                idx > p,
+                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
+            );
+        }
+        prev = Some(idx);
+        out[idx] = sym;
+    }
+    Ok(())
+}
+
+/// In-place sparse merge when the majority child (`len - k` bytes) sits at `out[k..len]` and the
+/// minority child (`k` bytes, either constant `min_cst` or `min_vec`) sits at `idx_bytes`.
+/// Shifts each untouched majority span backward via `copy_within`; the final suffix after the last
+/// sparse index is already in place.
+#[inline]
+fn scatter_sparse_majority_in_place(
+    idx_bytes: &[u8],
+    len: usize,
+    k: usize,
+    min_vec: Option<&[u8]>,
+    min_cst: u8,
+    out: &mut [u8],
+) -> Result<()> {
+    let count = idx_bytes.len() / 2;
+    pivco_ensure_eq!(count, k, "Corrupt PIVCO bitmap popcount mismatch");
+    let mut dst = 0usize;
+    let mut src = k;
+    let mut prev: Option<usize> = None;
+    for (i, &[lo, hi]) in idx_bytes.as_chunks::<2>().0.iter().enumerate() {
+        let idx = usize::from(u16::from_le_bytes([lo, hi]));
+        pivco_ensure!(
+            idx < len,
+            "PIVCO sparse index {idx} out of bounds for length {len}"
+        );
+        if let Some(p) = prev {
+            pivco_ensure!(
+                idx > p,
+                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
+            );
+        }
+        prev = Some(idx);
+        let span = idx - dst;
+        pivco_ensure!(
+            src + span <= len,
+            "PIVCO sparse index {idx} leaves too few elements"
+        );
+        if span > 0 {
+            out.copy_within(src..src + span, dst);
+            src += span;
+        }
+        out[idx] = min_vec.map_or(min_cst, |v| v[i]);
+        dst = idx + 1;
+    }
+    debug_assert_eq!(src, dst);
+    Ok(())
+}
+
+/// Out-of-place sparse merge for `run_plan_exact` when the majority child (`len - k` bytes) is in
+/// `maj_vec` and the minority child (`k` bytes, either constant `min_cst` or `min_vec`) sits at
+/// `idx_bytes`.
+#[inline]
+fn scatter_sparse_majority_out(
+    idx_bytes: &[u8],
+    len: usize,
+    k: usize,
+    maj_vec: &[u8],
+    min_vec: Option<&[u8]>,
+    min_cst: u8,
+    out: &mut [u8],
+) -> Result<()> {
+    let count = idx_bytes.len() / 2;
+    pivco_ensure_eq!(count, k, "Corrupt PIVCO bitmap popcount mismatch");
+    let mut dst = 0usize;
+    let mut src = 0usize;
+    let mut prev: Option<usize> = None;
+    for (i, &[lo, hi]) in idx_bytes.as_chunks::<2>().0.iter().enumerate() {
+        let idx = usize::from(u16::from_le_bytes([lo, hi]));
+        pivco_ensure!(
+            idx < len,
+            "PIVCO sparse index {idx} out of bounds for length {len}"
+        );
+        if let Some(p) = prev {
+            pivco_ensure!(
+                idx > p,
+                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
+            );
+        }
+        prev = Some(idx);
+        let span = idx - dst;
+        pivco_ensure!(
+            src + span <= maj_vec.len(),
+            "PIVCO sparse index {idx} leaves too few elements"
+        );
+        if span > 0 {
+            out[dst..idx].copy_from_slice(&maj_vec[src..src + span]);
+            src += span;
+        }
+        out[idx] = min_vec.map_or(min_cst, |v| v[i]);
+        dst = idx + 1;
+    }
+    if dst < len {
+        out[dst..len].copy_from_slice(&maj_vec[src..maj_vec.len()]);
     }
     Ok(())
 }
