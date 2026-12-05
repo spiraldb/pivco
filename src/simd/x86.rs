@@ -1424,3 +1424,212 @@ pub(super) unsafe fn reverse_copy_u16_le_avx2(words_rev: &[u16], dst_bytes: *mut
         }
     }
 }
+
+/// 8-wide AVX2 backward 0/1 sweep for one destination row of `solve_slot_dp`.
+///
+/// Mirrors `dp_sweep_row_avx512` using non-FMA `_mm256_add_ps(src, _mm256_mul_ps(va, dp))` so
+/// floating-point rounding is bit-identical to scalar and AVX-512.
+///
+/// # Safety
+///
+/// Requires `AVX2`; `row` and `prow` hold at least `jcap + 1` elements and `dpt_parity` holds
+/// at least `(bmax + 1) * dpt_stride` floats with `dpt_stride > jcap`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn dp_sweep_row_avx2(
+    row: &mut [f32],
+    prow: &mut [core::mem::MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    level: usize,
+    lam: f64,
+    kap: &[f64],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) {
+    use core::arch::x86_64::_CMP_GT_OQ;
+    use core::arch::x86_64::_CMP_LT_OQ;
+    use core::arch::x86_64::_mm_blendv_epi8;
+    use core::arch::x86_64::_mm_packs_epi32;
+    use core::arch::x86_64::_mm_set1_epi16;
+    use core::arch::x86_64::_mm_storeu_si128;
+    use core::arch::x86_64::_mm256_add_ps;
+    use core::arch::x86_64::_mm256_and_ps;
+    use core::arch::x86_64::_mm256_blendv_ps;
+    use core::arch::x86_64::_mm256_castps_si256;
+    use core::arch::x86_64::_mm256_castsi256_si128;
+    use core::arch::x86_64::_mm256_cmp_ps;
+    use core::arch::x86_64::_mm256_extracti128_si256;
+    use core::arch::x86_64::_mm256_loadu_ps;
+    use core::arch::x86_64::_mm256_mul_ps;
+    use core::arch::x86_64::_mm256_set1_ps;
+    use core::arch::x86_64::_mm256_storeu_ps;
+
+    debug_assert!(row.len() > jcap && prow.len() > jcap);
+    prow[..=jcap].fill(core::mem::MaybeUninit::new(0));
+    let rp = row.as_mut_ptr();
+    let pp = prow.as_mut_ptr().cast::<u16>();
+    let vtc = _mm256_set1_ps(tc1);
+    let vneg_inf = _mm256_set1_ps(f32::NEG_INFINITY);
+
+    for &b in border {
+        if b > bmax {
+            continue;
+        }
+        let jstep = 1usize << (b - 1);
+        if jcap < jstep {
+            continue;
+        }
+        debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
+        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let va = _mm256_set1_ps(a);
+        let bit = 1u16 << b;
+        let vbit = _mm_set1_epi16(bit as i16);
+        // SAFETY: `b * dpt_stride + j` stays in `dpt_parity` for every `j <= jcap` (caller).
+        let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
+        let mut end = jcap - jstep + 1;
+        while end >= 8 {
+            let start = end - 8;
+            // SAFETY: `start + 8 <= jcap - jstep + 1`, so sources stay `<= jcap - jstep` and
+            // destinations `<= jcap`, inside `row`, `prow`, and `dpt_parity`.
+            unsafe {
+                let src = _mm256_loadu_ps(rp.add(start));
+                let dp = _mm256_loadu_ps(dpb.add(start));
+                let dst = _mm256_loadu_ps(rp.add(start + jstep));
+                let psrc = _mm_loadu_si128(pp.add(start).cast());
+                let pdst = _mm_loadu_si128(pp.add(start + jstep).cast());
+                let cand = _mm256_add_ps(_mm256_add_ps(src, _mm256_mul_ps(va, dp)), vtc);
+                let take = _mm256_and_ps(
+                    _mm256_cmp_ps::<_CMP_LT_OQ>(cand, dst),
+                    _mm256_cmp_ps::<_CMP_GT_OQ>(src, vneg_inf),
+                );
+                _mm256_storeu_ps(rp.add(start + jstep), _mm256_blendv_ps(dst, cand, take));
+                let take_i = _mm256_castps_si256(take);
+                let m16 = _mm_packs_epi32(
+                    _mm256_castsi256_si128(take_i),
+                    _mm256_extracti128_si256::<1>(take_i),
+                );
+                _mm_storeu_si128(
+                    pp.add(start + jstep).cast(),
+                    _mm_blendv_epi8(pdst, _mm_or_si128(psrc, vbit), m16),
+                );
+            }
+            end = start;
+        }
+        while end > 0 {
+            end -= 1;
+            // SAFETY: `end < jcap - jstep + 1`, so `end` and `end + jstep` are in bounds.
+            unsafe {
+                let src = *rp.add(end);
+                if src.is_finite() {
+                    let cand = (src + a * *dpb.add(end)) + tc1;
+                    let dst_ptr = rp.add(end + jstep);
+                    if cand < *dst_ptr {
+                        *dst_ptr = cand;
+                        *pp.add(end + jstep) = *pp.add(end) | bit;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 8-wide AVX2 `solve_slot_dp` doubling transition for one destination row, mirroring
+/// `dp_double_row_avx512` with scalar tail for the final `< 8` elements.
+///
+/// # Safety
+///
+/// Requires `AVX2`; every source index the scalar loop reads is initialized and in `cost`,
+/// `nrow_off + jhi2 < cost.len()`, and `2 * jhi2 + pp < dp0.len()`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn dp_double_row_avx2(
+    cost: &mut [core::mem::MaybeUninit<f32>],
+    w: usize,
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) {
+    use core::arch::x86_64::_mm256_add_epi32;
+    use core::arch::x86_64::_mm256_add_ps;
+    use core::arch::x86_64::_mm256_and_si256;
+    use core::arch::x86_64::_mm256_andnot_si256;
+    use core::arch::x86_64::_mm256_blendv_ps;
+    use core::arch::x86_64::_mm256_castsi256_ps;
+    use core::arch::x86_64::_mm256_cmpeq_epi32;
+    use core::arch::x86_64::_mm256_mask_i32gather_ps;
+    use core::arch::x86_64::_mm256_mul_ps;
+    use core::arch::x86_64::_mm256_mullo_epi32;
+    use core::arch::x86_64::_mm256_set_epi32;
+    use core::arch::x86_64::_mm256_set1_epi32;
+    use core::arch::x86_64::_mm256_set1_ps;
+    use core::arch::x86_64::_mm256_setzero_ps;
+    use core::arch::x86_64::_mm256_setzero_si256;
+    use core::arch::x86_64::_mm256_storeu_ps;
+    use core::arch::x86_64::_mm256_sub_epi32;
+    use core::arch::x86_64::_mm256_xor_si256;
+
+    debug_assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    let base = cost.as_mut_ptr().cast::<f32>();
+    let iota = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+    let one = _mm256_set1_epi32(1);
+    let all_ones = _mm256_set1_epi32(-1);
+    let vpp = _mm256_set1_epi32(pp as i32);
+    let vt0 = _mm256_set1_epi32(t0 as i32);
+    let vw = _mm256_set1_epi32(w as i32);
+    let vsub_take = _mm256_sub_epi32(one, vpp);
+    let va0 = _mm256_set1_ps(a0);
+    let vtc = _mm256_set1_ps(tcz);
+    let vinf = _mm256_set1_ps(f32::INFINITY);
+    let zeros = _mm256_setzero_si256();
+    let mut j0 = jlo;
+
+    while j0 + 8 <= jhi2 + 1 {
+        let j = _mm256_add_epi32(_mm256_set1_epi32(j0 as i32), iota);
+        let t1 = _mm256_add_epi32(vt0, j);
+        let k1 = _mm256_add_epi32(_mm256_add_epi32(j, j), vpp);
+        let same_parity = _mm256_cmpeq_epi32(_mm256_and_si256(t1, one), vpp);
+        let take_i = _mm256_xor_si256(same_parity, all_ones);
+        let take_f = _mm256_castsi256_ps(take_i);
+        let src = _mm256_sub_epi32(j, _mm256_and_si256(take_i, vsub_take));
+        let idx = _mm256_add_epi32(_mm256_mullo_epi32(t1, vw), src);
+        let no_leaf = _mm256_and_si256(_mm256_cmpeq_epi32(k1, zeros), take_i);
+        let g_mask = _mm256_castsi256_ps(_mm256_andnot_si256(no_leaf, all_ones));
+        // SAFETY: `g_mask` masks out `no_leaf` lanes; remaining lanes read initialized `cost`
+        // entries and `take_f` lanes read `dp0[k1]` with `k1 <= 2 * jhi2 + pp` (caller).
+        unsafe {
+            let g = _mm256_mask_i32gather_ps::<4>(vinf, base.cast(), idx, g_mask);
+            let d =
+                _mm256_mask_i32gather_ps::<4>(_mm256_setzero_ps(), dp0.as_ptr().cast(), k1, take_f);
+            let with_leaf = _mm256_add_ps(_mm256_add_ps(g, _mm256_mul_ps(va0, d)), vtc);
+            let val = _mm256_blendv_ps(g, with_leaf, take_f);
+            _mm256_storeu_ps(base.add(nrow_off + j0), val);
+        }
+        j0 += 8;
+    }
+
+    while j0 <= jhi2 {
+        let t1 = t0 + j0;
+        let k1 = 2 * j0 + pp;
+        // SAFETY: `j0 <= jhi2`, so `nrow_off + j0 < cost.len()` and source indices are valid.
+        unsafe {
+            let val = if (t1 & 1) == pp {
+                *base.add(t1 * w + j0)
+            } else if k1 == 0 {
+                f32::INFINITY
+            } else {
+                let src_j = j0 + pp - 1;
+                (*base.add(t1 * w + src_j) + a0 * dp0[k1]) + tcz
+            };
+            *base.add(nrow_off + j0) = val;
+        }
+        j0 += 1;
+    }
+}
