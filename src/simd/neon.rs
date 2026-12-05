@@ -2728,14 +2728,14 @@ pub(super) unsafe fn dp_sweep_row_neon(
                     let s_hi = vld1q_f32(r_ptr.add(start + 4));
                     let dp_lo = vld1q_f32(dpb.add(start));
                     let dp_hi = vld1q_f32(dpb.add(start + 4));
-                    let d_lo = vld1q_f32(r_ptr.add(start + jstep));
-                    let d_hi = vld1q_f32(r_ptr.add(start + 4 + jstep));
+                    let dst_lo = vld1q_f32(r_ptr.add(start + jstep));
+                    let dst_hi = vld1q_f32(r_ptr.add(start + 4 + jstep));
                     let c_lo = vaddq_f32(vfmaq_f32(s_lo, dp_lo, va), vtc);
                     let c_hi = vaddq_f32(vfmaq_f32(s_hi, dp_hi, va), vtc);
-                    let m_lo = vcltq_f32(c_lo, d_lo);
-                    let m_hi = vcltq_f32(c_hi, d_hi);
-                    vst1q_f32(r_ptr.add(start + 4 + jstep), vbslq_f32(m_hi, c_hi, d_hi));
-                    vst1q_f32(r_ptr.add(start + jstep), vbslq_f32(m_lo, c_lo, d_lo));
+                    let m_lo = vcltq_f32(c_lo, dst_lo);
+                    let m_hi = vcltq_f32(c_hi, dst_hi);
+                    vst1q_f32(r_ptr.add(start + 4 + jstep), vbslq_f32(m_hi, c_hi, dst_hi));
+                    vst1q_f32(r_ptr.add(start + jstep), vbslq_f32(m_lo, c_lo, dst_lo));
 
                     let m8 = vmovn_u16(vcombine_u16(vmovn_u32(m_lo), vmovn_u32(m_hi)));
                     let sp8 = vld1_u8(p_ptr.add(start));
@@ -3029,12 +3029,56 @@ pub(super) unsafe fn dp_sweep_row_neon(
         return;
     }
 
-    let mut r = [vinf; 9];
-    let mut pk = [z16; 9];
-    for g in 0..ng {
-        // SAFETY: `row.len() >= 4 * ng`.
+    // SAFETY: `row.len() >= 4 * ng`, `prow.len() >= 4 * ng`, `dpt_stride >= 4 * ng`.
+    unsafe {
+        match ng {
+            5 => dp_sweep_reg_neon::<5>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+            6 => dp_sweep_reg_neon::<6>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+            7 => dp_sweep_reg_neon::<7>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+            8 => dp_sweep_reg_neon::<8>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+            _ => dp_sweep_reg_neon::<9>(
+                r_ptr, p_ptr, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+            ),
+        }
+    }
+}
+
+/// Register-resident NEON DP row sweep for compile-time `NG` (`6..=9`, `4*NG` lanes).
+/// Computes candidates on the fly in descending group order so `r[NG]` and `pk[NG]` stay in
+/// NEON registers with zero stack spills.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn dp_sweep_reg_neon<const NG: usize>(
+    r_ptr: *mut f32,
+    p_ptr: *mut u8,
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_row: &[f32; 9],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) {
+    let vinf = vdupq_n_f32(f32::INFINITY);
+    let z16 = vdup_n_u16(0);
+    let vtc = vdupq_n_f32(tc1);
+
+    let mut r = [vinf; NG];
+    let mut pk = [z16; NG];
+    for g in 0..NG {
+        // SAFETY: caller guarantees `r_ptr` holds `4 * NG` floats.
         r[g] = unsafe { vld1q_f32(r_ptr.add(4 * g)) };
     }
+
     for &b in border {
         if b > bmax {
             continue;
@@ -3045,63 +3089,112 @@ pub(super) unsafe fn dp_sweep_row_neon(
         }
         let va = vdupq_n_f32(a_row[b]);
         let vbit = vdup_n_u16(1u16 << (b - 1));
+        // SAFETY: `dpt_parity` holds `(bmax + 1) * dpt_stride` floats and `dpt_stride >= 4 * NG`.
         let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
 
-        let mut cand = [vinf; 9];
-        let mut kq = [z16; 9];
-        for g in 0..ng {
-            // SAFETY: `dpt_stride >= 36 >= 4 * ng`.
-            cand[g] = unsafe { vaddq_f32(vfmaq_f32(r[g], vld1q_f32(dpb.add(4 * g)), va), vtc) };
-            kq[g] = vorr_u16(pk[g], vbit);
-        }
-
-        // SAFETY: `neon` is enabled on this function.
+        // SAFETY: `neon` is enabled and `4 * g < 4 * NG <= dpt_stride`.
         unsafe {
             match jstep {
                 1 => {
-                    for g in (1..ng).rev() {
+                    let mut chi = vaddq_f32(
+                        vfmaq_f32(r[NG - 1], vld1q_f32(dpb.add(4 * (NG - 1))), va),
+                        vtc,
+                    );
+                    let mut khi = vorr_u16(pk[NG - 1], vbit);
+                    for g in (1..NG).rev() {
+                        let clo = vaddq_f32(
+                            vfmaq_f32(r[g - 1], vld1q_f32(dpb.add(4 * (g - 1))), va),
+                            vtc,
+                        );
+                        let klo = vorr_u16(pk[g - 1], vbit);
                         dp_take4(
                             &mut r[g],
                             &mut pk[g],
-                            vextq_f32::<3>(cand[g - 1], cand[g]),
-                            vext_u16::<3>(kq[g - 1], kq[g]),
+                            vextq_f32::<3>(clo, chi),
+                            vext_u16::<3>(klo, khi),
                         );
+                        chi = clo;
+                        khi = klo;
                     }
                     dp_take4(
                         &mut r[0],
                         &mut pk[0],
-                        vextq_f32::<3>(vinf, cand[0]),
-                        vext_u16::<3>(z16, kq[0]),
+                        vextq_f32::<3>(vinf, chi),
+                        vext_u16::<3>(z16, khi),
                     );
                 }
                 2 => {
-                    for g in (1..ng).rev() {
+                    let mut chi = vaddq_f32(
+                        vfmaq_f32(r[NG - 1], vld1q_f32(dpb.add(4 * (NG - 1))), va),
+                        vtc,
+                    );
+                    let mut khi = vorr_u16(pk[NG - 1], vbit);
+                    for g in (1..NG).rev() {
+                        let clo = vaddq_f32(
+                            vfmaq_f32(r[g - 1], vld1q_f32(dpb.add(4 * (g - 1))), va),
+                            vtc,
+                        );
+                        let klo = vorr_u16(pk[g - 1], vbit);
                         dp_take4(
                             &mut r[g],
                             &mut pk[g],
-                            vextq_f32::<2>(cand[g - 1], cand[g]),
-                            vext_u16::<2>(kq[g - 1], kq[g]),
+                            vextq_f32::<2>(clo, chi),
+                            vext_u16::<2>(klo, khi),
                         );
+                        chi = clo;
+                        khi = klo;
                     }
                     dp_take4(
                         &mut r[0],
                         &mut pk[0],
-                        vextq_f32::<2>(vinf, cand[0]),
-                        vext_u16::<2>(z16, kq[0]),
+                        vextq_f32::<2>(vinf, chi),
+                        vext_u16::<2>(z16, khi),
                     );
                 }
+                4 => {
+                    for g in (1..NG).rev() {
+                        let c = vaddq_f32(
+                            vfmaq_f32(r[g - 1], vld1q_f32(dpb.add(4 * (g - 1))), va),
+                            vtc,
+                        );
+                        let kq = vorr_u16(pk[g - 1], vbit);
+                        dp_take4(&mut r[g], &mut pk[g], c, kq);
+                    }
+                }
+                8 => {
+                    for g in (2..NG).rev() {
+                        let c = vaddq_f32(
+                            vfmaq_f32(r[g - 2], vld1q_f32(dpb.add(4 * (g - 2))), va),
+                            vtc,
+                        );
+                        let kq = vorr_u16(pk[g - 2], vbit);
+                        dp_take4(&mut r[g], &mut pk[g], c, kq);
+                    }
+                }
+                16 => {
+                    for g in (4..NG).rev() {
+                        let c = vaddq_f32(
+                            vfmaq_f32(r[g - 4], vld1q_f32(dpb.add(4 * (g - 4))), va),
+                            vtc,
+                        );
+                        let kq = vorr_u16(pk[g - 4], vbit);
+                        dp_take4(&mut r[g], &mut pk[g], c, kq);
+                    }
+                }
                 _ => {
-                    let shift_g = jstep >> 2;
-                    for g in (shift_g..ng).rev() {
-                        dp_take4(&mut r[g], &mut pk[g], cand[g - shift_g], kq[g - shift_g]);
+                    // `jstep == 32` (`shift_g == 8`), only reachable when `NG == 9`.
+                    if NG > 8 {
+                        let c = vaddq_f32(vfmaq_f32(r[0], vld1q_f32(dpb), va), vtc);
+                        let kq = vorr_u16(pk[0], vbit);
+                        dp_take4(&mut r[8], &mut pk[8], c, kq);
                     }
                 }
             }
         }
     }
 
-    for g in 0..ng {
-        // SAFETY: `row` and `prow` hold `4 * ng` elements.
+    for g in 0..NG {
+        // SAFETY: caller guarantees `r_ptr` and `p_ptr` hold `4 * NG` elements.
         unsafe {
             vst1q_f32(r_ptr.add(4 * g), r[g]);
             store_pk4(p_ptr.add(4 * g), pk[g]);
