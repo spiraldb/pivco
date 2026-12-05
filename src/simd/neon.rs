@@ -427,26 +427,37 @@ pub(super) unsafe fn merge_vec_vec_neon(
             lc += 64 - p3;
             idx += 64;
         } else {
-            while idx + 128 <= k {
+            if l_len >= 80 && r_len >= 80 {
+                let safe_l = l_len - 80;
+                let safe_r = r_len - 80;
+                while idx + 128 <= k && lc <= safe_l && rc <= safe_r {
+                    let next_bm = unsafe { bm_ptr.add((idx + 64) >> 3) };
+                    let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<false>(next_bm) };
+                    unsafe {
+                        merge_vec_vec_neon_64b(out_ptr, l_base, r_base, idx, lc, rc, mask, pfx);
+                    }
+                    let p3 = (pfx >> 56) as usize;
+                    rc += p3;
+                    lc += 64 - p3;
+                    idx += 64;
+                    mask = next_mask;
+                    pfx = next_pfx;
+                }
+            }
+            loop {
                 let p3 = (pfx >> 56) as usize;
                 if lc + (64 - p3) + 16 > l_len || rc + p3 + 16 > r_len {
                     break;
                 }
-                let next_bm = unsafe { bm_ptr.add((idx + 64) >> 3) };
-                let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<false>(next_bm) };
                 unsafe { merge_vec_vec_neon_64b(out_ptr, l_base, r_base, idx, lc, rc, mask, pfx) };
                 rc += p3;
                 lc += 64 - p3;
                 idx += 64;
-                mask = next_mask;
-                pfx = next_pfx;
-            }
-            let p3 = (pfx >> 56) as usize;
-            if idx + 64 <= k && lc + (64 - p3) + 16 <= l_len && rc + p3 + 16 <= r_len {
-                unsafe { merge_vec_vec_neon_64b(out_ptr, l_base, r_base, idx, lc, rc, mask, pfx) };
-                rc += p3;
-                lc += 64 - p3;
-                idx += 64;
+                if idx + 64 > k {
+                    break;
+                }
+                let next_bm = unsafe { bm_ptr.add(idx >> 3) };
+                (mask, pfx) = unsafe { load_mask_and_pfx::<false>(next_bm) };
             }
         }
     }
@@ -562,24 +573,31 @@ pub(super) unsafe fn merge_cst_side_neon<const INVERT: bool>(
             vc += (pfx >> 56) as usize;
             idx += 64;
         } else {
-            while idx + 128 <= k {
+            if v_len >= 80 {
+                let safe_v = v_len - 80;
+                while idx + 128 <= k && vc <= safe_v {
+                    let next_bm = unsafe { bm_ptr.add((idx + 64) >> 3) };
+                    let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<INVERT>(next_bm) };
+                    unsafe { merge_cst_neon_64b(out_ptr, v_base, cst_vec, idx, vc, mask, pfx) };
+                    vc += (pfx >> 56) as usize;
+                    idx += 64;
+                    mask = next_mask;
+                    pfx = next_pfx;
+                }
+            }
+            loop {
                 let p3 = (pfx >> 56) as usize;
                 if vc + p3 + 16 > v_len {
                     break;
                 }
-                let next_bm = unsafe { bm_ptr.add((idx + 64) >> 3) };
-                let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<INVERT>(next_bm) };
                 unsafe { merge_cst_neon_64b(out_ptr, v_base, cst_vec, idx, vc, mask, pfx) };
                 vc += p3;
                 idx += 64;
-                mask = next_mask;
-                pfx = next_pfx;
-            }
-            let p3 = (pfx >> 56) as usize;
-            if idx + 64 <= k && vc + p3 + 16 <= v_len {
-                unsafe { merge_cst_neon_64b(out_ptr, v_base, cst_vec, idx, vc, mask, pfx) };
-                vc += p3;
-                idx += 64;
+                if idx + 64 > k {
+                    break;
+                }
+                let next_bm = unsafe { bm_ptr.add(idx >> 3) };
+                (mask, pfx) = unsafe { load_mask_and_pfx::<INVERT>(next_bm) };
             }
         }
     }
