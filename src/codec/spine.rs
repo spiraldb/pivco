@@ -52,7 +52,7 @@ impl DecodeWorkspace {
         pred: RankPredicate,
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
-        self.ensure_for_tree(tree, block_len, true);
+        self.ensure_for_tree(tree, block_len, true, true);
         let num_leaves = tree.rank_to_sym.len() as u16;
         if block_len == 0 {
             verify_zero_tail_pad(block_tree_bytes, 0)?;
