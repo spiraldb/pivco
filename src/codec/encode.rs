@@ -42,6 +42,24 @@ pub(crate) fn encode_two_leaf_block_trusted(
         return Ok(());
     }
     let nbytes = n.div_ceil(8);
+    if !pha_enabled || nbytes < crate::bitmap_rans::BM_PHA_MIN_BYTES {
+        let body_pad = (4 - (nbytes & 3)) & 3;
+        let start = dst.len();
+        dst.resize(start + 4 + nbytes + body_pad, 0);
+        let k_right = pack_eq_bytes(symbols, right_sym, &mut dst[start + 4..start + 4 + nbytes]);
+        dst[start] = 1;
+        dst[start + 1] = 0;
+        if k_right == 0 {
+            dst[start + 2] = crate::wire::BitmapMarker::AllZero.to_byte();
+            dst.truncate(start + 4);
+        } else if k_right == n {
+            dst[start + 2] = crate::wire::BitmapMarker::AllOne.to_byte();
+            dst.truncate(start + 4);
+        } else {
+            dst[start + 2] = crate::wire::BitmapMarker::Raw.to_byte();
+        }
+        return Ok(());
+    }
     hdr_buf.clear();
     body_buf.clear();
     let k_right = pack_eq_bytes(symbols, right_sym, &mut bm_scratch[..nbytes]);
@@ -168,45 +186,153 @@ fn encode_internal_node(
             left_child,
             right_child,
         } => {
-            let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
-                && matches!(right_child, ChildSpec::Leaf(_));
+            let need_left = matches!(left_child, ChildSpec::Node(_));
+            let need_right = matches!(right_child, ChildSpec::Node(_));
+            let both_leaves = !need_left && !need_right;
             let nbytes = n.div_ceil(8);
-            // One buffer per tree level, grown to the largest node met at that level: deep levels
-            // hold few ranks, so this zeroes far less than sizing every level for a full block.
-            let (level, rest2) = arena
-                .split_first_mut()
-                .ok_or_else(|| pivco_err!("Pivco tree is deeper than its partition arena"))?;
-            let stride = n + PARTITION_SLACK;
-            if level.len() < 2 * stride {
-                level.resize(2 * stride, 0);
-            }
-            let (left_buf, right_buf) = level.split_at_mut(stride);
-            let k_right = partition_ranks_for_children(
-                ranks,
-                *pivot_rank,
-                &mut bm_scratch[..nbytes],
-                left_buf,
-                right_buf,
-                matches!(left_child, ChildSpec::Node(_)),
-                matches!(right_child, ChildSpec::Node(_)),
-            );
-            if n & 7 != 0 {
-                bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
+            let direct_raw = !pha_enabled || nbytes < crate::bitmap_rans::BM_PHA_MIN_BYTES;
+
+            let (k_right, rest2_opt, child_buf_len) = if both_leaves {
+                let k_right = if direct_raw {
+                    let body_start = body_out.len();
+                    body_out.resize(body_start + nbytes, 0);
+                    let bm_dst = &mut body_out[body_start..body_start + nbytes];
+                    let kr = partition_ranks_for_children(
+                        ranks,
+                        *pivot_rank,
+                        bm_dst,
+                        &mut [],
+                        &mut [],
+                        false,
+                        false,
+                    );
+                    if kr == 0 {
+                        body_out.truncate(body_start);
+                        hdr_out.push(crate::wire::BitmapMarker::AllZero.to_byte());
+                    } else if kr == n {
+                        body_out.truncate(body_start);
+                        hdr_out.push(crate::wire::BitmapMarker::AllOne.to_byte());
+                    } else {
+                        if n & 7 != 0 {
+                            bm_dst[nbytes - 1] &= (1u8 << (n & 7)) - 1;
+                        }
+                        hdr_out.push(crate::wire::BitmapMarker::Raw.to_byte());
+                    }
+                    return Ok(());
+                } else {
+                    partition_ranks_for_children(
+                        ranks,
+                        *pivot_rank,
+                        &mut bm_scratch[..nbytes],
+                        &mut [],
+                        &mut [],
+                        false,
+                        false,
+                    )
+                };
+                (k_right, None, 0usize)
+            } else {
+                let (level, rest2) = arena
+                    .split_first_mut()
+                    .ok_or_else(|| pivco_err!("Pivco tree is deeper than its partition arena"))?;
+                let stride = n + PARTITION_SLACK;
+                let need_bufs = usize::from(need_left) + usize::from(need_right);
+                let needed = need_bufs * stride;
+                if level.len() < needed {
+                    level.resize(needed, 0);
+                }
+                let (left_buf, right_buf) = match (need_left, need_right) {
+                    (true, true) => level.split_at_mut(stride),
+                    (true, false) => (&mut level[..stride], &mut [][..]),
+                    (false, true) => (&mut [][..], &mut level[..stride]),
+                    (false, false) => unreachable!(),
+                };
+                let kr = if direct_raw {
+                    let body_start = body_out.len();
+                    body_out.resize(body_start + nbytes, 0);
+                    let bm_dst = &mut body_out[body_start..body_start + nbytes];
+                    let kr = partition_ranks_for_children(
+                        ranks,
+                        *pivot_rank,
+                        bm_dst,
+                        left_buf,
+                        right_buf,
+                        need_left,
+                        need_right,
+                    );
+                    if kr == 0 {
+                        body_out.truncate(body_start);
+                        hdr_out.push(crate::wire::BitmapMarker::AllZero.to_byte());
+                    } else if kr == n {
+                        body_out.truncate(body_start);
+                        hdr_out.push(crate::wire::BitmapMarker::AllOne.to_byte());
+                    } else {
+                        if n & 7 != 0 {
+                            bm_dst[nbytes - 1] &= (1u8 << (n & 7)) - 1;
+                        }
+                        let kr_u16 = u16::try_from(kr)
+                            .map_err(|_| pivco_err!("PIVCO node n_right {kr} exceeds u16::MAX"))?;
+                        hdr_out.push(crate::wire::BitmapMarker::Raw.to_byte());
+                        hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
+                    }
+                    kr
+                } else {
+                    let kr = partition_ranks_for_children(
+                        ranks,
+                        *pivot_rank,
+                        &mut bm_scratch[..nbytes],
+                        left_buf,
+                        right_buf,
+                        need_left,
+                        need_right,
+                    );
+                    if n & 7 != 0 {
+                        bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
+                    }
+                    write_split_node_bitmap(
+                        &bm_scratch[..nbytes],
+                        n,
+                        kr,
+                        usize::from(*tree_depth),
+                        false,
+                        pha_enabled,
+                        rans_words,
+                        hdr_out,
+                        body_out,
+                    )?;
+                    kr
+                };
+                (kr, Some((level, rest2)), stride)
+            };
+
+            if both_leaves {
+                if n & 7 != 0 {
+                    bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
+                }
+                write_split_node_bitmap(
+                    &bm_scratch[..nbytes],
+                    n,
+                    k_right,
+                    usize::from(*tree_depth),
+                    true,
+                    pha_enabled,
+                    rans_words,
+                    hdr_out,
+                    body_out,
+                )?;
+                return Ok(());
             }
 
-            write_split_node_bitmap(
-                &bm_scratch[..nbytes],
-                n,
-                k_right,
-                usize::from(*tree_depth),
-                both_leaves,
-                pha_enabled,
-                rans_words,
-                hdr_out,
-                body_out,
-            )?;
-
+            let Some((level, rest2)) = rest2_opt else {
+                unreachable!()
+            };
             let k_left = n - k_right;
+            let (left_buf, right_buf) = match (need_left, need_right) {
+                (true, true) => level.split_at_mut(child_buf_len),
+                (true, false) => (&mut level[..child_buf_len], &mut [][..]),
+                (false, true) => (&mut [][..], &mut level[..child_buf_len]),
+                (false, false) => unreachable!(),
+            };
             if k_left > 0
                 && let ChildSpec::Node(l_idx) = *left_child
             {
