@@ -9,32 +9,52 @@
     clippy::cast_sign_loss
 )]
 
+use core::arch::x86_64::__m256i;
 use core::arch::x86_64::_mm_cvtsi32_si128;
+use core::arch::x86_64::_mm_extract_epi32;
+use core::arch::x86_64::_mm_loadl_epi64;
+use core::arch::x86_64::_mm_loadu_si128;
+use core::arch::x86_64::_mm256_add_epi8;
+use core::arch::x86_64::_mm256_add_epi32;
 use core::arch::x86_64::_mm256_add_epi64;
 use core::arch::x86_64::_mm256_and_si256;
 use core::arch::x86_64::_mm256_andnot_si256;
+use core::arch::x86_64::_mm256_broadcastsi128_si256;
 use core::arch::x86_64::_mm256_cmpeq_epi8;
+use core::arch::x86_64::_mm256_cmpgt_epi32;
 use core::arch::x86_64::_mm256_cmpgt_epi64;
+use core::arch::x86_64::_mm256_cvtepu8_epi32;
 use core::arch::x86_64::_mm256_cvtepu8_epi64;
 use core::arch::x86_64::_mm256_extract_epi64;
+use core::arch::x86_64::_mm256_extracti128_si256;
 use core::arch::x86_64::_mm256_loadu_si256;
 use core::arch::x86_64::_mm256_mask_i64gather_epi64;
 use core::arch::x86_64::_mm256_max_epu8;
 use core::arch::x86_64::_mm256_or_si256;
+use core::arch::x86_64::_mm256_permute2x128_si256;
 use core::arch::x86_64::_mm256_permute4x64_epi64;
 use core::arch::x86_64::_mm256_sad_epu8;
 use core::arch::x86_64::_mm256_set1_epi8;
+use core::arch::x86_64::_mm256_set1_epi32;
 use core::arch::x86_64::_mm256_set1_epi64x;
+use core::arch::x86_64::_mm256_setr_epi8;
 use core::arch::x86_64::_mm256_setr_epi64x;
 use core::arch::x86_64::_mm256_setzero_si256;
+use core::arch::x86_64::_mm256_shuffle_epi8;
+use core::arch::x86_64::_mm256_shuffle_epi32;
 use core::arch::x86_64::_mm256_slli_si256;
+use core::arch::x86_64::_mm256_sllv_epi32;
 use core::arch::x86_64::_mm256_sllv_epi64;
 use core::arch::x86_64::_mm256_srli_epi16;
+use core::arch::x86_64::_mm256_srli_epi32;
 use core::arch::x86_64::_mm256_srli_epi64;
+use core::arch::x86_64::_mm256_srlv_epi32;
 use core::arch::x86_64::_mm256_srlv_epi64;
 use core::arch::x86_64::_mm256_storeu_si256;
+use core::arch::x86_64::_mm256_sub_epi32;
 use core::arch::x86_64::_mm256_sub_epi64;
 use core::arch::x86_64::_mm256_subs_epu8;
+use core::mem::MaybeUninit;
 
 use crate::int::pow2_bin::raw_bits_of;
 
@@ -152,4 +172,135 @@ pub(super) unsafe fn sum_pow2_raw_bits_avx2(syms: &[u8]) -> usize {
         total += usize::from(raw_bits_of(sym));
     }
     total
+}
+
+/// Largest raw width [`decode_pow2_values_bytes`] handles: 8 fields of at most 15 bits plus a
+/// 7-bit initial offset stay within `7 + 8 * 15 = 127 < 128` bits (one 16-byte raw window).
+pub(super) const BYTE_MAX_EBITS: u8 = 15;
+
+/// Writes `map_out` of the first `n` (at most 8) 32-bit lanes of `v` to `dst`.
+///
+/// # Safety
+///
+/// `dst` is valid for `n` writes.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn emit8<Out, F: Fn(u64) -> Out>(
+    v: __m256i,
+    dst: *mut MaybeUninit<Out>,
+    n: usize,
+    map_out: &F,
+) {
+    // SAFETY: `__m256i` and `[u32; 8]` have the same size and every bit pattern is valid.
+    let lanes: [u32; 8] = unsafe { core::mem::transmute(v) };
+    if n == 8 {
+        for (j, &lane) in lanes.iter().enumerate() {
+            // SAFETY: the caller guarantees 8 writes.
+            unsafe { (*dst.add(j)).write(map_out(u64::from(lane))) };
+        }
+    } else {
+        for (j, &lane) in lanes[..n].iter().enumerate() {
+            // SAFETY: the caller guarantees `n` writes.
+            unsafe { (*dst.add(j)).write(map_out(u64::from(lane))) };
+        }
+    }
+}
+
+/// Rebuilds the `Pow2-Bin` values of `syms` into `dst` through `map_out`, 8 symbols per step,
+/// using a single 16-byte raw window and `VPSHUFB` extraction (zero gathers). Returns the bit
+/// position after the last field.
+///
+/// # Safety
+///
+/// Requires `AVX2`; `dst.len() == syms.len()`, and every symbol has at most [`BYTE_MAX_EBITS`] raw
+/// bits (other symbols give wrong values, but remain memory-safe). Raw loads never leave `raw`.
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
+    syms: &[u8],
+    raw: &[u8],
+    mut bit_pos: usize,
+    dst: &mut [MaybeUninit<Out>],
+    map_out: F,
+) -> usize {
+    debug_assert_eq!(syms.len(), dst.len());
+    let one = _mm256_set1_epi32(1);
+    let two = _mm256_set1_epi32(2);
+    let c24 = _mm256_set1_epi32(24);
+    let c31 = _mm256_set1_epi32(31);
+    let seven = _mm256_set1_epi32(7);
+    let bcast = _mm256_setr_epi8(
+        0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12, 0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12,
+        12, 12, 12,
+    );
+    let ramp = _mm256_set1_epi32(0x0302_0100);
+
+    let count = syms.len();
+    let out = dst.as_mut_ptr();
+    let mut start = 0usize;
+    while start < count {
+        let valid = (count - start).min(8);
+        let packed8 = if valid == 8 {
+            // SAFETY: `start + 8 <= count == syms.len()`.
+            unsafe { _mm_loadl_epi64(syms.as_ptr().add(start).cast()) }
+        } else {
+            let mut tmp = [0u8; 8];
+            tmp[..valid].copy_from_slice(&syms[start..start + valid]);
+            // SAFETY: `tmp` holds 8 bytes.
+            unsafe { _mm_loadl_epi64(tmp.as_ptr().cast()) }
+        };
+        let sym = _mm256_cvtepu8_epi32(packed8);
+        let big = _mm256_cmpgt_epi32(sym, c31);
+        let ebits = _mm256_and_si256(big, _mm256_srli_epi32::<1>(_mm256_sub_epi32(sym, c24)));
+        let leading = _mm256_or_si256(
+            _mm256_and_si256(big, _mm256_add_epi32(two, _mm256_and_si256(sym, one))),
+            _mm256_andnot_si256(big, sym),
+        );
+
+        // 8-lane inclusive prefix sum of `ebits`.
+        let s1 = _mm256_add_epi32(ebits, _mm256_slli_si256::<4>(ebits));
+        let s2 = _mm256_add_epi32(s1, _mm256_slli_si256::<8>(s1));
+        let lo3 = _mm256_shuffle_epi32::<0xFF>(s2);
+        let carry_hi = _mm256_permute2x128_si256::<0x08>(lo3, lo3);
+        let incl = _mm256_add_epi32(s2, carry_hi);
+
+        let rel = _mm256_add_epi32(
+            _mm256_sub_epi32(incl, ebits),
+            _mm256_set1_epi32((bit_pos & 7) as i32),
+        );
+
+        let byte_pos = bit_pos >> 3;
+        let w16 = if byte_pos + 16 <= raw.len() {
+            // SAFETY: `byte_pos + 16 <= raw.len()`.
+            unsafe { _mm_loadu_si128(raw.as_ptr().add(byte_pos).cast()) }
+        } else {
+            let mut buf = [0u8; 16];
+            let avail = raw.len().saturating_sub(byte_pos);
+            if avail > 0 {
+                buf[..avail].copy_from_slice(&raw[byte_pos..raw.len()]);
+            }
+            // SAFETY: `buf` holds 16 bytes.
+            unsafe { _mm_loadu_si128(buf.as_ptr().cast()) }
+        };
+        let window = _mm256_broadcastsi128_si256(w16);
+        let idx = _mm256_add_epi8(
+            _mm256_shuffle_epi8(_mm256_srli_epi32::<3>(rel), bcast),
+            ramp,
+        );
+        let words = _mm256_shuffle_epi8(window, idx);
+        let aligned = _mm256_srlv_epi32(words, _mm256_and_si256(rel, seven));
+        let tail = _mm256_and_si256(
+            aligned,
+            _mm256_sub_epi32(_mm256_sllv_epi32(one, ebits), one),
+        );
+        let value = _mm256_or_si256(_mm256_sllv_epi32(leading, ebits), tail);
+
+        // SAFETY: `start + valid <= count == dst.len()`.
+        unsafe { emit8(value, out.add(start), valid, &map_out) };
+        let total_bits =
+            _mm_extract_epi32::<3>(_mm256_extracti128_si256::<1>(incl)) as u32 as usize;
+        bit_pos += total_bits;
+        start += 8;
+    }
+    bit_pos
 }
