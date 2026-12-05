@@ -86,6 +86,8 @@ pub enum Field {
     Magic,
     /// Byte container version.
     Version(u8),
+    /// Byte container reserved header bytes (must be zero).
+    HeaderReserved,
     /// Byte container feature bits.
     Features(FormatFeatures),
     /// Byte container block size in bytes.
@@ -131,6 +133,8 @@ pub enum Field {
         /// Tree index.
         tree: u16,
     },
+    /// Zero bytes padding the byte container to 4-byte alignment before `block_offsets`.
+    OffsetsPad,
     /// Byte container: offset of block `entry` into the payload (`entry == blocks` is the end).
     BlockOffset {
         /// Entry index.
@@ -617,7 +621,7 @@ mod tests {
         let raw_layout = inspect_bytes(&encoded_raw);
         assert_eq!(raw_layout.error, None);
         assert_tiles(&raw_layout, encoded_raw.len());
-        assert_eq!(encoded_raw.len(), 38);
+        assert_eq!(encoded_raw.len(), 44);
         assert!(raw_layout.blocks[0].is_raw);
         assert_eq!(raw_layout.blocks[0].symbols, b"abac");
         assert!(raw_layout.regions.iter().any(|r| {
@@ -640,7 +644,7 @@ mod tests {
             raw_layout
                 .regions
                 .iter()
-                .any(|r| r.field == Field::RawBlock && (r.start, r.end) == (34, 38))
+                .any(|r| r.field == Field::RawBlock && (r.start, r.end) == (40, 44))
         );
 
         // Repeating `"abac"` 8 times (32 bytes) compresses smaller than raw (`16 B < 32 B`),
@@ -656,10 +660,10 @@ mod tests {
             .map(|r| (r.start, r.end, r.field))
             .collect();
         assert!(fields.contains(&(8, 16, Field::Len(32))));
-        assert!(fields.contains(&(16, 18, Field::TreeLen(8))));
+        assert!(fields.contains(&(20, 22, Field::TreeLen(8))));
         assert!(fields.contains(&(
-            30,
-            34,
+            36,
+            40,
             Field::BlockOffset {
                 entry: 1,
                 offset: 16,
