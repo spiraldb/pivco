@@ -1504,6 +1504,10 @@ fn test_root_only_byte_predicate_unaligned_blocks_and_inverted_tails() -> Result
             }
         }
     }
+    Ok(())
+}
+
+#[test]
 fn test_shallow_fast_modes_and_reusable_tree_fallback() -> Result<()> {
     let mut rng = StdRng::seed_from_u64(0x5475_7262);
     let mut enc = ByteEncoder::new();
