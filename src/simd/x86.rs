@@ -106,6 +106,7 @@ use core::arch::x86_64::_mm256_srlv_epi64;
 use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi8;
 use core::arch::x86_64::_mm256_sub_epi32;
+use core::arch::x86_64::_mm256_testz_si256;
 use core::arch::x86_64::_mm256_unpackhi_epi8;
 use core::arch::x86_64::_mm256_unpacklo_epi8;
 use core::arch::x86_64::_mm256_xor_si256;
@@ -1533,6 +1534,219 @@ pub(super) unsafe fn all_bytes_eq_avx2(bytes: &[u8], expected: u8) -> bool {
         idx += 32;
     }
     bytes[idx..].iter().all(|&b| b == expected)
+}
+
+/// Scans `bytes` with AVX2, setting `counts[b] = 1` for any byte `b` with `counts[b] == 0`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn patch_unseen_counts_avx2(
+    bytes: &[u8],
+    counts: &mut [u64; 256],
+    mut active: usize,
+    mut max_sym: u8,
+    s0: u8,
+    s1: u8,
+) {
+    let sp = bytes.as_ptr();
+    let len = bytes.len();
+    let mut idx = 0usize;
+
+    if active == 2 {
+        let vs0 = _mm256_set1_epi8(s0 as i8);
+        let vs1 = _mm256_set1_epi8(s1 as i8);
+        while idx < len {
+            let chunk_end = (idx + 1024).min(len);
+            let mut all_ok = _mm256_set1_epi8(-1);
+            let mut p = idx;
+            while p + 64 <= chunk_end {
+                // SAFETY: `p + 64 <= chunk_end <= len`.
+                unsafe {
+                    let v0 = _mm256_loadu_si256(sp.add(p).cast());
+                    let v1 = _mm256_loadu_si256(sp.add(p + 32).cast());
+                    let m0 =
+                        _mm256_or_si256(_mm256_cmpeq_epi8(v0, vs0), _mm256_cmpeq_epi8(v0, vs1));
+                    let m1 =
+                        _mm256_or_si256(_mm256_cmpeq_epi8(v1, vs0), _mm256_cmpeq_epi8(v1, vs1));
+                    all_ok = _mm256_and_si256(all_ok, _mm256_and_si256(m0, m1));
+                }
+                p += 64;
+            }
+            if _mm256_movemask_epi8(all_ok) != -1 {
+                for &b in &bytes[idx..p] {
+                    let c = &mut counts[usize::from(b)];
+                    if *c == 0 {
+                        *c = 1;
+                        active += 1;
+                        if b > max_sym {
+                            max_sym = b;
+                        }
+                    }
+                }
+                idx = p;
+                break;
+            }
+            idx = p;
+            if p < chunk_end {
+                for &b in &bytes[p..chunk_end] {
+                    let c = &mut counts[usize::from(b)];
+                    if *c == 0 {
+                        *c = 1;
+                        active += 1;
+                        if b > max_sym {
+                            max_sym = b;
+                        }
+                    }
+                }
+                idx = chunk_end;
+                if active > 2 {
+                    break;
+                }
+            }
+        }
+        if idx >= len || active == 256 {
+            return;
+        }
+    }
+
+    let mut seen_bits = [0u8; 32];
+    for (sym, &c) in counts.iter().enumerate() {
+        if c != 0 {
+            seen_bits[sym >> 3] |= 1u8 << (sym & 7);
+        }
+    }
+
+    if max_sym <= 127 {
+        let bit_lut = _mm256_setr_epi8(
+            1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 8, 16, 32, 64, -128, 0,
+            0, 0, 0, 0, 0, 0, 0,
+        );
+        let mask7 = _mm256_set1_epi8(7);
+        let mask1f = _mm256_set1_epi8(0x1F);
+        let hi_bit = _mm256_set1_epi8(-128);
+        // SAFETY: `seen_bits` has 32 bytes.
+        let mut seen16 = unsafe {
+            let lo = _mm_loadu_si128(seen_bits.as_ptr().cast());
+            _mm256_broadcastsi128_si256(lo)
+        };
+        while idx < len {
+            let chunk_end = (idx + 1024).min(len);
+            let mut acc = _mm256_setzero_si256();
+            let mut p = idx;
+            while p + 64 <= chunk_end {
+                // SAFETY: `p + 64 <= chunk_end <= len`.
+                unsafe {
+                    let v0 = _mm256_loadu_si256(sp.add(p).cast());
+                    let v1 = _mm256_loadu_si256(sp.add(p + 32).cast());
+                    let hi = _mm256_and_si256(_mm256_or_si256(v0, v1), hi_bit);
+                    let idx0 = _mm256_and_si256(_mm256_srli_epi16(v0, 3), mask1f);
+                    let idx1 = _mm256_and_si256(_mm256_srli_epi16(v1, 3), mask1f);
+                    let b0 = _mm256_shuffle_epi8(bit_lut, _mm256_and_si256(v0, mask7));
+                    let b1 = _mm256_shuffle_epi8(bit_lut, _mm256_and_si256(v1, mask7));
+                    let m0 = _mm256_shuffle_epi8(seen16, idx0);
+                    let m1 = _mm256_shuffle_epi8(seen16, idx1);
+                    let u0 = _mm256_andnot_si256(m0, b0);
+                    let u1 = _mm256_andnot_si256(m1, b1);
+                    acc = _mm256_or_si256(acc, _mm256_or_si256(hi, _mm256_or_si256(u0, u1)));
+                }
+                p += 64;
+            }
+            if _mm256_testz_si256(acc, acc) == 0 {
+                for &b in &bytes[idx..p] {
+                    let c = &mut counts[usize::from(b)];
+                    if *c == 0 {
+                        *c = 1;
+                        seen_bits[usize::from(b >> 3)] |= 1u8 << (b & 7);
+                        active += 1;
+                        if b > max_sym {
+                            max_sym = b;
+                        }
+                    }
+                }
+                idx = p;
+                if active == 256 {
+                    return;
+                }
+                if max_sym > 127 {
+                    break;
+                }
+                // SAFETY: `seen_bits` has 32 bytes.
+                seen16 = unsafe {
+                    let lo = _mm_loadu_si128(seen_bits.as_ptr().cast());
+                    _mm256_broadcastsi128_si256(lo)
+                };
+                continue;
+            }
+            idx = p;
+            if p < chunk_end {
+                for &b in &bytes[p..chunk_end] {
+                    let c = &mut counts[usize::from(b)];
+                    if *c == 0 {
+                        *c = 1;
+                        seen_bits[usize::from(b >> 3)] |= 1u8 << (b & 7);
+                        active += 1;
+                        if b > max_sym {
+                            max_sym = b;
+                        }
+                    }
+                }
+                idx = chunk_end;
+                if active == 256 {
+                    return;
+                }
+                if max_sym > 127 {
+                    break;
+                }
+                // SAFETY: `seen_bits` has 32 bytes.
+                seen16 = unsafe {
+                    let lo = _mm_loadu_si128(seen_bits.as_ptr().cast());
+                    _mm256_broadcastsi128_si256(lo)
+                };
+            }
+        }
+        if idx >= len || active == 256 {
+            return;
+        }
+    }
+
+    // General 256-symbol path: scalar 4-unrolled seen-byte check.
+    let mut unseen = [1u8; 256];
+    for (u, &c) in unseen.iter_mut().zip(counts.iter()) {
+        if c != 0 {
+            *u = 0;
+        }
+    }
+    let mut p = idx;
+    while p < len {
+        let chunk_end = (p + 1024).min(len);
+        let mut any = 0u8;
+        let mut q = p;
+        while q + 4 <= chunk_end {
+            // SAFETY: `q + 4 <= chunk_end <= len` and every byte indexes `unseen[256]`.
+            unsafe {
+                any |= *unseen.get_unchecked(usize::from(*sp.add(q)))
+                    | *unseen.get_unchecked(usize::from(*sp.add(q + 1)))
+                    | *unseen.get_unchecked(usize::from(*sp.add(q + 2)))
+                    | *unseen.get_unchecked(usize::from(*sp.add(q + 3)));
+            }
+            q += 4;
+        }
+        while q < chunk_end {
+            any |= unseen[usize::from(bytes[q])];
+            q += 1;
+        }
+        if any != 0 {
+            for &b in &bytes[p..chunk_end] {
+                if unseen[usize::from(b)] != 0 {
+                    unseen[usize::from(b)] = 0;
+                    counts[usize::from(b)] = 1;
+                    active += 1;
+                }
+            }
+            if active == 256 {
+                return;
+            }
+        }
+        p = chunk_end;
+    }
 }
 
 /// Unpacks `len` 7-bit codes (LSB first) through `c2s`, 32 per step: two groups of 7 bytes per

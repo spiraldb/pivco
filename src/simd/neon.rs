@@ -26,6 +26,7 @@ use core::arch::aarch64::vand_u8;
 use core::arch::aarch64::vandq_u8;
 use core::arch::aarch64::vandq_u16;
 use core::arch::aarch64::vandq_u32;
+use core::arch::aarch64::vbicq_u8;
 use core::arch::aarch64::vbsl_u16;
 use core::arch::aarch64::vbslq_f32;
 use core::arch::aarch64::vbslq_u8;
@@ -1411,6 +1412,406 @@ pub(super) unsafe fn all_bytes_eq_neon(bytes: &[u8], expected: u8) -> bool {
             return false;
         }
         idx += 1;
+    }
+    true
+}
+
+/// Scans `bytes` and sets `counts[b] = 1` for every byte `b` whose count is currently `0`.
+///
+/// Assumes `active < 256` is the number of non-zero entries in `counts`, `max_sym` is the largest
+/// index with `counts[i] > 0`, and when `active == 2`, `s0` and `s1` are the two present symbols.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn patch_unseen_counts_neon(
+    bytes: &[u8],
+    counts: &mut [u64; 256],
+    mut active: usize,
+    mut max_sym: u8,
+    s0: u8,
+    s1: u8,
+) {
+    static BIT_LUT_ARR: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0];
+    let sp = bytes.as_ptr();
+    let len = bytes.len();
+    let mut idx = 0usize;
+
+    // Fast path for 2-symbol inputs (e.g. boolean / binary columns): 2x vceqq + vorrq.
+    if active == 2 {
+        let vs0 = vdupq_n_u8(s0);
+        let vs1 = vdupq_n_u8(s1);
+        while idx < len {
+            let chunk_end = (idx + 256).min(len);
+            let mut all_ok = vdupq_n_u8(0xFF);
+            let mut p = idx;
+            while p + 64 <= chunk_end {
+                // SAFETY: `p + 64 <= chunk_end <= len`.
+                unsafe {
+                    let v0 = vld1q_u8(sp.add(p));
+                    let v1 = vld1q_u8(sp.add(p + 16));
+                    let v2 = vld1q_u8(sp.add(p + 32));
+                    let v3 = vld1q_u8(sp.add(p + 48));
+                    let m0 = vorrq_u8(vceqq_u8(v0, vs0), vceqq_u8(v0, vs1));
+                    let m1 = vorrq_u8(vceqq_u8(v1, vs0), vceqq_u8(v1, vs1));
+                    let m2 = vorrq_u8(vceqq_u8(v2, vs0), vceqq_u8(v2, vs1));
+                    let m3 = vorrq_u8(vceqq_u8(v3, vs0), vceqq_u8(v3, vs1));
+                    all_ok = vandq_u8(all_ok, vandq_u8(vandq_u8(m0, m1), vandq_u8(m2, m3)));
+                }
+                p += 64;
+            }
+            if vminvq_u8(all_ok) == 0 {
+                // Unseen byte in `idx..p`: patch this chunk and fall through to general bitset.
+                for &b in &bytes[idx..p] {
+                    let c = &mut counts[usize::from(b)];
+                    if *c == 0 {
+                        *c = 1;
+                        active += 1;
+                        if b > max_sym {
+                            max_sym = b;
+                        }
+                    }
+                }
+                idx = p;
+                break;
+            }
+            idx = p;
+            if p < chunk_end {
+                for &b in &bytes[p..chunk_end] {
+                    let c = &mut counts[usize::from(b)];
+                    if *c == 0 {
+                        *c = 1;
+                        active += 1;
+                        if b > max_sym {
+                            max_sym = b;
+                        }
+                    }
+                }
+                idx = chunk_end;
+                if active > 2 {
+                    break;
+                }
+            }
+        }
+        if idx >= len || active == 256 {
+            return;
+        }
+    }
+
+    // Build 256-bit presence bitset (`seen_bits[b >> 3] & (1 << (b & 7))`).
+    let mut seen_bits = [0u8; 32];
+    for (sym, &c) in counts.iter().enumerate() {
+        if c != 0 {
+            seen_bits[sym >> 3] |= 1u8 << (sym & 7);
+        }
+    }
+    // SAFETY: `BIT_LUT_ARR` has 16 bytes.
+    let bit_lut = unsafe { vld1q_u8(BIT_LUT_ARR.as_ptr()) };
+    let mask7 = vdupq_n_u8(7);
+
+    // ASCII fast path (`max_sym <= 127`): single-register `vqtbl1q_u8` returns 0 for any `b >= 128`
+    // (since `b >> 3 >= 16`), so `vbicq_u8(bit, mask)` catches both unseen ASCII and any byte >= 128!
+    if max_sym <= 127 {
+        // SAFETY: `seen_bits` has 32 bytes.
+        let mut seen16 = unsafe { vld1q_u8(seen_bits.as_ptr()) };
+        while idx < len {
+            let chunk_end = (idx + 256).min(len);
+            let mut acc = vdupq_n_u8(0);
+            let mut p = idx;
+            while p + 64 <= chunk_end {
+                // SAFETY: `p + 64 <= chunk_end <= len`.
+                unsafe {
+                    let v0 = vld1q_u8(sp.add(p));
+                    let v1 = vld1q_u8(sp.add(p + 16));
+                    let v2 = vld1q_u8(sp.add(p + 32));
+                    let v3 = vld1q_u8(sp.add(p + 48));
+                    let u0 = vbicq_u8(
+                        vqtbl1q_u8(bit_lut, vandq_u8(v0, mask7)),
+                        vqtbl1q_u8(seen16, vshrq_n_u8::<3>(v0)),
+                    );
+                    let u1 = vbicq_u8(
+                        vqtbl1q_u8(bit_lut, vandq_u8(v1, mask7)),
+                        vqtbl1q_u8(seen16, vshrq_n_u8::<3>(v1)),
+                    );
+                    let u2 = vbicq_u8(
+                        vqtbl1q_u8(bit_lut, vandq_u8(v2, mask7)),
+                        vqtbl1q_u8(seen16, vshrq_n_u8::<3>(v2)),
+                    );
+                    let u3 = vbicq_u8(
+                        vqtbl1q_u8(bit_lut, vandq_u8(v3, mask7)),
+                        vqtbl1q_u8(seen16, vshrq_n_u8::<3>(v3)),
+                    );
+                    acc = vorrq_u8(acc, vorrq_u8(vorrq_u8(u0, u1), vorrq_u8(u2, u3)));
+                }
+                p += 64;
+            }
+            if vmaxvq_u8(acc) != 0 {
+                for &b in &bytes[idx..p] {
+                    let c = &mut counts[usize::from(b)];
+                    if *c == 0 {
+                        *c = 1;
+                        seen_bits[usize::from(b >> 3)] |= 1u8 << (b & 7);
+                        active += 1;
+                        if b > max_sym {
+                            max_sym = b;
+                        }
+                    }
+                }
+                idx = p;
+                if active == 256 {
+                    return;
+                }
+                if max_sym > 127 {
+                    break;
+                }
+                // SAFETY: `seen_bits` has 32 bytes.
+                seen16 = unsafe { vld1q_u8(seen_bits.as_ptr()) };
+                continue;
+            }
+            idx = p;
+            if p < chunk_end {
+                for &b in &bytes[p..chunk_end] {
+                    let c = &mut counts[usize::from(b)];
+                    if *c == 0 {
+                        *c = 1;
+                        seen_bits[usize::from(b >> 3)] |= 1u8 << (b & 7);
+                        active += 1;
+                        if b > max_sym {
+                            max_sym = b;
+                        }
+                    }
+                }
+                idx = chunk_end;
+                if active == 256 {
+                    return;
+                }
+                if max_sym > 127 {
+                    break;
+                }
+                // SAFETY: `seen_bits` has 32 bytes.
+                seen16 = unsafe { vld1q_u8(seen_bits.as_ptr()) };
+            }
+        }
+        if idx >= len || active == 256 {
+            return;
+        }
+    }
+
+    // General 256-symbol path: 32-byte `vqtbl2q_u8` bitset lookup.
+    // SAFETY: `seen_bits` has 32 bytes.
+    let mut seen32 = unsafe {
+        uint8x16x2_t(
+            vld1q_u8(seen_bits.as_ptr()),
+            vld1q_u8(seen_bits.as_ptr().add(16)),
+        )
+    };
+    while idx < len {
+        let chunk_end = (idx + 1024).min(len);
+        let mut acc = vdupq_n_u8(0);
+        let mut p = idx;
+        while p + 64 <= chunk_end {
+            // SAFETY: `p + 64 <= chunk_end <= len`.
+            unsafe {
+                let v0 = vld1q_u8(sp.add(p));
+                let v1 = vld1q_u8(sp.add(p + 16));
+                let v2 = vld1q_u8(sp.add(p + 32));
+                let v3 = vld1q_u8(sp.add(p + 48));
+                let u0 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v0, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v0)),
+                );
+                let u1 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v1, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v1)),
+                );
+                let u2 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v2, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v2)),
+                );
+                let u3 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v3, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v3)),
+                );
+                acc = vorrq_u8(acc, vorrq_u8(vorrq_u8(u0, u1), vorrq_u8(u2, u3)));
+            }
+            p += 64;
+        }
+        if vmaxvq_u8(acc) != 0 {
+            for &b in &bytes[idx..p] {
+                let c = &mut counts[usize::from(b)];
+                if *c == 0 {
+                    *c = 1;
+                    seen_bits[usize::from(b >> 3)] |= 1u8 << (b & 7);
+                    active += 1;
+                }
+            }
+            if active == 256 {
+                return;
+            }
+            // SAFETY: `seen_bits` has 32 bytes.
+            seen32 = unsafe {
+                uint8x16x2_t(
+                    vld1q_u8(seen_bits.as_ptr()),
+                    vld1q_u8(seen_bits.as_ptr().add(16)),
+                )
+            };
+        }
+        idx = p;
+        if p < chunk_end {
+            for &b in &bytes[p..chunk_end] {
+                let c = &mut counts[usize::from(b)];
+                if *c == 0 {
+                    *c = 1;
+                    active += 1;
+                }
+            }
+            idx = chunk_end;
+        }
+    }
+}
+
+/// Returns `true` iff every byte `b` in `bytes` has `lens[b] != 0`.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn all_bytes_covered_neon(
+    bytes: &[u8],
+    lens: &[u8; 256],
+    active: usize,
+    max_sym: u8,
+    s0: u8,
+    s1: u8,
+) -> bool {
+    static BIT_LUT_ARR: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0];
+    let sp = bytes.as_ptr();
+    let len = bytes.len();
+    let mut idx = 0usize;
+
+    if active == 2 {
+        let vs0 = vdupq_n_u8(s0);
+        let vs1 = vdupq_n_u8(s1);
+        while idx + 64 <= len {
+            // SAFETY: `idx + 64 <= len`.
+            let all_ok = unsafe {
+                let v0 = vld1q_u8(sp.add(idx));
+                let v1 = vld1q_u8(sp.add(idx + 16));
+                let v2 = vld1q_u8(sp.add(idx + 32));
+                let v3 = vld1q_u8(sp.add(idx + 48));
+                let m0 = vorrq_u8(vceqq_u8(v0, vs0), vceqq_u8(v0, vs1));
+                let m1 = vorrq_u8(vceqq_u8(v1, vs0), vceqq_u8(v1, vs1));
+                let m2 = vorrq_u8(vceqq_u8(v2, vs0), vceqq_u8(v2, vs1));
+                let m3 = vorrq_u8(vceqq_u8(v3, vs0), vceqq_u8(v3, vs1));
+                vandq_u8(vandq_u8(m0, m1), vandq_u8(m2, m3))
+            };
+            if vminvq_u8(all_ok) == 0 {
+                return false;
+            }
+            idx += 64;
+        }
+        return bytes[idx..].iter().all(|&b| b == s0 || b == s1);
+    }
+
+    let mut seen_bits = [0u8; 32];
+    for (sym, &l) in lens.iter().enumerate() {
+        if l != 0 {
+            seen_bits[sym >> 3] |= 1u8 << (sym & 7);
+        }
+    }
+    // SAFETY: `BIT_LUT_ARR` has 16 bytes.
+    let bit_lut = unsafe { vld1q_u8(BIT_LUT_ARR.as_ptr()) };
+    let mask7 = vdupq_n_u8(7);
+
+    if max_sym <= 127 {
+        // SAFETY: `seen_bits` has 32 bytes.
+        let seen16 = unsafe { vld1q_u8(seen_bits.as_ptr()) };
+        while idx < len {
+            let chunk_end = (idx + 256).min(len);
+            let mut acc = vdupq_n_u8(0);
+            let mut p = idx;
+            while p + 64 <= chunk_end {
+                // SAFETY: `p + 64 <= chunk_end <= len`.
+                unsafe {
+                    let v0 = vld1q_u8(sp.add(p));
+                    let v1 = vld1q_u8(sp.add(p + 16));
+                    let v2 = vld1q_u8(sp.add(p + 32));
+                    let v3 = vld1q_u8(sp.add(p + 48));
+                    let u0 = vbicq_u8(
+                        vqtbl1q_u8(bit_lut, vandq_u8(v0, mask7)),
+                        vqtbl1q_u8(seen16, vshrq_n_u8::<3>(v0)),
+                    );
+                    let u1 = vbicq_u8(
+                        vqtbl1q_u8(bit_lut, vandq_u8(v1, mask7)),
+                        vqtbl1q_u8(seen16, vshrq_n_u8::<3>(v1)),
+                    );
+                    let u2 = vbicq_u8(
+                        vqtbl1q_u8(bit_lut, vandq_u8(v2, mask7)),
+                        vqtbl1q_u8(seen16, vshrq_n_u8::<3>(v2)),
+                    );
+                    let u3 = vbicq_u8(
+                        vqtbl1q_u8(bit_lut, vandq_u8(v3, mask7)),
+                        vqtbl1q_u8(seen16, vshrq_n_u8::<3>(v3)),
+                    );
+                    acc = vorrq_u8(acc, vorrq_u8(vorrq_u8(u0, u1), vorrq_u8(u2, u3)));
+                }
+                p += 64;
+            }
+            if vmaxvq_u8(acc) != 0 {
+                return false;
+            }
+            if !bytes[p..chunk_end]
+                .iter()
+                .all(|&b| lens[usize::from(b)] != 0)
+            {
+                return false;
+            }
+            idx = chunk_end;
+        }
+        return true;
+    }
+
+    // SAFETY: `seen_bits` has 32 bytes.
+    let seen32 = unsafe {
+        uint8x16x2_t(
+            vld1q_u8(seen_bits.as_ptr()),
+            vld1q_u8(seen_bits.as_ptr().add(16)),
+        )
+    };
+    while idx < len {
+        let chunk_end = (idx + 1024).min(len);
+        let mut acc = vdupq_n_u8(0);
+        let mut p = idx;
+        while p + 64 <= chunk_end {
+            // SAFETY: `p + 64 <= chunk_end <= len`.
+            unsafe {
+                let v0 = vld1q_u8(sp.add(p));
+                let v1 = vld1q_u8(sp.add(p + 16));
+                let v2 = vld1q_u8(sp.add(p + 32));
+                let v3 = vld1q_u8(sp.add(p + 48));
+                let u0 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v0, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v0)),
+                );
+                let u1 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v1, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v1)),
+                );
+                let u2 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v2, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v2)),
+                );
+                let u3 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v3, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v3)),
+                );
+                acc = vorrq_u8(acc, vorrq_u8(vorrq_u8(u0, u1), vorrq_u8(u2, u3)));
+            }
+            p += 64;
+        }
+        if vmaxvq_u8(acc) != 0 {
+            return false;
+        }
+        if !bytes[p..chunk_end]
+            .iter()
+            .all(|&b| lens[usize::from(b)] != 0)
+        {
+            return false;
+        }
+        idx = chunk_end;
     }
     true
 }

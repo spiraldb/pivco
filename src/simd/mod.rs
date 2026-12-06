@@ -1523,6 +1523,147 @@ pub(crate) fn all_bytes_eq(bytes: &[u8], expected: u8) -> bool {
     tail.iter().all(|&b| b == expected)
 }
 
+/// Ensures every byte occurring in `bytes` has a non-zero count in `counts` by setting
+/// `counts[b] = 1` for any byte `b` whose count is currently `0`.
+#[inline]
+pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
+    let mut active = 0usize;
+    let mut max_sym = 0u8;
+    let mut s0 = 0u8;
+    let mut s1 = 0u8;
+    for (sym, &c) in counts.iter().enumerate() {
+        if c != 0 {
+            let b = sym as u8;
+            if active == 0 {
+                s0 = b;
+            } else if active == 1 {
+                s1 = b;
+            }
+            max_sym = b;
+            active += 1;
+        }
+    }
+    if active == 256 || bytes.is_empty() {
+        return;
+    }
+    if active == 1 && all_bytes_eq(bytes, s0) {
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && bytes.len() >= 64 {
+            // SAFETY: `cfg` guarantees NEON.
+            unsafe { neon::patch_unseen_counts_neon(bytes, counts, active, max_sym, s0, s1) };
+            return;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 64 && x86::features().avx2 {
+            // SAFETY: Runtime CPUID verified `avx2`.
+            unsafe { x86::patch_unseen_counts_avx2(bytes, counts, active, max_sym, s0, s1) };
+            return;
+        }
+    }
+    patch_unseen_counts_scalar(bytes, counts, active);
+}
+
+fn patch_unseen_counts_scalar(bytes: &[u8], counts: &mut [u64; 256], mut active: usize) {
+    let mut unseen = [1u8; 256];
+    for (u, &c) in unseen.iter_mut().zip(counts.iter()) {
+        if c != 0 {
+            *u = 0;
+        }
+    }
+    let sp = bytes.as_ptr();
+    let len = bytes.len();
+    let mut p = 0usize;
+    while p < len {
+        let chunk_end = (p + 1024).min(len);
+        let mut any = 0u8;
+        let mut q = p;
+        while q + 4 <= chunk_end {
+            // SAFETY: `q + 4 <= chunk_end <= len` and every byte indexes `unseen[256]`.
+            unsafe {
+                any |= *unseen.get_unchecked(usize::from(*sp.add(q)))
+                    | *unseen.get_unchecked(usize::from(*sp.add(q + 1)))
+                    | *unseen.get_unchecked(usize::from(*sp.add(q + 2)))
+                    | *unseen.get_unchecked(usize::from(*sp.add(q + 3)));
+            }
+            q += 4;
+        }
+        while q < chunk_end {
+            any |= unseen[usize::from(bytes[q])];
+            q += 1;
+        }
+        if any != 0 {
+            for &b in &bytes[p..chunk_end] {
+                if unseen[usize::from(b)] != 0 {
+                    unseen[usize::from(b)] = 0;
+                    counts[usize::from(b)] = 1;
+                    active += 1;
+                }
+            }
+            if active == 256 {
+                return;
+            }
+        }
+        p = chunk_end;
+    }
+}
+
+/// Returns `true` iff every byte `b` in `bytes` has `lens[b] != 0`.
+#[inline]
+pub(crate) fn all_bytes_covered(bytes: &[u8], lens: &[u8; 256]) -> bool {
+    let mut active = 0usize;
+    let mut max_sym = 0u8;
+    let mut s0 = 0u8;
+    let mut s1 = 0u8;
+    for (sym, &l) in lens.iter().enumerate() {
+        if l != 0 {
+            let b = sym as u8;
+            if active == 0 {
+                s0 = b;
+            } else if active == 1 {
+                s1 = b;
+            }
+            max_sym = b;
+            active += 1;
+        }
+    }
+    if active == 256 || bytes.is_empty() {
+        return true;
+    }
+    if active == 1 {
+        return all_bytes_eq(bytes, s0);
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && bytes.len() >= 64 {
+            // SAFETY: `cfg` guarantees NEON.
+            return unsafe { neon::all_bytes_covered_neon(bytes, lens, active, max_sym, s0, s1) };
+        }
+    }
+    let _ = (max_sym, s1);
+    let sp = bytes.as_ptr();
+    let len = bytes.len();
+    let mut p = 0usize;
+    while p + 4 <= len {
+        // SAFETY: `p + 4 <= len` and every byte indexes `lens[256]`.
+        let ok = unsafe {
+            (*lens.get_unchecked(usize::from(*sp.add(p))) != 0)
+                & (*lens.get_unchecked(usize::from(*sp.add(p + 1))) != 0)
+                & (*lens.get_unchecked(usize::from(*sp.add(p + 2))) != 0)
+                & (*lens.get_unchecked(usize::from(*sp.add(p + 3))) != 0)
+        };
+        if !ok {
+            return false;
+        }
+        p += 4;
+    }
+    bytes[p..].iter().all(|&b| lens[usize::from(b)] != 0)
+}
+
 /// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]` (clearing
 /// trailing bits past `src.len()`) and returns `k_right` (number of matching bytes).
 #[inline]

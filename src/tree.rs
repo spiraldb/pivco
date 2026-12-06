@@ -205,6 +205,78 @@ fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) {
     }
 }
 
+/// Stratified byte histogram for tree planning WITHOUT patching unseen bytes: exact when
+/// `bytes.len() <= 8_192`, otherwise samples `4 KiB` (`8 × 512 B`) into a compact 4-stripe `u16`
+/// table and scales non-zero bins proportionally to `bytes.len()`. Returns the number of bytes
+/// actually counted (`bytes.len()` when exact, `4_096` when sampled).
+pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) -> usize {
+    const NUM_SLICES: usize = 8;
+    const SLICE_LEN: usize = 512;
+    counts.fill(0);
+    if bytes.len() <= 8_192 {
+        accumulate_histogram(bytes, counts);
+        return bytes.len();
+    }
+    let mut h = [[0u16; HIST_STRIDE]; 4];
+    let max_start = bytes.len() - SLICE_LEN;
+    for i in 0..NUM_SLICES {
+        let start = (i * max_start) / (NUM_SLICES - 1);
+        let slice = &bytes[start..start + SLICE_LEN];
+        let (blocks16, _) = slice.as_chunks::<16>();
+        for blk in blocks16 {
+            let qw = blk.as_chunks::<8>().0;
+            let w0 = u64::from_le_bytes(qw[0]);
+            let w1 = u64::from_le_bytes(qw[1]);
+            if w0 == w1 {
+                let b = (w0 & 0xFF) as u8;
+                if w0 == u64::from(b) * 0x0101_0101_0101_0101 {
+                    h[0][usize::from(b)] += 16;
+                    continue;
+                }
+            }
+            // SAFETY: Every `(w >> shift) & 0xFF` is `< 256 < HIST_STRIDE`, and total sampled
+            // bytes is `4096 < u16::MAX`.
+            unsafe {
+                *h[0].get_unchecked_mut((w0 & 0xFF) as usize) += 1;
+                *h[1].get_unchecked_mut(((w0 >> 8) & 0xFF) as usize) += 1;
+                *h[2].get_unchecked_mut(((w0 >> 16) & 0xFF) as usize) += 1;
+                *h[3].get_unchecked_mut(((w0 >> 24) & 0xFF) as usize) += 1;
+
+                *h[0].get_unchecked_mut((w1 & 0xFF) as usize) += 1;
+                *h[1].get_unchecked_mut(((w1 >> 8) & 0xFF) as usize) += 1;
+                *h[2].get_unchecked_mut(((w1 >> 16) & 0xFF) as usize) += 1;
+                *h[3].get_unchecked_mut(((w1 >> 24) & 0xFF) as usize) += 1;
+
+                *h[0].get_unchecked_mut(((w0 >> 32) & 0xFF) as usize) += 1;
+                *h[1].get_unchecked_mut(((w0 >> 40) & 0xFF) as usize) += 1;
+                *h[2].get_unchecked_mut(((w0 >> 48) & 0xFF) as usize) += 1;
+                *h[3].get_unchecked_mut((w0 >> 56) as usize) += 1;
+
+                *h[0].get_unchecked_mut(((w1 >> 32) & 0xFF) as usize) += 1;
+                *h[1].get_unchecked_mut(((w1 >> 40) & 0xFF) as usize) += 1;
+                *h[2].get_unchecked_mut(((w1 >> 48) & 0xFF) as usize) += 1;
+                *h[3].get_unchecked_mut((w1 >> 56) as usize) += 1;
+            }
+        }
+    }
+    let sampled = (NUM_SLICES * SLICE_LEN) as u64;
+    let seg_len = bytes.len() as u64;
+    for i in 0..MAX_SYMBOLS {
+        let sum = u64::from(h[0][i]) + u64::from(h[1][i]) + u64::from(h[2][i]) + u64::from(h[3][i]);
+        if sum != 0 {
+            counts[i] = (sum * seg_len).div_ceil(sampled);
+        }
+    }
+    NUM_SLICES * SLICE_LEN
+}
+
+/// Stratified byte histogram with guaranteed coverage of every byte occurring in `bytes`.
+pub(crate) fn sample_histogram_stratified(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+    if sample_histogram_unpatched(bytes, counts) < bytes.len() {
+        crate::simd::patch_unseen_counts(bytes, counts);
+    }
+}
+
 /// Maximum tree depth (`<= 11`, matching `pivco-huffman`'s `PIVCO_MAX_CODE_LEN = 11`).
 pub(crate) const MAX_TREE_DEPTH: u8 = MAX_CODE_LEN;
 
