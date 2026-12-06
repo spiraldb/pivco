@@ -1707,45 +1707,85 @@ pub(super) unsafe fn patch_unseen_counts_avx2(
         }
     }
 
-    // General 256-symbol path: scalar 4-unrolled seen-byte check.
-    let mut unseen = [1u8; 256];
-    for (u, &c) in unseen.iter_mut().zip(counts.iter()) {
-        if c != 0 {
-            *u = 0;
-        }
-    }
-    let mut p = idx;
-    while p < len {
-        let chunk_end = (p + 1024).min(len);
-        let mut any = 0u8;
-        let mut q = p;
-        while q + 4 <= chunk_end {
-            // SAFETY: `q + 4 <= chunk_end <= len` and every byte indexes `unseen[256]`.
+    // General 256-symbol AVX2 path: split 32-byte bitset into `seen_lo` (0..127) and `seen_hi`
+    // (128..255) and select per byte via `_mm256_blendv_epi8(m_lo, m_hi, v)` using bit 7 of `v`.
+    let bit_lut = _mm256_setr_epi8(
+        1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 8, 16, 32, 64, -128, 0, 0,
+        0, 0, 0, 0, 0, 0,
+    );
+    let mask7 = _mm256_set1_epi8(7);
+    let mask0f = _mm256_set1_epi8(0x0F);
+    // SAFETY: `seen_bits` has 32 bytes.
+    let (mut seen_lo, mut seen_hi) = unsafe {
+        (
+            _mm256_broadcastsi128_si256(_mm_loadu_si128(seen_bits.as_ptr().cast())),
+            _mm256_broadcastsi128_si256(_mm_loadu_si128(seen_bits.as_ptr().add(16).cast())),
+        )
+    };
+    while idx < len {
+        let chunk_end = (idx + 256).min(len);
+        let mut acc = _mm256_setzero_si256();
+        let mut p = idx;
+        while p + 64 <= chunk_end {
+            // SAFETY: `p + 64 <= chunk_end <= len`.
             unsafe {
-                any |= *unseen.get_unchecked(usize::from(*sp.add(q)))
-                    | *unseen.get_unchecked(usize::from(*sp.add(q + 1)))
-                    | *unseen.get_unchecked(usize::from(*sp.add(q + 2)))
-                    | *unseen.get_unchecked(usize::from(*sp.add(q + 3)));
+                let v0 = _mm256_loadu_si256(sp.add(p).cast());
+                let v1 = _mm256_loadu_si256(sp.add(p + 32).cast());
+                let idx0 = _mm256_and_si256(_mm256_srli_epi16(v0, 3), mask0f);
+                let idx1 = _mm256_and_si256(_mm256_srli_epi16(v1, 3), mask0f);
+                let b0 = _mm256_shuffle_epi8(bit_lut, _mm256_and_si256(v0, mask7));
+                let b1 = _mm256_shuffle_epi8(bit_lut, _mm256_and_si256(v1, mask7));
+                let m0 = _mm256_blendv_epi8(
+                    _mm256_shuffle_epi8(seen_lo, idx0),
+                    _mm256_shuffle_epi8(seen_hi, idx0),
+                    v0,
+                );
+                let m1 = _mm256_blendv_epi8(
+                    _mm256_shuffle_epi8(seen_lo, idx1),
+                    _mm256_shuffle_epi8(seen_hi, idx1),
+                    v1,
+                );
+                let u0 = _mm256_andnot_si256(m0, b0);
+                let u1 = _mm256_andnot_si256(m1, b1);
+                acc = _mm256_or_si256(acc, _mm256_or_si256(u0, u1));
             }
-            q += 4;
+            p += 64;
         }
-        while q < chunk_end {
-            any |= unseen[usize::from(bytes[q])];
-            q += 1;
-        }
-        if any != 0 {
-            for &b in &bytes[p..chunk_end] {
-                if unseen[usize::from(b)] != 0 {
-                    unseen[usize::from(b)] = 0;
-                    counts[usize::from(b)] = 1;
+        if _mm256_testz_si256(acc, acc) == 0 {
+            for &b in &bytes[idx..p] {
+                let c = &mut counts[usize::from(b)];
+                if *c == 0 {
+                    *c = 1;
+                    seen_bits[usize::from(b >> 3)] |= 1u8 << (b & 7);
                     active += 1;
                 }
             }
             if active == 256 {
                 return;
             }
+            // SAFETY: `seen_bits` has 32 bytes.
+            (seen_lo, seen_hi) = unsafe {
+                (
+                    _mm256_broadcastsi128_si256(_mm_loadu_si128(seen_bits.as_ptr().cast())),
+                    _mm256_broadcastsi128_si256(_mm_loadu_si128(seen_bits.as_ptr().add(16).cast())),
+                )
+            };
         }
-        p = chunk_end;
+        idx = p;
+        if p < chunk_end {
+            for &b in &bytes[p..chunk_end] {
+                let c = &mut counts[usize::from(b)];
+                if *c == 0 {
+                    *c = 1;
+                    seen_bits[usize::from(b >> 3)] |= 1u8 << (b & 7);
+                    active += 1;
+                }
+            }
+            idx = chunk_end;
+            if active == 256 {
+                return;
+            }
+        }
     }
 }
 
