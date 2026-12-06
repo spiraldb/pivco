@@ -19,6 +19,7 @@ use crate::tree::ChildSpec;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::wire::BitmapMarker;
 
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 pub(crate) const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
@@ -104,7 +105,27 @@ pub(crate) fn encode_block_ranks(
             dst.resize(dst.len() + pad, 0);
             Ok(())
         }
-        PivcoNode::Internal { .. } => {
+        PivcoNode::Internal {
+            pivot_rank,
+            left_child,
+            right_child,
+            ..
+        } => {
+            if !pha_enabled
+                && try_encode_one_split_ph_block(
+                    tree,
+                    ranks,
+                    *pivot_rank,
+                    *left_child,
+                    *right_child,
+                    bm_scratch,
+                    arena,
+                    dst,
+                )?
+            {
+                return Ok(());
+            }
+
             hdr_buf.clear();
             body_buf.clear();
             encode_internal_node(
@@ -135,6 +156,103 @@ pub(crate) fn encode_block_ranks(
             Ok(())
         }
     }
+}
+
+/// Direct-to-`dst` fast path for 1-split `PH` blocks (`I(Flat/Leaf, Flat/Leaf)`): header length is
+/// known immediately from `k_right`, so we write the header, raw bitmap, and both flat payloads
+/// straight into `dst` with zero `body_buf` copy.
+#[expect(clippy::too_many_arguments)]
+fn try_encode_one_split_ph_block(
+    tree: &PivcoTree,
+    ranks: &[u8],
+    pivot_rank: u8,
+    left_child: ChildSpec,
+    right_child: ChildSpec,
+    bm_scratch: &mut [u8],
+    arena: &mut [Vec<u8>],
+    dst: &mut Vec<u8>,
+) -> Result<bool> {
+    let left_flat = match left_child {
+        ChildSpec::Leaf(_) => Some(None),
+        ChildSpec::Node(idx) => match tree.nodes[usize::from(idx)] {
+            PivcoNode::Flat {
+                depth, base_rank, ..
+            } => Some(Some((depth, base_rank))),
+            _ => None,
+        },
+    };
+    let right_flat = match right_child {
+        ChildSpec::Leaf(_) => Some(None),
+        ChildSpec::Node(idx) => match tree.nodes[usize::from(idx)] {
+            PivcoNode::Flat {
+                depth, base_rank, ..
+            } => Some(Some((depth, base_rank))),
+            _ => None,
+        },
+    };
+    let (Some(lf), Some(rf)) = (left_flat, right_flat) else {
+        return Ok(false);
+    };
+
+    let n = ranks.len();
+    let keep_left = lf.is_some();
+    let keep_right = rf.is_some();
+    let (level, _) = arena
+        .split_first_mut()
+        .ok_or_else(|| pivco_err!("Pivco tree is deeper than its partition arena"))?;
+    let stride = n + PARTITION_SLACK;
+    if level.len() < 2 * stride {
+        level.resize(2 * stride, 0);
+    }
+    let (left_buf, right_buf) = level.split_at_mut(stride);
+    let nbytes = n.div_ceil(8);
+    let k_right = partition_ranks_for_children(
+        ranks,
+        pivot_rank,
+        &mut bm_scratch[..nbytes],
+        left_buf,
+        right_buf,
+        keep_left,
+        keep_right,
+    );
+    if n & 7 != 0 {
+        bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
+    }
+    let k_left = n - k_right;
+    let body_start;
+    if k_right == 0 || k_right == n {
+        let marker = if k_right == 0 {
+            BitmapMarker::AllZero.to_byte()
+        } else {
+            BitmapMarker::AllOne.to_byte()
+        };
+        dst.extend_from_slice(&[1, 0, marker, 0]);
+        body_start = dst.len();
+    } else if !keep_left && !keep_right {
+        dst.extend_from_slice(&[1, 0, BitmapMarker::Raw.to_byte(), 0]);
+        body_start = dst.len();
+        dst.extend_from_slice(&bm_scratch[..nbytes]);
+    } else {
+        let kr_u16 = u16::try_from(k_right)
+            .map_err(|_| pivco_err!("PIVCO node n_right {k_right} exceeds u16::MAX"))?;
+        let [lo, hi] = kr_u16.to_le_bytes();
+        dst.extend_from_slice(&[3, 0, BitmapMarker::Raw.to_byte(), lo, hi, 0, 0, 0]);
+        body_start = dst.len();
+        dst.extend_from_slice(&bm_scratch[..nbytes]);
+    }
+    if k_left > 0
+        && let Some((depth, base_rank)) = lf
+    {
+        pack_flat_codes(depth, &left_buf[..k_left], base_rank, dst);
+    }
+    if k_right > 0
+        && let Some((depth, base_rank)) = rf
+    {
+        pack_flat_codes(depth, &right_buf[..k_right], base_rank, dst);
+    }
+    let body_pad = (4 - ((dst.len() - body_start) & 3)) & 3;
+    dst.extend(core::iter::repeat_n(0u8, body_pad));
+    Ok(true)
 }
 
 #[expect(clippy::too_many_arguments)]

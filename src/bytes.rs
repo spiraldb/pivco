@@ -283,9 +283,11 @@ impl TreeCache {
     /// Moderate drift trigger (`+0.30` bpb = `77 / 256`): triggers lazy refit for next chunk
     /// without double-encoding the current chunk.
     const DRIFT_MARGIN_X256: u32 = 77;
-    /// Severe drift trigger (`+0.75` bpb = `192 / 256`): triggers block-0 canary abort and eager
-    /// re-encode of the current chunk.
+    /// Severe drift trigger (`+0.75` bpb = `192 / 256`): triggers eager re-encode on full chunk.
     const SEVERE_DRIFT_X256: u32 = 192;
+    /// Block-0 canary abort threshold (`+1.25` bpb = `320 / 256`): higher than full-chunk severe
+    /// drift so single-block variance doesn't trigger false canary aborts on 64-256 KiB chunks.
+    const CANARY_DRIFT_X256: u32 = 320;
     /// Minimum expected saving (`0.25` bits/byte = `64 / 256` bpb) required to switch or rebuild.
     const MIN_GAIN_X256: u32 = 64;
 
@@ -728,7 +730,8 @@ impl ByteEncoder {
         // double-encoding the entire chunk.
         let active_idx = cache.active;
         let ref_bpb = cache.entries[active_idx].ref_bpb_x256;
-        let canary_max_bpb = ref_bpb.saturating_add(TreeCache::SEVERE_DRIFT_X256);
+        let severe_max_bpb = ref_bpb.saturating_add(TreeCache::SEVERE_DRIFT_X256);
+        let canary_max_bpb = ref_bpb.saturating_add(TreeCache::CANARY_DRIFT_X256);
         let try_outcome = self.write_container_with_tree_canary(
             input,
             &cache.entries[active_idx].tree,
@@ -771,7 +774,7 @@ impl ByteEncoder {
                 // Drift detected: moderate drift (`<= SEVERE_DRIFT_X256`) updates the cache
                 // lazily for the NEXT chunk without double-encoding `input`; severe drift eagerly
                 // re-encodes `input` so hard regime boundaries stay tight.
-                let eager_reencode = bpb > canary_max_bpb;
+                let eager_reencode = bpb > severe_max_bpb;
                 let mut counts = [0u64; MAX_SYMBOLS];
                 let sampled = sample_histogram_unpatched(input, &mut counts);
                 let exact = sampled == input.len();
