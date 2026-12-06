@@ -1565,6 +1565,7 @@ pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
             return;
         }
     }
+    let _ = (max_sym, s1);
     patch_unseen_counts_scalar(bytes, counts, active);
 }
 
