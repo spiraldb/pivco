@@ -37,6 +37,29 @@ pub enum JointEffort {
     Auto,
     /// Exact ungrouped slot-DP (`g = 1` for all alphabet sizes).
     Exact,
+    /// Exact globally optimal 3-level flat skeleton (`max_internal_depth <= 3`, up to 8 flat/leaf
+    /// terminals): near-`ph` compression ratio (~2-3% size delta) at ~1.5-2x faster encode and
+    /// ~1.5x faster decode.
+    Swift,
+    /// Shallow 2-level flat skeleton (`max_internal_depth <= 2`: 3-flat `I(F(a), I(F(b), F(c)))`
+    /// or 4-flat `I(I(F(a), F(b)), I(F(c), F(d)))`): ~2x faster encode & ~1.3x faster decode.
+    Turbo,
+    /// Shallow 1-split flat skeleton (`max_internal_depth <= 1`: `I(F(a), F(b))`): ~3x faster
+    /// encode & ~2.4x faster decode.
+    Hyper,
+    /// Zero-split single `Flat(ceil(log2(sigma)))` root (1 fused encode/decode pass): ~4x faster
+    /// encode & ~4x faster decode.
+    Flat,
+}
+
+impl JointEffort {
+    /// Returns `true` for the shallow fixed-split fast modes (`Swift`, `Turbo`, `Hyper`, `Flat`)
+    /// that bypass plain Huffman tree construction and full slot-DP.
+    #[inline]
+    #[must_use]
+    pub const fn is_shallow_flat(self) -> bool {
+        matches!(self, Self::Swift | Self::Turbo | Self::Hyper | Self::Flat)
+    }
 }
 
 /// Maximum chunk power `b` in the slot-DP (`2^8 = 256 = MAX_SYMBOLS`).
@@ -658,6 +681,381 @@ struct DealChunk {
 /// Ghost symbols added by grouped DP tiers ([`JointEffort::Coarse`] / [`JointEffort::Auto`]) are
 /// strictly chosen from unused symbols `< max_syms`, so `Pow2-Bin` trees (`max_syms = MAX_SYMS`)
 /// remain valid under [`crate::PivcoTree::from_bytes_bounded`].
+#[inline]
+const fn ceil_log2_u8(n: usize) -> u8 {
+    if n <= 1 {
+        0
+    } else {
+        (usize::BITS - (n - 1).leading_zeros()) as u8
+    }
+}
+
+/// Exact globally optimal flat-aware skeleton with `max_internal_depth <= 3` (`8` internal slots
+/// at depth 3). Each terminal is either a single leaf (`a = 0`) or a `Flat(a)` (`a in 2..=7`)
+/// placed at internal depth `d in {1, 2, 3}` (consuming `8 >> d` = `4, 2, 1` slots).
+///
+/// Runs in `~5 us` with zero heap allocations (`dp[9][257]` on stack).
+fn build_depth3_flat_lens(
+    counts: &[u64; MAX_SYMBOLS],
+    code_lens: &mut [u8; MAX_SYMBOLS],
+    max_syms: usize,
+    max_depth: u8,
+) -> bool {
+    const SLOTS: usize = 8;
+    const FLAT_POWS: [u8; 7] = [0, 2, 3, 4, 5, 6, 7];
+    // Lagrangian objective in 1/16-bit units: `16 * code_len + LAMBDA_X16 * int_d`.
+    // A `0.375` bits/split penalty (`6 / 16`) avoids pointless depth-3 splits on near-flat binary
+    // distributions while preserving depth-3 structure on skewed text/JSON/SQL.
+    const LAMBDA_X16: u32 = 6;
+
+    let sym_bound = max_syms.min(MAX_SYMBOLS);
+    let max_count = counts[..sym_bound].iter().copied().max().unwrap_or(0);
+    if max_count == 0 {
+        return false;
+    }
+    // Scale counts so `total * 256 <= u32::MAX` (16-bit max per symbol -> `<= 256 * 2^16 * 256`
+    // fits in `u32` when total <= 2^23), keeping `dp[9][257]` at `9.2 KiB` on the stack.
+    let shift = (64 - max_count.leading_zeros()).saturating_sub(15);
+
+    let mut keys = [0u64; MAX_SYMBOLS];
+    let mut sigma = 0usize;
+    for (sym, &c) in counts[..sym_bound].iter().enumerate() {
+        if c > 0 {
+            let f = ((c >> shift).max(1)) as u32;
+            keys[sigma] = (u64::from(!f) << 8) | (sym as u64);
+            sigma += 1;
+        }
+    }
+    if sigma <= 1 {
+        return false;
+    }
+    if sigma <= 8 {
+        return build_shallow_flat_lens(counts, code_lens, 2, max_syms, max_depth);
+    }
+    keys[..sigma].sort_unstable();
+
+    let mut pf = [0u32; MAX_SYMBOLS + 1];
+    for i in 0..sigma {
+        let f = !(keys[i] >> 8) as u32;
+        pf[i + 1] = pf[i].saturating_add(f);
+    }
+    let total = pf[sigma];
+
+    // Baseline: single Flat(ceil(log2(sigma))) at internal depth 0 (zero split penalty).
+    let d0 = ceil_log2_u8(sigma);
+    let n0 = 1usize << d0;
+    let flat0_cost = if n0 <= sym_bound && d0 <= max_depth {
+        total.saturating_mul(16 * u32::from(d0))
+    } else {
+        u32::MAX
+    };
+
+    // `dp[s][k]` = min Lagrangian cost to cover `k` most-frequent symbols (plus ghost padding)
+    // using `s` depth-3 slots.
+    let k_limit = (sigma + 128).min(sym_bound);
+    let mut dp = [[u32::MAX; MAX_SYMBOLS + 1]; SLOTS + 1];
+    let mut choice = [[0u32; MAX_SYMBOLS + 1]; SLOTS + 1];
+    dp[0][0] = 0;
+
+    // Try internal depths d = 1 (4 slots), d = 2 (2 slots), d = 3 (1 slot).
+    for s in 0..SLOTS {
+        let mut reachable = [0u16; MAX_SYMBOLS + 1];
+        let mut n_reach = 0usize;
+        for (k, &v) in dp[s][..=k_limit].iter().enumerate() {
+            if v != u32::MAX {
+                reachable[n_reach] = k as u16;
+                n_reach += 1;
+            }
+        }
+        if n_reach == 0 {
+            continue;
+        }
+        for &(int_d, slot_cost) in &[(1u8, 4usize), (2u8, 2usize), (3u8, 1usize)] {
+            let ns = s + slot_cost;
+            if ns > SLOTS {
+                continue;
+            }
+            let split_pen = LAMBDA_X16 * u32::from(int_d);
+            for &a in &FLAT_POWS {
+                let code_len = int_d + a;
+                if code_len > max_depth {
+                    continue;
+                }
+                let cnt = 1usize << a;
+                let max_k = k_limit.saturating_sub(cnt);
+                let unit_cost = 16 * u32::from(code_len) + split_pen;
+                for &k_u16 in &reachable[..n_reach] {
+                    let k = usize::from(k_u16);
+                    if k > max_k || (k >= sigma && a > 0) {
+                        continue;
+                    }
+                    let base = dp[s][k];
+                    let nk = k + cnt;
+                    let w_lo = pf[k.min(sigma)];
+                    let w_hi = pf[nk.min(sigma)];
+                    let cost = base.saturating_add((w_hi - w_lo).saturating_mul(unit_cost));
+                    if cost < dp[ns][nk] {
+                        dp[ns][nk] = cost;
+                        // Pack `(s: 4b, k: 9b, code_len: 5b, cnt: 9b)` into u32.
+                        choice[ns][nk] = ((s as u32) << 23)
+                            | ((k as u32) << 14)
+                            | ((u32::from(code_len)) << 9)
+                            | (cnt as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut best_k = 0usize;
+    let mut best_bits = flat0_cost;
+    for k in sigma..=k_limit {
+        if dp[SLOTS][k] < best_bits {
+            best_bits = dp[SLOTS][k];
+            best_k = k;
+        }
+    }
+    if best_bits == u32::MAX {
+        return false;
+    }
+
+    // Collect symbol order: active symbols by descending frequency, then unused ghost symbols.
+    let total_leaves = if best_k == 0 { n0 } else { best_k };
+    let mut syms = [0u8; MAX_SYMBOLS];
+    for i in 0..sigma {
+        syms[i] = (keys[i] & 0xFF) as u8;
+    }
+    let mut cur = sigma;
+    for (s, &c) in counts[..sym_bound].iter().enumerate() {
+        if cur >= total_leaves {
+            break;
+        }
+        if c == 0 {
+            syms[cur] = s as u8;
+            cur += 1;
+        }
+    }
+    if cur < total_leaves {
+        return false;
+    }
+
+    code_lens.fill(0);
+    if best_k == 0 {
+        for &s in &syms[..n0] {
+            code_lens[usize::from(s)] = d0;
+        }
+        return true;
+    }
+
+    // Backtrack `choice[SLOTS][best_k]`.
+    let mut s = SLOTS;
+    let mut k = best_k;
+    while s > 0 {
+        let packed = choice[s][k];
+        let prev_s = (packed >> 23) as usize;
+        let prev_k = ((packed >> 14) & 0x1FF) as usize;
+        let cl = ((packed >> 9) & 0x1F) as u8;
+        for &sym in &syms[prev_k..k] {
+            code_lens[usize::from(sym)] = cl;
+        }
+        s = prev_s;
+        k = prev_k;
+    }
+    true
+}
+
+/// Builds Kraft-exact code lengths for a shallow fixed-split flat skeleton (`max_splits in 0..=2`),
+/// taking `< 1 us` (zero DP, zero heap allocations).
+///
+/// - `max_splits == 0` (`Flat`): `Flat(ceil(log2(sigma)))`.
+/// - `max_splits == 1` (`Hyper`): best of `Flat` and 1-split `I(F(a), F(b))`.
+/// - `max_splits == 2` (`Turbo`): best of `Flat`, 1-split, 2-split 3-flat `I(F(a), I(F(b), F(c)))`,
+///   and 2-level 4-flat `I(I(F(a), F(b)), I(F(c), F(d)))` (every byte still traverses `<= 2`
+///   internal splits).
+pub(crate) fn build_shallow_flat_lens(
+    counts: &[u64; MAX_SYMBOLS],
+    code_lens: &mut [u8; MAX_SYMBOLS],
+    max_splits: usize,
+    max_syms: usize,
+    max_depth: u8,
+) -> bool {
+    let sym_bound = max_syms.min(MAX_SYMBOLS);
+    let max_count = counts[..sym_bound].iter().copied().max().unwrap_or(0);
+    if max_count == 0 {
+        return false;
+    }
+    let shift = (64 - max_count.leading_zeros()).saturating_sub(32);
+
+    let mut keys = [0u64; MAX_SYMBOLS];
+    let mut sigma = 0usize;
+    for (sym, &c) in counts[..sym_bound].iter().enumerate() {
+        if c > 0 {
+            let f = ((c >> shift).max(1)) as u32;
+            keys[sigma] = (u64::from(!f) << 8) | (sym as u64);
+            sigma += 1;
+        }
+    }
+    if sigma <= 1 {
+        return false;
+    }
+    keys[..sigma].sort_unstable();
+
+    let mut pf = [0u64; MAX_SYMBOLS + 1];
+    for i in 0..sigma {
+        let f = !(keys[i] >> 8) as u32;
+        pf[i + 1] = pf[i] + u64::from(f);
+    }
+    let total = pf[sigma];
+
+    let d0 = ceil_log2_u8(sigma);
+    let n0 = 1usize << d0;
+    let mut best_bits = if n0 <= sym_bound && d0 <= max_depth {
+        total.saturating_mul(u64::from(d0))
+    } else {
+        u64::MAX
+    };
+    let mut best = [(n0, d0), (0, 0), (0, 0), (0, 0)];
+
+    if max_splits >= 1 {
+        for a in 0u8..=7 {
+            if a == 1 {
+                continue;
+            }
+            let na = 1usize << a;
+            if na >= sigma || 1 + a > max_depth {
+                continue;
+            }
+            let b = ceil_log2_u8(sigma - na);
+            let b = if b == 1 { 2 } else { b };
+            let nb = 1usize << b;
+            if b > 8 || 1 + b > max_depth || na + nb > sym_bound {
+                continue;
+            }
+            let bits = pf[na]
+                .saturating_mul(u64::from(1 + a))
+                .saturating_add((total - pf[na]).saturating_mul(u64::from(1 + b)));
+            if bits < best_bits {
+                best_bits = bits;
+                best = [(na, 1 + a), (nb, 1 + b), (0, 0), (0, 0)];
+            }
+        }
+    }
+
+    if max_splits >= 2 {
+        // 3-flat chain: `I(F(a), I(F(b), F(c)))` -> depths `(1+a, 2+b, 2+c)`.
+        for a in 0u8..=7 {
+            if a == 1 {
+                continue;
+            }
+            let na = 1usize << a;
+            if na >= sigma || 1 + a > max_depth {
+                continue;
+            }
+            for b in 0u8..=7 {
+                if b == 1 {
+                    continue;
+                }
+                let nb = 1usize << b;
+                if na + nb >= sigma || 2 + b > max_depth {
+                    continue;
+                }
+                let c = ceil_log2_u8(sigma - na - nb);
+                let c = if c == 1 { 2 } else { c };
+                let nc = 1usize << c;
+                if c > 8 || 2 + c > max_depth || na + nb + nc > sym_bound {
+                    continue;
+                }
+                let bits = pf[na]
+                    .saturating_mul(u64::from(1 + a))
+                    .saturating_add((pf[na + nb] - pf[na]).saturating_mul(u64::from(2 + b)))
+                    .saturating_add((total - pf[na + nb]).saturating_mul(u64::from(2 + c)));
+                if bits < best_bits {
+                    best_bits = bits;
+                    best = [(na, 1 + a), (nb, 2 + b), (nc, 2 + c), (0, 0)];
+                }
+            }
+        }
+        // 4-flat balanced 2-level tree: `I(I(F(a), F(b)), I(F(c), F(d)))` -> depths
+        // `(2+a, 2+b, 2+c, 2+d)` with `a <= b <= c <= d` (still `<= 2` internal splits per byte!).
+        for a in 0u8..=6 {
+            if a == 1 {
+                continue;
+            }
+            let na = 1usize << a;
+            if na >= sigma || 2 + a > max_depth {
+                continue;
+            }
+            for b in a..=6 {
+                if b == 1 {
+                    continue;
+                }
+                let nb = 1usize << b;
+                if na + nb >= sigma || 2 + b > max_depth {
+                    continue;
+                }
+                for c in b..=7 {
+                    if c == 1 {
+                        continue;
+                    }
+                    let nc = 1usize << c;
+                    let used = na + nb + nc;
+                    if used >= sigma || 2 + c > max_depth {
+                        continue;
+                    }
+                    let d = ceil_log2_u8(sigma - used).max(c);
+                    let d = if d == 1 { 2 } else { d };
+                    let nd = 1usize << d;
+                    if d > 8 || 2 + d > max_depth || used + nd > sym_bound {
+                        continue;
+                    }
+                    let bits = pf[na]
+                        .saturating_mul(u64::from(2 + a))
+                        .saturating_add((pf[na + nb] - pf[na]).saturating_mul(u64::from(2 + b)))
+                        .saturating_add((pf[used] - pf[na + nb]).saturating_mul(u64::from(2 + c)))
+                        .saturating_add((total - pf[used]).saturating_mul(u64::from(2 + d)));
+                    if bits < best_bits {
+                        best_bits = bits;
+                        best = [(na, 2 + a), (nb, 2 + b), (nc, 2 + c), (nd, 2 + d)];
+                    }
+                }
+            }
+        }
+    }
+
+    if best_bits == u64::MAX {
+        return false;
+    }
+
+    let total_leaves: usize = best.iter().map(|&(n, _)| n).sum();
+    let mut syms = [0u8; MAX_SYMBOLS];
+    for i in 0..sigma {
+        syms[i] = (keys[i] & 0xFF) as u8;
+    }
+    let mut cur = sigma;
+    for (s, &c) in counts[..sym_bound].iter().enumerate() {
+        if cur >= total_leaves {
+            break;
+        }
+        if c == 0 {
+            syms[cur] = s as u8;
+            cur += 1;
+        }
+    }
+    if cur < total_leaves {
+        return false;
+    }
+
+    code_lens.fill(0);
+    let mut pos = 0usize;
+    for &(cnt, len) in &best {
+        for &s in &syms[pos..pos + cnt] {
+            code_lens[usize::from(s)] = len;
+        }
+        pos += cnt;
+    }
+    true
+}
+
 pub fn joint_optimize_lengths(
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
@@ -688,6 +1086,17 @@ pub(crate) fn joint_optimize_lengths_bounded(
 ) -> bool {
     if effort == JointEffort::Plain {
         return false;
+    }
+    if effort.is_shallow_flat() {
+        if effort == JointEffort::Swift {
+            return build_depth3_flat_lens(counts, code_lens, max_syms, max_depth);
+        }
+        let max_splits = match effort {
+            JointEffort::Flat => 0,
+            JointEffort::Hyper => 1,
+            _ => 2,
+        };
+        return build_shallow_flat_lens(counts, code_lens, max_splits, max_syms, max_depth);
     }
     let lmax = usize::from(max_depth).min(usize::from(MAX_TREE_DEPTH));
     let bcap = JL_MAX_FLAT.min(lmax);
@@ -722,7 +1131,13 @@ pub(crate) fn joint_optimize_lengths_bounded(
 
     // Resolve grouping granularity `gran = 2^glog`.
     let mut gran = match effort {
-        JointEffort::Plain => return false,
+        JointEffort::Plain
+        | JointEffort::Swift
+        | JointEffort::Turbo
+        | JointEffort::Hyper
+        | JointEffort::Flat => {
+            return false;
+        }
         JointEffort::Exact => 1usize,
         JointEffort::Auto => {
             if sigma <= 64 {

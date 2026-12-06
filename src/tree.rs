@@ -1736,6 +1736,19 @@ pub(crate) fn huffman_code_lens(
         [(sym, _)] => out[usize::from(sym)] = 1,
         _ => {
             let eff_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
+            if effort.is_shallow_flat()
+                && joint_optimize_lengths_bounded(
+                    counts,
+                    &mut out,
+                    effort,
+                    pha_enabled,
+                    block_size,
+                    MAX_SYMBOLS,
+                    eff_max_depth,
+                )
+            {
+                return out;
+            }
             let mut sym_lens = build_lengths_two_queue(active);
             if sym_lens.iter().any(|&(_, len, _)| len > eff_max_depth) {
                 clamp_kraft_lengths(&mut sym_lens, eff_max_depth);
@@ -1800,6 +1813,26 @@ fn build_huffman_raw(
     max_syms: usize,
     arena: &mut RawNodeArena,
 ) -> u16 {
+    if effort.is_shallow_flat() {
+        let mut code_lens = [0u8; MAX_SYMBOLS];
+        if joint_optimize_lengths_bounded(
+            counts,
+            &mut code_lens,
+            effort,
+            pha_enabled,
+            block_size,
+            max_syms,
+            max_depth,
+        ) {
+            let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::filled((0, 0, 0));
+            for (s, &len) in code_lens.iter().enumerate() {
+                if len > 0 {
+                    sym_lens.push((s as u8, len, counts[s]));
+                }
+            }
+            return build_flat_aware_tree(&sym_lens, arena);
+        }
+    }
     let mut sym_lens = build_lengths_two_queue(active);
     let max_len = sym_lens.iter().map(|&(_, len, _)| len).max().unwrap_or(1);
     if max_len > max_depth {
