@@ -2746,42 +2746,8 @@ fn plan_trees_inner(
                         *t += c;
                     }
                 }
-                if !exact && total.contains(&0) {
-                    let chunk_len = input.len().div_ceil(num_workers);
-                    let base_total = total;
-                    let patched: Vec<Result<[u64; MAX_SYMBOLS]>> = std::thread::scope(|s| {
-                        let mut handles = Vec::with_capacity(num_workers);
-                        let mut out_res = Vec::with_capacity(num_workers);
-                        for slice in input.chunks(chunk_len) {
-                            if let Ok(h) = std::thread::Builder::new().spawn_scoped(s, move || {
-                                let mut loc = base_total;
-                                patch_unseen_counts(slice, &mut loc);
-                                loc
-                            }) {
-                                handles.push(h);
-                            } else {
-                                let mut loc = base_total;
-                                patch_unseen_counts(slice, &mut loc);
-                                out_res.push(Ok(loc));
-                            }
-                        }
-                        for h in handles {
-                            out_res.push(
-                                h.join().map_err(|_| {
-                                    pivco_err!("Pivco parallel patch worker panicked")
-                                }),
-                            );
-                        }
-                        out_res
-                    });
-                    for res in patched {
-                        let loc = res?;
-                        for (t, &c) in total.iter_mut().zip(loc.iter()) {
-                            if *t == 0 && c != 0 {
-                                *t = 1;
-                            }
-                        }
-                    }
+                if !exact {
+                    patch_unseen_counts(input, &mut total);
                 }
                 true
             }
@@ -3443,39 +3409,16 @@ pub fn compress_bytes_parallel_into(
         opts.pha_enabled,
         |b| (plan.tree_of(b), true, plan.block_force_raw(b)),
     )?;
-
-    out.reserve(
-        ContainerHeader::BYTES
-            + 512 * plan.trees.len()
-            + plan.block_trees.len()
-            + 4 * num_offsets
-            + total_payload,
-    );
-    let header_start = out.len();
-    out.resize(header_start + ContainerHeader::BYTES, 0);
-    let tree_start = out.len();
-    plan.trees[0].write_to(out);
-    let write_res: Result<()> = (|| {
-        let tree_len = u16::try_from(out.len() - tree_start)
-            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
-        plan.write_section_to(out)?;
-        let header = ContainerHeader {
-            features: plan.features(),
-            block_size: block_size_u16,
-            len: len as u64,
-            tree_len,
-        };
-        out[header_start..header_start + ContainerHeader::BYTES]
-            .copy_from_slice(&header.to_bytes()?);
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        out.truncate(header_start);
-        return Err(err);
-    }
-
-    append_parallel_offsets_and_payload(&parts, num_offsets, header_start, out);
-    Ok(())
+    write_parallel_container(
+        len,
+        block_size_u16,
+        num_offsets,
+        &plan.trees[0],
+        Some(&plan),
+        &parts,
+        total_payload,
+        out,
+    )
 }
 
 /// Compresses `input` with a pre-built `tree` across up to `threads` threads using
@@ -3494,18 +3437,14 @@ pub fn compress_bytes_with_tree_parallel_into(
     let _ = opts.resolved_max_depth()?;
     let len = input.len();
     let num_blocks = len.div_ceil(block_size);
-    if threads <= 1 || num_blocks < 2 || tree.is_identity_flat8 {
+    let num_workers = threads.min(64).min(num_blocks / 4).max(1);
+    if num_workers <= 1 || tree.is_identity_flat8 {
         return ByteEncoder::empty().compress_with_tree_into(input, tree, opts, out);
     }
     let num_offsets = num_blocks + 1;
     let block_size_u16 =
         u16::try_from(block_size).map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?;
     let trusted = tree.has_all_256;
-
-    let num_workers = threads.min(64).min(num_blocks / 4).max(1);
-    if num_workers <= 1 {
-        return ByteEncoder::empty().compress_with_tree_into(input, tree, opts, out);
-    }
 
     let (parts, total_payload) = encode_blocks_parallel(
         input,
@@ -3515,17 +3454,47 @@ pub fn compress_bytes_with_tree_parallel_into(
         opts.pha_enabled,
         |_| (tree, trusted, false),
     )?;
+    write_parallel_container(
+        len,
+        block_size_u16,
+        num_offsets,
+        tree,
+        None,
+        &parts,
+        total_payload,
+        out,
+    )
+}
 
-    out.reserve(ContainerHeader::BYTES + 512 + 4 * num_offsets + total_payload);
+#[cfg(feature = "std")]
+#[expect(clippy::too_many_arguments)]
+fn write_parallel_container(
+    len: usize,
+    block_size_u16: u16,
+    num_offsets: usize,
+    root_tree: &PivcoTree,
+    plan: Option<&TreePlan>,
+    parts: &[EncodedBlockChunk],
+    total_payload: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let extra_cap = plan.map_or(512, |p| 512 * p.trees.len() + p.block_trees.len());
+    out.reserve(ContainerHeader::BYTES + extra_cap + 3 + 4 * num_offsets + total_payload);
     let header_start = out.len();
     out.resize(header_start + ContainerHeader::BYTES, 0);
     let tree_start = out.len();
-    tree.write_to(out);
+    root_tree.write_to(out);
     let write_res: Result<()> = (|| {
         let tree_len = u16::try_from(out.len() - tree_start)
             .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+        let features = if let Some(p) = plan {
+            p.write_section_to(out)?;
+            p.features()
+        } else {
+            FormatFeatures::NONE
+        };
         let header = ContainerHeader {
-            features: FormatFeatures::NONE,
+            features,
             block_size: block_size_u16,
             len: len as u64,
             tree_len,
@@ -3538,8 +3507,23 @@ pub fn compress_bytes_with_tree_parallel_into(
         out.truncate(header_start);
         return Err(err);
     }
-
-    append_parallel_offsets_and_payload(&parts, num_offsets, header_start, out);
+    let offsets_pad = (4 - ((out.len() - header_start) & 3)) & 3;
+    out.resize(out.len() + offsets_pad, 0);
+    let offsets_start = out.len();
+    out.resize(offsets_start + 4 * num_offsets, 0);
+    let mut cursor = 0u32;
+    let mut block_idx = 0usize;
+    for (entries, payload) in parts {
+        for &entry in entries {
+            let rel = entry & BLOCK_OFFSET_MASK;
+            let raw = entry & RAW_BLOCK_BIT;
+            let p = offsets_start + 4 * (block_idx + 1);
+            out[p..p + 4].copy_from_slice(&((cursor + rel) | raw).to_le_bytes());
+            block_idx += 1;
+        }
+        cursor += payload.len() as u32;
+        out.extend_from_slice(payload);
+    }
     Ok(())
 }
 
@@ -3616,34 +3600,6 @@ where
         "Pivco byte payload exceeds 2 GiB offset limit"
     );
     Ok((parts, total_payload))
-}
-
-#[cfg(feature = "std")]
-fn append_parallel_offsets_and_payload(
-    parts: &[(Vec<u32>, Vec<u8>)],
-    num_offsets: usize,
-    header_start: usize,
-    out: &mut Vec<u8>,
-) {
-    // Align `block_offsets` (and `payload`) to 4 bytes relative to `header_start`.
-    let offsets_pad = (4 - ((out.len() - header_start) & 3)) & 3;
-    out.resize(out.len() + offsets_pad, 0);
-    let offsets_start = out.len();
-    out.resize(offsets_start + 4 * num_offsets, 0);
-    let mut cursor = 0u32;
-    let mut block_idx = 0usize;
-    for (entries, payload) in parts {
-        for &entry in entries {
-            let rel = entry & BLOCK_OFFSET_MASK;
-            let raw = entry & RAW_BLOCK_BIT;
-            let abs = cursor + rel;
-            let p = offsets_start + 4 * (block_idx + 1);
-            out[p..p + 4].copy_from_slice(&(abs | raw).to_le_bytes());
-            block_idx += 1;
-        }
-        cursor += payload.len() as u32;
-        out.extend_from_slice(payload);
-    }
 }
 
 #[cfg(feature = "std")]
