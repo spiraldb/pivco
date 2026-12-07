@@ -1,0 +1,16 @@
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7968553Z failures:
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7968671Z
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7968958Z ---- tests::simd::test_simd_unseen_small_alphabets_preserve_exact_early_stop stdout ----
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7969978Z
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7970416Z thread 'tests::simd::test_simd_unseen_small_alphabets_preserve_exact_early_stop' (3465) panicked at src/tests/simd.rs:1392:21:
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7971090Z assertion `left == right` failed: known=0, len=64, cap=0
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7971433Z   left: 64
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7971775Z  right: 1
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7972119Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7972461Z
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7972466Z
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7972559Z failures:
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7972883Z     tests::simd::test_simd_unseen_small_alphabets_preserve_exact_early_stop
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7973443Z
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7973769Z test result: FAILED. 138 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.11s
+Build (ubuntu-24.04-arm)	UNKNOWN STEP	2026-12-07T16:32:04.7974185Z

@@ -1,0 +1,10 @@
+{
+  "measured_x86_label": "candidate-loss-final-v44",
+  "checkout_label": "candidate-loss-neon-fix-v49",
+  "only_library_file_difference": [
+    "src/simd/neon.rs"
+  ],
+  "matching_streams": 336,
+  "smoke_only_not_performance_evidence": true,
+  "native_ARM_runtime": "Not run locally; previous CI failure and minimal prefix fix recorded. Await new ARM CI."
+}

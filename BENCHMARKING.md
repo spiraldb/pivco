@@ -255,7 +255,24 @@ with `pivco` ones.
 
 ## Locally measured x86 integration (2026-12-07)
 
-This integration is rebased onto develop `20f63c1dc7fdc3f57972eeccbed5a88f039e9560`
+The current branch is rebased onto develop `c8a7e3ec09277fcf6c44c6405cc2a7258852455b`
+(#121). The [fresh-develop follow-up](benchmarks/x86-2026-12-07/loss-burndown/README.md)
+records the new AVX2 register DP, isolated component measurements, counters, six
+flamegraphs and the full local corpus results. Across 168 cases per operation,
+encode/decode speedups over that base are 1.4894x/1.2132x for v3 and
+1.6268x/1.1121x for native v4. Longer runs confirm 39 of 42 regression flags;
+those cases remain visible alongside the averages.
+
+Against pinned C, the local 112-case sweeps leave one encode / zero decode losses
+on v3 and two encode / fourteen decode losses on native v4. These are Granite
+Rapids observations; Milan/Sapphire Rapids CI is separate evidence. V44 is the
+measured x86 source. Checkout V49 changes only the target-gated NEON unseen-symbol
+scanner to preserve its exact early-stop prefix; all 336 corpus streams match V44
+in the follow-up smoke check. Native ARM runtime validation awaits CI.
+
+### Earlier V35 measurements
+
+The V35 measurement below used develop `20f63c1dc7fdc3f57972eeccbed5a88f039e9560`
 (including the integer cache/options and AVX2 merges). The measured source is
 `candidate-current-final-v35`, library SHA256
 `432de08d5a47885263f04d4b0f856670e1d2236646c21bf878258b79ad9dfc14`.

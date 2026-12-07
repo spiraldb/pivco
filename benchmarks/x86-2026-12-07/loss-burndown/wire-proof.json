@@ -1,0 +1,1573 @@
+{
+  "scope": "Actual Rust streams from paired-C and ordinary six-mode binaries agree in size/hash; all measured fixtures round-trip.",
+  "streams": [
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "hash": "2a4f29f285e08cd4",
+      "encoded_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-auto",
+      "hash": "2a4f29f285e08cd4",
+      "encoded_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-exact",
+      "hash": "2a4f29f285e08cd4",
+      "encoded_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "hash": "ae26ad1ca099f913",
+      "encoded_bytes": 4204
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha",
+      "hash": "0917be42a1c5be99",
+      "encoded_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-auto",
+      "hash": "0917be42a1c5be99",
+      "encoded_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-exact",
+      "hash": "0917be42a1c5be99",
+      "encoded_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "ph",
+      "hash": "8d1e9e78f99a942b",
+      "encoded_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha",
+      "hash": "8d1e9e78f99a942b",
+      "encoded_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-auto",
+      "hash": "8d1e9e78f99a942b",
+      "encoded_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-exact",
+      "hash": "8d1e9e78f99a942b",
+      "encoded_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "hash": "cd0d49e335164f23",
+      "encoded_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-auto",
+      "hash": "cd0d49e335164f23",
+      "encoded_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-exact",
+      "hash": "cd0d49e335164f23",
+      "encoded_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "ph",
+      "hash": "088e84035025c3bb",
+      "encoded_bytes": 64512
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha",
+      "hash": "a8d11df002e4a1b7",
+      "encoded_bytes": 57648
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha-auto",
+      "hash": "098efbd97e1ebe20",
+      "encoded_bytes": 57388
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha-exact",
+      "hash": "098efbd97e1ebe20",
+      "encoded_bytes": 57388
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "ph",
+      "hash": "218223a906bd9d97",
+      "encoded_bytes": 118580
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha",
+      "hash": "bcc1dd950434ef90",
+      "encoded_bytes": 117504
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-auto",
+      "hash": "73509c08701ec2ac",
+      "encoded_bytes": 117612
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "hash": "12525472be2f2c30",
+      "encoded_bytes": 117728
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "ph",
+      "hash": "0fb56c30b1186b31",
+      "encoded_bytes": 41916
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "hash": "42df1401238f0e43",
+      "encoded_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "hash": "42df1401238f0e43",
+      "encoded_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "hash": "42df1401238f0e43",
+      "encoded_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "ph",
+      "hash": "662df56d7c7d00ef",
+      "encoded_bytes": 1005268
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha",
+      "hash": "662df56d7c7d00ef",
+      "encoded_bytes": 1005268
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-auto",
+      "hash": "2401e5a33813ebd6",
+      "encoded_bytes": 1001892
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "hash": "b3901a311a35ccc3",
+      "encoded_bytes": 1001860
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "ph",
+      "hash": "61f0678c6afd0fe8",
+      "encoded_bytes": 5002544
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha",
+      "hash": "61f0678c6afd0fe8",
+      "encoded_bytes": 5002544
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-auto",
+      "hash": "e9a92e10e701eaad",
+      "encoded_bytes": 4999592
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "hash": "7898b62995faf8cd",
+      "encoded_bytes": 4977472
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "ph",
+      "hash": "b3b43e484f2aba13",
+      "encoded_bytes": 5902652
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha",
+      "hash": "b3b43e484f2aba13",
+      "encoded_bytes": 5902652
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-auto",
+      "hash": "79a4f34b09affc00",
+      "encoded_bytes": 5900068
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "hash": "d726b98ae9a50283",
+      "encoded_bytes": 5887988
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "ph",
+      "hash": "755524405fe654f4",
+      "encoded_bytes": 105504
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha",
+      "hash": "581c54dba56db96f",
+      "encoded_bytes": 68452
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha-auto",
+      "hash": "e540116386ad9eed",
+      "encoded_bytes": 68936
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha-exact",
+      "hash": "6579c49d2273f85b",
+      "encoded_bytes": 68372
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "ph",
+      "hash": "79a61e18b7a5bfa7",
+      "encoded_bytes": 279644
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha",
+      "hash": "79a61e18b7a5bfa7",
+      "encoded_bytes": 279644
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "hash": "d4b3504d9616352c",
+      "encoded_bytes": 279660
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "hash": "d4b3504d9616352c",
+      "encoded_bytes": 279660
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "ph",
+      "hash": "34d877bf8d107ee4",
+      "encoded_bytes": 694108
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha",
+      "hash": "b5dbcf11e758e54a",
+      "encoded_bytes": 694036
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-auto",
+      "hash": "62cc73f4db08e9f3",
+      "encoded_bytes": 691252
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "hash": "1042ee9a6dbb9dfc",
+      "encoded_bytes": 690112
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "ph",
+      "hash": "dc61bc6886da9fe4",
+      "encoded_bytes": 365868
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha",
+      "hash": "dc61bc6886da9fe4",
+      "encoded_bytes": 365868
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-auto",
+      "hash": "e4c815c153a43f1e",
+      "encoded_bytes": 361664
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "hash": "c646284c7f13472e",
+      "encoded_bytes": 363064
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "ph",
+      "hash": "ea470b54008becf6",
+      "encoded_bytes": 209156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha",
+      "hash": "796d6a7c58be9c82",
+      "encoded_bytes": 206064
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-auto",
+      "hash": "d1796f6f0ea25ac8",
+      "encoded_bytes": 203272
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-exact",
+      "hash": "d1796f6f0ea25ac8",
+      "encoded_bytes": 203272
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "ph",
+      "hash": "f0267839a7204473",
+      "encoded_bytes": 141196
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha",
+      "hash": "a7cd6eaf956795ca",
+      "encoded_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-auto",
+      "hash": "a7cd6eaf956795ca",
+      "encoded_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "hash": "a7cd6eaf956795ca",
+      "encoded_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "ph",
+      "hash": "fd06f2c0e816e758",
+      "encoded_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha",
+      "hash": "fd06f2c0e816e758",
+      "encoded_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-auto",
+      "hash": "fd06f2c0e816e758",
+      "encoded_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-exact",
+      "hash": "fd06f2c0e816e758",
+      "encoded_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "ph",
+      "hash": "6ac52a78bdf18631",
+      "encoded_bytes": 348592
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha",
+      "hash": "6ac52a78bdf18631",
+      "encoded_bytes": 348592
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-auto",
+      "hash": "9a3a8f53d5e699db",
+      "encoded_bytes": 347368
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "hash": "ea12d39e30ae825b",
+      "encoded_bytes": 347456
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "ph",
+      "hash": "07b267cb86a74d36",
+      "encoded_bytes": 348324
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha",
+      "hash": "07b267cb86a74d36",
+      "encoded_bytes": 348324
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "hash": "d957bd27ebd71066",
+      "encoded_bytes": 348708
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "hash": "41be3b3c5f1525f7",
+      "encoded_bytes": 348880
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "ph",
+      "hash": "721c1fab36e731f5",
+      "encoded_bytes": 231156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha",
+      "hash": "721c1fab36e731f5",
+      "encoded_bytes": 231156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha-auto",
+      "hash": "77a29feea64c0456",
+      "encoded_bytes": 232160
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha-exact",
+      "hash": "a0dada3eb03097d5",
+      "encoded_bytes": 231556
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "ph",
+      "hash": "5677b092138d589b",
+      "encoded_bytes": 4839076
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha",
+      "hash": "5677b092138d589b",
+      "encoded_bytes": 4839076
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha-auto",
+      "hash": "5eabf6cb5433d662",
+      "encoded_bytes": 4842888
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha-exact",
+      "hash": "0a63ffe32c831f90",
+      "encoded_bytes": 4834292
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "ph",
+      "hash": "186b8ba2bf462384",
+      "encoded_bytes": 6910864
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha",
+      "hash": "60f62dd6f4b68bf7",
+      "encoded_bytes": 6816884
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha-auto",
+      "hash": "a53954228aa20253",
+      "encoded_bytes": 6799344
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha-exact",
+      "hash": "5dc555cfbad34e0e",
+      "encoded_bytes": 6793252
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "ph",
+      "hash": "68a39b14037f2597",
+      "encoded_bytes": 3799364
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha",
+      "hash": "4687f87a08c7dab9",
+      "encoded_bytes": 3732244
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha-auto",
+      "hash": "538c3b640256b506",
+      "encoded_bytes": 3747840
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "hash": "00dd23339af47974",
+      "encoded_bytes": 3730908
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "ph",
+      "hash": "57a54ba218f15df3",
+      "encoded_bytes": 2581892
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha",
+      "hash": "57a54ba218f15df3",
+      "encoded_bytes": 2581892
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "hash": "2228c34ff839c14f",
+      "encoded_bytes": 2575664
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "hash": "2228c34ff839c14f",
+      "encoded_bytes": 2575664
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "ph",
+      "hash": "fc53be1e5c459848",
+      "encoded_bytes": 6072880
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha",
+      "hash": "025d233284dbdfa6",
+      "encoded_bytes": 6035588
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha-auto",
+      "hash": "0dc1cba3b5403975",
+      "encoded_bytes": 6034352
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha-exact",
+      "hash": "17774ca09ef43718",
+      "encoded_bytes": 6027868
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "ph",
+      "hash": "4965d6552bbc9baf",
+      "encoded_bytes": 6813404
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha",
+      "hash": "4965d6552bbc9baf",
+      "encoded_bytes": 6813404
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha-auto",
+      "hash": "2e5c9f0c4fb15862",
+      "encoded_bytes": 6792840
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "hash": "38ec5754871e6e66",
+      "encoded_bytes": 6788316
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "hash": "aee1b018083ff4c6",
+      "encoded_bytes": 6769808
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha",
+      "hash": "31e12401950ed8c7",
+      "encoded_bytes": 6766656
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "hash": "165dfd03496ab6e7",
+      "encoded_bytes": 6769184
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "hash": "4b6e19c8d8c0940c",
+      "encoded_bytes": 6752236
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "ph",
+      "hash": "69175543f0d5e60d",
+      "encoded_bytes": 3379088
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha",
+      "hash": "d89ee0adffd07c65",
+      "encoded_bytes": 3378756
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha-auto",
+      "hash": "7aea32caffadc196",
+      "encoded_bytes": 3376848
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha-exact",
+      "hash": "363361cf3ef66bf0",
+      "encoded_bytes": 3370544
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "hash": "2a4f29f285e08cd4",
+      "encoded_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-auto",
+      "hash": "2a4f29f285e08cd4",
+      "encoded_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-exact",
+      "hash": "2a4f29f285e08cd4",
+      "encoded_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "hash": "ae26ad1ca099f913",
+      "encoded_bytes": 4204
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha",
+      "hash": "0917be42a1c5be99",
+      "encoded_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-auto",
+      "hash": "0917be42a1c5be99",
+      "encoded_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-exact",
+      "hash": "0917be42a1c5be99",
+      "encoded_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "ph",
+      "hash": "8d1e9e78f99a942b",
+      "encoded_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha",
+      "hash": "8d1e9e78f99a942b",
+      "encoded_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-auto",
+      "hash": "8d1e9e78f99a942b",
+      "encoded_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-exact",
+      "hash": "8d1e9e78f99a942b",
+      "encoded_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "hash": "cd0d49e335164f23",
+      "encoded_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-auto",
+      "hash": "cd0d49e335164f23",
+      "encoded_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-exact",
+      "hash": "cd0d49e335164f23",
+      "encoded_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "ph",
+      "hash": "088e84035025c3bb",
+      "encoded_bytes": 64512
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha",
+      "hash": "a8d11df002e4a1b7",
+      "encoded_bytes": 57648
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha-auto",
+      "hash": "098efbd97e1ebe20",
+      "encoded_bytes": 57388
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha-exact",
+      "hash": "098efbd97e1ebe20",
+      "encoded_bytes": 57388
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "ph",
+      "hash": "218223a906bd9d97",
+      "encoded_bytes": 118580
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha",
+      "hash": "bcc1dd950434ef90",
+      "encoded_bytes": 117504
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-auto",
+      "hash": "73509c08701ec2ac",
+      "encoded_bytes": 117612
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "hash": "12525472be2f2c30",
+      "encoded_bytes": 117728
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "ph",
+      "hash": "0fb56c30b1186b31",
+      "encoded_bytes": 41916
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "hash": "42df1401238f0e43",
+      "encoded_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "hash": "42df1401238f0e43",
+      "encoded_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "hash": "42df1401238f0e43",
+      "encoded_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "ph",
+      "hash": "662df56d7c7d00ef",
+      "encoded_bytes": 1005268
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha",
+      "hash": "662df56d7c7d00ef",
+      "encoded_bytes": 1005268
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-auto",
+      "hash": "2401e5a33813ebd6",
+      "encoded_bytes": 1001892
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "hash": "b3901a311a35ccc3",
+      "encoded_bytes": 1001860
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "ph",
+      "hash": "61f0678c6afd0fe8",
+      "encoded_bytes": 5002544
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha",
+      "hash": "61f0678c6afd0fe8",
+      "encoded_bytes": 5002544
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-auto",
+      "hash": "e9a92e10e701eaad",
+      "encoded_bytes": 4999592
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "hash": "7898b62995faf8cd",
+      "encoded_bytes": 4977472
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "ph",
+      "hash": "b3b43e484f2aba13",
+      "encoded_bytes": 5902652
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha",
+      "hash": "b3b43e484f2aba13",
+      "encoded_bytes": 5902652
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-auto",
+      "hash": "79a4f34b09affc00",
+      "encoded_bytes": 5900068
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "hash": "d726b98ae9a50283",
+      "encoded_bytes": 5887988
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "ph",
+      "hash": "755524405fe654f4",
+      "encoded_bytes": 105504
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha",
+      "hash": "581c54dba56db96f",
+      "encoded_bytes": 68452
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha-auto",
+      "hash": "e540116386ad9eed",
+      "encoded_bytes": 68936
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha-exact",
+      "hash": "6579c49d2273f85b",
+      "encoded_bytes": 68372
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "ph",
+      "hash": "79a61e18b7a5bfa7",
+      "encoded_bytes": 279644
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha",
+      "hash": "79a61e18b7a5bfa7",
+      "encoded_bytes": 279644
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "hash": "d4b3504d9616352c",
+      "encoded_bytes": 279660
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "hash": "d4b3504d9616352c",
+      "encoded_bytes": 279660
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "ph",
+      "hash": "34d877bf8d107ee4",
+      "encoded_bytes": 694108
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha",
+      "hash": "b5dbcf11e758e54a",
+      "encoded_bytes": 694036
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-auto",
+      "hash": "62cc73f4db08e9f3",
+      "encoded_bytes": 691252
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "hash": "1042ee9a6dbb9dfc",
+      "encoded_bytes": 690112
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "ph",
+      "hash": "dc61bc6886da9fe4",
+      "encoded_bytes": 365868
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha",
+      "hash": "dc61bc6886da9fe4",
+      "encoded_bytes": 365868
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-auto",
+      "hash": "e4c815c153a43f1e",
+      "encoded_bytes": 361664
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "hash": "c646284c7f13472e",
+      "encoded_bytes": 363064
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "ph",
+      "hash": "ea470b54008becf6",
+      "encoded_bytes": 209156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha",
+      "hash": "796d6a7c58be9c82",
+      "encoded_bytes": 206064
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-auto",
+      "hash": "d1796f6f0ea25ac8",
+      "encoded_bytes": 203272
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-exact",
+      "hash": "d1796f6f0ea25ac8",
+      "encoded_bytes": 203272
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "ph",
+      "hash": "f0267839a7204473",
+      "encoded_bytes": 141196
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha",
+      "hash": "a7cd6eaf956795ca",
+      "encoded_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-auto",
+      "hash": "a7cd6eaf956795ca",
+      "encoded_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "hash": "a7cd6eaf956795ca",
+      "encoded_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "ph",
+      "hash": "fd06f2c0e816e758",
+      "encoded_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha",
+      "hash": "fd06f2c0e816e758",
+      "encoded_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-auto",
+      "hash": "fd06f2c0e816e758",
+      "encoded_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-exact",
+      "hash": "fd06f2c0e816e758",
+      "encoded_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "ph",
+      "hash": "6ac52a78bdf18631",
+      "encoded_bytes": 348592
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha",
+      "hash": "6ac52a78bdf18631",
+      "encoded_bytes": 348592
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha-auto",
+      "hash": "9a3a8f53d5e699db",
+      "encoded_bytes": 347368
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "hash": "ea12d39e30ae825b",
+      "encoded_bytes": 347456
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "ph",
+      "hash": "07b267cb86a74d36",
+      "encoded_bytes": 348324
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha",
+      "hash": "07b267cb86a74d36",
+      "encoded_bytes": 348324
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "hash": "d957bd27ebd71066",
+      "encoded_bytes": 348708
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "hash": "41be3b3c5f1525f7",
+      "encoded_bytes": 348880
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "ph",
+      "hash": "721c1fab36e731f5",
+      "encoded_bytes": 231156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha",
+      "hash": "721c1fab36e731f5",
+      "encoded_bytes": 231156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha-auto",
+      "hash": "77a29feea64c0456",
+      "encoded_bytes": 232160
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha-exact",
+      "hash": "a0dada3eb03097d5",
+      "encoded_bytes": 231556
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "ph",
+      "hash": "5677b092138d589b",
+      "encoded_bytes": 4839076
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha",
+      "hash": "5677b092138d589b",
+      "encoded_bytes": 4839076
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha-auto",
+      "hash": "5eabf6cb5433d662",
+      "encoded_bytes": 4842888
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha-exact",
+      "hash": "0a63ffe32c831f90",
+      "encoded_bytes": 4834292
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "ph",
+      "hash": "186b8ba2bf462384",
+      "encoded_bytes": 6910864
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha",
+      "hash": "60f62dd6f4b68bf7",
+      "encoded_bytes": 6816884
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha-auto",
+      "hash": "a53954228aa20253",
+      "encoded_bytes": 6799344
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha-exact",
+      "hash": "5dc555cfbad34e0e",
+      "encoded_bytes": 6793252
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "ph",
+      "hash": "68a39b14037f2597",
+      "encoded_bytes": 3799364
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha",
+      "hash": "4687f87a08c7dab9",
+      "encoded_bytes": 3732244
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-auto",
+      "hash": "538c3b640256b506",
+      "encoded_bytes": 3747840
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "hash": "00dd23339af47974",
+      "encoded_bytes": 3730908
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "ph",
+      "hash": "57a54ba218f15df3",
+      "encoded_bytes": 2581892
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha",
+      "hash": "57a54ba218f15df3",
+      "encoded_bytes": 2581892
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "hash": "2228c34ff839c14f",
+      "encoded_bytes": 2575664
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "hash": "2228c34ff839c14f",
+      "encoded_bytes": 2575664
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "ph",
+      "hash": "fc53be1e5c459848",
+      "encoded_bytes": 6072880
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha",
+      "hash": "025d233284dbdfa6",
+      "encoded_bytes": 6035588
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha-auto",
+      "hash": "0dc1cba3b5403975",
+      "encoded_bytes": 6034352
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha-exact",
+      "hash": "17774ca09ef43718",
+      "encoded_bytes": 6027868
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "ph",
+      "hash": "4965d6552bbc9baf",
+      "encoded_bytes": 6813404
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha",
+      "hash": "4965d6552bbc9baf",
+      "encoded_bytes": 6813404
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha-auto",
+      "hash": "2e5c9f0c4fb15862",
+      "encoded_bytes": 6792840
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "hash": "38ec5754871e6e66",
+      "encoded_bytes": 6788316
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "hash": "aee1b018083ff4c6",
+      "encoded_bytes": 6769808
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha",
+      "hash": "31e12401950ed8c7",
+      "encoded_bytes": 6766656
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "hash": "165dfd03496ab6e7",
+      "encoded_bytes": 6769184
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "hash": "4b6e19c8d8c0940c",
+      "encoded_bytes": 6752236
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "ph",
+      "hash": "69175543f0d5e60d",
+      "encoded_bytes": 3379088
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha",
+      "hash": "d89ee0adffd07c65",
+      "encoded_bytes": 3378756
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha-auto",
+      "hash": "7aea32caffadc196",
+      "encoded_bytes": 3376848
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha-exact",
+      "hash": "363361cf3ef66bf0",
+      "encoded_bytes": 3370544
+    }
+  ]
+}

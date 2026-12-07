@@ -1,0 +1,52 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5850578492
+#
+# Overhead  Symbol                                                                                             IPC   [IPC Coverage]
+# ........  .................................................................................................  ....................
+#
+    41.57%  [.] pivco::simd::x86::dp_sweep_row_avx2                                                            -      -
+    14.91%  [.] pivco::tree::accumulate_histogram                                                              -      -
+    11.46%  [.] pivco::simd::x86::map_bytes_lut_bounded_avx2::<false>                                          -      -
+     9.34%  [.] pivco::simd::x86::partition_ranks_avx2::<true, true>                                           -      -
+     7.00%  [.] pivco::simd::x86::dp_double_row_avx2                                                           -      -
+     4.49%  [.] pivco::joint::solve_slot_dp_with_precomp                                                       -      -
+     1.60%  [.] pivco::bytes::plan_trees_with_scratch                                                          -      -
+     1.23%  [.] pivco::simd::x86::vert512_pack_avx2                                                            -      -
+     1.22%  [.] <pivco::joint::DpPrecomp>::build                                                               -      -
+     1.15%  [.] pivco::tree::compute_huffman_lengths                                                           -      -
+     0.77%  [.] __memmove_avx_unaligned_erms                                                                   -      -
+     0.70%  [.] pivco::bytes::entropy_bits_with_len                                                            -      -
+     0.64%  [.] pivco::joint::joint_optimize_lengths_bounded                                                   -      -
+     0.51%  [.] pivco::simd::pack_flat_codes                                                                   -      -
+     0.45%  [.] pivco::codec::encode::encode_internal_node                                                     -      -
+     0.44%  [.] __memset_avx2_unaligned_erms                                                                   -      -
+     0.32%  [.] pivco::tree::build_flat_aware_from_code_lens::<128>                                            -      -
+     0.26%  [.] pivco::simd::x86::partition_ranks_avx2_inner::<false, true, false>                             -      -
+     0.26%  [.] core::slice::sort::unstable::quicksort::quicksort::<u64, <u64 as core::cmp::PartialOrd>::lt>   -      -
+     0.26%  [.] <pivco::tree::PivcoTree>::from_code_lens                                                       -      -
+     0.26%  [.] pivco::joint::joint_optimize_lengths_bounded::{closure#0}                                      -      -
+     0.13%  [.] pivco::simd::x86::pack_flat_codes_avx2                                                         -      -
+     0.13%  [.] core::slice::sort::shared::pivot::median3_rec::<u64, <u64 as core::cmp::PartialOrd>::lt>       -      -
+     0.13%  [.] pivco::tree::huffman_code_lens                                                                 -      -
+     0.06%  [.] pivco::simd::x86::partition_ranks_avx2::<false, false>                                         -      -
+     0.06%  [.] pivco::tree::collect_code_lens                                                                 -      -
+     0.06%  [.] malloc                                                                                         -      -
+     0.06%  [.] pivco::bytes::plan_trees_with_scratch::{closure#1}                                             -      -
+     0.06%  [.] pivco::joint::run_dp_cascade_buf::<pivco::joint::joint_optimize_lengths_bounded::{closure#1}>  -      -
+     0.06%  [.] pivco::simd::x86::count_pop01238_bytes_avx2                                                    -      -
+     0.06%  [.] pivco::simd::x86::encode_byte_rans_avx2                                                        -      -
+     0.06%  [.] <pivco::bytes::ByteEncoder>::compress_into                                                     -      -
+     0.06%  [.] _int_free                                                                                      -      -
+     0.06%  [.] pivco::joint::run_dp_cascade::<pivco::joint::joint_optimize_lengths_bounded::{closure#1}>      -      -
+     0.06%  [.] pivco::tree::serialized_node_len                                                               -      -
+     0.06%  [.] pivco::joint::finish_bucket_eval                                                               -      -
+
+
+#
+# (Tip: Save output of perf stat using: perf stat record <target workload>)
+#

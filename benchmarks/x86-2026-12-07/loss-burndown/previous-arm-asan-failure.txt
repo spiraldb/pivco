@@ -1,0 +1,16 @@
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8857982Z failures:
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8858095Z
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8858373Z ---- tests::simd::test_simd_unseen_small_alphabets_preserve_exact_early_stop stdout ----
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8858817Z
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8859238Z thread 'tests::simd::test_simd_unseen_small_alphabets_preserve_exact_early_stop' (2387) panicked at src/tests/simd.rs:1392:21:
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8859910Z assertion `left == right` failed: known=0, len=64, cap=0
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8860243Z   left: 64
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8860422Z  right: 1
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8860754Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8861094Z
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8861099Z
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8861178Z failures:
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8861513Z     tests::simd::test_simd_unseen_small_alphabets_preserve_exact_early_stop
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8861837Z
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8862140Z test result: FAILED. 138 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 32.32s
+ASan + Hegel (aarch64 NEON)	Run unit and Hegel property tests under ASan	2026-12-07T17:09:53.8862764Z
