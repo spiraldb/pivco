@@ -126,7 +126,7 @@ main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;bor
 .k-extra_trees,.k-extra_tree_len,.k-block_tree{background:light-dark(#d4f1ee,#163a37)}
 .k-block_offset{background:light-dark(#d7ebff,#18324a)}
 .k-hdr_len{background:light-dark(#c9f0ff,#123d4d)}
-.k-header_pad,.k-sparse_pad,.k-rans_pad{background:light-dark(#f1f1ee,#232624);color:var(--mute)}
+.k-header_pad,.k-sparse_pad,.k-rans_pad,.k-header_reserved,.k-offsets_pad{background:light-dark(#f1f1ee,#232624);color:var(--mute)}
 .k-marker{background:light-dark(#ffd8b5,#5a3417)}
 .k-n_right{background:light-dark(#ffe9a8,#4d3c10)}
 .k-raw_bitmap{background:light-dark(#fff4cf,#3f3613)}
@@ -203,14 +203,14 @@ const inspectBytes = b => call(b, p => (W.pv_inspect_bytes(p, b.length), JSON.pa
 function compress(b, o) { const r = call(b, p => W.pv_compress_bytes(p, b.length, o.mode, o.bs, o.seg, o.flat ? 1 : 0)); if (r) throw new Error(outText()); return out(); }
 
 /* ---- Field descriptions, from FORMAT.md and EXAMPLES.md ---- */
-const NAMES = {magic:"Magic", version:"Version", features:"Feature bits", block_size:"Block size", len:"Decoded length", tree_len:"Tree length",
+const NAMES = {magic:"Magic", version:"Version", header_reserved:"Reserved header", features:"Feature bits", block_size:"Block size", len:"Decoded length", tree_len:"Tree length",
   opcode:"Tree opcode", symbol:"Leaf symbol", flat_symbols:"Flat subtree symbols", extra_trees:"Extra tree count", extra_tree_len:"Extra tree length",
-  block_tree:"Block tree index", block_offset:"Block offset", hdr_len:"hdr_len", header_pad:"Header pad", marker:"Bitmap marker", n_right:"n_right",
+  block_tree:"Block tree index", offsets_pad:"Offsets pad", block_offset:"Block offset", hdr_len:"hdr_len", header_pad:"Header pad", marker:"Bitmap marker", n_right:"n_right",
   raw_bitmap:"Raw bitmap", sparse_pad:"Sparse pad", sparse_count:"Sparse count", sparse_positions:"Sparse positions", rans_pad:"rANS pad",
   rans_coded_len:"rANS coded_len", rans_states:"rANS lane states", rans_words:"rANS renorm words", flat_codes:"Flat codes", block_pad:"Block padding"};
-const SECTION = {magic:"byte-container", version:"byte-container", features:"feature-bits", block_size:"byte-container", len:"byte-container", tree_len:"byte-container",
+const SECTION = {magic:"byte-container", version:"byte-container", header_reserved:"byte-container", features:"feature-bits", block_size:"byte-container", len:"byte-container", tree_len:"byte-container",
   opcode:"tree", symbol:"tree", flat_symbols:"tree", extra_trees:"segment-trees", extra_tree_len:"segment-trees", block_tree:"segment-trees",
-  block_offset:"byte-container", hdr_len:"block-payload", header_pad:"block-payload", marker:"bitmaps", n_right:"block-payload", raw_bitmap:"bitmaps",
+  offsets_pad:"byte-container", block_offset:"byte-container", hdr_len:"block-payload", header_pad:"block-payload", marker:"bitmaps", n_right:"block-payload", raw_bitmap:"bitmaps",
   sparse_pad:"bitmaps", sparse_count:"bitmaps", sparse_positions:"bitmaps", rans_pad:"rans-bitmaps", rans_coded_len:"rans-bitmaps", rans_states:"rans-bitmaps",
   rans_words:"rans-bitmaps", flat_codes:"block-payload", block_pad:"block-payload"};
 const MARKERS = {
@@ -225,7 +225,8 @@ function why(r) {
   switch (r.kind) {
     case "magic": return "Identifies a self-contained byte container. A reader rejects anything else before it reads further.";
     case "version": return "Container version 1. A reader rejects any other version instead of guessing at a layout it does not know.";
-    case "features": return "Feature bits 0–7. A writer sets a bit only when the stream depends on it, so streams without segment trees stay readable by older readers. Bit 0 is SEGMENT_TREES. Unknown bits are rejected once, at load time, so the decoding loops never test them.";
+    case "header_reserved": return "Reserved header bytes, must be zero. Keep every integer field in the 24-byte header naturally aligned; a reader rejects non-zero values.";
+    case "features": return "Feature bits 0–31 (u32 little-endian). A writer sets a bit only when the stream depends on it, so streams without segment trees stay readable by older readers. Bit 0 is SEGMENT_TREES. Unknown bits are rejected once, at load time, so the decoding loops never test them.";
     case "block_size": return "Bytes per block, u16 little-endian. Blocks decode independently, and a block's working set stays in L1/L2: the default is 32,768 (16,384 on Apple Silicon).";
     case "len": return "Total decoded length, u64 little-endian. The block count is ceil(len / block_size); the last block holds the remainder. No per-block length is stored.";
     case "tree_len": return "Byte length of the first tree, so the reader knows where the next section starts.";
@@ -237,6 +238,7 @@ function why(r) {
     case "extra_trees": return "SEGMENT_TREES section: the number of extra trees, at least 1. The encoder cuts the input into segments (4 blocks by default) and gives a segment a tree of its own only when that saves more than the tree costs plus a 128-byte margin.";
     case "extra_tree_len": return "u16 byte length of the extra tree that follows.";
     case "block_tree": return "u16 index of the tree that codes this block: 0 is the first tree and 1..=k the extra trees. A reader rejects an index above k.";
+    case "offsets_pad": return "0–3 zero bytes padding the end of the tree / segment-tree section to a multiple of 4 bytes, so block_offsets and every block payload start 4-byte aligned. A reader rejects non-zero pad bytes.";
     case "block_offset": return "u32 offset of a block's payload from the start of the payloads. B + 1 entries end in a sentinel, so offsets[b]..offsets[b + 1] slices any block without touching the others. Payloads are padded to 4 bytes, so offsets are multiples of 4.";
     case "hdr_len": return "Byte length of node_headers. An internal-root block splits its pre-order walk in two: the small per-node metadata first, then the bitmaps in body, which starts at the 4-byte aligned offset b0 = (2 + hdr_len + 3) & !3. A reader learns every node's child counts and body lengths from node_headers alone, so it can skip a subtree without reading its bitmaps.";
     case "header_pad": return "0–3 zero bytes from 2 + hdr_len up to b0, so body, and every rANS state array in it, starts 4-byte aligned. A reader rejects non-zero pad bytes.";
@@ -266,12 +268,12 @@ const symShort = s => s >= 0x21 && s < 0x7f ? String.fromCharCode(s) : hx(s);
 
 /* ---- Parts of the container ---- */
 function partKey(r, blk) {
-  if (["magic", "version", "features", "block_size", "len", "tree_len"].includes(r.kind)) return ["hdr"];
+  if (["magic", "version", "header_reserved", "features", "block_size", "len", "tree_len"].includes(r.kind)) return ["hdr"];
   if (r.kind === "extra_tree_len") return ["tree", r.info.tree];
   if (r.block == null && ["opcode", "symbol", "flat_symbols"].includes(r.kind)) return ["tree", r.tree];
   if (r.kind === "extra_trees") return ["seg"];
   if (r.kind === "block_tree") return ["segmap"];
-  if (r.kind === "block_offset") return ["offsets"];
+  if (r.kind === "offsets_pad" || r.kind === "block_offset") return ["offsets"];
   if (r.block != null) {
     const sp = blk && blk.split;
     if (!sp) return ["blk", r.block, "flat"];
@@ -282,7 +284,7 @@ function partKey(r, blk) {
 function partLabel(k, s, e) {
   const L = S.layout, nb = `${(e - s).toLocaleString()} byte${e - s === 1 ? "" : "s"}`;
   switch (k[0]) {
-    case "hdr": return `<b>Container header</b> · magic, version, features, block_size, len, tree_len · ${nb}`;
+    case "hdr": return `<b>Container header</b> · magic, version, block_size, len, features, tree_len · ${nb}`;
     case "tree": return `<b>Tree ${k[1]}</b>${k[1] ? " · segment tree, with its u16 length" : " · the first tree, shared by every block that names no other"} · ${nb}`;
     case "seg": return `<b>Segment trees</b> · extra tree count · ${nb}`;
     case "segmap": return `<b>Segment trees</b> · tree index of each block · ${nb}`;
@@ -445,7 +447,7 @@ function detail(r, a) {
     case "version": case "block_size": case "tree_len": case "extra_trees": case "rans_coded_len": case "sparse_count": case "n_right": kv.push(["Value", Number(i.value).toLocaleString()]); break;
     case "hdr_len": { const b0 = (2 + i.value + 3) & ~3; kv.push(["Value", `${i.value} bytes of node_headers`], ["b0", `(2 + ${i.value} + 3) & !3 = ${b0}: body starts at 0x${hx(r.s + b0, 4)}`]); break; }
     case "len": kv.push(["Value", BigInt(i.value).toLocaleString()]); break;
-    case "features": kv.push(["Bits", `0b${Number(i.value).toString(2).padStart(8, "0")}`], ["Set", i.value & 1 ? "SEGMENT_TREES" : "none"]); break;
+    case "features": kv.push(["Bits", `0x${Number(i.value).toString(16).padStart(8, "0")} (0b${Number(i.value).toString(2).padStart(8, "0")})`], ["Set", i.value & 1 ? "SEGMENT_TREES" : "none"]); break;
     case "opcode": kv.push(["Node", i.ref.startsWith("n") ? `node ${i.ref}` : `leaf ${symLabel(+i.ref.slice(1))}`], ["Depth", i.depth]); break;
     case "symbol": kv.push(["Symbol", symLabel(i.sym)], ["Rank", i.rank]); break;
     case "flat_symbols": { const k = off; kv.push(["Hovered code", `${k} (0b${k.toString(2).padStart(Math.log2(r.e - r.s), "0")}) → ${symLabel(b[a])}`], ["First rank", i.base_rank]); break; }

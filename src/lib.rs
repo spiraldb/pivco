@@ -37,15 +37,15 @@
 //! bitmap encodings:
 //!
 //! ```text
-//!  Byte container, self-contained          Integer codec, embedded in a host such as Vortex
-//!  ┌───────────────────────────────┐       ┌──────────────────────────────────────────────┐
-//!  │ header (18 B)                 │       │ host metadata: tree bytes, features (u64),   │
-//!  │ tree                          │       │   block_shift, last_block_len                │
-//!  │ block offsets (u32 × (B + 1)) │       ├──────────────────────────────────────────────┤
-//!  │ block payloads                │       │ block_headers  (u32 words, B + 1 entries)    │
-//!  └───────────────────────────────┘       │ tree_payload   (block payloads, back to back)│
-//!                                          │ raw_bits       (u64 words, Pow2-Bin low bits)│
-//!                                          └──────────────────────────────────────────────┘
+//!  Byte container, self-contained                   Integer codec, embedded in a host such as Vortex
+//!  ┌──────────────────────────────────┐             ┌──────────────────────────────────────────────┐
+//!  │ header (24 B, 8B aligned)        │             │ host metadata: tree bytes, features (u64),   │
+//!  │ tree (+ optional segment trees)  │             │   block_shift, last_block_len                │
+//!  │ pad 0..3 (to 4B alignment)       │             ├──────────────────────────────────────────────┤
+//!  │ block offsets (u32 × (B + 1))    │             │ block_headers  (u32 words, B + 1 entries)    │
+//!  │ block payloads (4B aligned)      │             │ tree_payload   (block payloads, back to back)│
+//!  └──────────────────────────────────┘             │ raw_bits       (u64 words, Pow2-Bin low bits)│
+//!                                                   └──────────────────────────────────────────────┘
 //! ```
 //!
 //! - **Tree.** A tree serializes in pre-order, and every node starts with a [`TreeOpcode`]: a leaf

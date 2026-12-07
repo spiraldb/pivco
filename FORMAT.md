@@ -40,12 +40,12 @@ encodings:
 ```text
  Byte container, self-contained                   Integer codec, embedded in a host such as Vortex
  ┌──────────────────────────────────┐             ┌──────────────────────────────────────────────┐
- │ header (18 B)                    │             │ host metadata: tree bytes, features (u64),   │
- │ tree                             │             │   block_shift, last_block_len                │
- │ block offsets (u32 × (B + 1))    │             ├──────────────────────────────────────────────┤
- │ block payloads                   │             │ block_headers  (u32 words, B + 1 entries)    │
- └──────────────────────────────────┘             │ tree_payload   (block payloads, back to back)│
-                                                  │ raw_bits       (u64 words, Pow2-Bin low bits)│
+ │ header (24 B, 8B aligned)        │             │ host metadata: tree bytes, features (u64),   │
+ │ tree (+ optional segment trees)  │             │   block_shift, last_block_len                │
+ │ pad 0..3 (to 4B alignment)       │             ├──────────────────────────────────────────────┤
+ │ block offsets (u32 × (B + 1))    │             │ block_headers  (u32 words, B + 1 entries)    │
+ │ block payloads (4B aligned)      │             │ tree_payload   (block payloads, back to back)│
+ └──────────────────────────────────┘             │ raw_bits       (u64 words, Pow2-Bin low bits)│
                                                   └──────────────────────────────────────────────┘
 ```
 
@@ -93,7 +93,7 @@ depends on it.
 
 | Container | Where the bits live |
 | --- | --- |
-| Byte container | Header byte 5, which holds bits `0`–`7`; writers reject any feature above bit `7`, and readers validate with `FormatFeatures::from_bits_for_bytes`. |
+| Byte container | Header bytes `16`–`19` (`u32`), which holds bits `0`–`31`; writers reject any feature above bit `31`, and readers validate with `FormatFeatures::from_bits_for_bytes`. |
 | Integer codec | A `u64` field next to the tree bytes, owned by the host. Hosts must store the features the encoder reports and check them with `FormatFeatures::from_bits_for_int` before reading any buffer (rejecting byte-container-only bits such as `SEGMENT_TREES` bit `0`). |
 
 See [Feature bits](EXAMPLES.md#feature-bits) in the examples.
@@ -285,27 +285,35 @@ See [Bitmaps](EXAMPLES.md#bitmaps) in the examples for constant, sparse and rANS
 
 ## Byte container
 
-The self-contained byte container starts with a fixed 18-byte header:
+The self-contained byte container starts with a fixed 24-byte header (`8`-byte aligned; every
+integer field naturally aligned):
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
 | `4` | `1` | Version (`1`) |
-| `5` | `1` | Feature bits `0`–`7` |
+| `5` | `1` | Reserved (`0`; readers reject non-zero) |
 | `6` | `2` | `block_size: u16`, in `1..=32,768` |
 | `8` | `8` | `len: u64`, total decoded byte length |
-| `16` | `2` | `tree_len: u16`, byte length of the serialized tree |
-| `18` | `tree_len` | Serialized [tree](#tree) |
+| `16` | `4` | `features: u32`, feature bits `0`–`31` |
+| `20` | `2` | `tree_len: u16`, byte length of the serialized tree |
+| `22` | `2` | Reserved (`0`; readers reject non-zero) |
+| `24` | `tree_len` | Serialized [tree](#tree) |
 
 With `SEGMENT_TREES` set, the [segment-tree section](#segment-trees) follows the tree.
 
 What follows the tree depends on `len`:
 
 - **When `len == 0`**: `SEGMENT_TREES` must not be set (readers reject `len == 0` with
-  `SEGMENT_TREES`), and nothing follows the tree; the container always ends at byte `18 + tree_len`
-  (writers emit tree `00 00`, producing a 20-byte container).
+  `SEGMENT_TREES`), and nothing follows the tree; the container always ends at byte `24 + tree_len`
+  (writers emit tree `00 00`, producing a 26-byte container).
 - **When `len > 0`**: let `B = ceil(len / block_size)` be the block count, and let
   `n_b = min(block_size, len - b * block_size)` be block `b`'s decoded byte length (`0 <= b < B`).
+  - **Offsets alignment pad** (`0`–`3` zero bytes): pads the end of the tree / segment-tree section
+    to a multiple of `4` bytes from offset `0` of the container (readers reject non-zero pad bytes).
+    Because `block_offsets` is `4 * (B + 1)` bytes and every block payload is a multiple of `4`
+    bytes, `block_offsets`, `payload`, every block start, and every 4-byte-aligned rANS state table
+    inside `body` are aligned to a multiple of `4` bytes relative to the start of the container.
   - **Block offsets** (`4 * (B + 1)` bytes): `B + 1` `u32` entries `e_0, e_1, ..., e_B`. Entry `e_0`
     must be `0`. For `i >= 1`, bits `0`–`30` (`off_i = e_i & 0x7FFF_FFFF`) hold a non-decreasing
     byte offset into `payload` (`< 2 GiB`, a multiple of `4`, with `off_B == payload.len()`), and
