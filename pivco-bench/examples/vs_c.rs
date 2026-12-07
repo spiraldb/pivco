@@ -70,14 +70,44 @@ fn main() {
             "pha-sampled",
             ByteOptions::pha().with_sampled_histograms(true),
         ),
+        (
+            "swift",
+            ByteOptions::ph()
+                .with_joint_effort(JointEffort::Swift)
+                .with_sampled_histograms(true),
+        ),
+        (
+            "turbo",
+            ByteOptions::ph()
+                .with_joint_effort(JointEffort::Turbo)
+                .with_sampled_histograms(true),
+        ),
+        (
+            "hyper",
+            ByteOptions::ph()
+                .with_joint_effort(JointEffort::Hyper)
+                .with_sampled_histograms(true),
+        ),
+        (
+            "flat",
+            ByteOptions::ph()
+                .with_joint_effort(JointEffort::Flat)
+                .with_sampled_histograms(true),
+        ),
     ];
     for input in inputs {
         let data = &input.data[..];
         for (mode, opts) in modes {
+            let c_effort = match opts.joint_effort {
+                JointEffort::Swift
+                | JointEffort::Turbo
+                | JointEffort::Hyper
+                | JointEffort::Flat => JointEffort::Plain,
+                other => other,
+            };
             let ours_encoded = pivco::compress_bytes(data, opts).unwrap();
             let mut c_encoded = vec![0u8; c::compress_bound(data.len())];
-            let c_size =
-                c::compress_with_effort(data, opts.pha_enabled, opts.joint_effort, &mut c_encoded);
+            let c_size = c::compress_with_effort(data, opts.pha_enabled, c_effort, &mut c_encoded);
             c_encoded.truncate(c_size);
 
             let mut ours_out = Vec::new();
@@ -94,7 +124,7 @@ fn main() {
                     black_box(c::compress_with_effort(
                         black_box(data),
                         opts.pha_enabled,
-                        opts.joint_effort,
+                        c_effort,
                         &mut c_out,
                     ));
                 },
