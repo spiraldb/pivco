@@ -177,14 +177,14 @@
   },
   "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
   "gcc": "gcc14-gcc (GCC) 14.2.1 20250110 (Red Hat 14.2.1-7)\nCopyright (C) 2024 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n",
-  "head": "6d6e7eb",
-  "develop": "0a2474c72f9731e85b40223f3f4deac14f821efe",
+  "head": "557dbf61128f266eaae1eac4142bacb1ae692639",
+  "develop": "20f63c1dc7fdc3f57972eeccbed5a88f039e9560",
   "C": "16b48fcfcbd5cd71d945eb48e2702eec398bb36b",
   "ordinary_runner_SHA256": "9601ea587264cc5a98e94b3e038433d937d197ffdb7f43f9c94c02d66285c027",
   "C_runner_SHA256": "fec0da838e2541912d07949b009bf388a9d59cd5cfdf30182c63e62bba6e8353",
-  "final_library_source_sha256": "6448ef301d2e8080f475d6b9662d8d6f47f64c53772fb90cc8c4d1fea9295d54",
-  "pinned_base": "0a2474c72f9731e85b40223f3f4deac14f821efe",
+  "final_library_source_sha256": "432de08d5a47885263f04d4b0f856670e1d2236646c21bf878258b79ad9dfc14",
+  "pinned_base": "20f63c1dc7fdc3f57972eeccbed5a88f039e9560",
   "method": "Whole files, CPU4, no concurrent heavy work, fixed argv0. v3 compiled x86-64-v3 and runtime AVX-512 disabled; v4 uses runtime host extensions. Rust1.100/LLVM23.1.5. C pin16b48fc, GCC14.2.1 Release/O3 PIVCO_PROF=OFF.",
-  "head_at_library_freeze": "6d6e7eb",
-  "ordinary_library_SHA256": "9ef266f1be7319cd91c5ecc938c7ac5b8040ff4897f954ca31c5312c14a4023e"
+  "head_at_library_freeze": "557dbf61128f266eaae1eac4142bacb1ae692639",
+  "ordinary_library_SHA256": "b77f64d932db5f4a8a7bab66620bfabcc484d2bb6a44b9230a4f0c024b7718c1"
 }

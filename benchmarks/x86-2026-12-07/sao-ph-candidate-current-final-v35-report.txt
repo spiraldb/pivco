@@ -1,0 +1,37 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5769785052
+#
+# Overhead  Symbol                                                                                                                                                             IPC   [IPC Coverage]
+# ........  .................................................................................................................................................................  ....................
+#
+    63.42%  [.] pivco::simd::x86::merge_vec_vec_avx2                                                                                                                           -      -            
+    26.31%  [.] pivco::simd::x86::vert512_merge_avx2                                                                                                                           -      -            
+     2.31%  [.] pivco::codec::plan::plan_block                                                                                                                                 -      -            
+     1.49%  [.] pivco::tree::build_flat_aware_from_code_lens::<128>                                                                                                            -      -            
+     1.22%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                                                                                                                -      -            
+     0.84%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail                                                                                          -      -            
+     0.83%  [.] pivco::simd::unpack_flat_codes                                                                                                                                 -      -            
+     0.82%  [.] pivco::simd::x86::vert_merge_avx2                                                                                                                              -      -            
+     0.77%  [.] pivco::simd::x86::merge_cst_side_avx2::<false>                                                                                                                 -      -            
+     0.64%  [.] pivco::simd::x86::unpack_flat_d7_avx2                                                                                                                          -      -            
+     0.32%  [.] pivco::simd::x86::merge_cst_cstcst_pdep_avx2::<false>                                                                                                          -      -            
+     0.19%  [.] pivco::simd::x86::unpack_flat_d6_avx2                                                                                                                          -      -            
+     0.19%  [.] pivco::simd::unpack_flat_tail_scalar                                                                                                                           -      -            
+     0.13%  [.] pivco::tree::compile_arena_subtree::<128, false>                                                                                                               -      -            
+     0.13%  [.] pivco::simd::merge_vec_vec_raw                                                                                                                                 -      -            
+     0.06%  [.] pivco::simd::x86::unpack_flat_d5_avx2                                                                                                                          -      -            
+     0.06%  [.] pivco::simd::x86::unpack_flat_d4_avx2                                                                                                                          -      -            
+     0.06%  [.] pivco::simd::merge_cst_side_raw::<false>                                                                                                                       -      -            
+     0.06%  [.] <core::iter::adapters::take::Take<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<usize>>> as core::iter::traits::iterator::Iterator>::nth  -      -            
+     0.06%  [.] pivco::bytes::decompress_bytes_into                                                                                                                            -      -            
+     0.06%  [.] pivco::codec::split_internal_block                                                                                                                             -      -            
+
+
+#
+# (Tip: To see list of saved events and attributes: perf evlist -v)
+#

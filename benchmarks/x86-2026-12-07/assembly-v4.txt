@@ -1,940 +1,940 @@
 
-target/x86-prs/build/v4/candidate-current-final-v34/release/examples/x86_roi:     file format elf64-x86-64
+target/x86-prs/build/v4/candidate-current-final-v35/release/examples/x86_roi:     file format elf64-x86-64
 
 
 Disassembly of section .text:
 
-00000000000742c0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512>:
-   742c0:	55                   	push   rbp
-   742c1:	48 89 e5             	mov    rbp,rsp
-   742c4:	41 57                	push   r15
-   742c6:	41 56                	push   r14
-   742c8:	41 55                	push   r13
-   742ca:	41 54                	push   r12
-   742cc:	53                   	push   rbx
-   742cd:	48 83 e4 c0          	and    rsp,0xffffffffffffffc0
-   742d1:	48 81 ec c0 00 00 00 	sub    rsp,0xc0
-   742d8:	48 89 fb             	mov    rbx,rdi
-   742db:	4c 8b 6d 38          	mov    r13,QWORD PTR [rbp+0x38]
-   742df:	4c 8b 65 28          	mov    r12,QWORD PTR [rbp+0x28]
-   742e3:	48 8b 7d 10          	mov    rdi,QWORD PTR [rbp+0x10]
-   742e7:	62 62 7d 48 58 d0    	vpbroadcastd zmm26,xmm0
-   742ed:	49 83 f8 10          	cmp    r8,0x10
-   742f1:	0f 83 39 01 00 00    	jae    74430 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x170>
-   742f7:	49 8d 40 01          	lea    rax,[r8+0x1]
-   742fb:	be ff ff ff ff       	mov    esi,0xffffffff
-   74300:	c4 e2 79 f7 c6       	shlx   eax,esi,eax
-   74305:	f7 d0                	not    eax
-   74307:	c5 fb 92 c8          	kmovd  k1,eax
-   7430b:	62 f1 7c c9 10 03    	vmovups zmm0{k1}{z},ZMMWORD PTR [rbx]
-   74311:	48 85 ff             	test   rdi,rdi
-   74314:	0f 84 59 04 00 00    	je     74773 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4b3>
-   7431a:	4d 8d 14 f9          	lea    r10,[r9+rdi*8]
-   7431e:	c5 f1 ef c9          	vpxor  xmm1,xmm1,xmm1
-   74322:	41 bb 01 00 00 00    	mov    r11d,0x1
-   74328:	62 f1 fd 48 6f 15 0e 	vmovdqa64 zmm2,ZMMWORD PTR [rip+0xfffffffffffa7d0e]        # 1c040 <anon.d7bc17fa411a2b1f3c2b1cd165107d27.26.llvm.10526317511888510468+0x3d2>
-   7432f:	7d fa ff 
-   74332:	62 f2 7d 48 18 1d 34 	vbroadcastss zmm3,DWORD PTR [rip+0xfffffffffff9e334]        # 12670 <anon.366ce8f16ae4663b98fef16bcf639b71.29.llvm.13929832344669235898+0x5a2>
-   74339:	e3 f9 ff 
-   7433c:	48 8b 4d 18          	mov    rcx,QWORD PTR [rbp+0x18]
-   74340:	eb 1b                	jmp    7435d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9d>
-   74342:	66 66 66 66 66 2e 0f 	data16 data16 data16 data16 cs nop WORD PTR [rax+rax*1+0x0]
-   74349:	1f 84 00 00 00 00 00 
-   74350:	49 83 c1 08          	add    r9,0x8
-   74354:	4d 39 d1             	cmp    r9,r10
-   74357:	0f 84 1a 04 00 00    	je     74777 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4b7>
-   7435d:	49 8b 01             	mov    rax,QWORD PTR [r9]
-   74360:	48 39 c8             	cmp    rax,rcx
-   74363:	77 eb                	ja     74350 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x90>
-   74365:	4c 8d 78 ff          	lea    r15,[rax-0x1]
-   74369:	c4 42 81 f7 f3       	shlx   r14,r11,r15
-   7436e:	4d 39 c6             	cmp    r14,r8
-   74371:	77 dd                	ja     74350 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x90>
-   74373:	48 83 f8 08          	cmp    rax,0x8
-   74377:	0f 87 e6 0f 00 00    	ja     75363 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x10a3>
-   7437d:	48 89 df             	mov    rdi,rbx
-   74380:	4c 89 e1             	mov    rcx,r12
-   74383:	49 83 c1 08          	add    r9,0x8
-   74387:	49 8d 58 01          	lea    rbx,[r8+0x1]
-   7438b:	41 89 dc             	mov    r12d,ebx
-   7438e:	45 29 f4             	sub    r12d,r14d
-   74391:	c4 62 19 f7 e6       	shlx   r12d,esi,r12d
-   74396:	41 f7 d4             	not    r12d
-   74399:	c4 c2 09 f7 dc       	shlx   ebx,r12d,r14d
-   7439e:	c4 c1 7b 92 d4       	kmovd  k2,r12d
-   743a3:	49 89 c4             	mov    r12,rax
-   743a6:	4d 0f af e5          	imul   r12,r13
-   743aa:	62 b1 7c ca 10 24 a1 	vmovups zmm4{k2}{z},ZMMWORD PTR [rcx+r12*4]
-   743b1:	49 89 cc             	mov    r12,rcx
-   743b4:	62 d2 7d 48 7c ee    	vpbroadcastd zmm5,r14d
-   743ba:	62 f1 6d 48 fa ed    	vpsubd zmm5,zmm2,zmm5
-   743c0:	c5 fb 92 c3          	kmovd  k0,ebx
-   743c4:	48 8b 4d 20          	mov    rcx,QWORD PTR [rbp+0x20]
-   743c8:	62 f1 5c 58 59 24 81 	vmulps zmm4,zmm4,DWORD BCST [rcx+rax*4]
-   743cf:	62 f1 7c 48 58 e4    	vaddps zmm4,zmm0,zmm4
-   743d5:	62 f1 2c 40 58 e4    	vaddps zmm4,zmm26,zmm4
-   743db:	62 f2 55 48 36 f0    	vpermd zmm6,zmm5,zmm0
-   743e1:	62 f2 55 48 36 e4    	vpermd zmm4,zmm5,zmm4
-   743e7:	62 f1 5c 48 c2 d0 11 	vcmplt_oqps k2,zmm4,zmm0
-   743ee:	62 f1 4c 48 c2 db 1e 	vcmpgt_oqps k3,zmm6,zmm3
-   743f5:	62 f2 55 48 36 e9    	vpermd zmm5,zmm5,zmm1
-   743fb:	b8 01 00 00 00       	mov    eax,0x1
-   74400:	c4 e2 01 f7 c0       	shlx   eax,eax,r15d
-   74405:	62 f2 7d 48 7c f0    	vpbroadcastd zmm6,eax
-   7440b:	c5 fc 41 c3          	kandw  k0,k0,k3
-   7440f:	c5 fc 41 d2          	kandw  k2,k0,k2
-   74413:	62 f1 55 4a eb ce    	vpord  zmm1{k2},zmm5,zmm6
-   74419:	62 f1 7c 4a 28 c4    	vmovaps zmm0{k2},zmm4
-   7441f:	4d 39 d1             	cmp    r9,r10
-   74422:	48 89 fb             	mov    rbx,rdi
-   74425:	0f 85 11 ff ff ff    	jne    7433c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x7c>
-   7442b:	e9 47 03 00 00       	jmp    74777 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4b7>
-   74430:	49 81 f8 80 00 00 00 	cmp    r8,0x80
-   74437:	0f 92 c0             	setb   al
-   7443a:	4d 39 c5             	cmp    r13,r8
-   7443d:	40 0f 97 c6          	seta   sil
-   74441:	40 84 f0             	test   al,sil
-   74444:	0f 84 d1 01 00 00    	je     7461b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x35b>
-   7444a:	49 83 f8 20          	cmp    r8,0x20
-   7444e:	0f 83 41 03 00 00    	jae    74795 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4d5>
-   74454:	62 f1 7c 48 10 03    	vmovups zmm0,ZMMWORD PTR [rbx]
-   7445a:	41 8d 40 f1          	lea    eax,[r8-0xf]
-   7445e:	b9 ff ff ff ff       	mov    ecx,0xffffffff
-   74463:	c4 e2 79 f7 f1       	shlx   esi,ecx,eax
-   74468:	89 f0                	mov    eax,esi
-   7446a:	f7 d0                	not    eax
-   7446c:	c5 fb 92 c8          	kmovd  k1,eax
-   74470:	62 f1 7c c9 10 4b 01 	vmovups zmm1{k1}{z},ZMMWORD PTR [rbx+0x40]
-   74477:	48 85 ff             	test   rdi,rdi
-   7447a:	48 8b 4d 18          	mov    rcx,QWORD PTR [rbp+0x18]
-   7447e:	0f 84 e0 0c 00 00    	je     75164 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xea4>
-   74484:	4d 8d 14 f9          	lea    r10,[r9+rdi*8]
-   74488:	c5 e8 57 d2          	vxorps xmm2,xmm2,xmm2
-   7448c:	62 f1 7c 48 28 25 6a 	vmovaps zmm4,ZMMWORD PTR [rip+0xfffffffffffa7b6a]        # 1c000 <anon.d7bc17fa411a2b1f3c2b1cd165107d27.26.llvm.10526317511888510468+0x392>
-   74493:	7b fa ff 
-   74496:	41 bb 01 00 00 00    	mov    r11d,0x1
-   7449c:	62 f2 7d 48 18 2d ca 	vbroadcastss zmm5,DWORD PTR [rip+0xfffffffffff9e1ca]        # 12670 <anon.366ce8f16ae4663b98fef16bcf639b71.29.llvm.13929832344669235898+0x5a2>
-   744a3:	e1 f9 ff 
-   744a6:	f7 d6                	not    esi
-   744a8:	c5 e0 57 db          	vxorps xmm3,xmm3,xmm3
-   744ac:	48 89 df             	mov    rdi,rbx
-   744af:	4d 89 e6             	mov    r14,r12
-   744b2:	eb 19                	jmp    744cd <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x20d>
-   744b4:	66 66 66 2e 0f 1f 84 	data16 data16 cs nop WORD PTR [rax+rax*1+0x0]
-   744bb:	00 00 00 00 00 
-   744c0:	49 83 c1 08          	add    r9,0x8
-   744c4:	4d 39 d1             	cmp    r9,r10
-   744c7:	0f 84 14 06 00 00    	je     74ae1 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x821>
-   744cd:	49 8b 01             	mov    rax,QWORD PTR [r9]
-   744d0:	48 39 c8             	cmp    rax,rcx
-   744d3:	77 eb                	ja     744c0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x200>
-   744d5:	48 8d 58 ff          	lea    rbx,[rax-0x1]
-   744d9:	41 89 dc             	mov    r12d,ebx
-   744dc:	41 83 e4 3f          	and    r12d,0x3f
-   744e0:	c4 42 99 f7 fb       	shlx   r15,r11,r12
-   744e5:	4d 39 c7             	cmp    r15,r8
-   744e8:	77 d6                	ja     744c0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x200>
-   744ea:	48 83 f8 08          	cmp    rax,0x8
-   744ee:	0f 87 87 0e 00 00    	ja     7537b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x10bb>
-   744f4:	41 83 fc 05          	cmp    r12d,0x5
-   744f8:	0f 83 05 01 00 00    	jae    74603 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x343>
-   744fe:	62 d2 7d 48 7c f7    	vpbroadcastd zmm6,r15d
-   74504:	62 f1 5d 48 fa f6    	vpsubd zmm6,zmm4,zmm6
-   7450a:	62 71 7c 48 28 cb    	vmovaps zmm9,zmm3
-   74510:	62 71 7c 48 28 d0    	vmovaps zmm10,zmm0
-   74516:	41 83 fc 04          	cmp    r12d,0x4
-   7451a:	74 18                	je     74534 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x274>
-   7451c:	62 71 7c 48 28 d0    	vmovaps zmm10,zmm0
-   74522:	62 72 4d 48 7f d1    	vpermt2ps zmm10,zmm6,zmm1
-   74528:	62 71 7c 48 28 cb    	vmovaps zmm9,zmm3
-   7452e:	62 72 4d 48 7e ca    	vpermt2d zmm9,zmm6,zmm2
-   74534:	48 8b 4d 20          	mov    rcx,QWORD PTR [rbp+0x20]
-   74538:	62 72 7d 48 18 04 81 	vbroadcastss zmm8,DWORD PTR [rcx+rax*4]
-   7453f:	b9 01 00 00 00       	mov    ecx,0x1
-   74544:	c4 e2 61 f7 d9       	shlx   ebx,ecx,ebx
-   74549:	62 f2 7d 48 7c fb    	vpbroadcastd zmm7,ebx
-   7454f:	49 0f af c5          	imul   rax,r13
-   74553:	4c 29 f8             	sub    rax,r15
-   74556:	62 51 7c c9 10 5c 86 	vmovups zmm11{k1}{z},ZMMWORD PTR [r14+rax*4+0x40]
-   7455d:	01 
-   7455e:	62 51 3c 48 59 db    	vmulps zmm11,zmm8,zmm11
-   74564:	62 51 2c 48 58 db    	vaddps zmm11,zmm10,zmm11
-   7456a:	62 51 2c 40 58 db    	vaddps zmm11,zmm26,zmm11
-   74570:	62 f1 24 48 c2 c1 11 	vcmplt_oqps k0,zmm11,zmm1
-   74577:	62 f1 2c 48 c2 d5 1e 	vcmpgt_oqps k2,zmm10,zmm5
-   7457e:	c5 fb 92 de          	kmovd  k3,esi
-   74582:	c5 ec 41 d3          	kandw  k2,k2,k3
-   74586:	c5 fc 41 d2          	kandw  k2,k0,k2
-   7458a:	62 f1 34 4a 56 d7    	vorps  zmm2{k2},zmm9,zmm7
-   74590:	62 d1 7c 4a 28 cb    	vmovaps zmm1{k2},zmm11
-   74596:	41 83 fc 04          	cmp    r12d,0x4
-   7459a:	74 5b                	je     745f7 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x337>
-   7459c:	b9 ff ff ff ff       	mov    ecx,0xffffffff
-   745a1:	c4 e2 01 f7 d9       	shlx   ebx,ecx,r15d
-   745a6:	62 71 7c 48 28 c8    	vmovaps zmm9,zmm0
-   745ac:	62 72 4d 48 7f c8    	vpermt2ps zmm9,zmm6,zmm0
-   745b2:	62 f2 65 48 76 f3    	vpermi2d zmm6,zmm3,zmm3
-   745b8:	c5 fb 92 d3          	kmovd  k2,ebx
-   745bc:	62 51 7c ca 10 14 86 	vmovups zmm10{k2}{z},ZMMWORD PTR [r14+rax*4]
-   745c3:	62 51 3c 48 59 c2    	vmulps zmm8,zmm8,zmm10
-   745c9:	62 51 34 48 58 c0    	vaddps zmm8,zmm9,zmm8
-   745cf:	62 51 2c 40 58 c0    	vaddps zmm8,zmm26,zmm8
-   745d5:	62 f1 3c 48 c2 c0 11 	vcmplt_oqps k0,zmm8,zmm0
-   745dc:	62 f1 34 48 c2 dd 1e 	vcmpgt_oqps k3,zmm9,zmm5
-   745e3:	c5 ec 41 d3          	kandw  k2,k2,k3
-   745e7:	c5 ec 41 d0          	kandw  k2,k2,k0
-   745eb:	62 f1 4d 4a eb df    	vpord  zmm3{k2},zmm6,zmm7
-   745f1:	62 d1 7c 4a 28 c0    	vmovaps zmm0{k2},zmm8
-   745f7:	4d 89 f4             	mov    r12,r14
-   745fa:	48 89 fb             	mov    rbx,rdi
-   745fd:	48 8b 4d 18          	mov    rcx,QWORD PTR [rbp+0x18]
-   74601:	eb 06                	jmp    74609 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x349>
-   74603:	4d 89 f4             	mov    r12,r14
-   74606:	48 89 fb             	mov    rbx,rdi
-   74609:	49 83 c1 08          	add    r9,0x8
-   7460d:	4d 39 d1             	cmp    r9,r10
-   74610:	0f 85 96 fe ff ff    	jne    744ac <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x1ec>
-   74616:	e9 51 0b 00 00       	jmp    7516c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xeac>
-   7461b:	49 39 c8             	cmp    r8,rcx
-   7461e:	0f 83 12 0d 00 00    	jae    75336 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x1076>
-   74624:	49 8d 40 01          	lea    rax,[r8+0x1]
-   74628:	48 89 d7             	mov    rdi,rdx
-   7462b:	31 f6                	xor    esi,esi
-   7462d:	49 89 d7             	mov    r15,rdx
-   74630:	49 89 c6             	mov    r14,rax
-   74633:	48 89 c2             	mov    rdx,rax
-   74636:	4d 89 c5             	mov    r13,r8
-   74639:	4d 89 cc             	mov    r12,r9
-   7463c:	62 61 fd 48 7f 54 24 	vmovdqa64 ZMMWORD PTR [rsp+0x40],zmm26
-   74643:	01 
-   74644:	ff 15 b6 d1 08 00    	call   QWORD PTR [rip+0x8d1b6]        # 101800 <memset@GLIBC_2.2.5>
-   7464a:	48 8b 4d 10          	mov    rcx,QWORD PTR [rbp+0x10]
-   7464e:	62 f1 7c 48 28 7c 24 	vmovaps zmm7,ZMMWORD PTR [rsp+0x40]
-   74655:	01 
-   74656:	48 85 c9             	test   rcx,rcx
-   74659:	0f 84 24 01 00 00    	je     74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   7465f:	4c 89 e2             	mov    rdx,r12
-   74662:	4d 89 e8             	mov    r8,r13
-   74665:	48 89 d8             	mov    rax,rbx
-   74668:	4c 89 fe             	mov    rsi,r15
-   7466b:	4d 8d 0c cc          	lea    r9,[r12+rcx*8]
-   7466f:	41 ba 01 00 00 00    	mov    r10d,0x1
-   74675:	45 31 db             	xor    r11d,r11d
-   74678:	41 bc ff ff ff ff    	mov    r12d,0xffffffff
-   7467e:	62 f2 7d 48 18 05 e8 	vbroadcastss zmm0,DWORD PTR [rip+0xfffffffffff9dfe8]        # 12670 <anon.366ce8f16ae4663b98fef16bcf639b71.29.llvm.13929832344669235898+0x5a2>
-   74685:	df f9 ff 
-   74688:	eb 13                	jmp    7469d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3dd>
-   7468a:	66 0f 1f 44 00 00    	nop    WORD PTR [rax+rax*1+0x0]
-   74690:	48 83 c2 08          	add    rdx,0x8
-   74694:	4c 39 ca             	cmp    rdx,r9
-   74697:	0f 84 e6 00 00 00    	je     74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   7469d:	48 8b 3a             	mov    rdi,QWORD PTR [rdx]
-   746a0:	48 3b 7d 18          	cmp    rdi,QWORD PTR [rbp+0x18]
-   746a4:	77 ea                	ja     74690 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3d0>
-   746a6:	48 8d 4f ff          	lea    rcx,[rdi-0x1]
-   746aa:	c4 42 f1 f7 fa       	shlx   r15,r10,rcx
-   746af:	4d 39 f8             	cmp    r8,r15
-   746b2:	72 dc                	jb     74690 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3d0>
-   746b4:	48 83 ff 08          	cmp    rdi,0x8
-   746b8:	0f 87 90 0c 00 00    	ja     7534e <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x108e>
-   746be:	80 e1 07             	and    cl,0x7
-   746c1:	41 b5 01             	mov    r13b,0x1
-   746c4:	41 d2 e5             	shl    r13b,cl
-   746c7:	4c 89 f3             	mov    rbx,r14
-   746ca:	4c 29 fb             	sub    rbx,r15
-   746cd:	74 c1                	je     74690 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3d0>
-   746cf:	48 8b 4d 20          	mov    rcx,QWORD PTR [rbp+0x20]
-   746d3:	62 f2 7d 48 18 0c b9 	vbroadcastss zmm1,DWORD PTR [rcx+rdi*4]
-   746da:	62 d2 7d 08 7a d5    	vpbroadcastb xmm2,r13d
-   746e0:	48 0f af 7d 38       	imul   rdi,QWORD PTR [rbp+0x38]
-   746e5:	48 8b 4d 28          	mov    rcx,QWORD PTR [rbp+0x28]
-   746e9:	48 8d 3c b9          	lea    rdi,[rcx+rdi*4]
-   746ed:	48 89 d9             	mov    rcx,rbx
-   746f0:	48 83 e9 10          	sub    rcx,0x10
-   746f4:	49 0f 42 cb          	cmovb  rcx,r11
-   746f8:	41 89 dd             	mov    r13d,ebx
-   746fb:	41 29 cd             	sub    r13d,ecx
-   746fe:	c4 42 11 f7 ec       	shlx   r13d,r12d,r13d
-   74703:	41 f7 d5             	not    r13d
-   74706:	c4 c1 7b 92 cd       	kmovd  k1,r13d
-   7470b:	62 f1 7c c9 10 1c 88 	vmovups zmm3{k1}{z},ZMMWORD PTR [rax+rcx*4]
-   74712:	62 f1 7c c9 10 24 8f 	vmovups zmm4{k1}{z},ZMMWORD PTR [rdi+rcx*4]
-   74719:	4e 8d 2c 39          	lea    r13,[rcx+r15*1]
-   7471d:	62 f1 74 48 59 e4    	vmulps zmm4,zmm1,zmm4
-   74723:	62 b1 7c c9 10 2c a8 	vmovups zmm5{k1}{z},ZMMWORD PTR [rax+r13*4]
-   7472a:	62 f1 7f 89 6f 34 0e 	vmovdqu8 xmm6{k1}{z},XMMWORD PTR [rsi+rcx*1]
-   74731:	c5 c9 eb f2          	vpor   xmm6,xmm6,xmm2
-   74735:	62 f1 64 48 58 e4    	vaddps zmm4,zmm3,zmm4
-   7473b:	62 f1 44 48 58 e4    	vaddps zmm4,zmm7,zmm4
-   74741:	62 f1 5c 48 c2 c5 11 	vcmplt_oqps k0,zmm4,zmm5
-   74748:	62 f1 64 48 c2 d0 1e 	vcmpgt_oqps k2,zmm3,zmm0
-   7474f:	c5 ec 41 c9          	kandw  k1,k2,k1
-   74753:	c5 fc 41 c9          	kandw  k1,k0,k1
-   74757:	62 b1 7c 49 11 24 a8 	vmovups ZMMWORD PTR [rax+r13*4]{k1},zmm4
-   7475e:	62 b1 7f 09 7f 34 2e 	vmovdqu8 XMMWORD PTR [rsi+r13*1]{k1},xmm6
-   74765:	48 83 fb 10          	cmp    rbx,0x10
-   74769:	48 89 cb             	mov    rbx,rcx
-   7476c:	77 82                	ja     746f0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x430>
-   7476e:	e9 1d ff ff ff       	jmp    74690 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3d0>
-   74773:	c5 f1 ef c9          	vpxor  xmm1,xmm1,xmm1
-   74777:	62 f1 7c 49 11 03    	vmovups ZMMWORD PTR [rbx]{k1},zmm0
-   7477d:	62 f2 7e 49 31 0a    	vpmovdb XMMWORD PTR [rdx]{k1},zmm1
-   74783:	48 8d 65 d8          	lea    rsp,[rbp-0x28]
-   74787:	5b                   	pop    rbx
-   74788:	41 5c                	pop    r12
-   7478a:	41 5d                	pop    r13
-   7478c:	41 5e                	pop    r14
-   7478e:	41 5f                	pop    r15
-   74790:	5d                   	pop    rbp
-   74791:	c5 f8 77             	vzeroupper
-   74794:	c3                   	ret
-   74795:	49 83 f8 40          	cmp    r8,0x40
-   74799:	0f 83 4a 03 00 00    	jae    74ae9 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x829>
-   7479f:	49 8d 40 e1          	lea    rax,[r8-0x1f]
-   747a3:	48 83 f8 10          	cmp    rax,0x10
-   747a7:	b9 10 00 00 00       	mov    ecx,0x10
-   747ac:	48 0f 42 c8          	cmovb  rcx,rax
-   747b0:	b8 ff ff ff ff       	mov    eax,0xffffffff
-   747b5:	c4 e2 71 f7 c8       	shlx   ecx,eax,ecx
-   747ba:	89 ce                	mov    esi,ecx
-   747bc:	f7 d6                	not    esi
-   747be:	c5 fb 92 ce          	kmovd  k1,esi
-   747c2:	c5 f1 ef c9          	vpxor  xmm1,xmm1,xmm1
-   747c6:	c5 f8 57 c0          	vxorps xmm0,xmm0,xmm0
-   747ca:	49 83 f8 30          	cmp    r8,0x30
-   747ce:	72 16                	jb     747e6 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x526>
-   747d0:	41 8d 70 d1          	lea    esi,[r8-0x2f]
-   747d4:	c4 e2 49 f7 c0       	shlx   eax,eax,esi
-   747d9:	f7 d0                	not    eax
-   747db:	c5 fb 92 d0          	kmovd  k2,eax
-   747df:	62 f1 7c ca 10 43 03 	vmovups zmm0{k2}{z},ZMMWORD PTR [rbx+0xc0]
-   747e6:	62 f1 7c 48 10 23    	vmovups zmm4,ZMMWORD PTR [rbx]
-   747ec:	62 f1 7c 48 10 5b 01 	vmovups zmm3,ZMMWORD PTR [rbx+0x40]
-   747f3:	48 89 5c 24 40       	mov    QWORD PTR [rsp+0x40],rbx
-   747f8:	62 f1 7c c9 10 53 02 	vmovups zmm2{k1}{z},ZMMWORD PTR [rbx+0x80]
-   747ff:	48 85 ff             	test   rdi,rdi
-   74802:	0f 84 8e 09 00 00    	je     75196 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xed6>
-   74808:	49 8d 34 f9          	lea    rsi,[r9+rdi*8]
-   7480c:	49 8d 40 d1          	lea    rax,[r8-0x2f]
-   74810:	48 83 f8 10          	cmp    rax,0x10
-   74814:	41 ba 10 00 00 00    	mov    r10d,0x10
-   7481a:	4c 0f 42 d0          	cmovb  r10,rax
-   7481e:	b8 ff ff ff ff       	mov    eax,0xffffffff
-   74823:	c4 62 29 f7 d8       	shlx   r11d,eax,r10d
-   74828:	44 89 d8             	mov    eax,r11d
-   7482b:	f7 d0                	not    eax
-   7482d:	c5 fb 92 d0          	kmovd  k2,eax
-   74831:	c5 d1 ef ed          	vpxor  xmm5,xmm5,xmm5
-   74835:	bb 01 00 00 00       	mov    ebx,0x1
-   7483a:	62 71 fd 48 6f 05 bc 	vmovdqa64 zmm8,ZMMWORD PTR [rip+0xfffffffffffa77bc]        # 1c000 <anon.d7bc17fa411a2b1f3c2b1cd165107d27.26.llvm.10526317511888510468+0x392>
-   74841:	77 fa ff 
-   74844:	62 72 7d 48 18 0d 22 	vbroadcastss zmm9,DWORD PTR [rip+0xfffffffffff9de22]        # 12670 <anon.366ce8f16ae4663b98fef16bcf639b71.29.llvm.13929832344669235898+0x5a2>
-   7484b:	de f9 ff 
-   7484e:	41 f7 d3             	not    r11d
-   74851:	f7 d1                	not    ecx
-   74853:	c5 c9 ef f6          	vpxor  xmm6,xmm6,xmm6
-   74857:	c5 c1 ef ff          	vpxor  xmm7,xmm7,xmm7
-   7485b:	4d 89 e7             	mov    r15,r12
-   7485e:	eb 0d                	jmp    7486d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x5ad>
-   74860:	49 83 c1 08          	add    r9,0x8
-   74864:	49 39 f1             	cmp    r9,rsi
-   74867:	0f 84 35 09 00 00    	je     751a2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xee2>
-   7486d:	49 8b 01             	mov    rax,QWORD PTR [r9]
-   74870:	48 3b 45 18          	cmp    rax,QWORD PTR [rbp+0x18]
-   74874:	77 ea                	ja     74860 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x5a0>
-   74876:	4c 8d 70 ff          	lea    r14,[rax-0x1]
-   7487a:	45 89 f2             	mov    r10d,r14d
-   7487d:	41 83 e2 3f          	and    r10d,0x3f
-   74881:	c4 62 a9 f7 e3       	shlx   r12,rbx,r10
-   74886:	4d 39 c4             	cmp    r12,r8
-   74889:	77 d5                	ja     74860 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x5a0>
-   7488b:	48 83 f8 08          	cmp    rax,0x8
-   7488f:	0f 87 e6 0a 00 00    	ja     7537b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x10bb>
-   74895:	62 52 7d 48 7c d4    	vpbroadcastd zmm10,r12d
-   7489b:	62 51 3d 48 fa d2    	vpsubd zmm10,zmm8,zmm10
-   748a1:	48 8b 7d 20          	mov    rdi,QWORD PTR [rbp+0x20]
-   748a5:	62 72 7d 48 18 24 87 	vbroadcastss zmm12,DWORD PTR [rdi+rax*4]
-   748ac:	bf 01 00 00 00       	mov    edi,0x1
-   748b1:	c4 62 09 f7 f7       	shlx   r14d,edi,r14d
-   748b6:	62 52 7d 48 7c de    	vpbroadcastd zmm11,r14d
-   748bc:	49 83 f8 30          	cmp    r8,0x30
-   748c0:	72 2b                	jb     748ed <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x62d>
-   748c2:	41 83 fa 06          	cmp    r10d,0x6
-   748c6:	73 25                	jae    748ed <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x62d>
-   748c8:	41 83 fa 04          	cmp    r10d,0x4
-   748cc:	bf ff ff ff ff       	mov    edi,0xffffffff
-   748d1:	73 2e                	jae    74901 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x641>
-   748d3:	62 71 7c 48 28 f2    	vmovaps zmm14,zmm2
-   748d9:	62 72 2d 48 7f f0    	vpermt2ps zmm14,zmm10,zmm0
-   748df:	62 71 fd 48 6f ed    	vmovdqa64 zmm13,zmm5
-   748e5:	62 72 2d 48 7e e9    	vpermt2d zmm13,zmm10,zmm1
-   748eb:	eb 44                	jmp    74931 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x671>
-   748ed:	41 83 fa 05          	cmp    r10d,0x5
-   748f1:	bf ff ff ff ff       	mov    edi,0xffffffff
-   748f6:	0f 86 80 00 00 00    	jbe    7497c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x6bc>
-   748fc:	e9 cb 01 00 00       	jmp    74acc <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x80c>
-   74901:	62 71 fd 48 6f ed    	vmovdqa64 zmm13,zmm5
-   74907:	62 71 7c 48 28 f2    	vmovaps zmm14,zmm2
-   7490d:	49 83 fc 10          	cmp    r12,0x10
-   74911:	74 1e                	je     74931 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x671>
-   74913:	62 71 fd 48 6f ee    	vmovdqa64 zmm13,zmm6
-   74919:	62 71 7c 48 28 f3    	vmovaps zmm14,zmm3
-   7491f:	41 83 fc 20          	cmp    r12d,0x20
-   74923:	74 0c                	je     74931 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x671>
-   74925:	62 71 fd 48 6f ef    	vmovdqa64 zmm13,zmm7
-   7492b:	62 71 7c 48 28 f4    	vmovaps zmm14,zmm4
-   74931:	49 89 c6             	mov    r14,rax
-   74934:	4d 0f af f5          	imul   r14,r13
-   74938:	4d 29 e6             	sub    r14,r12
-   7493b:	62 11 7c ca 10 7c b7 	vmovups zmm15{k2}{z},ZMMWORD PTR [r15+r14*4+0xc0]
-   74942:	03 
-   74943:	62 51 1c 48 59 ff    	vmulps zmm15,zmm12,zmm15
-   74949:	62 51 0c 48 58 ff    	vaddps zmm15,zmm14,zmm15
-   7494f:	62 51 2c 40 58 ff    	vaddps zmm15,zmm26,zmm15
-   74955:	62 f1 04 48 c2 c0 11 	vcmplt_oqps k0,zmm15,zmm0
-   7495c:	62 d1 0c 48 c2 d9 1e 	vcmpgt_oqps k3,zmm14,zmm9
-   74963:	c4 c1 7b 92 e3       	kmovd  k4,r11d
-   74968:	c5 e4 41 dc          	kandw  k3,k3,k4
-   7496c:	c5 fc 41 db          	kandw  k3,k0,k3
-   74970:	62 d1 15 4b eb cb    	vpord  zmm1{k3},zmm13,zmm11
-   74976:	62 d1 7c 4b 28 c7    	vmovaps zmm0{k3},zmm15
-   7497c:	41 83 fa 04          	cmp    r10d,0x4
-   74980:	73 1a                	jae    7499c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x6dc>
-   74982:	62 71 7c 48 28 f3    	vmovaps zmm14,zmm3
-   74988:	62 72 2d 48 7f f2    	vpermt2ps zmm14,zmm10,zmm2
-   7498e:	62 71 fd 48 6f ee    	vmovdqa64 zmm13,zmm6
-   74994:	62 72 2d 48 7e ed    	vpermt2d zmm13,zmm10,zmm5
-   7499a:	eb 24                	jmp    749c0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x700>
-   7499c:	62 71 fd 48 6f ee    	vmovdqa64 zmm13,zmm6
-   749a2:	41 83 fa 04          	cmp    r10d,0x4
-   749a6:	74 06                	je     749ae <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x6ee>
-   749a8:	62 71 fd 48 6f ef    	vmovdqa64 zmm13,zmm7
-   749ae:	62 71 7c 48 28 f3    	vmovaps zmm14,zmm3
-   749b4:	49 83 fa 04          	cmp    r10,0x4
-   749b8:	74 06                	je     749c0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x700>
-   749ba:	62 71 7c 48 28 f4    	vmovaps zmm14,zmm4
-   749c0:	49 0f af c5          	imul   rax,r13
-   749c4:	4c 29 e0             	sub    rax,r12
-   749c7:	62 51 7c c9 10 7c 87 	vmovups zmm15{k1}{z},ZMMWORD PTR [r15+rax*4+0x80]
-   749ce:	02 
-   749cf:	62 51 1c 48 59 ff    	vmulps zmm15,zmm12,zmm15
-   749d5:	62 51 0c 48 58 ff    	vaddps zmm15,zmm14,zmm15
-   749db:	62 51 2c 40 58 ff    	vaddps zmm15,zmm26,zmm15
-   749e1:	62 f1 04 48 c2 c2 11 	vcmplt_oqps k0,zmm15,zmm2
-   749e8:	62 d1 0c 48 c2 d9 1e 	vcmpgt_oqps k3,zmm14,zmm9
-   749ef:	c5 fb 92 e1          	kmovd  k4,ecx
-   749f3:	c5 e4 41 dc          	kandw  k3,k3,k4
-   749f7:	c5 fc 41 db          	kandw  k3,k0,k3
-   749fb:	62 d1 15 4b eb eb    	vpord  zmm5{k3},zmm13,zmm11
-   74a01:	62 d1 7c 4b 28 d7    	vmovaps zmm2{k3},zmm15
-   74a07:	41 83 fa 04          	cmp    r10d,0x4
-   74a0b:	0f 87 bb 00 00 00    	ja     74acc <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x80c>
-   74a11:	41 83 fa 04          	cmp    r10d,0x4
-   74a15:	75 0e                	jne    74a25 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x765>
-   74a17:	62 71 fd 48 6f ef    	vmovdqa64 zmm13,zmm7
-   74a1d:	62 71 7c 48 28 f4    	vmovaps zmm14,zmm4
-   74a23:	eb 18                	jmp    74a3d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x77d>
-   74a25:	62 71 7c 48 28 f4    	vmovaps zmm14,zmm4
-   74a2b:	62 72 2d 48 7f f3    	vpermt2ps zmm14,zmm10,zmm3
-   74a31:	62 71 fd 48 6f ef    	vmovdqa64 zmm13,zmm7
-   74a37:	62 72 2d 48 7e ee    	vpermt2d zmm13,zmm10,zmm6
-   74a3d:	62 51 1c 48 59 7c 87 	vmulps zmm15,zmm12,ZMMWORD PTR [r15+rax*4+0x40]
-   74a44:	01 
-   74a45:	62 51 0c 48 58 ff    	vaddps zmm15,zmm14,zmm15
-   74a4b:	62 51 2c 40 58 ff    	vaddps zmm15,zmm26,zmm15
-   74a51:	62 f1 04 48 c2 c3 11 	vcmplt_oqps k0,zmm15,zmm3
-   74a58:	62 d1 0c 48 c2 d9 1e 	vcmpgt_oqps k3,zmm14,zmm9
-   74a5f:	c5 fc 41 db          	kandw  k3,k0,k3
-   74a63:	62 d1 15 4b eb f3    	vpord  zmm6{k3},zmm13,zmm11
-   74a69:	62 d1 7c 4b 28 df    	vmovaps zmm3{k3},zmm15
-   74a6f:	41 83 fa 04          	cmp    r10d,0x4
-   74a73:	74 57                	je     74acc <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x80c>
-   74a75:	c4 62 19 f7 d7       	shlx   r10d,edi,r12d
-   74a7a:	62 71 7c 48 28 ec    	vmovaps zmm13,zmm4
-   74a80:	62 72 2d 48 7f ec    	vpermt2ps zmm13,zmm10,zmm4
-   74a86:	62 72 45 48 76 d7    	vpermi2d zmm10,zmm7,zmm7
-   74a8c:	c4 c1 7b 92 da       	kmovd  k3,r10d
-   74a91:	62 51 7c cb 10 34 87 	vmovups zmm14{k3}{z},ZMMWORD PTR [r15+rax*4]
-   74a98:	62 51 1c 48 59 e6    	vmulps zmm12,zmm12,zmm14
-   74a9e:	62 51 14 48 58 e4    	vaddps zmm12,zmm13,zmm12
-   74aa4:	62 51 2c 40 58 e4    	vaddps zmm12,zmm26,zmm12
-   74aaa:	62 f1 1c 48 c2 c4 11 	vcmplt_oqps k0,zmm12,zmm4
-   74ab1:	62 d1 14 48 c2 e1 1e 	vcmpgt_oqps k4,zmm13,zmm9
-   74ab8:	c5 e4 41 dc          	kandw  k3,k3,k4
-   74abc:	c5 e4 41 d8          	kandw  k3,k3,k0
-   74ac0:	62 d1 2d 4b eb fb    	vpord  zmm7{k3},zmm10,zmm11
-   74ac6:	62 d1 7c 4b 28 e4    	vmovaps zmm4{k3},zmm12
-   74acc:	4d 89 fc             	mov    r12,r15
-   74acf:	49 83 c1 08          	add    r9,0x8
-   74ad3:	49 39 f1             	cmp    r9,rsi
-   74ad6:	0f 85 7f fd ff ff    	jne    7485b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x59b>
-   74adc:	e9 c1 06 00 00       	jmp    751a2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xee2>
-   74ae1:	48 89 fb             	mov    rbx,rdi
-   74ae4:	e9 83 06 00 00       	jmp    7516c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xeac>
-   74ae9:	49 8d 48 c1          	lea    rcx,[r8-0x3f]
-   74aed:	48 83 f9 10          	cmp    rcx,0x10
-   74af1:	b8 10 00 00 00       	mov    eax,0x10
-   74af6:	48 0f 43 c8          	cmovae rcx,rax
-   74afa:	be ff ff ff ff       	mov    esi,0xffffffff
-   74aff:	c4 e2 71 f7 ce       	shlx   ecx,esi,ecx
-   74b04:	41 89 ca             	mov    r10d,ecx
-   74b07:	41 f7 d2             	not    r10d
-   74b0a:	c4 c1 7b 92 ca       	kmovd  k1,r10d
-   74b0f:	c5 f9 ef c0          	vpxor  xmm0,xmm0,xmm0
-   74b13:	c5 f0 57 c9          	vxorps xmm1,xmm1,xmm1
-   74b17:	c5 e8 57 d2          	vxorps xmm2,xmm2,xmm2
-   74b1b:	c5 e0 57 db          	vxorps xmm3,xmm3,xmm3
-   74b1f:	49 83 f8 50          	cmp    r8,0x50
-   74b23:	72 68                	jb     74b8d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x8cd>
-   74b25:	4d 8d 50 b1          	lea    r10,[r8-0x4f]
-   74b29:	49 83 fa 10          	cmp    r10,0x10
-   74b2d:	49 0f 42 c2          	cmovb  rax,r10
-   74b31:	c4 e2 79 f7 c6       	shlx   eax,esi,eax
-   74b36:	f7 d0                	not    eax
-   74b38:	c5 fb 92 d0          	kmovd  k2,eax
-   74b3c:	62 f1 7c ca 10 4b 05 	vmovups zmm1{k2}{z},ZMMWORD PTR [rbx+0x140]
-   74b43:	49 83 f8 60          	cmp    r8,0x60
-   74b47:	72 44                	jb     74b8d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x8cd>
-   74b49:	49 8d 40 a1          	lea    rax,[r8-0x5f]
-   74b4d:	48 83 f8 10          	cmp    rax,0x10
-   74b51:	be 10 00 00 00       	mov    esi,0x10
-   74b56:	48 0f 42 f0          	cmovb  rsi,rax
-   74b5a:	b8 ff ff ff ff       	mov    eax,0xffffffff
-   74b5f:	c4 e2 49 f7 f0       	shlx   esi,eax,esi
-   74b64:	f7 d6                	not    esi
-   74b66:	c5 fb 92 d6          	kmovd  k2,esi
-   74b6a:	62 f1 7c ca 10 53 06 	vmovups zmm2{k2}{z},ZMMWORD PTR [rbx+0x180]
-   74b71:	49 83 f8 70          	cmp    r8,0x70
-   74b75:	72 16                	jb     74b8d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x8cd>
-   74b77:	41 8d 70 91          	lea    esi,[r8-0x6f]
-   74b7b:	c4 e2 49 f7 c0       	shlx   eax,eax,esi
-   74b80:	f7 d0                	not    eax
-   74b82:	c5 fb 92 d0          	kmovd  k2,eax
-   74b86:	62 f1 7c ca 10 5b 07 	vmovups zmm3{k2}{z},ZMMWORD PTR [rbx+0x1c0]
-   74b8d:	62 71 7c 48 10 03    	vmovups zmm8,ZMMWORD PTR [rbx]
-   74b93:	62 f1 7c 48 10 7b 01 	vmovups zmm7,ZMMWORD PTR [rbx+0x40]
-   74b9a:	62 f1 7c 48 10 73 02 	vmovups zmm6,ZMMWORD PTR [rbx+0x80]
-   74ba1:	62 f1 7c 48 10 6b 03 	vmovups zmm5,ZMMWORD PTR [rbx+0xc0]
-   74ba8:	62 f1 7c c9 10 63 04 	vmovups zmm4{k1}{z},ZMMWORD PTR [rbx+0x100]
-   74baf:	48 85 ff             	test   rdi,rdi
-   74bb2:	0f 84 61 06 00 00    	je     75219 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xf59>
-   74bb8:	49 8d 34 f9          	lea    rsi,[r9+rdi*8]
-   74bbc:	49 8d 40 91          	lea    rax,[r8-0x6f]
-   74bc0:	48 83 f8 10          	cmp    rax,0x10
-   74bc4:	41 ba 10 00 00 00    	mov    r10d,0x10
-   74bca:	49 0f 43 c2          	cmovae rax,r10
-   74bce:	bf ff ff ff ff       	mov    edi,0xffffffff
-   74bd3:	c4 62 79 f7 f7       	shlx   r14d,edi,eax
-   74bd8:	44 89 f0             	mov    eax,r14d
-   74bdb:	f7 d0                	not    eax
-   74bdd:	c5 fb 92 d0          	kmovd  k2,eax
-   74be1:	49 8d 40 a1          	lea    rax,[r8-0x5f]
-   74be5:	48 83 f8 10          	cmp    rax,0x10
-   74be9:	49 0f 43 c2          	cmovae rax,r10
-   74bed:	c4 62 79 f7 ff       	shlx   r15d,edi,eax
-   74bf2:	44 89 f8             	mov    eax,r15d
-   74bf5:	f7 d0                	not    eax
-   74bf7:	c5 fb 92 d8          	kmovd  k3,eax
-   74bfb:	49 8d 40 b1          	lea    rax,[r8-0x4f]
-   74bff:	48 83 f8 10          	cmp    rax,0x10
-   74c03:	4c 0f 42 d0          	cmovb  r10,rax
-   74c07:	c4 e2 29 f7 ff       	shlx   edi,edi,r10d
-   74c0c:	89 f8                	mov    eax,edi
-   74c0e:	f7 d0                	not    eax
-   74c10:	c5 fb 92 e0          	kmovd  k4,eax
-   74c14:	c4 41 31 ef c9       	vpxor  xmm9,xmm9,xmm9
-   74c19:	41 bb 01 00 00 00    	mov    r11d,0x1
-   74c1f:	62 e1 fd 48 6f 05 d7 	vmovdqa64 zmm16,ZMMWORD PTR [rip+0xfffffffffffa73d7]        # 1c000 <anon.d7bc17fa411a2b1f3c2b1cd165107d27.26.llvm.10526317511888510468+0x392>
-   74c26:	73 fa ff 
-   74c29:	62 e2 7d 48 18 0d 3d 	vbroadcastss zmm17,DWORD PTR [rip+0xfffffffffff9da3d]        # 12670 <anon.366ce8f16ae4663b98fef16bcf639b71.29.llvm.13929832344669235898+0x5a2>
-   74c30:	da f9 ff 
-   74c33:	41 f7 d6             	not    r14d
-   74c36:	44 89 74 24 40       	mov    DWORD PTR [rsp+0x40],r14d
-   74c3b:	41 f7 d7             	not    r15d
-   74c3e:	44 89 7c 24 3c       	mov    DWORD PTR [rsp+0x3c],r15d
-   74c43:	f7 d7                	not    edi
-   74c45:	89 7c 24 38          	mov    DWORD PTR [rsp+0x38],edi
-   74c49:	f7 d1                	not    ecx
-   74c4b:	c4 41 29 ef d2       	vpxor  xmm10,xmm10,xmm10
-   74c50:	c4 41 21 ef db       	vpxor  xmm11,xmm11,xmm11
-   74c55:	c4 41 19 ef e4       	vpxor  xmm12,xmm12,xmm12
-   74c5a:	c4 41 11 ef ed       	vpxor  xmm13,xmm13,xmm13
-   74c5f:	c4 41 09 ef f6       	vpxor  xmm14,xmm14,xmm14
-   74c64:	c4 41 01 ef ff       	vpxor  xmm15,xmm15,xmm15
-   74c69:	48 89 df             	mov    rdi,rbx
-   74c6c:	eb 0f                	jmp    74c7d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9bd>
-   74c6e:	66 90                	xchg   ax,ax
-   74c70:	49 83 c1 08          	add    r9,0x8
-   74c74:	49 39 f1             	cmp    r9,rsi
-   74c77:	0f 84 11 05 00 00    	je     7518e <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xece>
-   74c7d:	49 8b 01             	mov    rax,QWORD PTR [r9]
-   74c80:	48 3b 45 18          	cmp    rax,QWORD PTR [rbp+0x18]
-   74c84:	77 ea                	ja     74c70 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9b0>
-   74c86:	4c 8d 70 ff          	lea    r14,[rax-0x1]
-   74c8a:	45 89 f2             	mov    r10d,r14d
-   74c8d:	41 83 e2 3f          	and    r10d,0x3f
-   74c91:	c4 c2 a9 f7 db       	shlx   rbx,r11,r10
-   74c96:	4c 39 c3             	cmp    rbx,r8
-   74c99:	77 d5                	ja     74c70 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9b0>
-   74c9b:	48 83 f8 08          	cmp    rax,0x8
-   74c9f:	0f 87 d6 06 00 00    	ja     7537b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x10bb>
-   74ca5:	62 e2 7d 48 7c d3    	vpbroadcastd zmm18,ebx
-   74cab:	62 a1 7d 40 fa d2    	vpsubd zmm18,zmm16,zmm18
-   74cb1:	4c 8b 7d 20          	mov    r15,QWORD PTR [rbp+0x20]
-   74cb5:	62 c2 7d 48 18 24 87 	vbroadcastss zmm20,DWORD PTR [r15+rax*4]
-   74cbc:	41 bf 01 00 00 00    	mov    r15d,0x1
-   74cc2:	c4 42 09 f7 f7       	shlx   r14d,r15d,r14d
-   74cc7:	62 c2 7d 48 7c de    	vpbroadcastd zmm19,r14d
-   74ccd:	49 83 f8 70          	cmp    r8,0x70
-   74cd1:	72 2c                	jb     74cff <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa3f>
-   74cd3:	41 83 fa 07          	cmp    r10d,0x7
-   74cd7:	73 26                	jae    74cff <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa3f>
-   74cd9:	41 83 fa 04          	cmp    r10d,0x4
-   74cdd:	41 bf ff ff ff ff    	mov    r15d,0xffffffff
-   74ce3:	73 22                	jae    74d07 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa47>
-   74ce5:	62 e1 7c 48 28 f2    	vmovaps zmm22,zmm2
-   74ceb:	62 e2 6d 40 7f f3    	vpermt2ps zmm22,zmm18,zmm3
-   74cf1:	62 c1 fd 48 6f e9    	vmovdqa64 zmm21,zmm9
-   74cf7:	62 e2 6d 40 7e e8    	vpermt2d zmm21,zmm18,zmm0
-   74cfd:	eb 37                	jmp    74d36 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa76>
-   74cff:	41 bf ff ff ff ff    	mov    r15d,0xffffffff
-   74d05:	eb 7f                	jmp    74d86 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xac6>
-   74d07:	62 c1 fd 48 6f e9    	vmovdqa64 zmm21,zmm9
-   74d0d:	62 e1 7c 48 28 f2    	vmovaps zmm22,zmm2
-   74d13:	48 83 fb 10          	cmp    rbx,0x10
-   74d17:	74 1d                	je     74d36 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa76>
-   74d19:	62 c1 fd 48 6f ea    	vmovdqa64 zmm21,zmm10
-   74d1f:	62 e1 7c 48 28 f1    	vmovaps zmm22,zmm1
-   74d25:	83 fb 20             	cmp    ebx,0x20
-   74d28:	74 0c                	je     74d36 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa76>
-   74d2a:	62 c1 fd 48 6f ec    	vmovdqa64 zmm21,zmm12
-   74d30:	62 e1 7c 48 28 f5    	vmovaps zmm22,zmm5
-   74d36:	49 89 c6             	mov    r14,rax
-   74d39:	4d 0f af f5          	imul   r14,r13
-   74d3d:	49 29 de             	sub    r14,rbx
-   74d40:	62 81 7c ca 10 7c b4 	vmovups zmm23{k2}{z},ZMMWORD PTR [r12+r14*4+0x1c0]
-   74d47:	07 
-   74d48:	62 a1 5c 40 59 ff    	vmulps zmm23,zmm20,zmm23
-   74d4e:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
-   74d54:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
-   74d5a:	62 f1 44 40 c2 c3 11 	vcmplt_oqps k0,zmm23,zmm3
-   74d61:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
-   74d68:	44 8b 74 24 40       	mov    r14d,DWORD PTR [rsp+0x40]
-   74d6d:	c4 c1 7b 92 f6       	kmovd  k6,r14d
-   74d72:	c5 d4 41 ee          	kandw  k5,k5,k6
-   74d76:	c5 fc 41 ed          	kandw  k5,k0,k5
-   74d7a:	62 b1 55 45 eb c3    	vpord  zmm0{k5},zmm21,zmm19
-   74d80:	62 b1 7c 4d 28 df    	vmovaps zmm3{k5},zmm23
-   74d86:	49 83 f8 60          	cmp    r8,0x60
-   74d8a:	0f 82 a9 00 00 00    	jb     74e39 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb79>
-   74d90:	41 83 fa 06          	cmp    r10d,0x6
-   74d94:	0f 87 9f 00 00 00    	ja     74e39 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb79>
-   74d9a:	41 83 fa 04          	cmp    r10d,0x4
-   74d9e:	73 1a                	jae    74dba <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xafa>
-   74da0:	62 e1 7c 48 28 f1    	vmovaps zmm22,zmm1
-   74da6:	62 e2 6d 40 7f f2    	vpermt2ps zmm22,zmm18,zmm2
-   74dac:	62 c1 fd 48 6f ea    	vmovdqa64 zmm21,zmm10
-   74db2:	62 c2 6d 40 7e e9    	vpermt2d zmm21,zmm18,zmm9
-   74db8:	eb 2f                	jmp    74de9 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb29>
-   74dba:	62 c1 fd 48 6f ea    	vmovdqa64 zmm21,zmm10
-   74dc0:	62 e1 7c 48 28 f1    	vmovaps zmm22,zmm1
-   74dc6:	48 83 fb 10          	cmp    rbx,0x10
-   74dca:	74 1d                	je     74de9 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb29>
-   74dcc:	62 c1 fd 48 6f eb    	vmovdqa64 zmm21,zmm11
-   74dd2:	62 e1 7c 48 28 f4    	vmovaps zmm22,zmm4
-   74dd8:	83 fb 20             	cmp    ebx,0x20
-   74ddb:	74 0c                	je     74de9 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb29>
-   74ddd:	62 c1 fd 48 6f ed    	vmovdqa64 zmm21,zmm13
-   74de3:	62 e1 7c 48 28 f6    	vmovaps zmm22,zmm6
-   74de9:	49 89 c6             	mov    r14,rax
-   74dec:	4d 0f af f5          	imul   r14,r13
-   74df0:	49 29 de             	sub    r14,rbx
-   74df3:	62 81 7c cb 10 7c b4 	vmovups zmm23{k3}{z},ZMMWORD PTR [r12+r14*4+0x180]
-   74dfa:	06 
-   74dfb:	62 a1 5c 40 59 ff    	vmulps zmm23,zmm20,zmm23
-   74e01:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
-   74e07:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
-   74e0d:	62 f1 44 40 c2 c2 11 	vcmplt_oqps k0,zmm23,zmm2
-   74e14:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
-   74e1b:	44 8b 74 24 3c       	mov    r14d,DWORD PTR [rsp+0x3c]
-   74e20:	c4 c1 7b 92 f6       	kmovd  k6,r14d
-   74e25:	c5 d4 41 ee          	kandw  k5,k5,k6
-   74e29:	c5 fc 41 ed          	kandw  k5,k0,k5
-   74e2d:	62 31 55 45 eb cb    	vpord  zmm9{k5},zmm21,zmm19
-   74e33:	62 b1 7c 4d 28 d7    	vmovaps zmm2{k5},zmm23
-   74e39:	49 83 f8 50          	cmp    r8,0x50
-   74e3d:	72 26                	jb     74e65 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xba5>
-   74e3f:	41 83 fa 06          	cmp    r10d,0x6
-   74e43:	77 20                	ja     74e65 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xba5>
-   74e45:	41 83 fa 04          	cmp    r10d,0x4
-   74e49:	73 29                	jae    74e74 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xbb4>
-   74e4b:	62 e1 7c 48 28 f4    	vmovaps zmm22,zmm4
-   74e51:	62 e2 6d 40 7f f1    	vpermt2ps zmm22,zmm18,zmm1
-   74e57:	62 c1 fd 48 6f eb    	vmovdqa64 zmm21,zmm11
-   74e5d:	62 c2 6d 40 7e ea    	vpermt2d zmm21,zmm18,zmm10
-   74e63:	eb 3e                	jmp    74ea3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xbe3>
-   74e65:	41 83 fa 06          	cmp    r10d,0x6
-   74e69:	0f 86 84 00 00 00    	jbe    74ef3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc33>
-   74e6f:	e9 db 02 00 00       	jmp    7514f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe8f>
-   74e74:	62 c1 fd 48 6f eb    	vmovdqa64 zmm21,zmm11
-   74e7a:	62 e1 7c 48 28 f4    	vmovaps zmm22,zmm4
-   74e80:	48 83 fb 10          	cmp    rbx,0x10
-   74e84:	74 1d                	je     74ea3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xbe3>
-   74e86:	62 c1 fd 48 6f ec    	vmovdqa64 zmm21,zmm12
-   74e8c:	62 e1 7c 48 28 f5    	vmovaps zmm22,zmm5
-   74e92:	83 fb 20             	cmp    ebx,0x20
-   74e95:	74 0c                	je     74ea3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xbe3>
-   74e97:	62 c1 fd 48 6f ee    	vmovdqa64 zmm21,zmm14
-   74e9d:	62 e1 7c 48 28 f7    	vmovaps zmm22,zmm7
-   74ea3:	49 89 c6             	mov    r14,rax
-   74ea6:	4d 0f af f5          	imul   r14,r13
-   74eaa:	49 29 de             	sub    r14,rbx
-   74ead:	62 81 7c cc 10 7c b4 	vmovups zmm23{k4}{z},ZMMWORD PTR [r12+r14*4+0x140]
-   74eb4:	05 
-   74eb5:	62 a1 5c 40 59 ff    	vmulps zmm23,zmm20,zmm23
-   74ebb:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
-   74ec1:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
-   74ec7:	62 f1 44 40 c2 c1 11 	vcmplt_oqps k0,zmm23,zmm1
-   74ece:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
-   74ed5:	44 8b 74 24 38       	mov    r14d,DWORD PTR [rsp+0x38]
-   74eda:	c4 c1 7b 92 f6       	kmovd  k6,r14d
-   74edf:	c5 d4 41 ee          	kandw  k5,k5,k6
-   74ee3:	c5 fc 41 ed          	kandw  k5,k0,k5
-   74ee7:	62 31 55 45 eb d3    	vpord  zmm10{k5},zmm21,zmm19
-   74eed:	62 b1 7c 4d 28 cf    	vmovaps zmm1{k5},zmm23
-   74ef3:	41 83 fa 04          	cmp    r10d,0x4
-   74ef7:	73 1a                	jae    74f13 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc53>
-   74ef9:	62 e1 7c 48 28 f5    	vmovaps zmm22,zmm5
-   74eff:	62 e2 6d 40 7f f4    	vpermt2ps zmm22,zmm18,zmm4
-   74f05:	62 c1 fd 48 6f ec    	vmovdqa64 zmm21,zmm12
-   74f0b:	62 c2 6d 40 7e eb    	vpermt2d zmm21,zmm18,zmm11
-   74f11:	eb 2f                	jmp    74f42 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc82>
-   74f13:	62 c1 fd 48 6f ec    	vmovdqa64 zmm21,zmm12
-   74f19:	62 e1 7c 48 28 f5    	vmovaps zmm22,zmm5
-   74f1f:	48 83 fb 10          	cmp    rbx,0x10
-   74f23:	74 1d                	je     74f42 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc82>
-   74f25:	62 c1 fd 48 6f ed    	vmovdqa64 zmm21,zmm13
-   74f2b:	62 e1 7c 48 28 f6    	vmovaps zmm22,zmm6
-   74f31:	83 fb 20             	cmp    ebx,0x20
-   74f34:	74 0c                	je     74f42 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc82>
-   74f36:	62 c1 fd 48 6f ef    	vmovdqa64 zmm21,zmm15
-   74f3c:	62 c1 7c 48 28 f0    	vmovaps zmm22,zmm8
-   74f42:	49 0f af c5          	imul   rax,r13
-   74f46:	48 29 d8             	sub    rax,rbx
-   74f49:	62 c1 7c c9 10 7c 84 	vmovups zmm23{k1}{z},ZMMWORD PTR [r12+rax*4+0x100]
-   74f50:	04 
-   74f51:	62 a1 5c 40 59 ff    	vmulps zmm23,zmm20,zmm23
-   74f57:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
-   74f5d:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
-   74f63:	62 f1 44 40 c2 c4 11 	vcmplt_oqps k0,zmm23,zmm4
-   74f6a:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
-   74f71:	c5 fb 92 f1          	kmovd  k6,ecx
-   74f75:	c5 d4 41 ee          	kandw  k5,k5,k6
-   74f79:	c5 fc 41 ed          	kandw  k5,k0,k5
-   74f7d:	62 31 55 45 eb db    	vpord  zmm11{k5},zmm21,zmm19
-   74f83:	62 b1 7c 4d 28 e7    	vmovaps zmm4{k5},zmm23
-   74f89:	41 83 fa 05          	cmp    r10d,0x5
-   74f8d:	0f 87 bc 01 00 00    	ja     7514f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe8f>
-   74f93:	41 83 fa 04          	cmp    r10d,0x4
-   74f97:	73 1a                	jae    74fb3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xcf3>
-   74f99:	62 e1 7c 48 28 f6    	vmovaps zmm22,zmm6
-   74f9f:	62 e2 6d 40 7f f5    	vpermt2ps zmm22,zmm18,zmm5
-   74fa5:	62 c1 fd 48 6f ed    	vmovdqa64 zmm21,zmm13
-   74fab:	62 c2 6d 40 7e ec    	vpermt2d zmm21,zmm18,zmm12
-   74fb1:	eb 2f                	jmp    74fe2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd22>
-   74fb3:	62 c1 fd 48 6f ed    	vmovdqa64 zmm21,zmm13
-   74fb9:	62 e1 7c 48 28 f6    	vmovaps zmm22,zmm6
-   74fbf:	48 83 fb 10          	cmp    rbx,0x10
-   74fc3:	74 1d                	je     74fe2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd22>
-   74fc5:	62 c1 fd 48 6f ee    	vmovdqa64 zmm21,zmm14
-   74fcb:	62 e1 7c 48 28 f7    	vmovaps zmm22,zmm7
-   74fd1:	83 fb 20             	cmp    ebx,0x20
-   74fd4:	74 0c                	je     74fe2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd22>
-   74fd6:	62 c1 fd 48 6f ef    	vmovdqa64 zmm21,zmm15
-   74fdc:	62 c1 7c 48 28 f0    	vmovaps zmm22,zmm8
-   74fe2:	62 b1 4c 40 c2 c1 1e 	vcmpgt_oqps k0,zmm22,zmm17
-   74fe9:	41 83 fa 04          	cmp    r10d,0x4
-   74fed:	73 1a                	jae    75009 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd49>
-   74fef:	62 61 7c 48 28 c7    	vmovaps zmm24,zmm7
-   74ff5:	62 62 6d 40 7f c6    	vpermt2ps zmm24,zmm18,zmm6
-   74ffb:	62 c1 fd 48 6f fe    	vmovdqa64 zmm23,zmm14
-   75001:	62 c2 6d 40 7e fd    	vpermt2d zmm23,zmm18,zmm13
-   75007:	eb 24                	jmp    7502d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd6d>
-   75009:	62 c1 fd 48 6f fe    	vmovdqa64 zmm23,zmm14
-   7500f:	41 83 fa 04          	cmp    r10d,0x4
-   75013:	74 06                	je     7501b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd5b>
-   75015:	62 c1 fd 48 6f ff    	vmovdqa64 zmm23,zmm15
-   7501b:	62 61 7c 48 28 c7    	vmovaps zmm24,zmm7
-   75021:	49 83 fa 04          	cmp    r10,0x4
-   75025:	74 06                	je     7502d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd6d>
-   75027:	62 41 7c 48 28 c0    	vmovaps zmm24,zmm8
-   7502d:	62 41 5c 40 59 4c 84 	vmulps zmm25,zmm20,ZMMWORD PTR [r12+rax*4+0xc0]
-   75034:	03 
-   75035:	62 81 4c 40 58 f1    	vaddps zmm22,zmm22,zmm25
-   7503b:	62 a1 2c 40 58 f6    	vaddps zmm22,zmm26,zmm22
-   75041:	62 f1 4c 40 c2 ed 11 	vcmplt_oqps k5,zmm22,zmm5
-   75048:	c5 d4 41 e8          	kandw  k5,k5,k0
-   7504c:	62 31 55 45 eb e3    	vpord  zmm12{k5},zmm21,zmm19
-   75052:	62 b1 7c 4d 28 ee    	vmovaps zmm5{k5},zmm22
-   75058:	62 c1 5c 40 59 6c 84 	vmulps zmm21,zmm20,ZMMWORD PTR [r12+rax*4+0x80]
-   7505f:	02 
-   75060:	62 a1 3c 40 58 ed    	vaddps zmm21,zmm24,zmm21
-   75066:	62 a1 2c 40 58 ed    	vaddps zmm21,zmm26,zmm21
-   7506c:	62 f1 54 40 c2 c6 11 	vcmplt_oqps k0,zmm21,zmm6
-   75073:	62 b1 3c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm24,zmm17
-   7507a:	c5 fc 41 ed          	kandw  k5,k0,k5
-   7507e:	62 31 45 45 eb eb    	vpord  zmm13{k5},zmm23,zmm19
-   75084:	62 b1 7c 4d 28 f5    	vmovaps zmm6{k5},zmm21
-   7508a:	41 83 fa 05          	cmp    r10d,0x5
-   7508e:	0f 84 bb 00 00 00    	je     7514f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe8f>
-   75094:	41 83 fa 03          	cmp    r10d,0x3
-   75098:	77 1a                	ja     750b4 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xdf4>
-   7509a:	62 c1 7c 48 28 f0    	vmovaps zmm22,zmm8
-   750a0:	62 e2 6d 40 7f f7    	vpermt2ps zmm22,zmm18,zmm7
-   750a6:	62 c1 fd 48 6f ef    	vmovdqa64 zmm21,zmm15
-   750ac:	62 c2 6d 40 7e ee    	vpermt2d zmm21,zmm18,zmm14
-   750b2:	eb 0c                	jmp    750c0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe00>
-   750b4:	62 c1 fd 48 6f ef    	vmovdqa64 zmm21,zmm15
-   750ba:	62 c1 7c 48 28 f0    	vmovaps zmm22,zmm8
-   750c0:	62 c1 5c 40 59 7c 84 	vmulps zmm23,zmm20,ZMMWORD PTR [r12+rax*4+0x40]
-   750c7:	01 
-   750c8:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
-   750ce:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
-   750d4:	62 f1 44 40 c2 c7 11 	vcmplt_oqps k0,zmm23,zmm7
-   750db:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
-   750e2:	c5 fc 41 ed          	kandw  k5,k0,k5
-   750e6:	62 31 55 45 eb f3    	vpord  zmm14{k5},zmm21,zmm19
-   750ec:	62 b1 7c 4d 28 ff    	vmovaps zmm7{k5},zmm23
-   750f2:	41 83 fa 04          	cmp    r10d,0x4
-   750f6:	73 57                	jae    7514f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe8f>
-   750f8:	c4 42 61 f7 d7       	shlx   r10d,r15d,ebx
-   750fd:	62 c1 7c 48 28 e8    	vmovaps zmm21,zmm8
-   75103:	62 c2 6d 40 7f e8    	vpermt2ps zmm21,zmm18,zmm8
-   75109:	62 c2 05 48 76 d7    	vpermi2d zmm18,zmm15,zmm15
-   7510f:	c4 c1 7b 92 ea       	kmovd  k5,r10d
-   75114:	62 c1 7c cd 10 34 84 	vmovups zmm22{k5}{z},ZMMWORD PTR [r12+rax*4]
-   7511b:	62 a1 5c 40 59 e6    	vmulps zmm20,zmm20,zmm22
-   75121:	62 a1 54 40 58 e4    	vaddps zmm20,zmm21,zmm20
-   75127:	62 a1 2c 40 58 e4    	vaddps zmm20,zmm26,zmm20
-   7512d:	62 d1 5c 40 c2 c0 11 	vcmplt_oqps k0,zmm20,zmm8
-   75134:	62 b1 54 40 c2 f1 1e 	vcmpgt_oqps k6,zmm21,zmm17
-   7513b:	c5 d4 41 ee          	kandw  k5,k5,k6
-   7513f:	c5 d4 41 e8          	kandw  k5,k5,k0
-   75143:	62 31 6d 45 eb fb    	vpord  zmm15{k5},zmm18,zmm19
-   75149:	62 31 7c 4d 28 c4    	vmovaps zmm8{k5},zmm20
-   7514f:	49 83 c1 08          	add    r9,0x8
-   75153:	49 39 f1             	cmp    r9,rsi
-   75156:	48 89 fb             	mov    rbx,rdi
-   75159:	0f 85 0a fb ff ff    	jne    74c69 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9a9>
-   7515f:	e9 d8 00 00 00       	jmp    7523c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xf7c>
-   75164:	c5 e8 57 d2          	vxorps xmm2,xmm2,xmm2
-   75168:	c5 e0 57 db          	vxorps xmm3,xmm3,xmm3
-   7516c:	62 f1 7c 48 11 03    	vmovups ZMMWORD PTR [rbx],zmm0
-   75172:	48 83 c3 40          	add    rbx,0x40
-   75176:	62 f2 7e 48 31 1a    	vpmovdb XMMWORD PTR [rdx],zmm3
-   7517c:	62 f1 7c 49 11 0b    	vmovups ZMMWORD PTR [rbx]{k1},zmm1
-   75182:	62 f2 7e 49 31 52 01 	vpmovdb XMMWORD PTR [rdx+0x10]{k1},zmm2
-   75189:	e9 f5 f5 ff ff       	jmp    74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   7518e:	48 89 fb             	mov    rbx,rdi
-   75191:	e9 a6 00 00 00       	jmp    7523c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xf7c>
-   75196:	c5 d1 ef ed          	vpxor  xmm5,xmm5,xmm5
-   7519a:	c5 c9 ef f6          	vpxor  xmm6,xmm6,xmm6
-   7519e:	c5 c1 ef ff          	vpxor  xmm7,xmm7,xmm7
-   751a2:	48 8b 7c 24 40       	mov    rdi,QWORD PTR [rsp+0x40]
-   751a7:	48 8d 87 80 00 00 00 	lea    rax,[rdi+0x80]
-   751ae:	41 8d 48 10          	lea    ecx,[r8+0x10]
-   751b2:	62 f1 7c 48 11 27    	vmovups ZMMWORD PTR [rdi],zmm4
-   751b8:	62 f2 7e 48 31 3a    	vpmovdb XMMWORD PTR [rdx],zmm7
-   751be:	62 f1 7c 48 11 5f 01 	vmovups ZMMWORD PTR [rdi+0x40],zmm3
-   751c5:	62 f2 7e 48 31 72 01 	vpmovdb XMMWORD PTR [rdx+0x10],zmm6
-   751cc:	62 f1 7c 49 11 10    	vmovups ZMMWORD PTR [rax]{k1},zmm2
-   751d2:	62 f2 7e 49 31 6a 02 	vpmovdb XMMWORD PTR [rdx+0x20]{k1},zmm5
-   751d9:	83 e1 70             	and    ecx,0x70
-   751dc:	83 f9 30             	cmp    ecx,0x30
-   751df:	0f 84 9e f5 ff ff    	je     74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   751e5:	49 83 c0 d1          	add    r8,0xffffffffffffffd1
-   751e9:	49 83 f8 10          	cmp    r8,0x10
-   751ed:	b8 10 00 00 00       	mov    eax,0x10
-   751f2:	49 0f 42 c0          	cmovb  rax,r8
-   751f6:	b9 ff ff ff ff       	mov    ecx,0xffffffff
-   751fb:	c4 e2 79 f7 c1       	shlx   eax,ecx,eax
-   75200:	f7 d0                	not    eax
-   75202:	c5 fb 92 c8          	kmovd  k1,eax
-   75206:	62 f1 7c 49 11 47 03 	vmovups ZMMWORD PTR [rdi+0xc0]{k1},zmm0
-   7520d:	62 f2 7e 49 31 4a 03 	vpmovdb XMMWORD PTR [rdx+0x30]{k1},zmm1
-   75214:	e9 6a f5 ff ff       	jmp    74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   75219:	c4 41 31 ef c9       	vpxor  xmm9,xmm9,xmm9
-   7521e:	c4 41 29 ef d2       	vpxor  xmm10,xmm10,xmm10
-   75223:	c4 41 21 ef db       	vpxor  xmm11,xmm11,xmm11
-   75228:	c4 41 19 ef e4       	vpxor  xmm12,xmm12,xmm12
-   7522d:	c4 41 11 ef ed       	vpxor  xmm13,xmm13,xmm13
-   75232:	c4 41 09 ef f6       	vpxor  xmm14,xmm14,xmm14
-   75237:	c4 41 01 ef ff       	vpxor  xmm15,xmm15,xmm15
-   7523c:	48 8d 8b 00 01 00 00 	lea    rcx,[rbx+0x100]
-   75243:	49 8d 40 10          	lea    rax,[r8+0x10]
-   75247:	62 71 7c 48 11 03    	vmovups ZMMWORD PTR [rbx],zmm8
-   7524d:	62 72 7e 48 31 3a    	vpmovdb XMMWORD PTR [rdx],zmm15
-   75253:	62 f1 7c 48 11 7b 01 	vmovups ZMMWORD PTR [rbx+0x40],zmm7
-   7525a:	62 72 7e 48 31 72 01 	vpmovdb XMMWORD PTR [rdx+0x10],zmm14
-   75261:	62 f1 7c 48 11 73 02 	vmovups ZMMWORD PTR [rbx+0x80],zmm6
-   75268:	62 72 7e 48 31 6a 02 	vpmovdb XMMWORD PTR [rdx+0x20],zmm13
-   7526f:	62 f1 7c 48 11 6b 03 	vmovups ZMMWORD PTR [rbx+0xc0],zmm5
-   75276:	62 72 7e 48 31 62 03 	vpmovdb XMMWORD PTR [rdx+0x30],zmm12
-   7527d:	62 f1 7c 49 11 21    	vmovups ZMMWORD PTR [rcx]{k1},zmm4
-   75283:	48 c1 e8 04          	shr    rax,0x4
-   75287:	62 72 7e 49 31 5a 04 	vpmovdb XMMWORD PTR [rdx+0x40]{k1},zmm11
-   7528e:	48 83 f8 05          	cmp    rax,0x5
-   75292:	0f 84 eb f4 ff ff    	je     74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   75298:	4d 8d 48 b1          	lea    r9,[r8-0x4f]
-   7529c:	49 83 f9 10          	cmp    r9,0x10
-   752a0:	b9 10 00 00 00       	mov    ecx,0x10
-   752a5:	4c 0f 43 c9          	cmovae r9,rcx
-   752a9:	be ff ff ff ff       	mov    esi,0xffffffff
-   752ae:	c4 62 31 f7 ce       	shlx   r9d,esi,r9d
-   752b3:	41 f7 d1             	not    r9d
-   752b6:	c4 c1 7b 92 c9       	kmovd  k1,r9d
-   752bb:	62 f1 7c 49 11 4b 05 	vmovups ZMMWORD PTR [rbx+0x140]{k1},zmm1
-   752c2:	62 72 7e 49 31 52 05 	vpmovdb XMMWORD PTR [rdx+0x50]{k1},zmm10
-   752c9:	48 83 f8 06          	cmp    rax,0x6
-   752cd:	0f 84 b0 f4 ff ff    	je     74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   752d3:	4d 8d 48 a1          	lea    r9,[r8-0x5f]
-   752d7:	49 83 f9 10          	cmp    r9,0x10
-   752db:	49 0f 42 c9          	cmovb  rcx,r9
-   752df:	c4 e2 71 f7 ce       	shlx   ecx,esi,ecx
-   752e4:	f7 d1                	not    ecx
-   752e6:	c5 fb 92 c9          	kmovd  k1,ecx
-   752ea:	62 f1 7c 49 11 53 06 	vmovups ZMMWORD PTR [rbx+0x180]{k1},zmm2
-   752f1:	62 72 7e 49 31 4a 06 	vpmovdb XMMWORD PTR [rdx+0x60]{k1},zmm9
-   752f8:	48 83 f8 07          	cmp    rax,0x7
-   752fc:	0f 84 81 f4 ff ff    	je     74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   75302:	49 83 c0 91          	add    r8,0xffffffffffffff91
-   75306:	49 83 f8 10          	cmp    r8,0x10
-   7530a:	b8 10 00 00 00       	mov    eax,0x10
-   7530f:	49 0f 42 c0          	cmovb  rax,r8
-   75313:	b9 ff ff ff ff       	mov    ecx,0xffffffff
-   75318:	c4 e2 79 f7 c1       	shlx   eax,ecx,eax
-   7531d:	f7 d0                	not    eax
-   7531f:	c5 fb 92 c8          	kmovd  k1,eax
-   75323:	62 f1 7c 49 11 5b 07 	vmovups ZMMWORD PTR [rbx+0x1c0]{k1},zmm3
-   7532a:	62 f2 7e 49 31 42 07 	vpmovdb XMMWORD PTR [rdx+0x70]{k1},zmm0
-   75331:	e9 4d f4 ff ff       	jmp    74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
-   75336:	48 8d 05 ab 66 08 00 	lea    rax,[rip+0x866ab]        # fb9e8 <anon.f1032290e6b5c4c23fc2d0b9529bd949.16.llvm.8234065365035645684+0x18>
-   7533d:	31 ff                	xor    edi,edi
-   7533f:	4c 89 c6             	mov    rsi,r8
-   75342:	48 89 ca             	mov    rdx,rcx
-   75345:	48 89 c1             	mov    rcx,rax
-   75348:	ff 15 9a c4 08 00    	call   QWORD PTR [rip+0x8c49a]        # 1017e8 <_DYNAMIC+0x3f0>
-   7534e:	48 8d 15 ab 66 08 00 	lea    rdx,[rip+0x866ab]        # fba00 <anon.f1032290e6b5c4c23fc2d0b9529bd949.16.llvm.8234065365035645684+0x30>
-   75355:	be 09 00 00 00       	mov    esi,0x9
-   7535a:	c5 f8 77             	vzeroupper
-   7535d:	ff 15 0d c3 08 00    	call   QWORD PTR [rip+0x8c30d]        # 101670 <_DYNAMIC+0x278>
-   75363:	48 8d 15 ae 66 08 00 	lea    rdx,[rip+0x866ae]        # fba18 <anon.f1032290e6b5c4c23fc2d0b9529bd949.16.llvm.8234065365035645684+0x48>
-   7536a:	be 09 00 00 00       	mov    esi,0x9
-   7536f:	48 89 c7             	mov    rdi,rax
-   75372:	c5 f8 77             	vzeroupper
-   75375:	ff 15 f5 c2 08 00    	call   QWORD PTR [rip+0x8c2f5]        # 101670 <_DYNAMIC+0x278>
-   7537b:	48 8d 15 d6 65 08 00 	lea    rdx,[rip+0x865d6]        # fb958 <anon.d7bc17fa411a2b1f3c2b1cd165107d27.147.llvm.10526317511888510468+0x2d8>
-   75382:	be 09 00 00 00       	mov    esi,0x9
-   75387:	48 89 c7             	mov    rdi,rax
-   7538a:	c5 f8 77             	vzeroupper
-   7538d:	ff 15 dd c2 08 00    	call   QWORD PTR [rip+0x8c2dd]        # 101670 <_DYNAMIC+0x278>
+00000000000742d0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512>:
+   742d0:	55                   	push   rbp
+   742d1:	48 89 e5             	mov    rbp,rsp
+   742d4:	41 57                	push   r15
+   742d6:	41 56                	push   r14
+   742d8:	41 55                	push   r13
+   742da:	41 54                	push   r12
+   742dc:	53                   	push   rbx
+   742dd:	48 83 e4 c0          	and    rsp,0xffffffffffffffc0
+   742e1:	48 81 ec c0 00 00 00 	sub    rsp,0xc0
+   742e8:	48 89 fb             	mov    rbx,rdi
+   742eb:	4c 8b 6d 38          	mov    r13,QWORD PTR [rbp+0x38]
+   742ef:	4c 8b 65 28          	mov    r12,QWORD PTR [rbp+0x28]
+   742f3:	48 8b 7d 10          	mov    rdi,QWORD PTR [rbp+0x10]
+   742f7:	62 62 7d 48 58 d0    	vpbroadcastd zmm26,xmm0
+   742fd:	49 83 f8 10          	cmp    r8,0x10
+   74301:	0f 83 39 01 00 00    	jae    74440 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x170>
+   74307:	49 8d 40 01          	lea    rax,[r8+0x1]
+   7430b:	be ff ff ff ff       	mov    esi,0xffffffff
+   74310:	c4 e2 79 f7 c6       	shlx   eax,esi,eax
+   74315:	f7 d0                	not    eax
+   74317:	c5 fb 92 c8          	kmovd  k1,eax
+   7431b:	62 f1 7c c9 10 03    	vmovups zmm0{k1}{z},ZMMWORD PTR [rbx]
+   74321:	48 85 ff             	test   rdi,rdi
+   74324:	0f 84 59 04 00 00    	je     74783 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4b3>
+   7432a:	4d 8d 14 f9          	lea    r10,[r9+rdi*8]
+   7432e:	c5 f1 ef c9          	vpxor  xmm1,xmm1,xmm1
+   74332:	41 bb 01 00 00 00    	mov    r11d,0x1
+   74338:	62 f1 fd 48 6f 15 fe 	vmovdqa64 zmm2,ZMMWORD PTR [rip+0xfffffffffffa7cfe]        # 1c040 <anon.9c2fa047014653a4dd4e8b50de0884b6.26.llvm.3236130552714829530+0x3d2>
+   7433f:	7c fa ff 
+   74342:	62 f2 7d 48 18 1d 24 	vbroadcastss zmm3,DWORD PTR [rip+0xfffffffffff9e324]        # 12670 <anon.5e797b5ea431fc17188b61b76fbc5368.29.llvm.10689324699205646732+0x5b8>
+   74349:	e3 f9 ff 
+   7434c:	48 8b 4d 18          	mov    rcx,QWORD PTR [rbp+0x18]
+   74350:	eb 1b                	jmp    7436d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9d>
+   74352:	66 66 66 66 66 2e 0f 	data16 data16 data16 data16 cs nop WORD PTR [rax+rax*1+0x0]
+   74359:	1f 84 00 00 00 00 00 
+   74360:	49 83 c1 08          	add    r9,0x8
+   74364:	4d 39 d1             	cmp    r9,r10
+   74367:	0f 84 1a 04 00 00    	je     74787 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4b7>
+   7436d:	49 8b 01             	mov    rax,QWORD PTR [r9]
+   74370:	48 39 c8             	cmp    rax,rcx
+   74373:	77 eb                	ja     74360 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x90>
+   74375:	4c 8d 78 ff          	lea    r15,[rax-0x1]
+   74379:	c4 42 81 f7 f3       	shlx   r14,r11,r15
+   7437e:	4d 39 c6             	cmp    r14,r8
+   74381:	77 dd                	ja     74360 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x90>
+   74383:	48 83 f8 08          	cmp    rax,0x8
+   74387:	0f 87 e6 0f 00 00    	ja     75373 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x10a3>
+   7438d:	48 89 df             	mov    rdi,rbx
+   74390:	4c 89 e1             	mov    rcx,r12
+   74393:	49 83 c1 08          	add    r9,0x8
+   74397:	49 8d 58 01          	lea    rbx,[r8+0x1]
+   7439b:	41 89 dc             	mov    r12d,ebx
+   7439e:	45 29 f4             	sub    r12d,r14d
+   743a1:	c4 62 19 f7 e6       	shlx   r12d,esi,r12d
+   743a6:	41 f7 d4             	not    r12d
+   743a9:	c4 c2 09 f7 dc       	shlx   ebx,r12d,r14d
+   743ae:	c4 c1 7b 92 d4       	kmovd  k2,r12d
+   743b3:	49 89 c4             	mov    r12,rax
+   743b6:	4d 0f af e5          	imul   r12,r13
+   743ba:	62 b1 7c ca 10 24 a1 	vmovups zmm4{k2}{z},ZMMWORD PTR [rcx+r12*4]
+   743c1:	49 89 cc             	mov    r12,rcx
+   743c4:	62 d2 7d 48 7c ee    	vpbroadcastd zmm5,r14d
+   743ca:	62 f1 6d 48 fa ed    	vpsubd zmm5,zmm2,zmm5
+   743d0:	c5 fb 92 c3          	kmovd  k0,ebx
+   743d4:	48 8b 4d 20          	mov    rcx,QWORD PTR [rbp+0x20]
+   743d8:	62 f1 5c 58 59 24 81 	vmulps zmm4,zmm4,DWORD BCST [rcx+rax*4]
+   743df:	62 f1 7c 48 58 e4    	vaddps zmm4,zmm0,zmm4
+   743e5:	62 f1 2c 40 58 e4    	vaddps zmm4,zmm26,zmm4
+   743eb:	62 f2 55 48 36 f0    	vpermd zmm6,zmm5,zmm0
+   743f1:	62 f2 55 48 36 e4    	vpermd zmm4,zmm5,zmm4
+   743f7:	62 f1 5c 48 c2 d0 11 	vcmplt_oqps k2,zmm4,zmm0
+   743fe:	62 f1 4c 48 c2 db 1e 	vcmpgt_oqps k3,zmm6,zmm3
+   74405:	62 f2 55 48 36 e9    	vpermd zmm5,zmm5,zmm1
+   7440b:	b8 01 00 00 00       	mov    eax,0x1
+   74410:	c4 e2 01 f7 c0       	shlx   eax,eax,r15d
+   74415:	62 f2 7d 48 7c f0    	vpbroadcastd zmm6,eax
+   7441b:	c5 fc 41 c3          	kandw  k0,k0,k3
+   7441f:	c5 fc 41 d2          	kandw  k2,k0,k2
+   74423:	62 f1 55 4a eb ce    	vpord  zmm1{k2},zmm5,zmm6
+   74429:	62 f1 7c 4a 28 c4    	vmovaps zmm0{k2},zmm4
+   7442f:	4d 39 d1             	cmp    r9,r10
+   74432:	48 89 fb             	mov    rbx,rdi
+   74435:	0f 85 11 ff ff ff    	jne    7434c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x7c>
+   7443b:	e9 47 03 00 00       	jmp    74787 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4b7>
+   74440:	49 81 f8 80 00 00 00 	cmp    r8,0x80
+   74447:	0f 92 c0             	setb   al
+   7444a:	4d 39 c5             	cmp    r13,r8
+   7444d:	40 0f 97 c6          	seta   sil
+   74451:	40 84 f0             	test   al,sil
+   74454:	0f 84 d1 01 00 00    	je     7462b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x35b>
+   7445a:	49 83 f8 20          	cmp    r8,0x20
+   7445e:	0f 83 41 03 00 00    	jae    747a5 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4d5>
+   74464:	62 f1 7c 48 10 03    	vmovups zmm0,ZMMWORD PTR [rbx]
+   7446a:	41 8d 40 f1          	lea    eax,[r8-0xf]
+   7446e:	b9 ff ff ff ff       	mov    ecx,0xffffffff
+   74473:	c4 e2 79 f7 f1       	shlx   esi,ecx,eax
+   74478:	89 f0                	mov    eax,esi
+   7447a:	f7 d0                	not    eax
+   7447c:	c5 fb 92 c8          	kmovd  k1,eax
+   74480:	62 f1 7c c9 10 4b 01 	vmovups zmm1{k1}{z},ZMMWORD PTR [rbx+0x40]
+   74487:	48 85 ff             	test   rdi,rdi
+   7448a:	48 8b 4d 18          	mov    rcx,QWORD PTR [rbp+0x18]
+   7448e:	0f 84 e0 0c 00 00    	je     75174 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xea4>
+   74494:	4d 8d 14 f9          	lea    r10,[r9+rdi*8]
+   74498:	c5 e8 57 d2          	vxorps xmm2,xmm2,xmm2
+   7449c:	62 f1 7c 48 28 25 5a 	vmovaps zmm4,ZMMWORD PTR [rip+0xfffffffffffa7b5a]        # 1c000 <anon.9c2fa047014653a4dd4e8b50de0884b6.26.llvm.3236130552714829530+0x392>
+   744a3:	7b fa ff 
+   744a6:	41 bb 01 00 00 00    	mov    r11d,0x1
+   744ac:	62 f2 7d 48 18 2d ba 	vbroadcastss zmm5,DWORD PTR [rip+0xfffffffffff9e1ba]        # 12670 <anon.5e797b5ea431fc17188b61b76fbc5368.29.llvm.10689324699205646732+0x5b8>
+   744b3:	e1 f9 ff 
+   744b6:	f7 d6                	not    esi
+   744b8:	c5 e0 57 db          	vxorps xmm3,xmm3,xmm3
+   744bc:	48 89 df             	mov    rdi,rbx
+   744bf:	4d 89 e6             	mov    r14,r12
+   744c2:	eb 19                	jmp    744dd <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x20d>
+   744c4:	66 66 66 2e 0f 1f 84 	data16 data16 cs nop WORD PTR [rax+rax*1+0x0]
+   744cb:	00 00 00 00 00 
+   744d0:	49 83 c1 08          	add    r9,0x8
+   744d4:	4d 39 d1             	cmp    r9,r10
+   744d7:	0f 84 14 06 00 00    	je     74af1 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x821>
+   744dd:	49 8b 01             	mov    rax,QWORD PTR [r9]
+   744e0:	48 39 c8             	cmp    rax,rcx
+   744e3:	77 eb                	ja     744d0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x200>
+   744e5:	48 8d 58 ff          	lea    rbx,[rax-0x1]
+   744e9:	41 89 dc             	mov    r12d,ebx
+   744ec:	41 83 e4 3f          	and    r12d,0x3f
+   744f0:	c4 42 99 f7 fb       	shlx   r15,r11,r12
+   744f5:	4d 39 c7             	cmp    r15,r8
+   744f8:	77 d6                	ja     744d0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x200>
+   744fa:	48 83 f8 08          	cmp    rax,0x8
+   744fe:	0f 87 87 0e 00 00    	ja     7538b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x10bb>
+   74504:	41 83 fc 05          	cmp    r12d,0x5
+   74508:	0f 83 05 01 00 00    	jae    74613 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x343>
+   7450e:	62 d2 7d 48 7c f7    	vpbroadcastd zmm6,r15d
+   74514:	62 f1 5d 48 fa f6    	vpsubd zmm6,zmm4,zmm6
+   7451a:	62 71 7c 48 28 cb    	vmovaps zmm9,zmm3
+   74520:	62 71 7c 48 28 d0    	vmovaps zmm10,zmm0
+   74526:	41 83 fc 04          	cmp    r12d,0x4
+   7452a:	74 18                	je     74544 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x274>
+   7452c:	62 71 7c 48 28 d0    	vmovaps zmm10,zmm0
+   74532:	62 72 4d 48 7f d1    	vpermt2ps zmm10,zmm6,zmm1
+   74538:	62 71 7c 48 28 cb    	vmovaps zmm9,zmm3
+   7453e:	62 72 4d 48 7e ca    	vpermt2d zmm9,zmm6,zmm2
+   74544:	48 8b 4d 20          	mov    rcx,QWORD PTR [rbp+0x20]
+   74548:	62 72 7d 48 18 04 81 	vbroadcastss zmm8,DWORD PTR [rcx+rax*4]
+   7454f:	b9 01 00 00 00       	mov    ecx,0x1
+   74554:	c4 e2 61 f7 d9       	shlx   ebx,ecx,ebx
+   74559:	62 f2 7d 48 7c fb    	vpbroadcastd zmm7,ebx
+   7455f:	49 0f af c5          	imul   rax,r13
+   74563:	4c 29 f8             	sub    rax,r15
+   74566:	62 51 7c c9 10 5c 86 	vmovups zmm11{k1}{z},ZMMWORD PTR [r14+rax*4+0x40]
+   7456d:	01 
+   7456e:	62 51 3c 48 59 db    	vmulps zmm11,zmm8,zmm11
+   74574:	62 51 2c 48 58 db    	vaddps zmm11,zmm10,zmm11
+   7457a:	62 51 2c 40 58 db    	vaddps zmm11,zmm26,zmm11
+   74580:	62 f1 24 48 c2 c1 11 	vcmplt_oqps k0,zmm11,zmm1
+   74587:	62 f1 2c 48 c2 d5 1e 	vcmpgt_oqps k2,zmm10,zmm5
+   7458e:	c5 fb 92 de          	kmovd  k3,esi
+   74592:	c5 ec 41 d3          	kandw  k2,k2,k3
+   74596:	c5 fc 41 d2          	kandw  k2,k0,k2
+   7459a:	62 f1 34 4a 56 d7    	vorps  zmm2{k2},zmm9,zmm7
+   745a0:	62 d1 7c 4a 28 cb    	vmovaps zmm1{k2},zmm11
+   745a6:	41 83 fc 04          	cmp    r12d,0x4
+   745aa:	74 5b                	je     74607 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x337>
+   745ac:	b9 ff ff ff ff       	mov    ecx,0xffffffff
+   745b1:	c4 e2 01 f7 d9       	shlx   ebx,ecx,r15d
+   745b6:	62 71 7c 48 28 c8    	vmovaps zmm9,zmm0
+   745bc:	62 72 4d 48 7f c8    	vpermt2ps zmm9,zmm6,zmm0
+   745c2:	62 f2 65 48 76 f3    	vpermi2d zmm6,zmm3,zmm3
+   745c8:	c5 fb 92 d3          	kmovd  k2,ebx
+   745cc:	62 51 7c ca 10 14 86 	vmovups zmm10{k2}{z},ZMMWORD PTR [r14+rax*4]
+   745d3:	62 51 3c 48 59 c2    	vmulps zmm8,zmm8,zmm10
+   745d9:	62 51 34 48 58 c0    	vaddps zmm8,zmm9,zmm8
+   745df:	62 51 2c 40 58 c0    	vaddps zmm8,zmm26,zmm8
+   745e5:	62 f1 3c 48 c2 c0 11 	vcmplt_oqps k0,zmm8,zmm0
+   745ec:	62 f1 34 48 c2 dd 1e 	vcmpgt_oqps k3,zmm9,zmm5
+   745f3:	c5 ec 41 d3          	kandw  k2,k2,k3
+   745f7:	c5 ec 41 d0          	kandw  k2,k2,k0
+   745fb:	62 f1 4d 4a eb df    	vpord  zmm3{k2},zmm6,zmm7
+   74601:	62 d1 7c 4a 28 c0    	vmovaps zmm0{k2},zmm8
+   74607:	4d 89 f4             	mov    r12,r14
+   7460a:	48 89 fb             	mov    rbx,rdi
+   7460d:	48 8b 4d 18          	mov    rcx,QWORD PTR [rbp+0x18]
+   74611:	eb 06                	jmp    74619 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x349>
+   74613:	4d 89 f4             	mov    r12,r14
+   74616:	48 89 fb             	mov    rbx,rdi
+   74619:	49 83 c1 08          	add    r9,0x8
+   7461d:	4d 39 d1             	cmp    r9,r10
+   74620:	0f 85 96 fe ff ff    	jne    744bc <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x1ec>
+   74626:	e9 51 0b 00 00       	jmp    7517c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xeac>
+   7462b:	49 39 c8             	cmp    r8,rcx
+   7462e:	0f 83 12 0d 00 00    	jae    75346 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x1076>
+   74634:	49 8d 40 01          	lea    rax,[r8+0x1]
+   74638:	48 89 d7             	mov    rdi,rdx
+   7463b:	31 f6                	xor    esi,esi
+   7463d:	49 89 d7             	mov    r15,rdx
+   74640:	49 89 c6             	mov    r14,rax
+   74643:	48 89 c2             	mov    rdx,rax
+   74646:	4d 89 c5             	mov    r13,r8
+   74649:	4d 89 cc             	mov    r12,r9
+   7464c:	62 61 fd 48 7f 54 24 	vmovdqa64 ZMMWORD PTR [rsp+0x40],zmm26
+   74653:	01 
+   74654:	ff 15 46 d1 08 00    	call   QWORD PTR [rip+0x8d146]        # 1017a0 <memset@GLIBC_2.2.5>
+   7465a:	48 8b 4d 10          	mov    rcx,QWORD PTR [rbp+0x10]
+   7465e:	62 f1 7c 48 28 7c 24 	vmovaps zmm7,ZMMWORD PTR [rsp+0x40]
+   74665:	01 
+   74666:	48 85 c9             	test   rcx,rcx
+   74669:	0f 84 24 01 00 00    	je     74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   7466f:	4c 89 e2             	mov    rdx,r12
+   74672:	4d 89 e8             	mov    r8,r13
+   74675:	48 89 d8             	mov    rax,rbx
+   74678:	4c 89 fe             	mov    rsi,r15
+   7467b:	4d 8d 0c cc          	lea    r9,[r12+rcx*8]
+   7467f:	41 ba 01 00 00 00    	mov    r10d,0x1
+   74685:	45 31 db             	xor    r11d,r11d
+   74688:	41 bc ff ff ff ff    	mov    r12d,0xffffffff
+   7468e:	62 f2 7d 48 18 05 d8 	vbroadcastss zmm0,DWORD PTR [rip+0xfffffffffff9dfd8]        # 12670 <anon.5e797b5ea431fc17188b61b76fbc5368.29.llvm.10689324699205646732+0x5b8>
+   74695:	df f9 ff 
+   74698:	eb 13                	jmp    746ad <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3dd>
+   7469a:	66 0f 1f 44 00 00    	nop    WORD PTR [rax+rax*1+0x0]
+   746a0:	48 83 c2 08          	add    rdx,0x8
+   746a4:	4c 39 ca             	cmp    rdx,r9
+   746a7:	0f 84 e6 00 00 00    	je     74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   746ad:	48 8b 3a             	mov    rdi,QWORD PTR [rdx]
+   746b0:	48 3b 7d 18          	cmp    rdi,QWORD PTR [rbp+0x18]
+   746b4:	77 ea                	ja     746a0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3d0>
+   746b6:	48 8d 4f ff          	lea    rcx,[rdi-0x1]
+   746ba:	c4 42 f1 f7 fa       	shlx   r15,r10,rcx
+   746bf:	4d 39 f8             	cmp    r8,r15
+   746c2:	72 dc                	jb     746a0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3d0>
+   746c4:	48 83 ff 08          	cmp    rdi,0x8
+   746c8:	0f 87 90 0c 00 00    	ja     7535e <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x108e>
+   746ce:	80 e1 07             	and    cl,0x7
+   746d1:	41 b5 01             	mov    r13b,0x1
+   746d4:	41 d2 e5             	shl    r13b,cl
+   746d7:	4c 89 f3             	mov    rbx,r14
+   746da:	4c 29 fb             	sub    rbx,r15
+   746dd:	74 c1                	je     746a0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3d0>
+   746df:	48 8b 4d 20          	mov    rcx,QWORD PTR [rbp+0x20]
+   746e3:	62 f2 7d 48 18 0c b9 	vbroadcastss zmm1,DWORD PTR [rcx+rdi*4]
+   746ea:	62 d2 7d 08 7a d5    	vpbroadcastb xmm2,r13d
+   746f0:	48 0f af 7d 38       	imul   rdi,QWORD PTR [rbp+0x38]
+   746f5:	48 8b 4d 28          	mov    rcx,QWORD PTR [rbp+0x28]
+   746f9:	48 8d 3c b9          	lea    rdi,[rcx+rdi*4]
+   746fd:	48 89 d9             	mov    rcx,rbx
+   74700:	48 83 e9 10          	sub    rcx,0x10
+   74704:	49 0f 42 cb          	cmovb  rcx,r11
+   74708:	41 89 dd             	mov    r13d,ebx
+   7470b:	41 29 cd             	sub    r13d,ecx
+   7470e:	c4 42 11 f7 ec       	shlx   r13d,r12d,r13d
+   74713:	41 f7 d5             	not    r13d
+   74716:	c4 c1 7b 92 cd       	kmovd  k1,r13d
+   7471b:	62 f1 7c c9 10 1c 88 	vmovups zmm3{k1}{z},ZMMWORD PTR [rax+rcx*4]
+   74722:	62 f1 7c c9 10 24 8f 	vmovups zmm4{k1}{z},ZMMWORD PTR [rdi+rcx*4]
+   74729:	4e 8d 2c 39          	lea    r13,[rcx+r15*1]
+   7472d:	62 f1 74 48 59 e4    	vmulps zmm4,zmm1,zmm4
+   74733:	62 b1 7c c9 10 2c a8 	vmovups zmm5{k1}{z},ZMMWORD PTR [rax+r13*4]
+   7473a:	62 f1 7f 89 6f 34 0e 	vmovdqu8 xmm6{k1}{z},XMMWORD PTR [rsi+rcx*1]
+   74741:	c5 c9 eb f2          	vpor   xmm6,xmm6,xmm2
+   74745:	62 f1 64 48 58 e4    	vaddps zmm4,zmm3,zmm4
+   7474b:	62 f1 44 48 58 e4    	vaddps zmm4,zmm7,zmm4
+   74751:	62 f1 5c 48 c2 c5 11 	vcmplt_oqps k0,zmm4,zmm5
+   74758:	62 f1 64 48 c2 d0 1e 	vcmpgt_oqps k2,zmm3,zmm0
+   7475f:	c5 ec 41 c9          	kandw  k1,k2,k1
+   74763:	c5 fc 41 c9          	kandw  k1,k0,k1
+   74767:	62 b1 7c 49 11 24 a8 	vmovups ZMMWORD PTR [rax+r13*4]{k1},zmm4
+   7476e:	62 b1 7f 09 7f 34 2e 	vmovdqu8 XMMWORD PTR [rsi+r13*1]{k1},xmm6
+   74775:	48 83 fb 10          	cmp    rbx,0x10
+   74779:	48 89 cb             	mov    rbx,rcx
+   7477c:	77 82                	ja     74700 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x430>
+   7477e:	e9 1d ff ff ff       	jmp    746a0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x3d0>
+   74783:	c5 f1 ef c9          	vpxor  xmm1,xmm1,xmm1
+   74787:	62 f1 7c 49 11 03    	vmovups ZMMWORD PTR [rbx]{k1},zmm0
+   7478d:	62 f2 7e 49 31 0a    	vpmovdb XMMWORD PTR [rdx]{k1},zmm1
+   74793:	48 8d 65 d8          	lea    rsp,[rbp-0x28]
+   74797:	5b                   	pop    rbx
+   74798:	41 5c                	pop    r12
+   7479a:	41 5d                	pop    r13
+   7479c:	41 5e                	pop    r14
+   7479e:	41 5f                	pop    r15
+   747a0:	5d                   	pop    rbp
+   747a1:	c5 f8 77             	vzeroupper
+   747a4:	c3                   	ret
+   747a5:	49 83 f8 40          	cmp    r8,0x40
+   747a9:	0f 83 4a 03 00 00    	jae    74af9 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x829>
+   747af:	49 8d 40 e1          	lea    rax,[r8-0x1f]
+   747b3:	48 83 f8 10          	cmp    rax,0x10
+   747b7:	b9 10 00 00 00       	mov    ecx,0x10
+   747bc:	48 0f 42 c8          	cmovb  rcx,rax
+   747c0:	b8 ff ff ff ff       	mov    eax,0xffffffff
+   747c5:	c4 e2 71 f7 c8       	shlx   ecx,eax,ecx
+   747ca:	89 ce                	mov    esi,ecx
+   747cc:	f7 d6                	not    esi
+   747ce:	c5 fb 92 ce          	kmovd  k1,esi
+   747d2:	c5 f1 ef c9          	vpxor  xmm1,xmm1,xmm1
+   747d6:	c5 f8 57 c0          	vxorps xmm0,xmm0,xmm0
+   747da:	49 83 f8 30          	cmp    r8,0x30
+   747de:	72 16                	jb     747f6 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x526>
+   747e0:	41 8d 70 d1          	lea    esi,[r8-0x2f]
+   747e4:	c4 e2 49 f7 c0       	shlx   eax,eax,esi
+   747e9:	f7 d0                	not    eax
+   747eb:	c5 fb 92 d0          	kmovd  k2,eax
+   747ef:	62 f1 7c ca 10 43 03 	vmovups zmm0{k2}{z},ZMMWORD PTR [rbx+0xc0]
+   747f6:	62 f1 7c 48 10 23    	vmovups zmm4,ZMMWORD PTR [rbx]
+   747fc:	62 f1 7c 48 10 5b 01 	vmovups zmm3,ZMMWORD PTR [rbx+0x40]
+   74803:	48 89 5c 24 40       	mov    QWORD PTR [rsp+0x40],rbx
+   74808:	62 f1 7c c9 10 53 02 	vmovups zmm2{k1}{z},ZMMWORD PTR [rbx+0x80]
+   7480f:	48 85 ff             	test   rdi,rdi
+   74812:	0f 84 8e 09 00 00    	je     751a6 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xed6>
+   74818:	49 8d 34 f9          	lea    rsi,[r9+rdi*8]
+   7481c:	49 8d 40 d1          	lea    rax,[r8-0x2f]
+   74820:	48 83 f8 10          	cmp    rax,0x10
+   74824:	41 ba 10 00 00 00    	mov    r10d,0x10
+   7482a:	4c 0f 42 d0          	cmovb  r10,rax
+   7482e:	b8 ff ff ff ff       	mov    eax,0xffffffff
+   74833:	c4 62 29 f7 d8       	shlx   r11d,eax,r10d
+   74838:	44 89 d8             	mov    eax,r11d
+   7483b:	f7 d0                	not    eax
+   7483d:	c5 fb 92 d0          	kmovd  k2,eax
+   74841:	c5 d1 ef ed          	vpxor  xmm5,xmm5,xmm5
+   74845:	bb 01 00 00 00       	mov    ebx,0x1
+   7484a:	62 71 fd 48 6f 05 ac 	vmovdqa64 zmm8,ZMMWORD PTR [rip+0xfffffffffffa77ac]        # 1c000 <anon.9c2fa047014653a4dd4e8b50de0884b6.26.llvm.3236130552714829530+0x392>
+   74851:	77 fa ff 
+   74854:	62 72 7d 48 18 0d 12 	vbroadcastss zmm9,DWORD PTR [rip+0xfffffffffff9de12]        # 12670 <anon.5e797b5ea431fc17188b61b76fbc5368.29.llvm.10689324699205646732+0x5b8>
+   7485b:	de f9 ff 
+   7485e:	41 f7 d3             	not    r11d
+   74861:	f7 d1                	not    ecx
+   74863:	c5 c9 ef f6          	vpxor  xmm6,xmm6,xmm6
+   74867:	c5 c1 ef ff          	vpxor  xmm7,xmm7,xmm7
+   7486b:	4d 89 e7             	mov    r15,r12
+   7486e:	eb 0d                	jmp    7487d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x5ad>
+   74870:	49 83 c1 08          	add    r9,0x8
+   74874:	49 39 f1             	cmp    r9,rsi
+   74877:	0f 84 35 09 00 00    	je     751b2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xee2>
+   7487d:	49 8b 01             	mov    rax,QWORD PTR [r9]
+   74880:	48 3b 45 18          	cmp    rax,QWORD PTR [rbp+0x18]
+   74884:	77 ea                	ja     74870 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x5a0>
+   74886:	4c 8d 70 ff          	lea    r14,[rax-0x1]
+   7488a:	45 89 f2             	mov    r10d,r14d
+   7488d:	41 83 e2 3f          	and    r10d,0x3f
+   74891:	c4 62 a9 f7 e3       	shlx   r12,rbx,r10
+   74896:	4d 39 c4             	cmp    r12,r8
+   74899:	77 d5                	ja     74870 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x5a0>
+   7489b:	48 83 f8 08          	cmp    rax,0x8
+   7489f:	0f 87 e6 0a 00 00    	ja     7538b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x10bb>
+   748a5:	62 52 7d 48 7c d4    	vpbroadcastd zmm10,r12d
+   748ab:	62 51 3d 48 fa d2    	vpsubd zmm10,zmm8,zmm10
+   748b1:	48 8b 7d 20          	mov    rdi,QWORD PTR [rbp+0x20]
+   748b5:	62 72 7d 48 18 24 87 	vbroadcastss zmm12,DWORD PTR [rdi+rax*4]
+   748bc:	bf 01 00 00 00       	mov    edi,0x1
+   748c1:	c4 62 09 f7 f7       	shlx   r14d,edi,r14d
+   748c6:	62 52 7d 48 7c de    	vpbroadcastd zmm11,r14d
+   748cc:	49 83 f8 30          	cmp    r8,0x30
+   748d0:	72 2b                	jb     748fd <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x62d>
+   748d2:	41 83 fa 06          	cmp    r10d,0x6
+   748d6:	73 25                	jae    748fd <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x62d>
+   748d8:	41 83 fa 04          	cmp    r10d,0x4
+   748dc:	bf ff ff ff ff       	mov    edi,0xffffffff
+   748e1:	73 2e                	jae    74911 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x641>
+   748e3:	62 71 7c 48 28 f2    	vmovaps zmm14,zmm2
+   748e9:	62 72 2d 48 7f f0    	vpermt2ps zmm14,zmm10,zmm0
+   748ef:	62 71 fd 48 6f ed    	vmovdqa64 zmm13,zmm5
+   748f5:	62 72 2d 48 7e e9    	vpermt2d zmm13,zmm10,zmm1
+   748fb:	eb 44                	jmp    74941 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x671>
+   748fd:	41 83 fa 05          	cmp    r10d,0x5
+   74901:	bf ff ff ff ff       	mov    edi,0xffffffff
+   74906:	0f 86 80 00 00 00    	jbe    7498c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x6bc>
+   7490c:	e9 cb 01 00 00       	jmp    74adc <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x80c>
+   74911:	62 71 fd 48 6f ed    	vmovdqa64 zmm13,zmm5
+   74917:	62 71 7c 48 28 f2    	vmovaps zmm14,zmm2
+   7491d:	49 83 fc 10          	cmp    r12,0x10
+   74921:	74 1e                	je     74941 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x671>
+   74923:	62 71 fd 48 6f ee    	vmovdqa64 zmm13,zmm6
+   74929:	62 71 7c 48 28 f3    	vmovaps zmm14,zmm3
+   7492f:	41 83 fc 20          	cmp    r12d,0x20
+   74933:	74 0c                	je     74941 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x671>
+   74935:	62 71 fd 48 6f ef    	vmovdqa64 zmm13,zmm7
+   7493b:	62 71 7c 48 28 f4    	vmovaps zmm14,zmm4
+   74941:	49 89 c6             	mov    r14,rax
+   74944:	4d 0f af f5          	imul   r14,r13
+   74948:	4d 29 e6             	sub    r14,r12
+   7494b:	62 11 7c ca 10 7c b7 	vmovups zmm15{k2}{z},ZMMWORD PTR [r15+r14*4+0xc0]
+   74952:	03 
+   74953:	62 51 1c 48 59 ff    	vmulps zmm15,zmm12,zmm15
+   74959:	62 51 0c 48 58 ff    	vaddps zmm15,zmm14,zmm15
+   7495f:	62 51 2c 40 58 ff    	vaddps zmm15,zmm26,zmm15
+   74965:	62 f1 04 48 c2 c0 11 	vcmplt_oqps k0,zmm15,zmm0
+   7496c:	62 d1 0c 48 c2 d9 1e 	vcmpgt_oqps k3,zmm14,zmm9
+   74973:	c4 c1 7b 92 e3       	kmovd  k4,r11d
+   74978:	c5 e4 41 dc          	kandw  k3,k3,k4
+   7497c:	c5 fc 41 db          	kandw  k3,k0,k3
+   74980:	62 d1 15 4b eb cb    	vpord  zmm1{k3},zmm13,zmm11
+   74986:	62 d1 7c 4b 28 c7    	vmovaps zmm0{k3},zmm15
+   7498c:	41 83 fa 04          	cmp    r10d,0x4
+   74990:	73 1a                	jae    749ac <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x6dc>
+   74992:	62 71 7c 48 28 f3    	vmovaps zmm14,zmm3
+   74998:	62 72 2d 48 7f f2    	vpermt2ps zmm14,zmm10,zmm2
+   7499e:	62 71 fd 48 6f ee    	vmovdqa64 zmm13,zmm6
+   749a4:	62 72 2d 48 7e ed    	vpermt2d zmm13,zmm10,zmm5
+   749aa:	eb 24                	jmp    749d0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x700>
+   749ac:	62 71 fd 48 6f ee    	vmovdqa64 zmm13,zmm6
+   749b2:	41 83 fa 04          	cmp    r10d,0x4
+   749b6:	74 06                	je     749be <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x6ee>
+   749b8:	62 71 fd 48 6f ef    	vmovdqa64 zmm13,zmm7
+   749be:	62 71 7c 48 28 f3    	vmovaps zmm14,zmm3
+   749c4:	49 83 fa 04          	cmp    r10,0x4
+   749c8:	74 06                	je     749d0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x700>
+   749ca:	62 71 7c 48 28 f4    	vmovaps zmm14,zmm4
+   749d0:	49 0f af c5          	imul   rax,r13
+   749d4:	4c 29 e0             	sub    rax,r12
+   749d7:	62 51 7c c9 10 7c 87 	vmovups zmm15{k1}{z},ZMMWORD PTR [r15+rax*4+0x80]
+   749de:	02 
+   749df:	62 51 1c 48 59 ff    	vmulps zmm15,zmm12,zmm15
+   749e5:	62 51 0c 48 58 ff    	vaddps zmm15,zmm14,zmm15
+   749eb:	62 51 2c 40 58 ff    	vaddps zmm15,zmm26,zmm15
+   749f1:	62 f1 04 48 c2 c2 11 	vcmplt_oqps k0,zmm15,zmm2
+   749f8:	62 d1 0c 48 c2 d9 1e 	vcmpgt_oqps k3,zmm14,zmm9
+   749ff:	c5 fb 92 e1          	kmovd  k4,ecx
+   74a03:	c5 e4 41 dc          	kandw  k3,k3,k4
+   74a07:	c5 fc 41 db          	kandw  k3,k0,k3
+   74a0b:	62 d1 15 4b eb eb    	vpord  zmm5{k3},zmm13,zmm11
+   74a11:	62 d1 7c 4b 28 d7    	vmovaps zmm2{k3},zmm15
+   74a17:	41 83 fa 04          	cmp    r10d,0x4
+   74a1b:	0f 87 bb 00 00 00    	ja     74adc <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x80c>
+   74a21:	41 83 fa 04          	cmp    r10d,0x4
+   74a25:	75 0e                	jne    74a35 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x765>
+   74a27:	62 71 fd 48 6f ef    	vmovdqa64 zmm13,zmm7
+   74a2d:	62 71 7c 48 28 f4    	vmovaps zmm14,zmm4
+   74a33:	eb 18                	jmp    74a4d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x77d>
+   74a35:	62 71 7c 48 28 f4    	vmovaps zmm14,zmm4
+   74a3b:	62 72 2d 48 7f f3    	vpermt2ps zmm14,zmm10,zmm3
+   74a41:	62 71 fd 48 6f ef    	vmovdqa64 zmm13,zmm7
+   74a47:	62 72 2d 48 7e ee    	vpermt2d zmm13,zmm10,zmm6
+   74a4d:	62 51 1c 48 59 7c 87 	vmulps zmm15,zmm12,ZMMWORD PTR [r15+rax*4+0x40]
+   74a54:	01 
+   74a55:	62 51 0c 48 58 ff    	vaddps zmm15,zmm14,zmm15
+   74a5b:	62 51 2c 40 58 ff    	vaddps zmm15,zmm26,zmm15
+   74a61:	62 f1 04 48 c2 c3 11 	vcmplt_oqps k0,zmm15,zmm3
+   74a68:	62 d1 0c 48 c2 d9 1e 	vcmpgt_oqps k3,zmm14,zmm9
+   74a6f:	c5 fc 41 db          	kandw  k3,k0,k3
+   74a73:	62 d1 15 4b eb f3    	vpord  zmm6{k3},zmm13,zmm11
+   74a79:	62 d1 7c 4b 28 df    	vmovaps zmm3{k3},zmm15
+   74a7f:	41 83 fa 04          	cmp    r10d,0x4
+   74a83:	74 57                	je     74adc <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x80c>
+   74a85:	c4 62 19 f7 d7       	shlx   r10d,edi,r12d
+   74a8a:	62 71 7c 48 28 ec    	vmovaps zmm13,zmm4
+   74a90:	62 72 2d 48 7f ec    	vpermt2ps zmm13,zmm10,zmm4
+   74a96:	62 72 45 48 76 d7    	vpermi2d zmm10,zmm7,zmm7
+   74a9c:	c4 c1 7b 92 da       	kmovd  k3,r10d
+   74aa1:	62 51 7c cb 10 34 87 	vmovups zmm14{k3}{z},ZMMWORD PTR [r15+rax*4]
+   74aa8:	62 51 1c 48 59 e6    	vmulps zmm12,zmm12,zmm14
+   74aae:	62 51 14 48 58 e4    	vaddps zmm12,zmm13,zmm12
+   74ab4:	62 51 2c 40 58 e4    	vaddps zmm12,zmm26,zmm12
+   74aba:	62 f1 1c 48 c2 c4 11 	vcmplt_oqps k0,zmm12,zmm4
+   74ac1:	62 d1 14 48 c2 e1 1e 	vcmpgt_oqps k4,zmm13,zmm9
+   74ac8:	c5 e4 41 dc          	kandw  k3,k3,k4
+   74acc:	c5 e4 41 d8          	kandw  k3,k3,k0
+   74ad0:	62 d1 2d 4b eb fb    	vpord  zmm7{k3},zmm10,zmm11
+   74ad6:	62 d1 7c 4b 28 e4    	vmovaps zmm4{k3},zmm12
+   74adc:	4d 89 fc             	mov    r12,r15
+   74adf:	49 83 c1 08          	add    r9,0x8
+   74ae3:	49 39 f1             	cmp    r9,rsi
+   74ae6:	0f 85 7f fd ff ff    	jne    7486b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x59b>
+   74aec:	e9 c1 06 00 00       	jmp    751b2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xee2>
+   74af1:	48 89 fb             	mov    rbx,rdi
+   74af4:	e9 83 06 00 00       	jmp    7517c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xeac>
+   74af9:	49 8d 48 c1          	lea    rcx,[r8-0x3f]
+   74afd:	48 83 f9 10          	cmp    rcx,0x10
+   74b01:	b8 10 00 00 00       	mov    eax,0x10
+   74b06:	48 0f 43 c8          	cmovae rcx,rax
+   74b0a:	be ff ff ff ff       	mov    esi,0xffffffff
+   74b0f:	c4 e2 71 f7 ce       	shlx   ecx,esi,ecx
+   74b14:	41 89 ca             	mov    r10d,ecx
+   74b17:	41 f7 d2             	not    r10d
+   74b1a:	c4 c1 7b 92 ca       	kmovd  k1,r10d
+   74b1f:	c5 f9 ef c0          	vpxor  xmm0,xmm0,xmm0
+   74b23:	c5 f0 57 c9          	vxorps xmm1,xmm1,xmm1
+   74b27:	c5 e8 57 d2          	vxorps xmm2,xmm2,xmm2
+   74b2b:	c5 e0 57 db          	vxorps xmm3,xmm3,xmm3
+   74b2f:	49 83 f8 50          	cmp    r8,0x50
+   74b33:	72 68                	jb     74b9d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x8cd>
+   74b35:	4d 8d 50 b1          	lea    r10,[r8-0x4f]
+   74b39:	49 83 fa 10          	cmp    r10,0x10
+   74b3d:	49 0f 42 c2          	cmovb  rax,r10
+   74b41:	c4 e2 79 f7 c6       	shlx   eax,esi,eax
+   74b46:	f7 d0                	not    eax
+   74b48:	c5 fb 92 d0          	kmovd  k2,eax
+   74b4c:	62 f1 7c ca 10 4b 05 	vmovups zmm1{k2}{z},ZMMWORD PTR [rbx+0x140]
+   74b53:	49 83 f8 60          	cmp    r8,0x60
+   74b57:	72 44                	jb     74b9d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x8cd>
+   74b59:	49 8d 40 a1          	lea    rax,[r8-0x5f]
+   74b5d:	48 83 f8 10          	cmp    rax,0x10
+   74b61:	be 10 00 00 00       	mov    esi,0x10
+   74b66:	48 0f 42 f0          	cmovb  rsi,rax
+   74b6a:	b8 ff ff ff ff       	mov    eax,0xffffffff
+   74b6f:	c4 e2 49 f7 f0       	shlx   esi,eax,esi
+   74b74:	f7 d6                	not    esi
+   74b76:	c5 fb 92 d6          	kmovd  k2,esi
+   74b7a:	62 f1 7c ca 10 53 06 	vmovups zmm2{k2}{z},ZMMWORD PTR [rbx+0x180]
+   74b81:	49 83 f8 70          	cmp    r8,0x70
+   74b85:	72 16                	jb     74b9d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x8cd>
+   74b87:	41 8d 70 91          	lea    esi,[r8-0x6f]
+   74b8b:	c4 e2 49 f7 c0       	shlx   eax,eax,esi
+   74b90:	f7 d0                	not    eax
+   74b92:	c5 fb 92 d0          	kmovd  k2,eax
+   74b96:	62 f1 7c ca 10 5b 07 	vmovups zmm3{k2}{z},ZMMWORD PTR [rbx+0x1c0]
+   74b9d:	62 71 7c 48 10 03    	vmovups zmm8,ZMMWORD PTR [rbx]
+   74ba3:	62 f1 7c 48 10 7b 01 	vmovups zmm7,ZMMWORD PTR [rbx+0x40]
+   74baa:	62 f1 7c 48 10 73 02 	vmovups zmm6,ZMMWORD PTR [rbx+0x80]
+   74bb1:	62 f1 7c 48 10 6b 03 	vmovups zmm5,ZMMWORD PTR [rbx+0xc0]
+   74bb8:	62 f1 7c c9 10 63 04 	vmovups zmm4{k1}{z},ZMMWORD PTR [rbx+0x100]
+   74bbf:	48 85 ff             	test   rdi,rdi
+   74bc2:	0f 84 61 06 00 00    	je     75229 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xf59>
+   74bc8:	49 8d 34 f9          	lea    rsi,[r9+rdi*8]
+   74bcc:	49 8d 40 91          	lea    rax,[r8-0x6f]
+   74bd0:	48 83 f8 10          	cmp    rax,0x10
+   74bd4:	41 ba 10 00 00 00    	mov    r10d,0x10
+   74bda:	49 0f 43 c2          	cmovae rax,r10
+   74bde:	bf ff ff ff ff       	mov    edi,0xffffffff
+   74be3:	c4 62 79 f7 f7       	shlx   r14d,edi,eax
+   74be8:	44 89 f0             	mov    eax,r14d
+   74beb:	f7 d0                	not    eax
+   74bed:	c5 fb 92 d0          	kmovd  k2,eax
+   74bf1:	49 8d 40 a1          	lea    rax,[r8-0x5f]
+   74bf5:	48 83 f8 10          	cmp    rax,0x10
+   74bf9:	49 0f 43 c2          	cmovae rax,r10
+   74bfd:	c4 62 79 f7 ff       	shlx   r15d,edi,eax
+   74c02:	44 89 f8             	mov    eax,r15d
+   74c05:	f7 d0                	not    eax
+   74c07:	c5 fb 92 d8          	kmovd  k3,eax
+   74c0b:	49 8d 40 b1          	lea    rax,[r8-0x4f]
+   74c0f:	48 83 f8 10          	cmp    rax,0x10
+   74c13:	4c 0f 42 d0          	cmovb  r10,rax
+   74c17:	c4 e2 29 f7 ff       	shlx   edi,edi,r10d
+   74c1c:	89 f8                	mov    eax,edi
+   74c1e:	f7 d0                	not    eax
+   74c20:	c5 fb 92 e0          	kmovd  k4,eax
+   74c24:	c4 41 31 ef c9       	vpxor  xmm9,xmm9,xmm9
+   74c29:	41 bb 01 00 00 00    	mov    r11d,0x1
+   74c2f:	62 e1 fd 48 6f 05 c7 	vmovdqa64 zmm16,ZMMWORD PTR [rip+0xfffffffffffa73c7]        # 1c000 <anon.9c2fa047014653a4dd4e8b50de0884b6.26.llvm.3236130552714829530+0x392>
+   74c36:	73 fa ff 
+   74c39:	62 e2 7d 48 18 0d 2d 	vbroadcastss zmm17,DWORD PTR [rip+0xfffffffffff9da2d]        # 12670 <anon.5e797b5ea431fc17188b61b76fbc5368.29.llvm.10689324699205646732+0x5b8>
+   74c40:	da f9 ff 
+   74c43:	41 f7 d6             	not    r14d
+   74c46:	44 89 74 24 40       	mov    DWORD PTR [rsp+0x40],r14d
+   74c4b:	41 f7 d7             	not    r15d
+   74c4e:	44 89 7c 24 3c       	mov    DWORD PTR [rsp+0x3c],r15d
+   74c53:	f7 d7                	not    edi
+   74c55:	89 7c 24 38          	mov    DWORD PTR [rsp+0x38],edi
+   74c59:	f7 d1                	not    ecx
+   74c5b:	c4 41 29 ef d2       	vpxor  xmm10,xmm10,xmm10
+   74c60:	c4 41 21 ef db       	vpxor  xmm11,xmm11,xmm11
+   74c65:	c4 41 19 ef e4       	vpxor  xmm12,xmm12,xmm12
+   74c6a:	c4 41 11 ef ed       	vpxor  xmm13,xmm13,xmm13
+   74c6f:	c4 41 09 ef f6       	vpxor  xmm14,xmm14,xmm14
+   74c74:	c4 41 01 ef ff       	vpxor  xmm15,xmm15,xmm15
+   74c79:	48 89 df             	mov    rdi,rbx
+   74c7c:	eb 0f                	jmp    74c8d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9bd>
+   74c7e:	66 90                	xchg   ax,ax
+   74c80:	49 83 c1 08          	add    r9,0x8
+   74c84:	49 39 f1             	cmp    r9,rsi
+   74c87:	0f 84 11 05 00 00    	je     7519e <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xece>
+   74c8d:	49 8b 01             	mov    rax,QWORD PTR [r9]
+   74c90:	48 3b 45 18          	cmp    rax,QWORD PTR [rbp+0x18]
+   74c94:	77 ea                	ja     74c80 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9b0>
+   74c96:	4c 8d 70 ff          	lea    r14,[rax-0x1]
+   74c9a:	45 89 f2             	mov    r10d,r14d
+   74c9d:	41 83 e2 3f          	and    r10d,0x3f
+   74ca1:	c4 c2 a9 f7 db       	shlx   rbx,r11,r10
+   74ca6:	4c 39 c3             	cmp    rbx,r8
+   74ca9:	77 d5                	ja     74c80 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9b0>
+   74cab:	48 83 f8 08          	cmp    rax,0x8
+   74caf:	0f 87 d6 06 00 00    	ja     7538b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x10bb>
+   74cb5:	62 e2 7d 48 7c d3    	vpbroadcastd zmm18,ebx
+   74cbb:	62 a1 7d 40 fa d2    	vpsubd zmm18,zmm16,zmm18
+   74cc1:	4c 8b 7d 20          	mov    r15,QWORD PTR [rbp+0x20]
+   74cc5:	62 c2 7d 48 18 24 87 	vbroadcastss zmm20,DWORD PTR [r15+rax*4]
+   74ccc:	41 bf 01 00 00 00    	mov    r15d,0x1
+   74cd2:	c4 42 09 f7 f7       	shlx   r14d,r15d,r14d
+   74cd7:	62 c2 7d 48 7c de    	vpbroadcastd zmm19,r14d
+   74cdd:	49 83 f8 70          	cmp    r8,0x70
+   74ce1:	72 2c                	jb     74d0f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa3f>
+   74ce3:	41 83 fa 07          	cmp    r10d,0x7
+   74ce7:	73 26                	jae    74d0f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa3f>
+   74ce9:	41 83 fa 04          	cmp    r10d,0x4
+   74ced:	41 bf ff ff ff ff    	mov    r15d,0xffffffff
+   74cf3:	73 22                	jae    74d17 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa47>
+   74cf5:	62 e1 7c 48 28 f2    	vmovaps zmm22,zmm2
+   74cfb:	62 e2 6d 40 7f f3    	vpermt2ps zmm22,zmm18,zmm3
+   74d01:	62 c1 fd 48 6f e9    	vmovdqa64 zmm21,zmm9
+   74d07:	62 e2 6d 40 7e e8    	vpermt2d zmm21,zmm18,zmm0
+   74d0d:	eb 37                	jmp    74d46 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa76>
+   74d0f:	41 bf ff ff ff ff    	mov    r15d,0xffffffff
+   74d15:	eb 7f                	jmp    74d96 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xac6>
+   74d17:	62 c1 fd 48 6f e9    	vmovdqa64 zmm21,zmm9
+   74d1d:	62 e1 7c 48 28 f2    	vmovaps zmm22,zmm2
+   74d23:	48 83 fb 10          	cmp    rbx,0x10
+   74d27:	74 1d                	je     74d46 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa76>
+   74d29:	62 c1 fd 48 6f ea    	vmovdqa64 zmm21,zmm10
+   74d2f:	62 e1 7c 48 28 f1    	vmovaps zmm22,zmm1
+   74d35:	83 fb 20             	cmp    ebx,0x20
+   74d38:	74 0c                	je     74d46 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xa76>
+   74d3a:	62 c1 fd 48 6f ec    	vmovdqa64 zmm21,zmm12
+   74d40:	62 e1 7c 48 28 f5    	vmovaps zmm22,zmm5
+   74d46:	49 89 c6             	mov    r14,rax
+   74d49:	4d 0f af f5          	imul   r14,r13
+   74d4d:	49 29 de             	sub    r14,rbx
+   74d50:	62 81 7c ca 10 7c b4 	vmovups zmm23{k2}{z},ZMMWORD PTR [r12+r14*4+0x1c0]
+   74d57:	07 
+   74d58:	62 a1 5c 40 59 ff    	vmulps zmm23,zmm20,zmm23
+   74d5e:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
+   74d64:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
+   74d6a:	62 f1 44 40 c2 c3 11 	vcmplt_oqps k0,zmm23,zmm3
+   74d71:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
+   74d78:	44 8b 74 24 40       	mov    r14d,DWORD PTR [rsp+0x40]
+   74d7d:	c4 c1 7b 92 f6       	kmovd  k6,r14d
+   74d82:	c5 d4 41 ee          	kandw  k5,k5,k6
+   74d86:	c5 fc 41 ed          	kandw  k5,k0,k5
+   74d8a:	62 b1 55 45 eb c3    	vpord  zmm0{k5},zmm21,zmm19
+   74d90:	62 b1 7c 4d 28 df    	vmovaps zmm3{k5},zmm23
+   74d96:	49 83 f8 60          	cmp    r8,0x60
+   74d9a:	0f 82 a9 00 00 00    	jb     74e49 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb79>
+   74da0:	41 83 fa 06          	cmp    r10d,0x6
+   74da4:	0f 87 9f 00 00 00    	ja     74e49 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb79>
+   74daa:	41 83 fa 04          	cmp    r10d,0x4
+   74dae:	73 1a                	jae    74dca <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xafa>
+   74db0:	62 e1 7c 48 28 f1    	vmovaps zmm22,zmm1
+   74db6:	62 e2 6d 40 7f f2    	vpermt2ps zmm22,zmm18,zmm2
+   74dbc:	62 c1 fd 48 6f ea    	vmovdqa64 zmm21,zmm10
+   74dc2:	62 c2 6d 40 7e e9    	vpermt2d zmm21,zmm18,zmm9
+   74dc8:	eb 2f                	jmp    74df9 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb29>
+   74dca:	62 c1 fd 48 6f ea    	vmovdqa64 zmm21,zmm10
+   74dd0:	62 e1 7c 48 28 f1    	vmovaps zmm22,zmm1
+   74dd6:	48 83 fb 10          	cmp    rbx,0x10
+   74dda:	74 1d                	je     74df9 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb29>
+   74ddc:	62 c1 fd 48 6f eb    	vmovdqa64 zmm21,zmm11
+   74de2:	62 e1 7c 48 28 f4    	vmovaps zmm22,zmm4
+   74de8:	83 fb 20             	cmp    ebx,0x20
+   74deb:	74 0c                	je     74df9 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xb29>
+   74ded:	62 c1 fd 48 6f ed    	vmovdqa64 zmm21,zmm13
+   74df3:	62 e1 7c 48 28 f6    	vmovaps zmm22,zmm6
+   74df9:	49 89 c6             	mov    r14,rax
+   74dfc:	4d 0f af f5          	imul   r14,r13
+   74e00:	49 29 de             	sub    r14,rbx
+   74e03:	62 81 7c cb 10 7c b4 	vmovups zmm23{k3}{z},ZMMWORD PTR [r12+r14*4+0x180]
+   74e0a:	06 
+   74e0b:	62 a1 5c 40 59 ff    	vmulps zmm23,zmm20,zmm23
+   74e11:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
+   74e17:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
+   74e1d:	62 f1 44 40 c2 c2 11 	vcmplt_oqps k0,zmm23,zmm2
+   74e24:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
+   74e2b:	44 8b 74 24 3c       	mov    r14d,DWORD PTR [rsp+0x3c]
+   74e30:	c4 c1 7b 92 f6       	kmovd  k6,r14d
+   74e35:	c5 d4 41 ee          	kandw  k5,k5,k6
+   74e39:	c5 fc 41 ed          	kandw  k5,k0,k5
+   74e3d:	62 31 55 45 eb cb    	vpord  zmm9{k5},zmm21,zmm19
+   74e43:	62 b1 7c 4d 28 d7    	vmovaps zmm2{k5},zmm23
+   74e49:	49 83 f8 50          	cmp    r8,0x50
+   74e4d:	72 26                	jb     74e75 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xba5>
+   74e4f:	41 83 fa 06          	cmp    r10d,0x6
+   74e53:	77 20                	ja     74e75 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xba5>
+   74e55:	41 83 fa 04          	cmp    r10d,0x4
+   74e59:	73 29                	jae    74e84 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xbb4>
+   74e5b:	62 e1 7c 48 28 f4    	vmovaps zmm22,zmm4
+   74e61:	62 e2 6d 40 7f f1    	vpermt2ps zmm22,zmm18,zmm1
+   74e67:	62 c1 fd 48 6f eb    	vmovdqa64 zmm21,zmm11
+   74e6d:	62 c2 6d 40 7e ea    	vpermt2d zmm21,zmm18,zmm10
+   74e73:	eb 3e                	jmp    74eb3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xbe3>
+   74e75:	41 83 fa 06          	cmp    r10d,0x6
+   74e79:	0f 86 84 00 00 00    	jbe    74f03 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc33>
+   74e7f:	e9 db 02 00 00       	jmp    7515f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe8f>
+   74e84:	62 c1 fd 48 6f eb    	vmovdqa64 zmm21,zmm11
+   74e8a:	62 e1 7c 48 28 f4    	vmovaps zmm22,zmm4
+   74e90:	48 83 fb 10          	cmp    rbx,0x10
+   74e94:	74 1d                	je     74eb3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xbe3>
+   74e96:	62 c1 fd 48 6f ec    	vmovdqa64 zmm21,zmm12
+   74e9c:	62 e1 7c 48 28 f5    	vmovaps zmm22,zmm5
+   74ea2:	83 fb 20             	cmp    ebx,0x20
+   74ea5:	74 0c                	je     74eb3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xbe3>
+   74ea7:	62 c1 fd 48 6f ee    	vmovdqa64 zmm21,zmm14
+   74ead:	62 e1 7c 48 28 f7    	vmovaps zmm22,zmm7
+   74eb3:	49 89 c6             	mov    r14,rax
+   74eb6:	4d 0f af f5          	imul   r14,r13
+   74eba:	49 29 de             	sub    r14,rbx
+   74ebd:	62 81 7c cc 10 7c b4 	vmovups zmm23{k4}{z},ZMMWORD PTR [r12+r14*4+0x140]
+   74ec4:	05 
+   74ec5:	62 a1 5c 40 59 ff    	vmulps zmm23,zmm20,zmm23
+   74ecb:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
+   74ed1:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
+   74ed7:	62 f1 44 40 c2 c1 11 	vcmplt_oqps k0,zmm23,zmm1
+   74ede:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
+   74ee5:	44 8b 74 24 38       	mov    r14d,DWORD PTR [rsp+0x38]
+   74eea:	c4 c1 7b 92 f6       	kmovd  k6,r14d
+   74eef:	c5 d4 41 ee          	kandw  k5,k5,k6
+   74ef3:	c5 fc 41 ed          	kandw  k5,k0,k5
+   74ef7:	62 31 55 45 eb d3    	vpord  zmm10{k5},zmm21,zmm19
+   74efd:	62 b1 7c 4d 28 cf    	vmovaps zmm1{k5},zmm23
+   74f03:	41 83 fa 04          	cmp    r10d,0x4
+   74f07:	73 1a                	jae    74f23 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc53>
+   74f09:	62 e1 7c 48 28 f5    	vmovaps zmm22,zmm5
+   74f0f:	62 e2 6d 40 7f f4    	vpermt2ps zmm22,zmm18,zmm4
+   74f15:	62 c1 fd 48 6f ec    	vmovdqa64 zmm21,zmm12
+   74f1b:	62 c2 6d 40 7e eb    	vpermt2d zmm21,zmm18,zmm11
+   74f21:	eb 2f                	jmp    74f52 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc82>
+   74f23:	62 c1 fd 48 6f ec    	vmovdqa64 zmm21,zmm12
+   74f29:	62 e1 7c 48 28 f5    	vmovaps zmm22,zmm5
+   74f2f:	48 83 fb 10          	cmp    rbx,0x10
+   74f33:	74 1d                	je     74f52 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc82>
+   74f35:	62 c1 fd 48 6f ed    	vmovdqa64 zmm21,zmm13
+   74f3b:	62 e1 7c 48 28 f6    	vmovaps zmm22,zmm6
+   74f41:	83 fb 20             	cmp    ebx,0x20
+   74f44:	74 0c                	je     74f52 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xc82>
+   74f46:	62 c1 fd 48 6f ef    	vmovdqa64 zmm21,zmm15
+   74f4c:	62 c1 7c 48 28 f0    	vmovaps zmm22,zmm8
+   74f52:	49 0f af c5          	imul   rax,r13
+   74f56:	48 29 d8             	sub    rax,rbx
+   74f59:	62 c1 7c c9 10 7c 84 	vmovups zmm23{k1}{z},ZMMWORD PTR [r12+rax*4+0x100]
+   74f60:	04 
+   74f61:	62 a1 5c 40 59 ff    	vmulps zmm23,zmm20,zmm23
+   74f67:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
+   74f6d:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
+   74f73:	62 f1 44 40 c2 c4 11 	vcmplt_oqps k0,zmm23,zmm4
+   74f7a:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
+   74f81:	c5 fb 92 f1          	kmovd  k6,ecx
+   74f85:	c5 d4 41 ee          	kandw  k5,k5,k6
+   74f89:	c5 fc 41 ed          	kandw  k5,k0,k5
+   74f8d:	62 31 55 45 eb db    	vpord  zmm11{k5},zmm21,zmm19
+   74f93:	62 b1 7c 4d 28 e7    	vmovaps zmm4{k5},zmm23
+   74f99:	41 83 fa 05          	cmp    r10d,0x5
+   74f9d:	0f 87 bc 01 00 00    	ja     7515f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe8f>
+   74fa3:	41 83 fa 04          	cmp    r10d,0x4
+   74fa7:	73 1a                	jae    74fc3 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xcf3>
+   74fa9:	62 e1 7c 48 28 f6    	vmovaps zmm22,zmm6
+   74faf:	62 e2 6d 40 7f f5    	vpermt2ps zmm22,zmm18,zmm5
+   74fb5:	62 c1 fd 48 6f ed    	vmovdqa64 zmm21,zmm13
+   74fbb:	62 c2 6d 40 7e ec    	vpermt2d zmm21,zmm18,zmm12
+   74fc1:	eb 2f                	jmp    74ff2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd22>
+   74fc3:	62 c1 fd 48 6f ed    	vmovdqa64 zmm21,zmm13
+   74fc9:	62 e1 7c 48 28 f6    	vmovaps zmm22,zmm6
+   74fcf:	48 83 fb 10          	cmp    rbx,0x10
+   74fd3:	74 1d                	je     74ff2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd22>
+   74fd5:	62 c1 fd 48 6f ee    	vmovdqa64 zmm21,zmm14
+   74fdb:	62 e1 7c 48 28 f7    	vmovaps zmm22,zmm7
+   74fe1:	83 fb 20             	cmp    ebx,0x20
+   74fe4:	74 0c                	je     74ff2 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd22>
+   74fe6:	62 c1 fd 48 6f ef    	vmovdqa64 zmm21,zmm15
+   74fec:	62 c1 7c 48 28 f0    	vmovaps zmm22,zmm8
+   74ff2:	62 b1 4c 40 c2 c1 1e 	vcmpgt_oqps k0,zmm22,zmm17
+   74ff9:	41 83 fa 04          	cmp    r10d,0x4
+   74ffd:	73 1a                	jae    75019 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd49>
+   74fff:	62 61 7c 48 28 c7    	vmovaps zmm24,zmm7
+   75005:	62 62 6d 40 7f c6    	vpermt2ps zmm24,zmm18,zmm6
+   7500b:	62 c1 fd 48 6f fe    	vmovdqa64 zmm23,zmm14
+   75011:	62 c2 6d 40 7e fd    	vpermt2d zmm23,zmm18,zmm13
+   75017:	eb 24                	jmp    7503d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd6d>
+   75019:	62 c1 fd 48 6f fe    	vmovdqa64 zmm23,zmm14
+   7501f:	41 83 fa 04          	cmp    r10d,0x4
+   75023:	74 06                	je     7502b <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd5b>
+   75025:	62 c1 fd 48 6f ff    	vmovdqa64 zmm23,zmm15
+   7502b:	62 61 7c 48 28 c7    	vmovaps zmm24,zmm7
+   75031:	49 83 fa 04          	cmp    r10,0x4
+   75035:	74 06                	je     7503d <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xd6d>
+   75037:	62 41 7c 48 28 c0    	vmovaps zmm24,zmm8
+   7503d:	62 41 5c 40 59 4c 84 	vmulps zmm25,zmm20,ZMMWORD PTR [r12+rax*4+0xc0]
+   75044:	03 
+   75045:	62 81 4c 40 58 f1    	vaddps zmm22,zmm22,zmm25
+   7504b:	62 a1 2c 40 58 f6    	vaddps zmm22,zmm26,zmm22
+   75051:	62 f1 4c 40 c2 ed 11 	vcmplt_oqps k5,zmm22,zmm5
+   75058:	c5 d4 41 e8          	kandw  k5,k5,k0
+   7505c:	62 31 55 45 eb e3    	vpord  zmm12{k5},zmm21,zmm19
+   75062:	62 b1 7c 4d 28 ee    	vmovaps zmm5{k5},zmm22
+   75068:	62 c1 5c 40 59 6c 84 	vmulps zmm21,zmm20,ZMMWORD PTR [r12+rax*4+0x80]
+   7506f:	02 
+   75070:	62 a1 3c 40 58 ed    	vaddps zmm21,zmm24,zmm21
+   75076:	62 a1 2c 40 58 ed    	vaddps zmm21,zmm26,zmm21
+   7507c:	62 f1 54 40 c2 c6 11 	vcmplt_oqps k0,zmm21,zmm6
+   75083:	62 b1 3c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm24,zmm17
+   7508a:	c5 fc 41 ed          	kandw  k5,k0,k5
+   7508e:	62 31 45 45 eb eb    	vpord  zmm13{k5},zmm23,zmm19
+   75094:	62 b1 7c 4d 28 f5    	vmovaps zmm6{k5},zmm21
+   7509a:	41 83 fa 05          	cmp    r10d,0x5
+   7509e:	0f 84 bb 00 00 00    	je     7515f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe8f>
+   750a4:	41 83 fa 03          	cmp    r10d,0x3
+   750a8:	77 1a                	ja     750c4 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xdf4>
+   750aa:	62 c1 7c 48 28 f0    	vmovaps zmm22,zmm8
+   750b0:	62 e2 6d 40 7f f7    	vpermt2ps zmm22,zmm18,zmm7
+   750b6:	62 c1 fd 48 6f ef    	vmovdqa64 zmm21,zmm15
+   750bc:	62 c2 6d 40 7e ee    	vpermt2d zmm21,zmm18,zmm14
+   750c2:	eb 0c                	jmp    750d0 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe00>
+   750c4:	62 c1 fd 48 6f ef    	vmovdqa64 zmm21,zmm15
+   750ca:	62 c1 7c 48 28 f0    	vmovaps zmm22,zmm8
+   750d0:	62 c1 5c 40 59 7c 84 	vmulps zmm23,zmm20,ZMMWORD PTR [r12+rax*4+0x40]
+   750d7:	01 
+   750d8:	62 a1 4c 40 58 ff    	vaddps zmm23,zmm22,zmm23
+   750de:	62 a1 2c 40 58 ff    	vaddps zmm23,zmm26,zmm23
+   750e4:	62 f1 44 40 c2 c7 11 	vcmplt_oqps k0,zmm23,zmm7
+   750eb:	62 b1 4c 40 c2 e9 1e 	vcmpgt_oqps k5,zmm22,zmm17
+   750f2:	c5 fc 41 ed          	kandw  k5,k0,k5
+   750f6:	62 31 55 45 eb f3    	vpord  zmm14{k5},zmm21,zmm19
+   750fc:	62 b1 7c 4d 28 ff    	vmovaps zmm7{k5},zmm23
+   75102:	41 83 fa 04          	cmp    r10d,0x4
+   75106:	73 57                	jae    7515f <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xe8f>
+   75108:	c4 42 61 f7 d7       	shlx   r10d,r15d,ebx
+   7510d:	62 c1 7c 48 28 e8    	vmovaps zmm21,zmm8
+   75113:	62 c2 6d 40 7f e8    	vpermt2ps zmm21,zmm18,zmm8
+   75119:	62 c2 05 48 76 d7    	vpermi2d zmm18,zmm15,zmm15
+   7511f:	c4 c1 7b 92 ea       	kmovd  k5,r10d
+   75124:	62 c1 7c cd 10 34 84 	vmovups zmm22{k5}{z},ZMMWORD PTR [r12+rax*4]
+   7512b:	62 a1 5c 40 59 e6    	vmulps zmm20,zmm20,zmm22
+   75131:	62 a1 54 40 58 e4    	vaddps zmm20,zmm21,zmm20
+   75137:	62 a1 2c 40 58 e4    	vaddps zmm20,zmm26,zmm20
+   7513d:	62 d1 5c 40 c2 c0 11 	vcmplt_oqps k0,zmm20,zmm8
+   75144:	62 b1 54 40 c2 f1 1e 	vcmpgt_oqps k6,zmm21,zmm17
+   7514b:	c5 d4 41 ee          	kandw  k5,k5,k6
+   7514f:	c5 d4 41 e8          	kandw  k5,k5,k0
+   75153:	62 31 6d 45 eb fb    	vpord  zmm15{k5},zmm18,zmm19
+   75159:	62 31 7c 4d 28 c4    	vmovaps zmm8{k5},zmm20
+   7515f:	49 83 c1 08          	add    r9,0x8
+   75163:	49 39 f1             	cmp    r9,rsi
+   75166:	48 89 fb             	mov    rbx,rdi
+   75169:	0f 85 0a fb ff ff    	jne    74c79 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x9a9>
+   7516f:	e9 d8 00 00 00       	jmp    7524c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xf7c>
+   75174:	c5 e8 57 d2          	vxorps xmm2,xmm2,xmm2
+   75178:	c5 e0 57 db          	vxorps xmm3,xmm3,xmm3
+   7517c:	62 f1 7c 48 11 03    	vmovups ZMMWORD PTR [rbx],zmm0
+   75182:	48 83 c3 40          	add    rbx,0x40
+   75186:	62 f2 7e 48 31 1a    	vpmovdb XMMWORD PTR [rdx],zmm3
+   7518c:	62 f1 7c 49 11 0b    	vmovups ZMMWORD PTR [rbx]{k1},zmm1
+   75192:	62 f2 7e 49 31 52 01 	vpmovdb XMMWORD PTR [rdx+0x10]{k1},zmm2
+   75199:	e9 f5 f5 ff ff       	jmp    74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   7519e:	48 89 fb             	mov    rbx,rdi
+   751a1:	e9 a6 00 00 00       	jmp    7524c <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0xf7c>
+   751a6:	c5 d1 ef ed          	vpxor  xmm5,xmm5,xmm5
+   751aa:	c5 c9 ef f6          	vpxor  xmm6,xmm6,xmm6
+   751ae:	c5 c1 ef ff          	vpxor  xmm7,xmm7,xmm7
+   751b2:	48 8b 7c 24 40       	mov    rdi,QWORD PTR [rsp+0x40]
+   751b7:	48 8d 87 80 00 00 00 	lea    rax,[rdi+0x80]
+   751be:	41 8d 48 10          	lea    ecx,[r8+0x10]
+   751c2:	62 f1 7c 48 11 27    	vmovups ZMMWORD PTR [rdi],zmm4
+   751c8:	62 f2 7e 48 31 3a    	vpmovdb XMMWORD PTR [rdx],zmm7
+   751ce:	62 f1 7c 48 11 5f 01 	vmovups ZMMWORD PTR [rdi+0x40],zmm3
+   751d5:	62 f2 7e 48 31 72 01 	vpmovdb XMMWORD PTR [rdx+0x10],zmm6
+   751dc:	62 f1 7c 49 11 10    	vmovups ZMMWORD PTR [rax]{k1},zmm2
+   751e2:	62 f2 7e 49 31 6a 02 	vpmovdb XMMWORD PTR [rdx+0x20]{k1},zmm5
+   751e9:	83 e1 70             	and    ecx,0x70
+   751ec:	83 f9 30             	cmp    ecx,0x30
+   751ef:	0f 84 9e f5 ff ff    	je     74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   751f5:	49 83 c0 d1          	add    r8,0xffffffffffffffd1
+   751f9:	49 83 f8 10          	cmp    r8,0x10
+   751fd:	b8 10 00 00 00       	mov    eax,0x10
+   75202:	49 0f 42 c0          	cmovb  rax,r8
+   75206:	b9 ff ff ff ff       	mov    ecx,0xffffffff
+   7520b:	c4 e2 79 f7 c1       	shlx   eax,ecx,eax
+   75210:	f7 d0                	not    eax
+   75212:	c5 fb 92 c8          	kmovd  k1,eax
+   75216:	62 f1 7c 49 11 47 03 	vmovups ZMMWORD PTR [rdi+0xc0]{k1},zmm0
+   7521d:	62 f2 7e 49 31 4a 03 	vpmovdb XMMWORD PTR [rdx+0x30]{k1},zmm1
+   75224:	e9 6a f5 ff ff       	jmp    74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   75229:	c4 41 31 ef c9       	vpxor  xmm9,xmm9,xmm9
+   7522e:	c4 41 29 ef d2       	vpxor  xmm10,xmm10,xmm10
+   75233:	c4 41 21 ef db       	vpxor  xmm11,xmm11,xmm11
+   75238:	c4 41 19 ef e4       	vpxor  xmm12,xmm12,xmm12
+   7523d:	c4 41 11 ef ed       	vpxor  xmm13,xmm13,xmm13
+   75242:	c4 41 09 ef f6       	vpxor  xmm14,xmm14,xmm14
+   75247:	c4 41 01 ef ff       	vpxor  xmm15,xmm15,xmm15
+   7524c:	48 8d 8b 00 01 00 00 	lea    rcx,[rbx+0x100]
+   75253:	49 8d 40 10          	lea    rax,[r8+0x10]
+   75257:	62 71 7c 48 11 03    	vmovups ZMMWORD PTR [rbx],zmm8
+   7525d:	62 72 7e 48 31 3a    	vpmovdb XMMWORD PTR [rdx],zmm15
+   75263:	62 f1 7c 48 11 7b 01 	vmovups ZMMWORD PTR [rbx+0x40],zmm7
+   7526a:	62 72 7e 48 31 72 01 	vpmovdb XMMWORD PTR [rdx+0x10],zmm14
+   75271:	62 f1 7c 48 11 73 02 	vmovups ZMMWORD PTR [rbx+0x80],zmm6
+   75278:	62 72 7e 48 31 6a 02 	vpmovdb XMMWORD PTR [rdx+0x20],zmm13
+   7527f:	62 f1 7c 48 11 6b 03 	vmovups ZMMWORD PTR [rbx+0xc0],zmm5
+   75286:	62 72 7e 48 31 62 03 	vpmovdb XMMWORD PTR [rdx+0x30],zmm12
+   7528d:	62 f1 7c 49 11 21    	vmovups ZMMWORD PTR [rcx]{k1},zmm4
+   75293:	48 c1 e8 04          	shr    rax,0x4
+   75297:	62 72 7e 49 31 5a 04 	vpmovdb XMMWORD PTR [rdx+0x40]{k1},zmm11
+   7529e:	48 83 f8 05          	cmp    rax,0x5
+   752a2:	0f 84 eb f4 ff ff    	je     74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   752a8:	4d 8d 48 b1          	lea    r9,[r8-0x4f]
+   752ac:	49 83 f9 10          	cmp    r9,0x10
+   752b0:	b9 10 00 00 00       	mov    ecx,0x10
+   752b5:	4c 0f 43 c9          	cmovae r9,rcx
+   752b9:	be ff ff ff ff       	mov    esi,0xffffffff
+   752be:	c4 62 31 f7 ce       	shlx   r9d,esi,r9d
+   752c3:	41 f7 d1             	not    r9d
+   752c6:	c4 c1 7b 92 c9       	kmovd  k1,r9d
+   752cb:	62 f1 7c 49 11 4b 05 	vmovups ZMMWORD PTR [rbx+0x140]{k1},zmm1
+   752d2:	62 72 7e 49 31 52 05 	vpmovdb XMMWORD PTR [rdx+0x50]{k1},zmm10
+   752d9:	48 83 f8 06          	cmp    rax,0x6
+   752dd:	0f 84 b0 f4 ff ff    	je     74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   752e3:	4d 8d 48 a1          	lea    r9,[r8-0x5f]
+   752e7:	49 83 f9 10          	cmp    r9,0x10
+   752eb:	49 0f 42 c9          	cmovb  rcx,r9
+   752ef:	c4 e2 71 f7 ce       	shlx   ecx,esi,ecx
+   752f4:	f7 d1                	not    ecx
+   752f6:	c5 fb 92 c9          	kmovd  k1,ecx
+   752fa:	62 f1 7c 49 11 53 06 	vmovups ZMMWORD PTR [rbx+0x180]{k1},zmm2
+   75301:	62 72 7e 49 31 4a 06 	vpmovdb XMMWORD PTR [rdx+0x60]{k1},zmm9
+   75308:	48 83 f8 07          	cmp    rax,0x7
+   7530c:	0f 84 81 f4 ff ff    	je     74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   75312:	49 83 c0 91          	add    r8,0xffffffffffffff91
+   75316:	49 83 f8 10          	cmp    r8,0x10
+   7531a:	b8 10 00 00 00       	mov    eax,0x10
+   7531f:	49 0f 42 c0          	cmovb  rax,r8
+   75323:	b9 ff ff ff ff       	mov    ecx,0xffffffff
+   75328:	c4 e2 79 f7 c1       	shlx   eax,ecx,eax
+   7532d:	f7 d0                	not    eax
+   7532f:	c5 fb 92 c8          	kmovd  k1,eax
+   75333:	62 f1 7c 49 11 5b 07 	vmovups ZMMWORD PTR [rbx+0x1c0]{k1},zmm3
+   7533a:	62 f2 7e 49 31 42 07 	vpmovdb XMMWORD PTR [rdx+0x70]{k1},zmm0
+   75341:	e9 4d f4 ff ff       	jmp    74793 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd7x86_51219dp_sweep_row_avx512+0x4c3>
+   75346:	48 8d 05 3b 66 08 00 	lea    rax,[rip+0x8663b]        # fb988 <anon.f1032290e6b5c4c23fc2d0b9529bd949.16.llvm.8397911127910646158+0x18>
+   7534d:	31 ff                	xor    edi,edi
+   7534f:	4c 89 c6             	mov    rsi,r8
+   75352:	48 89 ca             	mov    rdx,rcx
+   75355:	48 89 c1             	mov    rcx,rax
+   75358:	ff 15 2a c4 08 00    	call   QWORD PTR [rip+0x8c42a]        # 101788 <_DYNAMIC+0x3f0>
+   7535e:	48 8d 15 3b 66 08 00 	lea    rdx,[rip+0x8663b]        # fb9a0 <anon.f1032290e6b5c4c23fc2d0b9529bd949.16.llvm.8397911127910646158+0x30>
+   75365:	be 09 00 00 00       	mov    esi,0x9
+   7536a:	c5 f8 77             	vzeroupper
+   7536d:	ff 15 9d c2 08 00    	call   QWORD PTR [rip+0x8c29d]        # 101610 <_DYNAMIC+0x278>
+   75373:	48 8d 15 3e 66 08 00 	lea    rdx,[rip+0x8663e]        # fb9b8 <anon.f1032290e6b5c4c23fc2d0b9529bd949.16.llvm.8397911127910646158+0x48>
+   7537a:	be 09 00 00 00       	mov    esi,0x9
+   7537f:	48 89 c7             	mov    rdi,rax
+   75382:	c5 f8 77             	vzeroupper
+   75385:	ff 15 85 c2 08 00    	call   QWORD PTR [rip+0x8c285]        # 101610 <_DYNAMIC+0x278>
+   7538b:	48 8d 15 66 65 08 00 	lea    rdx,[rip+0x86566]        # fb8f8 <anon.9c2fa047014653a4dd4e8b50de0884b6.147.llvm.3236130552714829530+0x2d8>
+   75392:	be 09 00 00 00       	mov    esi,0x9
+   75397:	48 89 c7             	mov    rdi,rax
+   7539a:	c5 f8 77             	vzeroupper
+   7539d:	ff 15 6d c2 08 00    	call   QWORD PTR [rip+0x8c26d]        # 101610 <_DYNAMIC+0x278>

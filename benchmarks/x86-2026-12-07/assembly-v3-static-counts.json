@@ -1,7 +1,7 @@
 {
   "scope": "Static instruction occurrences in this one final binary symbol, not retired dynamic instruction counts.",
   "symbol": "pivco::simd::x86::merge_vec_vec_avx2",
-  "binary_sha256": "128566c2ab9c6fb462506fabeb590fba641a8f6be14ed5b24e73d172edc1f5ff",
+  "binary_sha256": "3176675f8d844405fcc554ba8376436ace697df6ffc4cec12769c483d2f9f692",
   "symbol_bytes": 2298,
   "counts": {
     "push": 6,

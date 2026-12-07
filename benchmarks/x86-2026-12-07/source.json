@@ -1,6 +1,7 @@
 {
-  "candidate": "candidate-current-final-v34",
-  "root_sha256": "6448ef301d2e8080f475d6b9662d8d6f47f64c53772fb90cc8c4d1fea9295d54",
+  "candidate": "candidate-current-final-v35",
+  "root_sha256": "432de08d5a47885263f04d4b0f856670e1d2236646c21bf878258b79ad9dfc14",
+  "base": "20f63c1dc7fdc3f57972eeccbed5a88f039e9560",
   "files": {
     "src/bitmap_rans.rs": "5e0a450b8c4a0d075768eec30d98af203c6180c0693abd47dfd160a732388777",
     "src/bytes.rs": "b58d12ce82cf22e93636403152d1741698de4c5a44b6173b24029428090e0870",
@@ -15,8 +16,8 @@
     "src/format.rs": "11522eac0f1e6f6815cd5625a1827bab132feaad363b7701c46d47fc35ade774",
     "src/inspect.rs": "8dd6cf081dfe0f6d6cc4c69fb93e0ba10adce2eac3d378be2a11469130db6941",
     "src/int/decode.rs": "b5cebf4fe5cf48e1b221170bda1de91b02f10bde48166936fc4c2b3346d600ce",
-    "src/int/encode.rs": "76b4d98531403e3fe8c063bb534e6bb17ab6b76a075ffec6c6fc3d5b48951497",
-    "src/int/mod.rs": "5781cc6c054a8d58ee55b04a0d1e102b0956f156a83104cc86516b2a624eb0af",
+    "src/int/encode.rs": "b18c1bb5cbaec239dfd38fc16b22ee9720f7a3f00143f5b828f84d8e6fdad8f8",
+    "src/int/mod.rs": "9db250006a3c1b63339844c2da917501e4bad38a863f82d4cfdf44c8a68a04db",
     "src/int/pow2_bin.rs": "f4d84a2492b46b0b8b43917b1a1ac683b4d474244efdec99fb241b6b0505347b",
     "src/int/simd/mod.rs": "3acece8e929a702863b3327c942e266b111300a252ce0eaa558dca179fc4be8b",
     "src/int/simd/neon.rs": "0a08a03bbda960e93ef55d131659092287e7a9f9d25b94c850b1ddfddf344e94",
@@ -26,8 +27,8 @@
     "src/int/small_u32.rs": "8c43c2156f76ceb7149ece1a72016a7b9d171f9a0eefe03fa7656c8815eb06ef",
     "src/int/small_u64.rs": "e8bc577c12bab3b8c581d391ed71f067ce0c168ad41f6a0f5f8e3317d7bb46dd",
     "src/int/spine.rs": "73896a68c4737f112ed89e3caeb9efb9cd2360a1994ca60491d8ae48e1163bcf",
-    "src/joint.rs": "4b71adcaecf7f5b6956e73676b83b3b4825b809d8cd626191240805bdac3ebb7",
-    "src/lib.rs": "46be5232f576ee4164f18436c731eb648850101b7fed4a38713c69c4664f062c",
+    "src/joint.rs": "04aade15efaccf5c3db4615711b0ce6bc94cb718a9e104a09bc2017e99abe344",
+    "src/lib.rs": "aaa9f0571eb1d09c17b0248dc9bb1838dc68d48695374acc60d910537fdd3ef4",
     "src/simd/mod.rs": "84250ff9da63f4ba8903ffb0d2a34c248cad093fdc171558ee292793220a1896",
     "src/simd/neon.rs": "ff48326628df44377637a49d256e148c8f6061c0c8e1f49f16b529ecc92617bd",
     "src/simd/x86.rs": "0b3a52c4fc6cc5b10b8e13b4f0218746861e97f2b21a0a6321115b6d1151c4c9",
@@ -43,7 +44,7 @@
     "src/tests/bytes.rs": "eca6187f02b819bae348ca652d4833fb920f0d0ef79c47e820d78d40ab9635b0",
     "src/tests/bytes_view.rs": "c6c50988f4b5bc86f6b08a4e3e2b3a44b70e05fa1e321084004fec4f31f4589a",
     "src/tests/format.rs": "dc64a03d03e6b216baae77f8f0001a5090af3d42d7e46ce09a75efe4111371f4",
-    "src/tests/int.rs": "c8a112b03712312367a1222b53ae0da3513ae6af2932d74e6342d63e5d398d3b",
+    "src/tests/int.rs": "407d41da878bdbd45f30333e2a168bd4d03e5a31520930d17198c7e268aa2540",
     "src/tests/mod.rs": "5da3c5514bf0c28f14855e01fbfa4f47c02ffaa192a231a64540d46083408074",
     "src/tests/rans.rs": "8d796f4a23a69d288cdc5dec6326a85fb098be7488861c6abf245f33d270bfa0",
     "src/tests/simd.rs": "f9ad63e5c4a9db12a319164c590f0cd7f4cf565f68475830f8014e11bcdd02dc",
@@ -54,15 +55,9 @@
     "src/tree_slot.rs": "c929a6cab0042eb4112754a391e2f80a95b4c545a4713e86b7c159d5d8b06afb",
     "src/wire.rs": "931d2f0457d3fde3f5f68ec347cae0b30b3a0357dfbbfab97d5915d68be23fef"
   },
-  "develop_pin": "0a2474c72f9731e85b40223f3f4deac14f821efe",
-  "head_before_final_refinement": "6d6e7eb76716dd96cfc4dd8eac848ceecd1cd7e0",
-  "retained": [
-    "native joint-key std sorting winner",
-    "current develop shallow/cache public APIs and cached raw header lengths",
-    "PR116-style grouped Flat8 guard with hard Exact/bounded-alphabet guards",
-    "validated AVX2 u16 single movemask staging from private v22"
-  ],
-  "rejected_current_barrier_probe": "probe-current-shuf-barrier-v32 (0.24% aggregate, no meaningful broad gain)",
-  "format_changes_since_current_v31": "No new format element; may select existing Flat8 for a near-full grouped alphabet within the existing modeled bit/time budget. Selected real-corpus streams all identical in private screen.",
-  "extended_property_test_sha256": "40e89beedd67742e5498b019c3f38127eb1a33426dd4a8cca76d942db15957e2"
+  "delta_from_v34": "New develop integer joint-effort options and cached-tree API adapted to retained codec; incoming D3 DP improvement and all incoming integer tests preserved. AVX2 kernel winners retained instead of merged PR115 implementations.",
+  "library_git_commit": "557dbf61128f266eaae1eac4142bacb1ae692639",
+  "extended_property_test_sha256": "40e89beedd67742e5498b019c3f38127eb1a33426dd4a8cca76d942db15957e2",
+  "nullable_cache_integration_test_sha256": "7be1242abe1cb89ff226ceac52b93bbbed063b20f993f7eb808aa51f9a6fd5e5",
+  "byte_stream_identity_vs_v34": "All168input/mode cases per tier have identical size/hash across the entire corpus."
 }
