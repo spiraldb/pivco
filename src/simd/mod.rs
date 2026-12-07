@@ -1393,17 +1393,16 @@ const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= HIST_SIMD_MIN_BYTES && x86::features().avx512_hist {
-            let mut scratch = Vec::with_capacity(x86_512::HIST_SCRATCH_BYTES);
-            // SAFETY: Runtime CPUID verified the AVX-512, `GFNI`, and `BITALG` sets, and
-            // `spare_capacity_mut()` holds `HIST_SCRATCH_BYTES` uninitialized bytes.
-            unsafe {
-                x86_512::histogram_avx512(
-                    bytes,
-                    counts,
-                    &mut scratch.spare_capacity_mut()[..x86_512::HIST_SCRATCH_BYTES],
-                );
-            }
+        // The vector fold uses ordinary additions. Preserve the public accumulator's
+        // saturating semantics by using its scalar path when any bin could overflow.
+        if bytes.len() >= HIST_SIMD_MIN_BYTES
+            && x86::features().avx512_hist
+            && counts
+                .iter()
+                .all(|&count| count <= u64::MAX - bytes.len() as u64)
+        {
+            // SAFETY: Runtime CPUID verified the complete histogram feature set.
+            unsafe { x86_512::histogram_stack_avx512(bytes, counts) };
             return true;
         }
     }
