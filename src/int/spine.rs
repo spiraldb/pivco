@@ -85,9 +85,20 @@ impl BlockReader<'_> {
             let in_block_end = (total_end - block_abs_start).min(block_values);
             let block_len = self.block_len(block_idx);
             let block_tree_bytes = self.block_tree_slice(block_idx);
-            let block01 =
-                ws.eval_spine_block(self.tree.tree(), block_len, pred, block_tree_bytes)?;
-            bits.push_bytes01(&block01[in_block_start..in_block_end], negate);
+            if in_block_start == 0 && in_block_end == block_len {
+                ws.eval_spine_block_into_bits(
+                    self.tree.tree(),
+                    block_len,
+                    pred,
+                    negate,
+                    block_tree_bytes,
+                    &mut bits,
+                )?;
+            } else {
+                let block01 =
+                    ws.eval_spine_block(self.tree.tree(), block_len, pred, block_tree_bytes)?;
+                bits.push_bytes01(&block01[in_block_start..in_block_end], negate);
+            }
         }
         bits.finish()
     }

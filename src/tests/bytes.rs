@@ -1283,3 +1283,158 @@ fn test_fused_flat_root_depths_match_and_reject_absent_symbols() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_packed_bits_push_packed_bits_alignment_and_inverted_tails() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0xB175_A119);
+    for &prefix_len in &[0usize, 1, 7, 8, 9, 31, 63, 64, 65] {
+        for &n in &[0usize, 1, 5, 7, 8, 9, 63, 64, 65, 127, 128, 131] {
+            let prefix_bits: Vec<u8> = (0..prefix_len)
+                .map(|_| u8::from(rng.random::<bool>()))
+                .collect();
+            let payload_bits: Vec<u8> = (0..n).map(|_| u8::from(rng.random::<bool>())).collect();
+            let mut bm = vec![0u8; n.div_ceil(8)];
+            for (i, &b) in payload_bits.iter().enumerate() {
+                if b != 0 {
+                    bm[i >> 3] |= 1u8 << (i & 7);
+                }
+            }
+            // Deliberately dirty unused high bits in the final byte of `bm` to verify masking.
+            if (n & 7) != 0 {
+                let last = bm.len() - 1;
+                bm[last] |= !((1u8 << (n & 7)) - 1);
+            }
+
+            for invert in [false, true] {
+                let total_bits = prefix_len + n;
+                let out_bytes = total_bits.div_ceil(8);
+                let mut out = vec![0xA5u8; out_bytes];
+                let uninit = unsafe {
+                    &mut *(core::ptr::from_mut(out.as_mut_slice()) as *mut [MaybeUninit<u8>])
+                };
+                let mut bits = crate::bytes::PackedBits::new(uninit);
+                bits.push_bytes01(&prefix_bits, false);
+                bits.push_packed_bits(&bm, n, invert);
+                bits.finish()?;
+
+                let mut expected = vec![0u8; out_bytes];
+                for (i, &b) in prefix_bits.iter().enumerate() {
+                    if b != 0 {
+                        expected[i >> 3] |= 1u8 << (i & 7);
+                    }
+                }
+                for (i, &b) in payload_bits.iter().enumerate() {
+                    if (b != 0) ^ invert {
+                        let pos = prefix_len + i;
+                        expected[pos >> 3] |= 1u8 << (pos & 7);
+                    }
+                }
+                assert_eq!(
+                    out, expected,
+                    "push_packed_bits mismatch for prefix_len={prefix_len} n={n} invert={invert}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_root_only_byte_predicate_unaligned_blocks_and_inverted_tails() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0xD1EC_7B17);
+    let pack_pred = |data: &[u8], pred: BytePredicate| -> Vec<u8> {
+        let mut out = vec![0u8; data.len().div_ceil(8)];
+        for (i, &b) in data.iter().enumerate() {
+            let hit = match pred {
+                BytePredicate::Eq(v) => b == v,
+                BytePredicate::NotEq(v) => b != v,
+                BytePredicate::Lt(v) => b < v,
+                BytePredicate::Lte(v) => b <= v,
+                BytePredicate::Gt(v) => b > v,
+                BytePredicate::Gte(v) => b >= v,
+            };
+            if hit {
+                out[i >> 3] |= 1u8 << (i & 7);
+            }
+        }
+        out
+    };
+
+    // Build blocks exercising AllZero, AllOne, SparseOnes, SparseZeros, Raw, and rANS on a
+    // skewed alphabet where `0` is a root-only leaf (rank 0, pivot_rank == 1).
+    let make_data = |block_size: usize, tail_len: usize, rng: &mut StdRng| -> Vec<u8> {
+        let mut data = Vec::with_capacity(block_size * 6 + tail_len);
+        // Block 0: AllZero (all hot symbol 0).
+        data.extend(core::iter::repeat_n(0u8, block_size));
+        // Block 1: AllOne (no hot symbol 0).
+        for i in 0..block_size {
+            data.push(1 + (i % 5) as u8);
+        }
+        // Block 2: SparseOnes (almost all 0, a few non-zero).
+        for i in 0..block_size {
+            data.push(if i % 37 == 3 { 2 } else { 0 });
+        }
+        // Block 3: SparseZeros (almost all non-zero, a few 0).
+        for i in 0..block_size {
+            data.push(if i % 41 == 5 { 0 } else { 1 + (i % 4) as u8 });
+        }
+        // Block 4: Raw (~50/50 random mix).
+        for _ in 0..block_size {
+            data.push(if rng.random::<bool>() {
+                0
+            } else {
+                rng.random_range(1..=6)
+            });
+        }
+        // Block 5: rANS-friendly biased mix (~85% hot symbol 0).
+        for _ in 0..block_size {
+            data.push(if rng.random_ratio(85, 100) {
+                0
+            } else {
+                rng.random_range(1..=6)
+            });
+        }
+        // Final partial block with non-word-aligned, non-byte-aligned length.
+        for i in 0..tail_len {
+            data.push(if i % 3 == 0 { 0 } else { 1 + (i % 5) as u8 });
+        }
+        data
+    };
+
+    for &(block_size, tail_len) in &[(67usize, 13usize), (131, 61), (256, 71), (512, 5)] {
+        let data = make_data(block_size, tail_len, &mut rng);
+        for opts in [
+            ByteOptions::pha().with_block_size(block_size),
+            ByteOptions::ph().with_block_size(block_size),
+            ByteOptions::op_pha().with_block_size(block_size),
+        ] {
+            let enc = EncodedBytes::encode(&data, opts)?;
+            let mut ws = crate::DecodeWorkspace::empty();
+            let mut buf = vec![0xFFu8; data.len().div_ceil(8)];
+            let mut preds = vec![BytePredicate::Eq(0), BytePredicate::NotEq(0)];
+            if enc.tree().is_order_preserving() {
+                preds.extend([
+                    BytePredicate::Lt(1),
+                    BytePredicate::Gte(1),
+                    BytePredicate::Lte(0),
+                    BytePredicate::Gt(0),
+                ]);
+            }
+            for pred in preds {
+                let expected = pack_pred(&data, pred);
+                let got = enc.evaluate_predicate(pred)?;
+                assert_eq!(
+                    got, expected,
+                    "evaluate_predicate mismatch for block_size={block_size} tail_len={tail_len} {opts:?} {pred:?}"
+                );
+                buf.fill(0xFF);
+                enc.evaluate_predicate_into(pred, &mut ws, &mut buf)?;
+                assert_eq!(
+                    buf, expected,
+                    "evaluate_predicate_into mismatch for block_size={block_size} tail_len={tail_len} {opts:?} {pred:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
