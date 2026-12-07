@@ -1459,28 +1459,31 @@ impl ByteDecoder {
             view.len
         );
         let out = &mut out[..view.len];
+        if view.all_blocks_raw() {
+            return decompress_raw_container(encoded, view, &self.tree_spans, out);
+        }
         let mut checked_lo = 0u64;
         if self.tree_spans.len() > 64 {
             for &(lo, hi) in &self.tree_spans[64..] {
-                self.tree.parse_for_decode_into(&encoded[lo..hi])?;
+                crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
             }
         }
         let mut current = usize::MAX;
         for b in 0..view.num_blocks() {
-            let t = view.block_tree(b);
-            if t != current {
-                let (lo, hi) = self.tree_spans[t];
-                self.tree.parse_for_decode_into(&encoded[lo..hi])?;
-                if t < 64 {
-                    checked_lo |= 1u64 << t;
-                }
-                current = t;
-            }
             if view.block_is_raw(b) {
                 let start = b * view.block_size;
                 let block_len = (view.len - start).min(view.block_size);
                 out[start..start + block_len].copy_from_slice(&view.block_wire(b)[..block_len]);
             } else {
+                let t = view.block_tree(b);
+                if t != current {
+                    let (lo, hi) = self.tree_spans[t];
+                    self.tree.parse_for_decode_into(&encoded[lo..hi])?;
+                    if t < 64 {
+                        checked_lo |= 1u64 << t;
+                    }
+                    current = t;
+                }
                 decode_block_at(
                     &mut self.ws,
                     &self.tree,
@@ -1494,7 +1497,7 @@ impl ByteDecoder {
         }
         for (t, &(lo, hi)) in self.tree_spans.iter().take(64).enumerate() {
             if (checked_lo >> t) & 1 == 0 {
-                self.tree.parse_for_decode_into(&encoded[lo..hi])?;
+                crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
             }
         }
         Ok(view.len)
@@ -3190,6 +3193,11 @@ impl<'a> ContainerView<'a> {
     }
 
     #[inline]
+    fn all_blocks_raw(&self) -> bool {
+        self.num_blocks() != 0 && (0..self.num_blocks()).all(|b| self.block_is_raw(b))
+    }
+
+    #[inline]
     pub(crate) fn block_is_raw(&self, block_idx: usize) -> bool {
         (le_u32_at(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
     }
@@ -3198,6 +3206,30 @@ impl<'a> ContainerView<'a> {
     pub(crate) fn block_wire(&self, block_idx: usize) -> &'a [u8] {
         &self.payload[self.offset(block_idx)..self.offset(block_idx + 1)]
     }
+}
+
+/// Copies an all-raw container after validating every tree, including unused segment trees.
+/// `ContainerView` already checked each raw span and its zero alignment padding.
+fn decompress_raw_container(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    tree_spans: &[(usize, usize)],
+    out: &mut [u8],
+) -> Result<usize> {
+    for &(lo, hi) in tree_spans {
+        crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
+    }
+    if view.block_size.is_multiple_of(4) || view.num_blocks() == 1 {
+        // Full blocks have no padding; only the final block may have up to three pad bytes.
+        out.copy_from_slice(&view.payload[..view.len]);
+    } else {
+        for b in 0..view.num_blocks() {
+            let start = b * view.block_size;
+            let n = (view.len - start).min(view.block_size);
+            out[start..start + n].copy_from_slice(&view.block_wire(b)[..n]);
+        }
+    }
+    Ok(view.len)
 }
 
 /// Decodes block `block_idx` of a stream of length `stream_len` into `out` (`out.len() >=
