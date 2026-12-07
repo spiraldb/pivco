@@ -918,6 +918,10 @@ impl PivcoTree {
     /// Lightweight decode-only variant of [`Self::parse_into`] for full-alphabet byte streams
     /// (`max_syms = 256`), skipping `sym_to_rank` population, `is_order_preserving`, and `max_sym`
     /// scans.
+    ///
+    /// Leaves `sym_to_rank` untouched (possibly holding entries from a prior parse), sets
+    /// `is_order_preserving = false`, and sets `max_sym = 0`; callers must only use the resulting
+    /// tree for block decoding.
     pub(crate) fn parse_for_decode_into(&mut self, bytes: &[u8]) -> Result<()> {
         let result = self.parse_into_inner::<false>(bytes, MAX_SYMBOLS, &mut ());
         if result.is_err() {

@@ -1042,3 +1042,102 @@ fn test_accumulate_histogram_size_tiers_and_repeated_word_runs() {
         assert_eq!(crate::histogram(slice), expected, "mismatch at len={end}");
     }
 }
+
+#[test]
+fn test_parse_for_decode_into_matches_parse_and_rejects_duplicates() -> Result<()> {
+    // 1. Valid trees across all shapes: decode-relevant metadata must match `parse_into`, and
+    //    `parse_for_decode_into` must work cleanly when reusing the same `PivcoTree` slot.
+    let single_leaf = vec![0x00, 42];
+    let mut flat8_identity = vec![0x08];
+    flat8_identity.extend(0u8..=255);
+    let mut flat8_reversed = vec![0x08];
+    flat8_reversed.extend((0u8..=255).rev());
+    // Leaf-sided internal chain (`has_vec_vec = false`, `max_internal_depth = 2`).
+    let leaf_sided = vec![0x01, 0x00, 10, 0x01, 0x00, 20, 0x00, 30];
+    // Internal node with two non-leaf children (`has_vec_vec = true`, `max_internal_depth = 2`).
+    let vec_vec = vec![0x01, 0x01, 0x00, 1, 0x00, 2, 0x02, 3, 4, 5, 6];
+
+    let mut full = PivcoTree::single_symbol(0);
+    let mut decode_only = PivcoTree::single_symbol(0);
+    for (name, wire, expect_vec_vec, expect_identity_flat8) in [
+        ("single_leaf", &single_leaf, false, false),
+        ("flat8_identity", &flat8_identity, false, true),
+        ("flat8_reversed", &flat8_reversed, false, false),
+        ("leaf_sided", &leaf_sided, false, false),
+        ("vec_vec", &vec_vec, true, false),
+        ("leaf_sided_again", &leaf_sided, false, false),
+    ] {
+        full.parse_into(wire, crate::MAX_SYMBOLS)?;
+        decode_only.parse_for_decode_into(wire)?;
+        assert_eq!(decode_only.nodes, full.nodes, "{name}: nodes");
+        assert_eq!(
+            decode_only.rank_to_sym, full.rank_to_sym,
+            "{name}: rank_to_sym"
+        );
+        assert_eq!(
+            decode_only.has_all_256, full.has_all_256,
+            "{name}: has_all_256"
+        );
+        assert_eq!(
+            decode_only.is_identity_flat8, expect_identity_flat8,
+            "{name}: is_identity_flat8"
+        );
+        assert_eq!(
+            decode_only.is_identity_flat8, full.is_identity_flat8,
+            "{name}: is_identity_flat8 vs full"
+        );
+        assert_eq!(
+            decode_only.max_internal_depth, full.max_internal_depth,
+            "{name}: max_internal_depth"
+        );
+        assert_eq!(
+            decode_only.has_vec_vec, expect_vec_vec,
+            "{name}: has_vec_vec"
+        );
+        assert_eq!(
+            decode_only.has_vec_vec, full.has_vec_vec,
+            "{name}: has_vec_vec vs full"
+        );
+    }
+
+    // 2. Duplicate-symbol rejection must match `parse_into` across every bitset word and
+    //    leaf/flat combination, including >256 total symbols (pigeonhole duplicate in flat run).
+    let mut invalid_cases: Vec<(&str, Vec<u8>)> = Vec::new();
+    for sym in [0u8, 63, 64, 127, 128, 191, 192, 255] {
+        invalid_cases.push(("leaf_leaf", vec![0x01, 0x00, sym, 0x00, sym]));
+    }
+    invalid_cases.push(("within_flat", vec![0x02, 5, 6, 5, 7]));
+    invalid_cases.push(("leaf_then_flat", vec![0x01, 0x00, 64, 0x02, 1, 2, 64, 3]));
+    invalid_cases.push(("flat_then_leaf", vec![0x01, 0x02, 1, 2, 192, 3, 0x00, 192]));
+    invalid_cases.push((
+        "flat_then_flat",
+        vec![0x01, 0x02, 10, 11, 12, 13, 0x02, 20, 12, 21, 22],
+    ));
+    let mut flat8_then_leaf = vec![0x01, 0x08];
+    flat8_then_leaf.extend(0u8..=255);
+    flat8_then_leaf.extend_from_slice(&[0x00, 0]);
+    invalid_cases.push(("flat8_then_leaf_257", flat8_then_leaf));
+
+    let mut leaf_then_flat8 = vec![0x01, 0x00, 128, 0x08];
+    leaf_then_flat8.extend(0u8..=255);
+    invalid_cases.push(("leaf_then_flat8_257", leaf_then_flat8));
+
+    for (name, wire) in &invalid_cases {
+        let mut t_full = PivcoTree::from_bytes(&vec_vec)?;
+        let mut t_dec = PivcoTree::from_bytes(&vec_vec)?;
+        assert!(
+            t_full.parse_into(wire, crate::MAX_SYMBOLS).is_err(),
+            "{name}: parse_into should reject"
+        );
+        assert!(
+            t_dec.parse_for_decode_into(wire).is_err(),
+            "{name}: parse_for_decode_into should reject"
+        );
+        // Failed parse must reset the tree to `single_symbol(0)` rather than leaving partial state.
+        assert_eq!(t_dec, PivcoTree::single_symbol(0), "{name}: reset on err");
+        // Subsequent valid parse into the same slot must succeed.
+        t_dec.parse_for_decode_into(&vec_vec)?;
+        assert!(t_dec.has_vec_vec, "{name}: recovery parse");
+    }
+    Ok(())
+}

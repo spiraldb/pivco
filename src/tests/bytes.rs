@@ -1253,3 +1253,138 @@ fn test_fused_flat_root_depths_match_and_reject_absent_symbols() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_byte_decoder_reuse_across_vec_vec_and_non_vec_vec_trees() -> Result<()> {
+    // Build trees covering `has_vec_vec = false` (single-leaf, flat8, leaf-sided internal) and
+    // `has_vec_vec = true` (two non-leaf children).
+    let tree_single = PivcoTree::single_symbol(b'X');
+    assert!(!tree_single.has_vec_vec);
+
+    let mut flat8_wire = vec![0x08];
+    flat8_wire.extend(0u8..=255);
+    let tree_flat8 = PivcoTree::from_bytes(&flat8_wire)?;
+    assert!(!tree_flat8.has_vec_vec);
+    assert!(tree_flat8.is_identity_flat8);
+
+    // Leaf-sided internal chain: Internal(Leaf(0), Internal(Leaf(1), Leaf(2))) -> no VecVec.
+    let tree_leaf_sided = PivcoTree::from_bytes(&[0x01, 0x00, 0, 0x01, 0x00, 1, 0x00, 2])?;
+    assert!(!tree_leaf_sided.has_vec_vec);
+
+    // Balanced 4-symbol internal tree: Internal(Internal(0, 1), Internal(2, 3)) -> has VecVec.
+    let tree_vec_vec =
+        PivcoTree::from_bytes(&[0x01, 0x01, 0x00, 0, 0x00, 1, 0x01, 0x00, 2, 0x00, 3])?;
+    assert!(tree_vec_vec.has_vec_vec);
+
+    // 1. Pre-size `ByteDecoder::for_tree` with a non-VecVec tree (so `scratch` starts empty) and
+    //    reuse it across `no_vec_vec -> vec_vec -> no_vec_vec -> single -> flat8 -> larger vec_vec`.
+    let mut enc = ByteEncoder::new();
+    let mut dec = ByteDecoder::for_tree(&tree_leaf_sided, 128);
+
+    let data_leaf_sided: Vec<u8> = (0..128).map(|i| (i % 3) as u8).collect();
+    let data_vec_vec_small: Vec<u8> = (0..128).map(|i| ((i * 5 + 1) % 4) as u8).collect();
+    let data_single = vec![b'X'; 96];
+    let data_flat8: Vec<u8> = (0..256).map(|i| i as u8).collect();
+    let data_vec_vec_large: Vec<u8> = (0..512).map(|i| ((i * 7 + 3) % 4) as u8).collect();
+
+    for (name, tree, input) in [
+        ("leaf_sided_1", &tree_leaf_sided, &data_leaf_sided),
+        ("vec_vec_small", &tree_vec_vec, &data_vec_vec_small),
+        ("leaf_sided_2", &tree_leaf_sided, &data_leaf_sided),
+        ("single_leaf", &tree_single, &data_single),
+        ("flat8", &tree_flat8, &data_flat8),
+        ("vec_vec_large", &tree_vec_vec, &data_vec_vec_large),
+    ] {
+        let mut wire = Vec::new();
+        enc.encode_block(tree, input, false, &mut wire)?;
+        let mut out = vec![0xAAu8; input.len()];
+        dec.decode_block(tree, &wire, input.len(), &mut out)?;
+        assert_eq!(out, *input, "decode_block reuse failed at {name}");
+    }
+
+    // 2. Reuse one `ByteDecoder` via `decompress_into` across full containers whose trees toggle
+    //    `has_vec_vec` (`false -> true -> false`), with a corrupt duplicate-symbol container in
+    //    between to verify clean error handling and subsequent reuse.
+    let mut c_leaf_sided = Vec::new();
+    for i in 0..3_000usize {
+        // Heavily skewed 3-symbol stream yields a leaf-sided Huffman tree (`has_vec_vec == false`).
+        c_leaf_sided.push(if i % 10 < 7 {
+            b'a'
+        } else if i % 10 < 9 {
+            b'b'
+        } else {
+            b'c'
+        });
+    }
+    // Non-uniform 16-symbol distribution produces an internal tree with two non-leaf children.
+    let mut c_vec_vec = Vec::with_capacity(3_000);
+    for i in 0..3_000usize {
+        let m = i % 100;
+        let sym = if m < 22 {
+            b'a'
+        } else if m < 40 {
+            b'b'
+        } else if m < 54 {
+            b'c'
+        } else if m < 66 {
+            b'd'
+        } else if m < 76 {
+            b'e'
+        } else if m < 84 {
+            b'f'
+        } else {
+            b'g' + ((i / 100 + m) % 10) as u8
+        };
+        c_vec_vec.push(sym);
+    }
+
+    let enc_leaf_sided = crate::compress_bytes(&c_leaf_sided, ByteOptions::default())?;
+    let enc_vec_vec = crate::compress_bytes(&c_vec_vec, ByteOptions::default())?;
+    assert!(
+        !EncodedBytes::from_bytes(&enc_leaf_sided)?
+            .tree()
+            .has_vec_vec,
+        "expected leaf-sided tree"
+    );
+    assert!(
+        EncodedBytes::from_bytes(&enc_vec_vec)?.tree().has_vec_vec,
+        "expected vec-vec tree"
+    );
+
+    // Corrupt a leaf symbol byte in `enc_leaf_sided`'s tree metadata to create a duplicate symbol.
+    let mut corrupt = enc_leaf_sided.clone();
+    let tree_len = u16::from_le_bytes([corrupt[20], corrupt[21]]) as usize;
+    let tree_slice = &mut corrupt[24..24 + tree_len];
+    let first_leaf_pos = tree_slice
+        .windows(2)
+        .position(|w| w[0] == 0x00)
+        .expect("leaf opcode in tree");
+    let first_sym = tree_slice[first_leaf_pos + 1];
+    let second_leaf_pos = tree_slice[first_leaf_pos + 2..]
+        .windows(2)
+        .position(|w| w[0] == 0x00)
+        .expect("second leaf opcode in tree")
+        + first_leaf_pos
+        + 2;
+    tree_slice[second_leaf_pos + 1] = first_sym;
+
+    let mut stream_dec = ByteDecoder::new();
+    let mut out = vec![0u8; 3_000];
+    let n = stream_dec.decompress_into(&enc_leaf_sided, &mut out)?;
+    assert_eq!(&out[..n], &c_leaf_sided);
+
+    let n = stream_dec.decompress_into(&enc_vec_vec, &mut out)?;
+    assert_eq!(&out[..n], &c_vec_vec);
+
+    assert!(
+        stream_dec.decompress_into(&corrupt, &mut out).is_err(),
+        "corrupt duplicate-symbol tree must be rejected by decompress_into"
+    );
+
+    let n = stream_dec.decompress_into(&enc_leaf_sided, &mut out)?;
+    assert_eq!(&out[..n], &c_leaf_sided);
+
+    let n = stream_dec.decompress_into(&enc_vec_vec, &mut out)?;
+    assert_eq!(&out[..n], &c_vec_vec);
+    Ok(())
+}
