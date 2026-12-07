@@ -93,7 +93,8 @@ fn draw_byte_options(tc: &TestCase) -> ByteOptions {
     opts = opts
         .with_block_size(block_size)
         .with_allow_flat(allow_flat)
-        .with_segment_blocks(segment_blocks);
+        .with_segment_blocks(segment_blocks)
+        .with_sampled_histograms(tc.draw(gs::booleans()));
     opts
 }
 

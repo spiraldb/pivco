@@ -163,11 +163,11 @@ pub const MIN_BLOCK_SHIFT: u8 = 10;
 pub const DEFAULT_BLOCK_SHIFT: u8 = 12;
 
 /// Byte size of one `block_headers` sentinel entry when `!has_extra_bits` (`[tree_byte_offset: u32]`).
-const BLOCK_HEADER_BYTES_NO_EXTRA: usize = 4;
+pub const BLOCK_HEADER_BYTES_NO_EXTRA: usize = 4;
 
 /// Byte size of one `block_headers` sentinel entry when `has_extra_bits`
 /// (`[tree_byte_offset: u32, raw_word_offset: u32]`).
-const BLOCK_HEADER_BYTES_WITH_EXTRA: usize = 8;
+pub const BLOCK_HEADER_BYTES_WITH_EXTRA: usize = 8;
 
 /// Returns the byte stride of each entry in `block_headers` (`4` without extra bits, `8` with extra bits).
 #[inline]
@@ -183,7 +183,7 @@ pub const fn block_header_stride(has_extra_bits: bool) -> usize {
 /// Returns the encoded element count of block `block_idx` in a chunk with `num_blocks` blocks.
 #[inline]
 #[must_use]
-const fn block_len_for(
+pub const fn block_len_for(
     block_idx: usize,
     num_blocks: usize,
     block_values: usize,

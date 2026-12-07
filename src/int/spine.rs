@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
 use super::BlockReader;
+use crate::bytes::PackedBits;
 use crate::codec::DecodeWorkspace;
-use crate::codec::PackedBits;
 use crate::codec::RankPredicate;
 use crate::error::Result;
 use crate::error::pivco_ensure;
@@ -24,12 +24,9 @@ impl BlockReader<'_> {
     /// bits above `self.len` cleared to zero. Use [`Self::evaluate_spine_predicate_into`] to
     /// reuse the workspace and output buffer across calls.
     pub fn evaluate_spine_predicate(&self, pred: RankPredicate, negate: bool) -> Result<Vec<u8>> {
-        if self.len == 0 {
-            return Ok(Vec::new());
-        }
         let out_bytes = self.len.div_ceil(8);
         let mut out = Vec::with_capacity(out_bytes);
-        let mut ws = DecodeWorkspace::empty();
+        let mut ws = DecodeWorkspace::for_tree(self.tree.tree(), self.block_values());
         self.evaluate_spine_predicate_uninit(
             pred,
             negate,
@@ -104,5 +101,99 @@ impl BlockReader<'_> {
             }
         }
         bits.finish()
+    }
+}
+
+#[cfg(test)]
+mod packed_result_tests {
+    use crate::{
+        BlockReader, DecodeWorkspace, PivcoOptions, RankPredicate, Validity, encode_primitive_slice,
+    };
+    use alloc::vec;
+    use alloc::vec::Vec;
+    #[test]
+    fn full_integer_spine_blocks_after_partial_prefix_match_rank_oracle() {
+        for shift in [10u8, 13] {
+            let block_values = 1usize << shift;
+            let values: Vec<u64> = (0..3 * block_values + 17)
+                .map(|i| {
+                    if i % 17 == 0 {
+                        2
+                    } else {
+                        u64::from(i % 5 == 0)
+                    }
+                })
+                .collect();
+            for mut opts in [
+                PivcoOptions::ph(),
+                PivcoOptions::pha(),
+                PivcoOptions::op_pha(),
+            ] {
+                opts.block_shift = shift;
+                opts.allow_flat = false;
+                let encoded =
+                    encode_primitive_slice(&values, false, Validity::AllValid, opts).unwrap();
+                let headers: Vec<u8> = encoded
+                    .block_headers
+                    .iter()
+                    .flat_map(|x| x.to_le_bytes())
+                    .collect();
+                let raw: Vec<u8> = encoded
+                    .raw_bits
+                    .iter()
+                    .flat_map(|x| x.to_le_bytes())
+                    .collect();
+                for offset in [0, 3, block_values - 3] {
+                    let len = 2 * block_values + 13;
+                    let blocks = (offset + len).div_ceil(block_values);
+                    let last_len = if blocks == values.len().div_ceil(block_values) {
+                        encoded.last_block_len
+                    } else {
+                        u16::try_from(block_values).unwrap()
+                    };
+                    let reader = BlockReader {
+                        tree: &encoded.tree,
+                        headers_bytes: &headers,
+                        tree_payload: &encoded.tree_payload,
+                        raw_bits: &raw,
+                        tree_base_offset: 0,
+                        raw_base_word_offset: 0,
+                        block_shift: shift,
+                        offset: u16::try_from(offset).unwrap(),
+                        len,
+                        last_block_len: last_len,
+                    };
+                    let mut ws = DecodeWorkspace::for_tree(&encoded.tree, block_values);
+                    for pred in [
+                        RankPredicate::Eq(0),
+                        RankPredicate::Eq(1),
+                        RankPredicate::Eq(2),
+                        RankPredicate::Lt(1),
+                        RankPredicate::Lt(2),
+                    ] {
+                        for negate in [false, true] {
+                            let mut expected = vec![0u8; len.div_ceil(8)];
+                            for (i, &value) in values[offset..offset + len].iter().enumerate() {
+                                let rank =
+                                    encoded.tree.sym_to_rank[usize::try_from(value).unwrap()];
+                                let hit = match pred {
+                                    RankPredicate::Eq(r) => rank == r,
+                                    RankPredicate::Lt(r) => rank < r,
+                                };
+                                if hit ^ negate {
+                                    expected[i / 8] |= 1 << (i % 8);
+                                }
+                            }
+                            let mut actual = vec![0xa7u8; expected.len() + 2];
+                            reader
+                                .evaluate_spine_predicate_into(pred, negate, &mut ws, &mut actual)
+                                .unwrap();
+                            assert_eq!(&actual[..expected.len()], expected);
+                            assert_eq!(&actual[expected.len()..], &[0xa7, 0xa7]);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

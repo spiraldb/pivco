@@ -66,16 +66,39 @@ use core::arch::aarch64::vsubq_u32;
 use core::arch::aarch64::vuzp1q_u8;
 use core::mem::MaybeUninit;
 
-use super::BYTE_MAX_EBITS;
-use super::POW2_LUTS64;
-use super::WIDE_MAX_EBITS;
-use super::read_raw_u64_clamped;
 use crate::int::pow2_bin::raw_bits_of;
+
+/// Largest raw width [`decode_pow2_values_bytes`] handles: 16 byte widths sum to at most `240`
+/// (`< 256`), and `(bit_pos & 7) + 15 <= 22` bits fits inside one 4-byte `u32` gather lane.
+pub(super) const BYTE_MAX_EBITS: u8 = 15;
 
 /// Largest raw width [`decode_pow2_values_u32`] handles: all values fit in `u32` (`ebits <= 30`),
 /// `(bit_pos & 7) + 30 <= 37` bits spans 5 bytes (`w_lo` + `b4`), and 8 lanes span at most
 /// `((7 + 7 * 30) >> 3) + 5 = 32` bytes (`uint8x16x2_t`).
 pub(super) const U32_MAX_EBITS: u8 = 30;
+
+/// Largest raw width [`decode_pow2_values_wide`] and [`reconstruct_pow2_values_neon`] handle:
+/// `(bit_pos & 7) + 57 <= 64` bits fits inside one 8-byte `u64` gather lane, and 4 lanes span at
+/// most `((7 + 3 * 57) >> 3) + 8 = 30 <= 32` bytes (`uint8x16x2_t`).
+pub(super) const WIDE_MAX_EBITS: u8 = 57;
+
+const fn pow2_luts64() -> ([u8; 64], [u8; 64]) {
+    let mut e = [0u8; 64];
+    let mut l = [0u8; 64];
+    let mut s = 0usize;
+    while s < 64 {
+        if s >= 32 {
+            e[s] = ((s - 24) >> 1) as u8;
+            l[s] = (2 + (s & 1)) as u8;
+        } else {
+            l[s] = s as u8;
+        }
+        s += 1;
+    }
+    (e, l)
+}
+
+static POW2_LUTS64: ([u8; 64], [u8; 64]) = pow2_luts64();
 
 static SPREAD_U8_TO_U32: [[u8; 16]; 4] = [
     [
@@ -432,6 +455,21 @@ const fn pow2_wide_tables() -> ([u8; 256], [u64; 256], [u64; 256]) {
 }
 
 static POW2_WIDE256: ([u8; 256], [u64; 256], [u64; 256]) = pow2_wide_tables();
+
+#[inline]
+fn read_raw_u64_clamped(raw: &[u8], byte_idx: usize) -> u64 {
+    if byte_idx + 8 <= raw.len() {
+        // SAFETY: `byte_idx + 8 <= raw.len()`.
+        unsafe { raw.as_ptr().add(byte_idx).cast::<u64>().read_unaligned() }.to_le()
+    } else if byte_idx < raw.len() {
+        let mut buf = [0u8; 8];
+        let avail = raw.len() - byte_idx;
+        buf[..avail].copy_from_slice(&raw[byte_idx..]);
+        u64::from_le_bytes(buf)
+    } else {
+        0
+    }
+}
 
 /// Rebuilds `Pow2-Bin` values (`max_ebits <= 57`) 8 symbols per step with zero per-element bounds
 /// checks using 256-entry `(ebits, base, mask)` tables and unaligned 64-bit loads.
