@@ -364,6 +364,10 @@ pub(crate) fn popcount_bits(bm: &[u8], bit_len: usize) -> usize {
             // SAFETY: Runtime CPUID verified `avx2+popcnt`; `bm` covers `bit_len` bits.
             return unsafe { x86::popcount_bits_avx2(bm, bit_len) };
         }
+        if feats.popcnt {
+            // SAFETY: Runtime CPUID verified `popcnt`; `bm` covers `bit_len` bits.
+            return unsafe { x86::popcount_bits_popcnt(bm, bit_len) };
+        }
     }
     popcount_bits_scalar(bm, bit_len)
 }
@@ -946,12 +950,12 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
                     unsafe { x86::unpack_flat_d2_avx2(n, packed, c2s_64, out) };
                     return;
                 }
-                3 if n >= 16 => {
+                3 if n >= 32 => {
                     // SAFETY: Runtime CPUID verified `avx2` and `out.len() == n`.
                     unsafe { x86::unpack_flat_d3_avx2(n, packed, c2s_64, out) };
                     return;
                 }
-                4 if n >= 64 => {
+                4 if n >= 16 => {
                     // SAFETY: Runtime CPUID verified `avx2` and `out.len() == n`.
                     unsafe { x86::unpack_flat_d4_avx2(n, packed, c2s_64, out) };
                     return;
