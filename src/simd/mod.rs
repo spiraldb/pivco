@@ -1825,26 +1825,39 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
             done = unsafe { neon::pack_flat_codes_neon(d, ranks, base_rank, out_ptr, nbytes + 16) };
         }
     }
-    if d == 8 {
-        for (i, &r) in ranks[done..len].iter().enumerate() {
-            // SAFETY: `done + i < len == nbytes`.
-            unsafe { *out_ptr.add(done + i) = r.wrapping_sub(base_rank) };
-        }
-        // SAFETY: Every byte in `0..len == nbytes` was written above.
-        unsafe { dst.set_len(start_len + nbytes) };
-        return;
-    }
     #[cfg(target_arch = "x86_64")]
     {
         let feats = x86::features();
-        if d == 7 && len >= 64 && feats.avx512 {
+        if len >= 64 && feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set and `out_ptr` holds `nbytes` bytes.
-            done = unsafe { x86_512::pack_flat_d7_avx512(ranks, base_rank, out_ptr) };
+            done = unsafe { x86_512::pack_flat_codes_avx512(d, ranks, base_rank, out_ptr) };
         }
         if done == 0 && len >= 32 && d <= 7 && feats.avx2 {
             // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
             done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
         }
+    }
+    if d == 8 {
+        if base_rank == 0 {
+            if done < len {
+                // SAFETY: `done..len` lies within `ranks` and `out_ptr` (`nbytes == len`).
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        ranks.as_ptr().add(done),
+                        out_ptr.add(done),
+                        len - done,
+                    );
+                }
+            }
+        } else {
+            for (i, &r) in ranks[done..len].iter().enumerate() {
+                // SAFETY: `done + i < len == nbytes`.
+                unsafe { *out_ptr.add(done + i) = r.wrapping_sub(base_rank) };
+            }
+        }
+        // SAFETY: Every byte in `0..len == nbytes` was written above.
+        unsafe { dst.set_len(start_len + nbytes) };
+        return;
     }
     if done < len {
         // SAFETY: Every SIMD packer advances `done` by a multiple of 8 (`done * d` is byte-aligned)
