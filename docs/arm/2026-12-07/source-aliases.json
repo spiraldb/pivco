@@ -1,0 +1,13 @@
+{
+  "base": "61a312b2c270125fe7ac0c20da301431f8c7a8b8",
+  "develop": "20f63c1dc7fdc3f57972eeccbed5a88f039e9560",
+  "published_control_commit": "87120ffbafdb40c12138b4f430e9090343638bb3",
+  "published_control_tree": "b4d2dd361ec828f0c3fac5b2f72785ded6f92bcf",
+  "local_control_commit": "61a312b2c270125fe7ac0c20da301431f8c7a8b8",
+  "note": "Published control and local control have identical Git trees; GitHub API commit identity differs.",
+  "pr120_refresh": {
+    "measured_head": "557dbf61128f266eaae1eac4142bacb1ae692639",
+    "latest_head": "775e949fbfec092917a9b7ff98a43cdc2ea4c07b",
+    "equivalence": "git diff is empty for src/, Cargo.toml and Cargo.lock; custom harness and features are unchanged."
+  }
+}

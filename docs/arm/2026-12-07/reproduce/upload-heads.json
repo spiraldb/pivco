@@ -1,0 +1,44 @@
+{
+  "develop": "0a2474c72f9731e85b40223f3f4deac14f821efe",
+  "prs": [
+    {
+      "reference_id": "selected",
+      "head": "bc7dc57d8178d27554d04566de6c549b83d6d0ec"
+    },
+    {
+      "reference_id": "develop",
+      "head": "0a2474c72f9731e85b40223f3f4deac14f821efe"
+    },
+    {
+      "reference_id": "pr112",
+      "number": 112,
+      "head": "3b6c06ef2de3ec74b83ad721af2a46c670c408f9",
+      "base": "0a2474c72f9731e85b40223f3f4deac14f821efe"
+    },
+    {
+      "reference_id": "pr115",
+      "number": 115,
+      "head": "02d3261054ad96ad1b031ca3263b2750dea5dd6a",
+      "base": "0a2474c72f9731e85b40223f3f4deac14f821efe"
+    },
+    {
+      "reference_id": "pr116",
+      "number": 116,
+      "head": "40208daf38bb53c99bccff3d6ebf9b8a7531b0ac",
+      "base": "0a2474c72f9731e85b40223f3f4deac14f821efe"
+    },
+    {
+      "reference_id": "pr117",
+      "number": 117,
+      "head": "43cf86ca2878219dbfeadf4b13cf9b380782db39",
+      "base": "dee1af8c3cc8a75c7a745df8984f4083e91fc08e"
+    },
+    {
+      "reference_id": "pr118",
+      "number": 118,
+      "head": "da2ae6613b2f5933ac6ce92fb35275668f00814b",
+      "base": "0a2474c72f9731e85b40223f3f4deac14f821efe"
+    }
+  ],
+  "timestamp": "2026-12-07T16:02:48Z"
+}

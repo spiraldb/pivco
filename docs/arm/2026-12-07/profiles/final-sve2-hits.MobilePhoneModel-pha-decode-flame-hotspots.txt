@@ -1,0 +1,142 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 516  of event 'cycles:u'
+# Event count (approx.): 3287024908
+#
+# Overhead  Symbol                                                                                        IPC   [IPC Coverage]
+# ........  ............................................................................................  ....................
+#
+    77.16%  [.] pivco::simd::neon::decode_byte_rans_merge_sve::<false>                                    -      -            
+            |
+            ---<pivco::bitmap_rans::RansMerge>::run::<false>
+               <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_view_into
+               pivco::bytes::decompress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     6.16%  [.] pivco::simd::neon::merge_cst_side_neon::<false, 0>                                        -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_view_into
+               pivco::bytes::decompress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     6.16%  [.] pivco::simd::neon::merge_vec_vec_neon                                                     -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_view_into
+               pivco::bytes::decompress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     2.39%  [.] __GI___memset_generic                                                                     -      -            
+            |          
+             --2.19%--<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+                       pivco::bytes::decompress_view_into
+                       pivco::bytes::decompress_bytes_into
+                       tail_matrix::main
+                       std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                       std::rt::lang_start::<()>::{closure#0}
+                       std::rt::lang_start_internal
+                       main
+                       __libc_start_call_main
+                       __libc_start_main@@GLIBC_2.34
+                       _start
+
+     2.08%  [.] pivco::codec::plan::plan_block                                                            -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_view_into
+               pivco::bytes::decompress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     1.39%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail                     -      -            
+            |
+            ---pivco::bytes::decompress_view_into
+               pivco::bytes::decompress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     1.39%  [.] pivco::simd::neon::merge_cst_cst_neon                                                     -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_view_into
+               pivco::bytes::decompress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.80%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                                           -      -            
+            |
+            ---pivco::bytes::decompress_view_into
+               pivco::bytes::decompress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.60%  [.] <pivco::bitmap_rans::RansMerge>::run::<false>                                             -      -            
+     0.39%  [.] pivco::bytes::decompress_view_into                                                        -      -            
+     0.20%  [.] pivco::bytes::validate_block_offsets                                                      -      -            
+     0.20%  [.] pivco::codec::read_hdr_u16                                                                -      -            
+     0.20%  [.] <alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>  -      -            
+     0.20%  [.] pivco::simd::merge_cst_side_in_arena::<false>                                             -      -            
+     0.20%  [.] _int_malloc                                                                               -      -            
+     0.20%  [.] pivco::simd::neon::merge_cst_side_neon::<false, 2>                                        -      -            
+     0.20%  [.] <pivco::bytes::ContainerView>::parse::<pivco::bytes::InlineSpanBuf, ()>                   -      -            
+     0.07%  [.] pivco::simd::merge_vec_vec_in_arena                                                       -      -            
+     0.02%  [k] 0xffff800080e1f7a4                                                                        -      -            
+     0.00%  [.] _dl_relocate_object_no_relro                                                              -      -            
+     0.00%  [.] _dl_start                                                                                 -      -            
+     0.00%  [.] _start                                                                                    -      -            
+     0.00%  [k] 0xffff800080e20058                                                                        -      -            
+
+
+#
+# (Tip: To show context switches in perf report sample context add --switch-events to perf record.)
+#

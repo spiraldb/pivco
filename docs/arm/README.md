@@ -1,13 +1,15 @@
 # ARM byte codec review guide
 
 This change combines measured byte-codec kernels and explicit encode/decode/size choices.
-Defaults remain Plain with exact histogram planning. It is based on develop `0a2474c`
-(including #111's `ShallowDepth` and `TreeCache` APIs). Integer-codec feature work from
-#112 is excluded; its byte/shared-code implementation is a comparison target.
+Defaults remain Plain with exact histogram planning. It is based on develop `20f63c1`,
+including #111's `ShallowDepth` and `TreeCache` APIs, #112's integer changes and #115's
+x86 changes. Those merged features are inherited from develop; this PR's integer diff
+only adapts the shared encoder scratch interface.
 
 The table below states why each substantial part remains. Historical component measurements
 compare with their immediate controls and **must not be multiplied together**. The fresh
-upload comparison is reported separately. Neither a universal win nor the requested broad
+comparison, independent trials and remaining losses are in the
+[December 7 results](2026-12-07/README.md). Neither a universal win nor the requested broad
 4× speedup has been established.
 
 ## Retained components
@@ -18,7 +20,9 @@ upload comparison is reported separately. Neither a universal win nor the reques
 | NEON fused three-leaf merge and sparse/constant paths, `src/codec/plan.rs`, `src/simd/{mod,neon}.rs` | Avoid materializing an intermediate child; fill or scatter sparse/constant regions. | Constant-span CounterID PH decode 1.45–1.69×, Fast PHA 1.32–1.34× against the preceding decoder; selected sparse policy improves broad decode. #77's fusion was already present before the last tail run; no extra +4.4% is claimed. Fusion is ARM-only; unmeasured AVX2/AVX-512 fused kernels were removed. |
 | Ping-pong partition scratch and direct framing, `src/codec/encode.rs` | Reuse two buffers at all depths, compact left in place, avoid recursive body copies; specialize two-leaf/root-leaf/narrow roots. | Dickens encoder cycles down 2.51–3.27%, instructions down 1.87–2.19%; assembly removes recursive memcpy. Exact streams stay unchanged. Bounds/slack and overlap require review. |
 | Exact Q31 rANS encode and packed decode tables, `src/bitmap_rans.rs`, `src/simd/neon.rs` | Replace lane division with exact rounded reciprocals; share packed scalar/SIMD tables; avoid duplicate retained tables and needless initialization. | Exhaustive reciprocal/table tests and cross-ISA stream equality. Compact tables remove 344,192 retained bytes and improve first-call decoding about 1.18–1.20×; warm throughput is approximately unchanged. Q31 and upstream AVX2 magic are deliberately separate. |
-| SVE gathers / SVE2 histogram, `src/simd/sve.rs`, `src/tree.rs` | Predicated rANS table gathers; duplicate-aware HISTCNT histogram updates. | Correctness tests cover duplicate keys, tails and histogram equivalence; emitted assembly contains HISTCNT. Runtime dispatch is gated. Only Neoverse V2 with 128-bit SVE was measured; mixed std/ISA build comparisons do not isolate an SVE2 effect. Rejected BDEP merge/flat-code trials are absent. |
+| Majority-constant rANS fusion, `src/bitmap_rans.rs`, `src/codec/plan.rs`, `src/simd/{mod,neon}.rs` | Emit decoded bitmap stripes directly into the constant-side merge, avoiding a materialized bitmap pass. | The current report separates the unrestricted trial from the guarded candidate. Fusion is gated to majority-constant nodes because dense vector sides regressed. Bounded buffers, malformed framing, aliases and nested plans are tested. Added code size and remaining register spills are explicit costs. |
+| Uninitialized inline tree slots, `src/tree.rs` | Initialize only occupied node/length slots; keep rank lookup padding initialized and clear the previous active rank range on reuse. | Extracted separately from #116. Large-file averages are near flat; the current report includes a 1 KiB construction-overhead study and CounterID checks. This adds a small unsafe slice boundary, checked against tree/parser oracles and under ASan. |
+| SVE gathers / SVE2 histogram, `src/simd/sve.rs`, `src/tree.rs` | Predicated rANS table gathers; duplicate-aware HISTCNT histogram updates. | Correctness tests cover duplicate keys, tails and histogram equivalence; emitted assembly contains HISTCNT. Runtime dispatch is gated. The current report compares NEON/SVE/SVE2 with std disabled, then measures std dispatch separately. Only Neoverse V2 with 128-bit SVE was measured. Rejected BDEP merge/flat-code trials are absent. |
 | Lazy decoder storage and small stack decode, `src/bitmap_rans.rs`, `src/codec/{mod,plan}.rs`, `src/bytes/mod.rs` | Allocate/initialize only active bitmap/symbol ranges; direct output for leaves; avoid heap workspace for bounded small calls. | Intended allocation/initialization reductions, checked by malformed-input, tail, reuse and ASan tests; whole-codec gains include these changes. No isolated universal speedup is claimed for each allocation adjustment. |
 | Iterative decode-only tree parsing, `src/tree.rs` | Build only decoder metadata using a bounded parent stack; reuse tree storage. | Same-stream overall decode +0.7–1.0%, ordered decode +2.4–3.3%; Mozilla cycles confirm improvement. Entry code grows; full parser remains structural oracle. |
 | PH raw predictor and raw metadata compaction, `src/bytes/mod.rs` | Skip encoding only when an exact size/bound proves raw wins; omit unused trees for automatically planned all-raw streams. | Exact predictor tests cover empty branches/tails; payload bytes retained. Historical compaction shrank 57/1,120 streams, none grew. `tree()` can now expose a valid placeholder for all-raw data. |
@@ -51,8 +55,8 @@ plans to 8 KiB blocks. Historical decode improves about 2.2–2.6% overall; Mozi
 1.69–1.74× with +0.2334% size. It is off by default and configured block size becomes an
 upper bound. Trees and segment byte boundaries stay fixed.
 
-The earlier directly paired PH Auto/Balanced point measured about 2.43× encode and 2.09×
-decode versus C, with aggregate size ratio 0.9998689. Only 12/28 files were individually
+The earlier directly paired PH Auto/Balanced point measured per-file geometric means of about
+2.43× encode and 2.09× decode versus C, with aggregate size ratio 0.9998689. Only 12/28 files were individually
 no larger. **C decode varies with input order:** whole sweeps ranged from about 1.91×
 to 2.11×. Its cause has not been isolated; robust 2× decode at C size parity is unproven.
 [Paired observations](tail-paired-summary.json) retain the variation.
@@ -101,7 +105,8 @@ SVE2/std and SVE/std; current develop and open PRs use NEON/no_std and SVE2/std.
 may use SVE2 on this host. libc may use SVE even in the NEON Rust build.
 
 Actual encoded hashes identify reader workloads; encoder construction costs remain separate.
-Fresh upload sweeps are running; their source heads, input/ELF hashes, rows and checks
-will be added before the PR is marked ready. Current historical files are labeled explicitly.
+The [current evidence](2026-12-07/README.md) includes source heads, input/ELF hashes, raw rows,
+stream hashes, checks, counter observations, assembly and flamegraphs. Historical files remain
+labeled explicitly; the new report distinguishes cumulative gains from the further changes.
 Historical full-file paired tails were sao PHA decode 0.9024× C time and x-ray PH encode
 0.9596× C time; their longer 21-batch, ≥5 ms direct pairs are distinct from the broad sweep.

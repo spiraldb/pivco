@@ -81,8 +81,12 @@ enum OpKind {
     SparseCstCstCst,
     /// Merge leaf `a` with the right child decoded at `out[k..]`, `k` being the left count.
     CstVec,
+    /// Deferred rANS bitmap merged directly with the right child.
+    RansCstVec,
     /// Merge the left child decoded at `out[k..]` with leaf `b`, `k` being the right count.
     VecCst,
+    /// Deferred rANS bitmap merged directly with the left child.
+    RansVecCst,
     /// Merge the left child at `out[k..]` with the right child at `other[scr..scr + k]`.
     VecVecLeft,
     /// Merge the left child at `other[scr..scr + k]` with the right child at `out[k..]`.
@@ -124,11 +128,10 @@ impl PlanOp {
 
 const _: () = assert!(core::mem::size_of::<PlanOp>() == 20);
 // Only ARM has a measured fused kernel; other targets retain separate child merges.
-const MAX_FUSED_3LEAF_LEN: usize = if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
-    32_768
-} else {
-    0
-};
+#[inline]
+fn can_fuse_three_leaves(len: usize) -> bool {
+    cfg!(all(target_arch = "aarch64", target_feature = "neon")) && len <= 32_768
+}
 
 /// A pending node visit of the plan loop (`10` bytes).
 #[derive(Clone, Copy, Debug)]
@@ -604,7 +607,7 @@ fn plan_block(
                         } else {
                             (left_child, right_child)
                         };
-                        if len <= MAX_FUSED_3LEAF_LEN
+                        if can_fuse_three_leaves(len)
                             && let (ChildSpec::Leaf(maj), ChildSpec::Node(child)) =
                                 (majority, minority)
                             && let PivcoNode::Internal {
@@ -645,6 +648,78 @@ fn plan_block(
                     }
                 }
                 BitmapMarker::Rans { .. } => {
+                    let deferred = match (left_child, right_child) {
+                        (ChildSpec::Leaf(sym), ChildSpec::Node(child)) => Some((false, sym, child)),
+                        (ChildSpec::Node(child), ChildSpec::Leaf(sym)) => Some((true, sym, child)),
+                        _ => None,
+                    };
+                    // Fusion keeps rANS state and merge state live together. It pays when
+                    // the constant side dominates; dense vector sides use the separate kernels.
+                    // This is only a dispatch probe. The selected parser validates the count.
+                    let deferred = deferred.filter(|&(invert, _, _)| {
+                        let Some(count) = hdr.get(hcur + 1..hcur + 3) else {
+                            return false;
+                        };
+                        let nr = usize::from(u16::from_le_bytes([count[0], count[1]]));
+                        let constant = if invert { nr } else { len.saturating_sub(nr) };
+                        nr <= len && constant * 2 >= len
+                    });
+                    if crate::simd::has_rans_merge()
+                        && let Some((invert, sym, child)) = deferred
+                        && !matches!(
+                            tree.nodes[usize::from(child)],
+                            PivcoNode::Internal {
+                                left_child: ChildSpec::Leaf(_),
+                                right_child: ChildSpec::Leaf(_),
+                                ..
+                            }
+                        )
+                    {
+                        let super::node_wire::ParsedNode::Coded {
+                            n_right,
+                            bm:
+                                super::node_wire::EncodedBitmap::Rans {
+                                    payload,
+                                    flip,
+                                    table,
+                                },
+                        } = super::node_wire::parse_internal_node_traced(
+                            false,
+                            len,
+                            hdr,
+                            &mut hcur,
+                            body,
+                            &mut bcur,
+                            b0,
+                            &mut (),
+                        )?
+                        else {
+                            unreachable!()
+                        };
+                        let k = if invert {
+                            usize::from(n_right)
+                        } else {
+                            len - usize::from(n_right)
+                        };
+                        push_op(PlanOp {
+                            kind: if invert {
+                                OpKind::RansVecCst
+                            } else {
+                                OpKind::RansCstVec
+                            },
+                            a: sym,
+                            c: table | (u8::from(flip) << 4),
+                            k: k as u16,
+                            src: (b0 + bcur - payload.len()) as u32,
+                            node: payload.len() as u16,
+                            ..fill(0)
+                        });
+                        if len > k {
+                            next =
+                                Some(visit(child, out_buf, len - k, out_off + k as u16, scr_off));
+                        }
+                        continue;
+                    }
                     let hdr_nr = bm_arena.read_bitmap(
                         arena_used,
                         hdr,
@@ -723,7 +798,7 @@ fn plan_block(
                     } = tree.nodes[usize::from(r_idx)]
                 {
                     pivco_ensure!(hcur < hdr.len(), "Truncated PIVCO node bitmap marker");
-                    if len <= MAX_FUSED_3LEAF_LEN && hdr[hcur] == BitmapMarker::Raw.to_byte() {
+                    if can_fuse_three_leaves(len) && hdr[hcur] == BitmapMarker::Raw.to_byte() {
                         hcur += 1;
                         let c_start = b0 + bcur;
                         let c_nbytes = k_right.div_ceil(8);
@@ -766,7 +841,7 @@ fn plan_block(
                             continue;
                         }
                         BitmapMarker::SparseOnes | BitmapMarker::SparseZeros
-                            if len <= MAX_FUSED_3LEAF_LEN =>
+                            if can_fuse_three_leaves(len) =>
                         {
                             let (bm, _) = NodeBitmap::read(
                                 hdr,
@@ -810,7 +885,7 @@ fn plan_block(
                             });
                             continue;
                         }
-                        BitmapMarker::Rans { .. } if len <= MAX_FUSED_3LEAF_LEN => {
+                        BitmapMarker::Rans { .. } if can_fuse_three_leaves(len) => {
                             let c_nbytes = k_right.div_ceil(8);
                             let _ = bm_arena.read_bitmap(
                                 arena_used, hdr, &mut hcur, body, &mut bcur, k_right, true,
@@ -853,7 +928,7 @@ fn plan_block(
                     } = tree.nodes[usize::from(l_idx)]
                 {
                     pivco_ensure!(hcur < hdr.len(), "Truncated PIVCO node bitmap marker");
-                    if len <= MAX_FUSED_3LEAF_LEN && hdr[hcur] == BitmapMarker::Raw.to_byte() {
+                    if can_fuse_three_leaves(len) && hdr[hcur] == BitmapMarker::Raw.to_byte() {
                         hcur += 1;
                         let c_start = b0 + bcur;
                         let c_nbytes = k_left.div_ceil(8);
@@ -896,7 +971,7 @@ fn plan_block(
                             continue;
                         }
                         BitmapMarker::SparseOnes | BitmapMarker::SparseZeros
-                            if len <= MAX_FUSED_3LEAF_LEN =>
+                            if can_fuse_three_leaves(len) =>
                         {
                             let (bm, _) = NodeBitmap::read(
                                 hdr,
@@ -940,7 +1015,7 @@ fn plan_block(
                             });
                             continue;
                         }
-                        BitmapMarker::Rans { .. } if len <= MAX_FUSED_3LEAF_LEN => {
+                        BitmapMarker::Rans { .. } if can_fuse_three_leaves(len) => {
                             let c_nbytes = k_left.div_ceil(8);
                             let _ = bm_arena.read_bitmap(
                                 arena_used, hdr, &mut hcur, body, &mut bcur, k_left, true,
@@ -1237,6 +1312,23 @@ fn run_plan_exact(
             &wire[src..src + 2 * k],
             slice_child_bm(op, wire_tail, arena),
         ),
+        OpKind::RansCstVec | OpKind::RansVecCst => {
+            let merge = crate::bitmap_rans::RansMerge {
+                payload: &wire[src..src + usize::from(op.node)],
+                len: block_len,
+                flip: op.c & 16 != 0,
+                table: usize::from(op.c & 15),
+                constant: op.a,
+            };
+            let values = &sym_arena[root_off + k..];
+            let consumed = if matches!(op.kind, OpKind::RansVecCst) {
+                merge.write_output::<true>(values, caller_out)?
+            } else {
+                merge.write_output::<false>(values, caller_out)?
+            };
+            pivco_ensure_eq!(consumed, block_len - k, "PIVCO rANS vector count mismatch");
+            Ok(())
+        }
         OpKind::CstVec => {
             let bm = get_bm();
             let rc = merge_cst_side::<false>(
@@ -1459,6 +1551,22 @@ fn exec_plan_op(
             &wire[src..src + 2 * k],
             slice_child_bm(op, wire_tail, arena),
         ),
+        OpKind::RansCstVec | OpKind::RansVecCst => {
+            let merge = crate::bitmap_rans::RansMerge {
+                payload: &wire[src..src + usize::from(op.node)],
+                len: n,
+                flip: op.c & 16 != 0,
+                table: usize::from(op.c & 15),
+                constant: op.a,
+            };
+            let consumed = if matches!(op.kind, OpKind::RansVecCst) {
+                merge.in_arena::<true>(dst_off, dst_off + k, sym_arena)?
+            } else {
+                merge.in_arena::<false>(dst_off, dst_off + k, sym_arena)?
+            };
+            pivco_ensure_eq!(consumed, n - k, "PIVCO rANS vector count mismatch");
+            Ok(())
+        }
         OpKind::CstVec => {
             let bm = get_bm();
             let rc = merge_cst_side_in_arena::<false>(

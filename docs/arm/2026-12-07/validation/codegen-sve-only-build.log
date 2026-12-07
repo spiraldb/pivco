@@ -1,0 +1,5 @@
+   Compiling autocfg v1.5.1
+   Compiling tail-matrix v0.0.0 (/tmp/pivco-final/harness/final)
+   Compiling num-traits v0.2.19
+   Compiling pivco v0.1.0-unstable.2 (/tmp/pivco-final/source/final)
+    Finished `release` profile [optimized + debuginfo] target(s) in 3.96s

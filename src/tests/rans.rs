@@ -737,3 +737,165 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
 
     Ok(())
 }
+
+#[test]
+fn test_fused_rans_merge_bounds_tails_and_aliases() -> Result<()> {
+    fn check<const INVERT: bool>(bm: &[u8], len: usize, flip: bool, table: usize) -> Result<()> {
+        let payload = byte_rans_payload(bm, len, flip, table);
+        let merge = crate::bitmap_rans::RansMerge {
+            payload: &payload,
+            len,
+            flip,
+            table,
+            constant: 199,
+        };
+        let count = (0..len)
+            .filter(|&i| (bm[i / 8] >> (i % 8) & 1 != 0) ^ INVERT)
+            .count();
+        let values: Vec<u8> = (0..count).map(|i| (i * 17 + 31) as u8).collect();
+        for readable in [0, count / 2, count, count + 300] {
+            let mut input = values.clone();
+            input.resize(readable, 73);
+            let mut index = 0;
+            let expected: Vec<u8> = (0..len)
+                .map(|i| {
+                    if (bm[i / 8] >> (i % 8) & 1 != 0) ^ INVERT {
+                        let value = input.get(index).copied().unwrap_or(0);
+                        index += 1;
+                        value
+                    } else {
+                        199
+                    }
+                })
+                .collect();
+            let mut out = vec![211; len + 31];
+            assert_eq!(
+                merge.write_output::<INVERT>(&input, &mut out[..len])?,
+                count
+            );
+            assert_eq!(&out[..len], expected);
+            assert!(out[len..].iter().all(|&b| b == 211));
+        }
+        let dst = 13;
+        let src = dst + len - count;
+        let mut arena = vec![211; dst + len + 32];
+        arena[src..src + count].copy_from_slice(&values);
+        let mut expected = vec![0; len];
+        merge.write_output::<INVERT>(&values, &mut expected)?;
+        assert_eq!(merge.in_arena::<INVERT>(dst, src, &mut arena)?, count);
+        assert_eq!(&arena[dst..dst + len], expected);
+        assert!(
+            arena[..dst]
+                .iter()
+                .chain(arena[dst + len..].iter())
+                .all(|&b| b == 211)
+        );
+        // Both decoders must reject truncated states/words, trailing words and invalid states.
+        let mut corruptions = vec![
+            payload[..127].to_vec(),
+            payload[..payload.len() - 1].to_vec(),
+        ];
+        let mut trailing = payload.clone();
+        trailing.extend([0, 0]);
+        corruptions.push(trailing);
+        let mut bad_state = payload.clone();
+        bad_state[..4].fill(0);
+        corruptions.push(bad_state);
+        if payload.len() > 128 {
+            corruptions.push(payload[..payload.len() - 2].to_vec());
+        }
+        for bad in corruptions {
+            let mut scratch = vec![MaybeUninit::uninit(); len.div_ceil(8)];
+            assert!(decode_static_byte_rans(&bad, len, flip, table, &mut scratch).is_err());
+            let corrupt = crate::bitmap_rans::RansMerge {
+                payload: &bad,
+                ..merge
+            };
+            assert!(
+                corrupt
+                    .write_output::<INVERT>(&values, &mut expected)
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+    with_each_simd_level(|| {
+        for table in [0, 7, 15] {
+            for flip in [false, true] {
+                for len in [0usize, 1, 7, 8, 63, 255, 256, 257, 511, 1025, 8191, 32768] {
+                    for dense in [false, true] {
+                        let bm: Vec<u8> = (0..len.div_ceil(8))
+                            .map(|i| {
+                                if dense {
+                                    (i * 37 + 13) as u8
+                                } else {
+                                    u8::from(i % 17 == 0)
+                                }
+                            })
+                            .collect();
+                        check::<false>(&bm, len, flip, table)?;
+                        check::<true>(&bm, len, flip, table)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_fused_rans_plan_root_and_nested() -> Result<()> {
+    with_each_simd_level(|| {
+        for tree_bytes in [
+            vec![1, 0, 10, 1, 0, 20, 1, 0, 30, 0, 40],
+            vec![1, 1, 1, 0, 30, 0, 40, 0, 20, 0, 10],
+            vec![1, 1, 0, 10, 1, 0, 20, 1, 0, 30, 0, 40, 0, 50],
+        ] {
+            let tree = PivcoTree::from_bytes(&tree_bytes)?;
+            for len in [4095, 4096, 32768] {
+                let input: Vec<u8> = (0..len)
+                    .map(|i| {
+                        if tree_bytes.len() > 11 && i % 5 == 0 {
+                            50
+                        } else {
+                            match i % 37 {
+                                0 => 20,
+                                1 => 30,
+                                2 => 40,
+                                _ => 10,
+                            }
+                        }
+                    })
+                    .collect();
+                let encoded =
+                    EncodedBytes::encode_with_tree(&input, tree.clone(), ByteOptions::pha())?;
+                let wire = encoded.to_bytes()?;
+                assert_eq!(encoded.decode()?, input);
+                assert_eq!(crate::decompress_bytes(&wire)?, input);
+                let mut encoder = ByteEncoder::new();
+                let mut block = vec![];
+                encoder.encode_block(&tree, &input, true, &mut block)?;
+                let mut decoder = ByteDecoder::new();
+                let mut output = vec![0; len];
+                decoder.decode_block(&tree, &block, len, &mut output)?;
+                assert_eq!(output, input);
+                assert_eq!(decoder.decode_block_slice(&tree, &block, len)?, input);
+                // Corrupt each rANS framing count in the root case without touching payloads.
+                if tree_bytes.len() == 11 {
+                    assert!(matches!(
+                        BitmapMarker::from_byte(block[2])?,
+                        BitmapMarker::Rans { .. }
+                    ));
+                    let nr = u16::from_le_bytes([block[3], block[4]]);
+                    block[3..5].copy_from_slice(&(nr + 1).to_le_bytes());
+                    assert!(
+                        decoder
+                            .decode_block(&tree, &block, len, &mut output)
+                            .is_err()
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
+}

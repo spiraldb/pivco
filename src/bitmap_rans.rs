@@ -1889,3 +1889,108 @@ pub(crate) fn scan_sparse_prefix(
         Ok(minor_before)
     }
 }
+
+/// A deferred rANS bitmap consumed together with its constant-side merge.
+pub(crate) struct RansMerge<'a> {
+    pub(crate) payload: &'a [u8],
+    pub(crate) len: usize,
+    pub(crate) flip: bool,
+    pub(crate) table: usize,
+    pub(crate) constant: u8,
+}
+
+impl RansMerge<'_> {
+    pub(crate) fn write_output<const INVERT: bool>(
+        &self,
+        values: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize> {
+        assert!(out.len() >= self.len);
+        // SAFETY: Disjoint slices provide the declared readable and writable ranges.
+        unsafe { self.run::<INVERT>(values.as_ptr(), values.len(), out.as_mut_ptr()) }
+    }
+
+    pub(crate) fn in_arena<const INVERT: bool>(
+        &self,
+        dst: usize,
+        src: usize,
+        arena: &mut [u8],
+    ) -> Result<usize> {
+        assert!(dst + self.len <= arena.len() && src <= arena.len());
+        let base = arena.as_mut_ptr();
+        // SAFETY: Both pointers derive from one initialized allocation; reads are bounded.
+        unsafe { self.run::<INVERT>(base.add(src), arena.len() - src, base.add(dst)) }
+    }
+
+    unsafe fn run<const INVERT: bool>(
+        &self,
+        values: *const u8,
+        readable: usize,
+        out: *mut u8,
+    ) -> Result<usize> {
+        let payload = self.payload;
+        pivco_ensure!(
+            payload.len() >= BM_RANS_STATE_BYTES
+                && (payload.len() - BM_RANS_STATE_BYTES).is_multiple_of(2),
+            "Invalid PIVCO byte-rANS payload length {}",
+            payload.len()
+        );
+        let mut states = [0u32; BM_LANES];
+        for (state, bytes) in states
+            .iter_mut()
+            .zip(payload[..BM_RANS_STATE_BYTES].as_chunks::<4>().0)
+        {
+            *state = u32::from_le_bytes(*bytes);
+            pivco_ensure!(
+                *state >= BM_RANS_L,
+                "Invalid PIVCO byte-rANS initial state {}",
+                *state
+            );
+        }
+        let words = payload[BM_RANS_STATE_BYTES..].as_chunks::<2>().0;
+        // SAFETY: The safe entry points establish all pointer bounds. The SIMD kernel clamps
+        // corrupt vector counts and writes only len output bytes, including partial stripes.
+        let result = unsafe {
+            crate::simd::decode_byte_rans_merge_raw::<INVERT>(
+                &mut states,
+                &static_tables()[self.table].dec_packed,
+                words,
+                if self.flip { 255 } else { 0 },
+                BM_RANS_L,
+                self.len,
+                self.constant,
+                values,
+                readable,
+                out,
+            )
+        };
+        if let Some(result) = result {
+            let (read, consumed) = result?;
+            pivco_ensure_eq!(
+                read,
+                words.len(),
+                "Trailing words in PIVCO byte-rANS stream"
+            );
+            pivco_ensure!(
+                states.iter().all(|&s| s == BM_RANS_L),
+                "Corrupt PIVCO byte-rANS terminal lane state"
+            );
+            return Ok(consumed);
+        }
+        // Scalar/test fallback. Production planners defer only on platforms with a native kernel.
+        let mut scratch = vec![MaybeUninit::uninit(); self.len.div_ceil(8)];
+        let bitmap =
+            decode_static_byte_rans(payload, self.len, self.flip, self.table, &mut scratch)?;
+        // SAFETY: Same pointer bounds; the fallback clamps malformed counts too.
+        Ok(unsafe {
+            crate::simd::merge_rans_fallback::<INVERT>(
+                bitmap,
+                self.len,
+                self.constant,
+                values,
+                readable,
+                out,
+            )
+        })
+    }
+}

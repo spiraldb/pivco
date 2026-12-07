@@ -1,0 +1,4 @@
+# started on Mon Dec  7 16:52:42 2026
+
+802486383,,L1-dcache-loads,150763090,100.00,,
+6496067,,L1-dcache-load-misses,150763090,100.00,0.81,of all L1-dcache accesses

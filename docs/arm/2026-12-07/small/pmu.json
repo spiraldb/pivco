@@ -1,0 +1,290 @@
+[
+  {
+    "id": "control",
+    "variant": "neon",
+    "op": "encode",
+    "repeat": 1,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 6444900580.0,
+      "instructions:u": 21238844018.0
+    },
+    "stem": "pmu-control-neon-encode-1"
+  },
+  {
+    "id": "storage",
+    "variant": "neon",
+    "op": "encode",
+    "repeat": 1,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 6084367856.0,
+      "instructions:u": 20085841581.0
+    },
+    "stem": "pmu-storage-neon-encode-1"
+  },
+  {
+    "id": "storage",
+    "variant": "neon",
+    "op": "encode",
+    "repeat": 2,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 6096788880.0,
+      "instructions:u": 20085841069.0
+    },
+    "stem": "pmu-storage-neon-encode-2"
+  },
+  {
+    "id": "control",
+    "variant": "neon",
+    "op": "encode",
+    "repeat": 2,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 6476989176.0,
+      "instructions:u": 21238843974.0
+    },
+    "stem": "pmu-control-neon-encode-2"
+  },
+  {
+    "id": "control",
+    "variant": "neon",
+    "op": "encode",
+    "repeat": 3,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 6475558358.0,
+      "instructions:u": 21238843970.0
+    },
+    "stem": "pmu-control-neon-encode-3"
+  },
+  {
+    "id": "storage",
+    "variant": "neon",
+    "op": "encode",
+    "repeat": 3,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 6069828724.0,
+      "instructions:u": 20077841765.0
+    },
+    "stem": "pmu-storage-neon-encode-3"
+  },
+  {
+    "id": "control",
+    "variant": "neon",
+    "op": "decode",
+    "repeat": 1,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 801711495.0,
+      "instructions:u": 3248844421.0
+    },
+    "stem": "pmu-control-neon-decode-1"
+  },
+  {
+    "id": "storage",
+    "variant": "neon",
+    "op": "decode",
+    "repeat": 1,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 426320618.0,
+      "instructions:u": 1997841008.0
+    },
+    "stem": "pmu-storage-neon-decode-1"
+  },
+  {
+    "id": "storage",
+    "variant": "neon",
+    "op": "decode",
+    "repeat": 2,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 428009030.0,
+      "instructions:u": 1997841408.0
+    },
+    "stem": "pmu-storage-neon-decode-2"
+  },
+  {
+    "id": "control",
+    "variant": "neon",
+    "op": "decode",
+    "repeat": 2,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 795201623.0,
+      "instructions:u": 3252844369.0
+    },
+    "stem": "pmu-control-neon-decode-2"
+  },
+  {
+    "id": "control",
+    "variant": "neon",
+    "op": "decode",
+    "repeat": 3,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 780881587.0,
+      "instructions:u": 3248842777.0
+    },
+    "stem": "pmu-control-neon-decode-3"
+  },
+  {
+    "id": "storage",
+    "variant": "neon",
+    "op": "decode",
+    "repeat": 3,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 422808588.0,
+      "instructions:u": 1993841356.0
+    },
+    "stem": "pmu-storage-neon-decode-3"
+  },
+  {
+    "id": "control",
+    "variant": "sve2",
+    "op": "encode",
+    "repeat": 1,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 5877842369.0,
+      "instructions:u": 18455841349.0
+    },
+    "stem": "pmu-control-sve2-encode-1"
+  },
+  {
+    "id": "storage",
+    "variant": "sve2",
+    "op": "encode",
+    "repeat": 1,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 5509917724.0,
+      "instructions:u": 17300838909.0
+    },
+    "stem": "pmu-storage-sve2-encode-1"
+  },
+  {
+    "id": "storage",
+    "variant": "sve2",
+    "op": "encode",
+    "repeat": 2,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 5497589207.0,
+      "instructions:u": 17304838469.0
+    },
+    "stem": "pmu-storage-sve2-encode-2"
+  },
+  {
+    "id": "control",
+    "variant": "sve2",
+    "op": "encode",
+    "repeat": 2,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 5863953294.0,
+      "instructions:u": 18451841517.0
+    },
+    "stem": "pmu-control-sve2-encode-2"
+  },
+  {
+    "id": "control",
+    "variant": "sve2",
+    "op": "encode",
+    "repeat": 3,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 5873313539.0,
+      "instructions:u": 18459841801.0
+    },
+    "stem": "pmu-control-sve2-encode-3"
+  },
+  {
+    "id": "storage",
+    "variant": "sve2",
+    "op": "encode",
+    "repeat": 3,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 5496681120.0,
+      "instructions:u": 17304838557.0
+    },
+    "stem": "pmu-storage-sve2-encode-3"
+  },
+  {
+    "id": "control",
+    "variant": "sve2",
+    "op": "decode",
+    "repeat": 1,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 786977506.0,
+      "instructions:u": 3327841156.0
+    },
+    "stem": "pmu-control-sve2-decode-1"
+  },
+  {
+    "id": "storage",
+    "variant": "sve2",
+    "op": "decode",
+    "repeat": 1,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 434896679.0,
+      "instructions:u": 2071838288.0
+    },
+    "stem": "pmu-storage-sve2-decode-1"
+  },
+  {
+    "id": "storage",
+    "variant": "sve2",
+    "op": "decode",
+    "repeat": 2,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 439518605.0,
+      "instructions:u": 2071838412.0
+    },
+    "stem": "pmu-storage-sve2-decode-2"
+  },
+  {
+    "id": "control",
+    "variant": "sve2",
+    "op": "decode",
+    "repeat": 2,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 765816927.0,
+      "instructions:u": 3323841304.0
+    },
+    "stem": "pmu-control-sve2-decode-2"
+  },
+  {
+    "id": "control",
+    "variant": "sve2",
+    "op": "decode",
+    "repeat": 3,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 797204848.0,
+      "instructions:u": 3327840700.0
+    },
+    "stem": "pmu-control-sve2-decode-3"
+  },
+  {
+    "id": "storage",
+    "variant": "sve2",
+    "op": "decode",
+    "repeat": 3,
+    "calls": 1000000,
+    "counts": {
+      "cycles:u": 435792022.0,
+      "instructions:u": 2071838772.0
+    },
+    "stem": "pmu-storage-sve2-decode-3"
+  }
+]

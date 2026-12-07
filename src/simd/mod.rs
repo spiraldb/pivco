@@ -2412,16 +2412,13 @@ fn has_sve() -> bool {
     if DISABLE_SVE.with(core::cell::Cell::get) {
         return false;
     }
-    if cfg!(target_feature = "sve") {
-        return true;
-    }
     #[cfg(feature = "std")]
     {
-        std::arch::is_aarch64_feature_detected!("sve")
+        cfg!(target_feature = "sve") || std::arch::is_aarch64_feature_detected!("sve")
     }
     #[cfg(not(feature = "std"))]
     {
-        false
+        cfg!(target_feature = "sve")
     }
 }
 
@@ -2436,16 +2433,13 @@ fn has_sve2() -> bool {
     if DISABLE_SVE.with(core::cell::Cell::get) {
         return false;
     }
-    if cfg!(target_feature = "sve2") {
-        return true;
-    }
     #[cfg(feature = "std")]
     {
-        std::arch::is_aarch64_feature_detected!("sve2")
+        cfg!(target_feature = "sve2") || std::arch::is_aarch64_feature_detected!("sve2")
     }
     #[cfg(not(feature = "std"))]
     {
-        false
+        cfg!(target_feature = "sve2")
     }
 }
 
@@ -3220,4 +3214,71 @@ mod constant_density_tests {
         check::<false>();
         check::<true>();
     }
+}
+
+/// Whether the deferred rANS/constant-side merge has a native implementation.
+pub(crate) fn has_rans_merge() -> bool {
+    cfg!(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))
+}
+
+/// # Safety
+/// `values` covers `readable` initialized bytes; `out` covers `len` writable bytes.
+/// Positive aliases have the same contract as `merge_cst_side_count_raw`.
+#[expect(clippy::too_many_arguments)]
+pub(crate) unsafe fn decode_byte_rans_merge_raw<const INVERT: bool>(
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    len: usize,
+    constant: u8,
+    values: *const u8,
+    readable: usize,
+    out: *mut u8,
+) -> Option<crate::error::Result<(usize, usize)>> {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if !neon_disabled_for_tests() {
+        // SAFETY: NEON is enabled; has_sve checks SVE. Pointer bounds come from the caller.
+        let result = unsafe {
+            if has_sve() {
+                neon::decode_byte_rans_merge_sve::<INVERT>(
+                    states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
+                )
+            } else {
+                neon::decode_byte_rans_merge_neon::<INVERT>(
+                    states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
+                )
+            }
+        };
+        return Some(result.ok_or_else(|| {
+            crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
+        }));
+    }
+    let _ = (
+        states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
+    );
+    None
+}
+
+/// # Safety
+/// Bounded input/output pointers, with positive source aliases permitted.
+pub(crate) unsafe fn merge_rans_fallback<const INVERT: bool>(
+    bitmap: &[u8],
+    len: usize,
+    constant: u8,
+    values: *const u8,
+    readable: usize,
+    out: *mut u8,
+) -> usize {
+    // SAFETY: Caller supplies the same bounds as merge_cst_side_raw.
+    unsafe { merge_cst_side_raw::<INVERT>(bitmap, len, constant, values, readable, out) }
 }

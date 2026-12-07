@@ -4607,8 +4607,8 @@ unsafe fn decode_byte_rans_neon_impl<const SVE: bool, const ZERO: bool>(
     words: &[[u8; 2]],
     xor_mask: u8,
     rans_l: u32,
-    out: *mut u8,
     nbytes: usize,
+    emit: &mut impl RansStripeEmitter,
 ) -> Option<usize> {
     // SAFETY: Both entry points guarantee NEON and a valid output buffer; only the SVE
     // entry point instantiates SVE=true. Inner comments justify individual buffer accesses.
@@ -4656,21 +4656,7 @@ unsafe fn decode_byte_rans_neon_impl<const SVE: bool, const ZERO: bool>(
 
             let syms_lo = pack_syms16(e0, e1, e2, e3, vflip);
             let syms_hi = pack_syms16(e4, e5, e6, e7, vflip);
-            if base + 32 <= nbytes {
-                // SAFETY: `base + 32 <= nbytes`.
-                {
-                    vst1q_u8(out.add(base), syms_lo);
-                    vst1q_u8(out.add(base + 16), syms_hi);
-                }
-            } else {
-                let mut tmp = [0u8; 32];
-                // SAFETY: `tmp` holds 32 bytes and `nbytes - base < 32` is within `out[..nbytes]`.
-                {
-                    vst1q_u8(tmp.as_mut_ptr(), syms_lo);
-                    vst1q_u8(tmp.as_mut_ptr().add(16), syms_hi);
-                    core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
-                }
-            }
+            emit.emit(base, syms_lo, syms_hi);
 
             let need0 = vcltq_u32(n0, v_rans_l);
             let need1 = vcltq_u32(n1, v_rans_l);
@@ -4794,6 +4780,228 @@ unsafe fn decode_byte_rans_neon_impl<const SVE: bool, const ZERO: bool>(
     }
 }
 
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn store_rans_stripe(
+    out: *mut u8,
+    nbytes: usize,
+    base: usize,
+    lo: uint8x16_t,
+    hi: uint8x16_t,
+) {
+    // SAFETY: Caller provides nbytes writable bytes and base < nbytes.
+    unsafe {
+        if base + 32 <= nbytes {
+            vst1q_u8(out.add(base), lo);
+            vst1q_u8(out.add(base + 16), hi);
+        } else {
+            let mut tmp = [0u8; 32];
+            vst1q_u8(tmp.as_mut_ptr(), lo);
+            vst1q_u8(tmp.as_mut_ptr().add(16), hi);
+            core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
+        }
+    }
+}
+
+#[cfg(target_endian = "little")]
+trait RansStripeEmitter {
+    /// Caller guarantees the emitter's bounded buffers and required CPU features.
+    unsafe fn emit(&mut self, base: usize, lo: uint8x16_t, hi: uint8x16_t);
+}
+
+#[cfg(target_endian = "little")]
+struct StoreRansStripe {
+    out: *mut u8,
+    nbytes: usize,
+}
+
+#[cfg(target_endian = "little")]
+impl RansStripeEmitter for StoreRansStripe {
+    #[inline(always)]
+    #[expect(clippy::inline_always)]
+    unsafe fn emit(&mut self, base: usize, lo: uint8x16_t, hi: uint8x16_t) {
+        // SAFETY: The caller supplies the output bounds and NEON support.
+        unsafe {
+            store_rans_stripe(self.out, self.nbytes, base, lo, hi);
+        }
+    }
+}
+
+#[cfg(target_endian = "little")]
+struct MergeRansStripe<const INVERT: bool> {
+    len: usize,
+    constant: u8,
+    values: *const u8,
+    readable: usize,
+    out: *mut u8,
+    consumed: usize,
+}
+
+#[cfg(target_endian = "little")]
+impl<const INVERT: bool> RansStripeEmitter for MergeRansStripe<INVERT> {
+    #[inline(always)]
+    #[expect(clippy::inline_always)]
+    unsafe fn emit(&mut self, base: usize, lo: uint8x16_t, hi: uint8x16_t) {
+        // SAFETY: The enclosing decoder guarantees NEON and bounded buffers; the fast path
+        // checks all 256 possible vector reads plus SIMD slack. The tail clamps corrupt counts.
+        unsafe {
+            let bit_base = base * 8;
+            if bit_base + 256 <= self.len && self.consumed + 256 + 16 <= self.readable {
+                let lo = if INVERT { vmvnq_u8(lo) } else { lo };
+                let hi = if INVERT { vmvnq_u8(hi) } else { hi };
+                let lm = vreinterpretq_u64_u8(lo);
+                let hm = vreinterpretq_u64_u8(hi);
+                let lc = vreinterpretq_u64_u8(vcntq_u8(lo));
+                let hc = vreinterpretq_u64_u8(vcntq_u8(hi));
+                let cst = vdupq_n_u8(self.constant);
+                macro_rules! merge_chunk {
+                    ($lane:literal, $masks:ident, $counts:ident, $offset:literal) => {{
+                        let (mask, pfx) = mask_prefix_from_pair::<$lane>($masks, $counts);
+                        merge_cst_neon_64b::<2>(
+                            self.out,
+                            self.values,
+                            cst,
+                            bit_base + $offset,
+                            self.consumed,
+                            mask,
+                            pfx,
+                        );
+                        self.consumed += (pfx >> 56) as usize;
+                    }};
+                }
+                merge_chunk!(0, lm, lc, 0);
+                merge_chunk!(1, lm, lc, 64);
+                merge_chunk!(0, hm, hc, 128);
+                merge_chunk!(1, hm, hc, 192);
+            } else {
+                let mut bitmap = [0u8; 32];
+                vst1q_u8(bitmap.as_mut_ptr(), lo);
+                vst1q_u8(bitmap.as_mut_ptr().add(16), hi);
+                let start = self.consumed.min(self.readable);
+                self.consumed += merge_cst_side_neon::<INVERT, 2>(
+                    &bitmap,
+                    (self.len - bit_base).min(256),
+                    self.constant,
+                    self.values.add(start),
+                    self.readable - start,
+                    self.out.add(bit_base),
+                );
+            }
+        }
+    }
+}
+
+/// Decode bitmap stripes directly into a bounded constant-side merge.
+///
+/// # Safety
+/// NEON is available (and SVE when SVE is true). `out` covers len writable bytes;
+/// `values` covers readable initialized bytes. Positive source aliases are allowed.
+#[cfg(target_endian = "little")]
+#[inline(always)]
+#[expect(clippy::inline_always)]
+#[expect(clippy::too_many_arguments)]
+unsafe fn decode_byte_rans_merge_impl<const SVE: bool, const INVERT: bool>(
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    len: usize,
+    constant: u8,
+    values: *const u8,
+    readable: usize,
+    out: *mut u8,
+) -> Option<(usize, usize)> {
+    let mut emit = MergeRansStripe::<INVERT> {
+        len,
+        constant,
+        values,
+        readable,
+        out,
+        consumed: 0,
+    };
+    // SAFETY: Entry points guarantee CPU features and all pointer bounds.
+    let read = unsafe {
+        if table[0] >> 19 >= 1536 {
+            decode_byte_rans_neon_impl::<SVE, true>(
+                states,
+                table,
+                words,
+                xor_mask,
+                rans_l,
+                len.div_ceil(8),
+                &mut emit,
+            )
+        } else {
+            decode_byte_rans_neon_impl::<SVE, false>(
+                states,
+                table,
+                words,
+                xor_mask,
+                rans_l,
+                len.div_ceil(8),
+                &mut emit,
+            )
+        }
+    }?;
+    Some((read, emit.consumed))
+}
+
+/// Fused rANS decode and merge entry point.
+///
+/// # Safety
+/// Caller provides bounded pointers and the entry point's CPU features.
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn decode_byte_rans_merge_neon<const INVERT: bool>(
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    len: usize,
+    constant: u8,
+    values: *const u8,
+    readable: usize,
+    out: *mut u8,
+) -> Option<(usize, usize)> {
+    // SAFETY: Caller guarantees pointer validity; this entry point enables the CPU features.
+    unsafe {
+        decode_byte_rans_merge_impl::<false, INVERT>(
+            states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
+        )
+    }
+}
+
+/// Fused rANS decode and merge entry point.
+///
+/// # Safety
+/// Caller provides bounded pointers and the entry point's CPU features.
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "sve")]
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn decode_byte_rans_merge_sve<const INVERT: bool>(
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    len: usize,
+    constant: u8,
+    values: *const u8,
+    readable: usize,
+    out: *mut u8,
+) -> Option<(usize, usize)> {
+    // SAFETY: Caller guarantees pointer validity; this entry point enables the CPU features.
+    unsafe {
+        decode_byte_rans_merge_impl::<true, INVERT>(
+            states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
+        )
+    }
+}
+
 /// Decodes a 32-lane static byte-rANS bitmap stream using 8 NEON `uint32x4_t` state registers,
 /// branchless `vqtbl1q_u8` renormalization, and fused `xor_mask` 32-byte stores.
 ///
@@ -4819,11 +5027,23 @@ pub(super) unsafe fn decode_byte_rans_neon(
         // have four zero symbols together and lose throughput to these extra branches.
         if table[0] >> 19 >= 1536 {
             decode_byte_rans_neon_impl::<false, true>(
-                states, table, words, xor_mask, rans_l, out, nbytes,
+                states,
+                table,
+                words,
+                xor_mask,
+                rans_l,
+                nbytes,
+                &mut StoreRansStripe { out, nbytes },
             )
         } else {
             decode_byte_rans_neon_impl::<false, false>(
-                states, table, words, xor_mask, rans_l, out, nbytes,
+                states,
+                table,
+                words,
+                xor_mask,
+                rans_l,
+                nbytes,
+                &mut StoreRansStripe { out, nbytes },
             )
         }
     }
@@ -4850,11 +5070,23 @@ pub(super) unsafe fn decode_byte_rans_sve(
         // have four zero symbols together and lose throughput to these extra branches.
         if table[0] >> 19 >= 1536 {
             decode_byte_rans_neon_impl::<true, true>(
-                states, table, words, xor_mask, rans_l, out, nbytes,
+                states,
+                table,
+                words,
+                xor_mask,
+                rans_l,
+                nbytes,
+                &mut StoreRansStripe { out, nbytes },
             )
         } else {
             decode_byte_rans_neon_impl::<true, false>(
-                states, table, words, xor_mask, rans_l, out, nbytes,
+                states,
+                table,
+                words,
+                xor_mask,
+                rans_l,
+                nbytes,
+                &mut StoreRansStripe { out, nbytes },
             )
         }
     }

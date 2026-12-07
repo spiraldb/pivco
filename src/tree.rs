@@ -424,18 +424,19 @@ pub(crate) const MAX_TREE_NODES: usize = MAX_SYMBOLS;
 /// subtree's code-to-symbol table can be borrowed as a full `[u8; 256]`.
 const RANK_TO_SYM_CAP: usize = MAX_SYMBOLS + 256;
 
-/// Fixed-capacity vector stored inline, so that building or parsing a tree allocates nothing.
+/// Fixed-capacity vector stored inline with uninitialized spare slots, so that building or parsing
+/// a tree neither allocates on the heap nor zero-fills unused capacity.
 #[derive(Clone, Copy)]
 pub(crate) struct InlineVec<T: Copy, const N: usize> {
     len: u16,
-    buf: [T; N],
+    buf: [MaybeUninit<T>; N],
 }
 
 impl<T: Copy, const N: usize> InlineVec<T, N> {
-    const fn filled(fill: T) -> Self {
+    const fn new() -> Self {
         Self {
             len: 0,
-            buf: [fill; N],
+            buf: [MaybeUninit::uninit(); N],
         }
     }
 
@@ -448,7 +449,9 @@ impl<T: Copy, const N: usize> InlineVec<T, N> {
     /// Appends `value`. Callers keep `len < N`: trees are bounded by their unique symbols.
     #[inline]
     fn push(&mut self, value: T) {
-        self.buf[usize::from(self.len)] = value;
+        let idx = usize::from(self.len);
+        assert!(idx < N, "InlineVec capacity overflow");
+        self.buf[idx].write(value);
         self.len += 1;
     }
 }
@@ -458,14 +461,18 @@ impl<T: Copy, const N: usize> core::ops::Deref for InlineVec<T, N> {
 
     #[inline]
     fn deref(&self) -> &[T] {
-        &self.buf[..usize::from(self.len)]
+        let len = usize::from(self.len);
+        // SAFETY: Elements `0..self.len` were initialized via `push`.
+        unsafe { core::slice::from_raw_parts(self.buf.as_ptr().cast::<T>(), len) }
     }
 }
 
 impl<T: Copy, const N: usize> core::ops::DerefMut for InlineVec<T, N> {
     #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
-        &mut self.buf[..usize::from(self.len)]
+        let len = usize::from(self.len);
+        // SAFETY: Elements `0..self.len` were initialized via `push`.
+        unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<T>(), len) }
     }
 }
 
@@ -492,8 +499,64 @@ impl<T: Copy + core::fmt::Debug, const N: usize> core::fmt::Debug for InlineVec<
     }
 }
 
+/// Zero-padded inline rank-to-symbol buffer: entries past `len` remain `0` so any flat subtree's
+/// 256-byte code-to-symbol window can be borrowed directly without bounds copying.
+#[derive(Clone, Copy)]
+pub(crate) struct RankVec {
+    len: u16,
+    buf: [u8; RANK_TO_SYM_CAP],
+}
+
+impl RankVec {
+    const fn zeroed() -> Self {
+        Self {
+            len: 0,
+            buf: [0; RANK_TO_SYM_CAP],
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        let prev = usize::from(self.len);
+        if prev > 0 {
+            self.buf[..prev].fill(0);
+            self.len = 0;
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, value: u8) {
+        let idx = usize::from(self.len);
+        assert!(idx < RANK_TO_SYM_CAP, "RankVec capacity overflow");
+        self.buf[idx] = value;
+        self.len += 1;
+    }
+}
+
+impl core::ops::Deref for RankVec {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        &self.buf[..usize::from(self.len)]
+    }
+}
+
+impl PartialEq for RankVec {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for RankVec {}
+
+impl core::fmt::Debug for RankVec {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
-type RankVec = InlineVec<u8, RANK_TO_SYM_CAP>;
 type UniformVec = InlineVec<Option<u8>, MAX_TREE_NODES>;
 
 const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
@@ -809,7 +872,7 @@ impl PivcoTree {
     /// [`MAX_CODE_LEN`], or if the code lengths do not form a complete prefix-free code
     /// (Kraft sum `!= 2^max_len`).
     pub fn from_code_lens(code_lens: &[u8; MAX_SYMBOLS], allow_flat: bool) -> Result<Self> {
-        let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::filled((0, 0, 0));
+        let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::new();
         let mut max_len = 0u8;
         for (sym, &len) in code_lens.iter().enumerate() {
             if len == 0 {
@@ -948,9 +1011,9 @@ impl PivcoTree {
     pub fn single_symbol(sym: u8) -> Self {
         let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
         sym_to_rank[usize::from(sym)] = 0;
-        let mut nodes = NodeVec::filled(EMPTY_NODE);
+        let mut nodes = NodeVec::new();
         nodes.push(PivcoNode::SingleLeaf { sym });
-        let mut rank_to_sym = RankVec::filled(0);
+        let mut rank_to_sym = RankVec::zeroed();
         rank_to_sym.push(sym);
         Self {
             is_order_preserving: true,
@@ -967,9 +1030,9 @@ impl PivcoTree {
     }
 
     fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
-        let mut rank_to_sym = RankVec::filled(0);
+        let mut rank_to_sym = RankVec::zeroed();
         let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
-        let mut nodes = NodeVec::filled(EMPTY_NODE);
+        let mut nodes = NodeVec::new();
         compile_arena_subtree(
             arena,
             raw_root,
@@ -1270,7 +1333,7 @@ pub(crate) struct NodeWeights {
 impl NodeWeights {
     /// Computes the uniform weight of every node of `tree` under `per_sym`.
     pub(crate) fn new(tree: &PivcoTree, per_sym: &[u8; MAX_SYMBOLS]) -> Self {
-        let mut uniform = UniformVec::filled(None);
+        let mut uniform = UniformVec::new();
         let nodes = &tree.nodes;
         for _ in 0..nodes.len() {
             uniform.push(None);
@@ -2150,7 +2213,7 @@ fn build_huffman_raw(
             max_syms,
             max_depth,
         ) {
-            let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::filled((0, 0, 0));
+            let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::new();
             for (s, &len) in code_lens.iter().enumerate() {
                 if len > 0 {
                     sym_lens.push((s as u8, len, counts[s]));
@@ -2250,7 +2313,7 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> InlineVec<(u8, u8, u64), MAX
         depth[i] = depth[usize::from(parent[i])].saturating_add(1);
     }
 
-    let mut sym_lens = InlineVec::filled((0, 0, 0));
+    let mut sym_lens = InlineVec::new();
     for i in 0..n_used {
         let (sym, weight) = leaves[i];
         sym_lens.push((sym, depth[i].max(1), weight));
