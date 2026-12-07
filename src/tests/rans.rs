@@ -24,6 +24,7 @@ use crate::bitmap_rans::BM_PROB_SCALE;
 use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::encode_static_byte_rans_into;
+use crate::bitmap_rans::encode_static_byte_rans_scalar_into;
 use crate::bitmap_rans::write_split_node_bitmap;
 use crate::codec::MAX_BM_BYTES;
 use crate::codec::decode_symbol_at_inner;
@@ -101,10 +102,12 @@ fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
 }
 
 #[test]
-fn test_byte_rans_encode_is_identical_at_every_simd_level() {
+fn test_byte_rans_encode_is_identical_at_every_simd_level() -> Result<()> {
     let mut rng = StdRng::seed_from_u64(0x7261_6e73);
     let mut cases = Vec::new();
-    for len in [1usize, 7, 8, 9, 255, 256, 257, 1000, 4096, 32_768] {
+    for len in [
+        0usize, 1, 7, 8, 9, 31, 32, 33, 63, 64, 65, 255, 256, 257, 511, 512, 1000, 4096, 32_768,
+    ] {
         for density in [2u32, 10, 30] {
             let nbytes = len.div_ceil(8);
             let bm: Vec<u8> = (0..nbytes)
@@ -121,34 +124,30 @@ fn test_byte_rans_encode_is_identical_at_every_simd_level() {
             }
         }
     }
-    let run = || {
-        cases
-            .iter()
-            .map(|(bm, len, xor_flip, table_idx)| {
-                let mut words = Vec::new();
-                let states =
-                    encode_static_byte_rans_into(bm, *len, *xor_flip, *table_idx, &mut words);
-                (states, words)
-            })
-            .collect::<Vec<_>>()
-    };
-    let simd = run();
-    #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    {
-        crate::simd::test_only::set_avx512_disabled(true);
-        let scalar = run();
-        crate::simd::test_only::set_avx512_disabled(false);
-        assert!(simd == scalar, "SIMD and scalar byte-rANS encoders differ");
-    }
-    #[cfg(all(target_arch = "aarch64", feature = "std"))]
-    {
-        crate::simd::test_only::set_neon_disabled(true);
-        let scalar = run();
-        crate::simd::test_only::set_neon_disabled(false);
-        assert!(simd == scalar, "NEON and scalar byte-rANS encoders differ");
-    }
+    let scalar: Vec<_> = cases
+        .iter()
+        .map(|(bm, len, xor_flip, table_idx)| {
+            let mut words = Vec::new();
+            let states =
+                encode_static_byte_rans_scalar_into(bm, *len, *xor_flip, *table_idx, &mut words);
+            (states, words)
+        })
+        .collect();
     // The encoder must actually emit words for the comparison to cover renormalization.
-    assert!(simd.iter().any(|(_, words)| words.len() > 64));
+    assert!(scalar.iter().any(|(_, words)| words.len() > 64));
+
+    with_each_simd_level(|| {
+        for ((bm, len, xor_flip, table_idx), expected) in cases.iter().zip(&scalar) {
+            let mut words = Vec::new();
+            let states = encode_static_byte_rans_into(bm, *len, *xor_flip, *table_idx, &mut words);
+            assert_eq!(
+                (states, words),
+                *expected,
+                "SIMD and scalar byte-rANS encoders differ for len={len} xor_flip={xor_flip} table={table_idx}"
+            );
+        }
+        Ok(())
+    })
 }
 
 #[test]

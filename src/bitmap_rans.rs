@@ -927,7 +927,6 @@ pub(crate) fn encode_static_byte_rans_into(
         (1u8 << (len & 7)) - 1
     };
 
-    let n_stripes = nbytes.div_ceil(BM_LANES);
     let flip = if xor_flip { 0xFFu8 } else { 0 };
     if encode_byte_rans_simd(
         &bm[..nbytes],
@@ -939,6 +938,32 @@ pub(crate) fn encode_static_byte_rans_into(
     ) {
         return states;
     }
+    encode_static_byte_rans_scalar_into(bm, len, xor_flip, table_idx, emitted_rev)
+}
+
+/// Scalar reference implementation of [`encode_static_byte_rans_into`], used as the fallback when
+/// no SIMD kernel applies and as the ground-truth reference in SIMD parity tests.
+pub(crate) fn encode_static_byte_rans_scalar_into(
+    bm: &[u8],
+    len: usize,
+    xor_flip: bool,
+    table_idx: usize,
+    emitted_rev: &mut Vec<u16>,
+) -> [u32; BM_LANES] {
+    emitted_rev.clear();
+    let table = &static_tables()[table_idx];
+    let nbytes = bm.len();
+    let mut states = [BM_RANS_L; BM_LANES];
+    if nbytes == 0 {
+        return states;
+    }
+    let tail_mask = if len.trailing_zeros() >= 3 {
+        0xFFu8
+    } else {
+        (1u8 << (len & 7)) - 1
+    };
+    let n_stripes = nbytes.div_ceil(BM_LANES);
+    let flip = if xor_flip { 0xFFu8 } else { 0 };
     // Reserve one word per lane per stripe plus 1 overhang slot for branchless speculative stores.
     emitted_rev.reserve(n_stripes * BM_LANES + 1);
     let out_ptr = emitted_rev.as_mut_ptr();
