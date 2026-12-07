@@ -565,7 +565,7 @@ impl ByteEncoder {
     /// When `cover_all_256` is `true`, every absent byte `0..=255` is given a minimum count of
     /// `1` so the resulting tree covers all 256 byte values (`100%` reuse hit rate with zero
     /// fallbacks and unchecked SIMD mapping across chunks `1..N`). Recommended for `Plain`
-    /// (`ph`/`pha`) trees; keep `false` for `Flat`/`Hyper`/`Turbo` where forcing 256 symbols
+    /// (`ph`/`pha`) trees; keep `false` for `Shallow(D0..=D2)` where forcing 256 symbols
     /// would widen the flat alphabet.
     pub fn fit_tree(input: &[u8], opts: ByteOptions, cover_all_256: bool) -> Result<PivcoTree> {
         let block_size = opts.resolved_block_size()?;
@@ -1146,6 +1146,10 @@ impl ByteEncoder {
             };
             out[header_start..header_start + ContainerHeader::BYTES]
                 .copy_from_slice(&header.to_bytes()?);
+
+            // Align `block_offsets` (and `payload`) to 4 bytes relative to `header_start`.
+            let offsets_pad = (4 - ((out.len() - header_start) & 3)) & 3;
+            out.resize(out.len() + offsets_pad, 0);
 
             let offsets_start = out.len();
             out.resize(offsets_start + 4 * num_offsets, 0);

@@ -1515,7 +1515,7 @@ fn test_shallow_fast_modes_and_reusable_tree_fallback() -> Result<()> {
     let mut wire = Vec::new();
     let mut back = Vec::new();
 
-    // 1. Shallow fixed-split modes (`Turbo`, `Hyper`, `Flat`) roundtrip across skewed, ASCII,
+    // 1. Shallow fixed-split modes (`Shallow(D0..=D3)`) roundtrip across skewed, ASCII,
     //    256-symbol, and constant inputs and respect their depth caps.
     let ascii: Vec<u8> = (0..40_000)
         .map(|i| match i % 10 {
@@ -1528,10 +1528,10 @@ fn test_shallow_fast_modes_and_reusable_tree_fallback() -> Result<()> {
     let constant = vec![0x42u8; 20_000];
 
     for (effort, max_int_depth) in [
-        (crate::JointEffort::Swift, 3u8),
-        (crate::JointEffort::Turbo, 2u8),
-        (crate::JointEffort::Hyper, 1u8),
-        (crate::JointEffort::Flat, 0u8),
+        (crate::JointEffort::Shallow(crate::ShallowDepth::D3), 3u8),
+        (crate::JointEffort::Shallow(crate::ShallowDepth::D2), 2u8),
+        (crate::JointEffort::Shallow(crate::ShallowDepth::D1), 1u8),
+        (crate::JointEffort::Shallow(crate::ShallowDepth::D0), 0u8),
     ] {
         let mut opts = ByteOptions::ph();
         opts.joint_effort = effort;

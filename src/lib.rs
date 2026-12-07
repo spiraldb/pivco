@@ -161,6 +161,7 @@ pub use int::pow2_bin::pow2_sym_and_ebits;
 pub use int::pow2_bin::sym_max_value;
 pub use int::validate_block_headers;
 pub use joint::JointEffort;
+pub use joint::ShallowDepth;
 pub use joint::joint_optimize_lengths;
 pub use tree::EMPTY_TREE_BYTES;
 pub use tree::MAX_CODE_LEN;

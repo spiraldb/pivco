@@ -36,6 +36,7 @@ fn main() {
 
     use pivco::ByteOptions;
     use pivco::JointEffort;
+    use pivco::ShallowDepth;
     use pivco_bench::byte_inputs;
     use pivco_bench::c;
 
@@ -71,27 +72,27 @@ fn main() {
             ByteOptions::pha().with_sampled_histograms(true),
         ),
         (
-            "swift",
+            "shallow-d3",
             ByteOptions::ph()
-                .with_joint_effort(JointEffort::Swift)
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3))
                 .with_sampled_histograms(true),
         ),
         (
-            "turbo",
+            "shallow-d2",
             ByteOptions::ph()
-                .with_joint_effort(JointEffort::Turbo)
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D2))
                 .with_sampled_histograms(true),
         ),
         (
-            "hyper",
+            "shallow-d1",
             ByteOptions::ph()
-                .with_joint_effort(JointEffort::Hyper)
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D1))
                 .with_sampled_histograms(true),
         ),
         (
-            "flat",
+            "shallow-d0",
             ByteOptions::ph()
-                .with_joint_effort(JointEffort::Flat)
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D0))
                 .with_sampled_histograms(true),
         ),
     ];
@@ -99,10 +100,7 @@ fn main() {
         let data = &input.data[..];
         for (mode, opts) in modes {
             let c_effort = match opts.joint_effort {
-                JointEffort::Swift
-                | JointEffort::Turbo
-                | JointEffort::Hyper
-                | JointEffort::Flat => JointEffort::Plain,
+                JointEffort::Shallow(_) => JointEffort::Plain,
                 other => other,
             };
             let ours_encoded = pivco::compress_bytes(data, opts).unwrap();

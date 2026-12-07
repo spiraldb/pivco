@@ -20,6 +20,29 @@ use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::wire::TreeOpcode;
 
+/// Maximum internal split depth for shallow flat-skeleton trees ([`JointEffort::Shallow`]).
+///
+/// Each step trades compression ratio for higher encode/decode throughput while remaining 100%
+/// wire-compatible with standard `PivcoTree` decoders:
+/// - [`ShallowDepth::D0`]: 0 internal splits — single `Flat(ceil(log2(sigma)))` root for
+///   `sigma >= 3` (1 fused pass; binary `sigma == 2` uses a single 1-bit split since flat opcodes
+///   start at depth 2).
+/// - [`ShallowDepth::D1`]: `<= 1` internal split (`I(F(a), F(b))`).
+/// - [`ShallowDepth::D2`]: `<= 2` internal splits (up to 4 flat buckets).
+/// - [`ShallowDepth::D3`]: globally optimal depth-3 flat skeleton (up to 8 flat/leaf buckets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum ShallowDepth {
+    /// 0 internal splits — single `Flat` root (fastest encode/decode, bitpacking tier).
+    D0 = 0,
+    /// `<= 1` internal split — 2 flat buckets.
+    D1 = 1,
+    /// `<= 2` internal splits — 2–4 flat buckets.
+    D2 = 2,
+    /// Depth-3 Lagrangian DP — up to 8 flat/leaf buckets (near-Huffman ratio, ~1.5x faster).
+    D3 = 3,
+}
+
 /// Effort tier for joint Huffman code-length / flat-subtree shape optimization
 /// (inspired by `pivco_joint_optimize_lengths` in `pivco-huffman`).
 ///
@@ -37,29 +60,17 @@ pub enum JointEffort {
     Auto,
     /// Exact ungrouped slot-DP (`g = 1` for all alphabet sizes).
     Exact,
-    /// Exact globally optimal 3-level flat skeleton (`max_internal_depth <= 3`, up to 8 flat/leaf
-    /// terminals): near-`ph` compression ratio (~2-3% size delta) at ~1.5-2x faster encode and
-    /// ~1.5x faster decode.
-    Swift,
-    /// Shallow 2-level flat skeleton (`max_internal_depth <= 2`: 3-flat `I(F(a), I(F(b), F(c)))`
-    /// or 4-flat `I(I(F(a), F(b)), I(F(c), F(d)))`): ~2x faster encode & ~1.3x faster decode.
-    Turbo,
-    /// Shallow 1-split flat skeleton (`max_internal_depth <= 1`: `I(F(a), F(b))`): ~3x faster
-    /// encode & ~2.4x faster decode.
-    Hyper,
-    /// Zero-split single `Flat(ceil(log2(sigma)))` root for alphabets of `>= 3` symbols (1 fused
-    /// encode/decode pass): ~4x faster encode & ~4x faster decode. Binary (`sigma == 2`) alphabets
-    /// use a single 1-bit internal split because the wire format's flat opcodes start at depth 2.
-    Flat,
+    /// Shallow flat-skeleton tree bounded to [`ShallowDepth`] (`D0..=D3`), bypassing plain Huffman
+    /// and full slot-DP to trade compression ratio for encode/decode speed.
+    Shallow(ShallowDepth),
 }
 
 impl JointEffort {
-    /// Returns `true` for the shallow fixed-split fast modes (`Swift`, `Turbo`, `Hyper`, `Flat`)
-    /// that bypass plain Huffman tree construction and full slot-DP.
+    /// Returns `true` for [`Self::Shallow`] modes that bypass plain Huffman and full slot-DP.
     #[inline]
     #[must_use]
     pub const fn is_shallow_flat(self) -> bool {
-        matches!(self, Self::Swift | Self::Turbo | Self::Hyper | Self::Flat)
+        matches!(self, Self::Shallow(_))
     }
 }
 
@@ -869,8 +880,8 @@ fn build_depth3_flat_lens(
 /// taking `< 1 us` (zero DP, zero heap allocations).
 ///
 /// - `max_splits == 0` (`Flat`): `Flat(ceil(log2(sigma)))`.
-/// - `max_splits == 1` (`Hyper`): best of `Flat` and 1-split `I(F(a), F(b))`.
-/// - `max_splits == 2` (`Turbo`): best of `Flat`, 1-split, 2-split 3-flat `I(F(a), I(F(b), F(c)))`,
+/// - `max_splits == 1` (`ShallowDepth::D1`): best of `D0` and 1-split `I(F(a), F(b))`.
+/// - `max_splits == 2` (`ShallowDepth::D2`): best of `D0`, 1-split, 2-split 3-flat `I(F(a), I(F(b), F(c)))`,
 ///   and 2-level 4-flat `I(I(F(a), F(b)), I(F(c), F(d)))` (every byte still traverses `<= 2`
 ///   internal splits).
 pub(crate) fn build_shallow_flat_lens(
@@ -1088,16 +1099,13 @@ pub(crate) fn joint_optimize_lengths_bounded(
     if effort == JointEffort::Plain {
         return false;
     }
-    if effort.is_shallow_flat() {
-        if effort == JointEffort::Swift {
-            return build_depth3_flat_lens(counts, code_lens, max_syms, max_depth);
-        }
-        let max_splits = match effort {
-            JointEffort::Flat => 0,
-            JointEffort::Hyper => 1,
-            _ => 2,
+    if let JointEffort::Shallow(depth) = effort {
+        return match depth {
+            ShallowDepth::D3 => build_depth3_flat_lens(counts, code_lens, max_syms, max_depth),
+            ShallowDepth::D0 | ShallowDepth::D1 | ShallowDepth::D2 => {
+                build_shallow_flat_lens(counts, code_lens, depth as usize, max_syms, max_depth)
+            }
         };
-        return build_shallow_flat_lens(counts, code_lens, max_splits, max_syms, max_depth);
     }
     let lmax = usize::from(max_depth).min(usize::from(MAX_TREE_DEPTH));
     let bcap = JL_MAX_FLAT.min(lmax);
@@ -1132,11 +1140,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
 
     // Resolve grouping granularity `gran = 2^glog`.
     let mut gran = match effort {
-        JointEffort::Plain
-        | JointEffort::Swift
-        | JointEffort::Turbo
-        | JointEffort::Hyper
-        | JointEffort::Flat => {
+        JointEffort::Plain | JointEffort::Shallow(_) => {
             return false;
         }
         JointEffort::Exact => 1usize,
