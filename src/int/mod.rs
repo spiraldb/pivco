@@ -54,8 +54,8 @@ const RAW_WIDTHS: [u8; MAX_SYMBOLS] = {
     w
 };
 
-/// Builds the tree for `Pow2-Bin` symbol counts (`0..MAX_SYMS`) with explicit `block_values`.
-pub(crate) fn build_tree_with_options_and_block(
+/// Builds the tree for `Pow2-Bin` symbol counts (`0..MAX_SYMS`).
+pub(crate) fn build_tree(
     counts: &[u64; MAX_SYMS],
     opts: PivcoOptions,
     block_values: usize,
@@ -73,28 +73,6 @@ pub(crate) fn build_tree_with_options_and_block(
         MAX_SYMS,
     )
     .expect("MAX_CODE_LEN is always valid")
-}
-
-/// Builds the tree for `Pow2-Bin` symbol counts (`0..MAX_SYMS`).
-pub(crate) fn build_tree_with_options(counts: &[u64; MAX_SYMS], opts: PivcoOptions) -> PivcoTree {
-    let block_values = 1usize
-        << if opts.block_shift == 0 {
-            DEFAULT_BLOCK_SHIFT
-        } else {
-            opts.block_shift
-        };
-    build_tree_with_options_and_block(counts, opts, block_values)
-}
-
-/// Builds the tree for `Pow2-Bin` symbol counts (`0..MAX_SYMS`).
-pub(crate) fn build_tree(
-    counts: &[u64; MAX_SYMS],
-    mode: PivcoTreeMode,
-    allow_flat: bool,
-) -> PivcoTree {
-    let mut full = [0u64; MAX_SYMBOLS];
-    full[..MAX_SYMS].copy_from_slice(counts);
-    PivcoTree::from_histogram(&full, mode, allow_flat)
 }
 
 /// Computes `max_ebits` across all leaf symbols of `tree`.
@@ -344,7 +322,7 @@ pub fn estimate_compressed_bits(
         sym_counts[fill_sym] += total_u64 - hist_sum;
     }
 
-    let tree = build_tree_with_options_and_block(&sym_counts, options, block_len);
+    let tree = build_tree(&sym_counts, options, block_len);
     let mut rank_counts = vec![0u64; tree.rank_to_sym.len()];
     for (rank, &sym) in tree.rank_to_sym.iter().enumerate() {
         rank_counts[rank] = sym_counts[usize::from(sym)];

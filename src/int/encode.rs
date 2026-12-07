@@ -20,7 +20,6 @@ use super::PivcoBlockOffset;
 use super::PivcoOptions;
 use super::RAW_WIDTHS;
 use super::build_tree;
-use super::build_tree_with_options;
 use super::pow2_bin::MAX_SYMS;
 use super::pow2_bin::encode_pow2_bin;
 use super::pow2_bin::pow2_sym_and_ebits;
@@ -124,14 +123,7 @@ impl BitWriter {
         }
         if CHECKED {
             if is_signed && neg_or < 0 {
-                let bad = slice
-                    .iter()
-                    .map(|&v| AsPrimitive::<i64>::as_(v))
-                    .find(|&s| s < 0)
-                    .unwrap_or(-1);
-                return Err(pivco_err!(
-                    "Pivco requires non-negative values; found {bad}"
-                ));
+                return Err(negative_value_err(slice));
             }
             if max_rank == 0xFF {
                 return Ok(false);
@@ -152,11 +144,13 @@ impl BitWriter {
 
     #[inline]
     fn write(&mut self, val: u64, nbits: u8) {
+        // Invariant: `self.bits < 64` and `nbits <= 62` (`val < (1u64 << nbits)`).
         let b = self.bits;
         self.lo |= val << b;
         let new_bits = b + u32::from(nbits);
         if new_bits >= 64 {
             self.words.push(self.lo.to_le());
+            // `nbits <= 62` and `new_bits >= 64` imply `2 <= b <= 63`, so `1 <= 64 - b <= 62`.
             self.lo = val >> (64 - b);
             self.bits = new_bits - 64;
         } else {
@@ -290,9 +284,18 @@ fn validate_int_encode_args(len: usize, validity: Validity<'_>, opts: PivcoOptio
     Ok(block_shift)
 }
 
+fn negative_value_err<T: Copy + AsPrimitive<i64>>(slice: &[T]) -> crate::error::Error {
+    let bad = slice
+        .iter()
+        .map(|&v| AsPrimitive::<i64>::as_(v))
+        .find(|&s| s < 0)
+        .unwrap_or(-1);
+    pivco_err!("Pivco requires non-negative values; found {bad}")
+}
+
 fn empty_int_buffers(block_shift: u8, opts: PivcoOptions) -> EncodedPivcoBuffers {
     let counts = [0u64; MAX_SYMS];
-    let tree = IntTree::new(build_tree(&counts, opts.tree_mode, opts.allow_flat));
+    let tree = IntTree::new(build_tree(&counts, opts, 1usize << block_shift));
     EncodedPivcoBuffers {
         block_shift,
         last_block_len: 0,
@@ -319,7 +322,7 @@ where
         return Ok(empty_int_buffers(block_shift, opts));
     }
     let (counts, fill_sym) = count_chunk_symbols(values, is_signed, validity)?;
-    let tree = IntTree::new(build_tree_with_options(&counts, opts));
+    let tree = IntTree::new(build_tree(&counts, opts, 1usize << block_shift));
     encode_blocks_with_tree::<false, T>(
         values,
         is_signed,
@@ -379,7 +382,7 @@ where
             }
         }
     }
-    let new_tree = IntTree::new(build_tree_with_options(&counts, opts));
+    let new_tree = IntTree::new(build_tree(&counts, opts, 1usize << block_shift));
     let bufs = encode_blocks_with_tree::<false, T>(
         values,
         is_signed,
@@ -770,14 +773,7 @@ where
             }
             if CHECKED {
                 if is_signed && neg_or < 0 {
-                    let bad = slice
-                        .iter()
-                        .map(|&v| AsPrimitive::<i64>::as_(v))
-                        .find(|&s| s < 0)
-                        .unwrap_or(-1);
-                    return Err(pivco_err!(
-                        "Pivco requires non-negative values; found {bad}"
-                    ));
+                    return Err(negative_value_err(slice));
                 }
                 if overflow_or >= 32 || max_rank == 0xFF {
                     return Ok(false);
