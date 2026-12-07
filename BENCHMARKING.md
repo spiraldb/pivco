@@ -255,8 +255,9 @@ with `pivco` ones.
 
 ## Locally measured x86 integration (2026-12-07)
 
-This integration is rebased onto develop `0a2474c72f9731e85b40223f3f4deac14f821efe`
-(the Shallow/TreeCache merge). The measured source is
+This integration is rebased onto develop `20f63c1dc7fdc3f57972eeccbed5a88f039e9560`
+(including the later integer cache/options and AVX2 merges). The measurements in
+this section were frozen before those last two merges, against `0a2474c`. Their measured source is
 `candidate-current-final-v34`, library SHA256
 `6448ef301d2e8080f475d6b9662d8d6f47f64c53772fb90cc8c4d1fea9295d54`.
 The committed [evidence directory](benchmarks/x86-2026-12-07) contains the raw
@@ -383,7 +384,7 @@ and raw-block thresholds can also change chosen streams.
 
 ### Local correctness and reproduction
 
-Final source passes 164 std / 161 no_std unit tests, four property tests and
+The frozen V34 source passes 164 std / 161 no_std unit tests, four property tests and
 four doctests in each configuration; all-target strict Clippy both ways;
 full ASAN std/no_std; Rust 1.91 std/no_std checks; capped-v3 release unit tests;
 strict docs; viewer check; and AArch64 cross-compilation. The four randomized

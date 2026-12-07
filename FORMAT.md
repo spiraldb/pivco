@@ -445,7 +445,8 @@ policies also differ: PH/PHA use Fast joint effort, the default segment target
 is 128 KiB, and near-break-even blocks may be stored raw. The upstream
 `sampled_histograms` option is preserved and defaults to false.
 
-The Shallow D0–D3 and TreeCache APIs use these existing layouts. Cached PH header
+The byte Shallow D0–D3/TreeCache and integer joint-effort/cached-tree APIs use
+these existing layouts. Cached PH header
 lengths, triangular DP scratch, radix Huffman construction, bucket sorting,
 SIMD merging, rank partitioning and integer staging add no format fields.
 The grouped Flat8 shortcut may choose an existing identity Flat8 tree for a

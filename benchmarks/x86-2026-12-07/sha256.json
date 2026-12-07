@@ -24,6 +24,7 @@
   "inventory.json": "b2dfebac99687ce5c747294940e5eb37c274ce43b7063dfc13b195d69a5f3854",
   "linked-features.json": "efcf2052a7c32cd847d4fe169d2b9b5e3e7927cf9fa6b3065000f63b24f61f1f",
   "machine.json": "580381c3edfc2ca6510e096306c4ca3fdc796be8706d5c8c8a6ea7ac0475e7ac",
+  "profile_roi.rs": "4f32f5af5e50da409a49613e9678a4f4f3fcef1caf79c66acc1b53fa2890cb21",
   "profiles.json": "cbf1602c477b7ebb8c0fb45b28b086faf50d35b0a601e2bcdb7f4bc90c8b863b",
   "regressions.json": "db781b0573cdf51f74716ddee9a5c0c423a3193510ccd532a19820e8ff15eb0d",
   "samples.jsonl.gz": "f6a74555b753e09ac5c1b5bce88629da678e4445bac812b82363cd98455fce90",
