@@ -188,21 +188,7 @@ fn sort_u64_bucket(arr: &mut [u64]) {
             arr[j] = cur;
         }
     } else {
-        const GAPS: [usize; 6] = [132, 57, 23, 10, 4, 1];
-        for &gap in &GAPS {
-            if gap >= n {
-                continue;
-            }
-            for i in gap..n {
-                let cur = arr[i];
-                let mut j = i;
-                while j >= gap && arr[j - gap] > cur {
-                    arr[j] = arr[j - gap];
-                    j -= gap;
-                }
-                arr[j] = cur;
-            }
-        }
+        arr.sort_unstable();
     }
 }
 
