@@ -2102,6 +2102,9 @@ pub(crate) struct RansEncTables {
     pub(crate) cumfreq: [u32; 256],
     #[cfg(target_arch = "x86_64")]
     pub(crate) recip: [u64; 256],
+    /// Packed AVX2 encode slot: `mul32 | ((freq | (cumfreq << 12) | (shift << 23)) << 32)`.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) avx2_pack: [u64; 256],
     #[cfg(any(target_arch = "aarch64", test))]
     pub(crate) slots16: [RansEncSlot16; 256],
 }

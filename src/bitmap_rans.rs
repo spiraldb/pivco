@@ -300,6 +300,8 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
         cumfreq: [0; 256],
         #[cfg(target_arch = "x86_64")]
         recip: [0; 256],
+        #[cfg(target_arch = "x86_64")]
+        avx2_pack: [0; 256],
         #[cfg(any(target_arch = "aarch64", test))]
         slots16: [RansEncSlot16::default(); 256],
     });
@@ -307,23 +309,27 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
     for (i, info) in enc.iter().enumerate() {
         let freq_u32 = u32::from(info.freq);
         let cum_u32 = u32::from(info.cumfreq);
+        let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
+            let l = freq_u32.trailing_zeros() as i32;
+            (1u32 << 31, -(31 + l))
+        } else {
+            let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
+            let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
+            (m as u32, -(31 + l))
+        };
         #[cfg(target_arch = "x86_64")]
         {
             enc_soa.x_max[i] = info.x_max;
             enc_soa.freq[i] = freq_u32;
             enc_soa.cumfreq[i] = cum_u32;
             enc_soa.recip[i] = info.recip;
+            let shift_u32 = (-neg_sh) as u32;
+            debug_assert!(freq_u32 <= 2048 && cum_u32 < 2048 && (31..=42).contains(&shift_u32));
+            let meta = freq_u32 | (cum_u32 << 12) | (shift_u32 << 23);
+            enc_soa.avx2_pack[i] = u64::from(mul32) | (u64::from(meta) << 32);
         }
         #[cfg(any(target_arch = "aarch64", test))]
         {
-            let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
-                let l = freq_u32.trailing_zeros() as i32;
-                (1u32 << 31, -(31 + l))
-            } else {
-                let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
-                let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
-                (m as u32, -(31 + l))
-            };
             enc_soa.slots16[i] = RansEncSlot16 {
                 x_max: info.x_max,
                 mul32,
