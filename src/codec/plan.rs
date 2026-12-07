@@ -11,18 +11,13 @@
 //!    `Sparse*` or `Rans` bitmaps during planning.
 //! 2. [`run_plan`] executes the ops backwards so every merge runs after both of
 //!    its subtrees, materializing each `Sparse*` or `Rans` bitmap into a single reusable
-//!    `bm_stride` (`<= 4,096` B) L1 buffer immediately before its merge and verifying that each
+//!    stack L1 buffer (`<= 4,096` B) immediately before its merge and verifying that each
 //!    `!both_leaves` merge consumed the exact `n_right` count recorded in `node_headers`.
 
 #![expect(clippy::cast_possible_truncation)]
 
 use core::mem::MaybeUninit;
 
-use crate::bitmap_rans::BM_RANS_STATE_BYTES;
-use crate::bitmap_rans::decode_static_byte_rans_traced;
-use crate::bitmap_rans::parse_rans_body;
-use crate::bitmap_rans::parse_sparse_body;
-use crate::bitmap_rans::scatter_sparse_indices;
 use crate::bytes::MAX_BYTE_BLOCK_SIZE;
 use crate::error::Result;
 use crate::error::pivco_ensure;
@@ -45,13 +40,14 @@ use crate::tree::ChildSpec;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
-use crate::wire::BitmapMarker;
 
 use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
 use super::ROOT_SYM_OFFSET;
 use super::SCRATCH_SYM_OFFSET;
-use super::read_hdr_u16;
+use super::node_wire::EncodedBitmap;
+use super::node_wire::ParsedNode;
+use super::node_wire::parse_internal_node_traced;
 use super::split_internal_block;
 use super::verify_zero_tail_pad;
 
@@ -137,7 +133,7 @@ impl DecodeWorkspace {
         block_len: usize,
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
-        self.ensure_for_tree(tree, block_len, true, false);
+        self.ensure_for_tree(tree, block_len, true);
         if block_len > 0
             && let Some(res) = try_decode_trivial_root(
                 tree,
@@ -171,7 +167,7 @@ impl DecodeWorkspace {
         block_tree_bytes: &[u8],
         trace: &mut impl Trace,
     ) -> Result<&[u8]> {
-        self.ensure_for_tree(tree, block_len, true, false);
+        self.ensure_for_tree(tree, block_len, true);
         pivco_ensure!(
             u32::try_from(block_tree_bytes.len()).is_ok(),
             "Pivco block tree payload too large ({} bytes)",
@@ -227,7 +223,7 @@ impl DecodeWorkspace {
         {
             return res;
         }
-        self.ensure_for_tree(tree, block_len, false, false);
+        self.ensure_for_tree(tree, block_len, false);
         self.decode_block_planned(tree, block_len, block_tree_bytes, out, &mut ())
     }
 
@@ -249,7 +245,7 @@ impl DecodeWorkspace {
         if let Some(res) = try_decode_trivial_root(tree, block_len, block_tree_bytes, out) {
             return res;
         }
-        self.ensure_for_tree(tree, block_len, true, false);
+        self.ensure_for_tree(tree, block_len, true);
         pivco_ensure!(
             u32::try_from(block_tree_bytes.len()).is_ok(),
             "Pivco block tree payload too large ({} bytes)",
@@ -533,15 +529,19 @@ fn plan_block(
             } => (*left_child, *right_child),
         };
 
-        pivco_ensure!(hcur < hdr.len(), "Truncated PIVCO block node_headers");
-        let marker_byte = hdr[hcur];
-        let marker = BitmapMarker::from_byte(marker_byte)?;
-        trace.field(2 + hcur, 3 + hcur, Field::BitmapMarker(marker));
-        hcur += 1;
-
-        match marker {
-            BitmapMarker::AllZero => {
-                trace.routed(0);
+        let both_leaves =
+            matches!(left_child, ChildSpec::Leaf(_)) && matches!(right_child, ChildSpec::Leaf(_));
+        let (k_right, bm_src, bm_len, src) = match parse_internal_node_traced(
+            both_leaves,
+            len,
+            hdr,
+            &mut hcur,
+            body,
+            &mut bcur,
+            b0,
+            trace,
+        )? {
+            ParsedNode::AllZero => {
                 match left_child {
                     ChildSpec::Leaf(sym) => ops.push(fill(sym)),
                     ChildSpec::Node(l_idx) => {
@@ -550,8 +550,7 @@ fn plan_block(
                 }
                 continue;
             }
-            BitmapMarker::AllOne => {
-                trace.routed(len);
+            ParsedNode::AllOne => {
                 match right_child {
                     ChildSpec::Leaf(sym) => ops.push(fill(sym)),
                     ChildSpec::Node(r_idx) => {
@@ -560,84 +559,33 @@ fn plan_block(
                 }
                 continue;
             }
-            BitmapMarker::Raw
-            | BitmapMarker::SparseOnes
-            | BitmapMarker::SparseZeros
-            | BitmapMarker::Rans { .. } => {}
-        }
-
-        let both_leaves =
-            matches!(left_child, ChildSpec::Leaf(_)) && matches!(right_child, ChildSpec::Leaf(_));
-        let k_right = if both_leaves {
-            0
-        } else {
-            let kr = read_hdr_u16(hdr, &mut hcur)?;
-            trace.field(hcur, 2 + hcur, Field::NRight(kr));
-            trace.routed(usize::from(kr));
-            let kr = usize::from(kr);
-            pivco_ensure!(
-                kr <= len,
-                "PIVCO node n_right ({kr}) exceeds node length ({len})"
-            );
-            kr
-        };
-
-        let (bm_src, bm_len, src) = match marker {
-            BitmapMarker::Raw => {
-                let nbytes = len.div_ceil(8);
-                let next_bcur = bcur
-                    .checked_add(nbytes)
-                    .filter(|&end| end <= body.len())
-                    .ok_or_else(|| pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)"))?;
-                let at = (b0 + bcur) as u32;
-                trace.field(b0 + bcur, b0 + next_bcur, Field::RawBitmap);
-                bcur = next_bcur;
-                (BmSource::Raw, 0u16, at)
-            }
-            sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
-                let invert = sparse == BitmapMarker::SparseZeros;
-                let count = if both_leaves {
-                    let count = read_hdr_u16(hdr, &mut hcur)?;
-                    trace.field(hcur, 2 + hcur, Field::SparseCount(count));
-                    usize::from(count)
-                } else if invert {
-                    len - k_right
-                } else {
-                    k_right
+            ParsedNode::Coded {
+                n_right,
+                body_start,
+                bm,
+            } => {
+                let (bm_src, bm_len) = match bm {
+                    EncodedBitmap::Raw(_) => (BmSource::Raw, 0u16),
+                    EncodedBitmap::Sparse {
+                        idx_bytes,
+                        invert: false,
+                    } => (BmSource::SparseOnes, (idx_bytes.len() / 2) as u16),
+                    EncodedBitmap::Sparse {
+                        idx_bytes,
+                        invert: true,
+                    } => (BmSource::SparseZeros, (idx_bytes.len() / 2) as u16),
+                    EncodedBitmap::Rans {
+                        payload,
+                        flip,
+                        table,
+                    } => (BmSource::Rans { flip, table }, payload.len() as u16),
                 };
-                let pad_start = bcur;
-                let (idx_start, _) = parse_sparse_body(body, &mut bcur, count, len)?;
-                if idx_start > pad_start {
-                    trace.field(b0 + pad_start, b0 + idx_start, Field::SparsePad);
-                }
-                trace.field(b0 + idx_start, b0 + bcur, Field::SparsePositions);
-                let src_kind = if invert {
-                    BmSource::SparseZeros
-                } else {
-                    BmSource::SparseOnes
-                };
-                (src_kind, count as u16, (b0 + idx_start) as u32)
-            }
-            BitmapMarker::Rans { flip, table } => {
-                let coded_len_u16 = read_hdr_u16(hdr, &mut hcur)?;
-                trace.field(hcur, 2 + hcur, Field::RansCodedLen(coded_len_u16));
-                let pad_start = bcur;
-                let (states_start, _) =
-                    parse_rans_body(body, &mut bcur, usize::from(coded_len_u16))?;
-                if states_start > pad_start {
-                    trace.field(b0 + pad_start, b0 + states_start, Field::RansPad);
-                }
-                let words_start = b0 + states_start + BM_RANS_STATE_BYTES;
-                trace.field(b0 + states_start, words_start, Field::RansStates);
-                trace.field(words_start, b0 + bcur, Field::RansWords);
                 (
-                    BmSource::Rans { flip, table },
-                    coded_len_u16,
-                    (b0 + states_start) as u32,
+                    usize::from(n_right),
+                    bm_src,
+                    bm_len,
+                    (b0 + body_start as usize) as u32,
                 )
-            }
-            BitmapMarker::AllZero | BitmapMarker::AllOne => {
-                unreachable!("constant markers handled above")
             }
         };
 
@@ -822,41 +770,23 @@ fn materialize_plan_bm<'a>(
 ) -> Result<&'a [u8]> {
     let nbytes = len.div_ceil(8);
     let src = op.src as usize;
-    match op.bm_src {
-        BmSource::Raw => Ok(&wire[src..src + nbytes]),
-        BmSource::SparseOnes => {
-            let byte_len = usize::from(op.bm_len) * 2;
-            let dense = scatter_sparse_indices(
-                &wire[src..src + byte_len],
-                len,
-                false,
-                &mut bm_buf[..nbytes],
-            )?;
-            Ok(dense)
-        }
-        BmSource::SparseZeros => {
-            let byte_len = usize::from(op.bm_len) * 2;
-            let dense = scatter_sparse_indices(
-                &wire[src..src + byte_len],
-                len,
-                true,
-                &mut bm_buf[..nbytes],
-            )?;
-            Ok(dense)
-        }
-        BmSource::Rans { flip, table } => {
-            let coded_len = usize::from(op.bm_len);
-            let dense = decode_static_byte_rans_traced(
-                &wire[src..src + coded_len],
-                len,
-                flip,
-                usize::from(table),
-                &mut bm_buf[..nbytes],
-                trace,
-            )?;
-            Ok(dense)
-        }
-    }
+    let bm = match op.bm_src {
+        BmSource::Raw => EncodedBitmap::Raw(&wire[src..src + nbytes]),
+        BmSource::SparseOnes => EncodedBitmap::Sparse {
+            idx_bytes: &wire[src..src + usize::from(op.bm_len) * 2],
+            invert: false,
+        },
+        BmSource::SparseZeros => EncodedBitmap::Sparse {
+            idx_bytes: &wire[src..src + usize::from(op.bm_len) * 2],
+            invert: true,
+        },
+        BmSource::Rans { flip, table } => EncodedBitmap::Rans {
+            payload: &wire[src..src + usize::from(op.bm_len)],
+            flip,
+            table,
+        },
+    };
+    bm.materialize(len, bm_buf, trace)
 }
 
 #[inline]

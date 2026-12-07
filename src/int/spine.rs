@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
 use super::BlockReader;
-use crate::bytes::PackedBits;
 use crate::codec::DecodeWorkspace;
+use crate::codec::PackedBits;
 use crate::codec::RankPredicate;
 use crate::error::Result;
 use crate::error::pivco_ensure;
@@ -24,9 +24,12 @@ impl BlockReader<'_> {
     /// bits above `self.len` cleared to zero. Use [`Self::evaluate_spine_predicate_into`] to
     /// reuse the workspace and output buffer across calls.
     pub fn evaluate_spine_predicate(&self, pred: RankPredicate, negate: bool) -> Result<Vec<u8>> {
+        if self.len == 0 {
+            return Ok(Vec::new());
+        }
         let out_bytes = self.len.div_ceil(8);
         let mut out = Vec::with_capacity(out_bytes);
-        let mut ws = DecodeWorkspace::for_tree(self.tree.tree(), self.block_values());
+        let mut ws = DecodeWorkspace::empty();
         self.evaluate_spine_predicate_uninit(
             pred,
             negate,

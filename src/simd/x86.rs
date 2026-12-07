@@ -66,7 +66,6 @@ use core::arch::x86_64::_mm256_loadu_si256;
 use core::arch::x86_64::_mm256_loadu2_m128i;
 use core::arch::x86_64::_mm256_madd_epi16;
 use core::arch::x86_64::_mm256_maddubs_epi16;
-use core::arch::x86_64::_mm256_max_epu8;
 use core::arch::x86_64::_mm256_min_epu8;
 use core::arch::x86_64::_mm256_movemask_epi8;
 use core::arch::x86_64::_mm256_movemask_ps;
@@ -105,6 +104,8 @@ use std::sync::LazyLock;
 
 use super::COMPRESS_LEFT_TAB;
 use super::COMPRESS_RIGHT_TAB;
+use super::P16REV_TABA;
+use super::P16REV_TABB0;
 use super::POPCNT8;
 use super::X86_MERGE_SHUF0;
 use super::X86_MERGE_SHUF1;
@@ -130,36 +131,26 @@ pub(crate) struct X86Features {
 }
 
 #[cfg(feature = "std")]
-static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
-    popcnt: std::arch::is_x86_feature_detected!("popcnt"),
-    avx2: std::arch::is_x86_feature_detected!("avx2"),
-    avx512: std::arch::is_x86_feature_detected!("avx512f")
+static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
+    let popcnt = std::arch::is_x86_feature_detected!("popcnt");
+    let avx2 = std::arch::is_x86_feature_detected!("avx2");
+    let avx512 = std::arch::is_x86_feature_detected!("avx512f")
         && std::arch::is_x86_feature_detected!("avx512bw")
         && std::arch::is_x86_feature_detected!("avx512vl")
         && std::arch::is_x86_feature_detected!("avx512vbmi")
         && std::arch::is_x86_feature_detected!("avx512vbmi2")
         && std::arch::is_x86_feature_detected!("avx512dq")
         && std::arch::is_x86_feature_detected!("bmi2")
-        && std::arch::is_x86_feature_detected!("popcnt"),
-    avx512_vpopcnt: std::arch::is_x86_feature_detected!("avx512f")
-        && std::arch::is_x86_feature_detected!("avx512bw")
-        && std::arch::is_x86_feature_detected!("avx512vl")
-        && std::arch::is_x86_feature_detected!("avx512vbmi")
-        && std::arch::is_x86_feature_detected!("avx512vbmi2")
-        && std::arch::is_x86_feature_detected!("avx512dq")
-        && std::arch::is_x86_feature_detected!("avx512vpopcntdq")
-        && std::arch::is_x86_feature_detected!("bmi2")
-        && std::arch::is_x86_feature_detected!("popcnt"),
-    avx512_hist: std::arch::is_x86_feature_detected!("avx512f")
-        && std::arch::is_x86_feature_detected!("avx512bw")
-        && std::arch::is_x86_feature_detected!("avx512vl")
-        && std::arch::is_x86_feature_detected!("avx512vbmi")
-        && std::arch::is_x86_feature_detected!("avx512vbmi2")
-        && std::arch::is_x86_feature_detected!("avx512dq")
-        && std::arch::is_x86_feature_detected!("gfni")
-        && std::arch::is_x86_feature_detected!("avx512bitalg")
-        && std::arch::is_x86_feature_detected!("bmi2")
-        && std::arch::is_x86_feature_detected!("popcnt"),
+        && popcnt;
+    X86Features {
+        popcnt,
+        avx2,
+        avx512,
+        avx512_vpopcnt: avx512 && std::arch::is_x86_feature_detected!("avx512vpopcntdq"),
+        avx512_hist: avx512
+            && std::arch::is_x86_feature_detected!("gfni")
+            && std::arch::is_x86_feature_detected!("avx512bitalg"),
+    }
 });
 
 #[cfg(all(test, feature = "std"))]
@@ -878,59 +869,6 @@ pub(super) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
     let m1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(v1, one), one)) as u32;
     u64::from(m0) | (u64::from(m1) << 32)
 }
-
-#[repr(align(16))]
-struct AlignedTab16([[u8; 16]; 256]);
-
-#[repr(align(32))]
-struct AlignedTab32([[u8; 32]; 256]);
-
-const fn build_p16rev_taba() -> AlignedTab16 {
-    let mut tab = [[0u8; 16]; 256];
-    let mut m0 = 0usize;
-    while m0 < 256 {
-        let mut lp = 0usize;
-        let mut rp = 15usize;
-        let mut k = 0usize;
-        while k < 8 {
-            if ((m0 >> k) & 1) != 0 {
-                tab[m0][rp] = k as u8;
-                rp = rp.wrapping_sub(1);
-            } else {
-                tab[m0][lp] = k as u8;
-                lp += 1;
-            }
-            k += 1;
-        }
-        m0 += 1;
-    }
-    AlignedTab16(tab)
-}
-
-const fn build_p16rev_tabb0() -> AlignedTab32 {
-    let mut tab = [[0u8; 32]; 256];
-    let mut m1 = 0usize;
-    while m1 < 256 {
-        let mut lp = 8usize;
-        let mut rp = 15usize;
-        let mut k = 0usize;
-        while k < 8 {
-            if ((m1 >> k) & 1) != 0 {
-                tab[m1][rp] = (8 + k) as u8;
-                rp = rp.wrapping_sub(1);
-            } else {
-                tab[m1][lp] = (8 + k) as u8;
-                lp += 1;
-            }
-            k += 1;
-        }
-        m1 += 1;
-    }
-    AlignedTab32(tab)
-}
-
-static P16REV_TABA: AlignedTab16 = build_p16rev_taba();
-static P16REV_TABB0: AlignedTab32 = build_p16rev_tabb0();
 
 #[target_feature(enable = "avx2,popcnt")]
 pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(

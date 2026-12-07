@@ -30,6 +30,13 @@ use crate::format::FormatFeatures;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 
+/// Flag in `block_offsets[b + 1]` indicating block `b` is stored as raw uncompressed bytes
+/// (`block_len` bytes followed by `0..3` zero pad bytes to 4-byte alignment).
+pub(crate) const RAW_BLOCK_BIT: u32 = 1 << 31;
+
+/// Mask extracting the 4-byte-aligned payload byte offset (`< 2 GiB`) from `block_offsets[i]`.
+pub(crate) const BLOCK_OFFSET_MASK: u32 = !RAW_BLOCK_BIT;
+
 /// Opcode byte that starts each node of a serialized tree.
 ///
 /// A tree serializes in pre-order:
