@@ -98,9 +98,9 @@ jobs:
         run: scripts/fetch-bench-data.sh
       - name: Build
         run: cargo build --locked --release -p pivco-bench --example vs_c
-      # The base branch runs this branch's `vs_c.rs`, so both columns use the same method, and so
-      # the comparison works before `vs_c.rs` reaches the base. If the base no longer builds with
-      # it, the base columns are left out.
+      # The base branch tries this branch's `vs_c.rs` first so both columns use the same method.
+      # If the PR added a new mode/API that doesn't exist on base yet, fall back to base's own
+      # `vs_c.rs` so standard modes still get `vs base` deltas.
       - name: Build base
         id: base
         if: github.event_name == 'pull_request'
@@ -110,7 +110,10 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           cp pivco-bench/examples/vs_c.rs "$RUNNER_TEMP/base/pivco-bench/examples/vs_c.rs"
           cd "$RUNNER_TEMP/base"
-          cargo build --locked --release -p pivco-bench --example vs_c --target-dir "$GITHUB_WORKSPACE/target/base"
+          if ! cargo build --locked --release -p pivco-bench --example vs_c --target-dir "$GITHUB_WORKSPACE/target/base"; then
+            git checkout -- pivco-bench/examples/vs_c.rs
+            cargo build --locked --release -p pivco-bench --example vs_c --target-dir "$GITHUB_WORKSPACE/target/base"
+          fi
       # Pinning clocks and reserving CPUs must come after the builds, which would otherwise run on
       # the housekeeping CPUs alone. The benchmark is single-threaded, so it takes one CPU.
       - name: Setup benchmark environment

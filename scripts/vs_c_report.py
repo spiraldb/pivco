@@ -229,12 +229,55 @@ def main():
             lines.append(f"Largest size increase vs base: {top}.  ")
 
     if extra_groups:
+        # Compare each fast/sampled mode against its reference mode (`pha` for `pha-*`, else `ph`)
+        # from the same run so size/speed tradeoffs are immediately visible even before the mode
+        # exists on base.
+        fast_cols = [
+            "inputs",
+            "mode",
+            "size (B)",
+            "size vs ref",
+            "ratio (vs C)",
+            "encode (vs C)",
+            "encode vs ref",
+            "decode (vs C)",
+            "decode vs ref",
+        ]
+        fast_rows = []
+        for label, mode, keys in extra_groups:
+            ref_mode = "pha" if mode.startswith("pha-") else "ph"
+            h = means(head, keys, metrics)
+            h_size = sum(head[k]["ours_size"] for k in keys)
+            n = len({k[0] for k in keys})
+            ref_keys = [(k[0], ref_mode) for k in keys if (k[0], ref_mode) in head]
+            if ref_keys:
+                r = means(head, ref_keys, ("encode", "decode"))
+                r_size = sum(head[k]["ours_size"] for k in ref_keys)
+                h_ref_size = sum(head[(k[0], mode)]["ours_size"] for k in ref_keys)
+                s_delta = fmt_size_delta(h_ref_size, r_size)
+                e_delta = fmt_speedup(h["encode"], r["encode"])
+                d_delta = fmt_speedup(h["decode"], r["decode"])
+            else:
+                s_delta = e_delta = d_delta = "–"
+            cells = [
+                f"{label} ({n})",
+                mode,
+                fmt_bytes(h_size),
+                s_delta,
+                fmt(h["ratio"]),
+                fmt(h["encode"]),
+                e_delta,
+                fmt(h["decode"]),
+                d_delta,
+            ]
+            fast_rows.append("| " + " | ".join(cells) + " |")
         lines += [
             "",
-            f"<details><summary>Fast / sampled modes summary ({', '.join(extra_modes)})</summary>",
+            f"<details><summary>Fast / sampled modes summary ({', '.join(extra_modes)}; ref = ph/pha)</summary>",
             "",
-            *summary_header,
-            *render_summary_rows(extra_groups),
+            "| " + " | ".join(fast_cols) + " |",
+            "|---|---|" + "|".join(["---:"] * (len(fast_cols) - 2)) + "|",
+            *fast_rows,
             "",
             "</details>",
         ]
