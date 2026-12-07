@@ -206,12 +206,13 @@ fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) {
 }
 
 /// Stratified byte histogram for tree planning WITHOUT patching unseen bytes: exact when
-/// `bytes.len() <= 8_192`, otherwise samples `4 KiB` (`8 × 512 B`) into a compact 4-stripe `u16`
-/// table and scales non-zero bins proportionally to `bytes.len()`. Returns the number of bytes
-/// actually counted (`bytes.len()` when exact, `4_096` when sampled).
+/// `bytes.len() <= 8_192`, otherwise samples `4 KiB` (`256 × 16 B`, uniformly strided across the
+/// slice to defeat run-clustered data) into a compact 4-stripe `u16` table and scales non-zero
+/// bins proportionally to `bytes.len()`. Returns the number of bytes actually counted
+/// (`bytes.len()` when exact, `4_096` when sampled).
 pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) -> usize {
-    const NUM_SLICES: usize = 8;
-    const SLICE_LEN: usize = 512;
+    const NUM_SLICES: usize = 256;
+    const SLICE_LEN: usize = 16;
     counts.fill(0);
     if bytes.len() <= 8_192 {
         accumulate_histogram(bytes, counts);
@@ -221,42 +222,39 @@ pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SY
     let max_start = bytes.len() - SLICE_LEN;
     for i in 0..NUM_SLICES {
         let start = (i * max_start) / (NUM_SLICES - 1);
-        let slice = &bytes[start..start + SLICE_LEN];
-        let (blocks16, _) = slice.as_chunks::<16>();
-        for blk in blocks16 {
-            let qw = blk.as_chunks::<8>().0;
-            let w0 = u64::from_le_bytes(qw[0]);
-            let w1 = u64::from_le_bytes(qw[1]);
-            if w0 == w1 {
-                let b = (w0 & 0xFF) as u8;
-                if w0 == u64::from(b) * 0x0101_0101_0101_0101 {
-                    h[0][usize::from(b)] += 16;
-                    continue;
-                }
+        let blk = &bytes[start..start + SLICE_LEN];
+        let qw = blk.as_chunks::<8>().0;
+        let w0 = u64::from_le_bytes(qw[0]);
+        let w1 = u64::from_le_bytes(qw[1]);
+        if w0 == w1 {
+            let b = (w0 & 0xFF) as u8;
+            if w0 == u64::from(b) * 0x0101_0101_0101_0101 {
+                h[0][usize::from(b)] += 16;
+                continue;
             }
-            // SAFETY: Every `(w >> shift) & 0xFF` is `< 256 < HIST_STRIDE`, and total sampled
-            // bytes is `4096 < u16::MAX`.
-            unsafe {
-                *h[0].get_unchecked_mut((w0 & 0xFF) as usize) += 1;
-                *h[1].get_unchecked_mut(((w0 >> 8) & 0xFF) as usize) += 1;
-                *h[2].get_unchecked_mut(((w0 >> 16) & 0xFF) as usize) += 1;
-                *h[3].get_unchecked_mut(((w0 >> 24) & 0xFF) as usize) += 1;
+        }
+        // SAFETY: Every `(w >> shift) & 0xFF` is `< 256 < HIST_STRIDE`, and total sampled
+        // bytes is `4096 < u16::MAX`.
+        unsafe {
+            *h[0].get_unchecked_mut((w0 & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w0 >> 8) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w0 >> 16) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut(((w0 >> 24) & 0xFF) as usize) += 1;
 
-                *h[0].get_unchecked_mut((w1 & 0xFF) as usize) += 1;
-                *h[1].get_unchecked_mut(((w1 >> 8) & 0xFF) as usize) += 1;
-                *h[2].get_unchecked_mut(((w1 >> 16) & 0xFF) as usize) += 1;
-                *h[3].get_unchecked_mut(((w1 >> 24) & 0xFF) as usize) += 1;
+            *h[0].get_unchecked_mut((w1 & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w1 >> 8) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w1 >> 16) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut(((w1 >> 24) & 0xFF) as usize) += 1;
 
-                *h[0].get_unchecked_mut(((w0 >> 32) & 0xFF) as usize) += 1;
-                *h[1].get_unchecked_mut(((w0 >> 40) & 0xFF) as usize) += 1;
-                *h[2].get_unchecked_mut(((w0 >> 48) & 0xFF) as usize) += 1;
-                *h[3].get_unchecked_mut((w0 >> 56) as usize) += 1;
+            *h[0].get_unchecked_mut(((w0 >> 32) & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w0 >> 40) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w0 >> 48) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut((w0 >> 56) as usize) += 1;
 
-                *h[0].get_unchecked_mut(((w1 >> 32) & 0xFF) as usize) += 1;
-                *h[1].get_unchecked_mut(((w1 >> 40) & 0xFF) as usize) += 1;
-                *h[2].get_unchecked_mut(((w1 >> 48) & 0xFF) as usize) += 1;
-                *h[3].get_unchecked_mut((w1 >> 56) as usize) += 1;
-            }
+            *h[0].get_unchecked_mut(((w1 >> 32) & 0xFF) as usize) += 1;
+            *h[1].get_unchecked_mut(((w1 >> 40) & 0xFF) as usize) += 1;
+            *h[2].get_unchecked_mut(((w1 >> 48) & 0xFF) as usize) += 1;
+            *h[3].get_unchecked_mut((w1 >> 56) as usize) += 1;
         }
     }
     let sampled = (NUM_SLICES * SLICE_LEN) as u64;
