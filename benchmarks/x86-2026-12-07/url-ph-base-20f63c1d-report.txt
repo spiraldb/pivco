@@ -9,23 +9,23 @@
 # Overhead  Symbol                                                           IPC   [IPC Coverage]
 # ........  ...............................................................  ....................
 #
-    69.59%  [.] pivco::simd::x86::merge_vec_vec_avx2                         -      -            
-    10.87%  [.] pivco::codec::plan::run_plan                                 -      -            
-     5.75%  [.] pivco::simd::x86::merge_cst_side_avx2::<false>               -      -            
-     4.69%  [.] pivco::simd::x86::unpack_flat_d3_avx2                        -      -            
-     2.90%  [.] pivco::codec::plan::plan_block::<()>                         -      -            
-     2.20%  [.] pivco::simd::unpack_flat_tail_scalar                         -      -            
-     1.03%  [.] pivco::simd::x86::unpack_flat_d6_avx2                        -      -            
-     1.03%  [.] pivco::tree::deserialize_non_leaf::<false, ()>               -      -            
-     0.71%  [.] pivco::simd::x86::cpuid_features                             -      -            
-     0.71%  [.] pivco::simd::x86::merge_cst_cst_avx2                         -      -            
-     0.13%  [.] <pivco::bytes::ByteDecoder>::decompress_view                 -      -            
-     0.06%  [.] cfree@GLIBC_2.2.5                                            -      -            
-     0.06%  [.] pivco::tree::deserialize_child::<false, ()>                  -      -            
-     0.06%  [.] <pivco::codec::DecodeWorkspace>::decode_block_planned::<()>  -      -            
-     0.06%  [.] pivco::codec::plan::materialize_plan_bm::<()>                -      -            
-     0.06%  [.] _int_free                                                    -      -            
-     0.06%  [.] x86_roi::main::{closure#1}                                   -      -            
+    69.59%  [.] pivco::simd::x86::merge_vec_vec_avx2                         -      -
+    10.87%  [.] pivco::codec::plan::run_plan                                 -      -
+     5.75%  [.] pivco::simd::x86::merge_cst_side_avx2::<false>               -      -
+     4.69%  [.] pivco::simd::x86::unpack_flat_d3_avx2                        -      -
+     2.90%  [.] pivco::codec::plan::plan_block::<()>                         -      -
+     2.20%  [.] pivco::simd::unpack_flat_tail_scalar                         -      -
+     1.03%  [.] pivco::simd::x86::unpack_flat_d6_avx2                        -      -
+     1.03%  [.] pivco::tree::deserialize_non_leaf::<false, ()>               -      -
+     0.71%  [.] pivco::simd::x86::cpuid_features                             -      -
+     0.71%  [.] pivco::simd::x86::merge_cst_cst_avx2                         -      -
+     0.13%  [.] <pivco::bytes::ByteDecoder>::decompress_view                 -      -
+     0.06%  [.] cfree@GLIBC_2.2.5                                            -      -
+     0.06%  [.] pivco::tree::deserialize_child::<false, ()>                  -      -
+     0.06%  [.] <pivco::codec::DecodeWorkspace>::decode_block_planned::<()>  -      -
+     0.06%  [.] pivco::codec::plan::materialize_plan_bm::<()>                -      -
+     0.06%  [.] _int_free                                                    -      -
+     0.06%  [.] x86_roi::main::{closure#1}                                   -      -
 
 
 #
