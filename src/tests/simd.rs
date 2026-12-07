@@ -812,12 +812,14 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
         }
     }
 
-    // 2. Round-trip `encode_byte_rans_simd` -> `decode_byte_rans` across bit lengths, tail masks,
+    // 2. Round-trip byte-rANS encoding -> `decode_byte_rans` across bit lengths, tail masks,
     //    `flip` values, and tables, plus verify truncated renormalization stream rejection.
     let mut rng = StdRng::seed_from_u64(0x514D_D2A5);
     for table_idx in [0usize, 3, 7, 15] {
         let (enc_soa, dec_packed) = static_enc_dec_tables(table_idx);
-        for len in [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029] {
+        for len in [
+            1usize, 7, 8, 31, 32, 33, 56, 64, 72, 128, 192, 248, 255, 256, 257, 1_029,
+        ] {
             let nbytes = len.div_ceil(8);
             let tail_mask = if len.is_multiple_of(8) {
                 0xFFu8
@@ -840,10 +842,24 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
 
                 let mut states = [BM_RANS_L; 32];
                 let mut words_rev = Vec::new();
-                if encode_byte_rans_simd(&bm, flip, tail_mask, enc_soa, &mut states, &mut words_rev)
-                {
-                    let words: Vec<[u8; 2]> =
-                        words_rev.iter().rev().map(|w| w.to_le_bytes()).collect();
+                if !encode_byte_rans_simd(
+                    &bm,
+                    flip,
+                    tail_mask,
+                    enc_soa,
+                    &mut states,
+                    &mut words_rev,
+                ) {
+                    states = crate::bitmap_rans::encode_static_byte_rans_into(
+                        &bm,
+                        len,
+                        flip != 0,
+                        table_idx,
+                        &mut words_rev,
+                    );
+                }
+                let words: Vec<[u8; 2]> = words_rev.iter().rev().map(|w| w.to_le_bytes()).collect();
+                with_each_simd_level(|| {
                     let mut dec_states = states;
                     let mut out = vec![MaybeUninit::<u8>::uninit(); nbytes];
                     if let Some(res) = decode_byte_rans(
@@ -879,7 +895,8 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                             assert!(matches!(trunc, Some(Err(_))));
                         }
                     }
-                }
+                    Ok(())
+                })?;
             }
         }
     }

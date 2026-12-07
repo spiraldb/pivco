@@ -21,13 +21,16 @@ use crate::EncodedBytes;
 use crate::PivcoTree;
 use crate::Result;
 use crate::bitmap_rans::BM_PROB_SCALE;
+use crate::bitmap_rans::BM_RANS_STATE_BYTES;
 use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::bitmap_rans::decode_static_byte_rans;
+use crate::bitmap_rans::decode_static_byte_rans_traced;
 use crate::bitmap_rans::encode_static_byte_rans_into;
 use crate::bitmap_rans::write_split_node_bitmap;
 use crate::codec::MAX_BM_BYTES;
 use crate::codec::decode_symbol_at_inner;
 use crate::codec::prefix_weight_sum;
+use crate::inspect::Trace;
 use crate::tree::NodeWeights;
 
 /// Encodes `bm` (`len` bits) as a byte-rANS payload: initial states, then words in read order.
@@ -53,9 +56,25 @@ fn test_static_bernoulli_table_invariants() {
 
 #[test]
 fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
+    struct ScalarTrace;
+    impl Trace for ScalarTrace {
+        fn wants_rans_steps(&self) -> bool {
+            true
+        }
+    }
+
     let mut rng = StdRng::seed_from_u64(0xB17E_2A45);
     for (len, minor_pct, table_idx, xor_flip) in [
-        (8usize, 10u32, 5usize, false),
+        (0usize, 10u32, 0usize, false),
+        (8, 10, 5, false),
+        (56, 25, 3, true),
+        (64, 15, 7, false),
+        (72, 20, 4, true),
+        (120, 12, 9, false),
+        (128, 30, 14, true),
+        (192, 18, 8, false),
+        (248, 22, 11, true),
+        (256, 10, 2, false),
         (257, 20, 12, true),
         (1000, 3, 1, false),
         (4096, 10, 6, false),
@@ -70,30 +89,50 @@ fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
             bm[i >> 3] |= 1 << (i & 7);
         }
         let payload = byte_rans_payload(&bm, len, xor_flip, table_idx);
-        let mut truncated = payload.clone();
-        truncated.truncate(payload.len() - 2);
+        let truncated = (payload.len() > BM_RANS_STATE_BYTES).then(|| {
+            let mut t = payload.clone();
+            t.truncate(payload.len() - 2);
+            t
+        });
+        let empty_words = &payload[..BM_RANS_STATE_BYTES];
         let mut corrupt = payload.clone();
-        let mid = usize::midpoint(payload.len(), 128).min(payload.len() - 1);
+        let mid = usize::midpoint(payload.len(), BM_RANS_STATE_BYTES).min(payload.len() - 1);
         corrupt[mid] ^= 0x5A;
 
-        let decode = |payload: &[u8]| -> Result<Vec<u8>> {
+        let decode_scalar = |payload: &[u8]| -> Result<Vec<u8>> {
+            let mut out = vec![MaybeUninit::uninit(); bm.len()];
+            Ok(decode_static_byte_rans_traced(
+                payload,
+                len,
+                xor_flip,
+                table_idx,
+                &mut out,
+                &mut ScalarTrace,
+            )?
+            .to_vec())
+        };
+        let decode_simd = |payload: &[u8]| -> Result<Vec<u8>> {
             let mut out = vec![MaybeUninit::uninit(); bm.len()];
             Ok(decode_static_byte_rans(payload, len, xor_flip, table_idx, &mut out)?.to_vec())
         };
-        let simd = (
-            decode(&payload)?,
-            decode(&truncated).ok(),
-            decode(&corrupt).ok(),
+        let scalar = (
+            decode_scalar(&payload)?,
+            truncated.as_deref().map(|t| decode_scalar(t).ok()),
+            decode_scalar(empty_words).ok(),
+            decode_scalar(&corrupt).ok(),
         );
-        assert_eq!(simd.0, bm, "len={len}");
-        assert!(simd.1.is_none(), "len={len}: truncated stream decoded");
+        assert_eq!(scalar.0, bm, "len={len}");
+        if let Some(ref res) = scalar.1 {
+            assert!(res.is_none(), "len={len}: truncated stream decoded");
+        }
         with_each_simd_level(|| {
             let level = (
-                decode(&payload)?,
-                decode(&truncated).ok(),
-                decode(&corrupt).ok(),
+                decode_simd(&payload)?,
+                truncated.as_deref().map(|t| decode_simd(t).ok()),
+                decode_simd(empty_words).ok(),
+                decode_simd(&corrupt).ok(),
             );
-            assert_eq!(level, simd, "len={len}");
+            assert_eq!(level, scalar, "len={len}");
             Ok(())
         })?;
     }
