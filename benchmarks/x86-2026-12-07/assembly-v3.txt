@@ -24,7 +24,7 @@ Disassembly of section .text:
    50475:	0f 92 c1             	setb   cl
    50478:	08 c1                	or     cl,al
    5047a:	48 81 7d 10 00 01 00 	cmp    QWORD PTR [rbp+0x10],0x100
-   50481:	00 
+   50481:	00
    50482:	0f 92 c0             	setb   al
    50485:	45 31 c0             	xor    r8d,r8d
    50488:	08 c8                	or     al,cl
@@ -66,7 +66,7 @@ Disassembly of section .text:
    5051d:	4c 29 d8             	sub    rax,r11
    50520:	c4 81 7a 6f 1c 32    	vmovdqu xmm3,XMMWORD PTR [r10+r14*1]
    50526:	c4 a3 65 38 5c 10 10 	vinserti128 ymm3,ymm3,XMMWORD PTR [rax+r10*1+0x10],0x1
-   5052d:	01 
+   5052d:	01
    5052e:	49 8d 04 09          	lea    rax,[r9+rcx*1]
    50532:	c4 c1 7a 6f 24 09    	vmovdqu xmm4,XMMWORD PTR [r9+rcx*1]
    50538:	c4 c3 5d 38 24 03 01 	vinserti128 ymm4,ymm4,XMMWORD PTR [r11+rax*1],0x1
@@ -99,7 +99,7 @@ Disassembly of section .text:
    505aa:	4c 29 d8             	sub    rax,r11
    505ad:	c4 81 7a 6f 64 32 20 	vmovdqu xmm4,XMMWORD PTR [r10+r14*1+0x20]
    505b4:	c4 a3 5d 38 64 10 30 	vinserti128 ymm4,ymm4,XMMWORD PTR [rax+r10*1+0x30],0x1
-   505bb:	01 
+   505bb:	01
    505bc:	49 8d 04 09          	lea    rax,[r9+rcx*1]
    505c0:	c4 c1 7a 6f 2c 09    	vmovdqu xmm5,XMMWORD PTR [r9+rcx*1]
    505c6:	c4 c3 55 38 2c 03 01 	vinserti128 ymm5,ymm5,XMMWORD PTR [r11+rax*1],0x1
@@ -133,7 +133,7 @@ Disassembly of section .text:
    5063d:	4c 29 d8             	sub    rax,r11
    50640:	c4 81 7a 6f 6c 32 40 	vmovdqu xmm5,XMMWORD PTR [r10+r14*1+0x40]
    50647:	c4 a3 55 38 6c 10 50 	vinserti128 ymm5,ymm5,XMMWORD PTR [rax+r10*1+0x50],0x1
-   5064e:	01 
+   5064e:	01
    5064f:	49 8d 04 09          	lea    rax,[r9+rcx*1]
    50653:	c4 c1 7a 6f 34 09    	vmovdqu xmm6,XMMWORD PTR [r9+rcx*1]
    50659:	c4 c3 4d 38 34 03 01 	vinserti128 ymm6,ymm6,XMMWORD PTR [r11+rax*1],0x1
@@ -167,7 +167,7 @@ Disassembly of section .text:
    506d0:	4c 29 d8             	sub    rax,r11
    506d3:	c4 81 7a 6f 74 32 60 	vmovdqu xmm6,XMMWORD PTR [r10+r14*1+0x60]
    506da:	c4 a3 4d 38 74 10 70 	vinserti128 ymm6,ymm6,XMMWORD PTR [rax+r10*1+0x70],0x1
-   506e1:	01 
+   506e1:	01
    506e2:	49 8d 04 09          	lea    rax,[r9+rcx*1]
    506e6:	c4 c1 7a 6f 3c 09    	vmovdqu xmm7,XMMWORD PTR [r9+rcx*1]
    506ec:	c4 c3 45 38 3c 03 01 	vinserti128 ymm7,ymm7,XMMWORD PTR [r11+rax*1],0x1
@@ -200,9 +200,9 @@ Disassembly of section .text:
    50760:	4c 89 f0             	mov    rax,r14
    50763:	4c 29 d8             	sub    rax,r11
    50766:	c4 81 7a 6f bc 32 80 	vmovdqu xmm7,XMMWORD PTR [r10+r14*1+0x80]
-   5076d:	00 00 00 
+   5076d:	00 00 00
    50770:	c4 a3 45 38 bc 10 90 	vinserti128 ymm7,ymm7,XMMWORD PTR [rax+r10*1+0x90],0x1
-   50777:	00 00 00 01 
+   50777:	00 00 00 01
    5077b:	49 8d 04 09          	lea    rax,[r9+rcx*1]
    5077f:	c4 41 7a 6f 04 09    	vmovdqu xmm8,XMMWORD PTR [r9+rcx*1]
    50785:	c4 43 3d 38 04 03 01 	vinserti128 ymm8,ymm8,XMMWORD PTR [r11+rax*1],0x1
@@ -235,9 +235,9 @@ Disassembly of section .text:
    507f9:	4c 89 f0             	mov    rax,r14
    507fc:	4c 29 d8             	sub    rax,r11
    507ff:	c4 01 7a 6f 84 32 a0 	vmovdqu xmm8,XMMWORD PTR [r10+r14*1+0xa0]
-   50806:	00 00 00 
+   50806:	00 00 00
    50809:	c4 23 3d 38 84 10 b0 	vinserti128 ymm8,ymm8,XMMWORD PTR [rax+r10*1+0xb0],0x1
-   50810:	00 00 00 01 
+   50810:	00 00 00 01
    50814:	49 8d 04 09          	lea    rax,[r9+rcx*1]
    50818:	c4 41 7a 6f 0c 09    	vmovdqu xmm9,XMMWORD PTR [r9+rcx*1]
    5081e:	c4 43 35 38 0c 03 01 	vinserti128 ymm9,ymm9,XMMWORD PTR [r11+rax*1],0x1
@@ -270,9 +270,9 @@ Disassembly of section .text:
    50893:	4c 89 f0             	mov    rax,r14
    50896:	4c 29 d8             	sub    rax,r11
    50899:	c4 01 7a 6f 8c 32 c0 	vmovdqu xmm9,XMMWORD PTR [r10+r14*1+0xc0]
-   508a0:	00 00 00 
+   508a0:	00 00 00
    508a3:	c4 23 35 38 8c 10 d0 	vinserti128 ymm9,ymm9,XMMWORD PTR [rax+r10*1+0xd0],0x1
-   508aa:	00 00 00 01 
+   508aa:	00 00 00 01
    508ae:	49 8d 04 09          	lea    rax,[r9+rcx*1]
    508b2:	c4 41 7a 6f 14 09    	vmovdqu xmm10,XMMWORD PTR [r9+rcx*1]
    508b8:	c4 43 2d 38 14 03 01 	vinserti128 ymm10,ymm10,XMMWORD PTR [r11+rax*1],0x1
@@ -303,11 +303,11 @@ Disassembly of section .text:
    50923:	c4 43 7d 02 d2 cc    	vpblendd ymm10,ymm0,ymm10,0xcc
    50929:	c4 41 2d fc c9       	vpaddb ymm9,ymm10,ymm9
    5092e:	c4 01 7a 6f 94 32 e0 	vmovdqu xmm10,XMMWORD PTR [r10+r14*1+0xe0]
-   50935:	00 00 00 
+   50935:	00 00 00
    50938:	4c 89 f6             	mov    rsi,r14
    5093b:	49 29 ce             	sub    r14,rcx
    5093e:	c4 03 2d 38 94 16 f0 	vinserti128 ymm10,ymm10,XMMWORD PTR [r14+r10*1+0xf0],0x1
-   50945:	00 00 00 01 
+   50945:	00 00 00 01
    50949:	49 8d 04 19          	lea    rax,[r9+rbx*1]
    5094d:	c4 41 7a 6f 1c 19    	vmovdqu xmm11,XMMWORD PTR [r9+rbx*1]
    50953:	c4 63 25 38 1c 01 01 	vinserti128 ymm11,ymm11,XMMWORD PTR [rcx+rax*1],0x1
@@ -323,13 +323,13 @@ Disassembly of section .text:
    50988:	c4 a1 7e 7f 64 00 40 	vmovdqu YMMWORD PTR [rax+r8*1+0x40],ymm4
    5098f:	c4 a1 7e 7f 6c 00 60 	vmovdqu YMMWORD PTR [rax+r8*1+0x60],ymm5
    50996:	c4 a1 7e 7f b4 00 80 	vmovdqu YMMWORD PTR [rax+r8*1+0x80],ymm6
-   5099d:	00 00 00 
+   5099d:	00 00 00
    509a0:	c4 a1 7e 7f bc 00 a0 	vmovdqu YMMWORD PTR [rax+r8*1+0xa0],ymm7
-   509a7:	00 00 00 
+   509a7:	00 00 00
    509aa:	c4 21 7e 7f 84 00 c0 	vmovdqu YMMWORD PTR [rax+r8*1+0xc0],ymm8
-   509b1:	00 00 00 
+   509b1:	00 00 00
    509b4:	c4 21 7e 7f 8c 00 e0 	vmovdqu YMMWORD PTR [rax+r8*1+0xe0],ymm9
-   509bb:	00 00 00 
+   509bb:	00 00 00
    509be:	4a 8d 0c 2b          	lea    rcx,[rbx+r13*1]
    509c2:	49 8d 80 00 02 00 00 	lea    rax,[r8+0x200]
    509c9:	49 81 c0 00 01 00 00 	add    r8,0x100
@@ -363,7 +363,7 @@ Disassembly of section .text:
    50a48:	48 8d 1d b1 d0 fc ff 	lea    rbx,[rip+0xfffffffffffcd0b1]        # 1db00 <_RNvNtCsjJQoeGsfN0W_5pivco4simd15X86_MERGE_SHUF1>
    50a4f:	c5 f9 76 c0          	vpcmpeqd xmm0,xmm0,xmm0
    50a53:	66 66 66 66 2e 0f 1f 	data16 data16 data16 cs nop WORD PTR [rax+rax*1+0x0]
-   50a5a:	84 00 00 00 00 00 
+   50a5a:	84 00 00 00 00 00
    50a60:	4c 89 e0             	mov    rax,r12
    50a63:	48 c1 e8 03          	shr    rax,0x3
    50a67:	41 0f b7 44 05 00    	movzx  eax,WORD PTR [r13+rax*1+0x0]
@@ -406,7 +406,7 @@ Disassembly of section .text:
    50b0d:	c5 f5 76 c9          	vpcmpeqd ymm1,ymm1,ymm1
    50b11:	48 8b 55 c8          	mov    rdx,QWORD PTR [rbp-0x38]
    50b15:	66 66 2e 0f 1f 84 00 	data16 cs nop WORD PTR [rax+rax*1+0x0]
-   50b1c:	00 00 00 00 
+   50b1c:	00 00 00 00
    50b20:	4c 89 c0             	mov    rax,r8
    50b23:	48 c1 e8 03          	shr    rax,0x3
    50b27:	8b 1c 02             	mov    ebx,DWORD PTR [rdx+rax*1]
@@ -443,7 +443,7 @@ Disassembly of section .text:
    50bac:	c4 e3 7d 02 db cc    	vpblendd ymm3,ymm0,ymm3,0xcc
    50bb2:	c5 e5 fc d2          	vpaddb ymm2,ymm3,ymm2
    50bb6:	c4 83 4d 38 5c 32 10 	vinserti128 ymm3,ymm6,XMMWORD PTR [r10+r14*1+0x10],0x1
-   50bbd:	01 
+   50bbd:	01
    50bbe:	c4 e2 5d 00 e2       	vpshufb ymm4,ymm4,ymm2
    50bc3:	c5 ed ef d1          	vpxor  ymm2,ymm2,ymm1
    50bc7:	c4 e2 65 00 d2       	vpshufb ymm2,ymm3,ymm2
@@ -477,7 +477,7 @@ Disassembly of section .text:
    50c2c:	4d 39 e6             	cmp    r14,r12
    50c2f:	0f 86 cd 00 00 00    	jbe    50d02 <_RNvNtNtCsjJQoeGsfN0W_5pivco4simd3x8618merge_vec_vec_avx2+0x8c2>
    50c35:	66 66 2e 0f 1f 84 00 	data16 cs nop WORD PTR [rax+rax*1+0x0]
-   50c3c:	00 00 00 00 
+   50c3c:	00 00 00 00
    50c40:	4d 89 e0             	mov    r8,r12
    50c43:	49 c1 e8 03          	shr    r8,0x3
    50c47:	49 39 f0             	cmp    r8,rsi
