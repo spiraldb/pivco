@@ -26,6 +26,7 @@ use num_traits::float::FloatCore;
 pub use encode::EncodedPivcoBuffers;
 pub use encode::Validity;
 pub use encode::encode_primitive_slice;
+pub use encode::encode_primitive_slice_with_cached_tree;
 
 use crate::codec::MAX_BLOCK_SHIFT;
 use crate::codec::MAX_BLOCK_VALUES;
@@ -56,12 +57,22 @@ const RAW_WIDTHS: [u8; MAX_SYMBOLS] = {
 /// Builds the tree for `Pow2-Bin` symbol counts (`0..MAX_SYMS`).
 pub(crate) fn build_tree(
     counts: &[u64; MAX_SYMS],
-    mode: PivcoTreeMode,
-    allow_flat: bool,
+    opts: PivcoOptions,
+    block_values: usize,
 ) -> PivcoTree {
     let mut full = [0u64; MAX_SYMBOLS];
     full[..MAX_SYMS].copy_from_slice(counts);
-    PivcoTree::from_histogram(&full, mode, allow_flat)
+    PivcoTree::from_histogram_bounded(
+        &full,
+        opts.tree_mode,
+        opts.allow_flat,
+        crate::tree::MAX_CODE_LEN,
+        opts.joint_effort,
+        opts.pha_enabled,
+        block_values,
+        MAX_SYMS,
+    )
+    .expect("MAX_CODE_LEN is always valid")
 }
 
 /// Computes `max_ebits` across all leaf symbols of `tree`.
@@ -196,6 +207,9 @@ pub struct PivcoOptions {
     pub allow_flat: bool,
     /// `log2(block_values)` in `10..=13` (`1,024..=8,192`), or `0` for `DEFAULT_BLOCK_SHIFT` (12, 4,096 rows).
     pub block_shift: u8,
+    /// Optional joint flat-shape / shallow-skeleton effort (`Plain`, `Shallow(D0..=D3)`,
+    /// `Auto`, `Exact`).
+    pub joint_effort: crate::JointEffort,
 }
 
 impl Default for PivcoOptions {
@@ -213,6 +227,7 @@ impl PivcoOptions {
             pha_enabled: false,
             allow_flat: true,
             block_shift: DEFAULT_BLOCK_SHIFT,
+            joint_effort: crate::JointEffort::Plain,
         }
     }
 
@@ -224,6 +239,7 @@ impl PivcoOptions {
             pha_enabled: true,
             allow_flat: true,
             block_shift: DEFAULT_BLOCK_SHIFT,
+            joint_effort: crate::JointEffort::Plain,
         }
     }
 
@@ -236,6 +252,7 @@ impl PivcoOptions {
             pha_enabled: true,
             allow_flat: true,
             block_shift: DEFAULT_BLOCK_SHIFT,
+            joint_effort: crate::JointEffort::Plain,
         }
     }
 
@@ -243,6 +260,13 @@ impl PivcoOptions {
     #[must_use]
     pub const fn with_block_shift(mut self, block_shift: u8) -> Self {
         self.block_shift = block_shift;
+        self
+    }
+
+    /// Overrides `joint_effort` (e.g. `JointEffort::Shallow(ShallowDepth::D0..=D3)`).
+    #[must_use]
+    pub const fn with_joint_effort(mut self, effort: crate::JointEffort) -> Self {
+        self.joint_effort = effort;
         self
     }
 }
@@ -298,7 +322,7 @@ pub fn estimate_compressed_bits(
         sym_counts[fill_sym] += total_u64 - hist_sum;
     }
 
-    let tree = build_tree(&sym_counts, options.tree_mode, options.allow_flat);
+    let tree = build_tree(&sym_counts, options, block_len);
     let mut rank_counts = vec![0u64; tree.rank_to_sym.len()];
     for (rank, &sym) in tree.rank_to_sym.iter().enumerate() {
         rank_counts[rank] = sym_counts[usize::from(sym)];

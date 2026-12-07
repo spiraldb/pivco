@@ -152,6 +152,7 @@ pub use int::Validity;
 pub use int::block_header_stride;
 pub use int::compute_tree_max_ebits;
 pub use int::encode_primitive_slice;
+pub use int::encode_primitive_slice_with_cached_tree;
 pub use int::estimate_compressed_bits;
 pub use int::pow2_bin::EBITS_TABLE;
 pub use int::pow2_bin::MAX_SYMS;
