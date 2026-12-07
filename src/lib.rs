@@ -115,6 +115,7 @@ pub mod inspect;
 mod int;
 mod joint;
 mod simd;
+pub mod tans4;
 mod tree;
 mod wire;
 
