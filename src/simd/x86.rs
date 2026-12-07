@@ -164,6 +164,8 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| X86Features {
 std::thread_local! {
     /// Lets tests run the `AVX2` kernels on a machine that also has `AVX-512`.
     pub(super) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Lets tests fall back past `AVX2` to scalar paths.
+    pub(super) static DISABLE_AVX2: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 #[inline]
@@ -171,14 +173,19 @@ pub(crate) fn features() -> X86Features {
     #[cfg(feature = "std")]
     {
         #[cfg(test)]
-        if DISABLE_AVX512.with(core::cell::Cell::get) {
-            return X86Features {
-                avx512: false,
-                avx512_vpopcnt: false,
-                avx512_hist: false,
-                ..*X86_FEATURES
-            };
+        {
+            let mut feats = *X86_FEATURES;
+            if DISABLE_AVX512.with(core::cell::Cell::get) {
+                feats.avx512 = false;
+                feats.avx512_vpopcnt = false;
+                feats.avx512_hist = false;
+            }
+            if DISABLE_AVX2.with(core::cell::Cell::get) {
+                feats.avx2 = false;
+            }
+            feats
         }
+        #[cfg(not(test))]
         *X86_FEATURES
     }
     #[cfg(not(feature = "std"))]
@@ -1828,6 +1835,7 @@ pub(super) unsafe fn dp_double_row_avx2(
 ) {
     use core::arch::x86_64::_mm256_add_epi32;
     use core::arch::x86_64::_mm256_add_ps;
+    use core::arch::x86_64::_mm256_and_ps;
     use core::arch::x86_64::_mm256_and_si256;
     use core::arch::x86_64::_mm256_andnot_si256;
     use core::arch::x86_64::_mm256_blendv_ps;
@@ -1871,14 +1879,19 @@ pub(super) unsafe fn dp_double_row_avx2(
         let idx = _mm256_add_epi32(_mm256_mullo_epi32(t1, vw), src);
         let no_leaf = _mm256_and_si256(_mm256_cmpeq_epi32(k1, zeros), take_i);
         let g_mask = _mm256_castsi256_ps(_mm256_andnot_si256(no_leaf, all_ones));
+        let take_leaf = _mm256_and_ps(take_f, g_mask);
         // SAFETY: `g_mask` masks out `no_leaf` lanes; remaining lanes read initialized `cost`
-        // entries and `take_f` lanes read `dp0[k1]` with `k1 <= 2 * jhi2 + pp` (caller).
+        // entries and `take_leaf` lanes read `dp0[k1]` with `k1 <= 2 * jhi2 + pp` (caller).
         unsafe {
             let g = _mm256_mask_i32gather_ps::<4>(vinf, base.cast(), idx, g_mask);
-            let d =
-                _mm256_mask_i32gather_ps::<4>(_mm256_setzero_ps(), dp0.as_ptr().cast(), k1, take_f);
+            let d = _mm256_mask_i32gather_ps::<4>(
+                _mm256_setzero_ps(),
+                dp0.as_ptr().cast(),
+                k1,
+                take_leaf,
+            );
             let with_leaf = _mm256_add_ps(_mm256_add_ps(g, _mm256_mul_ps(va0, d)), vtc);
-            let val = _mm256_blendv_ps(g, with_leaf, take_f);
+            let val = _mm256_blendv_ps(g, with_leaf, take_leaf);
             _mm256_storeu_ps(base.add(nrow_off + j0), val);
         }
         j0 += 8;
