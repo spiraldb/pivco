@@ -71,27 +71,25 @@ pub(crate) fn sum_raw_bits(syms: &[u8]) -> usize {
 #[inline]
 #[must_use]
 pub const fn encode_pow2_bin(u: u64) -> (u8, u8, u64) {
-    if u < 32 {
-        (u as u8, 0, 0)
-    } else {
-        let ebits = 62 - (u.leading_zeros() as u8);
-        let sym = ((u >> ebits) as u8) + (ebits << 1) + 22;
-        let raw = u & ((1u64 << ebits) - 1);
-        (sym, ebits, raw)
-    }
+    let ebits_hi = 62 - (u | 32).leading_zeros() as u8;
+    let sym_hi = ((u >> ebits_hi) as u8) + (ebits_hi << 1) + 22;
+    let small = u < 32;
+    let sym = if small { u as u8 } else { sym_hi };
+    let ebits = if small { 0 } else { ebits_hi };
+    let raw = u & ((1u64 << ebits) - 1);
+    (sym, ebits, raw)
 }
 
 /// Returns `(sym as usize, ebits)` for `u` without masking `raw`, used by fast histogram estimators.
 #[inline]
 #[must_use]
 pub const fn pow2_sym_and_ebits(u: u64) -> (usize, u8) {
-    if u < 32 {
-        (u as usize, 0)
-    } else {
-        let ebits = 62 - (u.leading_zeros() as u8);
-        let sym = ((u >> ebits) as usize) + ((ebits as usize) << 1) + 22;
-        (sym, ebits)
-    }
+    let ebits_hi = 62 - (u | 32).leading_zeros() as u8;
+    let sym_hi = ((u >> ebits_hi) as usize) + ((ebits_hi as usize) << 1) + 22;
+    let small = u < 32;
+    let sym = if small { u as usize } else { sym_hi };
+    let ebits = if small { 0 } else { ebits_hi };
+    (sym, ebits)
 }
 
 /// Returns the largest `u64` value representable by `Pow2-Bin` symbol `sym` (`0..150`).

@@ -2603,6 +2603,37 @@ fn plan_trees(
     max_depth: u8,
     seg_hists_scratch: &mut Vec<[u64; MAX_SYMBOLS]>,
 ) -> Result<TreePlan> {
+    plan_trees_inner(input, opts, block_size, max_depth, 1, seg_hists_scratch)
+}
+
+#[cfg(feature = "std")]
+fn plan_trees_parallel(
+    input: &[u8],
+    opts: ByteOptions,
+    block_size: usize,
+    max_depth: u8,
+    threads: usize,
+    seg_hists_scratch: &mut Vec<[u64; MAX_SYMBOLS]>,
+) -> Result<TreePlan> {
+    plan_trees_inner(
+        input,
+        opts,
+        block_size,
+        max_depth,
+        threads,
+        seg_hists_scratch,
+    )
+}
+
+fn plan_trees_inner(
+    input: &[u8],
+    opts: ByteOptions,
+    block_size: usize,
+    max_depth: u8,
+    threads: usize,
+    seg_hists_scratch: &mut Vec<[u64; MAX_SYMBOLS]>,
+) -> Result<TreePlan> {
+    let _ = threads;
     let build = |counts: &[u64; MAX_SYMBOLS]| {
         PivcoTree::from_histogram_with_options(
             counts,
@@ -2655,20 +2686,123 @@ fn plan_trees(
         }
         let mut total = [0u64; MAX_SYMBOLS];
         let mut exact = true;
-        for (seg_idx, seg_bytes) in input.chunks(seg_len).enumerate() {
-            let counts = &mut seg_hists_scratch[seg_idx];
-            if opts.sampled_histograms {
-                exact &= sample_histogram_unpatched(seg_bytes, counts) == seg_bytes.len();
-            } else {
-                counts.fill(0);
-                accumulate_histogram(seg_bytes, counts);
+        let sampled_hists = opts.sampled_histograms;
+        #[cfg(feature = "std")]
+        let did_parallel = if threads > 1 && num_segs >= 8 {
+            let num_workers = threads.min(64).min(num_segs / 2).max(1);
+            let segs_per_worker = num_segs.div_ceil(num_workers);
+            let partials: Vec<Result<([u64; MAX_SYMBOLS], bool)>> = std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(num_workers);
+                let mut inline_results = Vec::new();
+                for (w, hists_chunk) in seg_hists_scratch[..num_segs]
+                    .chunks_mut(segs_per_worker)
+                    .enumerate()
+                {
+                    let seg_start = w * segs_per_worker;
+                    let byte_start = seg_start * seg_len;
+                    let byte_end = ((seg_start + hists_chunk.len()) * seg_len).min(input.len());
+                    let slice = &input[byte_start..byte_end];
+                    let job = move || {
+                        let mut loc = [0u64; MAX_SYMBOLS];
+                        let mut loc_exact = true;
+                        for (counts, seg_bytes) in hists_chunk.iter_mut().zip(slice.chunks(seg_len))
+                        {
+                            if sampled_hists {
+                                loc_exact &= sample_histogram_unpatched(seg_bytes, counts)
+                                    == seg_bytes.len();
+                            } else {
+                                counts.fill(0);
+                                accumulate_histogram(seg_bytes, counts);
+                            }
+                            for (t, &c) in loc.iter_mut().zip(counts.iter()) {
+                                *t += c;
+                            }
+                        }
+                        (loc, loc_exact)
+                    };
+                    match std::thread::Builder::new().spawn_scoped(s, job) {
+                        Ok(h) => handles.push(h),
+                        Err(_) => {
+                            inline_results.push(Err(pivco_err!(
+                                "Pivco parallel planner failed to spawn worker thread"
+                            )));
+                        }
+                    }
+                }
+                for h in handles {
+                    inline_results.push(
+                        h.join()
+                            .map_err(|_| pivco_err!("Pivco parallel planner worker panicked")),
+                    );
+                }
+                inline_results
+            });
+            for res in partials {
+                let (loc, loc_exact) = res?;
+                exact &= loc_exact;
+                for (t, &c) in total.iter_mut().zip(loc.iter()) {
+                    *t += c;
+                }
             }
-            for (t, &c) in total.iter_mut().zip(counts.iter()) {
-                *t += c;
+            if !exact && total.contains(&0) {
+                let chunk_len = input.len().div_ceil(num_workers);
+                let base_total = total;
+                let patched: Vec<Result<[u64; MAX_SYMBOLS]>> = std::thread::scope(|s| {
+                    let mut handles = Vec::with_capacity(num_workers);
+                    let mut out_res = Vec::with_capacity(num_workers);
+                    for slice in input.chunks(chunk_len) {
+                        if let Ok(h) = std::thread::Builder::new().spawn_scoped(s, move || {
+                            let mut loc = base_total;
+                            patch_unseen_counts(slice, &mut loc);
+                            loc
+                        }) {
+                            handles.push(h);
+                        } else {
+                            let mut loc = base_total;
+                            patch_unseen_counts(slice, &mut loc);
+                            out_res.push(Ok(loc));
+                        }
+                    }
+                    for h in handles {
+                        out_res.push(
+                            h.join()
+                                .map_err(|_| pivco_err!("Pivco parallel patch worker panicked")),
+                        );
+                    }
+                    out_res
+                });
+                for res in patched {
+                    let loc = res?;
+                    for (t, &c) in total.iter_mut().zip(loc.iter()) {
+                        if *t == 0 && c != 0 {
+                            *t = 1;
+                        }
+                    }
+                }
             }
-        }
-        if !exact {
-            patch_unseen_counts(input, &mut total);
+            true
+        } else {
+            false
+        };
+        #[cfg(not(feature = "std"))]
+        let did_parallel = false;
+
+        if !did_parallel {
+            for (seg_idx, seg_bytes) in input.chunks(seg_len).enumerate() {
+                let counts = &mut seg_hists_scratch[seg_idx];
+                if sampled_hists {
+                    exact &= sample_histogram_unpatched(seg_bytes, counts) == seg_bytes.len();
+                } else {
+                    counts.fill(0);
+                    accumulate_histogram(seg_bytes, counts);
+                }
+                for (t, &c) in total.iter_mut().zip(counts.iter()) {
+                    *t += c;
+                }
+            }
+            if !exact {
+                patch_unseen_counts(input, &mut total);
+            }
         }
         (true, total)
     } else {
@@ -3260,6 +3394,321 @@ pub fn compress_bytes_into(input: &[u8], opts: ByteOptions, out: &mut Vec<u8>) -
     ByteEncoder::empty().compress_into(input, opts, out)
 }
 
+/// Compresses `input` into a self-contained PIVCO-Huffman buffer across up to `threads`
+/// threads using [`std::thread::scope`].
+///
+/// Produces a byte-for-byte identical container to [`compress_bytes`] that decodes with the
+/// standard [`decompress_bytes`] / [`ByteDecoder`]. Falls back to single-threaded encoding when
+/// `threads <= 1` or `input` spans fewer than 8 blocks.
+#[cfg(feature = "std")]
+pub fn compress_bytes_parallel(input: &[u8], opts: ByteOptions, threads: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    compress_bytes_parallel_into(input, opts, threads, &mut out)?;
+    Ok(out)
+}
+
+/// Compresses `input` into a self-contained PIVCO-Huffman buffer appended to `out` across up to
+/// `threads` threads using [`std::thread::scope`].
+///
+/// Produces a byte-for-byte identical container to [`compress_bytes_into`].
+#[cfg(feature = "std")]
+pub fn compress_bytes_parallel_into(
+    input: &[u8],
+    opts: ByteOptions,
+    threads: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let block_size = opts.resolved_block_size()?;
+    let max_depth = opts.resolved_max_depth()?;
+    let len = input.len();
+    let num_blocks = len.div_ceil(block_size);
+    let num_workers = threads.min(64).min(num_blocks / 4).max(1);
+    if num_workers <= 1 {
+        return compress_bytes_into(input, opts, out);
+    }
+    let mut seg_hists = Vec::new();
+    let plan = plan_trees_parallel(input, opts, block_size, max_depth, threads, &mut seg_hists)?;
+    let num_offsets = num_blocks + 1;
+    let block_size_u16 =
+        u16::try_from(block_size).map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?;
+    let blocks_per_worker = num_blocks.div_ceil(num_workers);
+
+    let chunks_out: Vec<Result<(Vec<u32>, Vec<u8>)>> =
+        std::thread::scope(|s| {
+            enum WorkerTask<'a> {
+                Spawned(std::thread::ScopedJoinHandle<'a, Result<(Vec<u32>, Vec<u8>)>>),
+                Inline(Result<(Vec<u32>, Vec<u8>)>),
+            }
+            let mut tasks = Vec::with_capacity(num_workers.saturating_sub(1));
+            for w in 1..num_workers {
+                let b_start = w * blocks_per_worker;
+                let b_end = ((w + 1) * blocks_per_worker).min(num_blocks);
+                if b_start >= b_end {
+                    break;
+                }
+                let plan_ref = &plan;
+                match std::thread::Builder::new().spawn_scoped(s, move || {
+                    encode_block_range(input, block_size, b_start, b_end, opts.pha_enabled, |b| {
+                        (plan_ref.tree_of(b), true, plan_ref.block_force_raw(b))
+                    })
+                }) {
+                    Ok(h) => tasks.push(WorkerTask::Spawned(h)),
+                    Err(_) => tasks.push(WorkerTask::Inline(encode_block_range(
+                        input,
+                        block_size,
+                        b_start,
+                        b_end,
+                        opts.pha_enabled,
+                        |b| (plan_ref.tree_of(b), true, plan_ref.block_force_raw(b)),
+                    ))),
+                }
+            }
+            let b_end0 = blocks_per_worker.min(num_blocks);
+            let first = encode_block_range(input, block_size, 0, b_end0, opts.pha_enabled, |b| {
+                (plan.tree_of(b), true, plan.block_force_raw(b))
+            });
+            let mut results = Vec::with_capacity(tasks.len() + 1);
+            results.push(first);
+            for task in tasks {
+                match task {
+                    WorkerTask::Spawned(h) => results.push(h.join().unwrap_or_else(|_| {
+                        Err(pivco_err!("Pivco parallel encoder worker panicked"))
+                    })),
+                    WorkerTask::Inline(r) => results.push(r),
+                }
+            }
+            results
+        });
+
+    let mut total_payload = 0usize;
+    let mut parts = Vec::with_capacity(chunks_out.len());
+    for res in chunks_out {
+        let (entries, payload) = res?;
+        total_payload = total_payload
+            .checked_add(payload.len())
+            .ok_or_else(|| pivco_err!("Pivco payload size overflow"))?;
+        parts.push((entries, payload));
+    }
+    pivco_ensure!(
+        total_payload <= BLOCK_OFFSET_MASK as usize,
+        "Pivco byte payload exceeds 2 GiB offset limit"
+    );
+
+    out.reserve(
+        ContainerHeader::BYTES
+            + 512 * plan.trees.len()
+            + plan.block_trees.len()
+            + 4 * num_offsets
+            + total_payload,
+    );
+    let header_start = out.len();
+    out.resize(header_start + ContainerHeader::BYTES, 0);
+    let tree_start = out.len();
+    plan.trees[0].write_to(out);
+    let write_res: Result<()> = (|| {
+        let tree_len = u16::try_from(out.len() - tree_start)
+            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+        plan.write_section_to(out)?;
+        let header = ContainerHeader {
+            features: plan.features(),
+            block_size: block_size_u16,
+            len: len as u64,
+            tree_len,
+        };
+        out[header_start..header_start + ContainerHeader::BYTES]
+            .copy_from_slice(&header.to_bytes()?);
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        out.truncate(header_start);
+        return Err(err);
+    }
+
+    let offsets_start = out.len();
+    out.resize(offsets_start + 4 * num_offsets, 0);
+    let mut cursor = 0u32;
+    let mut block_idx = 0usize;
+    for (entries, payload) in &parts {
+        for &entry in entries {
+            let rel = entry & BLOCK_OFFSET_MASK;
+            let raw = entry & RAW_BLOCK_BIT;
+            let abs = cursor + rel;
+            let p = offsets_start + 4 * (block_idx + 1);
+            out[p..p + 4].copy_from_slice(&(abs | raw).to_le_bytes());
+            block_idx += 1;
+        }
+        cursor += payload.len() as u32;
+        out.extend_from_slice(payload);
+    }
+    Ok(())
+}
+
+/// Compresses `input` with a pre-built `tree` across up to `threads` threads using
+/// [`std::thread::scope`], appending a self-contained container to `out`.
+///
+/// Produces a byte-for-byte identical container to [`ByteEncoder::compress_with_tree_into`].
+#[cfg(feature = "std")]
+pub fn compress_bytes_with_tree_parallel_into(
+    input: &[u8],
+    tree: &PivcoTree,
+    opts: ByteOptions,
+    threads: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let block_size = opts.resolved_block_size()?;
+    let len = input.len();
+    let num_blocks = len.div_ceil(block_size);
+    if threads <= 1 || num_blocks < 2 || tree.is_identity_flat8 {
+        return ByteEncoder::empty().compress_with_tree_into(input, tree, opts, out);
+    }
+    let num_offsets = num_blocks + 1;
+    let block_size_u16 =
+        u16::try_from(block_size).map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?;
+    let trusted = tree.has_all_256;
+
+    let num_workers = threads.min(64).min(num_blocks / 4).max(1);
+    if num_workers <= 1 {
+        return ByteEncoder::empty().compress_with_tree_into(input, tree, opts, out);
+    }
+    let blocks_per_worker = num_blocks.div_ceil(num_workers);
+
+    let chunks_out: Vec<Result<(Vec<u32>, Vec<u8>)>> =
+        std::thread::scope(|s| {
+            enum WorkerTask<'a> {
+                Spawned(std::thread::ScopedJoinHandle<'a, Result<(Vec<u32>, Vec<u8>)>>),
+                Inline(Result<(Vec<u32>, Vec<u8>)>),
+            }
+            let mut tasks = Vec::with_capacity(num_workers.saturating_sub(1));
+            for w in 1..num_workers {
+                let b_start = w * blocks_per_worker;
+                let b_end = ((w + 1) * blocks_per_worker).min(num_blocks);
+                if b_start >= b_end {
+                    break;
+                }
+                match std::thread::Builder::new().spawn_scoped(s, move || {
+                    encode_block_range(input, block_size, b_start, b_end, opts.pha_enabled, |_| {
+                        (tree, trusted, false)
+                    })
+                }) {
+                    Ok(h) => tasks.push(WorkerTask::Spawned(h)),
+                    Err(_) => tasks.push(WorkerTask::Inline(encode_block_range(
+                        input,
+                        block_size,
+                        b_start,
+                        b_end,
+                        opts.pha_enabled,
+                        |_| (tree, trusted, false),
+                    ))),
+                }
+            }
+            let b_end0 = blocks_per_worker.min(num_blocks);
+            let first = encode_block_range(input, block_size, 0, b_end0, opts.pha_enabled, |_| {
+                (tree, trusted, false)
+            });
+            let mut results = Vec::with_capacity(tasks.len() + 1);
+            results.push(first);
+            for task in tasks {
+                match task {
+                    WorkerTask::Spawned(h) => results.push(h.join().unwrap_or_else(|_| {
+                        Err(pivco_err!("Pivco parallel encoder worker panicked"))
+                    })),
+                    WorkerTask::Inline(r) => results.push(r),
+                }
+            }
+            results
+        });
+
+    let mut total_payload = 0usize;
+    let mut parts = Vec::with_capacity(chunks_out.len());
+    for res in chunks_out {
+        let (entries, payload) = res?;
+        total_payload = total_payload
+            .checked_add(payload.len())
+            .ok_or_else(|| pivco_err!("Pivco payload size overflow"))?;
+        parts.push((entries, payload));
+    }
+    pivco_ensure!(
+        total_payload <= BLOCK_OFFSET_MASK as usize,
+        "Pivco byte payload exceeds 2 GiB offset limit"
+    );
+
+    out.reserve(ContainerHeader::BYTES + 512 + 4 * num_offsets + total_payload);
+    let header_start = out.len();
+    out.resize(header_start + ContainerHeader::BYTES, 0);
+    let tree_start = out.len();
+    tree.write_to(out);
+    let write_res: Result<()> = (|| {
+        let tree_len = u16::try_from(out.len() - tree_start)
+            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+        let header = ContainerHeader {
+            features: FormatFeatures::NONE,
+            block_size: block_size_u16,
+            len: len as u64,
+            tree_len,
+        };
+        out[header_start..header_start + ContainerHeader::BYTES]
+            .copy_from_slice(&header.to_bytes()?);
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        out.truncate(header_start);
+        return Err(err);
+    }
+
+    let offsets_start = out.len();
+    out.resize(offsets_start + 4 * num_offsets, 0);
+    let mut cursor = 0u32;
+    let mut block_idx = 0usize;
+    for (entries, payload) in &parts {
+        for &entry in entries {
+            let rel = entry & BLOCK_OFFSET_MASK;
+            let raw = entry & RAW_BLOCK_BIT;
+            let abs = cursor + rel;
+            let p = offsets_start + 4 * (block_idx + 1);
+            out[p..p + 4].copy_from_slice(&(abs | raw).to_le_bytes());
+            block_idx += 1;
+        }
+        cursor += payload.len() as u32;
+        out.extend_from_slice(payload);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "std")]
+fn encode_block_range<'a, F>(
+    input: &[u8],
+    block_size: usize,
+    b_start: usize,
+    b_end: usize,
+    pha_enabled: bool,
+    mut block_spec: F,
+) -> Result<(Vec<u32>, Vec<u8>)>
+where
+    F: FnMut(usize) -> (&'a PivcoTree, bool, bool),
+{
+    let byte_start = b_start * block_size;
+    let byte_end = (b_end * block_size).min(input.len());
+    let mut enc = ByteEncoder::empty();
+    let mut payload = Vec::with_capacity(payload_capacity(byte_end - byte_start, block_size));
+    let mut entries = Vec::with_capacity(b_end - b_start);
+    for b in b_start..b_end {
+        let s = b * block_size;
+        let e = (s + block_size).min(input.len());
+        let (tree, trusted, force_raw) = block_spec(b);
+        let entry = enc.encode_container_block(
+            tree,
+            &input[s..e],
+            pha_enabled,
+            trusted,
+            force_raw,
+            0,
+            &mut payload,
+        )?;
+        entries.push(entry);
+    }
+    Ok((entries, payload))
+}
+
 /// Bytes to reserve for the payload of `len` input bytes: raw bitmaps cost at most about 1.4
 /// bits per byte above the input on 11-level trees, so a little over the input covers nearly
 /// every stream without regrowing.
@@ -3281,6 +3730,176 @@ pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>> {
 /// across calls.
 pub fn decompress_bytes_into(encoded: &[u8], out: &mut [u8]) -> Result<usize> {
     ByteDecoder::new().decompress_into(encoded, out)
+}
+
+/// Decompresses a self-contained PIVCO-Huffman binary buffer across up to `threads` threads
+/// using [`std::thread::scope`].
+#[cfg(feature = "std")]
+pub fn decompress_bytes_parallel(encoded: &[u8], threads: usize) -> Result<Vec<u8>> {
+    let mut tree_spans = Vec::new();
+    let view = ContainerView::parse(encoded, Some(&mut tree_spans), &mut ())?;
+    let mut out = vec![0u8; view.len];
+    decompress_view_parallel(encoded, &view, tree_spans, threads, &mut out)?;
+    Ok(out)
+}
+
+/// Decompresses a [`compress_bytes`] buffer into `out` across up to `threads` threads using
+/// [`std::thread::scope`], returning the number of bytes written.
+///
+/// Falls back to single-threaded decoding when `threads <= 1` or the container has fewer than
+/// 8 blocks.
+#[cfg(feature = "std")]
+pub fn decompress_bytes_parallel_into(
+    encoded: &[u8],
+    threads: usize,
+    out: &mut [u8],
+) -> Result<usize> {
+    let mut tree_spans = Vec::new();
+    let view = ContainerView::parse(encoded, Some(&mut tree_spans), &mut ())?;
+    decompress_view_parallel(encoded, &view, tree_spans, threads, out)
+}
+
+#[cfg(feature = "std")]
+fn decompress_view_parallel(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    tree_spans: Vec<(usize, usize)>,
+    threads: usize,
+    out: &mut [u8],
+) -> Result<usize> {
+    pivco_ensure!(
+        out.len() >= view.len,
+        "Output buffer length {} < decompressed length {}",
+        out.len(),
+        view.len
+    );
+    let num_blocks = view.num_blocks();
+    let num_workers = threads.min(64).min(num_blocks / 4).max(1);
+    if num_workers <= 1 {
+        let mut decoder = ByteDecoder::new();
+        decoder.tree_spans = tree_spans;
+        return decoder.decompress_view(encoded, view, out);
+    }
+
+    // Bound compiled-tree memory to O(1) even for containers with up to 65,535 extra trees:
+    // keep at most 8 compiled trees in memory; otherwise validate every tree once with a single
+    // reusable `PivcoTree` and let each worker re-parse on tree switches.
+    let shared_trees: Vec<PivcoTree> = if tree_spans.len() <= 8 {
+        let mut trees = Vec::with_capacity(tree_spans.len());
+        for &(lo, hi) in &tree_spans {
+            trees.push(PivcoTree::from_bytes_bounded(
+                &encoded[lo..hi],
+                MAX_SYMBOLS,
+            )?);
+        }
+        trees
+    } else {
+        let mut validator = PivcoTree::single_symbol(0);
+        for &(lo, hi) in &tree_spans {
+            validator.parse_into(&encoded[lo..hi], MAX_SYMBOLS)?;
+        }
+        Vec::new()
+    };
+    let shared_ref = &shared_trees;
+    let spans_ref = &tree_spans;
+    let block_size = view.block_size;
+    let total_len = view.len;
+    let blocks_per_worker = num_blocks.div_ceil(num_workers);
+
+    let out_slice = &mut out[..total_len];
+    let results: Vec<Result<()>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(num_workers.saturating_sub(1));
+        let mut inline_res = Vec::new();
+        let mut rest = out_slice;
+        let mut b_start = 0usize;
+        let mut first_slice: Option<(usize, usize, &mut [u8])> = None;
+
+        for w in 0..num_workers {
+            let b_end = (b_start + blocks_per_worker).min(num_blocks);
+            if b_start >= b_end {
+                break;
+            }
+            let byte_len = ((b_end - b_start) * block_size).min(rest.len());
+            let (chunk_out, tail) = rest.split_at_mut(byte_len);
+            rest = tail;
+            if w == 0 {
+                first_slice = Some((b_start, b_end, chunk_out));
+            } else {
+                let bs = b_start;
+                let be = b_end;
+                match std::thread::Builder::new().spawn_scoped(s, move || {
+                    decode_block_range(encoded, view, shared_ref, spans_ref, bs, be, chunk_out)
+                }) {
+                    Ok(h) => handles.push(h),
+                    Err(_) => {
+                        inline_res.push(Err(pivco_err!(
+                            "Pivco parallel decoder failed to spawn worker thread"
+                        )));
+                    }
+                }
+            }
+            b_start = b_end;
+        }
+
+        let mut res = Vec::with_capacity(handles.len() + inline_res.len() + 1);
+        if let Some((bs, be, chunk_out)) = first_slice {
+            res.push(decode_block_range(
+                encoded, view, shared_ref, spans_ref, bs, be, chunk_out,
+            ));
+        }
+        res.extend(inline_res);
+        for h in handles {
+            res.push(
+                h.join()
+                    .unwrap_or_else(|_| Err(pivco_err!("Pivco parallel decoder worker panicked"))),
+            );
+        }
+        res
+    });
+
+    for r in results {
+        r?;
+    }
+    Ok(total_len)
+}
+
+#[cfg(feature = "std")]
+fn decode_block_range(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    shared_trees: &[PivcoTree],
+    tree_spans: &[(usize, usize)],
+    b_start: usize,
+    b_end: usize,
+    out: &mut [u8],
+) -> Result<()> {
+    let mut ws = DecodeWorkspace::empty();
+    let mut local_tree = PivcoTree::single_symbol(0);
+    let mut current = usize::MAX;
+    let out_len = out.len();
+    for b in b_start..b_end {
+        let rel_b = b - b_start;
+        let rel_start = rel_b * view.block_size;
+        let block_len = (out_len - rel_start).min(view.block_size);
+        let wire = view.block_wire(b);
+        if view.block_is_raw(b) {
+            out[rel_start..rel_start + block_len].copy_from_slice(&wire[..block_len]);
+        } else {
+            let t = view.block_tree(b);
+            let tree = if shared_trees.is_empty() {
+                if t != current {
+                    let (lo, hi) = tree_spans[t];
+                    local_tree.parse_into(&encoded[lo..hi], MAX_SYMBOLS)?;
+                    current = t;
+                }
+                &local_tree
+            } else {
+                &shared_trees[t]
+            };
+            decode_block_at(&mut ws, tree, rel_b, view.block_size, out_len, wire, out)?;
+        }
+    }
+    Ok(())
 }
 
 /// Estimates total compressed payload bits for `total_len` bytes with histogram `counts` under

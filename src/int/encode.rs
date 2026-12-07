@@ -19,6 +19,7 @@ use super::MIN_BLOCK_SHIFT;
 use super::PivcoBlockOffset;
 use super::PivcoOptions;
 use super::build_tree;
+use super::build_tree_with_options;
 use super::pow2_bin::MAX_SYMS;
 use super::pow2_bin::encode_pow2_bin;
 use super::pow2_bin::pow2_sym_and_ebits;
@@ -37,7 +38,7 @@ use crate::tree::PivcoTree;
 
 struct BitWriter {
     words: Vec<u64>,
-    lo: u64,
+    acc: u128,
     bits: u32,
 }
 
@@ -45,32 +46,225 @@ impl BitWriter {
     fn with_capacity(cap_words: usize) -> Self {
         Self {
             words: Vec::with_capacity(cap_words),
-            lo: 0,
+            acc: 0,
             bits: 0,
         }
     }
 
+    /// Branchlessly encodes `slice` into `ranks_out` and appends packed extra bits to `self.words`
+    /// in one pass, with a 4-wide fast path for quads where all values are `< 32` (`ebits == 0`).
+    #[inline]
+    fn write_block_all_valid_unchecked<T>(
+        &mut self,
+        slice: &[T],
+        is_signed: bool,
+        sym_to_rank: &[u8; MAX_SYMBOLS],
+        ranks_out: &mut [u8],
+    ) where
+        T: Copy + AsPrimitive<i64> + AsPrimitive<u64>,
+    {
+        debug_assert_eq!(self.bits, 0);
+        let n = slice.len();
+        self.words.reserve(n + 1);
+        let base_len = self.words.len();
+        let spare = self.words.spare_capacity_mut();
+        let mut word_idx = 0usize;
+        let mut acc = 0u128;
+        let mut bits = 0u32;
+
+        let (src_quads, src_tail) = slice.as_chunks::<4>();
+        let (dst_quads, dst_tail) = ranks_out[..n].as_chunks_mut::<4>();
+        for (dst, q) in dst_quads.iter_mut().zip(src_quads) {
+            let u0 = if is_signed {
+                AsPrimitive::<i64>::as_(q[0]) as u64
+            } else {
+                AsPrimitive::<u64>::as_(q[0])
+            };
+            let u1 = if is_signed {
+                AsPrimitive::<i64>::as_(q[1]) as u64
+            } else {
+                AsPrimitive::<u64>::as_(q[1])
+            };
+            let u2 = if is_signed {
+                AsPrimitive::<i64>::as_(q[2]) as u64
+            } else {
+                AsPrimitive::<u64>::as_(q[2])
+            };
+            let u3 = if is_signed {
+                AsPrimitive::<i64>::as_(q[3]) as u64
+            } else {
+                AsPrimitive::<u64>::as_(q[3])
+            };
+            if (u0 | u1 | u2 | u3) < 32 {
+                dst[0] = sym_to_rank[u0 as usize];
+                dst[1] = sym_to_rank[u1 as usize];
+                dst[2] = sym_to_rank[u2 as usize];
+                dst[3] = sym_to_rank[u3 as usize];
+                continue;
+            }
+            for (d, u) in dst.iter_mut().zip([u0, u1, u2, u3]) {
+                let (sym, ebits, raw) = encode_pow2_bin(u);
+                *d = sym_to_rank[usize::from(sym)];
+                acc |= u128::from(raw) << bits;
+                bits += u32::from(ebits);
+                let full = (bits >> 6) as usize;
+                spare[word_idx].write((acc as u64).to_le());
+                word_idx += full;
+                acc >>= full << 6;
+                bits &= 63;
+            }
+        }
+        for (dst, &v) in dst_tail.iter_mut().zip(src_tail) {
+            let u = if is_signed {
+                AsPrimitive::<i64>::as_(v) as u64
+            } else {
+                AsPrimitive::<u64>::as_(v)
+            };
+            let (sym, ebits, raw) = encode_pow2_bin(u);
+            *dst = sym_to_rank[usize::from(sym)];
+            acc |= u128::from(raw) << bits;
+            bits += u32::from(ebits);
+            let full = (bits >> 6) as usize;
+            spare[word_idx].write((acc as u64).to_le());
+            word_idx += full;
+            acc >>= full << 6;
+            bits &= 63;
+        }
+        if bits > 0 {
+            spare[word_idx].write((acc as u64).to_le());
+            word_idx += 1;
+        }
+        // SAFETY: Every slot in `spare[..word_idx]` was written before `word_idx` advanced past it,
+        // and `word_idx <= n < n + 1 <= spare.len()` because each element contributes at most 62 bits.
+        unsafe {
+            self.words.set_len(base_len + word_idx);
+        }
+    }
+
+    /// Branchless checked variant of `write_block_all_valid_unchecked`: accumulates negative sign
+    /// bits and `max_rank` across the block and validates once at the end.
+    #[inline]
+    fn write_block_all_valid_checked<T>(
+        &mut self,
+        slice: &[T],
+        is_signed: bool,
+        sym_to_rank: &[u8; MAX_SYMBOLS],
+        ranks_out: &mut [u8],
+    ) -> Result<bool>
+    where
+        T: Copy + AsPrimitive<i64> + AsPrimitive<u64>,
+    {
+        debug_assert_eq!(self.bits, 0);
+        let n = slice.len();
+        self.words.reserve(n + 1);
+        let base_len = self.words.len();
+        let spare = self.words.spare_capacity_mut();
+        let mut word_idx = 0usize;
+        let mut acc = 0u128;
+        let mut bits = 0u32;
+        let mut max_rank = 0u8;
+        let mut neg_or = 0i64;
+
+        let (src_quads, src_tail) = slice.as_chunks::<4>();
+        let (dst_quads, dst_tail) = ranks_out[..n].as_chunks_mut::<4>();
+        for (dst, q) in dst_quads.iter_mut().zip(src_quads) {
+            let (u0, u1, u2, u3) = if is_signed {
+                let s0: i64 = q[0].as_();
+                let s1: i64 = q[1].as_();
+                let s2: i64 = q[2].as_();
+                let s3: i64 = q[3].as_();
+                neg_or |= s0 | s1 | s2 | s3;
+                (s0 as u64, s1 as u64, s2 as u64, s3 as u64)
+            } else {
+                (q[0].as_(), q[1].as_(), q[2].as_(), q[3].as_())
+            };
+            if (u0 | u1 | u2 | u3) < 32 {
+                let r0 = sym_to_rank[u0 as usize];
+                let r1 = sym_to_rank[u1 as usize];
+                let r2 = sym_to_rank[u2 as usize];
+                let r3 = sym_to_rank[u3 as usize];
+                max_rank = max_rank.max(r0).max(r1).max(r2).max(r3);
+                dst[0] = r0;
+                dst[1] = r1;
+                dst[2] = r2;
+                dst[3] = r3;
+                continue;
+            }
+            for (d, u) in dst.iter_mut().zip([u0, u1, u2, u3]) {
+                let (sym, ebits, raw) = encode_pow2_bin(u);
+                let rank = sym_to_rank[usize::from(sym)];
+                max_rank = max_rank.max(rank);
+                *d = rank;
+                acc |= u128::from(raw) << bits;
+                bits += u32::from(ebits);
+                let full = (bits >> 6) as usize;
+                spare[word_idx].write((acc as u64).to_le());
+                word_idx += full;
+                acc >>= full << 6;
+                bits &= 63;
+            }
+        }
+        for (dst, &v) in dst_tail.iter_mut().zip(src_tail) {
+            let u = if is_signed {
+                let s: i64 = v.as_();
+                neg_or |= s;
+                s as u64
+            } else {
+                v.as_()
+            };
+            let (sym, ebits, raw) = encode_pow2_bin(u);
+            let rank = sym_to_rank[usize::from(sym)];
+            max_rank = max_rank.max(rank);
+            *dst = rank;
+            acc |= u128::from(raw) << bits;
+            bits += u32::from(ebits);
+            let full = (bits >> 6) as usize;
+            spare[word_idx].write((acc as u64).to_le());
+            word_idx += full;
+            acc >>= full << 6;
+            bits &= 63;
+        }
+        if is_signed && neg_or < 0 {
+            let bad = slice
+                .iter()
+                .map(|&v| AsPrimitive::<i64>::as_(v))
+                .find(|&s| s < 0)
+                .unwrap_or(-1);
+            return Err(pivco_err!(
+                "Pivco requires non-negative values; found {bad}"
+            ));
+        }
+        if max_rank == 0xFF {
+            return Ok(false);
+        }
+        if bits > 0 {
+            spare[word_idx].write((acc as u64).to_le());
+            word_idx += 1;
+        }
+        // SAFETY: Every slot in `spare[..word_idx]` was written before `word_idx` advanced past it,
+        // and `word_idx <= n < n + 1 <= spare.len()` because each element contributes at most 62 bits.
+        unsafe {
+            self.words.set_len(base_len + word_idx);
+        }
+        Ok(true)
+    }
+
     #[inline]
     fn write(&mut self, val: u64, nbits: u8) {
-        // Invariant: `self.bits < 64` and `nbits <= 62` (`val < (1u64 << nbits)`).
-        let b = self.bits;
-        self.lo |= val << b;
-        let new_bits = b + u32::from(nbits);
-        if new_bits >= 64 {
-            self.words.push(self.lo.to_le());
-            // `nbits <= 62` and `new_bits >= 64` imply `2 <= b <= 63`, so `1 <= 64 - b <= 62`.
-            self.lo = val >> (64 - b);
-            self.bits = new_bits - 64;
-        } else {
-            self.bits = new_bits;
+        self.acc |= u128::from(val) << self.bits;
+        self.bits += u32::from(nbits);
+        if self.bits >= 64 {
+            self.words.push((self.acc as u64).to_le());
+            self.acc >>= 64;
+            self.bits -= 64;
         }
     }
 
     #[inline]
     fn finish_word_aligned(&mut self) {
         if self.bits > 0 {
-            self.words.push(self.lo.to_le());
-            self.lo = 0;
+            self.words.push((self.acc as u64).to_le());
+            self.acc = 0;
             self.bits = 0;
         }
     }
@@ -205,7 +399,7 @@ where
     }
 
     let (counts, fill_sym) = count_chunk_symbols(values, is_signed, validity)?;
-    let tree = IntTree::new(build_tree(&counts, opts.tree_mode, opts.allow_flat));
+    let tree = IntTree::new(build_tree_with_options(&counts, opts));
     let has_extra_bits = tree.has_extra_bits();
 
     let num_blocks = len.div_ceil(block_values);
@@ -287,6 +481,406 @@ where
     })
 }
 
+/// Encodes non-negative `values` using a cached `&mut Option<IntTree>`, skipping the full-chunk
+/// symbol histogram and tree build on steady-state chunks. If any value maps to a `Pow2-Bin`
+/// symbol absent from the cached tree (or requires extra bits when the cached tree has none),
+/// expands the cached tree in place and re-encodes.
+///
+/// Returns `(buffers, reused)` where `reused == true` iff the existing cached tree was used.
+pub fn encode_primitive_slice_with_cached_tree<T>(
+    values: &[T],
+    is_signed: bool,
+    validity: Validity<'_>,
+    cached: &mut Option<IntTree>,
+    opts: PivcoOptions,
+) -> Result<(EncodedPivcoBuffers, bool)>
+where
+    T: Copy + AsPrimitive<i64> + AsPrimitive<u64>,
+{
+    let block_shift = if opts.block_shift == 0 {
+        DEFAULT_BLOCK_SHIFT
+    } else {
+        opts.block_shift
+    };
+    pivco_ensure!(
+        (MIN_BLOCK_SHIFT..=MAX_BLOCK_SHIFT).contains(&block_shift),
+        "Pivco block_shift {block_shift} must be in {MIN_BLOCK_SHIFT}..={MAX_BLOCK_SHIFT}"
+    );
+    let len = values.len();
+    if len == 0 {
+        let bufs = encode_primitive_slice(values, is_signed, validity, opts)?;
+        return Ok((bufs, false));
+    }
+
+    if let Some(tree) = cached.as_ref()
+        && let Some(bufs) =
+            try_encode_primitive_with_tree(values, is_signed, validity, tree, opts, block_shift)?
+    {
+        return Ok((bufs, true));
+    }
+
+    let (mut counts, fill_sym) = count_chunk_symbols(values, is_signed, validity)?;
+    if let Some(prev) = cached.as_ref() {
+        let prev_lens = prev.tree().code_lens();
+        for (sym, &l) in prev_lens[..MAX_SYMS].iter().enumerate() {
+            if l != 0 && counts[sym] == 0 {
+                counts[sym] = 1;
+            }
+        }
+    }
+    let new_tree = IntTree::new(build_tree_with_options(&counts, opts));
+    let bufs = encode_with_known_tree(
+        values,
+        is_signed,
+        validity,
+        &new_tree,
+        fill_sym,
+        opts,
+        block_shift,
+    )?;
+    *cached = Some(new_tree);
+    Ok((bufs, false))
+}
+
+fn try_encode_primitive_with_tree<T>(
+    values: &[T],
+    is_signed: bool,
+    validity: Validity<'_>,
+    tree: &IntTree,
+    opts: PivcoOptions,
+    block_shift: u8,
+) -> Result<Option<EncodedPivcoBuffers>>
+where
+    T: Copy + AsPrimitive<i64> + AsPrimitive<u64>,
+{
+    let block_values = 1usize << block_shift;
+    let len = values.len();
+    // Reject cached trees that contain symbols outside `0..MAX_SYMS` (which cannot roundtrip
+    // through `IntTree::from_bytes`) or that do not satisfy requested `OrderPreserving` mode.
+    if tree
+        .tree()
+        .rank_to_sym()
+        .iter()
+        .any(|&s| usize::from(s) >= MAX_SYMS)
+    {
+        return Ok(None);
+    }
+    if opts.tree_mode == crate::tree::PivcoTreeMode::OrderPreserving
+        && !tree.tree().is_order_preserving()
+    {
+        return Ok(None);
+    }
+    if !opts.allow_flat
+        && tree
+            .tree()
+            .nodes
+            .iter()
+            .any(|n| matches!(n, crate::tree::PivcoNode::Flat { .. }))
+    {
+        return Ok(None);
+    }
+    let has_extra_bits = tree.has_extra_bits();
+    let fill_sym = (0..32usize)
+        .find(|&s| tree.sym_to_rank[s] != 0xFF)
+        .unwrap_or(0);
+    let fill_rank = if tree.sym_to_rank[fill_sym] == 0xFF {
+        // Only check whether any nulls exist when the cached tree lacks an exact `< 32` symbol.
+        let has_nulls = match validity {
+            Validity::AllValid => false,
+            Validity::AllInvalid => len > 0,
+            Validity::Bitmask { bytes, bit_offset } => {
+                let mut valid = 0usize;
+                let _ = for_each_set_run::<_, core::convert::Infallible>(
+                    bytes,
+                    bit_offset,
+                    len,
+                    |rs, re| {
+                        valid += re - rs;
+                        Ok(())
+                    },
+                );
+                valid < len
+            }
+        };
+        if has_nulls {
+            return Ok(None);
+        }
+        0
+    } else {
+        tree.sym_to_rank[fill_sym]
+    };
+
+    let num_blocks = len.div_ceil(block_values);
+    let rem = len & (block_values - 1);
+    let last_block_len = if rem == 0 {
+        block_values as u16
+    } else {
+        rem as u16
+    };
+    let words_per_header = if has_extra_bits { 2 } else { 1 };
+    let mut headers_buf = Vec::with_capacity((num_blocks + 1) * words_per_header);
+    let mut tree_payload_buf = Vec::with_capacity(len);
+    let mut bit_writer = if has_extra_bits {
+        BitWriter::with_capacity(len / 2 + num_blocks)
+    } else {
+        BitWriter::with_capacity(0)
+    };
+    let mut scratch = EncodeScratch::new(block_values);
+
+    for block_idx in 0..num_blocks {
+        let block_start = block_idx * block_values;
+        let block_end = (block_start + block_values).min(len);
+        let slice = &values[block_start..block_end];
+        let block_len = slice.len();
+        let tree_byte_offset = u32::try_from(tree_payload_buf.len())
+            .map_err(|_| pivco_err!("Pivco tree_payload exceeds 4 GiB u32 offset limit"))?;
+        let raw_word_offset = if has_extra_bits {
+            u32::try_from(bit_writer.words.len())
+                .map_err(|_| pivco_err!("Pivco raw_bits exceeds 32 GiB u32 word-offset limit"))?
+        } else {
+            0u32
+        };
+        PivcoBlockOffset {
+            tree_byte_offset,
+            raw_word_offset,
+        }
+        .write_into(has_extra_bits, &mut headers_buf);
+
+        let ok = populate_block_ranks_checked(
+            slice,
+            block_start,
+            is_signed,
+            has_extra_bits,
+            fill_rank,
+            validity,
+            &tree.sym_to_rank,
+            &mut scratch.ranks_root[..block_len],
+            &mut bit_writer,
+        )?;
+        if !ok {
+            return Ok(None);
+        }
+        if has_extra_bits {
+            bit_writer.finish_word_aligned();
+        }
+        encode_block_ranks(
+            tree.tree(),
+            &scratch.ranks_root[..block_len],
+            opts.pha_enabled,
+            &mut scratch.bm_scratch,
+            &mut scratch.part_arena,
+            &mut scratch.rans_words,
+            &mut scratch.hdr_buf,
+            &mut scratch.body_buf,
+            &mut tree_payload_buf,
+        )?;
+    }
+
+    let end_tree_offset = u32::try_from(tree_payload_buf.len())
+        .map_err(|_| pivco_err!("Pivco tree_payload exceeds 4 GiB u32 offset limit"))?;
+    let end_raw_word_offset = if has_extra_bits {
+        u32::try_from(bit_writer.words.len())
+            .map_err(|_| pivco_err!("Pivco raw_bits exceeds 32 GiB u32 word-offset limit"))?
+    } else {
+        0u32
+    };
+    PivcoBlockOffset {
+        tree_byte_offset: end_tree_offset,
+        raw_word_offset: end_raw_word_offset,
+    }
+    .write_into(has_extra_bits, &mut headers_buf);
+
+    Ok(Some(EncodedPivcoBuffers {
+        block_shift,
+        last_block_len,
+        tree: tree.clone(),
+        features: FormatFeatures::NONE,
+        block_headers: headers_buf,
+        tree_payload: tree_payload_buf,
+        raw_bits: bit_writer.words,
+    }))
+}
+
+fn encode_with_known_tree<T>(
+    values: &[T],
+    is_signed: bool,
+    validity: Validity<'_>,
+    tree: &IntTree,
+    fill_sym: u8,
+    opts: PivcoOptions,
+    block_shift: u8,
+) -> Result<EncodedPivcoBuffers>
+where
+    T: Copy + AsPrimitive<i64> + AsPrimitive<u64>,
+{
+    let block_values = 1usize << block_shift;
+    let len = values.len();
+    let has_extra_bits = tree.has_extra_bits();
+    let num_blocks = len.div_ceil(block_values);
+    let rem = len & (block_values - 1);
+    let last_block_len = if rem == 0 {
+        block_values as u16
+    } else {
+        rem as u16
+    };
+    let words_per_header = if has_extra_bits { 2 } else { 1 };
+    let mut headers_buf = Vec::with_capacity((num_blocks + 1) * words_per_header);
+    let mut tree_payload_buf = Vec::with_capacity(len);
+    let mut raw_bits_words = if has_extra_bits {
+        Vec::with_capacity(len / 2 + num_blocks)
+    } else {
+        Vec::new()
+    };
+    let mut scratch = EncodeScratch::new(block_values);
+    let fill_rank = tree.sym_to_rank[usize::from(fill_sym)];
+    let mut raw_word_cursor = 0usize;
+    for block_idx in 0..num_blocks {
+        let block_start = block_idx * block_values;
+        let block_end = (block_start + block_values).min(len);
+        scratch.encode_one_block(
+            values,
+            block_start,
+            block_end,
+            is_signed,
+            has_extra_bits,
+            fill_rank,
+            validity,
+            tree,
+            opts.pha_enabled,
+            &mut raw_word_cursor,
+            &mut headers_buf,
+            &mut tree_payload_buf,
+            &mut raw_bits_words,
+        )?;
+    }
+    let end_tree_offset = u32::try_from(tree_payload_buf.len())
+        .map_err(|_| pivco_err!("Pivco tree_payload exceeds 4 GiB u32 offset limit"))?;
+    let end_raw_word_offset = if has_extra_bits {
+        u32::try_from(raw_word_cursor)
+            .map_err(|_| pivco_err!("Pivco raw_bits exceeds 32 GiB u32 word-offset limit"))?
+    } else {
+        0u32
+    };
+    PivcoBlockOffset {
+        tree_byte_offset: end_tree_offset,
+        raw_word_offset: end_raw_word_offset,
+    }
+    .write_into(has_extra_bits, &mut headers_buf);
+
+    Ok(EncodedPivcoBuffers {
+        block_shift,
+        last_block_len,
+        tree: tree.clone(),
+        features: FormatFeatures::NONE,
+        block_headers: headers_buf,
+        tree_payload: tree_payload_buf,
+        raw_bits: raw_bits_words,
+    })
+}
+
+/// Checked variant of [`populate_block_ranks`] that rejects negative signed values (via `Err`)
+/// and returns `Ok(false)` if any valid value maps to a symbol absent from `sym_to_rank`.
+#[expect(clippy::too_many_arguments)]
+fn populate_block_ranks_checked<T>(
+    slice: &[T],
+    block_start: usize,
+    is_signed: bool,
+    has_extra_bits: bool,
+    fill_rank: u8,
+    validity: Validity<'_>,
+    sym_to_rank: &[u8; MAX_SYMBOLS],
+    ranks_out: &mut [u8],
+    bit_writer: &mut BitWriter,
+) -> Result<bool>
+where
+    T: Copy + AsPrimitive<i64> + AsPrimitive<u64>,
+{
+    match validity {
+        Validity::AllValid => {
+            if has_extra_bits {
+                return bit_writer.write_block_all_valid_checked(
+                    slice,
+                    is_signed,
+                    sym_to_rank,
+                    ranks_out,
+                );
+            }
+            let mut max_rank = 0u8;
+            let mut overflow_or = 0u64;
+            let mut neg_or = 0i64;
+            for (dst, &v) in ranks_out.iter_mut().zip(slice) {
+                let u = if is_signed {
+                    let s: i64 = v.as_();
+                    neg_or |= s;
+                    s as u64
+                } else {
+                    v.as_()
+                };
+                overflow_or |= u;
+                let rank = sym_to_rank[(u as usize) & 31];
+                max_rank = max_rank.max(rank);
+                *dst = rank;
+            }
+            if is_signed && neg_or < 0 {
+                let bad = slice
+                    .iter()
+                    .map(|&v| AsPrimitive::<i64>::as_(v))
+                    .find(|&s| s < 0)
+                    .unwrap_or(-1);
+                return Err(pivco_err!(
+                    "Pivco requires non-negative values; found {bad}"
+                ));
+            }
+            if overflow_or >= 32 || max_rank == 0xFF {
+                return Ok(false);
+            }
+        }
+        Validity::Bitmask { bytes, bit_offset } => {
+            ranks_out.fill(fill_rank);
+            let mut missing = false;
+            for_each_set_run(bytes, bit_offset + block_start, slice.len(), |rs, re| {
+                for (dst, &v) in ranks_out[rs..re].iter_mut().zip(&slice[rs..re]) {
+                    let u = if is_signed {
+                        let s: i64 = v.as_();
+                        pivco_ensure!(s >= 0, "Pivco requires non-negative values; found {s}");
+                        s as u64
+                    } else {
+                        v.as_()
+                    };
+                    if !has_extra_bits && u >= 32 {
+                        missing = true;
+                        return Ok(());
+                    }
+                    let (sym, ebits, raw) = encode_pow2_bin(u);
+                    let rank = sym_to_rank[usize::from(sym)];
+                    if rank == 0xFF {
+                        missing = true;
+                        return Ok(());
+                    }
+                    *dst = rank;
+                    if has_extra_bits && ebits > 0 {
+                        bit_writer.write(raw, ebits);
+                    }
+                }
+                Ok(())
+            })?;
+            if missing {
+                return Ok(false);
+            }
+            if has_extra_bits {
+                bit_writer.finish_word_aligned();
+            }
+        }
+        Validity::AllInvalid => {
+            ranks_out.fill(fill_rank);
+            if has_extra_bits {
+                bit_writer.finish_word_aligned();
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn count_chunk_symbols<T>(
     values: &[T],
     is_signed: bool,
@@ -345,10 +939,21 @@ where
                     let mut s3 = [0u32; MAX_SYMS];
                     let (quads, tail) = seg.as_chunks::<4>();
                     for q in quads {
-                        s0[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[0])).0] += 1;
-                        s1[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[1])).0] += 1;
-                        s2[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[2])).0] += 1;
-                        s3[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[3])).0] += 1;
+                        let u0 = AsPrimitive::<u64>::as_(q[0]);
+                        let u1 = AsPrimitive::<u64>::as_(q[1]);
+                        let u2 = AsPrimitive::<u64>::as_(q[2]);
+                        let u3 = AsPrimitive::<u64>::as_(q[3]);
+                        if (u0 | u1 | u2 | u3) < 32 {
+                            s0[u0 as usize] += 1;
+                            s1[u1 as usize] += 1;
+                            s2[u2 as usize] += 1;
+                            s3[u3 as usize] += 1;
+                        } else {
+                            s0[pow2_sym_and_ebits(u0).0] += 1;
+                            s1[pow2_sym_and_ebits(u1).0] += 1;
+                            s2[pow2_sym_and_ebits(u2).0] += 1;
+                            s3[pow2_sym_and_ebits(u3).0] += 1;
+                        }
                     }
                     for &v in tail {
                         s0[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(v)).0] += 1;
@@ -457,7 +1062,7 @@ impl EncodeScratch {
 
         // Raw bits go straight into `raw_bits_words`: lend it to the writer for this block.
         core::mem::swap(&mut self.bit_writer.words, raw_bits_words);
-        self.bit_writer.lo = 0;
+        self.bit_writer.acc = 0;
         self.bit_writer.bits = 0;
         let raw_start = self.bit_writer.words.len();
         populate_block_ranks(
@@ -520,19 +1125,12 @@ fn populate_block_ranks<T>(
     match validity {
         Validity::AllValid => {
             if has_extra_bits {
-                for (dst, &v) in ranks_out.iter_mut().zip(slice) {
-                    let u = if is_signed {
-                        AsPrimitive::<i64>::as_(v) as u64
-                    } else {
-                        AsPrimitive::<u64>::as_(v)
-                    };
-                    let (sym, ebits, raw) = encode_pow2_bin(u);
-                    *dst = sym_to_rank[usize::from(sym)];
-                    if ebits > 0 {
-                        bit_writer.write(raw, ebits);
-                    }
-                }
-                bit_writer.finish_word_aligned();
+                bit_writer.write_block_all_valid_unchecked(
+                    slice,
+                    is_signed,
+                    sym_to_rank,
+                    ranks_out,
+                );
             } else {
                 for (dst, &v) in ranks_out.iter_mut().zip(slice) {
                     let u = if is_signed {

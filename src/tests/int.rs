@@ -1141,5 +1141,204 @@ fn test_root_only_int_spine_predicate_unaligned_slices_and_inverted_tails() -> R
             }
         }
     }
+fn test_int_shallow_fast_modes_and_cached_tree() -> Result<()> {
+    let chunk1: Vec<u64> = (0..3000)
+        .map(|i| match i % 11 {
+            0 => 0,
+            1..=4 => (i % 7) as u64,
+            5..=8 => 100 + (i * 13 % 500) as u64,
+            _ => 50_000 + (i * 37 % 10_000) as u64,
+        })
+        .collect();
+    let chunk2: Vec<u64> = (0..2500)
+        .map(|i| match i % 9 {
+            0 => 1,
+            1..=4 => (i % 5) as u64,
+            _ => 120 + (i * 7 % 400) as u64,
+        })
+        .collect();
+    // Chunk3 introduces a huge value whose Pow2-Bin symbol is absent from chunk1's tree.
+    let mut chunk3 = chunk2.clone();
+    chunk3[1234] = 1u64 << 45;
+
+    for effort in [
+        crate::JointEffort::default(),
+        crate::JointEffort::Swift,
+        crate::JointEffort::Turbo,
+        crate::JointEffort::Hyper,
+        crate::JointEffort::Flat,
+    ] {
+        let opts = PivcoOptions::ph().with_joint_effort(effort);
+        let mut cached: Option<IntTree> = None;
+
+        // First chunk: cache miss -> fits tree and populates `cached`.
+        let (enc1, hit1) = crate::encode_primitive_slice_with_cached_tree(
+            &chunk1,
+            false,
+            Validity::AllValid,
+            &mut cached,
+            opts,
+        )?;
+        assert!(!hit1, "effort={effort:?} first call must miss");
+        assert!(cached.is_some());
+        let tree1_bytes = cached.as_ref().unwrap().tree().to_bytes();
+
+        // Decode & verify chunk1.
+        let headers1 = headers_to_le_bytes(&enc1.block_headers);
+        let raw1 = raw_words_to_le_bytes(&enc1.raw_bits);
+        let r1 = BlockReader::try_new(
+            &enc1.tree,
+            enc1.features.bits(),
+            &headers1,
+            &enc1.tree_payload,
+            &raw1,
+            0,
+            0,
+            enc1.block_shift,
+            0,
+            chunk1.len(),
+            enc1.last_block_len,
+        )?;
+        assert_eq!(decode_all_u64(&r1)?, chunk1, "effort={effort:?} chunk1");
+
+        // Second chunk: all symbols present -> cache HIT (tree bytes unchanged).
+        let (enc2, hit2) = crate::encode_primitive_slice_with_cached_tree(
+            &chunk2,
+            false,
+            Validity::AllValid,
+            &mut cached,
+            opts,
+        )?;
+        assert!(hit2, "effort={effort:?} should hit cached tree on chunk2");
+        assert_eq!(
+            enc2.tree.tree().to_bytes(),
+            tree1_bytes,
+            "effort={effort:?} should keep cached tree bytes on chunk2"
+        );
+        let headers2 = headers_to_le_bytes(&enc2.block_headers);
+        let raw2 = raw_words_to_le_bytes(&enc2.raw_bits);
+        let r2 = BlockReader::try_new(
+            &enc2.tree,
+            enc2.features.bits(),
+            &headers2,
+            &enc2.tree_payload,
+            &raw2,
+            0,
+            0,
+            enc2.block_shift,
+            0,
+            chunk2.len(),
+            enc2.last_block_len,
+        )?;
+        assert_eq!(decode_all_u64(&r2)?, chunk2, "effort={effort:?} chunk2");
+
+        // Third chunk: unseen symbol -> refits and updates `cached`.
+        let (enc3, hit3) = crate::encode_primitive_slice_with_cached_tree(
+            &chunk3,
+            false,
+            Validity::AllValid,
+            &mut cached,
+            opts,
+        )?;
+        assert!(!hit3, "effort={effort:?} should miss on unseen symbol");
+        assert_ne!(
+            enc3.tree.tree().to_bytes(),
+            tree1_bytes,
+            "effort={effort:?} should refit tree on unseen symbol in chunk3"
+        );
+        assert_eq!(
+            cached.as_ref().unwrap().tree().to_bytes(),
+            enc3.tree.tree().to_bytes()
+        );
+        let headers3 = headers_to_le_bytes(&enc3.block_headers);
+        let raw3 = raw_words_to_le_bytes(&enc3.raw_bits);
+        let r3 = BlockReader::try_new(
+            &enc3.tree,
+            enc3.features.bits(),
+            &headers3,
+            &enc3.tree_payload,
+            &raw3,
+            0,
+            0,
+            enc3.block_shift,
+            0,
+            chunk3.len(),
+            enc3.last_block_len,
+        )?;
+        assert_eq!(decode_all_u64(&r3)?, chunk3, "effort={effort:?} chunk3");
+    }
+
+    // Signed negative rejection on cached-tree path.
+    let pos: Vec<i64> = (0..1200).map(|i| (i % 64) as i64).collect();
+    let mut neg = pos.clone();
+    neg[777] = -5;
+    let mut cached: Option<IntTree> = None;
+    let _ = crate::encode_primitive_slice_with_cached_tree(
+        &pos,
+        true,
+        Validity::AllValid,
+        &mut cached,
+        PivcoOptions::ph().with_joint_effort(crate::JointEffort::Swift),
+    )?;
+    assert!(
+        crate::encode_primitive_slice_with_cached_tree(
+            &neg,
+            true,
+            Validity::AllValid,
+            &mut cached,
+            PivcoOptions::ph().with_joint_effort(crate::JointEffort::Swift),
+        )
+        .is_err()
+    );
+
+    // OrderPreserving option must not reuse a non-ordered cached Huffman tree.
+    let (enc_op, hit_op) = crate::encode_primitive_slice_with_cached_tree(
+        &pos,
+        true,
+        Validity::AllValid,
+        &mut cached,
+        PivcoOptions::op_pha(),
+    )?;
+    assert!(!hit_op);
+    assert!(enc_op.tree.tree().is_order_preserving());
+
+    // All-set Validity::Bitmask on values >= 32 should still hit the cached tree.
+    let big_vals: Vec<u64> = (0..1200).map(|i| 1000 + (i as u64)).collect();
+    let all_ones = vec![0xFFu8; big_vals.len().div_ceil(8)];
+    let bm = Validity::Bitmask {
+        bytes: &all_ones,
+        bit_offset: 0,
+    };
+    let mut big_cache: Option<IntTree> = None;
+    let (_, h1) = crate::encode_primitive_slice_with_cached_tree(
+        &big_vals,
+        false,
+        bm,
+        &mut big_cache,
+        PivcoOptions::ph(),
+    )?;
+    let (_, h2) = crate::encode_primitive_slice_with_cached_tree(
+        &big_vals,
+        false,
+        bm,
+        &mut big_cache,
+        PivcoOptions::ph(),
+    )?;
+    assert!(!h1);
+    assert!(
+        h2,
+        "all-set bitmask should hit cached tree without < 32 fill symbol"
+    );
+
+    // Empty slice reports `reused = false`.
+    let mut empty_cache: Option<IntTree> = None;
+    let (_, hit_empty) = crate::encode_primitive_slice_with_cached_tree::<u64>(
+        &[],
+        false,
+        Validity::AllValid,
+        &mut empty_cache,
+        PivcoOptions::ph(),
+    )?;
+    assert!(!hit_empty);
     Ok(())
 }

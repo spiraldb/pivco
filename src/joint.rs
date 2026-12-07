@@ -762,18 +762,22 @@ fn build_depth3_flat_lens(
         u32::MAX
     };
 
-    // `dp[s][k]` = min Lagrangian cost to cover `k` most-frequent symbols (plus ghost padding)
-    // using `s` depth-3 slots.
-    let k_limit = (sigma + 128).min(sym_bound);
-    let mut dp = [[u32::MAX; MAX_SYMBOLS + 1]; SLOTS + 1];
-    let mut choice = [[0u32; MAX_SYMBOLS + 1]; SLOTS + 1];
+    // `dp[s][k]` = min Lagrangian cost to cover `k < sigma` most-frequent symbols using `s`
+    // depth-3 slots. Any transition reaching `nk >= sigma` covers all active symbols and directly
+    // updates `best_*` (padding the remaining `SLOTS - ns` slots with `rem_slots.count_ones()`
+    // zero-weight ghost leaves).
+    let mut dp = [[u32::MAX; MAX_SYMBOLS]; SLOTS];
+    let mut choice = [[0u32; MAX_SYMBOLS]; SLOTS];
     dp[0][0] = 0;
+
+    let mut best_bits = flat0_cost;
+    let mut best_end: Option<(usize, usize, u32)> = None; // (ns, nk, packed_choice)
 
     // Try internal depths d = 1 (4 slots), d = 2 (2 slots), d = 3 (1 slot).
     for s in 0..SLOTS {
-        let mut reachable = [0u16; MAX_SYMBOLS + 1];
+        let mut reachable = [0u16; MAX_SYMBOLS];
         let mut n_reach = 0usize;
-        for (k, &v) in dp[s][..=k_limit].iter().enumerate() {
+        for (k, &v) in dp[s][..sigma].iter().enumerate() {
             if v != u32::MAX {
                 reachable[n_reach] = k as u16;
                 n_reach += 1;
@@ -787,6 +791,7 @@ fn build_depth3_flat_lens(
             if ns > SLOTS {
                 continue;
             }
+            let rem_ghosts = (SLOTS - ns).count_ones() as usize;
             let split_pen = LAMBDA_X16 * u32::from(int_d);
             for &a in &FLAT_POWS {
                 let code_len = int_d + a;
@@ -794,45 +799,45 @@ fn build_depth3_flat_lens(
                     continue;
                 }
                 let cnt = 1usize << a;
-                let max_k = k_limit.saturating_sub(cnt);
+                let Some(max_k_total) = sym_bound.checked_sub(cnt + rem_ghosts) else {
+                    continue;
+                };
                 let unit_cost = 16 * u32::from(code_len) + split_pen;
+                let packed_meta = ((s as u32) << 23) | ((u32::from(code_len)) << 9) | (cnt as u32);
                 for &k_u16 in &reachable[..n_reach] {
                     let k = usize::from(k_u16);
-                    if k > max_k || (k >= sigma && a > 0) {
-                        continue;
+                    if k > max_k_total {
+                        break;
                     }
                     let base = dp[s][k];
                     let nk = k + cnt;
-                    let w_lo = pf[k.min(sigma)];
+                    let w_lo = pf[k];
                     let w_hi = pf[nk.min(sigma)];
                     let cost = base.saturating_add((w_hi - w_lo).saturating_mul(unit_cost));
-                    if cost < dp[ns][nk] {
+                    if nk >= sigma {
+                        if cost < best_bits {
+                            best_bits = cost;
+                            best_end = Some((ns, nk, packed_meta | ((k as u32) << 14)));
+                        }
+                    } else if ns < SLOTS && cost < dp[ns][nk] {
                         dp[ns][nk] = cost;
                         // Pack `(s: 4b, k: 9b, code_len: 5b, cnt: 9b)` into u32.
-                        choice[ns][nk] = ((s as u32) << 23)
-                            | ((k as u32) << 14)
-                            | ((u32::from(code_len)) << 9)
-                            | (cnt as u32);
+                        choice[ns][nk] = packed_meta | ((k as u32) << 14);
                     }
                 }
             }
         }
     }
 
-    let mut best_k = 0usize;
-    let mut best_bits = flat0_cost;
-    for k in sigma..=k_limit {
-        if dp[SLOTS][k] < best_bits {
-            best_bits = dp[SLOTS][k];
-            best_k = k;
-        }
-    }
     if best_bits == u32::MAX {
         return false;
     }
 
     // Collect symbol order: active symbols by descending frequency, then unused ghost symbols.
-    let total_leaves = if best_k == 0 { n0 } else { best_k };
+    let total_leaves = match best_end {
+        None => n0,
+        Some((ns, nk, _)) => nk + (SLOTS - ns).count_ones() as usize,
+    };
     let mut syms = [0u8; MAX_SYMBOLS];
     for i in 0..sigma {
         syms[i] = (keys[i] & 0xFF) as u8;
@@ -852,26 +857,39 @@ fn build_depth3_flat_lens(
     }
 
     code_lens.fill(0);
-    if best_k == 0 {
+    let Some((end_slots, end_leaves, end_ch)) = best_end else {
         for &s in &syms[..n0] {
             code_lens[usize::from(s)] = d0;
         }
         return true;
+    };
+
+    // Fill any remaining slots (`SLOTS - end_slots`) with binary-decomposed zero-weight ghost leaves
+    // (4 slots -> depth 1, 2 slots -> depth 2, 1 slot -> depth 3).
+    let rem_slots = SLOTS - end_slots;
+    let mut g_pos = end_leaves;
+    for &(bit, depth) in &[(4usize, 1u8), (2usize, 2u8), (1usize, 3u8)] {
+        if (rem_slots & bit) != 0 {
+            code_lens[usize::from(syms[g_pos])] = depth;
+            g_pos += 1;
+        }
     }
 
-    // Backtrack `choice[SLOTS][best_k]`.
-    let mut s = SLOTS;
-    let mut k = best_k;
-    while s > 0 {
-        let packed = choice[s][k];
+    // Backtrack `choice` from `(end_slots, end_leaves)`.
+    let mut packed = end_ch;
+    let mut k = end_leaves;
+    loop {
         let prev_s = (packed >> 23) as usize;
         let prev_k = ((packed >> 14) & 0x1FF) as usize;
         let cl = ((packed >> 9) & 0x1F) as u8;
         for &sym in &syms[prev_k..k] {
             code_lens[usize::from(sym)] = cl;
         }
-        s = prev_s;
+        if prev_s == 0 {
+            break;
+        }
         k = prev_k;
+        packed = choice[prev_s][prev_k];
     }
     true
 }
