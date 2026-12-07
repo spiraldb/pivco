@@ -4686,13 +4686,14 @@ pub(super) unsafe fn patch_unseen_counts_neon(
                                 if (unseen_bm[usize::from(b) >> 3] >> (b & 7)) & 1 != 0 {
                                     counts[usize::from(b)] += 1;
                                     unseen_hits += 1;
+                                    // Preserve the scalar prefix exactly, including cap=0.
+                                    if unseen_hits > max_unseen {
+                                        return unseen_hits;
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                if unseen_hits > max_unseen {
-                    return unseen_hits;
                 }
                 sub += 64;
             }
