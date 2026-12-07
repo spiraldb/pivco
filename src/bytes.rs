@@ -1880,7 +1880,7 @@ fn plan_trees(
     }
 
     let num_segs = input.len().div_ceil(seg_len);
-    let (use_seg_hists, all_exact, total) = if seg_len >= MIN_SEGMENT_LEN_FOR_ONE_PASS {
+    let (use_seg_hists, total) = if seg_len >= MIN_SEGMENT_LEN_FOR_ONE_PASS {
         if seg_hists_scratch.len() < num_segs {
             seg_hists_scratch.resize(num_segs, [0u64; MAX_SYMBOLS]);
         }
@@ -1901,16 +1901,15 @@ fn plan_trees(
         if !exact {
             patch_unseen_counts(input, &mut total);
         }
-        (true, exact, total)
+        (true, total)
     } else {
         let mut total = [0u64; MAX_SYMBOLS];
         if opts.sampled_histograms {
             sample_histogram_stratified(input, &mut total);
-            (false, false, total)
         } else {
             accumulate_histogram(input, &mut total);
-            (false, true, total)
         }
+        (false, total)
     };
     let total_sum: u64 = total.iter().sum();
     let effective_effort = if opts.allow_flat && opts.tree_mode == PivcoTreeMode::Huffman {
@@ -1976,6 +1975,7 @@ fn plan_trees(
             }
             &scratch_counts
         };
+        let seg_exact = !opts.sampled_histograms || seg_bytes.len() <= 8_192;
         // Stay with the tree in force, a recent tree, or the first one, whichever is cheaper.
         // Raw block bypass caps any covering tree's cost at 8 bits/byte.
         let seg_sum = counts.iter().sum::<u64>();
@@ -1983,20 +1983,18 @@ fn plan_trees(
         let first_bits = coded_bits(counts, &lens[0]).min(raw_bits);
         let mut best = 0usize;
         let mut best_bits = first_bits;
-        // Pick the cheapest candidate among `current` and the 4 most recent trees first (cheap
-        // 256-entry dot product), then verify coverage on the winning non-zero tree at most once.
-        let mut best_cand = 0usize;
-        let mut best_cand_bits = first_bits;
+        // Gather up to 5 candidates (`current` + 4 most recent trees) cheaper than (or tied with,
+        // for `current`) the global tree, then check coverage in cost order.
+        let mut cands = [(0usize, u64::MAX); 5];
+        let mut n_cands = 0usize;
         let recent_start = trees.len().saturating_sub(4).max(1);
         for cand in recent_start..trees.len() {
             let cand_bits = coded_bits(counts, &lens[cand]);
             if cand_bits != u64::MAX {
                 let cand_capped = cand_bits.min(raw_bits);
-                if cand_capped < best_cand_bits
-                    || (cand == current && cand_capped == best_cand_bits)
-                {
-                    best_cand = cand;
-                    best_cand_bits = cand_capped;
+                if cand_capped < first_bits || (cand == current && cand_capped == first_bits) {
+                    cands[n_cands] = (cand, cand_capped);
+                    n_cands += 1;
                 }
             }
         }
@@ -2004,19 +2002,19 @@ fn plan_trees(
             let cur_bits = coded_bits(counts, &lens[current]);
             if cur_bits != u64::MAX {
                 let cur_capped = cur_bits.min(raw_bits);
-                if cur_capped <= best_cand_bits {
-                    best_cand = current;
-                    best_cand_bits = cur_capped;
+                if cur_capped <= first_bits {
+                    cands[n_cands] = (current, cur_capped);
+                    n_cands += 1;
                 }
             }
         }
-        if best_cand != 0
-            && (all_exact
-                || trees[best_cand].has_all_256
-                || all_bytes_covered(seg_bytes, &lens[best_cand]))
-        {
-            best = best_cand;
-            best_bits = best_cand_bits;
+        cands[..n_cands].sort_unstable_by_key(|&(cand, bits)| (bits, cand != current));
+        for &(cand, cand_bits) in &cands[..n_cands] {
+            if seg_exact || trees[cand].has_all_256 || all_bytes_covered(seg_bytes, &lens[cand]) {
+                best = cand;
+                best_bits = cand_bits;
+                break;
+            }
         }
         let ref_bits = if best == 0 && effective_effort != JointEffort::Plain {
             coded_bits(counts, &baseline_lens).min(best_bits)
@@ -2026,7 +2024,7 @@ fn plan_trees(
         let own_excess = first_excess.saturating_mul(seg_sum) / total_sum.max(1);
         // Finite-sample bias + variance guard for `4 KiB` stratified sampling: prevents building
         // overfit segment trees from sampling noise while preserving true regime switches.
-        let mm_bias_bits = if all_exact || seg_bytes.len() <= 8_192 {
+        let mm_bias_bits = if seg_exact {
             0
         } else {
             let active = counts.iter().filter(|&&c| c != 0).count() as u64;
@@ -2038,7 +2036,7 @@ fn plan_trees(
         {
             // Ensure the candidate segment tree covers every byte in `seg_bytes`.
             let mut patched_counts;
-            let own_counts = if all_exact {
+            let own_counts = if seg_exact {
                 counts
             } else {
                 patched_counts = *counts;

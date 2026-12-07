@@ -221,7 +221,7 @@ pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SY
     let mut h = [[0u16; HIST_STRIDE]; 4];
     let max_start = bytes.len() - SLICE_LEN;
     for i in 0..NUM_SLICES {
-        let start = (i * max_start) / (NUM_SLICES - 1);
+        let start = ((i as u64 * max_start as u64) / (NUM_SLICES - 1) as u64) as usize;
         let blk = &bytes[start..start + SLICE_LEN];
         let qw = blk.as_chunks::<8>().0;
         let w0 = u64::from_le_bytes(qw[0]);

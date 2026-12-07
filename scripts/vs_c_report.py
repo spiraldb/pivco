@@ -105,21 +105,15 @@ def main():
         ("text and binary", lambda name: not name.endswith(".u8")),
     ]
 
-    def build_groups(mode_list, include_all=True):
+    def build_groups(mode_list):
         gs = []
         for kind, test in kinds:
             for m in mode_list:
                 keys = [k for k in head if k[1] == m and test(k[0])]
                 if keys:
                     gs.append((kind, m, keys))
-        if include_all:
-            all_keys = [k for k in head if k[1] in mode_list]
-            if all_keys:
-                gs.append(("all", "", all_keys))
         return gs
 
-    std_groups = build_groups(modes, include_all=True)
-    extra_groups = build_groups(extra_modes, include_all=False)
     std_keys = [k for k in head if k[1] in modes]
     extra_keys = [k for k in head if k[1] in extra_modes]
 
@@ -136,7 +130,8 @@ def main():
             row_label = f"**{label}**" if label == "all" else f"{label} ({n})"
             if base is not None:
                 common = [k for k in keys if k in base]
-                b = means(base, keys, ("encode", "decode"))
+                hc = means(head, common, ("encode", "decode"))
+                b = means(base, common, ("encode", "decode"))
                 h_common_size = sum(head[k]["ours_size"] for k in common) if common else None
                 b_common_size = sum(base[k]["ours_size"] for k in common) if common else None
                 cells = [
@@ -146,9 +141,9 @@ def main():
                     fmt_size_delta(h_common_size, b_common_size),
                     fmt(h["ratio"]),
                     fmt(h["encode"]),
-                    fmt_speedup(h["encode"], b["encode"]),
+                    fmt_speedup(hc["encode"], b["encode"]),
                     fmt(h["decode"]),
-                    fmt_speedup(h["decode"], b["decode"]),
+                    fmt_speedup(hc["decode"], b["decode"]),
                 ]
             else:
                 cells = [row_label, mode, fmt_bytes(h_size)] + [fmt(h[m]) for m in metrics]
@@ -176,23 +171,33 @@ def main():
         dec_gbs = mode_gbs(head, keys, "ours_decode_ns")
         common_base = [k for k in keys if base is not None and k in base]
         if common_base:
+            hc = means(head, common_base, ("encode", "decode"))
             b = means(base, common_base, ("encode", "decode"))
             h_common_size = sum(head[k]["ours_size"] for k in common_base)
             b_common_size = sum(base[k]["ours_size"] for k in common_base)
             s_delta = fmt_size_delta(h_common_size, b_common_size)
-            e_delta = fmt_speedup(h["encode"], b["encode"])
-            d_delta = fmt_speedup(h["decode"], b["decode"])
+            e_delta = fmt_speedup(hc["encode"], b["encode"])
+            d_delta = fmt_speedup(hc["decode"], b["decode"])
             tag = ""
         else:
             ref_mode = "pha" if m.startswith("pha-") else "ph"
             ref_keys = [(k[0], ref_mode) for k in keys if (k[0], ref_mode) in head]
             if ref_keys and m != ref_mode:
-                r = means(head, ref_keys, ("encode", "decode"))
                 r_size = sum(head[k]["ours_size"] for k in ref_keys)
                 h_ref_size = sum(head[(k[0], m)]["ours_size"] for k in ref_keys)
+                e_ratio = geomean(
+                    head[(k[0], m)]["ours_encode_ns"] / head[k]["ours_encode_ns"]
+                    for k in ref_keys
+                    if head[k]["ours_encode_ns"] > 0
+                )
+                d_ratio = geomean(
+                    head[(k[0], m)]["ours_decode_ns"] / head[k]["ours_decode_ns"]
+                    for k in ref_keys
+                    if head[k]["ours_decode_ns"] > 0
+                )
                 s_delta = fmt_size_delta(h_ref_size, r_size)
-                e_delta = fmt_speedup(h["encode"], r["encode"])
-                d_delta = fmt_speedup(h["decode"], r["decode"])
+                e_delta = fmt_speedup(e_ratio, 1.0)
+                d_delta = fmt_speedup(d_ratio, 1.0)
                 tag = "†"
                 has_ref_fallback = True
             else:
@@ -298,7 +303,7 @@ def main():
         "| " + " | ".join(summary_cols) + " |",
         "|---|---|" + "|".join(["---:"] * (len(summary_cols) - 2)) + "|",
     ]
-    all_cat_groups = build_groups(all_modes, include_all=False)
+    all_cat_groups = build_groups(all_modes)
     if all_cat_groups:
         lines += [
             "",
