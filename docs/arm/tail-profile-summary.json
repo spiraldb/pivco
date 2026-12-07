@@ -1,0 +1,375 @@
+{
+  "cases": [
+    {
+      "id": "selected",
+      "variant": "neon",
+      "input": "silesia.sao.full",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "iterations": 273,
+      "events_per_call": {
+        "cycles:u": 4812641.36996337,
+        "instructions:u": 26518336.15018315,
+        "branches:u": 774230.0842490842,
+        "branch-misses:u": 12522.882783882784,
+        "stall_backend:u": 960591.641025641,
+        "stall_backend_mem:u": 131541.61172161173
+      },
+      "hotspots": [
+        "66.20%  [.] pivco::simd::neon::merge_vec_vec_neon                                  -      -",
+        "11.23%  [.] pivco::simd::neon::unpack_flat_d7_neon                                 -      -",
+        "4.33%  [.] pivco::simd::neon::unpack_flat_d6_neon                                 -      -",
+        "4.31%  [.] pivco::simd::unpack_flat_codes                                         -      -",
+        "2.91%  [.] pivco::simd::neon::unpack_flat_d5_neon                                 -      -",
+        "2.50%  [.] pivco::simd::neon::merge_cst_cstcst_neon::<false>                      -      -",
+        "2.31%  [.] pivco::simd::neon::unpack_flat_d4_neon                                 -      -",
+        "1.81%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -",
+        "1.61%  [.] pivco::codec::plan::plan_block                                         -      -",
+        "0.91%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -",
+        "0.81%  [.] pivco::simd::neon::merge_cst_side_neon::<false, 0>                     -      -",
+        "0.20%  [.] pivco::bytes::decompress_bytes_into                                    -      -"
+      ]
+    },
+    {
+      "id": "selected",
+      "variant": "neon",
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "choice": "exact",
+      "op": "encode",
+      "iterations": 55,
+      "events_per_call": {
+        "cycles:u": 25079803.618181817,
+        "instructions:u": 97209163.72727273,
+        "branches:u": 2326434.7636363637,
+        "branch-misses:u": 97383.07272727272,
+        "stall_backend:u": 8719437.181818182,
+        "stall_backend_mem:u": 123848.32727272727
+      },
+      "hotspots": [
+        "53.01%  [.] pivco::tree::accumulate_histogram                                                                                                                                                      -      -",
+        "20.90%  [.] pivco::simd::neon::partition_ranks_neon::<true, true, 0>                                                                                                                               -      -",
+        "10.01%  [.] pivco::simd::neon::map_bytes_lut_neon::<false>                                                                                                                                         -      -",
+        "2.94%  [.] pivco::simd::neon::partition_ranks_neon::<false, true, 0>                                                                                                                              -      -",
+        "2.73%  [.] pivco::simd::neon::pack_flat_codes_neon                                                                                                                                                -      -",
+        "1.57%  [.] pivco::bytes::entropy_bits                                                                                                                                                             -      -",
+        "1.08%  [.] pivco::tree::build_lengths_two_queue                                                                                                                                                   -      -",
+        "1.06%  [.] core::slice::sort::unstable::quicksort::quicksort::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>         -      -",
+        "0.88%  [.] core::slice::sort::shared::smallsort::small_sort_general::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>  -      -",
+        "0.69%  [.] __GI___memcpy_sve                                                                                                                                                                      -      -",
+        "0.69%  [.] pivco::codec::encode::encode_internal_node                                                                                                                                             -      -",
+        "0.69%  [.] pivco::tree::build_flat_aware_tree                                                                                                                                                     -      -"
+      ]
+    },
+    {
+      "id": "selected",
+      "variant": "neon",
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "choice": "develop",
+      "op": "encode",
+      "iterations": 104,
+      "events_per_call": {
+        "cycles:u": 12894678.5,
+        "instructions:u": 65312743.09615385,
+        "branches:u": 2485788.471153846,
+        "branch-misses:u": 57893.057692307695,
+        "stall_backend:u": 2290041.7884615385,
+        "stall_backend_mem:u": 136676.45192307694
+      },
+      "hotspots": [
+        "42.81%  [.] pivco::simd::neon::partition_ranks_neon::<true, true, 0>                                                                                                                                                       -      -",
+        "20.02%  [.] pivco::simd::neon::map_bytes_lut_neon::<false>                                                                                                                                                                 -      -",
+        "4.65%  [.] pivco::simd::neon::partition_ranks_neon::<false, true, 0>                                                                                                                                                      -      -",
+        "4.49%  [.] pivco::simd::neon::pack_flat_codes_neon                                                                                                                                                                        -      -",
+        "4.20%  [.] pivco::tree::sample_histogram_unpatched                                                                                                                                                                        -      -",
+        "4.03%  [.] pivco::bytes::entropy_bits                                                                                                                                                                                     -      -",
+        "2.24%  [.] __GI___memcpy_sve                                                                                                                                                                                              -      -",
+        "2.05%  [.] pivco::codec::encode::encode_internal_node                                                                                                                                                                     -      -",
+        "1.84%  [.] pivco::tree::build_lengths_two_queue                                                                                                                                                                           -      -",
+        "1.47%  [.] core::slice::sort::shared::smallsort::small_sort_general::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>                          -      -",
+        "1.17%  [.] pivco::bytes::sampled::fit_trees                                                                                                                                                                               -      -",
+        "1.17%  [.] pivco::simd::neon::partition_ranks_neon::<false, false, 0>                                                                                                                                                     -      -"
+      ]
+    },
+    {
+      "id": "selected",
+      "variant": "neon",
+      "input": "silesia.sao.full",
+      "mode": "pha-fastdecode",
+      "choice": "balanced",
+      "op": "decode",
+      "iterations": 338,
+      "events_per_call": {
+        "cycles:u": 3946865.7159763314,
+        "instructions:u": 21204525.78698225,
+        "branches:u": 633785.1715976332,
+        "branch-misses:u": 3556.8579881656806,
+        "stall_backend:u": 797016.023668639,
+        "stall_backend_mem:u": 114703.6124260355
+      },
+      "hotspots": [
+        "61.88%  [.] pivco::simd::neon::merge_vec_vec_neon                                  -      -",
+        "15.36%  [.] pivco::simd::neon::unpack_flat_d7_neon                                 -      -",
+        "7.54%  [.] pivco::simd::neon::unpack_flat_d6_neon                                 -      -",
+        "4.17%  [.] pivco::simd::neon::unpack_flat_d4_neon                                 -      -",
+        "2.73%  [.] pivco::simd::unpack_flat_codes                                         -      -",
+        "1.98%  [.] pivco::simd::neon::unpack_flat_d5_neon                                 -      -",
+        "1.79%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -",
+        "1.69%  [.] pivco::codec::plan::plan_block                                         -      -",
+        "1.18%  [.] pivco::simd::neon::merge_cst_side_neon::<false, 0>                     -      -",
+        "0.69%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -",
+        "0.30%  [.] pivco::bytes::decompress_bytes_into                                    -      -",
+        "0.20%  [.] __GI___memset_generic                                                  -      -"
+      ]
+    },
+    {
+      "id": "selected",
+      "variant": "sve2",
+      "input": "silesia.sao.full",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "iterations": 274,
+      "events_per_call": {
+        "cycles:u": 4808843.635036496,
+        "instructions:u": 26586389.430656936,
+        "branches:u": 773987.3211678832,
+        "branch-misses:u": 10824.521897810218,
+        "stall_backend:u": 969159.704379562,
+        "stall_backend_mem:u": 128861.2700729927
+      },
+      "hotspots": [
+        "68.00%  [.] pivco::simd::neon::merge_vec_vec_neon                                  -      -",
+        "10.09%  [.] pivco::simd::neon::unpack_flat_d7_neon                                 -      -",
+        "5.26%  [.] pivco::simd::unpack_flat_codes                                         -      -",
+        "3.39%  [.] pivco::simd::neon::merge_cst_cstcst_neon::<false>                      -      -",
+        "2.30%  [.] pivco::simd::neon::unpack_flat_d6_neon                                 -      -",
+        "2.20%  [.] pivco::simd::neon::unpack_flat_d5_neon                                 -      -",
+        "2.00%  [.] pivco::simd::neon::unpack_flat_d4_neon                                 -      -",
+        "1.50%  [.] pivco::codec::plan::plan_block                                         -      -",
+        "1.20%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -",
+        "1.00%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -",
+        "0.80%  [.] pivco::simd::neon::merge_cst_side_neon::<false, 0>                     -      -",
+        "0.70%  [.] pivco::simd::unpack_flat_tail_scalar                                   -      -"
+      ]
+    },
+    {
+      "id": "selected",
+      "variant": "sve2",
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "choice": "exact",
+      "op": "encode",
+      "iterations": 55,
+      "events_per_call": {
+        "cycles:u": 24568239.98181818,
+        "instructions:u": 96333869.92727272,
+        "branches:u": 2356918.8545454545,
+        "branch-misses:u": 95763.05454545455,
+        "stall_backend:u": 8400483.181818182,
+        "stall_backend_mem:u": 124294.8
+      },
+      "hotspots": [
+        "52.38%  [.] pivco::tree::accumulate_histogram                                                                                                                                                      -      -",
+        "22.12%  [.] pivco::simd::neon::partition_ranks_neon::<true, true, 0>                                                                                                                               -      -",
+        "10.34%  [.] pivco::simd::neon::map_bytes_lut_neon::<false>                                                                                                                                         -      -",
+        "2.35%  [.] pivco::simd::neon::pack_flat_codes_neon                                                                                                                                                -      -",
+        "1.86%  [.] pivco::simd::neon::partition_ranks_neon::<false, true, 0>                                                                                                                              -      -",
+        "1.47%  [.] pivco::bytes::entropy_bits                                                                                                                                                             -      -",
+        "1.17%  [.] pivco::tree::build_lengths_two_queue                                                                                                                                                   -      -",
+        "0.98%  [.] pivco::codec::encode::encode_internal_node                                                                                                                                             -      -",
+        "0.94%  [.] core::slice::sort::shared::smallsort::small_sort_general::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>  -      -",
+        "0.88%  [.] __GI___memcpy_sve                                                                                                                                                                      -      -",
+        "0.86%  [.] core::slice::sort::unstable::quicksort::quicksort::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>         -      -",
+        "0.78%  [.] pivco::bytes::fit_trees_with_histograms                                                                                                                                                -      -"
+      ]
+    },
+    {
+      "id": "selected",
+      "variant": "sve2",
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "choice": "develop",
+      "op": "encode",
+      "iterations": 103,
+      "events_per_call": {
+        "cycles:u": 13026932.912621358,
+        "instructions:u": 66036213.17475728,
+        "branches:u": 2442345.650485437,
+        "branch-misses:u": 57922.038834951454,
+        "stall_backend:u": 2234590.4368932038,
+        "stall_backend_mem:u": 134994.94174757283
+      },
+      "hotspots": [
+        "40.99%  [.] pivco::simd::neon::partition_ranks_neon::<true, true, 0>                                                                                                                                                                       -      -",
+        "21.15%  [.] pivco::simd::neon::map_bytes_lut_neon::<false>                                                                                                                                                                                 -      -",
+        "5.18%  [.] pivco::simd::neon::pack_flat_codes_neon                                                                                                                                                                                        -      -",
+        "4.40%  [.] pivco::simd::neon::partition_ranks_neon::<false, true, 0>                                                                                                                                                                      -      -",
+        "3.74%  [.] pivco::bytes::entropy_bits                                                                                                                                                                                                     -      -",
+        "3.60%  [.] pivco::tree::sample_histogram_unpatched                                                                                                                                                                                        -      -",
+        "2.36%  [.] __GI___memcpy_sve                                                                                                                                                                                                              -      -",
+        "2.36%  [.] pivco::tree::build_lengths_two_queue                                                                                                                                                                                           -      -",
+        "1.68%  [.] pivco::codec::encode::encode_internal_node                                                                                                                                                                                     -      -",
+        "1.57%  [.] core::slice::sort::shared::smallsort::small_sort_general::<(u8, u8, u64), <[(u8, u8, u64)]>::sort_unstable_by_key<(u64, core::cmp::Reverse<u8>), pivco::tree::clamp_kraft_lengths::{closure#0}>::{closure#0}>                  -      -",
+        "1.47%  [.] pivco::bytes::sampled::fit_trees                                                                                                                                                                                               -      -",
+        "1.38%  [.] pivco::simd::pack_flat_codes                                                                                                                                                                                                   -      -"
+      ]
+    },
+    {
+      "id": "selected",
+      "variant": "sve2",
+      "input": "silesia.sao.full",
+      "mode": "pha-fastdecode",
+      "choice": "balanced",
+      "op": "decode",
+      "iterations": 338,
+      "events_per_call": {
+        "cycles:u": 3920147.831360947,
+        "instructions:u": 21280598.505917158,
+        "branches:u": 633518.2899408285,
+        "branch-misses:u": 3311.923076923077,
+        "stall_backend:u": 793126.9852071006,
+        "stall_backend_mem:u": 103615.58579881657
+      },
+      "hotspots": [
+        "61.73%  [.] pivco::simd::neon::merge_vec_vec_neon                                  -      -",
+        "15.94%  [.] pivco::simd::neon::unpack_flat_d7_neon                                 -      -",
+        "7.31%  [.] pivco::simd::neon::unpack_flat_d6_neon                                 -      -",
+        "3.67%  [.] pivco::simd::unpack_flat_codes                                         -      -",
+        "3.37%  [.] pivco::simd::neon::unpack_flat_d4_neon                                 -      -",
+        "2.28%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -",
+        "1.59%  [.] pivco::simd::neon::unpack_flat_d5_neon                                 -      -",
+        "1.19%  [.] pivco::codec::plan::plan_block                                         -      -",
+        "1.09%  [.] pivco::simd::neon::merge_cst_side_neon::<false, 0>                     -      -",
+        "0.46%  [.] pivco::simd::unpack_flat_tail_scalar                                   -      -",
+        "0.40%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -",
+        "0.30%  [.] pivco::simd::neon::merge_cst_cstcst_neon::<false>                      -      -"
+      ]
+    },
+    {
+      "id": "pre-rebase",
+      "variant": "neon",
+      "input": "silesia.sao.full",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "iterations": 273,
+      "events_per_call": {
+        "cycles:u": 4809342.652014652,
+        "instructions:u": 26517987.36996337,
+        "branches:u": 774427.8241758242,
+        "branch-misses:u": 12141.344322344323,
+        "stall_backend:u": 965489.9816849817,
+        "stall_backend_mem:u": 121675.99267399267
+      },
+      "hotspots": [
+        "68.01%  [.] pivco::simd::neon::merge_vec_vec_neon                                  -      -",
+        "12.36%  [.] pivco::simd::neon::unpack_flat_d7_neon                                 -      -",
+        "3.82%  [.] pivco::simd::unpack_flat_codes                                         -      -",
+        "3.23%  [.] pivco::simd::neon::unpack_flat_d6_neon                                 -      -",
+        "2.42%  [.] pivco::simd::neon::merge_cst_cstcst_neon::<false>                      -      -",
+        "1.90%  [.] pivco::simd::neon::unpack_flat_d4_neon                                 -      -",
+        "1.89%  [.] pivco::simd::neon::unpack_flat_d5_neon                                 -      -",
+        "1.21%  [.] pivco::simd::neon::merge_cst_side_neon::<false, 0>                     -      -",
+        "1.18%  [.] pivco::codec::plan::plan_block                                         -      -",
+        "1.11%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -",
+        "1.11%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -",
+        "0.61%  [.] pivco::simd::unpack_flat_tail_scalar                                   -      -"
+      ]
+    },
+    {
+      "id": "pre-rebase",
+      "variant": "neon",
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "choice": "exact",
+      "op": "encode",
+      "iterations": 55,
+      "events_per_call": {
+        "cycles:u": 24764641.854545455,
+        "instructions:u": 97211719.92727272,
+        "branches:u": 2329598.8727272726,
+        "branch-misses:u": 98491.47272727273,
+        "stall_backend:u": 8740432.363636363,
+        "stall_backend_mem:u": 123734.76363636364
+      },
+      "hotspots": [
+        "53.10%  [.] pivco::tree::accumulate_histogram                                                                                                                                                      -      -",
+        "20.15%  [.] pivco::simd::neon::partition_ranks_neon::<true, true, 0>                                                                                                                               -      -",
+        "11.61%  [.] pivco::simd::neon::map_bytes_lut_neon::<false>                                                                                                                                         -      -",
+        "2.72%  [.] pivco::simd::neon::pack_flat_codes_neon                                                                                                                                                -      -",
+        "2.64%  [.] pivco::bytes::entropy_bits                                                                                                                                                             -      -",
+        "2.35%  [.] pivco::simd::neon::partition_ranks_neon::<false, true, 0>                                                                                                                              -      -",
+        "0.88%  [.] core::slice::sort::shared::smallsort::small_sort_general::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>  -      -",
+        "0.88%  [.] pivco::tree::build_flat_aware_tree                                                                                                                                                     -      -",
+        "0.78%  [.] __GI___memcpy_sve                                                                                                                                                                      -      -",
+        "0.78%  [.] core::slice::sort::unstable::quicksort::quicksort::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>         -      -",
+        "0.59%  [.] pivco::bytes::plan_trees                                                                                                                                                               -      -",
+        "0.59%  [.] pivco::tree::build_lengths_two_queue                                                                                                                                                   -      -"
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "input": "silesia.sao.full",
+      "mode": "pha",
+      "op": "decode",
+      "kind": "pre-rebase / rebased",
+      "ratios": {
+        "cycles:u": 0.9993145722493877,
+        "instructions:u": 0.9999868475828271,
+        "branches:u": 1.0002554020190675,
+        "branch-misses:u": 0.9695326972133358,
+        "stall_backend:u": 1.0050992955280256,
+        "stall_backend_mem:u": 0.9250000139233646
+      }
+    },
+    {
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "op": "encode",
+      "kind": "pre-rebase / rebased",
+      "ratios": {
+        "cycles:u": 0.9874336430845143,
+        "instructions:u": 1.0000262958748123,
+        "branches:u": 1.0013600678344245,
+        "branch-misses:u": 1.0113818548640805,
+        "stall_backend:u": 1.0024078597483288,
+        "stall_backend_mem:u": 0.999083042630737
+      }
+    },
+    {
+      "variant": "neon",
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "op": "encode",
+      "kind": "exact / develop sampler",
+      "ratios": {
+        "cycles:u": 1.944973162237571,
+        "instructions:u": 1.4883644311824535,
+        "branches:u": 0.9358940998533499,
+        "branch-misses:u": 1.6821200435611487,
+        "stall_backend:u": 3.8075450088952056,
+        "stall_backend_mem:u": 0.906142393441926
+      }
+    },
+    {
+      "variant": "sve2",
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "op": "encode",
+      "kind": "exact / develop sampler",
+      "ratios": {
+        "cycles:u": 1.8859573582370135,
+        "instructions:u": 1.4588036668961644,
+        "branches:u": 0.9650226429158366,
+        "branch-misses:u": 1.6533094564977395,
+        "stall_backend:u": 3.759294340083878,
+        "stall_backend_mem:u": 0.9207367208796532
+      }
+    }
+  ],
+  "scope": "Three PMU repeats per nonmultiplexed event group; events include one-shot input setup, one round-trip and whole-API loops. Per-call values include amortized setup, so small differences are not kernel-only causal estimates."
+}

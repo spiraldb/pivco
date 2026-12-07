@@ -78,13 +78,15 @@ impl SplitMix64 {
 }
 
 fn draw_byte_options(tc: &TestCase) -> ByteOptions {
-    let mode_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(5));
+    let mode_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(7));
     let mut opts = match mode_idx {
         0 => ByteOptions::ph(),
         1 => ByteOptions::pha(),
         2 => ByteOptions::pha().with_joint_effort(JointEffort::Auto),
         3 => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
         4 => ByteOptions::op_ph(),
+        5 => ByteOptions::pha().with_joint_effort(JointEffort::Fast),
+        6 => ByteOptions::pha().with_joint_effort(JointEffort::FastDecode),
         _ => ByteOptions::op_pha(),
     };
     let block_size = tc.draw(gs::integers::<usize>().min_value(64).max_value(16_384));
@@ -93,7 +95,8 @@ fn draw_byte_options(tc: &TestCase) -> ByteOptions {
     opts = opts
         .with_block_size(block_size)
         .with_allow_flat(allow_flat)
-        .with_segment_blocks(segment_blocks);
+        .with_segment_blocks(segment_blocks)
+        .with_sample_histogram(tc.draw(gs::booleans()));
     opts
 }
 

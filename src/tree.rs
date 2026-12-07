@@ -45,7 +45,9 @@ const HIST_STRIDE: usize = MAX_SYMBOLS + 16;
 
 /// Adds byte frequency counts of `bytes` into `counts` (matching `pivco_histogram`).
 ///
-/// Uses padded `u32` L1 stripes (`4 × 272` `u32` up to `8 KiB` inputs and `8 × 272` `u32` above
+/// On ARM, exact SIMD paths avoid updates for a dominant byte or use SVE2 duplicate-key
+/// counting when distributed probes favor it. Probes select only the counting kernel; every
+/// byte is counted, with saturating accumulation into `counts`. The fallback uses padded `u32` L1 stripes (`4 × 272` `u32` up to `8 KiB` inputs and `8 × 272` `u32` above
 /// that) to avoid halfword store-to-load forwarding stalls and 1 KiB / 4 KiB cache-bank / LSQ
 /// aliasing, plus a short-circuiting 64-byte repeated-word run coalescer for zero/constant runs.
 pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
@@ -172,6 +174,9 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
 
 #[inline]
 fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) {
+    if crate::simd::accumulate_histogram_4stripe(bytes, h) {
+        return;
+    }
     let (blocks16, rem16) = bytes.as_chunks::<16>();
     for blk in blocks16 {
         let qw = blk.as_chunks::<8>().0;
@@ -269,10 +274,101 @@ pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SY
 }
 
 /// Stratified byte histogram with guaranteed coverage of every byte occurring in `bytes`.
-pub(crate) fn sample_histogram_stratified(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+pub(crate) fn sample_histogram_develop(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
     if sample_histogram_unpatched(bytes, counts) < bytes.len() {
-        crate::simd::patch_unseen_counts(bytes, counts);
+        crate::simd::patch_unseen_presence(bytes, counts);
     }
+}
+
+/// Sample size used by the optional stratified histogram planner. Every choice retains
+/// the complete-alphabet scan and exact-count fallback for unreliable distributions.
+/// Smaller samples reduce histogram work but can change tree choices, compressed size and
+/// decode speed in either direction. No choice changes the wire format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HistogramSampling {
+    /// Sample 192 bytes per bucket: at most 24 KiB per segment (12 KiB below 64 KiB).
+    /// Retains the original sampled planner's behavior.
+    #[default]
+    Conservative,
+    /// Sample 96 bytes per bucket: at most 12 KiB per segment (6 KiB below 64 KiB).
+    Balanced,
+    /// Sample 64 bytes per bucket: at most 8 KiB per segment (4 KiB below 64 KiB).
+    Fast,
+}
+
+/// Samples one jittered slice in each of 128 buckets (64 below 64 KiB). An independent
+/// 1.5 KiB probe detects repeated-word runs before any counting, regardless of sample size.
+/// Returns the number of nonzero bins, or `None` when exact counting is preferable.
+pub(crate) fn sample_histogram_stratified(
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+    sampling: HistogramSampling,
+) -> Option<usize> {
+    match sampling {
+        HistogramSampling::Conservative => sample_histogram_impl::<192>(bytes, counts),
+        HistogramSampling::Balanced => sample_histogram_impl::<96>(bytes, counts),
+        HistogramSampling::Fast => sample_histogram_impl::<64>(bytes, counts),
+    }
+}
+
+fn sample_histogram_impl<const SLICE_LEN: usize>(
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+) -> Option<usize> {
+    const PROBE_LEN: usize = 192;
+    let seg_len = bytes.len();
+    let num_slices = if seg_len >= 65_536 { 128usize } else { 64usize };
+    let sample_bytes = (SLICE_LEN * num_slices) as u64;
+    debug_assert!(seg_len >= num_slices * SLICE_LEN);
+
+    let mut h = [[0u32; HIST_STRIDE]; 4];
+    let bucket = seg_len / num_slices;
+    let room = bucket - SLICE_LEN;
+    let probe_step = num_slices / 8;
+    let probe_room = bucket - PROBE_LEN;
+
+    // Probe repeated words before histogram updates. Long runs have cheap exact counting,
+    // and counting the probe itself would otherwise penalize their sampling fallback.
+    let mut probe_eq = 0usize;
+    for oct in 0..8usize {
+        let slice = oct * probe_step;
+        let phase = (slice.wrapping_mul(0x9E37_79B9) >> 16) & 0xFFFF;
+        // Split the product to avoid overflow for large inputs on 32-bit targets.
+        let jitter = (probe_room >> 16) * phase + (((probe_room & 0xFFFF) * phase) >> 16);
+        let off = slice * bucket + jitter;
+        for pair in bytes[off..off + PROBE_LEN].as_chunks::<16>().0 {
+            let (words, _) = pair.as_chunks::<8>();
+            probe_eq += usize::from(words[0] == words[1]);
+        }
+    }
+    if probe_eq >= 9 {
+        return None;
+    }
+
+    for slice in 0..(num_slices - 1) {
+        let phase = (slice.wrapping_mul(0x9E37_79B9) >> 16) & 0xFFFF;
+        // Split the product to avoid overflow for large inputs on 32-bit targets.
+        let jitter = (room >> 16) * phase + (((room & 0xFFFF) * phase) >> 16);
+        let off = slice * bucket + jitter;
+        accumulate_4stripe_u32(&bytes[off..off + SLICE_LEN], &mut h);
+    }
+    accumulate_4stripe_u32(&bytes[seg_len - SLICE_LEN..], &mut h);
+
+    let scale_num = seg_len as u64;
+    let round = sample_bytes / 2;
+    let mut active = 0usize;
+    for i in 0..MAX_SYMBOLS {
+        let sum = u64::from(h[0][i]) + u64::from(h[1][i]) + u64::from(h[2][i]) + u64::from(h[3][i]);
+        if sum == 0 {
+            counts[i] = 0;
+        } else {
+            counts[i] =
+                ((sum.saturating_mul(scale_num).saturating_add(round)) / sample_bytes).max(1);
+            active += 1;
+        }
+    }
+    Some(active)
 }
 
 /// Maximum tree depth (`<= 11`, matching `pivco-huffman`'s `PIVCO_MAX_CODE_LEN = 11`).
@@ -1022,18 +1118,30 @@ impl PivcoTree {
         let mut max_internal_depth = 0u8;
         let mut has_vec_vec = false;
 
-        deserialize_root::<FULL>(
-            bytes,
-            &mut pos,
-            max_syms,
-            &mut seen,
-            &mut self.sym_to_rank,
-            &mut self.rank_to_sym,
-            &mut self.nodes,
-            &mut max_internal_depth,
-            &mut has_vec_vec,
-            trace,
-        )?;
+        if FULL {
+            deserialize_root::<FULL>(
+                bytes,
+                &mut pos,
+                max_syms,
+                &mut seen,
+                &mut self.sym_to_rank,
+                &mut self.rank_to_sym,
+                &mut self.nodes,
+                &mut max_internal_depth,
+                &mut has_vec_vec,
+                trace,
+            )?;
+        } else {
+            deserialize_decode(
+                bytes,
+                &mut pos,
+                &mut seen,
+                &mut self.rank_to_sym,
+                &mut self.nodes,
+                &mut max_internal_depth,
+                &mut has_vec_vec,
+            )?;
+        }
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
         self.has_all_256 = self.rank_to_sym.len() == MAX_SYMBOLS;
@@ -1442,6 +1550,86 @@ fn serialize_node(tree: &PivcoTree, idx: u16, out: &mut Vec<u8>) {
     }
 }
 
+/// Validates byte-alphabet tree metadata without constructing decode nodes or rank tables.
+/// Raw blocks still require valid trees, including trees no block references.
+pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<()> {
+    pivco_ensure!(!bytes.is_empty(), "Empty PivcoTree metadata");
+    let mut pos = 0usize;
+    let mut seen = [0u64; 4];
+    let mut pending = [0u8; MAX_TREE_DEPTH as usize];
+    let mut pending_len = 0usize;
+    let mut depth = 0u8;
+    let mut nodes = 0usize;
+    loop {
+        pivco_ensure!(pos < bytes.len(), "Unexpected EOF in PivcoTree");
+        let opcode = TreeOpcode::from_byte(bytes[pos])?;
+        pos += 1;
+        match opcode {
+            TreeOpcode::Leaf => {
+                pivco_ensure!(pos < bytes.len(), "Unexpected EOF reading PivcoTree leaf");
+                let sym = bytes[pos];
+                pos += 1;
+                let word = usize::from(sym >> 6);
+                let bit = 1u64 << (sym & 63);
+                pivco_ensure!((seen[word] & bit) == 0, "Duplicate leaf symbol {sym}");
+                seen[word] |= bit;
+            }
+            TreeOpcode::Internal => {
+                pivco_ensure!(
+                    depth < MAX_TREE_DEPTH,
+                    "PivcoTree internal node at depth {depth} exceeds max depth {MAX_TREE_DEPTH}"
+                );
+                pivco_ensure!(
+                    nodes < MAX_TREE_NODES,
+                    "PivcoTree has more than {MAX_TREE_NODES} nodes"
+                );
+                nodes += 1;
+                // Each pending right child belongs to an ancestor of the current node.
+                // The depth bound therefore also bounds this stack by MAX_TREE_DEPTH.
+                pending[pending_len] = depth + 1;
+                pending_len += 1;
+                depth += 1;
+                continue;
+            }
+            TreeOpcode::Flat { depth: d } => {
+                pivco_ensure!(
+                    depth + d <= MAX_TREE_DEPTH,
+                    "PivcoTree flat subtree at depth {depth} + {d} exceeds max depth {MAX_TREE_DEPTH}"
+                );
+                let count = 1usize << d;
+                pivco_ensure!(
+                    bytes.len() - pos >= count,
+                    "Unexpected EOF reading PivcoTree flat subtree of depth {d}"
+                );
+                let syms = &bytes[pos..pos + count];
+                let mut bad = false;
+                for &sym in syms {
+                    let word = usize::from(sym >> 6);
+                    let bit = 1u64 << (sym & 63);
+                    bad |= (seen[word] & bit) != 0;
+                    seen[word] |= bit;
+                }
+                if bad {
+                    return Err(flat_symbol_error(syms, MAX_SYMBOLS));
+                }
+                pos += count;
+                pivco_ensure!(
+                    nodes < MAX_TREE_NODES,
+                    "PivcoTree has more than {MAX_TREE_NODES} nodes"
+                );
+                nodes += 1;
+            }
+        }
+        if pending_len == 0 {
+            break;
+        }
+        pending_len -= 1;
+        depth = pending[pending_len];
+    }
+    pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
+    Ok(())
+}
+
 /// The error for a flat run with a symbol out of range or repeated, worded as
 /// [`read_validated_sym`] words it.
 #[cold]
@@ -1488,6 +1676,119 @@ fn read_validated_sym<const FULL: bool>(
     }
     rank_to_sym.push(sym);
     Ok(sym)
+}
+
+/// Materializes the byte decoder's tree with an explicit bounded parent stack. Nodes are
+/// still appended in preorder; completing a right child fills its parent's placeholder.
+/// Full parsing retains the recursive path for symbol maps, bounded alphabets and tracing.
+fn deserialize_decode(
+    bytes: &[u8],
+    pos: &mut usize,
+    seen: &mut [u64; 4],
+    rank_to_sym: &mut RankVec,
+    nodes: &mut NodeVec,
+    max_internal_depth: &mut u8,
+    has_vec_vec: &mut bool,
+) -> Result<()> {
+    const WAITING: ChildSpec = ChildSpec::Node(u16::MAX);
+    let mut parents = [(0u16, WAITING, 0u8); MAX_TREE_DEPTH as usize];
+    let mut depth = 0usize;
+    loop {
+        pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
+        let opcode = TreeOpcode::from_byte(bytes[*pos])?;
+        *pos += 1;
+        let mut child = match opcode {
+            TreeOpcode::Internal => {
+                pivco_ensure!(
+                    depth < parents.len(),
+                    "PivcoTree internal node at depth {depth} exceeds max depth {MAX_TREE_DEPTH}"
+                );
+                pivco_ensure!(
+                    nodes.len() < MAX_TREE_NODES,
+                    "PivcoTree has more than {MAX_TREE_NODES} nodes"
+                );
+                parents[depth] = (nodes.len() as u16, WAITING, 0);
+                nodes.push(EMPTY_NODE);
+                depth += 1;
+                *max_internal_depth = (*max_internal_depth).max(depth as u8);
+                continue;
+            }
+            TreeOpcode::Leaf => {
+                pivco_ensure!(*pos < bytes.len(), "Unexpected EOF reading PivcoTree leaf");
+                let sym = bytes[*pos];
+                *pos += 1;
+                let word = usize::from(sym >> 6);
+                let bit = 1u64 << (sym & 63);
+                pivco_ensure!((seen[word] & bit) == 0, "Duplicate leaf symbol {sym}");
+                seen[word] |= bit;
+                rank_to_sym.push(sym);
+                if depth == 0 {
+                    nodes.push(PivcoNode::SingleLeaf { sym });
+                    return Ok(());
+                }
+                ChildSpec::Leaf(sym)
+            }
+            TreeOpcode::Flat { depth: d } => {
+                pivco_ensure!(
+                    depth + usize::from(d) <= usize::from(MAX_TREE_DEPTH),
+                    "PivcoTree flat subtree at depth {depth} + {d} exceeds max depth {MAX_TREE_DEPTH}"
+                );
+                let count = 1usize << d;
+                pivco_ensure!(
+                    bytes.len().saturating_sub(*pos) >= count,
+                    "Unexpected EOF reading PivcoTree flat subtree of depth {d}"
+                );
+                let syms = &bytes[*pos..*pos + count];
+                let mut bad = false;
+                for &sym in syms {
+                    let word = usize::from(sym >> 6);
+                    let bit = 1u64 << (sym & 63);
+                    bad |= (seen[word] & bit) != 0;
+                    seen[word] |= bit;
+                }
+                if bad {
+                    return Err(flat_symbol_error(syms, MAX_SYMBOLS));
+                }
+                let base = rank_to_sym.len();
+                rank_to_sym.buf[base..base + count].copy_from_slice(syms);
+                rank_to_sym.len += count as u16;
+                *pos += count;
+                pivco_ensure!(
+                    nodes.len() < MAX_TREE_NODES,
+                    "PivcoTree has more than {MAX_TREE_NODES} nodes"
+                );
+                let idx = nodes.len() as u16;
+                nodes.push(PivcoNode::Flat {
+                    depth: d,
+                    base_rank: base as u8,
+                });
+                ChildSpec::Node(idx)
+            }
+        };
+        loop {
+            if depth == 0 {
+                return Ok(());
+            }
+            let (idx, left_child, pivot_rank) = &mut parents[depth - 1];
+            if *left_child == WAITING {
+                *left_child = child;
+                *pivot_rank = rank_to_sym.len() as u8;
+                break;
+            }
+            *has_vec_vec |= matches!(
+                (*left_child, child),
+                (ChildSpec::Node(_), ChildSpec::Node(_))
+            );
+            nodes[usize::from(*idx)] = PivcoNode::Internal {
+                tree_depth: (depth - 1) as u8,
+                pivot_rank: *pivot_rank,
+                left_child: *left_child,
+                right_child: child,
+            };
+            child = ChildSpec::Node(*idx);
+            depth -= 1;
+        }
+    }
 }
 
 #[expect(clippy::too_many_arguments)]

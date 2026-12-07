@@ -14,6 +14,8 @@
 )]
 
 mod bytes;
+#[cfg(feature = "std")]
+mod bytes_parallel;
 mod bytes_view;
 mod format;
 mod int;
@@ -24,8 +26,8 @@ mod tree;
 use crate::Result;
 
 /// Runs `f` with every SIMD kernel level this machine has: on `x86_64`, once with AVX-512 (when
-/// present) and once with it disabled, so the AVX2 kernels run too; on `aarch64`, once with NEON
-/// and once with NEON disabled so the scalar kernels are cross-checked too.
+/// present) and once with it disabled, so the AVX2 kernels run too; on `aarch64`, with SVE when
+/// available, with SVE disabled to exercise NEON, and with NEON disabled to cross-check scalar.
 fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
     f()?;
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
@@ -37,6 +39,10 @@ fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
     }
     #[cfg(all(target_arch = "aarch64", feature = "std"))]
     {
+        crate::simd::test_only::set_sve_disabled(true);
+        let result = f();
+        crate::simd::test_only::set_sve_disabled(false);
+        result?;
         crate::simd::test_only::set_neon_disabled(true);
         let result = f();
         crate::simd::test_only::set_neon_disabled(false);

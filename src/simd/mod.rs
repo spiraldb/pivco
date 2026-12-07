@@ -20,6 +20,12 @@ use core::mem::MaybeUninit;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod sve;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
@@ -65,17 +71,11 @@ pub(crate) const PARTITION_SLACK: usize = 64;
 #[repr(align(16))]
 struct AlignedI8Table([[i8; 16]; 256]);
 
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
+#[cfg(target_arch = "x86_64")]
 #[repr(align(16))]
 struct AlignedU8Table16([[u8; 16]; 256]);
 
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
+#[cfg(target_arch = "x86_64")]
 #[repr(align(32))]
 struct AlignedU8Table32([[u8; 32]; 256]);
 
@@ -104,35 +104,22 @@ static X86_MERGE_SHUF0: AlignedU8Table16 = build_x86_merge_shuf0();
 static X86_MERGE_SHUF1: AlignedU8Table8 = build_x86_merge_shuf1();
 
 /// Expands 1 byte (`8` bits) into `8` mask bytes (`0xFF` if bit is `1`, `0x00` if `0`).
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 static MERGE_BITS_TAB: AlignedU8Table8 = build_merge_bits_tab();
 
 /// Low-half `p16rev` partition shuffle table (`0..8` packed from both ends of a 16-byte lane).
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
+#[cfg(target_arch = "x86_64")]
 static P16REV_TABA: AlignedU8Table16 = build_p16rev_taba();
 
 /// High-half `p16rev` partition shuffle table (`8..16` packed around the middle of a 32-byte row).
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
+#[cfg(target_arch = "x86_64")]
 static P16REV_TABB0: AlignedU8Table32 = build_p16rev_tabb0();
 
 /// Compresses the indices `0..8` where `(mask >> j) & 1 == 0` (left partition).
-#[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    target_arch = "x86_64"
-))]
+#[cfg(target_arch = "x86_64")]
 static COMPRESS_LEFT_TAB: AlignedU8Table8 = build_compress_tab(false);
 
 /// Compresses the indices `0..8` where `(mask >> j) & 1 == 1` (right partition).
-#[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    target_arch = "x86_64"
-))]
+#[cfg(target_arch = "x86_64")]
 static COMPRESS_RIGHT_TAB: AlignedU8Table8 = build_compress_tab(true);
 
 /// Precomputed byte popcount table (`0..=8`), avoiding GPR->SIMD round-trips on `aarch64`.
@@ -237,7 +224,6 @@ const fn build_x86_merge_shuf1() -> AlignedU8Table8 {
     AlignedU8Table8(tab)
 }
 
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const fn build_merge_bits_tab() -> AlignedU8Table8 {
     let mut tab = [[0u8; 8]; 256];
     let mut mask = 0usize;
@@ -252,10 +238,7 @@ const fn build_merge_bits_tab() -> AlignedU8Table8 {
     AlignedU8Table8(tab)
 }
 
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
+#[cfg(target_arch = "x86_64")]
 const fn build_p16rev_taba() -> AlignedU8Table16 {
     let mut tab = [[0u8; 16]; 256];
     let mut m0 = 0usize;
@@ -278,10 +261,7 @@ const fn build_p16rev_taba() -> AlignedU8Table16 {
     AlignedU8Table16(tab)
 }
 
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
+#[cfg(target_arch = "x86_64")]
 const fn build_p16rev_tabb0() -> AlignedU8Table32 {
     let mut tab = [[0u8; 32]; 256];
     let mut m1 = 0usize;
@@ -304,10 +284,7 @@ const fn build_p16rev_tabb0() -> AlignedU8Table32 {
     AlignedU8Table32(tab)
 }
 
-#[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    target_arch = "x86_64"
-))]
+#[cfg(target_arch = "x86_64")]
 const fn build_compress_tab(want_one: bool) -> AlignedU8Table8 {
     let mut tab = [[0u8; 8]; 256];
     let mut mask = 0usize;
@@ -518,6 +495,41 @@ pub(crate) fn merge_vec_vec(
     }
 }
 
+/// In-arena 2-way merge reading `left` from `arena[left_off..]` and `right` from
+/// `arena[right_off..]` and writing `k` merged bytes to `arena[dst_off..dst_off + k]`, returning
+/// `rc`, the count of `1`-bits in `bm[0..k]`.
+#[inline]
+pub(crate) fn merge_vec_vec_in_arena(
+    bm: &[u8],
+    k: usize,
+    dst_off: usize,
+    left_off: usize,
+    right_off: usize,
+    arena: &mut [u8],
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    assert!(
+        dst_off + k <= arena.len() && left_off <= arena.len() && right_off <= arena.len(),
+        "in-arena vec_vec offsets out of bounds"
+    );
+    let l_len = arena.len() - left_off;
+    let r_len = arena.len() - right_off;
+    let base = arena.as_mut_ptr();
+    // SAFETY: All pointers are derived from `base` within `arena.len()`, and `merge_vec_vec_raw`
+    // clamps all source reads strictly within `l_len` and `r_len`.
+    unsafe {
+        merge_vec_vec_raw(
+            bm,
+            k,
+            base.add(left_off).cast_const(),
+            l_len,
+            base.add(right_off).cast_const(),
+            r_len,
+            base.add(dst_off),
+        )
+    }
+}
+
 /// Portable scalar implementation of [`merge_vec_vec`].
 #[cfg(test)]
 #[inline]
@@ -550,6 +562,7 @@ fn merge_vec_vec_scalar(bm: &[u8], k: usize, left: &[u8], right: &[u8], out: &mu
 /// `popcount_bits(bm, k)` never reads out of bounds or panics; callers compare the returned `rc`
 /// against `k_right` afterwards.
 #[inline]
+#[cfg(test)]
 pub(crate) fn merge_vec_vec_in_place_left(
     bm: &[u8],
     k: usize,
@@ -580,6 +593,7 @@ pub(crate) fn merge_vec_vec_in_place_left(
 /// `k - popcount_bits(bm, k)` never reads out of bounds or panics; callers compare the returned
 /// `rc` against `k - k_left` afterwards.
 #[inline]
+#[cfg(test)]
 pub(crate) fn merge_vec_vec_in_place_right(
     bm: &[u8],
     k: usize,
@@ -622,7 +636,7 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
         if v_len >= 16 {
             // SAFETY: Preconditions guarantee valid ranges and `cfg` guarantees NEON.
             return unsafe {
-                neon::merge_cst_side_neon::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+                neon::merge_cst_side_neon::<INVERT, 0>(bm, k, cst_sym, v_base, v_len, out_ptr)
             };
         }
     }
@@ -680,9 +694,99 @@ unsafe fn merge_cst_side_tail_raw<const INVERT: bool>(
     vc
 }
 
+// The plan already has the vector count. It is only a performance hint: the
+// kernels retain source bounds, and the caller still checks actual consumption.
+#[inline]
+unsafe fn merge_cst_side_count_raw<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    out_ptr: *mut u8,
+    vector_count: usize,
+) -> usize {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if v_len >= 16 && vector_count <= k / 4 {
+            // SAFETY: Same bounds as the ordinary dispatcher; NEON is enabled.
+            return unsafe {
+                neon::merge_cst_side_neon::<INVERT, 2>(bm, k, cst_sym, v_base, v_len, out_ptr)
+            };
+        }
+    }
+    let _ = vector_count;
+    // SAFETY: The ordinary bounded dispatcher has identical range preconditions.
+    unsafe { merge_cst_side_raw::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr) }
+}
+
+/// Disjoint constant-plus-vector merge writing `k` bytes to `out[..k]` and returning the count of
+/// vector elements selected by `bm[..k]` (`popcount(bm, k)` for `INVERT == false`,
+/// `k - popcount(bm, k)` for `INVERT == true`).
+#[inline]
+pub(crate) fn merge_cst_side<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    vec_in: &[u8],
+    vector_count: usize,
+    out: &mut [u8],
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    let out = &mut out[..k];
+    // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
+    // `vec_in.len()`.
+    unsafe {
+        merge_cst_side_count_raw::<INVERT>(
+            bm,
+            k,
+            cst_sym,
+            vec_in.as_ptr(),
+            vec_in.len(),
+            out.as_mut_ptr(),
+            vector_count,
+        )
+    }
+}
+
+/// In-arena constant-plus-vector merge reading from `arena[src_off..]` and writing `k` bytes to
+/// `arena[dst_off..dst_off + k]`, returning the count of vector elements selected by `bm[..k]`.
+#[inline]
+pub(crate) fn merge_cst_side_in_arena<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    dst_off: usize,
+    src_off: usize,
+    vector_count: usize,
+    arena: &mut [u8],
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    assert!(
+        dst_off + k <= arena.len() && src_off <= arena.len(),
+        "in-arena cst_side offsets out of bounds"
+    );
+    let v_len = arena.len() - src_off;
+    let base = arena.as_mut_ptr();
+    // SAFETY: Both pointers derive from `base` within `arena.len()`, and `merge_cst_side_raw`
+    // clamps all source reads strictly within `v_len`.
+    unsafe {
+        merge_cst_side_count_raw::<INVERT>(
+            bm,
+            k,
+            cst_sym,
+            base.add(src_off).cast_const(),
+            v_len,
+            base.add(dst_off),
+            vector_count,
+        )
+    }
+}
+
 /// Bottom-up merge where `left` is a constant leaf symbol `cst0` and `right` is a decoded buffer
 /// `vec_right`, returning `vc`, the count of `1`-bits in `bm[0..k]`.
 #[inline]
+#[cfg(test)]
 pub(crate) fn merge_cst_vec(
     bm: &[u8],
     k: usize,
@@ -706,7 +810,7 @@ pub(crate) fn merge_cst_vec(
     }
 }
 
-/// Portable scalar implementation of [`merge_cst_vec`].
+/// Portable scalar implementation of a constant-left, vector-right merge.
 #[cfg(test)]
 #[inline]
 fn merge_cst_vec_scalar(bm: &[u8], k: usize, cst0: u8, vec_right: &[u8], out: &mut [u8]) -> usize {
@@ -761,6 +865,7 @@ pub(crate) fn merge_cst_vec_in_place(
 /// Bottom-up merge where `left` is a decoded buffer `vec_left` and `right` is a constant leaf
 /// symbol `cst1`, returning `vc`, the count of `0`-bits in `bm[0..k]`.
 #[inline]
+#[cfg(test)]
 pub(crate) fn merge_vec_cst(
     bm: &[u8],
     k: usize,
@@ -784,7 +889,7 @@ pub(crate) fn merge_vec_cst(
     }
 }
 
-/// Portable scalar implementation of [`merge_vec_cst`].
+/// Portable scalar implementation of a vector-left, constant-right merge.
 #[cfg(test)]
 #[inline]
 fn merge_vec_cst_scalar(bm: &[u8], k: usize, vec_left: &[u8], cst1: u8, out: &mut [u8]) -> usize {
@@ -884,6 +989,105 @@ fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8])
         out[pos] = if mb != 0 { cst1 } else { cst0 };
         pos += 1;
     }
+}
+
+/// Fused 2-level 3-leaf merge (`INVERT == false`: `(Leaf(cst_sym), CstCst(s1, s2))`;
+/// `INVERT == true`: `(CstCst(s1, s2), Leaf(cst_sym))`), writing `k` bytes to `out[..k]` and
+/// returning `c_bit` (number of child bits selected by `bm_p[..k]`).
+#[inline]
+pub(crate) fn merge_cst_cstcst<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    k: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out: &mut [u8],
+) -> usize {
+    assert!(bm_p.len() * 8 >= k, "bitmap too short for k={k}");
+    let out = &mut out[..k];
+    // SAFETY: `bm_p` covers `k` bits and `out` holds `k` writable bytes.
+    unsafe { merge_cst_cstcst_raw::<INVERT>(bm_p, bm_c, k, cst_sym, s1, s2, out.as_mut_ptr()) }
+}
+
+/// Fused 2-level 3-leaf merge (`INVERT == false`: `(Leaf(cst_sym), CstCst(s1, s2))`;
+/// `INVERT == true`: `(CstCst(s1, s2), Leaf(cst_sym))`), returning `c_bit` (number of child bits
+/// selected by `bm_p[..k]`, clamping any out-of-range `bm_c` reads on corrupt `bm_p`).
+///
+/// # Safety
+/// - `out_ptr` must be valid for writes of `k` bytes.
+/// - `bm_p.len() * 8 >= k`.
+#[inline]
+unsafe fn merge_cst_cstcst_raw<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    k: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out_ptr: *mut u8,
+) -> usize {
+    debug_assert!(bm_p.len() * 8 >= k);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON; caller guarantees `bm_p` and `out_ptr` bounds.
+            return unsafe {
+                neon::merge_cst_cstcst_neon::<INVERT>(bm_p, bm_c, k, cst_sym, s1, s2, out_ptr)
+            };
+        }
+    }
+    // SAFETY: Caller guarantees `bm_p` and `out_ptr` bounds.
+    unsafe { merge_cst_cstcst_scalar_raw::<INVERT>(bm_p, bm_c, k, cst_sym, s1, s2, out_ptr) }
+}
+
+#[inline]
+unsafe fn merge_cst_cstcst_scalar_raw<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    k: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out_ptr: *mut u8,
+) -> usize {
+    // SAFETY: Forwarded from caller.
+    unsafe { merge_cst_cstcst_tail_scalar::<INVERT>(bm_p, bm_c, 0, k, 0, cst_sym, s1, s2, out_ptr) }
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn merge_cst_cstcst_tail_scalar<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    mut idx: usize,
+    k: usize,
+    mut c_bit: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out_ptr: *mut u8,
+) -> usize {
+    let c_len = bm_c.len();
+    while idx < k {
+        let bit = ((bm_p[idx >> 3] >> (idx & 7)) & 1) != 0;
+        let out_b = if bit ^ INVERT {
+            let byte_idx = c_bit >> 3;
+            let cb = if byte_idx < c_len {
+                (bm_c[byte_idx] >> (c_bit & 7)) & 1
+            } else {
+                0
+            };
+            c_bit += 1;
+            if cb != 0 { s2 } else { s1 }
+        } else {
+            cst_sym
+        };
+        // SAFETY: `idx < k` and `out_ptr` is valid for `k` writes.
+        unsafe { *out_ptr.add(idx) = out_b };
+        idx += 1;
+    }
+    c_bit
 }
 
 /// Unpacks `n` packed `d`-bit codes (`d in 2..=8`) from `packed` through `c2s[0..(1 << d)]` into
@@ -1128,32 +1332,41 @@ fn unpack_flat_tail_scalar(
     }
 }
 
-/// Top-down rank partition for encoder: splits `ranks` by `rank >= pivot_rank`, writing the
-/// `ceil(ranks.len() / 8)`-byte bitmap into `bm_out`, left ranks (`< pivot_rank`) into `left_out`,
-/// and right ranks (`>= pivot_rank`) into `right_out`. Returns `k_right`.
+/// Raw-pointer inner dispatcher for side-specialized encoder partition (`l_dst` may alias `r_ptr`
+/// for in-place left compaction).
+///
+/// # Safety
+/// - `r_ptr` must be valid for `len` byte reads.
+/// - `bm_out.len() >= len.div_ceil(8)`.
+/// - When `EMIT_LEFT`, `l_dst` must be valid for `l_cap >= len` byte writes (and may alias `r_ptr`).
+/// - When `EMIT_RIGHT`, `r_dst` must be valid for `r_cap >= len` byte writes and disjoint from
+///   `r_ptr` and `l_dst`.
 #[inline]
-fn partition_ranks_by_pivot(
-    ranks: &[u8],
+#[expect(clippy::too_many_arguments)]
+unsafe fn partition_ranks_raw<const EMIT_LEFT: bool, const EMIT_RIGHT: bool>(
+    r_ptr: *const u8,
+    len: usize,
     pivot_rank: u8,
     bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
+    l_dst: *mut u8,
+    l_cap: usize,
+    r_dst: *mut u8,
+    r_cap: usize,
 ) -> usize {
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
-    let len = ranks.len();
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        if len >= 16
+        if !neon_disabled_for_tests()
+            && len >= 8
             && bm_out.len() >= len.div_ceil(8)
-            && left_out.len() >= len + 8
-            && right_out.len() >= len + 8
+            && (!EMIT_LEFT || l_cap >= len)
+            && (!EMIT_RIGHT || r_cap >= len)
         {
-            // SAFETY: `cfg` guarantees NEON and output slices have >= 8 bytes trailing slack.
+            // SAFETY: `cfg` guarantees NEON and enabled output buffers hold at least `len` bytes
+            // (every 64/16/8-wide NEON store stays strictly within `..len`).
             return unsafe {
-                neon::partition_ranks_neon(ranks, pivot_rank, bm_out, left_out, right_out)
+                neon::partition_ranks_neon::<EMIT_LEFT, EMIT_RIGHT, 0>(
+                    r_ptr, len, pivot_rank, bm_out, l_dst, r_dst,
+                )
             };
         }
     }
@@ -1162,40 +1375,121 @@ fn partition_ranks_by_pivot(
         let feats = x86::features();
         if len >= 64
             && bm_out.len() >= len.div_ceil(8)
-            && left_out.len() >= len + PARTITION_SLACK
-            && right_out.len() >= len + PARTITION_SLACK
+            && (!EMIT_LEFT || l_cap >= len + PARTITION_SLACK)
+            && (!EMIT_RIGHT || r_cap >= len + PARTITION_SLACK)
             && feats.avx512
         {
-            // SAFETY: Runtime CPUID verified the AVX-512 set, and both outputs hold
+            // SAFETY: Runtime CPUID verified the AVX-512 set, and enabled outputs hold
             // `PARTITION_SLACK` bytes past `len`.
             return unsafe {
-                x86_512::partition_ranks_sides_avx512::<true, true>(
-                    ranks, pivot_rank, bm_out, left_out, right_out,
+                x86_512::partition_ranks_sides_avx512::<EMIT_LEFT, EMIT_RIGHT>(
+                    r_ptr, len, pivot_rank, bm_out, l_dst, r_dst,
                 )
             };
         }
         if len >= 16
             && bm_out.len() >= len.div_ceil(8)
-            && left_out.len() >= len + 8
-            && right_out.len() >= len + 8
+            && (!EMIT_LEFT || l_cap >= len + 8)
+            && (!EMIT_RIGHT || r_cap >= len + 8)
             && feats.avx2
             && feats.popcnt
         {
             // SAFETY: Runtime CPUID verified `avx2+popcnt`.
             return unsafe {
-                x86::partition_ranks_sides_avx2::<true, true>(
-                    ranks, pivot_rank, bm_out, left_out, right_out,
+                x86::partition_ranks_avx2::<EMIT_LEFT, EMIT_RIGHT>(
+                    r_ptr,
+                    len,
+                    pivot_rank,
+                    bm_out,
+                    l_dst,
+                    r_dst,
+                    (!EMIT_LEFT || l_cap >= len + 16) && (!EMIT_RIGHT || r_cap >= len + 16),
                 )
             };
         }
     }
-    partition_ranks_scalar(ranks, pivot_rank, bm_out, left_out, right_out)
+    let _ = (l_cap, r_cap);
+    // SAFETY: Caller guarantees valid pointer ranges and aliasing rules.
+    unsafe {
+        partition_ranks_scalar_raw::<EMIT_LEFT, EMIT_RIGHT>(
+            r_ptr, len, pivot_rank, bm_out, l_dst, r_dst,
+        )
+    }
+}
+
+/// Partitions original symbols around a root leaf, retaining only the non-leaf child.
+/// Returns the root's right-child count and emits its normal bitmap.
+pub(crate) fn partition_leaf_bytes(
+    symbols: &[u8],
+    leaf: u8,
+    leaf_right: bool,
+    bitmap: &mut [u8],
+    out: &mut [u8],
+) -> usize {
+    let n = symbols.len();
+    assert!(bitmap.len() >= n.div_ceil(8));
+    assert!(out.len() >= n + PARTITION_SLACK);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if n >= 8 && !neon_disabled_for_tests() {
+        // SAFETY: Slices provide disjoint ranges and output store slack. The disabled output
+        // is never accessed. Equality identifies the right leaf, inequality the right subtree.
+        return unsafe {
+            if leaf_right {
+                neon::partition_ranks_neon::<true, false, 1>(
+                    symbols.as_ptr(),
+                    n,
+                    leaf,
+                    bitmap,
+                    out.as_mut_ptr(),
+                    core::ptr::null_mut(),
+                )
+            } else {
+                neon::partition_ranks_neon::<false, true, 2>(
+                    symbols.as_ptr(),
+                    n,
+                    leaf,
+                    bitmap,
+                    core::ptr::null_mut(),
+                    out.as_mut_ptr(),
+                )
+            }
+        };
+    }
+    bitmap[..n.div_ceil(8)].fill(0);
+    let mut retained = 0;
+    let mut right = 0;
+    for (i, &b) in symbols.iter().enumerate() {
+        let is_right = (b == leaf) == leaf_right;
+        bitmap[i >> 3] |= u8::from(is_right) << (i & 7);
+        right += usize::from(is_right);
+        if b != leaf {
+            out[retained] = b;
+            retained += 1;
+        }
+    }
+    right
+}
+
+/// Top-down rank partition for encoder: splits `ranks` by `rank >= pivot_rank`, writing the
+/// `ceil(ranks.len() / 8)`-byte bitmap into `bm_out`, left ranks (`< pivot_rank`) into `left_out`,
+/// and right ranks (`>= pivot_rank`) into `right_out`. Returns `k_right`.
+#[cfg(test)]
+#[inline]
+fn partition_ranks_by_pivot(
+    ranks: &[u8],
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    left_out: &mut [u8],
+    right_out: &mut [u8],
+) -> usize {
+    partition_ranks_for_children(ranks, pivot_rank, bm_out, left_out, right_out, true, true)
 }
 
 /// [`partition_ranks_by_pivot`] for a node whose children may be leaves: ranks are written only
 /// to the sides marked `keep_left`/`keep_right`, as a leaf never reads its ranks. The bitmap and
 /// return value match [`partition_ranks_by_pivot`].
 #[inline]
+#[cfg(test)]
 pub(crate) fn partition_ranks_for_children(
     ranks: &[u8],
     pivot_rank: u8,
@@ -1205,131 +1499,155 @@ pub(crate) fn partition_ranks_for_children(
     keep_left: bool,
     keep_right: bool,
 ) -> usize {
-    if keep_left && keep_right {
-        return partition_ranks_by_pivot(ranks, pivot_rank, bm_out, left_out, right_out);
-    }
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
     let len = ranks.len();
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    match (keep_left, keep_right) {
-        (true, true) => unreachable!(),
-        (true, false) => {
-            if bm_out.len() >= len.div_ceil(8) && left_out.len() >= len + PARTITION_SLACK {
-                // SAFETY: `cfg` guarantees NEON and `left_out` holds `PARTITION_SLACK` slack.
-                return unsafe {
-                    neon::partition_one_side_neon::<false>(ranks, pivot_rank, bm_out, left_out)
-                };
-            }
-        }
-        (false, true) => {
-            if bm_out.len() >= len.div_ceil(8) && right_out.len() >= len + PARTITION_SLACK {
-                // SAFETY: `cfg` guarantees NEON and `right_out` holds `PARTITION_SLACK` slack.
-                return unsafe {
-                    neon::partition_one_side_neon::<true>(ranks, pivot_rank, bm_out, right_out)
-                };
-            }
-        }
-        (false, false) => {
-            if len <= 524_280 && bm_out.len() >= len.div_ceil(8) {
-                // SAFETY: `cfg` guarantees NEON, `len <= 524_280` prevents `u16` lane wrap, and
-                // `bm_out` holds `ceil(len / 8)` bytes.
-                return unsafe { neon::build_bitmap_ge_neon(ranks, pivot_rank, bm_out) };
-            }
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if len >= 64
-            && bm_out.len() >= len.div_ceil(8)
-            && (!keep_left || left_out.len() >= len + PARTITION_SLACK)
-            && (!keep_right || right_out.len() >= len + PARTITION_SLACK)
-            && feats.avx512
-        {
-            // SAFETY: Runtime CPUID verified the AVX-512 set, and each kept output holds
-            // `PARTITION_SLACK` trailing bytes.
-            return unsafe {
-                match (keep_left, keep_right) {
-                    (true, true) => unreachable!(),
-                    (true, false) => x86_512::partition_ranks_sides_avx512::<true, false>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        left_out,
-                        &mut [],
-                    ),
-                    (false, true) => x86_512::partition_ranks_sides_avx512::<false, true>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        &mut [],
-                        right_out,
-                    ),
-                    (false, false) => x86_512::partition_ranks_sides_avx512::<false, false>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        &mut [],
-                        &mut [],
-                    ),
-                }
-            };
-        }
-        if len >= 16
-            && bm_out.len() >= len.div_ceil(8)
-            && (!keep_left || left_out.len() >= len + 8)
-            && (!keep_right || right_out.len() >= len + 8)
-            && feats.avx2
-            && feats.popcnt
-        {
-            // SAFETY: Runtime CPUID verified `avx2+popcnt`, and each kept output holds >= 8
-            // trailing bytes.
-            return unsafe {
-                match (keep_left, keep_right) {
-                    (true, true) => unreachable!(),
-                    (true, false) => x86::partition_ranks_sides_avx2::<true, false>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        left_out,
-                        &mut [],
-                    ),
-                    (false, true) => x86::partition_ranks_sides_avx2::<false, true>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        &mut [],
-                        right_out,
-                    ),
-                    (false, false) => x86::partition_ranks_sides_avx2::<false, false>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        &mut [],
-                        &mut [],
-                    ),
-                }
-            };
+    assert!(bm_out.len() >= len.div_ceil(8));
+    assert!(!keep_left || left_out.len() >= len);
+    assert!(!keep_right || right_out.len() >= len);
+    // SAFETY: Slices are disjoint and bounds-checked above.
+    unsafe {
+        match (keep_left, keep_right) {
+            (false, false) => partition_ranks_raw::<false, false>(
+                ranks.as_ptr(),
+                len,
+                pivot_rank,
+                bm_out,
+                left_out.as_mut_ptr(),
+                left_out.len(),
+                right_out.as_mut_ptr(),
+                right_out.len(),
+            ),
+            (false, true) => partition_ranks_raw::<false, true>(
+                ranks.as_ptr(),
+                len,
+                pivot_rank,
+                bm_out,
+                left_out.as_mut_ptr(),
+                left_out.len(),
+                right_out.as_mut_ptr(),
+                right_out.len(),
+            ),
+            (true, false) => partition_ranks_raw::<true, false>(
+                ranks.as_ptr(),
+                len,
+                pivot_rank,
+                bm_out,
+                left_out.as_mut_ptr(),
+                left_out.len(),
+                right_out.as_mut_ptr(),
+                right_out.len(),
+            ),
+            (true, true) => partition_ranks_raw::<true, true>(
+                ranks.as_ptr(),
+                len,
+                pivot_rank,
+                bm_out,
+                left_out.as_mut_ptr(),
+                left_out.len(),
+                right_out.as_mut_ptr(),
+                right_out.len(),
+            ),
         }
     }
-    match (keep_left, keep_right) {
-        (true, true) => unreachable!(),
-        (true, false) => partition_ranks_sides_scalar::<true, false>(
-            ranks, pivot_rank, bm_out, left_out, right_out,
+}
+
+/// In-place side-specialized encoder partition: reads `ranks_buf[..len]`, compacts left ranks
+/// (`< pivot_rank`) in place into `ranks_buf[..k_left]` when `EMIT_LEFT`, and compacts right ranks
+/// (`>= pivot_rank`) into `right_out[..k_right]` when `EMIT_RIGHT`. Returns `k_right`.
+#[inline]
+pub(crate) fn partition_ranks_in_place_sides<const EMIT_LEFT: bool, const EMIT_RIGHT: bool>(
+    ranks_buf: &mut [u8],
+    len: usize,
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    right_out: &mut [u8],
+) -> usize {
+    assert!(ranks_buf.len() >= len);
+    assert!(bm_out.len() >= len.div_ceil(8));
+    assert!(!EMIT_RIGHT || right_out.len() >= len);
+    let l_cap = ranks_buf.len();
+    let l_dst = ranks_buf.as_mut_ptr();
+    let r_ptr = l_dst.cast_const();
+    // SAFETY: `r_ptr` and `l_dst` are derived from the same `ranks_buf` borrow (`l_cap >= len`),
+    // `right_out` is disjoint, and `bm_out` holds `len.div_ceil(8)` bytes.
+    unsafe {
+        partition_ranks_raw::<EMIT_LEFT, EMIT_RIGHT>(
+            r_ptr,
+            len,
+            pivot_rank,
+            bm_out,
+            l_dst,
+            l_cap,
+            right_out.as_mut_ptr(),
+            right_out.len(),
+        )
+    }
+}
+
+/// [`partition_ranks_in_place_sides`] for a node whose children may be leaves.
+#[inline]
+pub(crate) fn partition_ranks_in_place_for_children(
+    ranks_buf: &mut [u8],
+    len: usize,
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    right_out: &mut [u8],
+    need_left: bool,
+    need_right: bool,
+) -> usize {
+    match (need_left, need_right) {
+        (false, false) => partition_ranks_in_place_sides::<false, false>(
+            ranks_buf, len, pivot_rank, bm_out, right_out,
         ),
-        (false, true) => partition_ranks_sides_scalar::<false, true>(
-            ranks, pivot_rank, bm_out, left_out, right_out,
+        (false, true) => partition_ranks_in_place_sides::<false, true>(
+            ranks_buf, len, pivot_rank, bm_out, right_out,
         ),
-        (false, false) => partition_ranks_sides_scalar::<false, false>(
-            ranks, pivot_rank, bm_out, left_out, right_out,
+        (true, false) => partition_ranks_in_place_sides::<true, false>(
+            ranks_buf, len, pivot_rank, bm_out, right_out,
+        ),
+        (true, true) => partition_ranks_in_place_sides::<true, true>(
+            ranks_buf, len, pivot_rank, bm_out, right_out,
         ),
     }
 }
 
+#[inline]
+unsafe fn partition_ranks_scalar_raw<const EMIT_LEFT: bool, const EMIT_RIGHT: bool>(
+    r_ptr: *const u8,
+    len: usize,
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    l_dst: *mut u8,
+    r_dst: *mut u8,
+) -> usize {
+    let nbytes = len.div_ceil(8);
+    bm_out[..nbytes].fill(0);
+    let mut lc = 0usize;
+    let mut rc = 0usize;
+    let mut idx = 0usize;
+    while idx < len {
+        // SAFETY: `idx < len`.
+        let rank = unsafe { *r_ptr.add(idx) };
+        if rank >= pivot_rank {
+            bm_out[idx >> 3] |= 1u8 << (idx & 7);
+            if EMIT_RIGHT {
+                // SAFETY: `rc < len <= r_cap`.
+                unsafe { *r_dst.add(rc) = rank };
+            }
+            rc += 1;
+        } else {
+            if EMIT_LEFT {
+                // SAFETY: `lc <= idx < len <= l_cap`.
+                unsafe { *l_dst.add(lc) = rank };
+            }
+            lc += 1;
+        }
+        idx += 1;
+    }
+    rc
+}
+
 /// Portable scalar implementation of [`partition_ranks_by_pivot`].
+#[cfg(test)]
 #[inline]
 fn partition_ranks_scalar(
     ranks: &[u8],
@@ -1338,35 +1656,21 @@ fn partition_ranks_scalar(
     left_out: &mut [u8],
     right_out: &mut [u8],
 ) -> usize {
-    partition_ranks_sides_scalar::<true, true>(ranks, pivot_rank, bm_out, left_out, right_out)
-}
-
-#[inline]
-fn partition_ranks_sides_scalar<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
-    ranks: &[u8],
-    pivot_rank: u8,
-    bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
-) -> usize {
     let len = ranks.len();
-    let nbytes = len.div_ceil(8);
-    bm_out[..nbytes].fill(0);
-    let mut lc = 0usize;
-    let mut rc = 0usize;
-    for (idx, &rank) in ranks.iter().enumerate() {
-        if rank >= pivot_rank {
-            bm_out[idx >> 3] |= 1u8 << (idx & 7);
-            if KEEP_RIGHT {
-                right_out[rc] = rank;
-            }
-            rc += 1;
-        } else if KEEP_LEFT {
-            left_out[lc] = rank;
-            lc += 1;
-        }
+    assert!(bm_out.len() >= len.div_ceil(8));
+    assert!(left_out.len() >= len);
+    assert!(right_out.len() >= len);
+    // SAFETY: Disjoint slices bounds-checked above.
+    unsafe {
+        partition_ranks_scalar_raw::<true, true>(
+            ranks.as_ptr(),
+            len,
+            pivot_rank,
+            bm_out,
+            left_out.as_mut_ptr(),
+            right_out.as_mut_ptr(),
+        )
     }
-    rc
 }
 
 /// Shortest input for which the `x86_64` AVX-512 histogram beats scalar counting, including its
@@ -1378,6 +1682,65 @@ const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 /// leaving `counts` untouched) when no SIMD kernel applies so the caller counts with scalar code.
 #[inline]
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if bytes.len() >= 32768 && !neon_disabled_for_tests() {
+        // SAFETY: NEON is available and the probe can read 16 bytes at each selected offset.
+        if unsafe { neon::histogram_dominant_neon(bytes, counts) } {
+            return true;
+        }
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if bytes.len() >= 65536 && !neon_disabled_for_tests() && has_sve2() {
+        // Keep the repeated-word coalescer when distributed probes frequently find full runs.
+        let step = (bytes.len() - 64) / 7;
+        let mut repeated = 0;
+        let mut sample = [0u16; 256];
+        for i in 0..8 {
+            let off = (i * step) & !63;
+            let words = bytes[off..off + 64].as_chunks::<8>().0;
+            for &b in &bytes[off..off + 16] {
+                sample[usize::from(b)] += 1;
+            }
+            for half in words.as_chunks::<4>().0 {
+                if half.iter().all(|word| *word == half[0]) {
+                    repeated += 1;
+                    if repeated >= 6 {
+                        return false;
+                    }
+                }
+            }
+        }
+        // HISTCNT helps when duplicate keys limit scalar counter updates. Estimate the
+        // collision probability from 128 distributed sample bytes without changing counts.
+        let collisions: u32 = sample
+            .iter()
+            .map(|&n| u32::from(n) * u32::from(n.saturating_sub(1)))
+            .sum();
+        if collisions * 12 < 128 * 127 {
+            return false;
+        }
+        // Each chunk fits every u32 bin; folding preserves saturating u64 accumulation.
+        for sub in bytes.chunks(1usize << 30) {
+            let mut stripes = [[0u32; 272]; 4];
+            // SAFETY: SVE2 is available and each initialized stripe has enough headroom.
+            unsafe { sve::histogram_4stripe(sub, &mut stripes) };
+            for i in 0..256 {
+                let sum = stripes.iter().map(|stripe| u64::from(stripe[i])).sum();
+                counts[i] = counts[i].saturating_add(sum);
+            }
+        }
+        return true;
+    }
+
     #[cfg(target_arch = "x86_64")]
     {
         if bytes.len() >= HIST_SIMD_MIN_BYTES && x86::features().avx512_hist {
@@ -1418,16 +1781,28 @@ pub(crate) fn map_bytes_lut_unchecked(src: &[u8], lut: &[u8; 256], dst: &mut [u8
 /// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF`, exploiting `max_sym` when every
 /// byte in `src` is known to be `<= max_sym` (1-table `64B/iter` NEON shuffle for `< 64`, 2-table
 /// `64B/iter` for `< 128`, 3-table `64B/iter` for `< 192`, and 48B/iter parallel NEON + GPR above).
+/// Large NEON inputs with a wider alphabet first try an ASCII prefix with exact exception
+/// correction; a dense exception block falls back to the full lookup for the remaining suffix.
 #[inline]
 pub(crate) fn map_bytes_lut_bounded(src: &[u8], lut: &[u8; 256], max_sym: u8, dst: &mut [u8]) {
     assert!(dst.len() >= src.len(), "LUT output buffer too short");
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let (src, dst) = if !neon_disabled_for_tests() && max_sym >= 128 && src.len() >= 1024 {
+        // SAFETY: NEON is available, the output covers the input, and the slice borrows exclude
+        // overlap between the output and either source table or input.
+        let done = unsafe { neon::map_ascii_prefix_neon(src, lut, dst.as_mut_ptr()) };
+        (&src[done..], &mut dst[done..])
+    } else {
+        (src, dst)
+    };
+    if src.is_empty() {
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() && src.len() >= 16 && max_sym < 192 {
             // SAFETY: `cfg` guarantees NEON and `dst.len() >= src.len()`.
-            let _ = unsafe {
-                neon::map_bytes_lut_bounded_neon::<false>(src, lut, max_sym, dst.as_mut_ptr())
-            };
+            unsafe { neon::map_bytes_lut_bounded_neon(src, lut, max_sym, dst.as_mut_ptr()) };
             return;
         }
     }
@@ -1469,7 +1844,7 @@ pub(crate) fn map_bytes_lut_checked(
             // SAFETY: `cfg` guarantees NEON, `max_sym < 192`, `lut` past `max_sym` is `0xFF`,
             // and `dst.len() >= src.len()`.
             return unsafe {
-                neon::map_bytes_lut_bounded_neon::<true>(src, lut, max_sym, dst.as_mut_ptr())
+                neon::map_bytes_lut_bounded_checked_neon(src, lut, max_sym, dst.as_mut_ptr())
             };
         }
     }
@@ -1552,7 +1927,7 @@ fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
 /// Ensures every byte occurring in `bytes` has a non-zero count in `counts` by setting
 /// `counts[b] = 1` for any byte `b` whose count is currently `0`.
 #[inline]
-pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
+pub(crate) fn patch_unseen_presence(bytes: &[u8], counts: &mut [u64; 256]) {
     let mut seen_bits = [0u8; 32];
     let mut active = 0usize;
     let mut s0 = 0u8;
@@ -2007,7 +2382,9 @@ fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
 
 #[cfg(all(test, target_arch = "aarch64", feature = "std"))]
 std::thread_local! {
-    /// Lets tests verify NEON slot-DP sweeps against the scalar fallback on `aarch64`.
+    /// Lets tests exercise the NEON rANS decoder on machines with SVE.
+    static DISABLE_SVE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Lets tests verify NEON slot-DP sweeps and rANS kernels against scalar fallbacks.
     static DISABLE_NEON_FAST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
@@ -2024,8 +2401,117 @@ fn neon_disabled_for_tests() -> bool {
     }
 }
 
-/// Runs the `solve_slot_dp` 0/1 row knapsack sweep with a target SIMD kernel when available,
-/// returning `true` if handled.
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
+fn has_sve() -> bool {
+    #[cfg(all(test, feature = "std"))]
+    if DISABLE_SVE.with(core::cell::Cell::get) {
+        return false;
+    }
+    if cfg!(target_feature = "sve") {
+        return true;
+    }
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_aarch64_feature_detected!("sve")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        false
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
+fn has_sve2() -> bool {
+    #[cfg(all(test, feature = "std"))]
+    if DISABLE_SVE.with(core::cell::Cell::get) {
+        return false;
+    }
+    if cfg!(target_feature = "sve2") {
+        return true;
+    }
+    #[cfg(feature = "std")]
+    {
+        std::arch::is_aarch64_feature_detected!("sve2")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        false
+    }
+}
+
+/// Accumulates into four padded histogram stripes when SVE2 is available. Returns false
+/// without modifying the stripes otherwise. Callers must leave headroom for `bytes.len()`
+/// increments in each u32 bin; the stripe distribution is unspecified.
+#[inline]
+pub(crate) fn accumulate_histogram_4stripe(bytes: &[u8], counts: &mut [[u32; 272]; 4]) -> bool {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if !neon_disabled_for_tests() && has_sve2() {
+        // SAFETY: SVE2 was checked and four initialized histogram stripes are provided.
+        unsafe {
+            sve::histogram_4stripe(bytes, counts);
+        }
+        return true;
+    }
+    let _ = (bytes, counts);
+    false
+}
+
+/// Scans `bytes` for symbols whose `counts[b] == 0`, adding their exact occurrence counts in
+/// `bytes` to `counts` and stopping early once unseen occurrences exceed `max_unseen`.
+pub(crate) fn patch_unseen_counts(
+    bytes: &[u8],
+    counts: &mut [u64; 256],
+    max_unseen: usize,
+) -> usize {
+    let mut unseen_bm = [0u8; 32];
+    let mut any_unseen = false;
+    for (i, &c) in counts.iter().enumerate() {
+        if c == 0 {
+            unseen_bm[i >> 3] |= 1u8 << (i & 7);
+            any_unseen = true;
+        }
+    }
+    if !any_unseen {
+        return 0;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() && bytes.len() >= 64 {
+            // SAFETY: `cfg` guarantees NEON.
+            return unsafe {
+                neon::patch_unseen_counts_neon(bytes, &unseen_bm, counts, max_unseen)
+            };
+        }
+    }
+    let mut unseen_hits = 0usize;
+    for &b in bytes {
+        if (unseen_bm[usize::from(b) >> 3] >> (b & 7)) & 1 != 0 {
+            counts[usize::from(b)] += 1;
+            unseen_hits += 1;
+            if unseen_hits > max_unseen {
+                return unseen_hits;
+            }
+        }
+    }
+    unseen_hits
+}
+
+/// Runs the slot-DP 0/1 row sweep with a target kernel, returning `true` if handled.
+/// NEON keeps small rows in registers and sweeps wide rows in descending chunks.
 #[expect(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn dp_sweep_row_simd(
@@ -2056,15 +2542,22 @@ pub(crate) fn dp_sweep_row_simd(
     {
         if !neon_disabled_for_tests() {
             let need_len = if jcap < 20 { 20 } else { 36 };
-            if jcap < 36 && dpt_stride >= 36 && row.len() >= need_len && prow.len() >= need_len {
-                // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
+            if jcap >= 36 {
+                // SAFETY: NEON and slice bounds are checked; the solver supplies b in 1..=8.
+                unsafe {
+                    neon::dp_sweep_row_wide_neon(
+                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    );
+                }
+            } else if dpt_stride >= 36 && row.len() >= need_len && prow.len() >= need_len {
+                // SAFETY: NEON and all padded row/stride bounds are checked above.
                 unsafe {
                     neon::dp_sweep_row_neon(
                         row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
                     );
                 }
             } else {
-                // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
+                // SAFETY: NEON and the unpadded row/stride bounds are checked above.
                 unsafe {
                     neon::dp_sweep_row_neon_general(
                         row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
@@ -2165,26 +2658,28 @@ pub(crate) unsafe fn dp_double_row_simd(
     false
 }
 
-/// Compact 16-byte per-symbol rANS encode slot for 4x4 NEON transpose + 32-bit reciprocal division.
+/// Compact 16-byte per-symbol rANS encode slot for NEON transpose and rounded Q31 division.
 #[cfg(any(target_arch = "aarch64", test))]
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RansEncSlot16 {
     pub(crate) x_max: u32,
+    /// Rounded Q31 multiplier; all entries in one table have the same sign bit.
     pub(crate) mul32: u32,
     pub(crate) neg_sh: i32,
-    pub(crate) freq_cum: u32,
+    /// Low 16 bits: probability scale minus frequency; high 16 bits: cumulative frequency.
+    pub(crate) complement_cum: u32,
 }
 
 /// Struct-of-arrays and 16B-aligned slot encode tables of one static byte-rANS model.
 pub(crate) struct RansEncTables {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", test))]
     pub(crate) x_max: [u32; 256],
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", test))]
     pub(crate) freq: [u32; 256],
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", test))]
     pub(crate) cumfreq: [u32; 256],
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", test))]
     pub(crate) recip: [u64; 256],
     /// Packed AVX2 encode slot: `mul32 | ((freq | (cumfreq << 12) | (shift << 23)) << 32)`.
     #[cfg(target_arch = "x86_64")]
@@ -2291,20 +2786,37 @@ pub(crate) fn decode_byte_rans(
     rans_l: u32,
     out: &mut [MaybeUninit<u8>],
 ) -> Option<crate::error::Result<usize>> {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     {
         if !neon_disabled_for_tests() {
-            // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
+            // SAFETY: `cfg` guarantees NEON; `has_sve` checks SVE before its entry point.
+            // `out` holds `out.len()` bytes on this little-endian target.
             let read = unsafe {
-                neon::decode_byte_rans_neon(
-                    states,
-                    table,
-                    words,
-                    xor_mask,
-                    rans_l,
-                    out.as_mut_ptr().cast(),
-                    out.len(),
-                )
+                if has_sve() {
+                    neon::decode_byte_rans_sve(
+                        states,
+                        table,
+                        words,
+                        xor_mask,
+                        rans_l,
+                        out.as_mut_ptr().cast(),
+                        out.len(),
+                    )
+                } else {
+                    neon::decode_byte_rans_neon(
+                        states,
+                        table,
+                        words,
+                        xor_mask,
+                        rans_l,
+                        out.as_mut_ptr().cast(),
+                        out.len(),
+                    )
+                }
             };
             return Some(read.ok_or_else(|| {
                 crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
@@ -2437,8 +2949,57 @@ pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] 
     totals
 }
 
+/// Runs the `solve_slot_dp` 0/1 row knapsack sweep in SIMD registers when a target kernel is
+/// available, returning `true` if handled.
+#[expect(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn dp_sweep_row_compact_simd(
+    row: &mut [f32],
+    prow: &mut [MaybeUninit<u8>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_row: &[f32; 9],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) -> bool {
+    let padded = (jcap + 4) & !3;
+    assert!(
+        jcap < 256
+            && bmax <= 8
+            && row.len() >= padded
+            && prow.len() >= padded
+            && dpt_stride >= padded
+            && dpt_parity.len() >= (bmax + 1) * dpt_stride,
+        "compact DP sweep slice bounds mismatch",
+    );
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON and bounds were checked above.
+            unsafe {
+                neon::dp_sweep_row_compact_neon(
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+                );
+            }
+            return true;
+        }
+    }
+
+    let _ = (
+        row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+    );
+    false
+}
+
 #[cfg(test)]
 pub(crate) mod test_only {
+    #[cfg(all(target_arch = "aarch64", feature = "std"))]
+    pub(crate) fn set_sve_disabled(disabled: bool) {
+        super::DISABLE_SVE.with(|cell| cell.set(disabled));
+    }
+
     use alloc::vec::Vec;
 
     pub(crate) fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {
@@ -2477,6 +3038,31 @@ pub(crate) mod test_only {
 
     pub(crate) fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
         super::merge_cst_cst_scalar(bm, k, cst0, cst1, out);
+    }
+
+    pub(crate) fn merge_cst_cstcst_scalar<const INVERT: bool>(
+        bm_p: &[u8],
+        bm_c: &[u8],
+        k: usize,
+        cst_sym: u8,
+        s1: u8,
+        s2: u8,
+        out: &mut [u8],
+    ) -> usize {
+        assert!(bm_p.len() * 8 >= k, "bitmap too short for k={k}");
+        let out = &mut out[..k];
+        // SAFETY: `bm_p` covers `k` bits and `out` has length `k`.
+        unsafe {
+            super::merge_cst_cstcst_scalar_raw::<INVERT>(
+                bm_p,
+                bm_c,
+                k,
+                cst_sym,
+                s1,
+                s2,
+                out.as_mut_ptr(),
+            )
+        }
     }
 
     pub(crate) fn unpack_flat_wide_scalar(
@@ -2554,5 +3140,84 @@ pub(crate) mod test_only {
     #[cfg(all(target_arch = "aarch64", feature = "std"))]
     pub(crate) fn set_neon_disabled(disabled: bool) {
         super::DISABLE_NEON_FAST.with(|cell| cell.set(disabled));
+    }
+}
+
+/// Exact code-weight sum for one byte block. Length <= 32768 and weights <= 11 ensure
+/// that the NEON kernel's eight u16 lanes cannot overflow (each is at most 45056).
+pub(crate) fn sum_byte_code_lengths(src: &[u8], lens: &[u8; 256]) -> usize {
+    debug_assert!(src.len() <= 32768 && lens.iter().all(|&x| x <= 11));
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if !neon_disabled_for_tests() && src.len() >= 16 {
+        // SAFETY: NEON is guaranteed by cfg; input length and weights satisfy the lane bound.
+        return unsafe { neon::sum_byte_code_lengths_neon(src, lens) };
+    }
+    src.iter()
+        .map(|&sym| usize::from(lens[usize::from(sym)]))
+        .sum()
+}
+
+#[cfg(test)]
+mod constant_density_tests {
+    use super::{merge_cst_side, merge_cst_side_in_arena};
+
+    fn check<const INVERT: bool>() {
+        for n in [0usize, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 512] {
+            for stride in [1usize, 2, 4, 8, 16, 64] {
+                let mut bm = alloc::vec![0; n.div_ceil(8)];
+                let mut count = 0;
+                for i in 0..n {
+                    let take = i % stride == 0;
+                    count += usize::from(take);
+                    if take ^ INVERT {
+                        bm[i / 8] |= 1 << (i % 8);
+                    }
+                }
+                for hint in [0, count, n, usize::MAX] {
+                    for available in [0, count.saturating_sub(1), count, n + 16] {
+                        let values: alloc::vec::Vec<u8> = (0..available)
+                            .map(|i| u8::try_from(i % 251 + 1).unwrap())
+                            .collect();
+                        let mut expected = alloc::vec::Vec::with_capacity(n);
+                        let mut cursor = 0;
+                        for i in 0..n {
+                            if i % stride == 0 {
+                                expected.push(values.get(cursor).copied().unwrap_or(0));
+                                cursor += 1;
+                            } else {
+                                expected.push(193);
+                            }
+                        }
+                        let mut out = alloc::vec![0xa5; n + 16];
+                        assert_eq!(
+                            merge_cst_side::<INVERT>(&bm, n, 193, &values, hint, &mut out),
+                            count
+                        );
+                        assert_eq!(&out[..n], expected);
+                        assert!(out[n..].iter().all(|&x| x == 0xa5));
+                        if available >= count {
+                            let offset = n - count;
+                            let mut arena = alloc::vec![0xa5; n + 32 + available];
+                            arena[offset..offset + available].copy_from_slice(&values);
+                            let suffix = arena[n..].to_vec();
+                            assert_eq!(
+                                merge_cst_side_in_arena::<INVERT>(
+                                    &bm, n, 193, 0, offset, hint, &mut arena
+                                ),
+                                count
+                            );
+                            assert_eq!(&arena[..n], expected);
+                            assert_eq!(&arena[n..], suffix);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn constant_density_hint_preserves_bounds_and_consumption() {
+        check::<false>();
+        check::<true>();
     }
 }

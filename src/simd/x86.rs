@@ -1013,27 +1013,25 @@ pub(super) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
 }
 
 #[target_feature(enable = "avx2,popcnt")]
-pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
-    ranks: &[u8],
+pub(super) unsafe fn partition_ranks_avx2<const EMIT_LEFT: bool, const EMIT_RIGHT: bool>(
+    r_ptr: *const u8,
+    len: usize,
     pivot_rank: u8,
     bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
+    l_dst: *mut u8,
+    r_dst: *mut u8,
+    can_store16: bool,
 ) -> usize {
-    let len = ranks.len();
     let vpivot = _mm_set1_epi8(pivot_rank as i8);
-    let r_ptr = ranks.as_ptr();
     let mut lc = 0usize;
     let mut rc = 0usize;
     let mut idx = 0usize;
 
-    let can_store16 =
-        (!KEEP_LEFT || left_out.len() >= len + 16) && (!KEEP_RIGHT || right_out.len() >= len + 16);
     if can_store16 {
         let vpivot256 = _mm256_set1_epi8(pivot_rank as i8);
         let rev16 = _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-        let l_ptr = left_out.as_mut_ptr();
-        let right_ptr = right_out.as_mut_ptr();
+        let l_ptr = l_dst;
+        let right_ptr = r_dst;
         while idx + 32 <= len {
             let vec256 = unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) };
             let cmp = _mm256_cmpeq_epi8(_mm256_min_epu8(vec256, vpivot256), vpivot256);
@@ -1045,7 +1043,7 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
                     .cast::<u32>()
                     .write_unaligned(m32.to_le());
             }
-            if !KEEP_LEFT && !KEEP_RIGHT {
+            if !EMIT_LEFT && !EMIT_RIGHT {
                 rc += m32.count_ones() as usize;
                 idx += 32;
                 continue;
@@ -1065,10 +1063,10 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
                 unsafe { _mm_loadu_si128(P16REV_TABB0.0[m1].as_ptr().add(pc0).cast()) },
             );
             let comb0 = _mm_shuffle_epi8(v0, cidx0);
-            if KEEP_LEFT {
+            if EMIT_LEFT {
                 unsafe { _mm_storeu_si128(l_ptr.add(lc).cast(), comb0) };
             }
-            if KEEP_RIGHT {
+            if EMIT_RIGHT {
                 unsafe {
                     _mm_storeu_si128(right_ptr.add(rc).cast(), _mm_shuffle_epi8(comb0, rev16));
                 }
@@ -1080,10 +1078,10 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
                 unsafe { _mm_loadu_si128(P16REV_TABB0.0[m3].as_ptr().add(pc2).cast()) },
             );
             let comb1 = _mm_shuffle_epi8(v1, cidx1);
-            if KEEP_LEFT {
+            if EMIT_LEFT {
                 unsafe { _mm_storeu_si128(l_ptr.add(lc + (16 - pc01)).cast(), comb1) };
             }
-            if KEEP_RIGHT {
+            if EMIT_RIGHT {
                 unsafe {
                     _mm_storeu_si128(
                         right_ptr.add(rc + pc01).cast(),
@@ -1109,47 +1107,35 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
         bm_out[(idx >> 3) + 1] = m1 as u8;
 
         let pop0 = usize::from(POPCNT8[m0]);
-        if KEEP_LEFT {
+        if EMIT_LEFT {
             let l_shuf0 = unsafe { _mm_loadl_epi64(COMPRESS_LEFT_TAB.0[m0].as_ptr().cast()) };
             unsafe {
-                _mm_storel_epi64(
-                    left_out.as_mut_ptr().add(lc).cast(),
-                    _mm_shuffle_epi8(vec, l_shuf0),
-                );
+                _mm_storel_epi64(l_dst.add(lc).cast(), _mm_shuffle_epi8(vec, l_shuf0));
             }
             lc += 8 - pop0;
         }
-        if KEEP_RIGHT {
+        if EMIT_RIGHT {
             let r_shuf0 = unsafe { _mm_loadl_epi64(COMPRESS_RIGHT_TAB.0[m0].as_ptr().cast()) };
             unsafe {
-                _mm_storel_epi64(
-                    right_out.as_mut_ptr().add(rc).cast(),
-                    _mm_shuffle_epi8(vec, r_shuf0),
-                );
+                _mm_storel_epi64(r_dst.add(rc).cast(), _mm_shuffle_epi8(vec, r_shuf0));
             }
         }
         rc += pop0;
 
         let pop1 = usize::from(POPCNT8[m1]);
-        if KEEP_LEFT || KEEP_RIGHT {
+        if EMIT_LEFT || EMIT_RIGHT {
             let vhi = _mm_srli_si128::<8>(vec);
-            if KEEP_LEFT {
+            if EMIT_LEFT {
                 let l_shuf1 = unsafe { _mm_loadl_epi64(COMPRESS_LEFT_TAB.0[m1].as_ptr().cast()) };
                 unsafe {
-                    _mm_storel_epi64(
-                        left_out.as_mut_ptr().add(lc).cast(),
-                        _mm_shuffle_epi8(vhi, l_shuf1),
-                    );
+                    _mm_storel_epi64(l_dst.add(lc).cast(), _mm_shuffle_epi8(vhi, l_shuf1));
                 }
                 lc += 8 - pop1;
             }
-            if KEEP_RIGHT {
+            if EMIT_RIGHT {
                 let r_shuf1 = unsafe { _mm_loadl_epi64(COMPRESS_RIGHT_TAB.0[m1].as_ptr().cast()) };
                 unsafe {
-                    _mm_storel_epi64(
-                        right_out.as_mut_ptr().add(rc).cast(),
-                        _mm_shuffle_epi8(vhi, r_shuf1),
-                    );
+                    _mm_storel_epi64(r_dst.add(rc).cast(), _mm_shuffle_epi8(vhi, r_shuf1));
                 }
             }
         }
@@ -1161,15 +1147,15 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
     if idx < len {
         bm_out[idx >> 3..len.div_ceil(8)].fill(0);
         while idx < len {
-            let rank = ranks[idx];
+            let rank = unsafe { *r_ptr.add(idx) };
             if rank >= pivot_rank {
                 bm_out[idx >> 3] |= 1u8 << (idx & 7);
-                if KEEP_RIGHT {
-                    right_out[rc] = rank;
+                if EMIT_RIGHT {
+                    unsafe { *r_dst.add(rc) = rank };
                 }
                 rc += 1;
-            } else if KEEP_LEFT {
-                left_out[lc] = rank;
+            } else if EMIT_LEFT {
+                unsafe { *l_dst.add(lc) = rank };
                 lc += 1;
             }
             idx += 1;
@@ -2151,7 +2137,6 @@ pub(super) unsafe fn dp_sweep_row_avx2(
 ) {
     use core::arch::x86_64::_CMP_GT_OQ;
     use core::arch::x86_64::_CMP_LT_OQ;
-    use core::arch::x86_64::_mm_blendv_epi8;
     use core::arch::x86_64::_mm_packs_epi32;
     use core::arch::x86_64::_mm_set1_epi16;
     use core::arch::x86_64::_mm_storeu_si128;

@@ -131,6 +131,12 @@ python3 scripts/vs_c_report.py vs_c.tsv
 `examples/vs_c.rs` alternates batches of `pivco` and C calls on the same input and keeps the
 median of 21 samples (`PIVCO_VS_C_SAMPLES`), so drift on the host hits both sides alike.
 
+## ARM byte codec measurements
+
+See [the ARM review guide](docs/arm/README.md) for retained components, measured tradeoffs,
+local comparison results, and reproduction instructions. The 22 CodSpeed cases stay unchanged.
+Full mode/corpus sweeps belong in local runs.
+
 ## Writing benchmarks
 
 ### Separate setup from measured work

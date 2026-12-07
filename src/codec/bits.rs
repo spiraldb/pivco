@@ -7,6 +7,7 @@
 
 use core::mem::MaybeUninit;
 
+use crate::bytes::BytePredicate;
 use crate::error::Result;
 use crate::error::pivco_ensure_eq;
 use crate::simd::pack_bytes01_words;
@@ -28,7 +29,6 @@ fn write_word(dst: &mut [MaybeUninit<u8>], word: u64) {
 }
 
 impl<'a> PackedBits<'a> {
-    #[inline]
     pub(crate) const fn new(out: &'a mut [MaybeUninit<u8>]) -> Self {
         Self {
             out,
@@ -39,7 +39,7 @@ impl<'a> PackedBits<'a> {
     }
 
     #[inline]
-    pub(crate) fn push_bit(&mut self, bit: bool) {
+    fn push_bit(&mut self, bit: bool) {
         self.acc |= u64::from(bit) << self.acc_bits;
         self.acc_bits += 1;
         if self.acc_bits == 64 {
@@ -48,6 +48,35 @@ impl<'a> PackedBits<'a> {
             self.acc = 0;
             self.acc_bits = 0;
         }
+    }
+
+    /// Packs raw predicate results while keeping partial-word state local to the loop.
+    #[inline(never)]
+    pub(crate) fn push_raw_predicate(&mut self, bytes: &[u8], pred: BytePredicate) {
+        let mut acc = self.acc;
+        let mut acc_bits = self.acc_bits;
+        let mut written = self.written;
+        for &b in bytes {
+            let hit = match pred {
+                BytePredicate::Eq(v) => b == v,
+                BytePredicate::NotEq(v) => b != v,
+                BytePredicate::Lt(v) => b < v,
+                BytePredicate::Lte(v) => b <= v,
+                BytePredicate::Gt(v) => b > v,
+                BytePredicate::Gte(v) => b >= v,
+            };
+            acc |= u64::from(hit) << acc_bits;
+            acc_bits += 1;
+            if acc_bits == 64 {
+                write_word(&mut self.out[written..written + 8], acc);
+                written += 8;
+                acc = 0;
+                acc_bits = 0;
+            }
+        }
+        self.acc = acc;
+        self.acc_bits = acc_bits;
+        self.written = written;
     }
 
     /// Appends `words` whole words, the `w`th being `word_at(w)`.
@@ -132,7 +161,6 @@ impl<'a> PackedBits<'a> {
     }
 
     /// Appends `n` copies of `bit`.
-    #[inline]
     pub(crate) fn push_const(&mut self, mut n: usize, bit: bool) {
         while self.acc_bits != 0 && n > 0 {
             self.push_bit(bit);
@@ -147,7 +175,6 @@ impl<'a> PackedBits<'a> {
 
     /// Flushes the partial word, leaving bits past the last pushed one cleared, and checks that
     /// every byte of the buffer was written.
-    #[inline]
     pub(crate) fn finish(self) -> Result<()> {
         let trailing = (self.acc_bits as usize).div_ceil(8);
         let bytes = self.acc.to_le_bytes();

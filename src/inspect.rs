@@ -445,21 +445,22 @@ fn inspect_bytes_into(
     rec: &mut Recorder,
     layout: &mut Layout,
 ) -> Result<()> {
-    let mut spans = Vec::new();
-    let view = ContainerView::parse(bytes, Some(&mut spans), rec)?;
+    let mut extra_spans = Vec::new();
+    let view = ContainerView::parse(bytes, &mut extra_spans, rec)?;
     pivco_ensure!(
         view.len <= limits.max_len,
         "Container decodes to {} bytes, over the inspect limit of {}",
         view.len,
         limits.max_len
     );
+    let num_trees = 1 + extra_spans.len();
     pivco_ensure!(
-        spans.len() <= limits.max_trees,
-        "Container has {} trees, over the inspect limit of {}",
-        spans.len(),
+        num_trees <= limits.max_trees,
+        "Container has {num_trees} trees, over the inspect limit of {}",
         limits.max_trees
     );
-    for (t, &(lo, hi)) in spans.iter().enumerate() {
+    for t in 0..num_trees {
+        let (lo, hi) = view.tree_span(t, &extra_spans);
         rec.at(lo, Some(t as u16), None);
         let mut tree = PivcoTree::single_symbol(0);
         tree.parse_traced(&bytes[lo..hi], MAX_SYMBOLS, rec)?;

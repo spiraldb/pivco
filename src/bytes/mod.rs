@@ -20,21 +20,35 @@
 
 #![expect(clippy::cast_possible_truncation)]
 
+mod sampled;
+
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
+#[cfg(feature = "std")]
+mod parallel;
+#[cfg(feature = "std")]
+pub use parallel::{
+    compress_bytes_parallel, compress_bytes_parallel_into, compress_bytes_with_tree_parallel_into,
+    decompress_bytes_parallel, decompress_bytes_parallel_into,
+};
+
+use crate::bitmap_rans::BmArena;
+use crate::bitmap_rans::LazyZeroBuf;
 use crate::codec::DecodeWorkspace;
 use crate::codec::MAX_BM_BYTES;
-use crate::codec::MAX_STACK_DEPTH;
 pub(crate) use crate::codec::PackedBits;
+use crate::codec::PlanOp;
 use crate::codec::RankPredicate;
+use crate::codec::decode_block_with_slices;
 use crate::codec::decode_symbol_at_block;
 use crate::codec::encode_block_ranks;
 use crate::codec::encode_two_leaf_block_trusted;
 use crate::codec::estimate_subtree_bits;
+use crate::codec::sym_arena_bytes;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -43,29 +57,26 @@ use crate::format::FormatFeatures;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 use crate::joint::JointEffort;
-use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::all_bytes_covered;
 use crate::simd::all_bytes_eq;
 use crate::simd::map_bytes_lut_bounded;
 use crate::simd::map_bytes_lut_checked;
 use crate::simd::map_bytes_lut_unchecked;
-use crate::simd::patch_unseen_counts;
 use crate::simd::try_encode_flat_root;
 use crate::tree::ChildSpec;
+use crate::tree::HistogramSampling;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
+use crate::tree::MAX_TREE_NODES;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 use crate::tree::PivcoTreeMode;
 use crate::tree::accumulate_histogram;
 use crate::tree::apply_joint_code_lens;
+use crate::tree::histogram;
 use crate::tree::huffman_code_lens;
-use crate::tree::sample_histogram_stratified;
-use crate::tree::sample_histogram_unpatched;
-use crate::wire::BLOCK_OFFSET_MASK;
 use crate::wire::ContainerHeader;
-use crate::wire::RAW_BLOCK_BIT;
 
 /// Default per-block byte count, matching `PIVCO_BLOCK_SIZE` in `pivco-huffman`:
 /// `16,384` on Apple Silicon (`macos` + `aarch64`) and `32,768` on other targets.
@@ -79,13 +90,24 @@ pub const DEFAULT_BYTE_BLOCK_SIZE: usize = 32_768;
 
 /// Default blocks per tree segment: `128 KiB` segments with the default block size (`8` on Apple
 /// Silicon `16 KiB` blocks, `4` on `32 KiB` targets), matching `pivco-huffman`.
-pub(crate) const DEFAULT_SEGMENT_BLOCKS: usize = (128 * 1024) / DEFAULT_BYTE_BLOCK_SIZE;
+pub const DEFAULT_SEGMENT_BLOCKS: usize = (128 * 1024) / DEFAULT_BYTE_BLOCK_SIZE;
+
+/// Flag in `block_offsets[b + 1]` indicating block `b` is stored as raw uncompressed bytes
+/// (`block_len` bytes followed by `0..3` zero pad bytes to 4-byte alignment).
+use crate::wire::RAW_BLOCK_BIT;
+
+/// Mask extracting the 4-byte-aligned payload byte offset (`< 2 GiB`) from `block_offsets[i]`.
+use crate::wire::BLOCK_OFFSET_MASK;
 
 /// Maximum per-block byte count supported by the byte codec (`32,768`).
 pub const MAX_BYTE_BLOCK_SIZE: usize = 32_768;
 
 /// Configuration for the 256-symbol PIVCO-Huffman byte codec (`PH` / `PHA` / `OP-PH` / `OP-PHA`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These independent encoder controls can be combined."
+)]
 pub struct ByteOptions {
     /// Tree construction strategy (`Huffman` or `OrderPreserving`).
     pub tree_mode: PivcoTreeMode,
@@ -95,8 +117,14 @@ pub struct ByteOptions {
     /// Enable equal-depth flat-subtree (`D in 2..=8`) packing.
     pub allow_flat: bool,
     /// Number of bytes per independent block (`1..=MAX_BYTE_BLOCK_SIZE`, or `0` for
-    /// [`DEFAULT_BYTE_BLOCK_SIZE`]).
+    /// [`DEFAULT_BYTE_BLOCK_SIZE`]). This is an upper bound when adaptive sizing is enabled.
     pub block_size: usize,
+    /// Allow an 8 KiB block size for Huffman PHA [`JointEffort::FastDecode`] inputs mixing
+    /// raw and compressed tree segments.
+    /// The selected trees and segment byte boundaries are preserved. When enabled,
+    /// `block_size` is an upper bound; sizes not divisible by 8 KiB remain unchanged.
+    /// Disabled by default. This changes encoded bytes but not the wire format.
+    pub adaptive_block_size: bool,
     /// Blocks per segment that may get a tree of its own (`0` builds one tree for the whole
     /// input). A segment switches tree only when its own tree saves more than it costs to
     /// store, as `pivco-huffman`'s per-128 KB tables do.
@@ -107,9 +135,16 @@ pub struct ByteOptions {
     pub max_depth: u8,
     /// Effort tier for joint Huffman code-length / flat-shape optimization (encoder-side only).
     pub joint_effort: JointEffort,
-    /// Use `256 × 16 B` stratified segment sampling with SIMD unseen-byte patching instead of
-    /// exact full-input histograms (`+29–60%` faster encode for `~0.38%` average size overhead).
+    /// Estimate tree frequencies from stratified samples of large segments, checking the full
+    /// input for absent symbols. Trades a small, data-dependent size change for faster encoding.
+    /// Does not change the wire format. Disabled by default to retain exact histogram planning.
+    pub sample_histogram: bool,
+    /// Use develop's 4 KiB stratified sampler and segment-tree bias guard.
+    /// Takes precedence over `sample_histogram` when both fields are set.
     pub sampled_histograms: bool,
+    /// Sample size when histogram sampling is enabled. Conservative preserves the original
+    /// 192-byte slices; smaller choices trade frequency accuracy for less counting work.
+    pub histogram_sampling: HistogramSampling,
 }
 
 impl Default for ByteOptions {
@@ -127,10 +162,13 @@ impl ByteOptions {
             pha_enabled: false,
             allow_flat: true,
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
+            adaptive_block_size: false,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
+            sample_histogram: false,
             sampled_histograms: false,
+            histogram_sampling: HistogramSampling::Conservative,
         }
     }
 
@@ -150,10 +188,13 @@ impl ByteOptions {
             pha_enabled: false,
             allow_flat: true,
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
+            adaptive_block_size: false,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
+            sample_histogram: false,
             sampled_histograms: false,
+            histogram_sampling: HistogramSampling::Conservative,
         }
     }
 
@@ -192,6 +233,17 @@ impl ByteOptions {
         self
     }
 
+    /// Allows smaller blocks with Huffman PHA and [`JointEffort::FastDecode`] when the input
+    /// has both raw and compressed tree segments.
+    /// Other effort tiers, PH and order-preserving modes keep their configured block size.
+    /// Keeps the selected trees and segment byte boundaries; a caller-supplied tree
+    /// has no segment hints and therefore retains the configured block size.
+    #[must_use]
+    pub const fn with_adaptive_block_size(mut self, enabled: bool) -> Self {
+        self.adaptive_block_size = enabled;
+        self
+    }
+
     /// Overrides `segment_blocks` (`0` for one tree over the whole input).
     #[must_use]
     pub const fn with_segment_blocks(mut self, segment_blocks: usize) -> Self {
@@ -213,10 +265,34 @@ impl ByteOptions {
         self
     }
 
-    /// Enables or disables `256 × 16 B` stratified histogram sampling during tree planning.
+    /// Selects develop's 256 × 16-byte stratified histogram sampler.
     #[must_use]
-    pub const fn with_sampled_histograms(mut self, sampled_histograms: bool) -> Self {
-        self.sampled_histograms = sampled_histograms;
+    pub const fn with_sampled_histograms(mut self, enabled: bool) -> Self {
+        self.sampled_histograms = enabled;
+        self.sample_histogram = false;
+        self
+    }
+
+    /// Enables stratified histogram sampling for segments of at least 32 KiB. The encoder
+    /// falls back to exact counts for run-correlated data or excessive unsampled symbols.
+    /// This is independent of joint tree effort; readers need no new option or format support.
+    #[must_use]
+    pub const fn with_sample_histogram(mut self, enabled: bool) -> Self {
+        self.sample_histogram = enabled;
+        self.sampled_histograms = false;
+        self
+    }
+
+    /// Enables histogram sampling with the selected sample size. The run-correlation probe
+    /// and complete-alphabet scan remain enabled. The choice is encoder-only; compressed
+    /// size and decode speed can change because the estimated frequencies can select a
+    /// different tree. Disable sampling with [`Self::with_sample_histogram`] to restore
+    /// exact histogram planning.
+    #[must_use]
+    pub const fn with_histogram_sampling(mut self, sampling: HistogramSampling) -> Self {
+        self.sample_histogram = true;
+        self.sampled_histograms = false;
+        self.histogram_sampling = sampling;
         self
     }
 
@@ -379,6 +455,204 @@ impl TreeCache {
     }
 }
 
+/// Computes the exact PH payload length for a valid histogram of one byte block.
+/// Counts total at most `MAX_BYTE_BLOCK_SIZE`, so subtree weights fit in `u32`.
+/// Empty branches emit no descendants; constant nodes omit their bitmap and right-count field.
+/// Only the complete header and body are padded to four bytes.
+fn ph_block_size(tree: &PivcoTree, counts: &[u64; MAX_SYMBOLS]) -> usize {
+    let mut weights = [0u32; crate::tree::MAX_TREE_NODES];
+    let mut header = 0usize;
+    let mut body = 0usize;
+    for (index, node) in tree.nodes.iter().enumerate().rev() {
+        let count = match *node {
+            PivcoNode::SingleLeaf { sym } => counts[usize::from(sym)] as u32,
+            PivcoNode::Flat { depth, base_rank } => {
+                let start = usize::from(base_rank);
+                let count = tree.rank_to_sym[start..start + (1usize << depth)]
+                    .iter()
+                    .map(|&sym| counts[usize::from(sym)] as u32)
+                    .sum::<u32>();
+                body += (count as usize * usize::from(depth)).div_ceil(8);
+                count
+            }
+            PivcoNode::Internal {
+                left_child,
+                right_child,
+                ..
+            } => {
+                let child_count = |child| match child {
+                    ChildSpec::Leaf(sym) => counts[usize::from(sym)] as u32,
+                    ChildSpec::Node(index) => weights[usize::from(index)],
+                };
+                let left = child_count(left_child);
+                let right = child_count(right_child);
+                let count = left + right;
+                if count != 0 {
+                    header += 1;
+                    if left != 0 && right != 0 {
+                        let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
+                            && matches!(right_child, ChildSpec::Leaf(_));
+                        header += 2 * usize::from(!both_leaves);
+                        body += (count as usize).div_ceil(8);
+                    }
+                }
+                count
+            }
+        };
+        weights[index] = count;
+    }
+    let prefix = if matches!(tree.nodes[0], PivcoNode::Internal { .. }) {
+        (2 + header + 3) & !3
+    } else {
+        0
+    };
+    prefix + ((body + 3) & !3)
+}
+
+/// A cache scoped to one immutable tree plan / payload call. Borrowed tree identity cannot
+/// outlive the call, so reusing an encoder with a different tree cannot reuse stale lengths.
+#[derive(Default)]
+struct PhRawProbe<'t> {
+    cached_lens: Option<(&'t PivcoTree, [u8; MAX_SYMBOLS])>,
+}
+
+impl<'t> PhRawProbe<'t> {
+    fn code_lens(&mut self, tree: &'t PivcoTree) -> &[u8; MAX_SYMBOLS] {
+        if self
+            .cached_lens
+            .as_ref()
+            .is_some_and(|(old, _)| !core::ptr::eq(*old, tree))
+        {
+            self.cached_lens = None;
+        }
+        &self
+            .cached_lens
+            .get_or_insert_with(|| (tree, tree.code_lens()))
+            .1
+    }
+}
+
+/// A lower bound for the exact PH payload, using only sample-proven nonempty / mixed nodes.
+/// A bitmap bit counts only when the sample includes both children, hence that bitmap is
+/// certainly present in the full block. Flat-code depths always count. Summing all input
+/// weights is exact; omitting unproved markers and per-node byte rounding can only lower size.
+fn ph_sample_lower_bound(tree: &PivcoTree, chunk: &[u8], sample: &[u16; MAX_SYMBOLS]) -> usize {
+    let mut weights = [0u16; crate::tree::MAX_TREE_NODES];
+    let mut mixed = [false; crate::tree::MAX_TREE_NODES];
+    let mut header = 0usize;
+    for (index, node) in tree.nodes.iter().enumerate().rev() {
+        let count = match *node {
+            PivcoNode::SingleLeaf { sym } => sample[usize::from(sym)],
+            PivcoNode::Flat { depth, base_rank } => {
+                let start = usize::from(base_rank);
+                tree.rank_to_sym[start..start + (1usize << depth)]
+                    .iter()
+                    .map(|&sym| sample[usize::from(sym)])
+                    .sum()
+            }
+            PivcoNode::Internal {
+                left_child,
+                right_child,
+                ..
+            } => {
+                let child_count = |child| match child {
+                    ChildSpec::Leaf(sym) => sample[usize::from(sym)],
+                    ChildSpec::Node(index) => weights[usize::from(index)],
+                };
+                let left = child_count(left_child);
+                let right = child_count(right_child);
+                if left + right != 0 {
+                    header += 1;
+                }
+                mixed[index] = left != 0 && right != 0;
+                if mixed[index] {
+                    header += 2 * usize::from(
+                        !(matches!(left_child, ChildSpec::Leaf(_))
+                            && matches!(right_child, ChildSpec::Leaf(_))),
+                    );
+                }
+                left + right
+            }
+        };
+        weights[index] = count;
+    }
+    let mut depths = [0u8; crate::tree::MAX_TREE_NODES];
+    let mut lens = [0u8; MAX_SYMBOLS];
+    for (index, node) in tree.nodes.iter().enumerate() {
+        let depth = depths[index];
+        match *node {
+            PivcoNode::SingleLeaf { sym } => lens[usize::from(sym)] = depth,
+            PivcoNode::Flat {
+                depth: flat_depth,
+                base_rank,
+            } => {
+                let start = usize::from(base_rank);
+                for &sym in &tree.rank_to_sym[start..start + (1usize << flat_depth)] {
+                    lens[usize::from(sym)] = depth + flat_depth;
+                }
+            }
+            PivcoNode::Internal {
+                left_child,
+                right_child,
+                ..
+            } => {
+                let child_depth = depth + u8::from(mixed[index]);
+                for child in [left_child, right_child] {
+                    match child {
+                        ChildSpec::Leaf(sym) => lens[usize::from(sym)] = child_depth,
+                        ChildSpec::Node(index) => depths[usize::from(index)] = child_depth,
+                    }
+                }
+            }
+        }
+    }
+    let bits = crate::simd::sum_byte_code_lengths(chunk, &lens);
+    let prefix = if matches!(tree.nodes[0], PivcoNode::Internal { .. }) {
+        (2 + header + 3) & !3
+    } else {
+        0
+    };
+    prefix + ((bits.div_ceil(8) + 3) & !3)
+}
+
+/// Only called for PH, a full alphabet, and an internal root on blocks of at least 8 KiB.
+#[inline(never)]
+fn ph_block_would_be_raw<'t>(
+    tree: &'t PivcoTree,
+    chunk: &[u8],
+    probe: &mut PhRawProbe<'t>,
+) -> bool {
+    let lens = probe.code_lens(tree);
+    let stride = chunk.len() / 8;
+    let mut sampled_bits = 0usize;
+    for bucket in 0..8 {
+        let start = bucket * stride + (stride - 16) / 2;
+        for &symbol in &chunk[start..start + 16] {
+            sampled_bits += usize::from(lens[usize::from(symbol)]);
+        }
+    }
+    let raw_padded = (chunk.len() + 3) & !3;
+    if tree.nodes.len() >= 64 {
+        // Retain the selected exact predictor for broad trees, including near-eight-bit ones.
+        if sampled_bits * 32 < 128 * 251 {
+            return false;
+        }
+        return ph_block_size(tree, &histogram(chunk)) >= raw_padded;
+    }
+    // Narrow trees must strongly suggest expansion before paying for the bound.
+    if sampled_bits < 128 * 33 / 4 {
+        return false;
+    }
+    let mut sample = [0u16; MAX_SYMBOLS];
+    for bucket in 0..8 {
+        let start = bucket * stride + (stride - 16) / 2;
+        for &symbol in &chunk[start..start + 16] {
+            sample[usize::from(symbol)] += 1;
+        }
+    }
+    ph_sample_lower_bound(tree, chunk, &sample) >= raw_padded
+}
+
 /// Reusable single-threaded block encoder for 256-symbol byte streams (analogous to
 /// `pivco_encoder_t` in `pivco-huffman`).
 ///
@@ -386,12 +660,11 @@ impl TreeCache {
 /// per-block heap allocations.
 pub struct ByteEncoder {
     ranks_root: Vec<u8>,
-    /// One partition buffer per tree level, grown on demand during block encoding.
-    part_arena: Vec<Vec<u8>>,
+    /// Single ping-pong partner buffer reused across all tree depths (left compacts in place).
+    part_arena: Vec<u8>,
     bm_scratch: Vec<u8>,
     rans_words: Vec<u16>,
     hdr_buf: Vec<u8>,
-    body_buf: Vec<u8>,
     seg_hists: Vec<[u64; MAX_SYMBOLS]>,
 }
 
@@ -410,7 +683,6 @@ impl ByteEncoder {
             bm_scratch: Vec::new(),
             rans_words: Vec::new(),
             hdr_buf: Vec::new(),
-            body_buf: Vec::new(),
             seg_hists: Vec::new(),
         }
     }
@@ -427,32 +699,35 @@ impl ByteEncoder {
         let cap = max_block_len.clamp(1, MAX_BYTE_BLOCK_SIZE);
         Self {
             ranks_root: vec![0u8; cap + PARTITION_SLACK],
-            // Grown per level on first use, avoiding zeroing a deep arena on one-shot
-            // `compress_bytes` calls.
+            // Grown on first internal-node use to a single ping-pong partner buffer.
             part_arena: Vec::new(),
             bm_scratch: vec![0u8; cap.div_ceil(8)],
             rans_words: Vec::with_capacity(cap / 16),
-            hdr_buf: Vec::with_capacity(64),
-            body_buf: Vec::with_capacity(cap),
+            hdr_buf: Vec::new(),
             seg_hists: Vec::new(),
         }
     }
 
     /// Grows the scratch buffers for blocks of `block_len` bytes under a tree with
-    /// `internal_levels` levels of internal nodes, each of which partitions into two strides.
+    /// `internal_levels` levels of internal nodes (a single ping-pong partner buffer suffices
+    /// across all depths because left children compact in place).
     #[inline]
     fn ensure_capacity(&mut self, block_len: usize, internal_levels: usize) {
         let stride = block_len + PARTITION_SLACK;
         if self.ranks_root.len() < stride {
             self.ranks_root.resize(stride, 0);
         }
-        let levels = internal_levels.min(MAX_STACK_DEPTH);
-        if self.part_arena.len() < levels {
-            self.part_arena.resize_with(levels, Vec::new);
-        }
-        let needed_bm = block_len.div_ceil(8);
-        if self.bm_scratch.len() < needed_bm {
-            self.bm_scratch.resize(needed_bm, 0);
+        if internal_levels > 0 {
+            if self.part_arena.len() < stride {
+                self.part_arena.resize(stride, 0);
+            }
+            let needed_bm = block_len.div_ceil(8);
+            if self.bm_scratch.len() < needed_bm {
+                self.bm_scratch.resize(needed_bm, 0);
+            }
+            if self.hdr_buf.capacity() < 256 {
+                self.hdr_buf.reserve(256 - self.hdr_buf.len());
+            }
         }
     }
 
@@ -461,10 +736,11 @@ impl ByteEncoder {
     /// `Flat(8)`, or the encoded block (after 4-byte alignment) would not be strictly smaller than
     /// the 4-byte-aligned raw `chunk`.
     #[expect(clippy::too_many_arguments)]
-    fn encode_container_block(
+    fn encode_container_block<'t>(
         &mut self,
-        tree: &PivcoTree,
+        tree: &'t PivcoTree,
         chunk: &[u8],
+        probe: &mut PhRawProbe<'t>,
         pha_enabled: bool,
         trusted_symbols: bool,
         force_raw: bool,
@@ -473,7 +749,15 @@ impl ByteEncoder {
     ) -> Result<u32> {
         let block_start = out.len();
         let raw_padded = (chunk.len() + 3) & !3;
-        let is_raw = if force_raw || matches!(tree.nodes[0], PivcoNode::Flat { depth: 8, .. }) {
+        let is_raw = if force_raw
+            || matches!(tree.nodes[0], PivcoNode::Flat { depth: 8, .. })
+            || (!pha_enabled
+                && tree.has_all_256
+                && (tree.nodes.len() >= 64 || tree.max_internal_depth <= 3)
+                && chunk.len() >= 8192
+                && matches!(tree.nodes[0], PivcoNode::Internal { .. })
+                && ph_block_would_be_raw(tree, chunk, probe))
+        {
             out.extend_from_slice(chunk);
             let pad = (4 - ((out.len() - payload_base) & 3)) & 3;
             if pad > 0 {
@@ -524,10 +808,12 @@ impl ByteEncoder {
     ) -> Result<()> {
         let base = out.len();
         on_offset(0);
+        let mut probe = PhRawProbe::default();
         for (b, chunk) in input.chunks(block_size).enumerate() {
             let entry = self.encode_container_block(
                 tree_of(b),
                 chunk,
+                &mut probe,
                 pha_enabled,
                 trusted_symbols,
                 force_raw_of(b),
@@ -571,7 +857,7 @@ impl ByteEncoder {
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
         let mut counts = [0u64; MAX_SYMBOLS];
-        sample_histogram_stratified(input, &mut counts);
+        crate::tree::sample_histogram_develop(input, &mut counts);
         if cover_all_256 {
             for c in &mut counts {
                 if *c == 0 {
@@ -664,7 +950,7 @@ impl ByteEncoder {
                 let block_size = opts.resolved_block_size()?;
                 let max_depth = opts.resolved_max_depth()?;
                 let mut counts = [0u64; MAX_SYMBOLS];
-                sample_histogram_stratified(input, &mut counts);
+                crate::tree::sample_histogram_develop(input, &mut counts);
                 // Keep all previously-seen symbols from `tree` present so future chunks stay covered.
                 for (sym, &l) in prev_lens.iter().enumerate() {
                     if l != 0 && counts[sym] == 0 {
@@ -736,7 +1022,7 @@ impl ByteEncoder {
         // Cold start: fit initial tree and record its baseline bits/byte.
         if cache.entries.is_empty() {
             let mut counts = [0u64; MAX_SYMBOLS];
-            sample_histogram_stratified(input, &mut counts);
+            crate::tree::sample_histogram_develop(input, &mut counts);
             let tree = build(&counts)?;
             self.write_container_with_tree(input, &tree, opts, out)?;
             let bpb = TreeCache::bpb_x256(out.len() - start, input.len());
@@ -795,7 +1081,7 @@ impl ByteEncoder {
                 // re-encodes `input` so hard regime boundaries stay tight.
                 let eager_reencode = bpb > severe_max_bpb;
                 let mut counts = [0u64; MAX_SYMBOLS];
-                let sampled = sample_histogram_unpatched(input, &mut counts);
+                let sampled = crate::tree::sample_histogram_unpatched(input, &mut counts);
                 let exact = sampled == input.len();
                 let seg_sum: u64 = counts.iter().sum();
                 let raw_bits = 8 * seg_sum;
@@ -859,7 +1145,7 @@ impl ByteEncoder {
                 let est_new = est_fresh_bits(&counts, raw_bits);
                 if active_bits > est_new.saturating_add(min_gain_bits + mm_bias) {
                     if !exact {
-                        patch_unseen_counts(input, &mut counts);
+                        crate::simd::patch_unseen_presence(input, &mut counts);
                     }
                     let new_tree = build(&counts)?;
                     let new_lens = new_tree.code_lens();
@@ -893,7 +1179,7 @@ impl ByteEncoder {
                 // tree before encoding blocks `1..N-1`.
                 out.truncate(start);
                 let mut counts = [0u64; MAX_SYMBOLS];
-                let sampled = sample_histogram_unpatched(input, &mut counts);
+                let sampled = crate::tree::sample_histogram_unpatched(input, &mut counts);
                 let exact = sampled == input.len();
                 let seg_sum: u64 = counts.iter().sum();
                 let raw_bits = 8 * seg_sum;
@@ -950,7 +1236,7 @@ impl ByteEncoder {
                 let est_new = est_fresh_bits(&counts, raw_bits);
                 if active_bits > est_new.saturating_add(min_gain_bits + mm_bias) {
                     if !exact {
-                        patch_unseen_counts(input, &mut counts);
+                        crate::simd::patch_unseen_presence(input, &mut counts);
                     }
                     let new_tree = build(&counts)?;
                     self.write_container_with_tree(input, &new_tree, opts, out)?;
@@ -975,7 +1261,7 @@ impl ByteEncoder {
                 // Rare: block 1+ had an unseen byte after canary abort; fall through to rebuild.
                 out.truncate(start);
                 if !exact {
-                    patch_unseen_counts(input, &mut counts);
+                    crate::simd::patch_unseen_presence(input, &mut counts);
                 }
                 let new_tree = build(&counts)?;
                 self.write_container_with_tree(input, &new_tree, opts, out)?;
@@ -992,7 +1278,7 @@ impl ByteEncoder {
                     return Err(e);
                 }
                 let mut counts = [0u64; MAX_SYMBOLS];
-                sample_histogram_stratified(input, &mut counts);
+                crate::tree::sample_histogram_develop(input, &mut counts);
                 let seg_sum: u64 = counts.iter().sum();
                 let raw_bits = 8 * seg_sum;
                 let min_gain_bits =
@@ -1156,10 +1442,12 @@ impl ByteEncoder {
             let payload_base = out.len();
             let trusted = tree.has_all_256;
             let check_canary = canary_max_bpb_x256.filter(|_| len > block_size);
+            let mut probe = PhRawProbe::default();
             for (block_idx, chunk) in input.chunks(block_size).enumerate() {
                 let entry = self.encode_container_block(
                     tree,
                     chunk,
+                    &mut probe,
                     opts.pha_enabled,
                     trusted,
                     false,
@@ -1199,7 +1487,15 @@ impl ByteEncoder {
             out.extend_from_slice(&EncodedBytes::encode(input, opts)?.to_bytes()?);
             return Ok(());
         }
-        let plan = plan_trees(input, opts, block_size, max_depth, &mut self.seg_hists)?;
+        let mut plan = if opts.sampled_histograms {
+            let mut plan =
+                sampled::fit_trees(input, opts, block_size, max_depth, &mut self.seg_hists)?;
+            plan.compact_raw_tree(input.len().div_ceil(block_size));
+            plan
+        } else {
+            plan_trees(input, opts, block_size, max_depth)?
+        };
+        let block_size = plan.adapt_block_size(len, block_size, opts);
         let num_blocks = len.div_ceil(block_size);
         let num_offsets = num_blocks + 1;
         let block_size_u16 = u16::try_from(block_size)
@@ -1234,10 +1530,12 @@ impl ByteEncoder {
         let offsets_start = out.len();
         out.resize(offsets_start + 4 * num_offsets, 0);
         let payload_base = out.len();
+        let mut probe = PhRawProbe::default();
         for (block_idx, chunk) in input.chunks(block_size).enumerate() {
             let entry = self.encode_container_block(
                 plan.tree_of(block_idx),
                 chunk,
+                &mut probe,
                 opts.pha_enabled,
                 true,
                 plan.block_force_raw(block_idx),
@@ -1354,7 +1652,6 @@ impl ByteEncoder {
                     &mut self.bm_scratch,
                     &mut self.rans_words,
                     &mut self.hdr_buf,
-                    &mut self.body_buf,
                     out,
                 );
             }
@@ -1362,6 +1659,40 @@ impl ByteEncoder {
         }
 
         self.ensure_capacity(n, usize::from(tree.max_internal_depth));
+
+        if cfg!(all(target_arch = "aarch64", target_feature = "neon"))
+            && (trusted_symbols || tree.has_all_256)
+        {
+            let leaf = match tree.nodes[0] {
+                PivcoNode::Internal {
+                    left_child: ChildSpec::Leaf(sym),
+                    right_child: ChildSpec::Node(child),
+                    ..
+                } => Some((sym, false, child)),
+                PivcoNode::Internal {
+                    left_child: ChildSpec::Node(child),
+                    right_child: ChildSpec::Leaf(sym),
+                    ..
+                } => Some((sym, true, child)),
+                _ => None,
+            };
+            if let Some((sym, right, child)) = leaf {
+                return crate::codec::encode_leaf_root_trusted(
+                    tree,
+                    symbols,
+                    child,
+                    sym,
+                    right,
+                    pha_enabled,
+                    &mut self.ranks_root,
+                    &mut self.bm_scratch,
+                    &mut self.rans_words,
+                    &mut self.part_arena,
+                    &mut self.hdr_buf,
+                    out,
+                );
+            }
+        }
 
         if trusted_symbols || tree.has_all_256 {
             map_bytes_lut_bounded(
@@ -1386,13 +1717,13 @@ impl ByteEncoder {
 
         encode_block_ranks(
             tree,
-            &self.ranks_root[..n],
+            &mut self.ranks_root[..n + PARTITION_SLACK],
+            n,
             pha_enabled,
             &mut self.bm_scratch,
-            &mut self.part_arena,
             &mut self.rans_words,
+            &mut self.part_arena,
             &mut self.hdr_buf,
-            &mut self.body_buf,
             out,
         )
     }
@@ -1404,8 +1735,8 @@ pub struct ByteDecoder {
     ws: DecodeWorkspace,
     /// Tree re-parsed in place by [`Self::decompress_into`].
     tree: PivcoTree,
-    /// Byte ranges of a segmented container's trees, reused across calls.
-    tree_spans: Vec<(usize, usize)>,
+    /// Byte ranges of extra segment trees (`1..`), reused across calls.
+    extra_tree_spans: Vec<(usize, usize)>,
 }
 
 impl Default for ByteDecoder {
@@ -1421,7 +1752,7 @@ impl ByteDecoder {
         Self {
             ws: DecodeWorkspace::empty(),
             tree: PivcoTree::single_symbol(0),
-            tree_spans: Vec::new(),
+            extra_tree_spans: Vec::new(),
         }
     }
 
@@ -1431,7 +1762,7 @@ impl ByteDecoder {
         Self {
             ws: DecodeWorkspace::for_tree(tree, max_block_len.min(MAX_BYTE_BLOCK_SIZE)),
             tree: PivcoTree::single_symbol(0),
-            tree_spans: Vec::new(),
+            extra_tree_spans: Vec::new(),
         }
     }
 
@@ -1442,16 +1773,7 @@ impl ByteDecoder {
     /// decoder has warmed up, and each block's last merge writes directly into `out`. `out` must
     /// be at least [`decompressed_len`] bytes long.
     pub fn decompress_into(&mut self, encoded: &[u8], out: &mut [u8]) -> Result<usize> {
-        let view = ContainerView::parse(encoded, Some(&mut self.tree_spans), &mut ())?;
-        self.decompress_view(encoded, &view, out)
-    }
-
-    fn decompress_view(
-        &mut self,
-        encoded: &[u8],
-        view: &ContainerView<'_>,
-        out: &mut [u8],
-    ) -> Result<usize> {
+        let view = ContainerView::parse(encoded, &mut self.extra_tree_spans, &mut ())?;
         pivco_ensure!(
             out.len() >= view.len,
             "Output buffer length {} < decompressed length {}",
@@ -1459,44 +1781,51 @@ impl ByteDecoder {
             view.len
         );
         let out = &mut out[..view.len];
-        let mut checked_lo = 0u64;
-        if self.tree_spans.len() > 64 {
-            for &(lo, hi) in &self.tree_spans[64..] {
+        if view.all_blocks_raw() {
+            return decompress_raw_container(encoded, &view, &self.extra_tree_spans, out);
+        }
+        if view.num_blocks() == 0 {
+            let (lo, hi) = view.first_tree;
+            self.tree.parse_for_decode_into(&encoded[lo..hi])?;
+            for &(lo, hi) in &self.extra_tree_spans {
                 self.tree.parse_for_decode_into(&encoded[lo..hi])?;
             }
+            return Ok(0);
         }
         let mut current = usize::MAX;
+        let mut checked_lo = 0u64;
         for b in 0..view.num_blocks() {
             let t = view.block_tree(b);
             if t != current {
-                let (lo, hi) = self.tree_spans[t];
+                let (lo, hi) = view.tree_span(t, &self.extra_tree_spans);
                 self.tree.parse_for_decode_into(&encoded[lo..hi])?;
                 if t < 64 {
                     checked_lo |= 1u64 << t;
                 }
                 current = t;
             }
+            let start = b * view.block_size;
+            let block_len = (view.len - start).min(view.block_size);
+            let (wire, wire_tail) = view.block_wire_with_tail(b);
             if view.block_is_raw(b) {
-                let start = b * view.block_size;
-                let block_len = (view.len - start).min(view.block_size);
-                out[start..start + block_len].copy_from_slice(&view.block_wire(b)[..block_len]);
+                out[start..start + block_len].copy_from_slice(&wire[..block_len]);
             } else {
-                decode_block_at(
-                    &mut self.ws,
+                self.ws.decode_block_symbols_exact_with_tail(
                     &self.tree,
-                    b,
-                    view.block_size,
-                    view.len,
-                    view.block_wire(b),
-                    out,
+                    block_len,
+                    wire,
+                    wire_tail,
+                    &mut out[start..start + block_len],
                 )?;
             }
         }
-        for (t, &(lo, hi)) in self.tree_spans.iter().take(64).enumerate() {
-            if (checked_lo >> t) & 1 == 0 {
-                self.tree.parse_for_decode_into(&encoded[lo..hi])?;
-            }
-        }
+        validate_unvisited_trees(
+            encoded,
+            &view,
+            &self.extra_tree_spans,
+            checked_lo,
+            &mut self.tree,
+        )?;
         Ok(view.len)
     }
 
@@ -1661,11 +1990,12 @@ pub struct EncodedBytes {
 
 impl EncodedBytes {
     /// Encodes `input` into a multi-block [`EncodedBytes`] using a tree fitted to `input`'s byte
-    /// histogram.
+    /// histogram. If every block is already guaranteed raw, a single-leaf placeholder
+    /// replaces the unused tree metadata; its alphabet does not describe the raw bytes.
     pub fn encode(input: &[u8], opts: ByteOptions) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
-        let plan = plan_trees(input, opts, block_size, max_depth, &mut Vec::new())?;
+        let plan = plan_trees(input, opts, block_size, max_depth)?;
         Self::encode_with_plan(input, plan, opts, true)
     }
 
@@ -1687,11 +2017,12 @@ impl EncodedBytes {
 
     fn encode_with_plan(
         input: &[u8],
-        plan: TreePlan,
+        mut plan: TreePlan,
         opts: ByteOptions,
         trusted_symbols: bool,
     ) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
+        let block_size = plan.adapt_block_size(input.len(), block_size, opts);
         let _ = opts.resolved_max_depth()?;
         let len = input.len();
         if len == 0 {
@@ -1772,7 +2103,8 @@ impl EncodedBytes {
         self.as_view().num_blocks()
     }
 
-    /// The stream's first tree, which codes every block unless the stream is segmented.
+    /// The stream's first tree, which codes non-raw blocks unless the stream is segmented.
+    /// Automatically encoded all-raw streams may store a single-leaf placeholder.
     #[inline]
     #[must_use]
     pub fn tree(&self) -> &PivcoTree {
@@ -1786,7 +2118,7 @@ impl EncodedBytes {
         &self.trees
     }
 
-    /// The tree that codes block `block_idx`.
+    /// The tree associated with block `block_idx`; raw blocks do not use its alphabet.
     #[inline]
     #[must_use]
     pub fn block_tree(&self, block_idx: usize) -> &PivcoTree {
@@ -1936,10 +2268,12 @@ impl EncodedBytes {
 
     /// Deserializes and validates an [`EncodedBytes`] produced by [`Self::to_bytes`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut spans = Vec::new();
-        let view = ContainerView::parse(bytes, Some(&mut spans), &mut ())?;
-        let mut trees = Vec::with_capacity(spans.len());
-        for &(lo, hi) in &spans {
+        let mut extra_spans = Vec::new();
+        let view = ContainerView::parse(bytes, &mut extra_spans, &mut ())?;
+        let mut trees = Vec::with_capacity(1 + extra_spans.len());
+        let (lo, hi) = view.first_tree;
+        trees.push(PivcoTree::from_bytes(&bytes[lo..hi])?);
+        for &(lo, hi) in &extra_spans {
             trees.push(PivcoTree::from_bytes(&bytes[lo..hi])?);
         }
         Ok(Self {
@@ -2048,11 +2382,13 @@ impl<'a> BytesView<'a> {
     /// Parses a [`compress_bytes`] container into a view that borrows its block offsets and
     /// payload, parsing its trees into `trees` (cleared first).
     pub fn parse(container: &'a [u8], trees: &'a mut Vec<PivcoTree>) -> Result<Self> {
-        let mut spans = Vec::new();
-        let view = ContainerView::parse(container, Some(&mut spans), &mut ())?;
+        let mut extra_spans = Vec::new();
+        let view = ContainerView::parse(container, &mut extra_spans, &mut ())?;
         trees.clear();
-        trees.reserve(spans.len());
-        for &(lo, hi) in &spans {
+        trees.reserve(1 + extra_spans.len());
+        let (lo, hi) = view.first_tree;
+        trees.push(PivcoTree::from_bytes(&container[lo..hi])?);
+        for &(lo, hi) in &extra_spans {
             trees.push(PivcoTree::from_bytes(&container[lo..hi])?);
         }
         let trees: &'a [PivcoTree] = trees;
@@ -2108,7 +2444,7 @@ impl<'a> BytesView<'a> {
         self.trees
     }
 
-    /// The tree that codes block `block_idx`.
+    /// The tree associated with block `block_idx`; raw blocks do not use its alphabet.
     #[inline]
     #[must_use]
     pub fn block_tree(&self, block_idx: usize) -> &'a PivcoTree {
@@ -2214,19 +2550,19 @@ impl<'a> BytesView<'a> {
         }
         let mut ws = DecodeWorkspace::for_tree(self.tree(), self.block_size.min(self.len));
         for b in 0..self.num_blocks() {
+            let start = b * self.block_size;
+            let block_len = self.block_len(b);
+            let lo = (le_u32_at(self.offsets, b) & BLOCK_OFFSET_MASK) as usize;
+            let hi = (le_u32_at(self.offsets, b + 1) & BLOCK_OFFSET_MASK) as usize;
             if self.block_is_raw(b) {
-                let start = b * self.block_size;
-                let block_len = self.block_len(b);
-                out[start..start + block_len].copy_from_slice(&self.block_payload(b)[..block_len]);
+                out[start..start + block_len].copy_from_slice(&self.payload[lo..lo + block_len]);
             } else {
-                decode_block_at(
-                    &mut ws,
+                ws.decode_block_symbols_exact_with_tail(
                     self.block_tree(b),
-                    b,
-                    self.block_size,
-                    self.len,
-                    self.block_payload(b),
-                    out,
+                    block_len,
+                    &self.payload[lo..hi],
+                    &self.payload[lo..],
+                    &mut out[start..start + block_len],
                 )?;
             }
         }
@@ -2386,16 +2722,7 @@ impl<'a> BytesView<'a> {
             let block_len = self.block_len(block_idx);
             if self.block_is_raw(block_idx) {
                 let wire = &self.block_payload(block_idx)[..block_len];
-                for &b in wire {
-                    bits.push_bit(match pred {
-                        BytePredicate::Eq(v) => b == v,
-                        BytePredicate::NotEq(v) => b != v,
-                        BytePredicate::Lt(v) => b < v,
-                        BytePredicate::Lte(v) => b <= v,
-                        BytePredicate::Gt(v) => b > v,
-                        BytePredicate::Gte(v) => b >= v,
-                    });
-                }
+                bits.push_raw_predicate(wire, pred);
                 continue;
             }
             let t = block_tree_index(self.block_trees, block_idx);
@@ -2487,6 +2814,12 @@ fn validate_block_offsets(
             "Pivco final block offset ({prev}) != payload length ({})",
             payload.len()
         );
+    } else {
+        pivco_ensure!(
+            prev as usize <= payload.len(),
+            "Pivco final block offset ({prev}) > payload length ({})",
+            payload.len()
+        );
     }
     Ok(())
 }
@@ -2519,6 +2852,62 @@ struct TreePlan {
 }
 
 impl TreePlan {
+    /// Raw blocks ignore their tree alphabet. Compact only when the existing plan
+    /// already forces every block raw, including the unconditional Flat8 bypass.
+    fn compact_raw_tree(&mut self, num_blocks: usize) {
+        if num_blocks == 0 {
+            return;
+        }
+        let is_flat8 = |tree: &PivcoTree| matches!(tree.nodes[0], PivcoNode::Flat { depth: 8, .. });
+        let all_raw = if self.segment_blocks == 0 {
+            is_flat8(&self.trees[0])
+        } else {
+            self.raw_segs
+                .iter()
+                .enumerate()
+                .all(|(segment, &raw)| raw || is_flat8(self.tree_of(segment * self.segment_blocks)))
+        };
+        if all_raw {
+            self.trees.truncate(1);
+            self.trees[0] = PivcoTree::single_symbol(0);
+            self.block_trees.clear();
+            self.raw_segs.clear();
+            self.raw_segs.push(true);
+            // Preserve the bypass after replacing the Flat8 tree with a leaf.
+            self.segment_blocks = num_blocks;
+        }
+    }
+
+    /// Reuses planning hints instead of recounting input or building replacement trees.
+    fn adapt_block_size(&mut self, len: usize, block_size: usize, opts: ByteOptions) -> usize {
+        const SMALL: usize = 8192;
+        if !opts.adaptive_block_size
+            || !opts.pha_enabled
+            || opts.joint_effort != JointEffort::FastDecode
+            || opts.tree_mode != PivcoTreeMode::Huffman
+            || block_size <= SMALL
+            || !block_size.is_multiple_of(SMALL)
+            || !self.raw_segs.iter().any(|&raw| raw)
+            || !self.raw_segs.iter().any(|&raw| !raw)
+        {
+            return block_size;
+        }
+        let factor = block_size / SMALL;
+        let Some(segment_blocks) = self.segment_blocks.checked_mul(factor) else {
+            return block_size;
+        };
+        if !self.block_trees.is_empty() {
+            let mut indices = Vec::with_capacity(2 * len.div_ceil(SMALL));
+            for b in 0..len.div_ceil(SMALL) {
+                let old = 2 * (b / factor);
+                indices.extend_from_slice(&self.block_trees[old..old + 2]);
+            }
+            self.block_trees = indices;
+        }
+        self.segment_blocks = segment_blocks;
+        SMALL
+    }
+
     fn tree_of(&self, block_idx: usize) -> &PivcoTree {
         &self.trees[block_tree_index(&self.block_trees, block_idx)]
     }
@@ -2593,6 +2982,28 @@ impl TreePlanRef<'_> {
 /// input size even for tiny `block_size`.
 const MIN_SEGMENT_LEN_FOR_ONE_PASS: usize = 4096;
 
+/// Samples tree frequencies while preserving complete alphabet coverage. Exact counts remain
+/// available for size-sensitive callers and for distributions where the sample is unreliable.
+fn planning_histogram(
+    input: &[u8],
+    sample: bool,
+    sampling: HistogramSampling,
+) -> [u64; MAX_SYMBOLS] {
+    if sample && input.len() >= 32_768 {
+        let mut counts = [0; MAX_SYMBOLS];
+        if let Some(active) = crate::tree::sample_histogram_stratified(input, &mut counts, sampling)
+        {
+            let budget = input.len() >> 8;
+            if active == MAX_SYMBOLS
+                || crate::simd::patch_unseen_counts(input, &mut counts, budget) <= budget
+            {
+                return counts;
+            }
+        }
+    }
+    histogram(input)
+}
+
 /// Plans which tree codes each block: one tree from the whole input's histogram, plus a tree of
 /// its own for any `segment_blocks`-block segment where that tree saves more than it costs to
 /// store. Costs use each tree's code lengths, as `pivco-huffman` does.
@@ -2601,8 +3012,57 @@ fn plan_trees(
     opts: ByteOptions,
     block_size: usize,
     max_depth: u8,
-    seg_hists_scratch: &mut Vec<[u64; MAX_SYMBOLS]>,
 ) -> Result<TreePlan> {
+    let mut plan = fit_trees(input, opts, block_size, max_depth)?;
+    plan.compact_raw_tree(input.len().div_ceil(block_size));
+    Ok(plan)
+}
+
+fn fit_trees(
+    input: &[u8],
+    opts: ByteOptions,
+    block_size: usize,
+    max_depth: u8,
+) -> Result<TreePlan> {
+    fit_trees_with_histograms(
+        input,
+        opts,
+        block_size,
+        max_depth,
+        1,
+        serial_planning_histograms,
+    )
+}
+
+type PlanningHistograms = fn(&[u8], ByteOptions, usize, usize) -> Result<Vec<[u64; MAX_SYMBOLS]>>;
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the fallible parallel histogram callback"
+)]
+fn serial_planning_histograms(
+    input: &[u8],
+    opts: ByteOptions,
+    seg_len: usize,
+    _threads: usize,
+) -> Result<Vec<[u64; MAX_SYMBOLS]>> {
+    Ok(input
+        .chunks(seg_len)
+        .map(|chunk| planning_histogram(chunk, opts.sample_histogram, opts.histogram_sampling))
+        .collect())
+}
+
+fn fit_trees_with_histograms(
+    input: &[u8],
+    opts: ByteOptions,
+    block_size: usize,
+    max_depth: u8,
+    threads: usize,
+    histograms: PlanningHistograms,
+) -> Result<TreePlan> {
+    if opts.sampled_histograms {
+        return sampled::fit_trees(input, opts, block_size, max_depth, &mut Vec::new());
+    }
     let build = |counts: &[u64; MAX_SYMBOLS]| {
         PivcoTree::from_histogram_with_options(
             counts,
@@ -2616,14 +3076,12 @@ fn plan_trees(
     };
     let seg_len = opts.segment_blocks.saturating_mul(block_size);
     if seg_len == 0 || input.len() <= seg_len {
-        let mut counts = [0u64; MAX_SYMBOLS];
-        if opts.sampled_histograms {
-            sample_histogram_stratified(input, &mut counts);
-        } else {
-            accumulate_histogram(input, &mut counts);
-        }
         return Ok(TreePlan {
-            trees: vec![build(&counts)?],
+            trees: vec![build(&planning_histogram(
+                input,
+                opts.sample_histogram,
+                opts.histogram_sampling,
+            ))?],
             block_trees: Vec::new(),
             raw_segs: Vec::new(),
             segment_blocks: 0,
@@ -2634,53 +3092,33 @@ fn plan_trees(
     // switching margin, no segment can ever get its own tree.
     let max_seg_bits = u64::from(max_depth).saturating_mul(seg_len as u64);
     if max_seg_bits <= SEGMENT_TREE_MIN_GAIN_BITS {
-        let mut counts = [0u64; MAX_SYMBOLS];
-        if opts.sampled_histograms {
-            sample_histogram_stratified(input, &mut counts);
-        } else {
-            accumulate_histogram(input, &mut counts);
-        }
         return Ok(TreePlan {
-            trees: vec![build(&counts)?],
+            trees: vec![build(&planning_histogram(
+                input,
+                opts.sample_histogram,
+                opts.histogram_sampling,
+            ))?],
             block_trees: Vec::new(),
             raw_segs: Vec::new(),
             segment_blocks: 0,
         });
     }
 
-    let num_segs = input.len().div_ceil(seg_len);
-    let (use_seg_hists, total) = if seg_len >= MIN_SEGMENT_LEN_FOR_ONE_PASS {
-        if seg_hists_scratch.len() < num_segs {
-            seg_hists_scratch.resize(num_segs, [0u64; MAX_SYMBOLS]);
-        }
+    let (seg_hists, total) = if seg_len >= MIN_SEGMENT_LEN_FOR_ONE_PASS {
+        let hists = histograms(input, opts, seg_len, threads)?;
         let mut total = [0u64; MAX_SYMBOLS];
-        let mut exact = true;
-        for (seg_idx, seg_bytes) in input.chunks(seg_len).enumerate() {
-            let counts = &mut seg_hists_scratch[seg_idx];
-            if opts.sampled_histograms {
-                exact &= sample_histogram_unpatched(seg_bytes, counts) == seg_bytes.len();
-            } else {
-                counts.fill(0);
-                accumulate_histogram(seg_bytes, counts);
-            }
-            for (t, &c) in total.iter_mut().zip(counts.iter()) {
+        for counts in &hists {
+            for (t, &c) in total.iter_mut().zip(counts) {
                 *t += c;
             }
         }
-        if !exact {
-            patch_unseen_counts(input, &mut total);
-        }
-        (true, total)
+        (Some(hists), total)
     } else {
-        let mut total = [0u64; MAX_SYMBOLS];
-        if opts.sampled_histograms {
-            sample_histogram_stratified(input, &mut total);
-        } else {
-            accumulate_histogram(input, &mut total);
-        }
-        (false, total)
+        (
+            None,
+            planning_histogram(input, opts.sample_histogram, opts.histogram_sampling),
+        )
     };
-    let total_sum: u64 = total.iter().sum();
     let effective_effort = if opts.allow_flat && opts.tree_mode == PivcoTreeMode::Huffman {
         opts.joint_effort
     } else {
@@ -2729,62 +3167,33 @@ fn plan_trees(
     // misses the whole input's, and to take as many bytes to store: building one only pays when
     // the tree in force misses by more than that.
     let first_excess = coded_bits(&total, &baseline_lens).saturating_sub(entropy_bits(&total));
+    let num_segs = input.len().div_ceil(seg_len);
     let mut seg_tree = Vec::with_capacity(num_segs);
     let mut raw_segs = Vec::with_capacity(num_segs);
     let mut current = 0usize;
-    let mut scratch_counts = [0u64; MAX_SYMBOLS];
+    let mut scratch_counts;
     for (seg_idx, seg_bytes) in input.chunks(seg_len).enumerate() {
-        let counts = if use_seg_hists {
-            &seg_hists_scratch[seg_idx]
+        let counts = if let Some(ref hists) = seg_hists {
+            &hists[seg_idx]
         } else {
-            if opts.sampled_histograms {
-                sample_histogram_stratified(seg_bytes, &mut scratch_counts);
-            } else {
-                scratch_counts.fill(0);
-                accumulate_histogram(seg_bytes, &mut scratch_counts);
-            }
+            scratch_counts =
+                planning_histogram(seg_bytes, opts.sample_histogram, opts.histogram_sampling);
             &scratch_counts
         };
-        let seg_exact = !opts.sampled_histograms || seg_bytes.len() <= 8_192;
-        // Stay with the tree in force, a recent tree, or the first one, whichever is cheaper.
+        // Stay with the tree in force or go back to the first one, whichever is cheaper.
         // Raw block bypass caps any covering tree's cost at 8 bits/byte.
-        let seg_sum = counts.iter().sum::<u64>();
-        let raw_bits = 8 * seg_sum;
+        let raw_bits = 8 * seg_bytes.len() as u64;
+        let mut best = current;
+        let cur_bits = coded_bits(counts, &lens[current]);
+        let mut best_bits = if cur_bits == u64::MAX {
+            u64::MAX
+        } else {
+            cur_bits.min(raw_bits)
+        };
         let first_bits = coded_bits(counts, &lens[0]).min(raw_bits);
-        let mut best = 0usize;
-        let mut best_bits = first_bits;
-        // Gather up to 5 candidates (`current` + 4 most recent trees) cheaper than (or tied with,
-        // for `current`) the global tree, then check coverage in cost order.
-        let mut cands = [(0usize, u64::MAX); 5];
-        let mut n_cands = 0usize;
-        let recent_start = trees.len().saturating_sub(4).max(1);
-        for cand in recent_start..trees.len() {
-            let cand_bits = coded_bits(counts, &lens[cand]);
-            if cand_bits != u64::MAX {
-                let cand_capped = cand_bits.min(raw_bits);
-                if cand_capped < first_bits || (cand == current && cand_capped == first_bits) {
-                    cands[n_cands] = (cand, cand_capped);
-                    n_cands += 1;
-                }
-            }
-        }
-        if current != 0 && current < recent_start {
-            let cur_bits = coded_bits(counts, &lens[current]);
-            if cur_bits != u64::MAX {
-                let cur_capped = cur_bits.min(raw_bits);
-                if cur_capped <= first_bits {
-                    cands[n_cands] = (current, cur_capped);
-                    n_cands += 1;
-                }
-            }
-        }
-        cands[..n_cands].sort_unstable_by_key(|&(cand, bits)| (bits, cand != current));
-        for &(cand, cand_bits) in &cands[..n_cands] {
-            if seg_exact || trees[cand].has_all_256 || all_bytes_covered(seg_bytes, &lens[cand]) {
-                best = cand;
-                best_bits = cand_bits;
-                break;
-            }
+        if first_bits < best_bits {
+            best = 0;
+            best_bits = first_bits;
         }
         let ref_bits = if best == 0
             && effective_effort != JointEffort::Plain
@@ -2794,51 +3203,62 @@ fn plan_trees(
         } else {
             best_bits
         };
-        let own_excess = first_excess.saturating_mul(seg_sum) / total_sum.max(1);
-        // Finite-sample bias + variance guard for `4 KiB` stratified sampling: prevents building
-        // overfit segment trees from sampling noise while preserving true regime switches.
-        let mm_bias_bits = if seg_exact {
-            0
-        } else {
-            let active = counts.iter().filter(|&&c| c != 0).count() as u64;
-            (seg_sum.saturating_mul(active.saturating_sub(1)) * 144) / (100 * 4_096)
-        };
-        let switch_margin = first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS + mm_bias_bits;
+        let seg_len = counts.iter().sum::<u64>();
+        let own_excess = first_excess.saturating_mul(seg_len) / input.len() as u64;
         if u16::try_from(trees.len()).is_ok()
-            && ref_bits.saturating_sub(entropy_bits(counts)) > own_excess + switch_margin
+            && ref_bits.saturating_sub(entropy_bits(counts))
+                > own_excess + first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS
         {
-            // Ensure the candidate segment tree covers every byte in `seg_bytes`.
-            let mut patched_counts;
-            let own_counts = if seg_exact {
-                counts
-            } else {
-                patched_counts = *counts;
-                patch_unseen_counts(seg_bytes, &mut patched_counts);
-                &patched_counts
-            };
             // Price plain Huffman lengths before running joint optimization, and keep an
             // `OrderPreserving` candidate rather than solving its DP twice.
             match opts.tree_mode {
+                PivcoTreeMode::Huffman if effective_effort.is_shallow_flat() => {
+                    let own = build(counts)?;
+                    let own_lens = own.code_lens();
+                    let total_own = coded_bits(counts, &own_lens).saturating_add(
+                        8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS,
+                    );
+                    if total_own < best_bits {
+                        trees.push(own);
+                        lens.push(own_lens);
+                        best = trees.len() - 1;
+                    }
+                }
                 PivcoTreeMode::Huffman => {
-                    if effective_effort.is_shallow_flat() {
-                        let own_lens = huffman_code_lens(
-                            own_counts,
-                            max_depth,
-                            effective_effort,
-                            opts.pha_enabled,
-                            block_size,
-                        );
-                        let own_bits = coded_bits(own_counts, &own_lens);
-                        if own_bits.saturating_add(switch_margin) < best_bits {
+                    let plain_lens = huffman_code_lens(
+                        counts,
+                        max_depth,
+                        JointEffort::Plain,
+                        opts.pha_enabled,
+                        block_size,
+                    );
+                    let plain_bits = coded_bits(counts, &plain_lens);
+                    if plain_bits.saturating_add(first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS)
+                        < ref_bits
+                    {
+                        let own_lens = if effective_effort == JointEffort::Plain {
+                            plain_lens
+                        } else {
+                            apply_joint_code_lens(
+                                counts,
+                                &plain_lens,
+                                max_depth,
+                                effective_effort,
+                                opts.pha_enabled,
+                                block_size,
+                            )
+                        };
+                        let own_bits = coded_bits(counts, &own_lens);
+                        if own_bits.saturating_add(first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS)
+                            < best_bits
+                        {
                             let own = match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
                                 Ok(tree) => tree,
-                                Err(_) => build(own_counts)?,
+                                Err(_) => build(counts)?,
                             };
-                            debug_assert_eq!(own.to_bytes(), build(own_counts)?.to_bytes());
+                            debug_assert_eq!(own.to_bytes(), build(counts)?.to_bytes());
                             let total_own = own_bits.saturating_add(
-                                8 * own.serialized_len() as u64
-                                    + SEGMENT_TREE_MIN_GAIN_BITS
-                                    + mm_bias_bits,
+                                8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS,
                             );
                             if total_own < best_bits {
                                 trees.push(own);
@@ -2846,55 +3266,13 @@ fn plan_trees(
                                 best = trees.len() - 1;
                             }
                         }
-                    } else {
-                        let plain_lens = huffman_code_lens(
-                            own_counts,
-                            max_depth,
-                            JointEffort::Plain,
-                            opts.pha_enabled,
-                            block_size,
-                        );
-                        let plain_bits = coded_bits(own_counts, &plain_lens);
-                        if plain_bits.saturating_add(switch_margin) < ref_bits {
-                            let own_lens = if effective_effort == JointEffort::Plain {
-                                plain_lens
-                            } else {
-                                apply_joint_code_lens(
-                                    own_counts,
-                                    &plain_lens,
-                                    max_depth,
-                                    effective_effort,
-                                    opts.pha_enabled,
-                                    block_size,
-                                )
-                            };
-                            let own_bits = coded_bits(own_counts, &own_lens);
-                            if own_bits.saturating_add(switch_margin) < best_bits {
-                                let own =
-                                    match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
-                                        Ok(tree) => tree,
-                                        Err(_) => build(own_counts)?,
-                                    };
-                                debug_assert_eq!(own.to_bytes(), build(own_counts)?.to_bytes());
-                                let total_own = own_bits.saturating_add(
-                                    8 * own.serialized_len() as u64
-                                        + SEGMENT_TREE_MIN_GAIN_BITS
-                                        + mm_bias_bits,
-                                );
-                                if total_own < best_bits {
-                                    trees.push(own);
-                                    lens.push(own_lens);
-                                    best = trees.len() - 1;
-                                }
-                            }
-                        }
                     }
                 }
                 PivcoTreeMode::OrderPreserving => {
-                    let own = build(own_counts)?;
+                    let own = build(counts)?;
                     let own_lens = own.code_lens();
-                    let total_own = coded_bits(own_counts, &own_lens).saturating_add(
-                        8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS + mm_bias_bits,
+                    let total_own = coded_bits(counts, &own_lens).saturating_add(
+                        8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS,
                     );
                     if total_own < best_bits {
                         trees.push(own);
@@ -3000,12 +3378,115 @@ fn entropy_bits(counts: &[u64; MAX_SYMBOLS]) -> u64 {
 pub(crate) struct ContainerView<'a> {
     pub(crate) len: usize,
     pub(crate) block_size: usize,
+    /// Byte span of tree `0` inside the container (`ContainerHeader::BYTES..tree_end`).
+    pub(crate) first_tree: (usize, usize),
     /// One little-endian `u16` tree index per block, or empty when the stream has one tree.
     block_trees: &'a [u8],
     /// `num_blocks + 1` little-endian `u32` offsets into `payload`, validated monotonic,
     /// 4-byte aligned, starting at `0` and ending at `payload.len()`.
     offsets: &'a [u8],
     pub(crate) payload: &'a [u8],
+}
+
+/// Sink for optional extra segment tree spans (`1..`) collected during [`ContainerView::parse`].
+pub(crate) trait SpanSink {
+    fn clear(&mut self);
+    fn reserve(&mut self, additional: usize);
+    fn push(&mut self, span: (usize, usize));
+}
+
+impl SpanSink for Vec<(usize, usize)> {
+    #[inline]
+    fn clear(&mut self) {
+        Self::clear(self);
+    }
+    #[inline]
+    fn reserve(&mut self, additional: usize) {
+        Self::reserve(self, additional);
+    }
+    #[inline]
+    fn push(&mut self, span: (usize, usize)) {
+        Self::push(self, span);
+    }
+}
+
+/// Stack-inline span buffer for one-shot container parsing (`0` heap allocs up to `8` extra trees).
+enum InlineSpanBuf {
+    Inline {
+        spans: [(usize, usize); 8],
+        len: usize,
+    },
+    Heap(Vec<(usize, usize)>),
+}
+
+impl InlineSpanBuf {
+    #[inline]
+    const fn new() -> Self {
+        Self::Inline {
+            spans: [(0, 0); 8],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[(usize, usize)] {
+        match self {
+            Self::Inline { spans, len } => &spans[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+}
+
+impl SpanSink for InlineSpanBuf {
+    #[inline]
+    fn clear(&mut self) {
+        match self {
+            Self::Inline { len, .. } => *len = 0,
+            Self::Heap(v) => v.clear(),
+        }
+    }
+    #[inline]
+    fn reserve(&mut self, additional: usize) {
+        match self {
+            Self::Inline { spans, len } => {
+                if *len + additional > spans.len() {
+                    let mut v = Vec::with_capacity(*len + additional);
+                    v.extend_from_slice(&spans[..*len]);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => v.reserve(additional),
+        }
+    }
+    #[inline]
+    fn push(&mut self, span: (usize, usize)) {
+        match self {
+            Self::Inline { spans, len } => {
+                if *len < spans.len() {
+                    spans[*len] = span;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(*len + 1);
+                    v.extend_from_slice(&spans[..*len]);
+                    v.push(span);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => v.push(span),
+        }
+    }
+}
+
+/// Zero-alloc [`SpanSink`] that discards extra segment tree spans.
+struct DiscardSpans;
+
+impl SpanSink for DiscardSpans {
+    #[inline]
+    fn clear(&mut self) {}
+    #[inline]
+    fn reserve(&mut self, _additional: usize) {}
+    #[inline]
+    fn push(&mut self, _span: (usize, usize)) {}
 }
 
 /// Reads a little-endian `u16` at `*pos`, advancing it.
@@ -3020,19 +3501,21 @@ fn read_u16(bytes: &[u8], pos: &mut usize) -> Result<u16> {
 }
 
 impl<'a> ContainerView<'a> {
-    /// Parses and validates `bytes`, optionally writing the byte range of each of its trees into
-    /// `spans` (the first tree first). The trees themselves are parsed by the caller. Each field
-    /// read is reported to `trace`.
+    /// Parses and validates `bytes`, recording the first tree inline and any extra segment tree
+    /// spans into `extra_spans` (`0` heap allocations when single-tree or inline-buffered).
+    /// Each field read is reported to `trace`.
     pub(crate) fn parse(
         bytes: &'a [u8],
-        mut spans: Option<&mut Vec<(usize, usize)>>,
+        extra_spans: &mut impl SpanSink,
         trace: &mut impl Trace,
     ) -> Result<Self> {
-        if let Some(s) = spans.as_deref_mut() {
-            s.clear();
-        }
+        extra_spans.clear();
         let header = ContainerHeader::parse_traced(bytes, trace)?;
         let block_size = usize::from(header.block_size);
+        pivco_ensure!(
+            (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_size),
+            "Invalid Pivco byte block_size {block_size}"
+        );
         let len = usize::try_from(header.len)
             .map_err(|_| pivco_err!("Pivco byte length {} exceeds usize", header.len))?;
         let tree_len = usize::from(header.tree_len);
@@ -3045,9 +3528,7 @@ impl<'a> ContainerView<'a> {
             tree_end <= bytes.len(),
             "Truncated Pivco byte container tree metadata"
         );
-        if let Some(s) = spans.as_deref_mut() {
-            s.push((tree_start, tree_end));
-        }
+        let first_tree = (tree_start, tree_end);
         let mut num_trees = 1usize;
         let num_blocks = len.div_ceil(block_size);
 
@@ -3065,6 +3546,7 @@ impl<'a> ContainerView<'a> {
             return Ok(Self {
                 len: 0,
                 block_size,
+                first_tree,
                 block_trees: &[],
                 offsets: &[],
                 payload: &[],
@@ -3079,6 +3561,7 @@ impl<'a> ContainerView<'a> {
                 extra > 0,
                 "Segmented Pivco byte container has no extra trees"
             );
+            extra_spans.reserve(usize::from(extra));
             for _ in 0..extra {
                 let n = usize::from(read_u16(bytes, &mut pos)?);
                 trace.field(
@@ -3092,9 +3575,7 @@ impl<'a> ContainerView<'a> {
                     .checked_add(n)
                     .filter(|&e| e <= bytes.len())
                     .ok_or_else(|| pivco_err!("Truncated Pivco byte container tree metadata"))?;
-                if let Some(s) = spans.as_deref_mut() {
-                    s.push((pos, end));
-                }
+                extra_spans.push((pos, end));
                 num_trees += 1;
                 pos = end;
             }
@@ -3167,10 +3648,20 @@ impl<'a> ContainerView<'a> {
         Ok(Self {
             len,
             block_size,
+            first_tree,
             block_trees,
             offsets,
             payload,
         })
+    }
+
+    #[inline]
+    pub(crate) fn tree_span(&self, t: usize, extra_spans: &[(usize, usize)]) -> (usize, usize) {
+        if t == 0 {
+            self.first_tree
+        } else {
+            extra_spans[t - 1]
+        }
     }
 
     #[inline]
@@ -3190,6 +3681,11 @@ impl<'a> ContainerView<'a> {
     }
 
     #[inline]
+    fn all_blocks_raw(&self) -> bool {
+        self.num_blocks() != 0 && (0..self.num_blocks()).all(|b| self.block_is_raw(b))
+    }
+
+    #[inline]
     pub(crate) fn block_is_raw(&self, block_idx: usize) -> bool {
         (le_u32_at(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
     }
@@ -3198,43 +3694,134 @@ impl<'a> ContainerView<'a> {
     pub(crate) fn block_wire(&self, block_idx: usize) -> &'a [u8] {
         &self.payload[self.offset(block_idx)..self.offset(block_idx + 1)]
     }
+
+    #[inline]
+    fn block_wire_with_tail(&self, block_idx: usize) -> (&'a [u8], &'a [u8]) {
+        let lo = self.offset(block_idx);
+        let hi = self.offset(block_idx + 1);
+        (&self.payload[lo..hi], &self.payload[lo..])
+    }
 }
 
-/// Decodes block `block_idx` of a stream of length `stream_len` into `out` (`out.len() >=
-/// stream_len`).
-///
-/// A block with at least `MERGE_OVERREAD` bytes of `out` after it decodes in place. One without
-/// that slack but with `MERGE_OVERREAD` bytes of `out` before it decodes in place shifted back by
-/// the missing slack, then moves forward over the bytes it shifted into, which are saved and put
-/// back. A single block (or early block) lacking both writes its root merge directly into
-/// `out[start..start + block_len]` without copying `ws.root_syms -> out`.
-fn decode_block_at(
-    ws: &mut DecodeWorkspace,
-    tree: &PivcoTree,
-    block_idx: usize,
-    block_size: usize,
-    stream_len: usize,
-    wire: &[u8],
+/// Copies an all-raw container after validating every tree, including unused segment trees.
+/// `ContainerView` already checked each raw span and its zero alignment padding.
+fn decompress_raw_container(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    extra_spans: &[(usize, usize)],
+    out: &mut [u8],
+) -> Result<usize> {
+    let (lo, hi) = view.first_tree;
+    crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
+    for &(lo, hi) in extra_spans {
+        crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
+    }
+    if view.block_size.is_multiple_of(4) || view.num_blocks() == 1 {
+        // Full blocks have no padding; only the final block may have up to three pad bytes.
+        out.copy_from_slice(&view.payload[..view.len]);
+    } else {
+        for b in 0..view.num_blocks() {
+            let start = b * view.block_size;
+            let n = (view.len - start).min(view.block_size);
+            out[start..start + n].copy_from_slice(&view.block_wire(b)[..n]);
+        }
+    }
+    Ok(view.len)
+}
+
+/// Validates any `SEGMENT_TREES` trees that were not referenced by any block, so
+/// [`decompress_bytes`] and [`ByteDecoder::decompress_into`] match [`EncodedBytes::from_bytes`].
+#[inline]
+fn validate_unvisited_trees(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    extra_spans: &[(usize, usize)],
+    checked_lo: u64,
+    tree: &mut PivcoTree,
+) -> Result<()> {
+    if extra_spans.is_empty() {
+        return Ok(());
+    }
+    if checked_lo & 1 == 0 {
+        let (lo, hi) = view.first_tree;
+        tree.parse_for_decode_into(&encoded[lo..hi])?;
+    }
+    for (idx, &(lo, hi)) in extra_spans.iter().enumerate() {
+        let t = idx + 1;
+        if t >= 64 || (checked_lo >> t) & 1 == 0 {
+            tree.parse_for_decode_into(&encoded[lo..hi])?;
+        }
+    }
+    Ok(())
+}
+
+/// Stack-backed fast path for one-shot [`decompress_bytes_into`] when `max_block_len <= 16_384`
+/// (covering `DEFAULT_BYTE_BLOCK_SIZE` on `aarch64` macOS): performs zero heap allocations and
+/// lazily zeroes only the symbol scratch prefix actually needed across blocks.
+const STACK_FAST_BLOCK_SIZE: usize = 16_384;
+const STACK_SYM_BYTES: usize = sym_arena_bytes(STACK_FAST_BLOCK_SIZE, true);
+const STACK_BM_BYTES: usize =
+    (MAX_TREE_DEPTH as usize * (STACK_FAST_BLOCK_SIZE / 8)) + MAX_TREE_NODES;
+
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "bounded ~64 KiB stack workspace avoids per-call heap allocations on <=16 KiB blocks"
+)]
+#[inline(never)]
+fn decompress_view_stack_16k(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    extra_spans: &[(usize, usize)],
     out: &mut [u8],
 ) -> Result<()> {
-    let start = block_idx * block_size;
-    let block_len = (stream_len - start).min(block_size);
-    let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
-    if shift == 0 {
-        ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
-    } else if shift <= start {
-        let lo = start - shift;
-        let mut saved = [0u8; MERGE_OVERREAD];
-        saved[..shift].copy_from_slice(&out[lo..start]);
-        let res = ws.decode_block_symbols_into(tree, block_len, wire, &mut out[lo..]);
-        if res.is_ok() {
-            out.copy_within(lo..lo + block_len, start);
+    let mut tree = PivcoTree::single_symbol(0);
+    let mut sym_raw = [MaybeUninit::<u8>::uninit(); STACK_SYM_BYTES];
+    let mut sym_buf = LazyZeroBuf::new(&mut sym_raw);
+    let mut bm_buf = [MaybeUninit::<u8>::uninit(); STACK_BM_BYTES];
+    let mut ops_raw = [MaybeUninit::<PlanOp>::uninit(); MAX_TREE_NODES];
+    let mut ops_init = 0usize;
+    let mut current = usize::MAX;
+    let mut checked_lo = 0u64;
+    for b in 0..view.num_blocks() {
+        let t = view.block_tree(b);
+        if t != current {
+            let (lo, hi) = view.tree_span(t, extra_spans);
+            tree.parse_for_decode_into(&encoded[lo..hi])?;
+            if t < 64 {
+                checked_lo |= 1u64 << t;
+            }
+            current = t;
         }
-        out[lo..start].copy_from_slice(&saved[..shift]);
-        res
-    } else {
-        ws.decode_block_symbols_exact(tree, block_len, wire, &mut out[start..start + block_len])
+        let start = b * view.block_size;
+        let block_len = (view.len - start).min(view.block_size);
+        let (wire, wire_tail) = view.block_wire_with_tail(b);
+        if view.block_is_raw(b) {
+            out[start..start + block_len].copy_from_slice(&wire[..block_len]);
+        } else {
+            let need_ops = tree.nodes.len();
+            if ops_init < need_ops {
+                for slot in &mut ops_raw[ops_init..need_ops] {
+                    slot.write(PlanOp::EMPTY);
+                }
+                ops_init = need_ops;
+            }
+            // SAFETY: `ops_raw[..ops_init]` was initialized above.
+            let ops_buf = unsafe {
+                core::slice::from_raw_parts_mut(ops_raw.as_mut_ptr().cast::<PlanOp>(), ops_init)
+            };
+            decode_block_with_slices(
+                &tree,
+                block_len,
+                wire,
+                wire_tail,
+                &mut out[start..start + block_len],
+                &mut sym_buf,
+                ops_buf,
+                BmArena::from_uninit(&mut bm_buf),
+            )?;
+        }
     }
+    validate_unvisited_trees(encoded, view, extra_spans, checked_lo, &mut tree)
 }
 
 /// Returns the decompressed length of a [`compress_bytes`] container.
@@ -3243,7 +3830,7 @@ fn decode_block_at(
 /// so the returned length is at most [`MAX_BYTE_BLOCK_SIZE`] bytes per 4 bytes of `encoded`, and it
 /// is safe to allocate an output buffer of that size for untrusted input.
 pub fn decompressed_len(encoded: &[u8]) -> Result<usize> {
-    Ok(ContainerView::parse(encoded, None, &mut ())?.len)
+    Ok(ContainerView::parse(encoded, &mut DiscardSpans, &mut ())?.len)
 }
 
 /// Compresses `input` bytes into a self-contained PIVCO-Huffman binary buffer.
@@ -3269,10 +3856,8 @@ fn payload_capacity(len: usize, block_size: usize) -> usize {
 
 /// Decompresses a self-contained PIVCO-Huffman binary buffer produced by [`compress_bytes`].
 pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>> {
-    let mut decoder = ByteDecoder::new();
-    let view = ContainerView::parse(encoded, Some(&mut decoder.tree_spans), &mut ())?;
-    let mut out = vec![0u8; view.len];
-    decoder.decompress_view(encoded, &view, &mut out)?;
+    let mut out = vec![0u8; decompressed_len(encoded)?];
+    decompress_bytes_into(encoded, &mut out)?;
     Ok(out)
 }
 
@@ -3280,7 +3865,71 @@ pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>> {
 /// the number of bytes written. Use [`ByteDecoder::decompress_into`] to reuse scratch buffers
 /// across calls.
 pub fn decompress_bytes_into(encoded: &[u8], out: &mut [u8]) -> Result<usize> {
-    ByteDecoder::new().decompress_into(encoded, out)
+    let mut extra_spans = InlineSpanBuf::new();
+    let view = ContainerView::parse(encoded, &mut extra_spans, &mut ())?;
+    decompress_view_into(encoded, &view, extra_spans.as_slice(), out)
+}
+
+fn decompress_view_into(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    extra_spans: &[(usize, usize)],
+    out: &mut [u8],
+) -> Result<usize> {
+    pivco_ensure!(
+        out.len() >= view.len,
+        "Output buffer length {} < decompressed length {}",
+        out.len(),
+        view.len
+    );
+    let out = &mut out[..view.len];
+    if view.all_blocks_raw() {
+        return decompress_raw_container(encoded, view, extra_spans, out);
+    }
+    if view.num_blocks() == 0 {
+        let mut tree = PivcoTree::single_symbol(0);
+        let (lo, hi) = view.first_tree;
+        tree.parse_for_decode_into(&encoded[lo..hi])?;
+        for &(lo, hi) in extra_spans {
+            tree.parse_for_decode_into(&encoded[lo..hi])?;
+        }
+        return Ok(0);
+    }
+    if view.block_size.min(view.len) <= STACK_FAST_BLOCK_SIZE {
+        decompress_view_stack_16k(encoded, view, extra_spans, out)?;
+        return Ok(view.len);
+    }
+    let mut ws = DecodeWorkspace::empty();
+    let mut tree = PivcoTree::single_symbol(0);
+    let mut current = usize::MAX;
+    let mut checked_lo = 0u64;
+    for b in 0..view.num_blocks() {
+        let t = view.block_tree(b);
+        if t != current {
+            let (lo, hi) = view.tree_span(t, extra_spans);
+            tree.parse_for_decode_into(&encoded[lo..hi])?;
+            if t < 64 {
+                checked_lo |= 1u64 << t;
+            }
+            current = t;
+        }
+        let start = b * view.block_size;
+        let block_len = (view.len - start).min(view.block_size);
+        let (wire, wire_tail) = view.block_wire_with_tail(b);
+        if view.block_is_raw(b) {
+            out[start..start + block_len].copy_from_slice(&wire[..block_len]);
+        } else {
+            ws.decode_block_symbols_exact_with_tail(
+                &tree,
+                block_len,
+                wire,
+                wire_tail,
+                &mut out[start..start + block_len],
+            )?;
+        }
+    }
+    validate_unvisited_trees(encoded, view, extra_spans, checked_lo, &mut tree)?;
+    Ok(view.len)
 }
 
 /// Estimates total compressed payload bits for `total_len` bytes with histogram `counts` under
@@ -3333,4 +3982,82 @@ pub fn estimate_byte_compressed_bits(
     );
     let total_bits = FloatCore::ceil(tree_bits).min(usize::MAX as f64) as usize;
     Ok((total_bits, tree.is_order_preserving()))
+}
+
+#[cfg(test)]
+mod ph_size_tests {
+    use super::*;
+
+    #[test]
+    fn ph_size_matches_encoded_blocks_with_empty_branches_and_tails() -> Result<()> {
+        let mut encoder = ByteEncoder::new();
+        let mut proved_raw = 0;
+        for sigma in [1usize, 2, 3, 4, 31, 256] {
+            let mut train = [0u64; MAX_SYMBOLS];
+            for (sym, count) in train.iter_mut().enumerate().take(sigma) {
+                *count = 1 + ((sym * 37 + 19) % 97) as u64;
+            }
+            for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
+                for allow_flat in [false, true] {
+                    let tree = PivcoTree::from_histogram_with_options(
+                        &train,
+                        mode,
+                        allow_flat,
+                        11,
+                        JointEffort::Plain,
+                        false,
+                        32768,
+                    )?;
+                    for len in [1, 7, 8, 9, 8191, 8192, 32767, 32768] {
+                        for distribution in 0..4 {
+                            let mut state = 0x1234_5678u32;
+                            let input: Vec<u8> = (0..len)
+                                .map(|i| {
+                                    state ^= state << 13;
+                                    state ^= state >> 17;
+                                    state ^= state << 5;
+                                    let symbol = match distribution {
+                                        0 => 0,
+                                        1 => {
+                                            if i % 127 == 0 {
+                                                sigma - 1
+                                            } else {
+                                                0
+                                            }
+                                        }
+                                        2 => i % sigma,
+                                        _ => state as usize % sigma,
+                                    };
+                                    symbol as u8
+                                })
+                                .collect();
+                            let mut payload = Vec::new();
+                            encoder.encode_block(&tree, &input, false, &mut payload)?;
+                            assert_eq!(
+                                ph_block_size(&tree, &histogram(&input)),
+                                payload.len(),
+                                "sigma={sigma} mode={mode:?} flat={allow_flat} len={len} distribution={distribution}"
+                            );
+                            let mut sample = [0u16; MAX_SYMBOLS];
+                            for &symbol in input.iter().step_by((len / 128).max(1)).take(128) {
+                                sample[usize::from(symbol)] += 1;
+                            }
+                            assert!(ph_sample_lower_bound(&tree, &input, &sample) <= payload.len());
+                            if len >= 8192
+                                && tree.has_all_256
+                                && (tree.nodes.len() >= 64 || tree.max_internal_depth <= 3)
+                                && matches!(tree.nodes[0], PivcoNode::Internal { .. })
+                                && ph_block_would_be_raw(&tree, &input, &mut PhRawProbe::default())
+                            {
+                                assert!(payload.len() >= ((len + 3) & !3));
+                                proved_raw += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(proved_raw > 0, "exercise a positive raw-size proof");
+        Ok(())
+    }
 }

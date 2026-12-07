@@ -47,7 +47,7 @@ const BM_LANES: usize = 32;
 /// Byte size of the 32 initial lane states (`32 * 4 = 128` bytes).
 pub(crate) const BM_RANS_STATE_BYTES: usize = BM_LANES * 4;
 
-/// Shared `PHA` bitmap-mode gating constants used by both encoder and size estimator.
+/// Shared PHA bitmap-mode gating constants used by both encoder and size estimator.
 const BM_PHA_MIN_BYTES: usize = 16;
 const BM_SPARSE_MAX_RATIO_INV: usize = 64;
 const BM_SPARSE_MIN_SAVINGS_BYTES: usize = 8;
@@ -79,7 +79,7 @@ struct ByteEncodeInfo {
 
 struct StaticByteTable {
     enc: Box<[ByteEncodeInfo; 256]>,
-    /// Decode table packed as `byte_sym | bias << 8 | freq << 19` for both SIMD and scalar paths.
+    /// Decode table packed as `byte_sym | bias << 8 | freq << 19` for scalar and SIMD paths.
     dec_packed: Box<[u32; BM_PROB_SCALE as usize]>,
     /// `enc` as separate arrays for the SIMD encoder's gathers.
     enc_soa: Box<RansEncTables>,
@@ -88,7 +88,7 @@ struct StaticByteTable {
 struct StaticByteCatalog {
     tables: [StaticByteTable; NUM_STATIC_TABLES],
     /// Average fixed-point bit cost (`COST_FRAC_BITS`) per byte popcount `w in 0..=8` for each of
-    /// the 16 static Bernoulli tables, used for zero-stack table selection.
+    /// the 16 static Bernoulli tables, used for zero-stack `(Z, F)` table selection.
     pop_costs: [[u32; NUM_STATIC_TABLES]; 9],
     /// Exact `cost_t(0x00)` per static table `t`, used for the `O(1)` commit-gate lower bound.
     min_zero_cost: [u32; NUM_STATIC_TABLES],
@@ -168,7 +168,8 @@ fn init_static_catalog() -> &'static StaticByteCatalog {
         // SAFETY: `new_ptr` was just allocated via `Box::into_raw` and published for `'static`.
         Ok(_) => unsafe { &*new_ptr },
         Err(existing) => {
-            // SAFETY: `new_ptr` was not published; reclaim it and return the winner's `'static` allocation.
+            // SAFETY: `new_ptr` was not published; reclaim it and return the winner's `'static`
+            // allocation.
             drop(unsafe { Box::from_raw(new_ptr) });
             // SAFETY: `existing` was published by the winning thread and lives for `'static`.
             unsafe { &*existing }
@@ -246,6 +247,40 @@ pub(crate) fn compute_bernoulli_freqs(p_num: u64) -> [u16; 256] {
     freqs
 }
 
+/// Exact rounded Q31 division for states below `freq * 2^20`.
+///
+/// For `s = k * freq + r`, the rounded product gives `k` precisely when
+/// `0 <= k * delta + r * mul + 2^30 < 2^(31 + shift)`, where
+/// `delta = mul * freq - 2^(31 + shift)`. Both expressions are linear in
+/// `k` and `r`, so checking the four corners proves the entire state range.
+#[cfg(any(target_arch = "aarch64", test))]
+fn rans_q31_magic(freq: u32, unsigned: bool) -> Option<(u32, i32)> {
+    debug_assert!((1..=BM_PROB_SCALE).contains(&freq));
+    let shift = if unsigned {
+        32 - (freq - 1).leading_zeros()
+    } else {
+        freq.ilog2()
+    };
+    let denominator = 1i64 << (31 + shift);
+    let floor = denominator / i64::from(freq);
+    let max_mul = if unsigned { u32::MAX } else { i32::MAX as u32 };
+    for mul in [floor, floor + 1] {
+        let mul = mul.min(i64::from(max_mul));
+        if unsigned && mul < (1i64 << 31) {
+            continue;
+        }
+        let delta = mul * i64::from(freq) - denominator;
+        let half = 1i64 << 30;
+        let count = 1i64 << 20;
+        let lower = ((count - 1) * delta).min(0) + half;
+        let upper = delta.max(count * delta) - mul + half;
+        if lower >= 0 && upper < 0 {
+            return Some((mul as u32, -(shift as i32)));
+        }
+    }
+    None
+}
+
 fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
     let freqs = compute_bernoulli_freqs(p_num);
 
@@ -286,43 +321,51 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
 
     #[cfg_attr(
         not(any(target_arch = "x86_64", target_arch = "aarch64", test)),
-        expect(
-            unused_mut,
-            reason = "RansEncTables has no fields on scalar-only targets"
-        )
+        expect(unused_mut, reason = "scalar-only encode tables have no SIMD fields")
     )]
     let mut enc_soa = Box::new(RansEncTables {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", test))]
         x_max: [0; 256],
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", test))]
         freq: [0; 256],
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", test))]
         cumfreq: [0; 256],
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", test))]
         recip: [0; 256],
         #[cfg(target_arch = "x86_64")]
         avx2_pack: [0; 256],
         #[cfg(any(target_arch = "aarch64", test))]
         slots16: [RansEncSlot16::default(); 256],
     });
+    // A uniform sign bit lets the encoder select its quotient kernel once per bitmap.
+    #[cfg(any(target_arch = "aarch64", test))]
+    let unsigned_q31 = freqs
+        .iter()
+        .any(|&freq| rans_q31_magic(u32::from(freq), false).is_none());
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     for (i, info) in enc.iter().enumerate() {
         let freq_u32 = u32::from(info.freq);
         let cum_u32 = u32::from(info.cumfreq);
-        let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
-            let l = freq_u32.trailing_zeros() as i32;
-            (1u32 << 31, -(31 + l))
-        } else {
-            let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
-            let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
-            (m as u32, -(31 + l))
-        };
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", test))]
+        let (mul32, neg_sh) = rans_q31_magic(freq_u32, unsigned_q31)
+            .expect("static byte-rANS frequencies admit exact rounded Q31 division");
+        #[cfg(any(target_arch = "x86_64", test))]
         {
             enc_soa.x_max[i] = info.x_max;
             enc_soa.freq[i] = freq_u32;
             enc_soa.cumfreq[i] = cum_u32;
             enc_soa.recip[i] = info.recip;
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
+                let l = freq_u32.trailing_zeros() as i32;
+                (1u32 << 31, -(31 + l))
+            } else {
+                let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
+                let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
+                (m as u32, -(31 + l))
+            };
             let shift_u32 = (-neg_sh) as u32;
             debug_assert!(freq_u32 <= 2048 && cum_u32 < 2048 && (31..=42).contains(&shift_u32));
             let meta = freq_u32 | (cum_u32 << 12) | (shift_u32 << 23);
@@ -334,7 +377,7 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
                 x_max: info.x_max,
                 mul32,
                 neg_sh,
-                freq_cum: freq_u32 | (cum_u32 << 16),
+                complement_cum: (BM_PROB_SCALE - freq_u32) | (cum_u32 << 16),
             };
         }
     }
@@ -392,8 +435,9 @@ fn rans_passes_commit_gate(
     (total_after_marker as u64) * 800 <= (budget_pct as u64) * (len as u64)
 }
 
-/// Estimates the bit cost of one internal wavelet-tree node (`len` values, `k_right` ones) under
-/// the Inside-Block Split layout (`node_headers` + `body`), using the shared `PHA` gating rules.
+/// Estimates compressed bit length (including the `node_headers` metadata and `body` alignment
+/// padding) for one internal wavelet-tree node bitmap of `len` elements and `k_right` right-going
+/// elements under the Inside-Block Split layout.
 pub(crate) fn estimate_node_bitmap_bits(
     len: usize,
     k_right: usize,
@@ -408,19 +452,18 @@ pub(crate) fn estimate_node_bitmap_bits(
         return 8;
     }
 
-    let nr_bits = if both_leaves { 0 } else { 16 };
+    let base_hdr_bytes = 1 + if both_leaves { 0 } else { 2 };
     let nbytes = len.div_ceil(8);
-    let raw_bits = 8 + nr_bits + nbytes * 8;
+    let raw_bits = (base_hdr_bytes + nbytes) * 8;
     if !pha_enabled || nbytes < BM_PHA_MIN_BYTES {
         return raw_bits;
     }
 
     let n_minor = k_right.min(len - k_right);
-    let sparse_hdr_extra = if both_leaves { 2 } else { 0 };
-    // Expected alignment pad in `body` for sparse indices is 0..=1 byte (conservatively use 1).
-    let sparse_after_marker = sparse_hdr_extra + 1 + n_minor * 2;
-    if sparse_mode_eligible(len, n_minor, sparse_after_marker, nbytes) {
-        return 8 + nr_bits + sparse_after_marker * 8;
+    // Extra header bytes (`count: u16` only when `both_leaves`) + expected 0..=1 body pad + list.
+    let sparse_extra_bytes = if both_leaves { 2 } else { 0 } + 1 + n_minor * 2;
+    if sparse_mode_eligible(len, n_minor, sparse_extra_bytes, nbytes) {
+        return (base_hdr_bytes + sparse_extra_bytes) * 8;
     }
 
     if rans_mode_eligible(nbytes, len, n_minor) {
@@ -432,10 +475,10 @@ pub(crate) fn estimate_node_bitmap_bits(
         };
         let entropy_bytes = FloatCore::ceil((len as f64) * h2 / 8.0) as usize;
         let coded_len = BM_RANS_STATE_BYTES + entropy_bytes;
-        // `coded_len: u16` (2B in `node_headers`) + expected 0..=3 pad bytes (2B) + `coded_len`.
+        // `coded_len: u16` in `node_headers` + expected 0..=3 body alignment pad (conservatively 2).
         let total_after_marker = 2 + 2 + coded_len;
         if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
-            return 8 + nr_bits + total_after_marker * 8;
+            return (base_hdr_bytes + total_after_marker) * 8;
         }
     }
 
@@ -498,13 +541,13 @@ fn write_sparse_indices(bm: &[u8], len: usize, n_minor: usize, xor_flip: bool, d
     }
 }
 
-/// Encodes one internal node's `len`-bit bitmap (`0 < k_right < len` or constant) into Inside-Block
-/// Split `(hdr_out, body_out)` matching `FORMAT.md`.
+/// Writes an `n`-bit node bitmap across `hdr_out` (`node_headers`) and `body_out` (`body`), using
+/// sparse minority lists or 32-lane static byte-rANS when `PHA` is enabled and profitable.
 ///
-/// `body_out` starts at offset `0` at the beginning of the block's `body` (which sits at 4-byte
-/// aligned block offset `b0`), so `body_out.len()` is the exact body offset `b`.
+/// Alignment padding in `body_out` is measured from bitmaps/flat-codes offset `0` (`body` starts
+/// at 4-byte-aligned block offset `b0 = (2 + hdr_len + 3) & !3`).
 #[expect(clippy::too_many_arguments)]
-pub(crate) fn write_split_node_bitmap(
+pub(crate) fn write_node_bitmap(
     bm: &[u8],
     len: usize,
     k_right: usize,
@@ -514,26 +557,29 @@ pub(crate) fn write_split_node_bitmap(
     rans_words: &mut Vec<u16>,
     hdr_out: &mut Vec<u8>,
     body_out: &mut Vec<u8>,
-) -> Result<()> {
+    body_base: usize,
+) {
+    let nbytes = len.div_ceil(8);
     if k_right == 0 {
         hdr_out.push(BitmapMarker::AllZero.to_byte());
-        return Ok(());
+        return;
     }
     if k_right == len {
         hdr_out.push(BitmapMarker::AllOne.to_byte());
-        return Ok(());
+        return;
     }
 
-    let kr_u16 = u16::try_from(k_right)
-        .map_err(|_| pivco_err!("PIVCO node n_right {k_right} exceeds u16::MAX"))?;
-    let nbytes = len.div_ceil(8);
-    if !pha_enabled || nbytes < BM_PHA_MIN_BYTES {
+    let push_raw = |hdr_out: &mut Vec<u8>, body_out: &mut Vec<u8>| {
         hdr_out.push(BitmapMarker::Raw.to_byte());
         if !both_leaves {
-            hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
+            hdr_out.extend_from_slice(&(k_right as u16).to_le_bytes());
         }
         body_out.extend_from_slice(&bm[..nbytes]);
-        return Ok(());
+    };
+
+    if !pha_enabled || nbytes < BM_PHA_MIN_BYTES {
+        push_raw(hdr_out, body_out);
+        return;
     }
 
     let k_left = len - k_right;
@@ -542,15 +588,16 @@ pub(crate) fn write_split_node_bitmap(
     } else {
         (k_left, true)
     };
-    let body_pos = body_out.len();
 
-    // 1. Sparse minority bit list (`count * 64 <= len`): in `node_headers`, `count: u16` is written
-    //    only when `both_leaves` (when `!both_leaves`, `n_right` already determines `count`). In
-    //    `body`, `b & 1` zero pad byte aligns the `u16` positions to 2 bytes.
-    let sparse_pad = body_pos & 1;
-    let sparse_body_bytes = sparse_pad + n_minor * 2;
+    let body_pos = body_out.len() - body_base;
+
+    // 1. Ultra-sparse minority bit list (`<= 1.56%` minority): `count: u16` in `node_headers`
+    //    only when `both_leaves` (otherwise `n_right` already implies `count`), and `0..=1` pad
+    //    byte in `body` so `indices: [u16]` start at an even body offset.
     let sparse_hdr_extra = if both_leaves { 2 } else { 0 };
-    if sparse_mode_eligible(len, n_minor, sparse_hdr_extra + sparse_body_bytes, nbytes) {
+    let sparse_pad = body_pos & 1;
+    let sparse_extra_bytes = sparse_hdr_extra + sparse_pad + n_minor * 2;
+    if sparse_mode_eligible(len, n_minor, sparse_extra_bytes, nbytes) {
         let marker = if xor_flip {
             BitmapMarker::SparseZeros
         } else {
@@ -560,102 +607,97 @@ pub(crate) fn write_split_node_bitmap(
         if both_leaves {
             hdr_out.extend_from_slice(&(n_minor as u16).to_le_bytes());
         } else {
-            hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
+            hdr_out.extend_from_slice(&(k_right as u16).to_le_bytes());
         }
-        if sparse_pad != 0 {
+        if sparse_pad > 0 {
             body_out.push(0);
         }
-        debug_assert!(body_out.len().is_multiple_of(2));
+        debug_assert!((body_out.len() - body_base).is_multiple_of(2));
         write_sparse_indices(bm, len, n_minor, xor_flip, body_out);
-        return Ok(());
+        return;
     }
 
-    // 2. 32-lane static Bernoulli byte-rANS: `coded_len: u16` in `node_headers`, and
-    //    `(4 - (b & 3)) & 3` zero pad bytes + `states: [u32; 32]` + `words: [u16]` in `body`.
+    // 2. Canonical 32-lane static Bernoulli byte-rANS (`1` CUDA warp): `coded_len: u16` in
+    //    `node_headers`, and `0..=3` pad bytes in `body` so `states: [u32; 32]` + `words: [u16]`
+    //    start at a 4-byte boundary.
     if rans_mode_eligible(nbytes, len, n_minor) {
         let rans_pad = (4 - (body_pos & 3)) & 3;
         // `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2 >= BM_RANS_STATE_BYTES` (`128`),
         // so reject in `O(1)` before touching the catalog or `bm` whenever even 0 emitted words
         // cannot satisfy the commit gate at `(len, depth)`.
-        let state_gate = rans_passes_commit_gate(
+        if !rans_passes_commit_gate(
             len,
             depth,
             BM_RANS_STATE_BYTES,
             2 + rans_pad + BM_RANS_STATE_BYTES,
             nbytes,
-        );
-        let min_coded = if state_gate {
-            let min_bits = min_possible_rans_bits(nbytes, n_minor);
-            (BM_RANS_STATE_BYTES + (min_bits as usize).div_ceil(8))
-                .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
-                .max(BM_RANS_STATE_BYTES)
-        } else {
-            usize::MAX
-        };
-        if state_gate
-            && rans_passes_commit_gate(len, depth, min_coded, 2 + rans_pad + min_coded, nbytes)
-        {
-            let (table_idx, cost_bits) =
-                cheapest_static_table(&bm[..nbytes], len, n_minor, xor_flip);
-            let est_coded = (BM_RANS_STATE_BYTES + (cost_bits as usize).div_ceil(8))
-                .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
-                .max(BM_RANS_STATE_BYTES);
-            if rans_passes_commit_gate(len, depth, est_coded, 2 + rans_pad + est_coded, nbytes) {
-                let states = encode_static_byte_rans_into(
-                    &bm[..nbytes],
-                    len,
-                    xor_flip,
-                    table_idx,
-                    rans_words,
-                );
-                let coded_len = BM_RANS_STATE_BYTES + rans_words.len() * 2;
-                let total_after_marker = 2 + rans_pad + coded_len;
-                if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
-                    let marker = BitmapMarker::Rans {
-                        flip: xor_flip,
-                        table: table_idx as u8,
-                    };
-                    hdr_out.push(marker.to_byte());
-                    if !both_leaves {
-                        hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
-                    }
-                    hdr_out.extend_from_slice(&(coded_len as u16).to_le_bytes());
-                    if rans_pad > 0 {
-                        body_out.extend_from_slice(&[0u8; 3][..rans_pad]);
-                    }
-                    debug_assert!(body_out.len().is_multiple_of(4));
-                    let out_start = body_out.len();
-                    body_out.reserve(coded_len);
-                    // SAFETY: `body_out` reserved `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2`
-                    // bytes; all `coded_len` bytes are written before `set_len`.
-                    unsafe {
-                        let out_ptr = body_out.as_mut_ptr().add(out_start);
-                        #[cfg(target_endian = "little")]
-                        core::ptr::copy_nonoverlapping(
-                            states.as_ptr().cast::<u8>(),
-                            out_ptr,
-                            BM_RANS_STATE_BYTES,
-                        );
-                        #[cfg(not(target_endian = "little"))]
-                        for (idx, state) in states.iter().enumerate() {
-                            let le = state.to_le_bytes();
-                            core::ptr::copy_nonoverlapping(le.as_ptr(), out_ptr.add(idx * 4), 4);
-                        }
-                        reverse_copy_u16_le(rans_words, out_ptr.add(BM_RANS_STATE_BYTES));
-                        body_out.set_len(out_start + coded_len);
-                    }
-                    return Ok(());
-                }
+        ) {
+            push_raw(hdr_out, body_out);
+            return;
+        }
+
+        let min_bits = min_possible_rans_bits(nbytes, n_minor);
+        let min_coded = (BM_RANS_STATE_BYTES + (min_bits as usize).div_ceil(8))
+            .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
+            .max(BM_RANS_STATE_BYTES);
+        if !rans_passes_commit_gate(len, depth, min_coded, 2 + rans_pad + min_coded, nbytes) {
+            push_raw(hdr_out, body_out);
+            return;
+        }
+
+        let (table_idx, cost_bits) = cheapest_static_table(&bm[..nbytes], len, n_minor, xor_flip);
+        // The table costs predict the coded size to within a few words per lane, so skip
+        // encoding a bitmap whose prediction fails the gate even with that slack.
+        let est_coded = (BM_RANS_STATE_BYTES + (cost_bits as usize).div_ceil(8))
+            .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
+            .max(BM_RANS_STATE_BYTES);
+        if !rans_passes_commit_gate(len, depth, est_coded, 2 + rans_pad + est_coded, nbytes) {
+            push_raw(hdr_out, body_out);
+            return;
+        }
+        let states =
+            encode_static_byte_rans_into(&bm[..nbytes], len, xor_flip, table_idx, rans_words);
+        let coded_len = BM_RANS_STATE_BYTES + rans_words.len() * 2;
+        let total_after_marker = 2 + rans_pad + coded_len;
+        if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
+            let marker = BitmapMarker::Rans {
+                flip: xor_flip,
+                table: table_idx as u8,
+            };
+            hdr_out.push(marker.to_byte());
+            if !both_leaves {
+                hdr_out.extend_from_slice(&(k_right as u16).to_le_bytes());
             }
+            hdr_out.extend_from_slice(&(coded_len as u16).to_le_bytes());
+            if rans_pad > 0 {
+                body_out.extend_from_slice(&[0u8; 3][..rans_pad]);
+            }
+            debug_assert!((body_out.len() - body_base).is_multiple_of(4));
+            let out_start = body_out.len();
+            body_out.reserve(coded_len);
+            // SAFETY: `body_out` reserved `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2`
+            // bytes; all `coded_len` bytes are written before `set_len`.
+            unsafe {
+                let out_ptr = body_out.as_mut_ptr().add(out_start);
+                #[cfg(target_endian = "little")]
+                core::ptr::copy_nonoverlapping(
+                    states.as_ptr().cast::<u8>(),
+                    out_ptr,
+                    BM_RANS_STATE_BYTES,
+                );
+                #[cfg(not(target_endian = "little"))]
+                for (idx, state) in states.iter().enumerate() {
+                    let le = state.to_le_bytes();
+                    core::ptr::copy_nonoverlapping(le.as_ptr(), out_ptr.add(idx * 4), 4);
+                }
+                reverse_copy_u16_le(rans_words, out_ptr.add(BM_RANS_STATE_BYTES));
+                body_out.set_len(out_start + coded_len);
+            }
+            return;
         }
     }
 
-    hdr_out.push(BitmapMarker::Raw.to_byte());
-    if !both_leaves {
-        hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
-    }
-    body_out.extend_from_slice(&bm[..nbytes]);
-    Ok(())
+    push_raw(hdr_out, body_out);
 }
 
 /// Sound `O(1)` lower bound on bit cost across all 16 static tables for any bitmap of `nbytes`
@@ -676,7 +718,7 @@ fn min_possible_rans_bits(nbytes: usize, n_minor: usize) -> u64 {
 }
 
 /// Selects the static table that minimizes coded bits for `bm[..ceil(len/8)]` (after `xor_flip`
-/// and tail masking) and returns `(table_idx, cost_bits)` with zero stack histogram allocation.
+/// and tail masking) and returns `(table_idx, cost_bits)` with **zero stack histogram allocation**.
 ///
 /// Since every static Bernoulli byte table assigns nearly identical code lengths to bytes sharing
 /// the same popcount `w in 0..=8`, counting exact popcount bins `{0, 1, 2, 3, 8}` in SIMD registers
@@ -1044,7 +1086,9 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
     }
     if bad_init {
         let bad = states.iter().copied().find(|&s| s < BM_RANS_L).unwrap_or(0);
-        return Err(pivco_err!("Invalid PIVCO byte-rANS initial state {bad}"));
+        return Err(crate::error::pivco_err!(
+            "Invalid PIVCO byte-rANS initial state {bad}"
+        ));
     }
     let words = payload[BM_RANS_STATE_BYTES..].as_chunks::<2>().0;
     let mut word_pos = 0usize;
@@ -1083,8 +1127,8 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
                 for lane in 0..8 {
                     let state = states[sub_off + lane];
                     let packed = dec_packed[(state & BM_PROB_MASK) as usize];
-                    let byte_sym = (packed & 0xFF) as u8;
-                    let bias = (packed >> 8) & 0x7FF;
+                    let byte_sym = packed as u8;
+                    let bias = (packed >> 8) & BM_PROB_MASK;
                     let freq = packed >> 19;
                     dst[lane].write(byte_sym ^ xor_mask);
                     next[lane] = freq * (state >> BM_PROB_BITS) + bias;
@@ -1094,8 +1138,8 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
                 for lane in 0..8 {
                     let state = states[sub_off + lane];
                     let packed = dec_packed[(state & BM_PROB_MASK) as usize];
-                    let byte_sym = (packed & 0xFF) as u8;
-                    let bias = (packed >> 8) & 0x7FF;
+                    let byte_sym = packed as u8;
+                    let bias = (packed >> 8) & BM_PROB_MASK;
                     let freq = packed >> 19;
                     syms[lane] = byte_sym ^ xor_mask;
                     next[lane] = freq * (state >> BM_PROB_BITS) + bias;
@@ -1166,6 +1210,484 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
         init[nbytes - 1] &= (1u8 << (len & 7)) - 1;
     }
     Ok(init)
+}
+
+/// Validated sparse minority-index list across `node_headers` and `body` (`count <= len`,
+/// `count * 64 <= len`, zero alignment pad in `body`, strictly increasing indices `< len`).
+fn parse_sparse<'a>(
+    hdr: &'a [u8],
+    hcur: &mut usize,
+    body: &'a [u8],
+    bcur: &mut usize,
+    len: usize,
+    hdr_n_right: Option<usize>,
+    invert: bool,
+) -> Result<&'a [u8]> {
+    let count = if let Some(nr) = hdr_n_right {
+        if invert { len - nr } else { nr }
+    } else {
+        pivco_ensure!(*hcur + 2 <= hdr.len(), "Truncated PIVCO sparse count");
+        let count_u16 = u16::from_le_bytes([hdr[*hcur], hdr[*hcur + 1]]);
+        *hcur += 2;
+        usize::from(count_u16)
+    };
+    validate_sparse_count(count, len)?;
+    let pad = *bcur & 1;
+    let byte_len = count * 2;
+    pivco_ensure!(
+        *bcur + pad + byte_len <= body.len(),
+        "Truncated PIVCO sparse indices"
+    );
+    if pad != 0 {
+        pivco_ensure_eq!(body[*bcur], 0, "Non-zero PIVCO sparse pad byte");
+    }
+    *bcur += pad;
+    let idx_bytes = &body[*bcur..*bcur + byte_len];
+    *bcur += byte_len;
+
+    let mut prev: Option<usize> = None;
+    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
+        let idx = usize::from(u16::from_le_bytes([lo, hi]));
+        pivco_ensure!(
+            idx < len,
+            "PIVCO sparse index {idx} out of bounds for length {len}"
+        );
+        if let Some(p) = prev {
+            pivco_ensure!(
+                idx > p,
+                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
+            );
+        }
+        prev = Some(idx);
+    }
+    Ok(idx_bytes)
+}
+
+#[expect(clippy::too_many_arguments)]
+fn decode_rans_marker_into<'s>(
+    xor_flip: bool,
+    table: u8,
+    hdr: &[u8],
+    hcur: &mut usize,
+    body: &[u8],
+    bcur: &mut usize,
+    len: usize,
+    nbytes: usize,
+    scratch: &'s mut [MaybeUninit<u8>],
+) -> Result<&'s [u8]> {
+    let table_idx = usize::from(table);
+    pivco_ensure!(*hcur + 2 <= hdr.len(), "Truncated PIVCO byte-rANS header");
+    let c_len = usize::from(u16::from_le_bytes([hdr[*hcur], hdr[*hcur + 1]]));
+    *hcur += 2;
+    pivco_ensure!(
+        c_len >= BM_RANS_STATE_BYTES && (c_len - BM_RANS_STATE_BYTES).is_multiple_of(2),
+        "Invalid PIVCO byte-rANS payload length {c_len}"
+    );
+
+    let pad = (4 - (*bcur & 3)) & 3;
+    pivco_ensure!(
+        *bcur + pad + c_len <= body.len(),
+        "Truncated PIVCO byte-rANS body"
+    );
+    for &p in &body[*bcur..*bcur + pad] {
+        pivco_ensure_eq!(p, 0, "Non-zero PIVCO byte-rANS pad byte");
+    }
+    let s = *bcur + pad;
+    let payload = &body[s..s + c_len];
+    *bcur = s + c_len;
+    let init = decode_static_byte_rans(payload, len, xor_flip, table_idx, &mut scratch[..nbytes])?;
+    Ok(init)
+}
+
+/// Unified validated node-bitmap representation shared by full block decode, top-down `scalar_at`,
+/// weighted prefix sums, and spine predicate pushdown.
+///
+/// Every variant enforces the same wire invariants (`parse_sparse` strict monotonicity/bounds,
+/// rANS reserved bits & terminal state checks), so all decode paths agree unconditionally.
+pub(crate) enum NodeBitmap<'a> {
+    AllZero,
+    AllOne,
+    Raw(&'a [u8]),
+    /// Validated strictly increasing `u16` little-endian minority indices `< len`
+    /// (`invert == false` => `SparseOne`, `true` => `SparseZero`).
+    Sparse {
+        idx_bytes: &'a [u8],
+        invert: bool,
+    },
+    /// A `StaticByteRans` bitmap decoded into the first `ceil(len/8)` bytes of the caller's
+    /// scratch buffer.
+    Decoded(&'a [u8]),
+}
+
+/// Dense byte-slice view of a [`NodeBitmap`] after optional scatter of `Sparse` into `scratch`.
+pub(crate) enum DenseBitmap<'a> {
+    AllZero,
+    AllOne,
+    Bytes(&'a [u8]),
+}
+
+impl<'a> NodeBitmap<'a> {
+    /// Parses one serialized node bitmap of `len` bits across `hdr[*hcur..]` and `body[*bcur..]`,
+    /// returning `(bitmap, hdr_n_right)` where `hdr_n_right` is `Some(n_right)` whenever the
+    /// header fixes `n_right` (`AllZero`, `AllOne`, or `!both_leaves`).
+    ///
+    /// `scratch` is ONLY written (without pre-zeroing) when a `StaticByteRans` marker is encountered.
+    pub(crate) fn read(
+        hdr: &'a [u8],
+        hcur: &mut usize,
+        body: &'a [u8],
+        bcur: &mut usize,
+        len: usize,
+        both_leaves: bool,
+        scratch: &'a mut [MaybeUninit<u8>],
+    ) -> Result<(Self, Option<usize>)> {
+        pivco_ensure!(*hcur < hdr.len(), "Truncated PIVCO node bitmap marker");
+        let marker = BitmapMarker::from_byte(hdr[*hcur])?;
+        *hcur += 1;
+        let nbytes = len.div_ceil(8);
+
+        match marker {
+            BitmapMarker::AllZero => Ok((Self::AllZero, Some(0))),
+            BitmapMarker::AllOne => Ok((Self::AllOne, Some(len))),
+            non_const => {
+                let hdr_n_right = if both_leaves {
+                    None
+                } else {
+                    pivco_ensure!(
+                        *hcur + 2 <= hdr.len(),
+                        "Truncated PIVCO node_headers n_right"
+                    );
+                    let nr = usize::from(u16::from_le_bytes([hdr[*hcur], hdr[*hcur + 1]]));
+                    *hcur += 2;
+                    pivco_ensure!(
+                        nr <= len,
+                        "PIVCO node n_right ({nr}) exceeds node length ({len})"
+                    );
+                    Some(nr)
+                };
+
+                match non_const {
+                    BitmapMarker::Raw => {
+                        pivco_ensure!(
+                            *bcur + nbytes <= body.len(),
+                            "Truncated PIVCO raw bitmap ({nbytes} bytes)"
+                        );
+                        let slice = &body[*bcur..*bcur + nbytes];
+                        if len & 7 != 0 {
+                            pivco_ensure_eq!(
+                                slice[nbytes - 1] >> (len & 7),
+                                0,
+                                "Non-zero PIVCO raw bitmap tail padding"
+                            );
+                        }
+                        *bcur += nbytes;
+                        Ok((Self::Raw(slice), hdr_n_right))
+                    }
+                    sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
+                        let invert = sparse == BitmapMarker::SparseZeros;
+                        let idx_bytes =
+                            parse_sparse(hdr, hcur, body, bcur, len, hdr_n_right, invert)?;
+                        Ok((Self::Sparse { idx_bytes, invert }, hdr_n_right))
+                    }
+                    BitmapMarker::Rans { flip, table } => {
+                        pivco_ensure!(
+                            scratch.len() >= nbytes,
+                            "PIVCO bitmap scratch too small ({} < {nbytes})",
+                            scratch.len()
+                        );
+                        let dense = decode_rans_marker_into(
+                            flip, table, hdr, hcur, body, bcur, len, nbytes, scratch,
+                        )?;
+                        Ok((Self::Decoded(dense), hdr_n_right))
+                    }
+                    BitmapMarker::AllZero | BitmapMarker::AllOne => {
+                        unreachable!()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Scatters validated sparse minority positions `idx_bytes` (all `< len`) into a dense
+/// `ceil(len / 8)`-byte bitmap at the front of `scratch`, returning the initialized bytes.
+///
+/// # Panics
+///
+/// Panics if `scratch` is shorter than `ceil(len / 8)` bytes or an index is `>= len`.
+pub(crate) fn sparse_to_dense<'s>(
+    idx_bytes: &[u8],
+    invert: bool,
+    len: usize,
+    scratch: &'s mut [MaybeUninit<u8>],
+) -> &'s [u8] {
+    let nbytes = len.div_ceil(8);
+    let fill = if invert { 0xFFu8 } else { 0x00u8 };
+    let slot = &mut scratch[..nbytes];
+    for b in slot.iter_mut() {
+        b.write(fill);
+    }
+    // SAFETY: Every byte of `slot` was initialized above.
+    let dense = unsafe { core::slice::from_raw_parts_mut(slot.as_mut_ptr().cast::<u8>(), nbytes) };
+    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
+        let pos = usize::from(u16::from_le_bytes([lo, hi]));
+        assert!(
+            pos < len,
+            "sparse index {pos} out of bounds for length {len}"
+        );
+        if invert {
+            dense[pos >> 3] &= !(1u8 << (pos & 7));
+        } else {
+            dense[pos >> 3] |= 1u8 << (pos & 7);
+        }
+    }
+    if invert && (len & 7) != 0 && nbytes > 0 {
+        dense[nbytes - 1] &= (1u8 << (len & 7)) - 1;
+    }
+    dense
+}
+
+/// Like [`NodeBitmap::read`], but accepts an already-initialized `&mut [u8]` scratch slice so
+/// `#![forbid(unsafe_code)]` callers never need to touch `MaybeUninit<u8>`.
+#[inline]
+pub(crate) fn read_bitmap_into_bytes<'a>(
+    hdr: &'a [u8],
+    hcur: &mut usize,
+    body: &'a [u8],
+    bcur: &mut usize,
+    len: usize,
+    both_leaves: bool,
+    scratch: &'a mut [u8],
+) -> Result<(NodeBitmap<'a>, Option<usize>)> {
+    // SAFETY: `MaybeUninit<u8>` has identical layout to `u8`, and `NodeBitmap::read` only writes
+    // initialized `u8` values into `scratch`.
+    let uninit = unsafe {
+        core::slice::from_raw_parts_mut(
+            scratch.as_mut_ptr().cast::<MaybeUninit<u8>>(),
+            scratch.len(),
+        )
+    };
+    NodeBitmap::read(hdr, hcur, body, bcur, len, both_leaves, uninit)
+}
+
+/// Scatters validated sparse minority positions `idx_bytes` (all `< len`) into `dense[..ceil(len/8)]`.
+#[inline]
+pub(crate) fn sparse_to_dense_bytes(idx_bytes: &[u8], invert: bool, len: usize, dense: &mut [u8]) {
+    let nbytes = len.div_ceil(8);
+    let dense = &mut dense[..nbytes];
+    dense.fill(if invert { 0xFFu8 } else { 0x00u8 });
+    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
+        let pos = usize::from(u16::from_le_bytes([lo, hi]));
+        assert!(
+            pos < len,
+            "sparse index {pos} out of bounds for length {len}"
+        );
+        if invert {
+            dense[pos >> 3] &= !(1u8 << (pos & 7));
+        } else {
+            dense[pos >> 3] |= 1u8 << (pos & 7);
+        }
+    }
+    if invert && (len & 7) != 0 && nbytes > 0 {
+        dense[nbytes - 1] &= (1u8 << (len & 7)) - 1;
+    }
+}
+
+/// Reads a node bitmap and materializes `Sparse` / `Rans` into `scratch`, returning a
+/// [`DenseBitmap`] without exposing `MaybeUninit<u8>` to `#![forbid(unsafe_code)]` callers.
+#[inline]
+pub(crate) fn read_dense_bitmap_into_bytes<'a>(
+    hdr: &'a [u8],
+    hcur: &mut usize,
+    body: &'a [u8],
+    bcur: &mut usize,
+    len: usize,
+    both_leaves: bool,
+    scratch: &'a mut [u8],
+) -> Result<(DenseBitmap<'a>, Option<usize>)> {
+    if *hcur < hdr.len()
+        && matches!(
+            BitmapMarker::from_byte(hdr[*hcur]),
+            Ok(BitmapMarker::SparseOnes | BitmapMarker::SparseZeros)
+        )
+    {
+        let (bm, hdr_nr) = NodeBitmap::read(hdr, hcur, body, bcur, len, both_leaves, &mut [])?;
+        let NodeBitmap::Sparse { idx_bytes, invert } = bm else {
+            unreachable!()
+        };
+        let nbytes = len.div_ceil(8);
+        sparse_to_dense_bytes(idx_bytes, invert, len, scratch);
+        return Ok((DenseBitmap::Bytes(&scratch[..nbytes]), hdr_nr));
+    }
+    let (bm, hdr_nr) = read_bitmap_into_bytes(hdr, hcur, body, bcur, len, both_leaves, scratch)?;
+    let dense = match bm {
+        NodeBitmap::AllZero => DenseBitmap::AllZero,
+        NodeBitmap::AllOne => DenseBitmap::AllOne,
+        NodeBitmap::Raw(s) | NodeBitmap::Decoded(s) => DenseBitmap::Bytes(s),
+        NodeBitmap::Sparse { .. } => unreachable!(),
+    };
+    Ok((dense, hdr_nr))
+}
+
+/// Backing storage for non-raw (`Rans` or non-leaf `Sparse`) bitmaps materialized during block
+/// planning: either an uninitialized stack slice (zero-filled `0` bytes on `PH` blocks) or a
+/// lazily grown workspace `Vec` (`0` heap bytes on `PH` blocks).
+pub(crate) enum BmArena<'a> {
+    Slice {
+        buf: &'a mut [MaybeUninit<u8>],
+        init_len: usize,
+    },
+    LazyVec {
+        vec: &'a mut Vec<u8>,
+        cap: usize,
+    },
+}
+
+impl<'a> BmArena<'a> {
+    #[inline]
+    pub(crate) fn from_uninit(buf: &'a mut [MaybeUninit<u8>]) -> Self {
+        Self::Slice { buf, init_len: 0 }
+    }
+
+    #[inline]
+    pub(crate) fn lazy_vec(vec: &'a mut Vec<u8>, cap: usize) -> Self {
+        Self::LazyVec { vec, cap }
+    }
+
+    /// Scatters a validated `Sparse` bitmap at bump offset `at`, returning `nbytes` written.
+    #[inline]
+    pub(crate) fn write_sparse(
+        &mut self,
+        at: usize,
+        idx_bytes: &[u8],
+        invert: bool,
+        len: usize,
+    ) -> Result<()> {
+        let nbytes = len.div_ceil(8);
+        let end = at + nbytes;
+        match self {
+            Self::Slice { buf, init_len } => {
+                pivco_ensure!(end <= buf.len(), "Pivco bitmap arena exhausted");
+                let _ = sparse_to_dense(idx_bytes, invert, len, &mut buf[at..end]);
+                if end > *init_len {
+                    *init_len = end;
+                }
+                Ok(())
+            }
+            Self::LazyVec { vec, cap } => {
+                if vec.len() < end {
+                    pivco_ensure!(end <= *cap, "Pivco bitmap arena exhausted");
+                    vec.resize(*cap, 0);
+                }
+                sparse_to_dense_bytes(idx_bytes, invert, len, &mut vec[at..end]);
+                Ok(())
+            }
+        }
+    }
+
+    /// Decodes a `Rans` (or general) bitmap at bump offset `at`, returning `hdr_n_right`.
+    #[expect(clippy::too_many_arguments)]
+    #[inline]
+    pub(crate) fn read_bitmap(
+        &mut self,
+        at: usize,
+        hdr: &[u8],
+        hcur: &mut usize,
+        body: &[u8],
+        bcur: &mut usize,
+        len: usize,
+        both_leaves: bool,
+    ) -> Result<Option<usize>> {
+        let nbytes = len.div_ceil(8);
+        let end = at + nbytes;
+        match self {
+            Self::Slice { buf, init_len } => {
+                pivco_ensure!(end <= buf.len(), "Pivco bitmap arena exhausted");
+                let (_, hdr_nr) =
+                    NodeBitmap::read(hdr, hcur, body, bcur, len, both_leaves, &mut buf[at..end])?;
+                if end > *init_len {
+                    *init_len = end;
+                }
+                Ok(hdr_nr)
+            }
+            Self::LazyVec { vec, cap } => {
+                if vec.len() < end {
+                    pivco_ensure!(end <= *cap, "Pivco bitmap arena exhausted");
+                    vec.resize(*cap, 0);
+                }
+                let (_, hdr_nr) = read_bitmap_into_bytes(
+                    hdr,
+                    hcur,
+                    body,
+                    bcur,
+                    len,
+                    both_leaves,
+                    &mut vec[at..end],
+                )?;
+                Ok(hdr_nr)
+            }
+        }
+    }
+
+    /// Returns the initialized prefix of the arena as `&[u8]`.
+    #[inline]
+    pub(crate) fn as_init_slice(&self) -> &[u8] {
+        match self {
+            Self::Slice { buf, init_len } => {
+                // SAFETY: `write_sparse` and `read_bitmap` sequentially initialize `buf[..*init_len]`.
+                unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), *init_len) }
+            }
+            Self::LazyVec { vec, .. } => vec,
+        }
+    }
+}
+
+/// Lazily zero-initialized byte buffer backed by caller-owned `[MaybeUninit<u8>]`, allowing
+/// `#![forbid(unsafe_code)]` callers to avoid zeroing unused scratch on trivial blocks.
+pub(crate) struct LazyZeroBuf<'a> {
+    buf: &'a mut [MaybeUninit<u8>],
+    init_len: usize,
+}
+
+impl<'a> LazyZeroBuf<'a> {
+    #[inline]
+    pub(crate) fn new(buf: &'a mut [MaybeUninit<u8>]) -> Self {
+        Self { buf, init_len: 0 }
+    }
+
+    /// Zero-initializes `self.buf[self.init_len..needed]` if needed and returns `&mut [u8]` of
+    /// length `self.init_len >= needed`.
+    #[inline]
+    pub(crate) fn ensure_zeroed(&mut self, needed: usize) -> &mut [u8] {
+        assert!(needed <= self.buf.len(), "LazyZeroBuf capacity exceeded");
+        if self.init_len < needed {
+            // SAFETY: `needed <= self.buf.len()`.
+            unsafe {
+                core::ptr::write_bytes(
+                    self.buf.as_mut_ptr().cast::<u8>().add(self.init_len),
+                    0,
+                    needed - self.init_len,
+                );
+            }
+            self.init_len = needed;
+        }
+        // SAFETY: `self.buf[..self.init_len]` has been zero-initialized above.
+        unsafe {
+            core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), self.init_len)
+        }
+    }
+}
+
+/// Returns `&scratch[..nbytes]` as an initialized byte slice once a bitmap was decoded into it.
+///
+/// # Safety
+///
+/// `scratch.len() >= nbytes` and every byte in `scratch[..nbytes]` must be initialized.
+#[inline]
+pub(crate) unsafe fn scratch_as_init(scratch: &[MaybeUninit<u8>], nbytes: usize) -> &[u8] {
+    debug_assert!(scratch.len() >= nbytes);
+    // SAFETY: Caller guarantees `scratch[..nbytes]` is in-bounds and initialized.
+    unsafe { core::slice::from_raw_parts(scratch.as_ptr().cast::<u8>(), nbytes) }
 }
 
 /// Validates that `count >= 1` and `count * 64 <= len`.
@@ -1366,16 +1888,4 @@ pub(crate) fn scan_sparse_prefix(
     } else {
         Ok(minor_before)
     }
-}
-
-/// Returns `&scratch[..nbytes]` as an initialized byte slice once a bitmap was decoded into it.
-///
-/// # Safety
-///
-/// `scratch.len() >= nbytes` and every byte in `scratch[..nbytes]` must be initialized.
-#[inline]
-pub(crate) unsafe fn scratch_as_init(scratch: &[MaybeUninit<u8>], nbytes: usize) -> &[u8] {
-    debug_assert!(scratch.len() >= nbytes);
-    // SAFETY: Caller guarantees `scratch[..nbytes]` is in-bounds and initialized.
-    unsafe { core::slice::from_raw_parts(scratch.as_ptr().cast::<u8>(), nbytes) }
 }

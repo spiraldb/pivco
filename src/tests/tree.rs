@@ -484,7 +484,13 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     verify_kraft_and_depth(&plain_prose, &prose, MAX_SYMBOLS, MAX_CODE_LEN)?;
 
     let mut improved_prose = false;
-    for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+    for effort in [
+        JointEffort::Fast,
+        JointEffort::FastDecode,
+        JointEffort::Coarse,
+        JointEffort::Auto,
+        JointEffort::Exact,
+    ] {
         for pha in [false, true] {
             let shaped = PivcoTree::from_histogram_with_effort(
                 &prose,
@@ -523,6 +529,48 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     assert_eq!(shaped_256.flat_leaf_count(), 256);
     assert_eq!(shaped_256.internal_node_count(), 0);
 
+    // All optimizing tiers can use Flat(8) with unseen bytes and a complete tree.
+    for active in [254, 255, 256] {
+        let mut counts = [1000u64; MAX_SYMBOLS];
+        counts[active..].fill(0);
+        for effort in [
+            JointEffort::Fast,
+            JointEffort::FastDecode,
+            JointEffort::Coarse,
+            JointEffort::Auto,
+            JointEffort::Exact,
+        ] {
+            let tree = PivcoTree::from_histogram_with_effort(
+                &counts,
+                PivcoTreeMode::Huffman,
+                true,
+                effort,
+                false,
+                DEFAULT_BYTE_BLOCK_SIZE,
+            );
+            verify_kraft_and_depth(&tree, &counts, MAX_SYMBOLS, MAX_CODE_LEN)?;
+            assert_eq!(tree.flat_leaf_count(), 256);
+            assert_eq!(tree.internal_node_count(), 0);
+        }
+    }
+
+    // Flat(8) would satisfy the size guard here, but symbol 255 is out of bounds.
+    let mut bounded_counts = [1000u64; MAX_SYMBOLS];
+    bounded_counts[255] = 0;
+    for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+        let tree = PivcoTree::from_histogram_bounded(
+            &bounded_counts,
+            PivcoTreeMode::Huffman,
+            true,
+            MAX_CODE_LEN,
+            effort,
+            false,
+            DEFAULT_BYTE_BLOCK_SIZE,
+            255,
+        )?;
+        verify_kraft_and_depth(&tree, &bounded_counts, 255, MAX_CODE_LEN)?;
+    }
+
     // 3. Pow2-Bin boundary test: 149 and 150 active symbols (< MAX_POW2_SYMS = 150) under grouped
     //    efforts must never emit ghost symbols >= 150.
     for active_n in [149usize, MAX_POW2_SYMS] {
@@ -530,7 +578,13 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         for (i, slot) in full[..active_n].iter_mut().enumerate() {
             *slot = (50_000u64 / ((i as u64) + 1)).max(1);
         }
-        for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+        for effort in [
+            JointEffort::Fast,
+            JointEffort::FastDecode,
+            JointEffort::Coarse,
+            JointEffort::Auto,
+            JointEffort::Exact,
+        ] {
             let tree = PivcoTree::from_histogram_bounded(
                 &full,
                 PivcoTreeMode::Huffman,
@@ -550,7 +604,13 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     for (i, slot) in all256.iter_mut().enumerate() {
         *slot = (100_000u64 / ((i as u64) + 1)).max(1);
     }
-    for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+    for effort in [
+        JointEffort::Fast,
+        JointEffort::FastDecode,
+        JointEffort::Coarse,
+        JointEffort::Auto,
+        JointEffort::Exact,
+    ] {
         let tree = PivcoTree::from_histogram_with_effort(
             &all256,
             PivcoTreeMode::Huffman,
@@ -585,6 +645,11 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
             .with_max_depth(9),
         ByteOptions::op_ph()
             .with_joint_effort(JointEffort::Auto)
+            .with_max_depth(9),
+        ByteOptions::pha()
+            .with_block_size(1_024)
+            .with_segment_blocks(2)
+            .with_joint_effort(JointEffort::FastDecode)
             .with_max_depth(9),
     ] {
         let compressed = crate::compress_bytes(&mixed, opts)?;
@@ -718,7 +783,13 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes() -> Result<()> {
                 }
             }
         }
-        for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+        for effort in [
+            JointEffort::Fast,
+            JointEffort::FastDecode,
+            JointEffort::Coarse,
+            JointEffort::Auto,
+            JointEffort::Exact,
+        ] {
             let simd_tree = PivcoTree::from_histogram_with_effort(
                 &counts,
                 PivcoTreeMode::Huffman,
@@ -785,7 +856,13 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
                 false,
                 32_768,
             );
-            for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+            for effort in [
+                JointEffort::Fast,
+                JointEffort::FastDecode,
+                JointEffort::Coarse,
+                JointEffort::Auto,
+                JointEffort::Exact,
+            ] {
                 for pha in [false, true] {
                     let run = |disable_avx512: bool, disable_avx2: bool| {
                         crate::simd::test_only::set_avx512_disabled(disable_avx512);
@@ -1211,5 +1288,286 @@ fn test_accumulate_histogram_size_tiers_and_repeated_word_runs() {
             expected[usize::from(b)] += 1;
         }
         assert_eq!(crate::histogram(slice), expected, "mismatch at len={end}");
+    }
+}
+
+#[test]
+fn test_histogram_scatter_duplicate_keys_and_tails() -> Result<()> {
+    super::with_each_simd_level(|| {
+        // Repeated keys in different lanes require prefix counts and ordered scatter stores.
+        // Mixed patterns cover duplicates within/across groups, not just uniform vectors.
+        for pattern in [
+            [7; 16],
+            [7, 9, 7, 9, 9, 7, 9, 7, 7, 7, 9, 9, 9, 9, 7, 7],
+            [0, 255, 0, 128, 128, 0, 255, 255, 1, 2, 3, 4, 5, 6, 7, 8],
+        ] {
+            let input: Vec<_> = pattern.into_iter().cycle().take(65602).collect();
+            for len in (0..=257).chain([1023, 4096, 8192, 32767, 32768, 32831, 65535, 65536, 65599])
+            {
+                let bytes = &input[3..3 + len];
+                let mut expected = [0u64; 256];
+                for &b in bytes {
+                    expected[usize::from(b)] += 1;
+                }
+                assert_eq!(crate::histogram(bytes), expected, "len={len}");
+                let mut stripes = [[11u32; 272]; 4];
+                if crate::simd::accumulate_histogram_4stripe(bytes, &mut stripes) {
+                    for b in 0..256 {
+                        let actual: u64 = stripes.iter().map(|stripe| u64::from(stripe[b])).sum();
+                        assert_eq!(actual, expected[b] + 44, "len={len} byte={b}");
+                    }
+                    assert!(
+                        stripes
+                            .iter()
+                            .all(|stripe| stripe[256..].iter().all(|&x| x == 11))
+                    );
+                } else {
+                    assert_eq!(stripes, [[11; 272]; 4]);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_histogram_sampler_falls_back_on_long_runs() {
+    let mut counts = [0u64; 256];
+    let constant = vec![42; 131_072];
+    let mut clustered = constant.clone();
+    clustered[65_536..].fill(213);
+    for sampling in [
+        crate::HistogramSampling::Conservative,
+        crate::HistogramSampling::Balanced,
+        crate::HistogramSampling::Fast,
+    ] {
+        assert!(
+            crate::tree::sample_histogram_stratified(&constant, &mut counts, sampling).is_none()
+        );
+        assert!(
+            crate::tree::sample_histogram_stratified(&clustered, &mut counts, sampling).is_none()
+        );
+    }
+}
+
+#[test]
+fn test_fast_joint_lengths_agree_across_simd_and_preserve_depth() -> Result<()> {
+    use crate::{JointEffort, MAX_SYMBOLS};
+    for effort in [JointEffort::Fast, JointEffort::FastDecode] {
+        let mut counts = [0u64; MAX_SYMBOLS];
+        counts[..4].copy_from_slice(&[1, 2, 3, 30]);
+        let mut lens = [0u8; MAX_SYMBOLS];
+        lens[..4].copy_from_slice(&[3, 3, 2, 1]);
+        assert!(!crate::joint::joint_optimize_lengths_bounded(
+            &counts,
+            &mut lens,
+            effort,
+            true,
+            4096,
+            MAX_SYMBOLS,
+            0
+        ));
+        let mut rng = StdRng::seed_from_u64(0xfa57_5eed);
+        for max_depth in [1u8, 2, 4, 5, 6, 8, 11] {
+            for sigma in [
+                2usize, 3, 7, 16, 17, 26, 33, 44, 45, 64, 80, 98, 128, 150, 200, 256,
+            ] {
+                if sigma > 1usize << max_depth {
+                    continue;
+                }
+                for iteration in 0..8 {
+                    let mut counts = [0u64; MAX_SYMBOLS];
+                    for (i, c) in counts.iter_mut().take(sigma).enumerate() {
+                        *c = if iteration == 0 {
+                            u64::MAX / (i as u64 + 1)
+                        } else {
+                            1 + rng.random_range(0..1_000_000_000u64) / (i as u64 + 1)
+                        };
+                    }
+                    let base = crate::tree::huffman_code_lens(
+                        &counts,
+                        max_depth,
+                        JointEffort::Plain,
+                        true,
+                        4096,
+                    );
+                    let run = || {
+                        let mut lens = base;
+                        let adopted = crate::joint::joint_optimize_lengths_bounded(
+                            &counts,
+                            &mut lens,
+                            effort,
+                            true,
+                            4096,
+                            MAX_SYMBOLS,
+                            max_depth,
+                        );
+                        (adopted, lens)
+                    };
+                    let expected = run();
+                    super::with_each_simd_level(|| {
+                        let actual = run();
+                        assert_eq!(
+                            actual, expected,
+                            "sigma={sigma} depth={max_depth} iteration={iteration}"
+                        );
+                        assert!(actual.1.iter().all(|&n| n <= max_depth));
+                        assert!(actual.1[..sigma].iter().all(|&n| n > 0));
+                        let tree = PivcoTree::from_code_lens(&actual.1, true)?;
+                        PivcoTree::from_bytes(&tree.to_bytes())?;
+                        Ok(())
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_exact_histogram_dominant_bytes_and_misleading_probes() -> Result<()> {
+    fn check(bytes: &[u8]) {
+        let mut expected = [0u64; 256];
+        for &byte in bytes {
+            expected[usize::from(byte)] += 1;
+        }
+        assert_eq!(crate::histogram(bytes), expected);
+        for initial in [7, u64::MAX - 31] {
+            let mut counts = [initial; 256];
+            crate::accumulate_histogram(bytes, &mut counts);
+            assert_eq!(counts, expected.map(|n| initial.saturating_add(n)));
+        }
+    }
+    super::with_each_simd_level(|| {
+        // Every common symbol, both sides of the sparse-update cutoff, unaligned tails,
+        // and runs of a different repeated word after a misleading successful probe.
+        for common in 0..=255u8 {
+            let len = 32768 + usize::from(common % 64);
+            let mut input = vec![common; len + 3];
+            let bytes = &mut input[3..];
+            for (i, block) in bytes.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+                let minority = match i % 5 {
+                    0 => 0,
+                    1 => 16,
+                    2 => 17,
+                    _ => 64,
+                };
+                for (j, byte) in block[..minority].iter_mut().enumerate() {
+                    *byte = common.wrapping_add(1 + (j % 8) as u8);
+                }
+            }
+            let step = (len - 16) / 7;
+            for i in 0..8 {
+                bytes[i * step..i * step + 16].fill(common);
+            }
+            check(bytes);
+        }
+        // Constant runs and dense fallback across both dispatch boundaries. In the
+        // two-symbol pattern, 32-byte probes are not repeated copies of an 8-byte word.
+        for len in [32767, 32768, 32831, 65535, 65536, 65599] {
+            let mut bytes = vec![255; len];
+            check(&bytes);
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                *byte = u8::from((i % 16) < 9);
+            }
+            check(&bytes);
+            bytes.fill(17);
+            let step = (len - 16) / 7;
+            for i in 0..8 {
+                bytes[i * step..i * step + 16].fill(0);
+            }
+            check(&bytes);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_validate_tree_bytes_matches_materializing_parser() {
+    let check = |bytes: &[u8]| {
+        let mut tree = PivcoTree::single_symbol(99);
+        let expected = tree.parse_for_decode_into(bytes).is_ok();
+        assert_eq!(
+            crate::tree::validate_tree_bytes(bytes).is_ok(),
+            expected,
+            "{bytes:?}"
+        );
+        let full = PivcoTree::from_bytes(bytes);
+        assert_eq!(full.is_ok(), expected, "{bytes:?}");
+        if let Ok(full) = full {
+            assert_eq!(tree.nodes, full.nodes, "{bytes:?}");
+            assert_eq!(tree.rank_to_sym, full.rank_to_sym, "{bytes:?}");
+            assert_eq!(tree.max_internal_depth, full.max_internal_depth);
+            assert_eq!(tree.has_vec_vec, full.has_vec_vec);
+            assert_eq!(tree.has_all_256, full.has_all_256);
+            assert_eq!(tree.is_identity_flat8, full.is_identity_flat8);
+            assert_eq!(tree.to_bytes(), bytes);
+            // Decode-only parsing leaves the encoder map alone, including on reuse.
+            let saved_map = *tree.sym_to_rank();
+            tree.parse_for_decode_into(bytes).expect("valid on reuse");
+            assert_eq!(tree.sym_to_rank(), &saved_map);
+        } else {
+            assert_eq!(tree, PivcoTree::single_symbol(0));
+        }
+    };
+    let mut rng = StdRng::seed_from_u64(0xA11A_0005);
+    let mut valid = vec![
+        vec![0, 255],
+        (0..=255).fold(vec![8], |mut v, x| {
+            v.push(x);
+            v
+        }),
+    ];
+    for case in 0..12 {
+        let mut counts = [0u64; 256];
+        for (i, c) in counts.iter_mut().enumerate() {
+            if i < 2 + case * 21 {
+                *c = rng.random_range(1..100_000);
+            }
+        }
+        for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
+            for flat in [false, true] {
+                valid.push(PivcoTree::from_histogram(&counts, mode, flat).to_bytes());
+            }
+        }
+    }
+    for bytes in valid {
+        assert!(crate::tree::validate_tree_bytes(&bytes).is_ok());
+        for cut in 0..=bytes.len() {
+            check(&bytes[..cut]);
+        }
+        let mut mutated = bytes.clone();
+        for pos in 0..bytes.len() {
+            for byte in [0, 1, 2, 8, 9, 255, bytes[pos] ^ 1, bytes[pos] ^ 128] {
+                mutated[pos] = byte;
+                check(&mutated);
+            }
+            mutated[pos] = bytes[pos];
+        }
+        for suffix in [0, 1, 8, 255] {
+            let mut trailing = bytes.clone();
+            trailing.push(suffix);
+            check(&trailing);
+        }
+    }
+    for n in 0..12 {
+        // Left-spine boundary depths and a flat subtree crossing the maximum depth.
+        let mut bytes = vec![1; n];
+        bytes.extend_from_slice(&[0, 0]);
+        for sym in 1..=n {
+            bytes.extend_from_slice(&[0, sym as u8]);
+        }
+        check(&bytes);
+        let mut flat = vec![1; n];
+        flat.extend_from_slice(&[2, 0, 1, 2, 3]);
+        for sym in 4..4 + n {
+            flat.extend_from_slice(&[0, sym as u8]);
+        }
+        check(&flat);
+    }
+    for _ in 0..4096 {
+        let len = rng.random_range(0..128);
+        let bytes: Vec<u8> = (0..len).map(|_| rng.random()).collect();
+        check(&bytes);
     }
 }

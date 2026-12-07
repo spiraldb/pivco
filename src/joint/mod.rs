@@ -7,11 +7,15 @@
 //!
 //! Reshapes length-limited (`<= 11`) Huffman code lengths before flat-aware tree construction to
 //! favor larger `2^d` (`d in 2..=8`) flat subtrees and fewer internal wavelet-tree merges while
-//! guarding compressed size within `+1.5%` and requiring at least a `10%` modeled decode speedup.
+//! guarding modeled bits within `+1.5%` (`+3.5%` for `FastDecode`). Fast and `FastDecode`
+//! require a `4%` modeled decode improvement; the other optimizing tiers require `10%`.
+//! Actual encoded size remains data-dependent.
 
 #![expect(clippy::cast_possible_truncation)]
 
 use alloc::vec;
+mod fast;
+
 use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
@@ -54,19 +58,27 @@ pub enum JointEffort {
     /// Plain length-limited Huffman (no joint length/shape optimization).
     #[default]
     Plain,
+    /// Grouped optimizer with a bitmap-aware decode cost model. Trades up to 1.5% modeled
+    /// bits for fewer merges; actual container size changes are data-dependent.
+    Fast,
     /// Coarse grouped slot-DP (`g = 2` for `sigma <= 64`, `g = 4` for `<= 128`, `g = 8` for `> 128`).
     Coarse,
     /// Auto-grouped slot-DP (`g = 1` for `sigma <= 64`, `g = 2` for `<= 128`, `g = 4` for `> 128`).
     Auto,
     /// Exact ungrouped slot-DP (`g = 1` for all alphabet sizes).
     Exact,
-    /// Shallow flat-skeleton tree bounded to [`ShallowDepth`] (`D0..=D3`), bypassing plain Huffman
-    /// and full slot-DP to trade compression ratio for encode/decode speed.
+    /// Fast's grouped optimizer with a 3.5% modeled-bit budget and a larger decode weight.
+    /// Retries the balanced search if that candidate exceeds the guards. Can reduce merge
+    /// passes at the cost of larger streams or additional encoder work; actual speed and
+    /// container size depend on the input. Uses the same wire format as the other tiers.
+    FastDecode,
+    /// Shallow flat-skeleton tree bounded to the given number of internal splits.
     Shallow(ShallowDepth),
 }
 
 impl JointEffort {
-    /// Returns `true` for [`Self::Shallow`] modes that bypass plain Huffman and full slot-DP.
+    /// Returns `true` for shallow flat-skeleton modes
+    /// that bypass plain Huffman tree construction and full slot-DP.
     #[inline]
     #[must_use]
     pub const fn is_shallow_flat(self) -> bool {
@@ -702,11 +714,11 @@ const fn ceil_log2_u8(n: usize) -> u8 {
     }
 }
 
-/// Exact globally optimal flat-aware skeleton with `max_internal_depth <= 3` (`8` internal slots
+/// Searches flat-aware skeletons with `max_internal_depth <= 3` (`8` internal slots
 /// at depth 3). Each terminal is either a single leaf (`a = 0`) or a `Flat(a)` (`a in 2..=7`)
 /// placed at internal depth `d in {1, 2, 3}` (consuming `8 >> d` = `4, 2, 1` slots).
 ///
-/// Runs in `~5 us` with zero heap allocations (`dp[9][257]` on stack).
+/// Uses stack storage for the DP and choices, without heap allocations.
 fn build_depth3_flat_lens(
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
@@ -725,8 +737,9 @@ fn build_depth3_flat_lens(
     if max_count == 0 {
         return false;
     }
-    // Scale counts so `total * 256 <= u32::MAX` (16-bit max per symbol -> `<= 256 * 2^16 * 256`
-    // fits in `u32` when total <= 2^23), keeping `dp[9][257]` at `9.2 KiB` on the stack.
+    // Each scaled count is at most 32767, so total < 2^23. A path covers disjoint
+    // prefix intervals with unit costs <= 16 * 10 + 6 * 3 = 178, so every finite
+    // DP cost is below 2^31. Prefix sums and finite costs need no saturation.
     let shift = (64 - max_count.leading_zeros()).saturating_sub(15);
 
     let mut keys = [0u64; MAX_SYMBOLS];
@@ -741,7 +754,7 @@ fn build_depth3_flat_lens(
     if sigma <= 1 {
         return false;
     }
-    if sigma <= 2 {
+    if sigma <= 8 {
         return build_shallow_flat_lens(counts, code_lens, 2, max_syms, max_depth);
     }
     keys[..sigma].sort_unstable();
@@ -749,7 +762,7 @@ fn build_depth3_flat_lens(
     let mut pf = [0u32; MAX_SYMBOLS + 1];
     for i in 0..sigma {
         let f = !(keys[i] >> 8) as u32;
-        pf[i + 1] = pf[i].saturating_add(f);
+        pf[i + 1] = pf[i] + f;
     }
     let total = pf[sigma];
 
@@ -757,7 +770,7 @@ fn build_depth3_flat_lens(
     let d0 = ceil_log2_u8(sigma);
     let n0 = 1usize << d0;
     let flat0_cost = if n0 <= sym_bound && d0 <= max_depth {
-        total.saturating_mul(16 * u32::from(d0))
+        total * (16 * u32::from(d0))
     } else {
         u32::MAX
     };
@@ -767,11 +780,11 @@ fn build_depth3_flat_lens(
     // updates `best_*` (padding the remaining `SLOTS - ns` slots with `rem_slots.count_ones()`
     // zero-weight ghost leaves).
     let mut dp = [[u32::MAX; MAX_SYMBOLS]; SLOTS];
-    let mut choice = [[0u32; MAX_SYMBOLS]; SLOTS];
+    let mut choice = [[0u8; MAX_SYMBOLS]; SLOTS];
     dp[0][0] = 0;
 
     let mut best_bits = flat0_cost;
-    let mut best_end: Option<(usize, usize, u32)> = None; // (ns, nk, packed_choice)
+    let mut best_end: Option<(usize, usize, u8)> = None; // (ns, nk, packed_choice)
 
     // Try internal depths d = 1 (4 slots), d = 2 (2 slots), d = 3 (1 slot).
     for s in 0..SLOTS {
@@ -803,7 +816,7 @@ fn build_depth3_flat_lens(
                     continue;
                 };
                 let unit_cost = 16 * u32::from(code_len) + split_pen;
-                let packed_meta = ((s as u32) << 23) | ((u32::from(code_len)) << 9) | (cnt as u32);
+                let packed_meta = (int_d << 3) | a;
                 for &k_u16 in &reachable[..n_reach] {
                     let k = usize::from(k_u16);
                     if k > max_k_total {
@@ -813,16 +826,16 @@ fn build_depth3_flat_lens(
                     let nk = k + cnt;
                     let w_lo = pf[k];
                     let w_hi = pf[nk.min(sigma)];
-                    let cost = base.saturating_add((w_hi - w_lo).saturating_mul(unit_cost));
+                    let cost = base + (w_hi - w_lo) * unit_cost;
                     if nk >= sigma {
                         if cost < best_bits {
                             best_bits = cost;
-                            best_end = Some((ns, nk, packed_meta | ((k as u32) << 14)));
+                            best_end = Some((ns, nk, packed_meta));
                         }
                     } else if ns < SLOTS && cost < dp[ns][nk] {
                         dp[ns][nk] = cost;
-                        // Pack `(s: 4b, k: 9b, code_len: 5b, cnt: 9b)` into u32.
-                        choice[ns][nk] = packed_meta | ((k as u32) << 14);
+                        // The state and terminal shape determine the predecessor.
+                        choice[ns][nk] = packed_meta;
                     }
                 }
             }
@@ -878,10 +891,13 @@ fn build_depth3_flat_lens(
     // Backtrack `choice` from `(end_slots, end_leaves)`.
     let mut packed = end_ch;
     let mut k = end_leaves;
+    let mut s = end_slots;
     loop {
-        let prev_s = (packed >> 23) as usize;
-        let prev_k = ((packed >> 14) & 0x1FF) as usize;
-        let cl = ((packed >> 9) & 0x1F) as u8;
+        let a = packed & 7;
+        let int_d = packed >> 3;
+        let prev_s = s - (1 << (3 - int_d));
+        let prev_k = k - (1 << a);
+        let cl = int_d + a;
         for &sym in &syms[prev_k..k] {
             code_lens[usize::from(sym)] = cl;
         }
@@ -889,6 +905,7 @@ fn build_depth3_flat_lens(
             break;
         }
         k = prev_k;
+        s = prev_s;
         packed = choice[prev_s][prev_k];
     }
     true
@@ -898,8 +915,8 @@ fn build_depth3_flat_lens(
 /// taking `< 1 us` (zero DP, zero heap allocations).
 ///
 /// - `max_splits == 0` (`Flat`): `Flat(ceil(log2(sigma)))`.
-/// - `max_splits == 1` (`ShallowDepth::D1`): best of `D0` and 1-split `I(F(a), F(b))`.
-/// - `max_splits == 2` (`ShallowDepth::D2`): best of `D0`, 1-split, 2-split 3-flat `I(F(a), I(F(b), F(c)))`,
+/// - `max_splits == 1` (`Hyper`): best of `Flat` and 1-split `I(F(a), F(b))`.
+/// - `max_splits == 2` (`Turbo`): best of `Flat`, 1-split, 2-split 3-flat `I(F(a), I(F(b), F(c)))`,
 ///   and 2-level 4-flat `I(I(F(a), F(b)), I(F(c), F(d)))` (every byte still traverses `<= 2`
 ///   internal splits).
 pub(crate) fn build_shallow_flat_lens(
@@ -1114,16 +1131,35 @@ pub(crate) fn joint_optimize_lengths_bounded(
     max_syms: usize,
     max_depth: u8,
 ) -> bool {
+    if matches!(effort, JointEffort::Fast | JointEffort::FastDecode) {
+        let config = if effort == JointEffort::FastDecode {
+            fast::SearchConfig::FAST_DECODE
+        } else {
+            fast::SearchConfig::FAST
+        };
+        return fast::joint_optimize_lengths_bounded(
+            config,
+            counts,
+            code_lens,
+            pha_enabled,
+            block_size,
+            max_syms,
+            max_depth,
+        );
+    }
     if effort == JointEffort::Plain {
         return false;
     }
-    if let JointEffort::Shallow(depth) = effort {
-        return match depth {
-            ShallowDepth::D3 => build_depth3_flat_lens(counts, code_lens, max_syms, max_depth),
-            ShallowDepth::D0 | ShallowDepth::D1 | ShallowDepth::D2 => {
-                build_shallow_flat_lens(counts, code_lens, depth as usize, max_syms, max_depth)
-            }
+    if effort.is_shallow_flat() {
+        if effort == JointEffort::Shallow(ShallowDepth::D3) {
+            return build_depth3_flat_lens(counts, code_lens, max_syms, max_depth);
+        }
+        let max_splits = match effort {
+            JointEffort::Shallow(ShallowDepth::D0) => 0,
+            JointEffort::Shallow(ShallowDepth::D1) => 1,
+            _ => 2,
         };
+        return build_shallow_flat_lens(counts, code_lens, max_splits, max_syms, max_depth);
     }
     let lmax = usize::from(max_depth).min(usize::from(MAX_TREE_DEPTH));
     let bcap = JL_MAX_FLAT.min(lmax);
@@ -1132,15 +1168,52 @@ pub(crate) fn joint_optimize_lengths_bounded(
     let shift = (64 - max_count.leading_zeros()).saturating_sub(32);
     let mut leaves = [(0u32, 0u8); MAX_SYMBOLS];
     let mut sigma = 0usize;
+    let mut total_w_u64 = 0u64;
     for sym in 0..sym_bound {
         if counts[sym] > 0 {
             let f = scaled_count(counts[sym], shift) as u32;
             leaves[sigma] = (f, sym as u8);
+            total_w_u64 += u64::from(f);
             sigma += 1;
         }
     }
     if sigma < 2 || lmax == 0 || sigma > (1usize << lmax) {
         return false;
+    }
+
+    // At most 256 scaled u32 counts: the sum is exact in both u64 and f64.
+    let total_weight = total_w_u64 as f64;
+    let bs = block_size.max(1) as f64;
+    let blocks = FloatCore::ceil(total_weight / bs).max(1.0);
+    let tc0 = JL_LAMBDA * JL_GAMMA * blocks;
+    let tc1 = 2.0 * tc0;
+
+    // Every candidate with at least two symbols requires one decode operation. A baseline
+    // already below that minimum after the adoption guard (for example, a single flat root)
+    // cannot improve. Price it before allocating/sweeping the DP, preserving exact selection.
+    let mut ch_base = [JlChunk::default(); JL_MAX_CHUNKS];
+    let Some((nb, base_bits)) = realized_chunks(code_lens, counts, shift, &mut ch_base) else {
+        return false;
+    };
+    let Some(base_time) =
+        chunk_list_time(&mut ch_base[..nb], pha_enabled, block_size, total_weight)
+    else {
+        return false;
+    };
+    if JL_GUARD_TIME * base_time < JL_GAMMA * blocks {
+        return false;
+    }
+
+    // A complete byte alphabet can use the existing Flat(8) representation, including
+    // unused symbols, without sweeping the DP. Apply this tier's raw-bit and decode-time
+    // guards before choosing it; bounded integer alphabets cannot add those byte symbols.
+    if max_syms == MAX_SYMBOLS && sigma > 128 && lmax >= 8 {
+        let flat8_bits = 8.0 * total_weight;
+        let flat8_time = JL_KAPPA_EFF[8] * total_weight + JL_GAMMA * blocks;
+        if flat8_bits <= JL_GUARD_BITS * base_bits && flat8_time <= JL_GUARD_TIME * base_time {
+            code_lens.fill(8);
+            return true;
+        }
     }
 
     // Sort descending by frequency (ascending by symbol on ties).
@@ -1151,14 +1224,10 @@ pub(crate) fn joint_optimize_lengths_bounded(
         p_prefix[i + 1] = p_prefix[i] + f64::from(leaves[i].0);
     }
 
-    let bs = block_size.max(1) as f64;
-    let blocks = FloatCore::ceil(p_prefix[sigma] / bs).max(1.0);
-    let tc0 = JL_LAMBDA * JL_GAMMA * blocks;
-    let tc1 = 2.0 * tc0;
-
     // Resolve grouping granularity `gran = 2^glog`.
     let mut gran = match effort {
-        JointEffort::Plain | JointEffort::Shallow(_) => {
+        JointEffort::Plain | JointEffort::Fast | JointEffort::FastDecode => return false,
+        JointEffort::Shallow(_) => {
             return false;
         }
         JointEffort::Exact => 1usize,
@@ -1315,22 +1384,13 @@ pub(crate) fn joint_optimize_lengths_bounded(
         return false;
     }
 
-    // Adoption guard: price both baseline and candidate on their realized chunk decompositions.
-    let mut ch_base = [JlChunk::default(); JL_MAX_CHUNKS];
+    // Adoption guard: price the candidate on its realized chunk decomposition.
     let mut ch_cand = [JlChunk::default(); JL_MAX_CHUNKS];
-    let Some((nb, base_bits)) = realized_chunks(code_lens, counts, shift, &mut ch_base) else {
-        return false;
-    };
     let Some((nc, _cand_realized_bits)) = realized_chunks(&cand, counts, shift, &mut ch_cand)
     else {
         return false;
     };
 
-    let Some(base_time) =
-        chunk_list_time(&mut ch_base[..nb], pha_enabled, block_size, p_prefix[sigma])
-    else {
-        return false;
-    };
     let Some(dp_time) =
         chunk_list_time(&mut ch_cand[..nc], pha_enabled, block_size, p_prefix[sigma])
     else {
