@@ -77,9 +77,9 @@ pub const DEFAULT_BYTE_BLOCK_SIZE: usize = 16_384;
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub const DEFAULT_BYTE_BLOCK_SIZE: usize = 32_768;
 
-/// Default blocks per tree segment: `4`, so `128 KiB` segments with the default block size, as
-/// in `pivco-huffman`.
-pub(crate) const DEFAULT_SEGMENT_BLOCKS: usize = 4;
+/// Default blocks per tree segment: `128 KiB` segments with the default block size (`8` on Apple
+/// Silicon `16 KiB` blocks, `4` on `32 KiB` targets), matching `pivco-huffman`.
+pub(crate) const DEFAULT_SEGMENT_BLOCKS: usize = (128 * 1024) / DEFAULT_BYTE_BLOCK_SIZE;
 
 /// Maximum per-block byte count supported by the byte codec (`32,768`).
 pub const MAX_BYTE_BLOCK_SIZE: usize = 32_768;

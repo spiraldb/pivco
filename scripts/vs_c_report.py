@@ -34,7 +34,9 @@ def load(path):
             "ours_size": int(r["ours_size"]),
             "c_size": int(r["c_size"]),
             "ours_encode_ns": float(r["ours_encode_ns"]),
+            "c_encode_ns": float(r["c_encode_ns"]),
             "ours_decode_ns": float(r["ours_decode_ns"]),
+            "c_decode_ns": float(r["c_decode_ns"]),
         }
     return out
 
@@ -151,53 +153,60 @@ def main():
         return rows_out
 
     all_modes = modes + extra_modes
-    num_inputs = len({k[0] for k in head})
+    unique_inputs = {k[0]: head[k]["bytes"] for k in head}
+    num_inputs = len(unique_inputs)
+    total_mib = sum(unique_inputs.values()) / (1024.0 * 1024.0)
 
-    def mode_gbs(table, keys, ns_field):
+    def agg_gbs(table, keys, ns_field):
         total_bytes = sum(table[k]["bytes"] for k in keys)
         total_ns = sum(table[k][ns_field] for k in keys)
         return total_bytes / total_ns if total_ns > 0 else float("nan")
 
-    # Top-level compact table: 1 row per mode across all modes (size + enc + dec, each with % delta).
+    def agg_ratio(table, keys, ours_field, c_field):
+        ours_ns = sum(table[k][ours_field] for k in keys)
+        c_ns = sum(table[k][c_field] for k in keys)
+        return ours_ns / c_ns if c_ns > 0 else float("nan")
+
+    def agg_speedup(t_head, head_keys, t_ref, ref_keys, ns_field):
+        h_ns = sum(t_head[k][ns_field] for k in head_keys)
+        r_ns = sum(t_ref[k][ns_field] for k in ref_keys)
+        return fmt_speedup(h_ns, r_ns) if h_ns > 0 and r_ns > 0 else "–"
+
+    # Top-level compact table: 1 row per mode across all modes. Every number is a byte-weighted
+    # aggregate across the corpus so GB/s and `(vs C)` ratios always agree and size vs C is visible.
     has_ref_fallback = False
     top_rows = []
     for m in all_modes:
         keys = [k for k in head if k[1] == m]
         if not keys:
             continue
-        h = means(head, keys, metrics)
         h_size = sum(head[k]["ours_size"] for k in keys)
-        enc_gbs = mode_gbs(head, keys, "ours_encode_ns")
-        dec_gbs = mode_gbs(head, keys, "ours_decode_ns")
+        c_size = sum(head[k]["c_size"] for k in keys)
+        size_vs_c = fmt_size_delta(h_size, c_size)
+        enc_gbs = agg_gbs(head, keys, "ours_encode_ns")
+        c_enc_gbs = agg_gbs(head, keys, "c_encode_ns")
+        enc_vs_c = agg_ratio(head, keys, "ours_encode_ns", "c_encode_ns")
+        dec_gbs = agg_gbs(head, keys, "ours_decode_ns")
+        c_dec_gbs = agg_gbs(head, keys, "c_decode_ns")
+        dec_vs_c = agg_ratio(head, keys, "ours_decode_ns", "c_decode_ns")
         common_base = [k for k in keys if base is not None and k in base]
         if common_base:
-            hc = means(head, common_base, ("encode", "decode"))
-            b = means(base, common_base, ("encode", "decode"))
             h_common_size = sum(head[k]["ours_size"] for k in common_base)
             b_common_size = sum(base[k]["ours_size"] for k in common_base)
             s_delta = fmt_size_delta(h_common_size, b_common_size)
-            e_delta = fmt_speedup(hc["encode"], b["encode"])
-            d_delta = fmt_speedup(hc["decode"], b["decode"])
+            e_delta = agg_speedup(head, common_base, base, common_base, "ours_encode_ns")
+            d_delta = agg_speedup(head, common_base, base, common_base, "ours_decode_ns")
             tag = ""
         else:
-            ref_mode = "pha" if m.startswith("pha-") else "ph"
+            ref_mode = "pha" if m.startswith("pha") else "ph"
             ref_keys = [(k[0], ref_mode) for k in keys if (k[0], ref_mode) in head]
+            head_ref_keys = [(k[0], m) for k in ref_keys]
             if ref_keys and m != ref_mode:
                 r_size = sum(head[k]["ours_size"] for k in ref_keys)
-                h_ref_size = sum(head[(k[0], m)]["ours_size"] for k in ref_keys)
-                e_ratio = geomean(
-                    head[(k[0], m)]["ours_encode_ns"] / head[k]["ours_encode_ns"]
-                    for k in ref_keys
-                    if head[k]["ours_encode_ns"] > 0
-                )
-                d_ratio = geomean(
-                    head[(k[0], m)]["ours_decode_ns"] / head[k]["ours_decode_ns"]
-                    for k in ref_keys
-                    if head[k]["ours_decode_ns"] > 0
-                )
+                h_ref_size = sum(head[k]["ours_size"] for k in head_ref_keys)
                 s_delta = fmt_size_delta(h_ref_size, r_size)
-                e_delta = fmt_speedup(e_ratio, 1.0)
-                d_delta = fmt_speedup(d_ratio, 1.0)
+                e_delta = agg_speedup(head, head_ref_keys, head, ref_keys, "ours_encode_ns")
+                d_delta = agg_speedup(head, head_ref_keys, head, ref_keys, "ours_decode_ns")
                 tag = "†"
                 has_ref_fallback = True
             else:
@@ -208,11 +217,11 @@ def main():
             + " | ".join(
                 [
                     f"`{m}`{tag}",
-                    fmt_bytes(h_size),
+                    f"{fmt_bytes(h_size)} ({size_vs_c})",
                     s_delta,
-                    f"{fmt(enc_gbs)} ({fmt(h['encode'])}×)",
+                    f"{fmt(enc_gbs)} (C {fmt(c_enc_gbs)}, {fmt(enc_vs_c)}×)",
                     e_delta,
-                    f"{fmt(dec_gbs)} ({fmt(h['decode'])}×)",
+                    f"{fmt(dec_gbs)} (C {fmt(c_dec_gbs)}, {fmt(dec_vs_c)}×)",
                     d_delta,
                 ]
             )
@@ -221,17 +230,17 @@ def main():
 
     top_cols = [
         "mode",
-        "size (B)",
+        "size (B) (vs C)",
         "size Δ",
-        "enc GB/s (vs C)",
+        "enc GB/s (C, vs C)",
         "enc Δ",
-        "dec GB/s (vs C)",
+        "dec GB/s (C, vs C)",
         "dec Δ",
     ]
     delta_note = (
-        "**Δ**: vs base (`size`: `-` smaller, `+` larger; `enc`/`dec`: `+` faster, `-` slower)."
+        "**Δ**: direct Rust aggregate vs base (`size`: `-` smaller; `enc`/`dec`: `+` faster)."
         if base is not None
-        else "**Δ**: vs `ph`/`pha` (`size`: `-` smaller, `+` larger; `enc`/`dec`: `+` faster, `-` slower)."
+        else "**Δ**: direct Rust aggregate vs `ph`/`pha` (`size`: `-` smaller; `enc`/`dec`: `+` faster)."
     )
     if base is not None and has_ref_fallback:
         delta_note += " `†` = new mode (Δ vs `ph`/`pha`)."
@@ -240,7 +249,7 @@ def main():
         args.marker,
         f"## {args.title}",
         "",
-        f"{num_inputs} inputs (whole files). **vs C** < 1× = pivco faster than C. {delta_note}",
+        f"{num_inputs} inputs ({total_mib:.1f} MiB, aggregate GB/s). **vs C** < 1× = pivco faster than C. {delta_note}",
         "",
         "| " + " | ".join(top_cols) + " |",
         "|---|" + "|".join(["---:"] * (len(top_cols) - 1)) + "|",
