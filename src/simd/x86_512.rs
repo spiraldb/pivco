@@ -1691,3 +1691,11 @@ pub(super) unsafe fn reverse_copy_u16_le_avx512(words_rev: &[u16], dst_bytes: *m
         }
     }
 }
+
+#[path = "x86_512_leaf.rs"]
+mod leaf;
+pub(super) use leaf::partition_leaf_child_avx512;
+
+#[path = "x86_512_encode_spine.rs"]
+mod encode_spine;
+pub(super) use encode_spine::encode_spine_bits_fast;

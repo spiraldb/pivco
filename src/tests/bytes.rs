@@ -1745,3 +1745,299 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_partition_leaf_child_and_one_child_wire_parity() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut exercised = false;
+        for high in [127usize, 255] {
+            for alphabet in [3usize, 5, 9] {
+                let syms: Vec<u8> = (0..alphabet)
+                    .map(|i| (i * high / (alphabet - 1)) as u8)
+                    .collect();
+                for dominant in [0, alphabet - 1] {
+                    let mut counts = [0u64; 256];
+                    for &s in &syms {
+                        counts[usize::from(s)] = 1;
+                    }
+                    counts[usize::from(syms[dominant])] = 1_000_000;
+                    for flat in [false, true] {
+                        let tree = PivcoTree::from_histogram(
+                            &counts,
+                            PivcoTreeMode::OrderPreserving,
+                            flat,
+                        );
+                        let crate::tree::PivcoNode::Internal {
+                            pivot_rank,
+                            left_child,
+                            right_child,
+                            ..
+                        } = tree.nodes[0]
+                        else {
+                            panic!("expected root split");
+                        };
+                        let (left, leaf) = match (left_child, right_child) {
+                            (crate::tree::ChildSpec::Node(_), crate::tree::ChildSpec::Leaf(s)) => {
+                                (true, s)
+                            }
+                            (crate::tree::ChildSpec::Leaf(s), crate::tree::ChildSpec::Node(_)) => {
+                                (false, s)
+                            }
+                            _ => panic!("expected one live child"),
+                        };
+                        for n in [
+                            1usize, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 255, 256, 257,
+                            511, 512, 1023, 2048, 8191, 32768,
+                        ] {
+                            let src: Vec<u8> = (0..n)
+                                .map(|i| {
+                                    syms[if (i / 64) % 3 == 0 {
+                                        dominant
+                                    } else {
+                                        (i * 7 + i / 3) % alphabet
+                                    }]
+                                })
+                                .collect();
+                            let mut bm = vec![0x5E; n.div_ceil(8) + 16];
+                            let mut ranks = vec![0xCD; n + crate::simd::PARTITION_SLACK + 16];
+                            let mut expected_bm = vec![0u8; n.div_ceil(8)];
+                            let mut child = Vec::new();
+                            let mut right = 0;
+                            for (i, &b) in src.iter().enumerate() {
+                                let rank = tree.sym_to_rank[usize::from(b)];
+                                let r = rank >= pivot_rank;
+                                right += usize::from(r);
+                                expected_bm[i / 8] |= u8::from(r) << (i & 7);
+                                if r != left {
+                                    child.push(b);
+                                }
+                            }
+                            let got = crate::simd::partition_leaf_child(
+                                &src,
+                                leaf,
+                                &mut bm[..n.div_ceil(8)],
+                                &mut ranks[..n + crate::simd::PARTITION_SLACK],
+                                left,
+                            );
+                            if let Some(k) = got {
+                                exercised = true;
+                                assert_eq!(k, right);
+                                assert_eq!(&bm[..n.div_ceil(8)], &expected_bm);
+                                assert_eq!(&ranks[..child.len()], &child);
+                            } else {
+                                assert!(bm.iter().all(|&b| b == 0x5E));
+                                assert!(ranks.iter().all(|&b| b == 0xCD));
+                            }
+                            assert!(bm[n.div_ceil(8)..].iter().all(|&b| b == 0x5E));
+                            assert!(
+                                ranks[n + crate::simd::PARTITION_SLACK..]
+                                    .iter()
+                                    .all(|&b| b == 0xCD)
+                            );
+                            for pha in [false, true] {
+                                let mut reference = vec![0xA5, 0xC3, 0x73];
+                                ByteEncoder::new().encode_block(
+                                    &tree,
+                                    &src,
+                                    pha,
+                                    &mut reference,
+                                )?;
+                                let mut out = vec![0xA5, 0xC3, 0x73];
+                                let mut scratch = vec![0; n + crate::simd::PARTITION_SLACK];
+                                let mut arena =
+                                    vec![Vec::new(); usize::from(tree.max_internal_depth)];
+                                let mut bitmap = vec![0; n.div_ceil(8)];
+                                let mut rans = Vec::new();
+                                let mut hdr = Vec::new();
+                                let mut body = Vec::new();
+                                let fused = crate::codec::encode_block_symbols_one_child(
+                                    &tree,
+                                    &src,
+                                    &mut scratch,
+                                    pha,
+                                    &mut bitmap,
+                                    &mut arena,
+                                    &mut rans,
+                                    &mut hdr,
+                                    &mut body,
+                                    &mut out,
+                                )?;
+                                if fused {
+                                    assert_eq!(
+                                        out, reference,
+                                        "n={n} alphabet={alphabet} high={high} dominant={dominant} flat={flat} pha={pha}"
+                                    );
+                                } else {
+                                    assert_eq!(out, vec![0xA5, 0xC3, 0x73]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if crate::simd::partition_leaf_child_available() {
+            assert!(exercised);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_leaf_child_nonextreme_huffman_and_full_alphabet() -> Result<()> {
+    with_each_simd_level(|| {
+        for full_alphabet in [false, true] {
+            for flat in [false, true] {
+                let mut counts = [0u64; 256];
+                if full_alphabet {
+                    counts.fill(1);
+                } else {
+                    counts[0] = 1;
+                    counts[128] = 1;
+                    counts[255] = 1;
+                }
+                counts[128] = 1_000_000;
+                let tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::Huffman, flat);
+                let crate::tree::PivcoNode::Internal {
+                    left_child,
+                    right_child,
+                    ..
+                } = tree.nodes[0]
+                else {
+                    panic!("expected split");
+                };
+                assert!(matches!(
+                    (left_child, right_child),
+                    (
+                        crate::tree::ChildSpec::Leaf(128),
+                        crate::tree::ChildSpec::Node(_)
+                    ) | (
+                        crate::tree::ChildSpec::Node(_),
+                        crate::tree::ChildSpec::Leaf(128)
+                    )
+                ));
+                for n in [1usize, 31, 32, 33, 63, 64, 65, 257, 32768] {
+                    let input: Vec<u8> = (0..n)
+                        .map(|i| {
+                            if i % 17 != 0 {
+                                128
+                            } else if full_alphabet {
+                                (i / 17) as u8
+                            } else if i % 2 == 0 {
+                                0
+                            } else {
+                                255
+                            }
+                        })
+                        .collect();
+                    for pha in [false, true] {
+                        let mut reference = vec![0xA5, 0xC3, 0x73];
+                        ByteEncoder::new().encode_block(&tree, &input, pha, &mut reference)?;
+                        let mut out = vec![0xA5, 0xC3, 0x73];
+                        let mut scratch = vec![0; n + crate::simd::PARTITION_SLACK];
+                        let mut arena = vec![Vec::new(); usize::from(tree.max_internal_depth)];
+                        let mut bitmap = vec![0; n.div_ceil(8)];
+                        let mut rans = Vec::new();
+                        let mut hdr = Vec::new();
+                        let mut body = Vec::new();
+                        let fused = crate::codec::encode_block_symbols_one_child(
+                            &tree,
+                            &input,
+                            &mut scratch,
+                            pha,
+                            &mut bitmap,
+                            &mut arena,
+                            &mut rans,
+                            &mut hdr,
+                            &mut body,
+                            &mut out,
+                        )?;
+                        if fused {
+                            assert_eq!(
+                                out, reference,
+                                "full={full_alphabet} flat={flat} n={n} pha={pha}"
+                            );
+                        } else {
+                            assert_eq!(out, vec![0xA5, 0xC3, 0x73]);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
+    let alphabet = [7u8, 79, 240];
+    let mut cases = Vec::new();
+    for dominant in 0..3 {
+        let mut hist = [0u64; 256];
+        for i in 0..3 {
+            hist[usize::from(alphabet[(i + dominant) % 3])] = (1u64 << (6 * i)) << 32;
+        }
+        for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
+            cases.push(PivcoTree::from_histogram(&hist, mode, false));
+        }
+    }
+    with_each_simd_level(|| {
+        if !crate::simd::encode_spine_available() {
+            return Ok(());
+        }
+        for tree in &cases {
+            for n in [
+                1usize, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256,
+                257, 511, 512, 513, 1023, 1024, 1025, 8191, 16384, 32767, 32768,
+            ] {
+                for pattern in 0..6 {
+                    for alignment in [0usize, 1, 15, 31] {
+                        let mut backing = vec![0xA7u8; alignment + n];
+                        for (i, b) in backing[alignment..].iter_mut().enumerate() {
+                            let rank = match pattern {
+                                0..=2 => pattern,
+                                3 => i % 3,
+                                4 => {
+                                    if i % 257 < 3 {
+                                        i % 257
+                                    } else {
+                                        0
+                                    }
+                                }
+                                _ => ((i * 37) ^ (i / 7)) % 3,
+                            };
+                            *b = alphabet[rank];
+                        }
+                        let input = &backing[alignment..];
+                        for pha in [false, true] {
+                            let mut expected = vec![0xA7u8; 15];
+                            ByteEncoder::new().encode_block(tree, input, pha, &mut expected)?;
+                            let mut actual = vec![0xA7u8; 15];
+                            let plane_bytes = 2 * n.div_ceil(8);
+                            let mut bm = vec![0xA7u8; plane_bytes + 31];
+                            let mut rans = Vec::new();
+                            let mut hdr = Vec::new();
+                            let mut body = Vec::new();
+                            assert!(crate::codec::encode_block_symbols_spine(
+                                tree,
+                                input,
+                                pha,
+                                &mut bm,
+                                &mut rans,
+                                &mut hdr,
+                                &mut body,
+                                &mut actual,
+                            )?);
+                            assert_eq!(&bm[plane_bytes..], &[0xA7u8; 31]);
+                            assert_eq!(
+                                actual, expected,
+                                "n={n} pattern={pattern} alignment={alignment} pha={pha}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}

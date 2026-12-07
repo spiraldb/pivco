@@ -23,6 +23,56 @@ use crate::tree::PivcoTree;
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 pub(crate) const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
 
+#[path = "encode_leaf.rs"]
+mod leaf;
+pub(crate) use leaf::encode_block_symbols_one_child;
+pub(crate) use leaf::encode_block_symbols_spine;
+
+pub(super) fn finish_direct_ph_frame(
+    hdr_buf: &[u8],
+    dst: &mut Vec<u8>,
+    block_start: usize,
+    b0_max: usize,
+) -> Result<()> {
+    let hdr_len = hdr_buf.len();
+    let hdr_len_u16 = u16::try_from(hdr_len)
+        .map_err(|_| pivco_err!("PIVCO block hdr_len {hdr_len} exceeds u16::MAX"))?;
+    let b0 = (2 + hdr_len + 3) & !3;
+    let body_end = dst.len();
+    let body_len = body_end - (block_start + b0_max);
+    if b0 < b0_max {
+        dst.copy_within(block_start + b0_max..body_end, block_start + b0);
+        dst.truncate(block_start + b0 + body_len);
+    }
+    dst[block_start..block_start + 2].copy_from_slice(&hdr_len_u16.to_le_bytes());
+    dst[block_start + 2..block_start + 2 + hdr_len].copy_from_slice(hdr_buf);
+    dst[block_start + 2 + hdr_len..block_start + b0].fill(0);
+    let body_pad = (4 - (body_len & 3)) & 3;
+    dst.extend(core::iter::repeat_n(0u8, body_pad));
+    Ok(())
+}
+
+pub(super) fn finish_buffered_frame(
+    hdr_buf: &[u8],
+    body_buf: &[u8],
+    dst: &mut Vec<u8>,
+) -> Result<()> {
+    let hdr_len = hdr_buf.len();
+    let hdr_len_u16 = u16::try_from(hdr_len)
+        .map_err(|_| pivco_err!("PIVCO block hdr_len {hdr_len} exceeds u16::MAX"))?;
+    let b0 = (2 + hdr_len + 3) & !3;
+    let hdr_pad = b0 - (2 + hdr_len);
+    let body_pad = (4 - (body_buf.len() & 3)) & 3;
+
+    dst.reserve(b0 + body_buf.len() + body_pad);
+    dst.extend_from_slice(&hdr_len_u16.to_le_bytes());
+    dst.extend_from_slice(hdr_buf);
+    dst.extend(core::iter::repeat_n(0u8, hdr_pad));
+    dst.extend_from_slice(body_buf);
+    dst.extend(core::iter::repeat_n(0u8, body_pad));
+    Ok(())
+}
+
 /// Fast path for a 2-leaf root internal node when every byte in `symbols` is already known to be
 /// one of the tree's two leaves: packs `symbols[i] == right_sym` directly into `bm_scratch` and
 /// emits the 4-byte-padded block payload into `dst` without touching `ranks_root` or `part_arena`.
@@ -57,20 +107,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
         body_buf,
     )?;
 
-    let hdr_len = hdr_buf.len();
-    let hdr_len_u16 = u16::try_from(hdr_len)
-        .map_err(|_| pivco_err!("PIVCO block hdr_len {hdr_len} exceeds u16::MAX"))?;
-    let b0 = (2 + hdr_len + 3) & !3;
-    let hdr_pad = b0 - (2 + hdr_len);
-    let body_pad = (4 - (body_buf.len() & 3)) & 3;
-
-    dst.reserve(b0 + body_buf.len() + body_pad);
-    dst.extend_from_slice(&hdr_len_u16.to_le_bytes());
-    dst.extend_from_slice(hdr_buf);
-    dst.extend(core::iter::repeat_n(0u8, hdr_pad));
-    dst.extend_from_slice(body_buf);
-    dst.extend(core::iter::repeat_n(0u8, body_pad));
-    Ok(())
+    finish_buffered_frame(hdr_buf, body_buf, dst)
 }
 
 /// Encodes one non-empty block of leaf `ranks` (`1..=MAX_BYTE_BLOCK_SIZE`) under `tree` into
@@ -128,22 +165,7 @@ pub(crate) fn encode_block_ranks(
                     hdr_buf,
                     dst,
                 )?;
-                let hdr_len = hdr_buf.len();
-                let hdr_len_u16 = u16::try_from(hdr_len)
-                    .map_err(|_| pivco_err!("PIVCO block hdr_len {hdr_len} exceeds u16::MAX"))?;
-                let b0 = (2 + hdr_len + 3) & !3;
-                let body_end = dst.len();
-                let body_len = body_end - (block_start + b0_max);
-                if b0 < b0_max {
-                    dst.copy_within(block_start + b0_max..body_end, block_start + b0);
-                    dst.truncate(block_start + b0 + body_len);
-                }
-                dst[block_start..block_start + 2].copy_from_slice(&hdr_len_u16.to_le_bytes());
-                dst[block_start + 2..block_start + 2 + hdr_len].copy_from_slice(hdr_buf);
-                dst[block_start + 2 + hdr_len..block_start + b0].fill(0);
-                let body_pad = (4 - (body_len & 3)) & 3;
-                dst.extend(core::iter::repeat_n(0u8, body_pad));
-                return Ok(());
+                return finish_direct_ph_frame(hdr_buf, dst, block_start, b0_max);
             }
 
             hdr_buf.clear();
@@ -161,26 +183,13 @@ pub(crate) fn encode_block_ranks(
                 body_buf,
             )?;
 
-            let hdr_len = hdr_buf.len();
-            let hdr_len_u16 = u16::try_from(hdr_len)
-                .map_err(|_| pivco_err!("PIVCO block hdr_len {hdr_len} exceeds u16::MAX"))?;
-            let b0 = (2 + hdr_len + 3) & !3;
-            let hdr_pad = b0 - (2 + hdr_len);
-            let body_pad = (4 - (body_buf.len() & 3)) & 3;
-
-            dst.reserve(b0 + body_buf.len() + body_pad);
-            dst.extend_from_slice(&hdr_len_u16.to_le_bytes());
-            dst.extend_from_slice(hdr_buf);
-            dst.extend(core::iter::repeat_n(0u8, hdr_pad));
-            dst.extend_from_slice(body_buf);
-            dst.extend(core::iter::repeat_n(0u8, body_pad));
-            Ok(())
+            finish_buffered_frame(hdr_buf, body_buf, dst)
         }
     }
 }
 
 #[expect(clippy::too_many_arguments)]
-fn encode_internal_node(
+pub(super) fn encode_internal_node(
     tree: &PivcoTree,
     node_idx: u16,
     ranks: &[u8],

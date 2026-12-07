@@ -136,6 +136,8 @@ use super::unpack_flat_tail_scalar;
 pub(crate) struct X86Features {
     pub(crate) popcnt: bool,
     pub(crate) avx2: bool,
+    /// `BMI2` on CPUs with single-cycle `PDEP`/`PEXT` (Intel and AMD Zen 3+).
+    pub(crate) fast_pdep: bool,
     /// `AVX-512` `F`, `BW`, `DQ`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything
     /// the kernels in `x86_512` use.
     pub(crate) avx512: bool,
@@ -149,6 +151,7 @@ pub(crate) struct X86Features {
 static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
     let popcnt = std::arch::is_x86_feature_detected!("popcnt");
     let avx2 = std::arch::is_x86_feature_detected!("avx2");
+    let fast_pdep = std::arch::is_x86_feature_detected!("bmi2") && fast_pdep_cpu();
     let avx512 = std::arch::is_x86_feature_detected!("avx512f")
         && std::arch::is_x86_feature_detected!("avx512bw")
         && std::arch::is_x86_feature_detected!("avx512vl")
@@ -160,6 +163,7 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
     X86Features {
         popcnt,
         avx2,
+        fast_pdep,
         avx512,
         avx512_vpopcnt: avx512 && std::arch::is_x86_feature_detected!("avx512vpopcntdq"),
         avx512_hist: avx512
@@ -1282,6 +1286,7 @@ fn cpuid_features() -> X86Features {
     X86Features {
         popcnt: has(POPCNT),
         avx2: has(AVX2),
+        fast_pdep: has(FAST_PDEP),
         avx512: has(AVX512),
         avx512_vpopcnt: has(AVX512) && has(VPOPCNT),
         avx512_hist: has(AVX512) && has(HIST),
@@ -1298,6 +1303,8 @@ const AVX512: usize = 1 << 3;
 const VPOPCNT: usize = 1 << 4;
 #[cfg(not(feature = "std"))]
 const HIST: usize = 1 << 5;
+#[cfg(not(feature = "std"))]
+const FAST_PDEP: usize = 1 << 6;
 
 /// Reads `CPUID` leaves 1 and 7 and, when the OS enables `XSAVE`, the register state it saves
 /// (`XCR0`): a vector extension is usable only if the OS saves its registers.
@@ -1311,7 +1318,8 @@ fn detect_bits() -> usize {
     // SAFETY: every x86_64 CPU implements `CPUID`.
     let cpuid = |leaf: u32, sub_leaf: u32| unsafe { __cpuid_count(leaf, sub_leaf) };
     let bit = |reg: u32, n: u32| reg >> n & 1 != 0;
-    let max_leaf = cpuid(0, 0).eax;
+    let root = cpuid(0, 0);
+    let max_leaf = root.eax;
     let leaf1 = cpuid(1, 0);
     let leaf7 = if max_leaf >= 7 {
         cpuid(7, 0)
@@ -1351,6 +1359,9 @@ fn detect_bits() -> usize {
     }
     if avx2 {
         bits |= AVX2;
+    }
+    if bmi2 && pdep_cpu_policy([root.ebx, root.edx, root.ecx], leaf1.eax) {
+        bits |= FAST_PDEP;
     }
     if avx512 {
         bits |= AVX512;
@@ -2596,3 +2607,50 @@ pub(super) unsafe fn encode_byte_rans_avx2(
     }
     written
 }
+
+fn pdep_cpu_policy(vendor: [u32; 3], signature: u32) -> bool {
+    const INTEL: [u32; 3] = [0x756e_6547, 0x4965_6e69, 0x6c65_746e];
+    const AMD: [u32; 3] = [0x6874_7541, 0x6974_6e65, 0x444d_4163];
+    if vendor == INTEL {
+        return true;
+    }
+    let base = (signature >> 8) & 15;
+    let family = base
+        + if base == 15 {
+            (signature >> 20) & 255
+        } else {
+            0
+        };
+    vendor == AMD && family >= 0x19
+}
+
+#[cfg(feature = "std")]
+fn fast_pdep_cpu() -> bool {
+    use core::arch::x86_64::__cpuid_count;
+
+    #[allow(unused_unsafe, reason = "`__cpuid_count` is unsafe before Rust 1.94")]
+    // SAFETY: Every x86_64 CPU provides these CPUID leaves.
+    let (root, leaf1) = unsafe { (__cpuid_count(0, 0), __cpuid_count(1, 0)) };
+    pdep_cpu_policy([root.ebx, root.edx, root.ecx], leaf1.eax)
+}
+
+#[cfg(test)]
+#[test]
+fn pdep_cpu_policy_keeps_older_amd_and_unknown_vendors_on_shuffles() {
+    let intel = [0x756e_6547, 0x4965_6e69, 0x6c65_746e];
+    let amd = [0x6874_7541, 0x6974_6e65, 0x444d_4163];
+    assert!(pdep_cpu_policy(intel, 6 << 8));
+    for family in [0x15u32, 0x17, 0x18, 0x19, 0x1a] {
+        let signature = 0xf00 | ((family - 0xf) << 20);
+        assert_eq!(pdep_cpu_policy(amd, signature), family >= 0x19);
+    }
+    assert!(!pdep_cpu_policy([0, 0, 0], 0x00a0_0f00));
+}
+
+#[path = "x86_leaf.rs"]
+mod leaf;
+pub(super) use leaf::partition_leaf_child_avx2;
+
+#[path = "x86_encode_spine.rs"]
+mod encode_spine;
+pub(super) use encode_spine::encode_spine_bits_fast;

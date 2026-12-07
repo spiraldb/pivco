@@ -2463,6 +2463,114 @@ pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] 
     totals
 }
 
+/// Returns `true` when [`partition_leaf_child`] has a SIMD kernel available on this CPU.
+#[inline]
+pub(crate) fn partition_leaf_child_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx512 || (f.avx2 && f.popcnt)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// Returns `None` without writes when SIMD compaction is unsupported. Only bytes unequal to
+/// `leaf` are copied to `out`, with stable order and [`PARTITION_SLACK`] bytes of writable slack.
+pub(crate) fn partition_leaf_child(
+    src: &[u8],
+    leaf: u8,
+    bm: &mut [u8],
+    out: &mut [u8],
+    left: bool,
+) -> Option<usize> {
+    assert!(bm.len() >= src.len().div_ceil(8));
+    assert!(out.len() >= src.len() + PARTITION_SLACK);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        if f.avx512 {
+            // SAFETY: CPUID checked the complete feature set, slice borrows are disjoint,
+            // and the upfront checks leave room for every full-width compacting store.
+            return Some(unsafe {
+                if left {
+                    x86_512::partition_leaf_child_avx512::<true>(src, leaf, bm, out)
+                } else {
+                    x86_512::partition_leaf_child_avx512::<false>(src, leaf, bm, out)
+                }
+            });
+        }
+        if f.avx2 && f.popcnt {
+            // SAFETY: CPUID checked the complete feature set, slice borrows are disjoint,
+            // and the upfront checks leave room for every full-width compacting store.
+            return Some(unsafe {
+                if left {
+                    x86::partition_leaf_child_avx2::<true>(src, leaf, bm, out)
+                } else {
+                    x86::partition_leaf_child_avx2::<false>(src, leaf, bm, out)
+                }
+            });
+        }
+    }
+    let _ = (src, leaf, bm, out, left);
+    None
+}
+
+/// Returns `true` when direct 3-symbol spine bitmap encoding is supported on this CPU.
+pub(crate) fn encode_spine_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx2 && f.fast_pdep && f.popcnt
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// Directly encodes the two binary bitmaps of a trusted 3-symbol leaf chain into `out[..stride]`
+/// and `out[stride..2 * stride]`, returning `(child_len, child_ones)`.
+///
+/// The caller must check [`encode_spine_available`] before calling.
+pub(crate) fn encode_spine_bits(
+    src: &[u8],
+    leaves: [u8; 2],
+    root_right: bool,
+    out: &mut [u8],
+) -> (usize, usize) {
+    let stride = src.len().div_ceil(8);
+    assert!(out.len() >= 2 * stride);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        assert!(f.avx2 && f.fast_pdep && f.popcnt);
+        // SAFETY: feature checks cover the complete kernel requirements, input and output
+        // borrows are disjoint, and the upfront bound covers both bitmap planes.
+        unsafe {
+            if f.avx512 {
+                let child_len = if root_right {
+                    x86_512::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+                } else {
+                    x86_512::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+                };
+                // Count the completed bitmap with the existing SIMD popcount kernel.
+                let child_ones =
+                    popcount_bits(&out[stride..stride + child_len.div_ceil(8)], child_len);
+                return (child_len, child_ones);
+            }
+            if root_right {
+                x86::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+            } else {
+                x86::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (src, leaves, root_right, out);
+        unreachable!("feature-gated x86 kernel");
+    }
+}
+
 /// Whether the fused map/partition can replace a trusted root's separate map pass.
 #[inline]
 pub(crate) fn mapped_partition_available() -> bool {
