@@ -250,7 +250,7 @@ impl ByteOptions {
 /// Adaptive multi-regime cache of recently used [`PivcoTree`]s for streaming / multi-chunk
 /// encoding via [`ByteEncoder::compress_with_tree_cache_into`].
 ///
-/// Holds up to 4 recently used trees alongside each tree's code lengths and baseline compressed
+/// Holds up to 8 recently used trees alongside each tree's code lengths and baseline compressed
 /// bits-per-byte. Steady-state chunks encode directly with the active tree (zero histogram, zero
 /// tree planning). If a chunk hits an unseen byte or its compressed size drifts above the active
 /// tree's baseline, the cache checks other cached trees in `~2 us` and only builds a new tree when
@@ -260,6 +260,7 @@ pub struct TreeCache {
     entries: Vec<CachedTreeEntry>,
     active: usize,
     tick: u64,
+    config: Option<(PivcoTreeMode, bool, u8)>,
 }
 
 #[derive(Clone, Debug)]
@@ -298,6 +299,7 @@ impl TreeCache {
             entries: Vec::new(),
             active: 0,
             tick: 0,
+            config: None,
         }
     }
 
@@ -306,9 +308,10 @@ impl TreeCache {
         self.entries.clear();
         self.active = 0;
         self.tick = 0;
+        self.config = None;
     }
 
-    /// Number of trees currently cached (`0..=4`).
+    /// Number of trees currently cached (`0..=8`).
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -622,14 +625,19 @@ impl ByteEncoder {
         out: &mut Vec<u8>,
     ) -> Result<bool> {
         let start = out.len();
-        if self
-            .write_container_with_tree(input, tree, opts, out)
-            .is_ok()
-        {
-            return Ok(true);
+        match self.write_container_with_tree(input, tree, opts, out) {
+            Ok(()) => return Ok(true),
+            Err(e) => {
+                out.truncate(start);
+                if tree.has_all_256 || all_bytes_covered(input, &tree.code_lens()) {
+                    return Err(e);
+                }
+            }
         }
-        out.truncate(start);
-        self.compress_into(input, opts, out)?;
+        if let Err(e) = self.compress_into(input, opts, out) {
+            out.truncate(start);
+            return Err(e);
+        }
         Ok(false)
     }
 
@@ -645,35 +653,41 @@ impl ByteEncoder {
         out: &mut Vec<u8>,
     ) -> Result<bool> {
         let start = out.len();
-        if self
-            .write_container_with_tree(input, tree, opts, out)
-            .is_ok()
-        {
-            return Ok(true);
-        }
-        out.truncate(start);
-        let block_size = opts.resolved_block_size()?;
-        let max_depth = opts.resolved_max_depth()?;
-        let mut counts = [0u64; MAX_SYMBOLS];
-        sample_histogram_stratified(input, &mut counts);
-        // Keep all previously-seen symbols from `tree` present so future chunks stay covered.
-        let prev_lens = tree.code_lens();
-        for (sym, &l) in prev_lens.iter().enumerate() {
-            if l != 0 && counts[sym] == 0 {
-                counts[sym] = 1;
+        match self.write_container_with_tree(input, tree, opts, out) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                out.truncate(start);
+                let prev_lens = tree.code_lens();
+                if tree.has_all_256 || all_bytes_covered(input, &prev_lens) {
+                    return Err(e);
+                }
+                let block_size = opts.resolved_block_size()?;
+                let max_depth = opts.resolved_max_depth()?;
+                let mut counts = [0u64; MAX_SYMBOLS];
+                sample_histogram_stratified(input, &mut counts);
+                // Keep all previously-seen symbols from `tree` present so future chunks stay covered.
+                for (sym, &l) in prev_lens.iter().enumerate() {
+                    if l != 0 && counts[sym] == 0 {
+                        counts[sym] = 1;
+                    }
+                }
+                let expanded = PivcoTree::from_histogram_with_options(
+                    &counts,
+                    opts.tree_mode,
+                    opts.allow_flat,
+                    max_depth,
+                    opts.joint_effort,
+                    opts.pha_enabled,
+                    block_size,
+                )?;
+                if let Err(e) = self.write_container_with_tree(input, &expanded, opts, out) {
+                    out.truncate(start);
+                    return Err(e);
+                }
+                *tree = expanded;
+                Ok(false)
             }
         }
-        *tree = PivcoTree::from_histogram_with_options(
-            &counts,
-            opts.tree_mode,
-            opts.allow_flat,
-            max_depth,
-            opts.joint_effort,
-            opts.pha_enabled,
-            block_size,
-        )?;
-        self.write_container_with_tree(input, tree, opts, out)?;
-        Ok(false)
     }
 
     /// Compresses `input` into a [`compress_bytes`] container appended to `out` using an adaptive
@@ -702,6 +716,11 @@ impl ByteEncoder {
 
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
+        let cfg = (opts.tree_mode, opts.allow_flat, max_depth);
+        if cache.config != Some(cfg) {
+            cache.clear();
+            cache.config = Some(cfg);
+        }
         let build = |counts: &[u64; MAX_SYMBOLS]| {
             PivcoTree::from_histogram_with_options(
                 counts,
@@ -732,11 +751,11 @@ impl ByteEncoder {
         let ref_bpb = cache.entries[active_idx].ref_bpb_x256;
         let severe_max_bpb = ref_bpb.saturating_add(TreeCache::SEVERE_DRIFT_X256);
         let canary_max_bpb = ref_bpb.saturating_add(TreeCache::CANARY_DRIFT_X256);
-        let try_outcome = self.write_container_with_tree_canary(
+        let try_outcome = self.write_container_with_tree_inner(
             input,
             &cache.entries[active_idx].tree,
             opts,
-            canary_max_bpb,
+            Some(canary_max_bpb),
             out,
         );
 
@@ -964,9 +983,14 @@ impl ByteEncoder {
                 cache.insert_or_evict(new_tree, &counts, new_bpb);
                 Ok(false)
             }
-            Err(_) => {
-                // Unseen byte in active tree: truncate and sample + patch `input`.
+            Err(e) => {
+                // Roll back partial output; propagate non-coverage errors (e.g. 2 GiB payload limit).
                 out.truncate(start);
+                if cache.entries[active_idx].tree.has_all_256
+                    || all_bytes_covered(input, &cache.entries[active_idx].lens)
+                {
+                    return Err(e);
+                }
                 let mut counts = [0u64; MAX_SYMBOLS];
                 sample_histogram_stratified(input, &mut counts);
                 let seg_sum: u64 = counts.iter().sum();
@@ -1064,21 +1088,40 @@ impl ByteEncoder {
         }
     }
 
-    /// Like [`Self::write_container_with_tree`], but on multi-block inputs checks block 0's
-    /// compressed bits-per-byte against `canary_max_bpb_x256` and returns `Ok(false)` early
-    /// (aborting before blocks `1..N-1`) if block 0 severely drifted.
-    fn write_container_with_tree_canary(
+    fn write_container_with_tree(
         &mut self,
         input: &[u8],
         tree: &PivcoTree,
         opts: ByteOptions,
-        canary_max_bpb_x256: u32,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let start = out.len();
+        if let Err(e) = self.write_container_with_tree_inner(input, tree, opts, None, out) {
+            out.truncate(start);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Writes a single-tree container into `out`. When `canary_max_bpb_x256` is `Some(max_bpb)`
+    /// on a multi-block input, returns `Ok(false)` after block 0 if its compressed bits-per-byte
+    /// exceeds `max_bpb` (so [`Self::compress_with_tree_cache_into`] can abort before blocks
+    /// `1..N-1`). On error, `out` is truncated back to its original length.
+    fn write_container_with_tree_inner(
+        &mut self,
+        input: &[u8],
+        tree: &PivcoTree,
+        opts: ByteOptions,
+        canary_max_bpb_x256: Option<u32>,
         out: &mut Vec<u8>,
     ) -> Result<bool> {
         let block_size = opts.resolved_block_size()?;
+        let _ = opts.resolved_max_depth()?;
         let len = input.len();
-        if len <= block_size {
-            self.write_container_with_tree(input, tree, opts, out)?;
+        if len == 0 {
+            out.extend_from_slice(
+                &EncodedBytes::encode_with_tree(input, tree.clone(), opts)?.to_bytes()?,
+            );
             return Ok(true);
         }
         let num_blocks = len.div_ceil(block_size);
@@ -1089,102 +1132,54 @@ impl ByteEncoder {
             ContainerHeader::BYTES + 512 + 4 * num_offsets + payload_capacity(len, block_size),
         );
         let header_start = out.len();
-        out.resize(header_start + ContainerHeader::BYTES, 0);
-        let tree_start = out.len();
-        tree.write_to(out);
-        let tree_len = u16::try_from(out.len() - tree_start)
-            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
-        let header = ContainerHeader {
-            features: FormatFeatures::NONE,
-            block_size: block_size_u16,
-            len: len as u64,
-            tree_len,
-        };
-        out[header_start..header_start + ContainerHeader::BYTES]
-            .copy_from_slice(&header.to_bytes()?);
+        let res = (|| -> Result<bool> {
+            out.resize(header_start + ContainerHeader::BYTES, 0);
+            let tree_start = out.len();
+            tree.write_to(out);
+            let tree_len = u16::try_from(out.len() - tree_start)
+                .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+            let header = ContainerHeader {
+                features: FormatFeatures::NONE,
+                block_size: block_size_u16,
+                len: len as u64,
+                tree_len,
+            };
+            out[header_start..header_start + ContainerHeader::BYTES]
+                .copy_from_slice(&header.to_bytes()?);
 
-        let offsets_start = out.len();
-        out.resize(offsets_start + 4 * num_offsets, 0);
-        let payload_base = out.len();
-        let trusted = tree.has_all_256;
-        for (block_idx, chunk) in input.chunks(block_size).enumerate() {
-            let entry = self.encode_container_block(
-                tree,
-                chunk,
-                opts.pha_enabled,
-                trusted,
-                false,
-                payload_base,
-                out,
-            )?;
-            if block_idx == 0 {
-                let blk0_comp = (entry & BLOCK_OFFSET_MASK) as usize;
-                let blk0_bpb = TreeCache::bpb_x256(blk0_comp, chunk.len());
-                if blk0_bpb > canary_max_bpb_x256 {
-                    return Ok(false);
+            let offsets_start = out.len();
+            out.resize(offsets_start + 4 * num_offsets, 0);
+            let payload_base = out.len();
+            let trusted = tree.has_all_256;
+            let check_canary = canary_max_bpb_x256.filter(|_| len > block_size);
+            for (block_idx, chunk) in input.chunks(block_size).enumerate() {
+                let entry = self.encode_container_block(
+                    tree,
+                    chunk,
+                    opts.pha_enabled,
+                    trusted,
+                    false,
+                    payload_base,
+                    out,
+                )?;
+                if block_idx == 0
+                    && let Some(max_bpb) = check_canary
+                {
+                    let blk0_comp = (entry & BLOCK_OFFSET_MASK) as usize;
+                    let blk0_bpb = TreeCache::bpb_x256(blk0_comp, chunk.len());
+                    if blk0_bpb > max_bpb {
+                        return Ok(false);
+                    }
                 }
+                let p = offsets_start + 4 * (block_idx + 1);
+                out[p..p + 4].copy_from_slice(&entry.to_le_bytes());
             }
-            let p = offsets_start + 4 * (block_idx + 1);
-            out[p..p + 4].copy_from_slice(&entry.to_le_bytes());
+            Ok(true)
+        })();
+        if res.is_err() {
+            out.truncate(header_start);
         }
-        Ok(true)
-    }
-
-    fn write_container_with_tree(
-        &mut self,
-        input: &[u8],
-        tree: &PivcoTree,
-        opts: ByteOptions,
-        out: &mut Vec<u8>,
-    ) -> Result<()> {
-        let block_size = opts.resolved_block_size()?;
-        let len = input.len();
-        if len == 0 {
-            out.extend_from_slice(
-                &EncodedBytes::encode_with_tree(input, tree.clone(), opts)?.to_bytes()?,
-            );
-            return Ok(());
-        }
-        let num_blocks = len.div_ceil(block_size);
-        let num_offsets = num_blocks + 1;
-        let block_size_u16 = u16::try_from(block_size)
-            .map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?;
-        out.reserve(
-            ContainerHeader::BYTES + 512 + 4 * num_offsets + payload_capacity(len, block_size),
-        );
-        let header_start = out.len();
-        out.resize(header_start + ContainerHeader::BYTES, 0);
-        let tree_start = out.len();
-        tree.write_to(out);
-        let tree_len = u16::try_from(out.len() - tree_start)
-            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
-        let header = ContainerHeader {
-            features: FormatFeatures::NONE,
-            block_size: block_size_u16,
-            len: len as u64,
-            tree_len,
-        };
-        out[header_start..header_start + ContainerHeader::BYTES]
-            .copy_from_slice(&header.to_bytes()?);
-
-        let offsets_start = out.len();
-        out.resize(offsets_start + 4 * num_offsets, 0);
-        let payload_base = out.len();
-        let trusted = tree.has_all_256;
-        for (block_idx, chunk) in input.chunks(block_size).enumerate() {
-            let entry = self.encode_container_block(
-                tree,
-                chunk,
-                opts.pha_enabled,
-                trusted,
-                false,
-                payload_base,
-                out,
-            )?;
-            let p = offsets_start + 4 * (block_idx + 1);
-            out[p..p + 4].copy_from_slice(&entry.to_le_bytes());
-        }
-        Ok(())
+        res
     }
 
     fn write_container(

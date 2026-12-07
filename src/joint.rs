@@ -47,8 +47,9 @@ pub enum JointEffort {
     /// Shallow 1-split flat skeleton (`max_internal_depth <= 1`: `I(F(a), F(b))`): ~3x faster
     /// encode & ~2.4x faster decode.
     Hyper,
-    /// Zero-split single `Flat(ceil(log2(sigma)))` root (1 fused encode/decode pass): ~4x faster
-    /// encode & ~4x faster decode.
+    /// Zero-split single `Flat(ceil(log2(sigma)))` root for alphabets of `>= 3` symbols (1 fused
+    /// encode/decode pass): ~4x faster encode & ~4x faster decode. Binary (`sigma == 2`) alphabets
+    /// use a single 1-bit internal split because the wire format's flat opcodes start at depth 2.
     Flat,
 }
 
@@ -729,7 +730,7 @@ fn build_depth3_flat_lens(
     if sigma <= 1 {
         return false;
     }
-    if sigma <= 8 {
+    if sigma <= 2 {
         return build_shallow_flat_lens(counts, code_lens, 2, max_syms, max_depth);
     }
     keys[..sigma].sort_unstable();

@@ -428,6 +428,9 @@ pub struct PivcoTree {
     /// Largest symbol byte present as a leaf in this tree (`0` for an empty/single-zero tree),
     /// allowing bounded SIMD LUT gathers (`< 64`, `< 128`, `< 192`).
     pub(crate) max_sym: u8,
+    /// Upper bound on the unaligned PH block header length for this tree (`1` byte per
+    /// both-leaves internal node, `3` bytes per other internal node), precomputed once per tree.
+    pub(crate) ph_max_hdr_len: u16,
 }
 
 /// Most raw nodes an uncompiled binary tree over at most [`MAX_SYMBOLS`] leaves can hold
@@ -863,6 +866,7 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth: 0,
             max_sym: sym,
+            ph_max_hdr_len: 0,
         }
     }
 
@@ -903,6 +907,7 @@ impl PivcoTree {
             )
         });
         let max_sym = rank_to_sym.iter().copied().max().unwrap_or(0);
+        let ph_max_hdr_len = compute_ph_max_hdr_len(&nodes);
         Self {
             is_order_preserving,
             has_all_256,
@@ -913,6 +918,7 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth,
             max_sym,
+            ph_max_hdr_len,
         }
     }
 
@@ -1045,6 +1051,7 @@ impl PivcoTree {
                     }
                 );
             self.max_sym = self.rank_to_sym.iter().copied().max().unwrap_or(0);
+            self.ph_max_hdr_len = compute_ph_max_hdr_len(&self.nodes);
         } else {
             self.is_order_preserving = false;
             self.is_identity_flat8 = self.has_all_256
@@ -1061,9 +1068,27 @@ impl PivcoTree {
                     .enumerate()
                     .all(|(i, &s)| usize::from(s) == i);
             self.max_sym = 0;
+            self.ph_max_hdr_len = 0;
         }
         Ok(())
     }
+}
+
+fn compute_ph_max_hdr_len(nodes: &[PivcoNode]) -> u16 {
+    let mut max_hdr_len = 0usize;
+    for node in nodes {
+        if let PivcoNode::Internal {
+            left_child,
+            right_child,
+            ..
+        } = *node
+        {
+            let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
+                && matches!(right_child, ChildSpec::Leaf(_));
+            max_hdr_len += if both_leaves { 1 } else { 3 };
+        }
+    }
+    max_hdr_len as u16
 }
 
 fn collect_code_lens(tree: &PivcoTree, idx: u16, depth: u8, out: &mut [u8; MAX_SYMBOLS]) {

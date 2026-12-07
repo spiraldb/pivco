@@ -110,19 +110,7 @@ pub(crate) fn encode_block_ranks(
                 // (`both_leaves`) or 3 bytes (`Raw` + `k_right: u16`), so we reserve the exact
                 // 4-byte-aligned header slot `b0_max` up front and write the entire body straight
                 // into `dst` (zero `body_buf` copy when no node collapses to `AllZero`/`AllOne`).
-                let mut max_hdr_len = 0usize;
-                for node in &tree.nodes {
-                    if let PivcoNode::Internal {
-                        left_child,
-                        right_child,
-                        ..
-                    } = *node
-                    {
-                        let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
-                            && matches!(right_child, ChildSpec::Leaf(_));
-                        max_hdr_len += if both_leaves { 1 } else { 3 };
-                    }
-                }
+                let max_hdr_len = usize::from(tree.ph_max_hdr_len);
                 let b0_max = (2 + max_hdr_len + 3) & !3;
                 let block_start = dst.len();
                 dst.resize(block_start + b0_max, 0);
