@@ -62,6 +62,14 @@ fn main() {
             "pha-exact",
             ByteOptions::pha().with_joint_effort(JointEffort::Exact),
         ),
+        (
+            "ph-sampled",
+            ByteOptions::ph().with_sampled_histograms(true),
+        ),
+        (
+            "pha-sampled",
+            ByteOptions::pha().with_sampled_histograms(true),
+        ),
     ];
     for input in inputs {
         let data = &input.data[..];

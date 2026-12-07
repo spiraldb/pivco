@@ -33,6 +33,7 @@ def load(path):
             "bytes": int(r["bytes"]),
             "ours_size": int(r["ours_size"]),
             "c_size": int(r["c_size"]),
+            "ours_encode_ns": float(r["ours_encode_ns"]),
             "ours_decode_ns": float(r["ours_decode_ns"]),
         }
     return out
@@ -90,96 +91,165 @@ def main():
     base = load(args.base) if args.base else None
 
     metrics = ("ratio", "encode", "decode")
-    modes = [
-        m
-        for m in ("ph", "pha", "pha-auto", "pha-exact")
-        if any(k[1] == m for k in head)
-    ]
+    std_mode_order = ("ph", "pha", "pha-auto", "pha-exact")
+    extra_mode_order = ("ph-sampled", "pha-sampled", "swift", "turbo", "hyper", "flat")
+    modes = [m for m in std_mode_order if any(k[1] == m for k in head)]
+    extra_modes = [m for m in extra_mode_order if any(k[1] == m for k in head)]
+    known = set(std_mode_order) | set(extra_mode_order)
+    extra_modes += sorted({k[1] for k in head if k[1] not in known})
+
     # Integer columns (`*.u8`) include near-constant ones where per-segment trees win by several
     # times over C's single table, so they would swamp the text and binary inputs in one mean.
     kinds = [
         ("integer columns", lambda name: name.endswith(".u8")),
         ("text and binary", lambda name: not name.endswith(".u8")),
     ]
-    groups = []
-    for kind, test in kinds:
-        for m in modes:
-            keys = [k for k in head if k[1] == m and test(k[0])]
-            if keys:
-                groups.append((kind, m, keys))
-    groups.append(("all", "", list(head)))
+
+    def build_groups(mode_list):
+        gs = []
+        for kind, test in kinds:
+            for m in mode_list:
+                keys = [k for k in head if k[1] == m and test(k[0])]
+                if keys:
+                    gs.append((kind, m, keys))
+        return gs
+
+    std_keys = [k for k in head if k[1] in modes]
+    extra_keys = [k for k in head if k[1] in extra_modes]
 
     def means(table, keys, ms):
         keys = [k for k in keys if k in table]
         return {m: geomean(table[k][m] for k in keys) if keys else None for m in ms}
 
-    # Summary: one row per mode, geometric means + total compressed bytes.
-    if base is not None:
-        cols = [
-            "inputs",
-            "mode",
-            "size (B)",
-            "size vs base",
-            "ratio (vs C)",
-            "encode (vs C)",
-            "encode vs base",
-            "decode (vs C)",
-            "decode vs base",
-        ]
-    else:
-        cols = [
-            "inputs",
-            "mode",
-            "size (B)",
-            "ratio (vs C)",
-            "encode (vs C)",
-            "decode (vs C)",
-        ]
+    def render_summary_rows(groups):
+        rows_out = []
+        for label, mode, keys in groups:
+            h = means(head, keys, metrics)
+            h_size = sum(head[k]["ours_size"] for k in keys)
+            n = len({k[0] for k in keys})
+            row_label = f"**{label}**" if label == "all" else f"{label} ({n})"
+            if base is not None:
+                common = [k for k in keys if k in base]
+                hc = means(head, common, ("encode", "decode"))
+                b = means(base, common, ("encode", "decode"))
+                h_common_size = sum(head[k]["ours_size"] for k in common) if common else None
+                b_common_size = sum(base[k]["ours_size"] for k in common) if common else None
+                cells = [
+                    row_label,
+                    mode,
+                    fmt_bytes(h_size),
+                    fmt_size_delta(h_common_size, b_common_size),
+                    fmt(h["ratio"]),
+                    fmt(h["encode"]),
+                    fmt_speedup(hc["encode"], b["encode"]),
+                    fmt(h["decode"]),
+                    fmt_speedup(hc["decode"], b["decode"]),
+                ]
+            else:
+                cells = [row_label, mode, fmt_bytes(h_size)] + [fmt(h[m]) for m in metrics]
+            rows_out.append("| " + " | ".join(cells) + " |")
+        return rows_out
+
+    all_modes = modes + extra_modes
+    num_inputs = len({k[0] for k in head})
+
+    def mode_gbs(table, keys, ns_field):
+        total_bytes = sum(table[k]["bytes"] for k in keys)
+        total_ns = sum(table[k][ns_field] for k in keys)
+        return total_bytes / total_ns if total_ns > 0 else float("nan")
+
+    # Top-level compact table: 1 row per mode across all modes (size + enc + dec, each with % delta).
+    has_ref_fallback = False
+    top_rows = []
+    for m in all_modes:
+        keys = [k for k in head if k[1] == m]
+        if not keys:
+            continue
+        h = means(head, keys, metrics)
+        h_size = sum(head[k]["ours_size"] for k in keys)
+        enc_gbs = mode_gbs(head, keys, "ours_encode_ns")
+        dec_gbs = mode_gbs(head, keys, "ours_decode_ns")
+        common_base = [k for k in keys if base is not None and k in base]
+        if common_base:
+            hc = means(head, common_base, ("encode", "decode"))
+            b = means(base, common_base, ("encode", "decode"))
+            h_common_size = sum(head[k]["ours_size"] for k in common_base)
+            b_common_size = sum(base[k]["ours_size"] for k in common_base)
+            s_delta = fmt_size_delta(h_common_size, b_common_size)
+            e_delta = fmt_speedup(hc["encode"], b["encode"])
+            d_delta = fmt_speedup(hc["decode"], b["decode"])
+            tag = ""
+        else:
+            ref_mode = "pha" if m.startswith("pha-") else "ph"
+            ref_keys = [(k[0], ref_mode) for k in keys if (k[0], ref_mode) in head]
+            if ref_keys and m != ref_mode:
+                r_size = sum(head[k]["ours_size"] for k in ref_keys)
+                h_ref_size = sum(head[(k[0], m)]["ours_size"] for k in ref_keys)
+                e_ratio = geomean(
+                    head[(k[0], m)]["ours_encode_ns"] / head[k]["ours_encode_ns"]
+                    for k in ref_keys
+                    if head[k]["ours_encode_ns"] > 0
+                )
+                d_ratio = geomean(
+                    head[(k[0], m)]["ours_decode_ns"] / head[k]["ours_decode_ns"]
+                    for k in ref_keys
+                    if head[k]["ours_decode_ns"] > 0
+                )
+                s_delta = fmt_size_delta(h_ref_size, r_size)
+                e_delta = fmt_speedup(e_ratio, 1.0)
+                d_delta = fmt_speedup(d_ratio, 1.0)
+                tag = "†"
+                has_ref_fallback = True
+            else:
+                s_delta = e_delta = d_delta = "–"
+                tag = ""
+        top_rows.append(
+            "| "
+            + " | ".join(
+                [
+                    f"`{m}`{tag}",
+                    fmt_bytes(h_size),
+                    s_delta,
+                    f"{fmt(enc_gbs)} ({fmt(h['encode'])}×)",
+                    e_delta,
+                    f"{fmt(dec_gbs)} ({fmt(h['decode'])}×)",
+                    d_delta,
+                ]
+            )
+            + " |"
+        )
+
+    top_cols = [
+        "mode",
+        "size (B)",
+        "size Δ",
+        "enc GB/s (vs C)",
+        "enc Δ",
+        "dec GB/s (vs C)",
+        "dec Δ",
+    ]
+    delta_note = (
+        "**Δ**: vs base (`size`: `-` smaller, `+` larger; `enc`/`dec`: `+` faster, `-` slower)."
+        if base is not None
+        else "**Δ**: vs `ph`/`pha` (`size`: `-` smaller, `+` larger; `enc`/`dec`: `+` faster, `-` slower)."
+    )
+    if base is not None and has_ref_fallback:
+        delta_note += " `†` = new mode (Δ vs `ph`/`pha`)."
+
     lines = [
         args.marker,
         f"## {args.title}",
         "",
-        "pivco ÷ C, geometric mean over "
-        + f"{len({k[0] for k in head})} inputs. **ratio (vs C)** > 1: pivco compresses better. "
-        "**encode / decode (vs C)** < 1: pivco is faster than C."
-        + (
-            " **size vs base**: total compressed byte change (`-` smaller, `+` larger)."
-            " **encode / decode vs base**: PR speedup over the base branch measured in the same job (`+` faster, `-` slower)."
-            if base
-            else ""
-        ),
+        f"{num_inputs} inputs (whole files). **vs C** < 1× = pivco faster than C. {delta_note}",
         "",
-        "| " + " | ".join(cols) + " |",
-        "|---|---|" + "|".join(["---:"] * (len(cols) - 2)) + "|",
+        "| " + " | ".join(top_cols) + " |",
+        "|---|" + "|".join(["---:"] * (len(top_cols) - 1)) + "|",
+        *top_rows,
     ]
-    for label, mode, keys in groups:
-        h = means(head, keys, metrics)
-        h_size = sum(head[k]["ours_size"] for k in keys)
-        n = len({k[0] for k in keys})
-        row_label = f"**{label}**" if label == "all" else f"{label} ({n})"
-        if base is not None:
-            common = [k for k in keys if k in base]
-            b = means(base, keys, ("encode", "decode"))
-            h_common_size = sum(head[k]["ours_size"] for k in common) if common else None
-            b_common_size = sum(base[k]["ours_size"] for k in common) if common else None
-            cells = [
-                row_label,
-                mode,
-                fmt_bytes(h_size),
-                fmt_size_delta(h_common_size, b_common_size),
-                fmt(h["ratio"]),
-                fmt(h["encode"]),
-                fmt_speedup(h["encode"], b["encode"]),
-                fmt(h["decode"]),
-                fmt_speedup(h["decode"], b["decode"]),
-            ]
-        else:
-            cells = [row_label, mode, fmt_bytes(h_size)] + [fmt(h[m]) for m in metrics]
-        lines.append("| " + " | ".join(cells) + " |")
 
-    # The cases furthest behind C, which are where the work is.
+    # The cases furthest behind C (standard modes), which are where the work is.
     def worst(m, n=3):
-        ks = sorted(head, key=lambda k: head[k][m], reverse=True)[:n]
+        ks = sorted(std_keys or list(head), key=lambda k: head[k][m], reverse=True)[:n]
         return ", ".join(
             f"`{k[0]}` {k[1]} {fmt(head[k][m])}" for k in ks if head[k][m] > 1
         )
@@ -196,7 +266,7 @@ def main():
                 head[k]["ours_size"] - base[k]["ours_size"],
                 k,
             )
-            for k in head
+            for k in (std_keys or list(head))
             if k in base and base[k]["ours_size"] > 0 and head[k]["ours_size"] > base[k]["ours_size"]
         ]
         if grown:
@@ -207,9 +277,47 @@ def main():
             )
             lines.append(f"Largest size increase vs base: {top}.  ")
 
-    # Every input and mode, collapsed.
+    # Detailed category breakdown (integer columns vs text & binary) collapsed.
     if base is not None:
-        cols = [
+        summary_cols = [
+            "inputs",
+            "mode",
+            "size (B)",
+            "size vs base",
+            "ratio (vs C)",
+            "encode (vs C)",
+            "encode vs base",
+            "decode (vs C)",
+            "decode vs base",
+        ]
+    else:
+        summary_cols = [
+            "inputs",
+            "mode",
+            "size (B)",
+            "ratio (vs C)",
+            "encode (vs C)",
+            "decode (vs C)",
+        ]
+    summary_header = [
+        "| " + " | ".join(summary_cols) + " |",
+        "|---|---|" + "|".join(["---:"] * (len(summary_cols) - 2)) + "|",
+    ]
+    all_cat_groups = build_groups(all_modes)
+    if all_cat_groups:
+        lines += [
+            "",
+            "<details><summary>Breakdown: integer columns vs text & binary</summary>",
+            "",
+            *summary_header,
+            *render_summary_rows(all_cat_groups),
+            "",
+            "</details>",
+        ]
+
+    # Every input and mode, split into clean collapses (standard vs fast/sampled).
+    if base is not None:
+        case_cols = [
             "input",
             "mode",
             "size (B)",
@@ -222,7 +330,7 @@ def main():
             "decode GB/s",
         ]
     else:
-        cols = [
+        case_cols = [
             "input",
             "mode",
             "size (B)",
@@ -231,37 +339,54 @@ def main():
             "decode (vs C)",
             "decode GB/s",
         ]
-    lines += [
-        "",
-        f"<details><summary>All {len(head)} cases</summary>",
-        "",
-        "| " + " | ".join(cols) + " |",
-        "|---|---|" + "|".join(["---:"] * (len(cols) - 2)) + "|",
-    ]
-    for (name, mode), h in sorted(head.items()):
-        gbs = h["bytes"] / h["ours_decode_ns"]  # bytes per nanosecond is GB/s
-        if base is not None:
-            b = base.get((name, mode))
-            cells = [
-                f"`{name}`",
-                mode,
-                fmt_bytes(h["ours_size"]),
-                fmt_size_delta(h["ours_size"], b["ours_size"] if b else None),
-                fmt(h["ratio"]),
-                fmt(h["encode"]),
-                fmt_speedup(h["encode"], b["encode"] if b else None),
-                fmt(h["decode"]),
-                fmt_speedup(h["decode"], b["decode"] if b else None),
-                fmt(gbs),
-            ]
-        else:
-            cells = (
-                [f"`{name}`", mode, fmt_bytes(h["ours_size"])]
-                + [fmt(h[m]) for m in metrics]
-                + [fmt(gbs)]
-            )
-        lines.append("| " + " | ".join(cells) + " |")
-    lines += ["", "</details>"]
+
+    def render_cases_collapse(title, keys):
+        out_lines = [
+            "",
+            f"<details><summary>{title}</summary>",
+            "",
+            "| " + " | ".join(case_cols) + " |",
+            "|---|---|" + "|".join(["---:"] * (len(case_cols) - 2)) + "|",
+        ]
+        for name, mode in sorted(keys):
+            h = head[(name, mode)]
+            gbs = h["bytes"] / h["ours_decode_ns"]  # bytes per nanosecond is GB/s
+            if base is not None:
+                b = base.get((name, mode))
+                cells = [
+                    f"`{name}`",
+                    mode,
+                    fmt_bytes(h["ours_size"]),
+                    fmt_size_delta(h["ours_size"], b["ours_size"] if b else None),
+                    fmt(h["ratio"]),
+                    fmt(h["encode"]),
+                    fmt_speedup(h["encode"], b["encode"] if b else None),
+                    fmt(h["decode"]),
+                    fmt_speedup(h["decode"], b["decode"] if b else None),
+                    fmt(gbs),
+                ]
+            else:
+                cells = (
+                    [f"`{name}`", mode, fmt_bytes(h["ours_size"])]
+                    + [fmt(h[m]) for m in metrics]
+                    + [fmt(gbs)]
+                )
+            out_lines.append("| " + " | ".join(cells) + " |")
+        out_lines += ["", "</details>"]
+        return out_lines
+
+    if std_keys:
+        std_title = (
+            f"All {len(std_keys)} standard cases"
+            if extra_keys
+            else f"All {len(std_keys)} cases"
+        )
+        lines += render_cases_collapse(std_title, std_keys)
+    if extra_keys:
+        lines += render_cases_collapse(
+            f"All {len(extra_keys)} fast / sampled cases ({', '.join(extra_modes)})",
+            extra_keys,
+        )
 
     if args.footer:
         lines += ["", args.footer]

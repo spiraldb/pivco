@@ -26,6 +26,7 @@ use core::arch::aarch64::vand_u8;
 use core::arch::aarch64::vandq_u8;
 use core::arch::aarch64::vandq_u16;
 use core::arch::aarch64::vandq_u32;
+use core::arch::aarch64::vbicq_u8;
 use core::arch::aarch64::vbsl_u16;
 use core::arch::aarch64::vbslq_f32;
 use core::arch::aarch64::vbslq_u8;
@@ -1413,6 +1414,70 @@ pub(super) unsafe fn all_bytes_eq_neon(bytes: &[u8], expected: u8) -> bool {
         idx += 1;
     }
     true
+}
+
+/// Returns the index of the first byte `b` in `bytes` whose bit in `seen_bits` is `0`.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn find_first_unseen_neon(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
+    static BIT_LUT_ARR: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0];
+    let sp = bytes.as_ptr();
+    let len = bytes.len();
+    // SAFETY: `BIT_LUT_ARR` has 16 bytes and `seen_bits` has 32 bytes.
+    let bit_lut = unsafe { vld1q_u8(BIT_LUT_ARR.as_ptr()) };
+    let seen32 = unsafe {
+        uint8x16x2_t(
+            vld1q_u8(seen_bits.as_ptr()),
+            vld1q_u8(seen_bits.as_ptr().add(16)),
+        )
+    };
+    let mask7 = vdupq_n_u8(7);
+    let mut idx = 0usize;
+    while idx < len {
+        let chunk_end = (idx + 1024).min(len);
+        let mut acc = vdupq_n_u8(0);
+        let mut p = idx;
+        while p + 64 <= chunk_end {
+            // SAFETY: `p + 64 <= chunk_end <= len`.
+            unsafe {
+                let v0 = vld1q_u8(sp.add(p));
+                let v1 = vld1q_u8(sp.add(p + 16));
+                let v2 = vld1q_u8(sp.add(p + 32));
+                let v3 = vld1q_u8(sp.add(p + 48));
+                let u0 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v0, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v0)),
+                );
+                let u1 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v1, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v1)),
+                );
+                let u2 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v2, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v2)),
+                );
+                let u3 = vbicq_u8(
+                    vqtbl1q_u8(bit_lut, vandq_u8(v3, mask7)),
+                    vqtbl2q_u8(seen32, vshrq_n_u8::<3>(v3)),
+                );
+                acc = vorrq_u8(acc, vorrq_u8(vorrq_u8(u0, u1), vorrq_u8(u2, u3)));
+            }
+            p += 64;
+        }
+        if vmaxvq_u8(acc) != 0 {
+            return bytes[idx..p]
+                .iter()
+                .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+                .map(|off| idx + off);
+        }
+        if let Some(off) = bytes[p..chunk_end]
+            .iter()
+            .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+        {
+            return Some(p + off);
+        }
+        idx = chunk_end;
+    }
+    None
 }
 
 #[target_feature(enable = "neon")]

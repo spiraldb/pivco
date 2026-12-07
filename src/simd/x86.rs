@@ -106,6 +106,7 @@ use core::arch::x86_64::_mm256_srlv_epi64;
 use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi8;
 use core::arch::x86_64::_mm256_sub_epi32;
+use core::arch::x86_64::_mm256_testz_si256;
 use core::arch::x86_64::_mm256_unpackhi_epi8;
 use core::arch::x86_64::_mm256_unpacklo_epi8;
 use core::arch::x86_64::_mm256_xor_si256;
@@ -1533,6 +1534,71 @@ pub(super) unsafe fn all_bytes_eq_avx2(bytes: &[u8], expected: u8) -> bool {
         idx += 32;
     }
     bytes[idx..].iter().all(|&b| b == expected)
+}
+
+/// Returns the index of the first byte `b` in `bytes` whose bit in `seen_bits` is `0`.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn find_first_unseen_avx2(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
+    let sp = bytes.as_ptr();
+    let len = bytes.len();
+    let bit_lut = _mm256_setr_epi8(
+        1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 8, 16, 32, 64, -128, 0, 0,
+        0, 0, 0, 0, 0, 0,
+    );
+    let mask7 = _mm256_set1_epi8(7);
+    let mask0f = _mm256_set1_epi8(0x0F);
+    // SAFETY: `seen_bits` has 32 bytes.
+    let (seen_lo, seen_hi) = unsafe {
+        (
+            _mm256_broadcastsi128_si256(_mm_loadu_si128(seen_bits.as_ptr().cast())),
+            _mm256_broadcastsi128_si256(_mm_loadu_si128(seen_bits.as_ptr().add(16).cast())),
+        )
+    };
+    let mut idx = 0usize;
+    while idx < len {
+        let chunk_end = (idx + 256).min(len);
+        let mut acc = _mm256_setzero_si256();
+        let mut p = idx;
+        while p + 64 <= chunk_end {
+            // SAFETY: `p + 64 <= chunk_end <= len`.
+            unsafe {
+                let v0 = _mm256_loadu_si256(sp.add(p).cast());
+                let v1 = _mm256_loadu_si256(sp.add(p + 32).cast());
+                let idx0 = _mm256_and_si256(_mm256_srli_epi16(v0, 3), mask0f);
+                let idx1 = _mm256_and_si256(_mm256_srli_epi16(v1, 3), mask0f);
+                let b0 = _mm256_shuffle_epi8(bit_lut, _mm256_and_si256(v0, mask7));
+                let b1 = _mm256_shuffle_epi8(bit_lut, _mm256_and_si256(v1, mask7));
+                let m0 = _mm256_blendv_epi8(
+                    _mm256_shuffle_epi8(seen_lo, idx0),
+                    _mm256_shuffle_epi8(seen_hi, idx0),
+                    v0,
+                );
+                let m1 = _mm256_blendv_epi8(
+                    _mm256_shuffle_epi8(seen_lo, idx1),
+                    _mm256_shuffle_epi8(seen_hi, idx1),
+                    v1,
+                );
+                let u0 = _mm256_andnot_si256(m0, b0);
+                let u1 = _mm256_andnot_si256(m1, b1);
+                acc = _mm256_or_si256(acc, _mm256_or_si256(u0, u1));
+            }
+            p += 64;
+        }
+        if _mm256_testz_si256(acc, acc) == 0 {
+            return bytes[idx..p]
+                .iter()
+                .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+                .map(|off| idx + off);
+        }
+        if let Some(off) = bytes[p..chunk_end]
+            .iter()
+            .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+        {
+            return Some(p + off);
+        }
+        idx = chunk_end;
+    }
+    None
 }
 
 /// Unpacks `len` 7-bit codes (LSB first) through `c2s`, 32 per step: two groups of 7 bytes per
