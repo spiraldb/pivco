@@ -172,6 +172,23 @@ def main():
         r_ns = sum(t_ref[k][ns_field] for k in ref_keys)
         return fmt_speedup(h_ns, r_ns) if h_ns > 0 and r_ns > 0 else "–"
 
+    def worst_decile_ratio(table, keys, key_fn):
+        vals = [key_fn(table[k]) for k in keys]
+        vals = [v for v in vals if v is not None and not math.isnan(v) and v > 0]
+        if not vals:
+            return None
+        vals.sort(reverse=True)
+        k_worst = max(1, math.ceil(len(vals) * 0.10))
+        return geomean(vals[:k_worst])
+
+    def fmt_ratio_pct(r):
+        if r is None or math.isnan(r):
+            return "–"
+        pct = (r - 1.0) * 100.0
+        if abs(pct) < 0.005:
+            return "0.00%"
+        return f"{pct:+.2f}%"
+
     # Top-level compact table: 1 row per mode across all modes. Every number is a byte-weighted
     # aggregate across the corpus so GB/s and `(vs C)` ratios always agree and size vs C is visible.
     has_ref_fallback = False
@@ -183,12 +200,21 @@ def main():
         h_size = sum(head[k]["ours_size"] for k in keys)
         c_size = sum(head[k]["c_size"] for k in keys)
         size_vs_c = fmt_size_delta(h_size, c_size)
+        size_w10 = fmt_ratio_pct(
+            worst_decile_ratio(
+                head,
+                keys,
+                lambda r: r["ours_size"] / r["c_size"] if r["c_size"] > 0 else None,
+            )
+        )
         enc_gbs = agg_gbs(head, keys, "ours_encode_ns")
         c_enc_gbs = agg_gbs(head, keys, "c_encode_ns")
         enc_vs_c = agg_ratio(head, keys, "ours_encode_ns", "c_encode_ns")
+        enc_w10 = worst_decile_ratio(head, keys, lambda r: r["encode"])
         dec_gbs = agg_gbs(head, keys, "ours_decode_ns")
         c_dec_gbs = agg_gbs(head, keys, "c_decode_ns")
         dec_vs_c = agg_ratio(head, keys, "ours_decode_ns", "c_decode_ns")
+        dec_w10 = worst_decile_ratio(head, keys, lambda r: r["decode"])
         common_base = [k for k in keys if base is not None and k in base]
         if common_base:
             h_common_size = sum(head[k]["ours_size"] for k in common_base)
@@ -219,10 +245,13 @@ def main():
                     f"`{m}`{tag}",
                     f"{fmt_bytes(h_size)} ({size_vs_c})",
                     s_delta,
+                    size_w10,
                     f"{fmt(enc_gbs)} (C {fmt(c_enc_gbs)}, {fmt(enc_vs_c)}×)",
                     e_delta,
+                    f"{fmt(enc_w10)}×",
                     f"{fmt(dec_gbs)} (C {fmt(c_dec_gbs)}, {fmt(dec_vs_c)}×)",
                     d_delta,
+                    f"{fmt(dec_w10)}×",
                 ]
             )
             + " |"
@@ -232,10 +261,13 @@ def main():
         "mode",
         "size (B) (vs C)",
         "size Δ",
+        "size w10%",
         "enc GB/s (C, vs C)",
         "enc Δ",
+        "enc w10%",
         "dec GB/s (C, vs C)",
         "dec Δ",
+        "dec w10%",
     ]
     delta_note = (
         "**Δ**: direct Rust aggregate vs base (`size`: `-` smaller; `enc`/`dec`: `+` faster)."
@@ -244,12 +276,18 @@ def main():
     )
     if base is not None and has_ref_fallback:
         delta_note += " `†` = new mode (Δ vs `ph`/`pha`)."
+    mode_counts = {len([k for k in head if k[1] == m]) for m in all_modes}
+    if len(mode_counts) == 1 and num_inputs:
+        n_m = next(iter(mode_counts))
+        w10_note = f"**w10%**: geometric mean vs C over each mode's worst 10% of inputs ({max(1, math.ceil(n_m * 0.10))}/{n_m})."
+    else:
+        w10_note = "**w10%**: geometric mean vs C over each mode's worst 10% of inputs (`ceil(0.10 × N)`)."
 
     lines = [
         args.marker,
         f"## {args.title}",
         "",
-        f"{num_inputs} inputs ({total_mib:.1f} MiB, aggregate GB/s). **vs C** < 1× = pivco faster than C. {delta_note}",
+        f"{num_inputs} inputs ({total_mib:.1f} MiB, aggregate GB/s). **vs C** < 1× = pivco faster than C. {delta_note} {w10_note}",
         "",
         "| " + " | ".join(top_cols) + " |",
         "|---|" + "|".join(["---:"] * (len(top_cols) - 1)) + "|",
