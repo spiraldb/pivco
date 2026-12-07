@@ -1,0 +1,33 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5829473002
+#
+# Overhead  Symbol                                                           IPC   [IPC Coverage]
+# ........  ...............................................................  ....................
+#
+    65.96%  [.] pivco::simd::x86::merge_vec_vec_avx2                         -      -            
+    21.21%  [.] pivco::codec::plan::run_plan                                 -      -            
+     5.94%  [.] pivco::simd::x86::merge_cst_side_avx2::<false>               -      -            
+     2.43%  [.] pivco::codec::plan::plan_block::<()>                         -      -            
+     1.60%  [.] pivco::simd::unpack_flat_tail_scalar                         -      -            
+     1.08%  [.] pivco::simd::x86::unpack_flat_d6_avx2                        -      -            
+     0.38%  [.] pivco::codec::plan::materialize_plan_bm::<()>                -      -            
+     0.32%  [.] pivco::simd::x86::cpuid_features                             -      -            
+     0.32%  [.] <pivco::bytes::ByteDecoder>::decompress_view                 -      -            
+     0.32%  [.] pivco::tree::deserialize_non_leaf::<false, ()>               -      -            
+     0.06%  [.] pivco::simd::x86::decode_byte_rans_avx2                      -      -            
+     0.06%  [.] pivco::tree::read_validated_sym::<false, ()>                 -      -            
+     0.06%  [.] <pivco::codec::DecodeWorkspace>::decode_block_planned::<()>  -      -            
+     0.06%  [.] <pivco::bytes::ContainerView>::parse::<()>                   -      -            
+     0.06%  [.] pivco::bytes::decode_block_at                                -      -            
+     0.06%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_into   -      -            
+     0.06%  [.] pivco::tree::deserialize_child::<false, ()>                  -      -            
+
+
+#
+# (Tip: To set sample time separation other than 100ms with --sort time use --time-quantum)
+#

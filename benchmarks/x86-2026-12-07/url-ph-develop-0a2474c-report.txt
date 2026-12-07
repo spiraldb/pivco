@@ -1,0 +1,32 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5841075788
+#
+# Overhead  Symbol                                                           IPC   [IPC Coverage]
+# ........  ...............................................................  ....................
+#
+    72.08%  [.] pivco::simd::x86::merge_vec_vec_avx2                         -      -            
+    15.87%  [.] pivco::codec::plan::run_plan                                 -      -            
+     4.69%  [.] pivco::simd::x86::merge_cst_side_avx2::<false>               -      -            
+     2.61%  [.] pivco::codec::plan::plan_block::<()>                         -      -            
+     1.85%  [.] pivco::simd::unpack_flat_tail_scalar                         -      -            
+     0.98%  [.] pivco::simd::x86::unpack_flat_d6_avx2                        -      -            
+     0.57%  [.] pivco::simd::x86::cpuid_features                             -      -            
+     0.45%  [.] pivco::tree::deserialize_non_leaf::<false, ()>               -      -            
+     0.32%  [.] pivco::codec::plan::materialize_plan_bm::<()>                -      -            
+     0.13%  [.] pivco::tree::deserialize_child::<false, ()>                  -      -            
+     0.13%  [.] <pivco::bytes::ByteDecoder>::decompress_view                 -      -            
+     0.06%  [.] <pivco::codec::DecodeWorkspace>::decode_block_planned::<()>  -      -            
+     0.06%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_into   -      -            
+     0.06%  [.] pivco::bytes::decompress_bytes_into                          -      -            
+     0.06%  [.] _int_malloc                                                  -      -            
+     0.06%  [.] pivco::bytes::decode_block_at                                -      -            
+
+
+#
+# (Tip: Print event counts in CSV format with: perf stat -x,)
+#

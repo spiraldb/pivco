@@ -1,0 +1,112 @@
+[
+  {
+    "case": "url-ph",
+    "tier": "v3",
+    "speedups": {
+      "ns": 1.7989286219655745,
+      "cycles:u": 1.8068917164585299,
+      "instructions:u": 2.1465993901639933,
+      "branches:u": 5.518553458536891,
+      "branch-misses:u": 2.9813491835407584
+    }
+  },
+  {
+    "case": "url-exact",
+    "tier": "v3",
+    "speedups": {
+      "ns": 1.3171336580259485,
+      "cycles:u": 1.317934381370758,
+      "instructions:u": 1.4666157657007641,
+      "branches:u": 3.4939202649395997,
+      "branch-misses:u": 1.298680561258979
+    }
+  },
+  {
+    "case": "sao-ph",
+    "tier": "v3",
+    "speedups": {
+      "ns": 1.6101481573076257,
+      "cycles:u": 1.6262978337949214,
+      "instructions:u": 1.790374151896823,
+      "branches:u": 5.271513756153613,
+      "branch-misses:u": 3.806246143090792
+    }
+  },
+  {
+    "case": "search-exact",
+    "tier": "v3",
+    "speedups": {
+      "ns": 1.2481814388343164,
+      "cycles:u": 1.250401530834282,
+      "instructions:u": 1.335911515589743,
+      "branches:u": 2.650492790954039,
+      "branch-misses:u": 4.291315458255464
+    }
+  },
+  {
+    "case": "sao-auto",
+    "tier": "v4",
+    "speedups": {
+      "ns": 1.4001196894907741,
+      "cycles:u": 1.397243963405262,
+      "instructions:u": 1.314410133220013,
+      "branches:u": 1.128162928920038,
+      "branch-misses:u": 1.6361949511768408
+    }
+  },
+  {
+    "case": "sao-exact",
+    "tier": "v4",
+    "speedups": {
+      "ns": 1.4925539490108046,
+      "cycles:u": 1.4526503299511757,
+      "instructions:u": 1.2123154040107915,
+      "branches:u": 0.8490638004456854,
+      "branch-misses:u": 1.5802262353426015
+    }
+  },
+  {
+    "case": "html-exact",
+    "tier": "v4",
+    "speedups": {
+      "ns": 1.758529601899457,
+      "cycles:u": 1.732315880709912,
+      "instructions:u": 1.4693419432471926,
+      "branches:u": 1.2019500811489405,
+      "branch-misses:u": 2.174203415778154
+    }
+  },
+  {
+    "case": "xray-auto",
+    "tier": "v4",
+    "speedups": {
+      "ns": 1.3479716515539781,
+      "cycles:u": 1.3457207593754434,
+      "instructions:u": 1.2749329633532105,
+      "branches:u": 1.08344753929656,
+      "branch-misses:u": 1.5033751041167043
+    }
+  },
+  {
+    "case": "dickens-ph",
+    "tier": "v4",
+    "speedups": {
+      "ns": 1.3842410166629198,
+      "cycles:u": 1.3368320784630983,
+      "instructions:u": 1.1715872422971942,
+      "branches:u": 1.0043024639873637,
+      "branch-misses:u": 0.9298418784336241
+    }
+  },
+  {
+    "case": "url-exact-encode",
+    "tier": "v4",
+    "speedups": {
+      "ns": 0.7911832988026583,
+      "cycles:u": 0.789977415718595,
+      "instructions:u": 0.6818763164381785,
+      "branches:u": 0.47829739054516063,
+      "branch-misses:u": 0.5593212666341209
+    }
+  }
+]

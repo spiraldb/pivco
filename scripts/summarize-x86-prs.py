@@ -14,11 +14,13 @@ OUT = ROOT / "target/x86-prs"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--result", default="avx2-current5-refresh-all-prs")
-    parser.add_argument("--candidate", default="candidate-kmask-all-v21")
-    parser.add_argument("--inventory", default="inventory-avx2-current5.json")
+    parser.add_argument("--result", default="current-final-v34-all-refs")
+    parser.add_argument("--candidate", default="candidate-current-final-v34")
+    parser.add_argument("--inventory", default="inventory-current-rebase-five.json")
     parser.add_argument("--baselines", nargs="+",
-                        default=["goal-start", "base-f9ad9011", "base-58ce3fd9"])
+                        default=["develop-0a2474c", "candidate-current-v31"])
+    parser.add_argument("--max-bytes", type=int, default=0,
+                        help="Recorded input cap; zero means whole files")
     args = parser.parse_args()
     groups = defaultdict(list)
     argv0_values = set()
@@ -26,6 +28,9 @@ def main():
         row = json.loads(line)
         argv0_values.add(row.get("argv0", "version-dependent executable name"))
         groups[row["tier"], row["version"], row["input"], row["mode"], row["op"]].append(row)
+    for key, rows in groups.items():
+        assert len({r["sample"] for r in rows}) == len(rows), ("Duplicate samples", key)
+        assert len({(r["bytes"], r["encoded_bytes"], r["hash"]) for r in rows}) == 1, key
     med = {key: statistics.median(r["ns"] for r in rows) for key, rows in groups.items() if len(rows) >= 3}
 
     def compare(candidate, baseline, tier, op, mode=None):
@@ -55,10 +60,10 @@ def main():
         for p in inventory]
     report = {"candidate": args.candidate, "result": args.result,
               "argv0": sorted(argv0_values),
-              "method": "Median of >=3 samples; geometric mean of paired common input/mode cases; cap 512 KiB; CPU 4",
+              "method": "Median of >=3 samples; geometric mean of paired common input/mode cases; CPU 4",
+              "max_bytes": args.max_bytes,
               "v3": "x86-64-v3 codegen, runtime AVX-512 disabled; libc AVX-512 disabled with GLIBC_TUNABLES",
               "v4": "x86-64-v4 codegen with normal dispatch to optional Xeon host extensions",
-              "pr80": "Exact head fails E0428; comparison-only copy removes two duplicate, byte-identical helper definitions",
               "comparisons": {}}
     for tier in ["v3", "v4"]:
         report["comparisons"][tier] = {}
