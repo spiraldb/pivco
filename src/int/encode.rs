@@ -18,6 +18,7 @@ use super::IntTree;
 use super::MIN_BLOCK_SHIFT;
 use super::PivcoBlockOffset;
 use super::PivcoOptions;
+use super::RAW_WIDTHS;
 use super::build_tree;
 use super::build_tree_with_options;
 use super::pow2_bin::MAX_SYMS;
@@ -58,6 +59,7 @@ impl BitWriter {
         &mut self,
         slice: &[T],
         is_signed: bool,
+        max_raw_bits: u8,
         sym_to_rank: &[u8; MAX_SYMBOLS],
         ranks_out: &mut [u8],
     ) where
@@ -65,7 +67,8 @@ impl BitWriter {
     {
         debug_assert_eq!(self.bits, 0);
         let n = slice.len();
-        self.words.reserve(n + 1);
+        let max_words = n.saturating_mul(usize::from(max_raw_bits)).div_ceil(64);
+        self.words.reserve(max_words + 1);
         let base_len = self.words.len();
         let spare = self.words.spare_capacity_mut();
         let mut word_idx = 0usize;
@@ -103,7 +106,8 @@ impl BitWriter {
             word_idx += 1;
         }
         // SAFETY: Every slot in `spare[..word_idx]` was written before `word_idx` advanced past it,
-        // and `word_idx <= n < n + 1 <= spare.len()` because each element contributes at most 62 bits.
+        // and `word_idx <= max_words < max_words + 1 <= spare.len()` because every value's symbol
+        // is `<= tree.max_sym`, so each element contributes at most `max_raw_bits` bits.
         unsafe {
             self.words.set_len(base_len + word_idx);
         }
@@ -183,7 +187,8 @@ impl BitWriter {
             word_idx += 1;
         }
         // SAFETY: Every slot in `spare[..word_idx]` was written before `word_idx` advanced past it,
-        // and `word_idx <= n < n + 1 <= spare.len()` because each element contributes at most 62 bits.
+        // and `word_idx <= max_words < max_words + 1 <= spare.len()` because every value's symbol
+        // is `<= tree.max_sym`, so each element contributes at most `max_raw_bits` bits.
         unsafe {
             self.words.set_len(base_len + word_idx);
         }
@@ -328,6 +333,17 @@ where
     let block_values = 1usize << block_shift;
 
     let len = values.len();
+    if let Validity::Bitmask { bytes, bit_offset } = validity {
+        let end_bit = bit_offset
+            .checked_add(len)
+            .ok_or_else(|| pivco_err!("Pivco validity bitmask offset + len overflow"))?;
+        pivco_ensure!(
+            end_bit.div_ceil(8) <= bytes.len(),
+            "Pivco validity bitmask too short: need {} bytes, got {}",
+            end_bit.div_ceil(8),
+            bytes.len()
+        );
+    }
     if len == 0 {
         let counts = [0u64; MAX_SYMS];
         let tree = IntTree::new(build_tree(&counts, opts.tree_mode, opts.allow_flat));
@@ -451,6 +467,17 @@ where
         "Pivco block_shift {block_shift} must be in {MIN_BLOCK_SHIFT}..={MAX_BLOCK_SHIFT}"
     );
     let len = values.len();
+    if let Validity::Bitmask { bytes, bit_offset } = validity {
+        let end_bit = bit_offset
+            .checked_add(len)
+            .ok_or_else(|| pivco_err!("Pivco validity bitmask offset + len overflow"))?;
+        pivco_ensure!(
+            end_bit.div_ceil(8) <= bytes.len(),
+            "Pivco validity bitmask too short: need {} bytes, got {}",
+            end_bit.div_ceil(8),
+            bytes.len()
+        );
+    }
     if len == 0 {
         let bufs = encode_primitive_slice(values, is_signed, validity, opts)?;
         return Ok((bufs, false));
@@ -472,6 +499,11 @@ where
             }
         }
     }
+    let total_raw_bits: u64 = counts[..MAX_SYMS]
+        .iter()
+        .enumerate()
+        .map(|(s, &c)| c.saturating_mul(u64::from(RAW_WIDTHS[s])))
+        .sum();
     let new_tree = IntTree::new(build_tree_with_options(&counts, opts));
     let bufs = encode_with_known_tree(
         values,
@@ -479,6 +511,7 @@ where
         validity,
         &new_tree,
         fill_sym,
+        total_raw_bits,
         opts,
         block_shift,
     )?;
@@ -564,11 +597,7 @@ where
     let words_per_header = if has_extra_bits { 2 } else { 1 };
     let mut headers_buf = Vec::with_capacity((num_blocks + 1) * words_per_header);
     let mut tree_payload_buf = Vec::with_capacity(len);
-    let mut bit_writer = if has_extra_bits {
-        BitWriter::with_capacity(len / 2 + num_blocks)
-    } else {
-        BitWriter::with_capacity(0)
-    };
+    let mut bit_writer = BitWriter::with_capacity(0);
     let mut scratch = EncodeScratch::new(block_values);
 
     for block_idx in 0..num_blocks {
@@ -634,6 +663,11 @@ where
     }
     .write_into(has_extra_bits, &mut headers_buf);
 
+    let raw_bits = if bit_writer.words.is_empty() {
+        Vec::new()
+    } else {
+        bit_writer.words
+    };
     Ok(Some(EncodedPivcoBuffers {
         block_shift,
         last_block_len,
@@ -641,16 +675,18 @@ where
         features: FormatFeatures::NONE,
         block_headers: headers_buf,
         tree_payload: tree_payload_buf,
-        raw_bits: bit_writer.words,
+        raw_bits,
     }))
 }
 
+#[expect(clippy::too_many_arguments)]
 fn encode_with_known_tree<T>(
     values: &[T],
     is_signed: bool,
     validity: Validity<'_>,
     tree: &IntTree,
     fill_sym: u8,
+    total_raw_bits: u64,
     opts: PivcoOptions,
     block_shift: u8,
 ) -> Result<EncodedPivcoBuffers>
@@ -670,8 +706,11 @@ where
     let words_per_header = if has_extra_bits { 2 } else { 1 };
     let mut headers_buf = Vec::with_capacity((num_blocks + 1) * words_per_header);
     let mut tree_payload_buf = Vec::with_capacity(len);
-    let mut raw_bits_words = if has_extra_bits {
-        Vec::with_capacity(len / 2 + num_blocks)
+    let mut raw_bits_words = if has_extra_bits && total_raw_bits > 0 {
+        let words_cap = usize::try_from(total_raw_bits.div_ceil(64))
+            .unwrap_or(0)
+            .saturating_add(num_blocks);
+        Vec::with_capacity(words_cap)
     } else {
         Vec::new()
     };
@@ -998,11 +1037,13 @@ impl EncodeScratch {
         self.bit_writer.lo = 0;
         self.bit_writer.bits = 0;
         let raw_start = self.bit_writer.words.len();
+        let max_raw_bits = RAW_WIDTHS[usize::from(tree.max_sym)];
         populate_block_ranks(
             &values[block_start..block_end],
             block_start,
             is_signed,
             has_extra_bits,
+            max_raw_bits,
             fill_rank,
             validity,
             &tree.sym_to_rank,
@@ -1047,6 +1088,7 @@ fn populate_block_ranks<T>(
     block_start: usize,
     is_signed: bool,
     has_extra_bits: bool,
+    max_raw_bits: u8,
     fill_rank: u8,
     validity: Validity<'_>,
     sym_to_rank: &[u8; MAX_SYMBOLS],
@@ -1061,6 +1103,7 @@ fn populate_block_ranks<T>(
                 bit_writer.write_block_all_valid_unchecked(
                     slice,
                     is_signed,
+                    max_raw_bits,
                     sym_to_rank,
                     ranks_out,
                 );
