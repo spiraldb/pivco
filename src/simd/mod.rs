@@ -462,7 +462,8 @@ unsafe fn merge_vec_vec_tail_raw(
     out_ptr: *mut u8,
 ) -> usize {
     while idx < k {
-        let bit = (bm[idx >> 3] >> (idx & 7)) & 1;
+        // SAFETY: `idx < k` implies `(idx >> 3) < k.div_ceil(8) <= bm.len()`.
+        let bit = (unsafe { *bm.get_unchecked(idx >> 3) } >> (idx & 7)) & 1;
         if bit != 0 {
             let val = if rc < r_len {
                 // SAFETY: `rc < r_len` and caller guarantees `r_base` is valid for `r_len` reads.
@@ -662,7 +663,8 @@ unsafe fn merge_cst_side_tail_raw<const INVERT: bool>(
     out_ptr: *mut u8,
 ) -> usize {
     while idx < k {
-        let bit = ((bm[idx >> 3] >> (idx & 7)) & 1) != 0;
+        // SAFETY: `idx < k` implies `(idx >> 3) < k.div_ceil(8) <= bm.len()`.
+        let bit = ((unsafe { *bm.get_unchecked(idx >> 3) } >> (idx & 7)) & 1) != 0;
         let take_vec = bit ^ INVERT;
         if take_vec {
             let val = if vc < v_len {
