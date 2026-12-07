@@ -254,14 +254,12 @@ pub struct DecodeWorkspace {
     pub(super) root_syms: Vec<u8>,
     /// Ping-pong partner symbol scratch buffer (`block_values + MERGE_OVERREAD`).
     pub(super) scratch: Vec<u8>,
-    /// Bitmap scratch: per-level slots for spine walks, a bump arena for block plans.
+    /// Bitmap scratch: per-level slots for spine predicate walks.
     pub(super) bm_stack: Vec<MaybeUninit<u8>>,
     /// Byte stride of one bitmap level (`block_values.div_ceil(8)`).
     pub(super) bm_stride: usize,
     /// Kernel calls of the block being decoded, reused across blocks.
     pub(super) plan_ops: Vec<plan::PlanOp>,
-    /// Pending nodes of the block being planned, reused across blocks.
-    pub(super) plan_stack: Vec<plan::Frame>,
 }
 
 /// Odd 64-byte-multiple base offsets (`pivco_huffman_common.h:139-150`) so `base + 16,384` sits
@@ -280,7 +278,6 @@ impl DecodeWorkspace {
             bm_stack: Vec::new(),
             bm_stride: 0,
             plan_ops: Vec::new(),
-            plan_stack: Vec::new(),
         }
     }
 
@@ -298,10 +295,7 @@ impl DecodeWorkspace {
             },
             bm_stack: vec![MaybeUninit::uninit(); bitmap_arena_bytes(tree, bm_stride)],
             bm_stride,
-            // A node plans at most a merge and two leaf fills and defers at most two frames, so
-            // decoding a block under `tree` never grows these.
-            plan_ops: Vec::with_capacity(3 * tree.nodes.len() + 1),
-            plan_stack: Vec::with_capacity(2 * tree.nodes.len() + 1),
+            plan_ops: Vec::with_capacity(tree.nodes.len()),
         }
     }
 
@@ -312,10 +306,16 @@ impl DecodeWorkspace {
     }
 
     /// Grows the buffers a block of `block_len` values under `tree` needs: `root_syms` only when
-    /// the block decodes into it (`into_root`), and `scratch` only when the tree has an internal
-    /// node, as a flat or single-leaf root decodes straight into its output.
+    /// the block decodes into it (`into_root`), `scratch` only when the tree has an internal
+    /// node, and `bm_stack` only when requested by spine predicate walks (`need_bm_stack`).
     #[inline]
-    pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
+    pub(crate) fn ensure_for_tree(
+        &mut self,
+        tree: &PivcoTree,
+        block_len: usize,
+        into_root: bool,
+        need_bm_stack: bool,
+    ) {
         let sym_cap = block_len + MERGE_OVERREAD;
         if into_root && self.root_syms.len() < ROOT_SYM_OFFSET + sym_cap {
             self.root_syms.resize(ROOT_SYM_OFFSET + sym_cap, 0);
@@ -323,13 +323,15 @@ impl DecodeWorkspace {
         if tree.has_vec_vec && self.scratch.len() < SCRATCH_SYM_OFFSET + sym_cap {
             self.scratch.resize(SCRATCH_SYM_OFFSET + sym_cap, 0);
         }
-        let needed_stride = block_len.div_ceil(8);
-        if self.bm_stride < needed_stride {
-            self.bm_stride = needed_stride;
-        }
-        let needed_bm = bitmap_arena_bytes(tree, self.bm_stride);
-        if self.bm_stack.len() < needed_bm {
-            self.bm_stack.resize(needed_bm, MaybeUninit::uninit());
+        if need_bm_stack {
+            let needed_stride = block_len.div_ceil(8);
+            if self.bm_stride < needed_stride {
+                self.bm_stride = needed_stride;
+            }
+            let needed_bm = bitmap_arena_bytes(tree, self.bm_stride);
+            if self.bm_stack.len() < needed_bm {
+                self.bm_stack.resize(needed_bm, MaybeUninit::uninit());
+            }
         }
     }
 }
