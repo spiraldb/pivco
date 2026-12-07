@@ -223,6 +223,9 @@ fn field_json(f: Field) -> (&'static str, Value) {
                 BitmapMarker::Rans { flip, table } => {
                     json!({ "type": "rans", "flip": flip, "table": table })
                 }
+                BitmapMarker::Tans { flip, table } => {
+                    json!({ "type": "tans", "flip": flip, "table": table })
+                }
                 _ => json!({ "type": "unknown" }),
             };
             ("marker", info)
@@ -238,6 +241,8 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::RansCodedLen(c) => ("rans_coded_len", json!({ "value": c })),
         Field::RansStates => ("rans_states", json!({})),
         Field::RansWords => ("rans_words", json!({})),
+        Field::TansCodedLen(c) => ("tans_coded_len", json!({ "value": c })),
+        Field::TansPayload => ("tans_payload", json!({})),
         Field::FlatCodes => ("flat_codes", json!({})),
         Field::RawBlock => ("raw_block", json!({})),
         Field::BlockPad => ("block_pad", json!({})),
