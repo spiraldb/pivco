@@ -1,0 +1,35 @@
+[
+  {
+    "case": "sao-exact",
+    "tier": "v3",
+    "speedups": {
+      "ns": 1.0270872691703457,
+      "cycles:u": 1.0257023814841317,
+      "instructions:u": 0.9940486871735428,
+      "branches:u": 1.018698646224757,
+      "branch-misses:u": 1.189254312613724
+    }
+  },
+  {
+    "case": "xray-exact",
+    "tier": "v3",
+    "speedups": {
+      "ns": 1.0444811765770905,
+      "cycles:u": 1.043127440869926,
+      "instructions:u": 0.9946136715645757,
+      "branches:u": 1.0185110946936933,
+      "branch-misses:u": 1.2293980680597505
+    }
+  },
+  {
+    "case": "html-exact",
+    "tier": "v3",
+    "speedups": {
+      "ns": 1.056759262213508,
+      "cycles:u": 1.057497312602444,
+      "instructions:u": 0.9927300142458308,
+      "branches:u": 1.0393944302757407,
+      "branch-misses:u": 1.4509671315103492
+    }
+  }
+]

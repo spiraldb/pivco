@@ -1,0 +1,141 @@
+{
+  "std": {
+    "exit_code": 0,
+    "seconds": 15.974466800689697,
+    "log_sha256": "2c57c9fc570498a02992d37ff1ceb8e96ec52709ddf17cae512415fba582baac",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.28s",
+      "test result: ok. 165 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.30s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "nostd": {
+    "exit_code": 0,
+    "seconds": 10.138181686401367,
+    "log_sha256": "74cea14523b86ae0892505d1dc05c4533ea972717b857748afbadd54ada820ab",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.29s",
+      "test result: ok. 162 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.47s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "v3": {
+    "exit_code": 0,
+    "seconds": 28.740999937057495,
+    "log_sha256": "09d9ddafd882471bdc7c59d0c3fb566e2ad4a5f8e89f00b43349e518e2714a50",
+    "observations": [
+      "    Finished `release` profile [optimized + debuginfo] target(s) in 28.15s",
+      "test result: ok. 165 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s"
+    ]
+  },
+  "clippy-std": {
+    "exit_code": 0,
+    "seconds": 1.2206344604492188,
+    "log_sha256": "895915c285df4622fa4941d69f5462435047446ca9c604eed235d75c4850fa90",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.19s"
+    ]
+  },
+  "clippy-nostd": {
+    "exit_code": 0,
+    "seconds": 1.1579251289367676,
+    "log_sha256": "1da3cc26c266c114ba78acd68f291aedb849cd442831a273b64bcb375250f1b1",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.13s"
+    ]
+  },
+  "asan-v3-std": {
+    "exit_code": 0,
+    "seconds": 34.55046629905701,
+    "log_sha256": "323f8b94f0ae5665fd6f9c6827948e700632b12b1d3c0f540ef2ea8e4f646076",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.00s",
+      "test result: ok. 165 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.02s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "asan-v3-nostd": {
+    "exit_code": 0,
+    "seconds": 17.307440757751465,
+    "log_sha256": "3cac275ccf10873e2174f5e2a56ba4655aa3296771ef697efb8734aa79b4f20b",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.17s",
+      "test result: ok. 162 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.63s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "msrv-std": {
+    "exit_code": 0,
+    "seconds": 2.138956308364868,
+    "log_sha256": "727f12060ca57c6ae8881f60e93573e37c786a1fd28ccd373a79c546fdf9b01b",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.13s"
+    ]
+  },
+  "msrv-nostd": {
+    "exit_code": 0,
+    "seconds": 1.6907577514648438,
+    "log_sha256": "f5be85f6eaf643567c6bf81df626f28bd54530ae170efe7222627ec17cb11998",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.68s"
+    ]
+  },
+  "build": {
+    "exit_code": 0,
+    "seconds": 8.362507820129395,
+    "log_sha256": "883feaf19652b29308ba14159f12f85e91fc7f0252cfe72be1b2a0fc99be9680",
+    "observations": []
+  },
+  "whole": {
+    "exit_code": 0,
+    "seconds": 208.94367122650146,
+    "log_sha256": "370ca6fac364cc1bc4361b3864ae7d93fd9cd1cdfeb06bf8630e3ad7ce2ee4c7",
+    "observations": []
+  },
+  "C-whole": {
+    "exit_code": 0,
+    "seconds": 93.29480266571045,
+    "log_sha256": "aed3622c21b0bf915c12294c558e992bf0b1d6c0888b82a3f396c701ebcc3817",
+    "observations": []
+  },
+  "isolated": {
+    "exit_code": 0,
+    "seconds": 47.368412733078,
+    "log_sha256": "6c7a4b232bee2a71fcd9cf7e47439e789ed3426a6d396d37781ccf26f0f3ffa0",
+    "observations": []
+  },
+  "regressions": {
+    "exit_code": 0,
+    "seconds": 70.16012191772461,
+    "log_sha256": "e9eab4f93f03541c32918b6290c083210f754e2fa1c8d0298a6540dc8480ec04",
+    "observations": []
+  },
+  "profiles": {
+    "exit_code": 0,
+    "seconds": 24.028367280960083,
+    "log_sha256": "07baf06ec57bb8a507716e17b39a7f9ab07657e8d1df7ebc13f25520cef957c9",
+    "observations": []
+  },
+  "arm-check": {
+    "exit_code": 0,
+    "seconds": 0.44878721237182617,
+    "log_sha256": "4f7a83d8216dc9a55401e0a6863d33597c84f53543b45835b1fe949e51606f04",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.44s"
+    ]
+  },
+  "wire-smoke": {
+    "exit_code": 0,
+    "seconds": 41.49062538146973,
+    "log_sha256": "370ca6fac364cc1bc4361b3864ae7d93fd9cd1cdfeb06bf8630e3ad7ce2ee4c7",
+    "observations": []
+  }
+}

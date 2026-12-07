@@ -1,0 +1,736 @@
+{
+  "method": "Retest every fresh full-corpus flag over5% with seven alternating >=80ms whole-input repetitions per source, CPU4.",
+  "rows": [
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.9034720338740881,
+      "speedup": 0.9046722810572226,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.7689016727816246,
+      "speedup": 0.7633402337847943,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.7075798316739361,
+      "speedup": 0.7107436789166712,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.7565082500552731,
+      "speedup": 0.7574805665648703,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "encode",
+      "short_speedup": 0.9032358730994309,
+      "speedup": 0.903608818275607,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "decode",
+      "short_speedup": 0.654256615691137,
+      "speedup": 0.6574246212364041,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.6759615796003935,
+      "speedup": 0.6701949801399256,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.8570151240862807,
+      "speedup": 0.8577357641599996,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.9263411714715413,
+      "speedup": 0.9165619335449363,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "op": "encode",
+      "short_speedup": 0.9299922167399828,
+      "speedup": 0.9277796191949326,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.8017588235972518,
+      "speedup": 0.8060803862174678,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "short_speedup": 0.9225280326197758,
+      "speedup": 0.9181048215802888,
+      "same_wire": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9365583505704945,
+      "speedup": 0.9155164427975915,
+      "same_wire": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.8927704703198562,
+      "speedup": 0.9029442117404237,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9415273535129131,
+      "speedup": 0.9450866624235875,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.9517535993217132,
+      "speedup": 0.9556235560143539,
+      "same_wire": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9266816519308244,
+      "speedup": 0.9338881848751843,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.817168309763454,
+      "speedup": 0.8196322927136154,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9189822523024721,
+      "speedup": 0.912326342298297,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.8831658412971714,
+      "speedup": 0.8868976577387092,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.7566947231558732,
+      "speedup": 0.7394448309643319,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.8035569382114469,
+      "speedup": 0.8019438844626108,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "decode",
+      "short_speedup": 0.7901994519849614,
+      "speedup": 0.7893236523539864,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.8100951380974942,
+      "speedup": 0.8085963991861701,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.9519912349988535,
+      "speedup": 0.9562609927076455,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9291271530699208,
+      "speedup": 0.9293564390676384,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9321794048104113,
+      "speedup": 0.9174603957100546,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.912880189876168,
+      "speedup": 0.9155857899246782,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.895543000293052,
+      "speedup": 0.8990421712452648,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.846659593463173,
+      "speedup": 0.8444737571253009,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.8400906978709897,
+      "speedup": 0.8453441079555002,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.917231888614815,
+      "speedup": 0.9297353857006504,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9514904569876722,
+      "speedup": 0.9525231560064001,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.8999150210206559,
+      "speedup": 0.9083989428898618,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "op": "decode",
+      "short_speedup": 0.9350059276712843,
+      "speedup": 0.936446543802254,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.9306345904791806,
+      "speedup": 0.9328699665225254,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.8352099385571841,
+      "speedup": 0.8334987002213322,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.8422007788824392,
+      "speedup": 0.8341430068934332,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9335808455442105,
+      "speedup": 0.9408333826623417,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "op": "decode",
+      "short_speedup": 0.9294577774598185,
+      "speedup": 0.9311487440380609,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9356197651176814,
+      "speedup": 0.9469118945639777,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9053384150861084,
+      "speedup": 0.9008150869997659,
+      "same_wire": false
+    }
+  ],
+  "confirmed_over_5pct": [
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.9034720338740881,
+      "speedup": 0.9046722810572226,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.7689016727816246,
+      "speedup": 0.7633402337847943,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.7075798316739361,
+      "speedup": 0.7107436789166712,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.7565082500552731,
+      "speedup": 0.7574805665648703,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "encode",
+      "short_speedup": 0.9032358730994309,
+      "speedup": 0.903608818275607,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "decode",
+      "short_speedup": 0.654256615691137,
+      "speedup": 0.6574246212364041,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.6759615796003935,
+      "speedup": 0.6701949801399256,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.8570151240862807,
+      "speedup": 0.8577357641599996,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.9263411714715413,
+      "speedup": 0.9165619335449363,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "op": "encode",
+      "short_speedup": 0.9299922167399828,
+      "speedup": 0.9277796191949326,
+      "same_wire": false
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.8017588235972518,
+      "speedup": 0.8060803862174678,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "short_speedup": 0.9225280326197758,
+      "speedup": 0.9181048215802888,
+      "same_wire": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9365583505704945,
+      "speedup": 0.9155164427975915,
+      "same_wire": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.8927704703198562,
+      "speedup": 0.9029442117404237,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9415273535129131,
+      "speedup": 0.9450866624235875,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9266816519308244,
+      "speedup": 0.9338881848751843,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.817168309763454,
+      "speedup": 0.8196322927136154,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9189822523024721,
+      "speedup": 0.912326342298297,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.8831658412971714,
+      "speedup": 0.8868976577387092,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.7566947231558732,
+      "speedup": 0.7394448309643319,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "encode",
+      "short_speedup": 0.8035569382114469,
+      "speedup": 0.8019438844626108,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "decode",
+      "short_speedup": 0.7901994519849614,
+      "speedup": 0.7893236523539864,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.8100951380974942,
+      "speedup": 0.8085963991861701,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9291271530699208,
+      "speedup": 0.9293564390676384,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9321794048104113,
+      "speedup": 0.9174603957100546,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.912880189876168,
+      "speedup": 0.9155857899246782,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.895543000293052,
+      "speedup": 0.8990421712452648,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.846659593463173,
+      "speedup": 0.8444737571253009,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.8400906978709897,
+      "speedup": 0.8453441079555002,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.917231888614815,
+      "speedup": 0.9297353857006504,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.8999150210206559,
+      "speedup": 0.9083989428898618,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "op": "decode",
+      "short_speedup": 0.9350059276712843,
+      "speedup": 0.936446543802254,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "op": "decode",
+      "short_speedup": 0.9306345904791806,
+      "speedup": 0.9328699665225254,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.8352099385571841,
+      "speedup": 0.8334987002213322,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.8422007788824392,
+      "speedup": 0.8341430068934332,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9335808455442105,
+      "speedup": 0.9408333826623417,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "op": "decode",
+      "short_speedup": 0.9294577774598185,
+      "speedup": 0.9311487440380609,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-ph",
+      "op": "decode",
+      "short_speedup": 0.9356197651176814,
+      "speedup": 0.9469118945639777,
+      "same_wire": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-pha",
+      "op": "decode",
+      "short_speedup": 0.9053384150861084,
+      "speedup": 0.9008150869997659,
+      "same_wire": false
+    }
+  ]
+}
