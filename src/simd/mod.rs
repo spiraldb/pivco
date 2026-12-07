@@ -685,7 +685,6 @@ unsafe fn merge_cst_side_tail_raw<const INVERT: bool>(
 
 /// Bottom-up merge where `left` is a constant leaf symbol `cst0` and `right` is a decoded buffer
 /// `vec_right`, returning `vc`, the count of `1`-bits in `bm[0..k]`.
-#[cfg(test)]
 #[inline]
 pub(crate) fn merge_cst_vec(
     bm: &[u8],
@@ -706,32 +705,6 @@ pub(crate) fn merge_cst_vec(
             vec_right.as_ptr(),
             vec_right.len(),
             false,
-            out.as_mut_ptr(),
-        )
-    }
-}
-
-#[inline]
-pub(crate) fn merge_cst_vec_sparse(
-    bm: &[u8],
-    k: usize,
-    cst0: u8,
-    vec_right: &[u8],
-    sparse: bool,
-    out: &mut [u8],
-) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    let out = &mut out[..k];
-    // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
-    // `vec_right.len()`.
-    unsafe {
-        merge_cst_side_raw::<false>(
-            bm,
-            k,
-            cst0,
-            vec_right.as_ptr(),
-            vec_right.len(),
-            sparse,
             out.as_mut_ptr(),
         )
     }
@@ -792,7 +765,6 @@ pub(crate) fn merge_cst_vec_in_place(
 
 /// Bottom-up merge where `left` is a decoded buffer `vec_left` and `right` is a constant leaf
 /// symbol `cst1`, returning `vc`, the count of `0`-bits in `bm[0..k]`.
-#[cfg(test)]
 #[inline]
 pub(crate) fn merge_vec_cst(
     bm: &[u8],
@@ -813,32 +785,6 @@ pub(crate) fn merge_vec_cst(
             vec_left.as_ptr(),
             vec_left.len(),
             false,
-            out.as_mut_ptr(),
-        )
-    }
-}
-
-#[inline]
-pub(crate) fn merge_vec_cst_sparse(
-    bm: &[u8],
-    k: usize,
-    vec_left: &[u8],
-    cst1: u8,
-    sparse: bool,
-    out: &mut [u8],
-) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    let out = &mut out[..k];
-    // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
-    // `vec_left.len()`.
-    unsafe {
-        merge_cst_side_raw::<true>(
-            bm,
-            k,
-            cst1,
-            vec_left.as_ptr(),
-            vec_left.len(),
-            sparse,
             out.as_mut_ptr(),
         )
     }

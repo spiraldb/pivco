@@ -2,9 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! Shared internal-node wire framing parser and deferred bitmap materializer used across block
-//! planning, point access, subtree skipping, prefix weight sums, and spine predicate evaluation.
-
-#![expect(clippy::cast_possible_truncation)]
+//! decoding, point access, subtree skipping, prefix weight sums, and spine predicate evaluation.
 
 use core::mem::MaybeUninit;
 
@@ -118,8 +116,6 @@ pub(super) enum ParsedNode<'a> {
     Coded {
         /// Right-child count from `node_headers` (`0` when `both_leaves`).
         n_right: u16,
-        /// Start offset of the unpadded bitmap bytes within `body`.
-        body_start: u32,
         /// Deferred bitmap payload in `body`.
         bm: EncodedBitmap<'a>,
     },
@@ -200,7 +196,7 @@ pub(super) fn parse_internal_node_traced<'a>(
     };
     let n_right_usize = usize::from(n_right);
 
-    let (body_start, bm) = match marker {
+    let bm = match marker {
         BitmapMarker::Raw => {
             let nbytes = n.div_ceil(8);
             let start = *bcur;
@@ -209,7 +205,7 @@ pub(super) fn parse_internal_node_traced<'a>(
             };
             trace.field(b0 + start, b0 + end, Field::RawBitmap);
             *bcur = end;
-            (start, EncodedBitmap::Raw(&body[start..end]))
+            EncodedBitmap::Raw(&body[start..end])
         }
         sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
             let invert = sparse == BitmapMarker::SparseZeros;
@@ -228,7 +224,7 @@ pub(super) fn parse_internal_node_traced<'a>(
                 trace.field(b0 + pad_start, b0 + idx_start, Field::SparsePad);
             }
             trace.field(b0 + idx_start, b0 + *bcur, Field::SparsePositions);
-            (idx_start, EncodedBitmap::Sparse { idx_bytes, invert })
+            EncodedBitmap::Sparse { idx_bytes, invert }
         }
         BitmapMarker::Rans { flip, table } => {
             let coded_len_u16 = read_hdr_u16(hdr, hcur)?;
@@ -241,23 +237,16 @@ pub(super) fn parse_internal_node_traced<'a>(
             let words_start = b0 + states_start + BM_RANS_STATE_BYTES;
             trace.field(b0 + states_start, words_start, Field::RansStates);
             trace.field(words_start, b0 + *bcur, Field::RansWords);
-            (
-                states_start,
-                EncodedBitmap::Rans {
-                    payload,
-                    flip,
-                    table,
-                },
-            )
+            EncodedBitmap::Rans {
+                payload,
+                flip,
+                table,
+            }
         }
         BitmapMarker::AllZero | BitmapMarker::AllOne => {
             unreachable!("constant markers handled above")
         }
     };
 
-    Ok(ParsedNode::Coded {
-        n_right,
-        body_start: body_start as u32,
-        bm,
-    })
+    Ok(ParsedNode::Coded { n_right, bm })
 }

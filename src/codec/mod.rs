@@ -248,8 +248,6 @@ pub struct DecodeWorkspace {
     pub(super) root_syms: Vec<u8>,
     /// Ping-pong partner symbol scratch buffer (`2 * block_values + MERGE_OVERREAD`).
     pub(super) scratch: Vec<u8>,
-    /// Kernel calls of the block being decoded, lazily allocated by traced decoding.
-    pub(super) plan_ops: Vec<plan::PlanOp>,
 }
 
 /// Odd 64-byte-multiple base offsets (`pivco_huffman_common.h:139-150`) so `base + 16,384` sits
@@ -270,7 +268,6 @@ impl DecodeWorkspace {
         Self {
             root_syms: Vec::new(),
             scratch: Vec::new(),
-            plan_ops: Vec::new(),
         }
     }
 
@@ -285,7 +282,6 @@ impl DecodeWorkspace {
             } else {
                 Vec::new()
             },
-            plan_ops: Vec::new(),
         }
     }
 
