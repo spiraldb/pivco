@@ -777,18 +777,21 @@ fn test_simd_accumulate_histogram() -> Result<()> {
 
 #[test]
 fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
+    use crate::bitmap_rans::BM_PROB_SCALE;
     use crate::bitmap_rans::BM_RANS_L;
     use crate::bitmap_rans::static_enc_dec_tables;
 
-    // 1. Verify the 32-bit reciprocal (`recip32` + `neg_rshift`) matches exact integer division
-    //    `s / freq` across all 16 static Bernoulli tables at every boundary state `s < x_max`.
+    // 1. Verify rounded Q31 multiplication matches exact integer division `s / freq` across all
+    //    16 static tables at small, interior and maximum quotient boundaries.
     for table_idx in 0..16usize {
         let (enc_soa, _) = static_enc_dec_tables(table_idx);
         for sym in 0..256usize {
+            let freq = enc_soa.freq[sym];
+            let x_max = enc_soa.x_max[sym];
             let slot = enc_soa.slots16[sym];
-            let freq = slot.freq_cum & 0xFFFF;
-            let x_max = slot.x_max;
-            let recip32 = u64::from(slot.mul32);
+            let multiplier = i64::from(slot.mul32 as i32);
+            let unsigned = enc_soa.slots16[0].mul32 & (1 << 31) != 0;
+            assert_eq!(slot.mul32 & (1 << 31) != 0, unsigned);
             let rshift = (-slot.neg_sh) as u32;
             for s in [
                 0u32,
@@ -799,9 +802,19 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                 BM_RANS_L,
                 x_max - freq,
                 x_max - 1,
-            ] {
+            ]
+            .into_iter()
+            .chain(
+                [2, 31, 1024, 65535, (1 << 20) - 2, (1 << 20) - 1]
+                    .into_iter()
+                    .flat_map(|k| [k * freq, (k + 1) * freq - 1]),
+            ) {
                 if s < x_max {
-                    let got = ((u64::from(s) * recip32) >> rshift) as u32;
+                    let mut product = ((i64::from(s) * multiplier + (1 << 30)) >> 31) as u32;
+                    if unsigned {
+                        product = product.wrapping_add(s.wrapping_mul(2));
+                    }
+                    let got = product >> rshift;
                     assert_eq!(
                         got,
                         s / freq,
@@ -886,6 +899,184 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                                 assert!(matches!(trunc, Some(Err(_))));
                             }
                         }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+
+    // 3. Compare the exact encoder states and word order with integer division. Equal four-byte
+    //    groups exercise shared-slot loads; near-matches must use each lane's own slot. Include
+    //    every symbol, unaligned input, masked tails and lengths around stripe boundaries.
+    let lengths: Vec<usize> = (0..=65)
+        .chain([127, 128, 129, 255, 256, 257, 1_023, 1_024, 1_025, 4_097])
+        .collect();
+    for table_idx in 0..16 {
+        let (enc, _) = static_enc_dec_tables(table_idx);
+        for &nbytes in &lengths {
+            for pattern in 0..3 {
+                let mut storage = vec![0u8; nbytes + 1];
+                for (i, b) in storage[1..].iter_mut().enumerate() {
+                    *b = match pattern {
+                        0 => (i / 4) as u8,
+                        1 => ((i / 4) as u8).wrapping_add(u8::from(i % 4 == 3)),
+                        _ => 0,
+                    };
+                }
+                let bm = &storage[1..];
+                for flip in [0u8, 0xFF] {
+                    for tail_mask in [1u8, 0x7F, 0xFF] {
+                        let mut expected_states = [BM_RANS_L; 32];
+                        let mut expected_words = vec![0x1234u16];
+                        for i in (0..nbytes.div_ceil(32) * 32).rev() {
+                            let sym = if i < nbytes {
+                                let b = bm[i] ^ flip;
+                                if i + 1 == nbytes { b & tail_mask } else { b }
+                            } else {
+                                0
+                            } as usize;
+                            let s = &mut expected_states[i % 32];
+                            if *s >= enc.x_max[sym] {
+                                expected_words.push(*s as u16);
+                                *s >>= 16;
+                            }
+                            *s = (*s / enc.freq[sym]) * BM_PROB_SCALE
+                                + enc.cumfreq[sym]
+                                + *s % enc.freq[sym];
+                        }
+                        let mut states = [BM_RANS_L; 32];
+                        let mut words = vec![0x1234u16];
+                        if encode_byte_rans_simd(bm, flip, tail_mask, enc, &mut states, &mut words)
+                        {
+                            assert_eq!(
+                                states, expected_states,
+                                "table={table_idx} bytes={nbytes} pattern={pattern} flip={flip:#x} tail={tail_mask:#x}"
+                            );
+                            assert_eq!(
+                                words, expected_words,
+                                "table={table_idx} bytes={nbytes} pattern={pattern} flip={flip:#x} tail={tail_mask:#x}"
+                            );
+                        } else {
+                            assert_eq!(states, [BM_RANS_L; 32]);
+                            assert_eq!(words, [0x1234]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_simd_byte_rans_decode_renormalization_boundaries() -> Result<()> {
+    use crate::bitmap_rans::BM_RANS_L;
+    use crate::bitmap_rans::static_enc_dec_tables;
+
+    with_each_simd_level(|| {
+        for table_idx in 0..16 {
+            let (enc, table) = static_enc_dec_tables(table_idx);
+            // Every possible number of consumed words, distributed across the eight groups.
+            // Exact-size allocations also expose loads past the logical tail under ASan.
+            for needed in 0..=32usize {
+                for rotation in [0usize, 1, 3, 7, 15, 31] {
+                    let mut initial = [0u32; 32];
+                    let mut expected = [0u32; 32];
+                    let words: Vec<[u8; 2]> = (0..needed)
+                        .map(|i| (0x1234u16.wrapping_add(i as u16 * 257)).to_le_bytes())
+                        .collect();
+                    let mut symbols = [0u8; 32];
+                    let mut pos = 0;
+                    for lane in 0..32 {
+                        let slot = ((lane * 61 + rotation * 37) & 2047) as u32;
+                        let needs_word = (lane * 13 + rotation) % 32 < needed;
+                        let state = if needs_word {
+                            BM_RANS_L
+                        } else {
+                            BM_RANS_L << 11
+                        } | slot;
+                        let entry = table[slot as usize];
+                        let mut next = (entry >> 19) * (state >> 11) + ((entry >> 8) & 2047);
+                        assert_eq!(next < BM_RANS_L, needs_word);
+                        if needs_word {
+                            next = (next << 16) | u32::from(u16::from_le_bytes(words[pos]));
+                            pos += 1;
+                        }
+                        initial[lane] = state;
+                        expected[lane] = next;
+                        symbols[lane] = entry as u8 ^ 0xFF;
+                    }
+                    assert_eq!(pos, needed);
+                    for nbytes in [1usize, 15, 31, 32] {
+                        let mut states = initial;
+                        let mut out = vec![MaybeUninit::new(0xA7u8); nbytes + 2];
+                        if let Some(read) = decode_byte_rans(
+                            &mut states,
+                            table,
+                            &words,
+                            0xFF,
+                            BM_RANS_L,
+                            &mut out[1..=nbytes],
+                        ) {
+                            assert_eq!(read?, needed);
+                            assert_eq!(states, expected);
+                            // SAFETY: Every element was initialized before decoding.
+                            let bytes: Vec<u8> =
+                                out.iter().map(|b| unsafe { b.assume_init() }).collect();
+                            assert_eq!(&bytes[1..=nbytes], &symbols[..nbytes]);
+                            assert_eq!((bytes[0], bytes[nbytes + 1]), (0xA7, 0xA7));
+                        }
+                    }
+                    for cut in 0..needed {
+                        let truncated = words[..cut].to_vec();
+                        let mut states = initial;
+                        let mut out = [MaybeUninit::uninit(); 32];
+                        if let Some(read) =
+                            decode_byte_rans(&mut states, table, &truncated, 0, BM_RANS_L, &mut out)
+                        {
+                            assert!(read.is_err(), "table={table_idx} needed={needed} cut={cut}");
+                        }
+                    }
+                }
+            }
+            // Long zero runs and transitions between zero and nonzero symbols exercise empty
+            // stripes after earlier stripes have consumed the final renormalization word.
+            for nbytes in [33usize, 1_025, 16_385] {
+                for pattern in 0..3 {
+                    let input: Vec<u8> = (0..nbytes)
+                        .map(|i| match pattern {
+                            0 => 0,
+                            1 => u8::from(i % 257 == 0),
+                            _ => {
+                                if i % 67 < 32 {
+                                    0
+                                } else {
+                                    i as u8
+                                }
+                            }
+                        })
+                        .collect();
+                    let mut states = [BM_RANS_L; 32];
+                    let mut reversed = Vec::new();
+                    if !encode_byte_rans_simd(&input, 0, 0xFF, enc, &mut states, &mut reversed) {
+                        continue;
+                    }
+                    let words: Vec<[u8; 2]> =
+                        reversed.iter().rev().map(|w| w.to_le_bytes()).collect();
+                    let mut out = vec![MaybeUninit::uninit(); nbytes];
+                    if let Some(read) =
+                        decode_byte_rans(&mut states, table, &words, 0, BM_RANS_L, &mut out)
+                    {
+                        assert_eq!(read?, words.len());
+                        assert_eq!(states, [BM_RANS_L; 32]);
+                        // SAFETY: Successful decoding initializes the complete output slice.
+                        let bytes: Vec<u8> =
+                            out.iter().map(|b| unsafe { b.assume_init() }).collect();
+                        assert_eq!(
+                            bytes, input,
+                            "table={table_idx} bytes={nbytes} pattern={pattern}"
+                        );
                     }
                 }
             }

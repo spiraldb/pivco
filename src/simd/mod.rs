@@ -2165,24 +2165,26 @@ pub(crate) unsafe fn dp_double_row_simd(
     false
 }
 
-/// Compact 16-byte per-symbol rANS encode slot for 4x4 NEON transpose + 32-bit reciprocal division.
+/// Compact 16-byte per-symbol rANS encode slot for NEON transpose and rounded Q31 division.
 #[cfg(any(target_arch = "aarch64", test))]
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RansEncSlot16 {
     pub(crate) x_max: u32,
+    /// Rounded Q31 multiplier; all entries in one table have the same sign bit.
     pub(crate) mul32: u32,
     pub(crate) neg_sh: i32,
-    pub(crate) freq_cum: u32,
+    /// Low 16 bits: probability scale minus frequency; high 16 bits: cumulative frequency.
+    pub(crate) complement_cum: u32,
 }
 
 /// Struct-of-arrays and 16B-aligned slot encode tables of one static byte-rANS model.
 pub(crate) struct RansEncTables {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", test))]
     pub(crate) x_max: [u32; 256],
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", test))]
     pub(crate) freq: [u32; 256],
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", test))]
     pub(crate) cumfreq: [u32; 256],
     #[cfg(target_arch = "x86_64")]
     pub(crate) recip: [u64; 256],
@@ -2291,10 +2293,14 @@ pub(crate) fn decode_byte_rans(
     rans_l: u32,
     out: &mut [MaybeUninit<u8>],
 ) -> Option<crate::error::Result<usize>> {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     {
         if !neon_disabled_for_tests() {
-            // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
+            // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes on this little-endian target.
             let read = unsafe {
                 neon::decode_byte_rans_neon(
                     states,

@@ -46,6 +46,7 @@ use core::arch::aarch64::vcombine_u16;
 use core::arch::aarch64::vcombine_u32;
 use core::arch::aarch64::vdup_n_u8;
 use core::arch::aarch64::vdup_n_u16;
+use core::arch::aarch64::vdupq_laneq_u32;
 use core::arch::aarch64::vdupq_n_f32;
 use core::arch::aarch64::vdupq_n_u8;
 use core::arch::aarch64::vdupq_n_u16;
@@ -59,9 +60,7 @@ use core::arch::aarch64::vextq_u32;
 use core::arch::aarch64::vfmaq_f32;
 use core::arch::aarch64::vget_high_u8;
 use core::arch::aarch64::vget_lane_u64;
-use core::arch::aarch64::vget_low_s32;
 use core::arch::aarch64::vget_low_u8;
-use core::arch::aarch64::vget_low_u32;
 use core::arch::aarch64::vgetq_lane_u16;
 use core::arch::aarch64::vgetq_lane_u32;
 use core::arch::aarch64::vgetq_lane_u64;
@@ -78,14 +77,10 @@ use core::arch::aarch64::vld1q_u16;
 use core::arch::aarch64::vld1q_u32;
 use core::arch::aarch64::vmaxq_u8;
 use core::arch::aarch64::vmaxvq_u8;
+use core::arch::aarch64::vmaxvq_u32;
 use core::arch::aarch64::vmlaq_u32;
-use core::arch::aarch64::vmlsq_u32;
-use core::arch::aarch64::vmovl_high_s32;
-use core::arch::aarch64::vmovl_s32;
 use core::arch::aarch64::vmovn_u16;
 use core::arch::aarch64::vmovn_u32;
-use core::arch::aarch64::vmull_high_u32;
-use core::arch::aarch64::vmull_u32;
 use core::arch::aarch64::vmulq_f32;
 use core::arch::aarch64::vmvn_u8;
 use core::arch::aarch64::vorr_u16;
@@ -95,6 +90,7 @@ use core::arch::aarch64::vorrq_u32;
 use core::arch::aarch64::vpadalq_u8;
 use core::arch::aarch64::vpaddlq_u8;
 use core::arch::aarch64::vpaddq_u8;
+use core::arch::aarch64::vqrdmulhq_s32;
 use core::arch::aarch64::vqtbl1q_u8;
 use core::arch::aarch64::vqtbl2_u8;
 use core::arch::aarch64::vqtbl2q_u8;
@@ -102,6 +98,7 @@ use core::arch::aarch64::vqtbl4_u8;
 use core::arch::aarch64::vqtbl4q_u8;
 use core::arch::aarch64::vqtbx4q_u8;
 use core::arch::aarch64::vreinterpret_u64_u8;
+use core::arch::aarch64::vreinterpretq_s32_u32;
 use core::arch::aarch64::vreinterpretq_s32_u64;
 use core::arch::aarch64::vreinterpretq_u8_s8;
 use core::arch::aarch64::vreinterpretq_u8_u16;
@@ -109,6 +106,7 @@ use core::arch::aarch64::vreinterpretq_u8_u32;
 use core::arch::aarch64::vreinterpretq_u8_u64;
 use core::arch::aarch64::vreinterpretq_u16_u8;
 use core::arch::aarch64::vreinterpretq_u16_u32;
+use core::arch::aarch64::vreinterpretq_u32_s32;
 use core::arch::aarch64::vreinterpretq_u32_u8;
 use core::arch::aarch64::vreinterpretq_u32_u16;
 use core::arch::aarch64::vreinterpretq_u32_u64;
@@ -123,7 +121,6 @@ use core::arch::aarch64::vshlq_n_u32;
 use core::arch::aarch64::vshlq_u8;
 use core::arch::aarch64::vshlq_u16;
 use core::arch::aarch64::vshlq_u32;
-use core::arch::aarch64::vshlq_u64;
 use core::arch::aarch64::vshrq_n_u8;
 use core::arch::aarch64::vshrq_n_u32;
 use core::arch::aarch64::vshrq_n_u64;
@@ -142,7 +139,6 @@ use core::arch::aarch64::vtrn2q_u32;
 use core::arch::aarch64::vtstq_u8;
 use core::arch::aarch64::vuzp1q_u8;
 use core::arch::aarch64::vuzp1q_u16;
-use core::arch::aarch64::vuzp1q_u32;
 use core::arch::aarch64::vzip1q_u8;
 use core::arch::aarch64::vzip1q_u64;
 use core::arch::aarch64::vzip2q_u8;
@@ -3165,12 +3161,20 @@ static WEIGHTS4_U8: [u8; 16] = [1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8];
 #[cfg(target_endian = "little")]
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn rans_lookup_step4(
+unsafe fn rans_lookup_step4<const ZERO: bool>(
     s: uint32x4_t,
     t_ptr: *const u32,
     mask_2047: uint32x4_t,
+    zero_entry: u32,
 ) -> (uint32x4_t, uint32x4_t) {
     let slots = vandq_u32(s, mask_2047);
+    if ZERO && vmaxvq_u32(slots) < (zero_entry >> 19) {
+        // Canonical static tables lay out symbol 0 across slots `0..freq` with `bias == slot`.
+        let freq = vdupq_n_u32(zero_entry >> 19);
+        let next = vmlaq_u32(slots, vshrq_n_u32::<11>(s), freq);
+        // Only the low entry byte is consumed by `pack_syms16`.
+        return (vdupq_n_u32(zero_entry), next);
+    }
     let s64 = vreinterpretq_u64_u32(slots);
     let p01 = vgetq_lane_u64::<0>(s64);
     let p23 = vgetq_lane_u64::<1>(s64);
@@ -3289,17 +3293,10 @@ fn pack_syms16(
     )
 }
 
-/// Decodes a 32-lane static byte-rANS bitmap stream using 8 NEON `uint32x4_t` state registers,
-/// branchless `vqtbl1q_u8` renormalization, and fused `xor_mask` 32-byte stores.
-///
-/// `table[slot]` packs `byte | bias << 8 | freq << 19`. Returns `Some(words_read)` or `None` if
-/// renormalization runs out of words.
-///
-/// # Safety
-/// `out` must be valid for `nbytes` byte writes.
 #[cfg(target_endian = "little")]
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn decode_byte_rans_neon(
+#[inline]
+unsafe fn decode_byte_rans_neon_impl<const ZERO: bool>(
     states: &mut [u32; 32],
     table: &[u32; 2048],
     words: &[[u8; 2]],
@@ -3328,6 +3325,7 @@ pub(super) unsafe fn decode_byte_rans_neon(
     let vflip = vdupq_n_u8(xor_mask);
     let zero8 = vdup_n_u8(0);
     let t_ptr = table.as_ptr();
+    let zero_entry = table[0];
     let w_bytes = words.as_ptr().cast::<u8>();
 
     let mut word_pos = 0usize;
@@ -3337,14 +3335,14 @@ pub(super) unsafe fn decode_byte_rans_neon(
         // SAFETY: `t_ptr` points to 2048 `u32`s.
         let ((e0, n0), (e1, n1), (e2, n2), (e3, n3), (e4, n4), (e5, n5), (e6, n6), (e7, n7)) = unsafe {
             (
-                rans_lookup_step4(s0, t_ptr, mask_2047),
-                rans_lookup_step4(s1, t_ptr, mask_2047),
-                rans_lookup_step4(s2, t_ptr, mask_2047),
-                rans_lookup_step4(s3, t_ptr, mask_2047),
-                rans_lookup_step4(s4, t_ptr, mask_2047),
-                rans_lookup_step4(s5, t_ptr, mask_2047),
-                rans_lookup_step4(s6, t_ptr, mask_2047),
-                rans_lookup_step4(s7, t_ptr, mask_2047),
+                rans_lookup_step4::<ZERO>(s0, t_ptr, mask_2047, zero_entry),
+                rans_lookup_step4::<ZERO>(s1, t_ptr, mask_2047, zero_entry),
+                rans_lookup_step4::<ZERO>(s2, t_ptr, mask_2047, zero_entry),
+                rans_lookup_step4::<ZERO>(s3, t_ptr, mask_2047, zero_entry),
+                rans_lookup_step4::<ZERO>(s4, t_ptr, mask_2047, zero_entry),
+                rans_lookup_step4::<ZERO>(s5, t_ptr, mask_2047, zero_entry),
+                rans_lookup_step4::<ZERO>(s6, t_ptr, mask_2047, zero_entry),
+                rans_lookup_step4::<ZERO>(s7, t_ptr, mask_2047, zero_entry),
             )
         };
 
@@ -3366,18 +3364,33 @@ pub(super) unsafe fn decode_byte_rans_neon(
             }
         }
 
+        let need0 = vcltq_u32(n0, v_rans_l);
+        let need1 = vcltq_u32(n1, v_rans_l);
+        let need2 = vcltq_u32(n2, v_rans_l);
+        let need3 = vcltq_u32(n3, v_rans_l);
+        let need4 = vcltq_u32(n4, v_rans_l);
+        let need5 = vcltq_u32(n5, v_rans_l);
+        let need6 = vcltq_u32(n6, v_rans_l);
+        let need7 = vcltq_u32(n7, v_rans_l);
+        let (m8, pfx) = pack_8_masks4_neon(
+            need0, need1, need2, need3, need4, need5, need6, need7, vweights4,
+        );
+        // Highly skewed streams can run many stripes without consuming a word, including after
+        // the last word. Preserve the vector states without shuffle loads or scalar tail checks
+        // in that case.
+        if m8 == 0 {
+            s0 = n0;
+            s1 = n1;
+            s2 = n2;
+            s3 = n3;
+            s4 = n4;
+            s5 = n5;
+            s6 = n6;
+            s7 = n7;
+            base += 32;
+            continue;
+        }
         if word_pos + 32 <= words.len() {
-            let need0 = vcltq_u32(n0, v_rans_l);
-            let need1 = vcltq_u32(n1, v_rans_l);
-            let need2 = vcltq_u32(n2, v_rans_l);
-            let need3 = vcltq_u32(n3, v_rans_l);
-            let need4 = vcltq_u32(n4, v_rans_l);
-            let need5 = vcltq_u32(n5, v_rans_l);
-            let need6 = vcltq_u32(n6, v_rans_l);
-            let need7 = vcltq_u32(n7, v_rans_l);
-            let (m8, pfx) = pack_8_masks4_neon(
-                need0, need1, need2, need3, need4, need5, need6, need7, vweights4,
-            );
             // SAFETY: `word_pos + 32 <= words.len()`, and each group's prefix offset is `<= 28`,
             // so `word_off + 4 <= words.len()` holds for all 8 independent calls.
             unsafe {
@@ -3472,6 +3485,38 @@ pub(super) unsafe fn decode_byte_rans_neon(
     Some(word_pos)
 }
 
+/// Decodes a 32-lane static byte-rANS bitmap stream using 8 NEON `uint32x4_t` state registers,
+/// branchless `vqtbl1q_u8` renormalization, and fused `xor_mask` 32-byte stores.
+///
+/// `table[slot]` packs `byte | bias << 8 | freq << 19`. Returns `Some(words_read)` or `None` if
+/// renormalization runs out of words.
+///
+/// # Safety
+/// `out` must be valid for `nbytes` byte writes.
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn decode_byte_rans_neon(
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    out: *mut u8,
+    nbytes: usize,
+) -> Option<usize> {
+    // SAFETY: Caller guarantees output validity; this entry point enables NEON.
+    unsafe {
+        // Restrict common-symbol tests to the most skewed canonical tables (`bias[0] == 0`).
+        // Broader tables rarely have four common symbols together and lose throughput to the
+        // extra branch.
+        if (table[0] >> 19) >= 1536 && (table[0] & (2047 << 8)) == 0 {
+            decode_byte_rans_neon_impl::<true>(states, table, words, xor_mask, rans_l, out, nbytes)
+        } else {
+            decode_byte_rans_neon_impl::<false>(states, table, words, xor_mask, rans_l, out, nbytes)
+        }
+    }
+}
+
 #[cfg(target_endian = "little")]
 #[repr(align(16))]
 struct EmitShuf4([[u8; 16]; 16]);
@@ -3509,57 +3554,78 @@ fn rev4_u32(v: uint32x4_t) -> uint32x4_t {
 #[cfg(target_endian = "little")]
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn rans_enc_advance4(
+unsafe fn rans_enc_advance4<const UNSIGNED: bool>(
     st: &mut uint32x4_t,
     slots: &[RansEncSlot16; 256],
-    b_hi3: u8,
-    b_hi2: u8,
-    b_hi1: u8,
-    b_lo0: u8,
+    packed: u32,
     mask_u16: uint32x4_t,
 ) -> uint32x4_t {
-    let sp = slots.as_ptr();
-    // SAFETY: `b_*` are `u8`s (`< 256`), indexing the 16-byte-aligned 256-entry `slots` array.
-    let (r0, r1, r2, r3) = unsafe {
+    let (x_max, neg_sh, mul32, complement_cum) = if packed == packed.rotate_right(8) {
+        // All four symbols are equal; load their shared slot once and broadcast its fields.
+        // SAFETY: The low byte indexes one of the 256 aligned, 16-byte slots.
+        let slot = unsafe { vld1q_u32(slots.as_ptr().add(usize::from(packed as u8)).cast()) };
         (
-            vld1q_u32(sp.add(usize::from(b_hi3)).cast()),
-            vld1q_u32(sp.add(usize::from(b_hi2)).cast()),
-            vld1q_u32(sp.add(usize::from(b_hi1)).cast()),
-            vld1q_u32(sp.add(usize::from(b_lo0)).cast()),
+            vdupq_laneq_u32::<0>(slot),
+            vreinterpretq_s32_u32(vdupq_laneq_u32::<2>(slot)),
+            vdupq_laneq_u32::<1>(slot),
+            vdupq_laneq_u32::<3>(slot),
         )
+    } else {
+        let b_hi3 = (packed >> 24) as u8;
+        let b_hi2 = (packed >> 16) as u8;
+        let b_hi1 = (packed >> 8) as u8;
+        let b_lo0 = packed as u8;
+        let sp = slots.as_ptr();
+        // SAFETY: `b_*` are `u8`s (`< 256`), indexing the 16-byte-aligned 256-entry `slots` array.
+        let (r0, r1, r2, r3) = unsafe {
+            (
+                vld1q_u32(sp.add(usize::from(b_hi3)).cast()),
+                vld1q_u32(sp.add(usize::from(b_hi2)).cast()),
+                vld1q_u32(sp.add(usize::from(b_hi1)).cast()),
+                vld1q_u32(sp.add(usize::from(b_lo0)).cast()),
+            )
+        };
+        let t0 = vtrn1q_u32(r0, r1);
+        let t1 = vtrn2q_u32(r0, r1);
+        let t2 = vtrn1q_u32(r2, r3);
+        let t3 = vtrn2q_u32(r2, r3);
+        let x_max = vreinterpretq_u32_u64(vzip1q_u64(
+            vreinterpretq_u64_u32(t0),
+            vreinterpretq_u64_u32(t2),
+        ));
+        let neg_sh: int32x4_t = vreinterpretq_s32_u64(vzip2q_u64(
+            vreinterpretq_u64_u32(t0),
+            vreinterpretq_u64_u32(t2),
+        ));
+        let mul32 = vreinterpretq_u32_u64(vzip1q_u64(
+            vreinterpretq_u64_u32(t1),
+            vreinterpretq_u64_u32(t3),
+        ));
+        let complement_cum = vreinterpretq_u32_u64(vzip2q_u64(
+            vreinterpretq_u64_u32(t1),
+            vreinterpretq_u64_u32(t3),
+        ));
+
+        (x_max, neg_sh, mul32, complement_cum)
     };
-    let t0 = vtrn1q_u32(r0, r1);
-    let t1 = vtrn2q_u32(r0, r1);
-    let t2 = vtrn1q_u32(r2, r3);
-    let t3 = vtrn2q_u32(r2, r3);
-    let x_max = vreinterpretq_u32_u64(vzip1q_u64(
-        vreinterpretq_u64_u32(t0),
-        vreinterpretq_u64_u32(t2),
-    ));
-    let neg_sh: int32x4_t = vreinterpretq_s32_u64(vzip2q_u64(
-        vreinterpretq_u64_u32(t0),
-        vreinterpretq_u64_u32(t2),
-    ));
-    let mul32 = vreinterpretq_u32_u64(vzip1q_u64(
-        vreinterpretq_u64_u32(t1),
-        vreinterpretq_u64_u32(t3),
-    ));
-    let freq_cum = vreinterpretq_u32_u64(vzip2q_u64(
-        vreinterpretq_u64_u32(t1),
-        vreinterpretq_u64_u32(t3),
-    ));
 
     let need = vcgeq_u32(*st, x_max);
     let s = vbslq_u32(need, vshrq_n_u32::<16>(*st), *st);
-    let p_lo = vmull_u32(vget_low_u32(s), vget_low_u32(mul32));
-    let p_hi = vmull_high_u32(s, mul32);
-    let q_lo = vshlq_u64(p_lo, vmovl_s32(vget_low_s32(neg_sh)));
-    let q_hi = vshlq_u64(p_hi, vmovl_high_s32(neg_sh));
-    let q = vuzp1q_u32(vreinterpretq_u32_u64(q_lo), vreinterpretq_u32_u64(q_hi));
-    let freq = vandq_u32(freq_cum, mask_u16);
-    let cum = vshrq_n_u32::<16>(freq_cum);
-    let rem = vmlsq_u32(s, q, freq);
-    *st = vaddq_u32(vaddq_u32(vshlq_n_u32::<11>(q), cum), rem);
+    // Renormalization leaves 0 <= s < freq * 2^20 < 2^31. The table's
+    // multiplier and shift make the rounded product exactly equal to s / freq.
+    let mut q = vreinterpretq_u32_s32(vqrdmulhq_s32(
+        vreinterpretq_s32_u32(s),
+        vreinterpretq_s32_u32(mul32),
+    ));
+    if UNSIGNED {
+        // Interpreting mul as signed subtracts 2*s from the rounded high product.
+        q = vaddq_u32(q, vshlq_n_u32::<1>(s));
+    }
+    let q = vshlq_u32(q, neg_sh);
+    let complement = vandq_u32(complement_cum, mask_u16);
+    let cum = vshrq_n_u32::<16>(complement_cum);
+    // q * 2048 + (s - q * freq) + cum = s + cum + q * (2048 - freq).
+    *st = vmlaq_u32(vaddq_u32(s, cum), q, complement);
     need
 }
 
@@ -3577,9 +3643,12 @@ unsafe fn rans_emit4_at(old_st: uint32x4_t, m4: usize, dst: *mut u16) {
 
 #[cfg(target_endian = "little")]
 #[expect(clippy::too_many_arguments)]
-#[target_feature(enable = "neon")]
-#[inline]
-unsafe fn rans_enc_stripe32(
+#[expect(
+    clippy::inline_always,
+    reason = "avoid a call and state spills per rANS stripe"
+)]
+#[inline(always)]
+unsafe fn rans_enc_stripe32<const UNSIGNED: bool>(
     s0: &mut uint32x4_t,
     s1: &mut uint32x4_t,
     s2: &mut uint32x4_t,
@@ -3600,76 +3669,60 @@ unsafe fn rans_enc_stripe32(
     // SAFETY: Caller upholds NEON and `out` overhang preconditions.
     let (n7, n6, n5, n4, n3, n2, n1, n0) = unsafe {
         (
-            rans_enc_advance4(
+            rans_enc_advance4::<UNSIGNED>(
                 s7,
                 slots,
-                stripe[31] ^ flip,
-                stripe[30] ^ flip,
-                stripe[29] ^ flip,
-                stripe[28] ^ flip,
+                u32::from_le_bytes([stripe[28], stripe[29], stripe[30], stripe[31]])
+                    ^ (u32::from(flip) * 0x0101_0101),
                 mask_u16,
             ),
-            rans_enc_advance4(
+            rans_enc_advance4::<UNSIGNED>(
                 s6,
                 slots,
-                stripe[27] ^ flip,
-                stripe[26] ^ flip,
-                stripe[25] ^ flip,
-                stripe[24] ^ flip,
+                u32::from_le_bytes([stripe[24], stripe[25], stripe[26], stripe[27]])
+                    ^ (u32::from(flip) * 0x0101_0101),
                 mask_u16,
             ),
-            rans_enc_advance4(
+            rans_enc_advance4::<UNSIGNED>(
                 s5,
                 slots,
-                stripe[23] ^ flip,
-                stripe[22] ^ flip,
-                stripe[21] ^ flip,
-                stripe[20] ^ flip,
+                u32::from_le_bytes([stripe[20], stripe[21], stripe[22], stripe[23]])
+                    ^ (u32::from(flip) * 0x0101_0101),
                 mask_u16,
             ),
-            rans_enc_advance4(
+            rans_enc_advance4::<UNSIGNED>(
                 s4,
                 slots,
-                stripe[19] ^ flip,
-                stripe[18] ^ flip,
-                stripe[17] ^ flip,
-                stripe[16] ^ flip,
+                u32::from_le_bytes([stripe[16], stripe[17], stripe[18], stripe[19]])
+                    ^ (u32::from(flip) * 0x0101_0101),
                 mask_u16,
             ),
-            rans_enc_advance4(
+            rans_enc_advance4::<UNSIGNED>(
                 s3,
                 slots,
-                stripe[15] ^ flip,
-                stripe[14] ^ flip,
-                stripe[13] ^ flip,
-                stripe[12] ^ flip,
+                u32::from_le_bytes([stripe[12], stripe[13], stripe[14], stripe[15]])
+                    ^ (u32::from(flip) * 0x0101_0101),
                 mask_u16,
             ),
-            rans_enc_advance4(
+            rans_enc_advance4::<UNSIGNED>(
                 s2,
                 slots,
-                stripe[11] ^ flip,
-                stripe[10] ^ flip,
-                stripe[9] ^ flip,
-                stripe[8] ^ flip,
+                u32::from_le_bytes([stripe[8], stripe[9], stripe[10], stripe[11]])
+                    ^ (u32::from(flip) * 0x0101_0101),
                 mask_u16,
             ),
-            rans_enc_advance4(
+            rans_enc_advance4::<UNSIGNED>(
                 s1,
                 slots,
-                stripe[7] ^ flip,
-                stripe[6] ^ flip,
-                stripe[5] ^ flip,
-                stripe[4] ^ flip,
+                u32::from_le_bytes([stripe[4], stripe[5], stripe[6], stripe[7]])
+                    ^ (u32::from(flip) * 0x0101_0101),
                 mask_u16,
             ),
-            rans_enc_advance4(
+            rans_enc_advance4::<UNSIGNED>(
                 s0,
                 slots,
-                stripe[3] ^ flip,
-                stripe[2] ^ flip,
-                stripe[1] ^ flip,
-                stripe[0] ^ flip,
+                u32::from_le_bytes([stripe[0], stripe[1], stripe[2], stripe[3]])
+                    ^ (u32::from(flip) * 0x0101_0101),
                 mask_u16,
             ),
         )
@@ -3678,8 +3731,14 @@ unsafe fn rans_enc_stripe32(
     // Pack all 8 4-lane renormalization masks (`s7..s0` emission order) into one `u64` and compute
     // all 8 store offsets in a single prefix-sum multiply (`1` `vcnt` + `2` `fmov`s instead of `8`
     // serial `vaddvq_u32` + `fmov` steps).
-    let (m8_u64, pfx) = pack_8_masks4_neon(n7, n6, n5, n4, n3, n2, n1, n0, vweights4);
+    // SAFETY: Caller requires NEON.
+    let (m8_u64, pfx) = unsafe { pack_8_masks4_neon(n7, n6, n5, n4, n3, n2, n1, n0, vweights4) };
+    // States have advanced, but no output words are needed when no lane renormalized.
+    if m8_u64 == 0 {
+        return;
+    }
     let base = *written;
+    // SAFETY: The caller reserved the emission overhang for every stripe.
     unsafe {
         rans_emit4_at(o7, (m8_u64 & 0xF) as usize, out.add(base));
         rans_emit4_at(
@@ -3723,13 +3782,33 @@ unsafe fn rans_enc_stripe32(
 
 /// Register-resident NEON 32-lane static byte-rANS encoder: keeps all 32 states in 8 reversed
 /// `uint32x4_t` registers, compacts renormalization `u16` words via `vqtbl1q_u8`, and performs
-/// exact 32-bit reciprocal division via `vmull_u32` + `vshlq_u64`.
+/// exact rounded Q31 division via `vqrdmulhq_s32` + `vshlq_u32`.
 ///
 /// # Safety
 /// `bm` must be non-empty and `out` must be valid for `bm.len().div_ceil(32) * 32 + 16` `u16` writes.
 #[cfg(target_endian = "little")]
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn encode_byte_rans_neon(
+    bm: &[u8],
+    flip: u8,
+    tail_mask: u8,
+    slots: &[RansEncSlot16; 256],
+    states: &mut [u32; 32],
+    out: *mut u16,
+) -> usize {
+    // SAFETY: Both kernels have this function's state, stripe and output preconditions.
+    unsafe {
+        if slots[0].mul32 & (1 << 31) == 0 {
+            encode_byte_rans_q31::<false>(bm, flip, tail_mask, slots, states, out)
+        } else {
+            encode_byte_rans_q31::<true>(bm, flip, tail_mask, slots, states, out)
+        }
+    }
+}
+
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+unsafe fn encode_byte_rans_q31<const UNSIGNED: bool>(
     bm: &[u8],
     flip: u8,
     tail_mask: u8,
@@ -3763,32 +3842,14 @@ pub(super) unsafe fn encode_byte_rans_neon(
     tail_stripe[nbytes - 1 - last_base] &= tail_mask;
 
     let mut written = 0usize;
-    // SAFETY: `out` has capacity for all stripes plus 16 overhang words.
-    unsafe {
-        rans_enc_stripe32(
-            &mut s0,
-            &mut s1,
-            &mut s2,
-            &mut s3,
-            &mut s4,
-            &mut s5,
-            &mut s6,
-            &mut s7,
-            slots,
-            &tail_stripe,
-            0,
-            vweights4,
-            mask_u16,
-            out,
-            &mut written,
-        );
-    }
-
-    let (full_chunks, _) = bm[..last_base].as_chunks::<32>();
-    for chunk in full_chunks.iter().rev() {
-        // SAFETY: Same capacity invariant across the remaining full stripes.
+    let mut stripe = &tail_stripe;
+    let mut stripe_flip = 0;
+    let mut remaining = last_base;
+    loop {
+        // SAFETY: Every stripe has 32 bytes; `out` has capacity for all emitted words
+        // and the required overhang, and this function requires NEON.
         unsafe {
-            rans_enc_stripe32(
+            rans_enc_stripe32::<UNSIGNED>(
                 &mut s0,
                 &mut s1,
                 &mut s2,
@@ -3798,14 +3859,22 @@ pub(super) unsafe fn encode_byte_rans_neon(
                 &mut s6,
                 &mut s7,
                 slots,
-                chunk,
-                flip,
+                stripe,
+                stripe_flip,
                 vweights4,
                 mask_u16,
                 out,
                 &mut written,
             );
         }
+        if remaining == 0 {
+            break;
+        }
+        remaining -= 32;
+        // SAFETY: `last_base` is a multiple of 32 below `bm.len()`. Each decrement
+        // selects a full preceding stripe, so `remaining + 32 <= last_base <= bm.len()`.
+        stripe = unsafe { &*bm.as_ptr().add(remaining).cast::<[u8; 32]>() };
+        stripe_flip = flip;
     }
 
     let sp_mut = states.as_mut_ptr();
@@ -3959,4 +4028,84 @@ pub(super) unsafe fn count_pop01238_bytes_neon(bytes: &[u8], flip: u8) -> [usize
         }
     }
     totals
+}
+
+#[cfg(test)]
+#[cfg(target_endian = "little")]
+mod tests {
+    use super::*;
+
+    type Lookup = unsafe fn([u32; 4], &[u32; 2048], u32) -> ([u32; 4], [u32; 4]);
+
+    #[target_feature(enable = "neon")]
+    unsafe fn lookup_neon<const ZERO: bool>(
+        states: [u32; 4],
+        table: &[u32; 2048],
+        zero_entry: u32,
+    ) -> ([u32; 4], [u32; 4]) {
+        // SAFETY: Local arrays cover every vector access; this wrapper enables NEON.
+        let (entry, next) = unsafe {
+            rans_lookup_step4::<ZERO>(
+                vld1q_u32(states.as_ptr()),
+                table.as_ptr(),
+                vdupq_n_u32(2047),
+                zero_entry,
+            )
+        };
+        let mut entries = [0u32; 4];
+        let mut updated = [0u32; 4];
+        // SAFETY: Both local arrays contain four writable lanes.
+        unsafe {
+            vst1q_u32(entries.as_mut_ptr(), entry);
+            vst1q_u32(updated.as_mut_ptr(), next);
+        }
+        (entries, updated)
+    }
+
+    fn check_lookup<const ZERO: bool>(lookup: Lookup) {
+        for freq in [0u32, 1, 1535, 1536, 1792, 2047, 2048] {
+            for symbol in [0u32, 255] {
+                let mut table = [0u32; 2048];
+                let prefix = (freq as usize).min(2048);
+                for (slot, entry) in table.iter_mut().enumerate() {
+                    let s = slot as u32;
+                    *entry = if slot < prefix {
+                        symbol | (s << 8) | (freq << 19)
+                    } else {
+                        ((s ^ 0xa5) & 255) | (((s * 19) & 2047) << 8) | ((1 + s * 13 % 2048) << 19)
+                    };
+                }
+                let zero_entry = (freq << 19) | symbol;
+                if prefix == 0 {
+                    table[0] = zero_entry;
+                }
+                for high in [0u32, 7, 0x1f_ffff] {
+                    for slot in 0u32..2048 {
+                        for slots in [
+                            [slot; 4],
+                            [slot, (slot + 1) & 2047, slot ^ 0x555, 2047 - slot],
+                        ] {
+                            let states = slots.map(|s| (high << 11) | s);
+                            // SAFETY: NEON is statically guaranteed on this module.
+                            let (entries, updated) = unsafe { lookup(states, &table, zero_entry) };
+                            for lane in 0..4 {
+                                let packed = table[slots[lane] as usize];
+                                let expected = ((states[lane] >> 11).wrapping_mul(packed >> 19))
+                                    .wrapping_add((packed >> 8) & 2047);
+                                assert_eq!(updated[lane], expected);
+                                // The output packer consumes only the low byte.
+                                assert_eq!(entries[lane] & 255, packed & 255);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direct_rans_lookup_matches_scalar_states_and_symbols() {
+        check_lookup::<false>(lookup_neon::<false>);
+        check_lookup::<true>(lookup_neon::<true>);
+    }
 }

@@ -246,6 +246,40 @@ pub(crate) fn compute_bernoulli_freqs(p_num: u64) -> [u16; 256] {
     freqs
 }
 
+/// Exact rounded Q31 division for states below `freq * 2^20`.
+///
+/// For `s = k * freq + r`, the rounded product gives `k` precisely when
+/// `0 <= k * delta + r * mul + 2^30 < 2^(31 + shift)`, where
+/// `delta = mul * freq - 2^(31 + shift)`. Both expressions are linear in
+/// `k` and `r`, so checking the four corners proves the entire state range.
+#[cfg(any(target_arch = "aarch64", test))]
+fn rans_q31_magic(freq: u32, unsigned: bool) -> Option<(u32, i32)> {
+    debug_assert!((1..=BM_PROB_SCALE).contains(&freq));
+    let shift = if unsigned {
+        32 - (freq - 1).leading_zeros()
+    } else {
+        freq.ilog2()
+    };
+    let denominator = 1i64 << (31 + shift);
+    let floor = denominator / i64::from(freq);
+    let max_mul = if unsigned { u32::MAX } else { i32::MAX as u32 };
+    for mul in [floor, floor + 1] {
+        let mul = mul.min(i64::from(max_mul));
+        if unsigned && mul < (1i64 << 31) {
+            continue;
+        }
+        let delta = mul * i64::from(freq) - denominator;
+        let half = 1i64 << 30;
+        let count = 1i64 << 20;
+        let lower = ((count - 1) * delta).min(0) + half;
+        let upper = delta.max(count * delta) - mul + half;
+        if lower >= 0 && upper < 0 {
+            return Some((mul as u32, -(shift as i32)));
+        }
+    }
+    None
+}
+
 fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
     let freqs = compute_bernoulli_freqs(p_num);
 
@@ -292,11 +326,11 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
         )
     )]
     let mut enc_soa = Box::new(RansEncTables {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", test))]
         x_max: [0; 256],
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", test))]
         freq: [0; 256],
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", test))]
         cumfreq: [0; 256],
         #[cfg(target_arch = "x86_64")]
         recip: [0; 256],
@@ -305,24 +339,35 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
         #[cfg(any(target_arch = "aarch64", test))]
         slots16: [RansEncSlot16::default(); 256],
     });
+    // A uniform sign bit lets the encoder select its quotient kernel once per bitmap.
+    #[cfg(any(target_arch = "aarch64", test))]
+    let unsigned_q31 = freqs
+        .iter()
+        .any(|&freq| rans_q31_magic(u32::from(freq), false).is_none());
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     for (i, info) in enc.iter().enumerate() {
         let freq_u32 = u32::from(info.freq);
         let cum_u32 = u32::from(info.cumfreq);
-        let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
-            let l = freq_u32.trailing_zeros() as i32;
-            (1u32 << 31, -(31 + l))
-        } else {
-            let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
-            let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
-            (m as u32, -(31 + l))
-        };
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", test))]
+        let (mul32, neg_sh) = rans_q31_magic(freq_u32, unsigned_q31)
+            .expect("static byte-rANS frequencies admit exact rounded Q31 division");
+        #[cfg(any(target_arch = "x86_64", test))]
         {
             enc_soa.x_max[i] = info.x_max;
             enc_soa.freq[i] = freq_u32;
             enc_soa.cumfreq[i] = cum_u32;
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
             enc_soa.recip[i] = info.recip;
+            let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
+                let l = freq_u32.trailing_zeros() as i32;
+                (1u32 << 31, -(31 + l))
+            } else {
+                let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
+                let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
+                (m as u32, -(31 + l))
+            };
             let shift_u32 = (-neg_sh) as u32;
             debug_assert!(freq_u32 <= 2048 && cum_u32 < 2048 && (31..=42).contains(&shift_u32));
             let meta = freq_u32 | (cum_u32 << 12) | (shift_u32 << 23);
@@ -334,7 +379,7 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
                 x_max: info.x_max,
                 mul32,
                 neg_sh,
-                freq_cum: freq_u32 | (cum_u32 << 16),
+                complement_cum: (BM_PROB_SCALE - freq_u32) | (cum_u32 << 16),
             };
         }
     }
