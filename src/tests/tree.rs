@@ -1213,3 +1213,100 @@ fn test_accumulate_histogram_size_tiers_and_repeated_word_runs() {
         assert_eq!(crate::histogram(slice), expected, "mismatch at len={end}");
     }
 }
+
+#[test]
+fn test_validate_tree_bytes_matches_materializing_parser() {
+    let check = |bytes: &[u8]| {
+        let mut tree = PivcoTree::single_symbol(99);
+        let saved_map = *tree.sym_to_rank();
+        let expected = tree.parse_for_decode_into(bytes).is_ok();
+        assert_eq!(
+            crate::tree::validate_tree_bytes(bytes).is_ok(),
+            expected,
+            "{bytes:?}"
+        );
+        let full = PivcoTree::from_bytes(bytes);
+        assert_eq!(full.is_ok(), expected, "{bytes:?}");
+        if let Ok(full) = full {
+            assert_eq!(tree.nodes, full.nodes, "{bytes:?}");
+            assert_eq!(tree.rank_to_sym, full.rank_to_sym, "{bytes:?}");
+            assert_eq!(tree.max_internal_depth, full.max_internal_depth);
+            assert_eq!(tree.has_vec_vec, full.has_vec_vec);
+            assert_eq!(tree.has_all_256, full.has_all_256);
+            assert_eq!(tree.is_identity_flat8, full.is_identity_flat8);
+            assert_eq!(tree.to_bytes(), bytes);
+            // Decode-only parsing leaves the encoder map alone, both initially and on reuse.
+            assert_eq!(tree.sym_to_rank(), &saved_map);
+            tree.parse_for_decode_into(bytes).expect("valid on reuse");
+            assert_eq!(tree.sym_to_rank(), &saved_map);
+        } else {
+            assert_eq!(tree, PivcoTree::single_symbol(0));
+        }
+    };
+    let mut rng = StdRng::seed_from_u64(0xA11A_0005);
+    let mut valid = vec![
+        vec![0, 255],
+        (0..=255).fold(vec![8], |mut v, x| {
+            v.push(x);
+            v
+        }),
+    ];
+    let cases = if cfg!(miri) { 3 } else { 12 };
+    for case in 0..cases {
+        let mut counts = [0u64; 256];
+        for (i, c) in counts.iter_mut().enumerate() {
+            if i < 2 + case * 21 {
+                *c = rng.random_range(1..100_000);
+            }
+        }
+        for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
+            for flat in [false, true] {
+                valid.push(PivcoTree::from_histogram(&counts, mode, flat).to_bytes());
+            }
+        }
+    }
+    let step = if cfg!(miri) { 32 } else { 1 };
+    for bytes in valid {
+        assert!(crate::tree::validate_tree_bytes(&bytes).is_ok());
+        for cut in (0..=bytes.len()).step_by(step) {
+            check(&bytes[..cut]);
+        }
+        if !bytes.is_empty() && !bytes.len().is_multiple_of(step) {
+            check(&bytes);
+        }
+        let mut mutated = bytes.clone();
+        for pos in (0..bytes.len()).step_by(step) {
+            for byte in [0, 1, 2, 8, 9, 255, bytes[pos] ^ 1, bytes[pos] ^ 128] {
+                mutated[pos] = byte;
+                check(&mutated);
+            }
+            mutated[pos] = bytes[pos];
+        }
+        for suffix in [0, 1, 8, 255] {
+            let mut trailing = bytes.clone();
+            trailing.push(suffix);
+            check(&trailing);
+        }
+    }
+    for n in 0..12 {
+        // Left-spine boundary depths and a flat subtree crossing the maximum depth.
+        let mut bytes = vec![1; n];
+        bytes.extend_from_slice(&[0, 0]);
+        for sym in 1..=n {
+            bytes.extend_from_slice(&[0, sym as u8]);
+        }
+        check(&bytes);
+        let mut flat = vec![1; n];
+        flat.extend_from_slice(&[2, 0, 1, 2, 3]);
+        for sym in 4..4 + n {
+            flat.extend_from_slice(&[0, sym as u8]);
+        }
+        check(&flat);
+    }
+    let random_cases = if cfg!(miri) { 64 } else { 4096 };
+    for _ in 0..random_cases {
+        let len = rng.random_range(0..128);
+        let bytes: Vec<u8> = (0..len).map(|_| rng.random()).collect();
+        check(&bytes);
+    }
+}
