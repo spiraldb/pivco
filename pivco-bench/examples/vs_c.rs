@@ -180,9 +180,14 @@ fn time_pair(
     let iters_b = calibrate(batch_ns, &mut b);
     let mut ta = Vec::with_capacity(samples);
     let mut tb = Vec::with_capacity(samples);
-    for _ in 0..samples {
-        ta.push(batch(iters_a, &mut a));
-        tb.push(batch(iters_b, &mut b));
+    for s in 0..samples {
+        if s & 1 == 0 {
+            ta.push(batch(iters_a, &mut a));
+            tb.push(batch(iters_b, &mut b));
+        } else {
+            tb.push(batch(iters_b, &mut b));
+            ta.push(batch(iters_a, &mut a));
+        }
     }
     (median(ta), median(tb))
 }
