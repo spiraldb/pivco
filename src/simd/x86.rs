@@ -813,7 +813,7 @@ pub(super) unsafe fn unpack_flat_d3_avx2(
         idx += 64;
         byte_pos += 24;
     }
-    if idx + 32 <= len {
+    while idx + 32 <= len {
         // 32 3-bit codes occupy exactly 12 bytes (`pair6_shuf128` only indexes bytes `0..12`), so
         // when the exact slice lacks 4 trailing slack bytes, assemble the 12 bytes via 8B + 4B.
         let vec = if byte_pos + 16 <= packed.len() {
@@ -839,6 +839,7 @@ pub(super) unsafe fn unpack_flat_d3_avx2(
             _mm_storeu_si128(out_ptr.add(idx + 16).cast(), _mm_unpackhi_epi8(s_lo, s_hi));
         }
         idx += 32;
+        byte_pos += 12;
     }
     unpack_flat_tail_scalar(3, idx, len, packed, c2s, out);
 }
