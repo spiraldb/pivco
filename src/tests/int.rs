@@ -1141,6 +1141,10 @@ fn test_root_only_int_spine_predicate_unaligned_slices_and_inverted_tails() -> R
             }
         }
     }
+    Ok(())
+}
+
+#[test]
 fn test_int_shallow_fast_modes_and_cached_tree() -> Result<()> {
     let chunk1: Vec<u64> = (0..3000)
         .map(|i| match i % 11 {

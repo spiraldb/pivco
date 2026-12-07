@@ -38,7 +38,7 @@ use crate::tree::PivcoTree;
 
 struct BitWriter {
     words: Vec<u64>,
-    acc: u128,
+    lo: u64,
     bits: u32,
 }
 
@@ -46,13 +46,13 @@ impl BitWriter {
     fn with_capacity(cap_words: usize) -> Self {
         Self {
             words: Vec::with_capacity(cap_words),
-            acc: 0,
+            lo: 0,
             bits: 0,
         }
     }
 
-    /// Branchlessly encodes `slice` into `ranks_out` and appends packed extra bits to `self.words`
-    /// in one pass, with a 4-wide fast path for quads where all values are `< 32` (`ebits == 0`).
+    /// Encodes `slice` into `ranks_out` and appends packed extra bits directly into pre-reserved
+    /// `self.words` spare capacity (no per-word `Vec::push`, single `u < 32` check per value).
     #[inline]
     fn write_block_all_valid_unchecked<T>(
         &mut self,
@@ -69,69 +69,37 @@ impl BitWriter {
         let base_len = self.words.len();
         let spare = self.words.spare_capacity_mut();
         let mut word_idx = 0usize;
-        let mut acc = 0u128;
+        let mut lo = 0u64;
         let mut bits = 0u32;
 
-        let (src_quads, src_tail) = slice.as_chunks::<4>();
-        let (dst_quads, dst_tail) = ranks_out[..n].as_chunks_mut::<4>();
-        for (dst, q) in dst_quads.iter_mut().zip(src_quads) {
-            let u0 = if is_signed {
-                AsPrimitive::<i64>::as_(q[0]) as u64
-            } else {
-                AsPrimitive::<u64>::as_(q[0])
-            };
-            let u1 = if is_signed {
-                AsPrimitive::<i64>::as_(q[1]) as u64
-            } else {
-                AsPrimitive::<u64>::as_(q[1])
-            };
-            let u2 = if is_signed {
-                AsPrimitive::<i64>::as_(q[2]) as u64
-            } else {
-                AsPrimitive::<u64>::as_(q[2])
-            };
-            let u3 = if is_signed {
-                AsPrimitive::<i64>::as_(q[3]) as u64
-            } else {
-                AsPrimitive::<u64>::as_(q[3])
-            };
-            if (u0 | u1 | u2 | u3) < 32 {
-                dst[0] = sym_to_rank[u0 as usize];
-                dst[1] = sym_to_rank[u1 as usize];
-                dst[2] = sym_to_rank[u2 as usize];
-                dst[3] = sym_to_rank[u3 as usize];
-                continue;
-            }
-            for (d, u) in dst.iter_mut().zip([u0, u1, u2, u3]) {
-                let (sym, ebits, raw) = encode_pow2_bin(u);
-                *d = sym_to_rank[usize::from(sym)];
-                acc |= u128::from(raw) << bits;
-                bits += u32::from(ebits);
-                let full = (bits >> 6) as usize;
-                spare[word_idx].write((acc as u64).to_le());
-                word_idx += full;
-                acc >>= full << 6;
-                bits &= 63;
-            }
-        }
-        for (dst, &v) in dst_tail.iter_mut().zip(src_tail) {
+        for (dst, &v) in ranks_out[..n].iter_mut().zip(slice) {
             let u = if is_signed {
                 AsPrimitive::<i64>::as_(v) as u64
             } else {
                 AsPrimitive::<u64>::as_(v)
             };
-            let (sym, ebits, raw) = encode_pow2_bin(u);
-            *dst = sym_to_rank[usize::from(sym)];
-            acc |= u128::from(raw) << bits;
-            bits += u32::from(ebits);
-            let full = (bits >> 6) as usize;
-            spare[word_idx].write((acc as u64).to_le());
-            word_idx += full;
-            acc >>= full << 6;
-            bits &= 63;
+            if u < 32 {
+                *dst = sym_to_rank[u as usize];
+            } else {
+                let ebits = 62 - (u.leading_zeros() as u8);
+                let sym = ((u >> ebits) as u8) + (ebits << 1) + 22;
+                let raw = u & ((1u64 << ebits) - 1);
+                *dst = sym_to_rank[usize::from(sym)];
+                let b = bits;
+                lo |= raw << b;
+                let new_bits = b + u32::from(ebits);
+                if new_bits >= 64 {
+                    spare[word_idx].write(lo.to_le());
+                    word_idx += 1;
+                    lo = raw >> (64 - b);
+                    bits = new_bits - 64;
+                } else {
+                    bits = new_bits;
+                }
+            }
         }
         if bits > 0 {
-            spare[word_idx].write((acc as u64).to_le());
+            spare[word_idx].write(lo.to_le());
             word_idx += 1;
         }
         // SAFETY: Every slot in `spare[..word_idx]` was written before `word_idx` advanced past it,
@@ -141,8 +109,8 @@ impl BitWriter {
         }
     }
 
-    /// Branchless checked variant of `write_block_all_valid_unchecked`: accumulates negative sign
-    /// bits and `max_rank` across the block and validates once at the end.
+    /// Checked variant of `write_block_all_valid_unchecked`: accumulates negative sign bits and
+    /// `max_rank` across the block and validates once at the end.
     #[inline]
     fn write_block_all_valid_checked<T>(
         &mut self,
@@ -160,51 +128,12 @@ impl BitWriter {
         let base_len = self.words.len();
         let spare = self.words.spare_capacity_mut();
         let mut word_idx = 0usize;
-        let mut acc = 0u128;
+        let mut lo = 0u64;
         let mut bits = 0u32;
         let mut max_rank = 0u8;
         let mut neg_or = 0i64;
 
-        let (src_quads, src_tail) = slice.as_chunks::<4>();
-        let (dst_quads, dst_tail) = ranks_out[..n].as_chunks_mut::<4>();
-        for (dst, q) in dst_quads.iter_mut().zip(src_quads) {
-            let (u0, u1, u2, u3) = if is_signed {
-                let s0: i64 = q[0].as_();
-                let s1: i64 = q[1].as_();
-                let s2: i64 = q[2].as_();
-                let s3: i64 = q[3].as_();
-                neg_or |= s0 | s1 | s2 | s3;
-                (s0 as u64, s1 as u64, s2 as u64, s3 as u64)
-            } else {
-                (q[0].as_(), q[1].as_(), q[2].as_(), q[3].as_())
-            };
-            if (u0 | u1 | u2 | u3) < 32 {
-                let r0 = sym_to_rank[u0 as usize];
-                let r1 = sym_to_rank[u1 as usize];
-                let r2 = sym_to_rank[u2 as usize];
-                let r3 = sym_to_rank[u3 as usize];
-                max_rank = max_rank.max(r0).max(r1).max(r2).max(r3);
-                dst[0] = r0;
-                dst[1] = r1;
-                dst[2] = r2;
-                dst[3] = r3;
-                continue;
-            }
-            for (d, u) in dst.iter_mut().zip([u0, u1, u2, u3]) {
-                let (sym, ebits, raw) = encode_pow2_bin(u);
-                let rank = sym_to_rank[usize::from(sym)];
-                max_rank = max_rank.max(rank);
-                *d = rank;
-                acc |= u128::from(raw) << bits;
-                bits += u32::from(ebits);
-                let full = (bits >> 6) as usize;
-                spare[word_idx].write((acc as u64).to_le());
-                word_idx += full;
-                acc >>= full << 6;
-                bits &= 63;
-            }
-        }
-        for (dst, &v) in dst_tail.iter_mut().zip(src_tail) {
+        for (dst, &v) in ranks_out[..n].iter_mut().zip(slice) {
             let u = if is_signed {
                 let s: i64 = v.as_();
                 neg_or |= s;
@@ -212,17 +141,29 @@ impl BitWriter {
             } else {
                 v.as_()
             };
-            let (sym, ebits, raw) = encode_pow2_bin(u);
-            let rank = sym_to_rank[usize::from(sym)];
-            max_rank = max_rank.max(rank);
-            *dst = rank;
-            acc |= u128::from(raw) << bits;
-            bits += u32::from(ebits);
-            let full = (bits >> 6) as usize;
-            spare[word_idx].write((acc as u64).to_le());
-            word_idx += full;
-            acc >>= full << 6;
-            bits &= 63;
+            if u < 32 {
+                let rank = sym_to_rank[u as usize];
+                max_rank = max_rank.max(rank);
+                *dst = rank;
+            } else {
+                let ebits = 62 - (u.leading_zeros() as u8);
+                let sym = ((u >> ebits) as u8) + (ebits << 1) + 22;
+                let raw = u & ((1u64 << ebits) - 1);
+                let rank = sym_to_rank[usize::from(sym)];
+                max_rank = max_rank.max(rank);
+                *dst = rank;
+                let b = bits;
+                lo |= raw << b;
+                let new_bits = b + u32::from(ebits);
+                if new_bits >= 64 {
+                    spare[word_idx].write(lo.to_le());
+                    word_idx += 1;
+                    lo = raw >> (64 - b);
+                    bits = new_bits - 64;
+                } else {
+                    bits = new_bits;
+                }
+            }
         }
         if is_signed && neg_or < 0 {
             let bad = slice
@@ -238,7 +179,7 @@ impl BitWriter {
             return Ok(false);
         }
         if bits > 0 {
-            spare[word_idx].write((acc as u64).to_le());
+            spare[word_idx].write(lo.to_le());
             word_idx += 1;
         }
         // SAFETY: Every slot in `spare[..word_idx]` was written before `word_idx` advanced past it,
@@ -251,20 +192,23 @@ impl BitWriter {
 
     #[inline]
     fn write(&mut self, val: u64, nbits: u8) {
-        self.acc |= u128::from(val) << self.bits;
-        self.bits += u32::from(nbits);
-        if self.bits >= 64 {
-            self.words.push((self.acc as u64).to_le());
-            self.acc >>= 64;
-            self.bits -= 64;
+        let b = self.bits;
+        self.lo |= val << b;
+        let new_bits = b + u32::from(nbits);
+        if new_bits >= 64 {
+            self.words.push(self.lo.to_le());
+            self.lo = val >> (64 - b);
+            self.bits = new_bits - 64;
+        } else {
+            self.bits = new_bits;
         }
     }
 
     #[inline]
     fn finish_word_aligned(&mut self) {
         if self.bits > 0 {
-            self.words.push((self.acc as u64).to_le());
-            self.acc = 0;
+            self.words.push(self.lo.to_le());
+            self.lo = 0;
             self.bits = 0;
         }
     }
@@ -939,21 +883,10 @@ where
                     let mut s3 = [0u32; MAX_SYMS];
                     let (quads, tail) = seg.as_chunks::<4>();
                     for q in quads {
-                        let u0 = AsPrimitive::<u64>::as_(q[0]);
-                        let u1 = AsPrimitive::<u64>::as_(q[1]);
-                        let u2 = AsPrimitive::<u64>::as_(q[2]);
-                        let u3 = AsPrimitive::<u64>::as_(q[3]);
-                        if (u0 | u1 | u2 | u3) < 32 {
-                            s0[u0 as usize] += 1;
-                            s1[u1 as usize] += 1;
-                            s2[u2 as usize] += 1;
-                            s3[u3 as usize] += 1;
-                        } else {
-                            s0[pow2_sym_and_ebits(u0).0] += 1;
-                            s1[pow2_sym_and_ebits(u1).0] += 1;
-                            s2[pow2_sym_and_ebits(u2).0] += 1;
-                            s3[pow2_sym_and_ebits(u3).0] += 1;
-                        }
+                        s0[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[0])).0] += 1;
+                        s1[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[1])).0] += 1;
+                        s2[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[2])).0] += 1;
+                        s3[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(q[3])).0] += 1;
                     }
                     for &v in tail {
                         s0[pow2_sym_and_ebits(AsPrimitive::<u64>::as_(v)).0] += 1;
@@ -1062,7 +995,7 @@ impl EncodeScratch {
 
         // Raw bits go straight into `raw_bits_words`: lend it to the writer for this block.
         core::mem::swap(&mut self.bit_writer.words, raw_bits_words);
-        self.bit_writer.acc = 0;
+        self.bit_writer.lo = 0;
         self.bit_writer.bits = 0;
         let raw_start = self.bit_writer.words.len();
         populate_block_ranks(
