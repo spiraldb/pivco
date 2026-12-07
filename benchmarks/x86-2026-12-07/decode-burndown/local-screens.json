@@ -1,0 +1,8153 @@
+{
+  "probe-shuffle-broadcast-v51:v3:decode": {
+    "source": "decode-shuffle-v51",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9920806675586047
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9932810216356315
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9997653298002431
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9950233295583238
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0014927710161983
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.001929863671612
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0006365609091428
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0062439118516817
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0064972547271678
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0064503863912433
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0046089477926405
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0045347551812578
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9954666266924856
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9937900243037505
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9985639765160067
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9986259550988074
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.995501707896257
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9990066248829746
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9989881071182826
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0041605710954429
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0007494496809575
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.004221499307149
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9995485705900028
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0048110301667237
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0043430216536928
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9943174805264154
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0013720056627637
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.9943468119081932
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0054853554639989
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9879371590241669
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9980656172981225
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.000304632994844
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0040101312782006
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0063887958898394
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0025272564184011
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.006672700894871
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9980252747729814
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9956075464026609
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0024593843342213
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.996417851413795
+      }
+    ],
+    "geomean": 1.0000957122574443,
+    "min": 0.9879371590241669,
+    "max": 1.006672700894871,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-shuffle-broadcast-v51:v4:decode": {
+    "source": "decode-shuffle-v51",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9924277346616763
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9998318547685874
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.001211014392149
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9956311554729849
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0030600646391097
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9969151971185766
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9996447489692186
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0024140802634904
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0076954832301324
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9994828099235257
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9979993988290831
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0018851004716625
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0063431813337935
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0044821113702294
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0037679795096246
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0047782036738317
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9995559935456623
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0009699610119025
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9991073397674882
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0002063866344015
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.007369871286755
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0014354146058158
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0034022391116608
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9958813642947794
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0013067377378329
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9978546486469468
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0043886080380482
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0044447186521592
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0040939468735526
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9994108667893142
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9952978034767364
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.002504095181826
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0059666777413248
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.005508336298772
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9941298190448682
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0002793012156188
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0002972461818742
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.999580346838675
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9956558792883272
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9988737108752217
+      }
+    ],
+    "geomean": 1.00087060157326,
+    "min": 0.9924277346616763,
+    "max": 1.0076954832301324,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-expand-or-v52:v3:decode": {
+    "source": "decode-kernels-v52-v53",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0035351184505275
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.002033909559822
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9952041619279073
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0042512213238994
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0014730694863954
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0003371475718934
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0044460379395568
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0012273490568695
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9959716053259209
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9971513347001433
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0049524070567128
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9956491345302557
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0042519633883282
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0015218281662859
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9973425543709765
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0047027017365706
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.006450473120874
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.998452970741468
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9962338466677336
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0014853358949798
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9976718376205391
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.003801283598532
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9975631140924652
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0047290197714611
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9922070788195969
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9947821509403035
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0037581704441492
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0025429235248613
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0008607024782539
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9948109634316117
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9985550962600284
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0015767085596299
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.998974604097948
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0042963630510786
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9992069835169411
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0012890321486858
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.000370969607952
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.002751820939327
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9978657284055011
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9958359583367054
+      }
+    ],
+    "geomean": 1.0002469042795539,
+    "min": 0.9922070788195969,
+    "max": 1.006450473120874,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-cursor-index-v53:v3:decode": {
+    "source": "decode-kernels-v52-v53",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9360478198372013
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9351665059273911
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9352564376540552
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9368041589451611
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9485296511042873
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9412398100879539
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9426025994314997
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.937678718212243
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9341499584546634
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.928977981686599
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9361289268669455
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9365630029801443
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.939723091370276
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9327050275096408
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9267600522707516
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9399348367171133
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9385329174094674
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9342951884394588
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9332718800278494
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9373987181733651
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9265973614860338
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9292782061551119
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9307751341061344
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9313661575396333
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9591224665732948
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9668884443082475
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9697633269468496
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.968530721677338
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9701662909685598
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9689549756524592
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9728369241759636
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9641141115722157
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9335205618834475
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9444071851171533
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9427430358674741
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9380857991640091
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9356716186377624
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9399954081661314
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9401803437574457
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9393818210408529
+      }
+    ],
+    "geomean": 0.9425101784907614,
+    "min": 0.9265973614860338,
+    "max": 0.9728369241759636,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-expand-or-v52:v4:decode": {
+    "source": "decode-kernels-v52-v53",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9938101717041017
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9994337083378357
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0026452756961495
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0046003565262795
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9952241038239673
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9956386050261894
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9987852831875019
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9989374409667452
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.00993728395412
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9879296014875232
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9977755457902315
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9976300248741555
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9764411933151931
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9784874607667974
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9735954929870793
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9817688538584777
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9797654145544786
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9779239579341764
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9754857421524089
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9809879986583917
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9858294552709443
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9933366537573545
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9820116177087438
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9674116052602588
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9982105417092793
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9989562990953699
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9989259557099897
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0002457370136555
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9938720832645356
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.992422401448787
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9866774199454131
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9944115657873878
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0003134173429766
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9902879488931937
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9941950755937922
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9966344713810279
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9935455869754116
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9971871538119574
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0009218377593292
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9970938645407116
+      }
+    ],
+    "geomean": 0.9916858044716755,
+    "min": 0.9674116052602588,
+    "max": 1.00993728395412,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-cursor-index-v53:v4:decode": {
+    "source": "decode-kernels-v52-v53",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0256540559772296
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0015153796266272
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0033682034853488
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.000574961090531
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9937399767787509
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9939595694358291
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9958510883936151
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9991098450942685
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.014792643155751
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.986479410429121
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9913252318732652
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9935978247995744
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9997885901606337
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9981836589599876
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9994557935513965
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9957751256668825
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9998241384814763
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9977330173132318
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9987543787266807
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0002056978298879
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0017292157025086
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0087163476423555
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.998402716931976
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0033960007971834
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.002236796888457
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9983551162760238
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.00132332339173
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.000381357203152
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0037990513966015
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0019588179442052
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0015022056697334
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0014225549417686
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0073016874199276
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9966909885369765
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9950072578719885
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.000594645269411
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0007061115059084
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0059234921630988
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0062889227470653
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0011662601564602
+      }
+    ],
+    "geomean": 1.0006450985710917,
+    "min": 0.986479410429121,
+    "max": 1.0256540559772296,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-avx2-window-v54:v3:decode": {
+    "source": "decode-window-v54",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9970902113658808
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9995816687301365
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9995403190058495
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0005504898032769
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0105169055495689
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0028051193882515
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.004314432236402
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9994630378508623
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0034415694145074
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0065532855510606
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0011010435155436
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9985378183602568
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.003644351119502
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9952176276944801
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.993774814927819
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0016241299303945
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.002017554152012
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0035057642580343
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9996684045241884
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0025215102216354
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9991548004997489
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9964638466244351
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9938537014066958
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0016477610941579
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9901514692531149
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9928175877035083
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9903045055667141
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.9993755601417545
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0052572504286392
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9956035566441159
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9976950625681605
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9994384869258762
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9983909392497141
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0078913512245875
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9983052869026028
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0004604662906793
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0006362068956467
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.004232646214397
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0027317524764368
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0019181577748528
+      }
+    ],
+    "geomean": 1.0000356104822812,
+    "min": 0.9901514692531149,
+    "max": 1.0105169055495689,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-tree-setbits-v55:v3:encode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.000910097405471
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0043669680374514
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0093573338471902
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9942939817314564
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9925776027017883
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9987608502025989
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9968752130909498
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.00485213901776
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.01786663553349
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0010867932363081
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9982658576026073
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0008065136756903
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0034777768432224
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0029642205119758
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0034871754526304
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0030767956284752
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0069544397408148
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0027333920922896
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0015452809232628
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0019465054646548
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9986582024553792
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9970415767972588
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9995000644425603
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0029173109270129
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9943154081407641
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9998770261096114
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9977584249926488
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0021166065025595
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9964724658682275
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9961398338436354
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0057315636153803
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0022413849654717
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0046251096425893
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0067107129301252
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9943487740911051
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.995298603182013
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0119554115333544
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0045024310088384
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0011072764072197
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9963832776196667
+      }
+    ],
+    "geomean": 1.0013350994332528,
+    "min": 0.9925776027017883,
+    "max": 1.01786663553349,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-nibble-stripes-v56:v3:encode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9975957425871042
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9983893134260574
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9995888765396942
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9961569758138823
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0087567245235967
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9943118125571689
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.003524538598101
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0122339584780677
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0087816562946619
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9967104621023211
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9925995955348226
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0044189545380724
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0061162700132187
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0042585658311707
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0052266750600223
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.006841029265616
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0045062118841894
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9995821910801205
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9961160447095557
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0046250088512882
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9976133112155828
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9988613545642123
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.004408842776055
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0055988772619258
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9967803429793053
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.002404477969039
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.999055042004122
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0010121499301479
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0036867048650913
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9848535785147575
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0055265302658476
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.004948455831133
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9953457482510624
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.011697248712367
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0054245140429978
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0044851835159716
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0125278451037092
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0063968388792928
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9978564149586043
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0057698851209367
+      }
+    ],
+    "geomean": 1.0020988251751695,
+    "min": 0.9848535785147575,
+    "max": 1.0125278451037092,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-tree-buckets-v57:v3:encode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0013316824953187
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0034980579612727
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0046066222429642
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9999579792463152
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.008221523395444
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.002846606400766
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0049632259819374
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.006971555487662
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.008271396413248
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9973180623996349
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9961721229618472
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.005731139086673
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0067037812289734
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.000908787811021
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.001423333005794
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0027998260113091
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0031422809108812
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0000744653550677
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.997455044447539
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0016170370485544
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9922678919378168
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.998153928958968
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0003916280678735
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.002420719299449
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9973819141133219
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0031707230358333
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0028040590036935
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0023675246408166
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.989185487204935
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9905310175693298
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.007226149254387
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0001288558624337
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9847443588843016
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0067926356394912
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9974713011368279
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9996744349890676
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0082489641996542
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0033529273393502
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9953499123298276
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9944423236553556
+      }
+    ],
+    "geomean": 1.000738811942594,
+    "min": 0.9847443588843016,
+    "max": 1.008271396413248,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-tree-setbits-v55:v3:decode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9954593306086351
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9926539092685431
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9964250920509039
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0007494699830615
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9981631229213631
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9995379879594924
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.993689417651679
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0002374965631675
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0040868211423677
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0006207533574745
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9994528399926584
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.005431681315235
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.007549592980549
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0002931352618596
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0061559176657608
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0063070279626918
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0010057287803422
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9984965186308431
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.007692275346454
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.001934429968277
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0000644694167007
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.002150364284607
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0035103305409931
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9990798267679923
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0063185868253735
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9990995554197681
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.998590446739072
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0007269353544108
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.001510206012961
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9990374003839764
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9934329101857969
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9956790744433289
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.002358645318056
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.995581720807774
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9977014670527252
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0058109710795637
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9961056392612058
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9892209849494347
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9964013207432025
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.00779169905426
+      }
+    ],
+    "geomean": 1.0001432071023135,
+    "min": 0.9892209849494347,
+    "max": 1.00779169905426,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-nibble-stripes-v56:v3:decode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0003415660323753
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9950977766213625
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9916042421630329
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9992658466353924
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.002735934331037
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.006486382678282
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9991691881188366
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9990670142668311
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9994607432212288
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0018933345720447
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9980637996209412
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.001401537502881
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.004290056104408
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9951021021244523
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0025664897129125
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0062997480495377
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9958351531344826
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9943010712787123
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0013259440735733
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9983736253506359
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9930541021669921
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9969552553304621
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9955902447677465
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9916706968260767
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0079079862096165
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0018338825795856
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0040857257173081
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0106197506247505
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0057610517008784
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0070099699545965
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0026788339883919
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0113061294670072
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0018416868059965
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0055275706994256
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0005335562257613
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0073886805083103
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0041724554414992
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9995998995959359
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0015876047621377
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0116444794026234
+      }
+    ],
+    "geomean": 1.001323411001778,
+    "min": 0.9916042421630329,
+    "max": 1.0116444794026234,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-tree-buckets-v57:v3:decode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0002933495830064
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9989903671939123
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9947167569296862
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0030937997486005
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0069232977632379
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0060559803113005
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.00451571853128
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.004145438924061
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9956107484495164
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9977288736878207
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9937195552090161
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.002377077554303
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0098226152061165
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9891510572859956
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0027876363934154
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0014306938145072
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9940460501476734
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9999440221385266
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0051408310893755
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0026728005422596
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9979524700881242
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9978822558975777
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0064528421365269
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9987544828181253
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.009550249767374
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9953203897097763
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9999289040072508
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0081517265979478
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.007113847412131
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0008436852061986
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0018608832503
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9967880104933393
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.003679085188433
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0023175024450586
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9999827517851747
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9987299097906075
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0000545128583989
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9991353772841803
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0020332971952295
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0014865398030033
+      }
+    ],
+    "geomean": 1.001019576310373,
+    "min": 0.9891510572859956,
+    "max": 1.0098226152061165,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-tree-setbits-v55:v4:encode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9929341727526527
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9972391278887396
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9984423086068572
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0068518509087196
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.01244722580037
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0020512408806503
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0057438502003868
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0059024421387495
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0109397611036772
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9897579628430542
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0078086005170281
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.987814510746345
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9990480833530527
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0063449386837224
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.003132950022257
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0045941500598967
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9992585955935116
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9970458070305916
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0007712739793408
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9943673839358096
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.011366696752748
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9925929991405403
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.011439425918109
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0038580465275957
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9952366497007773
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0125697343331832
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0000835325765356
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0002699612188213
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.999966516255998
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9893981378265315
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.000354254967458
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0107815162266816
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9999534564703739
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0067553217047944
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9974505993825807
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9990928734292314
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0007505739982314
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0021767691148469
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0152137057231636
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0014158961347337
+      }
+    ],
+    "geomean": 1.0018083769286232,
+    "min": 0.987814510746345,
+    "max": 1.0152137057231636,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-nibble-stripes-v56:v4:encode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.989659606406739
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0010439427724023
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9984796989185886
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9903240785207458
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0002501924890463
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.004203972775328
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0021439863370531
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0018417981130776
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9937417327151135
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9891606068160079
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9972299341028315
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9913233432993968
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9994017122185069
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9928453387228245
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.001645627108964
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9975932413974056
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9912427264721295
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0060853458802714
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9970702523357892
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9944913840360369
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0014339981940532
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9871222555388585
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9984553155606846
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9921269409834652
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.993119845074025
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.997449980917087
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.989217071983956
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.9989482886952845
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0050783784022121
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0002695173610954
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0008554219178887
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0074479701486432
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.016856556840217
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9952941489526715
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0053979486183684
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9982114693774734
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9971062658349101
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9897453398588879
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0124927892585536
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9974091162739551
+      }
+    ],
+    "geomean": 0.9980749753053463,
+    "min": 0.9871222555388585,
+    "max": 1.016856556840217,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-tree-buckets-v57:v4:encode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9895546308020361
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9993335697026998
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0023327769164863
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9986211102670349
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0041947803664586
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0040413808259392
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.00453747233994
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0015337336096437
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0042427258622113
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.965857158510586
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9956024624271421
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9894901584249398
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9972546740423456
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0043200711843816
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0007428199001585
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.00932428095933
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.995599067447276
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0079754642671368
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0043661298002606
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9966942487179017
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.00464016118699
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9922077497608512
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0062062895766881
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9939498810738904
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9930477506088004
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9978950103905517
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.000529087127477
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.997187011574539
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9912453028796684
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9888850144716389
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.993126038767563
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0018501750720166
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9943774808094372
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9865713151787265
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0085856126145674
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9982053732923747
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9998939207770055
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9893536474006045
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0036625751876618
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9994481206035911
+      }
+    ],
+    "geomean": 0.9978815153215187,
+    "min": 0.965857158510586,
+    "max": 1.00932428095933,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-tree-setbits-v55:v4:decode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9994716997080764
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0033793722922757
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9974314187699393
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9935262433242962
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0040518225539197
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0069209954048988
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0132160148495248
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0032207838474143
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0130245555371795
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.003656549742469
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0049972662970204
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0067476647701106
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0002794647310498
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0062218391942048
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0101862368615573
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9983673869113875
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9971290904350094
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9941235511234865
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0047557250907757
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9990228155802903
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.003815933420505
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0060012021335505
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0054584838301583
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0049779487907315
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.005702232156147
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.004988960826385
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.009181679105643
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0049607688251054
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0044056471688012
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0100911409552868
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0074698815192533
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0011846696542441
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.016934135038347
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0127523572661035
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0033166547801908
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0048983252237216
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9979271417051248
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0135859264689
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0142855329757383
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0092237741384615
+      }
+    ],
+    "geomean": 1.005007671304083,
+    "min": 0.9935262433242962,
+    "max": 1.016934135038347,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-nibble-stripes-v56:v4:decode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9912087096167687
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.000170917105204
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9936095227860176
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9972125812974326
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0051069752336361
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0007899238213398
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.008968908875425
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0038084950477044
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.003750339325348
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0071539478055227
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0030901078606382
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0040105537158217
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9915599443955123
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9956111920180956
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0060243199149677
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.990780116626369
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9903719570096685
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9872274068179444
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.996855313194159
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9886254618195178
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9986071404120503
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0051734329558084
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9962498702377245
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0003741212728494
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.006335384741458
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0090063590371399
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0048164591525484
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0034471969002077
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0167864801967728
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0138791670888152
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0114096482091908
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0068263395073314
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.008448691932404
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.022321649743972
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0037920745349216
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0047764347261137
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0094944754779362
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0188858465039463
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0155634617314488
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0086078091958968
+      }
+    ],
+    "geomean": 1.0032343535770947,
+    "min": 0.9872274068179444,
+    "max": 1.022321649743972,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-tree-buckets-v57:v4:decode": {
+    "source": "decode-tree-v55-v57",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9952712919623988
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0071823401275586
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9946906207991908
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9967365312192239
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9988032513891397
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9863928153904689
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.010012225337383
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0041048466182212
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.003829307162649
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9987587185389449
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.001213015102232
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.002963996980294
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9929983018269356
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.004866186135998
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.011970554026426
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.998301811759058
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9998529303625266
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9894968646355056
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9987985718381069
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.996018189342937
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9970089660309049
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.998201388171427
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9948891659129138
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0084766772691067
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0028191348352888
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0021612641854707
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0073145008951
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0011438137500468
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.000643668977365
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.003785711899985
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.005146634645649
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9987865986487238
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0103599221503985
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9989544551665056
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9993303667534269
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0009020024431157
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9998072042259385
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0097711036249097
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0104622343314016
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0022099821069157
+      }
+    ],
+    "geomean": 1.0010949383603942,
+    "min": 0.9863928153904689,
+    "max": 1.011970554026426,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-cold-errors-v58:v3:encode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9960405217955886
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.001793510204528
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9723967465449854
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.998108915483245
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9997164556026893
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9903811412561457
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9971562693010594
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0045377840058702
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9887384292971779
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9898580285353882
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0008613717484443
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.992521089930215
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0024907794836184
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.00667765519596
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9985216063800259
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0018109619882711
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0060423629467945
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0027419792180552
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0058720439301325
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0048524844311648
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0077001555807499
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0108478166596329
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0038079795810961
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0074526669439368
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9924099998126067
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9992797419725046
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.995069214263261
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0118516860408922
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.015452596865865
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9909089904724168
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0028068153838843
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0035231541611018
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9816406455003921
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9980237651468
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9955226521720171
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0077399983363464
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9921992230437443
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9957662285799415
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.987888355950389
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0008529505946833
+      }
+    ],
+    "geomean": 0.9990117736948244,
+    "min": 0.9723967465449854,
+    "max": 1.015452596865865,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-raw-arena-inline-v59:v3:encode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9947442599647566
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9947252592256108
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9918959219165373
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9717272682441951
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0034931360561299
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9950398549113368
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9977752961944165
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9884028192511967
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9960934504173713
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.003181752694567
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0000655730708254
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9930583377154555
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0036938640403568
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9963682904354427
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9980980809698614
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9989269597581237
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9989877240752066
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0029621191054443
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0063343295477187
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.002029684263635
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0038265794317514
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0057941549455651
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0016320870569746
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0045603955164593
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9935754000293232
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0030106418454174
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9904471489689952
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0002019430688347
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.014218313632606
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.981469083404932
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9879176813258406
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9947775025094482
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.992208175735206
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0056595424974772
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9960837596824306
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9922584811504334
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9936115670924788
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9930270002835279
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9878672891534226
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9883591485898472
+      }
+    ],
+    "geomean": 0.996673881447696,
+    "min": 0.9717272682441951,
+    "max": 1.014218313632606,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-merge-tails-v60:v3:encode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9996851608647934
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0026671387183934
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9953253877059847
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9995587426181445
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.001820609448442
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0070658580408527
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0039662508688079
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0075115188453083
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.000131109824046
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.002078673660455
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0038948949792825
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9968611367536839
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0027631819401401
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0052850604770134
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0061465717008466
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0038820192367721
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0007531097391877
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9971459276982207
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0032900103610696
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0030470919951808
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0028495434125926
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0049475425259802
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0038902683618929
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0055733009037393
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0022093157480985
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0024967467515766
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9902002743660866
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.001889153035664
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0144728625790467
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9933541706504384
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0053152806037022
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0111385690576735
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9947249768333348
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0148125605306553
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9927773223083193
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0022253448035536
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0050981235169862
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0012648869651894
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9957717674326538
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9990442864632325
+      }
+    ],
+    "geomean": 1.002160194903663,
+    "min": 0.9902002743660866,
+    "max": 1.0148125605306553,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-cold-errors-v58:v3:decode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0035797900798815
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0034815712259995
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0044565696588033
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.008670769531943
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.004964088315769
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0023982662377617
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0052884024718254
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0066117581493499
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9999545419588153
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0025397618515226
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.002025638612965
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0004346769619281
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0042510939308238
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0030737580191609
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9977830526244882
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0014365360542834
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9971106217081115
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9949256137863212
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0003043124830646
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9967225780384062
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9993142172421134
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.001962988606725
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0057879409484203
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9957150730228713
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9978323891338382
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9921223524786945
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9977268794008501
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0031553123902393
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.001365303085771
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.993913353378065
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.00242337883722
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9959570299946628
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9983238898530525
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9968521519200954
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9981729569100216
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9952055242206028
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0018012778749241
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9997663217360075
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9969720221986744
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9983687250833942
+      }
+    ],
+    "geomean": 1.0003117951451521,
+    "min": 0.9921223524786945,
+    "max": 1.008670769531943,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-raw-arena-inline-v59:v3:decode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9940380390970585
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9949743345667234
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.987575291076124
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9828862625125782
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9961756610642126
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9998096252668234
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0025976682437092
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.996724604860861
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0066751026660423
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0030105659567117
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0033963865809192
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0010692944558257
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9991020917583195
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0017668811103795
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.998070619850066
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9945365719397233
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9896550748422512
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9824038932462397
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9924395953446435
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9962303022034245
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9945448497616143
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9969147957703444
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.001548393942694
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.000020756218217
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.995132825882453
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9970322688778597
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0073622619399936
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.002855121484939
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.997742728399645
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.001205138801213
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9974013855600422
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9969182918781823
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9988899070670092
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0026959467427867
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.00337531108479
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0020727145943145
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9998000780366664
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9957375619072388
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9918190386521604
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9997644219716525
+      }
+    ],
+    "geomean": 0.9976344610307752,
+    "min": 0.9824038932462397,
+    "max": 1.0073622619399936,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-merge-tails-v60:v3:decode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0011114269299
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9977863978821108
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0012469534833335
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0023682175538087
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0052754074682164
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.012146707343289
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0081433795609351
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0068573180158422
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0043440576273623
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9987820227604598
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0002598593503127
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9989235096154704
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9973965665691398
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0078476966544851
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0022120499781275
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.997134670487106
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9975727670740577
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9994730108312788
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.995084527874155
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9967974139049025
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9964746746850536
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9990448712555737
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0001157194403083
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0037723584462772
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.003868283975723
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9863760405954355
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.009898980764337
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0074902986510703
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0089419142572447
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0045605683882355
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0025966279316005
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0022070470606477
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9966698366790758
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9995139433226266
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9977797033486687
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9886179617027505
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0019032300354107
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0069946677644837
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9911273404241421
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0059887357659925
+      }
+    ],
+    "geomean": 1.001102621383578,
+    "min": 0.9863760405954355,
+    "max": 1.012146707343289,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-cold-errors-v58:v4:encode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9883775037457213
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9829878715941094
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9974753888539692
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0006457252611967
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9937786088165537
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9968329950913724
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9922092469309886
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9944901122820241
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0150833392479253
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0004476627043408
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.002019586484889
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0066368499595828
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9994002291745978
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9930700213198755
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.976460189329717
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0053211116300795
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9895952619405776
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0102987051256431
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9800975601172569
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9946805228197987
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9918628300667472
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9954854630870387
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9928448549604468
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9966822269085164
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0112428740593498
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9996601045088858
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9944916563919874
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0013018128315174
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9848284946152236
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0013765149654197
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9939571887987766
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.004826739962354
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0050728214501283
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9959021202184266
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.010452690074626
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9950803413715635
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0010976060348533
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0032330738375752
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9976894049728593
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9973171995954083
+      }
+    ],
+    "geomean": 0.9973247672064944,
+    "min": 0.976460189329717,
+    "max": 1.0150833392479253,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-raw-arena-inline-v59:v4:encode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9695083064661184
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9745634989782246
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9954626506120066
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0007731342320185
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9830320691604827
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.006436408168291
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0036404989160614
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9924898511268683
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0062020832870286
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9994270338523614
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9904874868946671
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0094491098917726
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0026900621992259
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0010079797607525
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0006844986795294
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.007992731786978
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0006078585894993
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0102111109079048
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0114051245036255
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0001029796005598
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9855867696183123
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.999258658084052
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9989537416900581
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0046148931929975
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9990207939697575
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0040843023977224
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9937045687194019
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0037080747157818
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9945701176126897
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.994921984457758
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.001067609139074
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.006531183260573
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9914512872999247
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9890232706487077
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9994585664952254
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9979575356112632
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9991980697421882
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9958988782138254
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9976503339231915
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9981935515025081
+      }
+    ],
+    "geomean": 0.9979879548496385,
+    "min": 0.9695083064661184,
+    "max": 1.0114051245036255,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-merge-tails-v60:v4:encode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9889393513671103
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9966877838478246
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9688753160286285
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9797635690789475
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9605247617274237
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9725286843646366
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9753035533445107
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9881209160132164
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9849799447064331
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.969936297899704
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9664054528234871
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.985525428870064
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.984568434689716
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9970045251660812
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9924389762632142
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.002994961281024
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9961175238906159
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9958474306352648
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0006029294286263
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9931143514834117
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9893369995353599
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9998820780747707
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0052696662956877
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.992969894118091
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.97679482939147
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9773889155954532
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9664392948386972
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.9913715486895147
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.995014495604531
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9945095653531218
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.003808265413098
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.003255374661899
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9858822261675613
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9546930073548842
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9735260453968725
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9874824082960987
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9801647285428375
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9804110355000126
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9776526263034668
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9942829026417033
+      }
+    ],
+    "geomean": 0.9856805982045315,
+    "min": 0.9546930073548842,
+    "max": 1.0052696662956877,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-cold-errors-v58:v4:decode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0084754986887452
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9923363500622882
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0043276386772833
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0097791385256678
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0002497927444258
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.003044445693997
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9934752667689246
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0027253531848233
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9999654303125088
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9992105220545858
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9984887417057361
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9981099731629843
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.004177394479242
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0026697691354238
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9936536403689687
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0004955134488813
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0048366340952715
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0002993865297836
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0038950497554395
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0043696869168568
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9956686633320943
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0017816417935037
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0013345277051608
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0020547055408118
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.001058812998071
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0065694018137652
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0079820531462567
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0040791142284113
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.003252247393313
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0044984693212373
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9984493620117301
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9977095720430649
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9993795604491633
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0012022438763994
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0015344494930685
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9955971257764272
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0008948577476942
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.002368644272672
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0021239151566048
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0054149136069732
+      }
+    ],
+    "geomean": 1.0014309218736615,
+    "min": 0.9923363500622882,
+    "max": 1.0097791385256678,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-raw-arena-inline-v59:v4:decode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9867742053166788
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.98986948188763
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9972146925648144
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.000493930519364
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0013317437122138
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0074501713964419
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.003870078105011
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0009815206563848
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0104626133102883
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0092762218398894
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 1.0019998030099306
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.997602898403699
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0091553563769284
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.016664496151867
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.004447683518311
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.0033319930143374
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.997072827616059
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.998440649602556
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0039347355715382
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9979116077015582
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0051611769288502
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0058178002949072
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0025834793295505
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0015634606007928
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0001607187030581
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0057488788199642
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.007850577376598
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.002074175356597
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0047790129018863
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0044594610453275
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9974368059021002
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0061695521074459
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0015749995445953
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.008546899695536
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.0071162864215875
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.001736122983994
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0050831343590572
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9991062422560073
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0018418534905462
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0029352046765243
+      }
+    ],
+    "geomean": 1.0027369728295008,
+    "min": 0.9867742053166788,
+    "max": 1.016664496151867,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-merge-tails-v60:v4:decode": {
+    "source": "decode-tree-v58-v60",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0041164460251597
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9836456469255672
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9987636787812688
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0012147168110668
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.000498917804395
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.000034629315735
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.003630104095523
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.002646159189146
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0021235625634946
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0076825367564122
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9991827296352181
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9995340550068063
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0027344113409553
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0081597341942765
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9920677742735657
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9851585849919389
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9995958850794806
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9990567448182128
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 0.9970215038003309
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 0.9983769412298148
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 0.9975297525745493
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0069861578024712
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9950251080228892
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.999235948996291
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9990434138749111
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0041501497295444
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.005173226865008
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.001547841481416
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0001181786489013
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0019514104439673
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9986027088922838
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9961350011125097
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9993331021793718
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9929107078901679
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 1.001642489395366
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9986258598342365
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.998116601586073
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9972944232503003
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0026369416379137
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9987655915114485
+      }
+    ],
+    "geomean": 0.9994897434798712,
+    "min": 0.9836456469255672,
+    "max": 1.0081597341942765,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-separate-leaves-v62:v4:decode": {
+    "source": "decode-tree-v62-v66",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9912651818505188
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9886776030533129
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9879374635221893
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9963846686699811
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0043694123204556
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.003019152600641
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.0008822403442093
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0078799758210277
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.997888339769706
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9971511194596148
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9824018967419745
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9983113354281323
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.001698475952081
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0024928640549209
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0009692047568852
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9957358498602673
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0003515618612613
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0028819701005827
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0015124287920067
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0054941491721163
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0025240395935167
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9999692936355153
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9996430041849289
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0050878274923443
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0093535392391781
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.013924697476451
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0132257772660795
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0016669915383731
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0031236052013894
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0004608709396392
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0168350537641648
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9990521624407559
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9997513380201711
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.005432586498002
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9914990880861037
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.997601695772528
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0079975352044228
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0175978390329865
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.015706969507166
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0058787086496648
+      }
+    ],
+    "geomean": 1.0018127152037306,
+    "min": 0.9824018967419745,
+    "max": 1.0175978390329865,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-leaf-masked-tail-v63:v4:decode": {
+    "source": "decode-tree-v62-v66",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.016919122733014
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.038263957951985
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0111629995956717
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0223630386074862
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9974844950841921
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9958838484773984
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9944795155397318
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0051960019009323
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9559836865594065
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9898557746443705
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9959095069124393
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9931842791955052
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.003935566879202
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0022842441914237
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9933398234561777
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.997719044085045
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0001607611906138
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 0.9990330711398897
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0021408759662944
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0063869726528525
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.006831418376492
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0025552190170812
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0012292835704033
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0064683397395628
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0099946522152414
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0136046647444217
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0134451317956452
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0029680740150888
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.000212447705299
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9981477170929086
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0140857166466546
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0005517316647345
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9969657023474722
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0055019019200098
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9922362366298964
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9979393833640157
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0065473539015835
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.013062084168158
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.010651568171559
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0070219241616354
+      }
+    ],
+    "geomean": 1.0029729270455465,
+    "min": 0.9559836865594065,
+    "max": 1.038263957951985,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-leaf-expand-v65:v4:decode": {
+    "source": "decode-tree-v62-v66",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0164277609515964
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0007501897181175
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0045907026456713
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0035061927560365
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.002660674389519
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0022033863200133
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9989960792901209
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.002751179262969
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.998802316766231
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.0033390466590428
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9981986188880229
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9935885621660093
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0094878672571892
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 1.0069617397747155
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9901572116881799
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.995754700237822
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9921533330089793
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0026769309613508
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0011035696131185
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0003845459003278
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0032563158862033
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.999721349800458
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.9973118768766817
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 0.9975727258816018
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.000544450258059
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0018574333492511
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9977085383331306
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.998752423444793
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0000286671386858
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0006590802004047
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0059398084371494
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9961000672513523
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9980801195692471
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0028558952147348
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9983575484854889
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0002461728553937
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9992507293672832
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.007528788698731
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9975705988177465
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0000557356780198
+      }
+    ],
+    "geomean": 1.0006867501167949,
+    "min": 0.9901572116881799,
+    "max": 1.0164277609515964,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-leaf-expand-tail-v66:v4:decode": {
+    "source": "decode-tree-v62-v66",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 1.0332447339604636
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 1.0406024550349644
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.019448563301237
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.021195047170592
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9964625778026813
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9981512417487285
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9959190193979982
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 1.0033723221383448
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9845670129631925
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9936807167622729
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9941179731734135
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.991378522599041
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9988125172043051
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9994454220010922
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9896401022583808
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9909463528131773
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9936735246345426
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0024747078318508
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.00147284717959
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0070196951550596
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0101851742013548
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9989193270569359
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.004801093800748
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0045537630980468
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0093182201356559
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0138841202019588
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.016773766269347
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.9994798063738496
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9974291291255021
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.0007713732680035
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0111941527511894
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.997866244666448
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9908153225481137
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0114570020938078
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9954388489242145
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 1.0005374393965147
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.005963116711891
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0125350756084635
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.012581344657228
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0066733675422332
+      }
+    ],
+    "geomean": 1.0038562962861304,
+    "min": 0.9845670129631925,
+    "max": 1.0406024550349644,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-leaf-vector-tail-v67:v3:decode": {
+    "source": "decode-leaf-vector-tail-v67",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9968732805336877
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9952946242924547
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9943262174276382
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.994537916610505
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 1.0013557932839987
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.000312077447293
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9961907528024619
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9933141132865217
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9965261187360154
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 1.003318569113499
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9978412589376544
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0006813878578622
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9981073204183096
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9977138709471214
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9987154767849878
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9997329095145036
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9958314509543483
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0028576238493891
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.0058416804176773
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0063694180006126
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.000291131229869
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9974576365271388
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 0.993617053915464
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0072807943806628
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 1.0086002244930143
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.001191979130695
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 1.0024392527340529
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.9981580830161132
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 1.0001357995428815
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.999064631030153
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0026025505151586
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9945063726971711
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0073785371749127
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9986696674317365
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9967273815196566
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9978192784242438
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0015308685078554
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9959235914861425
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 1.0042504757892545
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9987777719967685
+      }
+    ],
+    "geomean": 0.9995463914014338,
+    "min": 0.9933141132865217,
+    "max": 1.0086002244930143,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-leaf-bounded-full-v68:v4:decode": {
+    "source": "decode-leaf-expand-v68",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9976348628346923
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9915763819447135
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.008562897032299
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.00456082184401
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9975720543887722
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9922993933645455
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9937189202491238
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9958381298898695
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 1.0004294885610983
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9906476522249423
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9963964681927295
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9897662680920338
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9991741054870057
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9995365286361714
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 0.9999474450713404
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9928322237267735
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0009004756148474
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.001458332766506
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.005476471455967
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0027768019507357
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.005826158242154
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0050328331318303
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0012781941129882
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0022311208272352
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9954538915229263
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.0008697934180921
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9981446734303567
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 1.0014037386238683
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9967076353355784
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.998394321871182
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9963493957922905
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9947219184334712
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9932940270795697
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 0.9984717443845135
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9957243122721453
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9903509855411718
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0007873792112352
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 0.9996149041445218
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9974377479846109
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9961304011356253
+      }
+    ],
+    "geomean": 0.9982233271811793,
+    "min": 0.9897662680920338,
+    "max": 1.008562897032299,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-iterative-tree-v69:v3:decode": {
+    "source": "decode-shuffle-v69",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9974531850970353
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9973539622559775
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 0.9984093419676353
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 0.9974568723898364
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9995067235829195
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 1.0043185487798387
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 1.001169091292431
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9933964951760581
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9898845113048065
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9952532022213811
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9961913087406348
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 1.0027786898822788
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 0.9991966607362803
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9995821550150276
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0027611956237352
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 1.007936837868245
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 1.0045312722517834
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0014034120994788
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.000344746729791
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0067365651378273
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.000566104435144
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 0.9973486810457146
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0013334772909237
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0086778782285488
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9973605554086139
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 0.9998395077378304
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9902140764509783
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.988388574446734
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.994115704285225
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 1.004184148910265
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 1.0025869125820956
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 1.0056231854079687
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 0.9844666989486229
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0029300308702906
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9929789423249656
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9972796518615024
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 1.0020990776808636
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.0043928934831416
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9986268200952657
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 1.0000268343076462
+      }
+    ],
+    "geomean": 0.9992039082964091,
+    "min": 0.9844666989486229,
+    "max": 1.0086778782285488,
+    "decision": "not retained: no broad improvement established on this host"
+  },
+  "probe-iterative-tree-v69:v4:decode": {
+    "source": "decode-shuffle-v69",
+    "cases": [
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "ph",
+        "speedup": 0.9956462059917781
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha",
+        "speedup": 0.9965086690503476
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-auto",
+        "speedup": 1.0009892464439754
+      },
+      {
+        "input": "hits.SearchPhrase",
+        "mode": "pha-exact",
+        "speedup": 1.0070287205364303
+      },
+      {
+        "input": "hits.Title",
+        "mode": "ph",
+        "speedup": 0.9931813511482751
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha",
+        "speedup": 0.9943337624966306
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-auto",
+        "speedup": 0.9974245172583606
+      },
+      {
+        "input": "hits.Title",
+        "mode": "pha-exact",
+        "speedup": 0.9942073361973558
+      },
+      {
+        "input": "hits.URL",
+        "mode": "ph",
+        "speedup": 0.9984176754471983
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha",
+        "speedup": 0.9844865861858909
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-auto",
+        "speedup": 0.9961753428144767
+      },
+      {
+        "input": "hits.URL",
+        "mode": "pha-exact",
+        "speedup": 0.9868604650245759
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "speedup": 1.0051103019382608
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "speedup": 0.9983417744616007
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "speedup": 1.0006160301818905
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "speedup": 0.9962291046817116
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "ph",
+        "speedup": 0.9997177709331199
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha",
+        "speedup": 1.0038208593246445
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-auto",
+        "speedup": 1.004046399414877
+      },
+      {
+        "input": "ref.json_api.json",
+        "mode": "pha-exact",
+        "speedup": 1.0035321344072814
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "speedup": 1.0064951149685366
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "speedup": 1.0051423459253968
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "speedup": 1.0024144334676424
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "speedup": 1.0063986835167995
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "ph",
+        "speedup": 0.9948812638126134
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha",
+        "speedup": 1.000750914393471
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-auto",
+        "speedup": 0.9987668790326194
+      },
+      {
+        "input": "silesia.mozilla",
+        "mode": "pha-exact",
+        "speedup": 0.9990179340676506
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "ph",
+        "speedup": 0.9972982956773224
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha",
+        "speedup": 0.9990600476557221
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-auto",
+        "speedup": 0.9962679479622278
+      },
+      {
+        "input": "silesia.mr",
+        "mode": "pha-exact",
+        "speedup": 0.9949690133676216
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "ph",
+        "speedup": 1.0007070763896946
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha",
+        "speedup": 1.0004347084080123
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-auto",
+        "speedup": 0.9921490689105982
+      },
+      {
+        "input": "silesia.sao",
+        "mode": "pha-exact",
+        "speedup": 0.9948961710254837
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "ph",
+        "speedup": 0.9995065259480963
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha",
+        "speedup": 1.000348087332073
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-auto",
+        "speedup": 0.9960388003197278
+      },
+      {
+        "input": "silesia.x-ray",
+        "mode": "pha-exact",
+        "speedup": 0.9947176360152985
+      }
+    ],
+    "geomean": 0.9984115587338779,
+    "min": 0.9844865861858909,
+    "max": 1.0070287205364303,
+    "decision": "not retained: no broad improvement established on this host"
+  }
+}

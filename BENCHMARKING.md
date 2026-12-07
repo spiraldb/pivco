@@ -255,8 +255,13 @@ with `pivco` ones.
 
 ## Locally measured x86 integration (2026-12-07)
 
-The current branch is rebased onto develop `c8a7e3ec09277fcf6c44c6405cc2a7258852455b`
-(#121). The [fresh-develop follow-up](benchmarks/x86-2026-12-07/loss-burndown/README.md)
+The [remaining-decode follow-up](benchmarks/x86-2026-12-07/decode-burndown/README.md) records the
+rebase onto `03b1a9f` (#122), the actual Milan/Sapphire losses, and 17 additional local prototypes.
+None established a broad enough local improvement to enter production. Actual-CPU experiments
+failed before starting jobs and were retried; no new CPU results are claimed.
+
+The prior comparison measured develop `c8a7e3ec09277fcf6c44c6405cc2a7258852455b`
+(#121); current develop `03b1a9f` has identical library source. The [fresh-develop follow-up](benchmarks/x86-2026-12-07/loss-burndown/README.md)
 records the new AVX2 register DP, isolated component measurements, counters, six
 flamegraphs and the full local corpus results. Across 168 cases per operation,
 encode/decode speedups over that base are 1.4894x/1.2132x for v3 and
@@ -268,7 +273,8 @@ on v3 and two encode / fourteen decode losses on native v4. These are Granite
 Rapids observations; Milan/Sapphire Rapids CI is separate evidence. V44 is the
 measured x86 source. Checkout V49 changes only the target-gated NEON unseen-symbol
 scanner to preserve its exact early-stop prefix; all 336 corpus streams match V44
-in the follow-up smoke check. Native ARM runtime validation awaits CI.
+in the follow-up smoke check. Native ARM unit and ASAN CI subsequently passed; the
+follow-up bundle preserves its earlier capture state.
 
 ### Earlier V35 measurements
 

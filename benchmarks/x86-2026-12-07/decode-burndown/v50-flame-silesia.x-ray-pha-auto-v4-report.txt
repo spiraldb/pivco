@@ -1,0 +1,35 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5761769449
+#
+# Overhead  Symbol                                                                     IPC   [IPC Coverage]
+# ........  .........................................................................  ....................
+#
+    56.98%  [.] pivco::simd::x86_512::merge_vec_vec_avx512                             -      -            
+    18.93%  [.] pivco::simd::x86_512::vert512_merge_avx512                             -      -            
+     4.64%  [.] pivco::codec::plan::plan_block                                         -      -            
+     3.48%  [.] pivco::tree::build_flat_aware_from_code_lens::<128>                    -      -            
+     2.30%  [.] pivco::simd::x86_512::vert_merge_avx512                                -      -            
+     2.30%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -            
+     2.13%  [.] pivco::simd::x86_512::merge_cst_side_avx512::<false>                   -      -            
+     1.81%  [.] pivco::simd::x86_512::decode_byte_rans_avx512                          -      -            
+     1.77%  [.] pivco::simd::x86_512::merge_cst_cstcst_avx512::<false>                 -      -            
+     1.53%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -            
+     1.16%  [.] pivco::simd::merge_cst_cst                                             -      -            
+     1.10%  [.] pivco::simd::unpack_flat_codes                                         -      -            
+     0.52%  [.] pivco::simd::x86_512::unpack_flat_avx512                               -      -            
+     0.39%  [.] pivco::tree::compile_arena_subtree::<128, false>                       -      -            
+     0.39%  [.] __memset_avx512_unaligned_erms                                         -      -            
+     0.26%  [.] pivco::simd::x86_512::unpack_flat_d7_avx512                            -      -            
+     0.13%  [.] __memmove_avx512_unaligned_erms                                        -      -            
+     0.13%  [.] pivco::bytes::decompress_bytes_into                                    -      -            
+     0.06%  [.] pivco::simd::merge_vec_vec_raw                                         -      -            
+
+
+#
+# (Tip: Profiling branch (mis)predictions with: perf record -b / perf report)
+#

@@ -1,0 +1,49 @@
+{
+  "binaries": {
+    "v3": {
+      "path": "/home/ec2-user/pivco/target/x86-prs/build/v3/candidate-decode-base-v50/release/examples/x86_roi",
+      "sha256": "e0c6f68cf08e15e4f978634117d213e818ceaf3d020b7ab8b8f723bbde45c6aa"
+    },
+    "v4": {
+      "path": "/home/ec2-user/pivco/target/x86-prs/build/v4/candidate-decode-base-v50/release/examples/x86_roi",
+      "sha256": "b94b0c7621753060b624efaf49b04c5adcbb96318c13613c18087c4f40e0c3fe"
+    }
+  },
+  "profiles": [
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "iterations": 1071,
+      "stem": "/home/ec2-user/pivco/target/x86-prs/decode-burndown/v50-flame-hits.URL-pha-exact-v3"
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "iterations": 752,
+      "stem": "/home/ec2-user/pivco/target/x86-prs/decode-burndown/v50-flame-silesia.x-ray-pha-auto-v3"
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "iterations": 1705,
+      "stem": "/home/ec2-user/pivco/target/x86-prs/decode-burndown/v50-flame-hits.URL-pha-exact-v4"
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "iterations": 1406,
+      "stem": "/home/ec2-user/pivco/target/x86-prs/decode-burndown/v50-flame-silesia.x-ray-pha-auto-v4"
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "iterations": 6590,
+      "stem": "/home/ec2-user/pivco/target/x86-prs/decode-burndown/v50-flame-hits.SearchPhrase-pha-exact-v4"
+    }
+  ]
+}

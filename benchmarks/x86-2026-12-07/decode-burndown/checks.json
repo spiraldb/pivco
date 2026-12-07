@@ -1,0 +1,248 @@
+{
+  "v51-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-v3",
+        "exit_code": 0,
+        "seconds": 12.76504921913147
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 16.566406726837158
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 57.02196979522705
+      }
+    ]
+  },
+  "v52-v53-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit52",
+        "exit_code": 0,
+        "seconds": 12.328794240951538
+      },
+      {
+        "step": "unit53",
+        "exit_code": 0,
+        "seconds": 12.762962102890015
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 16.622421979904175
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 85.5200560092926
+      }
+    ]
+  },
+  "v54-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-v3",
+        "exit_code": 0,
+        "seconds": 10.215486764907837
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 4.171274423599243
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 30.452046394348145
+      }
+    ]
+  },
+  "v55-v57-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-probe-tree-setbits-v55",
+        "exit_code": 0,
+        "seconds": 12.786322355270386
+      },
+      {
+        "step": "unit-probe-nibble-stripes-v56",
+        "exit_code": 0,
+        "seconds": 12.783870697021484
+      },
+      {
+        "step": "unit-probe-tree-buckets-v57",
+        "exit_code": 0,
+        "seconds": 12.811416387557983
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 25.053149223327637
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 230.8903946876526
+      }
+    ]
+  },
+  "v58-v60-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-probe-cold-errors-v58",
+        "exit_code": 0,
+        "seconds": 12.716017246246338
+      },
+      {
+        "step": "unit-probe-raw-arena-inline-v59",
+        "exit_code": 0,
+        "seconds": 12.803126811981201
+      },
+      {
+        "step": "unit-probe-merge-tails-v60",
+        "exit_code": 0,
+        "seconds": 12.793209075927734
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 24.91404914855957
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 230.2612340450287
+      }
+    ]
+  },
+  "v61-v64-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-probe-leaf-expand-v61",
+        "exit_code": 101,
+        "seconds": 4.870550155639648
+      }
+    ]
+  },
+  "v62-v66-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-probe-leaf-expand-v65",
+        "exit_code": 0,
+        "seconds": 12.233253955841064
+      },
+      {
+        "step": "unit-probe-separate-leaves-v62",
+        "exit_code": 0,
+        "seconds": 12.288090467453003
+      },
+      {
+        "step": "unit-probe-leaf-masked-tail-v63",
+        "exit_code": 0,
+        "seconds": 12.299843311309814
+      },
+      {
+        "step": "unit-probe-leaf-expand-tail-v66",
+        "exit_code": 0,
+        "seconds": 12.275851249694824
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 16.755069732666016
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 76.47474360466003
+      }
+    ]
+  },
+  "v67-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-v3",
+        "exit_code": 0,
+        "seconds": 10.316006422042847
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 4.198810338973999
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 30.433799505233765
+      }
+    ]
+  },
+  "v68-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-v3",
+        "exit_code": 0,
+        "seconds": 12.261420965194702
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 4.253758430480957
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 26.643102169036865
+      }
+    ]
+  },
+  "v69-live.json": {
+    "active": null,
+    "steps": [
+      {
+        "step": "unit-v3",
+        "exit_code": 0,
+        "seconds": 12.688971281051636
+      },
+      {
+        "step": "build",
+        "exit_code": 0,
+        "seconds": 8.505937337875366
+      },
+      {
+        "step": "screen",
+        "exit_code": 0,
+        "seconds": 57.07835078239441
+      }
+    ]
+  },
+  "local-cpu-vv2-test.log": "reams_exact_bounds_and_guards ... ok\ntest tests::simd::test_simd_decode_merges_and_popcount_match_scalar ... ok\ntest int::encode::prebin_wire_tests::prebinned_public_buffers_match_all_one_validity_fallback ... ok\ntest tests::simd::test_simd_merge_exhaustive_16bit ... ok\ntest int::encode::prebin_wire_tests::small_byte_lut_matches_original_nullable_wire_and_raw_boundaries ... ok\ntest bytes::ordered_encoder_tests::trusted_ordered_blocks_match_checked_encoder_and_reject_nonmembers ... ok\ntest tests::bytes::test_predicate_scratch_all_thresholds_on_skewed_trees ... ok\ntest bytes::direct_spine_encoder_tests::direct_three_symbol_bitmaps_match_checked_wire_and_bounds ... ok\ntest codec::encode::tests::mapped_binary_root_matches_checked_wire_and_bounds ... ok\ntest tests::tree::test_dp_kernels_match_scalar_bits ... ok\ntest tests::tree::test_order_preserving_large_alphabet_skips_unconstrained_stage ... ok\ntest bytes::packed_bits_tests::packed_unaligned_long_inputs_and_uninit_output_guards ... ok\ntest tests::tree::test_order_preserving_wide_alphabet_exact_cost_and_ties ... ok\ntest tests::simd::test_shift_frame_body_left_matches_memmove ... ok\ntest tree::op_batch::tests::height_bands_match_cubic_reference_and_preserve_guards ... ok\ntest codec::encode::ordered_tests::ordered_raw_encoder_matches_mapped_reference_and_guards ... ok\ntest simd::x86::popcount_tests::test_avx2_popcount_exact_sources_and_dirty_tails ... ok\ntest tests::tree::test_order_preserving_balanced_pow2_and_uniform_shortcuts_match_dp ... ok\ntest tests::bytes::test_large_raw_only_metadata_compaction ... ok\ntest int::encode::prebin_wire_tests::small_u64_lut_public_wire_and_negative_sign_match_fallback ... ok\ntest tree::slot::tests::wide_constructor_dispatch_matches_cubic_cost ... ok\ntest tests::bytes_view::test_view_from_parts_matches_encoded_bytes ... ok\ntest tree::slot::tests::exact_against_cubic_and_dyadic_order ... ok\n\ntest result: ok. 165 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s\n\n",
+  "local-cpu-vv4-broadcast-test.log": "eserves_samples_and_run_guard ... ok\ntest tests::simd::test_simd_decode_merges_and_popcount_match_scalar ... ok\ntest int::encode::prebin_wire_tests::prebinned_public_buffers_match_all_one_validity_fallback ... ok\ntest tests::simd::test_simd_merge_exhaustive_16bit ... ok\ntest tests::bytes::test_predicate_scratch_all_thresholds_on_skewed_trees ... ok\ntest bytes::ordered_encoder_tests::trusted_ordered_blocks_match_checked_encoder_and_reject_nonmembers ... ok\ntest bytes::packed_bits_tests::packed_unaligned_long_inputs_and_uninit_output_guards ... ok\ntest int::encode::prebin_wire_tests::small_byte_lut_matches_original_nullable_wire_and_raw_boundaries ... ok\ntest tests::simd::test_shift_frame_body_left_matches_memmove ... ok\ntest bytes::direct_spine_encoder_tests::direct_three_symbol_bitmaps_match_checked_wire_and_bounds ... ok\ntest tests::tree::test_dp_kernels_match_scalar_bits ... ok\ntest tests::tree::test_order_preserving_large_alphabet_skips_unconstrained_stage ... ok\ntest codec::encode::tests::mapped_binary_root_matches_checked_wire_and_bounds ... ok\ntest simd::x86::popcount_tests::test_avx2_popcount_exact_sources_and_dirty_tails ... ok\ntest tests::tree::test_order_preserving_wide_alphabet_exact_cost_and_ties ... ok\ntest codec::encode::ordered_tests::ordered_raw_encoder_matches_mapped_reference_and_guards ... ok\ntest tree::op_batch::tests::height_bands_match_cubic_reference_and_preserve_guards ... ok\ntest tests::tree::test_order_preserving_balanced_pow2_and_uniform_shortcuts_match_dp ... ok\ntest tests::bytes::test_large_raw_only_metadata_compaction ... ok\ntest int::encode::prebin_wire_tests::small_u64_lut_public_wire_and_negative_sign_match_fallback ... ok\ntest tree::slot::tests::wide_constructor_dispatch_matches_cubic_cost ... ok\ntest tests::bytes_view::test_view_from_parts_matches_encoded_bytes ... ok\ntest tree::slot::tests::exact_against_cubic_and_dyadic_order ... ok\n\ntest result: ok. 165 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s\n\n",
+  "rebased-tests": [
+    {
+      "mode": "std",
+      "exit_code": 0,
+      "seconds": 15.64890193939209
+    },
+    {
+      "mode": "nostd",
+      "exit_code": 0,
+      "seconds": 9.49875783920288
+    }
+  ],
+  "std-output": "tree::test_order_preserving_dp_beats_greedy_and_max_depth_options_roundtrip ... ok\ntest tests::tree::test_tree_handles_huge_counts ... ok\ntest tests::tree::test_tree_rejects_reserved_opcodes ... ok\ntest tests::tree::test_tree_wire_roundtrip_and_validation ... ok\ntest tests::simd::test_flat_lookup_dirty_unused_bits_and_output_guards ... ok\ntest tests::tree::test_unused_tree_validation_matches_full_parser ... ok\ntest tests::tree::test_exact_op_row_band_depth_and_weight_boundaries ... ok\ntest tests::bytes::test_packed_bits_bulk_append_and_guards ... ok\ntest tests::simd::test_threeleaf_merge_short_child_bitmaps_and_exact_output_bounds ... ok\ntest tree::tests::large_uniform_alphabets_build_one_flat7_and_roundtrip ... ok\ntest tree::tests::multi_tier_shifted_runs_form_all_maximal_flat_chunks ... ok\ntest tree::tests::parse_into_reuses_tree ... ok\ntest tree::tests::shifted_equal_length_run_forms_maximal_flat_chunk ... ok\ntest wire::tests::test_bitmap_markers_accept_only_listed_values ... ok\ntest wire::tests::test_container_header_roundtrip_and_rejections ... ok\ntest wire::tests::test_format_features_reject_unknown_bits ... ok\ntest wire::tests::test_tree_opcodes_accept_only_listed_values ... ok\ntest tests::bytes::test_leaf_child_compaction_matches_scalar_and_wire ... ok\ntest tests::tree::test_zero_alloc_pivco_tree_roundtrips_all_modes ... ok\ntest tests::simd::test_constant_byte_matches_scalar_at_all_boundaries ... ok\ntest tests::simd::test_boolean_byte_count_matches_scalar_at_all_boundaries ... ok\ntest tests::simd::test_simd_merge_exhaustive_16bit ... ok\ntest tests::tree::test_histogram_scratch_drain_boundaries_and_saturation ... ok\ntest tests::tree::test_joint_lengths_match_scalar_dp_sweep ... ok\ntest tests::bytes::test_predicate_scratch_all_thresholds_on_skewed_trees ... ok\ntest tests::tree::test_order_preserving_large_alphabet_skips_unconstrained_stage ... ok\ntest tests::tree::test_order_preserving_wide_alphabet_exact_cost_and_ties ... ok\ntest codec::encode::tests::mapped_binary_root_matches_checked_wire_and_bounds ... ok\ntest tests::simd::test_simd_decode_merges_and_popcount_match_scalar ... ok\ntest tests::bytes::test_sampled_segments_unseen_symbols_and_direct_dst_header_shifts ... ok\ntest bytes::packed_bits_tests::packed_unaligned_long_inputs_and_uninit_output_guards ... ok\ntest tests::tree::test_order_preserving_balanced_pow2_and_uniform_shortcuts_match_dp ... ok\ntest int::encode::prebin_wire_tests::small_u64_lut_public_wire_and_negative_sign_match_fallback ... ok\ntest tests::bytes::test_large_raw_only_metadata_compaction ... ok\ntest tests::simd::test_quad_writer_counts_streams_exact_bounds_and_guards ... ok\ntest tests::simd::test_merge_full_source_capacity_and_overlap_oracle ... ok\ntest tests::simd::test_shift_frame_body_left_matches_memmove ... ok\ntest simd::x86::popcount_tests::test_avx2_popcount_exact_sources_and_dirty_tails ... ok\ntest bytes::ordered_encoder_tests::trusted_ordered_blocks_match_checked_encoder_and_reject_nonmembers ... ok\ntest tests::bytes::test_fuzz_2000_mutations_and_prefix_truncations_zero_panics ... ok\ntest codec::encode::ordered_tests::ordered_raw_encoder_matches_mapped_reference_and_guards ... ok\ntest tests::tree::test_stratified_histogram_preserves_samples_and_run_guard ... ok\ntest tree::op_batch::tests::height_bands_match_cubic_reference_and_preserve_guards ... ok\ntest tests::bytes_view::test_view_from_parts_matches_encoded_bytes ... ok\ntest tree::slot::tests::wide_constructor_dispatch_matches_cubic_cost ... ok\ntest bytes::direct_spine_encoder_tests::direct_three_symbol_bitmaps_match_checked_wire_and_bounds ... ok\ntest tree::slot::tests::exact_against_cubic_and_dyadic_order ... ok\ntest tests::tree::test_dp_kernels_match_scalar_bits ... ok\n\ntest result: ok. 165 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.44s\n\n     Running tests/cached_int.rs (target/debug/build/pivco/e1ff144e092a9d75/out/cached_int-e1ff144e092a9d75)\n\nrunning 1 test\ntest cached_integer_nullable_drift_and_invalid_signed_values ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/hegel_props.rs (target/debug/build/pivco/52ad7392a708e66d/out/hegel_props-52ad7392a708e66d)\n\nrunning 4 tests\ntest prop_int_malformed_buffers_never_panic ... ok\ntest prop_bytes_malformed_containers_never_panic ... ok\ntest prop_int_roundtrip_nullable_range_and_predicates ... ok\ntest prop_bytes_roundtrip_view_predicates_and_inspect ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n   Doc-tests pivco\n\nrunning 4 tests\ntest src/wire.rs - wire::ContainerHeader (line 276) ... ok\ntest src/wire.rs - wire::BitmapMarker (line 158) ... ok\ntest src/format.rs - format::FormatFeatures (line 41) ... ok\ntest src/wire.rs - wire::TreeOpcode (line 54) ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nall doctests ran in 0.13s; merged doctests compilation took 0.13s\n",
+  "nostd-output": " ok\ntest tests::tree::test_tree_handles_huge_counts ... ok\ntest tests::tree::test_tree_rejects_reserved_opcodes ... ok\ntest tests::tree::test_tree_wire_roundtrip_and_validation ... ok\ntest tests::tree::test_radix_sort_and_kraft_clamping_match_reference_sort ... ok\ntest tests::simd::test_threeleaf_merge_short_child_bitmaps_and_exact_output_bounds ... ok\ntest tests::tree::test_order_preserving_dp_beats_greedy_and_max_depth_options_roundtrip ... ok\ntest tests::simd::test_constant_byte_matches_scalar_at_all_boundaries ... ok\ntest tests::tree::test_unused_tree_validation_matches_full_parser ... ok\ntest tree::tests::large_uniform_alphabets_build_one_flat7_and_roundtrip ... ok\ntest tree::tests::multi_tier_shifted_runs_form_all_maximal_flat_chunks ... ok\ntest tree::tests::parse_into_reuses_tree ... ok\ntest tree::tests::shifted_equal_length_run_forms_maximal_flat_chunk ... ok\ntest wire::tests::test_bitmap_markers_accept_only_listed_values ... ok\ntest wire::tests::test_container_header_roundtrip_and_rejections ... ok\ntest wire::tests::test_format_features_reject_unknown_bits ... ok\ntest wire::tests::test_tree_opcodes_accept_only_listed_values ... ok\ntest tests::tree::test_histogram_matches_naive_counts ... ok\ntest tests::tree::test_zero_alloc_pivco_tree_roundtrips_all_modes ... ok\ntest tests::tree::test_fast_op_planner_cost_bound_and_exact_fallback ... ok\ntest tests::bytes::test_sampled_segments_unseen_symbols_and_direct_dst_header_shifts ... ok\ntest tests::tree::test_histogram_scratch_drain_boundaries_and_saturation ... ok\ntest int::encode::prebin_wire_tests::prebinned_public_buffers_match_all_one_validity_fallback ... ok\ntest tests::bytes::test_packed_bits_bulk_append_and_guards ... ok\ntest tests::simd::test_simd_merge_exhaustive_16bit ... ok\ntest tests::tree::test_exact_op_row_band_depth_and_weight_boundaries ... ok\ntest tests::simd::test_simd_decode_merges_and_popcount_match_scalar ... ok\ntest bytes::packed_bits_tests::packed_unaligned_long_inputs_and_uninit_output_guards ... ok\ntest int::encode::prebin_wire_tests::small_byte_lut_matches_original_nullable_wire_and_raw_boundaries ... ok\ntest tests::bytes::test_fuzz_2000_mutations_and_prefix_truncations_zero_panics ... ok\ntest tests::simd::test_merge_full_source_capacity_and_overlap_oracle ... ok\ntest simd::x86::popcount_tests::test_avx2_popcount_exact_sources_and_dirty_tails ... ok\ntest bytes::ordered_encoder_tests::trusted_ordered_blocks_match_checked_encoder_and_reject_nonmembers ... ok\ntest codec::encode::tests::mapped_binary_root_matches_checked_wire_and_bounds ... ok\ntest codec::encode::ordered_tests::ordered_raw_encoder_matches_mapped_reference_and_guards ... ok\ntest bytes::direct_spine_encoder_tests::direct_three_symbol_bitmaps_match_checked_wire_and_bounds ... ok\ntest tests::simd::test_shift_frame_body_left_matches_memmove ... ok\ntest tests::tree::test_order_preserving_large_alphabet_skips_unconstrained_stage ... ok\ntest tests::tree::test_stratified_histogram_preserves_samples_and_run_guard ... ok\ntest tests::bytes::test_predicate_scratch_all_thresholds_on_skewed_trees ... ok\ntest tests::tree::test_order_preserving_wide_alphabet_exact_cost_and_ties ... ok\ntest tests::tree::test_order_preserving_balanced_pow2_and_uniform_shortcuts_match_dp ... ok\ntest tests::bytes::test_large_raw_only_metadata_compaction ... ok\ntest int::encode::prebin_wire_tests::small_u64_lut_public_wire_and_negative_sign_match_fallback ... ok\ntest tree::op_batch::tests::height_bands_match_cubic_reference_and_preserve_guards ... ok\ntest tree::slot::tests::wide_constructor_dispatch_matches_cubic_cost ... ok\ntest tests::bytes_view::test_view_from_parts_matches_encoded_bytes ... ok\ntest tree::slot::tests::exact_against_cubic_and_dyadic_order ... ok\n\ntest result: ok. 162 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.32s\n\n     Running tests/cached_int.rs (target/debug/build/pivco/91f5f0f61dc50698/out/cached_int-91f5f0f61dc50698)\n\nrunning 1 test\ntest cached_integer_nullable_drift_and_invalid_signed_values ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/hegel_props.rs (target/debug/build/pivco/0bb8c7ba8170ff8a/out/hegel_props-0bb8c7ba8170ff8a)\n\nrunning 4 tests\ntest prop_int_malformed_buffers_never_panic ... ok\ntest prop_bytes_malformed_containers_never_panic ... ok\ntest prop_int_roundtrip_nullable_range_and_predicates ... ok\ntest prop_bytes_roundtrip_view_predicates_and_inspect ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n   Doc-tests pivco\n\nrunning 4 tests\ntest src/wire.rs - wire::BitmapMarker (line 158) ... ok\ntest src/wire.rs - wire::TreeOpcode (line 54) ... ok\ntest src/format.rs - format::FormatFeatures (line 41) ... ok\ntest src/wire.rs - wire::ContainerHeader (line 276) ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nall doctests ran in 0.13s; merged doctests compilation took 0.13s\n"
+}
