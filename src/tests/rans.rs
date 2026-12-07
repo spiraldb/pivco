@@ -557,3 +557,65 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
 
     Ok(())
 }
+
+#[test]
+fn test_byte_tans_all_16_tables_and_rejections() -> Result<()> {
+    use core::mem::MaybeUninit;
+
+    use crate::bitmap_rans::decode_static_byte_tans;
+    use crate::bitmap_rans::encode_static_byte_tans_into;
+
+    let mut payload = Vec::new();
+    for table_idx in 0..usize::from(BitmapMarker::RANS_TABLES) {
+        for xor_flip in [false, true] {
+            for len in [1usize, 7, 8, 9, 31, 32, 33, 127, 128, 129, 1024, 1144] {
+                let nbytes = len.div_ceil(8);
+                let mut bm = vec![0u8; nbytes];
+                let mut state =
+                    0x5EED_1234_u64 ^ (table_idx as u64) ^ (len as u64).wrapping_mul(31);
+                for b in &mut bm {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    let sparse =
+                        ((state >> 32) as u8) & ((state >> 40) as u8) & ((state >> 48) as u8);
+                    *b = if xor_flip { !sparse } else { sparse };
+                }
+                if (len & 7) != 0 {
+                    bm[nbytes - 1] &= (1u8 << (len & 7)) - 1;
+                }
+
+                payload.clear();
+                encode_static_byte_tans_into(&bm, len, xor_flip, table_idx, &mut payload);
+
+                let mut out = vec![MaybeUninit::<u8>::uninit(); nbytes];
+                let decoded =
+                    decode_static_byte_tans(&payload, len, xor_flip, table_idx, &mut out)?;
+                assert_eq!(
+                    decoded,
+                    bm.as_slice(),
+                    "table={table_idx} flip={xor_flip} len={len}"
+                );
+            }
+        }
+    }
+
+    // Corrupt stream rejections: truncated (<6B), zero sentinel, trailing byte, bit flip.
+    let bm = vec![0x01u8; 64];
+    payload.clear();
+    encode_static_byte_tans_into(&bm, 512, false, 1, &mut payload);
+    let mut out = vec![MaybeUninit::<u8>::uninit(); 64];
+    assert!(decode_static_byte_tans(&payload[..5], 512, false, 1, &mut out).is_err());
+    let mut zero_sentinel = payload.clone();
+    *zero_sentinel.last_mut().unwrap() = 0;
+    assert!(decode_static_byte_tans(&zero_sentinel, 512, false, 1, &mut out).is_err());
+    let mut trailing = Vec::with_capacity(payload.len() + 1);
+    trailing.push(0xAA);
+    trailing.extend_from_slice(&payload);
+    assert!(decode_static_byte_tans(&trailing, 512, false, 1, &mut out).is_err());
+    let mut flipped = payload.clone();
+    flipped[0] ^= 0x01;
+    assert!(decode_static_byte_tans(&flipped, 512, false, 1, &mut out).is_err());
+
+    Ok(())
+}

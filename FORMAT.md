@@ -215,12 +215,12 @@ iff both tree children are `0x00`):
 | `0x02` | All one | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
 | `0x03` | Sparse ones | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n_right`, so no second `u16` is written); requires `1 <= count` and `count * 64 <= n` | `b & 1` (`0` or `1`) zero pad byte to 2-byte alignment, then `count` strictly ascending `u16` positions (`< n`) of the `1` bits |
 | `0x04` | Sparse zeros | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n - n_right`, so no second `u16` is written); requires `1 <= count` and `count * 64 <= n` | As `0x03`, listing the `0` bits |
-| `0x80`–`0xFF` | rANS | `coded_len: u16` (`>= 128` and even) | `(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes to 4-byte alignment, then `coded_len` bytes (see below) |
+| `0x80`–`0xFF` | ANS (rANS / tANS) | `coded_len: u16` (`>= 128` and even for variant `0`; `>= 6` for variant `1`) | Variant `0`: `(4 - (b & 3)) & 3` zero pad bytes + `coded_len` bytes; Variant `1`: `coded_len` bytes (1-byte aligned, no pad) |
 | Others | Reserved | — | — |
 
-### rANS bitmaps
+### rANS / tANS bitmaps
 
-The rANS marker byte is `0x80 | flip << 6 | variant << 4 | table`:
+The ANS marker byte is `0x80 | flip << 6 | variant << 4 | table`:
 
 ```text
   bit   7     6      5   4      3   2   1   0
@@ -231,12 +231,16 @@ The rANS marker byte is `0x80 | flip << 6 | variant << 4 | table`:
 
 - `table` (bits `0`–`3`) selects one of 16 static byte-alphabet Bernoulli tables, with minority-bit
   probability `p = (table + 1) / 64`.
-- `variant` (bits `4`–`5`) must be `0`: 32 interleaved lanes with `u32` states and the static
-  tables. Values `1`–`3` are reserved.
+- `variant` (bits `4`–`5`):
+  - `0`: 32 interleaved lanes of byte-rANS with `u32` states and `u16` renormalization words.
+  - `1`: 4 interleaved lanes of `L = 2048` static Bernoulli byte-tANS sharing one backward
+    bitstream terminated by the 4 final 11-bit states and a `1` sentinel bit (1-byte aligned,
+    `coded_len >= 6`, used for rare/skewed small bitmaps below the 144-byte rANS threshold).
+  - Values `2`–`3` are reserved.
 - `flip` (bit `6`) means that the coded bits are bitwise-inverted before coding (and inverted back
   on decode).
 
-Wire framing across `node_headers` and `body` (at body offset `b`):
+Wire framing for **variant `0` (32-lane rANS)** across `node_headers` and `body` (at body offset `b`):
 
 ```text
  in node_headers:                         in body (from body offset b):
@@ -247,10 +251,39 @@ Wire framing across `node_headers` and `body` (at body offset `b`):
                                           b          s = (b + 3) & !3        s + 128    s + coded_len
 ```
 
-`(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes advance `body` from `b` to `s = (b + 3) & !3` (a
-multiple of `4` in both `body` and the block, since `b0` is a multiple of `4`). `coded_len` is the
-byte length of `lane states` (`128` bytes) plus `renorm words` (`2w` bytes), so `coded_len = 128 +
-2w` must be at least `128` and even.
+For variant `0`, `(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes advance `body` from `b` to
+`s = (b + 3) & !3` (a multiple of `4` in both `body` and the block, since `b0` is a multiple of
+`4`). `coded_len` is the byte length of `lane states` (`128` bytes) plus `renorm words` (`2w`
+bytes), so `coded_len = 128 + 2w` must be at least `128` and even.
+
+Wire framing for **variant `1` (4-state `L = 2048` tANS)** across `node_headers` and `body`
+(1-byte aligned, no pad bytes, `coded_len >= 6`):
+
+```text
+ in node_headers:                         in body (from body offset b):
+ ┌────────┬────────────────┬───────────┐  ┌───────────────────────────────────────────────────┐
+ │ marker │ [n_right: u16] │ coded_len │  │ backward bitstream | states[3..=0] | sentinel 1   │
+ │ (u8)   │ if !both_leaves│ (u16)     │  │ (coded_len bytes, coded_len >= 6)                 │
+ └────────┴────────────────┴───────────┘  └───────────────────────────────────────────────────┘
+                                          b                                         b + coded_len
+```
+
+**Variant `1` table & decoding (`B = ceil(n / 8)` bytes, `L = 2048 = 1 << 11`):**
+
+1. Using `f(b)` from the static Bernoulli table below, spread each symbol `b in 0..256` `f(b)`
+   times into `table_sym[pos]`, starting at `pos = 0` and stepping `pos = (pos + 1283) & 2047`
+   (`1283 = (L >> 1) + (L >> 3) + 3`). Initialize `next_sym[b] = f(b)`. For `state` in `0..2048`,
+   let `b = table_sym[state]`, `x = next_sym[b]`, increment `next_sym[b]`, let
+   `nb_bits = 11 - floor(log2(x))`, and `new_base = (x << nb_bits) - 2048`.
+2. Treat `payload[0..coded_len]` as a little-endian integer read MSB-first from the end. Reject
+   `coded_len < 6` or `payload[coded_len - 1] == 0`. Strip the highest `1` bit of
+   `payload[coded_len - 1]` (the sentinel).
+3. Read four 11-bit initial states `s[0], s[1], s[2], s[3]` in order `0, 1, 2, 3` (MSB-first).
+4. For `i = 0..B`, let `l = i & 3`, look up `(sym, nb_bits, new_base)` at `s[l]`, write
+   `sym ^ (0xFF if flip else 0x00)` to output byte `i`, read `nb_bits` bits `v` MSB-first, and
+   set `s[l] = new_base + v`.
+5. Every bitstream bit must be consumed and all four states must finish at `s[0..4] == [0; 4]`.
+   Any unused high bits of output byte `B - 1` are cleared to `0`.
 
 **Static Bernoulli tables.** Each table `table` (`0..16`) assigns integer frequencies summing to
 `M = 2048` (`11` bits) across all 256 byte values `b`, with `f(b) >= 1`:

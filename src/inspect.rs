@@ -168,6 +168,10 @@ pub enum Field {
     RansStates,
     /// rANS bitmap: `u16` renormalization words.
     RansWords,
+    /// tANS bitmap (variant 1): byte length of the backward bitstream payload.
+    TansCodedLen(u16),
+    /// tANS bitmap (variant 1): 4-state `L=2048` backward bitstream + states + sentinel byte.
+    TansPayload,
     /// Packed codes of a flat subtree.
     FlatCodes,
     /// Raw uncompressed block payload bytes (flagged by bit 31 on the block's end offset).
@@ -191,6 +195,8 @@ impl Field {
                 | Self::RansCodedLen(_)
                 | Self::RansStates
                 | Self::RansWords
+                | Self::TansCodedLen(_)
+                | Self::TansPayload
                 | Self::FlatCodes
         )
     }

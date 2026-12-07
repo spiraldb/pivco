@@ -52,6 +52,18 @@ const BM_PHA_MIN_BYTES: usize = 16;
 const BM_SPARSE_MAX_RATIO_INV: usize = 64;
 const BM_SPARSE_MIN_SAVINGS_BYTES: usize = 8;
 const BM_RANS_MIN_BYTES: usize = BM_RANS_STATE_BYTES + 16;
+/// Upper bound (exclusive) on bitmap byte length where 4-state static Bernoulli tANS (`variant=1`)
+/// is used: fills the exact `16..144 B` gap where 32-lane rANS (`BM_RANS_MIN_BYTES = 144`) cannot
+/// run, preserving 32-lane SIMD rANS throughput for all larger bitmaps.
+const BM_TANS_MAX_BYTES: usize = BM_RANS_MIN_BYTES;
+/// Minimum valid byte length of a 4-state `L=2048` tANS payload (4 × 11-bit states + 1 sentinel
+/// bit = 45 bits -> 6 bytes).
+const BM_TANS_MIN_CODED_LEN: usize = 6;
+/// Rare/skewed small-bitmap gate for 4-state tANS (`variant = 1`): only fire when minority bit
+/// density is `<= 20%` and total overhead (`2 + coded_len`) is `<= 80%` of raw `nbytes`, so
+/// small/skewed integer and leaf bitmaps get big size wins without slowing marginal byte nodes.
+const BM_TANS_MAX_MINOR_PCT: usize = 20;
+const BM_TANS_SPEED_GATE_PCT: usize = 80;
 const BM_RANS_MAX_MINOR_PCT: usize = 34;
 const BM_RANS_MIN_SAVINGS_BYTES: usize = 2;
 const BM_RANS_SPEED_GATE_PCT: usize = 94;
@@ -75,6 +87,21 @@ struct ByteEncodeInfo {
     x_max: u32,
     freq: u16,
     cumfreq: u16,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TansSymEnc {
+    delta_nb_bits: u32,
+    delta_find_state: i16,
+}
+
+struct StaticTansTable {
+    /// 4-state `L=2048` static Bernoulli tANS decode table (`sym | nb_bits << 8 | new_base << 16`).
+    dec: Box<[u32; BM_PROB_SCALE as usize]>,
+    /// Per-symbol tANS encode metadata.
+    sym: Box<[TansSymEnc; 256]>,
+    /// FSE state transition table (`2048 + state` entries).
+    state_table: Box<[u16; BM_PROB_SCALE as usize]>,
 }
 
 struct StaticByteTable {
@@ -104,6 +131,117 @@ const RANS_ESTIMATE_SLACK_BYTES: usize = 2 * BM_LANES;
 const COST_FRAC_BITS: u32 = 16;
 
 static STATIC_CATALOG: AtomicPtr<StaticByteCatalog> = AtomicPtr::new(ptr::null_mut());
+static STATIC_TANS_TABLES: AtomicPtr<[StaticTansTable; NUM_STATIC_TABLES]> =
+    AtomicPtr::new(ptr::null_mut());
+
+#[inline]
+fn static_tans_tables() -> &'static [StaticTansTable; NUM_STATIC_TABLES] {
+    let ptr = STATIC_TANS_TABLES.load(Ordering::Acquire);
+    // SAFETY: Any non-null pointer stored in `STATIC_TANS_TABLES` came from `Box::into_raw` in
+    // `init_static_tans_tables` and remains valid for `'static`.
+    if let Some(tabs) = unsafe { ptr.as_ref() } {
+        return tabs;
+    }
+    init_static_tans_tables()
+}
+
+#[cold]
+fn init_static_tans_tables() -> &'static [StaticTansTable; NUM_STATIC_TABLES] {
+    let mut tabs: Vec<StaticTansTable> = Vec::with_capacity(NUM_STATIC_TABLES);
+    for idx in 0..NUM_STATIC_TABLES {
+        tabs.push(build_tans_table((idx + 1) as u64));
+    }
+    let boxed: Box<[StaticTansTable; NUM_STATIC_TABLES]> = tabs
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
+    let new_ptr = Box::into_raw(boxed);
+    match STATIC_TANS_TABLES.compare_exchange(
+        ptr::null_mut(),
+        new_ptr,
+        Ordering::Release,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => {
+            // SAFETY: `new_ptr` was just allocated via `Box::into_raw` and published for `'static`.
+            unsafe { &*new_ptr }
+        }
+        Err(existing) => {
+            // SAFETY: `new_ptr` was not published; reclaim it and return the winner's `'static` allocation.
+            unsafe {
+                drop(Box::from_raw(new_ptr));
+                &*existing
+            }
+        }
+    }
+}
+
+fn build_tans_table(p_num: u64) -> StaticTansTable {
+    let freqs = compute_bernoulli_freqs(p_num);
+    let mut table_sym = [0u8; BM_PROB_SCALE as usize];
+    let step = ((BM_PROB_SCALE as usize) >> 1) + ((BM_PROB_SCALE as usize) >> 3) + 3;
+    let mask = (BM_PROB_SCALE as usize) - 1;
+    let mut pos = 0usize;
+    for (sym, &freq) in freqs.iter().enumerate() {
+        for _ in 0..usize::from(freq) {
+            table_sym[pos] = sym as u8;
+            pos = (pos + step) & mask;
+        }
+    }
+    debug_assert_eq!(pos, 0);
+
+    let mut dec: Box<[u32; BM_PROB_SCALE as usize]> = vec![0u32; BM_PROB_SCALE as usize]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
+    let mut next_sym = freqs;
+    for (state, &sym) in table_sym.iter().enumerate() {
+        let s = usize::from(sym);
+        let x = u32::from(next_sym[s]);
+        next_sym[s] += 1;
+        let nb_bits = BM_PROB_BITS - (31 - x.leading_zeros());
+        let new_base = (x << nb_bits) - BM_PROB_SCALE;
+        dec[state] = u32::from(sym) | (nb_bits << 8) | (new_base << 16);
+    }
+
+    let mut state_table: Box<[u16; BM_PROB_SCALE as usize]> = vec![0u16; BM_PROB_SCALE as usize]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
+    let mut cumul_cur = [0usize; 256];
+    let mut c_acc = 0usize;
+    for (s, &freq) in freqs.iter().enumerate() {
+        cumul_cur[s] = c_acc;
+        c_acc += usize::from(freq);
+    }
+    for (u, &sym) in table_sym.iter().enumerate() {
+        let s = usize::from(sym);
+        state_table[cumul_cur[s]] = (BM_PROB_SCALE as usize + u) as u16;
+        cumul_cur[s] += 1;
+    }
+
+    let mut sym_enc: Box<[TansSymEnc; 256]> = vec![TansSymEnc::default(); 256]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
+    let mut sym_cum = 0i32;
+    for (s, &freq) in freqs.iter().enumerate() {
+        let f = u32::from(freq);
+        let max_bits_out = BM_PROB_BITS - (31 - f.leading_zeros());
+        let min_state_plus = f << max_bits_out;
+        sym_enc[s] = TansSymEnc {
+            delta_nb_bits: (max_bits_out << 16) - min_state_plus,
+            delta_find_state: (sym_cum - f as i32) as i16,
+        };
+        sym_cum += f as i32;
+    }
+
+    StaticTansTable {
+        dec,
+        sym: sym_enc,
+        state_table,
+    }
+}
 
 #[inline]
 fn static_catalog() -> &'static StaticByteCatalog {
@@ -562,9 +700,48 @@ pub(crate) fn write_split_node_bitmap(
             return Ok(());
         }
 
-        // 2. 32-lane static Bernoulli byte-rANS: `coded_len: u16` in `node_headers`, and
-        //    `(4 - (b & 3)) & 3` zero pad bytes + `states: [u32; 32]` + `words: [u16]` in `body`.
-        if rans_mode_eligible(nbytes, len, n_minor) {
+        // 2a. 4-state `L=2048` static Bernoulli byte-tANS (`variant = 1`) for rare/skewed small
+        //     bitmaps (`16 <= nbytes < BM_TANS_MAX_BYTES`): only 6 B state+sentinel overhead, 0 pad
+        //     bytes, gated to save `>= 20%` so marginal byte nodes stay raw and fast.
+        if (BM_PHA_MIN_BYTES..BM_TANS_MAX_BYTES).contains(&nbytes)
+            && u16::try_from(len).is_ok()
+            && n_minor * 100 <= len * BM_TANS_MAX_MINOR_PCT
+        {
+            let max_total = (nbytes * BM_TANS_SPEED_GATE_PCT) / 100;
+            let min_bits = min_possible_rans_bits(nbytes, n_minor);
+            let min_coded = BM_TANS_MIN_CODED_LEN + (min_bits as usize) / 8;
+            if 2 + min_coded <= max_total && 2 + min_coded + BM_RANS_MIN_SAVINGS_BYTES <= nbytes {
+                let (table_idx, cost_bits) =
+                    cheapest_static_table(&bm[..nbytes], len, n_minor, xor_flip);
+                let est_coded = BM_TANS_MIN_CODED_LEN + (cost_bits as usize).div_ceil(8);
+                if 2 + est_coded <= max_total + 4 {
+                    let start_len = body_out.len();
+                    encode_static_byte_tans_into(&bm[..nbytes], len, xor_flip, table_idx, body_out);
+                    let coded_len = body_out.len() - start_len;
+                    let total_after_marker = 2 + coded_len;
+                    if u16::try_from(coded_len).is_ok()
+                        && total_after_marker <= max_total
+                        && total_after_marker + BM_RANS_MIN_SAVINGS_BYTES <= nbytes
+                    {
+                        let marker = BitmapMarker::Tans {
+                            flip: xor_flip,
+                            table: table_idx as u8,
+                        };
+                        hdr_out.push(marker.to_byte());
+                        if !both_leaves {
+                            hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
+                        }
+                        hdr_out.extend_from_slice(&(coded_len as u16).to_le_bytes());
+                        return Ok(());
+                    }
+                    body_out.truncate(start_len);
+                }
+            }
+        }
+
+        // 2b. 32-lane static Bernoulli byte-rANS (`variant = 0`): `coded_len: u16` in `node_headers`, and
+        //     `(4 - (b & 3)) & 3` zero pad bytes + `states: [u32; 32]` + `words: [u16]` in `body`.
+        if nbytes >= BM_TANS_MAX_BYTES && rans_mode_eligible(nbytes, len, n_minor) {
             let rans_pad = (4 - (body_pos & 3)) & 3;
             // `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2 >= BM_RANS_STATE_BYTES` (`128`),
             // so reject in `O(1)` before touching the catalog or `bm` whenever even 0 emitted words
@@ -925,6 +1102,7 @@ pub(crate) fn encode_static_byte_rans_scalar_into(
 
 /// Decodes a canonical 32-lane interleaved static Bernoulli byte-rANS stream into `out[..nbytes]`,
 /// verifying stream exhaustion (`word_pos == words.len()`) and terminal lane states (`== BM_RANS_L`).
+#[cfg(test)]
 pub(crate) fn decode_static_byte_rans<'o>(
     payload: &[u8],
     len: usize,
@@ -1136,6 +1314,234 @@ pub(crate) fn parse_sparse_body<'a>(
         .ok_or_else(|| pivco_err!("Truncated PIVCO sparse bitmap indices ({byte_len} bytes)"))?;
     *bcur = end;
     Ok((idx_start, &body[idx_start..end]))
+}
+
+/// Validates `coded_len` and slices the `coded_len`-byte 4-state tANS payload from `body`
+/// (1-byte aligned, zero pad bytes), advancing `*bcur` and returning `(start, payload)`.
+#[inline]
+pub(crate) fn parse_tans_body<'a>(
+    body: &'a [u8],
+    bcur: &mut usize,
+    coded_len: usize,
+) -> Result<(usize, &'a [u8])> {
+    pivco_ensure!(
+        coded_len >= BM_TANS_MIN_CODED_LEN,
+        "Invalid PIVCO byte-tANS coded_len {coded_len}"
+    );
+    let start = *bcur;
+    let end = start
+        .checked_add(coded_len)
+        .filter(|&e| e <= body.len())
+        .ok_or_else(|| pivco_err!("Truncated PIVCO byte-tANS payload ({coded_len} bytes)"))?;
+    *bcur = end;
+    Ok((start, &body[start..end]))
+}
+
+/// Encodes `bm[..ceil(len/8)]` using 4-state `L=2048` static Bernoulli byte-tANS (`variant = 1`),
+/// appending the backward-readable bitstream + 4 initial states + sentinel bit to `out`.
+pub(crate) fn encode_static_byte_tans_into(
+    bm: &[u8],
+    len: usize,
+    xor_flip: bool,
+    table_idx: usize,
+    out: &mut Vec<u8>,
+) {
+    let nbytes = bm.len();
+    let table = &static_tans_tables()[table_idx];
+    let sym_enc = &table.sym;
+    let state_tab = &table.state_table;
+    let flip = if xor_flip { 0xFFu8 } else { 0 };
+    let tail_mask = if len.trailing_zeros() >= 3 {
+        0xFFu8
+    } else {
+        (1u8 << (len & 7)) - 1
+    };
+
+    let mut st = [BM_PROB_SCALE; 4];
+    let mut bit_buf = 0u64;
+    let mut bit_cnt = 0u32;
+
+    out.reserve(nbytes + 8);
+    let mut i = nbytes;
+    while i > 0 {
+        i -= 1;
+        let lane = i & 3;
+        let raw = if i + 1 == nbytes {
+            (bm[i] & tail_mask) ^ (flip & tail_mask)
+        } else {
+            bm[i] ^ flip
+        };
+        let info = sym_enc[usize::from(raw)];
+        let cur = st[lane];
+        let nb = (cur + info.delta_nb_bits) >> 16;
+        let low = cur & ((1u32 << nb) - 1);
+        bit_buf |= u64::from(low) << bit_cnt;
+        bit_cnt += nb;
+        let sub = (cur >> nb) as i32 + i32::from(info.delta_find_state);
+        st[lane] = u32::from(state_tab[sub as usize]);
+        if bit_cnt >= 32 {
+            out.extend_from_slice(&(bit_buf as u32).to_le_bytes());
+            bit_buf >>= 32;
+            bit_cnt -= 32;
+        }
+    }
+
+    // Push final states in reverse lane order (3, 2, 1, 0) so the backward reader pops 0, 1, 2, 3,
+    // followed by a 1-bit sentinel.
+    for lane in (0..4).rev() {
+        let s = st[lane] - BM_PROB_SCALE;
+        bit_buf |= u64::from(s) << bit_cnt;
+        bit_cnt += BM_PROB_BITS;
+        if bit_cnt >= 32 {
+            out.extend_from_slice(&(bit_buf as u32).to_le_bytes());
+            bit_buf >>= 32;
+            bit_cnt -= 32;
+        }
+    }
+    bit_buf |= 1u64 << bit_cnt;
+    bit_cnt += 1;
+    while bit_cnt > 0 {
+        out.push(bit_buf as u8);
+        bit_buf >>= 8;
+        bit_cnt = bit_cnt.saturating_sub(8);
+    }
+}
+
+#[inline]
+fn tans_refill(payload: &[u8], byte_pos: &mut usize, bit_buf: &mut u64, bit_cnt: &mut u32) {
+    if *bit_cnt <= 56 {
+        if *byte_pos >= 8 {
+            let empty = 64 - *bit_cnt;
+            let take = (empty >> 3) as usize;
+            let take_bits = (take as u32) << 3;
+            let word = u64::from_le_bytes(
+                payload[*byte_pos - 8..*byte_pos]
+                    .try_into()
+                    .unwrap_or_else(|_| unreachable!()),
+            );
+            let mask = if take_bits == 64 {
+                u64::MAX
+            } else {
+                !0u64 << (64 - take_bits)
+            };
+            *bit_buf |= (word & mask) >> *bit_cnt;
+            *bit_cnt += take_bits;
+            *byte_pos -= take;
+        } else {
+            while *bit_cnt <= 56 && *byte_pos > 0 {
+                *byte_pos -= 1;
+                *bit_buf |= u64::from(payload[*byte_pos]) << (56 - *bit_cnt);
+                *bit_cnt += 8;
+            }
+        }
+    }
+}
+
+#[inline]
+fn tans_read_bits(bit_buf: &mut u64, bit_cnt: &mut u32, nb: u32) -> Result<u32> {
+    pivco_ensure!(*bit_cnt >= nb, "Truncated PIVCO byte-tANS bitstream");
+    let val = ((*bit_buf >> 1) >> (63 - nb)) as u32;
+    *bit_buf <<= nb;
+    *bit_cnt -= nb;
+    Ok(val)
+}
+
+/// Decodes a 4-state `L=2048` static Bernoulli byte-tANS payload into `out[..len.div_ceil(8)]`.
+pub(crate) fn decode_static_byte_tans<'s>(
+    payload: &[u8],
+    len: usize,
+    xor_flip: bool,
+    table_idx: usize,
+    out: &'s mut [MaybeUninit<u8>],
+) -> Result<&'s mut [u8]> {
+    let nbytes = len.div_ceil(8);
+    pivco_ensure!(
+        out.len() >= nbytes,
+        "PIVCO tANS output buffer too small ({} < {nbytes})",
+        out.len()
+    );
+    pivco_ensure!(
+        payload.len() >= BM_TANS_MIN_CODED_LEN,
+        "Truncated PIVCO byte-tANS payload ({} bytes)",
+        payload.len()
+    );
+    let last_byte = payload[payload.len() - 1];
+    pivco_ensure!(
+        last_byte != 0,
+        "Invalid zero sentinel byte in PIVCO byte-tANS"
+    );
+
+    let mut byte_pos = payload.len() - 1;
+    let lead = last_byte.leading_zeros();
+    // Strip the sentinel 1-bit and left-align the remaining `(7 - lead)` bits of `last_byte`.
+    let rem_last = 7 - lead;
+    let mut bit_buf = if rem_last == 0 {
+        0u64
+    } else {
+        u64::from(last_byte) << (57 + lead)
+    };
+    let mut bit_cnt = rem_last;
+
+    tans_refill(payload, &mut byte_pos, &mut bit_buf, &mut bit_cnt);
+    let mut s0 = tans_read_bits(&mut bit_buf, &mut bit_cnt, BM_PROB_BITS)? as usize;
+    let mut s1 = tans_read_bits(&mut bit_buf, &mut bit_cnt, BM_PROB_BITS)? as usize;
+    let mut s2 = tans_read_bits(&mut bit_buf, &mut bit_cnt, BM_PROB_BITS)? as usize;
+    let mut s3 = tans_read_bits(&mut bit_buf, &mut bit_cnt, BM_PROB_BITS)? as usize;
+
+    let dec = &static_tans_tables()[table_idx].dec;
+    let flip = if xor_flip { 0xFFu8 } else { 0 };
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
+
+    let mut i = 0usize;
+    while i + 4 <= nbytes {
+        let e0 = dec[s0];
+        let e1 = dec[s1];
+        let e2 = dec[s2];
+        let e3 = dec[s3];
+        // SAFETY: `i + 4 <= nbytes <= out.len()`.
+        unsafe {
+            *out_ptr.add(i) = (e0 as u8) ^ flip;
+            *out_ptr.add(i + 1) = (e1 as u8) ^ flip;
+            *out_ptr.add(i + 2) = (e2 as u8) ^ flip;
+            *out_ptr.add(i + 3) = (e3 as u8) ^ flip;
+        }
+        tans_refill(payload, &mut byte_pos, &mut bit_buf, &mut bit_cnt);
+        let nb0 = (e0 >> 8) & 0xFF;
+        let nb1 = (e1 >> 8) & 0xFF;
+        let nb2 = (e2 >> 8) & 0xFF;
+        let nb3 = (e3 >> 8) & 0xFF;
+        s0 = ((e0 >> 16) + tans_read_bits(&mut bit_buf, &mut bit_cnt, nb0)?) as usize;
+        s1 = ((e1 >> 16) + tans_read_bits(&mut bit_buf, &mut bit_cnt, nb1)?) as usize;
+        s2 = ((e2 >> 16) + tans_read_bits(&mut bit_buf, &mut bit_cnt, nb2)?) as usize;
+        s3 = ((e3 >> 16) + tans_read_bits(&mut bit_buf, &mut bit_cnt, nb3)?) as usize;
+        i += 4;
+    }
+
+    let mut rem_states = [s0, s1, s2, s3];
+    for (lane, st) in rem_states.iter_mut().enumerate().take(nbytes - i) {
+        let e = dec[*st];
+        // SAFETY: `i + lane < nbytes <= out.len()`.
+        unsafe { *out_ptr.add(i + lane) = (e as u8) ^ flip };
+        tans_refill(payload, &mut byte_pos, &mut bit_buf, &mut bit_cnt);
+        let nb = (e >> 8) & 0xFF;
+        *st = ((e >> 16) + tans_read_bits(&mut bit_buf, &mut bit_cnt, nb)?) as usize;
+    }
+
+    pivco_ensure!(
+        byte_pos == 0 && bit_cnt == 0,
+        "Trailing bits in PIVCO byte-tANS stream"
+    );
+    pivco_ensure!(
+        (rem_states[0] | rem_states[1] | rem_states[2] | rem_states[3]) == 0,
+        "Corrupt PIVCO byte-tANS terminal lane state"
+    );
+
+    // SAFETY: Every byte in `0..nbytes` was written above.
+    let init = unsafe { core::slice::from_raw_parts_mut(out_ptr, nbytes) };
+    if (len & 7) != 0 && nbytes > 0 {
+        init[nbytes - 1] &= (1u8 << (len & 7)) - 1;
+    }
+    Ok(init)
 }
 
 /// Validates `coded_len`, the `(4 - (b & 3)) & 3` zero alignment pad bytes, and the `coded_len`

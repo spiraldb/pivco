@@ -186,7 +186,8 @@ impl DecodeWorkspace {
                 BitmapMarker::Raw
                 | BitmapMarker::SparseOnes
                 | BitmapMarker::SparseZeros
-                | BitmapMarker::Rans { .. } => {}
+                | BitmapMarker::Rans { .. }
+                | BitmapMarker::Tans { .. } => {}
             }
         }
 
