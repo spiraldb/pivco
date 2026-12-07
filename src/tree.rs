@@ -499,11 +499,6 @@ pub struct PivcoTree {
 /// (`256` leaves + `255` internal branches = `511 < 512`).
 const MAX_RAW_NODES: usize = MAX_SYMBOLS * 2;
 
-/// Tight upper bound on raw nodes pushed by [`build_flat_aware_from_code_lens`]: each of the `11`
-/// code lengths (`1..=11`) emits at most `6` binary set-bit chunks (`c_L <= 256` has `<= 8` bits,
-/// and `256` itself is `1` bit -> `<= 55` chunks total -> `<= 55 + 54 = 109 < 128` raw nodes).
-const MAX_FLAT_AWARE_RAW_NODES: usize = 128;
-
 #[derive(Clone, Copy)]
 enum RawNode {
     Leaf(u8),
@@ -520,27 +515,35 @@ enum RawNode {
     },
 }
 
-/// Stack-resident arena for zero-heap-allocation `PivcoTree` construction (`<= CAP` nodes).
-struct RawNodeArena<const CAP: usize = MAX_RAW_NODES> {
-    nodes: [RawNode; CAP],
+/// Stack-resident arena for zero-heap-allocation `PivcoTree` construction (`<= 511` nodes).
+/// Leaves spare node slots uninitialized so callers only write the nodes they push.
+struct RawNodeArena {
+    nodes: [MaybeUninit<RawNode>; MAX_RAW_NODES],
     complete_syms: [u8; MAX_SYMBOLS],
     len: u16,
 }
 
-impl<const CAP: usize> RawNodeArena<CAP> {
+impl RawNodeArena {
     #[inline]
     const fn new() -> Self {
         Self {
-            nodes: [RawNode::Leaf(0); CAP],
+            nodes: [const { MaybeUninit::uninit() }; MAX_RAW_NODES],
             complete_syms: [0u8; MAX_SYMBOLS],
             len: 0,
         }
     }
 
     #[inline]
+    fn get(&self, id: u16) -> RawNode {
+        debug_assert!(id < self.len);
+        // SAFETY: Every index `< self.len` was initialized by `push_*`.
+        unsafe { self.nodes[usize::from(id)].assume_init() }
+    }
+
+    #[inline]
     fn push_leaf(&mut self, sym: u8) -> u16 {
         let id = self.len;
-        self.nodes[usize::from(id)] = RawNode::Leaf(sym);
+        self.nodes[usize::from(id)].write(RawNode::Leaf(sym));
         self.len += 1;
         id
     }
@@ -548,7 +551,7 @@ impl<const CAP: usize> RawNodeArena<CAP> {
     #[inline]
     fn push_complete(&mut self, start: u16, depth: u8) -> u16 {
         let id = self.len;
-        self.nodes[usize::from(id)] = RawNode::Complete { start, depth };
+        self.nodes[usize::from(id)].write(RawNode::Complete { start, depth });
         self.len += 1;
         id
     }
@@ -558,19 +561,19 @@ impl<const CAP: usize> RawNodeArena<CAP> {
         let (lmin, lmax) = self.min_max_depth(left);
         let (rmin, rmax) = self.min_max_depth(right);
         let id = self.len;
-        self.nodes[usize::from(id)] = RawNode::Branch {
+        self.nodes[usize::from(id)].write(RawNode::Branch {
             left,
             right,
             min_d: lmin.min(rmin) + 1,
             max_d: lmax.max(rmax) + 1,
-        };
+        });
         self.len += 1;
         id
     }
 
     #[inline]
-    const fn min_max_depth(&self, id: u16) -> (u8, u8) {
-        match self.nodes[id as usize] {
+    fn min_max_depth(&self, id: u16) -> (u8, u8) {
+        match self.get(id) {
             RawNode::Leaf(_) => (0, 0),
             RawNode::Complete { depth, .. } => (depth, depth),
             RawNode::Branch { min_d, max_d, .. } => (min_d, max_d),
@@ -743,15 +746,15 @@ impl PivcoTree {
         }
 
         let effective_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
-        match mode {
+        let mut arena = RawNodeArena::new();
+        let raw_root = match mode {
             PivcoTreeMode::Huffman => {
                 let effective_effort = if allow_flat {
                     effort
                 } else {
                     JointEffort::Plain
                 };
-                let mut arena = RawNodeArena::<MAX_FLAT_AWARE_RAW_NODES>::new();
-                let raw_root = build_huffman_raw(
+                build_huffman_raw(
                     counts,
                     active,
                     effective_max_depth,
@@ -760,15 +763,13 @@ impl PivcoTree {
                     block_size,
                     max_syms,
                     &mut arena,
-                );
-                Self::compile_raw_tree(&arena, raw_root, allow_flat)
+                )
             }
             PivcoTreeMode::OrderPreserving => {
-                let mut arena = RawNodeArena::<MAX_RAW_NODES>::new();
-                let raw_root = build_order_preserving_raw(active, effective_max_depth, &mut arena);
-                Self::compile_raw_tree(&arena, raw_root, allow_flat)
+                build_order_preserving_raw(active, effective_max_depth, &mut arena)
             }
-        }
+        };
+        Self::compile_raw_tree(&arena, raw_root, allow_flat)
     }
 
     /// Builds a flat-aware Huffman [`PivcoTree`] directly from per-symbol code lengths (`0` =
@@ -828,7 +829,7 @@ impl PivcoTree {
             "PivcoTree code_lens Kraft sum {kraft} != {scale} (incomplete or oversubscribed code)"
         );
 
-        let mut arena = RawNodeArena::<MAX_FLAT_AWARE_RAW_NODES>::new();
+        let mut arena = RawNodeArena::new();
         let raw_root = build_flat_aware_from_code_lens(
             code_lens,
             &sym_count,
@@ -952,36 +953,7 @@ impl PivcoTree {
         }
     }
 
-    /// Minimal valid placeholder tree (`single_symbol(0)`) with uninitialized spare node capacity,
-    /// suitable for [`Self::from_bytes_bounded`] before [`Self::parse_into`].
-    #[inline]
-    pub(crate) const fn placeholder() -> Self {
-        let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
-        sym_to_rank[0] = 0;
-        let mut nodes = NodeVec::new();
-        nodes.buf[0] = MaybeUninit::new(PivcoNode::SingleLeaf { sym: 0 });
-        nodes.len = 1;
-        let mut rank_to_sym = RankVec::zeroed();
-        rank_to_sym.len = 1;
-        Self {
-            is_order_preserving: true,
-            has_all_256: false,
-            is_identity_flat8: false,
-            has_vec_vec: false,
-            nodes,
-            sym_to_rank,
-            rank_to_sym,
-            max_internal_depth: 0,
-            max_sym: 0,
-            ph_max_hdr_len: 0,
-        }
-    }
-
-    fn compile_raw_tree<const CAP: usize>(
-        arena: &RawNodeArena<CAP>,
-        raw_root: u16,
-        allow_flat: bool,
-    ) -> Self {
+    fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
         let mut rank_to_sym = RankVec::zeroed();
         let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
         let mut nodes = NodeVec::new();
@@ -1071,7 +1043,7 @@ impl PivcoTree {
     ///
     /// Returns an error if `bytes` is not a valid serialized tree or holds a symbol `>= max_syms`.
     pub fn from_bytes_bounded(bytes: &[u8], max_syms: usize) -> Result<Self> {
-        let mut tree = Self::placeholder();
+        let mut tree = Self::single_symbol(0);
         tree.parse_into(bytes, max_syms)?;
         Ok(tree)
     }
@@ -1096,7 +1068,7 @@ impl PivcoTree {
     ) -> Result<()> {
         let result = self.parse_into_inner::<true>(bytes, max_syms, trace);
         if result.is_err() {
-            *self = Self::placeholder();
+            *self = Self::single_symbol(0);
         }
         result
     }
@@ -1107,7 +1079,7 @@ impl PivcoTree {
     pub(crate) fn parse_for_decode_into(&mut self, bytes: &[u8]) -> Result<()> {
         let result = self.parse_into_inner::<false>(bytes, MAX_SYMBOLS, &mut ());
         if result.is_err() {
-            *self = Self::placeholder();
+            *self = Self::single_symbol(0);
         }
         result
     }
@@ -1344,13 +1316,13 @@ fn record_leaf_slice(syms: &[u8], rank_to_sym: &mut RankVec, sym_to_rank: &mut [
     }
 }
 
-fn emit_arena_leaves<const CAP: usize>(
-    arena: &RawNodeArena<CAP>,
+fn emit_arena_leaves(
+    arena: &RawNodeArena,
     node_id: u16,
     rank_to_sym: &mut RankVec,
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
 ) {
-    match arena.nodes[usize::from(node_id)] {
+    match arena.get(node_id) {
         RawNode::Leaf(sym) => record_leaf_rank(sym, rank_to_sym, sym_to_rank),
         RawNode::Complete { start, depth } => {
             let s = usize::from(start);
@@ -1414,8 +1386,8 @@ fn compile_complete_unflat(
     idx
 }
 
-fn compile_arena_subtree<const CAP: usize>(
-    arena: &RawNodeArena<CAP>,
+fn compile_arena_subtree(
+    arena: &RawNodeArena,
     node_id: u16,
     tree_depth: u8,
     allow_flat: bool,
@@ -1423,7 +1395,7 @@ fn compile_arena_subtree<const CAP: usize>(
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     nodes: &mut NodeVec,
 ) -> u16 {
-    match arena.nodes[usize::from(node_id)] {
+    match arena.get(node_id) {
         RawNode::Leaf(sym) => {
             let idx = nodes.len() as u16;
             record_leaf_rank(sym, rank_to_sym, sym_to_rank);
@@ -1462,7 +1434,7 @@ fn compile_arena_subtree<const CAP: usize>(
 
             let idx = nodes.len() as u16;
             nodes.push(EMPTY_NODE);
-            let left_spec = if let RawNode::Leaf(sym) = arena.nodes[usize::from(left)] {
+            let left_spec = if let RawNode::Leaf(sym) = arena.get(left) {
                 record_leaf_rank(sym, rank_to_sym, sym_to_rank);
                 ChildSpec::Leaf(sym)
             } else {
@@ -1477,7 +1449,7 @@ fn compile_arena_subtree<const CAP: usize>(
                 ))
             };
             let pivot_rank = rank_to_sym.len() as u8;
-            let right_spec = if let RawNode::Leaf(sym) = arena.nodes[usize::from(right)] {
+            let right_spec = if let RawNode::Leaf(sym) = arena.get(right) {
                 record_leaf_rank(sym, rank_to_sym, sym_to_rank);
                 ChildSpec::Leaf(sym)
             } else {
@@ -2137,8 +2109,22 @@ pub(crate) fn apply_joint_code_lens(
 /// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
 /// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
 /// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
+#[inline]
+fn count_code_lens(code_lens: &[u8; MAX_SYMBOLS]) -> ([usize; MAX_TREE_DEPTH as usize + 1], usize) {
+    let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut max_len = 0usize;
+    for &len in code_lens {
+        if len > 0 {
+            let l = usize::from(len);
+            sym_count[l] += 1;
+            max_len = max_len.max(l);
+        }
+    }
+    (sym_count, max_len)
+}
+
 #[expect(clippy::too_many_arguments)]
-fn build_huffman_raw<const CAP: usize>(
+fn build_huffman_raw(
     counts: &[u64; MAX_SYMBOLS],
     active: &[(u8, u64)],
     max_depth: u8,
@@ -2146,7 +2132,7 @@ fn build_huffman_raw<const CAP: usize>(
     pha_enabled: bool,
     block_size: usize,
     max_syms: usize,
-    arena: &mut RawNodeArena<CAP>,
+    arena: &mut RawNodeArena,
 ) -> u16 {
     if effort.is_shallow_flat() {
         let mut code_lens = [0u8; MAX_SYMBOLS];
@@ -2159,17 +2145,7 @@ fn build_huffman_raw<const CAP: usize>(
             max_syms,
             max_depth,
         ) {
-            let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
-            let mut max_len = 0usize;
-            for &len in &code_lens {
-                if len > 0 {
-                    let l = usize::from(len);
-                    sym_count[l] += 1;
-                    if l > max_len {
-                        max_len = l;
-                    }
-                }
-            }
+            let (sym_count, max_len) = count_code_lens(&code_lens);
             return build_flat_aware_from_code_lens(&code_lens, &sym_count, max_len, arena);
         }
     }
@@ -2186,62 +2162,18 @@ fn build_huffman_raw<const CAP: usize>(
             max_depth,
         )
     {
-        sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
-        max_len = 0;
-        for &len in &code_lens {
-            if len > 0 {
-                let l = usize::from(len);
-                sym_count[l] += 1;
-                if l > max_len {
-                    max_len = l;
-                }
-            }
-        }
+        (sym_count, max_len) = count_code_lens(&code_lens);
     }
     build_flat_aware_from_code_lens(&code_lens, &sym_count, max_len, arena)
 }
 
-#[inline]
-pub(crate) fn radix_scatter_u64(src: &[u64], dst: &mut [u64], shift: u32) {
-    let mut count = [0u16; 256];
-    for &k in src {
-        count[((k >> shift) & 0xFF) as usize] += 1;
-    }
-    // If every element shares the same byte at this digit, the pass is an identity permutation.
-    let mut pos = [0u16; 256];
-    let mut acc = 0u16;
-    for (b, &c) in count.iter().enumerate() {
-        if usize::from(c) == src.len() {
-            dst.copy_from_slice(src);
-            return;
-        }
-        pos[b] = acc;
-        acc += c;
-    }
-    for &k in src {
-        let b = ((k >> shift) & 0xFF) as usize;
-        let idx = usize::from(pos[b]);
-        dst[idx] = k;
-        pos[b] = (idx + 1) as u16;
-    }
-}
-
-/// Sorts `keys[..n_used]` ascending where each entry packs `(weight_clamped << 8) | u64::from(sym)`
-/// (`weight_clamped = weight.max(1).min(u64::MAX >> 8)`).
-///
-/// Uses branch-predictable insertion sort for tiny alphabets (`<= 40`) and an 8-bit LSD radix sort
-/// over the active weight bytes above byte `0` (`sym` is already strictly ascending in `active`, so
-/// starting from `active` in symbol order makes byte `0` pre-sorted for free!).
-fn sort_packed_leaves(active: &[(u8, u64)], keys: &mut [u64; MAX_SYMBOLS]) -> usize {
-    let n_used = active.len();
-    let mut max_w = 0u64;
-    for (slot, &(sym, w)) in keys[..n_used].iter_mut().zip(active) {
-        let wc = w.clamp(1, u64::MAX >> 8);
-        max_w |= wc;
-        *slot = (wc << 8) | u64::from(sym);
-    }
-    if n_used <= 40 || max_w == 0 {
-        for i in 1..n_used {
+/// Sorts `keys` ascending by `(key >> 8)` while preserving existing byte-0 order on ties.
+/// `diff_mask` has a bit set in byte `p` (`p in 0..7`) whenever `(key >> (8 * (p + 1)))` varies
+/// across `keys`; constant bytes are skipped automatically.
+pub(crate) fn radix_sort_packed_u64(keys: &mut [u64], diff_mask: u64) {
+    let n = keys.len();
+    if n <= 40 || diff_mask == 0 {
+        for i in 1..n {
             let v = keys[i];
             let mut j = i;
             while j > 0 && keys[j - 1] > v {
@@ -2250,27 +2182,59 @@ fn sort_packed_leaves(active: &[(u8, u64)], keys: &mut [u64; MAX_SYMBOLS]) -> us
             }
             keys[j] = v;
         }
-        return n_used;
+        return;
     }
 
-    // `active` arrives in strictly ascending `sym` order, so byte 0 (`sym`) is already sorted!
-    // Stable LSD radix passes over weight bytes `1..=num_w_bytes` therefore produce exact `(w, sym)`
-    // order in `1..=4` linear passes on all real segment histograms (`w < 2^32`).
-    let num_w_bytes = ((64 - max_w.leading_zeros()).div_ceil(8) as usize).clamp(1, 7);
     let mut tmp = [0u64; MAX_SYMBOLS];
     let mut in_tmp = false;
-    for pass in 0..num_w_bytes {
+    for (pass, &db) in diff_mask.to_le_bytes().iter().take(7).enumerate() {
+        if db == 0 {
+            continue;
+        }
         let shift = ((pass + 1) * 8) as u32;
-        if in_tmp {
-            radix_scatter_u64(&tmp[..n_used], &mut keys[..n_used], shift);
+        let (src, dst) = if in_tmp {
+            (&tmp[..n], &mut keys[..n])
         } else {
-            radix_scatter_u64(&keys[..n_used], &mut tmp[..n_used], shift);
+            (&keys[..n], &mut tmp[..n])
+        };
+        let mut count = [0u16; 256];
+        for &k in src {
+            count[((k >> shift) & 0xFF) as usize] += 1;
+        }
+        let mut pos = [0u16; 256];
+        let mut acc = 0u16;
+        for (b, &c) in count.iter().enumerate() {
+            pos[b] = acc;
+            acc += c;
+        }
+        for &k in src {
+            let b = ((k >> shift) & 0xFF) as usize;
+            let idx = usize::from(pos[b]);
+            dst[idx] = k;
+            pos[b] = (idx + 1) as u16;
         }
         in_tmp = !in_tmp;
     }
     if in_tmp {
-        keys[..n_used].copy_from_slice(&tmp[..n_used]);
+        keys.copy_from_slice(&tmp[..n]);
     }
+}
+
+/// Packs `(weight_clamped << 8) | sym` from symbol-ordered `active` and sorts ascending.
+fn sort_packed_leaves(active: &[(u8, u64)], keys: &mut [u64; MAX_SYMBOLS]) -> usize {
+    let n_used = active.len();
+    let mut first_w = 0u64;
+    let mut diff_mask = 0u64;
+    for (i, (slot, &(sym, w))) in keys[..n_used].iter_mut().zip(active).enumerate() {
+        let wc = w.clamp(1, u64::MAX >> 8);
+        if i == 0 {
+            first_w = wc;
+        } else {
+            diff_mask |= wc ^ first_w;
+        }
+        *slot = (wc << 8) | u64::from(sym);
+    }
+    radix_sort_packed_u64(&mut keys[..n_used], diff_mask);
     n_used
 }
 
@@ -2473,11 +2437,11 @@ fn clamp_kraft_lengths_presorted(keys: &mut [u64], weights: &[u64], lens: &mut [
 /// Chunks are bucketed by root depth `0..=MAX_TREE_DEPTH` (preserving `L` asc and larger-bit-first
 /// within ties so lone leaves always land on left children) and paired bottom-up in `O(chunks)`
 /// time with zero heap allocations.
-fn build_flat_aware_from_code_lens<const CAP: usize>(
+fn build_flat_aware_from_code_lens(
     code_lens: &[u8; MAX_SYMBOLS],
     sym_count: &[usize; MAX_TREE_DEPTH as usize + 1],
     max_len: usize,
-    arena: &mut RawNodeArena<CAP>,
+    arena: &mut RawNodeArena,
 ) -> u16 {
     let mut per_len_start = [0usize; MAX_TREE_DEPTH as usize + 2];
     let mut cursor = [0usize; MAX_TREE_DEPTH as usize + 2];

@@ -18,7 +18,7 @@ use num_traits::float::FloatCore;
 
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
-use crate::tree::radix_scatter_u64;
+use crate::tree::radix_sort_packed_u64;
 use crate::wire::TreeOpcode;
 
 /// Maximum internal split depth for shallow flat-skeleton trees ([`JointEffort::Shallow`]).
@@ -283,20 +283,15 @@ fn chunk_list_time(
 
 /// Exact 32-bit reciprocal multipliers `ceil(2^32 / ((1 << h) - 1))` for `h in 2..=11`
 /// (exact for all numerators `<= 256 << 11 = 524_288`).
-const H_RECIP: [u64; 12] = [
-    0,
-    0,
-    (1u64 << 32).div_ceil((1u64 << 2) - 1),
-    (1u64 << 32).div_ceil((1u64 << 3) - 1),
-    (1u64 << 32).div_ceil((1u64 << 4) - 1),
-    (1u64 << 32).div_ceil((1u64 << 5) - 1),
-    (1u64 << 32).div_ceil((1u64 << 6) - 1),
-    (1u64 << 32).div_ceil((1u64 << 7) - 1),
-    (1u64 << 32).div_ceil((1u64 << 8) - 1),
-    (1u64 << 32).div_ceil((1u64 << 9) - 1),
-    (1u64 << 32).div_ceil((1u64 << 10) - 1),
-    (1u64 << 32).div_ceil((1u64 << 11) - 1),
-];
+const H_RECIP: [u64; 12] = {
+    let mut t = [0u64; 12];
+    let mut h = 2usize;
+    while h < 12 {
+        t[h] = (1u64 << 32).div_ceil((1u64 << h) - 1);
+        h += 1;
+    }
+    t
+};
 
 /// Largest compact index `j` on diagonal `t` whose `k = 2*j + (t & 1)` can still place `sigma - k`
 /// leaves through `t - k` open slots `h` levels above the deepest level.
@@ -1150,41 +1145,6 @@ pub fn joint_optimize_lengths(
 ///
 /// Entries arrive in strictly ascending `sym` order, so byte `0` is pre-sorted; uses insertion
 /// sort for `<= 40` and 8-bit LSD radix sort over the active `!freq` bytes above byte `0`.
-fn sort_packed_desc_leaves(keys: &mut [u64], diff_mask: u32) {
-    let n = keys.len();
-    if n <= 40 || diff_mask == 0 {
-        for i in 1..n {
-            let v = keys[i];
-            let mut j = i;
-            while j > 0 && keys[j - 1] > v {
-                keys[j] = keys[j - 1];
-                j -= 1;
-            }
-            keys[j] = v;
-        }
-        return;
-    }
-
-    let diff_bytes = diff_mask.to_le_bytes();
-    let mut tmp = [0u64; MAX_SYMBOLS];
-    let mut in_tmp = false;
-    for (pass, &db) in diff_bytes.iter().enumerate() {
-        if db == 0 {
-            continue;
-        }
-        let shift = ((pass + 1) * 8) as u32;
-        if in_tmp {
-            radix_scatter_u64(&tmp[..n], keys, shift);
-        } else {
-            radix_scatter_u64(keys, &mut tmp[..n], shift);
-        }
-        in_tmp = !in_tmp;
-    }
-    if in_tmp {
-        keys.copy_from_slice(&tmp[..n]);
-    }
-}
-
 pub(crate) fn joint_optimize_lengths_bounded(
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
@@ -1290,7 +1250,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
     }
 
     // Sort descending by frequency (ascending by symbol on ties).
-    sort_packed_desc_leaves(&mut keys[..sigma], diff_mask);
+    radix_sort_packed_u64(&mut keys[..sigma], u64::from(diff_mask));
 
     let mut leaves = [0u8; MAX_SYMBOLS];
     let mut p_prefix = [0.0f64; MAX_SYMBOLS + 1];
