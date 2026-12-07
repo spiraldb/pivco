@@ -18,6 +18,9 @@ use core::arch::x86_64::_mm_add_epi64;
 use core::arch::x86_64::_mm_and_si128;
 use core::arch::x86_64::_mm_andnot_si128;
 use core::arch::x86_64::_mm_cmpeq_epi8;
+use core::arch::x86_64::_mm_cvtepu8_epi32;
+use core::arch::x86_64::_mm_cvtsi32_si128;
+use core::arch::x86_64::_mm_cvtsi64_si128;
 use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_load_si128;
 use core::arch::x86_64::_mm_loadl_epi64;
@@ -27,6 +30,7 @@ use core::arch::x86_64::_mm_movemask_epi8;
 use core::arch::x86_64::_mm_mullo_epi16;
 use core::arch::x86_64::_mm_or_si128;
 use core::arch::x86_64::_mm_packus_epi16;
+use core::arch::x86_64::_mm_packus_epi32;
 use core::arch::x86_64::_mm_set1_epi8;
 use core::arch::x86_64::_mm_set1_epi32;
 use core::arch::x86_64::_mm_setr_epi8;
@@ -37,6 +41,7 @@ use core::arch::x86_64::_mm_shuffle_epi8;
 use core::arch::x86_64::_mm_slli_epi16;
 use core::arch::x86_64::_mm_slli_si128;
 use core::arch::x86_64::_mm_srli_epi16;
+use core::arch::x86_64::_mm_srli_epi64;
 use core::arch::x86_64::_mm_srli_si128;
 use core::arch::x86_64::_mm_srlv_epi32;
 use core::arch::x86_64::_mm_storel_epi64;
@@ -58,8 +63,10 @@ use core::arch::x86_64::_mm256_castsi256_si128;
 use core::arch::x86_64::_mm256_cmpeq_epi8;
 use core::arch::x86_64::_mm256_cmpgt_epi32;
 use core::arch::x86_64::_mm256_cvtepu16_epi32;
+use core::arch::x86_64::_mm256_cvtepu32_epi64;
 use core::arch::x86_64::_mm256_extracti128_si256;
 use core::arch::x86_64::_mm256_i32gather_epi32;
+use core::arch::x86_64::_mm256_i32gather_epi64;
 use core::arch::x86_64::_mm256_inserti128_si256;
 use core::arch::x86_64::_mm256_load_si256;
 use core::arch::x86_64::_mm256_loadu_si256;
@@ -69,6 +76,7 @@ use core::arch::x86_64::_mm256_maddubs_epi16;
 use core::arch::x86_64::_mm256_min_epu8;
 use core::arch::x86_64::_mm256_movemask_epi8;
 use core::arch::x86_64::_mm256_movemask_ps;
+use core::arch::x86_64::_mm256_mul_epu32;
 use core::arch::x86_64::_mm256_mullo_epi16;
 use core::arch::x86_64::_mm256_mullo_epi32;
 use core::arch::x86_64::_mm256_or_si256;
@@ -86,14 +94,18 @@ use core::arch::x86_64::_mm256_setr_epi16;
 use core::arch::x86_64::_mm256_setr_epi32;
 use core::arch::x86_64::_mm256_setzero_si256;
 use core::arch::x86_64::_mm256_shuffle_epi8;
+use core::arch::x86_64::_mm256_shuffle_epi32;
 use core::arch::x86_64::_mm256_slli_epi16;
 use core::arch::x86_64::_mm256_slli_epi32;
+use core::arch::x86_64::_mm256_srl_epi64;
 use core::arch::x86_64::_mm256_srli_epi16;
 use core::arch::x86_64::_mm256_srli_epi32;
 use core::arch::x86_64::_mm256_srli_epi64;
 use core::arch::x86_64::_mm256_srlv_epi32;
+use core::arch::x86_64::_mm256_srlv_epi64;
 use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi8;
+use core::arch::x86_64::_mm256_sub_epi32;
 use core::arch::x86_64::_mm256_unpackhi_epi8;
 use core::arch::x86_64::_mm256_unpacklo_epi8;
 use core::arch::x86_64::_mm256_xor_si256;
@@ -2015,4 +2027,257 @@ pub(super) unsafe fn dp_double_row_avx2(
         }
         j0 += 1;
     }
+}
+
+#[repr(align(32))]
+struct RansEncCompRev8([[i32; 8]; 256]);
+
+/// For each 8-bit `emit` mask, lists the set lane indices in descending order (`7..=0`) so
+/// `_mm256_permutevar8x32_epi32` compresses emitted `u16` words in exact scalar/AVX-512 order.
+static RANS_ENC_COMP_REV8: RansEncCompRev8 = {
+    let mut tab = [[0i32; 8]; 256];
+    let mut m = 0usize;
+    while m < 256 {
+        let mut out_i = 0usize;
+        let mut lane = 8usize;
+        while lane > 0 {
+            lane -= 1;
+            if ((m >> lane) & 1) != 0 {
+                tab[m][out_i] = lane as i32;
+                out_i += 1;
+            }
+        }
+        m += 1;
+    }
+    RansEncCompRev8(tab)
+};
+
+/// Fast path for an 8-lane AVX2 static byte-rANS step where all 8 bytes are `0x00`
+/// (zero gathers, pre-broadcast `sym = 0` constants, `cumfreq[0] == 0`).
+#[inline]
+#[target_feature(enable = "avx2,popcnt")]
+unsafe fn rans_step8_zero_avx2(
+    st: &mut __m256i,
+    x_max0_signed: __m256i,
+    freq0: __m256i,
+    mul32_0: __m256i,
+    sh0: __m128i,
+    out: *mut u16,
+) -> usize {
+    let sign_bit = _mm256_set1_epi32(i32::MIN);
+    let all_ones = _mm256_set1_epi32(-1);
+    let state = *st;
+    // Unsigned `state >= x_max0` is `!(x_max0 > state)`.
+    let gt = _mm256_cmpgt_epi32(x_max0_signed, _mm256_xor_si256(state, sign_bit));
+    let emit_vec = _mm256_xor_si256(gt, all_ones);
+    let emit = _mm256_movemask_ps(_mm256_castsi256_ps(emit_vec)) as usize;
+    let mut s = state;
+    let mut count = 0usize;
+    if emit != 0 {
+        count = _popcnt64(emit as i64) as usize;
+        let mask_u16 = _mm_set1_epi32(0xFFFF);
+        // SAFETY: `RANS_ENC_COMP_REV8` is 32-byte aligned and `emit < 256`; caller leaves >= 16 words.
+        unsafe {
+            let perm = _mm256_load_si256(RANS_ENC_COMP_REV8.0[emit].as_ptr().cast());
+            let comp = _mm256_permutevar8x32_epi32(state, perm);
+            let lo4 = _mm_and_si128(_mm256_castsi256_si128(comp), mask_u16);
+            let hi4 = _mm_and_si128(_mm256_extracti128_si256::<1>(comp), mask_u16);
+            _mm_storeu_si128(out.cast(), _mm_packus_epi32(lo4, hi4));
+        }
+        s = _mm256_blendv_epi8(state, _mm256_srli_epi32::<16>(state), emit_vec);
+    }
+    let s_lo = _mm256_cvtepu32_epi64(_mm256_castsi256_si128(s));
+    let s_hi = _mm256_cvtepu32_epi64(_mm256_extracti128_si256::<1>(s));
+    let q_lo64 = _mm256_srl_epi64(_mm256_mul_epu32(s_lo, mul32_0), sh0);
+    let q_hi64 = _mm256_srl_epi64(_mm256_mul_epu32(s_hi, mul32_0), sh0);
+    let q = _mm256_permute4x64_epi64::<0xD8>(_mm256_blend_epi32::<0xCC>(
+        _mm256_shuffle_epi32::<0x08>(q_lo64),
+        _mm256_shuffle_epi32::<0x80>(q_hi64),
+    ));
+    let rem = _mm256_sub_epi32(s, _mm256_mullo_epi32(q, freq0));
+    *st = _mm256_add_epi32(_mm256_slli_epi32::<11>(q), rem);
+    count
+}
+
+/// One 8-lane AVX2 step of the static byte-rANS encoder using two 4-lane `vpgatherqq` loads
+/// from the 2 KiB packed `avx2_pack` table: renormalizes lanes with `st >= x_max` (emitting low
+/// `u16` words from highest lane down to `out`), then codes `idx_lo` / `idx_hi`.
+#[inline]
+#[target_feature(enable = "avx2,popcnt")]
+unsafe fn rans_step8_avx2(
+    st: &mut __m256i,
+    idx_lo: __m128i,
+    idx_hi: __m128i,
+    t: &super::RansEncTables,
+    out: *mut u16,
+) -> usize {
+    let sign_bit = _mm256_set1_epi32(i32::MIN);
+    let all_ones = _mm256_set1_epi32(-1);
+    let freq_mask = _mm256_set1_epi32(0xFFF);
+    let cum_mask = _mm256_set1_epi32(0x7FF);
+    // SAFETY: every lane of `idx_lo`/`idx_hi` is a byte in `0..256`.
+    let (pack_lo, pack_hi) = unsafe {
+        (
+            _mm256_i32gather_epi64::<8>(t.avx2_pack.as_ptr().cast(), idx_lo),
+            _mm256_i32gather_epi64::<8>(t.avx2_pack.as_ptr().cast(), idx_hi),
+        )
+    };
+    let meta = _mm256_permute4x64_epi64::<0xD8>(_mm256_blend_epi32::<0xCC>(
+        _mm256_shuffle_epi32::<0x0D>(pack_lo),
+        _mm256_shuffle_epi32::<0xD0>(pack_hi),
+    ));
+    let freq = _mm256_and_si256(meta, freq_mask);
+    let x_max = _mm256_slli_epi32::<20>(freq);
+    let state = *st;
+    // Unsigned `state >= x_max` is `!(x_max > state)`.
+    let gt = _mm256_cmpgt_epi32(
+        _mm256_xor_si256(x_max, sign_bit),
+        _mm256_xor_si256(state, sign_bit),
+    );
+    let emit_vec = _mm256_xor_si256(gt, all_ones);
+    let emit = _mm256_movemask_ps(_mm256_castsi256_ps(emit_vec)) as usize;
+    let mut s = state;
+    let mut count = 0usize;
+    if emit != 0 {
+        count = _popcnt64(emit as i64) as usize;
+        let mask_u16 = _mm_set1_epi32(0xFFFF);
+        // SAFETY: `RANS_ENC_COMP_REV8` is 32-byte aligned and `emit < 256`; caller leaves >= 16 words.
+        unsafe {
+            let perm = _mm256_load_si256(RANS_ENC_COMP_REV8.0[emit].as_ptr().cast());
+            let comp = _mm256_permutevar8x32_epi32(state, perm);
+            let lo4 = _mm_and_si128(_mm256_castsi256_si128(comp), mask_u16);
+            let hi4 = _mm_and_si128(_mm256_extracti128_si256::<1>(comp), mask_u16);
+            _mm_storeu_si128(out.cast(), _mm_packus_epi32(lo4, hi4));
+        }
+        s = _mm256_blendv_epi8(state, _mm256_srli_epi32::<16>(state), emit_vec);
+    }
+    let s_lo = _mm256_cvtepu32_epi64(_mm256_castsi256_si128(s));
+    let s_hi = _mm256_cvtepu32_epi64(_mm256_extracti128_si256::<1>(s));
+    let q_lo64 = _mm256_srlv_epi64(
+        _mm256_mul_epu32(s_lo, pack_lo),
+        _mm256_srli_epi64::<55>(pack_lo),
+    );
+    let q_hi64 = _mm256_srlv_epi64(
+        _mm256_mul_epu32(s_hi, pack_hi),
+        _mm256_srli_epi64::<55>(pack_hi),
+    );
+    let q = _mm256_permute4x64_epi64::<0xD8>(_mm256_blend_epi32::<0xCC>(
+        _mm256_shuffle_epi32::<0x08>(q_lo64),
+        _mm256_shuffle_epi32::<0x80>(q_hi64),
+    ));
+    let cum = _mm256_and_si256(_mm256_srli_epi32::<12>(meta), cum_mask);
+    let rem = _mm256_sub_epi32(s, _mm256_mullo_epi32(q, freq));
+    *st = _mm256_add_epi32(_mm256_add_epi32(_mm256_slli_epi32::<11>(q), cum), rem);
+    count
+}
+
+/// 32-lane AVX2 static byte-rANS encoder, matching `encode_byte_rans_avx512` bit-for-bit.
+///
+/// # Safety
+///
+/// Requires `AVX2` + `POPCNT`; `out` must have room for `bm.len().div_ceil(32) * 32 + 16` words.
+#[target_feature(enable = "avx2,popcnt")]
+pub(super) unsafe fn encode_byte_rans_avx2(
+    bm: &[u8],
+    flip: u8,
+    tail_mask: u8,
+    t: &super::RansEncTables,
+    states: &mut [u32; 32],
+    out: *mut u16,
+) -> usize {
+    let nbytes = bm.len();
+    if nbytes == 0 {
+        return 0;
+    }
+    debug_assert_eq!(t.cumfreq[0], 0);
+    let pack0 = t.avx2_pack[0];
+    let x_max0_signed = _mm256_set1_epi32((t.x_max[0] as i32) ^ i32::MIN);
+    let freq0 = _mm256_set1_epi32(t.freq[0] as i32);
+    let mul32_0 = _mm256_set1_epi64x(i64::from(pack0 as u32));
+    let sh0 = _mm_cvtsi32_si128((pack0 >> 55) as i32);
+
+    // SAFETY: `states` holds 32 `u32` lanes.
+    let mut lanes = unsafe {
+        [
+            _mm256_loadu_si256(states.as_ptr().cast()),
+            _mm256_loadu_si256(states.as_ptr().add(8).cast()),
+            _mm256_loadu_si256(states.as_ptr().add(16).cast()),
+            _mm256_loadu_si256(states.as_ptr().add(24).cast()),
+        ]
+    };
+    let mut written = 0usize;
+    let n_stripes = nbytes.div_ceil(32);
+
+    // Encode the final (possibly partial or tail-masked) stripe first.
+    let last_base = (n_stripes - 1) * 32;
+    let live = nbytes - last_base;
+    let mut tail = [0u8; 32];
+    for (dst, &b) in tail.iter_mut().zip(&bm[last_base..nbytes]) {
+        *dst = b ^ flip;
+    }
+    tail[live - 1] &= tail_mask;
+    for g in (0..4).rev() {
+        // SAFETY: `tail[g * 8..g * 8 + 8]` is inside the 32-byte array.
+        let w64 = unsafe { tail.as_ptr().add(g * 8).cast::<u64>().read_unaligned() };
+        if w64 == 0 {
+            // SAFETY: caller sized `out` for 32 words per stripe plus 16 overhang.
+            written += unsafe {
+                rans_step8_zero_avx2(
+                    &mut lanes[g],
+                    x_max0_signed,
+                    freq0,
+                    mul32_0,
+                    sh0,
+                    out.add(written),
+                )
+            };
+        } else {
+            let b8 = _mm_cvtsi64_si128(w64 as i64);
+            let idx_lo = _mm_cvtepu8_epi32(b8);
+            let idx_hi = _mm_cvtepu8_epi32(_mm_srli_epi64::<32>(b8));
+            // SAFETY: caller sized `out` for 32 words per stripe plus 16 overhang.
+            written +=
+                unsafe { rans_step8_avx2(&mut lanes[g], idx_lo, idx_hi, t, out.add(written)) };
+        }
+    }
+
+    // Encode all preceding full stripes directly from `bm` with zero stack staging.
+    let flip64 = u64::from_ne_bytes([flip; 8]);
+    let ptr = bm.as_ptr();
+    for stripe in (0..n_stripes - 1).rev() {
+        let base = stripe * 32;
+        for g in (0..4).rev() {
+            // SAFETY: `base + g * 8 + 8 <= (n_stripes - 1) * 32 < nbytes`.
+            let w64 = unsafe { ptr.add(base + g * 8).cast::<u64>().read_unaligned() } ^ flip64;
+            if w64 == 0 {
+                // SAFETY: caller sized `out` for 32 words per stripe plus 16 overhang.
+                written += unsafe {
+                    rans_step8_zero_avx2(
+                        &mut lanes[g],
+                        x_max0_signed,
+                        freq0,
+                        mul32_0,
+                        sh0,
+                        out.add(written),
+                    )
+                };
+            } else {
+                let b8 = _mm_cvtsi64_si128(w64 as i64);
+                let idx_lo = _mm_cvtepu8_epi32(b8);
+                let idx_hi = _mm_cvtepu8_epi32(_mm_srli_epi64::<32>(b8));
+                // SAFETY: caller sized `out` for 32 words per stripe plus 16 overhang.
+                written +=
+                    unsafe { rans_step8_avx2(&mut lanes[g], idx_lo, idx_hi, t, out.add(written)) };
+            }
+        }
+    }
+
+    // SAFETY: `states` holds 32 `u32` lanes.
+    unsafe {
+        _mm256_storeu_si256(states.as_mut_ptr().cast(), lanes[0]);
+        _mm256_storeu_si256(states.as_mut_ptr().add(8).cast(), lanes[1]);
+        _mm256_storeu_si256(states.as_mut_ptr().add(16).cast(), lanes[2]);
+        _mm256_storeu_si256(states.as_mut_ptr().add(24).cast(), lanes[3]);
+    }
+    written
 }

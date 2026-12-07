@@ -300,6 +300,8 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
         cumfreq: [0; 256],
         #[cfg(target_arch = "x86_64")]
         recip: [0; 256],
+        #[cfg(target_arch = "x86_64")]
+        avx2_pack: [0; 256],
         #[cfg(any(target_arch = "aarch64", test))]
         slots16: [RansEncSlot16::default(); 256],
     });
@@ -307,23 +309,27 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
     for (i, info) in enc.iter().enumerate() {
         let freq_u32 = u32::from(info.freq);
         let cum_u32 = u32::from(info.cumfreq);
+        let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
+            let l = freq_u32.trailing_zeros() as i32;
+            (1u32 << 31, -(31 + l))
+        } else {
+            let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
+            let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
+            (m as u32, -(31 + l))
+        };
         #[cfg(target_arch = "x86_64")]
         {
             enc_soa.x_max[i] = info.x_max;
             enc_soa.freq[i] = freq_u32;
             enc_soa.cumfreq[i] = cum_u32;
             enc_soa.recip[i] = info.recip;
+            let shift_u32 = (-neg_sh) as u32;
+            debug_assert!(freq_u32 <= 2048 && cum_u32 < 2048 && (31..=42).contains(&shift_u32));
+            let meta = freq_u32 | (cum_u32 << 12) | (shift_u32 << 23);
+            enc_soa.avx2_pack[i] = u64::from(mul32) | (u64::from(meta) << 32);
         }
         #[cfg(any(target_arch = "aarch64", test))]
         {
-            let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
-                let l = freq_u32.trailing_zeros() as i32;
-                (1u32 << 31, -(31 + l))
-            } else {
-                let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
-                let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
-                (m as u32, -(31 + l))
-            };
             enc_soa.slots16[i] = RansEncSlot16 {
                 x_max: info.x_max,
                 mul32,
@@ -927,7 +933,6 @@ pub(crate) fn encode_static_byte_rans_into(
         (1u8 << (len & 7)) - 1
     };
 
-    let n_stripes = nbytes.div_ceil(BM_LANES);
     let flip = if xor_flip { 0xFFu8 } else { 0 };
     if encode_byte_rans_simd(
         &bm[..nbytes],
@@ -939,6 +944,32 @@ pub(crate) fn encode_static_byte_rans_into(
     ) {
         return states;
     }
+    encode_static_byte_rans_scalar_into(bm, len, xor_flip, table_idx, emitted_rev)
+}
+
+/// Scalar reference implementation of [`encode_static_byte_rans_into`], used as the fallback when
+/// no SIMD kernel applies and as the ground-truth reference in SIMD parity tests.
+pub(crate) fn encode_static_byte_rans_scalar_into(
+    bm: &[u8],
+    len: usize,
+    xor_flip: bool,
+    table_idx: usize,
+    emitted_rev: &mut Vec<u16>,
+) -> [u32; BM_LANES] {
+    emitted_rev.clear();
+    let table = &static_tables()[table_idx];
+    let nbytes = bm.len();
+    let mut states = [BM_RANS_L; BM_LANES];
+    if nbytes == 0 {
+        return states;
+    }
+    let tail_mask = if len.trailing_zeros() >= 3 {
+        0xFFu8
+    } else {
+        (1u8 << (len & 7)) - 1
+    };
+    let n_stripes = nbytes.div_ceil(BM_LANES);
+    let flip = if xor_flip { 0xFFu8 } else { 0 };
     // Reserve one word per lane per stripe plus 1 overhang slot for branchless speculative stores.
     emitted_rev.reserve(n_stripes * BM_LANES + 1);
     let out_ptr = emitted_rev.as_mut_ptr();

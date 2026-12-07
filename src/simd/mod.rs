@@ -2102,6 +2102,9 @@ pub(crate) struct RansEncTables {
     pub(crate) cumfreq: [u32; 256],
     #[cfg(target_arch = "x86_64")]
     pub(crate) recip: [u64; 256],
+    /// Packed AVX2 encode slot: `mul32 | ((freq | (cumfreq << 12) | (shift << 23)) << 32)`.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) avx2_pack: [u64; 256],
     #[cfg(any(target_arch = "aarch64", test))]
     pub(crate) slots16: [RansEncSlot16; 256],
 }
@@ -2145,7 +2148,8 @@ pub(crate) fn encode_byte_rans_simd(
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if x86::features().avx512 && !bm.is_empty() {
+        let feats = x86::features();
+        if feats.avx512 && !bm.is_empty() {
             let n_stripes = bm.len().div_ceil(32);
             emitted_rev.reserve(n_stripes * 32 + 16);
             // SAFETY: Runtime CPUID verified the AVX-512 set, and `emitted_rev` has room for one
@@ -2153,6 +2157,25 @@ pub(crate) fn encode_byte_rans_simd(
             unsafe {
                 let base = emitted_rev.len();
                 let written = x86_512::encode_byte_rans_avx512(
+                    bm,
+                    flip,
+                    tail_mask,
+                    tables,
+                    states,
+                    emitted_rev.as_mut_ptr().add(base),
+                );
+                emitted_rev.set_len(base + written);
+            }
+            return true;
+        }
+        if feats.avx2 && feats.popcnt && !bm.is_empty() {
+            let n_stripes = bm.len().div_ceil(32);
+            emitted_rev.reserve(n_stripes * 32 + 16);
+            // SAFETY: Runtime CPUID verified `AVX2`+`POPCNT`, and `emitted_rev` has room for one
+            // word per lane per stripe plus a 16-word store overhang.
+            unsafe {
+                let base = emitted_rev.len();
+                let written = x86::encode_byte_rans_avx2(
                     bm,
                     flip,
                     tail_mask,
