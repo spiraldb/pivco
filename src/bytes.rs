@@ -58,6 +58,7 @@ use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 use crate::tree::PivcoTreeMode;
+use crate::tree::accumulate_histogram;
 use crate::tree::apply_joint_code_lens;
 use crate::tree::huffman_code_lens;
 use crate::tree::sample_histogram_stratified;
@@ -106,6 +107,9 @@ pub struct ByteOptions {
     pub max_depth: u8,
     /// Effort tier for joint Huffman code-length / flat-shape optimization (encoder-side only).
     pub joint_effort: JointEffort,
+    /// Use `256 × 16 B` stratified segment sampling with SIMD unseen-byte patching instead of
+    /// exact full-input histograms (`+29–60%` faster encode for `~0.38%` average size overhead).
+    pub sampled_histograms: bool,
 }
 
 impl Default for ByteOptions {
@@ -126,6 +130,7 @@ impl ByteOptions {
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
+            sampled_histograms: false,
         }
     }
 
@@ -148,6 +153,7 @@ impl ByteOptions {
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
+            sampled_histograms: false,
         }
     }
 
@@ -204,6 +210,13 @@ impl ByteOptions {
     #[must_use]
     pub const fn with_joint_effort(mut self, effort: JointEffort) -> Self {
         self.joint_effort = effort;
+        self
+    }
+
+    /// Enables or disables `256 × 16 B` stratified histogram sampling during tree planning.
+    #[must_use]
+    pub const fn with_sampled_histograms(mut self, sampled_histograms: bool) -> Self {
+        self.sampled_histograms = sampled_histograms;
         self
     }
 
@@ -1846,7 +1859,11 @@ fn plan_trees_with_scratch(
     let seg_len = opts.segment_blocks.saturating_mul(block_size);
     if seg_len == 0 || input.len() <= seg_len {
         let mut counts = [0u64; MAX_SYMBOLS];
-        sample_histogram_stratified(input, &mut counts);
+        if opts.sampled_histograms {
+            sample_histogram_stratified(input, &mut counts);
+        } else {
+            accumulate_histogram(input, &mut counts);
+        }
         return Ok(TreePlan {
             trees: vec![build(&counts)?],
             block_trees: Vec::new(),
@@ -1860,7 +1877,11 @@ fn plan_trees_with_scratch(
     let max_seg_bits = u64::from(max_depth).saturating_mul(seg_len as u64);
     if max_seg_bits <= SEGMENT_TREE_MIN_GAIN_BITS {
         let mut counts = [0u64; MAX_SYMBOLS];
-        sample_histogram_stratified(input, &mut counts);
+        if opts.sampled_histograms {
+            sample_histogram_stratified(input, &mut counts);
+        } else {
+            accumulate_histogram(input, &mut counts);
+        }
         return Ok(TreePlan {
             trees: vec![build(&counts)?],
             block_trees: Vec::new(),
@@ -1878,7 +1899,12 @@ fn plan_trees_with_scratch(
         let mut exact = true;
         for (seg_idx, seg_bytes) in input.chunks(seg_len).enumerate() {
             let counts = &mut seg_hists_scratch[seg_idx];
-            exact &= sample_histogram_unpatched(seg_bytes, counts) == seg_bytes.len();
+            if opts.sampled_histograms {
+                exact &= sample_histogram_unpatched(seg_bytes, counts) == seg_bytes.len();
+            } else {
+                counts.fill(0);
+                accumulate_histogram(seg_bytes, counts);
+            }
             for (t, &c) in total.iter_mut().zip(counts.iter()) {
                 *t += c;
             }
@@ -1889,8 +1915,13 @@ fn plan_trees_with_scratch(
         (true, exact, total)
     } else {
         let mut total = [0u64; MAX_SYMBOLS];
-        sample_histogram_stratified(input, &mut total);
-        (false, false, total)
+        if opts.sampled_histograms {
+            sample_histogram_stratified(input, &mut total);
+            (false, false, total)
+        } else {
+            accumulate_histogram(input, &mut total);
+            (false, true, total)
+        }
     };
     let total_sum: u64 = total.iter().sum();
     let effective_effort = if opts.allow_flat && opts.tree_mode == PivcoTreeMode::Huffman {
@@ -1948,7 +1979,12 @@ fn plan_trees_with_scratch(
         let counts = if use_seg_hists {
             &seg_hists_scratch[seg_idx]
         } else {
-            sample_histogram_stratified(seg_bytes, &mut scratch_counts);
+            if opts.sampled_histograms {
+                sample_histogram_stratified(seg_bytes, &mut scratch_counts);
+            } else {
+                scratch_counts.fill(0);
+                accumulate_histogram(seg_bytes, &mut scratch_counts);
+            }
             &scratch_counts
         };
         // Stay with the tree in force, a recent tree, or the first one, whichever is cheaper.
