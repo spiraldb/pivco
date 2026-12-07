@@ -1,194 +1,47 @@
-name: Benchmark against C
-
-# Compares pivco with the C pivco-huffman on every real-data input, outside CodSpeed, and posts the
-# quotients (pivco ÷ C) for x86_v4 (AVX-512), x86_v3 (AVX2), and NEON as one sticky pull request comment. CodSpeed tracks pivco's own speed over
-# time; this answers "how far are we from C", which CodSpeed cannot show, since it reports only
-# each benchmark's change against its base.
-#
-# Runs when a pull request is labelled `bench/vs-c`, and on every push to a pull request that
-# carries the label. `workflow_dispatch` runs it for any branch, with the table in the job summary
-# only.
-#
-# Runs on c7i.2xlarge (Sapphire Rapids, AVX-512), c6a.2xlarge (EPYC Milan, AVX2 without AVX-512),
-# and c7g.2xlarge (Graviton3, NEON), never spot,
-# so runs compare on the same CPU. The base branch is measured on the same host in the same job, so
-# its column is free of host noise between runs. The spec is spelled out in the job label rather than
-# named in `.github/runs-on.yml`, which RunsOn reads only from the default branch.
-
-# A newer push replaces the run in progress. Adding any other label runs nothing, so it gets a group
-# of its own rather than cancelling that run.
-concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/vs-c'
-        && format('label-{0}', github.run_id)
-        || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
+name: PR120 CPU kernel experiments
 on:
-  pull_request:
-    types: [labeled, synchronize, reopened]
-  workflow_dispatch: { }
-
+  workflow_dispatch: {}
 permissions:
   contents: read
-
-env:
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
-
 jobs:
-  vs-c:
-    # Adding any other label must not run it, and pull requests from forks cannot use RunsOn or
-    # write the comment.
-    if: >-
-      github.repository == 'spiraldb/pivco'
-      && (github.event_name == 'workflow_dispatch'
-          || (github.event.pull_request.head.repo.full_name == github.repository
-              && contains(github.event.pull_request.labels.*.name, 'bench/vs-c')
-              && (github.event.action != 'labeled' || github.event.label.name == 'bench/vs-c')))
+  probe:
     strategy:
+      max-parallel: 1
       fail-fast: false
       matrix:
         include:
-          # Sapphire Rapids (x86-64-v4 / AVX-512). Both pivco and C pick their AVX-512 kernels at
-          # run time.
-          - features: x86_v4
-            label: "x86_v4 (avx512)"
-            family: c7i.2xlarge
-            image: ubuntu24-full-x64
-            rustflags: "-C target-cpu=x86-64-v4"
-          # AMD EPYC Milan (Zen 3, x86-64-v3 / AVX2 without AVX-512), so both pivco and C runtime
-          # dispatch pick their AVX2 kernels.
-          - features: x86_v3
-            label: "x86_v3 (avx2)"
+          - tier: v3
             family: c6a.2xlarge
-            image: ubuntu24-full-x64
-            rustflags: "-C target-cpu=x86-64-v3"
-          # Graviton3 (ARM64 NEON), matching the CodSpeed neon leg.
-          - features: neon
-            label: "neon"
-            family: c7g.2xlarge
-            image: ubuntu24-full-arm64
-            rustflags: "-C target-feature=+neon"
-    name: "pivco vs C — ${{ matrix.label }}"
-    runs-on: >-
-      runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=${{ matrix.image }}/spot=false/tag=bench-vs-c-${{ matrix.features }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      pull-requests: write
-    env:
-      RUSTFLAGS: ${{ matrix.rustflags }}
-      PIVCO_BENCH_DATA: ${{ github.workspace }}/.bench-data
-      PIVCO_BENCH_REQUIRE_C: "1"
-      PIVCO_BENCH_INPUTS: all
-      # Whole files (up to the 8 MiB the fetch script stores), since no 1 ms budget applies here.
-      PIVCO_BENCH_MAX_BYTES: "0"
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          - tier: v4
+            family: c7i.2xlarge
+    runs-on: runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=ubuntu24-full-x64/spot=false/tag=pr120-cpu-probes
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/system-info
-      - name: Cache benchmark data
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Pin experimental compiler
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .bench-data
           key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
-      - name: Fetch benchmark data
-        run: scripts/fetch-bench-data.sh
-      - name: Build
-        run: cargo build --locked --release -p pivco-bench --example vs_c
-      # The base branch tries this branch's `vs_c.rs` first so both columns use the same method.
-      # If the PR added a new mode/API that doesn't exist on base yet, fall back to base's own
-      # `vs_c.rs` so standard modes still get `vs base` deltas.
-      - name: Build base
-        id: base
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-          cp pivco-bench/examples/vs_c.rs "$RUNNER_TEMP/base/pivco-bench/examples/vs_c.rs"
-          cd "$RUNNER_TEMP/base"
-          if ! cargo build --locked --release -p pivco-bench --example vs_c --target-dir "$GITHUB_WORKSPACE/target/base"; then
-            git checkout -- pivco-bench/examples/vs_c.rs
-            cargo build --locked --release -p pivco-bench --example vs_c --target-dir "$GITHUB_WORKSPACE/target/base"
-          fi
-      # Pinning clocks and reserving CPUs must come after the builds, which would otherwise run on
-      # the housekeeping CPUs alone. The benchmark is single-threaded, so it takes one CPU.
-      - name: Setup benchmark environment
+      - run: scripts/fetch-bench-data.sh
+      - run: cargo fetch --locked
+      - name: Build and verify isolated variants
+        run: python3 scripts/ci-pr120-cpu-probe.py --tier ${{ matrix.tier }} --phase build
+      - name: Stabilize benchmark CPUs
         run: sudo bash scripts/setup-benchmark.sh
-      - name: Run
-        env:
-          BENCH_MAX_CPUS: "1"
-        run: bash scripts/bench-taskset.sh target/release/examples/vs_c | tee head.tsv
-      - name: Run base
-        if: steps.base.outcome == 'success'
-        continue-on-error: true
-        env:
-          BENCH_MAX_CPUS: "1"
-        run: bash scripts/bench-taskset.sh target/base/release/examples/vs_c | tee base.tsv
-      - name: Report
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          FEATURES: ${{ matrix.features }}
-          LABEL: ${{ matrix.label }}
-          FAMILY: ${{ matrix.family }}
-        run: |
-          base_args=()
-          if [[ -s base.tsv ]]; then
-            base_args=(--base base.tsv)
-            base_note=" against base \`${BASE_SHA:0:7}\`"
-          fi
-          python3 scripts/vs_c_report.py head.tsv "${base_args[@]}" \
-            --marker "<!-- pivco-bench-vs-c-${FEATURES} -->" \
-            --title "pivco vs C on all inputs — ${LABEL}" \
-            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, median of 21 alternating samples. [Run]($RUN_URL)" \
-            > report.md
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload report
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Measure verified identical streams
+        run: python3 scripts/ci-pr120-cpu-probe.py --tier ${{ matrix.tier }} --phase bench
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          name: vs-c-report-${{ matrix.features }}
-          path: report.md
+          name: pr120-cpu-${{ matrix.tier }}
+          path: |
+            target/x86-prs/*.json
+            target/x86-prs/*.jsonl
+            target/x86-prs/*.asm
+            target/x86-prs/*-test.log
+            target/x86-prs/logs/
           retention-days: 7
-
-  # All legs' tables go into one sticky comment, upserted by this job once all have finished, so
-  # the legs never race to write it.
-  comment:
-    needs: vs-c
-    if: >-
-      always()
-      && github.event_name == 'pull_request'
-      && (needs.vs-c.result == 'success' || needs.vs-c.result == 'failure')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      pull-requests: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        # A leg that failed before its report uploads nothing; the other leg's table still goes out.
-        continue-on-error: true
-        with:
-          pattern: vs-c-report-*
-          path: reports
-      - name: Combine reports
-        id: combine
-        run: |
-          found=0
-          for f in reports/vs-c-report-x86_v4/report.md reports/vs-c-report-x86_v3/report.md reports/vs-c-report-neon/report.md; do
-            [[ -s "$f" ]] || continue
-            if [[ $found == 1 ]]; then printf '\n---\n\n' >> comment.md; fi
-            cat "$f" >> comment.md
-            found=1
-          done
-          echo "found=$found" >> "$GITHUB_OUTPUT"
-      - name: Upsert comment
-        if: steps.combine.outputs.found == '1'
-        uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b # v3.0.1
-        with:
-          file-path: comment.md
-          comment-tag: pivco-bench-vs-c
-          mode: upsert
