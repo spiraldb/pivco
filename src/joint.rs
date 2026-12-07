@@ -1267,14 +1267,12 @@ pub(crate) fn joint_optimize_lengths_bounded(
     let bs = block_size.max(1) as f64;
     let blocks = FloatCore::ceil(total_weight / bs).max(1.0);
 
-    // O(1) `Flat(8)` shortcut: when a wide byte alphabet (`max_syms == 256`, and either all 256
-    // symbols are active or grouped ghost padding is admissible) is within the 1.5% bit budget of
-    // uniform 8-bit coding (e.g. near-uniform / JPEG / compressed data), `Flat(8)` beats every
-    // wavelet tree on both encode (skips the slot-DP) and decode (raw memcpy).
-    if sym_bound == MAX_SYMBOLS
-        && lmax >= 8
-        && (sigma == MAX_SYMBOLS || (effort != JointEffort::Exact && sigma > 128))
-    {
+    // O(1) `Flat(8)` shortcut for heuristic tiers (`Auto` / `Coarse`): when a wide byte alphabet
+    // (`max_syms == 256`, `sigma > 128`) is within the 1.5% bit budget of uniform 8-bit coding
+    // (e.g. near-uniform / JPEG / compressed data), `Flat(8)` beats every wavelet tree on both
+    // encode (skips the slot-DP) and decode (raw memcpy). Excluded from `Exact` so `Exact` always
+    // evaluates the full slot-DP objective (already-uniform `[8; 256]` bails out above).
+    if effort != JointEffort::Exact && sym_bound == MAX_SYMBOLS && lmax >= 8 && sigma > 128 {
         let flat8_bits = 8.0 * total_weight;
         if flat8_bits <= JL_GUARD_BITS * base_bits_est {
             let mut ch_base = [JlChunk::default(); JL_MAX_CHUNKS];
