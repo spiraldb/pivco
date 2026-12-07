@@ -11,7 +11,9 @@
 
 mod dp;
 mod encode;
+mod encode_spine;
 mod flat;
+mod leaf;
 mod merge;
 mod rans;
 
@@ -27,10 +29,12 @@ pub(super) use encode::{
     all_bytes_eq_avx512, histogram_tail_avx512, map_bytes_lut_avx512, map_bytes_lut_bounded_avx512,
     mapped_partition, pack_eq_bytes_avx512, partition_ranks_sides_avx512, popcount_bits_avx512,
 };
+pub(super) use encode_spine::encode_spine_bits_fast;
 pub(super) use flat::{
     pack_flat_codes_avx512, unpack_flat_avx512, unpack_flat_d4_avx512, unpack_flat_d6_avx512,
     unpack_flat_d7_avx512,
 };
+pub(super) use leaf::partition_leaf_child_avx512;
 pub(super) use merge::{merge_cst_cst_avx512, merge_cst_side_avx512, merge_vec_vec_avx512};
 pub(super) use rans::{
     count_pop01238_bytes_avx512, decode_byte_rans_avx512, encode_byte_rans_avx512,
