@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pin, build and measure PR heads and their bases without changing the checkout.
 
-Use the inventory produced from GitHub in target/x86-fourx/open-prs.json.
+Use a pinned JSON inventory of PR numbers, head SHAs and base SHAs.
 Results are local experiments, not CI results from the actual Milan/Sapphire Rapids CPUs.
 The v3 wrapper disables runtime AVX-512 dispatch on the AVX-512-capable test host.
 The v4 build retains normal runtime dispatch, including optional host extensions.
@@ -22,7 +22,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/x86-prs"
-TOOLCHAIN = Path("/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin")
+TOOLCHAIN = Path(subprocess.check_output(
+    ["rustup", "which", "--toolchain", "1.100.0", "cargo"], text=True
+).strip()).parent
 MODES = ["ph", "pha", "op-ph", "op-pha", "pha-auto", "pha-exact"]
 PROFILE_ARGV0 = "pivco-x86-bench"
 
@@ -40,8 +42,8 @@ def tracked_files():
     ).decode().split("\0")[:-1]
 
 
-def prepare(label):
-    inventory = json.loads((ROOT / "target/x86-fourx/open-prs.json").read_text())
+def prepare(label, inventory_path, baseline):
+    inventory = json.loads(inventory_path.read_text())
     versions = {}
     for pr in inventory:
         version = pr.get("comparison_version", f"pr-{pr['number']}")
@@ -50,7 +52,8 @@ def prepare(label):
         if "merge_base_sha" in pr:
             sha = pr["merge_base_sha"]
             versions[f"base-{sha[:8]}"] = {"sha": sha}
-    versions["goal-start"] = {"snapshot": "target/x86-fourx/baseline-source"}
+    if baseline:
+        versions[f"base-{baseline[:8]}"] = {"sha": baseline}
     versions[label] = {"snapshot": "working-tree"}
     old = OUT / "versions.json"
     if old.exists():
@@ -311,6 +314,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "build", "extra", "bench"])
     parser.add_argument("--label", default="candidate-1")
+    parser.add_argument("--inventory", type=Path,
+                        default=ROOT / "benchmarks/x86-2026-12-07/inventory.json")
+    parser.add_argument("--baseline", help="Additional local Git commit to snapshot")
     parser.add_argument("--versions", nargs="*")
     parser.add_argument("--allow-build-failures", action="store_true",
                         help="Record known noncompiling historical heads while continuing other builds")
@@ -330,7 +336,7 @@ def main():
         if unknown:
             raise SystemExit("Unknown versions: " + ", ".join(sorted(unknown)))
     if args.action == "prepare":
-        prepare(args.label)
+        prepare(args.label, args.inventory, args.baseline)
     elif args.action == "build":
         build(args.versions, args.tiers, args.allow_build_failures)
     elif args.action == "extra":

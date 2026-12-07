@@ -1,0 +1,47 @@
+[
+  {
+    "number": 118,
+    "head_sha": "da2ae6613b2f5933ac6ce92fb35275668f00814b",
+    "api_observed_sha": "da2ae6613b2f5933ac6ce92fb35275668f00814b",
+    "base_sha": "0a2474c72f9731e85b40223f3f4deac14f821efe",
+    "comparison_version": "current-pr-118-da2ae661",
+    "title": "chore: release v0.1.0-unstable.3",
+    "url": "https://github.com/spiraldb/pivco/pull/118"
+  },
+  {
+    "number": 117,
+    "head_sha": "43cf86ca2878219dbfeadf4b13cf9b380782db39",
+    "api_observed_sha": "43cf86ca2878219dbfeadf4b13cf9b380782db39",
+    "base_sha": "dee1af8c3cc8a75c7a745df8984f4083e91fc08e",
+    "comparison_version": "current-pr-117-43cf86ca",
+    "title": "perf(neon): add NEON-gated fused 2-level 3-leaf merge",
+    "url": "https://github.com/spiraldb/pivco/pull/117"
+  },
+  {
+    "number": 116,
+    "head_sha": "7b24ca9b975e538609d14f8d6c8cd77ce2e3a51f",
+    "api_observed_sha": "7b24ca9b975e538609d14f8d6c8cd77ce2e3a51f",
+    "base_sha": "dee1af8c3cc8a75c7a745df8984f4083e91fc08e",
+    "comparison_version": "current-pr-116-7b24ca9b",
+    "title": "perf(encode): radix-sort Huffman builder, uninit inline vecs, and O(1) Flat(8)/slot-DP shortcuts",
+    "url": "https://github.com/spiraldb/pivco/pull/116"
+  },
+  {
+    "number": 115,
+    "head_sha": "c16fc048686cec3fcd181f8f6a7216a0d9d7fc69",
+    "api_observed_sha": "c16fc048686cec3fcd181f8f6a7216a0d9d7fc69",
+    "base_sha": "dee1af8c3cc8a75c7a745df8984f4083e91fc08e",
+    "comparison_version": "current-pr-115-c16fc048",
+    "title": "perf(x86): optimize AVX2 text decode (rANS, 4x32B merges, flat d3..d7, popcnt)",
+    "url": "https://github.com/spiraldb/pivco/pull/115"
+  },
+  {
+    "number": 112,
+    "head_sha": "6aabc76b699b5bd941a2caa04ba69d0e03974719",
+    "api_observed_sha": "27f529d43722d624603425cdabcbcc62c7448fef",
+    "base_sha": "0a2474c72f9731e85b40223f3f4deac14f821efe",
+    "comparison_version": "current-pr-112-6aabc76b",
+    "title": "perf(int,bytes): 3x faster Pow2-Bin encode, int fast modes/cache, faster D3 DP, and std parallel codec",
+    "url": "https://github.com/spiraldb/pivco/pull/112"
+  }
+]

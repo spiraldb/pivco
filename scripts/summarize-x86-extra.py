@@ -13,8 +13,9 @@ OUT = Path(__file__).resolve().parents[1] / "target/x86-prs"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate", default="candidate-flat-periodic512")
+    parser.add_argument("--candidate", required=True)
     parser.add_argument("--result", default="extra-fixed-argv0")
+    parser.add_argument("--baseline", required=True)
     args = parser.parse_args()
     groups = defaultdict(list)
     argv0_values = set()
@@ -51,8 +52,8 @@ def main():
               "method": "Median of >=3 samples; paired cases, CPU 4; integer sizes exclude tree/host metadata",
               "predicate": {}, "integer": {}, "per_pr": {}}
     for tier in ["v3", "v4"]:
-        report["predicate"][tier] = compare(tier, "query", "goal-start")
-        report["integer"][tier] = compare(tier, "int", "base-58ce3fd9")
+        report["predicate"][tier] = compare(tier, "query", args.baseline)
+        report["integer"][tier] = compare(tier, "int", args.baseline)
         report["per_pr"][tier] = {}
         for pr in json.loads((OUT / "inventory.json").read_text()):
             version = pr.get("comparison_version", "pr-80-buildfix" if pr["number"] == 80 else f"pr-{pr['number']}")

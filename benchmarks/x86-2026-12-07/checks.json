@@ -1,0 +1,122 @@
+{
+  "std": {
+    "exit_code": 0,
+    "log_sha256": "b685a71047d7673ed86196f73ad1c39bcb805fbad3ae77335bb097787fe1f66a",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.88s",
+      "test result: ok. 164 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.31s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "nostd": {
+    "exit_code": 0,
+    "log_sha256": "101aa65e188da538aefb8e33126d6657f3273568abaad88ae2f98284bfa28e66",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.82s",
+      "test result: ok. 161 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.35s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "clippy-std": {
+    "exit_code": 0,
+    "log_sha256": "085d0401ccc18912895bf8995616110450143cc042c7f9d76659536e43b08b3e",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.07s"
+    ]
+  },
+  "clippy-nostd": {
+    "exit_code": 0,
+    "log_sha256": "ab69e100698b24fb259ae81c4288ce1103148137cd16da812972fae9de9d5d32",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.97s"
+    ]
+  },
+  "aarch64-check": {
+    "exit_code": 0,
+    "log_sha256": "2f582e8a6cb98e515273bba788af1cdf152c6940a99935bc69b434ecccf3635f",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.91s"
+    ]
+  },
+  "v3-tests": {
+    "exit_code": 0,
+    "log_sha256": "3fde45b7899134bc1fd32409d7ec4381c0479b9769aa0308a04c5675e4573972",
+    "observations": [
+      "    Finished `release` profile [optimized + debuginfo] target(s) in 27.63s",
+      "test result: ok. 164 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s"
+    ]
+  },
+  "properties-extended": {
+    "exit_code": 0,
+    "log_sha256": "389c772395e7c82c2c10ff2181a20453dfe8bdf42da0af678042d70138273694",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.45s"
+    ]
+  },
+  "msrv-nostd": {
+    "exit_code": 0,
+    "log_sha256": "7bd582d63cf328df291cf4847697c98b7659564c6f72dc69e25b6e41c5d0a2eb",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.64s"
+    ]
+  },
+  "msrv-std": {
+    "exit_code": 0,
+    "log_sha256": "020cbef5d008ce8193d194296e64c7461a242e9ec313fe15953995cf165b803c",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.67s"
+    ]
+  },
+  "asan-std": {
+    "exit_code": 0,
+    "log_sha256": "8c8702303c1b2ced0c551016769d04c236738b4b702b65d43c96f0ab4d459547",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.82s",
+      "test result: ok. 164 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.25s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "asan-nostd": {
+    "exit_code": 0,
+    "log_sha256": "5cdef82e871a9024f71f4d453e497e568f3e0caada26c1fae490cbbf628518e4",
+    "observations": [
+      "    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.13s",
+      "test result: ok. 161 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.19s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s",
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "docs": {
+    "exit_code": 0,
+    "log_sha256": "2c99149bed0adff4faae8fd2999ca524d33e88dedaf9ad9e5d4f7f3e9c55adf8",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.45s"
+    ]
+  },
+  "viewer": {
+    "exit_code": 0,
+    "log_sha256": "09fec4e67695cdec687a169d617b06d135e3835c3dda55208737b1a799f61dde",
+    "observations": [
+      "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.57s"
+    ]
+  },
+  "build": {
+    "exit_code": 0,
+    "log_sha256": "058e4c25fab35c54195e3a1eb30e994b07d0ad554e46def80a794613a89b127f",
+    "observations": []
+  },
+  "whole": {
+    "exit_code": 0,
+    "log_sha256": "370ca6fac364cc1bc4361b3864ae7d93fd9cd1cdfeb06bf8630e3ad7ce2ee4c7",
+    "observations": []
+  },
+  "C-whole": {
+    "exit_code": 0,
+    "log_sha256": "fbfffb8051f8afe26ce1b61e0efb7e21c160365fb6dd952b1b5d54a1348e0dc4",
+    "observations": []
+  }
+}

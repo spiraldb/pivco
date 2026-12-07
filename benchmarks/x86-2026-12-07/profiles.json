@@ -1,0 +1,163 @@
+{
+  "method": "Fixed public compress_bytes_into/decompress_bytes_into workloads, whole inputs, CPU4 and fixed argv0. Fixtures and warmup precede READY; counters and sampling enabled only until DONE. Five alternating >=250 ms counter repetitions and >=1.5 s cycle profiles. Upstream and candidate may write different streams; every stream is round-trip checked and its exact bytes/hash retained.",
+  "binaries": {
+    "develop-0a2474c:v3": {
+      "path": "target/x86-prs/build/v3/develop-0a2474c/release/examples/x86_roi",
+      "sha256": "5a710a6b055b77ec6cd4b8076c498c662ad758e00ef515b92019f436d9ea96c8"
+    },
+    "candidate-current-final-v34:v3": {
+      "path": "target/x86-prs/build/v3/candidate-current-final-v34/release/examples/x86_roi",
+      "sha256": "128566c2ab9c6fb462506fabeb590fba641a8f6be14ed5b24e73d172edc1f5ff"
+    },
+    "develop-0a2474c:v4": {
+      "path": "target/x86-prs/build/v4/develop-0a2474c/release/examples/x86_roi",
+      "sha256": "e192ce8758efb69c56ef49eca988f2beb8a23d34e7321933abd2b444359ec025"
+    },
+    "candidate-current-final-v34:v4": {
+      "path": "target/x86-prs/build/v4/candidate-current-final-v34/release/examples/x86_roi",
+      "sha256": "53df4d9065f63eb1bc3c2eb2ef0914cb262db31968b42c2402d194d7ab11ad38"
+    }
+  },
+  "flames": [
+    {
+      "case": "url-ph",
+      "version": "develop-0a2474c",
+      "tier": "v3",
+      "iterations": 631,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-url-ph-develop-0a2474c"
+    },
+    {
+      "case": "url-ph",
+      "version": "candidate-current-final-v34",
+      "tier": "v3",
+      "iterations": 1100,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-url-ph-candidate-current-final-v34"
+    },
+    {
+      "case": "url-exact",
+      "version": "develop-0a2474c",
+      "tier": "v3",
+      "iterations": 822,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-url-exact-develop-0a2474c"
+    },
+    {
+      "case": "url-exact",
+      "version": "candidate-current-final-v34",
+      "tier": "v3",
+      "iterations": 1071,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-url-exact-candidate-current-final-v34"
+    },
+    {
+      "case": "sao-ph",
+      "version": "develop-0a2474c",
+      "tier": "v3",
+      "iterations": 571,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-sao-ph-develop-0a2474c"
+    },
+    {
+      "case": "sao-ph",
+      "version": "candidate-current-final-v34",
+      "tier": "v3",
+      "iterations": 927,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-sao-ph-candidate-current-final-v34"
+    },
+    {
+      "case": "search-exact",
+      "version": "develop-0a2474c",
+      "tier": "v3",
+      "iterations": 3352,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-search-exact-develop-0a2474c"
+    },
+    {
+      "case": "search-exact",
+      "version": "candidate-current-final-v34",
+      "tier": "v3",
+      "iterations": 4479,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-search-exact-candidate-current-final-v34"
+    },
+    {
+      "case": "sao-auto",
+      "version": "develop-0a2474c",
+      "tier": "v4",
+      "iterations": 333,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-sao-auto-develop-0a2474c"
+    },
+    {
+      "case": "sao-auto",
+      "version": "candidate-current-final-v34",
+      "tier": "v4",
+      "iterations": 467,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-sao-auto-candidate-current-final-v34"
+    },
+    {
+      "case": "sao-exact",
+      "version": "develop-0a2474c",
+      "tier": "v4",
+      "iterations": 171,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-sao-exact-develop-0a2474c"
+    },
+    {
+      "case": "sao-exact",
+      "version": "candidate-current-final-v34",
+      "tier": "v4",
+      "iterations": 255,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-sao-exact-candidate-current-final-v34"
+    },
+    {
+      "case": "html-exact",
+      "version": "develop-0a2474c",
+      "tier": "v4",
+      "iterations": 1582,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-html-exact-develop-0a2474c"
+    },
+    {
+      "case": "html-exact",
+      "version": "candidate-current-final-v34",
+      "tier": "v4",
+      "iterations": 2785,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-html-exact-candidate-current-final-v34"
+    },
+    {
+      "case": "xray-auto",
+      "version": "develop-0a2474c",
+      "tier": "v4",
+      "iterations": 290,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-xray-auto-develop-0a2474c"
+    },
+    {
+      "case": "xray-auto",
+      "version": "candidate-current-final-v34",
+      "tier": "v4",
+      "iterations": 388,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-xray-auto-candidate-current-final-v34"
+    },
+    {
+      "case": "dickens-ph",
+      "version": "develop-0a2474c",
+      "tier": "v4",
+      "iterations": 384,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-dickens-ph-develop-0a2474c"
+    },
+    {
+      "case": "dickens-ph",
+      "version": "candidate-current-final-v34",
+      "tier": "v4",
+      "iterations": 531,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-dickens-ph-candidate-current-final-v34"
+    },
+    {
+      "case": "url-exact-encode",
+      "version": "develop-0a2474c",
+      "tier": "v4",
+      "iterations": 397,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-url-exact-encode-develop-0a2474c"
+    },
+    {
+      "case": "url-exact-encode",
+      "version": "candidate-current-final-v34",
+      "tier": "v4",
+      "iterations": 314,
+      "stem": "target/x86-prs/rebase-current-develop/final-roi-flame-url-exact-encode-candidate-current-final-v34"
+    }
+  ]
+}

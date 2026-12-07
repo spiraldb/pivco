@@ -1914,7 +1914,10 @@ pub(crate) fn joint_optimize_lengths_bounded(
 
     // With all 256 symbols active, every non-flat root needs an internal merge. Flat(8)
     // has the lowest modeled time, so test its existing guards before sorting or the DP.
-    if sigma == MAX_SYMBOLS && bcap >= 8 {
+    if sym_bound == MAX_SYMBOLS
+        && bcap >= 8
+        && (sigma == MAX_SYMBOLS || (effort != JointEffort::Exact && sigma > 128))
+    {
         let flat_bits = 8.0 * total_weight;
         let flat_time = f64::from((total_weight * JL_KAPPA_EFF[8]) as f32) + gamma_blocks;
         if flat_bits <= JL_GUARD_BITS * base_raw_bits
@@ -2276,5 +2279,63 @@ pub(crate) fn joint_optimize_lengths_bounded(
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod grouped_flat8_guard_tests {
+    use super::*;
+
+    #[test]
+    fn grouped_flat8_keeps_budget_and_exact_missing_symbol_guards() {
+        let mut counts = [0u64; MAX_SYMBOLS];
+        counts[..240].fill(1000);
+        counts[0] = 2000;
+        let plain = crate::tree::huffman_code_lens(&counts, 11, JointEffort::Plain, false, 32768);
+        let baseline_bits: u64 = counts
+            .iter()
+            .zip(plain)
+            .map(|(&n, len)| n * u64::from(len))
+            .sum();
+        for pha in [false, true] {
+            for effort in [JointEffort::Fast, JointEffort::Coarse, JointEffort::Auto] {
+                let mut lens = plain;
+                assert!(joint_optimize_lengths_bounded(
+                    &counts,
+                    &mut lens,
+                    effort,
+                    pha,
+                    32768,
+                    MAX_SYMBOLS,
+                    11
+                ));
+                assert_eq!(lens, [8; MAX_SYMBOLS]);
+                assert!(
+                    (8 * counts.iter().sum::<u64>()) as f64 <= JL_GUARD_BITS * baseline_bits as f64
+                );
+            }
+            let mut lens = plain;
+            joint_optimize_lengths_bounded(
+                &counts,
+                &mut lens,
+                JointEffort::Exact,
+                pha,
+                32768,
+                MAX_SYMBOLS,
+                11,
+            );
+            assert_eq!(lens[240..], [0; 16]);
+            let mut bounded = plain;
+            joint_optimize_lengths_bounded(
+                &counts,
+                &mut bounded,
+                JointEffort::Auto,
+                pha,
+                32768,
+                255,
+                11,
+            );
+            assert_eq!(bounded[255], 0);
+        }
     }
 }

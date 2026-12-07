@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check both directions of byte-stream compatibility with the pinned goal-start snapshot."""
+"""Check both directions of byte-stream compatibility with the specified immutable snapshots."""
 
 import argparse
 import hashlib
@@ -11,15 +11,20 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/x86-prs"
-TOOLCHAIN = Path("/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin")
+TOOLCHAIN = Path(subprocess.check_output(
+    ["rustup", "which", "--toolchain", "1.100.0", "cargo"], text=True
+).strip()).parent
 MODES = ["ph", "pha", "op-ph", "op-pha", "pha-auto", "pha-exact"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate", default="candidate-flat-periodic512")
-    candidate = parser.parse_args().candidate
-    versions = ["goal-start", candidate]
+    parser.add_argument("--candidate", required=True)
+    parser.add_argument("--baseline", required=True)
+    args = parser.parse_args()
+    candidate = args.candidate
+    baseline = args.baseline
+    versions = [baseline, candidate]
     env = os.environ | {"RUSTC": str(TOOLCHAIN / "rustc"), "RUSTDOC": str(TOOLCHAIN / "rustdoc"),
                        "RUSTUP_TOOLCHAIN": "1.100.0", "CARGO_PROFILE_RELEASE_DEBUG": "1",
                        "PIVCO_BENCH_WARMUP": "0", "PIVCO_BENCH_MAX_BYTES": str(512 << 10)}
@@ -46,7 +51,7 @@ def main():
             report["builds"].append({"version": version, "tier": tier,
                                      "sha256": hashlib.sha256(binary.read_bytes()).hexdigest()})
     for writer in versions:
-        reader = candidate if writer == "goal-start" else "goal-start"
+        reader = candidate if writer == baseline else baseline
         for path in sorted((ROOT / ".bench-data/bytes").iterdir()):
             for mode in MODES:
                 fixture = OUT / "compat-fixtures" / writer / (path.name + "." + mode)

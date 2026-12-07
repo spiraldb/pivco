@@ -46,7 +46,7 @@ def fixtures():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--before", default="candidate-flat-periodic512")
+    parser.add_argument("--before", required=True)
     parser.add_argument("--after", required=True)
     parser.add_argument("--tiers", nargs="+", choices=["v3", "v4"], default=["v3", "v4"])
     parser.add_argument("--modes", nargs="+", choices=MODES, default=["op-ph", "op-pha"])

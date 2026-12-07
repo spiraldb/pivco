@@ -18,7 +18,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/x86-prs"
-TOOL = Path("/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin")
+TOOL = Path(subprocess.check_output(
+    ["rustup", "which", "--toolchain", "1.100.0", "cargo"], text=True
+).strip()).parent
 C_COMMIT = "16b48fcfcbd5cd71d945eb48e2702eec398bb36b"
 
 
@@ -55,7 +57,7 @@ def summarize(path):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--versions", nargs="+", default=["candidate-kmask-all-v21"])
+    p.add_argument("--versions", nargs="+", default=["candidate-current-final-v34"])
     p.add_argument("--tiers", nargs="+", choices=["v3", "v4", "minimum-v4"], default=["v3", "v4"])
     p.add_argument("--result", required=True, help="Fresh filename stem; existing measurements are never replaced")
     p.add_argument("--max-bytes", type=int, default=512 << 10, help="Zero means whole files")
