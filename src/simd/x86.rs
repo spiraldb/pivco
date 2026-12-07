@@ -67,6 +67,7 @@ use core::arch::x86_64::_mm256_loadu2_m128i;
 use core::arch::x86_64::_mm256_madd_epi16;
 use core::arch::x86_64::_mm256_maddubs_epi16;
 use core::arch::x86_64::_mm256_max_epu8;
+use core::arch::x86_64::_mm256_min_epu8;
 use core::arch::x86_64::_mm256_movemask_epi8;
 use core::arch::x86_64::_mm256_movemask_ps;
 use core::arch::x86_64::_mm256_mullo_epi16;
@@ -708,7 +709,60 @@ pub(super) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
     u64::from(m0) | (u64::from(m1) << 32)
 }
 
-#[target_feature(enable = "avx2")]
+#[repr(align(16))]
+struct AlignedTab16([[u8; 16]; 256]);
+
+#[repr(align(32))]
+struct AlignedTab32([[u8; 32]; 256]);
+
+const fn build_p16rev_taba() -> AlignedTab16 {
+    let mut tab = [[0u8; 16]; 256];
+    let mut m0 = 0usize;
+    while m0 < 256 {
+        let mut lp = 0usize;
+        let mut rp = 15usize;
+        let mut k = 0usize;
+        while k < 8 {
+            if ((m0 >> k) & 1) != 0 {
+                tab[m0][rp] = k as u8;
+                rp = rp.wrapping_sub(1);
+            } else {
+                tab[m0][lp] = k as u8;
+                lp += 1;
+            }
+            k += 1;
+        }
+        m0 += 1;
+    }
+    AlignedTab16(tab)
+}
+
+const fn build_p16rev_tabb0() -> AlignedTab32 {
+    let mut tab = [[0u8; 32]; 256];
+    let mut m1 = 0usize;
+    while m1 < 256 {
+        let mut lp = 8usize;
+        let mut rp = 15usize;
+        let mut k = 0usize;
+        while k < 8 {
+            if ((m1 >> k) & 1) != 0 {
+                tab[m1][rp] = (8 + k) as u8;
+                rp = rp.wrapping_sub(1);
+            } else {
+                tab[m1][lp] = (8 + k) as u8;
+                lp += 1;
+            }
+            k += 1;
+        }
+        m1 += 1;
+    }
+    AlignedTab32(tab)
+}
+
+static P16REV_TABA: AlignedTab16 = build_p16rev_taba();
+static P16REV_TABB0: AlignedTab32 = build_p16rev_tabb0();
+
+#[target_feature(enable = "avx2,popcnt")]
 pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
     ranks: &[u8],
     pivot_rank: u8,
@@ -722,6 +776,77 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
     let mut lc = 0usize;
     let mut rc = 0usize;
     let mut idx = 0usize;
+
+    let can_store16 =
+        (!KEEP_LEFT || left_out.len() >= len + 16) && (!KEEP_RIGHT || right_out.len() >= len + 16);
+    if can_store16 {
+        let vpivot256 = _mm256_set1_epi8(pivot_rank as i8);
+        let rev16 = _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+        let l_ptr = left_out.as_mut_ptr();
+        let right_ptr = right_out.as_mut_ptr();
+        while idx + 32 <= len {
+            let vec256 = unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) };
+            let cmp = _mm256_cmpeq_epi8(_mm256_min_epu8(vec256, vpivot256), vpivot256);
+            let m32 = _mm256_movemask_epi8(cmp) as u32;
+            unsafe {
+                bm_out
+                    .as_mut_ptr()
+                    .add(idx >> 3)
+                    .cast::<u32>()
+                    .write_unaligned(m32.to_le());
+            }
+            if !KEEP_LEFT && !KEEP_RIGHT {
+                rc += m32.count_ones() as usize;
+                idx += 32;
+                continue;
+            }
+            let m0 = (m32 & 0xFF) as usize;
+            let m1 = ((m32 >> 8) & 0xFF) as usize;
+            let m2 = ((m32 >> 16) & 0xFF) as usize;
+            let m3 = (m32 >> 24) as usize;
+            let pc0 = m0.count_ones() as usize;
+            let pc01 = (m32 & 0xFFFF).count_ones() as usize;
+            let pc2 = m2.count_ones() as usize;
+            let pc_all = m32.count_ones() as usize;
+
+            let v0 = _mm256_castsi256_si128(vec256);
+            let cidx0 = _mm_or_si128(
+                unsafe { _mm_load_si128(P16REV_TABA.0[m0].as_ptr().cast()) },
+                unsafe { _mm_loadu_si128(P16REV_TABB0.0[m1].as_ptr().add(pc0).cast()) },
+            );
+            let comb0 = _mm_shuffle_epi8(v0, cidx0);
+            if KEEP_LEFT {
+                unsafe { _mm_storeu_si128(l_ptr.add(lc).cast(), comb0) };
+            }
+            if KEEP_RIGHT {
+                unsafe {
+                    _mm_storeu_si128(right_ptr.add(rc).cast(), _mm_shuffle_epi8(comb0, rev16));
+                }
+            }
+
+            let v1 = _mm256_extracti128_si256::<1>(vec256);
+            let cidx1 = _mm_or_si128(
+                unsafe { _mm_load_si128(P16REV_TABA.0[m2].as_ptr().cast()) },
+                unsafe { _mm_loadu_si128(P16REV_TABB0.0[m3].as_ptr().add(pc2).cast()) },
+            );
+            let comb1 = _mm_shuffle_epi8(v1, cidx1);
+            if KEEP_LEFT {
+                unsafe { _mm_storeu_si128(l_ptr.add(lc + (16 - pc01)).cast(), comb1) };
+            }
+            if KEEP_RIGHT {
+                unsafe {
+                    _mm_storeu_si128(
+                        right_ptr.add(rc + pc01).cast(),
+                        _mm_shuffle_epi8(comb1, rev16),
+                    );
+                }
+            }
+
+            rc += pc_all;
+            lc += 32 - pc_all;
+            idx += 32;
+        }
+    }
 
     while idx + 16 <= len {
         let vec = unsafe { _mm_loadu_si128(r_ptr.add(idx).cast()) };
