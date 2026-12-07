@@ -888,7 +888,10 @@ impl<'a> DirectDec<'a> {
                     sparse,
                     caller_out,
                 );
-                pivco_ensure_eq!(vc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
+                if vc != k_right {
+                    caller_out.fill(0);
+                    return Err(err_popcount_mismatch(vc, k_right));
+                }
             }
             (ChildSpec::Node(l_idx), ChildSpec::Leaf(r_sym)) => {
                 if k_left > 0 {
@@ -904,7 +907,10 @@ impl<'a> DirectDec<'a> {
                     sparse,
                     caller_out,
                 );
-                pivco_ensure_eq!(vc, k_left, "Corrupt PIVCO bitmap popcount mismatch");
+                if vc != k_left {
+                    caller_out.fill(0);
+                    return Err(err_popcount_mismatch(vc, k_left));
+                }
             }
             (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) => {
                 if k_left >= k_right {
@@ -925,7 +931,10 @@ impl<'a> DirectDec<'a> {
                         scratch,
                         caller_out,
                     );
-                    pivco_ensure_eq!(rc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
+                    if rc != k_right {
+                        caller_out.fill(0);
+                        return Err(err_popcount_mismatch(rc, k_right));
+                    }
                 } else {
                     if k_left > 0 {
                         self.decode_node(l_idx, k_left, scratch, root_buf)?;
@@ -944,7 +953,10 @@ impl<'a> DirectDec<'a> {
                         &root_buf[k_left..],
                         caller_out,
                     );
-                    pivco_ensure_eq!(rc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
+                    if rc != k_right {
+                        caller_out.fill(0);
+                        return Err(err_popcount_mismatch(rc, k_right));
+                    }
                 }
             }
         }

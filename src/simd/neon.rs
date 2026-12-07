@@ -586,11 +586,12 @@ unsafe fn merge_cst_side_neon_checked<const INVERT: bool>(
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
 }
 
-/// Sparse `merge_cst_side_neon` fast path (`v_count * 8 < k` and `v_len >= k + 16`): skips
-/// all-zero 64-bit bitmap words with four 16-byte `cst_vec` stores.
-#[inline(never)]
+/// Shared unchecked fast path for `merge_cst_side_neon` (`v_len >= k + 16`), specialized on
+/// `SPARSE` so dense calls have zero branch overhead while sparse calls skip all-zero 64-bit
+/// bitmap words with four 16-byte `cst_vec` stores.
+#[inline]
 #[target_feature(enable = "neon")]
-unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
+unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
     bm: &[u8],
     k: usize,
     cst_sym: u8,
@@ -612,7 +613,7 @@ unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
             while o_ptr <= end_128 {
                 bm_cur = unsafe { bm_cur.add(8) };
                 let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_cur) };
-                if mask == 0 {
+                if SPARSE && mask == 0 {
                     unsafe {
                         vst1q_u8(o_ptr, cst_vec);
                         vst1q_u8(o_ptr.add(16), cst_vec);
@@ -628,7 +629,7 @@ unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
                 pfx = next_pfx;
             }
         }
-        if mask == 0 {
+        if SPARSE && mask == 0 {
             unsafe {
                 vst1q_u8(o_ptr, cst_vec);
                 vst1q_u8(o_ptr.add(16), cst_vec);
@@ -663,6 +664,21 @@ unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
 }
 
+/// Out-of-line sparse entry point (`v_count * 8 < k`) so the dense fast path keeps a minimal
+/// register footprint.
+#[inline(never)]
+#[target_feature(enable = "neon")]
+unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    unsafe { merge_cst_side_neon_fast::<INVERT, true>(bm, k, cst_sym, v_base, v_len, out_ptr) }
+}
+
 /// 1-iter software-pipelined NEON constant-plus-vector merge. Returns `vc` (vector elements consumed).
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn merge_cst_side_neon<const INVERT: bool>(
@@ -684,52 +700,7 @@ pub(super) unsafe fn merge_cst_side_neon<const INVERT: bool>(
             merge_cst_side_neon_sparse::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
         };
     }
-
-    let cst_vec = vdupq_n_u8(cst_sym);
-    let bm_ptr = bm.as_ptr();
-    let mut v_ptr = v_base;
-    let mut o_ptr = out_ptr;
-    let mut idx = 0usize;
-
-    if k >= 64 {
-        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_ptr) };
-        let mut bm_cur = bm_ptr;
-        if k >= 128 {
-            let end_128 = unsafe { out_ptr.add(k - 128) };
-            while o_ptr <= end_128 {
-                bm_cur = unsafe { bm_cur.add(8) };
-                let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_cur) };
-                unsafe { merge_cst_neon_64b(o_ptr, v_ptr, cst_vec, mask, pfx) };
-                v_ptr = unsafe { v_ptr.add((pfx >> 56) as usize) };
-                o_ptr = unsafe { o_ptr.add(64) };
-                mask = next_mask;
-                pfx = next_pfx;
-            }
-        }
-        unsafe { merge_cst_neon_64b(o_ptr, v_ptr, cst_vec, mask, pfx) };
-        v_ptr = unsafe { v_ptr.add((pfx >> 56) as usize) };
-        o_ptr = unsafe { o_ptr.add(64) };
-        idx = unsafe { o_ptr.offset_from(out_ptr) as usize };
-    }
-
-    while idx + 16 <= k {
-        let raw_m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
-        let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
-        unsafe { merge_cst_16b(o_ptr, v_ptr, cst_vec, m16) };
-        v_ptr =
-            unsafe { v_ptr.add(usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8])) };
-        o_ptr = unsafe { o_ptr.add(16) };
-        idx += 16;
-    }
-    if idx + 8 <= k {
-        let raw_m8 = unsafe { *bm_ptr.add(idx >> 3) };
-        let m8 = usize::from(if INVERT { !raw_m8 } else { raw_m8 });
-        unsafe { merge_cst_8b_lo(o_ptr, v_ptr, cst_vec, m8) };
-        v_ptr = unsafe { v_ptr.add(usize::from(POPCNT8[m8])) };
-        idx += 8;
-    }
-    let vc = unsafe { v_ptr.offset_from(v_base) as usize };
-    unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
+    unsafe { merge_cst_side_neon_fast::<INVERT, false>(bm, k, cst_sym, v_base, v_len, out_ptr) }
 }
 
 /// Table-free D=1 `vqtbl1q` bit-spread `merge_cst_cst_neon` (`neon.h:297-334`).
