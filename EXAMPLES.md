@@ -533,8 +533,8 @@ guards those changes: readers check the feature mask once at load time, and writ
 when the encoded stream actually uses that feature.
 
 Bit `0`, `SEGMENT_TREES`, is the only one defined, and it applies only to the byte container. A byte
-container sets it only when blocks switch trees, so a short input carries `0`: byte `5` (`00`) of
-the byte container header, or `0u64` in the host metadata of the integer codec. Byte containers
+container sets it only when blocks switch trees, so a short input carries `0`: bytes `16..20`
+(`00 00 00 00`) of the byte container header, or `0u64` in the host metadata of the integer codec. Byte containers
 validate with `FormatFeatures::from_bits_for_bytes`, while integer hosts validate with
 `FormatFeatures::from_bits_for_int` (which rejects bit `0`). Calling `FormatFeatures::from_bits(0)`
 succeeds; calling `FormatFeatures::from_bits(0x2)` fails immediately with:

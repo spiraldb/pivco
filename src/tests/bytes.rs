@@ -17,6 +17,7 @@ use crate::Result;
 use crate::codec::MAX_BM_BYTES;
 use crate::codec::prefix_weight_sum;
 use crate::tree::NodeWeights;
+use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 use rand::Rng;
@@ -26,7 +27,7 @@ use rand::rngs::StdRng;
 #[test]
 fn test_examples_md_golden_hex_vectors() -> Result<()> {
     // 1. EXAMPLES.md: `b"abac"` wavelet block payload (12 B) via `ByteEncoder::encode_block`,
-    //    and container with `RAW_BLOCK_BIT` bypass (`4 B < 12 B` -> 38-byte container).
+    //    and container with `RAW_BLOCK_BIT` bypass (`4 B < 12 B` -> 44-byte container).
     let opts_32k = ByteOptions::ph().with_block_size(32_768);
     let enc_abac = EncodedBytes::encode(b"abac", opts_32k)?;
     assert_eq!(
@@ -863,13 +864,32 @@ fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
     let num_trees = enc.trees().len();
     let num_blocks = enc.num_blocks();
 
-    // The block tree indices sit just before the offsets.
+    // Walk past the trees to locate the block tree indices (which precede any `offsets_pad`).
+    let header = crate::ContainerHeader::parse(&wire)?;
+    let mut pos = crate::ContainerHeader::BYTES + usize::from(header.tree_len);
+    let extra_trees = usize::from(u16::from_le_bytes([wire[pos], wire[pos + 1]]));
+    pos += 2;
+    for _ in 0..extra_trees {
+        let extra_len = usize::from(u16::from_le_bytes([wire[pos], wire[pos + 1]]));
+        pos += 2 + extra_len;
+    }
+    let idx_end = pos + 2 * num_blocks;
     let offsets_start = wire.len() - enc.payload().len() - 4 * (num_blocks + 1);
-    let last_index = offsets_start - 2;
+    assert_eq!((idx_end + 3) & !3, offsets_start);
+
+    let last_index = idx_end - 2;
     let mut bad = wire.clone();
-    bad[last_index..offsets_start].copy_from_slice(&(num_trees as u16).to_le_bytes());
-    assert!(crate::decompress_bytes(&bad).is_err());
-    assert!(EncodedBytes::from_bytes(&bad).is_err());
+    bad[last_index..idx_end].copy_from_slice(&(num_trees as u16).to_le_bytes());
+    let err = crate::decompress_bytes(&bad).unwrap_err();
+    assert!(
+        err.to_string().contains("names tree"),
+        "expected invalid tree index error, got: {err}"
+    );
+    let err = EncodedBytes::from_bytes(&bad).unwrap_err();
+    assert!(
+        err.to_string().contains("names tree"),
+        "expected invalid tree index error, got: {err}"
+    );
 
     // Without the feature bit, the tree section reads as offsets and fails validation.
     let mut bad = wire.clone();
@@ -929,19 +949,34 @@ fn test_decompress_rejects_lengths_the_container_cannot_hold() -> Result<()> {
         tree_len: 2,
     };
     let mut bytes = header.to_bytes()?.to_vec();
-    bytes.extend_from_slice(&[0x00, 0x07]);
-    assert!(crate::decompressed_len(&bytes).is_err());
-    assert!(crate::decompress_bytes(&bytes).is_err());
-    assert!(EncodedBytes::from_bytes(&bytes).is_err());
+    // 24-byte header + 2-byte single-leaf tree + 2 zero pad bytes to 4-byte-align `block_offsets`.
+    bytes.extend_from_slice(&[0x00, 0x07, 0x00, 0x00]);
+    for err in [
+        crate::decompressed_len(&bytes).unwrap_err(),
+        crate::decompress_bytes(&bytes).unwrap_err(),
+        EncodedBytes::from_bytes(&bytes).unwrap_err(),
+    ] {
+        assert!(
+            err.to_string().contains("block_offsets"),
+            "expected block_offsets error, got: {err}"
+        );
+    }
 
     // With 1-byte blocks, `len = u64::MAX` has `usize::MAX` blocks on 64-bit, one more offset
     // than `usize` counts: `num_blocks + 1` must not wrap to 0.
     let mut wrap = bytes.clone();
     wrap[6..8].copy_from_slice(&1u16.to_le_bytes());
     wrap[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert!(crate::decompressed_len(&wrap).is_err());
-    assert!(crate::decompress_bytes(&wrap).is_err());
-    assert!(EncodedBytes::from_bytes(&wrap).is_err());
+    for err in [
+        crate::decompressed_len(&wrap).unwrap_err(),
+        crate::decompress_bytes(&wrap).unwrap_err(),
+        EncodedBytes::from_bytes(&wrap).unwrap_err(),
+    ] {
+        assert!(
+            err.to_string().contains("block_offsets"),
+            "expected block_offsets overflow error, got: {err}"
+        );
+    }
 
     // A claim backed by valid monotonic 4-byte-aligned block offsets and a single-leaf tree decodes.
     // `24 + 2 = 26`, so 2 zero pad bytes align `block_offsets` to offset 28.
@@ -970,12 +1005,20 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     bad_seg.extend_from_slice(&1u16.to_le_bytes()); // 1 extra tree
     bad_seg.extend_from_slice(&1u16.to_le_bytes()); // extra tree len = 1
     bad_seg.push(0xFF); // reserved opcode in unreferenced extra tree!
-    bad_seg.extend_from_slice(&0u16.to_le_bytes()); // block 0 -> tree 0
+    bad_seg.extend_from_slice(&0u16.to_le_bytes()); // block 0 -> tree 0 (offset 33)
+    bad_seg.extend_from_slice(&[0u8; 3]); // 3 zero pad bytes to 4-byte-align `block_offsets` (36)
     bad_seg.extend_from_slice(&[0u8; 8]); // offsets [0, 0] for single-leaf block
-    assert!(EncodedBytes::from_bytes(&bad_seg).is_err());
-    assert!(crate::decompress_bytes(&bad_seg).is_err());
     let mut out = [0u8; 4];
-    assert!(crate::decompress_bytes_into(&bad_seg, &mut out).is_err());
+    for err in [
+        EncodedBytes::from_bytes(&bad_seg).unwrap_err(),
+        crate::decompress_bytes(&bad_seg).unwrap_err(),
+        crate::decompress_bytes_into(&bad_seg, &mut out).unwrap_err(),
+    ] {
+        assert!(
+            err.to_string().contains("opcode"),
+            "expected invalid tree opcode error, got: {err}"
+        );
+    }
 
     let header_empty = crate::ContainerHeader {
         features: crate::FormatFeatures::SEGMENT_TREES,
@@ -992,7 +1035,7 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     assert!(crate::decompress_bytes(&bad_empty_seg).is_err());
 
     // Even with a syntactically valid extra tree (or no extra bytes), `len == 0` with
-    // `SEGMENT_TREES` must be rejected so empty containers always end at `18 + tree_len`.
+    // `SEGMENT_TREES` must be rejected so empty containers always end at `24 + tree_len`.
     let mut empty_seg_valid_tree = header_empty.to_bytes()?.to_vec();
     empty_seg_valid_tree.extend_from_slice(&[0x00, 0x00]);
     empty_seg_valid_tree.extend_from_slice(&1u16.to_le_bytes());

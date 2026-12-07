@@ -343,11 +343,12 @@ impl ContainerHeader {
         );
         let mut len = [0u8; 8];
         len.copy_from_slice(&bytes[8..16]);
+        let len = u64::from_le_bytes(len);
+        trace.field(8, 16, Field::Len(len));
         let features_raw = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
         let features = FormatFeatures::from_bits_for_bytes(u64::from(features_raw))?;
         let tree_len = u16::from_le_bytes([bytes[20], bytes[21]]);
         let reserved_hi = u16::from_le_bytes([bytes[22], bytes[23]]);
-        trace.field(8, 16, Field::Len(u64::from_le_bytes(len)));
         trace.field(16, 20, Field::Features(features));
         trace.field(20, 22, Field::TreeLen(tree_len));
         trace.field(22, 24, Field::HeaderReserved);
@@ -359,7 +360,7 @@ impl ContainerHeader {
         let header = Self {
             features,
             block_size,
-            len: u64::from_le_bytes(len),
+            len,
             tree_len,
         };
         Ok(header)
