@@ -14,11 +14,11 @@ OUT = ROOT / "target/x86-prs"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--result", default="current-final-v34-all-refs")
-    parser.add_argument("--candidate", default="candidate-current-final-v34")
+    parser.add_argument("--result", default="current-final-v35-all-refs")
+    parser.add_argument("--candidate", default="candidate-current-final-v35")
     parser.add_argument("--inventory", default="inventory-current-rebase-five.json")
     parser.add_argument("--baselines", nargs="+",
-                        default=["develop-0a2474c", "candidate-current-v31"])
+                        default=["base-20f63c1d", "candidate-current-final-v34"])
     parser.add_argument("--max-bytes", type=int, default=0,
                         help="Recorded input cap; zero means whole files")
     args = parser.parse_args()
