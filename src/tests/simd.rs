@@ -35,6 +35,7 @@ use crate::simd::test_only::partition_ranks_scalar;
 use crate::simd::test_only::popcount_bits_scalar;
 use crate::simd::test_only::unpack_flat_codes_scalar;
 use crate::simd::test_only::unpack_flat_wide_scalar;
+use crate::simd::try_encode_flat_root;
 use crate::simd::unpack_flat_codes;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -1026,6 +1027,76 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
             assert_eq!(act_bm, exp_bm, "bitmap mismatch at len={len}");
         }
 
+        Ok(())
+    })
+}
+
+#[test]
+fn test_try_encode_flat_root_parity() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0xF1A7_E4C0);
+        let lengths = [
+            0usize, 1, 7, 15, 16, 31, 32, 33, 63, 64, 65, 95, 96, 127, 128, 129, 191, 192, 200,
+        ];
+        for depth in 2u8..=7 {
+            let cardinality = 1usize << depth;
+            let mut sym_to_rank = [0xFFu8; 256];
+            let mut alphabet = Vec::with_capacity(cardinality);
+            for r in 0..cardinality {
+                let sym = ((r * 5 + 13) % 256) as u8;
+                sym_to_rank[usize::from(sym)] = r as u8;
+                alphabet.push(sym);
+            }
+            let absent = (0u8..=255)
+                .find(|&s| sym_to_rank[usize::from(s)] == 0xFF)
+                .ok_or_else(|| crate::error::pivco_err!("no absent symbol"))?;
+
+            for &n in &lengths {
+                let symbols: Vec<u8> = (0..n)
+                    .map(|_| alphabet[rng.random_range(0..cardinality)])
+                    .collect();
+                let ranks: Vec<u8> = symbols
+                    .iter()
+                    .map(|&s| sym_to_rank[usize::from(s)])
+                    .collect();
+                let mut expected = vec![0xA5u8; 3];
+                pack_flat_codes_scalar(depth, &ranks, 0, &mut expected);
+
+                for trusted in [false, true] {
+                    let mut actual = vec![0xA5u8; 3];
+                    if let Some(missing) =
+                        try_encode_flat_root(depth, &symbols, &sym_to_rank, trusted, &mut actual)
+                    {
+                        assert!(
+                            !missing,
+                            "unexpected missing for depth={depth} n={n} trusted={trusted}"
+                        );
+                        assert_eq!(
+                            actual, expected,
+                            "flat root mismatch for depth={depth} n={n} trusted={trusted}"
+                        );
+                    }
+                }
+
+                // Missing symbol in body or tail must be caught when `has_all_256 == false`.
+                if n > 0 {
+                    for &pos in &[0usize, n / 2, n - 1] {
+                        let mut bad = symbols.clone();
+                        bad[pos] = absent;
+                        let mut actual = vec![0xA5u8; 3];
+                        if let Some(missing) =
+                            try_encode_flat_root(depth, &bad, &sym_to_rank, false, &mut actual)
+                        {
+                            assert!(
+                                missing,
+                                "missed absent symbol for depth={depth} n={n} pos={pos}"
+                            );
+                            assert_eq!(actual, vec![0xA5u8; 3]);
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     })
 }

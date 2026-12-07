@@ -314,12 +314,14 @@ impl ByteEncoder {
     /// with [`RAW_BLOCK_BIT`] on the returned end offset) whenever `force_raw` is set, the root is
     /// `Flat(8)`, or the encoded block (after 4-byte alignment) would not be strictly smaller than
     /// the 4-byte-aligned raw `chunk`.
+    #[expect(clippy::too_many_arguments)]
     fn encode_container_block(
         &mut self,
         tree: &PivcoTree,
         chunk: &[u8],
         pha_enabled: bool,
         force_raw: bool,
+        trusted_symbols: bool,
         payload_base: usize,
         out: &mut Vec<u8>,
     ) -> Result<u32> {
@@ -333,7 +335,7 @@ impl ByteEncoder {
             }
             true
         } else {
-            self.encode_block_inner(tree, chunk, pha_enabled, true, out)?;
+            self.encode_block_inner(tree, chunk, pha_enabled, trusted_symbols, out)?;
             let enc_padded = out.len() - block_start;
             if enc_padded >= raw_padded {
                 out.truncate(block_start);
@@ -369,6 +371,7 @@ impl ByteEncoder {
         force_raw_of: impl Fn(usize) -> bool,
         input: &[u8],
         pha_enabled: bool,
+        trusted_symbols: bool,
         block_size: usize,
         out: &mut Vec<u8>,
         mut on_offset: impl FnMut(u32),
@@ -381,6 +384,7 @@ impl ByteEncoder {
                 chunk,
                 pha_enabled,
                 force_raw_of(b),
+                trusted_symbols,
                 base,
                 out,
             )?;
@@ -458,6 +462,7 @@ impl ByteEncoder {
                 chunk,
                 opts.pha_enabled,
                 plan.block_force_raw(block_idx),
+                true,
                 payload_base,
                 out,
             )?;
@@ -1037,7 +1042,7 @@ impl EncodedBytes {
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
         let plan = plan_trees(input, opts, block_size, max_depth)?;
-        Self::encode_with_plan(input, plan, opts)
+        Self::encode_with_plan(input, plan, opts, true)
     }
 
     /// Encodes `input` using a caller-supplied [`PivcoTree`] (for example, built from a sample
@@ -1052,10 +1057,16 @@ impl EncodedBytes {
                 segment_blocks: 0,
             },
             opts,
+            false,
         )
     }
 
-    fn encode_with_plan(input: &[u8], plan: TreePlan, opts: ByteOptions) -> Result<Self> {
+    fn encode_with_plan(
+        input: &[u8],
+        plan: TreePlan,
+        opts: ByteOptions,
+        trusted_symbols: bool,
+    ) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
         let _ = opts.resolved_max_depth()?;
         let len = input.len();
@@ -1079,6 +1090,7 @@ impl EncodedBytes {
             |b| plan.block_force_raw(b),
             input,
             opts.pha_enabled,
+            trusted_symbols,
             block_size,
             &mut payload,
             |off| block_offsets.extend_from_slice(&off.to_le_bytes()),

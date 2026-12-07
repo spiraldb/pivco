@@ -1438,3 +1438,72 @@ fn test_root_only_byte_predicate_unaligned_blocks_and_inverted_tails() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
+    // 1. Flat-root trees (d = 2..=7), exercising both fused SIMD body and scalar tail.
+    for depth in 2u8..=7 {
+        let cardinality = 1usize << depth;
+        let mut counts = [0u64; 256];
+        let alphabet: Vec<u8> = (0..cardinality)
+            .map(|i| ((i * 3 + 7) % 256) as u8)
+            .collect();
+        for &sym in &alphabet {
+            counts[usize::from(sym)] = 100;
+        }
+        let tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::Huffman, true);
+        let absent = (0u8..=255)
+            .find(|s| !alphabet.contains(s))
+            .ok_or_else(|| crate::error::pivco_err!("no absent byte"))?;
+
+        for pos in [0usize, 31, 63, 64, 128] {
+            let mut bad = vec![alphabet[0]; 129];
+            bad[pos] = absent;
+            assert!(
+                EncodedBytes::encode_with_tree(&bad, tree.clone(), ByteOptions::default()).is_err(),
+                "encode_with_tree must reject absent byte for flat depth={depth} at pos={pos}"
+            );
+        }
+    }
+
+    // 2. SingleLeaf tree.
+    let mut single_counts = [0u64; 256];
+    single_counts[0x42] = 100;
+    let single_tree = PivcoTree::from_histogram(&single_counts, PivcoTreeMode::Huffman, true);
+    let mut bad_single = vec![0x42u8; 129];
+    bad_single[64] = 0x43;
+    assert!(
+        EncodedBytes::encode_with_tree(&bad_single, single_tree, ByteOptions::default()).is_err(),
+        "encode_with_tree must reject absent byte for SingleLeaf tree"
+    );
+
+    // 3. 2-leaf Internal tree.
+    let mut two_counts = [0u64; 256];
+    two_counts[0x10] = 900;
+    two_counts[0x20] = 100;
+    let two_tree = PivcoTree::from_histogram(&two_counts, PivcoTreeMode::Huffman, true);
+    let mut bad_two = vec![0x10u8; 129];
+    bad_two[1] = 0x20;
+    bad_two[70] = 0x30;
+    assert!(
+        EncodedBytes::encode_with_tree(&bad_two, two_tree, ByteOptions::default()).is_err(),
+        "encode_with_tree must reject absent byte for 2-leaf Internal tree"
+    );
+
+    // 4. General non-flat Internal tree.
+    let mut skew_counts = [0u64; 256];
+    skew_counts[1] = 10_000;
+    skew_counts[2] = 1_000;
+    skew_counts[3] = 100;
+    skew_counts[4] = 10;
+    skew_counts[5] = 1;
+    let skew_tree = PivcoTree::from_histogram(&skew_counts, PivcoTreeMode::Huffman, true);
+    let mut bad_skew = vec![1u8; 129];
+    bad_skew[65] = 99;
+    assert!(
+        EncodedBytes::encode_with_tree(&bad_skew, skew_tree, ByteOptions::default()).is_err(),
+        "encode_with_tree must reject absent byte for general Internal tree"
+    );
+
+    Ok(())
+}
