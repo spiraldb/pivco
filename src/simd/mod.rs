@@ -104,6 +104,7 @@ static X86_MERGE_SHUF0: AlignedU8Table16 = build_x86_merge_shuf0();
 static X86_MERGE_SHUF1: AlignedU8Table8 = build_x86_merge_shuf1();
 
 /// Expands 1 byte (`8` bits) into `8` mask bytes (`0xFF` if bit is `1`, `0x00` if `0`).
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 static MERGE_BITS_TAB: AlignedU8Table8 = build_merge_bits_tab();
 
 /// Low-half `p16rev` partition shuffle table (`0..8` packed from both ends of a 16-byte lane).
@@ -236,6 +237,7 @@ const fn build_x86_merge_shuf1() -> AlignedU8Table8 {
     AlignedU8Table8(tab)
 }
 
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const fn build_merge_bits_tab() -> AlignedU8Table8 {
     let mut tab = [[0u8; 8]; 256];
     let mut mask = 0usize;
