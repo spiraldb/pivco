@@ -104,7 +104,6 @@ static X86_MERGE_SHUF0: AlignedU8Table16 = build_x86_merge_shuf0();
 static X86_MERGE_SHUF1: AlignedU8Table8 = build_x86_merge_shuf1();
 
 /// Expands 1 byte (`8` bits) into `8` mask bytes (`0xFF` if bit is `1`, `0x00` if `0`).
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 static MERGE_BITS_TAB: AlignedU8Table8 = build_merge_bits_tab();
 
 /// Low-half `p16rev` partition shuffle table (`0..8` packed from both ends of a 16-byte lane).
@@ -237,7 +236,6 @@ const fn build_x86_merge_shuf1() -> AlignedU8Table8 {
     AlignedU8Table8(tab)
 }
 
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const fn build_merge_bits_tab() -> AlignedU8Table8 {
     let mut tab = [[0u8; 8]; 256];
     let mut mask = 0usize;
@@ -880,6 +878,77 @@ fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8])
         out[pos] = if mb != 0 { cst1 } else { cst0 };
         pos += 1;
     }
+}
+
+/// Fused 2-level 3-leaf merge (`INVERT == false`: `(Leaf(cst_sym), CstCst(s1, s2))`;
+/// `INVERT == true`: `(CstCst(s1, s2), Leaf(cst_sym))`), writing `k` bytes to `out[..k]` and
+/// returning `c_bit` (number of child bits selected by `bm_p[..k]`, clamping any out-of-range
+/// `bm_c` reads on corrupt `bm_p`).
+#[inline]
+pub(crate) fn merge_cst_cstcst<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    k: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out: &mut [u8],
+) -> usize {
+    assert!(bm_p.len() * 8 >= k, "bitmap too short for k={k}");
+    let out = &mut out[..k];
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON; `bm_p` covers `k` bits and `out.len() == k`.
+            return unsafe {
+                neon::merge_cst_cstcst_neon::<INVERT>(
+                    bm_p,
+                    bm_c,
+                    k,
+                    cst_sym,
+                    s1,
+                    s2,
+                    out.as_mut_ptr(),
+                )
+            };
+        }
+    }
+    merge_cst_cstcst_scalar::<INVERT>(bm_p, bm_c, k, cst_sym, s1, s2, out)
+}
+
+/// Portable scalar reference implementation of [`merge_cst_cstcst`].
+#[inline]
+fn merge_cst_cstcst_scalar<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    k: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out: &mut [u8],
+) -> usize {
+    assert!(bm_p.len() * 8 >= k, "bitmap too short for k={k}");
+    let out = &mut out[..k];
+    let c_len = bm_c.len();
+    let mut c_bit = 0usize;
+    let mut idx = 0usize;
+    while idx < k {
+        let bit = ((bm_p[idx >> 3] >> (idx & 7)) & 1) != 0;
+        out[idx] = if bit ^ INVERT {
+            let byte_idx = c_bit >> 3;
+            let cb = if byte_idx < c_len {
+                (bm_c[byte_idx] >> (c_bit & 7)) & 1
+            } else {
+                0
+            };
+            c_bit += 1;
+            if cb != 0 { s2 } else { s1 }
+        } else {
+            cst_sym
+        };
+        idx += 1;
+    }
+    c_bit
 }
 
 /// Unpacks `n` packed `d`-bit codes (`d in 2..=8`) from `packed` through `c2s[0..(1 << d)]` into
@@ -2473,6 +2542,18 @@ pub(crate) mod test_only {
 
     pub(crate) fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
         super::merge_cst_cst_scalar(bm, k, cst0, cst1, out);
+    }
+
+    pub(crate) fn merge_cst_cstcst_scalar<const INVERT: bool>(
+        bm_p: &[u8],
+        bm_c: &[u8],
+        k: usize,
+        cst_sym: u8,
+        s1: u8,
+        s2: u8,
+        out: &mut [u8],
+    ) -> usize {
+        super::merge_cst_cstcst_scalar::<INVERT>(bm_p, bm_c, k, cst_sym, s1, s2, out)
     }
 
     pub(crate) fn unpack_flat_wide_scalar(

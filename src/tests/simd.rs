@@ -1037,3 +1037,68 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn test_simd_merge_cst_cstcst_matches_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x51D0_3EAF);
+        for k in [
+            0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 65, 127, 128, 129, 193, 255, 256, 260,
+            513,
+        ] {
+            let nbytes = k.div_ceil(8);
+            let mut bm_p_rand: Vec<u8> = (0..nbytes).map(|_| rng.random::<u8>()).collect();
+            // Deliberately set unused high bits in the last byte to verify they are ignored.
+            if k & 7 != 0 {
+                bm_p_rand[nbytes - 1] |= !((1u8 << (k & 7)) - 1);
+            }
+            let bm_p_zero = vec![0u8; nbytes];
+            let bm_p_ones = vec![0xFFu8; nbytes];
+
+            let bm_c_padded: Vec<u8> = (0..nbytes + 8).map(|_| rng.random::<u8>()).collect();
+            let bm_c_exact = &bm_c_padded[..nbytes];
+            let bm_c_short = &bm_c_padded[..(nbytes / 2)];
+            let bm_c_empty: &[u8] = &[];
+
+            for bm_p in [&bm_p_rand, &bm_p_zero, &bm_p_ones] {
+                for c_slice in [bm_c_padded.as_slice(), bm_c_exact, bm_c_short, bm_c_empty] {
+                    for invert in [false, true] {
+                        let mut exp = vec![0u8; k];
+                        let exp_c_bit = if invert {
+                            crate::simd::test_only::merge_cst_cstcst_scalar::<true>(
+                                bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut exp,
+                            )
+                        } else {
+                            crate::simd::test_only::merge_cst_cstcst_scalar::<false>(
+                                bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut exp,
+                            )
+                        };
+                        let mut act = vec![0xEEu8; k];
+                        let got = if invert {
+                            crate::simd::merge_cst_cstcst::<true>(
+                                bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut act,
+                            )
+                        } else {
+                            crate::simd::merge_cst_cstcst::<false>(
+                                bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut act,
+                            )
+                        };
+                        assert_eq!(
+                            got,
+                            exp_c_bit,
+                            "merge_cst_cstcst c_bit k={k} c_len={} invert={invert}",
+                            c_slice.len()
+                        );
+                        assert_eq!(
+                            act,
+                            exp,
+                            "merge_cst_cstcst out k={k} c_len={} invert={invert}",
+                            c_slice.len()
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}

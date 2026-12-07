@@ -28,6 +28,7 @@ use crate::inspect::Trace;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::map_bytes_lut_unchecked;
 use crate::simd::merge_cst_cst;
+use crate::simd::merge_cst_cstcst;
 use crate::simd::merge_cst_vec;
 use crate::simd::merge_cst_vec_in_place;
 use crate::simd::merge_vec_cst;
@@ -50,6 +51,7 @@ use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
 use super::split_internal_block;
 use super::verify_zero_tail_pad;
+use crate::wire::BitmapMarker;
 
 /// The kernel one [`PlanOp`] runs.
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +62,12 @@ enum OpKind {
     Flat,
     /// Merge two leaf symbols `a` (zeros) and `b` (ones) under the bitmap.
     CstCst,
+    /// Fused 2-level 3-leaf merge `(Leaf(a), CstCst(b, c))` (`k` = `k_right`, `scr_off` = child
+    /// bitmap offset in `wire`).
+    CstCstCst,
+    /// Fused 2-level 3-leaf merge `(CstCst(b, c), Leaf(a))` (`k` = `k_left`, `scr_off` = child
+    /// bitmap offset in `wire`).
+    CstCstLeaf,
     /// Merge leaf `a` with the right child decoded at `out[k..]`, `k` being `k_left`.
     CstVec,
     /// Merge the left child decoded at `out[k..]` with leaf `b`, `k` being `k_right`.
@@ -94,6 +102,7 @@ pub(crate) struct PlanOp {
     a: u8,
     b: u8,
     bm_src: BmSource,
+    c: u8,
     node: u16,
     bm_len: u16,
     n: u32,
@@ -102,6 +111,12 @@ pub(crate) struct PlanOp {
     k: u32,
     src: u32,
 }
+
+const _: () = assert!(core::mem::size_of::<PlanOp>() == 32);
+
+/// Enable fused 2-level 3-leaf merges only on `aarch64` NEON, where `merge_cst_cstcst_neon`
+/// accelerates leaf-tail merges without regressing `x86_64` codegen.
+const USE_FUSED_3LEAF: bool = cfg!(all(target_arch = "aarch64", target_feature = "neon"));
 
 /// A pending node visit of the plan loop.
 #[derive(Clone, Copy, Debug)]
@@ -173,7 +188,7 @@ impl DecodeWorkspace {
             "Pivco block tree payload too large ({} bytes)",
             block_tree_bytes.len()
         );
-        plan_block(tree, block_len, block_tree_bytes, trace, &mut self.plan_ops)?;
+        plan_block::<false>(tree, block_len, block_tree_bytes, trace, &mut self.plan_ops)?;
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut root = core::mem::take(&mut self.root_syms);
         let scratch = if tree.has_vec_vec {
@@ -251,7 +266,7 @@ impl DecodeWorkspace {
             "Pivco block tree payload too large ({} bytes)",
             block_tree_bytes.len()
         );
-        plan_block(
+        plan_block::<USE_FUSED_3LEAF>(
             tree,
             block_len,
             block_tree_bytes,
@@ -276,7 +291,13 @@ impl DecodeWorkspace {
             "Pivco block tree payload too large ({} bytes)",
             block_tree_bytes.len()
         );
-        plan_block(tree, block_len, block_tree_bytes, trace, &mut self.plan_ops)?;
+        plan_block::<USE_FUSED_3LEAF>(
+            tree,
+            block_len,
+            block_tree_bytes,
+            trace,
+            &mut self.plan_ops,
+        )?;
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let scratch = if tree.has_vec_vec {
             &mut self.scratch[SCRATCH_SYM_OFFSET..]
@@ -344,6 +365,32 @@ impl DecodeWorkspace {
                 let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
                 merge_cst_cst(bm, block_len, op.a, op.b, caller_out);
             }
+            OpKind::CstCstCst => {
+                let bm_p = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
+                let c_bit = merge_cst_cstcst::<false>(
+                    bm_p,
+                    &wire[scr..],
+                    block_len,
+                    op.a,
+                    op.b,
+                    op.c,
+                    caller_out,
+                );
+                pivco_ensure_eq!(c_bit, k, "Corrupt PIVCO bitmap popcount mismatch");
+            }
+            OpKind::CstCstLeaf => {
+                let bm_p = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
+                let c_bit = merge_cst_cstcst::<true>(
+                    bm_p,
+                    &wire[scr..],
+                    block_len,
+                    op.a,
+                    op.b,
+                    op.c,
+                    caller_out,
+                );
+                pivco_ensure_eq!(c_bit, k, "Corrupt PIVCO bitmap popcount mismatch");
+            }
             OpKind::CstVec => {
                 let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
                 let vc = merge_cst_vec(bm, block_len, op.a, &root_buf[k..], caller_out);
@@ -381,10 +428,29 @@ impl DecodeWorkspace {
     }
 }
 
+fn bm_source_of(bm: EncodedBitmap<'_>) -> (BmSource, u16) {
+    match bm {
+        EncodedBitmap::Raw(_) => (BmSource::Raw, 0u16),
+        EncodedBitmap::Sparse {
+            idx_bytes,
+            invert: false,
+        } => (BmSource::SparseOnes, (idx_bytes.len() / 2) as u16),
+        EncodedBitmap::Sparse {
+            idx_bytes,
+            invert: true,
+        } => (BmSource::SparseZeros, (idx_bytes.len() / 2) as u16),
+        EncodedBitmap::Rans {
+            payload,
+            flip,
+            table,
+        } => (BmSource::Rans { flip, table }, payload.len() as u16),
+    }
+}
+
 /// Fills `ops` for one block and validates framing, `node_headers` fields, `body`
 /// zero alignment pad bytes, and `body` slice bounds without materializing `Sparse*` or
 /// `Rans` bitmaps.
-fn plan_block(
+fn plan_block<const FUSE_3LEAF: bool>(
     tree: &PivcoTree,
     block_len: usize,
     wire: &[u8],
@@ -408,6 +474,7 @@ fn plan_block(
         a: sym,
         b: 0,
         bm_src: BmSource::Raw,
+        c: 0,
         node: 0,
         bm_len: 0,
         n: block_len as u32,
@@ -492,6 +559,7 @@ fn plan_block(
             a: sym,
             b: 0,
             bm_src: BmSource::Raw,
+            c: 0,
             node,
             bm_len: 0,
             n,
@@ -564,22 +632,7 @@ fn plan_block(
                 body_start,
                 bm,
             } => {
-                let (bm_src, bm_len) = match bm {
-                    EncodedBitmap::Raw(_) => (BmSource::Raw, 0u16),
-                    EncodedBitmap::Sparse {
-                        idx_bytes,
-                        invert: false,
-                    } => (BmSource::SparseOnes, (idx_bytes.len() / 2) as u16),
-                    EncodedBitmap::Sparse {
-                        idx_bytes,
-                        invert: true,
-                    } => (BmSource::SparseZeros, (idx_bytes.len() / 2) as u16),
-                    EncodedBitmap::Rans {
-                        payload,
-                        flip,
-                        table,
-                    } => (BmSource::Rans { flip, table }, payload.len() as u16),
-                };
+                let (bm_src, bm_len) = bm_source_of(bm);
                 (
                     usize::from(n_right),
                     bm_src,
@@ -607,6 +660,40 @@ fn plan_block(
                 ops.push(merge(OpKind::CstCst, l_sym, r_sym, 0));
             }
             (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
+                if FUSE_3LEAF
+                    && k_right * 4 >= len
+                    && hcur < hdr.len()
+                    && hdr[hcur] == BitmapMarker::Raw.to_byte()
+                    && let PivcoNode::Internal {
+                        left_child: ChildSpec::Leaf(s1),
+                        right_child: ChildSpec::Leaf(s2),
+                        ..
+                    } = tree.nodes[usize::from(r_idx)]
+                {
+                    let c_nbytes = k_right.div_ceil(8);
+                    let next_bcur = bcur
+                        .checked_add(c_nbytes)
+                        .filter(|&end| end <= body.len())
+                        .ok_or_else(|| {
+                            pivco_err!("Truncated PIVCO raw bitmap ({c_nbytes} bytes)")
+                        })?;
+                    let child_src = (b0 + bcur) as u32;
+                    hcur += 1;
+                    bcur = next_bcur;
+                    ops.push(PlanOp {
+                        kind: OpKind::CstCstCst,
+                        a: l_sym,
+                        b: s1,
+                        c: s2,
+                        bm_src,
+                        bm_len,
+                        k: k_right as u32,
+                        scr_off: child_src,
+                        src,
+                        ..fill(0)
+                    });
+                    continue;
+                }
                 ops.push(merge(OpKind::CstVec, l_sym, 0, k_left));
                 if k_right > 0 {
                     next = Some(visit(
@@ -619,6 +706,40 @@ fn plan_block(
                 }
             }
             (ChildSpec::Node(l_idx), ChildSpec::Leaf(r_sym)) => {
+                if FUSE_3LEAF
+                    && k_left * 4 >= len
+                    && hcur < hdr.len()
+                    && hdr[hcur] == BitmapMarker::Raw.to_byte()
+                    && let PivcoNode::Internal {
+                        left_child: ChildSpec::Leaf(s1),
+                        right_child: ChildSpec::Leaf(s2),
+                        ..
+                    } = tree.nodes[usize::from(l_idx)]
+                {
+                    let c_nbytes = k_left.div_ceil(8);
+                    let next_bcur = bcur
+                        .checked_add(c_nbytes)
+                        .filter(|&end| end <= body.len())
+                        .ok_or_else(|| {
+                            pivco_err!("Truncated PIVCO raw bitmap ({c_nbytes} bytes)")
+                        })?;
+                    let child_src = (b0 + bcur) as u32;
+                    hcur += 1;
+                    bcur = next_bcur;
+                    ops.push(PlanOp {
+                        kind: OpKind::CstCstLeaf,
+                        a: r_sym,
+                        b: s1,
+                        c: s2,
+                        bm_src,
+                        bm_len,
+                        k: k_left as u32,
+                        scr_off: child_src,
+                        src,
+                        ..fill(0)
+                    });
+                    continue;
+                }
                 ops.push(merge(OpKind::VecCst, 0, r_sym, k_right));
                 if k_left > 0 {
                     next = Some(visit(
@@ -821,6 +942,18 @@ fn exec_plan_op(
         OpKind::CstCst => {
             let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
             merge_cst_cst(bm, n, op.a, op.b, &mut out[..n]);
+        }
+        OpKind::CstCstCst => {
+            let bm_p = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
+            let c_bit =
+                merge_cst_cstcst::<false>(bm_p, &wire[scr..], n, op.a, op.b, op.c, &mut out[..n]);
+            pivco_ensure_eq!(c_bit, k, "Corrupt PIVCO bitmap popcount mismatch");
+        }
+        OpKind::CstCstLeaf => {
+            let bm_p = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
+            let c_bit =
+                merge_cst_cstcst::<true>(bm_p, &wire[scr..], n, op.a, op.b, op.c, &mut out[..n]);
+            pivco_ensure_eq!(c_bit, k, "Corrupt PIVCO bitmap popcount mismatch");
         }
         OpKind::CstVec => {
             let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;

@@ -88,6 +88,7 @@ use core::arch::aarch64::vmull_high_u32;
 use core::arch::aarch64::vmull_u32;
 use core::arch::aarch64::vmulq_f32;
 use core::arch::aarch64::vmvn_u8;
+use core::arch::aarch64::vmvnq_u8;
 use core::arch::aarch64::vorr_u16;
 use core::arch::aarch64::vorrq_u8;
 use core::arch::aarch64::vorrq_u16;
@@ -112,6 +113,7 @@ use core::arch::aarch64::vreinterpretq_u16_u32;
 use core::arch::aarch64::vreinterpretq_u32_u8;
 use core::arch::aarch64::vreinterpretq_u32_u16;
 use core::arch::aarch64::vreinterpretq_u32_u64;
+use core::arch::aarch64::vreinterpretq_u64_u8;
 use core::arch::aarch64::vreinterpretq_u64_u32;
 use core::arch::aarch64::vrev64q_u16;
 use core::arch::aarch64::vrev64q_u32;
@@ -154,6 +156,7 @@ use super::COMPRESS_LEFT_TAB;
 use super::COMPRESS_RIGHT_TAB;
 use super::G_MERGE_SHUF0;
 use super::G_MERGE_SHUF1;
+use super::MERGE_BITS_TAB;
 use super::P16REV_TABA;
 use super::P16REV_TABB0;
 use super::POPCNT8;
@@ -625,6 +628,554 @@ pub(super) unsafe fn merge_cst_cst_neon(
         out[pos] = if mb != 0 { right_sym } else { left_sym };
         pos += 1;
     }
+}
+
+/// Writes the low `rem` (`1..=7`) bytes of little-endian `val` to `dst[..rem]` without loops or
+/// data-dependent branches.
+#[inline]
+unsafe fn write_rem_lt8(dst: *mut u8, val: u64, rem: usize) {
+    debug_assert!((1..8).contains(&rem));
+    if rem >= 4 {
+        let hi_shift = (rem - 4) << 3;
+        unsafe {
+            dst.cast::<u32>().write_unaligned((val as u32).to_le());
+            dst.add(rem - 4)
+                .cast::<u32>()
+                .write_unaligned(((val >> hi_shift) as u32).to_le());
+        }
+    } else {
+        let mid = rem >> 1;
+        let last = rem - 1;
+        unsafe {
+            *dst = val as u8;
+            *dst.add(mid) = (val >> (mid << 3)) as u8;
+            *dst.add(last) = (val >> (last << 3)) as u8;
+        }
+    }
+}
+
+/// Writes the first `rem` (`1..=15`) lanes of `vec` to `dst[..rem]` without scalar loops.
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn write_rem_lt16(dst: *mut u8, vec: uint8x16_t, rem: usize) {
+    debug_assert!((1..16).contains(&rem));
+    let u64s = vreinterpretq_u64_u8(vec);
+    let lo = vgetq_lane_u64::<0>(u64s);
+    if rem >= 8 {
+        unsafe { dst.cast::<u64>().write_unaligned(lo.to_le()) };
+        if rem > 8 {
+            let hi = vgetq_lane_u64::<1>(u64s);
+            let k = rem - 8;
+            let tail = (lo >> (k << 3)) | (hi << ((8 - k) << 3));
+            unsafe { dst.add(k).cast::<u64>().write_unaligned(tail.to_le()) };
+        }
+    } else {
+        unsafe { write_rem_lt8(dst, lo, rem) };
+    }
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn load_cst_mask_pfx<const INVERT: bool>(bm_ptr: *const u8) -> (u64, u64) {
+    let raw_mask = unsafe { bm_ptr.cast::<u64>().read_unaligned() }.to_le();
+    let mask = if INVERT { !raw_mask } else { raw_mask };
+    let bm_vec = unsafe { vld1_u8(bm_ptr) };
+    let pop_vec = vcnt_u8(if INVERT { vmvn_u8(bm_vec) } else { bm_vec });
+    let pfx = vget_lane_u64::<0>(vreinterpret_u64_u8(pop_vec)).wrapping_mul(0x0101_0101_0101_0101);
+    (mask, pfx)
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn load_cst_mask_pfx_128<const INVERT: bool>(bm_ptr: *const u8) -> (u64, u64, u64, u64) {
+    let raw_a = unsafe { bm_ptr.cast::<u64>().read_unaligned() }.to_le();
+    let raw_b = unsafe { bm_ptr.add(8).cast::<u64>().read_unaligned() }.to_le();
+    let m_a = if INVERT { !raw_a } else { raw_a };
+    let m_b = if INVERT { !raw_b } else { raw_b };
+    let bm16 = unsafe { vld1q_u8(bm_ptr) };
+    let pop16 = vreinterpretq_u64_u8(vcntq_u8(if INVERT { vmvnq_u8(bm16) } else { bm16 }));
+    let pfx_a = vgetq_lane_u64::<0>(pop16).wrapping_mul(0x0101_0101_0101_0101);
+    let pfx_b = vgetq_lane_u64::<1>(pop16).wrapping_mul(0x0101_0101_0101_0101);
+    (m_a, m_b, pfx_a, pfx_b)
+}
+
+#[expect(clippy::inline_always, clippy::too_many_arguments)]
+#[inline(always)]
+unsafe fn merge_cst_cstcst_16b(
+    dest: *mut u8,
+    bm_c: *const u8,
+    cb: usize,
+    m16: usize,
+    cst_vec: uint8x16_t,
+    s1v: uint8x16_t,
+    s2v: uint8x16_t,
+    mb_tab: *const [u8; 8],
+    tab0: *const [i8; 16],
+    tab1: *const [i8; 16],
+) {
+    let child_bits =
+        (unsafe { bm_c.add(cb >> 3).cast::<u32>().read_unaligned() }.to_le() >> (cb & 7)) as usize;
+    let r_vec = unsafe {
+        let lo = vld1_u8(mb_tab.add(child_bits & 0xFF).cast::<u8>());
+        let hi = vld1_u8(mb_tab.add((child_bits >> 8) & 0xFF).cast::<u8>());
+        vbslq_u8(vcombine_u8(lo, hi), s2v, s1v)
+    };
+    unsafe {
+        let sh0 = vld1q_s8(tab0.add(m16 & 0xFF).cast::<i8>());
+        let sh1 = vld1q_s8(tab1.add((m16 >> 8) & 0xFF).cast::<i8>());
+        let sh = vreinterpretq_u8_s8(vabdq_s8(sh0, sh1));
+        vst1q_u8(dest, vqtbl2q_u8(uint8x16x2_t(r_vec, cst_vec), sh));
+    }
+}
+
+#[expect(clippy::inline_always, clippy::too_many_arguments)]
+#[inline(always)]
+unsafe fn merge_cst_cstcst_64b<const CLAMP_12: bool>(
+    dest: *mut u8,
+    bm_c: *const u8,
+    base: usize,
+    mask: u64,
+    pfx: u64,
+    cst_vec: uint8x16_t,
+    s1v: uint8x16_t,
+    s2v: uint8x16_t,
+    mb_tab: *const [u8; 8],
+    tab0: *const [i8; 16],
+    tab1: *const [i8; 16],
+) -> usize {
+    let p0 = ((pfx >> 8) & 0xFF) as usize;
+    let p1 = ((pfx >> 24) & 0xFF) as usize;
+    let p2 = ((pfx >> 40) & 0xFF) as usize;
+    let p3 = (pfx >> 56) as usize;
+
+    let clamp = |cb: usize| {
+        if CLAMP_12 {
+            ((cb >> 3).min(12) << 3) | (cb & 7)
+        } else {
+            cb
+        }
+    };
+    unsafe {
+        merge_cst_cstcst_16b(
+            dest,
+            bm_c,
+            clamp(base),
+            mask as usize,
+            cst_vec,
+            s1v,
+            s2v,
+            mb_tab,
+            tab0,
+            tab1,
+        );
+        merge_cst_cstcst_16b(
+            dest.add(16),
+            bm_c,
+            clamp(base + p0),
+            (mask >> 16) as usize,
+            cst_vec,
+            s1v,
+            s2v,
+            mb_tab,
+            tab0,
+            tab1,
+        );
+        merge_cst_cstcst_16b(
+            dest.add(32),
+            bm_c,
+            clamp(base + p1),
+            (mask >> 32) as usize,
+            cst_vec,
+            s1v,
+            s2v,
+            mb_tab,
+            tab0,
+            tab1,
+        );
+        merge_cst_cstcst_16b(
+            dest.add(48),
+            bm_c,
+            clamp(base + p2),
+            (mask >> 48) as usize,
+            cst_vec,
+            s1v,
+            s2v,
+            mb_tab,
+            tab0,
+            tab1,
+        );
+    }
+    base + p3
+}
+
+/// Fused 2-level 3-leaf merge (`INVERT = false`: `(Leaf(cst_sym), CstCst(s1, s2))`;
+/// `INVERT = true`: `(CstCst(s1, s2), Leaf(cst_sym))`), expanding `bm_c` in registers via
+/// `MERGE_BITS_TAB` without intermediate symbol buffer reads or writes and returning `c_bit`
+/// (number of child bits consumed).
+#[target_feature(enable = "neon")]
+#[inline(never)]
+pub(super) unsafe fn merge_cst_cstcst_neon<const INVERT: bool>(
+    bm_p: &[u8],
+    bm_c: &[u8],
+    k: usize,
+    cst_sym: u8,
+    s1: u8,
+    s2: u8,
+    out_ptr: *mut u8,
+) -> usize {
+    if k == 0 {
+        return 0;
+    }
+    let mb_tab = MERGE_BITS_TAB.0.as_ptr();
+    let tab0 = G_MERGE_SHUF0.0.as_ptr();
+    let tab1 = G_MERGE_SHUF1.0.as_ptr();
+    let cst_vec = vdupq_n_u8(cst_sym);
+    let s1v = vdupq_n_u8(s1);
+    let s2v = vdupq_n_u8(s2);
+    let p_ptr = bm_p.as_ptr();
+    let c_ptr = bm_c.as_ptr();
+    let c_len = bm_c.len();
+
+    let mut c_bit = 0usize;
+    let mut idx = 0usize;
+
+    // 1. Unchecked 128B/iter fast path when `bm_c` has `>= 4` bytes beyond `k / 8` (`c_bit <= k`),
+    //    covering all interior wire blocks without per-iteration `c_len` checks.
+    if c_len >= (k >> 3) + 4 {
+        if idx + 128 <= k {
+            let (mut m_a, mut m_b, mut pfx_a, mut pfx_b) =
+                unsafe { load_cst_mask_pfx_128::<INVERT>(p_ptr) };
+            while idx + 256 <= k {
+                let next_p = unsafe { p_ptr.add((idx + 128) >> 3) };
+                let raw_a = unsafe { next_p.cast::<u64>().read_unaligned() }.to_le();
+                let raw_b = unsafe { next_p.add(8).cast::<u64>().read_unaligned() }.to_le();
+                let nm_a = if INVERT { !raw_a } else { raw_a };
+                let nm_b = if INVERT { !raw_b } else { raw_b };
+                let bm16 = unsafe { vld1q_u8(next_p) };
+                let pop16 =
+                    vreinterpretq_u64_u8(vcntq_u8(if INVERT { vmvnq_u8(bm16) } else { bm16 }));
+                c_bit = unsafe {
+                    merge_cst_cstcst_64b::<false>(
+                        out_ptr.add(idx),
+                        c_ptr,
+                        c_bit,
+                        m_a,
+                        pfx_a,
+                        cst_vec,
+                        s1v,
+                        s2v,
+                        mb_tab,
+                        tab0,
+                        tab1,
+                    )
+                };
+                let npfx_a = vgetq_lane_u64::<0>(pop16).wrapping_mul(0x0101_0101_0101_0101);
+                let npfx_b = vgetq_lane_u64::<1>(pop16).wrapping_mul(0x0101_0101_0101_0101);
+                c_bit = unsafe {
+                    merge_cst_cstcst_64b::<false>(
+                        out_ptr.add(idx + 64),
+                        c_ptr,
+                        c_bit,
+                        m_b,
+                        pfx_b,
+                        cst_vec,
+                        s1v,
+                        s2v,
+                        mb_tab,
+                        tab0,
+                        tab1,
+                    )
+                };
+                idx += 128;
+                m_a = nm_a;
+                m_b = nm_b;
+                pfx_a = npfx_a;
+                pfx_b = npfx_b;
+            }
+            c_bit = unsafe {
+                let cb_mid = merge_cst_cstcst_64b::<false>(
+                    out_ptr.add(idx),
+                    c_ptr,
+                    c_bit,
+                    m_a,
+                    pfx_a,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                );
+                merge_cst_cstcst_64b::<false>(
+                    out_ptr.add(idx + 64),
+                    c_ptr,
+                    cb_mid,
+                    m_b,
+                    pfx_b,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                )
+            };
+            idx += 128;
+        }
+        if idx + 64 <= k {
+            let (mask, pfx) = unsafe { load_cst_mask_pfx::<INVERT>(p_ptr.add(idx >> 3)) };
+            c_bit = unsafe {
+                merge_cst_cstcst_64b::<false>(
+                    out_ptr.add(idx),
+                    c_ptr,
+                    c_bit,
+                    mask,
+                    pfx,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                )
+            };
+            idx += 64;
+        }
+        while idx + 16 <= k {
+            let raw_m16 = unsafe { p_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
+            let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
+            unsafe {
+                merge_cst_cstcst_16b(
+                    out_ptr.add(idx),
+                    c_ptr,
+                    c_bit,
+                    m16,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                );
+            }
+            c_bit += usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
+            idx += 16;
+        }
+        if idx < k {
+            let rem = k - idx;
+            let raw_m16 = if rem > 8 {
+                unsafe { p_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le()
+            } else {
+                u16::from(unsafe { *p_ptr.add(idx >> 3) })
+            };
+            let valid_mask = (1u16 << rem) - 1;
+            let m16 = usize::from((if INVERT { !raw_m16 } else { raw_m16 }) & valid_mask);
+            let child_bits = (unsafe { c_ptr.add(c_bit >> 3).cast::<u32>().read_unaligned() }
+                .to_le()
+                >> (c_bit & 7)) as usize;
+            let out16 = unsafe {
+                let lo = vld1_u8(mb_tab.add(child_bits & 0xFF).cast::<u8>());
+                let hi = vld1_u8(mb_tab.add((child_bits >> 8) & 0xFF).cast::<u8>());
+                let r_vec = vbslq_u8(vcombine_u8(lo, hi), s2v, s1v);
+                let sh0 = vld1q_s8(tab0.add(m16 & 0xFF).cast::<i8>());
+                let sh1 = vld1q_s8(tab1.add(m16 >> 8).cast::<i8>());
+                let sh = vreinterpretq_u8_s8(vabdq_s8(sh0, sh1));
+                vqtbl2q_u8(uint8x16x2_t(r_vec, cst_vec), sh)
+            };
+            unsafe { write_rem_lt16(out_ptr.add(idx), out16, rem) };
+            c_bit += usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
+        }
+        return c_bit;
+    }
+
+    // 2. Bounded / tail path (`c_len < (k >> 3) + 4`): software-pipelined 128B/iter while `bm_c`
+    //    has `>= 20` bytes ahead (`16` max advance + `4`-byte load), then zero-padded 24B stack
+    //    tail so skewed / small `bm_c` finishes completely in NEON without scalar loops.
+    if idx + 128 <= k && c_len >= 20 {
+        let (mut m_a, mut m_b, mut pfx_a, mut pfx_b) =
+            unsafe { load_cst_mask_pfx_128::<INVERT>(p_ptr) };
+        while idx + 256 <= k && (c_bit >> 3) + 20 <= c_len {
+            let next_p = unsafe { p_ptr.add((idx + 128) >> 3) };
+            let raw_a = unsafe { next_p.cast::<u64>().read_unaligned() }.to_le();
+            let raw_b = unsafe { next_p.add(8).cast::<u64>().read_unaligned() }.to_le();
+            let nm_a = if INVERT { !raw_a } else { raw_a };
+            let nm_b = if INVERT { !raw_b } else { raw_b };
+            let bm16 = unsafe { vld1q_u8(next_p) };
+            let pop16 = vreinterpretq_u64_u8(vcntq_u8(if INVERT { vmvnq_u8(bm16) } else { bm16 }));
+            c_bit = unsafe {
+                merge_cst_cstcst_64b::<false>(
+                    out_ptr.add(idx),
+                    c_ptr,
+                    c_bit,
+                    m_a,
+                    pfx_a,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                )
+            };
+            let npfx_a = vgetq_lane_u64::<0>(pop16).wrapping_mul(0x0101_0101_0101_0101);
+            let npfx_b = vgetq_lane_u64::<1>(pop16).wrapping_mul(0x0101_0101_0101_0101);
+            c_bit = unsafe {
+                merge_cst_cstcst_64b::<false>(
+                    out_ptr.add(idx + 64),
+                    c_ptr,
+                    c_bit,
+                    m_b,
+                    pfx_b,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                )
+            };
+            idx += 128;
+            m_a = nm_a;
+            m_b = nm_b;
+            pfx_a = npfx_a;
+            pfx_b = npfx_b;
+        }
+        if (c_bit >> 3) + 20 <= c_len {
+            c_bit = unsafe {
+                let cb_mid = merge_cst_cstcst_64b::<false>(
+                    out_ptr.add(idx),
+                    c_ptr,
+                    c_bit,
+                    m_a,
+                    pfx_a,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                );
+                merge_cst_cstcst_64b::<false>(
+                    out_ptr.add(idx + 64),
+                    c_ptr,
+                    cb_mid,
+                    m_b,
+                    pfx_b,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                )
+            };
+            idx += 128;
+        }
+    }
+
+    while idx + 64 <= k && (c_bit >> 3) + 11 <= c_len {
+        let (mask, pfx) = unsafe { load_cst_mask_pfx::<INVERT>(p_ptr.add(idx >> 3)) };
+        c_bit = unsafe {
+            merge_cst_cstcst_64b::<false>(
+                out_ptr.add(idx),
+                c_ptr,
+                c_bit,
+                mask,
+                pfx,
+                cst_vec,
+                s1v,
+                s2v,
+                mb_tab,
+                tab0,
+                tab1,
+            )
+        };
+        idx += 64;
+    }
+
+    if idx < k {
+        let base_byte = (c_bit >> 3).min(c_len);
+        let rem_c = (c_len - base_byte).min(12);
+        let mut tail_c = [0u8; 24];
+        if rem_c > 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(c_ptr.add(base_byte), tail_c.as_mut_ptr(), rem_c);
+            }
+        }
+        let mut rel_c_bit = c_bit - (base_byte << 3);
+        let t_ptr = tail_c.as_ptr();
+
+        while idx + 64 <= k {
+            let (mask, pfx) = unsafe { load_cst_mask_pfx::<INVERT>(p_ptr.add(idx >> 3)) };
+            rel_c_bit = unsafe {
+                merge_cst_cstcst_64b::<true>(
+                    out_ptr.add(idx),
+                    t_ptr,
+                    rel_c_bit,
+                    mask,
+                    pfx,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                )
+            };
+            idx += 64;
+        }
+
+        while idx + 16 <= k {
+            let raw_m16 = unsafe { p_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
+            let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
+            let clamped_cb = ((rel_c_bit >> 3).min(12) << 3) | (rel_c_bit & 7);
+            unsafe {
+                merge_cst_cstcst_16b(
+                    out_ptr.add(idx),
+                    t_ptr,
+                    clamped_cb,
+                    m16,
+                    cst_vec,
+                    s1v,
+                    s2v,
+                    mb_tab,
+                    tab0,
+                    tab1,
+                );
+            }
+            rel_c_bit += usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
+            idx += 16;
+        }
+
+        if idx < k {
+            let rem = k - idx;
+            let raw_m16 = if rem > 8 {
+                unsafe { p_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le()
+            } else {
+                u16::from(unsafe { *p_ptr.add(idx >> 3) })
+            };
+            let valid_mask = (1u16 << rem) - 1;
+            let m16 = usize::from((if INVERT { !raw_m16 } else { raw_m16 }) & valid_mask);
+            let byte_idx = (rel_c_bit >> 3).min(12);
+            let child_bits = (unsafe { t_ptr.add(byte_idx).cast::<u32>().read_unaligned() }.to_le()
+                >> (rel_c_bit & 7)) as usize;
+            let out16 = unsafe {
+                let lo = vld1_u8(mb_tab.add(child_bits & 0xFF).cast::<u8>());
+                let hi = vld1_u8(mb_tab.add((child_bits >> 8) & 0xFF).cast::<u8>());
+                let r_vec = vbslq_u8(vcombine_u8(lo, hi), s2v, s1v);
+                let sh0 = vld1q_s8(tab0.add(m16 & 0xFF).cast::<i8>());
+                let sh1 = vld1q_s8(tab1.add(m16 >> 8).cast::<i8>());
+                let sh = vreinterpretq_u8_s8(vabdq_s8(sh0, sh1));
+                vqtbl2q_u8(uint8x16x2_t(r_vec, cst_vec), sh)
+            };
+            unsafe { write_rem_lt16(out_ptr.add(idx), out16, rem) };
+            rel_c_bit += usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
+        }
+
+        c_bit = (base_byte << 3) + rel_c_bit;
+    }
+
+    c_bit
 }
 
 #[target_feature(enable = "neon")]
