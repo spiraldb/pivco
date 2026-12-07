@@ -347,6 +347,294 @@ counting a new tree's bytes and a fixed 128-byte switching margin. The costs com
 lengths. Inputs of one segment or less never set the bit, so their bytes are the same as before
 the feature existed.
 
+## Format impact of the x86 optimization work
+
+The new AVX2/AVX-512 kernels preserve the layouts specified above. The byte header remains
+18 bytes with version 1; features, offsets, bitmap markers, rANS lane order, table selection,
+and padding keep their existing meanings. The D=7 AVX2 packer also writes the same natural
+tail bits as the scalar packer. The 24-byte aligned container proposed in PR #92 was measured
+as a separate version and has not been adopted.
+The SIMD framing copy produces the same bytes as `copy_within`, including existing header
+alignment and tail padding; all 168 streams match the preceding candidate.
+
+The guarded sparse partition loops and comparison-mask unseen scan also preserve all 168
+streams, including occurrence counts when the unseen scan stops early. Their sampling only
+selects a kernel implementation; it does not change tree planning or stored data.
+
+The subsequent BMI2/AVX2 three-leaf merge and AVX-512 register DP also introduce no layout
+change. The DP preserves scalar arithmetic order and strict tie-breaking, so it selects the
+same tree; the wider merge changes only reconstruction. Initializing previously unused DP
+stride padding affects only private scratch memory. All 168 streams still match the preceding
+candidate.
+
+Raw blocks now skip construction of their tree's private decode tables. All metadata is still
+validated: trees used only by raw blocks, and unused segmented-tree entries, pass a bounded
+preorder validator with the same depth, opcode, symbol-uniqueness and complete-input checks.
+Canonical nibble tables retain the existing parser. This changes neither stored bytes nor
+valid-stream interpretation. Oversized flat subtrees now return an error before copying past
+the 256-symbol rank table; previously malformed metadata could panic there.
+
+The exact alphabetic planner's subsequent bounds-check optimization changes only private
+upper-triangle scratch access. Its split search and tie-breaking remain identical. All 168
+writer outputs, plus 2,208 varied serialized histogram trees, match the preceding implementation.
+
+The row-only exact alphabetic DP and its rolling neighbor bounds also preserve tree decisions
+and stored bytes. Reusing the spare cost buffer for the final transpose changes private
+scratch layout only; the same 2,208 serialized histogram trees pass normally and under ASAN. The
+subsequent eight-/sixteen-lane u32 solver also preserves exact split order, tie-breaking,
+serialized trees, and all 168 byte-stream sizes and hashes; it changes no format fields. The
+masked-candidate extension and p16 partition tables also preserve every measured stream and
+serialized tree. They change only how existing splits and stable rank partitions are computed.
+The near-capacity alphabetic slot solver and full-capacity complete-tree shortcut also keep
+all 2,208 measured serialized trees and all 168 byte streams unchanged. They introduce no
+fields, markers, padding, version change, or new interpretation of existing bytes.
+The AVX2 small-vector sparse scatter decoder also preserves every writer output; it executes
+an existing validated sparse representation directly instead of materializing a dense bitmap.
+
+The single-lambda tree-planning change can write a different legal tree, bitmap representation,
+and compressed size. It introduces no new byte interpretation.
+
+OP planning also includes metadata cost when deciding whether to add a tree for a wide,
+non-majority segment, and compares against raw-block fallback. Its unconstrained alphabetic
+solver uses Garsia-Wachs above 16 symbols. With flat nodes enabled, the byte writer may try a
+bounded interval/depth search before the exact height-limited DP. A candidate must fit the
+depth limit and cost at most 2% more raw histogram bits than the unconstrained optimum, which
+is a lower bound on the height-limited optimum. This bounds modeled bits, not final container
+size. Search work and hash probes are capped; failure falls back to the exact builder. Public
+histogram constructors retain their exact optimum.
+
+The current writer allowance is 2%, increased from 0.5% after comparing actual output sizes
+and encode/decode timings. It changes legal tree and bitmap choices, not their wire meaning.
+In the 168-case audit (inputs capped at 512 KiB), ten streams differ from the preceding
+writer and maximum growth is 0.3353%; maximum measured growth since goal-start is 0.6059%.
+This is measured corpus behavior rather than a universal final-container-size guarantee.
+
+The later histogram-scratch and four-symbol mixed-run sampling changes add no wire fields,
+markers, padding, version or interpretation. All 168 audited streams remain byte-identical
+to the preceding writer. Sampling can still select different legal trees on other inputs;
+this corpus result is not a universal byte-for-byte output guarantee.
+
+The leaf-first root encoder is an execution change: it derives the same bitmap by comparing
+with the root leaf symbol, preserves the other child's byte order and maps that child to the
+same ranks. Tree choices and wire interpretation are unchanged. All 168 corpus streams and
+4,200 independent flat-child payload comparisons match their preceding/generic encoders.
+
+Aligned bitmap expansion, direct AVX2 child-prefix shuffles and empty-mask rANS skipping
+change execution only. This iteration preserves all 168 preceding encoded streams exactly
+and introduces no fields, markers, padding, version or wire-interpretation changes.
+
+SIMD sample-probe classification and repeated-word histogram aggregation preserve the same
+probe guard, sample counts, rounding and resulting trees. All 168 preceding encoded streams
+remain byte-identical; this iteration has no size or wire-interpretation change.
+
+Later reduced-sample experiments are not retained. Although all 168 ordinary corpus streams
+matched, a quarter-sized narrow-alphabet sample increased PH size by up to 86.5% on changing
+frequency distributions. The writer keeps the full original stratified sample. Those
+experiments add no retained fields, markers, padding, version or writer-policy changes.
+
+Exact zero/one histogram counting and 64-byte AVX2 leaf compaction add no fields, markers,
+padding, version or wire-interpretation changes. The boolean fast path validates every byte
+before using exact frequencies; other inputs keep the original sampling policy. Parent
+bitmaps, compacted child order and counts are preserved. All 168 ordinary corpus streams and
+288 additional zero/one fixtures match the preceding writer exactly on both x86 tiers, and
+36 changing-distribution checks show zero size growth. These checks do not imply universal
+byte identity with develop or with the goal-start writer.
+
+The later arbitrary-constant histogram shortcut also adds no wire fields, markers, padding,
+version or interpretation. It validates every byte before setting the exact sole-symbol
+count. All 168 corpus streams and 720 constant/boolean fixtures match the preceding writer
+byte for byte; the 36 changing-distribution checks show zero size growth. Exact constant
+counts skip the sampling overfit margin, so writer tree choices may differ on other inputs
+near a planning threshold. Such trees use the existing layout and remain readable by the
+preceding implementation.
+
+Inlining cached CPU feature checks and separating cold initialization change execution only.
+All 168 ordinary corpus streams and 720 constant/boolean fixtures match the preceding writer
+exactly, and 72 narrow/wide frequency-change checks show zero size growth. No fields, markers,
+padding, version, writer tree policy or wire interpretation change.
+
+Broadening the exact alphabetic slot DP and adding contiguous SIMD transitions changes only
+the planning algorithm. The writer cost allowance is unchanged. All 168 ordinary streams,
+720 constant/boolean fixtures and 10,800 varied histogram trees match the preceding bytes;
+72 changing-distribution size checks show zero growth. No format fields, markers, padding,
+version or interpretation change.
+
+Paired RawQuad decoder groups and the shorter x86 symbol-workspace guard change execution
+and allocation only. Predicates retain their separate two-buffer requirement. All 168 ordinary
+streams and 720 constant/boolean fixtures match the preceding bytes; 72 distribution-change
+checks show zero growth. The RawQuad marker and bitmap layout keep their existing meaning.
+
+RawQuad bitplane marginal counts and separate AVX2 merge specializations change decoder execution only. The four exact counts are recovered before the bounded tail and still checked against the header. All 168 ordinary streams and 720 stress buffers match the previous bytes; there are no new fields, markers, padding, tree choices or sizes in this phase.
+
+Two-vector RawQuad merge specialization changes execution only. Active cursors and one bitplane total recover all four exact counts; the original bounded tail and header-count checks remain. All 168 ordinary streams and 720 stress buffers match the preceding bytes. The tested three/four-vector writer policies are rejected and add no retained format or allocation changes.
+
+Explicit AVX2 packed-bitmap copy/XOR and batched boolean comparison packing change
+predicate execution only. The encoder and writer policy are unchanged. All 168 ordinary
+streams and 720 constant/boolean stress buffers match the preceding bytes exactly; all 300
+serialized public-constructor trees per tier also match. No fields, markers, padding, version,
+interpretation or size changes are introduced. PGO and wider-copy experiments remain disabled.
+
+The single-group AVX2 rank compactor changes encoder execution only. Stable left/right
+byte order, bitmap bits, sparse-output shortcuts and bounded tails retain their meanings.
+All 168 ordinary streams and 720 constant/boolean stress buffers match the preceding bytes;
+all 300 serialized public-constructor trees per tier also match. No fields, markers, padding,
+version, writer policy, allocation or size changes are introduced by this phase.
+
+The binary-merge-fusion and isolated four-stream SIMD reader experiments are rejected.
+All fourteen models reproduce the retained writer's sizes and hashes in all 168 ordinary
+cases per ISA tier. No production source, writer policy, allocation, field, marker, padding,
+version, interpretation or encoded-size change from this investigation is retained.
+
+Table-free AVX2 merge controls and larger byte-block experiments are rejected. The private
+larger-block prototypes extend the existing `u16 block_size` range to 65,535 and keep all
+field widths; older readers reject values above 32,768. That extension and all larger-default
+writer policies are not retained. The production maximum/default remain 32,768 on x86,
+and this investigation adds no production format or encoded-size changes.
+
+Word/carry and SIMD appends of packed predicate bits change execution only. LSB-first bit
+order, inversion, exact output length and zeroed unused tail bits retain their meanings.
+All 168 ordinary compressed streams and 720 constant/boolean stress streams match the
+preceding writer byte for byte; all 300 serialized public-constructor trees per tier match.
+No fields, markers, padding, version, writer policy, allocation, interpretation or encoded
+size changes are introduced. Existing byte block-size limits remain unchanged.
+
+General bitmap population counts may use AVX2 nibble lookups and SAD from 512 logical bits,
+with native AVX-512 population counts still preferred. This changes execution only: counts
+exclude unused high tail bits, and no writer policy, wire field, marker or padding changes.
+
+Trusted ascending-symbol trees can partition original symbols instead of globally mapped
+ranks. Each pivot becomes `rank_to_sym[pivot_rank]`, preserving every binary and RawQuad
+classification. A contiguous Flat span uses `symbol - first_symbol`, exactly equal to
+`rank - base_rank`; gapped Flat spans retain the original LUT mapping. This changes execution
+only: tree fitting, writer decisions, fields, markers, padding and encoded lengths are
+unchanged. The AVX2 path may grow reusable bitmap scratch from `2 * ceil(n / 8)` to `n`
+bytes for local Flat mapping, at most 24 KiB more at the existing 32,768-byte block maximum.
+Native VBMI/VBMI2 mapping retains its existing path.
+
+RawQuad writer specializations recover exact quadrant counts from active output cursors and
+one or two bitplane totals. AVX2 classifies 32 symbols at once and uses stable eight-byte
+compaction; native AVX-512 uses byte compression and bounded masked tails. This changes
+execution only. All 1,056 tested ordinary/stress buffers match the preceding writer byte
+for byte, and 72 distribution-change guards show zero growth. No fields, markers, padding,
+version, writer policy, allocation policy or encoded-size changes are introduced.
+
+Native two-way merging can bound a run from remaining physical source capacities and
+remaining output, retaining the existing 128-output batches and clamped fallback. Three-leaf
+child-bit extraction can use a guarded nine-byte word and branch-free shift. Both changes
+affect execution only. All 1,056 ordinary/stress buffers match the preceding writer byte
+for byte, and 72 distribution-change guards show zero growth. No fields, markers, padding,
+version, writer policy, allocation policy or encoded-size changes are introduced.
+
+Native 512-value flat decoding may repeat small symbol tables and use implicit
+VPERMB/VPERMI2B index truncation instead of full-code masks. Partial cross-byte masks,
+128-value groups and horizontal tails remain unchanged. Exact source/output bounds remain. This is execution only: all 1,056 ordinary/stress buffers match the
+preceding writer byte for byte, and 72 distribution-change guards show zero growth. No fields,
+markers, padding, versions, writer policy or encoded-size changes are introduced.
+
+The subsequent AVX-512BW merge and direct-symbol dyadic rANS studies retain no
+implementation changes. The latter uses private diagnostic payloads and a modeled
+136-byte per-block envelope; it is not a serialized PIVCO extension. Its frequency
+tables come from existing tree code lengths, but feature negotiation, point access
+and predicates for such a format were not implemented. Both studies are rejected
+on measured decode performance, so they introduce no fields, markers, padding,
+version, writer policy or encoded-size changes.
+Independent-block dyadic rANS variants interleaving two, four or eight blocks are
+also rejected. They preserve the same private diagnostic payload model and add no
+production writer, reader, query path or format extension.
+The subsequent canonical Huffman prefix experiments are also rejected. Their private
+models divide a block into 8/16/32/64 contiguous substreams, derive reversed canonical
+codes from existing code lengths, and model eight framing bytes, a two-byte bit length
+per substream, and three or seven initialized padding bytes per substream, rounded to
+four bytes overall. These are different experimental payload layouts, not implemented
+PIVCO extensions. No serializer, feature negotiation, production reader, point access or
+predicate support is added, and no production format field or policy changes follow.
+The full-block AVX2 count-prefix studies also retain no changes. Their 16-output
+prefix arrays or 32-output prefixes plus byte half-counts are temporary decoder
+scratch, not serialized fields. Both layouts and all tested schedules lose to the
+retained decoder. They add no production marker, padding, version or writer policy.
+
+Four-group AVX2 rank partitioning loads 128 input ranks before writing either child,
+then emits the existing 32-rank masks and stable child streams in their original order.
+It changes execution only: ordinary and whole-file corpus sizes and hashes match the
+preceding writer. It adds no field, marker, padding, version or writer policy, and
+does not change the required input/output slack or encoded size.
+
+Native AVX-512 may fuse trusted symbol-to-rank lookup with a binary root partition.
+Every root whose tree shape could select `RawQuad` keeps the preceding writer path.
+The fused path emits the same bitmap and stable rank streams and uses the existing
+64-byte output slack. Helper placement within Rust modules changes no data layout on
+the wire. All tested ordinary and whole-file sizes/hashes remain identical; no field,
+feature bit, marker, padding, version, writer policy or encoded-size change is added.
+
+Trusted three-symbol leaf chains may form both binary bitmaps directly from source
+bytes. AVX2 or AVX-512BW equality masks build the root bitmap; BMI2 PEXT packs the
+child bitmap in its existing stable order. The existing bitmap writer makes every
+PHA, marker, header and padding decision. The path avoids rank and child-byte
+partition scratch but retains both serialized binary nodes. It adds no field,
+feature bit, marker, padding, version, writer policy or encoded-size change.
+
+The experimental weighted-bit-budget flattening policies are rejected. Although they add no
+new opcode, aliased wide sample frequencies cause up to 251.6% container growth. None of those
+writer-policy changes is retained. The separate PGO/Thin-LTO experiments preserve all 168
+ordinary streams and are not enabled as a default build configuration.
+
+Equal-cost optima and bounded-cost writer choices may assign different code lengths and
+produce different legal trees and bitmap choices. Huffman planning can also select an
+admissible full-byte `Flat(8)` root directly, using the existing raw-bit, effective-bit and
+decode-time guards before running the slot DP. All 112 tested Huffman streams match the
+preceding candidate. The AVX-512 two-chunk merge and the AVX2 eight-group merge pipeline
+change only reconstruction. None of these changes add fields, markers, padding, or a new
+payload layout.
+
+The byte-container writer also requires a compressed block to save more than `raw_padded / 64`
+bytes (integer division) relative to its 4-byte-aligned raw size. Otherwise it uses the existing
+raw-block offset flag and raw payload. The comparison uses the actual encoded size after
+padding; it does not change tree planning or the low-level block encoder. Relative to keeping
+the compressed payload, a changed block grows by at most `1 / 63` (about 1.59%). No header,
+opcode, feature bit, or payload interpretation is added.
+
+If every block is raw, automatically fitted metadata with a large first tree (over the
+129-byte canonical-table size), or with segmented trees, is now replaced by the existing
+two-byte singleton encoding. The optional segmented-tree section and its flag are removed.
+Offsets, raw-block flags and payload bytes keep their existing interpretation. Raw values do
+not use tree ranks and need not appear in that unused singleton. Small/canonical single-tree
+containers keep their framing; `encode_with_tree` retains its caller-supplied model.
+
+This metadata choice shrinks JPEG OP-PH and OP-PHA by 621 bytes each. Their offset tables and
+payload bytes match the preceding implementation exactly. Across the 28-input, six-mode
+comparison, 63 of 168 streams now differ from goal-start and 105 match. Fitted coding-tree
+choices account for 58 (26 Huffman and 32 OP); the minimum-saving rule affects five streams
+with one overlap; unused metadata changes two with one overlap. Its two new size deltas are
+negative. Maximum overall growth versus goal-start stays 0.495% (2,020 bytes at the 512 KiB
+cap), and the earlier raw-rule maximum additional growth stays 0.1044% (444 bytes).
+
+All streams round-trip. The 672 standard cross-version reads cover both directions and both
+x86 tiers. Another 27 constructed-fixture cross-reads exercise full decode, range/point reads
+and six predicates on goal-start, the preceding implementation and this implementation,
+including segmented files whose first tree is canonical and raw values absent from the
+singleton. That earlier measurement used an 18-byte/version-1 header. The rebase onto
+`b875eef2` adopts develop’s 24-byte header and offset padding; this metadata choice
+adds no opcode, feature bit or payload layout.
+
+This branch already contained three differences from `develop` at `58ce3fd9` before the x86
+optimization phase:
+
+| Inherited difference | Bytes affected | Reason |
+|---|---|---|
+| Hybrid vertical flat packing | Existing `Flat(2..=7)` payloads with at least 128 values use the 512/128-value vertical layout described above, followed by a natural tail. | SIMD unpacking reads whole byte columns. |
+| `RawQuad` marker `0x05` | Seven header bytes (marker plus three `u16` counts), followed by two bitplanes, replace two levels of binary node encoding when applicable. | Partition and merge four subtrees in one pass. |
+| Canonical nibbles opcode `0x0A` | A 129-byte root tree replaces a longer pre-order serialization, only when it is strictly shorter. | Reduce metadata and tree parsing work for wide canonical trees. |
+
+These inherited streams are not generally interchangeable with develop: its reader rejects
+the new marker/opcode, and its natural flat payload ordering differs from the vertical layout.
+Version 1 and the feature word do not distinguish the two flat layouts. The current SIMD work
+retains this branch's existing layout rather than assigning a new interpretation to it.
+
+The imported integer API uses the same shared tree and block encodings and the integer buffers
+specified below. The narrow SIMD decoder changes only reconstruction of those buffers. The
+imported audit fixes reject noncanonical empty segmented containers, zero-count sparse
+bitmaps, and invalid header block sizes; writers already avoid these invalid forms.
+
 ## Integer codec
 
 The integer codec compresses non-negative 64-bit integer values for a host format such as Vortex
@@ -408,3 +696,149 @@ The codec produces three buffers:
 
 See [Integer codec buffers with raw bits](EXAMPLES.md#integer-codec-buffers-with-raw-bits) in the
 examples for one block and several blocks.
+
+## Compact runtime nodes and predicate workspace (2026-12-06)
+
+The `candidate-compact-spine-v2` update changes only in-memory compiled child IDs, tree
+construction, and predicate scratch allocation. Compiled child IDs fit in u8; raw-arena and
+public trace IDs retain their existing widths. There is no stream-version, feature-bit, marker,
+field, padding, rank-order, tree-choice, block-choice, writer-policy or encoded-size change. All
+old/new capped, whole-file and minimum-v4 corpus outputs and all 600 public-constructor
+serialized trees match. Raw and compressed bitmap readers keep their existing validation.
+
+## Bounded slot-DP arithmetic (2026-12-07)
+
+`candidate-u128-slot-bounded` changes only u128 addition in the exact slot-DP solver. With at
+most 256 u64 weights and depth at most 11, savings plus the reachable-state marker fit below
+2^76. Ordinary addition therefore gives the same costs, strict comparisons and tie choices.
+All other DP addition/infinity behavior is preserved. There is no stream-version, feature-bit,
+marker, field, padding, symbol/rank order, tree choice, block choice, writer policy or encoded-size
+change. All old/new capped, whole-file and minimum-v4 corpus outputs and all 600 public
+constructor serialized trees match. The tested SIMD assembly alternatives were rejected and
+are absent from the retained implementation.
+
+## Exact SIMD integer histogram (2026-12-07)
+
+`candidate-pow2-wide-hist` changes only how the encoder counts unsigned Pow2-Bin symbols. It
+counts every input value exactly, with four-small-value scalar counting or AVX-512 F/CD
+classification. The first-eight-value guard selects the implementation; it does not sample
+frequencies. Scalar tails and segment bounds preserve the exact u64 counts, null-fill symbol,
+tree construction and raw-bit packing. There is no stream-version, feature-bit, marker, field,
+padding, symbol/rank order, block geometry, tree policy or encoded-size change. All private
+prototype corpus/48-case integer outputs match the predecessor; final-source comparisons are
+recorded separately as they finish. The rejected packing, branchless Pow2-Bin formula,
+adaptive-density and new parallel/cache APIs are not part of this retained change.
+
+Final-source capped, whole-file and minimum-v4 byte comparisons, all 48 typed integer cases
+per tier (including minimum-v4), and all 600 public-constructor trees confirm identical bytes
+to the predecessor. No format or encoded-size change is retained in this phase.
+
+## Exact staged integer encoding and decoder capacity windows (2026-12-07)
+
+The retained `candidate-prebin-bitwindow-v2` working source makes no wire-format change.
+It counts every eligible unsigned, all-valid input while caching its exact Pow2-Bin symbol
+and packing the existing raw bits. The first-eight-value guard chooses an execution path;
+it never estimates frequencies. Four u64 count stripes produce the same histogram and tree.
+Symbols are mapped to that tree's ranks with the existing bounded LUT and block encoder.
+
+Each block still finishes its raw words on a 64-bit boundary, in little-endian order, with
+the same starts and final sentinel. The direct writer reserves space for a worst case of
+one word per block value before writing through spare capacity: each value contributes at most 62
+bits, so complete words plus a partial tail cannot exceed that bound. Only initialized
+words enter the vector's length. Extra symbol/start storage and vector capacity are runtime
+allocation choices and do not enter serialization. Stream version, feature bits, markers,
+field widths, alignment/padding, block geometry, symbol/rank order and tree policy are unchanged.
+The earlier vector histogram dispatch is subsumed by this exact staged path and removed.
+
+The native three-leaf decoder also preserves the stream. It bounds a batch by physical
+child-bit capacity before reusing the existing PDEP/blend loop; short and truncated inputs
+retain the guarded loop and clamped tail. It introduces no input-padding requirement.
+
+Private standard integer, primitive-width, block-size and bit-by-bit raw-word oracles confirm
+identical serialized components. Full Root validation and fresh retained-source capped/whole
+and minimum-v4 corpus, original/typed integer and all 600 public-constructor comparisons
+confirm identical bytes to the predecessor. C encoded sizes are unchanged from the preceding
+comparison. Prototype measurements remain separate in `BENCHMARKING.md`. No format or
+encoded-size change is retained in these execution paths.
+
+## Signed and mixed-prefix staged execution (2026-12-07)
+
+The provisional `candidate-mixed-prefix-v1` source extends the exact staged path to
+signed, nonnegative all-valid input and mixed prefixes. It introduces **zero wire-format
+changes**. For at least 1,024 all-valid values, the first eight converted values select
+an execution path: an all-wide prefix uses the existing unsigned kernel or its signed
+counterpart; a prefix containing both values below 32 and values at least 32 uses a
+four-value small-symbol fast path. All-small prefixes and other inputs keep the original
+fallback. The prefix selects an algorithm only: every eligible value is counted exactly.
+
+Signed staging validates every quad and tail, using the signed conversion consistently
+for validation, symbols and raw bits. The complete histogram, tree construction, symbol
+order, rank mapping, block encoding, little-endian raw-word alignment and sentinels are
+unchanged. No version, feature bit, marker, header field, padding, block geometry or size
+allowance is added. Temporary symbol buffers and vector capacities are runtime storage
+only. The public signed error behavior and nullable/all-invalid no-read paths are retained.
+
+Independent raw-bit, public all-one-validity wire and custom-conversion oracles confirm
+component equality. Prototype and fresh integrated-source original/typed/signed/natural-
+prefix cohorts retain equal serialized sizes and hashes. Full correctness and sanitizer
+checks, minimum-v4 and C measurements are complete and recorded separately in
+`BENCHMARKING.md`. Runtime performance and allocation
+tradeoffs do not change the format or justify a fourfold-speed claim.
+
+## Exact byte-primitive histogram and SIMD rank population (2026-12-07)
+
+`candidate-small-byte-hist-v1` adds **zero wire-format changes**. For at least
+8,192 all-valid values of exact `u8` type, or exact `i8` interpreted as signed,
+the fallback histogram can count the 256 byte values and fold their frequencies
+into the existing 150 Pow2-Bin symbols. Signed-i8 bytes >=128 trigger the negative-
+value error before encoding. The exact small-symbol fill choice and tie rule are
+unchanged. Other types and validity modes retain their existing conversion and
+no-read behavior; custom `AsPrimitive` implementations are not reinterpreted.
+
+After the complete histogram and unchanged tree construction, at least 1,024
+all-valid byte primitives with raw bits and at least seven eighths below 32 can
+use a value-to-rank SIMD table and a packed >=32 predicate. Only set predicate
+positions enter the original raw-word writer, in source order. The exact maximum
+byte-table bound comes from the histogram. Signed validation has already completed.
+The preceding first-eight-value staged routing remains in force.
+
+Every block keeps its original rank order, tree coding, raw word alignment,
+little-endian representation, header geometry and final sentinel. No version,
+feature bit, marker, tree policy, padding, symbol or size allowance changes. The
+new stack tables/masks do not enter serialization, and no full-input symbol cache
+is added by these paths. Independent original nullable-wire and raw-boundary
+oracles, signed rejection and custom-cast tests, and all private cohort hashes
+verify byte equality. Exact integrated-source comparisons, minimum-v4 checks and
+C-paired wire hashes are complete and recorded separately in `BENCHMARKING.md`.
+
+The staged integer encoder can derive the largest cached symbol from its exact
+histogram and pass that bound to the existing rank-lookup routine. This chooses a
+smaller SIMD table where possible. It changes no tree, symbol/rank order, block
+boundary, raw width/alignment, header, feature bit, version, or serialized byte.
+The histogram and symbol cache are produced by the same complete pass, including
+signed validation, so the bound is exact. This optimization adds no cache or
+other heap allocation. Experimental modal histogram/staging paths remain separate
+from the retained implementation and likewise propose no format changes.
+
+
+### Combined modal SIMD staging and integer predicates (2026-12-07)
+
+All format changes: **none**. Exact u16/i16/u64/i64 modal staging counts and
+validates the full input, then emits the existing symbol tree, headers, raw-word
+alignment and payload. The four-window sample chooses an implementation only.
+Complete integer predicate blocks write packed results through the existing
+validated helper; partial blocks retain the existing slice path. Serialized
+output remains identical across the compared modes, widths, validity cases and
+block geometry. The temporary N-byte symbol cache affects heap use, not the
+encoded format. The prepared u32/i32 experiment is not integrated or measured.
+
+
+### Native mask registers and 32-bit modal staging (2026-12-07)
+
+All format changes in this phase: **none**. Exact u32/sign-validated i32 staging
+uses the existing symbols, full histograms, tree construction, block boundaries,
+raw alignment and payload. The four-window sample chooses only an implementation.
+Native AVX-512 mask-register assembly changes exception discovery for existing
+16/32/64-bit staging; AVX2/scalar and tails preserve the same output. Final byte
+and integer stream hashes match retained Combined13. The N-byte temporary symbol
+cache affects heap use only. Earlier documented format changes remain separate.

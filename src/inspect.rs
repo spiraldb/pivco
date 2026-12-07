@@ -73,7 +73,7 @@ impl From<ChildSpec> for NodeRef {
     fn from(child: ChildSpec) -> Self {
         match child {
             ChildSpec::Leaf(sym) => Self::Leaf(sym),
-            ChildSpec::Node(idx) => Self::Node(idx),
+            ChildSpec::Node(idx) => Self::Node(u16::from(idx)),
         }
     }
 }
@@ -141,7 +141,7 @@ pub enum Field {
         entry: usize,
         /// Masked 4-byte-aligned offset in bytes (bits `0..=30`).
         offset: u32,
-        /// Whether bit `31` (`RAW_BLOCK_BIT`) is set, flagging block `entry - 1` as raw.
+        /// Whether bit `31` is set, flagging block `entry - 1` as raw.
         is_raw: bool,
     },
     /// Byte length of an internal-root block's `node_headers`.
@@ -170,8 +170,19 @@ pub enum Field {
     RansWords,
     /// Packed codes of a flat subtree.
     FlatCodes,
+    /// Packed 4-bit canonical Huffman code-length table (`128` bytes, 2 nibbles per byte).
+    CanonicalNibbles,
     /// Raw uncompressed block payload bytes (flagged by bit 31 on the block's end offset).
     RawBlock,
+    /// `RawQuad` fused 2-level child counts (`n1`, `n2`, `n3` as three `u16`s).
+    RawQuadCounts {
+        /// Count routed to child `C1` (`left -> right`).
+        n1: u16,
+        /// Count routed to child `C2` (`right -> left`).
+        n2: u16,
+        /// Count routed to child `C3` (`right -> right`).
+        n3: u16,
+    },
     /// Zero bytes padding a block payload to a multiple of 4.
     BlockPad,
 }
@@ -183,6 +194,7 @@ impl Field {
             self,
             Self::BitmapMarker(_)
                 | Self::NRight(_)
+                | Self::RawQuadCounts { .. }
                 | Self::RawBitmap
                 | Self::SparsePad
                 | Self::SparseCount(_)
@@ -252,7 +264,7 @@ pub struct NodeBitmap {
 pub struct BlockLayout {
     /// Tree that codes the block.
     pub tree: u16,
-    /// Whether the block is stored as raw uncompressed bytes (`RAW_BLOCK_BIT`).
+    /// Whether the block is stored as raw uncompressed bytes.
     pub is_raw: bool,
     /// Byte range of its payload in the container.
     pub payload: (usize, usize),
@@ -445,21 +457,25 @@ fn inspect_bytes_into(
     rec: &mut Recorder,
     layout: &mut Layout,
 ) -> Result<()> {
-    let mut spans = Vec::new();
-    let view = ContainerView::parse(bytes, Some(&mut spans), rec)?;
+    let mut extra_spans = Vec::new();
+    let view = ContainerView::parse(bytes, &mut extra_spans, rec)?;
     pivco_ensure!(
         view.len <= limits.max_len,
         "Container decodes to {} bytes, over the inspect limit of {}",
         view.len,
         limits.max_len
     );
+    let total_trees = 1 + extra_spans.len();
     pivco_ensure!(
-        spans.len() <= limits.max_trees,
+        total_trees <= limits.max_trees,
         "Container has {} trees, over the inspect limit of {}",
-        spans.len(),
+        total_trees,
         limits.max_trees
     );
-    for (t, &(lo, hi)) in spans.iter().enumerate() {
+    for (t, (lo, hi)) in core::iter::once(view.first_tree)
+        .chain(extra_spans.iter().copied())
+        .enumerate()
+    {
         rec.at(lo, Some(t as u16), None);
         let mut tree = PivcoTree::single_symbol(0);
         tree.parse_traced(&bytes[lo..hi], MAX_SYMBOLS, rec)?;
@@ -485,8 +501,8 @@ fn inspect_bytes_into(
                 is_raw: true,
                 payload: (start, start + wire.len()),
                 split: None,
-                visits: alloc::vec::Vec::new(),
-                bitmaps: alloc::vec::Vec::new(),
+                visits: Vec::new(),
+                bitmaps: Vec::new(),
                 symbols: wire[..block_len].to_vec(),
             });
             continue;
@@ -623,23 +639,13 @@ mod tests {
         assert_tiles(&raw_layout, encoded_raw.len());
         assert_eq!(encoded_raw.len(), 44);
         assert!(raw_layout.blocks[0].is_raw);
+        assert!(raw_layout.regions.iter().any(|r| r.field
+            == Field::BlockOffset {
+                entry: 1,
+                offset: 4,
+                is_raw: true,
+            }));
         assert_eq!(raw_layout.blocks[0].symbols, b"abac");
-        assert!(raw_layout.regions.iter().any(|r| {
-            r.field
-                == Field::BlockOffset {
-                    entry: 0,
-                    offset: 0,
-                    is_raw: false,
-                }
-        }));
-        assert!(raw_layout.regions.iter().any(|r| {
-            r.field
-                == Field::BlockOffset {
-                    entry: 1,
-                    offset: 4,
-                    is_raw: true,
-                }
-        }));
         assert!(
             raw_layout
                 .regions
@@ -661,6 +667,7 @@ mod tests {
             .collect();
         assert!(fields.contains(&(8, 16, Field::Len(32))));
         assert!(fields.contains(&(20, 22, Field::TreeLen(8))));
+        assert!(!layout.blocks[0].is_raw);
         assert!(fields.contains(&(
             36,
             40,
@@ -670,7 +677,6 @@ mod tests {
                 is_raw: false,
             }
         )));
-        assert!(!layout.blocks[0].is_raw);
         assert!(layout.blocks[0].split.is_some());
         assert_eq!(layout.blocks[0].bitmaps.len(), 2);
         assert_eq!(layout.blocks[0].symbols, input);

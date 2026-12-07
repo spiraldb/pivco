@@ -136,17 +136,33 @@ impl BlockReader<'_> {
         Out: Copy,
         F: Copy + Fn(u64) -> Out,
     {
+        pivco_ensure!(
+            in_block_start <= in_block_end,
+            "Pivco decode range starts after its end"
+        );
         let copy_len = in_block_end - in_block_start;
-        debug_assert_eq!(dst_slice.len(), copy_len);
-        if copy_len == 0 {
-            return Ok(());
-        }
-
+        pivco_ensure!(
+            dst_slice.len() == copy_len,
+            "Pivco decode output length {} differs from range length {copy_len}",
+            dst_slice.len()
+        );
+        pivco_ensure!(
+            block_idx < self.num_blocks(),
+            "Pivco decode block {block_idx} exceeds block count {}",
+            self.num_blocks()
+        );
         let block_len = self.block_len(block_idx);
+        pivco_ensure!(
+            block_len <= crate::MAX_BYTE_BLOCK_SIZE,
+            "Pivco block length {block_len} exceeds the maximum supported byte block length"
+        );
         pivco_ensure!(
             in_block_end <= block_len,
             "Pivco decode range {in_block_end} exceeds block_len {block_len}"
         );
+        if copy_len == 0 {
+            return Ok(());
+        }
 
         let block_tree_bytes = self.block_tree_slice(block_idx);
         let syms = ws.decode_block_symbols(self.tree.tree(), block_len, block_tree_bytes)?;
@@ -272,6 +288,10 @@ impl BlockReader<'_> {
     /// Walks the wavelet tree top-down in `O(depth)` without decoding the rest of the block.
     pub fn decode_value_at(&self, block_idx: usize, pos_in_block: usize) -> Result<u64> {
         let block_len = self.block_len(block_idx);
+        pivco_ensure!(
+            block_len <= crate::MAX_BYTE_BLOCK_SIZE,
+            "Pivco block length {block_len} exceeds the maximum supported byte block length"
+        );
         pivco_ensure!(
             pos_in_block < block_len,
             "Pivco point access pos_in_block {pos_in_block} >= block_len {block_len}"

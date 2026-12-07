@@ -64,7 +64,6 @@ use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_sub_epi64;
 use core::mem::MaybeUninit;
 
-use super::POW2_LUTS64;
 use crate::simd::x86_512::low_mask;
 use crate::simd::x86_512::raw_window;
 
@@ -214,6 +213,30 @@ pub(super) unsafe fn reconstruct_pow2_values_avx512_narrow(
     bit_pos
 }
 
+/// Largest raw width [`decode_pow2_values_bytes`] handles: byte prefix sums of 16 widths stay
+/// below 256, and a 32-bit lane holds `7 + 15` bits of field plus offset.
+pub(super) const BYTE_MAX_EBITS: u8 = 15;
+
+/// `Pow2-Bin` lookups for symbols below 64: raw width `e`, and the leading bits `l` that a value
+/// is `(l << e) | raw`.
+const fn pow2_luts() -> ([u8; 64], [u8; 64]) {
+    let mut e = [0u8; 64];
+    let mut l = [0u8; 64];
+    let mut s = 0;
+    while s < 64 {
+        if s >= 32 {
+            e[s] = ((s - 24) >> 1) as u8;
+            l[s] = (2 + (s & 1)) as u8;
+        } else {
+            l[s] = s as u8;
+        }
+        s += 1;
+    }
+    (e, l)
+}
+
+static POW2_LUTS: ([u8; 64], [u8; 64]) = pow2_luts();
+
 /// `VPERMB` zero mask that keeps the low byte of each dword.
 const DWORD_LOW_BYTES: u64 = 0x1111_1111_1111_1111;
 
@@ -260,8 +283,8 @@ unsafe fn emit16<Out, F: Fn(u64) -> Out>(
 ///
 /// # Safety
 ///
-/// `dst.len() == syms.len()`, and every symbol has at most [`super::BYTE_MAX_EBITS`] raw bits
-/// (other symbols give wrong values). Raw loads are masked to `raw`.
+/// `dst.len() == syms.len()`, and every symbol has at most [`BYTE_MAX_EBITS`] raw bits (other
+/// symbols give wrong values). Raw loads are masked to `raw`.
 // Kept out of line: inlined into a caller's decode loop it runs short of registers and spills.
 #[inline(never)]
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2")]
@@ -276,8 +299,8 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
     // SAFETY: the tables hold 64 bytes each.
     let (e_lut, l_lut) = unsafe {
         (
-            _mm512_loadu_si512(POW2_LUTS64.0.as_ptr().cast()),
-            _mm512_loadu_si512(POW2_LUTS64.1.as_ptr().cast()),
+            _mm512_loadu_si512(POW2_LUTS.0.as_ptr().cast()),
+            _mm512_loadu_si512(POW2_LUTS.1.as_ptr().cast()),
         )
     };
     let c32 = _mm512_set1_epi32(32);
