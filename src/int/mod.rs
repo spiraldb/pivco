@@ -229,8 +229,8 @@ pub struct PivcoOptions {
     pub allow_flat: bool,
     /// `log2(block_values)` in `10..=13` (`1,024..=8,192`), or `0` for `DEFAULT_BLOCK_SHIFT` (12, 4,096 rows).
     pub block_shift: u8,
-    /// Optional joint flat-shape / shallow-skeleton effort (`Plain`, `Swift`, `Turbo`, `Hyper`,
-    /// `Flat`, `Auto`, `Exact`).
+    /// Optional joint flat-shape / shallow-skeleton effort (`Plain`, `Shallow(D0..=D3)`,
+    /// `Auto`, `Exact`).
     pub joint_effort: crate::JointEffort,
 }
 
@@ -285,7 +285,7 @@ impl PivcoOptions {
         self
     }
 
-    /// Overrides `joint_effort` (e.g. `Swift`, `Turbo`, `Hyper`, `Flat`).
+    /// Overrides `joint_effort` (e.g. `JointEffort::Shallow(ShallowDepth::D0..=D3)`).
     #[must_use]
     pub const fn with_joint_effort(mut self, effort: crate::JointEffort) -> Self {
         self.joint_effort = effort;

@@ -3474,7 +3474,7 @@ pub fn compress_bytes_parallel_into(
         return Err(err);
     }
 
-    append_parallel_offsets_and_payload(&parts, num_offsets, out);
+    append_parallel_offsets_and_payload(&parts, num_offsets, header_start, out);
     Ok(())
 }
 
@@ -3539,7 +3539,7 @@ pub fn compress_bytes_with_tree_parallel_into(
         return Err(err);
     }
 
-    append_parallel_offsets_and_payload(&parts, num_offsets, out);
+    append_parallel_offsets_and_payload(&parts, num_offsets, header_start, out);
     Ok(())
 }
 
@@ -3622,8 +3622,12 @@ where
 fn append_parallel_offsets_and_payload(
     parts: &[(Vec<u32>, Vec<u8>)],
     num_offsets: usize,
+    header_start: usize,
     out: &mut Vec<u8>,
 ) {
+    // Align `block_offsets` (and `payload`) to 4 bytes relative to `header_start`.
+    let offsets_pad = (4 - ((out.len() - header_start) & 3)) & 3;
+    out.resize(out.len() + offsets_pad, 0);
     let offsets_start = out.len();
     out.resize(offsets_start + 4 * num_offsets, 0);
     let mut cursor = 0u32;

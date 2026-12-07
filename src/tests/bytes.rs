@@ -1761,10 +1761,10 @@ fn test_parallel_compress_matches_single_threaded() -> Result<()> {
     for opts in [
         ByteOptions::ph(),
         ByteOptions::pha(),
-        ByteOptions::ph().with_joint_effort(crate::JointEffort::Swift),
-        ByteOptions::ph().with_joint_effort(crate::JointEffort::Turbo),
-        ByteOptions::ph().with_joint_effort(crate::JointEffort::Hyper),
-        ByteOptions::ph().with_joint_effort(crate::JointEffort::Flat),
+        ByteOptions::ph().with_joint_effort(crate::JointEffort::Shallow(crate::ShallowDepth::D3)),
+        ByteOptions::ph().with_joint_effort(crate::JointEffort::Shallow(crate::ShallowDepth::D2)),
+        ByteOptions::ph().with_joint_effort(crate::JointEffort::Shallow(crate::ShallowDepth::D1)),
+        ByteOptions::ph().with_joint_effort(crate::JointEffort::Shallow(crate::ShallowDepth::D0)),
     ] {
         let single = crate::compress_bytes(&data, opts)?;
         for threads in [0, 1, 2, 4, 8, usize::MAX] {

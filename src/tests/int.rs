@@ -1167,10 +1167,10 @@ fn test_int_shallow_fast_modes_and_cached_tree() -> Result<()> {
 
     for effort in [
         crate::JointEffort::default(),
-        crate::JointEffort::Swift,
-        crate::JointEffort::Turbo,
-        crate::JointEffort::Hyper,
-        crate::JointEffort::Flat,
+        crate::JointEffort::Shallow(crate::ShallowDepth::D3),
+        crate::JointEffort::Shallow(crate::ShallowDepth::D2),
+        crate::JointEffort::Shallow(crate::ShallowDepth::D1),
+        crate::JointEffort::Shallow(crate::ShallowDepth::D0),
     ] {
         let opts = PivcoOptions::ph().with_joint_effort(effort);
         let mut cached: Option<IntTree> = None;
@@ -1282,7 +1282,7 @@ fn test_int_shallow_fast_modes_and_cached_tree() -> Result<()> {
         true,
         Validity::AllValid,
         &mut cached,
-        PivcoOptions::ph().with_joint_effort(crate::JointEffort::Swift),
+        PivcoOptions::ph().with_joint_effort(crate::JointEffort::Shallow(crate::ShallowDepth::D3)),
     )?;
     assert!(
         crate::encode_primitive_slice_with_cached_tree(
@@ -1290,7 +1290,8 @@ fn test_int_shallow_fast_modes_and_cached_tree() -> Result<()> {
             true,
             Validity::AllValid,
             &mut cached,
-            PivcoOptions::ph().with_joint_effort(crate::JointEffort::Swift),
+            PivcoOptions::ph()
+                .with_joint_effort(crate::JointEffort::Shallow(crate::ShallowDepth::D3)),
         )
         .is_err()
     );
