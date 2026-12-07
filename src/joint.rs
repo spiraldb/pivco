@@ -571,10 +571,14 @@ fn solve_slot_dp_inner(
             if jlo > 0 {
                 cost[nrow_off..nrow_off + jlo].fill(MaybeUninit::new(f32::INFINITY));
             }
+            // SAFETY: Every source cell read for `jp2 in jlo..=jhi2` has `t1 in tlo[l]..=thi[l]`
+            // and `src_j <= dp_row_cap(t1, h, sigma)`, so it was initialized at level `l`.
             if jlo <= jhi2
-                && crate::simd::dp_double_row_simd(
-                    cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
-                )
+                && unsafe {
+                    crate::simd::dp_double_row_simd(
+                        cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                    )
+                }
             {
                 continue;
             }

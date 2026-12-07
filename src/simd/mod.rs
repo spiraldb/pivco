@@ -1891,7 +1891,8 @@ pub(crate) fn dp_sweep_row_simd(
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() {
-            if jcap < 36 && dpt_stride >= 36 {
+            let need_len = if jcap < 20 { 20 } else { 36 };
+            if jcap < 36 && dpt_stride >= 36 && row.len() >= need_len && prow.len() >= need_len {
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon(
@@ -1938,9 +1939,16 @@ pub(crate) fn dp_sweep_row_simd(
 }
 /// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
 /// returning `false` without touching `cost` when none applies.
+///
+/// # Safety
+///
+/// Every source cell `cost[(t0 + jp2) * w + src_j]` read for `jp2 in jlo..=jhi2` (with
+/// `k1 = 2 * jp2 + pp`, `t1 = t0 + jp2`, `src_j = (k1 - (t1 & 1)) >> 1` when `((t1 ^ k1) & 1) == 0`
+/// and `src_j = (k1 - 1 - (t1 & 1)) >> 1` when `((t1 ^ k1) & 1) != 0 && k1 > 0`) must be
+/// initialized.
 #[expect(clippy::too_many_arguments)]
 #[inline]
-pub(crate) fn dp_double_row_simd(
+pub(crate) unsafe fn dp_double_row_simd(
     cost: &mut [MaybeUninit<f32>],
     w: usize,
     nrow_off: usize,
@@ -1960,6 +1968,16 @@ pub(crate) fn dp_double_row_simd(
             && 2 * jhi2 + pp < dp0.len(),
         "dp_double_row_simd slice bounds mismatch"
     );
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
+            unsafe {
+                neon::dp_double_row_neon(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+            }
+            return true;
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let feats = x86::features();

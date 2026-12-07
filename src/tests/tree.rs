@@ -948,9 +948,12 @@ fn test_dp_kernels_match_scalar_bits() {
             let mut got: Vec<MaybeUninit<f32>> =
                 cost0.iter().copied().map(MaybeUninit::new).collect();
             crate::simd::test_only::set_avx512_disabled(disable_avx512);
-            let handled = crate::simd::dp_double_row_simd(
-                &mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
-            );
+            // SAFETY: Every cell of `got` was initialized from `cost0`.
+            let handled = unsafe {
+                crate::simd::dp_double_row_simd(
+                    &mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                )
+            };
             crate::simd::test_only::set_avx512_disabled(false);
             assert!(handled, "{mode_name} doubling not handled");
             let got: Vec<u32> = got
@@ -1046,6 +1049,53 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
         assert_eq!(
             got_p, want_p,
             "neon general sweep prow, jcap {jcap} stride {stride}"
+        );
+    }
+
+    // Doubling transition, against the scalar loop in `solve_slot_dp_inner`.
+    for _ in 0..1_000 {
+        let w = rng.random_range(1..140usize);
+        let tp = rng.random_range(0..300usize);
+        let pp = tp & 1;
+        let t0 = usize::midpoint(tp, pp);
+        let jhi2 = rng.random_range(0..w);
+        let jlo = rng.random_range(0..=jhi2);
+        let rows = tp.max(t0 + jhi2) + 1;
+        let cost0: Vec<f32> = (0..rows * w).map(|_| value(&mut rng)).collect();
+        let dp0: Vec<f32> = (0..=2 * jhi2 + pp)
+            .map(|_| rng.random_range(0.0..1e4f32))
+            .collect();
+        let a0 = rng.random_range(0.0..32.0f32);
+        let tcz = rng.random_range(0.0..64.0f32);
+        let nrow_off = tp * w;
+
+        let mut want = cost0.clone();
+        for jp2 in (jlo..=jhi2).rev() {
+            let k1 = 2 * jp2 + pp;
+            let t1 = t0 + jp2;
+            let val = if ((t1 ^ k1) & 1) == 0 {
+                want[t1 * w + ((k1 - (t1 & 1)) >> 1)]
+            } else if k1 == 0 {
+                f32::INFINITY
+            } else {
+                want[t1 * w + ((k1 - 1 - (t1 & 1)) >> 1)] + a0 * dp0[k1] + tcz
+            };
+            want[nrow_off + jp2] = val;
+        }
+
+        let mut got: Vec<MaybeUninit<f32>> = cost0.iter().copied().map(MaybeUninit::new).collect();
+        // SAFETY: Every cell of `got` was initialized from `cost0`.
+        assert!(unsafe {
+            crate::simd::dp_double_row_simd(&mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0)
+        });
+        let got: Vec<u32> = got
+            .iter()
+            .map(|x| unsafe { x.assume_init() }.to_bits())
+            .collect();
+        assert_eq!(
+            got,
+            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            "neon doubling row, w {w} tp {tp} jlo {jlo} jhi2 {jhi2}"
         );
     }
 }
