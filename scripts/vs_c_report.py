@@ -33,6 +33,7 @@ def load(path):
             "bytes": int(r["bytes"]),
             "ours_size": int(r["ours_size"]),
             "c_size": int(r["c_size"]),
+            "ours_encode_ns": float(r["ours_encode_ns"]),
             "ours_decode_ns": float(r["ours_decode_ns"]),
         }
     return out
@@ -154,48 +155,91 @@ def main():
             rows_out.append("| " + " | ".join(cells) + " |")
         return rows_out
 
-    # Summary: standard modes always visible; extra fast/sampled modes in their own collapse.
-    if base is not None:
-        summary_cols = [
-            "inputs",
-            "mode",
-            "size (B)",
-            "size vs base",
-            "ratio (vs C)",
-            "encode (vs C)",
-            "encode vs base",
-            "decode (vs C)",
-            "decode vs base",
-        ]
-    else:
-        summary_cols = [
-            "inputs",
-            "mode",
-            "size (B)",
-            "ratio (vs C)",
-            "encode (vs C)",
-            "decode (vs C)",
-        ]
-    summary_header = [
-        "| " + " | ".join(summary_cols) + " |",
-        "|---|---|" + "|".join(["---:"] * (len(summary_cols) - 2)) + "|",
+    all_modes = modes + extra_modes
+    num_inputs = len({k[0] for k in head})
+
+    def mode_gbs(table, keys, ns_field):
+        total_bytes = sum(table[k]["bytes"] for k in keys)
+        total_ns = sum(table[k][ns_field] for k in keys)
+        return total_bytes / total_ns if total_ns > 0 else float("nan")
+
+    # Top-level compact table: 1 row per mode across all modes (size + enc + dec, each with % delta).
+    has_ref_fallback = False
+    top_rows = []
+    for m in all_modes:
+        keys = [k for k in head if k[1] == m]
+        if not keys:
+            continue
+        h = means(head, keys, metrics)
+        h_size = sum(head[k]["ours_size"] for k in keys)
+        enc_gbs = mode_gbs(head, keys, "ours_encode_ns")
+        dec_gbs = mode_gbs(head, keys, "ours_decode_ns")
+        common_base = [k for k in keys if base is not None and k in base]
+        if common_base:
+            b = means(base, common_base, ("encode", "decode"))
+            h_common_size = sum(head[k]["ours_size"] for k in common_base)
+            b_common_size = sum(base[k]["ours_size"] for k in common_base)
+            s_delta = fmt_size_delta(h_common_size, b_common_size)
+            e_delta = fmt_speedup(h["encode"], b["encode"])
+            d_delta = fmt_speedup(h["decode"], b["decode"])
+            tag = ""
+        else:
+            ref_mode = "pha" if m.startswith("pha-") else "ph"
+            ref_keys = [(k[0], ref_mode) for k in keys if (k[0], ref_mode) in head]
+            if ref_keys and m != ref_mode:
+                r = means(head, ref_keys, ("encode", "decode"))
+                r_size = sum(head[k]["ours_size"] for k in ref_keys)
+                h_ref_size = sum(head[(k[0], m)]["ours_size"] for k in ref_keys)
+                s_delta = fmt_size_delta(h_ref_size, r_size)
+                e_delta = fmt_speedup(h["encode"], r["encode"])
+                d_delta = fmt_speedup(h["decode"], r["decode"])
+                tag = "†"
+                has_ref_fallback = True
+            else:
+                s_delta = e_delta = d_delta = "–"
+                tag = ""
+        top_rows.append(
+            "| "
+            + " | ".join(
+                [
+                    f"`{m}`{tag}",
+                    fmt_bytes(h_size),
+                    s_delta,
+                    f"{fmt(enc_gbs)} ({fmt(h['encode'])}×)",
+                    e_delta,
+                    f"{fmt(dec_gbs)} ({fmt(h['decode'])}×)",
+                    d_delta,
+                ]
+            )
+            + " |"
+        )
+
+    top_cols = [
+        "mode",
+        "size (B)",
+        "size Δ",
+        "enc GB/s (vs C)",
+        "enc Δ",
+        "dec GB/s (vs C)",
+        "dec Δ",
     ]
+    delta_note = (
+        "**Δ**: vs base (`size`: `-` smaller, `+` larger; `enc`/`dec`: `+` faster, `-` slower)."
+        if base is not None
+        else "**Δ**: vs `ph`/`pha` (`size`: `-` smaller, `+` larger; `enc`/`dec`: `+` faster, `-` slower)."
+    )
+    if base is not None and has_ref_fallback:
+        delta_note += " `†` = new mode (Δ vs `ph`/`pha`)."
+
     lines = [
         args.marker,
         f"## {args.title}",
         "",
-        "pivco ÷ C, geometric mean over "
-        + f"{len({k[0] for k in head})} inputs. **ratio (vs C)** > 1: pivco compresses better. "
-        "**encode / decode (vs C)** < 1: pivco is faster than C."
-        + (
-            " **size vs base**: total compressed byte change (`-` smaller, `+` larger)."
-            " **encode / decode vs base**: PR speedup over the base branch measured in the same job (`+` faster, `-` slower)."
-            if base
-            else ""
-        ),
+        f"{num_inputs} inputs (whole files). **vs C** < 1× = pivco faster than C. {delta_note}",
         "",
-        *summary_header,
-        *render_summary_rows(std_groups),
+        "| " + " | ".join(top_cols) + " |",
+        "|---|" + "|".join(["---:"] * (len(top_cols) - 1)) + "|",
+        *top_rows,
     ]
 
     # The cases furthest behind C (standard modes), which are where the work is.
@@ -228,56 +272,40 @@ def main():
             )
             lines.append(f"Largest size increase vs base: {top}.  ")
 
-    if extra_groups:
-        # Compare each fast/sampled mode against its reference mode (`pha` for `pha-*`, else `ph`)
-        # from the same run so size/speed tradeoffs are immediately visible even before the mode
-        # exists on base.
-        fast_cols = [
+    # Detailed category breakdown (integer columns vs text & binary) collapsed.
+    if base is not None:
+        summary_cols = [
             "inputs",
             "mode",
             "size (B)",
-            "size vs ref",
+            "size vs base",
             "ratio (vs C)",
             "encode (vs C)",
-            "encode vs ref",
+            "encode vs base",
             "decode (vs C)",
-            "decode vs ref",
+            "decode vs base",
         ]
-        fast_rows = []
-        for label, mode, keys in extra_groups:
-            ref_mode = "pha" if mode.startswith("pha-") else "ph"
-            h = means(head, keys, metrics)
-            h_size = sum(head[k]["ours_size"] for k in keys)
-            n = len({k[0] for k in keys})
-            ref_keys = [(k[0], ref_mode) for k in keys if (k[0], ref_mode) in head]
-            if ref_keys:
-                r = means(head, ref_keys, ("encode", "decode"))
-                r_size = sum(head[k]["ours_size"] for k in ref_keys)
-                h_ref_size = sum(head[(k[0], mode)]["ours_size"] for k in ref_keys)
-                s_delta = fmt_size_delta(h_ref_size, r_size)
-                e_delta = fmt_speedup(h["encode"], r["encode"])
-                d_delta = fmt_speedup(h["decode"], r["decode"])
-            else:
-                s_delta = e_delta = d_delta = "–"
-            cells = [
-                f"{label} ({n})",
-                mode,
-                fmt_bytes(h_size),
-                s_delta,
-                fmt(h["ratio"]),
-                fmt(h["encode"]),
-                e_delta,
-                fmt(h["decode"]),
-                d_delta,
-            ]
-            fast_rows.append("| " + " | ".join(cells) + " |")
+    else:
+        summary_cols = [
+            "inputs",
+            "mode",
+            "size (B)",
+            "ratio (vs C)",
+            "encode (vs C)",
+            "decode (vs C)",
+        ]
+    summary_header = [
+        "| " + " | ".join(summary_cols) + " |",
+        "|---|---|" + "|".join(["---:"] * (len(summary_cols) - 2)) + "|",
+    ]
+    all_cat_groups = build_groups(all_modes, include_all=False)
+    if all_cat_groups:
         lines += [
             "",
-            f"<details><summary>Fast / sampled modes summary ({', '.join(extra_modes)}; ref = ph/pha)</summary>",
+            "<details><summary>Breakdown: integer columns vs text & binary</summary>",
             "",
-            "| " + " | ".join(fast_cols) + " |",
-            "|---|---|" + "|".join(["---:"] * (len(fast_cols) - 2)) + "|",
-            *fast_rows,
+            *summary_header,
+            *render_summary_rows(all_cat_groups),
             "",
             "</details>",
         ]
