@@ -1,0 +1,96 @@
+[
+  {
+    "input": "silesia.dickens",
+    "mode": "pha",
+    "operation": "encode",
+    "iterations": 15000,
+    "repeats": 3,
+    "counts": {
+      "previous": {
+        "cycles:u": {
+          "count": 11526718831.0,
+          "running_percent": "100.00"
+        },
+        "instructions:u": {
+          "count": 54017867532.0,
+          "running_percent": "100.00"
+        }
+      },
+      "new": {
+        "cycles:u": {
+          "count": 11237246992.0,
+          "running_percent": "100.00"
+        },
+        "instructions:u": {
+          "count": 53007767927.0,
+          "running_percent": "100.00"
+        }
+      }
+    },
+    "cycle_reduction_percent": 2.511311703218555,
+    "instruction_reduction_percent": 1.8699360992020297
+  },
+  {
+    "input": "silesia.dickens",
+    "mode": "pha-fast",
+    "operation": "encode",
+    "iterations": 15000,
+    "repeats": 3,
+    "counts": {
+      "previous": {
+        "cycles:u": {
+          "count": 10748568893.0,
+          "running_percent": "100.00"
+        },
+        "instructions:u": {
+          "count": 50181486976.0,
+          "running_percent": "100.00"
+        },
+        "branches:u": {
+          "count": 2416585532.0,
+          "running_percent": "100.00"
+        },
+        "branch-misses:u": {
+          "count": 13331153.0,
+          "running_percent": "100.00"
+        },
+        "L1-dcache-loads": {
+          "count": 13674466438.0,
+          "running_percent": "100.00"
+        },
+        "L1-dcache-load-misses": {
+          "count": 208182138.0,
+          "running_percent": "100.00"
+        }
+      },
+      "new": {
+        "cycles:u": {
+          "count": 10396592321.0,
+          "running_percent": "100.00"
+        },
+        "instructions:u": {
+          "count": 49083520893.0,
+          "running_percent": "100.00"
+        },
+        "branches:u": {
+          "count": 2275506587.0,
+          "running_percent": "100.00"
+        },
+        "branch-misses:u": {
+          "count": 12608546.0,
+          "running_percent": "100.00"
+        },
+        "L1-dcache-loads": {
+          "count": 12894447348.0,
+          "running_percent": "100.00"
+        },
+        "L1-dcache-load-misses": {
+          "count": 168170006.0,
+          "running_percent": "100.00"
+        }
+      }
+    },
+    "cycle_reduction_percent": 3.274636609802306,
+    "instruction_reduction_percent": 2.1879903310261017
+  }
+]

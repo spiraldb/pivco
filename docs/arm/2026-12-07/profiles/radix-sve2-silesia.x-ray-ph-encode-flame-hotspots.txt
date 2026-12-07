@@ -1,0 +1,286 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 525  of event 'cycles:u'
+# Event count (approx.): 3295843219
+#
+# Overhead  Symbol                                                          IPC   [IPC Coverage]
+# ........  ..............................................................  ....................
+#
+    48.20%  [.] pivco::tree::accumulate_histogram                           -      -            
+            |
+            ---pivco::bytes::planning_histogram
+               <alloc::vec::Vec<[u64; 256]> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<[u64; 256], core::iter::adapters::map::Map<core::slice::iter::Chunks<u8>, pivco::bytes::serial_planning_histograms::{closure#0}>>>::from_iter
+               pivco::bytes::serial_planning_histograms
+               pivco::bytes::fit_trees_with_histograms
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+    19.18%  [.] pivco::simd::neon::partition_ranks_neon::<true, true, 0>    -      -            
+            |
+            ---pivco::codec::encode::encode_internal_node
+               |          
+               |--14.63%--pivco::codec::encode::encode_block_ranks
+               |          <pivco::bytes::ByteEncoder>::encode_block_inner
+               |          <pivco::bytes::ByteEncoder>::encode_container_block
+               |          <pivco::bytes::ByteEncoder>::compress_into
+               |          pivco::bytes::compress_bytes_into
+               |          tail_matrix::main
+               |          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               |          std::rt::lang_start::<()>::{closure#0}
+               |          std::rt::lang_start_internal
+               |          main
+               |          __libc_start_call_main
+               |          __libc_start_main@@GLIBC_2.34
+               |          _start
+               |          
+                --4.55%--pivco::codec::encode::encode_internal_node
+                          pivco::codec::encode::encode_block_ranks
+                          <pivco::bytes::ByteEncoder>::encode_block_inner
+                          <pivco::bytes::ByteEncoder>::encode_container_block
+                          <pivco::bytes::ByteEncoder>::compress_into
+                          pivco::bytes::compress_bytes_into
+                          tail_matrix::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+    11.53%  [.] pivco::simd::neon::map_bytes_lut_neon::<false>              -      -            
+            |
+            ---<pivco::bytes::ByteEncoder>::encode_block_inner
+               <pivco::bytes::ByteEncoder>::encode_container_block
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     3.36%  [.] pivco::tree::build_lengths_two_queue                        -      -            
+            |          
+            |--2.37%--pivco::tree::huffman_code_lens
+            |          pivco::bytes::fit_trees_with_histograms
+            |          <pivco::bytes::ByteEncoder>::compress_into
+            |          pivco::bytes::compress_bytes_into
+            |          tail_matrix::main
+            |          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+            |          std::rt::lang_start::<()>::{closure#0}
+            |          std::rt::lang_start_internal
+            |          main
+            |          __libc_start_call_main
+            |          __libc_start_main@@GLIBC_2.34
+            |          _start
+            |          
+             --0.99%--<pivco::tree::PivcoTree>::from_histogram_inner
+                       pivco::bytes::fit_trees_with_histograms
+                       <pivco::bytes::ByteEncoder>::compress_into
+                       pivco::bytes::compress_bytes_into
+                       tail_matrix::main
+                       std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                       std::rt::lang_start::<()>::{closure#0}
+                       std::rt::lang_start_internal
+                       main
+                       __libc_start_call_main
+                       __libc_start_main@@GLIBC_2.34
+                       _start
+
+     2.97%  [.] pivco::simd::neon::pack_flat_codes_neon                     -      -            
+            |
+            ---pivco::simd::pack_flat_codes
+               pivco::codec::encode::encode_internal_node
+               |          
+               |--1.98%--pivco::codec::encode::encode_internal_node
+               |          pivco::codec::encode::encode_block_ranks
+               |          <pivco::bytes::ByteEncoder>::encode_block_inner
+               |          <pivco::bytes::ByteEncoder>::encode_container_block
+               |          <pivco::bytes::ByteEncoder>::compress_into
+               |          pivco::bytes::compress_bytes_into
+               |          tail_matrix::main
+               |          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               |          std::rt::lang_start::<()>::{closure#0}
+               |          std::rt::lang_start_internal
+               |          main
+               |          __libc_start_call_main
+               |          __libc_start_main@@GLIBC_2.34
+               |          _start
+               |          
+                --0.99%--pivco::codec::encode::encode_block_ranks
+                          <pivco::bytes::ByteEncoder>::encode_block_inner
+                          <pivco::bytes::ByteEncoder>::encode_container_block
+                          <pivco::bytes::ByteEncoder>::compress_into
+                          pivco::bytes::compress_bytes_into
+                          tail_matrix::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+     2.57%  [.] __GI___memcpy_sve                                           -      -            
+            |          
+             --2.18%--pivco::bitmap_rans::write_node_bitmap
+                       pivco::codec::encode::encode_internal_node
+                       |          
+                       |--1.19%--pivco::codec::encode::encode_internal_node
+                       |          pivco::codec::encode::encode_block_ranks
+                       |          <pivco::bytes::ByteEncoder>::encode_block_inner
+                       |          <pivco::bytes::ByteEncoder>::encode_container_block
+                       |          <pivco::bytes::ByteEncoder>::compress_into
+                       |          pivco::bytes::compress_bytes_into
+                       |          tail_matrix::main
+                       |          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                       |          std::rt::lang_start::<()>::{closure#0}
+                       |          std::rt::lang_start_internal
+                       |          main
+                       |          __libc_start_call_main
+                       |          __libc_start_main@@GLIBC_2.34
+                       |          _start
+                       |          
+                        --0.99%--pivco::codec::encode::encode_block_ranks
+                                  <pivco::bytes::ByteEncoder>::encode_block_inner
+                                  <pivco::bytes::ByteEncoder>::encode_container_block
+                                  <pivco::bytes::ByteEncoder>::compress_into
+                                  pivco::bytes::compress_bytes_into
+                                  tail_matrix::main
+                                  std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                                  std::rt::lang_start::<()>::{closure#0}
+                                  std::rt::lang_start_internal
+                                  main
+                                  __libc_start_call_main
+                                  __libc_start_main@@GLIBC_2.34
+                                  _start
+
+     2.57%  [.] pivco::simd::neon::partition_ranks_neon::<false, true, 0>   -      -            
+            |
+            ---pivco::codec::encode::encode_internal_node
+               pivco::codec::encode::encode_internal_node
+               pivco::codec::encode::encode_block_ranks
+               <pivco::bytes::ByteEncoder>::encode_block_inner
+               <pivco::bytes::ByteEncoder>::encode_container_block
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     2.18%  [.] pivco::bytes::entropy_bits                                  -      -            
+            |
+            ---pivco::bytes::fit_trees_with_histograms
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     1.25%  [.] pivco::tree::build_flat_aware_tree                          -      -            
+            |
+            ---<pivco::tree::PivcoTree>::from_code_lens
+               pivco::bytes::fit_trees_with_histograms
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     1.22%  [.] <pivco::tree::PivcoTree>::from_code_lens                    -      -            
+            |
+            ---pivco::bytes::fit_trees_with_histograms
+               <pivco::bytes::ByteEncoder>::compress_into
+               |          
+                --1.19%--pivco::bytes::compress_bytes_into
+                          tail_matrix::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+     0.99%  [.] pivco::bytes::fit_trees_with_histograms                     -      -            
+            |
+            ---<pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               tail_matrix::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.79%  [.] pivco::codec::encode::encode_internal_node                  -      -            
+            |          
+             --0.59%--pivco::codec::encode::encode_internal_node
+
+     0.79%  [.] pivco::tree::compile_arena_subtree                          -      -            
+            |
+            ---pivco::tree::compile_arena_subtree
+               pivco::tree::compile_arena_subtree
+               pivco::tree::compile_arena_subtree
+               |          
+                --0.59%--pivco::tree::compile_arena_subtree
+                          pivco::tree::compile_arena_subtree
+
+     0.59%  [.] pivco::simd::pack_flat_codes                                -      -            
+            |
+            ---pivco::codec::encode::encode_internal_node
+
+     0.40%  [.] pivco::tree::huffman_code_lens                              -      -            
+     0.20%  [.] <pivco::bytes::ByteEncoder>::encode_block_inner             -      -            
+     0.20%  [.] pivco::tree::serialized_node_len                            -      -            
+     0.20%  [.] pivco::simd::neon::partition_ranks_neon::<false, false, 0>  -      -            
+     0.20%  [.] <pivco::tree::PivcoTree>::from_histogram_inner              -      -            
+     0.20%  [.] pivco::bitmap_rans::write_node_bitmap                       -      -            
+     0.20%  [.] <pivco::bytes::ByteEncoder>::encode_container_block         -      -            
+     0.20%  [.] __GI___memset_generic                                       -      -            
+     0.00%  [.] _dl_relocate_object_no_relro                                -      -            
+     0.00%  [.] check_match                                                 -      -            
+     0.00%  [.] __sched_cpufree                                             -      -            
+     0.00%  [k] 0xffff800080e1f7a4                                          -      -            
+     0.00%  [.] 0x00000000000114a0                                          -      -            
+     0.00%  [.] _dl_start                                                   -      -            
+     0.00%  [.] _start                                                      -      -            
+     0.00%  [.] sched_setaffinity@@GLIBC_2.17                               -      -            
+     0.00%  [k] 0xffff800080e20058                                          -      -            
+
+
+#
+# (Tip: Create an archive with symtabs to analyse on other machine: perf archive)
+#

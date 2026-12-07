@@ -1,0 +1,219 @@
+--- a/src/tests/tree.rs
++++ b/src/tests/tree.rs
+@@ -1571,3 +1571,146 @@
+         check(&bytes);
+     }
+ }
++
++#[test]
++fn test_radix_sort_and_kraft_clamping_match_reference_sort() -> Result<()> {
++    use core::cmp::Reverse;
++
++    fn reference_huffman_lens(counts: &[u64; 256], max_depth: u8) -> [u8; 256] {
++        let mut active: Vec<(u8, u64)> = counts
++            .iter()
++            .enumerate()
++            .filter_map(|(s, &c)| (c > 0).then_some((s as u8, c)))
++            .collect();
++        let mut out = [0u8; 256];
++        if active.is_empty() {
++            out[0] = 1;
++            return out;
++        }
++        if active.len() == 1 {
++            out[usize::from(active[0].0)] = 1;
++            return out;
++        }
++        let eff_max = max_depth.max(crate::tree::min_depth_for_leaves(active.len()));
++        active.sort_unstable_by_key(|&(sym, w)| (w, sym));
++        let n = active.len();
++        let mut nfreq = vec![0u64; n * 2];
++        let mut parent = vec![0usize; n * 2];
++        for i in 0..n {
++            nfreq[i] = active[i].1;
++        }
++        let (mut lh, mut ih, mut ni) = (0usize, n, n);
++        for _ in 0..(n - 1) {
++            let a = if lh < n && (ih == ni || nfreq[lh] <= nfreq[ih]) {
++                let x = lh;
++                lh += 1;
++                x
++            } else {
++                let x = ih;
++                ih += 1;
++                x
++            };
++            let b = if lh < n && (ih == ni || nfreq[lh] <= nfreq[ih]) {
++                let x = lh;
++                lh += 1;
++                x
++            } else {
++                let x = ih;
++                ih += 1;
++                x
++            };
++            nfreq[ni] = nfreq[a].saturating_add(nfreq[b]);
++            parent[a] = ni;
++            parent[b] = ni;
++            ni += 1;
++        }
++        let root = ni - 1;
++        let mut depth = vec![0u8; n * 2];
++        for i in (0..root).rev() {
++            depth[i] = depth[parent[i]] + 1;
++        }
++        let mut sym_lens: Vec<(u8, u8, u64)> = (0..n)
++            .map(|i| (active[i].0, depth[i].max(1), active[i].1))
++            .collect();
++        if sym_lens.iter().any(|&(_, l, _)| l > eff_max) {
++            let scale = 1i64 << eff_max;
++            let mut kraft = 0i64;
++            for e in &mut sym_lens {
++                e.1 = e.1.min(eff_max);
++                kraft += 1i64 << (eff_max - e.1);
++            }
++            if kraft > scale {
++                sym_lens.sort_unstable_by_key(|&(sym, _, w)| (w, Reverse(sym)));
++                while kraft > scale {
++                    for e in &mut sym_lens {
++                        if kraft <= scale {
++                            break;
++                        }
++                        if e.1 < eff_max {
++                            let old_w = 1i64 << (eff_max - e.1);
++                            e.1 += 1;
++                            kraft -= old_w - (1i64 << (eff_max - e.1));
++                        }
++                    }
++                }
++            }
++            if kraft < scale {
++                sym_lens.sort_unstable_by_key(|&(sym, _, w)| (Reverse(w), sym));
++                let mut changed = true;
++                while kraft < scale && changed {
++                    changed = false;
++                    for e in &mut sym_lens {
++                        if e.1 > 1 {
++                            let d = 1i64 << (eff_max - e.1);
++                            if kraft + d <= scale {
++                                e.1 -= 1;
++                                kraft += d;
++                                changed = true;
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        for (sym, len, _) in sym_lens {
++            out[usize::from(sym)] = len;
++        }
++        out
++    }
++
++    let mut rng = StdRng::seed_from_u64(0x5241_4458);
++    // Test across insertion-sort (`<= 40`) and radix-sort (`> 40`) sizes, heavy weight ties,
++    // clamping (`max_depth = 8..=11`), and extreme `u64::MAX` weights (`>= 2^56`).
++    for n_syms in [2usize, 17, 40, 41, 64, 129, 200, 256] {
++        for tie_heavy in [false, true] {
++            let mut counts = [0u64; 256];
++            for i in 0..n_syms {
++                let sym = (i * 173 + 29) & 0xFF;
++                counts[sym] = if tie_heavy {
++                    1u64 << rng.random_range(0..14u32)
++                } else {
++                    rng.random_range(1..10_000_000)
++                };
++            }
++            for max_depth in [8u8, 9, 11] {
++                let got = PivcoTree::from_histogram_with_max_depth(
++                    &counts,
++                    PivcoTreeMode::Huffman,
++                    true,
++                    max_depth,
++                )?
++                .code_lens();
++                let expected = reference_huffman_lens(&counts, max_depth);
++                assert_eq!(got, expected, "n={n_syms}, tie={tie_heavy}, md={max_depth}");
++            }
++        }
++    }
++
++    let mut huge = [0u64; 256];
++    for i in 0..80 {
++        huge[i * 3] = (u64::MAX - (i as u64 % 5)) >> (i % 4);
++    }
++    let got_huge = PivcoTree::from_histogram(&huge, PivcoTreeMode::Huffman, true).code_lens();
++    assert_eq!(got_huge, reference_huffman_lens(&huge, 11));
++    Ok(())
++}
+--- a/src/tree.rs
++++ b/src/tree.rs
+@@ -2189,6 +2189,31 @@
+     build_flat_aware_tree(&sym_lens, arena)
+ }
+ 
++#[inline]
++fn radix_scatter_leaves(src: &[u64], dst: &mut [u64], shift: u32) {
++    let mut count = [0u16; 256];
++    for &k in src {
++        count[((k >> shift) & 0xFF) as usize] += 1;
++    }
++    // If every element shares the same byte at this digit, the pass is an identity permutation.
++    let mut pos = [0u16; 256];
++    let mut acc = 0u16;
++    for (b, &c) in count.iter().enumerate() {
++        if usize::from(c) == src.len() {
++            dst.copy_from_slice(src);
++            return;
++        }
++        pos[b] = acc;
++        acc += c;
++    }
++    for &k in src {
++        let b = ((k >> shift) & 0xFF) as usize;
++        let idx = usize::from(pos[b]);
++        dst[idx] = k;
++        pos[b] = (idx + 1) as u16;
++    }
++}
++
+ /// Computes optimal unconstrained Huffman code lengths via van Leeuwen's `O(n)` two-queue merge.
+ ///
+ /// Leaves arrive in ascending symbol order; sorting by `(weight, sym)` reproduces binary-heap
+@@ -2198,10 +2223,31 @@
+     debug_assert!((2..=MAX_SYMBOLS).contains(&n_used));
+ 
+     let mut leaves: [(u8, u64); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
+-    for (slot, &(sym, w)) in leaves[..n_used].iter_mut().zip(active) {
+-        *slot = (sym, w.max(1));
+-    }
+-    leaves[..n_used].sort_unstable_by_key(|&(sym, w)| (w, sym));
++    if n_used > 40 && active.iter().all(|&(_, w)| w <= (u64::MAX >> 8)) {
++        let mut keys = [0u64; MAX_SYMBOLS];
++        let mut tmp = [0u64; MAX_SYMBOLS];
++        let mut max_weight = 0u64;
++        for (slot, &(sym, w)) in keys[..n_used].iter_mut().zip(active) {
++            let w = w.max(1);
++            *slot = (w << 8) | u64::from(sym);
++            max_weight |= w;
++        }
++        // Active symbols arrive in ascending order. Stable weight-byte passes preserve ties.
++        let passes = (64 - max_weight.leading_zeros()).div_ceil(8);
++        let (mut source, mut destination) = (&mut keys[..n_used], &mut tmp[..n_used]);
++        for pass in 0..passes {
++            radix_scatter_leaves(source, destination, 8 * (pass + 1));
++            core::mem::swap(&mut source, &mut destination);
++        }
++        for (slot, &key) in leaves[..n_used].iter_mut().zip(source.iter()) {
++            *slot = (key as u8, key >> 8);
++        }
++    } else {
++        for (slot, &(sym, w)) in leaves[..n_used].iter_mut().zip(active) {
++            *slot = (sym, w.max(1));
++        }
++        leaves[..n_used].sort_unstable_by_key(|&(sym, w)| (w, sym));
++    }
+ 
+     // Nodes `0..n_used` are sorted leaves; `n_used..2*n_used-1` are internal nodes in creation
+     // order (monotonically non-decreasing frequency).

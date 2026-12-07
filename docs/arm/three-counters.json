@@ -1,0 +1,130 @@
+[
+  {
+    "sampling": "counter",
+    "revision": "previous",
+    "counts": {
+      "cycles": {
+        "count": 456605104.0,
+        "running_percent": 100.0
+      },
+      "instructions": {
+        "count": 2086858141.0,
+        "running_percent": 100.0
+      },
+      "branches": {
+        "count": 175101125.0,
+        "running_percent": 100.0
+      },
+      "branch-misses": {
+        "count": 512433.0,
+        "running_percent": 100.0
+      },
+      "L1-dcache-loads": {
+        "count": 730527202.0,
+        "running_percent": 100.0
+      },
+      "L1-dcache-load-misses": {
+        "count": 3244786.0,
+        "running_percent": 100.0
+      }
+    },
+    "iterations": 30000,
+    "repeats": 3
+  },
+  {
+    "sampling": "counter",
+    "revision": "three",
+    "counts": {
+      "cycles": {
+        "count": 343271425.0,
+        "running_percent": 100.0
+      },
+      "instructions": {
+        "count": 952220029.0,
+        "running_percent": 100.0
+      },
+      "branches": {
+        "count": 198111857.0,
+        "running_percent": 100.0
+      },
+      "branch-misses": {
+        "count": 598448.0,
+        "running_percent": 100.0
+      },
+      "L1-dcache-loads": {
+        "count": 402017652.0,
+        "running_percent": 100.0
+      },
+      "L1-dcache-load-misses": {
+        "count": 2083095.0,
+        "running_percent": 100.0
+      }
+    },
+    "iterations": 30000,
+    "repeats": 3
+  },
+  {
+    "sampling": "dickens",
+    "revision": "previous",
+    "counts": {
+      "cycles": {
+        "count": 6524274051.0,
+        "running_percent": 100.0
+      },
+      "instructions": {
+        "count": 41024244094.0,
+        "running_percent": 100.0
+      },
+      "branches": {
+        "count": 1367426851.0,
+        "running_percent": 100.0
+      },
+      "branch-misses": {
+        "count": 2971269.0,
+        "running_percent": 100.0
+      },
+      "L1-dcache-loads": {
+        "count": 13154921770.0,
+        "running_percent": 100.0
+      },
+      "L1-dcache-load-misses": {
+        "count": 124108353.0,
+        "running_percent": 100.0
+      }
+    },
+    "iterations": 30000,
+    "repeats": 3
+  },
+  {
+    "sampling": "dickens",
+    "revision": "three",
+    "counts": {
+      "cycles": {
+        "count": 6562216412.0,
+        "running_percent": 100.0
+      },
+      "instructions": {
+        "count": 41024243758.0,
+        "running_percent": 100.0
+      },
+      "branches": {
+        "count": 1367427044.0,
+        "running_percent": 100.0
+      },
+      "branch-misses": {
+        "count": 2969992.0,
+        "running_percent": 100.0
+      },
+      "L1-dcache-loads": {
+        "count": 13154748543.0,
+        "running_percent": 100.0
+      },
+      "L1-dcache-load-misses": {
+        "count": 126613598.0,
+        "running_percent": 100.0
+      }
+    },
+    "iterations": 30000,
+    "repeats": 3
+  }
+]

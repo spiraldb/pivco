@@ -4,8 +4,6 @@
 //! Shared internal-node wire framing parser and deferred bitmap materializer used across block
 //! planning, point access, subtree skipping, prefix weight sums, and spine predicate evaluation.
 
-#![expect(clippy::cast_possible_truncation)]
-
 use core::mem::MaybeUninit;
 
 use crate::bitmap_rans::BM_RANS_STATE_BYTES;
@@ -98,8 +96,6 @@ pub(super) enum ParsedNode<'a> {
     Coded {
         /// Right-child count from `node_headers` (`0` when `both_leaves`).
         n_right: u16,
-        /// Start offset of the unpadded bitmap bytes within `body`.
-        body_start: u32,
         /// Deferred bitmap payload in `body`.
         bm: EncodedBitmap<'a>,
     },
@@ -161,7 +157,7 @@ pub(super) fn parse_internal_node_traced<'a>(
     };
     let n_right_usize = usize::from(n_right);
 
-    let (body_start, bm) = match marker {
+    let (_body_start, bm) = match marker {
         BitmapMarker::Raw => {
             let nbytes = n.div_ceil(8);
             let start = *bcur;
@@ -217,9 +213,5 @@ pub(super) fn parse_internal_node_traced<'a>(
         }
     };
 
-    Ok(ParsedNode::Coded {
-        n_right,
-        body_start: body_start as u32,
-        bm,
-    })
+    Ok(ParsedNode::Coded { n_right, bm })
 }

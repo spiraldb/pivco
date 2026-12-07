@@ -1,0 +1,41 @@
+diff --git a/src/simd/neon.rs b/src/simd/neon.rs
+index 991a263..74d626a 100644
+--- a/src/simd/neon.rs
++++ b/src/simd/neon.rs
+@@ -1046,6 +1046,36 @@ unsafe fn mask_prefix_from_pair<const LANE: usize>(
+ /// Returns the total right elements consumed (`rc`).
+ #[target_feature(enable = "neon")]
+ pub(super) unsafe fn merge_vec_vec_neon(
++    bm: &[u8], k: usize, l_base: *const u8, l_len: usize,
++    r_base: *const u8, r_len: usize, out_ptr: *mut u8,
++) -> usize {
++    if l_len < k + 16 || r_len < k + 16 || k < 128 {
++        return unsafe { merge_vec_vec_neon_bounded(bm, k, l_base, l_len, r_base, r_len, out_ptr) };
++    }
++    let mut lp = l_base;
++    let mut rp = r_base;
++    let mut dst = out_ptr;
++    let mut pos = 0;
++    let mut rc = 0;
++    while pos + 128 <= k {
++        let (ma, pa, mb, pb) = unsafe { load_mask_pfx_pair(bm.as_ptr().add(pos >> 3)) };
++        unsafe { merge_vec_vec_neon_64b(dst, lp, rp, 0, 0, 0, ma, pa) };
++        let pop = (pa >> 56) as usize;
++        lp = unsafe { lp.add(64 - pop) }; rp = unsafe { rp.add(pop) };
++        rc += pop;
++        dst = unsafe { dst.add(64) };
++        unsafe { merge_vec_vec_neon_64b(dst, lp, rp, 0, 0, 0, mb, pb) };
++        let pop = (pb >> 56) as usize;
++        lp = unsafe { lp.add(64 - pop) }; rp = unsafe { rp.add(pop) };
++        rc += pop;
++        dst = unsafe { dst.add(64) };
++        pos += 128;
++    }
++    rc + unsafe { merge_vec_vec_neon_bounded(&bm[pos >> 3..], k - pos, lp, l_len - (pos-rc), rp, r_len - rc, dst) }
++}
++
++#[target_feature(enable = "neon")]
++unsafe fn merge_vec_vec_neon_bounded(
+     bm: &[u8],
+     k: usize,
+     l_base: *const u8,

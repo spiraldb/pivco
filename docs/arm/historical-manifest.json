@@ -1,0 +1,37 @@
+[
+  {
+    "file": "tail-paired-summary.json",
+    "sha256": "5f509520f60a162356ece55f0a1057251022693f9ec7aee908195b2222e58092",
+    "provenance": "Historical component / pre-upload-rebase evidence; exact source IDs are inside the data or selection-evidence.md."
+  },
+  {
+    "file": "tail-profile-summary.json",
+    "sha256": "23c59125a70e007e8da9715d27e7ff5fc583faaed915196353b7b3c45c70a657",
+    "provenance": "Historical component / pre-upload-rebase evidence; exact source IDs are inside the data or selection-evidence.md."
+  },
+  {
+    "file": "tail-machine.json",
+    "sha256": "efbd9fce95c8df476941b5fa47625c9587a53fbfff1941f39a76ff6b39fa6f7a",
+    "provenance": "Historical component / pre-upload-rebase evidence; exact source IDs are inside the data or selection-evidence.md."
+  },
+  {
+    "file": "clean114-memory-summary.json",
+    "sha256": "69c00992c6fc40e44b4ffd2037d5bb0e19e40ba775be8e11e48e130ac968a4ab",
+    "provenance": "Historical component / pre-upload-rebase evidence; exact source IDs are inside the data or selection-evidence.md."
+  },
+  {
+    "file": "merge-counters.json",
+    "sha256": "e65515b83e79d031678179d74278eebe36f9f8cea529691778a5bd2700247fcc",
+    "provenance": "Historical component / pre-upload-rebase evidence; exact source IDs are inside the data or selection-evidence.md."
+  },
+  {
+    "file": "swap-counters.json",
+    "sha256": "473f2bfb3a75de43bb7505fd9f4b71d6ff375aa9c926ded4800398e562e90632",
+    "provenance": "Historical component / pre-upload-rebase evidence; exact source IDs are inside the data or selection-evidence.md."
+  },
+  {
+    "file": "three-counters.json",
+    "sha256": "beb4fa0c39df8784522a23e61bb117fcc1e16ef662160b917d248f3ee71dc0dc",
+    "provenance": "Historical component / pre-upload-rebase evidence; exact source IDs are inside the data or selection-evidence.md."
+  }
+]

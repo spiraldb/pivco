@@ -1,0 +1,24 @@
+{
+  "develop": "20f63c1dc7fdc3f57972eeccbed5a88f039e9560",
+  "prs": [
+    {
+      "reference_id": "control",
+      "head": "61a312b2c270125fe7ac0c20da301431f8c7a8b8",
+      "trial": false
+    },
+    {
+      "reference_id": "radix",
+      "head": "61a312b2c270125fe7ac0c20da301431f8c7a8b8",
+      "trial": true
+    },
+    {
+      "reference_id": "fusion",
+      "head": "61a312b2c270125fe7ac0c20da301431f8c7a8b8",
+      "trial": true
+    },
+    {
+      "reference_id": "develop",
+      "head": "20f63c1dc7fdc3f57972eeccbed5a88f039e9560"
+    }
+  ]
+}

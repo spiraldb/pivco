@@ -1,0 +1,12 @@
+   Compiling pivco v0.1.0-unstable.2 (/home/ec2-user/pivco)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.38s
+     Running tests/hegel_props.rs (/tmp/pivco-worst/check/debug/build/pivco/91362164fc49a877/out/hegel_props-91362164fc49a877)
+
+running 4 tests
+test prop_bytes_malformed_containers_never_panic ... ok
+test prop_int_malformed_buffers_never_panic ... ok
+test prop_int_roundtrip_nullable_range_and_predicates ... ok
+test prop_bytes_roundtrip_view_predicates_and_inspect ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.08s
+

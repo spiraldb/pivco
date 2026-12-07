@@ -1,0 +1,50 @@
+diff --git a/src/tree.rs b/src/tree.rs
+index 5b8e7bb..16610e5 100644
+--- a/src/tree.rs
++++ b/src/tree.rs
+@@ -54,6 +54,11 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+     if crate::simd::accumulate_histogram_simd(bytes, counts) {
+         return;
+     }
++    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++    if bytes.len() >= 8192 {
++        histogram_narrow(bytes, counts);
++        return;
++    }
+     if bytes.len() < 256 {
+         for &b in bytes {
+             counts[usize::from(b)] = counts[usize::from(b)].saturating_add(1);
+@@ -172,6 +177,33 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+     }
+ }
+ 
++#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
++fn histogram_narrow(bytes: &[u8], counts: &mut [u64; 256]) {
++    // Each stripe receives at most 65,535 increments before folding.
++    for input in bytes.chunks(8 * 65_535) {
++        let mut h = [[0u16; HIST_STRIDE]; 8];
++        let [a,b,c,d,e,f,g,h7] = &mut h;
++        let (groups, tail) = input.as_chunks::<8>();
++        for x in groups {
++            a[usize::from(x[0])] += 1;
++            b[usize::from(x[1])] += 1;
++            c[usize::from(x[2])] += 1;
++            d[usize::from(x[3])] += 1;
++            e[usize::from(x[4])] += 1;
++            f[usize::from(x[5])] += 1;
++            g[usize::from(x[6])] += 1;
++            h7[usize::from(x[7])] += 1;
++        }
++        for i in 0..256 {
++            let sum: u64 = h.iter().map(|stripe| u64::from(stripe[i])).sum();
++            counts[i] = counts[i].saturating_add(sum);
++        }
++        for &b in tail {
++            counts[usize::from(b)] = counts[usize::from(b)].saturating_add(1);
++        }
++    }
++}
++
+ #[inline]
+ fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) {
+     if crate::simd::accumulate_histogram_4stripe(bytes, h) {

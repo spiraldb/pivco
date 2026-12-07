@@ -1,0 +1,852 @@
+{
+  "neon-hits.URL-pha-decode": {
+    "iterations": 982,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4568804873.0,
+          "instructions": 25958672181.0
+        },
+        {
+          "cycles": 4578282064.0,
+          "instructions": 25958672405.0
+        },
+        {
+          "cycles": 4573531298.0,
+          "instructions": 25958671957.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4584587412.0,
+          "instructions": 25958672147.0
+        },
+        {
+          "cycles": 4681422812.0,
+          "instructions": 25958672083.0
+        },
+        {
+          "cycles": 4570522054.0,
+          "instructions": 25958672807.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4573531298.0,
+        "instructions": 25958672181.0
+      },
+      "final": {
+        "cycles": 4584587412.0,
+        "instructions": 25958672147.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 0.9975884167960107,
+        "instructions": 1.0000000013097743
+      }
+    }
+  },
+  "neon-hits.URL-shallow-d3-decode": {
+    "iterations": 1521,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4342251810.0,
+          "instructions": 23588502179.0
+        },
+        {
+          "cycles": 4333075412.0,
+          "instructions": 23588502871.0
+        },
+        {
+          "cycles": 4299443445.0,
+          "instructions": 23588502671.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4326522044.0,
+          "instructions": 23588502226.0
+        },
+        {
+          "cycles": 4327960158.0,
+          "instructions": 23588503274.0
+        },
+        {
+          "cycles": 4316602531.0,
+          "instructions": 23588502290.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4333075412.0,
+        "instructions": 23588502671.0
+      },
+      "final": {
+        "cycles": 4326522044.0,
+        "instructions": 23588502290.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 1.001514696546869,
+        "instructions": 1.000000016151937
+      }
+    }
+  },
+  "neon-ref.cat-wiki.html-pha-exact-encode": {
+    "iterations": 1290,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4406843245.0,
+          "instructions": 21721410864.0
+        },
+        {
+          "cycles": 4419187489.0,
+          "instructions": 21721314140.0
+        },
+        {
+          "cycles": 4429417695.0,
+          "instructions": 21721406252.0
+        }
+      ],
+      "dp8": [
+        {
+          "cycles": 4407366471.0,
+          "instructions": 20743384649.0
+        },
+        {
+          "cycles": 4412034313.0,
+          "instructions": 20743389069.0
+        },
+        {
+          "cycles": 4418027516.0,
+          "instructions": 20743297437.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4306058934.0,
+          "instructions": 20557510462.0
+        },
+        {
+          "cycles": 4307925620.0,
+          "instructions": 20557516526.0
+        },
+        {
+          "cycles": 4312683834.0,
+          "instructions": 20557515254.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4419187489.0,
+        "instructions": 21721406252.0
+      },
+      "dp8": {
+        "cycles": 4412034313.0,
+        "instructions": 20743384649.0
+      },
+      "final": {
+        "cycles": 4307925620.0,
+        "instructions": 20557515254.0
+      }
+    },
+    "control_over_candidate": {
+      "dp8": {
+        "cycles": 1.001621287481587,
+        "instructions": 1.0471486027738077
+      },
+      "final": {
+        "cycles": 1.0258272493107716,
+        "instructions": 1.0566163266143527
+      }
+    }
+  },
+  "neon-silesia.dickens-pha-sampled-encode": {
+    "iterations": 398,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4441979490.0,
+          "instructions": 20017662784.0
+        },
+        {
+          "cycles": 4586960228.0,
+          "instructions": 20017663196.0
+        },
+        {
+          "cycles": 4557084540.0,
+          "instructions": 20017674820.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4441252744.0,
+          "instructions": 20017663496.0
+        },
+        {
+          "cycles": 4447352107.0,
+          "instructions": 20017674276.0
+        },
+        {
+          "cycles": 4513575235.0,
+          "instructions": 20017663896.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4557084540.0,
+        "instructions": 20017663196.0
+      },
+      "final": {
+        "cycles": 4447352107.0,
+        "instructions": 20017663896.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 1.0246736553256677,
+        "instructions": 0.9999999650308845
+      }
+    }
+  },
+  "neon-silesia.nci-ph-sampled-encode": {
+    "iterations": 666,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4194902012.0,
+          "instructions": 20362874259.0
+        },
+        {
+          "cycles": 4239594663.0,
+          "instructions": 20362874187.0
+        },
+        {
+          "cycles": 4166951462.0,
+          "instructions": 20362700251.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4213443765.0,
+          "instructions": 20362873883.0
+        },
+        {
+          "cycles": 4179616374.0,
+          "instructions": 20362874495.0
+        },
+        {
+          "cycles": 4196747447.0,
+          "instructions": 20362872059.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4194902012.0,
+        "instructions": 20362874187.0
+      },
+      "final": {
+        "cycles": 4196747447.0,
+        "instructions": 20362873883.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 0.99956027017987,
+        "instructions": 1.0000000149291304
+      }
+    }
+  },
+  "neon-silesia.sao-ph-sampled-decode": {
+    "iterations": 882,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4457685582.0,
+          "instructions": 24903644426.0
+        },
+        {
+          "cycles": 4430648563.0,
+          "instructions": 24903644638.0
+        },
+        {
+          "cycles": 4476617448.0,
+          "instructions": 24903644466.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4441949185.0,
+          "instructions": 24903644134.0
+        },
+        {
+          "cycles": 4595321987.0,
+          "instructions": 24903643386.0
+        },
+        {
+          "cycles": 4502777903.0,
+          "instructions": 24903643714.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4457685582.0,
+        "instructions": 24903644466.0
+      },
+      "final": {
+        "cycles": 4502777903.0,
+        "instructions": 24903643714.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 0.9899856661884308,
+        "instructions": 1.0000000301963845
+      }
+    }
+  },
+  "neon-silesia.sao-pha-exact-encode": {
+    "iterations": 131,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4839334853.0,
+          "instructions": 26305139481.0
+        },
+        {
+          "cycles": 4819272680.0,
+          "instructions": 26305199109.0
+        },
+        {
+          "cycles": 4831424264.0,
+          "instructions": 26305201009.0
+        }
+      ],
+      "dp8": [
+        {
+          "cycles": 4735583193.0,
+          "instructions": 23626898441.0
+        },
+        {
+          "cycles": 4754043196.0,
+          "instructions": 23626899509.0
+        },
+        {
+          "cycles": 4759567463.0,
+          "instructions": 23626900037.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4629970992.0,
+          "instructions": 23409366087.0
+        },
+        {
+          "cycles": 4662753175.0,
+          "instructions": 23409366207.0
+        },
+        {
+          "cycles": 4651350303.0,
+          "instructions": 23409365655.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4831424264.0,
+        "instructions": 26305199109.0
+      },
+      "dp8": {
+        "cycles": 4754043196.0,
+        "instructions": 23626899509.0
+      },
+      "final": {
+        "cycles": 4651350303.0,
+        "instructions": 23409366087.0
+      }
+    },
+    "control_over_candidate": {
+      "dp8": {
+        "cycles": 1.0162768962774902,
+        "instructions": 1.1133580645644925
+      },
+      "final": {
+        "cycles": 1.0387143408407353,
+        "instructions": 1.123704034156147
+      }
+    }
+  },
+  "neon-silesia.x-ray-pha-auto-encode": {
+    "iterations": 184,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4980207485.0,
+          "instructions": 19036750855.0
+        },
+        {
+          "cycles": 4912209034.0,
+          "instructions": 19036656251.0
+        },
+        {
+          "cycles": 4860082583.0,
+          "instructions": 19036795179.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4948124016.0,
+          "instructions": 18984703557.0
+        },
+        {
+          "cycles": 4879267230.0,
+          "instructions": 18984726421.0
+        },
+        {
+          "cycles": 4861918601.0,
+          "instructions": 18984587981.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4912209034.0,
+        "instructions": 19036750855.0
+      },
+      "final": {
+        "cycles": 4879267230.0,
+        "instructions": 18984703557.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 1.0067513834449278,
+        "instructions": 1.0027415386204863
+      }
+    }
+  },
+  "neon-silesia.x-ray-pha-exact-encode": {
+    "iterations": 112,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4875648605.0,
+          "instructions": 24014813056.0
+        },
+        {
+          "cycles": 4837154971.0,
+          "instructions": 24014758848.0
+        },
+        {
+          "cycles": 4847932073.0,
+          "instructions": 24014825368.0
+        }
+      ],
+      "dp8": [
+        {
+          "cycles": 4749511232.0,
+          "instructions": 21680233241.0
+        },
+        {
+          "cycles": 4810196310.0,
+          "instructions": 21680234421.0
+        },
+        {
+          "cycles": 4800798707.0,
+          "instructions": 21680234909.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4706483888.0,
+          "instructions": 21490689278.0
+        },
+        {
+          "cycles": 4655167053.0,
+          "instructions": 21490686458.0
+        },
+        {
+          "cycles": 4700905367.0,
+          "instructions": 21490689730.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4847932073.0,
+        "instructions": 24014813056.0
+      },
+      "dp8": {
+        "cycles": 4800798707.0,
+        "instructions": 21680234421.0
+      },
+      "final": {
+        "cycles": 4700905367.0,
+        "instructions": 21490689278.0
+      }
+    },
+    "control_over_candidate": {
+      "dp8": {
+        "cycles": 1.0098178175917427,
+        "instructions": 1.107682352029306
+      },
+      "final": {
+        "cycles": 1.031276253087781,
+        "instructions": 1.1174519693318512
+      }
+    }
+  },
+  "sve2-hits.Robotness.u8-ph-sampled-decode": {
+    "iterations": 45852,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4909052426.0,
+          "instructions": 29973811226.0
+        },
+        {
+          "cycles": 4909683644.0,
+          "instructions": 29973812458.0
+        },
+        {
+          "cycles": 4902989382.0,
+          "instructions": 29973812614.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4892003817.0,
+          "instructions": 29973811958.0
+        },
+        {
+          "cycles": 4896934696.0,
+          "instructions": 29973812494.0
+        },
+        {
+          "cycles": 4949258648.0,
+          "instructions": 29973812066.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4909052426.0,
+        "instructions": 29973812458.0
+      },
+      "final": {
+        "cycles": 4896934696.0,
+        "instructions": 29973812066.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 1.0024745541348343,
+        "instructions": 1.0000000130780828
+      }
+    }
+  },
+  "sve2-ref.cat-wiki.html-pha-exact-encode": {
+    "iterations": 1171,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4624633833.0,
+          "instructions": 19940938634.0
+        },
+        {
+          "cycles": 4628224129.0,
+          "instructions": 19940938178.0
+        },
+        {
+          "cycles": 4638891837.0,
+          "instructions": 19940975926.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4476859653.0,
+          "instructions": 18871553922.0
+        },
+        {
+          "cycles": 4483062442.0,
+          "instructions": 18871642634.0
+        },
+        {
+          "cycles": 4476294583.0,
+          "instructions": 18871478998.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4628224129.0,
+        "instructions": 19940938634.0
+      },
+      "final": {
+        "cycles": 4476859653.0,
+        "instructions": 18871553922.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 1.0338104134889663,
+        "instructions": 1.0566664894910078
+      }
+    }
+  },
+  "sve2-silesia.nci-pha-sampled-encode": {
+    "iterations": 674,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4217648817.0,
+          "instructions": 20904059425.0
+        },
+        {
+          "cycles": 4216003113.0,
+          "instructions": 20904065337.0
+        },
+        {
+          "cycles": 4218373792.0,
+          "instructions": 20903889673.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4246082843.0,
+          "instructions": 20903889133.0
+        },
+        {
+          "cycles": 4219687523.0,
+          "instructions": 20903889689.0
+        },
+        {
+          "cycles": 4216538822.0,
+          "instructions": 20903889641.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4217648817.0,
+        "instructions": 20904059425.0
+      },
+      "final": {
+        "cycles": 4219687523.0,
+        "instructions": 20903889641.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 0.9995168585377737,
+        "instructions": 1.0000081221247776
+      }
+    }
+  },
+  "sve2-silesia.samba-shallow-d3-decode": {
+    "iterations": 1727,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4453242413.0,
+          "instructions": 23768526943.0
+        },
+        {
+          "cycles": 4434373876.0,
+          "instructions": 23768527639.0
+        },
+        {
+          "cycles": 4455950952.0,
+          "instructions": 23768527039.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4454622932.0,
+          "instructions": 23768527238.0
+        },
+        {
+          "cycles": 4444413929.0,
+          "instructions": 23768527870.0
+        },
+        {
+          "cycles": 4476987976.0,
+          "instructions": 23768526402.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4453242413.0,
+        "instructions": 23768527039.0
+      },
+      "final": {
+        "cycles": 4454622932.0,
+        "instructions": 23768527238.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 0.99969009296161,
+        "instructions": 0.9999999916275839
+      }
+    }
+  },
+  "sve2-silesia.sao-pha-exact-encode": {
+    "iterations": 120,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4917564779.0,
+          "instructions": 24534973029.0
+        },
+        {
+          "cycles": 4917529364.0,
+          "instructions": 24534917857.0
+        },
+        {
+          "cycles": 4916339706.0,
+          "instructions": 24534945405.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4627143958.0,
+          "instructions": 21753666929.0
+        },
+        {
+          "cycles": 4641948849.0,
+          "instructions": 21753585433.0
+        },
+        {
+          "cycles": 4651318086.0,
+          "instructions": 21753584217.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4917529364.0,
+        "instructions": 24534945405.0
+      },
+      "final": {
+        "cycles": 4641948849.0,
+        "instructions": 21753585433.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 1.0593674174284293,
+        "instructions": 1.1278575424068118
+      }
+    }
+  },
+  "sve2-silesia.x-ray-pha-auto-encode": {
+    "iterations": 183,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4813759843.0,
+          "instructions": 18770476277.0
+        },
+        {
+          "cycles": 4845192909.0,
+          "instructions": 18770406173.0
+        },
+        {
+          "cycles": 4795488652.0,
+          "instructions": 18770405549.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4782666352.0,
+          "instructions": 18721794753.0
+        },
+        {
+          "cycles": 4771352472.0,
+          "instructions": 18721794297.0
+        },
+        {
+          "cycles": 4859564221.0,
+          "instructions": 18721679393.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4813759843.0,
+        "instructions": 18770406173.0
+      },
+      "final": {
+        "cycles": 4782666352.0,
+        "instructions": 18721794297.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 1.0065012879242554,
+        "instructions": 1.002596539371645
+      }
+    }
+  },
+  "sve2-silesia.x-ray-pha-exact-encode": {
+    "iterations": 99,
+    "raw": {
+      "control": [
+        {
+          "cycles": 4915245593.0,
+          "instructions": 21445328821.0
+        },
+        {
+          "cycles": 4918290826.0,
+          "instructions": 21445317801.0
+        },
+        {
+          "cycles": 4931021041.0,
+          "instructions": 21445328669.0
+        }
+      ],
+      "final": [
+        {
+          "cycles": 4726385944.0,
+          "instructions": 19104956021.0
+        },
+        {
+          "cycles": 4762081229.0,
+          "instructions": 19104980837.0
+        },
+        {
+          "cycles": 4733429185.0,
+          "instructions": 19104956733.0
+        }
+      ]
+    },
+    "medians": {
+      "control": {
+        "cycles": 4918290826.0,
+        "instructions": 21445328669.0
+      },
+      "final": {
+        "cycles": 4733429185.0,
+        "instructions": 19104956733.0
+      }
+    },
+    "control_over_candidate": {
+      "final": {
+        "cycles": 1.0390544854005246,
+        "instructions": 1.1225007713290172
+      }
+    }
+  }
+}

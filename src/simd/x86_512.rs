@@ -518,26 +518,23 @@ pub(super) unsafe fn popcount_bits_avx512(bm: &[u8], k: usize) -> usize {
 /// `VPCOMPRESSB` into a register and storing whole vectors. A leaf child never reads its ranks, so
 /// its compress and store are skipped when its flag is `false`. Returns `k_right`.
 ///
+/// Partitions `src[..len]` around `pivot_rank`, writing only the sides enabled by `LEFT`/`RIGHT`.
+///
 /// # Safety
 /// The CPU must support the AVX-512 set this module targets, `bm_out` must hold
-/// `ranks.len().div_ceil(8)` bytes, and each written output (`left_out` when `LEFT`, `right_out`
-/// when `RIGHT`) must hold `ranks.len() + 64` bytes.
+/// `len.div_ceil(8)` bytes, and each enabled output (`LEFT`/`RIGHT`) must hold
+/// `len + 64` bytes (`l_dst` may alias `src` for in-place left compaction).
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
 pub(super) unsafe fn partition_ranks_sides_avx512<const LEFT: bool, const RIGHT: bool>(
-    ranks: &[u8],
+    src: *const u8,
+    len: usize,
     pivot_rank: u8,
     bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
+    l_dst: *mut u8,
+    r_dst: *mut u8,
 ) -> usize {
-    let len = ranks.len();
     debug_assert!(bm_out.len() >= len.div_ceil(8));
-    debug_assert!(!LEFT || left_out.len() >= len + 64);
-    debug_assert!(!RIGHT || right_out.len() >= len + 64);
     let vpivot = _mm512_set1_epi8(pivot_rank as i8);
-    let src = ranks.as_ptr();
-    let l_dst = left_out.as_mut_ptr();
-    let r_dst = right_out.as_mut_ptr();
     let bm = bm_out.as_mut_ptr();
     let mut lc = 0usize;
     let mut rc = 0usize;
@@ -1226,9 +1223,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    coefficients: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -1248,7 +1243,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
             continue;
         }
         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = coefficients[b];
         let va = _mm512_set1_ps(a);
         let vbit = _mm256_set1_epi16((1u16 << b) as i16);
         // SAFETY: `b * dpt_stride + j` stays in `dpt_parity` for every `j <= jcap` (caller).

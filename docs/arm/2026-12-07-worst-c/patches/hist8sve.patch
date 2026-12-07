@@ -1,0 +1,77 @@
+diff --git a/src/simd/mod.rs b/src/simd/mod.rs
+index d9daad4..636dcf7 100644
+--- a/src/simd/mod.rs
++++ b/src/simd/mod.rs
+@@ -1694,6 +1694,28 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
+         }
+     }
+ 
++    #[cfg(all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"))]
++    if bytes.len() >= 65_536 && !neon_disabled_for_tests() && has_sve() {
++        let step = (bytes.len() - 64) / 7;
++        let repeats = (0..8).filter(|&i| {
++            let at = (i * step) & !63;
++            let w = bytes[at..at + 32].as_chunks::<8>().0;
++            w.iter().all(|x| *x == w[0])
++        }).count();
++        if repeats < 3 {
++            for sub in bytes.chunks(1usize << 30) {
++                let mut stripes = [[0u32; 272]; 8];
++                // SAFETY: SVE is available; each lane addresses a distinct initialized stripe.
++                unsafe { sve::histogram_8stripe(sub, &mut stripes) };
++                for i in 0..256 {
++                    let sum = stripes.iter().map(|h| u64::from(h[i])).sum();
++                    counts[i] = counts[i].saturating_add(sum);
++                }
++            }
++            return true;
++        }
++    }
++
+     #[cfg(all(
+         target_arch = "aarch64",
+         target_feature = "neon",
+diff --git a/src/simd/sve.rs b/src/simd/sve.rs
+index 0b73027..5120196 100644
+--- a/src/simd/sve.rs
++++ b/src/simd/sve.rs
+@@ -80,3 +80,39 @@ pub(super) unsafe fn histogram_4stripe(bytes: &[u8], h: &mut [[u32; 272]; 4]) {
+         h[0][usize::from(b)] += 1;
+     }
+ }
++
++#[target_feature(enable = "sve")]
++pub(super) unsafe fn histogram_8stripe(bytes: &[u8], h: &mut [[u32; 272]; 8]) {
++    let offsets = [0u32, 272, 544, 816];
++    let n = bytes.len() & !7;
++    if n != 0 {
++        unsafe {
++            core::arch::asm!(
++                "ptrue p0.s, vl4",
++                "ld1w {{z16.s}}, p0/z, [{offsets}]",
++                "2:",
++                "ld1b {{z0.s}}, p0/z, [{src}]",
++                "add {tmp}, {src}, #4",
++                "ld1b {{z1.s}}, p0/z, [{tmp}]",
++                "add z0.s, z0.s, z16.s",
++                "add z1.s, z1.s, z16.s",
++                "ld1w {{z2.s}}, p0/z, [{h0}, z0.s, uxtw #2]",
++                "ld1w {{z3.s}}, p0/z, [{h4}, z1.s, uxtw #2]",
++                "add z2.s, z2.s, #1",
++                "add z3.s, z3.s, #1",
++                "st1w {{z2.s}}, p0, [{h0}, z0.s, uxtw #2]",
++                "st1w {{z3.s}}, p0, [{h4}, z1.s, uxtw #2]",
++                "add {src}, {src}, #8",
++                "subs {n}, {n}, #8",
++                "b.ne 2b",
++                src = inout(reg) bytes.as_ptr() => _, n = inout(reg) n => _,
++                offsets = in(reg) offsets.as_ptr(),
++                h0 = in(reg) h[0].as_mut_ptr(), h4 = in(reg) h[4].as_mut_ptr(),
++                tmp = out(reg) _, out("p0") _,
++                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v16") _,
++                options(nostack),
++            );
++        }
++    }
++    for &b in &bytes[n..] { h[0][usize::from(b)] += 1; }
++}

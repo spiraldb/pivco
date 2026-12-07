@@ -1,0 +1,32 @@
+diff --git a/src/tree.rs b/src/tree.rs
+index 5b8e7bb..b4f8c10 100644
+--- a/src/tree.rs
++++ b/src/tree.rs
+@@ -72,14 +72,14 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+         return;
+     }
+ 
+-    // Chunk by `2^30` bytes so no `u32` bin can ever overflow before folding into `u64`.
+-    for sub in bytes.chunks(1usize << 30) {
+-        let mut h = [[0u32; HIST_STRIDE]; 8];
++    // Chunk by `8 * 65,535` bytes so no `u16` bin can ever overflow before folding into `u64`.
++    for sub in bytes.chunks(8 * 65_535) {
++        let mut h = [[0u16; HIST_STRIDE]; 8];
+ 
+         macro_rules! count_u64_8 {
+             ($w:expr, $inc:expr) => {{
+                 let w: u64 = $w;
+-                let inc: u32 = $inc;
++                let inc: u16 = $inc;
+                 // SAFETY: Every `(w >> shift) & 0xFF` is `< 256 < HIST_STRIDE`.
+                 unsafe {
+                     *h[0].get_unchecked_mut((w & 0xFF) as usize) += inc;
+@@ -108,7 +108,7 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+                 let w6 = u64::from_le_bytes(qw[6]);
+                 let w7 = u64::from_le_bytes(qw[7]);
+                 if ((w0 ^ w4) | (w0 ^ w5) | (w0 ^ w6) | (w0 ^ w7)) == 0 {
+-                    let mut run = 8u32;
++                    let mut run = 8u16;
+                     blk_idx += 1;
+                     while blk_idx < blocks64.len() {
+                         let nq = blocks64[blk_idx].as_chunks::<8>().0;

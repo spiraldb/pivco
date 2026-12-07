@@ -1,0 +1,993 @@
+--- a/src/bitmap_rans.rs
++++ b/src/bitmap_rans.rs
+@@ -1889,3 +1889,108 @@
+         Ok(minor_before)
+     }
+ }
++
++/// A deferred rANS bitmap consumed together with its constant-side merge.
++pub(crate) struct RansMerge<'a> {
++    pub(crate) payload: &'a [u8],
++    pub(crate) len: usize,
++    pub(crate) flip: bool,
++    pub(crate) table: usize,
++    pub(crate) constant: u8,
++}
++
++impl RansMerge<'_> {
++    pub(crate) fn write_output<const INVERT: bool>(
++        &self,
++        values: &[u8],
++        out: &mut [u8],
++    ) -> Result<usize> {
++        assert!(out.len() >= self.len);
++        // SAFETY: Disjoint slices provide the declared readable and writable ranges.
++        unsafe { self.run::<INVERT>(values.as_ptr(), values.len(), out.as_mut_ptr()) }
++    }
++
++    pub(crate) fn in_arena<const INVERT: bool>(
++        &self,
++        dst: usize,
++        src: usize,
++        arena: &mut [u8],
++    ) -> Result<usize> {
++        assert!(dst + self.len <= arena.len() && src <= arena.len());
++        let base = arena.as_mut_ptr();
++        // SAFETY: Both pointers derive from one initialized allocation; reads are bounded.
++        unsafe { self.run::<INVERT>(base.add(src), arena.len() - src, base.add(dst)) }
++    }
++
++    unsafe fn run<const INVERT: bool>(
++        &self,
++        values: *const u8,
++        readable: usize,
++        out: *mut u8,
++    ) -> Result<usize> {
++        let payload = self.payload;
++        pivco_ensure!(
++            payload.len() >= BM_RANS_STATE_BYTES
++                && (payload.len() - BM_RANS_STATE_BYTES).is_multiple_of(2),
++            "Invalid PIVCO byte-rANS payload length {}",
++            payload.len()
++        );
++        let mut states = [0u32; BM_LANES];
++        for (state, bytes) in states
++            .iter_mut()
++            .zip(payload[..BM_RANS_STATE_BYTES].as_chunks::<4>().0)
++        {
++            *state = u32::from_le_bytes(*bytes);
++            pivco_ensure!(
++                *state >= BM_RANS_L,
++                "Invalid PIVCO byte-rANS initial state {}",
++                *state
++            );
++        }
++        let words = payload[BM_RANS_STATE_BYTES..].as_chunks::<2>().0;
++        // SAFETY: The safe entry points establish all pointer bounds. The SIMD kernel clamps
++        // corrupt vector counts and writes only len output bytes, including partial stripes.
++        let result = unsafe {
++            crate::simd::decode_byte_rans_merge_raw::<INVERT>(
++                &mut states,
++                &static_tables()[self.table].dec_packed,
++                words,
++                if self.flip { 255 } else { 0 },
++                BM_RANS_L,
++                self.len,
++                self.constant,
++                values,
++                readable,
++                out,
++            )
++        };
++        if let Some(result) = result {
++            let (read, consumed) = result?;
++            pivco_ensure_eq!(
++                read,
++                words.len(),
++                "Trailing words in PIVCO byte-rANS stream"
++            );
++            pivco_ensure!(
++                states.iter().all(|&s| s == BM_RANS_L),
++                "Corrupt PIVCO byte-rANS terminal lane state"
++            );
++            return Ok(consumed);
++        }
++        // Scalar/test fallback. Production planners defer only on platforms with a native kernel.
++        let mut scratch = vec![MaybeUninit::uninit(); self.len.div_ceil(8)];
++        let bitmap =
++            decode_static_byte_rans(payload, self.len, self.flip, self.table, &mut scratch)?;
++        // SAFETY: Same pointer bounds; the fallback clamps malformed counts too.
++        Ok(unsafe {
++            crate::simd::merge_rans_fallback::<INVERT>(
++                bitmap,
++                self.len,
++                self.constant,
++                values,
++                readable,
++                out,
++            )
++        })
++    }
++}
+--- a/src/codec/plan.rs
++++ b/src/codec/plan.rs
+@@ -81,8 +81,12 @@
+     SparseCstCstCst,
+     /// Merge leaf `a` with the right child decoded at `out[k..]`, `k` being the left count.
+     CstVec,
++    /// Deferred rANS bitmap merged directly with the right child.
++    RansCstVec,
+     /// Merge the left child decoded at `out[k..]` with leaf `b`, `k` being the right count.
+     VecCst,
++    /// Deferred rANS bitmap merged directly with the left child.
++    RansVecCst,
+     /// Merge the left child at `out[k..]` with the right child at `other[scr..scr + k]`.
+     VecVecLeft,
+     /// Merge the left child at `other[scr..scr + k]` with the right child at `out[k..]`.
+@@ -645,6 +649,78 @@
+                     }
+                 }
+                 BitmapMarker::Rans { .. } => {
++                    let deferred = match (left_child, right_child) {
++                        (ChildSpec::Leaf(sym), ChildSpec::Node(child)) => Some((false, sym, child)),
++                        (ChildSpec::Node(child), ChildSpec::Leaf(sym)) => Some((true, sym, child)),
++                        _ => None,
++                    };
++                    // Fusion keeps rANS state and merge state live together. It pays when
++                    // the constant side dominates; dense vector sides use the separate kernels.
++                    // This is only a dispatch probe. The selected parser validates the count.
++                    let deferred = deferred.filter(|&(invert, _, _)| {
++                        let Some(count) = hdr.get(hcur + 1..hcur + 3) else {
++                            return false;
++                        };
++                        let nr = usize::from(u16::from_le_bytes([count[0], count[1]]));
++                        let constant = if invert { nr } else { len.saturating_sub(nr) };
++                        nr <= len && constant * 2 >= len
++                    });
++                    if crate::simd::has_rans_merge()
++                        && let Some((invert, sym, child)) = deferred
++                        && !matches!(
++                            tree.nodes[usize::from(child)],
++                            PivcoNode::Internal {
++                                left_child: ChildSpec::Leaf(_),
++                                right_child: ChildSpec::Leaf(_),
++                                ..
++                            }
++                        )
++                    {
++                        let super::node_wire::ParsedNode::Coded {
++                            n_right,
++                            bm:
++                                super::node_wire::EncodedBitmap::Rans {
++                                    payload,
++                                    flip,
++                                    table,
++                                },
++                        } = super::node_wire::parse_internal_node_traced(
++                            false,
++                            len,
++                            hdr,
++                            &mut hcur,
++                            body,
++                            &mut bcur,
++                            b0,
++                            &mut (),
++                        )?
++                        else {
++                            unreachable!()
++                        };
++                        let k = if invert {
++                            usize::from(n_right)
++                        } else {
++                            len - usize::from(n_right)
++                        };
++                        push_op(PlanOp {
++                            kind: if invert {
++                                OpKind::RansVecCst
++                            } else {
++                                OpKind::RansCstVec
++                            },
++                            a: sym,
++                            c: table | (u8::from(flip) << 4),
++                            k: k as u16,
++                            src: (b0 + bcur - payload.len()) as u32,
++                            node: payload.len() as u16,
++                            ..fill(0)
++                        });
++                        if len > k {
++                            next =
++                                Some(visit(child, out_buf, len - k, out_off + k as u16, scr_off));
++                        }
++                        continue;
++                    }
+                     let hdr_nr = bm_arena.read_bitmap(
+                         arena_used,
+                         hdr,
+@@ -1237,6 +1313,23 @@
+             &wire[src..src + 2 * k],
+             slice_child_bm(op, wire_tail, arena),
+         ),
++        OpKind::RansCstVec | OpKind::RansVecCst => {
++            let merge = crate::bitmap_rans::RansMerge {
++                payload: &wire[src..src + usize::from(op.node)],
++                len: block_len,
++                flip: op.c & 16 != 0,
++                table: usize::from(op.c & 15),
++                constant: op.a,
++            };
++            let values = &sym_arena[root_off + k..];
++            let consumed = if matches!(op.kind, OpKind::RansVecCst) {
++                merge.write_output::<true>(values, caller_out)?
++            } else {
++                merge.write_output::<false>(values, caller_out)?
++            };
++            pivco_ensure_eq!(consumed, block_len - k, "PIVCO rANS vector count mismatch");
++            Ok(())
++        }
+         OpKind::CstVec => {
+             let bm = get_bm();
+             let rc = merge_cst_side::<false>(
+@@ -1459,6 +1552,22 @@
+             &wire[src..src + 2 * k],
+             slice_child_bm(op, wire_tail, arena),
+         ),
++        OpKind::RansCstVec | OpKind::RansVecCst => {
++            let merge = crate::bitmap_rans::RansMerge {
++                payload: &wire[src..src + usize::from(op.node)],
++                len: n,
++                flip: op.c & 16 != 0,
++                table: usize::from(op.c & 15),
++                constant: op.a,
++            };
++            let consumed = if matches!(op.kind, OpKind::RansVecCst) {
++                merge.in_arena::<true>(dst_off, dst_off + k, sym_arena)?
++            } else {
++                merge.in_arena::<false>(dst_off, dst_off + k, sym_arena)?
++            };
++            pivco_ensure_eq!(consumed, n - k, "PIVCO rANS vector count mismatch");
++            Ok(())
++        }
+         OpKind::CstVec => {
+             let bm = get_bm();
+             let rc = merge_cst_side_in_arena::<false>(
+--- a/src/simd/mod.rs
++++ b/src/simd/mod.rs
+@@ -3221,3 +3221,70 @@
+         check::<true>();
+     }
+ }
++
++/// Whether the deferred rANS/constant-side merge has a native implementation.
++pub(crate) fn has_rans_merge() -> bool {
++    cfg!(all(
++        target_arch = "aarch64",
++        target_feature = "neon",
++        target_endian = "little"
++    ))
++}
++
++/// # Safety
++/// `values` covers `readable` initialized bytes; `out` covers `len` writable bytes.
++/// Positive aliases have the same contract as `merge_cst_side_count_raw`.
++#[expect(clippy::too_many_arguments)]
++pub(crate) unsafe fn decode_byte_rans_merge_raw<const INVERT: bool>(
++    states: &mut [u32; 32],
++    table: &[u32; 2048],
++    words: &[[u8; 2]],
++    xor_mask: u8,
++    rans_l: u32,
++    len: usize,
++    constant: u8,
++    values: *const u8,
++    readable: usize,
++    out: *mut u8,
++) -> Option<crate::error::Result<(usize, usize)>> {
++    #[cfg(all(
++        target_arch = "aarch64",
++        target_feature = "neon",
++        target_endian = "little"
++    ))]
++    if !neon_disabled_for_tests() {
++        // SAFETY: NEON is enabled; has_sve checks SVE. Pointer bounds come from the caller.
++        let result = unsafe {
++            if has_sve() {
++                neon::decode_byte_rans_merge_sve::<INVERT>(
++                    states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
++                )
++            } else {
++                neon::decode_byte_rans_merge_neon::<INVERT>(
++                    states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
++                )
++            }
++        };
++        return Some(result.ok_or_else(|| {
++            crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
++        }));
++    }
++    let _ = (
++        states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
++    );
++    None
++}
++
++/// # Safety
++/// Bounded input/output pointers, with positive source aliases permitted.
++pub(crate) unsafe fn merge_rans_fallback<const INVERT: bool>(
++    bitmap: &[u8],
++    len: usize,
++    constant: u8,
++    values: *const u8,
++    readable: usize,
++    out: *mut u8,
++) -> usize {
++    // SAFETY: Caller supplies the same bounds as merge_cst_side_raw.
++    unsafe { merge_cst_side_raw::<INVERT>(bitmap, len, constant, values, readable, out) }
++}
+--- a/src/simd/neon.rs
++++ b/src/simd/neon.rs
+@@ -4607,8 +4607,8 @@
+     words: &[[u8; 2]],
+     xor_mask: u8,
+     rans_l: u32,
+-    out: *mut u8,
+     nbytes: usize,
++    emit: &mut impl RansStripeEmitter,
+ ) -> Option<usize> {
+     // SAFETY: Both entry points guarantee NEON and a valid output buffer; only the SVE
+     // entry point instantiates SVE=true. Inner comments justify individual buffer accesses.
+@@ -4656,21 +4656,7 @@
+ 
+             let syms_lo = pack_syms16(e0, e1, e2, e3, vflip);
+             let syms_hi = pack_syms16(e4, e5, e6, e7, vflip);
+-            if base + 32 <= nbytes {
+-                // SAFETY: `base + 32 <= nbytes`.
+-                {
+-                    vst1q_u8(out.add(base), syms_lo);
+-                    vst1q_u8(out.add(base + 16), syms_hi);
+-                }
+-            } else {
+-                let mut tmp = [0u8; 32];
+-                // SAFETY: `tmp` holds 32 bytes and `nbytes - base < 32` is within `out[..nbytes]`.
+-                {
+-                    vst1q_u8(tmp.as_mut_ptr(), syms_lo);
+-                    vst1q_u8(tmp.as_mut_ptr().add(16), syms_hi);
+-                    core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
+-                }
+-            }
++            emit.emit(base, syms_lo, syms_hi);
+ 
+             let need0 = vcltq_u32(n0, v_rans_l);
+             let need1 = vcltq_u32(n1, v_rans_l);
+@@ -4794,6 +4780,228 @@
+     }
+ }
+ 
++#[cfg(target_endian = "little")]
++#[target_feature(enable = "neon")]
++#[inline]
++unsafe fn store_rans_stripe(
++    out: *mut u8,
++    nbytes: usize,
++    base: usize,
++    lo: uint8x16_t,
++    hi: uint8x16_t,
++) {
++    // SAFETY: Caller provides nbytes writable bytes and base < nbytes.
++    unsafe {
++        if base + 32 <= nbytes {
++            vst1q_u8(out.add(base), lo);
++            vst1q_u8(out.add(base + 16), hi);
++        } else {
++            let mut tmp = [0u8; 32];
++            vst1q_u8(tmp.as_mut_ptr(), lo);
++            vst1q_u8(tmp.as_mut_ptr().add(16), hi);
++            core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
++        }
++    }
++}
++
++#[cfg(target_endian = "little")]
++trait RansStripeEmitter {
++    /// Caller guarantees the emitter's bounded buffers and required CPU features.
++    unsafe fn emit(&mut self, base: usize, lo: uint8x16_t, hi: uint8x16_t);
++}
++
++#[cfg(target_endian = "little")]
++struct StoreRansStripe {
++    out: *mut u8,
++    nbytes: usize,
++}
++
++#[cfg(target_endian = "little")]
++impl RansStripeEmitter for StoreRansStripe {
++    #[inline(always)]
++    #[expect(clippy::inline_always)]
++    unsafe fn emit(&mut self, base: usize, lo: uint8x16_t, hi: uint8x16_t) {
++        // SAFETY: The caller supplies the output bounds and NEON support.
++        unsafe {
++            store_rans_stripe(self.out, self.nbytes, base, lo, hi);
++        }
++    }
++}
++
++#[cfg(target_endian = "little")]
++struct MergeRansStripe<const INVERT: bool> {
++    len: usize,
++    constant: u8,
++    values: *const u8,
++    readable: usize,
++    out: *mut u8,
++    consumed: usize,
++}
++
++#[cfg(target_endian = "little")]
++impl<const INVERT: bool> RansStripeEmitter for MergeRansStripe<INVERT> {
++    #[inline(always)]
++    #[expect(clippy::inline_always)]
++    unsafe fn emit(&mut self, base: usize, lo: uint8x16_t, hi: uint8x16_t) {
++        // SAFETY: The enclosing decoder guarantees NEON and bounded buffers; the fast path
++        // checks all 256 possible vector reads plus SIMD slack. The tail clamps corrupt counts.
++        unsafe {
++            let bit_base = base * 8;
++            if bit_base + 256 <= self.len && self.consumed + 256 + 16 <= self.readable {
++                let lo = if INVERT { vmvnq_u8(lo) } else { lo };
++                let hi = if INVERT { vmvnq_u8(hi) } else { hi };
++                let lm = vreinterpretq_u64_u8(lo);
++                let hm = vreinterpretq_u64_u8(hi);
++                let lc = vreinterpretq_u64_u8(vcntq_u8(lo));
++                let hc = vreinterpretq_u64_u8(vcntq_u8(hi));
++                let cst = vdupq_n_u8(self.constant);
++                macro_rules! merge_chunk {
++                    ($lane:literal, $masks:ident, $counts:ident, $offset:literal) => {{
++                        let (mask, pfx) = mask_prefix_from_pair::<$lane>($masks, $counts);
++                        merge_cst_neon_64b::<2>(
++                            self.out,
++                            self.values,
++                            cst,
++                            bit_base + $offset,
++                            self.consumed,
++                            mask,
++                            pfx,
++                        );
++                        self.consumed += (pfx >> 56) as usize;
++                    }};
++                }
++                merge_chunk!(0, lm, lc, 0);
++                merge_chunk!(1, lm, lc, 64);
++                merge_chunk!(0, hm, hc, 128);
++                merge_chunk!(1, hm, hc, 192);
++            } else {
++                let mut bitmap = [0u8; 32];
++                vst1q_u8(bitmap.as_mut_ptr(), lo);
++                vst1q_u8(bitmap.as_mut_ptr().add(16), hi);
++                let start = self.consumed.min(self.readable);
++                self.consumed += merge_cst_side_neon::<INVERT, 2>(
++                    &bitmap,
++                    (self.len - bit_base).min(256),
++                    self.constant,
++                    self.values.add(start),
++                    self.readable - start,
++                    self.out.add(bit_base),
++                );
++            }
++        }
++    }
++}
++
++/// Decode bitmap stripes directly into a bounded constant-side merge.
++///
++/// # Safety
++/// NEON is available (and SVE when SVE is true). `out` covers len writable bytes;
++/// `values` covers readable initialized bytes. Positive source aliases are allowed.
++#[cfg(target_endian = "little")]
++#[inline(always)]
++#[expect(clippy::inline_always)]
++#[expect(clippy::too_many_arguments)]
++unsafe fn decode_byte_rans_merge_impl<const SVE: bool, const INVERT: bool>(
++    states: &mut [u32; 32],
++    table: &[u32; 2048],
++    words: &[[u8; 2]],
++    xor_mask: u8,
++    rans_l: u32,
++    len: usize,
++    constant: u8,
++    values: *const u8,
++    readable: usize,
++    out: *mut u8,
++) -> Option<(usize, usize)> {
++    let mut emit = MergeRansStripe::<INVERT> {
++        len,
++        constant,
++        values,
++        readable,
++        out,
++        consumed: 0,
++    };
++    // SAFETY: Entry points guarantee CPU features and all pointer bounds.
++    let read = unsafe {
++        if table[0] >> 19 >= 1536 {
++            decode_byte_rans_neon_impl::<SVE, true>(
++                states,
++                table,
++                words,
++                xor_mask,
++                rans_l,
++                len.div_ceil(8),
++                &mut emit,
++            )
++        } else {
++            decode_byte_rans_neon_impl::<SVE, false>(
++                states,
++                table,
++                words,
++                xor_mask,
++                rans_l,
++                len.div_ceil(8),
++                &mut emit,
++            )
++        }
++    }?;
++    Some((read, emit.consumed))
++}
++
++/// Fused rANS decode and merge entry point.
++///
++/// # Safety
++/// Caller provides bounded pointers and the entry point's CPU features.
++#[cfg(target_endian = "little")]
++#[target_feature(enable = "neon")]
++#[expect(clippy::too_many_arguments)]
++pub(super) unsafe fn decode_byte_rans_merge_neon<const INVERT: bool>(
++    states: &mut [u32; 32],
++    table: &[u32; 2048],
++    words: &[[u8; 2]],
++    xor_mask: u8,
++    rans_l: u32,
++    len: usize,
++    constant: u8,
++    values: *const u8,
++    readable: usize,
++    out: *mut u8,
++) -> Option<(usize, usize)> {
++    // SAFETY: Caller guarantees pointer validity; this entry point enables the CPU features.
++    unsafe {
++        decode_byte_rans_merge_impl::<false, INVERT>(
++            states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
++        )
++    }
++}
++
++/// Fused rANS decode and merge entry point.
++///
++/// # Safety
++/// Caller provides bounded pointers and the entry point's CPU features.
++#[cfg(target_endian = "little")]
++#[target_feature(enable = "sve")]
++#[expect(clippy::too_many_arguments)]
++pub(super) unsafe fn decode_byte_rans_merge_sve<const INVERT: bool>(
++    states: &mut [u32; 32],
++    table: &[u32; 2048],
++    words: &[[u8; 2]],
++    xor_mask: u8,
++    rans_l: u32,
++    len: usize,
++    constant: u8,
++    values: *const u8,
++    readable: usize,
++    out: *mut u8,
++) -> Option<(usize, usize)> {
++    // SAFETY: Caller guarantees pointer validity; this entry point enables the CPU features.
++    unsafe {
++        decode_byte_rans_merge_impl::<true, INVERT>(
++            states, table, words, xor_mask, rans_l, len, constant, values, readable, out,
++        )
++    }
++}
++
+ /// Decodes a 32-lane static byte-rANS bitmap stream using 8 NEON `uint32x4_t` state registers,
+ /// branchless `vqtbl1q_u8` renormalization, and fused `xor_mask` 32-byte stores.
+ ///
+@@ -4819,11 +5027,23 @@
+         // have four zero symbols together and lose throughput to these extra branches.
+         if table[0] >> 19 >= 1536 {
+             decode_byte_rans_neon_impl::<false, true>(
+-                states, table, words, xor_mask, rans_l, out, nbytes,
++                states,
++                table,
++                words,
++                xor_mask,
++                rans_l,
++                nbytes,
++                &mut StoreRansStripe { out, nbytes },
+             )
+         } else {
+             decode_byte_rans_neon_impl::<false, false>(
+-                states, table, words, xor_mask, rans_l, out, nbytes,
++                states,
++                table,
++                words,
++                xor_mask,
++                rans_l,
++                nbytes,
++                &mut StoreRansStripe { out, nbytes },
+             )
+         }
+     }
+@@ -4850,11 +5070,23 @@
+         // have four zero symbols together and lose throughput to these extra branches.
+         if table[0] >> 19 >= 1536 {
+             decode_byte_rans_neon_impl::<true, true>(
+-                states, table, words, xor_mask, rans_l, out, nbytes,
++                states,
++                table,
++                words,
++                xor_mask,
++                rans_l,
++                nbytes,
++                &mut StoreRansStripe { out, nbytes },
+             )
+         } else {
+             decode_byte_rans_neon_impl::<true, false>(
+-                states, table, words, xor_mask, rans_l, out, nbytes,
++                states,
++                table,
++                words,
++                xor_mask,
++                rans_l,
++                nbytes,
++                &mut StoreRansStripe { out, nbytes },
+             )
+         }
+     }
+--- a/src/tests/rans.rs
++++ b/src/tests/rans.rs
+@@ -737,3 +737,165 @@
+ 
+     Ok(())
+ }
++
++#[test]
++fn test_fused_rans_merge_bounds_tails_and_aliases() -> Result<()> {
++    fn check<const INVERT: bool>(bm: &[u8], len: usize, flip: bool, table: usize) -> Result<()> {
++        let payload = byte_rans_payload(bm, len, flip, table);
++        let merge = crate::bitmap_rans::RansMerge {
++            payload: &payload,
++            len,
++            flip,
++            table,
++            constant: 199,
++        };
++        let count = (0..len)
++            .filter(|&i| (bm[i / 8] >> (i % 8) & 1 != 0) ^ INVERT)
++            .count();
++        let values: Vec<u8> = (0..count).map(|i| (i * 17 + 31) as u8).collect();
++        for readable in [0, count / 2, count, count + 300] {
++            let mut input = values.clone();
++            input.resize(readable, 73);
++            let mut index = 0;
++            let expected: Vec<u8> = (0..len)
++                .map(|i| {
++                    if (bm[i / 8] >> (i % 8) & 1 != 0) ^ INVERT {
++                        let value = input.get(index).copied().unwrap_or(0);
++                        index += 1;
++                        value
++                    } else {
++                        199
++                    }
++                })
++                .collect();
++            let mut out = vec![211; len + 31];
++            assert_eq!(
++                merge.write_output::<INVERT>(&input, &mut out[..len])?,
++                count
++            );
++            assert_eq!(&out[..len], expected);
++            assert!(out[len..].iter().all(|&b| b == 211));
++        }
++        let dst = 13;
++        let src = dst + len - count;
++        let mut arena = vec![211; dst + len + 32];
++        arena[src..src + count].copy_from_slice(&values);
++        let mut expected = vec![0; len];
++        merge.write_output::<INVERT>(&values, &mut expected)?;
++        assert_eq!(merge.in_arena::<INVERT>(dst, src, &mut arena)?, count);
++        assert_eq!(&arena[dst..dst + len], expected);
++        assert!(
++            arena[..dst]
++                .iter()
++                .chain(arena[dst + len..].iter())
++                .all(|&b| b == 211)
++        );
++        // Both decoders must reject truncated states/words, trailing words and invalid states.
++        let mut corruptions = vec![
++            payload[..127].to_vec(),
++            payload[..payload.len() - 1].to_vec(),
++        ];
++        let mut trailing = payload.clone();
++        trailing.extend([0, 0]);
++        corruptions.push(trailing);
++        let mut bad_state = payload.clone();
++        bad_state[..4].fill(0);
++        corruptions.push(bad_state);
++        if payload.len() > 128 {
++            corruptions.push(payload[..payload.len() - 2].to_vec());
++        }
++        for bad in corruptions {
++            let mut scratch = vec![MaybeUninit::uninit(); len.div_ceil(8)];
++            assert!(decode_static_byte_rans(&bad, len, flip, table, &mut scratch).is_err());
++            let corrupt = crate::bitmap_rans::RansMerge {
++                payload: &bad,
++                ..merge
++            };
++            assert!(
++                corrupt
++                    .write_output::<INVERT>(&values, &mut expected)
++                    .is_err()
++            );
++        }
++        Ok(())
++    }
++    with_each_simd_level(|| {
++        for table in [0, 7, 15] {
++            for flip in [false, true] {
++                for len in [0usize, 1, 7, 8, 63, 255, 256, 257, 511, 1025, 8191, 32768] {
++                    for dense in [false, true] {
++                        let bm: Vec<u8> = (0..len.div_ceil(8))
++                            .map(|i| {
++                                if dense {
++                                    (i * 37 + 13) as u8
++                                } else {
++                                    u8::from(i % 17 == 0)
++                                }
++                            })
++                            .collect();
++                        check::<false>(&bm, len, flip, table)?;
++                        check::<true>(&bm, len, flip, table)?;
++                    }
++                }
++            }
++        }
++        Ok(())
++    })
++}
++
++#[test]
++fn test_fused_rans_plan_root_and_nested() -> Result<()> {
++    with_each_simd_level(|| {
++        for tree_bytes in [
++            vec![1, 0, 10, 1, 0, 20, 1, 0, 30, 0, 40],
++            vec![1, 1, 1, 0, 30, 0, 40, 0, 20, 0, 10],
++            vec![1, 1, 0, 10, 1, 0, 20, 1, 0, 30, 0, 40, 0, 50],
++        ] {
++            let tree = PivcoTree::from_bytes(&tree_bytes)?;
++            for len in [4095, 4096, 32768] {
++                let input: Vec<u8> = (0..len)
++                    .map(|i| {
++                        if tree_bytes.len() > 11 && i % 5 == 0 {
++                            50
++                        } else {
++                            match i % 37 {
++                                0 => 20,
++                                1 => 30,
++                                2 => 40,
++                                _ => 10,
++                            }
++                        }
++                    })
++                    .collect();
++                let encoded =
++                    EncodedBytes::encode_with_tree(&input, tree.clone(), ByteOptions::pha())?;
++                let wire = encoded.to_bytes()?;
++                assert_eq!(encoded.decode()?, input);
++                assert_eq!(crate::decompress_bytes(&wire)?, input);
++                let mut encoder = ByteEncoder::new();
++                let mut block = vec![];
++                encoder.encode_block(&tree, &input, true, &mut block)?;
++                let mut decoder = ByteDecoder::new();
++                let mut output = vec![0; len];
++                decoder.decode_block(&tree, &block, len, &mut output)?;
++                assert_eq!(output, input);
++                assert_eq!(decoder.decode_block_slice(&tree, &block, len)?, input);
++                // Corrupt each rANS framing count in the root case without touching payloads.
++                if tree_bytes.len() == 11 {
++                    assert!(matches!(
++                        BitmapMarker::from_byte(block[2])?,
++                        BitmapMarker::Rans { .. }
++                    ));
++                    let nr = u16::from_le_bytes([block[3], block[4]]);
++                    block[3..5].copy_from_slice(&(nr + 1).to_le_bytes());
++                    assert!(
++                        decoder
++                            .decode_block(&tree, &block, len, &mut output)
++                            .is_err()
++                    );
++                }
++            }
++        }
++        Ok(())
++    })
++}
+--- a/src/tree.rs
++++ b/src/tree.rs
+@@ -424,18 +424,19 @@
+ /// subtree's code-to-symbol table can be borrowed as a full `[u8; 256]`.
+ const RANK_TO_SYM_CAP: usize = MAX_SYMBOLS + 256;
+ 
+-/// Fixed-capacity vector stored inline, so that building or parsing a tree allocates nothing.
++/// Fixed-capacity vector stored inline with uninitialized spare slots, so that building or parsing
++/// a tree neither allocates on the heap nor zero-fills unused capacity.
+ #[derive(Clone, Copy)]
+ pub(crate) struct InlineVec<T: Copy, const N: usize> {
+     len: u16,
+-    buf: [T; N],
++    buf: [MaybeUninit<T>; N],
+ }
+ 
+ impl<T: Copy, const N: usize> InlineVec<T, N> {
+-    const fn filled(fill: T) -> Self {
++    const fn new() -> Self {
+         Self {
+             len: 0,
+-            buf: [fill; N],
++            buf: [MaybeUninit::uninit(); N],
+         }
+     }
+ 
+@@ -448,7 +449,9 @@
+     /// Appends `value`. Callers keep `len < N`: trees are bounded by their unique symbols.
+     #[inline]
+     fn push(&mut self, value: T) {
+-        self.buf[usize::from(self.len)] = value;
++        let idx = usize::from(self.len);
++        assert!(idx < N, "InlineVec capacity overflow");
++        self.buf[idx].write(value);
+         self.len += 1;
+     }
+ }
+@@ -458,14 +461,18 @@
+ 
+     #[inline]
+     fn deref(&self) -> &[T] {
+-        &self.buf[..usize::from(self.len)]
++        let len = usize::from(self.len);
++        // SAFETY: Elements `0..self.len` were initialized via `push`.
++        unsafe { core::slice::from_raw_parts(self.buf.as_ptr().cast::<T>(), len) }
+     }
+ }
+ 
+ impl<T: Copy, const N: usize> core::ops::DerefMut for InlineVec<T, N> {
+     #[inline]
+     fn deref_mut(&mut self) -> &mut [T] {
+-        &mut self.buf[..usize::from(self.len)]
++        let len = usize::from(self.len);
++        // SAFETY: Elements `0..self.len` were initialized via `push`.
++        unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<T>(), len) }
+     }
+ }
+ 
+@@ -492,8 +499,64 @@
+     }
+ }
+ 
++/// Zero-padded inline rank-to-symbol buffer: entries past `len` remain `0` so any flat subtree's
++/// 256-byte code-to-symbol window can be borrowed directly without bounds copying.
++#[derive(Clone, Copy)]
++pub(crate) struct RankVec {
++    len: u16,
++    buf: [u8; RANK_TO_SYM_CAP],
++}
++
++impl RankVec {
++    const fn zeroed() -> Self {
++        Self {
++            len: 0,
++            buf: [0; RANK_TO_SYM_CAP],
++        }
++    }
++
++    #[inline]
++    fn clear(&mut self) {
++        let prev = usize::from(self.len);
++        if prev > 0 {
++            self.buf[..prev].fill(0);
++            self.len = 0;
++        }
++    }
++
++    #[inline]
++    fn push(&mut self, value: u8) {
++        let idx = usize::from(self.len);
++        assert!(idx < RANK_TO_SYM_CAP, "RankVec capacity overflow");
++        self.buf[idx] = value;
++        self.len += 1;
++    }
++}
++
++impl core::ops::Deref for RankVec {
++    type Target = [u8];
++
++    #[inline]
++    fn deref(&self) -> &[u8] {
++        &self.buf[..usize::from(self.len)]
++    }
++}
++
++impl PartialEq for RankVec {
++    fn eq(&self, other: &Self) -> bool {
++        **self == **other
++    }
++}
++
++impl Eq for RankVec {}
++
++impl core::fmt::Debug for RankVec {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        f.debug_list().entries(self.iter()).finish()
++    }
++}
++
+ type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
+-type RankVec = InlineVec<u8, RANK_TO_SYM_CAP>;
+ type UniformVec = InlineVec<Option<u8>, MAX_TREE_NODES>;
+ 
+ const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
+@@ -809,7 +872,7 @@
+     /// [`MAX_CODE_LEN`], or if the code lengths do not form a complete prefix-free code
+     /// (Kraft sum `!= 2^max_len`).
+     pub fn from_code_lens(code_lens: &[u8; MAX_SYMBOLS], allow_flat: bool) -> Result<Self> {
+-        let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::filled((0, 0, 0));
++        let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::new();
+         let mut max_len = 0u8;
+         for (sym, &len) in code_lens.iter().enumerate() {
+             if len == 0 {
+@@ -948,9 +1011,9 @@
+     pub fn single_symbol(sym: u8) -> Self {
+         let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
+         sym_to_rank[usize::from(sym)] = 0;
+-        let mut nodes = NodeVec::filled(EMPTY_NODE);
++        let mut nodes = NodeVec::new();
+         nodes.push(PivcoNode::SingleLeaf { sym });
+-        let mut rank_to_sym = RankVec::filled(0);
++        let mut rank_to_sym = RankVec::zeroed();
+         rank_to_sym.push(sym);
+         Self {
+             is_order_preserving: true,
+@@ -967,9 +1030,9 @@
+     }
+ 
+     fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
+-        let mut rank_to_sym = RankVec::filled(0);
++        let mut rank_to_sym = RankVec::zeroed();
+         let mut sym_to_rank = [0xFFu8; MAX_SYMBOLS];
+-        let mut nodes = NodeVec::filled(EMPTY_NODE);
++        let mut nodes = NodeVec::new();
+         compile_arena_subtree(
+             arena,
+             raw_root,
+@@ -1270,7 +1333,7 @@
+ impl NodeWeights {
+     /// Computes the uniform weight of every node of `tree` under `per_sym`.
+     pub(crate) fn new(tree: &PivcoTree, per_sym: &[u8; MAX_SYMBOLS]) -> Self {
+-        let mut uniform = UniformVec::filled(None);
++        let mut uniform = UniformVec::new();
+         let nodes = &tree.nodes;
+         for _ in 0..nodes.len() {
+             uniform.push(None);
+@@ -2150,7 +2213,7 @@
+             max_syms,
+             max_depth,
+         ) {
+-            let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::filled((0, 0, 0));
++            let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::new();
+             for (s, &len) in code_lens.iter().enumerate() {
+                 if len > 0 {
+                     sym_lens.push((s as u8, len, counts[s]));
+@@ -2250,7 +2313,7 @@
+         depth[i] = depth[usize::from(parent[i])].saturating_add(1);
+     }
+ 
+-    let mut sym_lens = InlineVec::filled((0, 0, 0));
++    let mut sym_lens = InlineVec::new();
+     for i in 0..n_used {
+         let (sym, weight) = leaves[i];
+         sym_lens.push((sym, depth[i].max(1), weight));

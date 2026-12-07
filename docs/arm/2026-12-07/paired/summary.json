@@ -1,0 +1,1301 @@
+{
+  "method": "Same measured executables as sweep, CPU4, three alternating process pairs at fixed equal call count. User cycles/instructions include one-time Rust encode/decode setup. No component isolation claimed for the combined final candidate. Every candidate stream matches control. All >5% sweep regressions are checked; decode deduplicates actual stream hashes.",
+  "cases": [
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-pha",
+      "choice": "fastsample",
+      "op": "encode",
+      "reason": "sweep loss over 5%",
+      "calls": 794,
+      "stream_sha256": "512bb62442790be46c86bc5802749dfdc60a9a2fc38d6d7d538785930b92c3a8",
+      "sweep_speedup": 0.9505920346486934,
+      "ratios": {
+        "cycles:u": 0.9834881819283547,
+        "instructions:u": 1.0011143542013496
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 316786630.0,
+            "instructions:u": 1875398547.0
+          },
+          "stem": "000-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 336977886.0,
+            "instructions:u": 1873317031.0
+          },
+          "stem": "000-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 322105172.0,
+            "instructions:u": 1873311015.0
+          },
+          "stem": "000-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 319700431.0,
+            "instructions:u": 1875398715.0
+          },
+          "stem": "000-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 310256150.0,
+            "instructions:u": 1875391707.0
+          },
+          "stem": "000-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 321436950.0,
+            "instructions:u": 1873310759.0
+          },
+          "stem": "000-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "silesia.x-ray",
+      "mode": "ph-shallow-d0",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "sweep loss over 5%",
+      "calls": 14908,
+      "stream_sha256": "f9683f6457376f3f84ba6b9ea227080bf1cb94437fd0fd64ba0d77f3ac042930",
+      "sweep_speedup": 0.9365401798179483,
+      "ratios": {
+        "cycles:u": 1.0132279447509172,
+        "instructions:u": 0.9999788490834971
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 348521518.0,
+            "instructions:u": 997287935.0
+          },
+          "stem": "001-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 340098307.0,
+            "instructions:u": 997309029.0
+          },
+          "stem": "001-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 340077320.0,
+            "instructions:u": 997308813.0
+          },
+          "stem": "001-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 339890331.0,
+            "instructions:u": 997287511.0
+          },
+          "stem": "001-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 344575844.0,
+            "instructions:u": 997288615.0
+          },
+          "stem": "001-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 337252747.0,
+            "instructions:u": 997309101.0
+          },
+          "stem": "001-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "run",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 3955,
+      "stream_sha256": "6b45dd55cc58e5c06485f31736be03385472ba34a36eab816b4696b631e33f78",
+      "sweep_speedup": 1.1054583845175279,
+      "ratios": {
+        "cycles:u": 1.1067853664058895,
+        "instructions:u": 1.0730111152530153
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 331671006.0,
+            "instructions:u": 1519029663.0
+          },
+          "stem": "002-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 299759715.0,
+            "instructions:u": 1415669349.0
+          },
+          "stem": "002-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 299670552.0,
+            "instructions:u": 1415669593.0
+          },
+          "stem": "002-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 331841906.0,
+            "instructions:u": 1519028467.0
+          },
+          "stem": "002-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 331769666.0,
+            "instructions:u": 1519028947.0
+          },
+          "stem": "002-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 300346136.0,
+            "instructions:u": 1415668801.0
+          },
+          "stem": "002-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "run",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 3458,
+      "stream_sha256": "38c76c6db18980feb97c1ea4b1e3185e72ed0d9081d3c80c30b28ddd6f901527",
+      "sweep_speedup": 1.1710608615388352,
+      "ratios": {
+        "cycles:u": 1.1648572546322309,
+        "instructions:u": 1.0620138614267243
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 330031208.0,
+            "instructions:u": 1350489497.0
+          },
+          "stem": "003-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 284089978.0,
+            "instructions:u": 1271630861.0
+          },
+          "stem": "003-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 284101128.0,
+            "instructions:u": 1271632229.0
+          },
+          "stem": "003-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 330937260.0,
+            "instructions:u": 1350490697.0
+          },
+          "stem": "003-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 332460242.0,
+            "instructions:u": 1350489601.0
+          },
+          "stem": "003-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 284981844.0,
+            "instructions:u": 1271630685.0
+          },
+          "stem": "003-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "run",
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 31654,
+      "stream_sha256": "340feb8764164de4c149ad036d7822a2291318d5996199ed88d2e1d65a829370",
+      "sweep_speedup": 1.034666841338202,
+      "ratios": {
+        "cycles:u": 1.0396276591359548,
+        "instructions:u": 1.041235095869365
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 331029366.0,
+            "instructions:u": 897671982.0
+          },
+          "stem": "004-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 318730598.0,
+            "instructions:u": 862122684.0
+          },
+          "stem": "004-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 317744457.0,
+            "instructions:u": 862122744.0
+          },
+          "stem": "004-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 329183666.0,
+            "instructions:u": 897673138.0
+          },
+          "stem": "004-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 331099643.0,
+            "instructions:u": 897672458.0
+          },
+          "stem": "004-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 318411465.0,
+            "instructions:u": 862123768.0
+          },
+          "stem": "004-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "run",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-shallow-d2",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 1420,
+      "stream_sha256": "6da47ced520f4736aefb7339ffad0e5a3bef26fb280806953dbec3d9bd232878",
+      "sweep_speedup": 0.9997240355788369,
+      "ratios": {
+        "cycles:u": 1.0036452351600706,
+        "instructions:u": 1.0005439296229632
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 334399076.0,
+            "instructions:u": 1394287527.0
+          },
+          "stem": "005-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 333366031.0,
+            "instructions:u": 1393529453.0
+          },
+          "stem": "005-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 333068618.0,
+            "instructions:u": 1393529805.0
+          },
+          "stem": "005-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 332958235.0,
+            "instructions:u": 1394287295.0
+          },
+          "stem": "005-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 334710892.0,
+            "instructions:u": 1394287655.0
+          },
+          "stem": "005-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 333184540.0,
+            "instructions:u": 1393529545.0
+          },
+          "stem": "005-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "run",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-shallow-d2",
+      "choice": "develop",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 1747,
+      "stream_sha256": "9efc1abfdd8820192aa917588ce57e54ead6940354e51a4defd9b171270aeaa8",
+      "sweep_speedup": 0.9887790272393366,
+      "ratios": {
+        "cycles:u": 0.9949289238237844,
+        "instructions:u": 1.0005070175318933
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 338419669.0,
+            "instructions:u": 1502772290.0
+          },
+          "stem": "006-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 332869975.0,
+            "instructions:u": 1502009957.0
+          },
+          "stem": "006-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 330967428.0,
+            "instructions:u": 1502008645.0
+          },
+          "stem": "006-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 331181966.0,
+            "instructions:u": 1502659658.0
+          },
+          "stem": "006-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 330141743.0,
+            "instructions:u": 1502770750.0
+          },
+          "stem": "006-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 334359150.0,
+            "instructions:u": 1502009205.0
+          },
+          "stem": "006-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "run",
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "choice": "exact",
+      "op": "encode",
+      "reason": "target/guard check",
+      "calls": 206,
+      "stream_sha256": "3004ac6766828bce1f4c3caa9854411c1241d97e3bf6b06341582f21918d06b4",
+      "sweep_speedup": 1.0067999146969673,
+      "ratios": {
+        "cycles:u": 1.001040640221935,
+        "instructions:u": 1.001992934529741
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 331055068.0,
+            "instructions:u": 1300958510.0
+          },
+          "stem": "007-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 330385173.0,
+            "instructions:u": 1298373309.0
+          },
+          "stem": "007-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 330677205.0,
+            "instructions:u": 1298375809.0
+          },
+          "stem": "007-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 331021321.0,
+            "instructions:u": 1300960882.0
+          },
+          "stem": "007-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 330786170.0,
+            "instructions:u": 1300961386.0
+          },
+          "stem": "007-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 331386910.0,
+            "instructions:u": 1298373249.0
+          },
+          "stem": "007-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "run",
+      "input": "silesia.sao",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 1063,
+      "stream_sha256": "682a76297513733d4e63f1cbe7e060fc319f2f94234dd12141d9d2ac62d79297",
+      "sweep_speedup": 1.0008060185554404,
+      "ratios": {
+        "cycles:u": 1.0083569230692118,
+        "instructions:u": 0.9968258657751312
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 337971484.0,
+            "instructions:u": 1982839564.0
+          },
+          "stem": "008-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 338630589.0,
+            "instructions:u": 1989220541.0
+          },
+          "stem": "008-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 335170490.0,
+            "instructions:u": 1989220069.0
+          },
+          "stem": "008-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 340310527.0,
+            "instructions:u": 1982907228.0
+          },
+          "stem": "008-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 333795179.0,
+            "instructions:u": 1982906488.0
+          },
+          "stem": "008-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 334460982.0,
+            "instructions:u": 1989220641.0
+          },
+          "stem": "008-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 4100,
+      "stream_sha256": "6b45dd55cc58e5c06485f31736be03385472ba34a36eab816b4696b631e33f78",
+      "sweep_speedup": 1.0774641355429135,
+      "ratios": {
+        "cycles:u": 1.07904204858171,
+        "instructions:u": 1.0756514106305999
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 331722400.0,
+            "instructions:u": 1521720345.0
+          },
+          "stem": "009-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 306814340.0,
+            "instructions:u": 1414696199.0
+          },
+          "stem": "009-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 307066219.0,
+            "instructions:u": 1414696791.0
+          },
+          "stem": "009-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 331337362.0,
+            "instructions:u": 1521720969.0
+          },
+          "stem": "009-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 330750454.0,
+            "instructions:u": 1521572801.0
+          },
+          "stem": "009-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 307485840.0,
+            "instructions:u": 1414696555.0
+          },
+          "stem": "009-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 3668,
+      "stream_sha256": "38c76c6db18980feb97c1ea4b1e3185e72ed0d9081d3c80c30b28ddd6f901527",
+      "sweep_speedup": 1.1627545538272615,
+      "ratios": {
+        "cycles:u": 1.152763749193645,
+        "instructions:u": 1.0689240204092572
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 329972781.0,
+            "instructions:u": 1335285706.0
+          },
+          "stem": "010-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 286024202.0,
+            "instructions:u": 1249296097.0
+          },
+          "stem": "010-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 286548386.0,
+            "instructions:u": 1249296029.0
+          },
+          "stem": "010-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 330786304.0,
+            "instructions:u": 1335402534.0
+          },
+          "stem": "010-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 329898354.0,
+            "instructions:u": 1335403522.0
+          },
+          "stem": "010-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 286244932.0,
+            "instructions:u": 1249295777.0
+          },
+          "stem": "010-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 31319,
+      "stream_sha256": "340feb8764164de4c149ad036d7822a2291318d5996199ed88d2e1d65a829370",
+      "sweep_speedup": 1.0374973599129176,
+      "ratios": {
+        "cycles:u": 1.0353046814110518,
+        "instructions:u": 1.040442312726415
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 328109005.0,
+            "instructions:u": 864599461.0
+          },
+          "stem": "011-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 316920237.0,
+            "instructions:u": 830993568.0
+          },
+          "stem": "011-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 316848658.0,
+            "instructions:u": 830992956.0
+          },
+          "stem": "011-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 329089007.0,
+            "instructions:u": 864600457.0
+          },
+          "stem": "011-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 327673353.0,
+            "instructions:u": 864600233.0
+          },
+          "stem": "011-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 317169254.0,
+            "instructions:u": 830992848.0
+          },
+          "stem": "011-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-shallow-d2",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 1532,
+      "stream_sha256": "6da47ced520f4736aefb7339ffad0e5a3bef26fb280806953dbec3d9bd232878",
+      "sweep_speedup": 0.9965316331085954,
+      "ratios": {
+        "cycles:u": 1.0010852314584227,
+        "instructions:u": 1.0005091028022102
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 333626059.0,
+            "instructions:u": 1333354652.0
+          },
+          "stem": "012-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 333264390.0,
+            "instructions:u": 1332675831.0
+          },
+          "stem": "012-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 332514903.0,
+            "instructions:u": 1332676211.0
+          },
+          "stem": "012-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 332063615.0,
+            "instructions:u": 1333256916.0
+          },
+          "stem": "012-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 334128453.0,
+            "instructions:u": 1333354300.0
+          },
+          "stem": "012-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 334330959.0,
+            "instructions:u": 1332675699.0
+          },
+          "stem": "012-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-shallow-d2",
+      "choice": "develop",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 1812,
+      "stream_sha256": "9efc1abfdd8820192aa917588ce57e54ead6940354e51a4defd9b171270aeaa8",
+      "sweep_speedup": 0.9964333019341194,
+      "ratios": {
+        "cycles:u": 0.9992883696105881,
+        "instructions:u": 1.0003573168571518
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 329018063.0,
+            "instructions:u": 1431974877.0
+          },
+          "stem": "013-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 329284701.0,
+            "instructions:u": 1431463743.0
+          },
+          "stem": "013-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 334515666.0,
+            "instructions:u": 1431463163.0
+          },
+          "stem": "013-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 329229642.0,
+            "instructions:u": 1432089697.0
+          },
+          "stem": "013-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 329050372.0,
+            "instructions:u": 1431974017.0
+          },
+          "stem": "013-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 329198746.0,
+            "instructions:u": 1431463391.0
+          },
+          "stem": "013-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "choice": "exact",
+      "op": "encode",
+      "reason": "target/guard check",
+      "calls": 223,
+      "stream_sha256": "3004ac6766828bce1f4c3caa9854411c1241d97e3bf6b06341582f21918d06b4",
+      "sweep_speedup": 1.0093911004132263,
+      "ratios": {
+        "cycles:u": 1.0006805900493931,
+        "instructions:u": 1.00222936102499
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 330166664.0,
+            "instructions:u": 1261611900.0
+          },
+          "stem": "014-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 331172662.0,
+            "instructions:u": 1258808556.0
+          },
+          "stem": "014-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 330526431.0,
+            "instructions:u": 1258804604.0
+          },
+          "stem": "014-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 332354671.0,
+            "instructions:u": 1261611868.0
+          },
+          "stem": "014-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 330751384.0,
+            "instructions:u": 1261608624.0
+          },
+          "stem": "014-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 330364276.0,
+            "instructions:u": 1258805536.0
+          },
+          "stem": "014-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "sve2",
+      "phase": "run",
+      "input": "silesia.sao",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "target/guard check",
+      "calls": 1066,
+      "stream_sha256": "682a76297513733d4e63f1cbe7e060fc319f2f94234dd12141d9d2ac62d79297",
+      "sweep_speedup": 0.9931869931774705,
+      "ratios": {
+        "cycles:u": 0.9946685325029577,
+        "instructions:u": 0.9967858799042224
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 331961989.0,
+            "instructions:u": 1993187763.0
+          },
+          "stem": "015-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 333741320.0,
+            "instructions:u": 1999614133.0
+          },
+          "stem": "015-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 333413282.0,
+            "instructions:u": 1999614957.0
+          },
+          "stem": "015-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 332243836.0,
+            "instructions:u": 1993187871.0
+          },
+          "stem": "015-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 331569547.0,
+            "instructions:u": 1993187499.0
+          },
+          "stem": "015-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 335357478.0,
+            "instructions:u": 1999614765.0
+          },
+          "stem": "015-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "tails",
+      "input": "silesia.x-ray.full",
+      "mode": "ph",
+      "choice": "exact",
+      "op": "encode",
+      "reason": "full tail",
+      "calls": 100,
+      "stream_sha256": "f0ef84bef315edbaa4576bc6c1284de63630880e903c8394ac4ed0081e27b683",
+      "sweep_speedup": 1.0025276631828215,
+      "ratios": {
+        "cycles:u": 1.0005606983894086,
+        "instructions:u": 1.0011362977624942
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 2438580438.0,
+            "instructions:u": 9617385054.0
+          },
+          "stem": "016-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 2441860055.0,
+            "instructions:u": 9606478478.0
+          },
+          "stem": "016-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 2445027274.0,
+            "instructions:u": 9606452670.0
+          },
+          "stem": "016-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 2443229202.0,
+            "instructions:u": 9617394298.0
+          },
+          "stem": "016-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 2448279994.0,
+            "instructions:u": 9617410330.0
+          },
+          "stem": "016-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 2439826262.0,
+            "instructions:u": 9606478994.0
+          },
+          "stem": "016-final-3"
+        }
+      ]
+    },
+    {
+      "variant": "neon",
+      "phase": "tails",
+      "input": "silesia.sao.full",
+      "mode": "pha",
+      "choice": "exact",
+      "op": "decode",
+      "reason": "full tail",
+      "calls": 100,
+      "stream_sha256": "39799fa8011150976ad7ed0ff8d767a1655a907e169d4e098e02e15490e65536",
+      "sweep_speedup": 1.0021178058122877,
+      "ratios": {
+        "cycles:u": 0.9962393373891602,
+        "instructions:u": 0.9960694329388707
+      },
+      "rows": [
+        {
+          "id": "control",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 500302125.0,
+            "instructions:u": 2724203882.0
+          },
+          "stem": "017-control-1"
+        },
+        {
+          "id": "final",
+          "repeat": 1,
+          "counters": {
+            "cycles:u": 500296675.0,
+            "instructions:u": 2734862916.0
+          },
+          "stem": "017-final-1"
+        },
+        {
+          "id": "final",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 499257949.0,
+            "instructions:u": 2734862892.0
+          },
+          "stem": "017-final-2"
+        },
+        {
+          "id": "control",
+          "repeat": 2,
+          "counters": {
+            "cycles:u": 498415228.0,
+            "instructions:u": 2724113330.0
+          },
+          "stem": "017-control-2"
+        },
+        {
+          "id": "control",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 497923758.0,
+            "instructions:u": 2724113058.0
+          },
+          "stem": "017-control-3"
+        },
+        {
+          "id": "final",
+          "repeat": 3,
+          "counters": {
+            "cycles:u": 500611355.0,
+            "instructions:u": 2734862044.0
+          },
+          "stem": "017-final-3"
+        }
+      ]
+    }
+  ]
+}

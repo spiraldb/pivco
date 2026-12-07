@@ -135,7 +135,9 @@ fn simd_decode_merges_and_popcount_match_scalar() {
         } else {
             key_lengths.to_vec()
         };
-        for slack in [MERGE_OVERREAD, 0] {
+        // The arena decoder can leave at least `k + 16` readable bytes behind both sources.
+        // Exercise that branch-free merge path too, including aliased sources at every tail.
+        for slack in [MERGE_OVERREAD, 0, 2_048 + MERGE_OVERREAD] {
             for &k in &lengths {
                 let bm = make_bm(k, pat, 0xD00D_0000 + (pat_i as u64) * 997 + k as u64);
                 let pop_ref = naive_popcount(&bm, k);
@@ -326,6 +328,39 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                             assert_eq!(actual[idx], table[usize::from(r.wrapping_sub(base))]);
                         }
                     }
+                }
+            }
+        }
+        // D=7 may replace symbol lookup with addition after checking the full table.
+        // Exercise wrapping maps and maps whose endpoints match but interior does not,
+        // including unaligned buffers, exact packed lengths, and the dispatch threshold.
+        for base in [0u8, 36, 128, 223] {
+            let mut table = [0u8; 256];
+            for (i, slot) in table[..128].iter_mut().enumerate() {
+                *slot = base.wrapping_add(i as u8);
+            }
+            for swapped in [false, true] {
+                if swapped {
+                    table.swap(63, 64);
+                }
+                for n in
+                    (0..=160usize).chain([255, 256, 257, 511, 512, 513, 4097, 32767, 32768, 32769])
+                {
+                    let codes: Vec<u8> = (0..n).map(|i| ((i * 73 + 19) & 127) as u8).collect();
+                    let mut packed = vec![0xA5];
+                    pack_flat_codes_scalar(7, &codes, 0, &mut packed);
+                    assert_eq!(packed.len(), 1 + (n * 7).div_ceil(8));
+                    let mut actual = vec![0xA5; n + 2];
+                    unpack_flat_codes(7, n, &packed[1..], &table, &mut actual[1..=n]);
+                    let expected: Vec<u8> =
+                        codes.iter().map(|&code| table[usize::from(code)]).collect();
+                    assert_eq!(
+                        actual[1..=n],
+                        expected,
+                        "D7 base={base}, swapped={swapped}, n={n}"
+                    );
+                    assert_eq!(actual[0], 0xA5);
+                    assert_eq!(actual[n + 1], 0xA5);
                 }
             }
         }
@@ -715,10 +750,11 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             assert_eq!(counts, [7u64; 256]);
         }
 
-        // Inputs >= 4096 trigger NEON (`>= 4096`) and AVX-512 GFNI+BITALG (`>= 16384`).
-        // Mix 64-byte uniform runs (hitting NEON's `vminvq_u8` uniform-block shortcut), skewed
-        // bytes, and full-alphabet random bytes, plus non-64-aligned tails.
-        for len in [4096usize, 4097, 4159, 8253, 20_000] {
+        // Exercise fallback and SIMD dispatch with uniform runs, skewed bytes, and
+        // full-alphabet random bytes, including tails around the ARM dispatch thresholds.
+        for len in [
+            4096usize, 4097, 4159, 8253, 20_000, 32767, 32768, 32831, 65535, 65536, 65599,
+        ] {
             let mut data = vec![0u8; len];
             let mut pos = 0usize;
             while pos + 64 <= len {
@@ -764,8 +800,8 @@ fn test_simd_accumulate_histogram() -> Result<()> {
 
         // Large input (>= 16 KiB) with near-u64::MAX initial counts must saturate, never wrap/panic.
         let mut big_counts = [u64::MAX - 5; 256];
-        let mut big_input = vec![42u8; 20 * 1024 + 13];
-        big_input[20 * 1024 + 10] = 99;
+        let mut big_input = vec![42u8; 64 * 1024 + 13];
+        big_input[64 * 1024 + 10] = 99;
         crate::accumulate_histogram(&big_input, &mut big_counts);
         assert_eq!(big_counts[42], u64::MAX);
         assert_eq!(big_counts[99], u64::MAX - 4);
@@ -777,18 +813,21 @@ fn test_simd_accumulate_histogram() -> Result<()> {
 
 #[test]
 fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
+    use crate::bitmap_rans::BM_PROB_SCALE;
     use crate::bitmap_rans::BM_RANS_L;
     use crate::bitmap_rans::static_enc_dec_tables;
 
-    // 1. Verify the 32-bit reciprocal (`recip32` + `neg_rshift`) matches exact integer division
-    //    `s / freq` across all 16 static Bernoulli tables at every boundary state `s < x_max`.
+    // 1. Verify rounded Q31 multiplication matches exact integer division
+    //    `s / freq` across all 16 static tables at small, interior and maximum quotient boundaries.
     for table_idx in 0..16usize {
         let (enc_soa, _) = static_enc_dec_tables(table_idx);
         for sym in 0..256usize {
+            let freq = enc_soa.freq[sym];
+            let x_max = enc_soa.x_max[sym];
             let slot = enc_soa.slots16[sym];
-            let freq = slot.freq_cum & 0xFFFF;
-            let x_max = slot.x_max;
-            let recip32 = u64::from(slot.mul32);
+            let multiplier = i64::from(slot.mul32 as i32);
+            let unsigned = enc_soa.slots16[0].mul32 & (1 << 31) != 0;
+            assert_eq!(slot.mul32 & (1 << 31) != 0, unsigned);
             let rshift = (-slot.neg_sh) as u32;
             for s in [
                 0u32,
@@ -799,9 +838,19 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                 BM_RANS_L,
                 x_max - freq,
                 x_max - 1,
-            ] {
+            ]
+            .into_iter()
+            .chain(
+                [2, 31, 1024, 65535, (1 << 20) - 2, (1 << 20) - 1]
+                    .into_iter()
+                    .flat_map(|k| [k * freq, (k + 1) * freq - 1]),
+            ) {
                 if s < x_max {
-                    let got = ((u64::from(s) * recip32) >> rshift) as u32;
+                    let mut product = ((i64::from(s) * multiplier + (1 << 30)) >> 31) as u32;
+                    if unsigned {
+                        product = product.wrapping_add(s.wrapping_mul(2));
+                    }
+                    let got = product >> rshift;
                     assert_eq!(
                         got,
                         s / freq,
@@ -886,6 +935,183 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                                 assert!(matches!(trunc, Some(Err(_))));
                             }
                         }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    // 3. Compare the exact encoder states and word order with integer division. Equal four-byte
+    //    groups exercise shared-slot loads; near-matches must use each lane's own slot. Include
+    //    every symbol, unaligned input, masked tails and lengths around stripe boundaries.
+    let lengths: Vec<usize> = (0..=65)
+        .chain([127, 128, 129, 255, 256, 257, 1_023, 1_024, 1_025, 4_097])
+        .collect();
+    for table_idx in 0..16 {
+        let (enc, _) = static_enc_dec_tables(table_idx);
+        for &nbytes in &lengths {
+            for pattern in 0..3 {
+                let mut storage = vec![0u8; nbytes + 1];
+                for (i, b) in storage[1..].iter_mut().enumerate() {
+                    *b = match pattern {
+                        0 => (i / 4) as u8,
+                        1 => ((i / 4) as u8).wrapping_add(u8::from(i % 4 == 3)),
+                        _ => 0,
+                    };
+                }
+                let bm = &storage[1..];
+                for flip in [0u8, 0xFF] {
+                    for tail_mask in [1u8, 0x7F, 0xFF] {
+                        let mut expected_states = [BM_RANS_L; 32];
+                        let mut expected_words = vec![0x1234u16];
+                        for i in (0..nbytes.div_ceil(32) * 32).rev() {
+                            let sym = if i < nbytes {
+                                let b = bm[i] ^ flip;
+                                if i + 1 == nbytes { b & tail_mask } else { b }
+                            } else {
+                                0
+                            } as usize;
+                            let s = &mut expected_states[i % 32];
+                            if *s >= enc.x_max[sym] {
+                                expected_words.push(*s as u16);
+                                *s >>= 16;
+                            }
+                            *s = (*s / enc.freq[sym]) * BM_PROB_SCALE
+                                + enc.cumfreq[sym]
+                                + *s % enc.freq[sym];
+                        }
+                        let mut states = [BM_RANS_L; 32];
+                        let mut words = vec![0x1234u16];
+                        if encode_byte_rans_simd(bm, flip, tail_mask, enc, &mut states, &mut words)
+                        {
+                            assert_eq!(
+                                states, expected_states,
+                                "table={table_idx} bytes={nbytes} pattern={pattern} flip={flip:#x} tail={tail_mask:#x}"
+                            );
+                            assert_eq!(
+                                words, expected_words,
+                                "table={table_idx} bytes={nbytes} pattern={pattern} flip={flip:#x} tail={tail_mask:#x}"
+                            );
+                        } else {
+                            assert_eq!(states, [BM_RANS_L; 32]);
+                            assert_eq!(words, [0x1234]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_simd_byte_rans_decode_renormalization_boundaries() -> Result<()> {
+    use crate::bitmap_rans::BM_RANS_L;
+    use crate::bitmap_rans::static_enc_dec_tables;
+
+    with_each_simd_level(|| {
+        for table_idx in 0..16 {
+            let (enc, table) = static_enc_dec_tables(table_idx);
+            // Every possible number of consumed words, distributed across the eight groups.
+            // Exact-size allocations also expose loads past the logical tail under ASan.
+            for needed in 0..=32usize {
+                for rotation in [0usize, 1, 3, 7, 15, 31] {
+                    let mut initial = [0u32; 32];
+                    let mut expected = [0u32; 32];
+                    let words: Vec<[u8; 2]> = (0..needed)
+                        .map(|i| (0x1234u16.wrapping_add(i as u16 * 257)).to_le_bytes())
+                        .collect();
+                    let mut symbols = [0u8; 32];
+                    let mut pos = 0;
+                    for lane in 0..32 {
+                        let slot = ((lane * 61 + rotation * 37) & 2047) as u32;
+                        let needs_word = (lane * 13 + rotation) % 32 < needed;
+                        let state = if needs_word {
+                            BM_RANS_L
+                        } else {
+                            BM_RANS_L << 11
+                        } | slot;
+                        let entry = table[slot as usize];
+                        let mut next = (entry >> 19) * (state >> 11) + ((entry >> 8) & 2047);
+                        assert_eq!(next < BM_RANS_L, needs_word);
+                        if needs_word {
+                            next = (next << 16) | u32::from(u16::from_le_bytes(words[pos]));
+                            pos += 1;
+                        }
+                        initial[lane] = state;
+                        expected[lane] = next;
+                        symbols[lane] = entry as u8 ^ 0xFF;
+                    }
+                    assert_eq!(pos, needed);
+                    for nbytes in [1usize, 15, 31, 32] {
+                        let mut states = initial;
+                        let mut out = vec![MaybeUninit::new(0xA7u8); nbytes + 2];
+                        if let Some(read) = decode_byte_rans(
+                            &mut states,
+                            table,
+                            &words,
+                            0xFF,
+                            BM_RANS_L,
+                            &mut out[1..=nbytes],
+                        ) {
+                            assert_eq!(read?, needed);
+                            assert_eq!(states, expected);
+                            // SAFETY: Every element was initialized before decoding.
+                            let bytes: Vec<u8> =
+                                out.iter().map(|b| unsafe { b.assume_init() }).collect();
+                            assert_eq!(&bytes[1..=nbytes], &symbols[..nbytes]);
+                            assert_eq!((bytes[0], bytes[nbytes + 1]), (0xA7, 0xA7));
+                        }
+                    }
+                    for cut in 0..needed {
+                        let truncated = words[..cut].to_vec();
+                        let mut states = initial;
+                        let mut out = [MaybeUninit::uninit(); 32];
+                        if let Some(read) =
+                            decode_byte_rans(&mut states, table, &truncated, 0, BM_RANS_L, &mut out)
+                        {
+                            assert!(read.is_err(), "table={table_idx} needed={needed} cut={cut}");
+                        }
+                    }
+                }
+            }
+            // Long zero runs and transitions between zero and nonzero symbols exercise empty
+            // stripes after earlier stripes have consumed the final renormalization word.
+            for nbytes in [33usize, 1_025, 16_385] {
+                for pattern in 0..3 {
+                    let input: Vec<u8> = (0..nbytes)
+                        .map(|i| match pattern {
+                            0 => 0,
+                            1 => u8::from(i % 257 == 0),
+                            _ => {
+                                if i % 67 < 32 {
+                                    0
+                                } else {
+                                    i as u8
+                                }
+                            }
+                        })
+                        .collect();
+                    let mut states = [BM_RANS_L; 32];
+                    let mut reversed = Vec::new();
+                    if !encode_byte_rans_simd(&input, 0, 0xFF, enc, &mut states, &mut reversed) {
+                        continue;
+                    }
+                    let words: Vec<[u8; 2]> =
+                        reversed.iter().rev().map(|w| w.to_le_bytes()).collect();
+                    let mut out = vec![MaybeUninit::uninit(); nbytes];
+                    if let Some(read) =
+                        decode_byte_rans(&mut states, table, &words, 0, BM_RANS_L, &mut out)
+                    {
+                        assert_eq!(read?, words.len());
+                        assert_eq!(states, [BM_RANS_L; 32]);
+                        // SAFETY: Successful decoding initializes the complete output slice.
+                        let bytes: Vec<u8> =
+                            out.iter().map(|b| unsafe { b.assume_init() }).collect();
+                        assert_eq!(
+                            bytes, input,
+                            "table={table_idx} bytes={nbytes} pattern={pattern}"
+                        );
                     }
                 }
             }
@@ -1034,6 +1260,504 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
             assert_eq!(act_bm, exp_bm, "bitmap mismatch at len={len}");
         }
 
+        Ok(())
+    })
+}
+
+#[test]
+fn test_bounded_lut_ascii_exceptions_and_fallback() -> Result<()> {
+    with_each_simd_level(|| {
+        let lut = core::array::from_fn(|i| (i * 131 + 197) as u8);
+        // Cover the dispatch boundary, every vector tail, probe rejection, exact corrections,
+        // and fallback after provisional stores. Source and destination are unaligned.
+        for len in (1000usize..=1088).chain([0, 1, 15, 16, 63, 64, 2047, 4097, 16384]) {
+            for max_sym in [128u8, 191, 255] {
+                for pattern in 0..6 {
+                    let mut storage = vec![0xCC; len + 3];
+                    let src = &mut storage[3..];
+                    for (i, b) in src.iter_mut().enumerate() {
+                        let high = match pattern {
+                            0 => false,
+                            1 => i == len / 3,
+                            2 => i % 1024 == 257,
+                            3 => [129, 257, 385].contains(&i),
+                            4 => (128..384).contains(&i),
+                            _ => true,
+                        };
+                        *b = if high {
+                            128 + ((i * 11) % (usize::from(max_sym) - 127)) as u8
+                        } else {
+                            ((i * 37 + 5) & 127) as u8
+                        };
+                    }
+                    let mut output = vec![0x5A; len + 10];
+                    crate::simd::map_bytes_lut_bounded(src, &lut, max_sym, &mut output[5..5 + len]);
+                    for (i, &b) in src.iter().enumerate() {
+                        assert_eq!(
+                            output[5 + i],
+                            lut[usize::from(b)],
+                            "len={len}, max_sym={max_sym}, pattern={pattern}, i={i}"
+                        );
+                    }
+                    assert_eq!(&output[..5], &[0x5A; 5]);
+                    assert_eq!(&output[5 + len..], &[0x5A; 5]);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_patch_unseen_counts_preserves_known_bins_and_counts_rare_symbols() -> Result<()> {
+    with_each_simd_level(|| {
+        for n in [0usize, 1, 15, 63, 64, 65, 1023, 1024, 1025, 4097] {
+            let mut data = vec![17; n + 3];
+            for i in (3..data.len()).step_by(71) {
+                data[i] = ((i / 71) % 256) as u8;
+            }
+            let data = &data[3..];
+            let mut counts = [0u64; 256];
+            counts[17] = u64::MAX;
+            let mut expected = counts;
+            for &b in data {
+                if b != 17 {
+                    expected[usize::from(b)] += 1;
+                }
+            }
+            let hits = crate::simd::patch_unseen_counts(data, &mut counts, usize::MAX);
+            assert_eq!(hits, data.iter().filter(|&&b| b != 17).count());
+            assert_eq!(counts, expected, "n={n}");
+        }
+        // Exercise every bit of all 32 membership bytes, with all other bins known. This
+        // catches a missed high bit or a shift that lets an adjacent symbol affect counting.
+        let data: Vec<u8> = (0..2054).map(|i| i as u8).collect();
+        let data = &data[3..];
+        for unseen in 0u8..=255 {
+            let mut counts = [u64::MAX; 256];
+            counts[usize::from(unseen)] = 0;
+            #[expect(clippy::naive_bytecount, reason = "Scalar oracle for SIMD membership")]
+            let expected = data.iter().filter(|&&b| b == unseen).count();
+            let hits = crate::simd::patch_unseen_counts(data, &mut counts, usize::MAX);
+            assert_eq!(hits, expected, "unseen={unseen}");
+            for (b, &count) in counts.iter().enumerate() {
+                assert_eq!(
+                    count,
+                    if b == usize::from(unseen) {
+                        expected as u64
+                    } else {
+                        u64::MAX
+                    }
+                );
+            }
+        }
+        let mut counts = [0; 256];
+        counts[17] = 9;
+        let hits = crate::simd::patch_unseen_counts(&[255; 4097], &mut counts, 7);
+        assert!(hits > 7 && hits <= 4097);
+        assert_eq!(counts[17], 9);
+        assert_eq!(counts[255], hits as u64);
+        Ok(())
+    })
+}
+
+#[test]
+fn test_three_leaf_constant_spans_and_truncated_child() -> Result<()> {
+    with_each_simd_level(|| {
+        for k in (0usize..=130).chain([191, 192, 193, 255, 256, 257, 1025, 16384]) {
+            let nbytes = k.div_ceil(8);
+            for pattern in 0..5 {
+                for invert in [false, true] {
+                    let mut storage = vec![0u8; nbytes + 1];
+                    let bm = &mut storage[1..];
+                    for i in 0..k {
+                        let child = match pattern {
+                            0 => false,
+                            1 => (i / 64) % 2 == 1 && i % 3 == 0,
+                            2 => (64..128).contains(&i),
+                            3 => i % 257 == 129,
+                            _ => true,
+                        };
+                        bm[i / 8] |= u8::from(child ^ invert) << (i % 8);
+                    }
+                    for child_len in [0, 1, 7, nbytes / 2, nbytes, nbytes + 4] {
+                        let child: Vec<u8> =
+                            (0..child_len).map(|i| (i * 37 + 0xA5) as u8).collect();
+                        let mut expected = vec![0u8; k];
+                        let mut actual = vec![0xEEu8; k + 6];
+                        let (got, want) = if invert {
+                            (
+                                crate::simd::merge_cst_cstcst::<true>(
+                                    bm,
+                                    &child,
+                                    k,
+                                    10,
+                                    20,
+                                    30,
+                                    &mut actual[3..3 + k],
+                                ),
+                                crate::simd::test_only::merge_cst_cstcst_scalar::<true>(
+                                    bm,
+                                    &child,
+                                    k,
+                                    10,
+                                    20,
+                                    30,
+                                    &mut expected,
+                                ),
+                            )
+                        } else {
+                            (
+                                crate::simd::merge_cst_cstcst::<false>(
+                                    bm,
+                                    &child,
+                                    k,
+                                    10,
+                                    20,
+                                    30,
+                                    &mut actual[3..3 + k],
+                                ),
+                                crate::simd::test_only::merge_cst_cstcst_scalar::<false>(
+                                    bm,
+                                    &child,
+                                    k,
+                                    10,
+                                    20,
+                                    30,
+                                    &mut expected,
+                                ),
+                            )
+                        };
+                        assert_eq!(got, want, "k={k} pattern={pattern} invert={invert}");
+                        assert_eq!(&actual[3..3 + k], &expected);
+                        assert_eq!(&actual[..3], &[0xEE; 3]);
+                        assert_eq!(&actual[3 + k..], &[0xEE; 3]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_simd_pack_eq_cst_cstcst_and_in_place_partition() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x51D0_BEEF);
+
+        // 1. `pack_eq_bytes`
+        for len in [
+            0usize, 1, 7, 8, 9, 15, 16, 31, 32, 33, 63, 64, 65, 127, 128, 135,
+        ] {
+            let src: Vec<u8> = (0..len)
+                .map(|i| if (i * 17 + 3) % 5 == 0 { 0x42 } else { 0x19 })
+                .collect();
+            let nbytes = len.div_ceil(8);
+            let mut bm = vec![0xFFu8; nbytes];
+            let rc = crate::simd::pack_eq_bytes(&src, 0x42, &mut bm);
+            let mut exp_bm = vec![0u8; nbytes];
+            let mut exp_rc = 0usize;
+            for (i, &b) in src.iter().enumerate() {
+                if b == 0x42 {
+                    exp_bm[i >> 3] |= 1u8 << (i & 7);
+                    exp_rc += 1;
+                }
+            }
+            assert_eq!(rc, exp_rc, "pack_eq_bytes rc len={len}");
+            assert_eq!(bm, exp_bm, "pack_eq_bytes bm len={len}");
+        }
+
+        // 2. `merge_cst_cstcst` (`INVERT = false` and `true`, full and truncated `bm_c`)
+        for k in [
+            0usize, 1, 7, 8, 15, 16, 17, 31, 32, 63, 64, 65, 127, 128, 193, 260,
+        ] {
+            let nbytes = k.div_ceil(8);
+            let bm_p: Vec<u8> = (0..nbytes).map(|_| rng.random::<u8>()).collect();
+            let bm_c: Vec<u8> = (0..nbytes).map(|_| rng.random::<u8>()).collect();
+            let short_c = &bm_c[..(nbytes / 2)];
+            for c_slice in [bm_c.as_slice(), short_c] {
+                for invert in [false, true] {
+                    let mut exp = vec![0u8; k];
+                    let exp_c_bit = if invert {
+                        crate::simd::test_only::merge_cst_cstcst_scalar::<true>(
+                            &bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut exp,
+                        )
+                    } else {
+                        crate::simd::test_only::merge_cst_cstcst_scalar::<false>(
+                            &bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut exp,
+                        )
+                    };
+                    let mut act = vec![0xEEu8; k];
+                    let got = if invert {
+                        crate::simd::merge_cst_cstcst::<true>(
+                            &bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut act,
+                        )
+                    } else {
+                        crate::simd::merge_cst_cstcst::<false>(
+                            &bm_p, c_slice, k, 0xA0, 0xB1, 0xC2, &mut act,
+                        )
+                    };
+                    assert_eq!(
+                        got, exp_c_bit,
+                        "merge_cst_cstcst c_bit k={k} invert={invert}"
+                    );
+                    assert_eq!(act, exp, "merge_cst_cstcst out k={k} invert={invert}");
+                }
+            }
+        }
+
+        // 3. `partition_ranks_in_place_for_children` across all `(need_left, need_right)` modes
+        for len in [
+            0usize, 1, 7, 8, 15, 16, 31, 63, 64, 65, 127, 128, 191, 256, 300,
+        ] {
+            let ranks: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
+            let pivot = 128u8;
+            let nbytes = len.div_ceil(8);
+            let mut exp_bm = vec![0u8; nbytes];
+            let mut exp_l = vec![0u8; len + crate::simd::PARTITION_SLACK];
+            let mut exp_r = vec![0u8; len + crate::simd::PARTITION_SLACK];
+            let exp_rc = crate::simd::test_only::partition_ranks_scalar(
+                &ranks,
+                pivot,
+                &mut exp_bm,
+                &mut exp_l,
+                &mut exp_r,
+            );
+            let exp_lc = len - exp_rc;
+            for (need_left, need_right) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut buf = vec![0u8; len + crate::simd::PARTITION_SLACK];
+                buf[..len].copy_from_slice(&ranks);
+                let mut right_out = vec![0u8; len + crate::simd::PARTITION_SLACK];
+                let mut bm = vec![0xFFu8; nbytes];
+                let rc = crate::simd::partition_ranks_in_place_for_children(
+                    &mut buf,
+                    len,
+                    pivot,
+                    &mut bm,
+                    &mut right_out,
+                    need_left,
+                    need_right,
+                );
+                assert_eq!(rc, exp_rc, "in-place partition rc len={len}");
+                assert_eq!(bm, exp_bm, "in-place partition bm len={len}");
+                if need_left {
+                    assert_eq!(&buf[..exp_lc], &exp_l[..exp_lc], "left len={len}");
+                }
+                if need_right {
+                    assert_eq!(&right_out[..exp_rc], &exp_r[..exp_rc], "right len={len}");
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_simd_partition_leaf_bytes_matches_scalar() -> Result<()> {
+    super::with_each_simd_level(|| {
+        for leaf in 0..=255u8 {
+            let lengths: &[usize] = if [0, 1, 10, 44, 127, 128, 254, 255].contains(&leaf) {
+                &[
+                    0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256,
+                    257, 1023, 1024, 1025, 32767, 32768,
+                ]
+            } else {
+                &[15, 16, 17, 127, 128, 129]
+            };
+            for &n in lengths {
+                for pattern in 0..6 {
+                    let input: Vec<_> = (0..n)
+                        .map(|i| match pattern {
+                            0 => leaf,
+                            1 => leaf.wrapping_add(1),
+                            2 if i % 23 != 0 => leaf,
+                            3 if i % 23 == 0 => leaf,
+                            4 if (i / 64) % 3 != 1 => leaf,
+                            5 if (i / 64) % 3 == 1 => leaf,
+                            _ => (i as u8).wrapping_mul(73).wrapping_add(19),
+                        })
+                        .collect();
+                    let expected: Vec<_> = input.iter().copied().filter(|&b| b != leaf).collect();
+                    let mut unaligned = vec![0xD3];
+                    unaligned.extend_from_slice(&input);
+                    unaligned.push(0xD3);
+                    for right in [false, true] {
+                        let bytes = n.div_ceil(8);
+                        let mut bm = vec![0xA5; bytes + 4];
+                        let mut out = vec![0xD3; n + crate::simd::PARTITION_SLACK + 6];
+                        let cap = n + crate::simd::PARTITION_SLACK;
+                        let count = crate::simd::partition_leaf_bytes(
+                            &unaligned[1..=n],
+                            leaf,
+                            right,
+                            &mut bm[2..2 + bytes],
+                            &mut out[3..3 + cap],
+                        );
+                        let mut expected_bm = vec![0; bytes];
+                        for (i, &b) in input.iter().enumerate() {
+                            expected_bm[i >> 3] |= u8::from((b == leaf) == right) << (i & 7);
+                        }
+                        assert_eq!(
+                            count,
+                            if right {
+                                n - expected.len()
+                            } else {
+                                expected.len()
+                            }
+                        );
+                        assert_eq!(&bm[2..2 + bytes], expected_bm);
+                        assert_eq!(&out[3..3 + expected.len()], expected);
+                        assert_eq!(&bm[..2], &[0xA5; 2]);
+                        assert_eq!(&bm[2 + bytes..], &[0xA5; 2]);
+                        assert_eq!(&out[..3], &[0xD3; 3]);
+                        assert_eq!(&out[3 + cap..], &[0xD3; 3]);
+                        assert_eq!(&unaligned[1..=n], input);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_leaf_root_frames_match_full_rank_mapping() -> Result<()> {
+    use crate::JointEffort;
+    use crate::simd::PARTITION_SLACK;
+    use crate::tree::{ChildSpec, PivcoNode, PivcoTree, PivcoTreeMode};
+    super::with_each_simd_level(|| {
+        for alphabet in [
+            [0u8, 1, 2, 3, 4],
+            [3, 17, 44, 83, 126],
+            [128, 190, 220, 254, 255],
+        ] {
+            for leaf_right in [false, true] {
+                let leaf = alphabet[if leaf_right { 4 } else { 0 }];
+                let mut counts = [0u64; 256];
+                for &b in &alphabet {
+                    counts[usize::from(b)] = 100;
+                }
+                counts[usize::from(leaf)] = 100_000;
+                for flat in [false, true] {
+                    let tree = PivcoTree::from_histogram_with_effort(
+                        &counts,
+                        PivcoTreeMode::OrderPreserving,
+                        flat,
+                        JointEffort::Plain,
+                        true,
+                        32768,
+                    );
+                    let child = match tree.nodes[0] {
+                        PivcoNode::Internal {
+                            left_child: ChildSpec::Leaf(sym),
+                            right_child: ChildSpec::Node(child),
+                            ..
+                        } => {
+                            assert_eq!(sym, leaf);
+                            assert!(!leaf_right);
+                            child
+                        }
+                        PivcoNode::Internal {
+                            left_child: ChildSpec::Node(child),
+                            right_child: ChildSpec::Leaf(sym),
+                            ..
+                        } => {
+                            assert_eq!(sym, leaf);
+                            assert!(leaf_right);
+                            child
+                        }
+                        _ => unreachable!("dominant edge symbol must form the root leaf"),
+                    };
+                    for n in [
+                        1usize, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 257,
+                        1024, 32767, 32768,
+                    ] {
+                        for pattern in 0..3 {
+                            let input: Vec<_> = (0..n)
+                                .map(|i| match pattern {
+                                    0 => leaf,
+                                    1 if i % 23 != 0 => leaf,
+                                    _ => alphabet[i % alphabet.len()],
+                                })
+                                .collect();
+                            for pha in [false, true] {
+                                let cap = n + 12 * PARTITION_SLACK;
+                                let mut ranks = vec![0; cap];
+                                for (r, &b) in ranks.iter_mut().zip(&input) {
+                                    *r = tree.sym_to_rank[usize::from(b)];
+                                }
+                                let mut bm = vec![0xA5; n.div_ceil(8)];
+                                let mut alt = vec![0; cap];
+                                let mut words = Vec::new();
+                                let mut headers = Vec::new();
+                                let mut expected = vec![0x12, 0x34, 0x56];
+                                crate::codec::encode_block_ranks(
+                                    &tree,
+                                    &mut ranks,
+                                    n,
+                                    pha,
+                                    &mut bm,
+                                    &mut words,
+                                    &mut alt,
+                                    &mut headers,
+                                    &mut expected,
+                                )?;
+                                let mut actual = vec![0x12, 0x34, 0x56];
+                                bm.fill(0xA5);
+                                ranks.fill(0xD3);
+                                alt.fill(0xD3);
+                                crate::codec::encode_leaf_root_trusted(
+                                    &tree,
+                                    &input,
+                                    child,
+                                    leaf,
+                                    leaf_right,
+                                    pha,
+                                    &mut ranks,
+                                    &mut bm,
+                                    &mut words,
+                                    &mut alt,
+                                    &mut headers,
+                                    &mut actual,
+                                )?;
+                                assert_eq!(
+                                    actual, expected,
+                                    "leaf={leaf} right={leaf_right} n={n} flat={flat} pha={pha}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn code_length_sum_matches_scalar_at_exact_allocations() -> Result<()> {
+    with_each_simd_level(|| {
+        let lens: [u8; 256] = core::array::from_fn(|i| ((i * 37 + 5) % 12) as u8);
+        for len in [0usize, 1, 15, 16, 17, 255, 2047, 2048, 8191, 32768] {
+            for offset in 0..32 {
+                let input = (0..offset + len)
+                    .map(|i| ((i * 73 + i / 127) % 256) as u8)
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
+                let src = &input[offset..];
+                let expected = src
+                    .iter()
+                    .map(|&s| usize::from(lens[usize::from(s)]))
+                    .sum::<usize>();
+                assert_eq!(crate::simd::sum_byte_code_lengths(src, &lens), expected);
+                assert_eq!(
+                    crate::simd::sum_byte_code_lengths(src, &[11; 256]),
+                    len * 11
+                );
+            }
+        }
         Ok(())
     })
 }

@@ -1,0 +1,74 @@
+[
+  {
+    "trial": "hist16",
+    "variant": "neon",
+    "encode_gm": 0.8978535932194719,
+    "identical_streams": 56,
+    "rows": 56,
+    "decode_unique_gm": 0.9872949852719441,
+    "reader_pairs": 43
+  },
+  {
+    "trial": "hist16word",
+    "variant": "neon",
+    "encode_gm": 0.9272062853818991,
+    "identical_streams": 56,
+    "rows": 56,
+    "decode_unique_gm": 0.996259691585819,
+    "reader_pairs": 43
+  },
+  {
+    "trial": "mergeptr",
+    "variant": "neon",
+    "encode_gm": 1.0057318475360628,
+    "identical_streams": 56,
+    "rows": 56,
+    "decode_unique_gm": 0.9180932806036278,
+    "reader_pairs": 43
+  },
+  {
+    "trial": "mergetbl",
+    "variant": "neon",
+    "encode_gm": 1.006508272255569,
+    "identical_streams": 56,
+    "rows": 56,
+    "decode_unique_gm": 0.9588493293483098,
+    "reader_pairs": 43
+  },
+  {
+    "trial": "hist8sve",
+    "variant": "sve2",
+    "encode_gm": 0.9702394648853403,
+    "identical_streams": 56,
+    "rows": 56,
+    "decode_unique_gm": 1.0143293539605371,
+    "reader_pairs": 43
+  },
+  {
+    "trial": "dp8",
+    "variant": "neon",
+    "encode_gm": 1.0032957108349148,
+    "identical_streams": 56,
+    "rows": 56,
+    "decode_unique_gm": 0.9985816931114924,
+    "reader_pairs": 43
+  },
+  {
+    "trial": "dpcoeff",
+    "variant": "neon",
+    "encode_gm": 1.008484305639752,
+    "identical_streams": 56,
+    "rows": 56,
+    "decode_unique_gm": 1.0106228218117599,
+    "reader_pairs": 43
+  },
+  {
+    "trial": "pr124",
+    "variant": "neon",
+    "encode_gm": 0.8167302330854687,
+    "identical_streams": 45,
+    "rows": 56,
+    "decode_unique_gm": 0.9020301308549525,
+    "reader_pairs": 43
+  }
+]

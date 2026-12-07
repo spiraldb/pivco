@@ -117,15 +117,17 @@ Validity rules:
 - **Unique, bounded symbols.** Every symbol appears at most once in the tree. The byte container
   accepts symbols `0..=255`; the integer codec accepts only `0..=149` (the Pow2-Bin alphabet).
 - **No trailing bytes.** The serialized root must consume the entire tree byte slice.
-- **Single-symbol and empty streams.** A single-leaf tree (`00 <sym>`) describes a stream with at
-  most one distinct symbol, and its blocks have empty payloads. An empty stream uses the tree
-  `00 00`.
+- **Single-symbol and empty streams.** Blocks coded by a single-leaf tree (`00 <sym>`) contain
+  only that symbol and have empty payloads. Raw byte blocks bypass the tree and can contain
+  any byte, including when their associated tree is a single-leaf placeholder. An empty
+  stream uses the tree `00 00`.
 
 See [Tree](EXAMPLES.md#tree) in the examples.
 
 ## Block payload
 
-A block of `n > 0` values dispatches on the root of the tree:
+A compressed block of `n > 0` values dispatches on the root of the tree. Raw byte blocks use
+the [raw block bypass](#byte-container) instead:
 
 - **Leaf root (`0x00`)**: the block payload is **empty** (`0` bytes).
 - **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: one `d`-bit code per value, packed LSB-first
@@ -324,6 +326,14 @@ What follows the tree depends on `len`:
       `(n_b + 3) & !3`, holding the `n_b` uncompressed bytes verbatim followed by `(4 - (n_b & 3)) & 3`
       zero pad bytes (`0` per-block header bytes; writers emit a raw block whenever the 4-byte-aligned
       compressed block would not be strictly smaller than the 4-byte-aligned raw block).
+
+Raw blocks do not use the associated tree's alphabet or order properties. Writers may store
+a valid single-leaf placeholder (`00 00`) when every block is raw, omitting unused segment
+trees and their indices. Readers still validate the tree metadata even when no block uses it.
+This uses the existing raw flag and tree opcodes; it needs no new feature bit or version.
+Automatic planning may also retain larger raw blocks when the hints that would trigger
+adaptive smaller blocks are no longer mixed. Block boundaries remain explicit in the header
+and offset table.
 
 See [Byte container](EXAMPLES.md#byte-container) in the examples for complete containers (including
 raw block bypass and compressed wavelet blocks).

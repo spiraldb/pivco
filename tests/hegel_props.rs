@@ -20,12 +20,14 @@ use pivco::ByteOptions;
 use pivco::BytePredicate;
 use pivco::BytesView;
 use pivco::DecodeWorkspace;
+use pivco::HistogramSampling;
 use pivco::IntTree;
 use pivco::JointEffort;
 use pivco::PivcoOptions;
 use pivco::PivcoTree;
 use pivco::PivcoTreeMode;
 use pivco::RankPredicate;
+use pivco::ShallowDepth;
 use pivco::Validity;
 use pivco::compress_bytes;
 use pivco::decompress_bytes;
@@ -78,14 +80,20 @@ impl SplitMix64 {
 }
 
 fn draw_byte_options(tc: &TestCase) -> ByteOptions {
-    let mode_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(5));
+    let mode_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(11));
     let mut opts = match mode_idx {
         0 => ByteOptions::ph(),
         1 => ByteOptions::pha(),
         2 => ByteOptions::pha().with_joint_effort(JointEffort::Auto),
         3 => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
         4 => ByteOptions::op_ph(),
-        _ => ByteOptions::op_pha(),
+        5 => ByteOptions::pha().with_joint_effort(JointEffort::Fast),
+        6 => ByteOptions::pha().with_joint_effort(JointEffort::FastDecode),
+        7 => ByteOptions::op_pha(),
+        8 => ByteOptions::pha().with_joint_effort(JointEffort::Shallow(ShallowDepth::D0)),
+        9 => ByteOptions::pha().with_joint_effort(JointEffort::Shallow(ShallowDepth::D1)),
+        10 => ByteOptions::pha().with_joint_effort(JointEffort::Shallow(ShallowDepth::D2)),
+        _ => ByteOptions::pha().with_joint_effort(JointEffort::Shallow(ShallowDepth::D3)),
     };
     let block_size = tc.draw(gs::integers::<usize>().min_value(64).max_value(16_384));
     let allow_flat = tc.draw(gs::booleans());
@@ -93,7 +101,15 @@ fn draw_byte_options(tc: &TestCase) -> ByteOptions {
     opts = opts
         .with_block_size(block_size)
         .with_allow_flat(allow_flat)
-        .with_segment_blocks(segment_blocks);
+        .with_segment_blocks(segment_blocks)
+        .with_adaptive_block_size(tc.draw(gs::booleans()));
+    opts = match tc.draw(gs::integers::<u8>().min_value(0).max_value(4)) {
+        0 => opts,
+        1 => opts.with_histogram_sampling(HistogramSampling::Conservative),
+        2 => opts.with_histogram_sampling(HistogramSampling::Balanced),
+        3 => opts.with_histogram_sampling(HistogramSampling::Fast),
+        _ => opts.with_sampled_histograms(true),
+    };
     opts
 }
 

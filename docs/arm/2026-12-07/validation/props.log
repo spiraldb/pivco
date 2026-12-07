@@ -1,0 +1,75 @@
+   Compiling cfg-if v1.0.5
+   Compiling libc v0.2.191
+   Compiling bitflags v2.13.2
+   Compiling linux-raw-sys v0.12.1
+   Compiling memchr v2.8.3
+   Compiling num-traits v0.2.19
+   Compiling rustix v1.1.6
+   Compiling serde_core v1.0.229
+   Compiling approx v0.5.1
+   Compiling zmij v1.0.23
+   Compiling clap_lex v1.1.2
+   Compiling itoa v1.0.19
+   Compiling num-modular v0.6.5
+   Compiling anstyle v1.0.15
+   Compiling winnow v1.0.5
+   Compiling dashu-base v0.6.1
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling getrandom v0.3.4
+   Compiling getrandom v0.4.3
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling nix v0.32.0
+   Compiling statrs v0.18.0
+   Compiling anyhow v1.0.105
+   Compiling terminal_size v0.4.4
+   Compiling clap_builder v4.6.10
+   Compiling zerocopy v0.8.66
+   Compiling aho-corasick v1.1.5
+   Compiling scopeguard v1.2.0
+   Compiling adler2 v2.0.1
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling colored v3.1.1
+   Compiling static_assertions v1.1.0
+   Compiling smallvec v1.16.6
+   Compiling rand_core v0.10.1
+   Compiling serde_spanned v1.1.3
+   Compiling glob v0.3.4
+   Compiling regex-syntax v0.8.12
+   Compiling clap v4.6.10
+   Compiling codspeed v6.1.0
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling rand v0.10.4
+   Compiling parking_lot_core v0.9.12
+   Compiling dashu-int v0.6.2
+   Compiling miniz_oxide v0.8.9
+   Compiling regex-automata v0.4.19
+   Compiling ppv-lite86 v0.2.21
+   Compiling lock_api v0.4.14
+   Compiling rand_core v0.9.5
+   Compiling libm v0.2.16
+   Compiling hashbrown v0.17.2
+   Compiling rustc-hash v2.1.3
+   Compiling condtype v1.3.0
+   Compiling regex-lite v0.1.9
+   Compiling once_cell v1.21.4
+   Compiling codspeed-divan-compat-walltime v6.1.0
+   Compiling hegeltest-c v0.53.3
+   Compiling regex v1.13.2
+   Compiling rand_chacha v0.9.0
+   Compiling parking_lot v0.12.5
+   Compiling rand v0.9.5
+   Compiling codspeed-divan-compat v6.1.0
+   Compiling pivco v0.1.0-unstable.2 (/tmp/pivco-final/source/final)
+   Compiling hegeltest v0.54.3
+    Finished `test` profile [unoptimized] target(s) in 10.38s
+     Running tests/hegel_props.rs (/tmp/pivco-pr-review-target/debug/deps/hegel_props-aa2915243ab823c3)
+
+running 4 tests
+test prop_bytes_malformed_containers_never_panic ... ok
+test prop_int_malformed_buffers_never_panic ... ok
+test prop_int_roundtrip_nullable_range_and_predicates ... ok
+test prop_bytes_roundtrip_view_predicates_and_inspect ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s
+

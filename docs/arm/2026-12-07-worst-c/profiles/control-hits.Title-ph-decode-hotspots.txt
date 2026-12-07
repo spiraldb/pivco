@@ -1,0 +1,168 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 10531935353
+#
+# Overhead  Symbol                                                                     IPC   [IPC Coverage]
+# ........  .........................................................................  ....................
+#
+    61.27%  [.] pivco::simd::neon::merge_vec_vec_neon                                  -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+    16.82%  [.] pivco::simd::neon::merge_cst_side_neon::<false, 0>                     -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     8.16%  [.] pivco::simd::neon::merge_cst_cstcst_neon::<false>                      -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     4.83%  [.] pivco::simd::unpack_flat_codes                                         -      -            
+            |          
+             --4.77%--<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+                       pivco::bytes::decompress_bytes_into
+                       worst_pair::main
+                       std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                       std::rt::lang_start::<()>::{closure#0}
+                       std::rt::lang_start_internal
+                       main
+                       __libc_start_call_main
+                       __libc_start_main@@GLIBC_2.34
+                       _start
+
+     2.28%  [.] pivco::codec::plan::plan_block                                         -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     1.29%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -            
+            |
+            ---pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     1.23%  [.] pivco::simd::unpack_flat_tail_scalar                                   -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.92%  [.] pivco::simd::neon::unpack_flat_d6_neon                                 -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.62%  [.] pivco::codec::plan::plan_block::{closure#0}                            -      -            
+            |
+            ---pivco::codec::plan::plan_block
+               <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.55%  [.] pivco::simd::neon::unpack_flat_d4_neon                                 -      -            
+            |
+            ---<pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail
+               pivco::bytes::decompress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.49%  [.] pivco::simd::neon::unpack_flat_d5_neon                                 -      -            
+     0.37%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -            
+     0.25%  [.] pivco::codec::split_internal_block                                     -      -            
+     0.25%  [.] pivco::simd::neon::merge_cst_cst_neon                                  -      -            
+     0.18%  [.] pivco::simd::merge_cst_side_in_arena::<false>                          -      -            
+     0.12%  [.] pivco::simd::merge_vec_vec_in_arena                                    -      -            
+     0.08%  [.] pivco::tree::accumulate_histogram                                      -      -            
+     0.06%  [.] pivco::bytes::decompress_bytes_into                                    -      -            
+     0.06%  [.] __GI___memset_generic                                                  -      -            
+     0.04%  [.] memcmp                                                                 -      -            
+     0.04%  [.] pivco::simd::neon::map_bytes_lut_neon::<false>                         -      -            
+     0.04%  [.] pivco::simd::neon::partition_ranks_neon::<true, true, 0>               -      -            
+     0.03%  [.] pivco::bytes::entropy_bits                                             -      -            
+     0.00%  [.] _dl_relocate_object_no_relro                                           -      -            
+     0.00%  [.] _dl_lookup_symbol_x                                                    -      -            
+     0.00%  [.] 0x000000000001007c                                                     -      -            
+     0.00%  [.] memset                                                                 -      -            
+     0.00%  [.] 0x00000000000114a0                                                     -      -            
+     0.00%  [.] _dl_start                                                              -      -            
+     0.00%  [.] sched_setaffinity@@GLIBC_2.17                                          -      -            
+     0.00%  [.] _start                                                                 -      -            
+     0.00%  [k] 0xffff800080e20058                                                     -      -            
+
+
+#
+# (Tip: Use parent filter to see specific call path: perf report -p <regex>)
+#

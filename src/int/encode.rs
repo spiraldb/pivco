@@ -25,7 +25,6 @@ use super::pow2_bin::encode_pow2_bin;
 use super::pow2_bin::pow2_sym_and_ebits;
 use crate::codec::MAX_BLOCK_SHIFT;
 use crate::codec::MAX_BM_BYTES;
-use crate::codec::MAX_STACK_DEPTH;
 use crate::codec::encode_block_ranks;
 use crate::error::Result;
 use crate::error::pivco_bail;
@@ -543,13 +542,13 @@ where
         debug_assert!(tree_payload_buf.len().is_multiple_of(4));
         encode_block_ranks(
             tree.tree(),
-            &scratch.ranks_root[..block_len],
+            &mut scratch.ranks_root[..block_len + PARTITION_SLACK],
+            block_len,
             opts.pha_enabled,
             &mut scratch.bm_scratch,
-            &mut scratch.part_arena,
             &mut scratch.rans_words,
+            &mut scratch.alt_buf,
             &mut scratch.hdr_buf,
-            &mut scratch.body_buf,
             &mut tree_payload_buf,
         )?;
         debug_assert!(tree_payload_buf.len().is_multiple_of(4));
@@ -701,23 +700,20 @@ where
 
 struct EncodeScratch {
     ranks_root: Vec<u8>,
-    part_arena: Vec<Vec<u8>>,
+    alt_buf: Vec<u8>,
     bm_scratch: [u8; MAX_BM_BYTES],
     rans_words: Vec<u16>,
     hdr_buf: Vec<u8>,
-    body_buf: Vec<u8>,
 }
 
 impl EncodeScratch {
     fn new(block_values: usize) -> Self {
         Self {
             ranks_root: vec![0u8; block_values + PARTITION_SLACK],
-            // Each level grows on first use, so one-shot encodes of shallow trees zero nothing.
-            part_arena: vec![Vec::new(); MAX_STACK_DEPTH],
+            alt_buf: vec![0u8; block_values + PARTITION_SLACK],
             bm_scratch: [0u8; MAX_BM_BYTES],
             rans_words: Vec::with_capacity(block_values / 16),
             hdr_buf: Vec::with_capacity(64),
-            body_buf: Vec::with_capacity(block_values),
         }
     }
 }

@@ -1,0 +1,256 @@
+[
+  {
+    "name": "fmt",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "fmt",
+      "--all",
+      "--check"
+    ],
+    "env": {},
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/fmt.log"
+  },
+  {
+    "name": "clippy",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "clippy",
+      "--workspace",
+      "--all-targets",
+      "--all-features",
+      "--",
+      "-D",
+      "warnings"
+    ],
+    "env": {},
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/clippy.log"
+  },
+  {
+    "name": "neon-tests",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "test",
+      "-p",
+      "pivco",
+      "--lib",
+      "--no-default-features"
+    ],
+    "env": {
+      "RUSTFLAGS": "-C target-cpu=neoverse-v2 -C target-feature=-sve,-sve2"
+    },
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/neon-tests.log"
+  },
+  {
+    "name": "sve-only-tests",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "test",
+      "-p",
+      "pivco",
+      "--lib",
+      "--no-default-features"
+    ],
+    "env": {
+      "RUSTFLAGS": "-C target-cpu=neoverse-v2 -C target-feature=+sve,-sve2"
+    },
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/sve-only-tests.log"
+  },
+  {
+    "name": "sve2-tests",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "test",
+      "-p",
+      "pivco",
+      "--lib",
+      "--all-features"
+    ],
+    "env": {
+      "RUSTFLAGS": "-C target-cpu=neoverse-v2 -C target-feature=+sve,+sve2,+sve2-bitperm"
+    },
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/sve2-tests.log"
+  },
+  {
+    "name": "props",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "test",
+      "-p",
+      "pivco",
+      "--test",
+      "hegel_props",
+      "--all-features"
+    ],
+    "env": {
+      "HEGEL_TEST_CASES": "2000"
+    },
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/props.log"
+  },
+  {
+    "name": "msrv",
+    "command": [
+      "cargo",
+      "+1.91.0",
+      "check",
+      "-p",
+      "pivco",
+      "--all-features"
+    ],
+    "env": {},
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/msrv.log"
+  },
+  {
+    "name": "x86",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "check",
+      "-p",
+      "pivco",
+      "--all-features",
+      "--tests",
+      "--target",
+      "x86_64-unknown-linux-gnu"
+    ],
+    "env": {},
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/x86.log"
+  },
+  {
+    "name": "wasm",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "check",
+      "-p",
+      "pivco",
+      "--all-features",
+      "--lib",
+      "--target",
+      "wasm32-unknown-unknown"
+    ],
+    "env": {},
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/wasm.log"
+  },
+  {
+    "name": "docs",
+    "command": [
+      "cargo",
+      "+1.99.1",
+      "doc",
+      "-p",
+      "pivco",
+      "--all-features",
+      "--no-deps"
+    ],
+    "env": {
+      "RUSTDOCFLAGS": "-D warnings"
+    },
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/docs.log"
+  },
+  {
+    "name": "asan",
+    "command": [
+      "cargo",
+      "+nightly-2026-09-10",
+      "test",
+      "-p",
+      "pivco",
+      "--lib",
+      "--all-features",
+      "--target",
+      "aarch64-unknown-linux-gnu"
+    ],
+    "env": {
+      "RUSTFLAGS": "-Zsanitizer=address -C target-cpu=neoverse-v2",
+      "ASAN_OPTIONS": "detect_leaks=1"
+    },
+    "exit_code": 0,
+    "log": "/tmp/pivco-final/validation/asan.log"
+  },
+  {
+    "name": "sve2-only-tests",
+    "toolchain": "1.99.1",
+    "scope": "no_std unit tests, SVE2 target features",
+    "exit_code": 0,
+    "log": "sve2-only-tests.log"
+  },
+  {
+    "name": "stable-clippy-std",
+    "toolchain": "1.100.1",
+    "scope": "workspace/all targets/all features Clippy -D warnings",
+    "exit_code": 0,
+    "log": "stable-clippy-std.log"
+  },
+  {
+    "name": "stable-clippy-nostd",
+    "toolchain": "1.100.1",
+    "scope": "workspace/all targets/default features Clippy -D warnings",
+    "exit_code": 0,
+    "log": "stable-clippy-nostd.log"
+  },
+  {
+    "name": "clippy-x86-std",
+    "toolchain": "1.99.1",
+    "scope": "x86_64/all features/all targets Clippy",
+    "exit_code": 0,
+    "log": "clippy-x86-std.log"
+  },
+  {
+    "name": "clippy-x86-nostd",
+    "toolchain": "1.99.1",
+    "scope": "x86_64/default features/all targets Clippy",
+    "exit_code": 0,
+    "log": "clippy-x86-nostd.log"
+  },
+  {
+    "name": "clippy-wasm-std",
+    "toolchain": "1.99.1",
+    "scope": "wasm32/all features/lib Clippy",
+    "exit_code": 0,
+    "log": "clippy-wasm-std.log"
+  },
+  {
+    "name": "clippy-wasm-nostd",
+    "toolchain": "1.99.1",
+    "scope": "wasm32/default features/lib Clippy",
+    "exit_code": 0,
+    "log": "clippy-wasm-nostd.log"
+  },
+  {
+    "name": "published-stable-tests",
+    "toolchain": "1.100.1",
+    "scope": "std unit/property/doc tests, HEGEL_TEST_CASES=2000",
+    "exit_code": 0,
+    "log": "published-stable-tests.log"
+  },
+  {
+    "name": "published-asan-tests",
+    "toolchain": "nightly-2026-09-10",
+    "scope": "ASan std unit and property tests, HEGEL_TEST_CASES=2000",
+    "exit_code": 0,
+    "log": "published-asan-tests.log"
+  },
+  {
+    "name": "published-msrv",
+    "toolchain": "1.91.0",
+    "scope": "all features check",
+    "exit_code": 0,
+    "log": "published-msrv.log"
+  }
+]

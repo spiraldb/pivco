@@ -1,0 +1,294 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 10964700858
+#
+# Overhead  Symbol                                                                                                                                                                                     IPC   [IPC Coverage]
+# ........  .........................................................................................................................................................................................  ....................
+#
+    32.45%  [.] pivco::simd::neon::dp_sweep_row_wide_neon                                                                                                                                              -      -            
+            |
+            ---pivco::joint::solve_slot_dp_inner
+               pivco::joint::solve_slot_dp
+               pivco::joint::joint_optimize_lengths_bounded
+               pivco::tree::apply_joint_code_lens
+               pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               |          
+                --32.41%--pivco::bytes::compress_bytes_into
+                          worst_pair::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+    22.44%  [.] pivco::tree::accumulate_histogram                                                                                                                                                      -      -            
+            |
+            ---pivco::bytes::planning_histogram
+               <alloc::vec::Vec<[u64; 256]> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<[u64; 256], core::iter::adapters::map::Map<core::slice::iter::Chunks<u8>, pivco::bytes::serial_planning_histograms::{closure#0}>>>::from_iter
+               pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               |          
+                --22.38%--pivco::bytes::compress_bytes_into
+                          worst_pair::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+    11.48%  [.] pivco::simd::neon::partition_ranks_neon::<true, true, 0>                                                                                                                               -      -            
+            |
+            ---pivco::codec::encode::encode_internal_node
+               |          
+               |--9.52%--pivco::codec::encode::encode_block_ranks
+               |          <pivco::bytes::ByteEncoder>::encode_block_inner
+               |          <pivco::bytes::ByteEncoder>::encode_container_block
+               |          <pivco::bytes::ByteEncoder>::compress_into
+               |          |          
+               |           --9.48%--pivco::bytes::compress_bytes_into
+               |                     worst_pair::main
+               |                     std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               |                     std::rt::lang_start::<()>::{closure#0}
+               |                     std::rt::lang_start_internal
+               |                     main
+               |                     __libc_start_call_main
+               |                     __libc_start_main@@GLIBC_2.34
+               |                     _start
+               |          
+                --1.96%--pivco::codec::encode::encode_internal_node
+                          pivco::codec::encode::encode_block_ranks
+                          <pivco::bytes::ByteEncoder>::encode_block_inner
+                          <pivco::bytes::ByteEncoder>::encode_container_block
+                          <pivco::bytes::ByteEncoder>::compress_into
+                          pivco::bytes::compress_bytes_into
+                          worst_pair::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+     6.02%  [.] pivco::simd::neon::map_bytes_lut_neon::<false>                                                                                                                                         -      -            
+            |
+            ---<pivco::bytes::ByteEncoder>::encode_block_inner
+               <pivco::bytes::ByteEncoder>::encode_container_block
+               <pivco::bytes::ByteEncoder>::compress_into
+               |          
+                --5.98%--pivco::bytes::compress_bytes_into
+                          worst_pair::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+     6.01%  [.] pivco::joint::solve_slot_dp_inner                                                                                                                                                      -      -            
+            |
+            ---pivco::joint::solve_slot_dp
+               pivco::joint::joint_optimize_lengths_bounded
+               pivco::tree::apply_joint_code_lens
+               pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               |          
+                --5.93%--pivco::bytes::compress_bytes_into
+                          worst_pair::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+     4.61%  [.] pivco::simd::neon::dp_sweep_row_neon                                                                                                                                                   -      -            
+            |
+            ---pivco::joint::solve_slot_dp_inner
+               pivco::joint::solve_slot_dp
+               pivco::joint::joint_optimize_lengths_bounded
+               pivco::tree::apply_joint_code_lens
+               pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     3.79%  [.] pivco::simd::neon::dp_double_row_neon                                                                                                                                                  -      -            
+            |
+            ---pivco::joint::solve_slot_dp_inner
+               pivco::joint::solve_slot_dp
+               pivco::joint::joint_optimize_lengths_bounded
+               pivco::tree::apply_joint_code_lens
+               pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     2.84%  [.] pivco::simd::neon::pack_flat_codes_neon                                                                                                                                                -      -            
+            |
+            ---pivco::simd::pack_flat_codes
+               pivco::codec::encode::encode_internal_node
+               |          
+               |--1.83%--pivco::codec::encode::encode_block_ranks
+               |          <pivco::bytes::ByteEncoder>::encode_block_inner
+               |          <pivco::bytes::ByteEncoder>::encode_container_block
+               |          <pivco::bytes::ByteEncoder>::compress_into
+               |          pivco::bytes::compress_bytes_into
+               |          worst_pair::main
+               |          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               |          std::rt::lang_start::<()>::{closure#0}
+               |          std::rt::lang_start_internal
+               |          main
+               |          __libc_start_call_main
+               |          __libc_start_main@@GLIBC_2.34
+               |          _start
+               |          
+                --1.01%--pivco::codec::encode::encode_internal_node
+                          pivco::codec::encode::encode_block_ranks
+                          <pivco::bytes::ByteEncoder>::encode_block_inner
+                          <pivco::bytes::ByteEncoder>::encode_container_block
+                          <pivco::bytes::ByteEncoder>::compress_into
+                          pivco::bytes::compress_bytes_into
+                          worst_pair::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+     1.30%  [.] pivco::bytes::entropy_bits                                                                                                                                                             -      -            
+            |
+            ---pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     1.11%  [.] pivco::joint::realized_chunks                                                                                                                                                          -      -            
+            |
+            ---pivco::joint::joint_optimize_lengths_bounded
+               pivco::tree::apply_joint_code_lens
+               pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               |          
+                --1.07%--pivco::bytes::compress_bytes_into
+                          worst_pair::main
+                          std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+                          std::rt::lang_start::<()>::{closure#0}
+                          std::rt::lang_start_internal
+                          main
+                          __libc_start_call_main
+                          __libc_start_main@@GLIBC_2.34
+                          _start
+
+     0.88%  [.] pivco::tree::build_lengths_two_queue                                                                                                                                                   -      -            
+            |
+            ---pivco::tree::huffman_code_lens
+               pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.77%  [.] __GI___memcpy_sve                                                                                                                                                                      -      -            
+            |          
+             --0.65%--pivco::bitmap_rans::write_node_bitmap
+                       pivco::codec::encode::encode_internal_node
+
+     0.71%  [.] core::slice::sort::shared::smallsort::small_sort_network::<(u32, u8), <[(u32, u8)]>::sort_unstable_by<pivco::joint::joint_optimize_lengths_bounded::{closure#0}>::{closure#0}>         -      -            
+            |          
+             --0.53%--core::slice::sort::unstable::quicksort::quicksort::<(u32, u8), <[(u32, u8)]>::sort_unstable_by<pivco::joint::joint_optimize_lengths_bounded::{closure#0}>::{closure#0}>
+
+     0.59%  [.] pivco::tree::build_flat_aware_tree                                                                                                                                                     -      -            
+            |
+            ---<pivco::tree::PivcoTree>::from_code_lens
+               pivco::bytes::plan_trees
+               <pivco::bytes::ByteEncoder>::compress_into
+               pivco::bytes::compress_bytes_into
+               worst_pair::main
+               std::sys::backtrace::__rust_begin_short_backtrace::<fn(), ()>
+               std::rt::lang_start::<()>::{closure#0}
+               std::rt::lang_start_internal
+               main
+               __libc_start_call_main
+               __libc_start_main@@GLIBC_2.34
+               _start
+
+     0.53%  [.] core::slice::sort::shared::smallsort::small_sort_general::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>  -      -            
+     0.41%  [.] <pivco::tree::PivcoTree>::from_code_lens                                                                                                                                               -      -            
+     0.41%  [.] __GI___memset_generic                                                                                                                                                                  -      -            
+     0.36%  [.] pivco::tree::huffman_code_lens                                                                                                                                                         -      -            
+     0.35%  [.] core::slice::sort::unstable::quicksort::quicksort::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>         -      -            
+     0.34%  [.] pivco::bytes::plan_trees                                                                                                                                                               -      -            
+     0.30%  [.] core::slice::sort::unstable::quicksort::quicksort::<(u32, u8), <[(u32, u8)]>::sort_unstable_by<pivco::joint::joint_optimize_lengths_bounded::{closure#0}>::{closure#0}>                -      -            
+     0.30%  [.] pivco::joint::joint_optimize_lengths_bounded                                                                                                                                           -      -            
+     0.24%  [.] pivco::codec::encode::encode_internal_node                                                                                                                                             -      -            
+     0.24%  [.] pivco::simd::pack_flat_codes                                                                                                                                                           -      -            
+     0.18%  [.] pivco::simd::neon::partition_ranks_neon::<false, true, 0>                                                                                                                              -      -            
+     0.18%  [.] core::slice::sort::shared::smallsort::sort8_stable::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>        -      -            
+     0.15%  [.] pivco::joint::sim_subtree_time                                                                                                                                                         -      -            
+     0.12%  [.] pivco::simd::neon::histogram_dominant_neon                                                                                                                                             -      -            
+     0.12%  [.] pivco::tree::serialized_node_len                                                                                                                                                       -      -            
+     0.12%  [.] core::slice::sort::shared::pivot::median3_rec::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>             -      -            
+     0.12%  [.] pivco::simd::partition_ranks_in_place_for_children                                                                                                                                     -      -            
+     0.12%  [.] core::slice::sort::shared::pivot::median3_rec::<(u32, u8), <[(u32, u8)]>::sort_unstable_by<pivco::joint::joint_optimize_lengths_bounded::{closure#0}>::{closure#0}>                    -      -            
+     0.06%  [.] pivco::tree::compile_arena_subtree                                                                                                                                                     -      -            
+     0.06%  [.] <pivco::wire::ContainerHeader>::to_bytes                                                                                                                                               -      -            
+     0.06%  [.] pivco::codec::encode::encode_block_ranks                                                                                                                                               -      -            
+     0.06%  [.] <pivco::bytes::ByteEncoder>::encode_block_inner                                                                                                                                        -      -            
+     0.06%  [.] memcpy@plt                                                                                                                                                                             -      -            
+     0.06%  [.] memset@plt                                                                                                                                                                             -      -            
+     0.05%  [.] pivco::simd::neon::merge_vec_vec_neon                                                                                                                                                  -      -            
+     0.00%  [.] _int_malloc                                                                                                                                                                            -      -            
+     0.00%  [.] _dl_check_map_versions                                                                                                                                                                 -      -            
+     0.00%  [.] _dl_relocate_object_no_relro                                                                                                                                                           -      -            
+     0.00%  [k] 0xffff800080e20058                                                                                                                                                                     -      -            
+     0.00%  [.] _dl_sysdep_parse_arguments                                                                                                                                                             -      -            
+     0.00%  [.] 0x00000000000114a0                                                                                                                                                                     -      -            
+     0.00%  [.] _dl_start                                                                                                                                                                              -      -            
+     0.00%  [k] 0xffff800080e1f7a4                                                                                                                                                                     -      -            
+     0.00%  [.] sched_setaffinity@@GLIBC_2.17                                                                                                                                                          -      -            
+
+
+#
+# (Tip: If you have debuginfo enabled, try: perf report -s sym,srcline)
+#

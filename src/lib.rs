@@ -129,9 +129,19 @@ pub use bytes::MAX_BYTE_BLOCK_SIZE;
 pub use bytes::TreeCache;
 pub use bytes::compress_bytes;
 pub use bytes::compress_bytes_into;
+#[cfg(feature = "std")]
+pub use bytes::compress_bytes_parallel;
+#[cfg(feature = "std")]
+pub use bytes::compress_bytes_parallel_into;
+#[cfg(feature = "std")]
+pub use bytes::compress_bytes_with_tree_parallel_into;
 pub use bytes::decode_symbol_at;
 pub use bytes::decompress_bytes;
 pub use bytes::decompress_bytes_into;
+#[cfg(feature = "std")]
+pub use bytes::decompress_bytes_parallel;
+#[cfg(feature = "std")]
+pub use bytes::decompress_bytes_parallel_into;
 pub use bytes::decompressed_len;
 pub use bytes::estimate_byte_compressed_bits;
 pub use codec::DecodeWorkspace;
@@ -165,6 +175,7 @@ pub use joint::JointEffort;
 pub use joint::ShallowDepth;
 pub use joint::joint_optimize_lengths;
 pub use tree::EMPTY_TREE_BYTES;
+pub use tree::HistogramSampling;
 pub use tree::MAX_CODE_LEN;
 pub use tree::MAX_SYMBOLS;
 pub use tree::PivcoTree;
