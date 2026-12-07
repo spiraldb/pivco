@@ -29,6 +29,7 @@ use num_traits::float::FloatCore;
 use crate::codec::DecodeWorkspace;
 use crate::codec::MAX_BM_BYTES;
 use crate::codec::MAX_STACK_DEPTH;
+pub(crate) use crate::codec::PackedBits;
 use crate::codec::RankPredicate;
 use crate::codec::decode_symbol_at_block;
 use crate::codec::encode_block_ranks;
@@ -48,7 +49,6 @@ use crate::simd::all_bytes_eq;
 use crate::simd::map_bytes_lut_bounded;
 use crate::simd::map_bytes_lut_checked;
 use crate::simd::map_bytes_lut_unchecked;
-use crate::simd::pack_bytes01_words;
 use crate::simd::try_encode_flat_root;
 use crate::tree::ChildSpec;
 use crate::tree::MAX_SYMBOLS;
@@ -59,7 +59,9 @@ use crate::tree::PivcoTreeMode;
 use crate::tree::apply_joint_code_lens;
 use crate::tree::histogram;
 use crate::tree::huffman_code_lens;
+use crate::wire::BLOCK_OFFSET_MASK;
 use crate::wire::ContainerHeader;
+use crate::wire::RAW_BLOCK_BIT;
 
 /// Default per-block byte count, matching `PIVCO_BLOCK_SIZE` in `pivco-huffman`:
 /// `16,384` on Apple Silicon (`macos` + `aarch64`) and `32,768` on other targets.
@@ -73,14 +75,7 @@ pub const DEFAULT_BYTE_BLOCK_SIZE: usize = 32_768;
 
 /// Default blocks per tree segment: `4`, so `128 KiB` segments with the default block size, as
 /// in `pivco-huffman`.
-pub const DEFAULT_SEGMENT_BLOCKS: usize = 4;
-
-/// Flag in `block_offsets[b + 1]` indicating block `b` is stored as raw uncompressed bytes
-/// (`block_len` bytes followed by `0..3` zero pad bytes to 4-byte alignment).
-const RAW_BLOCK_BIT: u32 = 1 << 31;
-
-/// Mask extracting the 4-byte-aligned payload byte offset (`< 2 GiB`) from `block_offsets[i]`.
-const BLOCK_OFFSET_MASK: u32 = !RAW_BLOCK_BIT;
+pub(crate) const DEFAULT_SEGMENT_BLOCKS: usize = 4;
 
 /// Maximum per-block byte count supported by the byte codec (`32,768`).
 pub const MAX_BYTE_BLOCK_SIZE: usize = 32_768;
@@ -243,7 +238,7 @@ impl ByteOptions {
 /// per-block heap allocations.
 pub struct ByteEncoder {
     ranks_root: Vec<u8>,
-    /// One partition buffer per tree level, grown on demand (see `encode_subtree`).
+    /// One partition buffer per tree level, grown on demand during block encoding.
     part_arena: Vec<Vec<u8>>,
     bm_scratch: Vec<u8>,
     rans_words: Vec<u16>,
@@ -314,11 +309,13 @@ impl ByteEncoder {
     /// with [`RAW_BLOCK_BIT`] on the returned end offset) whenever `force_raw` is set, the root is
     /// `Flat(8)`, or the encoded block (after 4-byte alignment) would not be strictly smaller than
     /// the 4-byte-aligned raw `chunk`.
+    #[expect(clippy::too_many_arguments)]
     fn encode_container_block(
         &mut self,
         tree: &PivcoTree,
         chunk: &[u8],
         pha_enabled: bool,
+        trusted_symbols: bool,
         force_raw: bool,
         payload_base: usize,
         out: &mut Vec<u8>,
@@ -333,7 +330,7 @@ impl ByteEncoder {
             }
             true
         } else {
-            self.encode_block_inner(tree, chunk, pha_enabled, true, out)?;
+            self.encode_block_inner(tree, chunk, pha_enabled, trusted_symbols, out)?;
             let enc_padded = out.len() - block_start;
             if enc_padded >= raw_padded {
                 out.truncate(block_start);
@@ -369,6 +366,7 @@ impl ByteEncoder {
         force_raw_of: impl Fn(usize) -> bool,
         input: &[u8],
         pha_enabled: bool,
+        trusted_symbols: bool,
         block_size: usize,
         out: &mut Vec<u8>,
         mut on_offset: impl FnMut(u32),
@@ -380,6 +378,7 @@ impl ByteEncoder {
                 tree_of(b),
                 chunk,
                 pha_enabled,
+                trusted_symbols,
                 force_raw_of(b),
                 base,
                 out,
@@ -457,6 +456,7 @@ impl ByteEncoder {
                 plan.tree_of(block_idx),
                 chunk,
                 opts.pha_enabled,
+                true,
                 plan.block_force_raw(block_idx),
                 payload_base,
                 out,
@@ -783,160 +783,6 @@ pub enum BytePredicate {
     Gte(u8),
 }
 
-/// Writes LSB-first packed bits into a possibly uninitialized byte buffer, one `u64` word at a
-/// time.
-pub(crate) struct PackedBits<'a> {
-    out: &'a mut [MaybeUninit<u8>],
-    written: usize,
-    acc: u64,
-    acc_bits: u32,
-}
-
-#[inline]
-fn write_word(dst: &mut [MaybeUninit<u8>], word: u64) {
-    for (d, b) in dst.iter_mut().zip(word.to_le_bytes()) {
-        d.write(b);
-    }
-}
-
-impl<'a> PackedBits<'a> {
-    pub(crate) const fn new(out: &'a mut [MaybeUninit<u8>]) -> Self {
-        Self {
-            out,
-            written: 0,
-            acc: 0,
-            acc_bits: 0,
-        }
-    }
-
-    #[inline]
-    fn push_bit(&mut self, bit: bool) {
-        self.acc |= u64::from(bit) << self.acc_bits;
-        self.acc_bits += 1;
-        if self.acc_bits == 64 {
-            write_word(&mut self.out[self.written..self.written + 8], self.acc);
-            self.written += 8;
-            self.acc = 0;
-            self.acc_bits = 0;
-        }
-    }
-
-    /// Appends `words` whole words, the `w`th being `word_at(w)`.
-    #[inline]
-    fn push_words(&mut self, words: usize, mut word_at: impl FnMut(usize) -> u64) {
-        debug_assert!(words == 0 || self.acc_bits == 0);
-        let dst = &mut self.out[self.written..self.written + words * 8];
-        for (w, d) in dst.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-            write_word(d, word_at(w));
-        }
-        self.written += words * 8;
-    }
-
-    /// Appends one bit per byte of `bytes01` (each `0` or `1`), xor-ed with `negate`.
-    #[inline]
-    pub(crate) fn push_bytes01(&mut self, bytes01: &[u8], negate: bool) {
-        let mut i = 0usize;
-        while self.acc_bits != 0 && i < bytes01.len() {
-            self.push_bit((bytes01[i] != 0) ^ negate);
-            i += 1;
-        }
-        let xor = if negate { !0u64 } else { 0 };
-        let (chunks, tail) = bytes01[i..].as_chunks::<64>();
-        let dst = &mut self.out[self.written..self.written + chunks.len() * 8];
-        pack_bytes01_words(chunks, xor, dst.as_chunks_mut::<8>().0);
-        self.written += chunks.len() * 8;
-        for &b in tail {
-            self.push_bit((b != 0) ^ negate);
-        }
-    }
-
-    /// Appends `n` packed LSB-first bits from `bm`, xor-ed with `invert`.
-    #[inline]
-    pub(crate) fn push_packed_bits(&mut self, bm: &[u8], n: usize, invert: bool) {
-        let full_words = n / 64;
-        let xor = if invert { !0u64 } else { 0 };
-        let (words, _) = bm[..full_words * 8].as_chunks::<8>();
-        let rem = n & 63;
-
-        if self.acc_bits == 0 {
-            self.push_words(full_words, |w| u64::from_le_bytes(words[w]) ^ xor);
-            if rem > 0 {
-                let tail_bytes = rem.div_ceil(8);
-                let mut buf = [0u8; 8];
-                buf[..tail_bytes].copy_from_slice(&bm[full_words * 8..full_words * 8 + tail_bytes]);
-                let mask = (1u64 << rem) - 1;
-                self.acc = (u64::from_le_bytes(buf) ^ xor) & mask;
-                self.acc_bits = rem as u32;
-            }
-            return;
-        }
-
-        let shift = self.acc_bits;
-        let inv_shift = 64 - shift;
-        let mut acc = self.acc;
-        let dst = &mut self.out[self.written..self.written + full_words * 8];
-        for (d, w) in dst.as_chunks_mut::<8>().0.iter_mut().zip(words) {
-            let word = u64::from_le_bytes(*w) ^ xor;
-            write_word(d, acc | (word << shift));
-            acc = word >> inv_shift;
-        }
-        self.written += full_words * 8;
-        self.acc = acc;
-
-        if rem > 0 {
-            let tail_bytes = rem.div_ceil(8);
-            let mut buf = [0u8; 8];
-            buf[..tail_bytes].copy_from_slice(&bm[full_words * 8..full_words * 8 + tail_bytes]);
-            let mask = (1u64 << rem) - 1;
-            let tail = (u64::from_le_bytes(buf) ^ xor) & mask;
-            self.acc |= tail << shift;
-            let total_bits = shift + rem as u32;
-            if total_bits >= 64 {
-                write_word(&mut self.out[self.written..self.written + 8], self.acc);
-                self.written += 8;
-                self.acc = tail >> inv_shift;
-                self.acc_bits = total_bits - 64;
-            } else {
-                self.acc_bits = total_bits;
-            }
-        }
-    }
-
-    /// Appends `n` copies of `bit`.
-    pub(crate) fn push_const(&mut self, mut n: usize, bit: bool) {
-        while self.acc_bits != 0 && n > 0 {
-            self.push_bit(bit);
-            n -= 1;
-        }
-        let word = if bit { !0u64 } else { 0 };
-        self.push_words(n / 64, |_| word);
-        for _ in 0..n % 64 {
-            self.push_bit(bit);
-        }
-    }
-
-    /// Flushes the partial word, leaving bits past the last pushed one cleared, and checks that
-    /// every byte of the buffer was written.
-    pub(crate) fn finish(self) -> Result<()> {
-        let trailing = (self.acc_bits as usize).div_ceil(8);
-        let bytes = self.acc.to_le_bytes();
-        for (d, &b) in self.out[self.written..self.written + trailing]
-            .iter_mut()
-            .zip(&bytes)
-        {
-            d.write(b);
-        }
-        pivco_ensure_eq!(
-            self.written + trailing,
-            self.out.len(),
-            "Predicate wrote {} of {} bitmask bytes",
-            self.written + trailing,
-            self.out.len()
-        );
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy)]
 enum ResolvedBytePred {
     Const(bool),
@@ -1033,7 +879,7 @@ impl EncodedBytes {
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
         let plan = plan_trees(input, opts, block_size, max_depth)?;
-        Self::encode_with_plan(input, plan, opts)
+        Self::encode_with_plan(input, plan, opts, true)
     }
 
     /// Encodes `input` using a caller-supplied [`PivcoTree`] (for example, built from a sample
@@ -1048,10 +894,16 @@ impl EncodedBytes {
                 segment_blocks: 0,
             },
             opts,
+            false,
         )
     }
 
-    fn encode_with_plan(input: &[u8], plan: TreePlan, opts: ByteOptions) -> Result<Self> {
+    fn encode_with_plan(
+        input: &[u8],
+        plan: TreePlan,
+        opts: ByteOptions,
+        trusted_symbols: bool,
+    ) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
         let _ = opts.resolved_max_depth()?;
         let len = input.len();
@@ -1075,6 +927,7 @@ impl EncodedBytes {
             |b| plan.block_force_raw(b),
             input,
             opts.pha_enabled,
+            trusted_symbols,
             block_size,
             &mut payload,
             |off| block_offsets.extend_from_slice(&off.to_le_bytes()),
@@ -1842,12 +1695,6 @@ fn validate_block_offsets(
             "Pivco final block offset ({prev}) != payload length ({})",
             payload.len()
         );
-    } else {
-        pivco_ensure!(
-            prev as usize <= payload.len(),
-            "Pivco final block offset ({prev}) > payload length ({})",
-            payload.len()
-        );
     }
     Ok(())
 }
@@ -2282,10 +2129,6 @@ impl<'a> ContainerView<'a> {
         }
         let header = ContainerHeader::parse_traced(bytes, trace)?;
         let block_size = usize::from(header.block_size);
-        pivco_ensure!(
-            (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_size),
-            "Invalid Pivco byte block_size {block_size}"
-        );
         let len = usize::try_from(header.len)
             .map_err(|_| pivco_err!("Pivco byte length {} exceeds usize", header.len))?;
         let tree_len = usize::from(header.tree_len);

@@ -8,13 +8,11 @@
 use super::RansEncSlot16;
 use core::arch::aarch64::float32x4_t;
 use core::arch::aarch64::int32x4_t;
-use core::arch::aarch64::int64x2_t;
 use core::arch::aarch64::uint8x8_t;
 use core::arch::aarch64::uint8x16_t;
 use core::arch::aarch64::uint8x16x2_t;
 use core::arch::aarch64::uint8x16x4_t;
 use core::arch::aarch64::uint16x4_t;
-use core::arch::aarch64::uint32x2_t;
 use core::arch::aarch64::uint32x4_t;
 use core::arch::aarch64::vabdq_s8;
 use core::arch::aarch64::vaddlvq_u16;
@@ -35,7 +33,6 @@ use core::arch::aarch64::vbslq_u16;
 use core::arch::aarch64::vbslq_u32;
 use core::arch::aarch64::vceq_u8;
 use core::arch::aarch64::vceqq_u8;
-use core::arch::aarch64::vcge_u8;
 use core::arch::aarch64::vcgeq_u8;
 use core::arch::aarch64::vcgeq_u32;
 use core::arch::aarch64::vcgtq_f32;
@@ -48,14 +45,11 @@ use core::arch::aarch64::vcombine_u16;
 use core::arch::aarch64::vcombine_u32;
 use core::arch::aarch64::vdup_n_u8;
 use core::arch::aarch64::vdup_n_u16;
-use core::arch::aarch64::vdup_n_u32;
 use core::arch::aarch64::vdupq_n_f32;
-use core::arch::aarch64::vdupq_n_s64;
 use core::arch::aarch64::vdupq_n_u8;
 use core::arch::aarch64::vdupq_n_u16;
 use core::arch::aarch64::vdupq_n_u32;
 use core::arch::aarch64::vdupq_n_u64;
-use core::arch::aarch64::veor_u8;
 use core::arch::aarch64::veorq_u8;
 use core::arch::aarch64::vext_u16;
 use core::arch::aarch64::vextq_f32;
@@ -63,13 +57,9 @@ use core::arch::aarch64::vextq_u16;
 use core::arch::aarch64::vextq_u32;
 use core::arch::aarch64::vfmaq_f32;
 use core::arch::aarch64::vget_high_u8;
-use core::arch::aarch64::vget_high_u16;
-use core::arch::aarch64::vget_high_u32;
 use core::arch::aarch64::vget_lane_u64;
-use core::arch::aarch64::vget_low_s8;
 use core::arch::aarch64::vget_low_s32;
 use core::arch::aarch64::vget_low_u8;
-use core::arch::aarch64::vget_low_u16;
 use core::arch::aarch64::vget_low_u32;
 use core::arch::aarch64::vgetq_lane_u16;
 use core::arch::aarch64::vgetq_lane_u32;
@@ -87,15 +77,12 @@ use core::arch::aarch64::vld1q_u16;
 use core::arch::aarch64::vld1q_u32;
 use core::arch::aarch64::vmaxq_u8;
 use core::arch::aarch64::vmaxvq_u8;
-use core::arch::aarch64::vminvq_u8;
 use core::arch::aarch64::vmlaq_u32;
 use core::arch::aarch64::vmlsq_u32;
 use core::arch::aarch64::vmovl_high_s32;
 use core::arch::aarch64::vmovl_s32;
-use core::arch::aarch64::vmovl_u16;
 use core::arch::aarch64::vmovn_u16;
 use core::arch::aarch64::vmovn_u32;
-use core::arch::aarch64::vmovn_u64;
 use core::arch::aarch64::vmull_high_u32;
 use core::arch::aarch64::vmull_u32;
 use core::arch::aarch64::vmulq_f32;
@@ -127,12 +114,10 @@ use core::arch::aarch64::vreinterpretq_u32_u64;
 use core::arch::aarch64::vreinterpretq_u64_u32;
 use core::arch::aarch64::vrev64q_u16;
 use core::arch::aarch64::vrev64q_u32;
-use core::arch::aarch64::vsetq_lane_s64;
 use core::arch::aarch64::vsetq_lane_u8;
 use core::arch::aarch64::vsetq_lane_u16;
 use core::arch::aarch64::vsetq_lane_u32;
 use core::arch::aarch64::vsetq_lane_u64;
-use core::arch::aarch64::vshl_u8;
 use core::arch::aarch64::vshlq_n_u32;
 use core::arch::aarch64::vshlq_u8;
 use core::arch::aarch64::vshlq_u16;
@@ -157,78 +142,28 @@ use core::arch::aarch64::vtstq_u8;
 use core::arch::aarch64::vuzp1q_u8;
 use core::arch::aarch64::vuzp1q_u16;
 use core::arch::aarch64::vuzp1q_u32;
-use core::arch::aarch64::vuzp2q_u8;
-use core::arch::aarch64::vuzp2q_u16;
 use core::arch::aarch64::vzip1q_u8;
 use core::arch::aarch64::vzip1q_u64;
 use core::arch::aarch64::vzip2q_u8;
 use core::arch::aarch64::vzip2q_u64;
 
+use super::AlignedU8Table16;
+use super::AlignedU8Table32;
 use super::COMPRESS_LEFT_TAB;
 use super::COMPRESS_RIGHT_TAB;
 use super::G_MERGE_SHUF0;
 use super::G_MERGE_SHUF1;
+use super::P16REV_TABA;
+use super::P16REV_TABB0;
 use super::POPCNT8;
 use super::merge_cst_side_tail_raw;
 use super::merge_vec_vec_tail_raw;
 use super::unpack_flat_tail_scalar;
 
-#[repr(align(16))]
-struct AlignedTab16([[u8; 16]; 256]);
+static P16_COMPACT_A: AlignedU8Table16 = build_p16_compact_a();
+static P16_COMPACT_B0: AlignedU8Table32 = build_p16_compact_b0();
 
-#[repr(align(32))]
-struct AlignedTab32([[u8; 32]; 256]);
-
-static P16REV_TABA: AlignedTab16 = build_p16rev_taba();
-static P16REV_TABB0: AlignedTab32 = build_p16rev_tabb0();
-static P16_COMPACT_A: AlignedTab16 = build_p16_compact_a();
-static P16_COMPACT_B0: AlignedTab32 = build_p16_compact_b0();
-
-const fn build_p16rev_taba() -> AlignedTab16 {
-    let mut tab = [[0u8; 16]; 256];
-    let mut m0 = 0usize;
-    while m0 < 256 {
-        let mut lp = 0usize;
-        let mut rp = 15usize;
-        let mut k = 0usize;
-        while k < 8 {
-            if ((m0 >> k) & 1) != 0 {
-                tab[m0][rp] = k as u8;
-                rp = rp.wrapping_sub(1);
-            } else {
-                tab[m0][lp] = k as u8;
-                lp += 1;
-            }
-            k += 1;
-        }
-        m0 += 1;
-    }
-    AlignedTab16(tab)
-}
-
-const fn build_p16rev_tabb0() -> AlignedTab32 {
-    let mut tab = [[0u8; 32]; 256];
-    let mut m1 = 0usize;
-    while m1 < 256 {
-        let mut lp = 8usize;
-        let mut rp = 15usize;
-        let mut k = 0usize;
-        while k < 8 {
-            if ((m1 >> k) & 1) != 0 {
-                tab[m1][rp] = (8 + k) as u8;
-                rp = rp.wrapping_sub(1);
-            } else {
-                tab[m1][lp] = (8 + k) as u8;
-                lp += 1;
-            }
-            k += 1;
-        }
-        m1 += 1;
-    }
-    AlignedTab32(tab)
-}
-
-const fn build_p16_compact_a() -> AlignedTab16 {
+const fn build_p16_compact_a() -> AlignedU8Table16 {
     let mut tab = [[0xFFu8; 16]; 256];
     let mut m0 = 0usize;
     while m0 < 256 {
@@ -243,10 +178,10 @@ const fn build_p16_compact_a() -> AlignedTab16 {
         }
         m0 += 1;
     }
-    AlignedTab16(tab)
+    AlignedU8Table16(tab)
 }
 
-const fn build_p16_compact_b0() -> AlignedTab32 {
+const fn build_p16_compact_b0() -> AlignedU8Table32 {
     let mut tab = [[0xFFu8; 32]; 256];
     let mut m1 = 0usize;
     while m1 < 256 {
@@ -261,7 +196,7 @@ const fn build_p16_compact_b0() -> AlignedTab32 {
         }
         m1 += 1;
     }
-    AlignedTab32(tab)
+    AlignedU8Table32(tab)
 }
 
 /// 64B/iter NEON popcount (`pivco-huffman/src/prims/neon.h:53-89`).
@@ -1109,6 +1044,7 @@ const _: () = assert!(cfg!(target_endian = "little"));
 static BIT_WEIGHTS_16: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
 
 /// Packs 64 `0/1` bytes into one `u64` bitmask using 4x16B pairwise reduction.
+#[inline]
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn pack_64_bytes01_neon(chunk64: &[u8]) -> u64 {
     let ptr = chunk64.as_ptr();
@@ -1250,160 +1186,18 @@ pub(super) unsafe fn map_bytes_lut_neon<const CHECK_FF: bool>(
     hit
 }
 
-/// Maps `src` through `lut` into `dp` at 64 bytes/iter when every byte in `src` is guaranteed
-/// `<= max_sym` (`max_sym < 192`: 1-table `vqtbl4q_u8` for `< 64`, 2 parallel `vqtbl4q_u8` +
-/// `vorrq_u8` for `< 128`, 3 parallel `vqtbl4q_u8` + `vorrq_u8` for `< 192`, with zero `0xFF`
-/// sentinel checks).
+/// Maps `src` through `lut` into `dp` at 64 bytes/iter when `max_sym < 192` (`1`-table shuffle
+/// for `< 64`, `2` parallel `vqtbl4q_u8` for `< 128`, `3` parallel `vqtbl4q_u8` for `< 192`).
+///
+/// When `CHECK_FF` is `true`, uses `vqtbx4q_u8`/`vcgeq_u8` to map out-of-range inputs (`> max_sym`)
+/// to `0xFF` and returns `true` iff any mapped byte equals `0xFF`. When `CHECK_FF` is `false`,
+/// assumes every byte in `src` is `<= max_sym` and skips sentinel tracking.
 ///
 /// # Safety
-/// The CPU must support NEON, `max_sym < 192`, and `dp` must be valid for `src.len()` byte writes.
+/// The CPU must support NEON, `max_sym < 192`, `dp` must be valid for `src.len()` byte writes, and
+/// when `CHECK_FF` is `true`, every entry in `lut[usize::from(max_sym) + 1..]` must be `0xFF`.
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn map_bytes_lut_bounded_neon(
-    src: &[u8],
-    lut: &[u8; 256],
-    max_sym: u8,
-    dp: *mut u8,
-) {
-    let len = src.len();
-    let lp = lut.as_ptr();
-    let sp = src.as_ptr();
-    // SAFETY: `lut` holds 256 bytes.
-    let t0 = unsafe {
-        uint8x16x4_t(
-            vld1q_u8(lp),
-            vld1q_u8(lp.add(16)),
-            vld1q_u8(lp.add(32)),
-            vld1q_u8(lp.add(48)),
-        )
-    };
-    let mut idx = 0usize;
-
-    if max_sym < 64 {
-        while idx + 64 <= len {
-            // SAFETY: `idx + 64 <= len`.
-            unsafe {
-                let v0 = vld1q_u8(sp.add(idx));
-                let v1 = vld1q_u8(sp.add(idx + 16));
-                let v2 = vld1q_u8(sp.add(idx + 32));
-                let v3 = vld1q_u8(sp.add(idx + 48));
-                vst1q_u8(dp.add(idx), vqtbl4q_u8(t0, v0));
-                vst1q_u8(dp.add(idx + 16), vqtbl4q_u8(t0, v1));
-                vst1q_u8(dp.add(idx + 32), vqtbl4q_u8(t0, v2));
-                vst1q_u8(dp.add(idx + 48), vqtbl4q_u8(t0, v3));
-            }
-            idx += 64;
-        }
-        while idx + 16 <= len {
-            // SAFETY: `idx + 16 <= len`.
-            unsafe {
-                vst1q_u8(dp.add(idx), vqtbl4q_u8(t0, vld1q_u8(sp.add(idx))));
-            }
-            idx += 16;
-        }
-    } else if max_sym < 128 {
-        // SAFETY: `lut` holds 256 bytes.
-        let t1 = unsafe {
-            uint8x16x4_t(
-                vld1q_u8(lp.add(64)),
-                vld1q_u8(lp.add(80)),
-                vld1q_u8(lp.add(96)),
-                vld1q_u8(lp.add(112)),
-            )
-        };
-        let s64 = vdupq_n_u8(64);
-        while idx + 64 <= len {
-            // SAFETY: `idx + 64 <= len`.
-            unsafe {
-                let v0 = vld1q_u8(sp.add(idx));
-                let v1 = vld1q_u8(sp.add(idx + 16));
-                let v2 = vld1q_u8(sp.add(idx + 32));
-                let v3 = vld1q_u8(sp.add(idx + 48));
-                let m0 = vorrq_u8(vqtbl4q_u8(t0, v0), vqtbl4q_u8(t1, vsubq_u8(v0, s64)));
-                let m1 = vorrq_u8(vqtbl4q_u8(t0, v1), vqtbl4q_u8(t1, vsubq_u8(v1, s64)));
-                let m2 = vorrq_u8(vqtbl4q_u8(t0, v2), vqtbl4q_u8(t1, vsubq_u8(v2, s64)));
-                let m3 = vorrq_u8(vqtbl4q_u8(t0, v3), vqtbl4q_u8(t1, vsubq_u8(v3, s64)));
-                vst1q_u8(dp.add(idx), m0);
-                vst1q_u8(dp.add(idx + 16), m1);
-                vst1q_u8(dp.add(idx + 32), m2);
-                vst1q_u8(dp.add(idx + 48), m3);
-            }
-            idx += 64;
-        }
-        while idx + 16 <= len {
-            // SAFETY: `idx + 16 <= len`.
-            unsafe {
-                let v0 = vld1q_u8(sp.add(idx));
-                let m0 = vorrq_u8(vqtbl4q_u8(t0, v0), vqtbl4q_u8(t1, vsubq_u8(v0, s64)));
-                vst1q_u8(dp.add(idx), m0);
-            }
-            idx += 16;
-        }
-    } else {
-        debug_assert!(max_sym < 192);
-        // SAFETY: `lut` holds 256 bytes.
-        let (t1, t2) = unsafe {
-            (
-                uint8x16x4_t(
-                    vld1q_u8(lp.add(64)),
-                    vld1q_u8(lp.add(80)),
-                    vld1q_u8(lp.add(96)),
-                    vld1q_u8(lp.add(112)),
-                ),
-                uint8x16x4_t(
-                    vld1q_u8(lp.add(128)),
-                    vld1q_u8(lp.add(144)),
-                    vld1q_u8(lp.add(160)),
-                    vld1q_u8(lp.add(176)),
-                ),
-            )
-        };
-        let s64 = vdupq_n_u8(64);
-        let s128 = vdupq_n_u8(128);
-        let map3 = |v: uint8x16_t| {
-            vorrq_u8(
-                vorrq_u8(vqtbl4q_u8(t0, v), vqtbl4q_u8(t1, vsubq_u8(v, s64))),
-                vqtbl4q_u8(t2, veorq_u8(v, s128)),
-            )
-        };
-        while idx + 64 <= len {
-            // SAFETY: `idx + 64 <= len`.
-            unsafe {
-                let v0 = vld1q_u8(sp.add(idx));
-                let v1 = vld1q_u8(sp.add(idx + 16));
-                let v2 = vld1q_u8(sp.add(idx + 32));
-                let v3 = vld1q_u8(sp.add(idx + 48));
-                vst1q_u8(dp.add(idx), map3(v0));
-                vst1q_u8(dp.add(idx + 16), map3(v1));
-                vst1q_u8(dp.add(idx + 32), map3(v2));
-                vst1q_u8(dp.add(idx + 48), map3(v3));
-            }
-            idx += 64;
-        }
-        while idx + 16 <= len {
-            // SAFETY: `idx + 16 <= len`.
-            unsafe {
-                vst1q_u8(dp.add(idx), map3(vld1q_u8(sp.add(idx))));
-            }
-            idx += 16;
-        }
-    }
-
-    while idx < len {
-        unsafe { *dp.add(idx) = lut[usize::from(src[idx])] };
-        idx += 1;
-    }
-}
-
-/// Maps `src` through `lut` into `dp` at 64 bytes/iter when `max_sym < 192` (`1`-table `vqtbx4q_u8`
-/// for `< 64`, `2` parallel `vqtbl4q_u8` + `vcgeq_u8` for `< 128`, `3` parallel `vqtbl4q_u8` +
-/// `vcgeq_u8` for `< 192`), returning `true` iff any mapped byte equals `0xFF` (covering both
-/// absent symbols `<= max_sym` and any out-of-range byte `> max_sym`).
-///
-/// # Safety
-/// The CPU must support NEON, `max_sym < 192`, every entry in `lut[usize::from(max_sym) + 1..]`
-/// must be `0xFF`, and `dp` must be valid for `src.len()` byte writes.
-#[target_feature(enable = "neon")]
-pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
+pub(super) unsafe fn map_bytes_lut_bounded_neon<const CHECK_FF: bool>(
     src: &[u8],
     lut: &[u8; 256],
     max_sym: u8,
@@ -1426,18 +1220,23 @@ pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
 
     if max_sym < 64 {
         let vff = vdupq_n_u8(0xFF);
+        let map1 = |v: uint8x16_t| {
+            if CHECK_FF {
+                vqtbx4q_u8(vff, t0, v)
+            } else {
+                vqtbl4q_u8(t0, v)
+            }
+        };
         while idx + 64 <= len {
             // SAFETY: `idx + 64 <= len`.
             unsafe {
-                let v0 = vld1q_u8(sp.add(idx));
-                let v1 = vld1q_u8(sp.add(idx + 16));
-                let v2 = vld1q_u8(sp.add(idx + 32));
-                let v3 = vld1q_u8(sp.add(idx + 48));
-                let m0 = vqtbx4q_u8(vff, t0, v0);
-                let m1 = vqtbx4q_u8(vff, t0, v1);
-                let m2 = vqtbx4q_u8(vff, t0, v2);
-                let m3 = vqtbx4q_u8(vff, t0, v3);
-                err = vmaxq_u8(err, vmaxq_u8(vmaxq_u8(m0, m1), vmaxq_u8(m2, m3)));
+                let m0 = map1(vld1q_u8(sp.add(idx)));
+                let m1 = map1(vld1q_u8(sp.add(idx + 16)));
+                let m2 = map1(vld1q_u8(sp.add(idx + 32)));
+                let m3 = map1(vld1q_u8(sp.add(idx + 48)));
+                if CHECK_FF {
+                    err = vmaxq_u8(err, vmaxq_u8(vmaxq_u8(m0, m1), vmaxq_u8(m2, m3)));
+                }
                 vst1q_u8(dp.add(idx), m0);
                 vst1q_u8(dp.add(idx + 16), m1);
                 vst1q_u8(dp.add(idx + 32), m2);
@@ -1448,8 +1247,10 @@ pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
         while idx + 16 <= len {
             // SAFETY: `idx + 16 <= len`.
             unsafe {
-                let m0 = vqtbx4q_u8(vff, t0, vld1q_u8(sp.add(idx)));
-                err = vmaxq_u8(err, m0);
+                let m0 = map1(vld1q_u8(sp.add(idx)));
+                if CHECK_FF {
+                    err = vmaxq_u8(err, m0);
+                }
                 vst1q_u8(dp.add(idx), m0);
             }
             idx += 16;
@@ -1467,10 +1268,12 @@ pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
         let s64 = vdupq_n_u8(64);
         let s128 = vdupq_n_u8(128);
         let map2 = |v: uint8x16_t| {
-            vorrq_u8(
-                vorrq_u8(vqtbl4q_u8(t0, v), vqtbl4q_u8(t1, vsubq_u8(v, s64))),
-                vcgeq_u8(v, s128),
-            )
+            let base = vorrq_u8(vqtbl4q_u8(t0, v), vqtbl4q_u8(t1, vsubq_u8(v, s64)));
+            if CHECK_FF {
+                vorrq_u8(base, vcgeq_u8(v, s128))
+            } else {
+                base
+            }
         };
         while idx + 64 <= len {
             // SAFETY: `idx + 64 <= len`.
@@ -1479,7 +1282,9 @@ pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
                 let m1 = map2(vld1q_u8(sp.add(idx + 16)));
                 let m2 = map2(vld1q_u8(sp.add(idx + 32)));
                 let m3 = map2(vld1q_u8(sp.add(idx + 48)));
-                err = vmaxq_u8(err, vmaxq_u8(vmaxq_u8(m0, m1), vmaxq_u8(m2, m3)));
+                if CHECK_FF {
+                    err = vmaxq_u8(err, vmaxq_u8(vmaxq_u8(m0, m1), vmaxq_u8(m2, m3)));
+                }
                 vst1q_u8(dp.add(idx), m0);
                 vst1q_u8(dp.add(idx + 16), m1);
                 vst1q_u8(dp.add(idx + 32), m2);
@@ -1491,7 +1296,9 @@ pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
             // SAFETY: `idx + 16 <= len`.
             unsafe {
                 let m0 = map2(vld1q_u8(sp.add(idx)));
-                err = vmaxq_u8(err, m0);
+                if CHECK_FF {
+                    err = vmaxq_u8(err, m0);
+                }
                 vst1q_u8(dp.add(idx), m0);
             }
             idx += 16;
@@ -1519,10 +1326,13 @@ pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
         let s128 = vdupq_n_u8(128);
         let s192 = vdupq_n_u8(192);
         let map3 = |v: uint8x16_t| {
-            vorrq_u8(
-                vorrq_u8(vqtbl4q_u8(t0, v), vqtbl4q_u8(t1, vsubq_u8(v, s64))),
-                vorrq_u8(vqtbl4q_u8(t2, veorq_u8(v, s128)), vcgeq_u8(v, s192)),
-            )
+            let lo = vorrq_u8(vqtbl4q_u8(t0, v), vqtbl4q_u8(t1, vsubq_u8(v, s64)));
+            let hi = vqtbl4q_u8(t2, veorq_u8(v, s128));
+            if CHECK_FF {
+                vorrq_u8(lo, vorrq_u8(hi, vcgeq_u8(v, s192)))
+            } else {
+                vorrq_u8(lo, hi)
+            }
         };
         while idx + 64 <= len {
             // SAFETY: `idx + 64 <= len`.
@@ -1531,7 +1341,9 @@ pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
                 let m1 = map3(vld1q_u8(sp.add(idx + 16)));
                 let m2 = map3(vld1q_u8(sp.add(idx + 32)));
                 let m3 = map3(vld1q_u8(sp.add(idx + 48)));
-                err = vmaxq_u8(err, vmaxq_u8(vmaxq_u8(m0, m1), vmaxq_u8(m2, m3)));
+                if CHECK_FF {
+                    err = vmaxq_u8(err, vmaxq_u8(vmaxq_u8(m0, m1), vmaxq_u8(m2, m3)));
+                }
                 vst1q_u8(dp.add(idx), m0);
                 vst1q_u8(dp.add(idx + 16), m1);
                 vst1q_u8(dp.add(idx + 32), m2);
@@ -1543,17 +1355,21 @@ pub(super) unsafe fn map_bytes_lut_bounded_checked_neon(
             // SAFETY: `idx + 16 <= len`.
             unsafe {
                 let m0 = map3(vld1q_u8(sp.add(idx)));
-                err = vmaxq_u8(err, m0);
+                if CHECK_FF {
+                    err = vmaxq_u8(err, m0);
+                }
                 vst1q_u8(dp.add(idx), m0);
             }
             idx += 16;
         }
     }
 
-    let mut hit = vmaxvq_u8(err) == 0xFF;
+    let mut hit = CHECK_FF && vmaxvq_u8(err) == 0xFF;
     while idx < len {
         let v = lut[usize::from(src[idx])];
-        hit |= v == 0xFF;
+        if CHECK_FF {
+            hit |= v == 0xFF;
+        }
         // SAFETY: `idx < len`.
         unsafe { *dp.add(idx) = v };
         idx += 1;

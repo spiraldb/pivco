@@ -33,6 +33,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::inspect::Trace;
+#[cfg(any(target_arch = "aarch64", test))]
 use crate::simd::RansEncSlot16;
 use crate::simd::RansEncTables;
 use crate::simd::count_pop01238_bytes;
@@ -42,13 +43,13 @@ use crate::simd::reverse_copy_u16_le;
 use crate::wire::BitmapMarker;
 
 /// Canonical 32-lane interleaved byte-rANS width (`1` CUDA warp).
-pub(crate) const BM_LANES: usize = 32;
+const BM_LANES: usize = 32;
 /// Byte size of the 32 initial lane states (`32 * 4 = 128` bytes).
 pub(crate) const BM_RANS_STATE_BYTES: usize = BM_LANES * 4;
 
 /// Shared `PHA` bitmap-mode gating constants used by both encoder and size estimator.
-pub(crate) const BM_PHA_MIN_BYTES: usize = 16;
-pub(crate) const BM_SPARSE_MAX_RATIO_INV: usize = 64;
+const BM_PHA_MIN_BYTES: usize = 16;
+const BM_SPARSE_MAX_RATIO_INV: usize = 64;
 const BM_SPARSE_MIN_SAVINGS_BYTES: usize = 8;
 const BM_RANS_MIN_BYTES: usize = BM_RANS_STATE_BYTES + 16;
 const BM_RANS_MAX_MINOR_PCT: usize = 34;
@@ -60,20 +61,12 @@ pub(crate) const BM_PROB_SCALE: u32 = 1 << BM_PROB_BITS;
 const BM_PROB_MASK: u32 = BM_PROB_SCALE - 1;
 pub(crate) const BM_RANS_L: u32 = 1 << 15;
 const BM_RECIP_SHIFT: u32 = 43;
-const NUM_STATIC_TABLES: usize = 16;
+const NUM_STATIC_TABLES: usize = BitmapMarker::RANS_TABLES as usize;
 
 /// Denominator `64` for exact rational minority-bit probabilities `p_k = (k + 1) / 64`, `k in 0..16`.
 const BERNOULLI_DENOM: u64 = 64;
 /// Exact sum of all 256 8-bit Bernoulli weights `(p_num + (64 - p_num))^8 = 64^8 = 2^48`.
 const BERNOULLI_WEIGHT_SUM: u128 = 1u128 << 48;
-
-#[derive(Clone, Copy, Default)]
-struct ByteDecodeSlot {
-    freq: u16,
-    bias: u16,
-    byte_sym: u8,
-    _pad: [u8; 3],
-}
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
@@ -86,8 +79,7 @@ struct ByteEncodeInfo {
 
 struct StaticByteTable {
     enc: Box<[ByteEncodeInfo; 256]>,
-    dec: Box<[ByteDecodeSlot; BM_PROB_SCALE as usize]>,
-    /// `dec` packed as `byte_sym | bias << 8 | freq << 19` for the SIMD decoder.
+    /// Decode table packed as `byte_sym | bias << 8 | freq << 19` for both SIMD and scalar paths.
     dec_packed: Box<[u32; BM_PROB_SCALE as usize]>,
     /// `enc` as separate arrays for the SIMD encoder's gathers.
     enc_soa: Box<RansEncTables>,
@@ -261,11 +253,10 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
         .into_boxed_slice()
         .try_into()
         .unwrap_or_else(|_| unreachable!());
-    let mut dec: Box<[ByteDecodeSlot; BM_PROB_SCALE as usize]> =
-        vec![ByteDecodeSlot::default(); BM_PROB_SCALE as usize]
-            .into_boxed_slice()
-            .try_into()
-            .unwrap_or_else(|_| unreachable!());
+    let mut dec_packed: Box<[u32; BM_PROB_SCALE as usize]> = vec![0u32; BM_PROB_SCALE as usize]
+        .into_boxed_slice()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
     let mut cum = 0u32;
     for (byte_val, &freq) in freqs.iter().enumerate() {
         let freq_u32 = u32::from(freq);
@@ -281,25 +272,11 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
             cumfreq: cum as u16,
         };
         for rem in 0..freq_u32 {
-            dec[(cum + rem) as usize] = ByteDecodeSlot {
-                freq,
-                bias: rem as u16,
-                byte_sym: byte_val as u8,
-                _pad: [0; 3],
-            };
+            dec_packed[(cum + rem) as usize] = (byte_val as u32) | (rem << 8) | (freq_u32 << 19);
         }
         cum += freq_u32;
     }
     debug_assert_eq!(cum, BM_PROB_SCALE);
-
-    let mut dec_packed: Box<[u32; BM_PROB_SCALE as usize]> = vec![0u32; BM_PROB_SCALE as usize]
-        .into_boxed_slice()
-        .try_into()
-        .unwrap_or_else(|_| unreachable!());
-    for (packed, slot) in dec_packed.iter_mut().zip(dec.iter()) {
-        *packed =
-            u32::from(slot.byte_sym) | (u32::from(slot.bias) << 8) | (u32::from(slot.freq) << 19);
-    }
 
     let mut cost = [0u32; 256];
     for (slot, &freq) in cost.iter_mut().zip(freqs.iter()) {
@@ -307,39 +284,57 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
         *slot = FloatCore::round(bits * f64::from(1u32 << COST_FRAC_BITS)) as u32;
     }
 
+    #[cfg_attr(
+        not(any(target_arch = "x86_64", target_arch = "aarch64", test)),
+        expect(
+            unused_mut,
+            reason = "RansEncTables has no fields on scalar-only targets"
+        )
+    )]
     let mut enc_soa = Box::new(RansEncTables {
+        #[cfg(target_arch = "x86_64")]
         x_max: [0; 256],
+        #[cfg(target_arch = "x86_64")]
         freq: [0; 256],
+        #[cfg(target_arch = "x86_64")]
         cumfreq: [0; 256],
+        #[cfg(target_arch = "x86_64")]
         recip: [0; 256],
+        #[cfg(any(target_arch = "aarch64", test))]
         slots16: [RansEncSlot16::default(); 256],
     });
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", test))]
     for (i, info) in enc.iter().enumerate() {
         let freq_u32 = u32::from(info.freq);
         let cum_u32 = u32::from(info.cumfreq);
-        let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
-            let l = freq_u32.trailing_zeros() as i32;
-            (1u32 << 31, -(31 + l))
-        } else {
-            let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
-            let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
-            (m as u32, -(31 + l))
-        };
-        enc_soa.x_max[i] = info.x_max;
-        enc_soa.freq[i] = freq_u32;
-        enc_soa.cumfreq[i] = cum_u32;
-        enc_soa.recip[i] = info.recip;
-        enc_soa.slots16[i] = RansEncSlot16 {
-            x_max: info.x_max,
-            mul32,
-            neg_sh,
-            freq_cum: freq_u32 | (cum_u32 << 16),
-        };
+        #[cfg(target_arch = "x86_64")]
+        {
+            enc_soa.x_max[i] = info.x_max;
+            enc_soa.freq[i] = freq_u32;
+            enc_soa.cumfreq[i] = cum_u32;
+            enc_soa.recip[i] = info.recip;
+        }
+        #[cfg(any(target_arch = "aarch64", test))]
+        {
+            let (mul32, neg_sh) = if freq_u32.is_power_of_two() {
+                let l = freq_u32.trailing_zeros() as i32;
+                (1u32 << 31, -(31 + l))
+            } else {
+                let l = (32 - (freq_u32 - 1).leading_zeros()) as i32;
+                let m = ((1u64 << (31 + l)) / u64::from(freq_u32)) + 1;
+                (m as u32, -(31 + l))
+            };
+            enc_soa.slots16[i] = RansEncSlot16 {
+                x_max: info.x_max,
+                mul32,
+                neg_sh,
+                freq_cum: freq_u32 | (cum_u32 << 16),
+            };
+        }
     }
     (
         StaticByteTable {
             enc,
-            dec,
             dec_packed,
             enc_soa,
         },
@@ -409,7 +404,7 @@ pub(crate) fn estimate_node_bitmap_bits(
 
     let nr_bits = if both_leaves { 0 } else { 16 };
     let nbytes = len.div_ceil(8);
-    let raw_bits = 8 + nr_bits + len;
+    let raw_bits = 8 + nr_bits + nbytes * 8;
     if !pha_enabled || nbytes < BM_PHA_MIN_BYTES {
         return raw_bits;
     }
@@ -1005,7 +1000,7 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
         payload.len()
     );
     let table = &static_tables()[table_idx];
-    let dec = &table.dec;
+    let dec_packed = &table.dec_packed;
     let mut states = [0u32; BM_LANES];
     let mut bad_init = false;
     for (lane_state, chunk) in states
@@ -1056,19 +1051,23 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
                 let dst = &mut out[base..base + 8];
                 for lane in 0..8 {
                     let state = states[sub_off + lane];
-                    let entry = dec[(state & BM_PROB_MASK) as usize];
-                    dst[lane].write(entry.byte_sym ^ xor_mask);
-                    next[lane] =
-                        u32::from(entry.freq) * (state >> BM_PROB_BITS) + u32::from(entry.bias);
+                    let packed = dec_packed[(state & BM_PROB_MASK) as usize];
+                    let byte_sym = (packed & 0xFF) as u8;
+                    let bias = (packed >> 8) & 0x7FF;
+                    let freq = packed >> 19;
+                    dst[lane].write(byte_sym ^ xor_mask);
+                    next[lane] = freq * (state >> BM_PROB_BITS) + bias;
                 }
             } else {
                 let mut syms = [0u8; 8];
                 for lane in 0..8 {
                     let state = states[sub_off + lane];
-                    let entry = dec[(state & BM_PROB_MASK) as usize];
-                    syms[lane] = entry.byte_sym ^ xor_mask;
-                    next[lane] =
-                        u32::from(entry.freq) * (state >> BM_PROB_BITS) + u32::from(entry.bias);
+                    let packed = dec_packed[(state & BM_PROB_MASK) as usize];
+                    let byte_sym = (packed & 0xFF) as u8;
+                    let bias = (packed >> 8) & 0x7FF;
+                    let freq = packed >> 19;
+                    syms[lane] = byte_sym ^ xor_mask;
+                    next[lane] = freq * (state >> BM_PROB_BITS) + bias;
                 }
                 if base < nbytes {
                     let valid = (nbytes - base).min(8);
@@ -1140,7 +1139,7 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
 
 /// Validates that `count >= 1` and `count * 64 <= len`.
 #[inline]
-pub(crate) fn validate_sparse_count(count: usize, len: usize) -> Result<()> {
+fn validate_sparse_count(count: usize, len: usize) -> Result<()> {
     pivco_ensure!(
         count >= 1
             && count <= len
@@ -1154,7 +1153,7 @@ pub(crate) fn validate_sparse_count(count: usize, len: usize) -> Result<()> {
 
 /// Validates that `coded_len >= 128` and `(coded_len - 128) % 2 == 0`.
 #[inline]
-pub(crate) fn validate_rans_coded_len(coded_len: usize) -> Result<()> {
+fn validate_rans_coded_len(coded_len: usize) -> Result<()> {
     pivco_ensure!(
         coded_len >= BM_RANS_STATE_BYTES && (coded_len - BM_RANS_STATE_BYTES).is_multiple_of(2),
         "Invalid PIVCO byte-rANS coded_len {coded_len}"

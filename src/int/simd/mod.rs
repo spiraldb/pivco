@@ -20,6 +20,90 @@ mod x86_256;
 #[cfg(target_arch = "x86_64")]
 mod x86_512;
 
+/// Largest raw width handled by the 16-symbol byte-prefix-sum kernels (`max_ebits <= 15`):
+/// 16 widths sum to at most `240` (`< 256`), and `(bit_pos & 7) + 15 <= 22` fits in a `u32` lane.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+))]
+const BYTE_MAX_EBITS: u8 = 15;
+
+/// Largest raw width handled by the 64-bit-lane wide kernels (`max_ebits <= 57`):
+/// `(bit_pos & 7) + 57 <= 64` fits inside one 8-byte `u64` load.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+))]
+const WIDE_MAX_EBITS: u8 = 57;
+
+/// `Pow2-Bin` lookups for symbols below 64: raw width `e`, and the leading bits `l` such that a
+/// value is `(l << e) | raw`.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+))]
+const fn pow2_luts64() -> ([u8; 64], [u8; 64]) {
+    let mut e = [0u8; 64];
+    let mut l = [0u8; 64];
+    let mut s = 0usize;
+    while s < 64 {
+        if s >= 32 {
+            e[s] = ((s - 24) >> 1) as u8;
+            l[s] = (2 + (s & 1)) as u8;
+        } else {
+            l[s] = s as u8;
+        }
+        s += 1;
+    }
+    (e, l)
+}
+
+#[cfg(any(
+    target_arch = "x86_64",
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+))]
+static POW2_LUTS64: ([u8; 64], [u8; 64]) = pow2_luts64();
+
+/// Reads a little-endian `u64` from `raw[byte_idx..]`, zero-padding any bytes past `raw.len()`.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+))]
+#[inline]
+fn read_raw_u64_clamped(raw: &[u8], byte_idx: usize) -> u64 {
+    if byte_idx + 8 <= raw.len() {
+        // SAFETY: `byte_idx + 8 <= raw.len()`.
+        unsafe { raw.as_ptr().add(byte_idx).cast::<u64>().read_unaligned() }.to_le()
+    } else if byte_idx < raw.len() {
+        let mut buf = [0u8; 8];
+        let avail = raw.len() - byte_idx;
+        buf[..avail].copy_from_slice(&raw[byte_idx..]);
+        u64::from_le_bytes(buf)
+    } else {
+        0
+    }
+}
+
 /// Returns whether the SIMD values kernel masks its raw loads to the buffer, so callers need not
 /// keep fields away from its end.
 #[inline]
@@ -86,7 +170,7 @@ pub(crate) unsafe fn reconstruct_pow2_values_prefix(
         target_endian = "little"
     ))]
     {
-        if max_ebits <= neon::WIDE_MAX_EBITS {
+        if max_ebits <= WIDE_MAX_EBITS {
             let next = neon::reconstruct_pow2_values_neon(max_ebits, syms, raw, bit_pos, out);
             return (syms.len() / 16 * 16, next);
         }
@@ -137,36 +221,32 @@ pub(crate) fn decode_pow2_values_into<Out, F: Fn(u64) -> Out>(
         target_endian = "little"
     ))]
     {
-        {
-            if max_ebits <= neon::BYTE_MAX_EBITS {
-                // SAFETY: `cfg` guarantees little-endian NEON and `dst` matches `syms`.
-                return Some(unsafe {
-                    neon::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
-                });
-            }
-            if max_ebits <= neon::U32_MAX_EBITS {
-                // SAFETY: `cfg` guarantees little-endian NEON and `dst` matches `syms`.
-                return Some(unsafe {
-                    neon::decode_pow2_values_u32(syms, raw, bit_pos, dst, map_out)
-                });
-            }
-            if max_ebits <= neon::WIDE_MAX_EBITS {
-                return Some(neon::decode_pow2_values_wide(
-                    syms, raw, bit_pos, dst, map_out,
-                ));
-            }
+        if max_ebits <= BYTE_MAX_EBITS {
+            // SAFETY: `cfg` guarantees little-endian NEON and `dst` matches `syms`.
+            return Some(unsafe {
+                neon::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
+            });
+        }
+        if max_ebits <= neon::U32_MAX_EBITS {
+            // SAFETY: `cfg` guarantees little-endian NEON and `dst` matches `syms`.
+            return Some(unsafe { neon::decode_pow2_values_u32(syms, raw, bit_pos, dst, map_out) });
+        }
+        if max_ebits <= WIDE_MAX_EBITS {
+            return Some(neon::decode_pow2_values_wide(
+                syms, raw, bit_pos, dst, map_out,
+            ));
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
         let feats = x86::features();
-        if feats.avx512 && max_ebits <= x86_512::BYTE_MAX_EBITS {
+        if feats.avx512 && max_ebits <= BYTE_MAX_EBITS {
             // SAFETY: AVX-512 support was checked at runtime and `dst` matches `syms`.
             return Some(unsafe {
                 x86_512::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
             });
         }
-        if feats.avx2 && !feats.avx512 && max_ebits <= x86_256::WIDE_MAX_EBITS {
+        if feats.avx2 && !feats.avx512 && max_ebits <= WIDE_MAX_EBITS {
             // SAFETY: AVX2 support was checked at runtime and `dst` matches `syms`.
             return Some(unsafe {
                 x86_256::decode_pow2_values_wide(syms, raw, bit_pos, dst, map_out)

@@ -103,11 +103,6 @@
 //! [`pivco-huffman`]: https://github.com/MarcinZukowski/pivco-huffman
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![allow(
-    dead_code,
-    unused_imports,
-    reason = "scalar fallbacks and some helpers are reached only on some targets and features"
-)]
 
 extern crate alloc;
 

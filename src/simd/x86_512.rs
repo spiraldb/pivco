@@ -514,33 +514,14 @@ pub(super) unsafe fn popcount_bits_avx512(bm: &[u8], k: usize) -> usize {
     total
 }
 
-/// AVX-512 encoder partition: 64 ranks per step, compressing each side with `VPCOMPRESSB` into
-/// a register and storing whole vectors. Returns `k_right`.
+/// AVX-512 encoder partition: 64 ranks per step, compressing each kept side (`LEFT`/`RIGHT`) with
+/// `VPCOMPRESSB` into a register and storing whole vectors. A leaf child never reads its ranks, so
+/// its compress and store are skipped when its flag is `false`. Returns `k_right`.
 ///
 /// # Safety
 /// The CPU must support the AVX-512 set this module targets, `bm_out` must hold
-/// `ranks.len().div_ceil(8)` bytes, and `left_out` and `right_out` must each hold
-/// `ranks.len() + 64` bytes.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
-pub(super) unsafe fn partition_ranks_avx512(
-    ranks: &[u8],
-    pivot_rank: u8,
-    bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
-) -> usize {
-    // SAFETY: the caller's contract is this function's.
-    unsafe {
-        partition_ranks_sides_avx512::<true, true>(ranks, pivot_rank, bm_out, left_out, right_out)
-    }
-}
-
-/// [`partition_ranks_avx512`] that writes only the sides a child will read: a leaf child never
-/// reads its ranks, so its compress and store are skipped (`LEFT`/`RIGHT` false). The bitmap and
-/// return value are the same.
-///
-/// # Safety
-/// As [`partition_ranks_avx512`], for each side that is written.
+/// `ranks.len().div_ceil(8)` bytes, and each written output (`left_out` when `LEFT`, `right_out`
+/// when `RIGHT`) must hold `ranks.len() + 64` bytes.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2,popcnt")]
 pub(super) unsafe fn partition_ranks_sides_avx512<const LEFT: bool, const RIGHT: bool>(
     ranks: &[u8],

@@ -1438,3 +1438,103 @@ fn test_root_only_byte_predicate_unaligned_blocks_and_inverted_tails() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
+    // 1. SingleLeaf tree: rejects any byte != sym across single- and multi-block inputs.
+    let single = PivcoTree::single_symbol(b'a');
+    for opts in [
+        ByteOptions::ph().with_block_size(32),
+        ByteOptions::pha().with_block_size(32),
+    ] {
+        let mut bad_small = vec![b'a'; 8];
+        bad_small[3] = b'b';
+        assert!(EncodedBytes::encode_with_tree(&bad_small, single.clone(), opts).is_err());
+
+        let mut bad_multi = vec![b'a'; 100];
+        bad_multi[80] = b'z';
+        assert!(EncodedBytes::encode_with_tree(&bad_multi, single.clone(), opts).is_err());
+
+        let ok = vec![b'a'; 100];
+        assert_eq!(
+            EncodedBytes::encode_with_tree(&ok, single.clone(), opts)?.decode()?,
+            ok
+        );
+    }
+
+    // 2. 2-leaf Internal tree: must not take the trusted 2-leaf fast path when caller-supplied.
+    let two_leaf = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x00, b'b'])?;
+    for opts in [
+        ByteOptions::ph().with_block_size(64),
+        ByteOptions::pha().with_block_size(64),
+    ] {
+        let mut bad = vec![b'a'; 128];
+        bad[10] = b'b';
+        bad[99] = b'c';
+        assert!(EncodedBytes::encode_with_tree(&bad, two_leaf.clone(), opts).is_err());
+
+        let ok: Vec<u8> = (0..128)
+            .map(|i| if i % 3 == 0 { b'b' } else { b'a' })
+            .collect();
+        assert_eq!(
+            EncodedBytes::encode_with_tree(&ok, two_leaf.clone(), opts)?.decode()?,
+            ok
+        );
+    }
+
+    // 3. Flat(2..=7) trees: reject any byte outside the 2^depth alphabet.
+    for depth in 2u8..=7 {
+        let card = 1usize << depth;
+        let mut counts = [0u64; crate::MAX_SYMBOLS];
+        for i in 0..card {
+            counts[(i * 3 + 5) % 256] = 100;
+        }
+        let flat_tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::Huffman, true);
+        assert_eq!(flat_tree.flat_node_count(), 1);
+        assert_eq!(flat_tree.flat_leaf_count(), card);
+
+        let present = 5u8;
+        let absent = (0u8..=255)
+            .find(|&s| flat_tree.rank_of(s).is_none())
+            .ok_or_else(|| crate::error::pivco_err!("no absent byte for depth {depth}"))?;
+
+        let mut bad = vec![present; 128];
+        bad[77] = absent;
+        assert!(
+            EncodedBytes::encode_with_tree(
+                &bad,
+                flat_tree.clone(),
+                ByteOptions::ph().with_block_size(64)
+            )
+            .is_err(),
+            "Flat({depth}) accepted missing symbol {absent:#04x}"
+        );
+
+        let ok = vec![present; 128];
+        assert_eq!(
+            EncodedBytes::encode_with_tree(&ok, flat_tree, ByteOptions::ph().with_block_size(64))?
+                .decode()?,
+            ok
+        );
+    }
+
+    // 4. General Internal tree (both small raw-fallback-sized and multi-block inputs).
+    let general = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x01, 0x00, b'b', 0x00, b'c'])?;
+    for opts in [
+        ByteOptions::ph().with_block_size(64),
+        ByteOptions::pha().with_block_size(64),
+    ] {
+        assert!(EncodedBytes::encode_with_tree(b"abxd", general.clone(), opts).is_err());
+
+        let mut bad_multi: Vec<u8> = (0..200).map(|i| b"abc"[i % 3]).collect();
+        bad_multi[150] = b'd';
+        assert!(EncodedBytes::encode_with_tree(&bad_multi, general.clone(), opts).is_err());
+
+        let ok: Vec<u8> = (0..200).map(|i| b"abc"[i % 3]).collect();
+        assert_eq!(
+            EncodedBytes::encode_with_tree(&ok, general.clone(), opts)?.decode()?,
+            ok
+        );
+    }
+    Ok(())
+}

@@ -38,6 +38,7 @@ use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi64;
 use core::arch::x86_64::_mm256_subs_epu8;
 
+use super::read_raw_u64_clamped;
 use crate::int::pow2_bin::raw_bits_of;
 
 /// Reconstructs `Pow2-Bin` values `BASE[sym] | raw` for the first `syms.len() / 4 * 4` symbols,
@@ -156,12 +157,7 @@ pub(super) unsafe fn sum_pow2_raw_bits_avx2(syms: &[u8]) -> usize {
     total
 }
 
-/// Largest raw width [`decode_pow2_values_wide`] handles: `(bit_pos & 7) + 57 <= 64` fits inside
-/// one 8-byte `u64` gather lane, and 4 lanes span at most `((7 + 3 * 57) >> 3) + 8 = 30 <= 32`
-/// bytes.
-pub(super) const WIDE_MAX_EBITS: u8 = 57;
-
-/// Largest symbol with `raw_bits_of(sym) <= WIDE_MAX_EBITS` (`(139 - 24) >> 1 == 57`).
+/// Largest symbol with `raw_bits_of(sym) <= super::WIDE_MAX_EBITS` (`(139 - 24) >> 1 == 57`).
 const WIDE_MAX_SYM: u8 = 139;
 
 /// One-pass 4-lane AVX2 `Pow2-Bin` decoder (`max_ebits <= 57`), writing directly into `dst`
@@ -170,8 +166,8 @@ const WIDE_MAX_SYM: u8 = 139;
 ///
 /// # Safety
 ///
-/// Requires `AVX2`; `dst.len() == syms.len()`. Symbols with more than [`WIDE_MAX_EBITS`] raw bits
-/// are clamped to [`WIDE_MAX_SYM`] so raw loads never leave `raw`.
+/// Requires `AVX2`; `dst.len() == syms.len()`. Symbols with more than [`super::WIDE_MAX_EBITS`]
+/// raw bits are clamped to [`WIDE_MAX_SYM`] so raw loads never leave `raw`.
 #[inline(never)]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn decode_pow2_values_wide<Out, F: Fn(u64) -> Out>(
@@ -256,18 +252,7 @@ pub(super) unsafe fn decode_pow2_values_wide<Out, F: Fn(u64) -> Out>(
         let val = if eb == 0 {
             u64::from(sym)
         } else {
-            let byte_idx = bit_pos >> 3;
-            let word = if byte_idx + 8 <= raw.len() {
-                // SAFETY: `byte_idx + 8 <= raw.len()`.
-                unsafe { raw.as_ptr().add(byte_idx).cast::<u64>().read_unaligned() }.to_le()
-            } else if byte_idx < raw.len() {
-                let mut buf = [0u8; 8];
-                let avail = raw.len() - byte_idx;
-                buf[..avail].copy_from_slice(&raw[byte_idx..]);
-                u64::from_le_bytes(buf)
-            } else {
-                0
-            };
+            let word = read_raw_u64_clamped(raw, bit_pos >> 3);
             let lead = u64::from(2 + (sym & 1));
             let tail = (word >> (bit_pos & 7)) & ((1u64 << eb) - 1);
             (lead << eb) | tail

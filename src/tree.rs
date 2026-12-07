@@ -12,7 +12,6 @@ use alloc::vec::Vec;
 use core::cmp::Reverse;
 use core::mem::MaybeUninit;
 
-use crate::bytes::DEFAULT_BYTE_BLOCK_SIZE;
 use crate::error::Result;
 use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
@@ -465,7 +464,7 @@ impl PivcoTree {
             MAX_CODE_LEN,
             JointEffort::Plain,
             false,
-            DEFAULT_BYTE_BLOCK_SIZE,
+            0,
             MAX_SYMBOLS,
         )
     }
@@ -493,7 +492,7 @@ impl PivcoTree {
             max_depth,
             JointEffort::Plain,
             false,
-            DEFAULT_BYTE_BLOCK_SIZE,
+            0,
             MAX_SYMBOLS,
         ))
     }
@@ -755,8 +754,8 @@ impl PivcoTree {
     }
 
     /// Returns the code-to-symbol table of the flat subtree whose leaves start at `base_rank`.
-    /// Entries past `2^depth` belong to later ranks or are zero, and are never selected by a
-    /// valid code.
+    /// Entries past `2^depth` belong to later ranks or unused inline storage, and are never
+    /// selected by a valid code.
     #[inline]
     pub(crate) fn flat_c2s(&self, base_rank: u8) -> &[u8; 256] {
         flat_window(&self.rank_to_sym, base_rank)
@@ -2758,38 +2757,6 @@ mod tests {
         Ok(())
     }
 
-    fn collect_compiled_depths(
-        tree: &PivcoTree,
-        node_idx: u16,
-        cur_depth: u8,
-        out: &mut [u8; MAX_SYMBOLS],
-    ) {
-        match &tree.nodes[usize::from(node_idx)] {
-            PivcoNode::SingleLeaf { sym } => {
-                out[usize::from(*sym)] = cur_depth;
-            }
-            PivcoNode::Flat { depth, base_rank } => {
-                for &sym in &tree.flat_c2s(*base_rank)[..1usize << *depth] {
-                    out[usize::from(sym)] = cur_depth + *depth;
-                }
-            }
-            PivcoNode::Internal {
-                left_child,
-                right_child,
-                ..
-            } => {
-                match left_child {
-                    ChildSpec::Leaf(sym) => out[usize::from(*sym)] = cur_depth + 1,
-                    ChildSpec::Node(idx) => collect_compiled_depths(tree, *idx, cur_depth + 1, out),
-                }
-                match right_child {
-                    ChildSpec::Leaf(sym) => out[usize::from(*sym)] = cur_depth + 1,
-                    ChildSpec::Node(idx) => collect_compiled_depths(tree, *idx, cur_depth + 1, out),
-                }
-            }
-        }
-    }
-
     #[test]
     fn shifted_equal_length_run_forms_maximal_flat_chunk() -> Result<()> {
         // 1 symbol at depth 2 + 5 symbols at depth 3 + 2 symbols at depth 4
@@ -2818,8 +2785,7 @@ mod tests {
         assert_eq!(flat_depths, vec![2]);
 
         // Verify exact Huffman code lengths are preserved.
-        let mut compiled_depths = [0u8; MAX_SYMBOLS];
-        collect_compiled_depths(&tree, 0, 0, &mut compiled_depths);
+        let compiled_depths = tree.code_lens();
         assert_eq!(compiled_depths[0], 2);
         for &d in &compiled_depths[1..=5] {
             assert_eq!(d, 3);
@@ -2922,8 +2888,7 @@ mod tests {
             b = next;
         }
         let tree_fib = PivcoTree::from_histogram(&fib, PivcoTreeMode::Huffman, true);
-        let mut depths = [0u8; MAX_SYMBOLS];
-        collect_compiled_depths(&tree_fib, 0, 0, &mut depths);
+        let depths = tree_fib.code_lens();
         assert!(
             depths[..40]
                 .iter()
