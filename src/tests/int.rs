@@ -986,3 +986,124 @@ fn test_block_reader_try_new_and_validate_block_headers() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn test_root_only_int_spine_predicate_unaligned_slices_and_inverted_tails() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x1E75_B175);
+    let bv = 1024usize;
+    let tail_len = 71usize; // non-word-aligned and non-byte-aligned
+    let mut values = Vec::with_capacity(bv * 6 + tail_len);
+
+    // Block 0: AllZero (all 0).
+    values.extend(core::iter::repeat_n(0u64, bv));
+    // Block 1: AllOne (no 0).
+    for i in 0..bv {
+        values.push(1 + (i % 6) as u64);
+    }
+    // Block 2: SparseOnes (almost all 0).
+    for i in 0..bv {
+        values.push(if i % 53 == 7 { 3 } else { 0 });
+    }
+    // Block 3: SparseZeros (almost all non-zero).
+    for i in 0..bv {
+        values.push(if i % 59 == 11 { 0 } else { 1 + (i % 5) as u64 });
+    }
+    // Block 4: Raw (~50/50 mix).
+    for _ in 0..bv {
+        values.push(if rng.random::<bool>() {
+            0
+        } else {
+            rng.random_range(1..=7)
+        });
+    }
+    // Block 5: rANS-friendly biased mix (~85% 0).
+    for _ in 0..bv {
+        values.push(if rng.random_ratio(85, 100) {
+            0
+        } else {
+            rng.random_range(1..=7)
+        });
+    }
+    // Block 6: Partial tail block.
+    for i in 0..tail_len {
+        values.push(if i % 3 == 0 { 0 } else { 1 + (i % 6) as u64 });
+    }
+    let len = values.len();
+
+    for opts in [
+        PivcoOptions::pha().with_block_shift(10),
+        PivcoOptions::ph().with_block_shift(10),
+        PivcoOptions::op_pha().with_block_shift(10),
+    ] {
+        let enc = encode_primitive_slice(&values, false, Validity::AllValid, opts)?;
+        let rank0 = enc.tree.sym_to_rank()[0];
+        let pred = RankPredicate::Eq(rank0);
+        // Confirm the root-only direct-bits path is actually taken.
+        assert!(
+            crate::codec::root_only_decision(enc.tree.tree(), pred).is_some(),
+            "expected root-only decision for {opts:?}"
+        );
+
+        let headers = headers_to_le_bytes(&enc.block_headers);
+        let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+        let reader = BlockReader {
+            tree: &enc.tree,
+            headers_bytes: &headers,
+            tree_payload: &enc.tree_payload,
+            raw_bits: &raw_bytes,
+            tree_base_offset: 0,
+            raw_base_word_offset: 0,
+            block_shift: enc.block_shift,
+            offset: 0,
+            len,
+            last_block_len: enc.last_block_len,
+        };
+        let mut ws = DecodeWorkspace::empty();
+        let mut buf = vec![0xFFu8; len.div_ceil(8)];
+
+        // Test aligned start + partial-word tail, and non-word-aligned offsets that leave
+        // `acc_bits != 0` across every subsequent full interior block.
+        for (offset, slice_len) in [
+            (0usize, len),
+            (0, bv + 13),
+            (1, len - 1),
+            (7, len - 11),
+            (8, len - 15),
+            (63, len - 64),
+            (bv - 1, 3 * bv + 19),
+        ] {
+            let sliced = BlockReader {
+                offset: u16::try_from(offset).unwrap_or_else(|_| unreachable!()),
+                len: slice_len,
+                last_block_len: if (offset + slice_len).div_ceil(bv) == len.div_ceil(bv) {
+                    enc.last_block_len
+                } else {
+                    u16::try_from(bv).unwrap_or_else(|_| unreachable!())
+                },
+                ..reader
+            };
+            for negate in [false, true] {
+                let mut expected = vec![0u8; slice_len.div_ceil(8)];
+                for i in 0..slice_len {
+                    if (values[offset + i] == 0) ^ negate {
+                        expected[i >> 3] |= 1u8 << (i & 7);
+                    }
+                }
+                let got = sliced.evaluate_spine_predicate(pred, negate)?;
+                assert_eq!(
+                    got, expected,
+                    "evaluate_spine_predicate mismatch for offset={offset} slice_len={slice_len} negate={negate} {opts:?}"
+                );
+                let out_len = slice_len.div_ceil(8);
+                buf[..out_len].fill(0xFF);
+                sliced.evaluate_spine_predicate_into(pred, negate, &mut ws, &mut buf[..out_len])?;
+                assert_eq!(
+                    &buf[..out_len],
+                    expected.as_slice(),
+                    "evaluate_spine_predicate_into mismatch for offset={offset} slice_len={slice_len} negate={negate} {opts:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

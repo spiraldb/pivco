@@ -98,64 +98,22 @@ impl DecodeWorkspace {
                         && matches!(right_child, ChildSpec::Leaf(_));
                     let mut hcur = 1usize;
                     let mut bcur = 0usize;
-                    let k_right = if both_leaves {
-                        0
-                    } else {
-                        let kr = usize::from(read_hdr_u16(hdr, &mut hcur)?);
-                        pivco_ensure!(
-                            kr <= block_len,
-                            "PIVCO node n_right ({kr}) exceeds node length ({block_len})"
-                        );
-                        kr
-                    };
-                    let nbytes = block_len.div_ceil(8);
-                    let bm_slice = match marker {
-                        BitmapMarker::Raw => {
-                            let end = bcur
-                                .checked_add(nbytes)
-                                .filter(|&e| e <= body.len())
-                                .ok_or_else(|| {
-                                    pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)")
-                                })?;
-                            &body[bcur..end]
+                    let (k_right, bm_src) = parse_spine_bitmap(
+                        marker,
+                        both_leaves,
+                        block_len,
+                        hdr,
+                        &mut hcur,
+                        body,
+                        &mut bcur,
+                    )?;
+                    if !matches!(bm_src, SpineBmSlice::Raw(_)) {
+                        let nbytes = block_len.div_ceil(8);
+                        if self.bm_stack.len() < nbytes {
+                            self.bm_stack.resize(nbytes, MaybeUninit::uninit());
                         }
-                        sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
-                            let sparse_inv = sparse == BitmapMarker::SparseZeros;
-                            let count = if both_leaves {
-                                usize::from(read_hdr_u16(hdr, &mut hcur)?)
-                            } else if sparse_inv {
-                                block_len - k_right
-                            } else {
-                                k_right
-                            };
-                            let (_, idx_bytes) =
-                                parse_sparse_body(body, &mut bcur, count, block_len)?;
-                            if self.bm_stack.len() < nbytes {
-                                self.bm_stack.resize(nbytes, MaybeUninit::uninit());
-                            }
-                            scatter_sparse_indices(
-                                idx_bytes,
-                                block_len,
-                                sparse_inv,
-                                &mut self.bm_stack[..nbytes],
-                            )?
-                        }
-                        BitmapMarker::Rans { flip, table } => {
-                            let coded_len = usize::from(read_hdr_u16(hdr, &mut hcur)?);
-                            let (_, payload) = parse_rans_body(body, &mut bcur, coded_len)?;
-                            if self.bm_stack.len() < nbytes {
-                                self.bm_stack.resize(nbytes, MaybeUninit::uninit());
-                            }
-                            decode_static_byte_rans(
-                                payload,
-                                block_len,
-                                flip,
-                                usize::from(table),
-                                &mut self.bm_stack[..nbytes],
-                            )?
-                        }
-                        BitmapMarker::AllZero | BitmapMarker::AllOne => unreachable!(),
-                    };
+                    }
+                    let bm_slice = bm_src.materialize(block_len, &mut self.bm_stack)?;
                     if !both_leaves
                         && !matches!(marker, BitmapMarker::SparseOnes | BitmapMarker::SparseZeros)
                     {
@@ -390,6 +348,68 @@ impl<'a> SpineBmSlice<'a> {
     }
 }
 
+/// Parses the `n_right` count (when `!both_leaves`) and bitmap payload for a non-constant
+/// internal node, returning `(k_right, bm_src)`.
+fn parse_spine_bitmap<'a>(
+    marker: BitmapMarker,
+    both_leaves: bool,
+    n: usize,
+    hdr: &[u8],
+    hcur: &mut usize,
+    body: &'a [u8],
+    bcur: &mut usize,
+) -> Result<(usize, SpineBmSlice<'a>)> {
+    let k_right = if both_leaves {
+        0
+    } else {
+        let kr = usize::from(read_hdr_u16(hdr, hcur)?);
+        pivco_ensure!(
+            kr <= n,
+            "PIVCO node n_right ({kr}) exceeds node length ({n})"
+        );
+        kr
+    };
+    let k_left = n - k_right;
+
+    let bm_src = match marker {
+        BitmapMarker::Raw => {
+            let nbytes = n.div_ceil(8);
+            let end = bcur
+                .checked_add(nbytes)
+                .filter(|&e| e <= body.len())
+                .ok_or_else(|| pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)"))?;
+            let slice = &body[*bcur..end];
+            *bcur = end;
+            SpineBmSlice::Raw(slice)
+        }
+        sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
+            let invert = sparse == BitmapMarker::SparseZeros;
+            let count = if both_leaves {
+                usize::from(read_hdr_u16(hdr, hcur)?)
+            } else if invert {
+                k_left
+            } else {
+                k_right
+            };
+            let (_, idx_bytes) = parse_sparse_body(body, bcur, count, n)?;
+            SpineBmSlice::Sparse { idx_bytes, invert }
+        }
+        BitmapMarker::Rans { flip, table } => {
+            let coded_len = usize::from(read_hdr_u16(hdr, hcur)?);
+            let (_, payload) = parse_rans_body(body, bcur, coded_len)?;
+            SpineBmSlice::Rans {
+                payload,
+                flip,
+                table,
+            }
+        }
+        BitmapMarker::AllZero | BitmapMarker::AllOne => {
+            unreachable!("constant markers handled above")
+        }
+    };
+    Ok((k_right, bm_src))
+}
+
 #[expect(clippy::too_many_arguments)]
 fn eval_spine_node(
     tree: &PivcoTree,
@@ -485,54 +505,9 @@ fn eval_spine_node(
 
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
-            let k_right = if both_leaves {
-                0
-            } else {
-                let kr = usize::from(read_hdr_u16(hdr, hcur)?);
-                pivco_ensure!(
-                    kr <= n,
-                    "PIVCO node n_right ({kr}) exceeds node length ({n})"
-                );
-                kr
-            };
+            let (k_right, bm_src) =
+                parse_spine_bitmap(marker, both_leaves, n, hdr, hcur, body, bcur)?;
             let k_left = n - k_right;
-
-            let bm_src = match marker {
-                BitmapMarker::Raw => {
-                    let nbytes = n.div_ceil(8);
-                    let end = bcur
-                        .checked_add(nbytes)
-                        .filter(|&e| e <= body.len())
-                        .ok_or_else(|| pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)"))?;
-                    let slice = &body[*bcur..end];
-                    *bcur = end;
-                    SpineBmSlice::Raw(slice)
-                }
-                sparse @ (BitmapMarker::SparseOnes | BitmapMarker::SparseZeros) => {
-                    let invert = sparse == BitmapMarker::SparseZeros;
-                    let count = if both_leaves {
-                        usize::from(read_hdr_u16(hdr, hcur)?)
-                    } else if invert {
-                        k_left
-                    } else {
-                        k_right
-                    };
-                    let (_, idx_bytes) = parse_sparse_body(body, bcur, count, n)?;
-                    SpineBmSlice::Sparse { idx_bytes, invert }
-                }
-                BitmapMarker::Rans { flip, table } => {
-                    let coded_len = usize::from(read_hdr_u16(hdr, hcur)?);
-                    let (_, payload) = parse_rans_body(body, bcur, coded_len)?;
-                    SpineBmSlice::Rans {
-                        payload,
-                        flip,
-                        table,
-                    }
-                }
-                BitmapMarker::AllZero | BitmapMarker::AllOne => {
-                    unreachable!("constant markers handled above")
-                }
-            };
 
             if both_leaves {
                 let (Some(lc), Some(rc)) = (left_const, right_const) else {
