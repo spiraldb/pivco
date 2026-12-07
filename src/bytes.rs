@@ -439,8 +439,7 @@ impl ByteEncoder {
             out.extend_from_slice(&EncodedBytes::encode(input, opts)?.to_bytes()?);
             return Ok(());
         }
-        let plan =
-            plan_trees_with_scratch(input, opts, block_size, max_depth, &mut self.seg_hists)?;
+        let plan = plan_trees(input, opts, block_size, max_depth, &mut self.seg_hists)?;
         let num_blocks = len.div_ceil(block_size);
         let num_offsets = num_blocks + 1;
         let block_size_u16 = u16::try_from(block_size)
@@ -902,7 +901,7 @@ impl EncodedBytes {
     pub fn encode(input: &[u8], opts: ByteOptions) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
-        let plan = plan_trees(input, opts, block_size, max_depth)?;
+        let plan = plan_trees(input, opts, block_size, max_depth, &mut Vec::new())?;
         Self::encode_with_plan(input, plan, opts, true)
     }
 
@@ -1833,16 +1832,6 @@ fn plan_trees(
     opts: ByteOptions,
     block_size: usize,
     max_depth: u8,
-) -> Result<TreePlan> {
-    let mut seg_hists = Vec::new();
-    plan_trees_with_scratch(input, opts, block_size, max_depth, &mut seg_hists)
-}
-
-fn plan_trees_with_scratch(
-    input: &[u8],
-    opts: ByteOptions,
-    block_size: usize,
-    max_depth: u8,
     seg_hists_scratch: &mut Vec<[u64; MAX_SYMBOLS]>,
 ) -> Result<TreePlan> {
     let build = |counts: &[u64; MAX_SYMBOLS]| {
@@ -2191,33 +2180,17 @@ pub(crate) fn log2_f64(x: f64) -> f64 {
     f64::from(exp) + ln_m * core::f64::consts::LOG2_E
 }
 
-/// Fast `log2(x)` for positive finite `f64` (accurate to `< 1.2e-6`, used by `entropy_bits`).
-#[inline]
-fn log2_f64_fast(x: f64) -> f64 {
-    let bits = x.to_bits();
-    let mut exp = ((bits >> 52) & 0x7FF) as i32 - 1023;
-    let mut m = f64::from_bits((bits & 0x000F_FFFF_FFFF_FFFF) | 0x3FF0_0000_0000_0000);
-    if m > core::f64::consts::SQRT_2 {
-        m *= 0.5;
-        exp += 1;
-    }
-    let t = (m - 1.0) / (m + 1.0);
-    let t2 = t * t;
-    let ln_m = 2.0 * t * (1.0 + t2 * ((1.0 / 3.0) + t2 * (1.0 / 5.0)));
-    f64::from(exp) + ln_m * core::f64::consts::LOG2_E
-}
-
 /// Order-0 entropy of `counts` in bits, rounded down: no prefix code beats it.
 fn entropy_bits(counts: &[u64; MAX_SYMBOLS]) -> u64 {
     let n: u64 = counts.iter().sum();
     if n == 0 {
         return 0;
     }
-    let log_n = log2_f64_fast(n as f64);
+    let log_n = log2_f64(n as f64);
     let mut bits = 0.0f64;
     for &c in counts {
         if c != 0 {
-            bits += c as f64 * (log_n - log2_f64_fast(c as f64));
+            bits += c as f64 * (log_n - log2_f64(c as f64));
         }
     }
     FloatCore::floor(bits) as u64
