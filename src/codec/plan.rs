@@ -5,11 +5,11 @@
 //!
 //! Splits block decoding into two loops over the same ping-pong buffers:
 //!
-//! 1. [`DecodeWorkspace::plan_block`] walks `node_headers` and `body` in pre-order with an
+//! 1. [`plan_block`] walks `node_headers` and `body` in pre-order with an
 //!    explicit stack, reading `n_right`, sparse `count`, and rANS `coded_len` from `node_headers`
 //!    and verifying zero alignment pad bytes and slice bounds in `body` without materializing any
 //!    `Sparse*` or `Rans` bitmaps during planning.
-//! 2. [`DecodeWorkspace::run_plan`] executes the ops backwards so every merge runs after both of
+//! 2. [`run_plan`] executes the ops backwards so every merge runs after both of
 //!    its subtrees, materializing each `Sparse*` or `Rans` bitmap into a single reusable
 //!    `bm_stride` (`<= 4,096` B) L1 buffer immediately before its merge and verifying that each
 //!    `!both_leaves` merge consumed the exact `n_right` count recorded in `node_headers`.
@@ -23,6 +23,7 @@ use crate::bitmap_rans::decode_static_byte_rans_traced;
 use crate::bitmap_rans::parse_rans_body;
 use crate::bitmap_rans::parse_sparse_body;
 use crate::bitmap_rans::scatter_sparse_indices;
+use crate::bytes::MAX_BYTE_BLOCK_SIZE;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -400,6 +401,10 @@ fn plan_block(
         verify_zero_tail_pad(wire, 0)?;
         return Ok(());
     }
+    pivco_ensure!(
+        block_len <= MAX_BYTE_BLOCK_SIZE,
+        "Pivco block length {block_len} exceeds maximum {MAX_BYTE_BLOCK_SIZE}"
+    );
 
     let root_fill = |sym: u8| PlanOp {
         kind: OpKind::Fill,
@@ -447,6 +452,9 @@ fn plan_block(
     }
 
     let (hdr, body) = split_internal_block(wire)?;
+    if ops.capacity() < tree.nodes.len() {
+        ops.reserve(tree.nodes.len());
+    }
     let b0 = wire.len() - body.len();
     trace.field(0, 2, Field::HdrLen(hdr.len() as u16));
     if b0 > 2 + hdr.len() {

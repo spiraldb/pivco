@@ -591,6 +591,42 @@ fn test_int_decode_rejects_reserved_bitmap_markers() -> Result<()> {
     Ok(())
 }
 
+/// Malformed integer final-block metadata exceeding `MAX_BYTE_BLOCK_SIZE` returns an error
+/// instead of panicking on the fixed-size stack bitmap buffer.
+#[test]
+fn test_int_decode_rejects_oversized_last_block_len() -> Result<()> {
+    let mut values = vec![0u64; 256];
+    values[7] = 1;
+    let enc = encode_primitive_slice(
+        &values,
+        false,
+        Validity::AllValid,
+        PivcoOptions::pha().with_block_shift(10),
+    )?;
+    let headers = headers_to_le_bytes(&enc.block_headers);
+    let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+    let reader = BlockReader {
+        tree: &enc.tree,
+        headers_bytes: &headers,
+        tree_payload: &enc.tree_payload,
+        raw_bits: &raw_bytes,
+        tree_base_offset: 0,
+        raw_base_word_offset: 0,
+        block_shift: enc.block_shift,
+        offset: 0,
+        len: 1,
+        last_block_len: (crate::MAX_BYTE_BLOCK_SIZE + 1) as u16,
+    };
+    let mut ws = DecodeWorkspace::empty();
+    let mut out = [MaybeUninit::<u64>::uninit(); 1];
+    assert!(
+        reader
+            .decode_range_into(0, 0, 1, &mut ws, &mut out, |u| u)
+            .is_err()
+    );
+    Ok(())
+}
+
 fn fnv1a_128(bytes: &[u8]) -> u128 {
     let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     for &b in bytes {

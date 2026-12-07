@@ -323,10 +323,6 @@ impl DecodeWorkspace {
         if tree.has_vec_vec && self.scratch.len() < SCRATCH_SYM_OFFSET + sym_cap {
             self.scratch.resize(SCRATCH_SYM_OFFSET + sym_cap, 0);
         }
-        if self.plan_ops.capacity() < tree.nodes.len() {
-            self.plan_ops
-                .reserve(tree.nodes.len() - self.plan_ops.len());
-        }
         if need_bm_stack {
             let needed_stride = block_len.div_ceil(8);
             if self.bm_stride < needed_stride {
