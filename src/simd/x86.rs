@@ -514,6 +514,20 @@ pub(super) unsafe fn dp_sweep_row_avx2(
             }
             return;
         }
+        // A medium row fits in two or four registers, avoiding shifted reloads and
+        // repeated traceback packing on every chunk power.
+        if jcap < 32 && dpt_stride > jcap {
+            if jcap < 16 {
+                dp_sweep_registers_avx2::<2>(
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+                );
+            } else {
+                dp_sweep_registers_avx2::<4>(
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
+                );
+            }
+            return;
+        }
         prow[..=jcap].fill(MaybeUninit::new(0));
         for &b in border {
             if b > bmax {
@@ -561,6 +575,141 @@ pub(super) unsafe fn dp_sweep_row_avx2(
                         *pp.add(j + step) = *pp.add(j) | (1 << (b - 1));
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Keep medium AVX2 DP rows and traceback paths in registers across chunk powers.
+///
+/// # Safety
+/// AVX2 is available, N is 2 or 4, `8 <= jcap < 8 * N`, `stride > jcap`, and
+/// the initialized slice bounds of `dp_sweep_row_avx2` hold.
+#[inline]
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+unsafe fn dp_sweep_registers_avx2<const N: usize>(
+    row: &mut [f32],
+    prow: &mut [MaybeUninit<u8>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_row: &[f32; 9],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+) {
+    use core::arch::x86_64::{
+        __m256, _CMP_GT_OQ, _CMP_LT_OQ, _mm_cvtsi128_si64, _mm_packus_epi16, _mm_packus_epi32,
+        _mm256_add_epi32, _mm256_add_ps, _mm256_and_ps, _mm256_and_si256, _mm256_blendv_epi8,
+        _mm256_blendv_ps, _mm256_castps_si256, _mm256_castsi256_ps, _mm256_castsi256_si128,
+        _mm256_cmp_ps, _mm256_cmpgt_epi32, _mm256_extracti128_si256, _mm256_maskload_ps,
+        _mm256_maskstore_ps, _mm256_mul_ps, _mm256_or_si256, _mm256_permutevar8x32_epi32,
+        _mm256_permutevar8x32_ps, _mm256_set1_epi32, _mm256_set1_ps, _mm256_setr_epi32,
+        _mm256_setzero_ps, _mm256_setzero_si256, _mm256_sub_epi32,
+    };
+    let rp = row.as_mut_ptr();
+    let pp = prow.as_mut_ptr().cast::<u8>();
+    let iota = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    let vtc = _mm256_set1_ps(tc1);
+    let neg_inf = _mm256_set1_ps(f32::NEG_INFINITY);
+    // SAFETY: Masked accesses cover only live row/path/DP lanes. Literal group indices
+    // keep the state in registers; high-to-low updates preserve the descending 0/1 sweep.
+    unsafe {
+        let mut values: [__m256; N] = core::array::from_fn(|g| {
+            let begin = 8 * g;
+            if begin > jcap {
+                _mm256_setzero_ps()
+            } else {
+                let live = _mm256_cmpgt_epi32(_mm256_set1_epi32((jcap + 1 - begin) as i32), iota);
+                _mm256_maskload_ps(rp.add(begin), live)
+            }
+        });
+        let mut paths = [_mm256_setzero_si256(); N];
+        for &b in border {
+            if b > bmax {
+                continue;
+            }
+            let step = 1usize << (b - 1);
+            if step > jcap {
+                continue;
+            }
+            let ix = _mm256_sub_epi32(iota, _mm256_set1_epi32(step as i32));
+            let from_prev = _mm256_cmpgt_epi32(_mm256_set1_epi32(step as i32), iota);
+            macro_rules! group {
+                ($g:literal,$prev:literal,$p2:literal) => {
+                    if N > $g && 8 * $g <= jcap && 8 * $g + 7 >= step {
+                        let live =
+                            _mm256_cmpgt_epi32(_mm256_set1_epi32((jcap + 1 - 8 * $g) as i32), iota);
+                        let mask = _mm256_and_si256(
+                            live,
+                            _mm256_cmpgt_epi32(
+                                _mm256_add_epi32(iota, _mm256_set1_epi32(8 * $g)),
+                                _mm256_set1_epi32(step as i32 - 1),
+                            ),
+                        );
+                        let (src, psrc) = if step == 8 {
+                            (values[$prev], paths[$prev])
+                        } else if step == 16 {
+                            (values[$p2], paths[$p2])
+                        } else {
+                            (
+                                _mm256_blendv_ps(
+                                    _mm256_permutevar8x32_ps(values[$g], ix),
+                                    _mm256_permutevar8x32_ps(values[$prev], ix),
+                                    _mm256_castsi256_ps(from_prev),
+                                ),
+                                _mm256_blendv_epi8(
+                                    _mm256_permutevar8x32_epi32(paths[$g], ix),
+                                    _mm256_permutevar8x32_epi32(paths[$prev], ix),
+                                    from_prev,
+                                ),
+                            )
+                        };
+                        // `stride > jcap >= step` bounds the shifted base inside the DP
+                        // plane; the mask selects only this b-row's live source columns.
+                        let dp = _mm256_maskload_ps(
+                            dpt_parity.as_ptr().add(b * dpt_stride + 8 * $g - step),
+                            mask,
+                        );
+                        let cand = _mm256_add_ps(
+                            _mm256_add_ps(src, _mm256_mul_ps(_mm256_set1_ps(a_row[b]), dp)),
+                            vtc,
+                        );
+                        let take = _mm256_and_ps(
+                            _mm256_castsi256_ps(mask),
+                            _mm256_and_ps(
+                                _mm256_cmp_ps::<_CMP_LT_OQ>(cand, values[$g]),
+                                _mm256_cmp_ps::<_CMP_GT_OQ>(src, neg_inf),
+                            ),
+                        );
+                        paths[$g] = _mm256_blendv_epi8(
+                            paths[$g],
+                            _mm256_or_si256(psrc, _mm256_set1_epi32(1 << (b - 1))),
+                            _mm256_castps_si256(take),
+                        );
+                        values[$g] = _mm256_blendv_ps(values[$g], cand, take);
+                    }
+                };
+            }
+            group!(3, 2, 1);
+            group!(2, 1, 0);
+            group!(1, 0, 0);
+            group!(0, 0, 0);
+        }
+        for g in 0..N {
+            if 8 * g > jcap {
+                break;
+            }
+            let live = _mm256_cmpgt_epi32(_mm256_set1_epi32((jcap + 1 - 8 * g) as i32), iota);
+            _mm256_maskstore_ps(rp.add(8 * g), live, values[g]);
+            let words = _mm_packus_epi32(
+                _mm256_castsi256_si128(paths[g]),
+                _mm256_extracti128_si256::<1>(paths[g]),
+            );
+            let bytes = _mm_cvtsi128_si64(_mm_packus_epi16(words, words)) as u64;
+            for i in 0..(jcap + 1 - 8 * g).min(8) {
+                *pp.add(8 * g + i) = (bytes >> (8 * i)) as u8;
             }
         }
     }
