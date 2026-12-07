@@ -1,0 +1,40 @@
+[
+  {
+    "name": "control",
+    "input": "silesia.sao",
+    "mode": "pha-exact",
+    "operation": "encode",
+    "iterations": 300,
+    "binary_sha256": "70eb5aecbda03f60bacac3513e8a4fa13cdf381074b5869d14022331d25a1c08",
+    "data_sha256": "b9c39f9a1aab78a4c4c42d3dae807334e7aed5d5d42689401f8fd61786b79139"
+  },
+  {
+    "name": "control",
+    "input": "hits.Title",
+    "mode": "ph",
+    "operation": "decode",
+    "iterations": 2000,
+    "binary_sha256": "70eb5aecbda03f60bacac3513e8a4fa13cdf381074b5869d14022331d25a1c08",
+    "data_sha256": "4e4520fc818342f9beebc55f78d1b16779e72177be8ba0ba9ee709633dc01c57",
+    "elf_size": "   text\t   data\t    bss\t    dec\t    hex\tfilename\n1040041\t  31896\t2161336\t3233273\t 3155f9\t/tmp/pivco-worst/bin/control-neon\n"
+  },
+  {
+    "name": "final",
+    "input": "silesia.sao",
+    "mode": "pha-exact",
+    "operation": "encode",
+    "iterations": 300,
+    "binary_sha256": "c46800915defd3e1914ede96c2d8c2b2d46bd9e22d86ac5cc79618046b4978bd",
+    "data_sha256": "abdeb81bef862181e4cf90c0ad9c4103a02d3dc0c5d79c38843bcd13c5db01a8"
+  },
+  {
+    "name": "final",
+    "input": "hits.Title",
+    "mode": "ph",
+    "operation": "decode",
+    "iterations": 2000,
+    "binary_sha256": "c46800915defd3e1914ede96c2d8c2b2d46bd9e22d86ac5cc79618046b4978bd",
+    "data_sha256": "3094ac359468f69c252b2a0a15e38d5d9a247c7f77ac0bcbad0f2d6fcc33a5f6",
+    "elf_size": "   text\t   data\t    bss\t    dec\t    hex\tfilename\n1043905\t  31824\t2161336\t3237065\t 3164c9\t/tmp/pivco-worst/bin/final-neon\n"
+  }
+]

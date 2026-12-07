@@ -1,0 +1,12 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+   Doc-tests pivco
+
+running 4 tests
+test src/format.rs - format::FormatFeatures (line 41) ... ok
+test src/wire.rs - wire::TreeOpcode (line 60) ... ok
+test src/wire.rs - wire::BitmapMarker (line 155) ... ok
+test src/wire.rs - wire::ContainerHeader (line 266) ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.26s; merged doctests compilation took 0.26s

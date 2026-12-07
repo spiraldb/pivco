@@ -1,15 +1,17 @@
 # ARM byte codec review guide
 
 This change combines measured byte-codec kernels and explicit encode/decode/size choices.
-Defaults remain Plain with exact histogram planning. It is based on develop `20f63c1`,
+Defaults remain Plain with exact histogram planning. It is based on develop `03b1a9f`,
 including #111's `ShallowDepth` and `TreeCache` APIs, #112's integer changes and #115's
 x86 changes. Those merged features are inherited from develop; this PR's integer diff
-only adapts the shared encoder scratch interface.
+only adapts the shared encoder scratch interface. The rebase also includes #121 and #122.
 
 The table below states why each substantial part remains. Historical component measurements
 compare with their immediate controls and **must not be multiplied together**. The fresh
 comparison, independent trials and remaining losses are in the
-[December 7 results](2026-12-07/README.md). Neither a universal win nor the requested broad
+[December 7 results](2026-12-07/README.md). The later
+[worst-C follow-up](2026-12-07-worst-c/README.md) reduces sao/x-ray Exact encoding by
+3–4% in NEON cycle checks, preserving every compared stream. Neither a universal win nor the requested broad
 4× speedup has been established.
 
 ## Retained components
@@ -27,6 +29,7 @@ comparison, independent trials and remaining losses are in the
 | Iterative decode-only tree parsing, `src/tree.rs` | Build only decoder metadata using a bounded parent stack; reuse tree storage. | Same-stream overall decode +0.7–1.0%, ordered decode +2.4–3.3%; Mozilla cycles confirm improvement. Entry code grows; full parser remains structural oracle. |
 | PH raw predictor and raw metadata compaction, `src/bytes/mod.rs` | Skip encoding only when an exact size/bound proves raw wins; omit unused trees for automatically planned all-raw streams. | Exact predictor tests cover empty branches/tails; payload bytes retained. Historical compaction shrank 57/1,120 streams, none grew. `tree()` can now expose a valid placeholder for all-raw data. |
 | Joint optimizer kernels and Fast/FastDecode planner, `src/joint/{mod,fast}.rs`, `src/simd/neon.rs` | Faster bounded tree search, compact backpointers, short-row kernels and early Flat(8)/trivial exits; offer different tree shapes. | Historical terminal-state D3 encode +2.4–2.9% at identical streams; Exact DP profiles reduce Title instructions about 9%. Fast/FastDecode gains involve changed trees and may grow size. Plain does not execute joint DP. |
+| Eight-candidate wide NEON DP and per-level coefficients, `src/joint/mod.rs`, `src/simd/{mod,neon,x86,x86_512}.rs` | Keep provenance selection in vectors; reuse coefficients across rows with unchanged rounding. | The [worst-C follow-up](2026-12-07-worst-c/README.md) isolates each component. Sao/x-ray Exact use 3.7%/3.0% fewer NEON cycles and 11.0%/10.5% fewer instructions. Broad averages are near flat; decode is unchanged; x86 runtime performance is unmeasured. |
 | Raw predicate accumulator, `src/codec/{bits,spine}.rs` | Keep packed predicate state in registers instead of storing it for each byte. | Same-stream query suite about 1.018–1.019×, Mozilla 1.209–1.250×; Mozilla cycles about 19% lower. These are predicate gains, not full-decode gains. |
 | Optional parallel byte APIs, `src/bytes/parallel.rs` | Independently encode/decode blocks using scoped workers; same output as sequential calls. | Six larger cached files: PHA 2.84× encode / 3.09× decode with up to eight workers. Includes thread startup; small inputs use fewer workers. This is multicore throughput. |
 | Portable adapters, `src/int/encode.rs`, `src/simd/x86*.rs`, `src/inspect.rs` | Adapt shared partition scratch and container/tree interfaces so existing callers still work. | Integer changes are scratch/signature adaptations, not an integer feature port. x86 partition interfaces preserve overlap contracts; x86 compilation is tested, native x86 performance is unmeasured. |
@@ -97,7 +100,7 @@ The `profile` example supports fixed-call profiling; inspect its positional argu
 on the same release binary, pinned to the same CPU. Do not mix instrumented CodSpeed timings
 with wall time. [BENCHMARKING.md](../../BENCHMARKING.md) describes corpus acquisition and C builds.
 
-The fresh upload sweep uses Rust 1.99.1, `target-cpu=neoverse-v2`, frame pointers, CPU 4,
+The earlier upload sweep uses Rust 1.99.1, `target-cpu=neoverse-v2`, frame pointers, CPU 4,
 28 mostly ≤512 KiB corpus prefixes, all supported PH/PHA efforts and ordered Plain, two
 opposite orders. Every call is a warm-cache stateless API. C is pinned at `16b48fcf`, GCC 11.5,
 NEON, effort 0, checksums off. Selected builds include NEON/no_std, SVE-only/no_std,
@@ -105,7 +108,7 @@ SVE2/std and SVE/std; current develop and open PRs use NEON/no_std and SVE2/std.
 may use SVE2 on this host. libc may use SVE even in the NEON Rust build.
 
 Actual encoded hashes identify reader workloads; encoder construction costs remain separate.
-The [current evidence](2026-12-07/README.md) includes source heads, input/ELF hashes, raw rows,
+The [initial evidence](2026-12-07/README.md) and [worst-C follow-up](2026-12-07-worst-c/README.md) include source heads, input/ELF hashes, raw rows,
 stream hashes, checks, counter observations, assembly and flamegraphs. Historical files remain
 labeled explicitly; the new report distinguishes cumulative gains from the further changes.
 Historical full-file paired tails were sao PHA decode 0.9024× C time and x-ray PH encode

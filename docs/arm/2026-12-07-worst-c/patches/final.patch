@@ -1,0 +1,460 @@
+diff --git a/src/joint/mod.rs b/src/joint/mod.rs
+index 3bfb5b1..16b51b1 100644
+--- a/src/joint/mod.rs
++++ b/src/joint/mod.rs
+@@ -501,6 +501,10 @@ fn solve_slot_dp_inner(
+         let h = lmax - l;
+         let bmax = l.min(bcap);
+         let arch_l_off = (l - 1) * plane;
++        let mut coefficients = [0.0f32; JL_MAX_FLAT + 1];
++        for b in 1..=bmax {
++            coefficients[b] = (l as f64 + lam * ((l - b) as f64 + kap[b])) as f32;
++        }
+ 
+         for t in tlo[l]..=thi[l] {
+             let Some(jcap) = dp_row_cap(t, h, sigma) else {
+@@ -535,9 +539,7 @@ fn solve_slot_dp_inner(
+                 jcap,
+                 border,
+                 bmax,
+-                l,
+-                lam,
+-                kap,
++                &coefficients,
+                 tc1 as f32,
+                 &dpt[dpt_p_off..dpt_p_end],
+                 dpt_stride,
+@@ -563,7 +565,7 @@ fn solve_slot_dp_inner(
+                     continue;
+                 }
+                 let jhi = jcap - jstep;
+-                let a = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
++                let a = coefficients[b];
+                 let tc = tc1 as f32;
+                 let dpb_off = dpt_p_off + b * dpt_stride;
+                 let bit = 1u16 << b;
+diff --git a/src/simd/mod.rs b/src/simd/mod.rs
+index d9daad4..7af9610 100644
+--- a/src/simd/mod.rs
++++ b/src/simd/mod.rs
+@@ -2514,9 +2514,7 @@ pub(crate) fn dp_sweep_row_simd(
+     jcap: usize,
+     border: &[usize],
+     bmax: usize,
+-    level: usize,
+-    lam: f64,
+-    kap: &[f64],
++    coefficients: &[f32],
+     tc1: f32,
+     dpt_parity: &[f32],
+     dpt_stride: usize,
+@@ -2524,7 +2522,7 @@ pub(crate) fn dp_sweep_row_simd(
+     assert!(
+         row.len() > jcap
+             && prow.len() > jcap
+-            && kap.len() > bmax
++            && coefficients.len() > bmax
+             && dpt_stride > jcap
+             && bmax
+                 .checked_add(1)
+@@ -2539,22 +2537,46 @@ pub(crate) fn dp_sweep_row_simd(
+             if jcap >= 36 {
+                 // SAFETY: NEON and slice bounds are checked; the solver supplies b in 1..=8.
+                 unsafe {
+-                    neon::dp_sweep_row_wide_neon(
+-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                    neon::dp_sweep_row_neon_general(
++                        row,
++                        prow,
++                        jcap,
++                        border,
++                        bmax,
++                        coefficients,
++                        tc1,
++                        dpt_parity,
++                        dpt_stride,
+                     );
+                 }
+             } else if dpt_stride >= 36 && row.len() >= need_len && prow.len() >= need_len {
+                 // SAFETY: NEON and all padded row/stride bounds are checked above.
+                 unsafe {
+                     neon::dp_sweep_row_neon(
+-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                        row,
++                        prow,
++                        jcap,
++                        border,
++                        bmax,
++                        coefficients,
++                        tc1,
++                        dpt_parity,
++                        dpt_stride,
+                     );
+                 }
+             } else {
+                 // SAFETY: NEON and the unpadded row/stride bounds are checked above.
+                 unsafe {
+                     neon::dp_sweep_row_neon_general(
+-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                        row,
++                        prow,
++                        jcap,
++                        border,
++                        bmax,
++                        coefficients,
++                        tc1,
++                        dpt_parity,
++                        dpt_stride,
+                     );
+                 }
+             }
+@@ -2568,7 +2590,15 @@ pub(crate) fn dp_sweep_row_simd(
+             // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; slice bounds were asserted above.
+             unsafe {
+                 x86_512::dp_sweep_row_avx512(
+-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                    row,
++                    prow,
++                    jcap,
++                    border,
++                    bmax,
++                    coefficients,
++                    tc1,
++                    dpt_parity,
++                    dpt_stride,
+                 );
+             }
+             return true;
+@@ -2577,14 +2607,30 @@ pub(crate) fn dp_sweep_row_simd(
+             // SAFETY: Runtime CPUID verified `AVX2`; slice bounds were asserted above.
+             unsafe {
+                 x86::dp_sweep_row_avx2(
+-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                    row,
++                    prow,
++                    jcap,
++                    border,
++                    bmax,
++                    coefficients,
++                    tc1,
++                    dpt_parity,
++                    dpt_stride,
+                 );
+             }
+             return true;
+         }
+     }
+     let _ = (
+-        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++        row,
++        prow,
++        jcap,
++        border,
++        bmax,
++        coefficients,
++        tc1,
++        dpt_parity,
++        dpt_stride,
+     );
+     false
+ }
+diff --git a/src/simd/neon.rs b/src/simd/neon.rs
+index 991a263..7c1460b 100644
+--- a/src/simd/neon.rs
++++ b/src/simd/neon.rs
+@@ -156,81 +156,6 @@ use super::merge_cst_side_tail_raw;
+ use super::merge_vec_vec_tail_raw;
+ use super::unpack_flat_tail_scalar;
+ 
+-/// Sweeps wide slot-DP rows four candidates at a time, in descending order so overlapping
+-/// source and destination ranges retain the scalar 0/1-knapsack semantics.
+-///
+-/// # Safety
+-/// NEON is available. `row` and `prow` cover `0..=jcap`; each selected `b` is in `1..=8`
+-/// and `dpt_parity` covers its row through `jcap`. `level >= bmax` and `kap.len() > bmax`.
+-#[target_feature(enable = "neon")]
+-#[expect(clippy::too_many_arguments)]
+-pub(super) unsafe fn dp_sweep_row_wide_neon(
+-    row: &mut [f32],
+-    prow: &mut [core::mem::MaybeUninit<u16>],
+-    jcap: usize,
+-    border: &[usize],
+-    bmax: usize,
+-    level: usize,
+-    lam: f64,
+-    kap: &[f64],
+-    tc1: f32,
+-    dpt_parity: &[f32],
+-    dpt_stride: usize,
+-) {
+-    prow[..=jcap].fill(core::mem::MaybeUninit::new(0));
+-    let rp = row.as_mut_ptr();
+-    let pp = prow.as_mut_ptr().cast::<u16>();
+-    let tc = vdupq_n_f32(tc1);
+-    let neg_inf = vdupq_n_f32(f32::NEG_INFINITY);
+-    for &b in border {
+-        if b > bmax {
+-            continue;
+-        }
+-        let step = 1usize << (b - 1);
+-        if step > jcap {
+-            continue;
+-        }
+-        let coefficient = (level as f64 + lam * ((level - b) as f64 + kap[b])) as f32;
+-        let a = vdupq_n_f32(coefficient);
+-        let bit = 1u16 << b;
+-        let bits = u64::from(bit) * 0x0001_0001_0001_0001;
+-        let mut end = jcap - step + 1;
+-        while end >= 4 {
+-            let j = end - 4;
+-            // SAFETY: `j..j+4` is within the source row and `j+step..j+step+4` within
+-            // the destination. Read every source before either overlapping store.
+-            unsafe {
+-                let src = vld1q_f32(rp.add(j));
+-                let dp = vld1q_f32(dpt_parity.as_ptr().add(b * dpt_stride + j));
+-                let dst = vld1q_f32(rp.add(j + step));
+-                // Separate multiply/add preserves the scalar rounding and tie-breaking.
+-                let cand = vaddq_f32(vaddq_f32(src, vmulq_f32(a, dp)), tc);
+-                let take = vandq_u32(vcltq_f32(cand, dst), vcltq_f32(neg_inf, src));
+-                let mask =
+-                    vget_lane_u64::<0>(core::arch::aarch64::vreinterpret_u64_u16(vmovn_u32(take)))
+-                        .to_le();
+-                let psrc = pp.add(j).cast::<u64>().read_unaligned();
+-                let pdst = pp.add(j + step).cast::<u64>().read_unaligned();
+-                let selected = ((psrc | bits) & mask) | (pdst & !mask);
+-                vst1q_f32(rp.add(j + step), vbslq_f32(take, cand, dst));
+-                pp.add(j + step).cast::<u64>().write_unaligned(selected);
+-            }
+-            end = j;
+-        }
+-        for j in (0..end).rev() {
+-            let src = row[j];
+-            if src.is_finite() {
+-                let cand = src + coefficient * dpt_parity[b * dpt_stride + j] + tc1;
+-                if cand < row[j + step] {
+-                    row[j + step] = cand;
+-                    // SAFETY: The whole provenance row was initialized above.
+-                    prow[j + step].write(unsafe { prow[j].assume_init() } | bit);
+-                }
+-            }
+-        }
+-    }
+-}
+-
+ #[repr(align(16))]
+ struct AlignedTab16([[u8; 16]; 256]);
+ 
+@@ -3876,9 +3801,7 @@ pub(super) unsafe fn dp_sweep_row_neon(
+     jcap: usize,
+     border: &[usize],
+     bmax: usize,
+-    level: usize,
+-    lam: f64,
+-    kap: &[f64],
++    coefficients: &[f32],
+     tc1: f32,
+     dpt_parity: &[f32],
+     dpt_stride: usize,
+@@ -3912,7 +3835,7 @@ pub(super) unsafe fn dp_sweep_row_neon(
+             if jcap < jstep {
+                 continue;
+             }
+-            let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
++            let a = coefficients[b];
+             let va = vdupq_n_f32(a);
+             let vbit = vdup_n_u16(1u16 << b);
+             let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
+@@ -4037,16 +3960,48 @@ pub(super) unsafe fn dp_sweep_row_neon(
+     unsafe {
+         match ng {
+             6 => dp_sweep_reg_neon::<6>(
+-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                r_ptr,
++                p_ptr,
++                jcap,
++                border,
++                bmax,
++                coefficients,
++                tc1,
++                dpt_parity,
++                dpt_stride,
+             ),
+             7 => dp_sweep_reg_neon::<7>(
+-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                r_ptr,
++                p_ptr,
++                jcap,
++                border,
++                bmax,
++                coefficients,
++                tc1,
++                dpt_parity,
++                dpt_stride,
+             ),
+             8 => dp_sweep_reg_neon::<8>(
+-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                r_ptr,
++                p_ptr,
++                jcap,
++                border,
++                bmax,
++                coefficients,
++                tc1,
++                dpt_parity,
++                dpt_stride,
+             ),
+             _ => dp_sweep_reg_neon::<9>(
+-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
++                r_ptr,
++                p_ptr,
++                jcap,
++                border,
++                bmax,
++                coefficients,
++                tc1,
++                dpt_parity,
++                dpt_stride,
+             ),
+         }
+     }
+@@ -4064,9 +4019,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
+     jcap: usize,
+     border: &[usize],
+     bmax: usize,
+-    level: usize,
+-    lam: f64,
+-    kap: &[f64],
++    coefficients: &[f32],
+     tc1: f32,
+     dpt_parity: &[f32],
+     dpt_stride: usize,
+@@ -4090,7 +4043,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
+         if jcap < jstep {
+             continue;
+         }
+-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
++        let a = coefficients[b];
+         let va = vdupq_n_f32(a);
+         let vbit = vdup_n_u16(1u16 << b);
+         // SAFETY: `dpt_parity` holds `(bmax + 1) * dpt_stride` floats and `dpt_stride >= 4 * NG`.
+@@ -4224,9 +4177,7 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
+     jcap: usize,
+     border: &[usize],
+     bmax: usize,
+-    level: usize,
+-    lam: f64,
+-    kap: &[f64],
++    coefficients: &[f32],
+     tc1: f32,
+     dpt_parity: &[f32],
+     dpt_stride: usize,
+@@ -4247,7 +4198,7 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
+             continue;
+         }
+         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
+-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
++        let a = coefficients[b];
+         let va = vdupq_n_f32(a);
+         let bit = 1u16 << b;
+         let vbit = vdup_n_u16(bit);
+diff --git a/src/simd/x86.rs b/src/simd/x86.rs
+index 7a20f95..a5918bd 100644
+--- a/src/simd/x86.rs
++++ b/src/simd/x86.rs
+@@ -2128,9 +2128,7 @@ pub(super) unsafe fn dp_sweep_row_avx2(
+     jcap: usize,
+     border: &[usize],
+     bmax: usize,
+-    level: usize,
+-    lam: f64,
+-    kap: &[f64],
++    coefficients: &[f32],
+     tc1: f32,
+     dpt_parity: &[f32],
+     dpt_stride: usize,
+@@ -2168,7 +2166,7 @@ pub(super) unsafe fn dp_sweep_row_avx2(
+             continue;
+         }
+         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
+-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
++        let a = coefficients[b];
+         let va = _mm256_set1_ps(a);
+         let bit = 1u16 << b;
+         let vbit = _mm_set1_epi16(bit as i16);
+diff --git a/src/simd/x86_512.rs b/src/simd/x86_512.rs
+index 48f7452..2bc6295 100644
+--- a/src/simd/x86_512.rs
++++ b/src/simd/x86_512.rs
+@@ -1223,9 +1223,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
+     jcap: usize,
+     border: &[usize],
+     bmax: usize,
+-    level: usize,
+-    lam: f64,
+-    kap: &[f64],
++    coefficients: &[f32],
+     tc1: f32,
+     dpt_parity: &[f32],
+     dpt_stride: usize,
+@@ -1245,7 +1243,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
+             continue;
+         }
+         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
+-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
++        let a = coefficients[b];
+         let va = _mm512_set1_ps(a);
+         let vbit = _mm256_set1_epi16((1u16 << b) as i16);
+         // SAFETY: `b * dpt_stride + j` stays in `dpt_parity` for every `j <= jcap` (caller).
+diff --git a/src/tests/tree.rs b/src/tests/tree.rs
+index e6fa33c..0f11e0b 100644
+--- a/src/tests/tree.rs
++++ b/src/tests/tree.rs
+@@ -974,11 +974,23 @@ fn test_dp_kernels_match_scalar_bits() {
+                 }
+             }
+ 
++            let mut coefficients = [0.0f32; 9];
++            for b in 1..=bmax {
++                coefficients[b] = (level as f64 + lam * ((level - b) as f64 + kap[b])) as f32;
++            }
+             let mut got = row0.clone();
+             let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
+             crate::simd::test_only::set_avx512_disabled(disable_avx512);
+             let handled = crate::simd::dp_sweep_row_simd(
+-                &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
++                &mut got,
++                &mut got_p,
++                jcap,
++                &border,
++                bmax,
++                &coefficients,
++                tc1,
++                &dpt,
++                stride,
+             );
+             crate::simd::test_only::set_avx512_disabled(false);
+             assert!(handled, "{mode_name} sweep not handled");
+@@ -1112,10 +1124,22 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
+             }
+         }
+ 
++        let mut coefficients = [0.0f32; 9];
++        for b in 1..=bmax {
++            coefficients[b] = (level as f64 + lam * ((level - b) as f64 + kap[b])) as f32;
++        }
+         let mut got = row0.clone();
+         let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
+         assert!(crate::simd::dp_sweep_row_simd(
+-            &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
++            &mut got,
++            &mut got_p,
++            jcap,
++            &border,
++            bmax,
++            &coefficients,
++            tc1,
++            &dpt,
++            stride,
+         ));
+         let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
+         assert_eq!(

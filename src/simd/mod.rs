@@ -2514,9 +2514,7 @@ pub(crate) fn dp_sweep_row_simd(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    coefficients: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2524,7 +2522,7 @@ pub(crate) fn dp_sweep_row_simd(
     assert!(
         row.len() > jcap
             && prow.len() > jcap
-            && kap.len() > bmax
+            && coefficients.len() > bmax
             && dpt_stride > jcap
             && bmax
                 .checked_add(1)
@@ -2539,22 +2537,46 @@ pub(crate) fn dp_sweep_row_simd(
             if jcap >= 36 {
                 // SAFETY: NEON and slice bounds are checked; the solver supplies b in 1..=8.
                 unsafe {
-                    neon::dp_sweep_row_wide_neon(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    neon::dp_sweep_row_neon_general(
+                        row,
+                        prow,
+                        jcap,
+                        border,
+                        bmax,
+                        coefficients,
+                        tc1,
+                        dpt_parity,
+                        dpt_stride,
                     );
                 }
             } else if dpt_stride >= 36 && row.len() >= need_len && prow.len() >= need_len {
                 // SAFETY: NEON and all padded row/stride bounds are checked above.
                 unsafe {
                     neon::dp_sweep_row_neon(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row,
+                        prow,
+                        jcap,
+                        border,
+                        bmax,
+                        coefficients,
+                        tc1,
+                        dpt_parity,
+                        dpt_stride,
                     );
                 }
             } else {
                 // SAFETY: NEON and the unpadded row/stride bounds are checked above.
                 unsafe {
                     neon::dp_sweep_row_neon_general(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row,
+                        prow,
+                        jcap,
+                        border,
+                        bmax,
+                        coefficients,
+                        tc1,
+                        dpt_parity,
+                        dpt_stride,
                     );
                 }
             }
@@ -2568,7 +2590,15 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; slice bounds were asserted above.
             unsafe {
                 x86_512::dp_sweep_row_avx512(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row,
+                    prow,
+                    jcap,
+                    border,
+                    bmax,
+                    coefficients,
+                    tc1,
+                    dpt_parity,
+                    dpt_stride,
                 );
             }
             return true;
@@ -2577,14 +2607,30 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX2`; slice bounds were asserted above.
             unsafe {
                 x86::dp_sweep_row_avx2(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row,
+                    prow,
+                    jcap,
+                    border,
+                    bmax,
+                    coefficients,
+                    tc1,
+                    dpt_parity,
+                    dpt_stride,
                 );
             }
             return true;
         }
     }
     let _ = (
-        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+        row,
+        prow,
+        jcap,
+        border,
+        bmax,
+        coefficients,
+        tc1,
+        dpt_parity,
+        dpt_stride,
     );
     false
 }

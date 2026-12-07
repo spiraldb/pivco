@@ -1,0 +1,64 @@
+diff --git a/src/simd/neon.rs b/src/simd/neon.rs
+index 991a263..d82dadf 100644
+--- a/src/simd/neon.rs
++++ b/src/simd/neon.rs
+@@ -177,58 +177,7 @@ pub(super) unsafe fn dp_sweep_row_wide_neon(
+     dpt_parity: &[f32],
+     dpt_stride: usize,
+ ) {
+-    prow[..=jcap].fill(core::mem::MaybeUninit::new(0));
+-    let rp = row.as_mut_ptr();
+-    let pp = prow.as_mut_ptr().cast::<u16>();
+-    let tc = vdupq_n_f32(tc1);
+-    let neg_inf = vdupq_n_f32(f32::NEG_INFINITY);
+-    for &b in border {
+-        if b > bmax {
+-            continue;
+-        }
+-        let step = 1usize << (b - 1);
+-        if step > jcap {
+-            continue;
+-        }
+-        let coefficient = (level as f64 + lam * ((level - b) as f64 + kap[b])) as f32;
+-        let a = vdupq_n_f32(coefficient);
+-        let bit = 1u16 << b;
+-        let bits = u64::from(bit) * 0x0001_0001_0001_0001;
+-        let mut end = jcap - step + 1;
+-        while end >= 4 {
+-            let j = end - 4;
+-            // SAFETY: `j..j+4` is within the source row and `j+step..j+step+4` within
+-            // the destination. Read every source before either overlapping store.
+-            unsafe {
+-                let src = vld1q_f32(rp.add(j));
+-                let dp = vld1q_f32(dpt_parity.as_ptr().add(b * dpt_stride + j));
+-                let dst = vld1q_f32(rp.add(j + step));
+-                // Separate multiply/add preserves the scalar rounding and tie-breaking.
+-                let cand = vaddq_f32(vaddq_f32(src, vmulq_f32(a, dp)), tc);
+-                let take = vandq_u32(vcltq_f32(cand, dst), vcltq_f32(neg_inf, src));
+-                let mask =
+-                    vget_lane_u64::<0>(core::arch::aarch64::vreinterpret_u64_u16(vmovn_u32(take)))
+-                        .to_le();
+-                let psrc = pp.add(j).cast::<u64>().read_unaligned();
+-                let pdst = pp.add(j + step).cast::<u64>().read_unaligned();
+-                let selected = ((psrc | bits) & mask) | (pdst & !mask);
+-                vst1q_f32(rp.add(j + step), vbslq_f32(take, cand, dst));
+-                pp.add(j + step).cast::<u64>().write_unaligned(selected);
+-            }
+-            end = j;
+-        }
+-        for j in (0..end).rev() {
+-            let src = row[j];
+-            if src.is_finite() {
+-                let cand = src + coefficient * dpt_parity[b * dpt_stride + j] + tc1;
+-                if cand < row[j + step] {
+-                    row[j + step] = cand;
+-                    // SAFETY: The whole provenance row was initialized above.
+-                    prow[j + step].write(unsafe { prow[j].assume_init() } | bit);
+-                }
+-            }
+-        }
+-    }
++    unsafe { dp_sweep_row_neon_general(row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride); }
+ }
+ 
+ #[repr(align(16))]

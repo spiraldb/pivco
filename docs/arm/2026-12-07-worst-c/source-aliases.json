@@ -1,0 +1,15 @@
+{
+  "base": "03b1a9f252af10c8a68e890945386e37a891e531",
+  "previous_pr119": "d52ad46ccf77ea2925392e4f0494080b17c0611a",
+  "rebased_consolidation": {
+    "local": "0522989",
+    "published": "f82bd53f45c451b42502485812541e070675c632",
+    "tree": "116866dfbcba29490d845746153fa10c2f2009be"
+  },
+  "control": {
+    "local": "b1ae0ee",
+    "published": "f4caafddf31b0b132a6a87ad269c81403f0e6ef2",
+    "tree": "3d1fb431303276502e487b610ec6029181450c84"
+  },
+  "candidate": "control + patches/final.patch; exact source SHA256s in builds.json.gz"
+}

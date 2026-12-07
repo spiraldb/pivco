@@ -1,0 +1,34 @@
+diff --git a/src/simd/neon.rs b/src/simd/neon.rs
+index 991a263..2cb2d77 100644
+--- a/src/simd/neon.rs
++++ b/src/simd/neon.rs
+@@ -884,11 +884,24 @@ pub(super) unsafe fn popcount_bits_neon(bm: &[u8], k: usize) -> usize {
+ #[target_feature(enable = "neon")]
+ #[inline]
+ unsafe fn merge_neon_16b(dest: *mut u8, l_ptr: *const u8, r_ptr: *const u8, mask16: usize) {
+-    let shuf0 = unsafe { vld1q_s8(G_MERGE_SHUF0.0[mask16 & 0xFF].as_ptr()) };
+-    let shuf1 = unsafe { vld1q_s8(G_MERGE_SHUF1.0[(mask16 >> 8) & 0xFF].as_ptr()) };
+-    let shuf = vreinterpretq_u8_s8(vabdq_s8(shuf0, shuf1));
+-    let src = uint8x16x2_t(unsafe { vld1q_u8(r_ptr) }, unsafe { vld1q_u8(l_ptr) });
+-    unsafe { vst1q_u8(dest, vqtbl2q_u8(src, shuf)) };
++    // Keep the two source vectors in adjacent registers for TBL2.
++    unsafe {
++        core::arch::asm!(
++            "ldr q0, [{right}]",
++            "ldr q1, [{left}]",
++            "ldr q2, [{sh0}]",
++            "ldr q3, [{sh1}]",
++            "sabd v2.16b, v2.16b, v3.16b",
++            "tbl v0.16b, {{v0.16b, v1.16b}}, v2.16b",
++            "str q0, [{dst}]",
++            right = in(reg) r_ptr, left = in(reg) l_ptr,
++            sh0 = in(reg) G_MERGE_SHUF0.0[mask16 & 255].as_ptr(),
++            sh1 = in(reg) G_MERGE_SHUF1.0[(mask16 >> 8) & 255].as_ptr(),
++            dst = in(reg) dest,
++            out("v0") _, out("v1") _, out("v2") _, out("v3") _,
++            options(nostack, preserves_flags),
++        );
++    }
+ }
+ 
+ #[target_feature(enable = "neon")]

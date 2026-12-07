@@ -501,6 +501,10 @@ fn solve_slot_dp_inner(
         let h = lmax - l;
         let bmax = l.min(bcap);
         let arch_l_off = (l - 1) * plane;
+        let mut coefficients = [0.0f32; JL_MAX_FLAT + 1];
+        for b in 1..=bmax {
+            coefficients[b] = (l as f64 + lam * ((l - b) as f64 + kap[b])) as f32;
+        }
 
         for t in tlo[l]..=thi[l] {
             let Some(jcap) = dp_row_cap(t, h, sigma) else {
@@ -535,9 +539,7 @@ fn solve_slot_dp_inner(
                 jcap,
                 border,
                 bmax,
-                l,
-                lam,
-                kap,
+                &coefficients,
                 tc1 as f32,
                 &dpt[dpt_p_off..dpt_p_end],
                 dpt_stride,
@@ -563,7 +565,7 @@ fn solve_slot_dp_inner(
                     continue;
                 }
                 let jhi = jcap - jstep;
-                let a = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
+                let a = coefficients[b];
                 let tc = tc1 as f32;
                 let dpb_off = dpt_p_off + b * dpt_stride;
                 let bit = 1u16 << b;

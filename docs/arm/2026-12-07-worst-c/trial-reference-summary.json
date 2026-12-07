@@ -1,0 +1,506 @@
+[
+  {
+    "trial": "control",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0658072545866697,
+    "decode_unique_gm": 1.1020585881726719
+  },
+  {
+    "trial": "control",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0462467270822595,
+    "decode_unique_gm": 1.0856695116998913
+  },
+  {
+    "trial": "control",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.074158937193618,
+    "decode_unique_gm": 1.1041360887273246
+  },
+  {
+    "trial": "control",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 1.0355921362243052,
+    "decode_unique_gm": 0.837453368740359
+  },
+  {
+    "trial": "control",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 1.0639615851951918,
+    "decode_unique_gm": 1.0990114157718471
+  },
+  {
+    "trial": "control",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0617767229543975,
+    "decode_unique_gm": 1.0640016553580012
+  },
+  {
+    "trial": "control",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0585784547059227,
+    "decode_unique_gm": 1.0612861600830084
+  },
+  {
+    "trial": "dp8",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0731112525651023,
+    "decode_unique_gm": 1.1181742787654139
+  },
+  {
+    "trial": "dp8",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.053416676382815,
+    "decode_unique_gm": 1.1014965105467196
+  },
+  {
+    "trial": "dp8",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.081520169416437,
+    "decode_unique_gm": 1.1202312093543545
+  },
+  {
+    "trial": "dp8",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 1.0426890694051516,
+    "decode_unique_gm": 0.8489887059298964
+  },
+  {
+    "trial": "dp8",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 1.0712529347651563,
+    "decode_unique_gm": 1.1125199066812417
+  },
+  {
+    "trial": "dp8",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0690530996206582,
+    "decode_unique_gm": 1.0794811768578352
+  },
+  {
+    "trial": "dp8",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0658329135772717,
+    "decode_unique_gm": 1.0767755904102332
+  },
+  {
+    "trial": "dpcoeff",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0818091259913336,
+    "decode_unique_gm": 1.1287930042339183
+  },
+  {
+    "trial": "dpcoeff",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.061954919639847,
+    "decode_unique_gm": 1.1119106407032644
+  },
+  {
+    "trial": "dpcoeff",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0902861995172441,
+    "decode_unique_gm": 1.1308476056814258
+  },
+  {
+    "trial": "dpcoeff",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 1.0511403623413897,
+    "decode_unique_gm": 0.8562803785652471
+  },
+  {
+    "trial": "dpcoeff",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 1.0799357459944618,
+    "decode_unique_gm": 1.1261425749284353
+  },
+  {
+    "trial": "dpcoeff",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0777180805573452,
+    "decode_unique_gm": 1.0896388883554728
+  },
+  {
+    "trial": "dpcoeff",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.074471793985661,
+    "decode_unique_gm": 1.0870076289398827
+  },
+  {
+    "trial": "dp16",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0820236226168032,
+    "decode_unique_gm": 1.1334235710411353
+  },
+  {
+    "trial": "dp16",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.062165479655649,
+    "decode_unique_gm": 1.1164461456150871
+  },
+  {
+    "trial": "dp16",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0905023769416842,
+    "decode_unique_gm": 1.1355038719608825
+  },
+  {
+    "trial": "dp16",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 1.0513487780916364,
+    "decode_unique_gm": 0.8609621348490933
+  },
+  {
+    "trial": "dp16",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 1.0801498711739175,
+    "decode_unique_gm": 1.129946982444805
+  },
+  {
+    "trial": "dp16",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0779317660272985,
+    "decode_unique_gm": 1.0941476557913539
+  },
+  {
+    "trial": "dp16",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0746848357953804,
+    "decode_unique_gm": 1.091507889120287
+  },
+  {
+    "trial": "hist16",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9486016925188773,
+    "decode_unique_gm": 1.098181540469615
+  },
+  {
+    "trial": "hist16",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9311922130680723,
+    "decode_unique_gm": 1.08181828391509
+  },
+  {
+    "trial": "hist16",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9560349504763905,
+    "decode_unique_gm": 1.1002260682431195
+  },
+  {
+    "trial": "hist16",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 0.9217092949536978,
+    "decode_unique_gm": 0.8352564613290522
+  },
+  {
+    "trial": "hist16",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 0.9469589892054482,
+    "decode_unique_gm": 1.0950312305557681
+  },
+  {
+    "trial": "hist16",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9450143936788005,
+    "decode_unique_gm": 1.0602701158397296
+  },
+  {
+    "trial": "hist16",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9421678352034512,
+    "decode_unique_gm": 1.0575641891860466
+  },
+  {
+    "trial": "hist16word",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.961424001443208,
+    "decode_unique_gm": 1.11727794204527
+  },
+  {
+    "trial": "hist16word",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9437791969603159,
+    "decode_unique_gm": 1.1006533438269581
+  },
+  {
+    "trial": "hist16word",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9689577352174916,
+    "decode_unique_gm": 1.1193585247716946
+  },
+  {
+    "trial": "hist16word",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 0.9341680976435194,
+    "decode_unique_gm": 0.8486326796004993
+  },
+  {
+    "trial": "hist16word",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 0.9597590936054545,
+    "decode_unique_gm": 1.1143865115594653
+  },
+  {
+    "trial": "hist16word",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9577882128583901,
+    "decode_unique_gm": 1.0786297628105048
+  },
+  {
+    "trial": "hist16word",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 0.9549031772725421,
+    "decode_unique_gm": 1.075893309678084
+  },
+  {
+    "trial": "mergeptr",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0777857654116516,
+    "decode_unique_gm": 1.0086526360301122
+  },
+  {
+    "trial": "mergeptr",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.058005398917175,
+    "decode_unique_gm": 0.9936384958624761
+  },
+  {
+    "trial": "mergeptr",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0862313118200366,
+    "decode_unique_gm": 1.0105172975536463
+  },
+  {
+    "trial": "mergeptr",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 1.0472310620813445,
+    "decode_unique_gm": 0.7657241786945396
+  },
+  {
+    "trial": "mergeptr",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 1.0759193527097017,
+    "decode_unique_gm": 1.0028876532896918
+  },
+  {
+    "trial": "mergeptr",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0737099350008434,
+    "decode_unique_gm": 0.973767767119932
+  },
+  {
+    "trial": "mergeptr",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.070475721706329,
+    "decode_unique_gm": 0.9713006855811327
+  },
+  {
+    "trial": "mergetbl",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0766019077678468,
+    "decode_unique_gm": 1.0605374067327367
+  },
+  {
+    "trial": "mergetbl",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0568432683538562,
+    "decode_unique_gm": 1.0447322885575487
+  },
+  {
+    "trial": "mergetbl",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0850381774488964,
+    "decode_unique_gm": 1.0625219705339835
+  },
+  {
+    "trial": "mergetbl",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 1.046080766227139,
+    "decode_unique_gm": 0.8049581502333613
+  },
+  {
+    "trial": "mergetbl",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 1.0747375451643624,
+    "decode_unique_gm": 1.0571855078895995
+  },
+  {
+    "trial": "mergetbl",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.072530554316321,
+    "decode_unique_gm": 1.0238864813721762
+  },
+  {
+    "trial": "mergetbl",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0692998935349805,
+    "decode_unique_gm": 1.021318905213489
+  },
+  {
+    "trial": "final",
+    "reference": "develop",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.068542971161232,
+    "decode_unique_gm": 1.103288771689537
+  },
+  {
+    "trial": "final",
+    "reference": "pr116",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.048932235648694,
+    "decode_unique_gm": 1.0867965380938347
+  },
+  {
+    "trial": "final",
+    "reference": "pr117",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0769160908867916,
+    "decode_unique_gm": 1.1053074631967235
+  },
+  {
+    "trial": "final",
+    "reference": "pr120",
+    "encode_cases": 28,
+    "reader_pairs": 25,
+    "encode_gm": 1.0382502965617988,
+    "decode_unique_gm": 0.8381282524939033
+  },
+  {
+    "trial": "final",
+    "reference": "pr123",
+    "encode_cases": 28,
+    "reader_pairs": 27,
+    "encode_gm": 1.0666925643012075,
+    "decode_unique_gm": 1.099211216940063
+  },
+  {
+    "trial": "final",
+    "reference": "pr124",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0645020939508612,
+    "decode_unique_gm": 1.0650394104567416
+  },
+  {
+    "trial": "final",
+    "reference": "pr125",
+    "encode_cases": 28,
+    "reader_pairs": 24,
+    "encode_gm": 1.0612956163799037,
+    "decode_unique_gm": 1.0624549923526934
+  }
+]
