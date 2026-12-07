@@ -31,6 +31,8 @@ def load(path):
             "encode": float(r["ours_encode_ns"]) / float(r["c_encode_ns"]),
             "decode": float(r["ours_decode_ns"]) / float(r["c_decode_ns"]),
             "bytes": int(r["bytes"]),
+            "ours_size": int(r["ours_size"]),
+            "c_size": int(r["c_size"]),
             "ours_decode_ns": float(r["ours_decode_ns"]),
         }
     return out
@@ -43,6 +45,20 @@ def geomean(xs):
 
 def fmt(x):
     return "–" if x is None or math.isnan(x) else f"{x:.2f}"
+
+
+def fmt_bytes(n):
+    return "–" if n is None else f"{n:,}"
+
+
+def fmt_size_delta(head_size, base_size):
+    """Compressed byte change of head over base (`-` = smaller/better, `+` = larger/worse)."""
+    if head_size is None or base_size is None or base_size <= 0:
+        return "–"
+    if head_size == base_size:
+        return "0.00%"
+    pct = (head_size / base_size - 1.0) * 100.0
+    return f"{pct:+.2f}%"
 
 
 def fmt_speedup(head_time, base_time):
@@ -97,11 +113,13 @@ def main():
         keys = [k for k in keys if k in table]
         return {m: geomean(table[k][m] for k in keys) if keys else None for m in ms}
 
-    # Summary: one row per mode, geometric means only.
+    # Summary: one row per mode, geometric means + total compressed bytes.
     if base is not None:
         cols = [
             "inputs",
             "mode",
+            "size (B)",
+            "size vs base",
             "ratio (vs C)",
             "encode (vs C)",
             "encode vs base",
@@ -109,7 +127,14 @@ def main():
             "decode vs base",
         ]
     else:
-        cols = ["inputs", "mode", "ratio (vs C)", "encode (vs C)", "decode (vs C)"]
+        cols = [
+            "inputs",
+            "mode",
+            "size (B)",
+            "ratio (vs C)",
+            "encode (vs C)",
+            "decode (vs C)",
+        ]
     lines = [
         args.marker,
         f"## {args.title}",
@@ -118,7 +143,8 @@ def main():
         + f"{len({k[0] for k in head})} inputs. **ratio (vs C)** > 1: pivco compresses better. "
         "**encode / decode (vs C)** < 1: pivco is faster than C."
         + (
-            " **vs base**: PR speedup over the base branch measured in the same job (`+` faster, `-` slower)."
+            " **size vs base**: total compressed byte change (`-` smaller, `+` larger)."
+            " **encode / decode vs base**: PR speedup over the base branch measured in the same job (`+` faster, `-` slower)."
             if base
             else ""
         ),
@@ -128,13 +154,19 @@ def main():
     ]
     for label, mode, keys in groups:
         h = means(head, keys, metrics)
+        h_size = sum(head[k]["ours_size"] for k in keys)
         n = len({k[0] for k in keys})
         row_label = f"**{label}**" if label == "all" else f"{label} ({n})"
         if base is not None:
+            common = [k for k in keys if k in base]
             b = means(base, keys, ("encode", "decode"))
+            h_common_size = sum(head[k]["ours_size"] for k in common) if common else None
+            b_common_size = sum(base[k]["ours_size"] for k in common) if common else None
             cells = [
                 row_label,
                 mode,
+                fmt_bytes(h_size),
+                fmt_size_delta(h_common_size, b_common_size),
                 fmt(h["ratio"]),
                 fmt(h["encode"]),
                 fmt_speedup(h["encode"], b["encode"]),
@@ -142,7 +174,7 @@ def main():
                 fmt_speedup(h["decode"], b["decode"]),
             ]
         else:
-            cells = [row_label, mode] + [fmt(h[m]) for m in metrics]
+            cells = [row_label, mode, fmt_bytes(h_size)] + [fmt(h[m]) for m in metrics]
         lines.append("| " + " | ".join(cells) + " |")
 
     # The cases furthest behind C, which are where the work is.
@@ -157,12 +189,31 @@ def main():
         w = worst(m)
         if w:
             lines.append(f"Slowest {m} against C: {w}.  ")
+    if base is not None:
+        grown = [
+            (
+                head[k]["ours_size"] / base[k]["ours_size"] - 1.0,
+                head[k]["ours_size"] - base[k]["ours_size"],
+                k,
+            )
+            for k in head
+            if k in base and base[k]["ours_size"] > 0 and head[k]["ours_size"] > base[k]["ours_size"]
+        ]
+        if grown:
+            grown.sort(reverse=True)
+            top = ", ".join(
+                f"`{k[0]}` {k[1]} {pct * 100:+.2f}% (+{delta:,} B)"
+                for pct, delta, k in grown[:3]
+            )
+            lines.append(f"Largest size increase vs base: {top}.  ")
 
     # Every input and mode, collapsed.
     if base is not None:
         cols = [
             "input",
             "mode",
+            "size (B)",
+            "size vs base",
             "ratio (vs C)",
             "encode (vs C)",
             "encode vs base",
@@ -174,6 +225,7 @@ def main():
         cols = [
             "input",
             "mode",
+            "size (B)",
             "ratio (vs C)",
             "encode (vs C)",
             "decode (vs C)",
@@ -193,6 +245,8 @@ def main():
             cells = [
                 f"`{name}`",
                 mode,
+                fmt_bytes(h["ours_size"]),
+                fmt_size_delta(h["ours_size"], b["ours_size"] if b else None),
                 fmt(h["ratio"]),
                 fmt(h["encode"]),
                 fmt_speedup(h["encode"], b["encode"] if b else None),
@@ -201,7 +255,11 @@ def main():
                 fmt(gbs),
             ]
         else:
-            cells = [f"`{name}`", mode] + [fmt(h[m]) for m in metrics] + [fmt(gbs)]
+            cells = (
+                [f"`{name}`", mode, fmt_bytes(h["ours_size"])]
+                + [fmt(h[m]) for m in metrics]
+                + [fmt(gbs)]
+            )
         lines.append("| " + " | ".join(cells) + " |")
     lines += ["", "</details>"]
 
