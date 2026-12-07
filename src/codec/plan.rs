@@ -28,10 +28,10 @@ use crate::inspect::Trace;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::map_bytes_lut_unchecked;
 use crate::simd::merge_cst_cst;
-use crate::simd::merge_cst_vec;
 use crate::simd::merge_cst_vec_in_place;
-use crate::simd::merge_vec_cst;
+use crate::simd::merge_cst_vec_sparse;
 use crate::simd::merge_vec_cst_in_place;
+use crate::simd::merge_vec_cst_sparse;
 use crate::simd::merge_vec_vec;
 use crate::simd::merge_vec_vec_in_place_left;
 use crate::simd::merge_vec_vec_in_place_right;
@@ -133,28 +133,35 @@ impl DecodeWorkspace {
         block_len: usize,
         block_tree_bytes: &[u8],
     ) -> Result<&[u8]> {
-        self.ensure_for_tree(tree, block_len, true);
-        if block_len > 0
-            && let Some(res) = try_decode_trivial_root(
-                tree,
-                block_len,
-                block_tree_bytes,
-                &mut self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len],
-            )
-        {
-            res?;
-            return Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len]);
+        if block_len == 0 {
+            verify_zero_tail_pad(block_tree_bytes, 0)?;
+            return Ok(&[]);
         }
-        let mut root = core::mem::take(&mut self.root_syms);
-        let res = self.decode_block_planned(
+        pivco_ensure!(
+            block_len <= MAX_BYTE_BLOCK_SIZE,
+            "Pivco block length {block_len} exceeds maximum {MAX_BYTE_BLOCK_SIZE}"
+        );
+        self.ensure_for_tree(tree, block_len, true);
+        if let Some(res) = try_decode_trivial_root(
             tree,
             block_len,
             block_tree_bytes,
-            &mut root[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD],
-            &mut (),
-        );
-        self.root_syms = root;
-        res?;
+            &mut self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len],
+        ) {
+            res?;
+            return Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len]);
+        }
+        let (hdr, body) = split_internal_block(block_tree_bytes)?;
+        let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
+        let scratch = if tree.has_vec_vec {
+            &mut self.scratch[SCRATCH_SYM_OFFSET..]
+        } else {
+            &mut []
+        };
+        let root_buf = &mut self.root_syms[ROOT_SYM_OFFSET..];
+        let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf);
+        dec.decode_node(0, block_len, root_buf, scratch)?;
+        dec.finish()?;
         Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len])
     }
 
@@ -217,14 +224,29 @@ impl DecodeWorkspace {
             out.len() >= block_len + MERGE_OVERREAD,
             "Pivco block output needs {MERGE_OVERREAD} bytes of overread slack"
         );
-        if block_len > 0
-            && let Some(res) =
-                try_decode_trivial_root(tree, block_len, block_tree_bytes, &mut out[..block_len])
+        if block_len == 0 {
+            return verify_zero_tail_pad(block_tree_bytes, 0);
+        }
+        pivco_ensure!(
+            block_len <= MAX_BYTE_BLOCK_SIZE,
+            "Pivco block length {block_len} exceeds maximum {MAX_BYTE_BLOCK_SIZE}"
+        );
+        if let Some(res) =
+            try_decode_trivial_root(tree, block_len, block_tree_bytes, &mut out[..block_len])
         {
             return res;
         }
         self.ensure_for_tree(tree, block_len, false);
-        self.decode_block_planned(tree, block_len, block_tree_bytes, out, &mut ())
+        let (hdr, body) = split_internal_block(block_tree_bytes)?;
+        let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
+        let scratch = if tree.has_vec_vec {
+            &mut self.scratch[SCRATCH_SYM_OFFSET..]
+        } else {
+            &mut []
+        };
+        let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf);
+        dec.decode_node(0, block_len, out, scratch)?;
+        dec.finish()
     }
 
     /// Decodes a single block directly into an exact-length `out` (`out.len() == block_len`)
@@ -242,142 +264,25 @@ impl DecodeWorkspace {
         if block_len == 0 {
             return verify_zero_tail_pad(block_tree_bytes, 0);
         }
+        pivco_ensure!(
+            block_len <= MAX_BYTE_BLOCK_SIZE,
+            "Pivco block length {block_len} exceeds maximum {MAX_BYTE_BLOCK_SIZE}"
+        );
         if let Some(res) = try_decode_trivial_root(tree, block_len, block_tree_bytes, out) {
             return res;
         }
         self.ensure_for_tree(tree, block_len, true);
-        pivco_ensure!(
-            u32::try_from(block_tree_bytes.len()).is_ok(),
-            "Pivco block tree payload too large ({} bytes)",
-            block_tree_bytes.len()
-        );
-        plan_block(
-            tree,
-            block_len,
-            block_tree_bytes,
-            &mut (),
-            &mut self.plan_ops,
-        )?;
-        self.run_plan_exact(tree, block_len, block_tree_bytes, out)
-    }
-
-    /// Plans and runs one block into `out`. The workspace must already be sized for the block
-    /// by `ensure_for_tree`: `root_syms` may be moved out while this runs.
-    fn decode_block_planned(
-        &mut self,
-        tree: &PivcoTree,
-        block_len: usize,
-        block_tree_bytes: &[u8],
-        out: &mut [u8],
-        trace: &mut impl Trace,
-    ) -> Result<()> {
-        pivco_ensure!(
-            u32::try_from(block_tree_bytes.len()).is_ok(),
-            "Pivco block tree payload too large ({} bytes)",
-            block_tree_bytes.len()
-        );
-        plan_block(tree, block_len, block_tree_bytes, trace, &mut self.plan_ops)?;
+        let (hdr, body) = split_internal_block(block_tree_bytes)?;
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let scratch = if tree.has_vec_vec {
             &mut self.scratch[SCRATCH_SYM_OFFSET..]
         } else {
             &mut []
         };
-        run_plan(
-            &self.plan_ops,
-            tree,
-            block_tree_bytes,
-            &mut out[..block_len + MERGE_OVERREAD],
-            scratch,
-            &mut bm_buf,
-        )
-    }
-
-    /// Runs `ops[1..]` in `(self.root_syms, self.scratch)` and writes `ops[0]` directly into
-    /// exact-length `caller_out` (`caller_out.len() == block_len`), verifying that every
-    /// `!both_leaves` merge consumed the `n_right` count recorded in `node_headers`.
-    fn run_plan_exact(
-        &mut self,
-        tree: &PivcoTree,
-        block_len: usize,
-        wire: &[u8],
-        caller_out: &mut [u8],
-    ) -> Result<()> {
-        let Self {
-            root_syms,
-            scratch,
-            plan_ops: ops,
-            ..
-        } = self;
-        let Some((&op, tail)) = ops.split_first() else {
-            return Ok(());
-        };
-        let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-        let scratch = if tree.has_vec_vec {
-            &mut scratch[SCRATCH_SYM_OFFSET..]
-        } else {
-            &mut []
-        };
-        let root_buf =
-            &mut root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD];
-        for child_op in tail.iter().rev() {
-            exec_plan_op(*child_op, tree, wire, root_buf, scratch, &mut bm_buf)?;
-        }
-
-        debug_assert_eq!(op.out_buf, 0);
-        debug_assert_eq!(op.out_off, 0);
-        debug_assert_eq!(op.n as usize, block_len);
-        let k = op.k as usize;
-        let scr = op.scr_off as usize;
-        let src = op.src as usize;
-        match op.kind {
-            OpKind::Fill => caller_out.fill(op.a),
-            OpKind::Flat => {
-                let PivcoNode::Flat { base_rank, .. } = &tree.nodes[usize::from(op.node)] else {
-                    unreachable!("flat op on a non-flat node");
-                };
-                let c2s = tree.flat_c2s(*base_rank);
-                let nbytes = (block_len * usize::from(op.a)).div_ceil(8);
-                unpack_flat_codes(op.a, block_len, &wire[src..src + nbytes], c2s, caller_out);
-            }
-            OpKind::CstCst => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                merge_cst_cst(bm, block_len, op.a, op.b, caller_out);
-            }
-            OpKind::CstVec => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                let vc = merge_cst_vec(bm, block_len, op.a, &root_buf[k..], caller_out);
-                pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
-            }
-            OpKind::VecCst => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                let vc = merge_vec_cst(bm, block_len, &root_buf[k..], op.b, caller_out);
-                pivco_ensure_eq!(vc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
-            }
-            OpKind::VecVecLeft => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                let rc = merge_vec_vec(
-                    bm,
-                    block_len,
-                    &root_buf[k..],
-                    &scratch[scr..scr + k + MERGE_OVERREAD],
-                    caller_out,
-                );
-                pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
-            }
-            OpKind::VecVecRight => {
-                let bm = materialize_plan_bm(op, block_len, wire, &mut bm_buf, &mut ())?;
-                let rc = merge_vec_vec(
-                    bm,
-                    block_len,
-                    &scratch[scr..scr + k + MERGE_OVERREAD],
-                    &root_buf[k..],
-                    caller_out,
-                );
-                pivco_ensure_eq!(rc, block_len - k, "Corrupt PIVCO bitmap popcount mismatch");
-            }
-        }
-        Ok(())
+        let root_buf = &mut self.root_syms[ROOT_SYM_OFFSET..];
+        let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf);
+        dec.decode_root_exact(block_len, root_buf, scratch, out)?;
+        dec.finish()
     }
 }
 
@@ -834,16 +739,342 @@ fn exec_plan_op(
         }
         OpKind::VecVecLeft => {
             let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
-            let rc =
-                merge_vec_vec_in_place_left(bm, n, k, &other[scr..scr + k + MERGE_OVERREAD], out);
+            let rc = merge_vec_vec_in_place_left(bm, n, k, &other[scr..], out);
             pivco_ensure_eq!(rc, k, "Corrupt PIVCO bitmap popcount mismatch");
         }
         OpKind::VecVecRight => {
             let bm = materialize_plan_bm(op, n, wire, bm_buf, &mut ())?;
-            let rc =
-                merge_vec_vec_in_place_right(bm, n, &other[scr..scr + k + MERGE_OVERREAD], k, out);
+            let rc = merge_vec_vec_in_place_right(bm, n, &other[scr..], k, out);
             pivco_ensure_eq!(rc, n - k, "Corrupt PIVCO bitmap popcount mismatch");
         }
     }
     Ok(())
+}
+
+#[cold]
+#[inline(never)]
+fn err_truncated_flat(nbytes: usize) -> crate::Error {
+    pivco_err!("Truncated PIVCO flat subtree ({nbytes} bytes)")
+}
+
+#[cold]
+#[inline(never)]
+fn err_popcount_mismatch(got: usize, expected: usize) -> crate::Error {
+    pivco_err!("Corrupt PIVCO bitmap popcount mismatch ({got} != {expected})")
+}
+
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "hot popcount check with cold error path"
+)]
+fn check_popcount(got: usize, expected: usize) -> Result<()> {
+    if got == expected {
+        Ok(())
+    } else {
+        Err(err_popcount_mismatch(got, expected))
+    }
+}
+
+/// Compact state for single-pass recursive DFS block decoding. Bundling the invariant tree/wire
+/// slices and cursors keeps recursive calls to 5 arguments (7 registers on aarch64 — zero stack
+/// argument spills) and avoids constructing a `Vec<PlanOp>` per block.
+struct DirectDec<'a> {
+    tree: &'a PivcoTree,
+    hdr: &'a [u8],
+    hcur: usize,
+    body: &'a [u8],
+    bcur: usize,
+    bm_buf: &'a mut [MaybeUninit<u8>; MAX_BM_BYTES],
+}
+
+impl<'a> DirectDec<'a> {
+    #[inline]
+    fn new(
+        tree: &'a PivcoTree,
+        hdr: &'a [u8],
+        body: &'a [u8],
+        bm_buf: &'a mut [MaybeUninit<u8>; MAX_BM_BYTES],
+    ) -> Self {
+        Self {
+            tree,
+            hdr,
+            hcur: 0,
+            body,
+            bcur: 0,
+            bm_buf,
+        }
+    }
+
+    #[inline]
+    fn finish(self) -> Result<()> {
+        pivco_ensure_eq!(
+            self.hcur,
+            self.hdr.len(),
+            "PIVCO block node_headers has {} trailing bytes",
+            self.hdr.len().saturating_sub(self.hcur)
+        );
+        verify_zero_tail_pad(self.body, self.bcur)
+    }
+
+    /// Decodes the root internal node directly into exact-length `caller_out` while executing
+    /// subtrees inside padded `(root_buf, scratch)`.
+    fn decode_root_exact(
+        &mut self,
+        block_len: usize,
+        root_buf: &mut [u8],
+        scratch: &mut [u8],
+        caller_out: &mut [u8],
+    ) -> Result<()> {
+        let PivcoNode::Internal {
+            left_child,
+            right_child,
+            ..
+        } = self.tree.nodes[0]
+        else {
+            unreachable!("trivial roots handled by try_decode_trivial_root");
+        };
+        let both_leaves =
+            matches!(left_child, ChildSpec::Leaf(_)) && matches!(right_child, ChildSpec::Leaf(_));
+        let (k_right, bm) = match parse_internal_node_traced(
+            both_leaves,
+            block_len,
+            self.hdr,
+            &mut self.hcur,
+            self.body,
+            &mut self.bcur,
+            0,
+            &mut (),
+        )? {
+            ParsedNode::AllZero => {
+                match left_child {
+                    ChildSpec::Leaf(sym) => caller_out.fill(sym),
+                    ChildSpec::Node(l_idx) => {
+                        self.decode_node(l_idx, block_len, root_buf, scratch)?;
+                        caller_out.copy_from_slice(&root_buf[..block_len]);
+                    }
+                }
+                return Ok(());
+            }
+            ParsedNode::AllOne => {
+                match right_child {
+                    ChildSpec::Leaf(sym) => caller_out.fill(sym),
+                    ChildSpec::Node(r_idx) => {
+                        self.decode_node(r_idx, block_len, root_buf, scratch)?;
+                        caller_out.copy_from_slice(&root_buf[..block_len]);
+                    }
+                }
+                return Ok(());
+            }
+            ParsedNode::Coded { n_right, bm, .. } => (usize::from(n_right), bm),
+        };
+        let k_left = block_len - k_right;
+        match (left_child, right_child) {
+            (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
+                let bm_slice = bm.materialize(block_len, self.bm_buf, &mut ())?;
+                merge_cst_cst(bm_slice, block_len, l_sym, r_sym, caller_out);
+            }
+            (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
+                if k_right > 0 {
+                    self.decode_node(r_idx, k_right, &mut root_buf[k_left..], scratch)?;
+                }
+                let bm_slice = bm.materialize(block_len, self.bm_buf, &mut ())?;
+                let sparse = k_right.saturating_mul(8) < block_len;
+                let vc = merge_cst_vec_sparse(
+                    bm_slice,
+                    block_len,
+                    l_sym,
+                    &root_buf[k_left..],
+                    sparse,
+                    caller_out,
+                );
+                pivco_ensure_eq!(vc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
+            }
+            (ChildSpec::Node(l_idx), ChildSpec::Leaf(r_sym)) => {
+                if k_left > 0 {
+                    self.decode_node(l_idx, k_left, &mut root_buf[k_right..], scratch)?;
+                }
+                let bm_slice = bm.materialize(block_len, self.bm_buf, &mut ())?;
+                let sparse = k_left.saturating_mul(8) < block_len;
+                let vc = merge_vec_cst_sparse(
+                    bm_slice,
+                    block_len,
+                    &root_buf[k_right..],
+                    r_sym,
+                    sparse,
+                    caller_out,
+                );
+                pivco_ensure_eq!(vc, k_left, "Corrupt PIVCO bitmap popcount mismatch");
+            }
+            (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) => {
+                if k_left >= k_right {
+                    self.decode_node(
+                        l_idx,
+                        k_left,
+                        &mut root_buf[k_right..],
+                        &mut scratch[k_right..],
+                    )?;
+                    if k_right > 0 {
+                        self.decode_node(r_idx, k_right, scratch, root_buf)?;
+                    }
+                    let bm_slice = bm.materialize(block_len, self.bm_buf, &mut ())?;
+                    let rc = merge_vec_vec(
+                        bm_slice,
+                        block_len,
+                        &root_buf[k_right..],
+                        scratch,
+                        caller_out,
+                    );
+                    pivco_ensure_eq!(rc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
+                } else {
+                    if k_left > 0 {
+                        self.decode_node(l_idx, k_left, scratch, root_buf)?;
+                    }
+                    self.decode_node(
+                        r_idx,
+                        k_right,
+                        &mut root_buf[k_left..],
+                        &mut scratch[k_left..],
+                    )?;
+                    let bm_slice = bm.materialize(block_len, self.bm_buf, &mut ())?;
+                    let rc = merge_vec_vec(
+                        bm_slice,
+                        block_len,
+                        scratch,
+                        &root_buf[k_left..],
+                        caller_out,
+                    );
+                    pivco_ensure_eq!(rc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Direct single-pass recursive DFS decoder for an internal/flat/leaf subtree into `out[..len]`.
+    fn decode_node(
+        &mut self,
+        node_idx: u16,
+        len: usize,
+        out: &mut [u8],
+        scr: &mut [u8],
+    ) -> Result<()> {
+        match self.tree.nodes[usize::from(node_idx)] {
+            PivcoNode::SingleLeaf { sym } => {
+                out[..len].fill(sym);
+                Ok(())
+            }
+            PivcoNode::Flat { depth, base_rank } => {
+                let nbytes = (len * usize::from(depth)).div_ceil(8);
+                let Some(next_bcur) = self
+                    .bcur
+                    .checked_add(nbytes)
+                    .filter(|&end| end <= self.body.len())
+                else {
+                    return Err(err_truncated_flat(nbytes));
+                };
+                let c2s = self.tree.flat_c2s(base_rank);
+                unpack_flat_codes(
+                    depth,
+                    len,
+                    &self.body[self.bcur..next_bcur],
+                    c2s,
+                    &mut out[..len],
+                );
+                self.bcur = next_bcur;
+                Ok(())
+            }
+            PivcoNode::Internal {
+                left_child,
+                right_child,
+                ..
+            } => {
+                let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
+                    && matches!(right_child, ChildSpec::Leaf(_));
+                let (k_right, bm) = match parse_internal_node_traced(
+                    both_leaves,
+                    len,
+                    self.hdr,
+                    &mut self.hcur,
+                    self.body,
+                    &mut self.bcur,
+                    0,
+                    &mut (),
+                )? {
+                    ParsedNode::AllZero => {
+                        return match left_child {
+                            ChildSpec::Leaf(sym) => {
+                                out[..len].fill(sym);
+                                Ok(())
+                            }
+                            ChildSpec::Node(l_idx) => self.decode_node(l_idx, len, out, scr),
+                        };
+                    }
+                    ParsedNode::AllOne => {
+                        return match right_child {
+                            ChildSpec::Leaf(sym) => {
+                                out[..len].fill(sym);
+                                Ok(())
+                            }
+                            ChildSpec::Node(r_idx) => self.decode_node(r_idx, len, out, scr),
+                        };
+                    }
+                    ParsedNode::Coded { n_right, bm, .. } => (usize::from(n_right), bm),
+                };
+                let k_left = len - k_right;
+                match (left_child, right_child) {
+                    (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
+                        let bm_slice = bm.materialize(len, self.bm_buf, &mut ())?;
+                        merge_cst_cst(bm_slice, len, l_sym, r_sym, &mut out[..len]);
+                    }
+                    (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
+                        if k_right > 0 {
+                            self.decode_node(r_idx, k_right, &mut out[k_left..], scr)?;
+                        }
+                        let bm_slice = bm.materialize(len, self.bm_buf, &mut ())?;
+                        let vc = merge_cst_vec_in_place(bm_slice, len, l_sym, k_left, out);
+                        check_popcount(vc, k_right)?;
+                    }
+                    (ChildSpec::Node(l_idx), ChildSpec::Leaf(r_sym)) => {
+                        if k_left > 0 {
+                            self.decode_node(l_idx, k_left, &mut out[k_right..], scr)?;
+                        }
+                        let bm_slice = bm.materialize(len, self.bm_buf, &mut ())?;
+                        let vc = merge_vec_cst_in_place(bm_slice, len, k_right, r_sym, out);
+                        check_popcount(vc, k_left)?;
+                    }
+                    (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) => {
+                        if k_left >= k_right {
+                            self.decode_node(
+                                l_idx,
+                                k_left,
+                                &mut out[k_right..],
+                                &mut scr[k_right..],
+                            )?;
+                            if k_right > 0 {
+                                self.decode_node(r_idx, k_right, scr, out)?;
+                            }
+                            let bm_slice = bm.materialize(len, self.bm_buf, &mut ())?;
+                            let rc = merge_vec_vec_in_place_left(bm_slice, len, k_right, scr, out);
+                            check_popcount(rc, k_right)?;
+                        } else {
+                            if k_left > 0 {
+                                self.decode_node(l_idx, k_left, scr, out)?;
+                            }
+                            self.decode_node(
+                                r_idx,
+                                k_right,
+                                &mut out[k_left..],
+                                &mut scr[k_left..],
+                            )?;
+                            let bm_slice = bm.materialize(len, self.bm_buf, &mut ())?;
+                            let rc = merge_vec_vec_in_place_right(bm_slice, len, scr, k_left, out);
+                            check_popcount(rc, k_right)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
 }

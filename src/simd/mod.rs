@@ -615,6 +615,7 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
     cst_sym: u8,
     v_base: *const u8,
     v_len: usize,
+    sparse: bool,
     out_ptr: *mut u8,
 ) -> usize {
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -622,12 +623,13 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
         if v_len >= 16 {
             // SAFETY: Preconditions guarantee valid ranges and `cfg` guarantees NEON.
             return unsafe {
-                neon::merge_cst_side_neon::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+                neon::merge_cst_side_neon::<INVERT>(bm, k, cst_sym, v_base, v_len, sparse, out_ptr)
             };
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
+        let _ = sparse;
         let feats = x86::features();
         if feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set; preconditions as above.
@@ -642,6 +644,7 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
             };
         }
     }
+    let _ = sparse;
     // SAFETY: Caller upholds slice/pointer bounds; reads from `v_base` are clamped to `v_len`.
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, 0, k, cst_sym, v_base, 0, v_len, out_ptr) }
 }
@@ -682,6 +685,7 @@ unsafe fn merge_cst_side_tail_raw<const INVERT: bool>(
 
 /// Bottom-up merge where `left` is a constant leaf symbol `cst0` and `right` is a decoded buffer
 /// `vec_right`, returning `vc`, the count of `1`-bits in `bm[0..k]`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn merge_cst_vec(
     bm: &[u8],
@@ -701,6 +705,33 @@ pub(crate) fn merge_cst_vec(
             cst0,
             vec_right.as_ptr(),
             vec_right.len(),
+            false,
+            out.as_mut_ptr(),
+        )
+    }
+}
+
+#[inline]
+pub(crate) fn merge_cst_vec_sparse(
+    bm: &[u8],
+    k: usize,
+    cst0: u8,
+    vec_right: &[u8],
+    sparse: bool,
+    out: &mut [u8],
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    let out = &mut out[..k];
+    // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
+    // `vec_right.len()`.
+    unsafe {
+        merge_cst_side_raw::<false>(
+            bm,
+            k,
+            cst0,
+            vec_right.as_ptr(),
+            vec_right.len(),
+            sparse,
             out.as_mut_ptr(),
         )
     }
@@ -752,14 +783,16 @@ pub(crate) fn merge_cst_vec_in_place(
     // SAFETY: `v_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `v_base` shares
     // `out_ptr`'s provenance over `buf` with `v_len` readable bytes, and `merge_cst_side_raw`
     // clamps reads to `v_len`.
+    let sparse = k.saturating_sub(k_left).saturating_mul(8) < k;
     unsafe {
         let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<false>(bm, k, cst0, v_base, v_len, out_ptr)
+        merge_cst_side_raw::<false>(bm, k, cst0, v_base, v_len, sparse, out_ptr)
     }
 }
 
 /// Bottom-up merge where `left` is a decoded buffer `vec_left` and `right` is a constant leaf
 /// symbol `cst1`, returning `vc`, the count of `0`-bits in `bm[0..k]`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn merge_vec_cst(
     bm: &[u8],
@@ -779,6 +812,33 @@ pub(crate) fn merge_vec_cst(
             cst1,
             vec_left.as_ptr(),
             vec_left.len(),
+            false,
+            out.as_mut_ptr(),
+        )
+    }
+}
+
+#[inline]
+pub(crate) fn merge_vec_cst_sparse(
+    bm: &[u8],
+    k: usize,
+    vec_left: &[u8],
+    cst1: u8,
+    sparse: bool,
+    out: &mut [u8],
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    let out = &mut out[..k];
+    // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
+    // `vec_left.len()`.
+    unsafe {
+        merge_cst_side_raw::<true>(
+            bm,
+            k,
+            cst1,
+            vec_left.as_ptr(),
+            vec_left.len(),
+            sparse,
             out.as_mut_ptr(),
         )
     }
@@ -830,9 +890,10 @@ pub(crate) fn merge_vec_cst_in_place(
     // SAFETY: `v_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `v_base` shares
     // `out_ptr`'s provenance over `buf` with `v_len` readable bytes, and `merge_cst_side_raw`
     // clamps reads to `v_len`.
+    let sparse = k.saturating_sub(k_right).saturating_mul(8) < k;
     unsafe {
         let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<true>(bm, k, cst1, v_base, v_len, out_ptr)
+        merge_cst_side_raw::<true>(bm, k, cst1, v_base, v_len, sparse, out_ptr)
     }
 }
 

@@ -294,7 +294,10 @@ impl DecodeWorkspace {
     /// internal node.
     #[inline]
     pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
-        let sym_cap = block_len + MERGE_OVERREAD;
+        // Reserve `2 * block_len + MERGE_OVERREAD` so every in-place/ping-pong merge slice has at
+        // least `n + MERGE_OVERREAD` readable bytes and hits the unchecked SIMD merge fast path.
+        // Bytes past `block_len` are never touched on valid streams (zero cache-line penalty).
+        let sym_cap = block_len * 2 + MERGE_OVERREAD;
         if into_root && self.root_syms.len() < ROOT_SYM_OFFSET + sym_cap {
             self.root_syms.resize(ROOT_SYM_OFFSET + sym_cap, 0);
         }

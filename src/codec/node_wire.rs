@@ -40,8 +40,28 @@ pub(super) enum EncodedBitmap<'a> {
 impl<'a> EncodedBitmap<'a> {
     /// Materializes this bitmap into a dense `ceil(len / 8)`-byte slice: zero-copy for [`Self::Raw`],
     /// otherwise scattering or rANS-decoding into `bm_scratch[..len.div_ceil(8)]`.
-    #[inline]
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "hot Raw fast-path check; Sparse/Rans materialize out of line"
+    )]
     pub(super) fn materialize<'s>(
+        self,
+        len: usize,
+        bm_scratch: &'s mut [MaybeUninit<u8>],
+        trace: &mut impl Trace,
+    ) -> Result<&'s [u8]>
+    where
+        'a: 's,
+    {
+        if let Self::Raw(slice) = self {
+            return Ok(slice);
+        }
+        self.materialize_coded(len, bm_scratch, trace)
+    }
+
+    #[inline(never)]
+    fn materialize_coded<'s>(
         self,
         len: usize,
         bm_scratch: &'s mut [MaybeUninit<u8>],
@@ -107,6 +127,24 @@ pub(super) enum ParsedNode<'a> {
 
 const _: () = assert!(core::mem::size_of::<ParsedNode<'_>>() <= 32);
 
+#[cold]
+#[inline(never)]
+fn err_truncated_hdr() -> crate::Error {
+    pivco_err!("Truncated PIVCO block node_headers")
+}
+
+#[cold]
+#[inline(never)]
+fn err_n_right_exceeds(nr: u16, n: usize) -> crate::Error {
+    pivco_err!("PIVCO node n_right ({nr}) exceeds node length ({n})")
+}
+
+#[cold]
+#[inline(never)]
+fn err_truncated_raw_bm(nbytes: usize) -> crate::Error {
+    pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)")
+}
+
 /// Parses one internal node's `node_headers` entry and advances `hcur` and `bcur` past its
 /// framing and `body` slice without materializing `Sparse*` or `Rans` bitmaps.
 ///
@@ -127,7 +165,9 @@ pub(super) fn parse_internal_node_traced<'a>(
     b0: usize,
     trace: &mut impl Trace,
 ) -> Result<ParsedNode<'a>> {
-    pivco_ensure!(*hcur < hdr.len(), "Truncated PIVCO block node_headers");
+    if *hcur >= hdr.len() {
+        return Err(err_truncated_hdr());
+    }
     let marker = BitmapMarker::from_byte(hdr[*hcur])?;
     trace.field(2 + *hcur, 3 + *hcur, Field::BitmapMarker(marker));
     *hcur += 1;
@@ -153,10 +193,9 @@ pub(super) fn parse_internal_node_traced<'a>(
         let nr = read_hdr_u16(hdr, hcur)?;
         trace.field(*hcur, 2 + *hcur, Field::NRight(nr));
         trace.routed(usize::from(nr));
-        pivco_ensure!(
-            usize::from(nr) <= n,
-            "PIVCO node n_right ({nr}) exceeds node length ({n})"
-        );
+        if usize::from(nr) > n {
+            return Err(err_n_right_exceeds(nr, n));
+        }
         nr
     };
     let n_right_usize = usize::from(n_right);
@@ -165,10 +204,9 @@ pub(super) fn parse_internal_node_traced<'a>(
         BitmapMarker::Raw => {
             let nbytes = n.div_ceil(8);
             let start = *bcur;
-            let end = start
-                .checked_add(nbytes)
-                .filter(|&e| e <= body.len())
-                .ok_or_else(|| pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)"))?;
+            let Some(end) = start.checked_add(nbytes).filter(|&e| e <= body.len()) else {
+                return Err(err_truncated_raw_bm(nbytes));
+            };
             trace.field(b0 + start, b0 + end, Field::RawBitmap);
             *bcur = end;
             (start, EncodedBitmap::Raw(&body[start..end]))
