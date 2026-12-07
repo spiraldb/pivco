@@ -78,6 +78,7 @@ use core::arch::aarch64::vld1q_u16;
 use core::arch::aarch64::vld1q_u32;
 use core::arch::aarch64::vmaxq_u8;
 use core::arch::aarch64::vmaxvq_u8;
+use core::arch::aarch64::vminvq_u8;
 use core::arch::aarch64::vmlaq_u32;
 use core::arch::aarch64::vmlsq_u32;
 use core::arch::aarch64::vmovl_high_s32;
