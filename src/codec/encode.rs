@@ -105,6 +105,37 @@ pub(crate) fn encode_block_ranks(
             Ok(())
         }
         PivcoNode::Internal { .. } => {
+            if !pha_enabled {
+                // Direct-to-`dst` for all `PH` blocks: every internal node emits at most 1 byte
+                // (`both_leaves`) or 3 bytes (`Raw` + `k_right: u16`), so we reserve the exact
+                // 4-byte-aligned header slot `b0_max` up front and write the entire body straight
+                // into `dst` (zero `body_buf` copy when no node collapses to `AllZero`/`AllOne`).
+                let max_hdr_len = usize::from(tree.ph_max_hdr_len);
+                let b0_max = (2 + max_hdr_len + 3) & !3;
+                let block_start = dst.len();
+                dst.resize(block_start + b0_max, 0);
+                hdr_buf.clear();
+                encode_internal_node(
+                    tree, 0, ranks, false, bm_scratch, arena, rans_words, hdr_buf, dst,
+                )?;
+                let hdr_len = hdr_buf.len();
+                let hdr_len_u16 = u16::try_from(hdr_len)
+                    .map_err(|_| pivco_err!("PIVCO block hdr_len {hdr_len} exceeds u16::MAX"))?;
+                let b0 = (2 + hdr_len + 3) & !3;
+                let body_end = dst.len();
+                let body_len = body_end - (block_start + b0_max);
+                if b0 < b0_max {
+                    dst.copy_within(block_start + b0_max..body_end, block_start + b0);
+                    dst.truncate(block_start + b0 + body_len);
+                }
+                dst[block_start..block_start + 2].copy_from_slice(&hdr_len_u16.to_le_bytes());
+                dst[block_start + 2..block_start + 2 + hdr_len].copy_from_slice(hdr_buf);
+                dst[block_start + 2 + hdr_len..block_start + b0].fill(0);
+                let body_pad = (4 - (body_len & 3)) & 3;
+                dst.extend(core::iter::repeat_n(0u8, body_pad));
+                return Ok(());
+            }
+
             hdr_buf.clear();
             body_buf.clear();
             encode_internal_node(

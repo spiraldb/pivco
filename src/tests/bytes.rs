@@ -1508,6 +1508,145 @@ fn test_root_only_byte_predicate_unaligned_blocks_and_inverted_tails() -> Result
 }
 
 #[test]
+fn test_shallow_fast_modes_and_reusable_tree_fallback() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x5475_7262);
+    let mut enc = ByteEncoder::new();
+    let mut dec = ByteDecoder::new();
+    let mut wire = Vec::new();
+    let mut back = Vec::new();
+
+    // 1. Shallow fixed-split modes (`Shallow(D0..=D3)`) roundtrip across skewed, ASCII,
+    //    256-symbol, and constant inputs and respect their depth caps.
+    let ascii: Vec<u8> = (0..40_000)
+        .map(|i| match i % 10 {
+            0..=3 => b' ',
+            4..=6 => b'e',
+            _ => b'a' + (rng.random_range(0..26u8)),
+        })
+        .collect();
+    let all256: Vec<u8> = (0..40_000).map(|i| (i % 256) as u8).collect();
+    let constant = vec![0x42u8; 20_000];
+
+    for (effort, max_int_depth) in [
+        (crate::JointEffort::Shallow(crate::ShallowDepth::D3), 3u8),
+        (crate::JointEffort::Shallow(crate::ShallowDepth::D2), 2u8),
+        (crate::JointEffort::Shallow(crate::ShallowDepth::D1), 1u8),
+        (crate::JointEffort::Shallow(crate::ShallowDepth::D0), 0u8),
+    ] {
+        let mut opts = ByteOptions::ph();
+        opts.joint_effort = effort;
+        for input in [&ascii, &all256, &constant] {
+            wire.clear();
+            enc.compress_into(input, opts, &mut wire)?;
+            back.resize(input.len(), 0);
+            dec.decompress_into(&wire, &mut back)?;
+            assert_eq!(back, *input, "roundtrip failed for {effort:?}");
+            let tree = ByteEncoder::fit_tree(input, opts, false)?;
+            assert!(
+                tree.max_internal_depth() <= max_int_depth,
+                "{effort:?} depth {} > {max_int_depth}",
+                tree.max_internal_depth()
+            );
+        }
+    }
+
+    // 2. Reusable-tree API: strict rejection + clean truncation, fallback, cached-tree expansion,
+    //    and `cover_all_256 = true` 100% hit rate.
+    let opts = ByteOptions::ph();
+    let chunk0: Vec<u8> = (0..20_000)
+        .map(|_| b'a' + rng.random_range(0..12u8))
+        .collect();
+    let mut chunk1 = chunk0.clone();
+    chunk1[15_000] = 0xFE; // unseen byte not present in chunk0
+
+    let strict_tree = ByteEncoder::fit_tree(&chunk0, opts, false)?;
+    wire.clear();
+    wire.extend_from_slice(b"PRE");
+    assert!(
+        enc.compress_with_tree_into(&chunk1, &strict_tree, opts, &mut wire)
+            .is_err()
+    );
+    assert_eq!(wire, b"PRE", "failed compress_with_tree_into must truncate");
+
+    wire.clear();
+    let reused0 =
+        enc.compress_with_tree_or_fallback_into(&chunk0, &strict_tree, opts, &mut wire)?;
+    assert!(reused0);
+    back.resize(chunk0.len(), 0);
+    dec.decompress_into(&wire, &mut back)?;
+    assert_eq!(back, chunk0);
+
+    wire.clear();
+    let reused1 =
+        enc.compress_with_tree_or_fallback_into(&chunk1, &strict_tree, opts, &mut wire)?;
+    assert!(!reused1, "unseen byte must trigger fallback");
+    back.resize(chunk1.len(), 0);
+    dec.decompress_into(&wire, &mut back)?;
+    assert_eq!(back, chunk1);
+
+    // Cached tree expands on chunk1 miss so chunk2 (also containing 0xFE) hits.
+    let mut cached = strict_tree;
+    wire.clear();
+    assert!(!enc.compress_with_cached_tree_into(&chunk1, &mut cached, opts, &mut wire)?);
+    wire.clear();
+    assert!(enc.compress_with_cached_tree_into(&chunk1, &mut cached, opts, &mut wire)?);
+    back.resize(chunk1.len(), 0);
+    dec.decompress_into(&wire, &mut back)?;
+    assert_eq!(back, chunk1);
+
+    // `cover_all_256 = true` reuses chunk0's tree on chunk1 with zero fallback.
+    let full_tree = ByteEncoder::fit_tree(&chunk0, opts, true)?;
+    wire.clear();
+    assert!(enc.compress_with_tree_or_fallback_into(&chunk1, &full_tree, opts, &mut wire)?);
+    back.resize(chunk1.len(), 0);
+    dec.decompress_into(&wire, &mut back)?;
+    assert_eq!(back, chunk1);
+
+    // 3. Adaptive `TreeCache`: switches across alternating regimes without rebuilding once warm,
+    //    expands in-place on rare new symbols, and roundtrips losslessly.
+    let reg_a: Vec<u8> = (0..32_768)
+        .map(|_| b'a' + rng.random_range(0..8u8))
+        .collect();
+    let reg_b: Vec<u8> = (0..32_768)
+        .map(|_| b'0' + rng.random_range(0..4u8))
+        .collect();
+    let mut reg_a_plus = reg_a.clone();
+    reg_a_plus[20_000] = b'z'; // 1 rare new symbol in regime A
+
+    let mut cache = crate::TreeCache::new();
+    assert!(cache.is_empty());
+    // Cold start on A -> miss (builds tree 0)
+    wire.clear();
+    assert!(!enc.compress_with_tree_cache_into(&reg_a, &mut cache, opts, &mut wire)?);
+    assert_eq!(cache.len(), 1);
+    // Same regime A -> hit
+    wire.clear();
+    assert!(enc.compress_with_tree_cache_into(&reg_a, &mut cache, opts, &mut wire)?);
+    // Rare new symbol in A -> expands A in place (still 1 entry)
+    wire.clear();
+    assert!(!enc.compress_with_tree_cache_into(&reg_a_plus, &mut cache, opts, &mut wire)?);
+    assert_eq!(cache.len(), 1);
+    // Regime B -> new entry (2 entries)
+    wire.clear();
+    assert!(!enc.compress_with_tree_cache_into(&reg_b, &mut cache, opts, &mut wire)?);
+    assert_eq!(cache.len(), 2);
+    // Switching back to A_plus -> cache hit (no rebuild!)
+    wire.clear();
+    assert!(enc.compress_with_tree_cache_into(&reg_a_plus, &mut cache, opts, &mut wire)?);
+    back.resize(reg_a_plus.len(), 0);
+    dec.decompress_into(&wire, &mut back)?;
+    assert_eq!(back, reg_a_plus);
+    // Switching back to B -> cache hit (no rebuild!)
+    wire.clear();
+    assert!(enc.compress_with_tree_cache_into(&reg_b, &mut cache, opts, &mut wire)?);
+    back.resize(reg_b.len(), 0);
+    dec.decompress_into(&wire, &mut back)?;
+    assert_eq!(back, reg_b);
+
+    Ok(())
+}
+
+#[test]
 fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
     // 1. SingleLeaf tree: rejects any byte != sym across single- and multi-block inputs.
     let single = PivcoTree::single_symbol(b'a');

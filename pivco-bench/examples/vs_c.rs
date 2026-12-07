@@ -36,6 +36,7 @@ fn main() {
 
     use pivco::ByteOptions;
     use pivco::JointEffort;
+    use pivco::ShallowDepth;
     use pivco_bench::byte_inputs;
     use pivco_bench::c;
 
@@ -70,14 +71,41 @@ fn main() {
             "pha-sampled",
             ByteOptions::pha().with_sampled_histograms(true),
         ),
+        (
+            "shallow-d3",
+            ByteOptions::ph()
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3))
+                .with_sampled_histograms(true),
+        ),
+        (
+            "shallow-d2",
+            ByteOptions::ph()
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D2))
+                .with_sampled_histograms(true),
+        ),
+        (
+            "shallow-d1",
+            ByteOptions::ph()
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D1))
+                .with_sampled_histograms(true),
+        ),
+        (
+            "shallow-d0",
+            ByteOptions::ph()
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D0))
+                .with_sampled_histograms(true),
+        ),
     ];
     for input in inputs {
         let data = &input.data[..];
         for (mode, opts) in modes {
+            let c_effort = match opts.joint_effort {
+                JointEffort::Shallow(_) => JointEffort::Plain,
+                other => other,
+            };
             let ours_encoded = pivco::compress_bytes(data, opts).unwrap();
             let mut c_encoded = vec![0u8; c::compress_bound(data.len())];
-            let c_size =
-                c::compress_with_effort(data, opts.pha_enabled, opts.joint_effort, &mut c_encoded);
+            let c_size = c::compress_with_effort(data, opts.pha_enabled, c_effort, &mut c_encoded);
             c_encoded.truncate(c_size);
 
             let mut ours_out = Vec::new();
@@ -94,7 +122,7 @@ fn main() {
                     black_box(c::compress_with_effort(
                         black_box(data),
                         opts.pha_enabled,
-                        opts.joint_effort,
+                        c_effort,
                         &mut c_out,
                     ));
                 },
