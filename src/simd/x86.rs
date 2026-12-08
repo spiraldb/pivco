@@ -2142,9 +2142,7 @@ pub(super) unsafe fn dp_sweep_row_avx2(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    coefficients: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2183,7 +2181,7 @@ pub(super) unsafe fn dp_sweep_row_avx2(
             continue;
         }
         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = coefficients[b];
         let va = _mm256_set1_ps(a);
         let bit = 1u16 << b;
         let vbit = _mm_set1_epi16(bit as i16);

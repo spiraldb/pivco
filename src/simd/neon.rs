@@ -21,6 +21,8 @@ use core::arch::aarch64::vaddq_u8;
 use core::arch::aarch64::vaddq_u16;
 use core::arch::aarch64::vaddq_u32;
 use core::arch::aarch64::vaddv_u8;
+#[cfg(target_endian = "little")]
+use core::arch::aarch64::vaddvq_u8;
 use core::arch::aarch64::vaddw_u8;
 use core::arch::aarch64::vand_u8;
 use core::arch::aarch64::vandq_u8;
@@ -88,6 +90,8 @@ use core::arch::aarch64::vmull_high_u32;
 use core::arch::aarch64::vmull_u32;
 use core::arch::aarch64::vmulq_f32;
 use core::arch::aarch64::vmvn_u8;
+#[cfg(target_endian = "little")]
+use core::arch::aarch64::vmvnq_u8;
 use core::arch::aarch64::vorr_u16;
 use core::arch::aarch64::vorrq_u8;
 use core::arch::aarch64::vorrq_u16;
@@ -112,6 +116,8 @@ use core::arch::aarch64::vreinterpretq_u16_u32;
 use core::arch::aarch64::vreinterpretq_u32_u8;
 use core::arch::aarch64::vreinterpretq_u32_u16;
 use core::arch::aarch64::vreinterpretq_u32_u64;
+#[cfg(target_endian = "little")]
+use core::arch::aarch64::vreinterpretq_u64_u8;
 use core::arch::aarch64::vreinterpretq_u64_u32;
 use core::arch::aarch64::vrev64q_u16;
 use core::arch::aarch64::vrev64q_u32;
@@ -131,6 +137,7 @@ use core::arch::aarch64::vst1_u8;
 use core::arch::aarch64::vst1_u16;
 use core::arch::aarch64::vst1q_f32;
 use core::arch::aarch64::vst1q_u8;
+#[cfg(target_endian = "big")]
 use core::arch::aarch64::vst1q_u16;
 use core::arch::aarch64::vst1q_u32;
 use core::arch::aarch64::vst2q_u8;
@@ -2686,9 +2693,7 @@ pub(super) unsafe fn dp_sweep_row_neon(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    coefficients: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2722,7 +2727,7 @@ pub(super) unsafe fn dp_sweep_row_neon(
             if jcap < jstep {
                 continue;
             }
-            let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            let a = coefficients[b];
             let va = vdupq_n_f32(a);
             let vbit = vdup_n_u16(1u16 << b);
             let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
@@ -2847,16 +2852,48 @@ pub(super) unsafe fn dp_sweep_row_neon(
     unsafe {
         match ng {
             6 => dp_sweep_reg_neon::<6>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr,
+                p_ptr,
+                jcap,
+                border,
+                bmax,
+                coefficients,
+                tc1,
+                dpt_parity,
+                dpt_stride,
             ),
             7 => dp_sweep_reg_neon::<7>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr,
+                p_ptr,
+                jcap,
+                border,
+                bmax,
+                coefficients,
+                tc1,
+                dpt_parity,
+                dpt_stride,
             ),
             8 => dp_sweep_reg_neon::<8>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr,
+                p_ptr,
+                jcap,
+                border,
+                bmax,
+                coefficients,
+                tc1,
+                dpt_parity,
+                dpt_stride,
             ),
             _ => dp_sweep_reg_neon::<9>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr,
+                p_ptr,
+                jcap,
+                border,
+                bmax,
+                coefficients,
+                tc1,
+                dpt_parity,
+                dpt_stride,
             ),
         }
     }
@@ -2874,9 +2911,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    coefficients: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2900,7 +2935,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
         if jcap < jstep {
             continue;
         }
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = coefficients[b];
         let va = vdupq_n_f32(a);
         let vbit = vdup_n_u16(1u16 << b);
         // SAFETY: `dpt_parity` holds `(bmax + 1) * dpt_stride` floats and `dpt_stride >= 4 * NG`.
@@ -3034,9 +3069,7 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    coefficients: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -3057,7 +3090,7 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
             continue;
         }
         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = coefficients[b];
         let va = vdupq_n_f32(a);
         let bit = 1u16 << b;
         let vbit = vdup_n_u16(bit);
@@ -3084,13 +3117,29 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
                 let c_hi = vaddq_f32(vaddq_f32(s_hi, vmulq_f32(va, dp_hi)), vtc);
                 let m_lo = vandq_u32(vcltq_f32(c_lo, dst_lo), vcgtq_f32(s_lo, vneg_inf));
                 let m_hi = vandq_u32(vcltq_f32(c_hi, dst_hi), vcgtq_f32(s_hi, vneg_inf));
-                vst1q_f32(rp.add(start + 4 + jstep), vbslq_f32(m_hi, c_hi, dst_hi));
-                vst1q_f32(rp.add(start + jstep), vbslq_f32(m_lo, c_lo, dst_lo));
+                let r_lo = vbslq_f32(m_lo, c_lo, dst_lo);
+                let r_hi = vbslq_f32(m_hi, c_hi, dst_hi);
                 let m16 = vcombine_u16(vmovn_u32(m_lo), vmovn_u32(m_hi));
-                vst1q_u16(
-                    pp.add(start + jstep),
-                    vbslq_u16(m16, vorrq_u16(psrc, vbit_q), pdst),
+                let provenance = vbslq_u16(m16, vorrq_u16(psrc, vbit_q), pdst);
+                // Keep full-width NEON stores even when SVE is enabled. LLVM otherwise
+                // turns these selects into masked SVE stores and predicate conversions.
+                #[cfg(target_endian = "little")]
+                core::arch::asm!(
+                    "stp {lo:q}, {hi:q}, [{row}]",
+                    "str {provenance:q}, [{prow}]",
+                    lo = in(vreg) r_lo,
+                    hi = in(vreg) r_hi,
+                    provenance = in(vreg) provenance,
+                    row = in(reg) rp.add(start + jstep),
+                    prow = in(reg) pp.add(start + jstep),
+                    options(nostack, preserves_flags),
                 );
+                #[cfg(target_endian = "big")]
+                {
+                    vst1q_f32(rp.add(start + jstep), r_lo);
+                    vst1q_f32(rp.add(start + 4 + jstep), r_hi);
+                    vst1q_u16(pp.add(start + jstep), provenance);
+                }
             }
             end = start;
         }
@@ -3106,26 +3155,41 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
                 let pdst = vld1_u16(pp.add(start + jstep));
                 let cand = vaddq_f32(vaddq_f32(src, vmulq_f32(va, dp)), vtc);
                 let take = vandq_u32(vcltq_f32(cand, dst), vcgtq_f32(src, vneg_inf));
-                vst1q_f32(rp.add(start + jstep), vbslq_f32(take, cand, dst));
+                let result = vbslq_f32(take, cand, dst);
                 let m16 = vmovn_u32(take);
-                vst1_u16(
-                    pp.add(start + jstep),
-                    vbsl_u16(m16, vorr_u16(psrc, vbit), pdst),
+                let provenance = vbsl_u16(m16, vorr_u16(psrc, vbit), pdst);
+                #[cfg(target_endian = "little")]
+                core::arch::asm!(
+                    "str {result:q}, [{row}]",
+                    "str {provenance:d}, [{prow}]",
+                    result = in(vreg) result,
+                    provenance = in(vreg) provenance,
+                    row = in(reg) rp.add(start + jstep),
+                    prow = in(reg) pp.add(start + jstep),
+                    options(nostack, preserves_flags),
                 );
+                #[cfg(target_endian = "big")]
+                {
+                    vst1q_f32(rp.add(start + jstep), result);
+                    vst1_u16(pp.add(start + jstep), provenance);
+                }
             }
             end = start;
         }
-        while end > 0 {
-            end -= 1;
-            // SAFETY: `end < jcap - jstep + 1`, so `end` and `end + jstep` are in bounds.
+        // At most three candidates remain after the eight- and four-wide updates.
+        for j in (0..3).rev() {
+            if j >= end {
+                continue;
+            }
+            // SAFETY: `j < jcap - jstep + 1`, so `j` and `j + jstep` are in bounds.
             unsafe {
-                let src = *rp.add(end);
+                let src = *rp.add(j);
                 if src.is_finite() {
-                    let cand = (src + a * *dpb.add(end)) + tc1;
-                    let dst_ptr = rp.add(end + jstep);
+                    let cand = (src + a * *dpb.add(j)) + tc1;
+                    let dst_ptr = rp.add(j + jstep);
                     if cand < *dst_ptr {
                         *dst_ptr = cand;
-                        *pp.add(end + jstep) = *pp.add(end) | bit;
+                        *pp.add(j + jstep) = *pp.add(j) | bit;
                     }
                 }
             }
@@ -4062,4 +4126,184 @@ pub(super) unsafe fn count_pop01238_bytes_neon(bytes: &[u8], flip: u8) -> [usize
         }
     }
     totals
+}
+
+/// Counts exactly while avoiding updates for a sampled dominant byte. Rejection leaves counts
+/// untouched. The probe selects a counting strategy; it never approximates frequencies.
+///
+/// # Safety
+/// The caller guarantees NEON, little-endian byte order, and at least 16 input bytes.
+#[target_feature(enable = "neon")]
+#[cfg(target_endian = "little")]
+pub(super) unsafe fn histogram_dominant_neon(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    let step = (bytes.len() - 16) / 7;
+    let mut candidate = 0u8;
+    let mut vote = 0u8;
+    for i in 0..8 {
+        let b = bytes[i * step];
+        if vote == 0 {
+            candidate = b;
+            vote = 1;
+        } else if b == candidate {
+            vote += 1;
+        } else {
+            vote -= 1;
+        }
+    }
+    let common = vdupq_n_u8(candidate);
+    let mut misses = 0usize;
+    for i in 0..8 {
+        // SAFETY: i <= 7 and 7 * step <= bytes.len() - 16.
+        let v = unsafe { vld1q_u8(bytes.as_ptr().add(i * step)) };
+        misses += 16 - usize::from(vaddvq_u8(vshrq_n_u8::<7>(vceqq_u8(v, common))));
+        if misses > 16 {
+            return false;
+        }
+    }
+    // Keep the large scratch frame out of the rejected-probe path.
+    // SAFETY: NEON is enabled; both specializations count the complete input exactly.
+    unsafe {
+        if candidate == 0 {
+            histogram_dominant_count_neon::<true>(bytes, candidate, counts);
+        } else {
+            histogram_dominant_count_neon::<false>(bytes, candidate, counts);
+        }
+    }
+    true
+}
+
+#[inline(never)]
+#[target_feature(enable = "neon")]
+#[cfg(target_endian = "little")]
+unsafe fn histogram_dominant_count_neon<const ZERO: bool>(
+    bytes: &[u8],
+    candidate: u8,
+    counts: &mut [u64; 256],
+) {
+    let candidate = if ZERO { 0 } else { candidate };
+    let common = vdupq_n_u8(candidate);
+    // SAFETY: BIT_WEIGHTS_16 has 16 initialized bytes.
+    let weights = unsafe { vld1q_u8(BIT_WEIGHTS_16.as_ptr()) };
+    // Each stripe and the skipped-byte total are bounded by the chunk length.
+    for sub in bytes.chunks(1usize << 30) {
+        let mut stripes = [[0u32; 272]; 8];
+        let mut skipped = 0usize;
+        macro_rules! count_word {
+            ($w:expr, $inc:expr) => {{
+                let w: u64 = $w;
+                let inc: u32 = $inc;
+                stripes[0][(w & 255) as usize] += inc;
+                stripes[1][((w >> 8) & 255) as usize] += inc;
+                stripes[2][((w >> 16) & 255) as usize] += inc;
+                stripes[3][((w >> 24) & 255) as usize] += inc;
+                stripes[4][((w >> 32) & 255) as usize] += inc;
+                stripes[5][((w >> 40) & 255) as usize] += inc;
+                stripes[6][((w >> 48) & 255) as usize] += inc;
+                stripes[7][(w >> 56) as usize] += inc;
+            }};
+        }
+        let (blocks, tail) = sub.as_chunks::<64>();
+        let mut block_idx = 0;
+        while block_idx < blocks.len() {
+            let block = &blocks[block_idx];
+            block_idx += 1;
+            let ptr = block.as_ptr();
+            // SAFETY: block contains all 64 bytes read by these four loads.
+            let (a, b, c, d) = unsafe {
+                (
+                    vld1q_u8(ptr),
+                    vld1q_u8(ptr.add(16)),
+                    vld1q_u8(ptr.add(32)),
+                    vld1q_u8(ptr.add(48)),
+                )
+            };
+            let diff = vorrq_u8(
+                vorrq_u8(veorq_u8(a, common), veorq_u8(b, common)),
+                vorrq_u8(veorq_u8(c, common), veorq_u8(d, common)),
+            );
+            if vmaxvq_u8(diff) == 0 {
+                skipped += 64;
+                continue;
+            }
+            let m0 = vandq_u8(vmvnq_u8(vceqq_u8(a, common)), weights);
+            let m1 = vandq_u8(vmvnq_u8(vceqq_u8(b, common)), weights);
+            let m2 = vandq_u8(vmvnq_u8(vceqq_u8(c, common)), weights);
+            let m3 = vandq_u8(vmvnq_u8(vceqq_u8(d, common)), weights);
+            let half = vpaddq_u8(vpaddq_u8(m0, m1), vpaddq_u8(m2, m3));
+            let mut mask = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vpaddq_u8(half, half)));
+            // A sampled common byte can be absent from a long run elsewhere. Preserve
+            // repeated-word coalescing for those runs instead of doing dense updates.
+            if mask == u64::MAX {
+                let word = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(a));
+                let pattern = vreinterpretq_u8_u64(vdupq_n_u64(word));
+                let diff = vorrq_u8(
+                    vorrq_u8(veorq_u8(a, pattern), veorq_u8(b, pattern)),
+                    vorrq_u8(veorq_u8(c, pattern), veorq_u8(d, pattern)),
+                );
+                if vmaxvq_u8(diff) == 0 {
+                    // SAFETY: NEON is enabled and the remaining slice contains whole blocks.
+                    let extra = unsafe { repeated_word_prefix64_neon(&blocks[block_idx..], word) };
+                    block_idx += extra;
+                    count_word!(word, ((extra + 1) * 8) as u32);
+                    continue;
+                }
+            }
+            // Sparse masks avoid stores for the common byte. Dense masks use all eight
+            // stripes so a misleading probe does not serialize updates in one counter.
+            let minority = mask.count_ones() as usize;
+            if minority <= 16 {
+                let mut stripe = 0usize;
+                while mask != 0 {
+                    let pos = mask.trailing_zeros() as usize;
+                    stripes[stripe][usize::from(block[pos])] += 1;
+                    stripe = (stripe + 1) & 7;
+                    mask &= mask - 1;
+                }
+                skipped += 64 - minority;
+            } else {
+                for &word in block.as_chunks::<8>().0 {
+                    count_word!(u64::from_le_bytes(word), 1);
+                }
+            }
+        }
+        for &b in tail {
+            stripes[0][usize::from(b)] += 1;
+        }
+        for i in 0..256 {
+            let sum: u64 = stripes.iter().map(|stripe| u64::from(stripe[i])).sum();
+            counts[i] = counts[i].saturating_add(sum);
+        }
+        counts[usize::from(candidate)] =
+            counts[usize::from(candidate)].saturating_add(skipped as u64);
+    }
+}
+
+/// The caller guarantees little-endian NEON and complete 64-byte blocks.
+#[target_feature(enable = "neon")]
+#[inline]
+#[cfg(target_endian = "little")]
+unsafe fn repeated_word_prefix64_neon(blocks: &[[u8; 64]], word: u64) -> usize {
+    let pattern = vreinterpretq_u8_u64(vdupq_n_u64(word));
+    let mut matched = 0;
+    for block in blocks {
+        let ptr = block.as_ptr();
+        // SAFETY: block contains all 64 bytes read by these four loads.
+        let (a, b, c, d) = unsafe {
+            (
+                vld1q_u8(ptr),
+                vld1q_u8(ptr.add(16)),
+                vld1q_u8(ptr.add(32)),
+                vld1q_u8(ptr.add(48)),
+            )
+        };
+        let diff = vorrq_u8(
+            vorrq_u8(veorq_u8(a, pattern), veorq_u8(b, pattern)),
+            vorrq_u8(veorq_u8(c, pattern), veorq_u8(d, pattern)),
+        );
+        if vmaxvq_u8(diff) != 0 {
+            break;
+        }
+        matched += 1;
+    }
+    matched
 }

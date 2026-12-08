@@ -897,11 +897,23 @@ fn test_dp_kernels_match_scalar_bits() {
                 }
             }
 
+            let mut coefficients = [0.0f32; 9];
+            for b in 1..=bmax {
+                coefficients[b] = (level as f64 + lam * ((level - b) as f64 + kap[b])) as f32;
+            }
             let mut got = row0.clone();
             let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
             crate::simd::test_only::set_avx512_disabled(disable_avx512);
             let handled = crate::simd::dp_sweep_row_simd(
-                &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
+                &mut got,
+                &mut got_p,
+                jcap,
+                &border,
+                bmax,
+                &coefficients,
+                tc1,
+                &dpt,
+                stride,
             );
             crate::simd::test_only::set_avx512_disabled(false);
             assert!(handled, "{mode_name} sweep not handled");
@@ -1035,10 +1047,26 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
             }
         }
 
-        let mut got = row0.clone();
-        let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
+        let mut coefficients = [0.0f32; 9];
+        for b in 1..=bmax {
+            coefficients[b] = (level as f64 + lam * ((level - b) as f64 + kap[b])) as f32;
+        }
+        let canary = f32::from_bits(0x1234_5678);
+        let mut padded = vec![canary; row0.len() + 8];
+        padded[4..4 + row0.len()].copy_from_slice(&row0);
+        let got = &mut padded[4..4 + row0.len()];
+        let mut padded_p = vec![MaybeUninit::new(0xffffu16); jcap + 9];
+        let got_p = &mut padded_p[4..4 + row0.len()];
         assert!(crate::simd::dp_sweep_row_simd(
-            &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
+            got,
+            got_p,
+            jcap,
+            &border,
+            bmax,
+            &coefficients,
+            tc1,
+            &dpt,
+            stride,
         ));
         let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
         assert_eq!(
@@ -1050,6 +1078,13 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
             got_p, want_p,
             "neon general sweep prow, jcap {jcap} stride {stride}"
         );
+        // Inline assembly stores are opaque to ASan; check both sides of each output directly.
+        for value in padded[..4].iter().chain(&padded[4 + row0.len()..]) {
+            assert_eq!(value.to_bits(), canary.to_bits());
+        }
+        for value in padded_p[..4].iter().chain(&padded_p[4 + row0.len()..]) {
+            assert_eq!(unsafe { value.assume_init() }, 0xffff);
+        }
     }
 
     // Doubling transition, against the scalar loop in `solve_slot_dp_inner`.

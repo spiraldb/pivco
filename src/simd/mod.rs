@@ -20,6 +20,12 @@ use core::mem::MaybeUninit;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod sve;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
@@ -1383,10 +1389,122 @@ fn partition_ranks_sides_scalar<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
 #[cfg(target_arch = "x86_64")]
 const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
+fn has_sve2() -> bool {
+    #[cfg(feature = "std")]
+    {
+        cfg!(target_feature = "sve2") || std::arch::is_aarch64_feature_detected!("sve2")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        cfg!(target_feature = "sve2")
+    }
+}
+
+/// Accumulates into four padded histogram stripes when SVE2 is available. Returns false
+/// without modifying the stripes otherwise. Callers must leave headroom for `bytes.len()`
+/// increments in each u32 bin; the stripe distribution is unspecified.
+#[inline]
+pub(crate) fn accumulate_histogram_4stripe(bytes: &[u8], counts: &mut [[u32; 272]; 4]) -> bool {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if !neon_disabled_for_tests() && has_sve2() {
+        // SAFETY: SVE2 was checked and four initialized histogram stripes are provided.
+        unsafe {
+            sve::histogram_4stripe(bytes, counts);
+        }
+        return true;
+    }
+    let _ = (bytes, counts);
+    false
+}
+
 /// Adds the byte histogram of `bytes` into `counts` with a SIMD kernel, returning `false` (and
 /// leaving `counts` untouched) when no SIMD kernel applies so the caller counts with scalar code.
 #[inline]
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if bytes.len() >= 32768 && !neon_disabled_for_tests() {
+        // SAFETY: NEON is available and the probe can read 16 bytes at each selected offset.
+        if unsafe { neon::histogram_dominant_neon(bytes, counts) } {
+            return true;
+        }
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if bytes.len() >= 65536 && !neon_disabled_for_tests() {
+        // Keep the repeated-word coalescer when distributed probes frequently find full runs.
+        let step = (bytes.len() - 64) / 7;
+        let mut repeated = 0;
+        let mut sample = [0u16; 256];
+        for i in 0..8 {
+            let off = (i * step) & !63;
+            let words = bytes[off..off + 64].as_chunks::<8>().0;
+            for &b in &bytes[off..off + 16] {
+                sample[usize::from(b)] += 1;
+            }
+            for half in words.as_chunks::<4>().0 {
+                if half.iter().all(|word| *word == half[0]) {
+                    repeated += 1;
+                    if repeated >= 6 {
+                        return false;
+                    }
+                }
+            }
+        }
+        // HISTCNT helps when duplicate keys limit scalar counter updates. Estimate the
+        // collision probability from 128 distributed sample bytes without changing counts.
+        let collisions: u32 = sample
+            .iter()
+            .map(|&n| u32::from(n) * u32::from(n.saturating_sub(1)))
+            .sum();
+        let use_sve2 = has_sve2() && collisions * 12 >= 128 * 127;
+        // A compact four-stripe loop suits moderately skewed data without repeated words.
+        // Keep eight stripes and the run coalescer for broad alphabets or sampled runs.
+        if !use_sve2 && (repeated != 0 || collisions * 64 < 128 * 127) {
+            return false;
+        }
+        // Each chunk fits every u32 bin; folding preserves saturating u64 accumulation.
+        for sub in bytes.chunks(1usize << 30) {
+            let mut stripes = [[0u32; 272]; 4];
+            if use_sve2 {
+                // SAFETY: SVE2 is available and each initialized stripe has enough headroom.
+                unsafe { sve::histogram_4stripe(sub, &mut stripes) };
+            } else {
+                let (words, tail) = sub.as_chunks::<4>();
+                for word in words {
+                    for i in 0..4 {
+                        stripes[i][usize::from(word[i])] += 1;
+                    }
+                }
+                for &b in tail {
+                    stripes[0][usize::from(b)] += 1;
+                }
+            }
+            for i in 0..256 {
+                let sum = stripes.iter().map(|stripe| u64::from(stripe[i])).sum();
+                counts[i] = counts[i].saturating_add(sum);
+            }
+        }
+        return true;
+    }
+
     #[cfg(target_arch = "x86_64")]
     {
         if bytes.len() >= HIST_SIMD_MIN_BYTES && x86::features().avx512_hist {
@@ -2056,9 +2174,7 @@ pub(crate) fn dp_sweep_row_simd(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    coefficients: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2066,7 +2182,7 @@ pub(crate) fn dp_sweep_row_simd(
     assert!(
         row.len() > jcap
             && prow.len() > jcap
-            && kap.len() > bmax
+            && coefficients.len() > bmax
             && dpt_stride > jcap
             && bmax
                 .checked_add(1)
@@ -2082,14 +2198,30 @@ pub(crate) fn dp_sweep_row_simd(
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row,
+                        prow,
+                        jcap,
+                        border,
+                        bmax,
+                        coefficients,
+                        tc1,
+                        dpt_parity,
+                        dpt_stride,
                     );
                 }
             } else {
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon_general(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row,
+                        prow,
+                        jcap,
+                        border,
+                        bmax,
+                        coefficients,
+                        tc1,
+                        dpt_parity,
+                        dpt_stride,
                     );
                 }
             }
@@ -2103,7 +2235,15 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; slice bounds were asserted above.
             unsafe {
                 x86_512::dp_sweep_row_avx512(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row,
+                    prow,
+                    jcap,
+                    border,
+                    bmax,
+                    coefficients,
+                    tc1,
+                    dpt_parity,
+                    dpt_stride,
                 );
             }
             return true;
@@ -2112,14 +2252,30 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX2`; slice bounds were asserted above.
             unsafe {
                 x86::dp_sweep_row_avx2(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row,
+                    prow,
+                    jcap,
+                    border,
+                    bmax,
+                    coefficients,
+                    tc1,
+                    dpt_parity,
+                    dpt_stride,
                 );
             }
             return true;
         }
     }
     let _ = (
-        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+        row,
+        prow,
+        jcap,
+        border,
+        bmax,
+        coefficients,
+        tc1,
+        dpt_parity,
+        dpt_stride,
     );
     false
 }

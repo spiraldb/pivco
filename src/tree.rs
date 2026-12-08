@@ -171,6 +171,9 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
 
 #[inline]
 fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) {
+    if crate::simd::accumulate_histogram_4stripe(bytes, h) {
+        return;
+    }
     let (blocks16, rem16) = bytes.as_chunks::<16>();
     for blk in blocks16 {
         let qw = blk.as_chunks::<8>().0;

@@ -715,10 +715,11 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             assert_eq!(counts, [7u64; 256]);
         }
 
-        // Inputs >= 4096 trigger NEON (`>= 4096`) and AVX-512 GFNI+BITALG (`>= 16384`).
-        // Mix 64-byte uniform runs (hitting NEON's `vminvq_u8` uniform-block shortcut), skewed
-        // bytes, and full-alphabet random bytes, plus non-64-aligned tails.
-        for len in [4096usize, 4097, 4159, 8253, 20_000] {
+        // Exercise fallback and SIMD dispatch with uniform runs, skewed bytes, and
+        // full-alphabet random bytes, including tails around the ARM dispatch thresholds.
+        for len in [
+            4096usize, 4097, 4159, 8253, 20_000, 32767, 32768, 32831, 65535, 65536, 65599,
+        ] {
             let mut data = vec![0u8; len];
             let mut pos = 0usize;
             while pos + 64 <= len {
@@ -764,13 +765,71 @@ fn test_simd_accumulate_histogram() -> Result<()> {
 
         // Large input (>= 16 KiB) with near-u64::MAX initial counts must saturate, never wrap/panic.
         let mut big_counts = [u64::MAX - 5; 256];
-        let mut big_input = vec![42u8; 20 * 1024 + 13];
-        big_input[20 * 1024 + 10] = 99;
+        let mut big_input = vec![42u8; 64 * 1024 + 13];
+        big_input[64 * 1024 + 10] = 99;
         crate::accumulate_histogram(&big_input, &mut big_counts);
         assert_eq!(big_counts[42], u64::MAX);
         assert_eq!(big_counts[99], u64::MAX - 4);
         assert_eq!(big_counts[0], u64::MAX - 5);
 
+        Ok(())
+    })
+}
+
+/// Sampling chooses an exact counting kernel even when the sampled bytes misrepresent the input.
+#[test]
+fn test_histogram_misleading_probes_and_sve_duplicates() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x4157_5E12);
+        for len in [32768usize, 32769, 65536, 65537, 131_135] {
+            for common in [0u8, 127, 255] {
+                let mut data: Vec<u8> = (0..len).map(|_| rng.random()).collect();
+                // Force a dominant-byte probe to succeed while most bytes remain diverse.
+                let step = (len - 16) / 7;
+                for i in 0..8 {
+                    data[i * step..i * step + 16].fill(common);
+                }
+                for offset in [0, 1, 7, 15] {
+                    let bytes = &data[offset..];
+                    let mut expected = [u64::MAX - len as u64 / 128; 256];
+                    for &b in bytes {
+                        expected[usize::from(b)] = expected[usize::from(b)].saturating_add(1);
+                    }
+                    let mut actual = [u64::MAX - len as u64 / 128; 256];
+                    crate::accumulate_histogram(bytes, &mut actual);
+                    assert_eq!(
+                        actual, expected,
+                        "misleading probe len={len} offset={offset}"
+                    );
+                }
+            }
+        }
+        // All duplicate-lane patterns and every tail length in the fixed four-lane SVE2
+        // gather/HISTCNT/scatter loop; preserve sentinel bins and stripe padding.
+        for len in 0..160 {
+            for alphabet in [1u8, 2, 3, 7, 255] {
+                let data: Vec<u8> = (0..len).map(|_| rng.random_range(0..alphabet)).collect();
+                let mut stripes = [[13u32; 272]; 4];
+                let used = crate::simd::accumulate_histogram_4stripe(&data, &mut stripes);
+                if used {
+                    let mut expected = [52u64; 256];
+                    for &b in &data {
+                        expected[usize::from(b)] += 1;
+                    }
+                    for i in 0..256 {
+                        assert_eq!(
+                            stripes.iter().map(|h| u64::from(h[i])).sum::<u64>(),
+                            expected[i]
+                        );
+                    }
+                    for stripe in stripes {
+                        assert_eq!(&stripe[256..], &[13u32; 16]);
+                    }
+                } else {
+                    assert_eq!(stripes, [[13u32; 272]; 4]);
+                }
+            }
+        }
         Ok(())
     })
 }
