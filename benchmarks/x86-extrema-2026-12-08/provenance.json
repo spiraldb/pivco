@@ -1,0 +1,38 @@
+{
+  "code_commit": "4f331a503a2c4d74ec228701e6be48076a159a91",
+  "base": "850da03c8806daf834487ecd2065d4efb0d14d7a",
+  "benchmark_run": 48178683500,
+  "build_test_run": 48178683330,
+  "codspeed_run": 48178683516,
+  "driver_sha256": "defee00a76100726ff7b60f1f81aab95bea51d3e45070c35d3eca1e0304ec815",
+  "stream_inventory_sha256": "9877fd3aad0bbfea2480257a0a11f7298e5bb49cd737955200410d88fe53b4f9",
+  "history_sha256": "b3200fa648aabea8358e2f6cb1be71f678c4915ddfa63672baae59e4980a2ce0",
+  "source_changes_after_validation": false,
+  "raw_codec_source_sha256": "ecdf9f7c07f26c8388ce00d677b0e1d21aa297be1d0de155c3e5d890049a4b61",
+  "source_files": 44,
+  "ci_cpu_models": {
+    "v3": "Model name:                              AMD EPYC 7R13 Processor",
+    "v4": "Model name:                              Intel(R) Xeon(R) Platinum 8488C"
+  },
+  "completed_ci_runs": [
+    {
+      "id": 48178683330,
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "4f331a503a2c4d74ec228701e6be48076a159a91"
+    },
+    {
+      "id": 48178683516,
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "4f331a503a2c4d74ec228701e6be48076a159a91"
+    },
+    {
+      "id": 48178683500,
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "4f331a503a2c4d74ec228701e6be48076a159a91"
+    }
+  ],
+  "local_cpu_model": "Intel(R) Xeon(R) 6975P-C"
+}

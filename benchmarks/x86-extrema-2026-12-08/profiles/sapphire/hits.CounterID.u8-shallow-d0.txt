@@ -1,0 +1,50 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 6K of event 'cpu-clock:u'
+# Event count (approx.): 6759277651
+#
+# Overhead  Symbol                                                                                                                                                                                                                          IPC   [IPC Coverage]
+# ........  ..............................................................................................................................................................................................................................  ....................
+#
+    18.49%  [.] 0x00000000001a1efa                                                                                                                                                                                                          -      -            
+    13.24%  [.] pivco_head::simd::x86_512::unpack_flat_avx512                                                                                                                                                                               -      -            
+    13.18%  [.] pivco_base::simd::x86_512::unpack_flat_avx512                                                                                                                                                                               -      -            
+     8.15%  [.] pivco_base::simd::x86::find_first_unseen_avx2                                                                                                                                                                               -      -            
+     6.34%  [.] pivco_head::simd::x86_512::pack_flat_codes_avx512                                                                                                                                                                           -      -            
+     4.59%  [.] pivco_base::simd::x86_512::pack_flat_codes_avx512                                                                                                                                                                           -      -            
+     4.57%  [.] pivco_head::simd::x86_512::find_first_unseen_nibbles                                                                                                                                                                        -      -            
+     4.30%  [.] pivco_head::simd::x86_512::map_bytes_lut_bounded_avx512::<false>                                                                                                                                                            -      -            
+     3.43%  [.] pivco_base::simd::x86_512::map_bytes_lut_bounded_avx512::<false>                                                                                                                                                            -      -            
+     3.04%  [.] pivco_head::simd::patch_unseen_counts                                                                                                                                                                                       -      -            
+     2.43%  [.] pivco_base::simd::patch_unseen_counts                                                                                                                                                                                       -      -            
+     1.94%  [.] pivco_head::tree::sample_histogram_unpatched                                                                                                                                                                                -      -            
+     1.44%  [.] pivco_base::tree::sample_histogram_unpatched                                                                                                                                                                                -      -            
+     1.11%  [.] pivco_head::bytes::plan_trees                                                                                                                                                                                               -      -            
+     0.98%  [.] pivco_base::bytes::plan_trees                                                                                                                                                                                               -      -            
+     0.65%  [.] <pivco_head::tree::PivcoTree>::from_histogram_inner                                                                                                                                                                         -      -            
+     0.65%  [.] pivco_head::bytes::entropy_bits                                                                                                                                                                                             -      -            
+     0.64%  [.] pivco_head::bytes::decompress_bytes_into                                                                                                                                                                                    -      -            
+     0.59%  [.] pivco_base::bytes::entropy_bits                                                                                                                                                                                             -      -            
+     0.42%  [.] <pivco_base::tree::PivcoTree>::from_histogram_inner                                                                                                                                                                         -      -            
+     0.39%  [.] pivco_base::bytes::decompress_bytes_into                                                                                                                                                                                    -      -            
+     0.36%  [.] <pivco_head::bytes::ByteEncoder>::encode_block_inner                                                                                                                                                                        -      -            
+     0.34%  [.] pivco_head::tree::huffman_code_lens                                                                                                                                                                                         -      -            
+     0.30%  [.] pivco_head::joint::build_shallow_flat_lens                                                                                                                                                                                  -      -            
+     0.28%  [.] <pivco_head::tree::InlineVec<pivco_head::tree::PivcoNode, 256>>::push                                                                                                                                                       -      -            
+     0.27%  [.] pivco_head::codec::plan::try_decode_trivial_root::<()>                                                                                                                                                                      -      -            
+     0.25%  [.] 0x00000000001a18aa                                                                                                                                                                                                          -      -            
+     0.24%  [.] <pivco_head::codec::DecodeWorkspace>::decode_block_symbols_into                                                                                                                                                             -      -            
+     0.24%  [.] <pivco_head::tree::PivcoTree>::from_code_lens                                                                                                                                                                               -      -            
+     0.22%  [.] pivco_base::tree::huffman_code_lens                                                                                                                                                                                         -      -            
+     0.22%  [.] pivco_head::tree::build_flat_aware_from_code_lens                                                                                                                                                                           -      -            
+     0.22%  [.] 0x00000000001a1914                                                                                                                                                                                                          -      -            
+     0.21%  [.] <pivco_head::bytes::ByteEncoder>::compress_into                                                                                                                                                                             -      -            
+     0.21%  [.] 0x00000000001a1653                                                                                                                                                                                                          -      -            
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

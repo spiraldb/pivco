@@ -1,0 +1,45 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 6K of event 'cpu-clock:u'
+# Event count (approx.): 6813440137
+#
+# Overhead  Symbol                                                                                        IPC   [IPC Coverage]
+# ........  ............................................................................................  ....................
+#
+    22.17%  [.] pivco_head::simd::merge_cst_cst                                                           -      -            
+    20.98%  [.] pivco_base::simd::merge_cst_cst                                                           -      -            
+    10.38%  [.] pivco_base::simd::x86::find_first_unseen_avx2                                             -      -            
+     6.24%  [.] pivco_head::simd::x86_512::find_first_unseen_nibbles                                      -      -            
+     6.12%  [.] pivco_head::tree::sample_histogram_unpatched                                              -      -            
+     5.42%  [.] pivco_head::codec::encode::encode_two_leaf_block_trusted                                  -      -            
+     4.95%  [.] pivco_base::tree::sample_histogram_unpatched                                              -      -            
+     4.84%  [.] pivco_base::codec::encode::encode_two_leaf_block_trusted                                  -      -            
+     1.50%  [.] 0x00000000001a18a4                                                                        -      -            
+     1.31%  [.] pivco_head::bytes::plan_trees                                                             -      -            
+     1.24%  [.] pivco_base::bytes::plan_trees                                                             -      -            
+     0.85%  [.] <pivco_base::codec::plan::DirectDec<()>>::decode_node                                     -      -            
+     0.81%  [.] <pivco_head::tree::PivcoTree>::from_histogram_inner                                       -      -            
+     0.77%  [.] pivco_head::codec::plan::decode_leaf_pair_root::<()>                                      -      -            
+     0.66%  [.] <pivco_base::codec::DecodeWorkspace>::decode_block_symbols_into                           -      -            
+     0.63%  [.] 0x00000000001a1846                                                                        -      -            
+     0.60%  [.] pivco_head::bytes::entropy_bits                                                           -      -            
+     0.57%  [.] <pivco_base::tree::PivcoTree>::from_histogram_inner                                       -      -            
+     0.53%  [.] pivco_base::bytes::entropy_bits                                                           -      -            
+     0.49%  [.] 0x00000000001a185b                                                                        -      -            
+     0.40%  [.] 0x00000000001a1f76                                                                        -      -            
+     0.38%  [.] pivco_head::joint::build_shallow_flat_lens                                                -      -            
+     0.31%  [.] <pivco_head::codec::DecodeWorkspace>::decode_block_symbols_into                           -      -            
+     0.28%  [.] pivco_head::joint::joint_optimize_lengths_bounded                                         -      -            
+     0.26%  [.] pivco_head::bytes::decompress_bytes_into                                                  -      -            
+     0.25%  [.] pivco_base::joint::build_shallow_flat_lens                                                -      -            
+     0.22%  [.] pivco_base::tree::build_flat_aware_from_code_lens                                         -      -            
+     0.21%  [.] pivco_base::bytes::decode_block_at                                                        -      -            
+     0.21%  [.] pivco_head::codec::plan::try_decode_trivial_root::<()>                                    -      -            
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

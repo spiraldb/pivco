@@ -1,0 +1,3 @@
+input	mode	operation	bytes	encoded_bytes	base_ns	head_ns	speedup	equal_bytes	wire_fnv64	samples	batch_ms	source_offset	output_offset
+hits.Robotness.u8	shallow-d3	encode	262144	124944	246190.96	207149.68	1.18846892	true	98d54d31cfb1fc16	5	300	16	160
+hits.Robotness.u8	shallow-d3	decode	262144	124944	35881.43	34061.19	1.05344014	true	98d54d31cfb1fc16	5	300	0	0

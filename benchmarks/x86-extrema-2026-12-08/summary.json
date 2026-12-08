@@ -1,0 +1,259 @@
+{
+  "validated_code_commit": "4f331a503a2c4d74ec228701e6be48076a159a91",
+  "base": "850da03c8806daf834487ecd2065d4efb0d14d7a",
+  "local": {
+    "v3": {
+      "encode": {
+        "cases": 336,
+        "wins_ge20pct": 78,
+        "min_speedup": 0.9941478,
+        "max_speedup": 3.5328395,
+        "regressions_gt3pct": []
+      },
+      "decode": {
+        "cases": 336,
+        "wins_ge20pct": 11,
+        "min_speedup": 0.99709151,
+        "max_speedup": 1.24295451,
+        "regressions_gt3pct": []
+      }
+    },
+    "v4": {
+      "encode": {
+        "cases": 336,
+        "wins_ge20pct": 57,
+        "min_speedup": 0.98887217,
+        "max_speedup": 2.07111725,
+        "regressions_gt3pct": []
+      },
+      "decode": {
+        "cases": 336,
+        "wins_ge20pct": 0,
+        "min_speedup": 0.99183054,
+        "max_speedup": 1.16578007,
+        "regressions_gt3pct": []
+      }
+    }
+  },
+  "ci": {
+    "milan": {
+      "full": {
+        "encode": {
+          "cases": 280,
+          "wins_ge20pct": 60,
+          "min_speedup": 0.99665194,
+          "max_speedup": 3.19002191,
+          "regressions_gt3pct": []
+        },
+        "decode": {
+          "cases": 280,
+          "wins_ge20pct": 9,
+          "min_speedup": 0.95596439,
+          "max_speedup": 1.3296142,
+          "regressions_gt3pct": [
+            {
+              "input": "hits.AdvEngineID.u8",
+              "mode": "ph",
+              "operation": "decode",
+              "bytes": 262144,
+              "encoded_bytes": 34028,
+              "base_ns": 15213.49,
+              "head_ns": 15914.29,
+              "speedup": 0.95596439,
+              "equal_bytes": "true",
+              "wire_fnv64": "69973f8e19cf4ff2",
+              "samples": 9,
+              "batch_ms": 15,
+              "source_offset": 0,
+              "output_offset": 0,
+              "head_over_base": 1.0460643810197399
+            },
+            {
+              "input": "hits.MobilePhoneModel",
+              "mode": "pha-exact",
+              "operation": "decode",
+              "bytes": 284618,
+              "encoded_bytes": 14564,
+              "base_ns": 41152.12,
+              "head_ns": 42390.44,
+              "speedup": 0.97078771,
+              "equal_bytes": "true",
+              "wire_fnv64": "60acf2a74467433c",
+              "samples": 9,
+              "batch_ms": 15,
+              "source_offset": 0,
+              "output_offset": 0,
+              "head_over_base": 1.0300912808380225
+            },
+            {
+              "input": "hits.MobilePhoneModel",
+              "mode": "pha-sampled",
+              "operation": "decode",
+              "bytes": 284618,
+              "encoded_bytes": 14600,
+              "base_ns": 40809.01,
+              "head_ns": 42473.86,
+              "speedup": 0.96080314,
+              "equal_bytes": "true",
+              "wire_fnv64": "c795ecb523324817",
+              "samples": 9,
+              "batch_ms": 15,
+              "source_offset": 0,
+              "output_offset": 0,
+              "head_over_base": 1.0407961379117012
+            },
+            {
+              "input": "hits.MobilePhoneModel",
+              "mode": "shallow-d2",
+              "operation": "decode",
+              "bytes": 284618,
+              "encoded_bytes": 44716,
+              "base_ns": 19091.38,
+              "head_ns": 19772.99,
+              "speedup": 0.96552833,
+              "equal_bytes": "true",
+              "wire_fnv64": "bd02550e1d06c4d5",
+              "samples": 9,
+              "batch_ms": 15,
+              "source_offset": 0,
+              "output_offset": 0,
+              "head_over_base": 1.0357025002907072
+            }
+          ]
+        }
+      },
+      "long": {
+        "encode": {
+          "cases": 90,
+          "wins_ge20pct": 39,
+          "min_speedup": 0.99758645,
+          "max_speedup": 3.19002649,
+          "regressions_gt3pct": []
+        },
+        "decode": {
+          "cases": 90,
+          "wins_ge20pct": 13,
+          "min_speedup": 0.97378999,
+          "max_speedup": 1.55057338,
+          "regressions_gt3pct": []
+        }
+      },
+      "confirmed_20pct": {
+        "encode": {
+          "policies": 38,
+          "unique_reader_streams": 21,
+          "best_repeated_speedup": 3.19002191
+        },
+        "decode": {
+          "policies": 9,
+          "unique_reader_streams": 3,
+          "best_repeated_speedup": 1.3296142
+        }
+      },
+      "worst_confirmed": {
+        "encode": {
+          "input": "ref.cat-image.jpg",
+          "mode": "shallow-d1",
+          "elapsed_growth_pct": 0.2419282568301817
+        },
+        "decode": {
+          "input": "hits.MobilePhoneModel",
+          "mode": "shallow-d1",
+          "elapsed_growth_pct": 2.6915597376849565
+        }
+      }
+    },
+    "sapphire": {
+      "full": {
+        "encode": {
+          "cases": 280,
+          "wins_ge20pct": 65,
+          "min_speedup": 0.99049147,
+          "max_speedup": 2.04337598,
+          "regressions_gt3pct": []
+        },
+        "decode": {
+          "cases": 280,
+          "wins_ge20pct": 0,
+          "min_speedup": 0.98002075,
+          "max_speedup": 1.10783353,
+          "regressions_gt3pct": []
+        }
+      },
+      "long": {
+        "encode": {
+          "cases": 90,
+          "wins_ge20pct": 31,
+          "min_speedup": 0.98974007,
+          "max_speedup": 2.0586698,
+          "regressions_gt3pct": []
+        },
+        "decode": {
+          "cases": 90,
+          "wins_ge20pct": 0,
+          "min_speedup": 0.98112777,
+          "max_speedup": 1.06215577,
+          "regressions_gt3pct": []
+        }
+      },
+      "confirmed_20pct": {
+        "encode": {
+          "policies": 26,
+          "unique_reader_streams": 19,
+          "best_repeated_speedup": 2.04337598
+        },
+        "decode": {
+          "policies": 0,
+          "unique_reader_streams": 0,
+          "best_repeated_speedup": null
+        }
+      },
+      "worst_confirmed": {
+        "encode": {
+          "input": "ref.cat-image.jpg",
+          "mode": "pha-auto",
+          "elapsed_growth_pct": 1.0366233969506977
+        },
+        "decode": {
+          "input": "ref.dna_fasta.fa",
+          "mode": "shallow-d0",
+          "elapsed_growth_pct": 1.9235502359337353
+        }
+      }
+    }
+  },
+  "c": {
+    "milan": {
+      "shared_policies": 112,
+      "max_encoded_size_growth_pct": 1.3759159266746757,
+      "ci_full_flags": [],
+      "ci_confirmed_flags": [],
+      "local_full_flags": []
+    },
+    "sapphire": {
+      "shared_policies": 112,
+      "max_encoded_size_growth_pct": 1.3759159266746757,
+      "ci_full_flags": [
+        [
+          "hits.SearchPhrase",
+          "pha-auto",
+          "decode"
+        ]
+      ],
+      "ci_confirmed_flags": [],
+      "local_full_flags": []
+    }
+  },
+  "stream_inventory": {
+    "encoder_policies": 336,
+    "unique_encoded_streams": 264,
+    "equality": "literal byte comparisons, with within-input hash collision checks"
+  },
+  "target": {
+    "claimed_win_throughput_min": 1.2,
+    "confirmed_elapsed_growth_max": 0.03,
+    "size_growth_max": 0.03,
+    "met": true,
+    "short_flags": "Every full-sweep flag has a longer matching confirmation within 3%; raw short flags remain in the full tables."
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "binary_sha256": "a28ee5e13234e92c3013bc3723d809f350c48e0fac8c61cf0deca2e30f27e443",
+  "perf": "perf version 7.0.14",
+  "event": "cpu-clock:u",
+  "frequency": 997,
+  "samples": 5,
+  "batch_ms": 300,
+  "scope": "same uninstrumented full-sweep executable; profiles are not headline timings"
+}

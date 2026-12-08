@@ -1,0 +1,48 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 6K of event 'cpu-clock:u'
+# Event count (approx.): 6941825289
+#
+# Overhead  Symbol                                                                                        IPC   [IPC Coverage]
+# ........  ............................................................................................  ....................
+#
+    23.12%  [.] pivco_base::simd::x86::merge_cst_side_avx2::<false>                                       -      -            
+    22.61%  [.] pivco_head::simd::x86::merge_cst_side_avx2::<false>                                       -      -            
+    12.35%  [.] pivco_base::simd::x86::partition_ranks_sides_avx2::<false, true>                          -      -            
+     9.33%  [.] pivco_head::simd::x86::leaf::partition_leaf_child_avx2::<false>                           -      -            
+     4.59%  [.] pivco_head::simd::x86::find_first_unseen_nibbles_avx2                                     -      -            
+     4.51%  [.] pivco_base::simd::x86::find_first_unseen_avx2                                             -      -            
+     3.93%  [.] pivco_base::simd::x86::map_bytes_lut_bounded_avx2::<false>                                -      -            
+     2.01%  [.] pivco_head::tree::sample_histogram_unpatched                                              -      -            
+     1.29%  [.] pivco_head::simd::x86::find_first_unseen_avx2                                             -      -            
+     0.97%  [.] pivco_base::tree::sample_histogram_unpatched                                              -      -            
+     0.92%  [.] pivco_head::simd::x86::partition_ranks_sides_avx2::<false, true>                          -      -            
+     0.82%  [.] pivco_head::bytes::plan_trees                                                             -      -            
+     0.66%  [.] <pivco_base::codec::plan::DirectDec<()>>::decode_node                                     -      -            
+     0.62%  [.] 0x0000000000189804                                                                        -      -            
+     0.49%  [.] <pivco_head::codec::plan::DirectDec<()>>::decode_node                                     -      -            
+     0.48%  [.] pivco_base::bytes::plan_trees                                                             -      -            
+     0.42%  [.] pivco_head::simd::patch_unseen_counts                                                     -      -            
+     0.39%  [.] 0x0000000000189809                                                                        -      -            
+     0.36%  [.] 0x000000000018980e                                                                        -      -            
+     0.32%  [.] <pivco_head::tree::PivcoTree>::from_histogram_inner                                       -      -            
+     0.32%  [.] 0x0000000000189813                                                                        -      -            
+     0.30%  [.] pivco_head::bytes::entropy_bits                                                           -      -            
+     0.26%  [.] <pivco_head::codec::DecodeWorkspace>::decode_block_symbols_into                           -      -            
+     0.26%  [.] malloc                                                                                    -      -            
+     0.25%  [.] pivco_base::bytes::entropy_bits                                                           -      -            
+     0.25%  [.] pivco_head::codec::encode::encode_internal_node                                           -      -            
+     0.25%  [.] pivco_head::simd::merge_cst_side_raw::<false>                                             -      -            
+     0.25%  [.] pivco_head::tree::build_flat_aware_from_code_lens                                         -      -            
+     0.25%  [.] 0x0000000000188fbc                                                                        -      -            
+     0.20%  [.] pivco_head::tree::huffman_code_lens                                                       -      -            
+     0.20%  [.] 0x0000000000188f29                                                                        -      -            
+     0.20%  [.] 0x0000000000188f33                                                                        -      -            
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

@@ -1,0 +1,16 @@
+{
+  "source_sha256": "ec0ff9847d9e85e00cb934d0f1213b4f00cf6b78262caadd2644cbbc125ec5fb",
+  "binary_sha256": "82fb2e14380de0555aee12110d5cba40296744036a9d0efd631aa6d349b5046a",
+  "cmake_cache_sha256": "df28cb3484b894ad7192497b48f4c7c344938bb5d475f4a58200edf05d015361",
+  "rustflags": "-C target-cpu=x86-64-v4",
+  "c_primitives": "avx512_spr_gnr",
+  "raw_samples": "/home/ec2-user/pivco/target/extrema/shallow-c-v100-shallow-bounds-v100-v4-raw.tsv",
+  "summary_tsv": "/home/ec2-user/pivco/target/extrema/shallow-c-v100-shallow-bounds-v100-v4.tsv",
+  "c_commit": "16b48fcfcbd5cd71d945eb48e2702eec398bb36b",
+  "cc_version": "gcc14-gcc (GCC) 14.2.1 20250110 (Red Hat 14.2.1-7)\nCopyright (C) 2024 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n",
+  "runner_sha256": "08dee4b4e49502e30c0293ce448b5035886710b03a03f88c7adfa2fdba1eeb2a",
+  "max_bytes": 0,
+  "samples": 9,
+  "batch_ms": 30,
+  "scope": "Four shared Huffman modes; OP has no C equivalent. Same-process paired batches, alternating first side, CPU4, same input and block size. Rust no_std unless snapshot explicitly enables std; C Release/O3 with per-kernel ISA flags. Encoded sizes include each implementation's container."
+}

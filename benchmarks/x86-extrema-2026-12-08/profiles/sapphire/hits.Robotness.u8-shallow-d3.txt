@@ -1,0 +1,56 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 6K of event 'cpu-clock:u'
+# Event count (approx.): 6878635722
+#
+# Overhead  Symbol                                                                                                                                                                                                                          IPC   [IPC Coverage]
+# ........  ..............................................................................................................................................................................................................................  ....................
+#
+     8.22%  [.] pivco_head::joint::joint_optimize_lengths_bounded                                                                                                                                                                           -      -            
+     8.11%  [.] pivco_base::joint::joint_optimize_lengths_bounded                                                                                                                                                                           -      -            
+     7.63%  [.] pivco_head::simd::x86_512::merge_cst_side_avx512::<false>                                                                                                                                                                   -      -            
+     7.54%  [.] pivco_base::simd::x86_512::merge_cst_side_avx512::<false>                                                                                                                                                                   -      -            
+     6.45%  [.] pivco_head::simd::x86_512::merge_vec_vec_avx512                                                                                                                                                                             -      -            
+     6.21%  [.] pivco_base::simd::x86_512::merge_vec_vec_avx512                                                                                                                                                                             -      -            
+     5.18%  [.] pivco_head::simd::x86::find_first_unseen_avx2                                                                                                                                                                               -      -            
+     4.99%  [.] pivco_base::simd::x86_512::unpack_flat_avx512                                                                                                                                                                               -      -            
+     4.46%  [.] pivco_base::simd::x86::find_first_unseen_avx2                                                                                                                                                                               -      -            
+     4.08%  [.] pivco_head::simd::patch_unseen_counts                                                                                                                                                                                       -      -            
+     3.91%  [.] 0x00000000001a1efa                                                                                                                                                                                                          -      -            
+     3.56%  [.] pivco_base::simd::patch_unseen_counts                                                                                                                                                                                       -      -            
+     3.34%  [.] pivco_head::simd::x86_512::unpack_flat_avx512                                                                                                                                                                               -      -            
+     1.59%  [.] <pivco_base::tree::PivcoTree>::parse_for_decode_into                                                                                                                                                                        -      -            
+     1.41%  [.] <pivco_head::tree::PivcoTree>::parse_for_decode_into                                                                                                                                                                        -      -            
+     1.41%  [.] pivco_head::simd::x86_512::leaf::partition_leaf_child_avx512::<false>                                                                                                                                                       -      -            
+     1.37%  [.] pivco_head::simd::x86_512::partition_ranks_sides_avx512::<true, true>                                                                                                                                                       -      -            
+     1.36%  [.] pivco_base::simd::x86_512::partition_ranks_sides_avx512::<false, true>                                                                                                                                                      -      -            
+     1.28%  [.] pivco_head::simd::x86_512::unpack_flat_d6_avx512                                                                                                                                                                            -      -            
+     1.08%  [.] pivco_base::simd::x86_512::map_bytes_lut_bounded_avx512::<false>                                                                                                                                                            -      -            
+     1.08%  [.] pivco_base::simd::x86_512::partition_ranks_sides_avx512::<true, true>                                                                                                                                                       -      -            
+     0.96%  [.] pivco_head::simd::x86_512::unpack_flat_d7_avx512                                                                                                                                                                            -      -            
+     0.92%  [.] pivco_head::tree::radix_sort_packed_u64                                                                                                                                                                                     -      -            
+     0.83%  [.] pivco_base::simd::x86_512::unpack_flat_d7_avx512                                                                                                                                                                            -      -            
+     0.74%  [.] pivco_head::tree::validate_tree_bytes                                                                                                                                                                                       -      -            
+     0.69%  [.] pivco_head::bytes::entropy_bits                                                                                                                                                                                             -      -            
+     0.64%  [.] <pivco_head::codec::plan::DirectDec<()>>::decode_node                                                                                                                                                                       -      -            
+     0.58%  [.] pivco_base::bytes::entropy_bits                                                                                                                                                                                             -      -            
+     0.55%  [.] 0x00000000001a180e                                                                                                                                                                                                          -      -            
+     0.54%  [.] pivco_base::simd::x86_512::pack_flat_codes_avx512                                                                                                                                                                           -      -            
+     0.54%  [.] pivco_head::simd::x86_512::pack_flat_codes_avx512                                                                                                                                                                           -      -            
+     0.52%  [.] pivco_head::simd::x86_512::map_bytes_lut_bounded_avx512::<false>                                                                                                                                                            -      -            
+     0.44%  [.] pivco_base::tree::validate_tree_bytes                                                                                                                                                                                       -      -            
+     0.42%  [.] pivco_head::tree::sample_histogram_unpatched                                                                                                                                                                                -      -            
+     0.34%  [.] <pivco_base::codec::plan::DirectDec<()>>::decode_node                                                                                                                                                                       -      -            
+     0.34%  [.] core::slice::sort::shared::smallsort::small_sort_network::<u64, <u64 as core::cmp::PartialOrd>::lt>                                                                                                                         -      -            
+     0.29%  [.] pivco_base::bytes::plan_trees                                                                                                                                                                                               -      -            
+     0.26%  [.] core::slice::sort::unstable::quicksort::quicksort::<u64, <u64 as core::cmp::PartialOrd>::lt>                                                                                                                                -      -            
+     0.25%  [.] pivco_base::simd::x86::cpuid_features                                                                                                                                                                                       -      -            
+     0.22%  [.] pivco_base::tree::sample_histogram_unpatched                                                                                                                                                                                -      -            
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#
