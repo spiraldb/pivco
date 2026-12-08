@@ -9,7 +9,6 @@
 #![expect(clippy::cast_possible_truncation)]
 
 use alloc::vec::Vec;
-use core::cmp::Reverse;
 use core::mem::MaybeUninit;
 
 use crate::error::Result;
@@ -517,8 +516,9 @@ enum RawNode {
 }
 
 /// Stack-resident arena for zero-heap-allocation `PivcoTree` construction (`<= 511` nodes).
+/// Leaves spare node slots uninitialized so callers only write the nodes they push.
 struct RawNodeArena {
-    nodes: [RawNode; MAX_RAW_NODES],
+    nodes: [MaybeUninit<RawNode>; MAX_RAW_NODES],
     complete_syms: [u8; MAX_SYMBOLS],
     len: u16,
 }
@@ -527,16 +527,23 @@ impl RawNodeArena {
     #[inline]
     const fn new() -> Self {
         Self {
-            nodes: [RawNode::Leaf(0); MAX_RAW_NODES],
+            nodes: [const { MaybeUninit::uninit() }; MAX_RAW_NODES],
             complete_syms: [0u8; MAX_SYMBOLS],
             len: 0,
         }
     }
 
     #[inline]
+    fn get(&self, id: u16) -> RawNode {
+        debug_assert!(id < self.len);
+        // SAFETY: Every index `< self.len` was initialized by `push_*`.
+        unsafe { self.nodes[usize::from(id)].assume_init() }
+    }
+
+    #[inline]
     fn push_leaf(&mut self, sym: u8) -> u16 {
         let id = self.len;
-        self.nodes[usize::from(id)] = RawNode::Leaf(sym);
+        self.nodes[usize::from(id)].write(RawNode::Leaf(sym));
         self.len += 1;
         id
     }
@@ -544,7 +551,7 @@ impl RawNodeArena {
     #[inline]
     fn push_complete(&mut self, start: u16, depth: u8) -> u16 {
         let id = self.len;
-        self.nodes[usize::from(id)] = RawNode::Complete { start, depth };
+        self.nodes[usize::from(id)].write(RawNode::Complete { start, depth });
         self.len += 1;
         id
     }
@@ -554,19 +561,19 @@ impl RawNodeArena {
         let (lmin, lmax) = self.min_max_depth(left);
         let (rmin, rmax) = self.min_max_depth(right);
         let id = self.len;
-        self.nodes[usize::from(id)] = RawNode::Branch {
+        self.nodes[usize::from(id)].write(RawNode::Branch {
             left,
             right,
             min_d: lmin.min(rmin) + 1,
             max_d: lmax.max(rmax) + 1,
-        };
+        });
         self.len += 1;
         id
     }
 
     #[inline]
-    const fn min_max_depth(&self, id: u16) -> (u8, u8) {
-        match self.nodes[id as usize] {
+    fn min_max_depth(&self, id: u16) -> (u8, u8) {
+        match self.get(id) {
             RawNode::Leaf(_) => (0, 0),
             RawNode::Complete { depth, .. } => (depth, depth),
             RawNode::Branch { min_d, max_d, .. } => (min_d, max_d),
@@ -762,7 +769,6 @@ impl PivcoTree {
                 build_order_preserving_raw(active, effective_max_depth, &mut arena)
             }
         };
-
         Self::compile_raw_tree(&arena, raw_root, allow_flat)
     }
 
@@ -776,7 +782,9 @@ impl PivcoTree {
     /// [`MAX_CODE_LEN`], or if the code lengths do not form a complete prefix-free code
     /// (Kraft sum `!= 2^max_len`).
     pub fn from_code_lens(code_lens: &[u8; MAX_SYMBOLS], allow_flat: bool) -> Result<Self> {
-        let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::new();
+        let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
+        let mut n_active = 0usize;
+        let mut lone_sym = 0u8;
         let mut max_len = 0u8;
         for (sym, &len) in code_lens.iter().enumerate() {
             if len == 0 {
@@ -786,28 +794,35 @@ impl PivcoTree {
                 len <= MAX_TREE_DEPTH,
                 "PivcoTree code length {len} for symbol {sym} exceeds max {MAX_TREE_DEPTH}"
             );
+            sym_count[usize::from(len)] += 1;
+            n_active += 1;
+            lone_sym = sym as u8;
             max_len = max_len.max(len);
-            sym_lens.push((sym as u8, len, 1));
         }
         pivco_ensure!(
-            !sym_lens.is_empty(),
+            n_active > 0,
             "PivcoTree code_lens must have at least one active symbol"
         );
-        if let [(sym, len, _)] = sym_lens[..] {
+        if n_active == 1 {
             // A lone symbol's tree is a single leaf, which `code_lens` reports as length 1.
             pivco_ensure_eq!(
-                len,
+                max_len,
                 1,
-                "PivcoTree code_lens gives lone symbol {sym} length {len}, not 1"
+                "PivcoTree code_lens gives lone symbol {lone_sym} length {max_len}, not 1"
             );
-            return Ok(Self::single_symbol(sym));
+            return Ok(Self::single_symbol(lone_sym));
         }
 
         let scale = 1u64 << max_len;
-        let kraft: u64 = sym_lens
+        let mut kraft = 0u64;
+        for (len, &c) in sym_count
             .iter()
-            .map(|&(_, len, _)| 1u64 << (max_len - len))
-            .sum();
+            .enumerate()
+            .take(usize::from(max_len) + 1)
+            .skip(1)
+        {
+            kraft += (c as u64) << (usize::from(max_len) - len);
+        }
         pivco_ensure_eq!(
             kraft,
             scale,
@@ -815,7 +830,12 @@ impl PivcoTree {
         );
 
         let mut arena = RawNodeArena::new();
-        let raw_root = build_flat_aware_tree(&sym_lens, &mut arena);
+        let raw_root = build_flat_aware_from_code_lens(
+            code_lens,
+            &sym_count,
+            usize::from(max_len),
+            &mut arena,
+        );
         Ok(Self::compile_raw_tree(&arena, raw_root, allow_flat))
     }
 
@@ -1302,7 +1322,7 @@ fn emit_arena_leaves(
     rank_to_sym: &mut RankVec,
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
 ) {
-    match arena.nodes[usize::from(node_id)] {
+    match arena.get(node_id) {
         RawNode::Leaf(sym) => record_leaf_rank(sym, rank_to_sym, sym_to_rank),
         RawNode::Complete { start, depth } => {
             let s = usize::from(start);
@@ -1375,7 +1395,7 @@ fn compile_arena_subtree(
     sym_to_rank: &mut [u8; MAX_SYMBOLS],
     nodes: &mut NodeVec,
 ) -> u16 {
-    match arena.nodes[usize::from(node_id)] {
+    match arena.get(node_id) {
         RawNode::Leaf(sym) => {
             let idx = nodes.len() as u16;
             record_leaf_rank(sym, rank_to_sym, sym_to_rank);
@@ -1414,7 +1434,7 @@ fn compile_arena_subtree(
 
             let idx = nodes.len() as u16;
             nodes.push(EMPTY_NODE);
-            let left_spec = if let RawNode::Leaf(sym) = arena.nodes[usize::from(left)] {
+            let left_spec = if let RawNode::Leaf(sym) = arena.get(left) {
                 record_leaf_rank(sym, rank_to_sym, sym_to_rank);
                 ChildSpec::Leaf(sym)
             } else {
@@ -1429,7 +1449,7 @@ fn compile_arena_subtree(
                 ))
             };
             let pivot_rank = rank_to_sym.len() as u8;
-            let right_spec = if let RawNode::Leaf(sym) = arena.nodes[usize::from(right)] {
+            let right_spec = if let RawNode::Leaf(sym) = arena.get(right) {
                 record_leaf_rank(sym, rank_to_sym, sym_to_rank);
                 ChildSpec::Leaf(sym)
             } else {
@@ -2042,13 +2062,7 @@ pub(crate) fn huffman_code_lens(
             {
                 return out;
             }
-            let mut sym_lens = build_lengths_two_queue(active);
-            if sym_lens.iter().any(|&(_, len, _)| len > eff_max_depth) {
-                clamp_kraft_lengths(&mut sym_lens, eff_max_depth);
-            }
-            for &(sym, len, _) in &sym_lens {
-                out[usize::from(sym)] = len;
-            }
+            let _ = compute_huffman_lengths(active, eff_max_depth, &mut out);
             if effort != JointEffort::Plain {
                 let _ = joint_optimize_lengths_bounded(
                     counts,
@@ -2095,6 +2109,20 @@ pub(crate) fn apply_joint_code_lens(
 /// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
 /// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
 /// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
+#[inline]
+fn count_code_lens(code_lens: &[u8; MAX_SYMBOLS]) -> ([usize; MAX_TREE_DEPTH as usize + 1], usize) {
+    let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut max_len = 0usize;
+    for &len in code_lens {
+        if len > 0 {
+            let l = usize::from(len);
+            sym_count[l] += 1;
+            max_len = max_len.max(l);
+        }
+    }
+    (sym_count, max_len)
+}
+
 #[expect(clippy::too_many_arguments)]
 fn build_huffman_raw(
     counts: &[u64; MAX_SYMBOLS],
@@ -2117,26 +2145,14 @@ fn build_huffman_raw(
             max_syms,
             max_depth,
         ) {
-            let mut sym_lens = InlineVec::<(u8, u8, u64), MAX_SYMBOLS>::new();
-            for (s, &len) in code_lens.iter().enumerate() {
-                if len > 0 {
-                    sym_lens.push((s as u8, len, counts[s]));
-                }
-            }
-            return build_flat_aware_tree(&sym_lens, arena);
+            let (sym_count, max_len) = count_code_lens(&code_lens);
+            return build_flat_aware_from_code_lens(&code_lens, &sym_count, max_len, arena);
         }
     }
-    let mut sym_lens = build_lengths_two_queue(active);
-    let max_len = sym_lens.iter().map(|&(_, len, _)| len).max().unwrap_or(1);
-    if max_len > max_depth {
-        clamp_kraft_lengths(&mut sym_lens, max_depth);
-    }
-    if effort != JointEffort::Plain {
-        let mut code_lens = [0u8; MAX_SYMBOLS];
-        for &(sym, len, _) in &sym_lens {
-            code_lens[usize::from(sym)] = len;
-        }
-        if joint_optimize_lengths_bounded(
+    let mut code_lens = [0u8; MAX_SYMBOLS];
+    let (mut sym_count, mut max_len) = compute_huffman_lengths(active, max_depth, &mut code_lens);
+    if effort != JointEffort::Plain
+        && joint_optimize_lengths_bounded(
             counts,
             &mut code_lens,
             effort,
@@ -2144,38 +2160,124 @@ fn build_huffman_raw(
             block_size,
             max_syms,
             max_depth,
-        ) {
-            sym_lens.clear();
-            for (sym, &len) in code_lens.iter().enumerate() {
-                if len > 0 {
-                    sym_lens.push((sym as u8, len, counts[sym]));
-                }
-            }
-        }
+        )
+    {
+        (sym_count, max_len) = count_code_lens(&code_lens);
     }
-    build_flat_aware_tree(&sym_lens, arena)
+    build_flat_aware_from_code_lens(&code_lens, &sym_count, max_len, arena)
 }
 
-/// Computes optimal unconstrained Huffman code lengths via van Leeuwen's `O(n)` two-queue merge.
-///
-/// Leaves arrive in ascending symbol order; sorting by `(weight, sym)` reproduces binary-heap
-/// tie-breaking (`<=` prefers a leaf over an internal node on equal weight).
-fn build_lengths_two_queue(active: &[(u8, u64)]) -> InlineVec<(u8, u8, u64), MAX_SYMBOLS> {
-    let n_used = active.len();
-    debug_assert!((2..=MAX_SYMBOLS).contains(&n_used));
-
-    let mut leaves: [(u8, u64); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
-    for (slot, &(sym, w)) in leaves[..n_used].iter_mut().zip(active) {
-        *slot = (sym, w.max(1));
+/// Sorts `keys` ascending by `(key >> 8)` while preserving existing byte-0 order on ties.
+/// `diff_mask` has a bit set in byte `p` (`p in 0..7`) whenever `(key >> (8 * (p + 1)))` varies
+/// across `keys`; constant bytes are skipped automatically.
+pub(crate) fn radix_sort_packed_u64(keys: &mut [u64], diff_mask: u64) {
+    let n = keys.len();
+    if n <= 40 || diff_mask == 0 {
+        for i in 1..n {
+            let v = keys[i];
+            let mut j = i;
+            while j > 0 && keys[j - 1] > v {
+                keys[j] = keys[j - 1];
+                j -= 1;
+            }
+            keys[j] = v;
+        }
+        return;
     }
-    leaves[..n_used].sort_unstable_by_key(|&(sym, w)| (w, sym));
+
+    let mut tmp = [0u64; MAX_SYMBOLS];
+    let mut in_tmp = false;
+    for (pass, &db) in diff_mask.to_le_bytes().iter().take(7).enumerate() {
+        if db == 0 {
+            continue;
+        }
+        let shift = ((pass + 1) * 8) as u32;
+        let (src, dst) = if in_tmp {
+            (&tmp[..n], &mut keys[..n])
+        } else {
+            (&keys[..n], &mut tmp[..n])
+        };
+        let mut count = [0u16; 256];
+        for &k in src {
+            count[((k >> shift) & 0xFF) as usize] += 1;
+        }
+        let mut pos = [0u16; 256];
+        let mut acc = 0u16;
+        for (b, &c) in count.iter().enumerate() {
+            pos[b] = acc;
+            acc += c;
+        }
+        for &k in src {
+            let b = ((k >> shift) & 0xFF) as usize;
+            let idx = usize::from(pos[b]);
+            dst[idx] = k;
+            pos[b] = (idx + 1) as u16;
+        }
+        in_tmp = !in_tmp;
+    }
+    if in_tmp {
+        keys.copy_from_slice(&tmp[..n]);
+    }
+}
+
+/// Packs `(weight_clamped << 8) | sym` from symbol-ordered `active` and sorts ascending.
+fn sort_packed_leaves(active: &[(u8, u64)], keys: &mut [u64; MAX_SYMBOLS]) -> usize {
+    let n_used = active.len();
+    let mut first_w = 0u64;
+    let mut diff_mask = 0u64;
+    for (i, (slot, &(sym, w))) in keys[..n_used].iter_mut().zip(active).enumerate() {
+        let wc = w.clamp(1, u64::MAX >> 8);
+        if i == 0 {
+            first_w = wc;
+        } else {
+            diff_mask |= wc ^ first_w;
+        }
+        *slot = (wc << 8) | u64::from(sym);
+    }
+    radix_sort_packed_u64(&mut keys[..n_used], diff_mask);
+    n_used
+}
+
+/// Computes optimal length-limited (`<= max_depth`) Huffman code lengths via van Leeuwen's `O(n)`
+/// two-queue merge + `O(n)` Kraft clamping, writing per-symbol lengths directly into `code_lens`
+/// and returning `(sym_count_by_len, max_len)`.
+fn compute_huffman_lengths(
+    active: &[(u8, u64)],
+    max_depth: u8,
+    code_lens: &mut [u8; MAX_SYMBOLS],
+) -> ([usize; MAX_TREE_DEPTH as usize + 1], usize) {
+    debug_assert!((2..=MAX_SYMBOLS).contains(&active.len()));
+
+    let mut keys = [0u64; MAX_SYMBOLS];
+    let n_used = sort_packed_leaves(active, &mut keys);
 
     // Nodes `0..n_used` are sorted leaves; `n_used..2*n_used-1` are internal nodes in creation
     // order (monotonically non-decreasing frequency).
     let mut nfreq = [0u64; MAX_SYMBOLS * 2];
     let mut parent = [0u16; MAX_SYMBOLS * 2];
     for i in 0..n_used {
-        nfreq[i] = leaves[i].1;
+        // Recover unclamped `u64` weight when any count exceeded `u64::MAX >> 8` (`>= 2^56`).
+        let sym = (keys[i] & 0xFF) as u8;
+        let w_shifted = keys[i] >> 8;
+        nfreq[i] = if w_shifted < (u64::MAX >> 8) {
+            w_shifted
+        } else {
+            active
+                .binary_search_by_key(&sym, |&(s, _)| s)
+                .map_or(w_shifted, |idx| active[idx].1.max(1))
+        };
+    }
+    // If extreme weights `>= 2^56` tied after clamping, finish ordering `0..n_used` by exact `(w, sym)`.
+    if nfreq[n_used - 1] >= (u64::MAX >> 8) {
+        let mut order: [(u64, u8); MAX_SYMBOLS] = [(0, 0); MAX_SYMBOLS];
+        for i in 0..n_used {
+            order[i] = (nfreq[i], (keys[i] & 0xFF) as u8);
+        }
+        order[..n_used].sort_unstable();
+        for i in 0..n_used {
+            nfreq[i] = order[i].0;
+            keys[i] = (order[i].0.min(u64::MAX >> 8) << 8) | u64::from(order[i].1);
+        }
     }
 
     let mut leaf_head = 0usize;
@@ -2217,52 +2319,103 @@ fn build_lengths_two_queue(active: &[(u8, u64)]) -> InlineVec<(u8, u8, u64), MAX
         depth[i] = depth[usize::from(parent[i])].saturating_add(1);
     }
 
-    let mut sym_lens = InlineVec::new();
+    let mut leaf_lens = [0u8; MAX_SYMBOLS];
+    let mut needs_clamp = false;
     for i in 0..n_used {
-        let (sym, weight) = leaves[i];
-        sym_lens.push((sym, depth[i].max(1), weight));
+        let d = depth[i].max(1);
+        leaf_lens[i] = d;
+        needs_clamp |= d > max_depth;
     }
-    sym_lens
+
+    if needs_clamp {
+        clamp_kraft_lengths_presorted(
+            &mut keys[..n_used],
+            &nfreq[..n_used],
+            &mut leaf_lens[..n_used],
+            max_depth,
+        );
+    }
+
+    let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut max_len = 0usize;
+    for i in 0..n_used {
+        let sym = (keys[i] & 0xFF) as usize;
+        let len = leaf_lens[i];
+        let l = usize::from(len);
+        code_lens[sym] = len;
+        sym_count[l] += 1;
+        if l > max_len {
+            max_len = l;
+        }
+    }
+    (sym_count, max_len)
 }
 
-fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
+/// Reverses contiguous equal-weight runs in `(keys, weights, lens)` in `O(n)` time, converting
+/// `(w asc, sym asc)` into `(w asc, sym desc)` (so reversing the whole slice yields
+/// `(w desc, sym asc)`!) without calling `sort_unstable_by_key`.
+#[inline]
+fn reverse_equal_weight_runs(keys: &mut [u64], weights: &[u64], lens: &mut [u8]) {
+    let n = keys.len();
+    let mut i = 0usize;
+    while i < n {
+        let w = weights[i];
+        let mut j = i + 1;
+        while j < n && weights[j] == w {
+            j += 1;
+        }
+        if j - i > 1 {
+            keys[i..j].reverse();
+            lens[i..j].reverse();
+        }
+        i = j;
+    }
+}
+
+/// Clamps pre-sorted leaves (`(w asc, sym asc)`) to `<= max_len` in `O(n)` without re-sorting,
+/// producing the **exact** same per-symbol code lengths as sorting by `(w, Reverse(sym))` for
+/// lengthening and `(Reverse(w), sym)` for shortening.
+fn clamp_kraft_lengths_presorted(keys: &mut [u64], weights: &[u64], lens: &mut [u8], max_len: u8) {
     let scale = 1i64 << max_len;
     let mut kraft = 0i64;
-    for entry in sym_lens.iter_mut() {
-        if entry.1 > max_len {
-            entry.1 = max_len;
+    for len in lens.iter_mut() {
+        if *len > max_len {
+            *len = max_len;
         }
-        kraft += 1i64 << (max_len - entry.1);
+        kraft += 1i64 << (max_len - *len);
     }
-    // If clamping caused Kraft sum > 2^max_len, lengthen symbols with smallest weight (`< max_len`).
+    let mut flipped_ties = false;
     if kraft > scale {
-        // Order: least frequent symbols with `len < max_len` get lengthened first.
-        sym_lens.sort_unstable_by_key(|&(sym, _, w)| (w, Reverse(sym)));
+        // Flip equal-weight runs once so `(w asc, sym asc)` becomes `(w asc, sym desc)`.
+        reverse_equal_weight_runs(keys, weights, lens);
+        flipped_ties = true;
         while kraft > scale {
-            for entry in sym_lens.iter_mut() {
+            for len in lens.iter_mut() {
                 if kraft <= scale {
                     break;
                 }
-                if entry.1 < max_len {
-                    let old_w = 1i64 << (max_len - entry.1);
-                    entry.1 += 1;
-                    let new_w = 1i64 << (max_len - entry.1);
+                if *len < max_len {
+                    let old_w = 1i64 << (max_len - *len);
+                    *len += 1;
+                    let new_w = 1i64 << (max_len - *len);
                     kraft -= old_w - new_w;
                 }
             }
         }
     }
-    // If Kraft sum < 2^max_len, shorten most frequent symbols so tree is strictly full binary.
     if kraft < scale {
-        sym_lens.sort_unstable_by_key(|&(sym, _, w)| (Reverse(w), sym));
+        // Iterating `(w asc, sym desc)` in reverse visits `(w desc, sym asc)` directly!
+        if !flipped_ties {
+            reverse_equal_weight_runs(keys, weights, lens);
+        }
         let mut changed = true;
         while kraft < scale && changed {
             changed = false;
-            for entry in sym_lens.iter_mut() {
-                if entry.1 > 1 {
-                    let delta = 1i64 << (max_len - entry.1);
+            for len in lens.iter_mut().rev() {
+                if *len > 1 {
+                    let delta = 1i64 << (max_len - *len);
                     if kraft + delta <= scale {
-                        entry.1 -= 1;
+                        *len -= 1;
                         kraft += delta;
                         changed = true;
                     }
@@ -2284,20 +2437,12 @@ fn clamp_kraft_lengths(sym_lens: &mut [(u8, u8, u64)], max_len: u8) {
 /// Chunks are bucketed by root depth `0..=MAX_TREE_DEPTH` (preserving `L` asc and larger-bit-first
 /// within ties so lone leaves always land on left children) and paired bottom-up in `O(chunks)`
 /// time with zero heap allocations.
-fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)], arena: &mut RawNodeArena) -> u16 {
-    // Counting sort symbols by `(len, sym)` directly into `arena.complete_syms` in O(MAX_SYMBOLS).
-    let mut lengths = [0u8; MAX_SYMBOLS];
-    let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
-    let mut max_len = 0usize;
-    for &(sym, len, _) in sym_lens {
-        let len_usize = usize::from(len);
-        lengths[usize::from(sym)] = len;
-        sym_count[len_usize] += 1;
-        if len_usize > max_len {
-            max_len = len_usize;
-        }
-    }
-
+fn build_flat_aware_from_code_lens(
+    code_lens: &[u8; MAX_SYMBOLS],
+    sym_count: &[usize; MAX_TREE_DEPTH as usize + 1],
+    max_len: usize,
+    arena: &mut RawNodeArena,
+) -> u16 {
     let mut per_len_start = [0usize; MAX_TREE_DEPTH as usize + 2];
     let mut cursor = [0usize; MAX_TREE_DEPTH as usize + 2];
     let mut acc = 0usize;
@@ -2307,7 +2452,7 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)], arena: &mut RawNodeArena) -
         acc += sym_count[len];
     }
     per_len_start[max_len + 1] = acc;
-    for (sym, &len) in lengths.iter().enumerate() {
+    for (sym, &len) in code_lens.iter().enumerate() {
         if len > 0 {
             let len_usize = usize::from(len);
             arena.complete_syms[cursor[len_usize]] = sym as u8;
@@ -2315,7 +2460,9 @@ fn build_flat_aware_tree(sym_lens: &[(u8, u8, u64)], arena: &mut RawNodeArena) -
         }
     }
 
-    let mut buckets = [[0u16; MAX_SYMBOLS]; MAX_TREE_DEPTH as usize + 1];
+    // At most `55` set-bit chunks exist across all `11` lengths, so no depth bucket can ever
+    // exceed `64` entries (`1.5 KiB` stack vs `6 KiB` for `[u16; 256] * 12`).
+    let mut buckets = [[0u16; 64]; MAX_TREE_DEPTH as usize + 1];
     let mut bucket_len = [0usize; MAX_TREE_DEPTH as usize + 1];
     for len in 1..=max_len {
         let count = sym_count[len];

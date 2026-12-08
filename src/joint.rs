@@ -11,13 +11,14 @@
 
 #![expect(clippy::cast_possible_truncation)]
 
-use alloc::vec;
+use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
+use crate::tree::radix_sort_packed_u64;
 use crate::wire::TreeOpcode;
 
 /// Maximum internal split depth for shallow flat-skeleton trees ([`JointEffort::Shallow`]).
@@ -280,6 +281,18 @@ fn chunk_list_time(
     Some(t)
 }
 
+/// Exact 32-bit reciprocal multipliers `ceil(2^32 / ((1 << h) - 1))` for `h in 2..=11`
+/// (exact for all numerators `<= 256 << 11 = 524_288`).
+const H_RECIP: [u64; 12] = {
+    let mut t = [0u64; 12];
+    let mut h = 2usize;
+    while h < 12 {
+        t[h] = (1u64 << 32).div_ceil((1u64 << h) - 1);
+        h += 1;
+    }
+    t
+};
+
 /// Largest compact index `j` on diagonal `t` whose `k = 2*j + (t & 1)` can still place `sigma - k`
 /// leaves through `t - k` open slots `h` levels above the deepest level.
 #[inline]
@@ -292,7 +305,13 @@ fn dp_row_cap(t: usize, h: usize, sigma: usize) -> Option<usize> {
         if lhs < sigma {
             return None;
         }
-        ((lhs - sigma) / ((1usize << h) - 1)).min(t)
+        let num = lhs - sigma;
+        let q = if h == 1 {
+            num
+        } else {
+            (((num as u64) * H_RECIP[h]) >> 32) as usize
+        };
+        q.min(t)
     };
     if kcap < p {
         return None;
@@ -349,6 +368,7 @@ fn dp_take_order(
 const MAX_STACK_DP_SIGMA: usize = 80;
 const MAX_STACK_DP_W: usize = (MAX_STACK_DP_SIGMA >> 1) + 2;
 const MAX_STACK_DP_PLANE: usize = (MAX_STACK_DP_SIGMA + 1) * MAX_STACK_DP_W;
+const MAX_DP_W: usize = (MAX_SYMBOLS >> 1) + 2;
 const MIN_SIMD_DPT_STRIDE: usize = 36;
 
 /// Exact diagonal-major slot-ledger DP over `(k symbols placed, s open slots)` for
@@ -383,13 +403,13 @@ fn solve_slot_dp(
     let plane = (sigma + 1) * w;
     let dpt_len = 2 * (bcap + 1) * dpt_stride;
 
+    let mut dpt = [MaybeUninit::<f32>::uninit(); 2 * (JL_MAX_FLAT + 1) * MAX_DP_W];
     if sigma <= MAX_STACK_DP_SIGMA {
         // Leave `cost` and `arch` uninitialized up front (`~88 KiB` saved): `solve_slot_dp_inner`
         // primes `tlo[1]..=thi[1]` of `cost` and writes every reachable `(l, t)` row before read.
         let mut cost = [MaybeUninit::<f32>::uninit(); MAX_STACK_DP_PLANE];
         let mut arch =
             [MaybeUninit::<u16>::uninit(); (MAX_TREE_DEPTH as usize) * MAX_STACK_DP_PLANE];
-        let mut dpt = [0.0f32; 2 * (JL_MAX_FLAT + 1) * MAX_STACK_DP_W];
         solve_slot_dp_inner(
             p_prefix,
             sigma,
@@ -409,9 +429,14 @@ fn solve_slot_dp(
             out_bl,
         )
     } else {
-        let mut cost = vec![MaybeUninit::<f32>::uninit(); plane];
-        let mut arch = vec![MaybeUninit::<u16>::uninit(); lmax * plane];
-        let mut dpt = vec![0.0f32; dpt_len];
+        let mut cost = Vec::<MaybeUninit<f32>>::with_capacity(plane);
+        let mut arch = Vec::<MaybeUninit<u16>>::with_capacity(lmax * plane);
+        // SAFETY: `MaybeUninit<T>` requires no initialization; `solve_slot_dp_inner` initializes
+        // every reachable `(l, t)` row before reading it.
+        unsafe {
+            cost.set_len(plane);
+            arch.set_len(lmax * plane);
+        }
         solve_slot_dp_inner(
             p_prefix,
             sigma,
@@ -427,7 +452,7 @@ fn solve_slot_dp(
             plane,
             &mut cost,
             &mut arch,
-            &mut dpt,
+            &mut dpt[..dpt_len],
             out_bl,
         )
     }
@@ -449,22 +474,32 @@ fn solve_slot_dp_inner(
     plane: usize,
     cost: &mut [MaybeUninit<f32>],
     arch: &mut [MaybeUninit<u16>],
-    dpt: &mut [f32],
+    dpt: &mut [MaybeUninit<f32>],
     out_bl: &mut [u16; MAX_TREE_DEPTH as usize + 1],
 ) -> Option<f64> {
     // Precompute chunk frequency slices `dpt[parity][b][j] = P[k + 2^b] - P[k]`.
     for p in 0..2 {
+        let b0_base = p * (bcap + 1) * dpt_stride;
+        dpt[b0_base..b0_base + dpt_stride].fill(MaybeUninit::new(0.0));
         for b in 1..=bcap {
             let cnk = 1usize << b;
             let base = (p * (bcap + 1) + b) * dpt_stride;
             for j in 0..w {
                 let k = 2 * j + p;
-                if k + cnk <= sigma {
-                    dpt[base + j] = (p_prefix[k + cnk] - p_prefix[k]) as f32;
-                }
+                let v = if k + cnk <= sigma {
+                    (p_prefix[k + cnk] - p_prefix[k]) as f32
+                } else {
+                    0.0
+                };
+                dpt[base + j].write(v);
+            }
+            if w < dpt_stride {
+                dpt[base + w..base + dpt_stride].fill(MaybeUninit::new(0.0));
             }
         }
     }
+    // SAFETY: Every element of `dpt[..2 * (bcap + 1) * dpt_stride]` was initialized above.
+    let dpt = unsafe { core::slice::from_raw_parts(dpt.as_ptr().cast::<f32>(), dpt.len()) };
     let mut dp0 = [0.0f32; MAX_SYMBOLS + 1];
     for k in 1..=sigma {
         dp0[k] = (p_prefix[k] - p_prefix[k - 1]) as f32;
@@ -1105,6 +1140,11 @@ pub fn joint_optimize_lengths(
     )
 }
 
+/// Sorts `keys[..sigma]` ascending where each entry packs `(u64::from(!freq) << 8) | u64::from(sym)`
+/// so sorting ascending yields `(freq desc, sym asc)`.
+///
+/// Entries arrive in strictly ascending `sym` order, so byte `0` is pre-sorted; uses insertion
+/// sort for `<= 40` and 8-bit LSD radix sort over the active `!freq` bytes above byte `0`.
 pub(crate) fn joint_optimize_lengths_bounded(
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
@@ -1125,34 +1165,103 @@ pub(crate) fn joint_optimize_lengths_bounded(
             }
         };
     }
-    let lmax = usize::from(max_depth).min(usize::from(MAX_TREE_DEPTH));
-    let bcap = JL_MAX_FLAT.min(lmax);
+    let lmax_raw = usize::from(max_depth).min(usize::from(MAX_TREE_DEPTH));
     let sym_bound = max_syms.min(MAX_SYMBOLS);
     let max_count = counts[..sym_bound].iter().copied().max().unwrap_or(0);
+    if max_count == 0 {
+        return false;
+    }
     let shift = (64 - max_count.leading_zeros()).saturating_sub(32);
-    let mut leaves = [(0u32, 0u8); MAX_SYMBOLS];
+
+    let mut keys = [0u64; MAX_SYMBOLS];
     let mut sigma = 0usize;
+    let mut min_base_len = u8::MAX;
+    let mut max_base_len = 0u8;
+    let mut any_zero_len = false;
+    let mut total_w_u64 = 0u64;
+    let mut base_rbits_u64 = 0u64;
+    let mut first_inv_f = 0u32;
+    let mut diff_mask = 0u32;
     for sym in 0..sym_bound {
-        if counts[sym] > 0 {
-            let f = scaled_count(counts[sym], shift) as u32;
-            leaves[sigma] = (f, sym as u8);
+        let c = counts[sym];
+        if c > 0 {
+            let f = scaled_count(c, shift) as u32;
+            let cl = code_lens[sym];
+            let inv_f = !f;
+            if sigma == 0 {
+                first_inv_f = inv_f;
+            } else {
+                diff_mask |= inv_f ^ first_inv_f;
+            }
+            keys[sigma] = (u64::from(inv_f) << 8) | (sym as u64);
             sigma += 1;
+            let fu = u64::from(f);
+            total_w_u64 += fu;
+            base_rbits_u64 += fu * u64::from(cl);
+            if cl == 0 {
+                any_zero_len = true;
+            } else {
+                min_base_len = min_base_len.min(cl);
+                max_base_len = max_base_len.max(cl);
+            }
         }
     }
-    if sigma < 2 || lmax == 0 || sigma > (1usize << lmax) {
+    if sigma <= 3
+        || lmax_raw == 0
+        || sigma > (1usize << lmax_raw)
+        || total_w_u64 == 0
+        || any_zero_len
+        || max_base_len == 0
+        || max_base_len > MAX_TREE_DEPTH
+        || (min_base_len == max_base_len
+            && min_base_len <= JL_MAX_FLAT as u8
+            && sigma == (1usize << min_base_len))
+    {
         return false;
     }
 
-    // Sort descending by frequency (ascending by symbol on ties).
-    leaves[..sigma].sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let lmax = lmax_raw.min(sigma - 1);
+    let bcap = JL_MAX_FLAT.min(lmax);
+    let total_weight = total_w_u64 as f64;
+    let base_bits_est = base_rbits_u64 as f64;
+    let bs = block_size.max(1) as f64;
+    let blocks = FloatCore::ceil(total_weight / bs).max(1.0);
 
-    let mut p_prefix = [0.0f64; MAX_SYMBOLS + 1];
-    for i in 0..sigma {
-        p_prefix[i + 1] = p_prefix[i] + f64::from(leaves[i].0);
+    // O(1) `Flat(8)` shortcut for heuristic tiers (`Auto` / `Coarse`): when a wide byte alphabet
+    // (`max_syms == 256`, `sigma > 128`) is within the 1.5% bit budget of uniform 8-bit coding
+    // (e.g. near-uniform / JPEG / compressed data), `Flat(8)` beats every wavelet tree on both
+    // encode (skips the slot-DP) and decode (raw memcpy). Excluded from `Exact` so `Exact` always
+    // evaluates the full slot-DP objective (already-uniform `[8; 256]` bails out above).
+    if effort != JointEffort::Exact && sym_bound == MAX_SYMBOLS && lmax >= 8 && sigma > 128 {
+        let flat8_bits = 8.0 * total_weight;
+        if flat8_bits <= JL_GUARD_BITS * base_bits_est {
+            let mut ch_base = [JlChunk::default(); JL_MAX_CHUNKS];
+            if let Some((nb, _)) = realized_chunks(code_lens, counts, shift, &mut ch_base)
+                && let Some(base_time) =
+                    chunk_list_time(&mut ch_base[..nb], pha_enabled, block_size, total_weight)
+            {
+                let flat8_time = JL_KAPPA_EFF[8] * total_weight + JL_GAMMA * blocks;
+                if flat8_time <= JL_GUARD_TIME * base_time {
+                    code_lens.fill(8);
+                    return true;
+                }
+            }
+        }
     }
 
-    let bs = block_size.max(1) as f64;
-    let blocks = FloatCore::ceil(p_prefix[sigma] / bs).max(1.0);
+    // Sort descending by frequency (ascending by symbol on ties).
+    radix_sort_packed_u64(&mut keys[..sigma], u64::from(diff_mask));
+
+    let mut leaves = [0u8; MAX_SYMBOLS];
+    let mut p_prefix = [0.0f64; MAX_SYMBOLS + 1];
+    let mut acc_u64 = 0u64;
+    for i in 0..sigma {
+        let k = keys[i];
+        leaves[i] = (k & 0xFF) as u8;
+        acc_u64 += u64::from(!(k >> 8) as u32);
+        p_prefix[i + 1] = acc_u64 as f64;
+    }
+
     let tc0 = JL_LAMBDA * JL_GAMMA * blocks;
     let tc1 = 2.0 * tc0;
 
@@ -1212,7 +1321,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
                 break;
             }
             if counts[s] == 0 {
-                leaves[sigma_pad] = (0, s as u8);
+                leaves[sigma_pad] = s as u8;
                 p_prefix[sigma_pad + 1] = p_prefix[sigma];
                 sigma_pad += 1;
                 added += 1;
@@ -1307,7 +1416,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
         }
         dp_bits += (p_prefix[cur + ch.size] - p_prefix[cur]) * f64::from(ch.len);
         for _ in 0..ch.size {
-            cand[usize::from(leaves[cur].1)] = ch.len;
+            cand[usize::from(leaves[cur])] = ch.len;
             cur += 1;
         }
     }

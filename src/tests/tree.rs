@@ -1184,6 +1184,149 @@ fn test_order_preserving_large_alphabet_skips_unconstrained_stage() -> Result<()
 }
 
 #[test]
+fn test_radix_sort_and_kraft_clamping_match_reference_sort() -> Result<()> {
+    use core::cmp::Reverse;
+
+    fn reference_huffman_lens(counts: &[u64; 256], max_depth: u8) -> [u8; 256] {
+        let mut active: Vec<(u8, u64)> = counts
+            .iter()
+            .enumerate()
+            .filter_map(|(s, &c)| (c > 0).then_some((s as u8, c)))
+            .collect();
+        let mut out = [0u8; 256];
+        if active.is_empty() {
+            out[0] = 1;
+            return out;
+        }
+        if active.len() == 1 {
+            out[usize::from(active[0].0)] = 1;
+            return out;
+        }
+        let eff_max = max_depth.max(crate::tree::min_depth_for_leaves(active.len()));
+        active.sort_unstable_by_key(|&(sym, w)| (w, sym));
+        let n = active.len();
+        let mut nfreq = vec![0u64; n * 2];
+        let mut parent = vec![0usize; n * 2];
+        for i in 0..n {
+            nfreq[i] = active[i].1;
+        }
+        let (mut lh, mut ih, mut ni) = (0usize, n, n);
+        for _ in 0..(n - 1) {
+            let a = if lh < n && (ih == ni || nfreq[lh] <= nfreq[ih]) {
+                let x = lh;
+                lh += 1;
+                x
+            } else {
+                let x = ih;
+                ih += 1;
+                x
+            };
+            let b = if lh < n && (ih == ni || nfreq[lh] <= nfreq[ih]) {
+                let x = lh;
+                lh += 1;
+                x
+            } else {
+                let x = ih;
+                ih += 1;
+                x
+            };
+            nfreq[ni] = nfreq[a].saturating_add(nfreq[b]);
+            parent[a] = ni;
+            parent[b] = ni;
+            ni += 1;
+        }
+        let root = ni - 1;
+        let mut depth = vec![0u8; n * 2];
+        for i in (0..root).rev() {
+            depth[i] = depth[parent[i]] + 1;
+        }
+        let mut sym_lens: Vec<(u8, u8, u64)> = (0..n)
+            .map(|i| (active[i].0, depth[i].max(1), active[i].1))
+            .collect();
+        if sym_lens.iter().any(|&(_, l, _)| l > eff_max) {
+            let scale = 1i64 << eff_max;
+            let mut kraft = 0i64;
+            for e in &mut sym_lens {
+                e.1 = e.1.min(eff_max);
+                kraft += 1i64 << (eff_max - e.1);
+            }
+            if kraft > scale {
+                sym_lens.sort_unstable_by_key(|&(sym, _, w)| (w, Reverse(sym)));
+                while kraft > scale {
+                    for e in &mut sym_lens {
+                        if kraft <= scale {
+                            break;
+                        }
+                        if e.1 < eff_max {
+                            let old_w = 1i64 << (eff_max - e.1);
+                            e.1 += 1;
+                            kraft -= old_w - (1i64 << (eff_max - e.1));
+                        }
+                    }
+                }
+            }
+            if kraft < scale {
+                sym_lens.sort_unstable_by_key(|&(sym, _, w)| (Reverse(w), sym));
+                let mut changed = true;
+                while kraft < scale && changed {
+                    changed = false;
+                    for e in &mut sym_lens {
+                        if e.1 > 1 {
+                            let d = 1i64 << (eff_max - e.1);
+                            if kraft + d <= scale {
+                                e.1 -= 1;
+                                kraft += d;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (sym, len, _) in sym_lens {
+            out[usize::from(sym)] = len;
+        }
+        out
+    }
+
+    let mut rng = StdRng::seed_from_u64(0x5241_4458);
+    // Test across insertion-sort (`<= 40`) and radix-sort (`> 40`) sizes, heavy weight ties,
+    // clamping (`max_depth = 8..=11`), and extreme `u64::MAX` weights (`>= 2^56`).
+    for n_syms in [2usize, 17, 40, 41, 64, 129, 200, 256] {
+        for tie_heavy in [false, true] {
+            let mut counts = [0u64; 256];
+            for i in 0..n_syms {
+                let sym = (i * 173 + 29) & 0xFF;
+                counts[sym] = if tie_heavy {
+                    1u64 << rng.random_range(0..14u32)
+                } else {
+                    rng.random_range(1..10_000_000)
+                };
+            }
+            for max_depth in [8u8, 9, 11] {
+                let got = PivcoTree::from_histogram_with_max_depth(
+                    &counts,
+                    PivcoTreeMode::Huffman,
+                    true,
+                    max_depth,
+                )?
+                .code_lens();
+                let expected = reference_huffman_lens(&counts, max_depth);
+                assert_eq!(got, expected, "n={n_syms}, tie={tie_heavy}, md={max_depth}");
+            }
+        }
+    }
+
+    let mut huge = [0u64; 256];
+    for i in 0..80 {
+        huge[i * 3] = (u64::MAX - (i as u64 % 5)) >> (i % 4);
+    }
+    let got_huge = PivcoTree::from_histogram(&huge, PivcoTreeMode::Huffman, true).code_lens();
+    assert_eq!(got_huge, reference_huffman_lens(&huge, 11));
+    Ok(())
+}
+
+#[test]
 fn test_accumulate_histogram_size_tiers_and_repeated_word_runs() {
     let mut data = Vec::with_capacity(20_000);
     // 192B repeated 8-byte pattern (`run = 24` in 64B coalescer).
