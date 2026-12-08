@@ -446,7 +446,7 @@ fn test_simd_merge_corrupted_counts_bounds_safe() -> Result<()> {
 fn simd_merge_corrupted_counts_bounds_safe() {
     let mut rng = StdRng::seed_from_u64(0xC0DE_007E_D5AF_E123);
     let lengths = [
-        0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 128, 129, 193,
+        0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 128, 129, 193, 255, 256, 257, 511, 1025,
     ];
 
     for &k in &lengths {
@@ -1178,14 +1178,13 @@ fn test_vector_merge_output_alignment() -> Result<()> {
     with_each_simd_level(|| {
         for offset in 0..64 {
             for n in [1023usize, 1024, 1025, 2047, 4097] {
-                for pattern in [0u8, 255, 0x5D] {
+                for pattern in [0u8, 255, 0x5D, 1, 254] {
                     let bm: Vec<u8> = (0..n.div_ceil(8))
-                        .map(|i| {
-                            if pattern == 0x5D {
-                                (i * 73 + i / 3) as u8
-                            } else {
-                                pattern
-                            }
+                        .map(|i| match pattern {
+                            0x5D => (i * 73 + i / 3) as u8,
+                            1 => u8::from(i % 16 == 0),
+                            254 => !u8::from(i % 16 == 0),
+                            _ => pattern,
                         })
                         .collect();
                     let symbols: Vec<u8> = (0..n).map(|i| (i * 37 + i / 5) as u8).collect();
@@ -1204,8 +1203,8 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     let count = merge_vec_vec(&bm, n, &left, &right, &mut got[offset..offset + n]);
                     assert_eq!(count, right.len());
                     assert_eq!(got, want);
-                    // Initialized physical slack lets the AVX2 kernel validate
-                    // total consumption once, including empty logical children.
+                    // Initialized physical slack exercises bounded vector loads,
+                    // including empty logical children.
                     let mut padded_left = left.clone();
                     padded_left.resize(left.len() + MERGE_OVERREAD, 0xD3);
                     let mut padded_right = right.clone();
@@ -1267,6 +1266,17 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                             merge_cst_vec(&bm, n, 137, &padded_right, &mut got[offset..offset + n])
                         };
                         assert_eq!(count, if invert { left.len() } else { right.len() });
+                        assert_eq!(got, expected);
+                        got.fill(0xA7);
+                        let vector = if invert { &left } else { &right };
+                        let constant_count = n - vector.len();
+                        got[offset + constant_count..offset + n].copy_from_slice(vector);
+                        let count = if invert {
+                            merge_vec_cst_in_place(&bm, n, constant_count, 137, &mut got[offset..])
+                        } else {
+                            merge_cst_vec_in_place(&bm, n, 137, constant_count, &mut got[offset..])
+                        };
+                        assert_eq!(count, vector.len());
                         assert_eq!(got, expected);
                     }
                     got.fill(0xA7);

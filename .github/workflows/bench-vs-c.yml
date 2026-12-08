@@ -185,6 +185,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Confirm paired extrema with longer batches
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
+        timeout-minutes: 15
+        run: |
+          bash scripts/bench-taskset.sh python3 tools/confirm_paired_versions.py \
+            --binary "$RUNNER_TEMP/paired/paired_versions" --table paired.tsv \
+            --data .bench-data/bytes --out paired-confirmation
+      - name: Upload paired confirmation
+        if: always() && startsWith(matrix.features, 'x86_') && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-confirmation-${{ matrix.features }}
+          path: paired-confirmation
+          if-no-files-found: ignore
+          retention-days: 7
+
       # Temporary diagnostic: distinguish code regressions from allocator-dependent
       # memcpy performance, without altering the vs_c timings or CodSpeed inventory.
       - name: Check decode buffer alignment

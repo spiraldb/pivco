@@ -510,6 +510,51 @@ unsafe fn merge_cv_step32<const INVERT: bool>(
     *vc += _popcnt64(i64::from(mask)) as usize;
 }
 
+/// Sparse constant-plus-vector merge. A zero bitmap word needs only constant stores,
+/// with no shuffle-table or vector-source loads. The caller supplies the same bounded
+/// source capacity as the dense kernel, including for malformed bitmaps.
+#[target_feature(enable = "avx2,popcnt")]
+pub(super) unsafe fn merge_cst_side_sparse_avx2<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    let cst = _mm256_set1_epi8(cst_sym as i8);
+    let mut idx = 0;
+    let mut vc = 0;
+    while idx + 64 <= k && vc + 64 <= v_len {
+        // SAFETY: The guard covers the bitmap word, both output stores and
+        // the worst-case source reads of the two 32-byte merges.
+        unsafe {
+            let raw = bm.as_ptr().add(idx / 8).cast::<u64>().read_unaligned();
+            let mask = if INVERT { !raw } else { raw };
+            if mask == 0 {
+                _mm256_storeu_si256(out_ptr.add(idx).cast(), cst);
+                _mm256_storeu_si256(out_ptr.add(idx + 32).cast(), cst);
+            } else {
+                merge_cv_step32::<INVERT>(bm.as_ptr(), idx, cst, v_base, out_ptr, &mut vc);
+                merge_cv_step32::<INVERT>(bm.as_ptr(), idx + 32, cst, v_base, out_ptr, &mut vc);
+            }
+        }
+        idx += 64;
+    }
+    // SAFETY: idx is a multiple of 64, vc <= v_len, and the remaining ranges
+    // satisfy the dense kernel's bounds and in-place aliasing invariants.
+    vc + unsafe {
+        merge_cst_side_avx2::<INVERT>(
+            &bm[idx / 8..],
+            k - idx,
+            cst_sym,
+            v_base.add(vc),
+            v_len - vc,
+            out_ptr.add(idx),
+        )
+    }
+}
+
 /// Unified AVX2 constant-plus-vector merge (`INVERT = false` => `cst_vec`, `true` => `vec_cst`).
 #[target_feature(enable = "avx2,popcnt")]
 pub(super) unsafe fn merge_cst_side_avx2<const INVERT: bool>(

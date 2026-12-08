@@ -150,6 +150,16 @@ PIVCO_PAIRED_RAW=1 target/paired/paired_versions .bench-data/bytes \
 python3 tools/report_paired_versions.py paired.tsv --out paired-summary.json
 ```
 
+For longer confirmation, retest every flagged input plus AdvEngineID, CounterID and JPEG:
+
+```bash
+python3 tools/confirm_paired_versions.py --binary target/paired/paired_versions \
+  --table paired.tsv --data .bench-data/bytes --out paired-confirmation
+```
+
+This keeps all ten policies for those inputs, uses 15 alternating samples targeting
+50ms per batch, and retains every raw observation.
+
 The driver compares actual encoded bytes and checks both roundtrips before timing. Each
 encoder reuses one output `Vec`; both decoders share one encoded slice and output slice.
 It alternates batches and retains all per-case flags. Build metadata records source hashes,

@@ -7,6 +7,65 @@ encoded sizes within 3%, and at least 20% throughput wins. It is **not yet estab
 
 ## Latest completed end-to-end CI
 
+[Run 48115716397](https://github.com/spiraldb/pivco/actions/runs/48115716397) measures
+`6ea7b0a` against `6952b3b`. The production codec is unchanged from `05c2c51`.
+All jobs pass, including the independent build/test/lint/docs/MSRV workflow. The new
+same-process comparison retains every physical-buffer pair and raw sample in
+`ci-paired-v52-*-paired*`, with exact source/build/binary metadata alongside it.
+
+| Actual runner | Encode gains >=20% vs develop | Peak encode gain | Main-relative losses >3% | Shared encode/decode within 3% of C |
+| --- | ---: | ---: | --- | ---: |
+| AVX2, Milan | 54 / 280 | 3.196x | 5 decode cases | 112 / 112 each |
+| AVX-512, Sapphire Rapids | 48 / 280 | 1.822x | 0 / 560 operations | 112 / 112 each |
+
+All 560 actual stream comparisons match byte-for-byte, and both decoders roundtrip.
+The five Milan flags are AdvEngineID PH, PH-sampled, shallow-d3, shallow-d2 and
+shallow-d1 decode, 3.68–4.29% more elapsed time. All encode cases and the other 275
+decode cases pass. The original process-based sweeps and longer confirmations are
+retained as `ci-paired-v52-*-ordinary-*`; their additional outliers are not discarded.
+The target remains open while the Milan flags are investigated.
+
+The full local identical-source control (`same-source-control-v52-*`) links the same
+codec under both private package names and uses the same timing method. All 560
+operation cases fall within 3%, with no false >=20% gain. This supports the large
+measured gains, but small differences still need longer real-runner confirmation.
+
+[CodSpeed run 48116021054](https://github.com/spiraldb/pivco/actions/runs/48116021054)
+executes and uploads all three existing suites on simulation, AVX-512 walltime and
+NEON walltime runners, including the unchanged 22 byte cases per runner (43 cases
+including integer benchmarks). Its [analysis](https://app.codspeed.io/spiraldb/pivco/runs/6b183bbdfee76bde366379d1)
+reports 7 improvements, 122 unchanged, and no regression alerts against `6952b3b`.
+AVX-512 walltime gains include CounterID PHA +24.91% and mixed bytes Exact +20.45%.
+The backend warns that it does not recognize these walltime hosts as Macro Runners;
+its classification does not itself enforce this task's stricter 3% per-case cutoff.
+The exact check output is archived in `codspeed-6ea7b0a-check.json`.
+
+## Sparse AVX2 merge follow-up, awaiting CI
+
+The new sparse CV/VC path skips shuffle and vector-source loads for constant-only
+64-bit bitmap words. It is selected only for in-place nodes of at least 256 output
+bytes with fewer than one vector symbol per 64 outputs (1.5625%). All loads still
+use the physical source capacity as their bound, including malformed bitmaps.
+The existing NEON density policy and AVX-512 kernels are unchanged.
+
+The initial 1/8 density trial (`sparse-cv-v53b-screen*`) helps CounterID but loses
+3.63–3.66% on two AdvEngineID decode cases, so that threshold is rejected. The
+retained 1/64 trial (`sparse-tight-v54-full*`) compares against the previous optimized
+codec in one process on the local capped-AVX2 host: all 280 encode and 280 decode
+cases pass the 3% cutoff, all 280 actual streams match, and nine CounterID decode
+cases improve by 21.87–23.81%. Source patches and build metadata retain both trials.
+The measured production source differs from the final source only in comments;
+later test changes strengthen sparse in-place coverage at every byte alignment.
+
+All 96 library tests, workspace tests, strict Clippy and AddressSanitizer pass. The
+existing alignment oracle now includes sparse masks and both in-place constant/vector
+directions, while corrupted-count cases cross 256-byte and 1KiB boundaries. No new
+CodSpeed case or benchmark name is added. Real-runner CI will compare the final
+source against fresh develop and C, then confirm every flagged input and three
+historical outliers with 15 alternating samples targeting 50ms per batch.
+
+## Previous independent-process confirmation
+
 [Run 48105010612](https://github.com/spiraldb/pivco/actions/runs/48105010612) compares
 `d3d980c` with fresh `6952b3b` on actual Milan/Sapphire Rapids/Graviton3 hosts. All benchmark
 and build/test/lint/docs/MSRV jobs pass. `ci-confirm-v49-*-head/base.tsv` retains all 280
@@ -52,9 +111,10 @@ Milan or Sapphire Rapids.
 
 A separate 15-sample, 100ms-target JPEG Auto/shallow-d1 retest using the same physical buffers
 puts AVX2 decode differences at +0.005%/+0.056%; native improves 0.13%/0.22%. All encode
-retests remain within 3%. The CI now runs the same-process full comparison on both real x86
-runners, alongside its ordinary C sweep and existing longer confirmations. That CI result is
-pending. No production codec change is included in this measurement follow-up.
+retests remain within 3%. The CI runs the same-process full comparison on both real x86
+runners, alongside its ordinary C sweep and existing longer confirmations. Its completed
+result and remaining Milan flags are reported above. No production codec change was
+included in that measurement follow-up.
 
 The original separate-executable local sweep `fresh-min-full*` and 15-sample retests remain
 archived, including all three initial cutoff flags and their longer within-cutoff observations.
