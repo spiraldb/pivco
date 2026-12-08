@@ -124,6 +124,33 @@ jobs:
             --out "$RUNNER_TEMP/paired"
       - name: Setup benchmark environment
         run: sudo bash scripts/setup-benchmark.sh
+      # Diagnose the outstanding gaps before the full timing sweeps.
+      - name: Profile remaining Milan cases in the paired executable
+        if: matrix.features == 'x86_v3' && github.event.pull_request.draft && steps.base.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          if ! perf --version >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y linux-tools-common linux-tools-generic
+          fi
+          perf_bin="$(command -v perf)"
+          if ! "$perf_bin" --version >/dev/null 2>&1; then
+            perf_bin="$(rg --files /usr/lib/linux-tools | rg '/perf$' | head -n 1)"
+          fi
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          bash scripts/bench-taskset.sh python3 tools/profile_paired_versions.py \
+            --binary "$RUNNER_TEMP/paired/paired_versions" --data .bench-data/bytes \
+            --perf "$perf_bin" --out paired-profiles
+      - name: Upload paired Milan profiles
+        if: always() && matrix.features == 'x86_v3' && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-milan-profiles
+          path: paired-profiles
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Run
         env:
           BENCH_MAX_CPUS: "1"
@@ -247,31 +274,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Profile remaining Milan cases in the paired executable
-        if: matrix.features == 'x86_v3' && github.event.pull_request.draft && steps.base.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          if ! perf --version >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y linux-tools-common linux-tools-generic
-          fi
-          perf_bin="$(command -v perf)"
-          if ! "$perf_bin" --version >/dev/null 2>&1; then
-            perf_bin="$(rg --files /usr/lib/linux-tools | rg '/perf$' | head -n 1)"
-          fi
-          sudo sysctl -w kernel.perf_event_paranoid=-1
-          bash scripts/bench-taskset.sh python3 tools/profile_paired_versions.py \
-            --binary "$RUNNER_TEMP/paired/paired_versions" --data .bench-data/bytes \
-            --perf "$perf_bin" --out paired-profiles
-      - name: Upload paired Milan profiles
-        if: always() && matrix.features == 'x86_v3' && github.event.pull_request.draft
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: paired-milan-profiles
-          path: paired-profiles
-          if-no-files-found: ignore
-          retention-days: 7
 
 
   # All legs' tables go into one sticky comment, upserted by this job once all have finished, so
