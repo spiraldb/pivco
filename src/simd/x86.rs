@@ -352,37 +352,7 @@ unsafe fn build_shuf32_avx2(m0: usize, m1: usize, m2: usize, m3: usize) -> __m25
     _mm256_add_epi8(shuf02, shuf_hi_masked)
 }
 
-#[target_feature(enable = "avx2,popcnt")]
-#[inline]
-#[expect(clippy::too_many_arguments)]
-unsafe fn merge_vv_step32(
-    bm_ptr: *const u8,
-    idx: usize,
-    l_base: *const u8,
-    r_base: *const u8,
-    out_ptr: *mut u8,
-    lc: &mut usize,
-    rc: &mut usize,
-    ones: __m256i,
-) {
-    let mask = unsafe { bm_ptr.add(idx >> 3).cast::<u32>().read_unaligned() }.to_le();
-    let m0 = (mask & 0xFF) as usize;
-    let m1 = ((mask >> 8) & 0xFF) as usize;
-    let m2 = ((mask >> 16) & 0xFF) as usize;
-    let m3 = ((mask >> 24) & 0xFF) as usize;
-    let vshuf = unsafe { build_shuf32_avx2(m0, m1, m2, m3) };
-    let lo_pop = _popcnt64(i64::from(mask & 0xFFFF)) as usize;
-    let vr = unsafe { load_halves_256(r_base.add(*rc), r_base.add(*rc + lo_pop)) };
-    let vl = unsafe { load_halves_256(l_base.add(*lc), l_base.add(*lc + 16 - lo_pop)) };
-    let rr = _mm256_shuffle_epi8(vr, vshuf);
-    let rl = _mm256_shuffle_epi8(vl, _mm256_xor_si256(vshuf, ones));
-    unsafe { _mm256_storeu_si256(out_ptr.add(idx).cast(), _mm256_or_si256(rl, rr)) };
-    let pop = _popcnt64(i64::from(mask)) as usize;
-    *rc += pop;
-    *lc += 32 - pop;
-}
-
-/// 4×32B/iter AVX2 PSHUFB-complement + OR merge (`x86.h:149-173`, `235-266`).
+/// AVX2 PSHUFB-complement + OR merge, pipelined in up to eight 32-byte groups.
 #[target_feature(enable = "avx2,popcnt")]
 pub(super) unsafe fn merge_vec_vec_avx2(
     bm: &[u8],
@@ -399,41 +369,59 @@ pub(super) unsafe fn merge_vec_vec_avx2(
     let mut idx = 0usize;
     let bm_ptr = bm.as_ptr();
 
-    while idx + 128 <= k && lc + 128 <= l_len && rc + 128 <= r_len {
+    // Prepare independent 32-output groups before storing the whole block. This overlaps
+    // shuffle-table loads with preceding groups and preserves in-place merging.
+    // Each group consumes at most 32 source bytes, and its two 16-byte loads end at
+    // most 32 bytes past that group's cursor. The block guards bound even corrupt masks.
+    macro_rules! group32 {
+        ($g:literal) => {{
+            let raw = bm_ptr
+                .add(idx / 8 + 4 * $g)
+                .cast::<u32>()
+                .read_unaligned()
+                .to_le();
+            let mask = raw;
+            let low = (mask & 0xffff).count_ones() as usize;
+            let pop = mask.count_ones() as usize;
+            let shuf = build_shuf32_avx2(
+                (mask & 255) as usize,
+                ((mask >> 8) & 255) as usize,
+                ((mask >> 16) & 255) as usize,
+                (mask >> 24) as usize,
+            );
+            let l = load_halves_256(l_base.add(lc), l_base.add(lc + 16 - low));
+            let r = load_halves_256(r_base.add(rc), r_base.add(rc + low));
+            let result = _mm256_or_si256(
+                _mm256_shuffle_epi8(r, shuf),
+                _mm256_shuffle_epi8(l, _mm256_xor_si256(shuf, ones)),
+            );
+            lc += 32 - pop;
+            rc += pop;
+            result
+        }};
+    }
+    while idx + 256 <= k && lc + 256 <= l_len && rc + 256 <= r_len {
+        // SAFETY: The guard covers the bitmap, output, and worst-case source reads.
+        // All source loads finish before any possibly overlapping output store.
         unsafe {
-            merge_vv_step32(bm_ptr, idx, l_base, r_base, out_ptr, &mut lc, &mut rc, ones);
-            merge_vv_step32(
-                bm_ptr,
-                idx + 32,
-                l_base,
-                r_base,
-                out_ptr,
-                &mut lc,
-                &mut rc,
-                ones,
-            );
-            merge_vv_step32(
-                bm_ptr,
-                idx + 64,
-                l_base,
-                r_base,
-                out_ptr,
-                &mut lc,
-                &mut rc,
-                ones,
-            );
-            merge_vv_step32(
-                bm_ptr,
-                idx + 96,
-                l_base,
-                r_base,
-                out_ptr,
-                &mut lc,
-                &mut rc,
-                ones,
-            );
+            let out0 = group32!(0);
+            let out1 = group32!(1);
+            let out2 = group32!(2);
+            let out3 = group32!(3);
+            let out4 = group32!(4);
+            let out5 = group32!(5);
+            let out6 = group32!(6);
+            let out7 = group32!(7);
+            _mm256_storeu_si256(out_ptr.add(idx).cast(), out0);
+            _mm256_storeu_si256(out_ptr.add(idx + 32).cast(), out1);
+            _mm256_storeu_si256(out_ptr.add(idx + 64).cast(), out2);
+            _mm256_storeu_si256(out_ptr.add(idx + 96).cast(), out3);
+            _mm256_storeu_si256(out_ptr.add(idx + 128).cast(), out4);
+            _mm256_storeu_si256(out_ptr.add(idx + 160).cast(), out5);
+            _mm256_storeu_si256(out_ptr.add(idx + 192).cast(), out6);
+            _mm256_storeu_si256(out_ptr.add(idx + 224).cast(), out7);
         }
-        idx += 128;
+        idx += 256;
     }
     while idx + 32 <= k {
         let mask = unsafe { bm_ptr.add(idx >> 3).cast::<u32>().read_unaligned() }.to_le();
@@ -2168,6 +2156,22 @@ pub(super) unsafe fn dp_sweep_row_avx2(
     use core::arch::x86_64::_mm256_storeu_ps;
 
     debug_assert!(row.len() > jcap && prow.len() > jcap);
+    if jcap < 32 && dpt_stride > jcap && bmax <= 8 {
+        let mut a_row = [0.0f32; 9];
+        for &b in border {
+            if b <= bmax && (1usize << (b - 1)) <= jcap {
+                a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            }
+        }
+        // SAFETY: Same initialized bounds as this sweep; the width and stride guards
+        // ensure all live lanes fit the register specialization.
+        unsafe {
+            super::x86_dp::sweep_avx2(
+                row, prow, jcap, border, bmax, &a_row, tc1, dpt_parity, dpt_stride,
+            );
+        }
+        return;
+    }
     prow[..=jcap].fill(core::mem::MaybeUninit::new(0));
     let rp = row.as_mut_ptr();
     let pp = prow.as_mut_ptr().cast::<u16>();

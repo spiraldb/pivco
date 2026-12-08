@@ -24,6 +24,10 @@ mod neon;
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_512;
+#[cfg(target_arch = "x86_64")]
+mod x86_512_mapped_root;
+#[cfg(target_arch = "x86_64")]
+mod x86_dp;
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
 /// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
@@ -2457,6 +2461,64 @@ pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] 
         }
     }
     totals
+}
+
+/// Whether the fused map/partition can replace a trusted root's separate map pass.
+#[inline]
+pub(crate) fn mapped_partition_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        x86::features().avx512
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// Maps trusted symbols and partitions ranks; preserves the ordinary bitmap/rank streams.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn partition_mapped_root(
+    symbols: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    pivot: u8,
+    bm: &mut [u8],
+    left: &mut [u8],
+    right: &mut [u8],
+    keep_left: bool,
+    keep_right: bool,
+) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert!(mapped_partition_available());
+        assert!(bm.len() >= symbols.len().div_ceil(8));
+        assert!(left.len() >= symbols.len() + 64 && right.len() >= symbols.len() + 64);
+        macro_rules! run { ($l:literal, $r:literal) => {{
+            // SAFETY: Runtime gate checks all required features, all outputs are bounded above,
+            // and the caller uses the same trusted-symbol/max-symbol contract as bounded LUT map.
+            unsafe {
+                if max_sym < 64 {
+                    x86_512_mapped_root::mapped_partition::<1,$l,$r>(symbols,lut,pivot,bm,left,right)
+                } else if max_sym < 128 {
+                    x86_512_mapped_root::mapped_partition::<2,$l,$r>(symbols,lut,pivot,bm,left,right)
+                } else {
+                    x86_512_mapped_root::mapped_partition::<4,$l,$r>(symbols,lut,pivot,bm,left,right)
+                }
+            }
+        }}; }
+        match (keep_left, keep_right) {
+            (true, true) => run!(true, true),
+            (true, false) => run!(true, false),
+            (false, true) => run!(false, true),
+            (false, false) => run!(false, false),
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (
+            symbols, lut, max_sym, pivot, bm, left, right, keep_left, keep_right,
+        );
+        unreachable!("fused mapped partition requires AVX-512")
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,27 @@
+{
+  "candidate-v4": {
+    "snapshot": "working-tree",
+    "head": "a7291628c8483618f0b6ee05bb17e420f4aec61c",
+    "source_sha256": "8045977741e2472546f8ee3ff434c05ba2a38411674094c6fa5b1e1dca051a56"
+  },
+  "mapped-root-v3": {
+    "snapshot": "working-tree",
+    "head": "a7291628c8483618f0b6ee05bb17e420f4aec61c",
+    "source_sha256": "0332d42cb8aff78e458180a4d6fa4557c8c3e22c1f8792653a07d93b81295186"
+  },
+  "merge-pipeline-v2": {
+    "snapshot": "working-tree",
+    "head": "a7291628c8483618f0b6ee05bb17e420f4aec61c",
+    "source_sha256": "680557c637a7c5fc45908df7e8379da55d2cf31da2f06acd6d9f7d35fcd548cd"
+  },
+  "register-dp-v1": {
+    "snapshot": "working-tree",
+    "head": "a7291628c8483618f0b6ee05bb17e420f4aec61c",
+    "source_sha256": "8943bb2b78c6936295139ec8106dda5c9243e81b2801de136711b49df413c4e2"
+  },
+  "base-a729162": {
+    "snapshot": "working-tree",
+    "head": "a7291628c8483618f0b6ee05bb17e420f4aec61c",
+    "source_sha256": "98ea14f9191625ba8ed96b634116db05afcbbf8beadfb1b81cc44f6b6ad91a4c"
+  }
+}

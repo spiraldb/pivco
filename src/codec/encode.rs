@@ -79,6 +79,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
 pub(crate) fn encode_block_ranks(
     tree: &PivcoTree,
     ranks: &[u8],
+    root_mapping: Option<(&[u8; 256], u8)>,
     pha_enabled: bool,
     bm_scratch: &mut [u8],
     arena: &mut [Vec<u8>],
@@ -116,7 +117,16 @@ pub(crate) fn encode_block_ranks(
                 dst.resize(block_start + b0_max, 0);
                 hdr_buf.clear();
                 encode_internal_node(
-                    tree, 0, ranks, false, bm_scratch, arena, rans_words, hdr_buf, dst,
+                    tree,
+                    0,
+                    ranks,
+                    root_mapping,
+                    false,
+                    bm_scratch,
+                    arena,
+                    rans_words,
+                    hdr_buf,
+                    dst,
                 )?;
                 let hdr_len = hdr_buf.len();
                 let hdr_len_u16 = u16::try_from(hdr_len)
@@ -142,6 +152,7 @@ pub(crate) fn encode_block_ranks(
                 tree,
                 0,
                 ranks,
+                root_mapping,
                 pha_enabled,
                 bm_scratch,
                 arena,
@@ -173,6 +184,7 @@ fn encode_internal_node(
     tree: &PivcoTree,
     node_idx: u16,
     ranks: &[u8],
+    root_mapping: Option<(&[u8; 256], u8)>,
     pha_enabled: bool,
     bm_scratch: &mut [u8],
     arena: &mut [Vec<u8>],
@@ -212,15 +224,29 @@ fn encode_internal_node(
                 level.resize(2 * stride, 0);
             }
             let (left_buf, right_buf) = level.split_at_mut(stride);
-            let k_right = partition_ranks_for_children(
-                ranks,
-                *pivot_rank,
-                &mut bm_scratch[..nbytes],
-                left_buf,
-                right_buf,
-                matches!(left_child, ChildSpec::Node(_)),
-                matches!(right_child, ChildSpec::Node(_)),
-            );
+            let k_right = if let Some((lut, max_sym)) = root_mapping {
+                crate::simd::partition_mapped_root(
+                    ranks,
+                    lut,
+                    max_sym,
+                    *pivot_rank,
+                    &mut bm_scratch[..nbytes],
+                    left_buf,
+                    right_buf,
+                    matches!(left_child, ChildSpec::Node(_)),
+                    matches!(right_child, ChildSpec::Node(_)),
+                )
+            } else {
+                partition_ranks_for_children(
+                    ranks,
+                    *pivot_rank,
+                    &mut bm_scratch[..nbytes],
+                    left_buf,
+                    right_buf,
+                    matches!(left_child, ChildSpec::Node(_)),
+                    matches!(right_child, ChildSpec::Node(_)),
+                )
+            };
             if n & 7 != 0 {
                 bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
             }
@@ -245,6 +271,7 @@ fn encode_internal_node(
                     tree,
                     l_idx,
                     &left_buf[..k_left],
+                    None,
                     pha_enabled,
                     bm_scratch,
                     rest2,
@@ -260,6 +287,7 @@ fn encode_internal_node(
                     tree,
                     r_idx,
                     &right_buf[..k_right],
+                    None,
                     pha_enabled,
                     bm_scratch,
                     rest2,

@@ -69,6 +69,7 @@ use core::arch::x86_64::_mm512_mask_blend_epi8;
 use core::arch::x86_64::_mm512_mask_blend_ps;
 use core::arch::x86_64::_mm512_mask_compress_epi8;
 use core::arch::x86_64::_mm512_mask_expand_epi8;
+use core::arch::x86_64::_mm512_mask_expandloadu_epi8;
 use core::arch::x86_64::_mm512_mask_i32gather_ps;
 use core::arch::x86_64::_mm512_mask_or_epi32;
 use core::arch::x86_64::_mm512_mask_srli_epi32;
@@ -268,6 +269,42 @@ pub(super) unsafe fn merge_vec_vec_avx512(
     let mut idx = 0usize;
     // SAFETY: as `merge_cst_side_avx512`, for both children.
     unsafe {
+        // Bound several batches once. Within a window each child can consume at most
+        // the number of outputs, even for malformed bitmaps. All child loads precede
+        // the stores so the same kernel also supports an input at the output's tail.
+        while idx + 512 <= k {
+            let lc = idx - rc;
+            let span = (k - idx).min(l_len - lc).min(r_len - rc) & !255;
+            if span < 512 {
+                break;
+            }
+            let end = idx + span;
+            while idx < end {
+                let lc = idx - rc;
+                let m0 = bm_word(bmp, idx);
+                let m1 = bm_word(bmp, idx + 64);
+                let m2 = bm_word(bmp, idx + 128);
+                let m3 = bm_word(bmp, idx + 192);
+                let p0 = m0.count_ones() as usize;
+                let p1 = p0 + m1.count_ones() as usize;
+                let p2 = p1 + m2.count_ones() as usize;
+                let zero = _mm512_setzero_si512();
+                let l0 = _mm512_mask_expandloadu_epi8(zero, !m0, l_base.add(lc).cast());
+                let o0 = _mm512_mask_expandloadu_epi8(l0, m0, r_base.add(rc).cast());
+                let l1 = _mm512_mask_expandloadu_epi8(zero, !m1, l_base.add(lc + 64 - p0).cast());
+                let o1 = _mm512_mask_expandloadu_epi8(l1, m1, r_base.add(rc + p0).cast());
+                let l2 = _mm512_mask_expandloadu_epi8(zero, !m2, l_base.add(lc + 128 - p1).cast());
+                let o2 = _mm512_mask_expandloadu_epi8(l2, m2, r_base.add(rc + p1).cast());
+                let l3 = _mm512_mask_expandloadu_epi8(zero, !m3, l_base.add(lc + 192 - p2).cast());
+                let o3 = _mm512_mask_expandloadu_epi8(l3, m3, r_base.add(rc + p2).cast());
+                _mm512_storeu_si512(out.add(idx).cast(), o0);
+                _mm512_storeu_si512(out.add(idx + 64).cast(), o1);
+                _mm512_storeu_si512(out.add(idx + 128).cast(), o2);
+                _mm512_storeu_si512(out.add(idx + 192).cast(), o3);
+                rc += p2 + m3.count_ones() as usize;
+                idx += 256;
+            }
+        }
         while idx + 64 <= k {
             let lc = idx - rc;
             if lc + 64 > l_len || rc + 64 > r_len {
@@ -1425,6 +1462,22 @@ pub(super) unsafe fn dp_sweep_row_avx512(
     dpt_stride: usize,
 ) {
     debug_assert!(row.len() > jcap && prow.len() > jcap);
+    if jcap < 128 && dpt_stride > jcap && bmax <= 8 {
+        let mut a_row = [0.0f32; 9];
+        for &b in border {
+            if b <= bmax && (1usize << (b - 1)) <= jcap {
+                a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            }
+        }
+        // SAFETY: Same initialized bounds as this sweep; the width and stride guards
+        // ensure all live lanes fit the register specialization.
+        unsafe {
+            super::x86_dp::sweep_avx512(
+                row, prow, jcap, border, bmax, &a_row, tc1, dpt_parity, dpt_stride,
+            );
+        }
+        return;
+    }
     prow[..=jcap].fill(MaybeUninit::new(0));
     let rp = row.as_mut_ptr();
     let pp = prow.as_mut_ptr().cast::<u16>();

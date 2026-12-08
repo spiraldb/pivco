@@ -544,6 +544,7 @@ where
         encode_block_ranks(
             tree.tree(),
             &scratch.ranks_root[..block_len],
+            None,
             opts.pha_enabled,
             &mut scratch.bm_scratch,
             &mut scratch.part_arena,
