@@ -2291,6 +2291,16 @@ pub(super) unsafe fn dp_sweep_row_avx2(
     use core::arch::x86_64::_mm256_storeu_ps;
 
     debug_assert!(row.len() > jcap && prow.len() > jcap);
+    if jcap < 32 && dpt_stride > jcap && bmax <= 8 {
+        // SAFETY: Same initialized bounds as this sweep; the width and stride guards
+        // ensure all live lanes fit the register specialization.
+        unsafe {
+            super::x86_dp::sweep_avx2(
+                row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
+            );
+        }
+        return;
+    }
     prow[..=jcap].fill(core::mem::MaybeUninit::new(0));
     let rp = row.as_mut_ptr();
     let pp = prow.as_mut_ptr().cast::<u16>();
