@@ -27,7 +27,9 @@ shutil.copy2(binary, a.out / 'paired_versions')
 for corpus, mode in [('hits.AdvEngineID.u8', 'ph-sampled'),
                      ('hits.MobilePhoneModel', 'shallow-d3'),
                      ('hits.CounterID.u8', 'shallow-d0'),
-                     ('hits.IsRefresh.u8', 'shallow-d3')]:
+                     ('hits.IsRefresh.u8', 'shallow-d3'),
+                     ('hits.Robotness.u8', 'shallow-d3'),
+                     ('hits.MobilePhoneModel', 'shallow-d1')]:
     stem = a.out / f'{corpus}-{mode}'
     env = os.environ | {'PIVCO_VS_C_INPUTS': corpus, 'PIVCO_VS_C_MODES': mode,
                         'PIVCO_VS_C_SAMPLES': '5', 'PIVCO_VS_C_BATCH_MS': '300',

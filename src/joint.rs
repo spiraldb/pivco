@@ -875,20 +875,34 @@ fn build_depth3_flat_lens(
     if sigma <= 2 {
         return build_shallow_flat_lens(counts, code_lens, 2, max_syms, max_depth);
     }
-    keys[..sigma].sort_unstable();
+    if sigma >= 128 {
+        // Symbol order already sorts byte zero. Only the two normalized
+        // frequency bytes can vary; reuse the stable packed-key radix sort.
+        let first = keys[0] >> 8;
+        let diff = keys[..sigma]
+            .iter()
+            .fold(0, |diff, &key| diff | ((key >> 8) ^ first));
+        radix_sort_packed_u64(&mut keys[..sigma], diff);
+    } else {
+        keys[..sigma].sort_unstable();
+    }
 
     let mut pf = [0u32; MAX_SYMBOLS + 1];
     for i in 0..sigma {
         let f = !(keys[i] >> 8) as u32;
-        pf[i + 1] = pf[i].saturating_add(f);
+        pf[i + 1] = pf[i] + f;
     }
     let total = pf[sigma];
+    // Each normalized frequency is at most 32767 and there are at most 256
+    // symbols. The maximum transition unit is 16*10+6*3 = 178. Every path
+    // covers disjoint prefix ranges, so its total cost stays below 2^31.
+    debug_assert!(total < (1 << 23));
 
     // Baseline: single Flat(ceil(log2(sigma))) at internal depth 0 (zero split penalty).
     let d0 = ceil_log2_u8(sigma);
     let n0 = 1usize << d0;
     let flat0_cost = if n0 <= sym_bound && d0 <= max_depth {
-        total.saturating_mul(16 * u32::from(d0))
+        total * (16 * u32::from(d0))
     } else {
         u32::MAX
     };
@@ -944,7 +958,7 @@ fn build_depth3_flat_lens(
                     let nk = k + cnt;
                     let w_lo = pf[k];
                     let w_hi = pf[nk.min(sigma)];
-                    let cost = base.saturating_add((w_hi - w_lo).saturating_mul(unit_cost));
+                    let cost = base + (w_hi - w_lo) * unit_cost;
                     if nk >= sigma {
                         if cost < best_bits {
                             best_bits = cost;

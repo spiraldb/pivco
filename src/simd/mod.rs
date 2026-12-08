@@ -2789,14 +2789,15 @@ pub(crate) fn encode_spine_bits(
 
 /// Whether the fused map/partition can replace a trusted root's separate map pass.
 #[inline]
-pub(crate) fn mapped_partition_available() -> bool {
+pub(crate) fn mapped_partition_available(max_sym: u8) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         let f = x86::features();
-        f.avx512 || f.avx2
+        f.avx512 || (max_sym < 128 && f.avx2)
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
+        let _ = max_sym;
         false
     }
 }
@@ -2816,7 +2817,7 @@ pub(crate) fn partition_mapped_root(
 ) -> usize {
     #[cfg(target_arch = "x86_64")]
     {
-        assert!(mapped_partition_available());
+        assert!(mapped_partition_available(max_sym));
         assert!(bm.len() >= symbols.len().div_ceil(8));
         assert!(left.len() >= symbols.len() + 64 && right.len() >= symbols.len() + 64);
         macro_rules! run { ($l:literal, $r:literal) => {{
@@ -2830,10 +2831,8 @@ pub(crate) fn partition_mapped_root(
                         x86::partition_mapped_avx2::<2,$l,$r>(symbols,lut,pivot,bm,left,right)
                     } else if max_sym < 64 {
                         x86::partition_mapped_avx2::<4,$l,$r>(symbols,lut,pivot,bm,left,right)
-                    } else if max_sym < 128 {
-                        x86::partition_mapped_avx2::<8,$l,$r>(symbols,lut,pivot,bm,left,right)
                     } else {
-                        x86::partition_mapped_avx2::<16,$l,$r>(symbols,lut,pivot,bm,left,right)
+                        x86::partition_mapped_avx2::<8,$l,$r>(symbols,lut,pivot,bm,left,right)
                     }
                 } else if max_sym < 64 {
                     x86_512_mapped_root::mapped_partition::<1,$l,$r>(symbols,lut,pivot,bm,left,right)

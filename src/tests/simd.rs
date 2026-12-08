@@ -1049,7 +1049,7 @@ fn test_mapped_root_partition_matches_scalar() -> Result<()> {
             *v = (i * 73 + 19) as u8;
         }
         for max_sym in [0u8, 15, 16, 31, 32, 63, 64, 127, 128, 191, 255] {
-            if !crate::simd::mapped_partition_available() {
+            if !crate::simd::mapped_partition_available(max_sym) {
                 continue;
             }
             for n in [

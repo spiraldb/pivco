@@ -1,0 +1,15 @@
+{
+  "label": "shallow-bounds-v100",
+  "base": "850da03c8806daf834487ecd2065d4efb0d14d7a",
+  "source_sha256": "ec0ff9847d9e85e00cb934d0f1213b4f00cf6b78262caadd2644cbbc125ec5fb",
+  "binary_sha256": "44acae2f8eb14b19666e4550627ca1005f68bd4897cb20d0f1706c698a1ec9ef",
+  "cmake_cache_sha256": "f9a4f9461cf26cf2f14a03d5f8eb4cf6ebadf5271f8220a255e7acd4fb862084",
+  "samples": 15,
+  "batch_ms": 100,
+  "c_primitives": "x86_avx2_intel",
+  "rustflags": "-C target-cpu=x86-64-v3",
+  "c_reference_commit": "16b48fcfcbd5cd71d945eb48e2702eec398bb36b",
+  "frame_pointers": false,
+  "cpu": 4,
+  "argv0": "pivco-x86-bench"
+}
