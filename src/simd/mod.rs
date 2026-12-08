@@ -2053,7 +2053,7 @@ fn neon_disabled_for_tests() -> bool {
 /// returning `true` if handled.
 #[expect(clippy::too_many_arguments)]
 #[inline]
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn dp_sweep_row_simd(
     row: &mut [f32],
     prow: &mut [MaybeUninit<u16>],
