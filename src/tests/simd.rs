@@ -450,7 +450,7 @@ fn test_simd_merge_corrupted_counts_bounds_safe() -> Result<()> {
 fn simd_merge_corrupted_counts_bounds_safe() {
     let mut rng = StdRng::seed_from_u64(0xC0DE_007E_D5AF_E123);
     let lengths = [
-        0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 128, 129, 193,
+        0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 128, 129, 193, 255, 256, 257, 511, 1025,
     ];
 
     for &k in &lengths {
@@ -1142,4 +1142,231 @@ fn test_shift_ph_body_left_matches_copy_within() {
             }
         }
     }
+}
+
+/// A peeled constant merge must keep its bitmap position and leave both output
+/// canaries intact for every byte alignment, including unaligned fallback slices.
+#[test]
+fn test_leaf_pair_merge_output_alignment() -> Result<()> {
+    with_each_simd_level(|| {
+        for offset in 0..64 {
+            for bitmap_offset in 0..4 {
+                for n in [
+                    0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 191, 255, 256, 257,
+                    511, 1023, 1024, 1025, 2047,
+                ] {
+                    let bits: Vec<u8> = (0..bitmap_offset + n.div_ceil(8))
+                        .map(|i| (i * 73 + i / 3 + offset * 11) as u8)
+                        .collect();
+                    let bm = &bits[bitmap_offset..];
+                    for (left, right) in [(0u8, 1u8), (255, 0), (93, 171)] {
+                        let mut got = vec![0xA7u8; offset + n + 64];
+                        let mut want = got.clone();
+                        for i in 0..n {
+                            want[offset + i] = if (bm[i / 8] >> (i & 7)) & 1 == 0 {
+                                left
+                            } else {
+                                right
+                            };
+                        }
+                        merge_cst_cst(bm, n, left, right, &mut got[offset..offset + n]);
+                        assert_eq!(got, want, "offset={offset} n={n}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Compare disjoint and both in-place merges at each output alignment. The
+/// reference partitions symbols directly from bitmap bits, independent of SIMD.
+#[test]
+fn test_vector_merge_output_alignment() -> Result<()> {
+    with_each_simd_level(|| {
+        for offset in 0..64 {
+            for n in [1023usize, 1024, 1025, 2047, 4097] {
+                for pattern in [0u8, 255, 0x5D, 1, 254] {
+                    let bm: Vec<u8> = (0..n.div_ceil(8))
+                        .map(|i| match pattern {
+                            0x5D => (i * 73 + i / 3) as u8,
+                            1 => u8::from(i % 16 == 0),
+                            254 => !u8::from(i % 16 == 0),
+                            _ => pattern,
+                        })
+                        .collect();
+                    let symbols: Vec<u8> = (0..n).map(|i| (i * 37 + i / 5) as u8).collect();
+                    let mut left = Vec::new();
+                    let mut right = Vec::new();
+                    for (i, &sym) in symbols.iter().enumerate() {
+                        if (bm[i / 8] >> (i & 7)) & 1 == 0 {
+                            left.push(sym);
+                        } else {
+                            right.push(sym);
+                        }
+                    }
+                    let mut want = vec![0xA7u8; offset + n + MERGE_OVERREAD];
+                    want[offset..offset + n].copy_from_slice(&symbols);
+                    let mut got = vec![0xA7u8; want.len()];
+                    let count = merge_vec_vec(&bm, n, &left, &right, &mut got[offset..offset + n]);
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    // Initialized physical slack exercises bounded vector loads,
+                    // including empty logical children.
+                    let mut padded_left = left.clone();
+                    padded_left.resize(left.len() + MERGE_OVERREAD, 0xD3);
+                    let mut padded_right = right.clone();
+                    padded_right.resize(right.len() + MERGE_OVERREAD, 0xB9);
+                    got.fill(0xA7);
+                    let count = merge_vec_vec(
+                        &bm,
+                        n,
+                        &padded_left,
+                        &padded_right,
+                        &mut got[offset..offset + n],
+                    );
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    got.fill(0xA7);
+                    got[offset + right.len()..offset + n].copy_from_slice(&left);
+                    let count = merge_vec_vec_in_place_left(
+                        &bm,
+                        n,
+                        right.len(),
+                        &padded_right,
+                        &mut got[offset..],
+                    );
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    got.fill(0xA7);
+                    got[offset + left.len()..offset + n].copy_from_slice(&right);
+                    let count = merge_vec_vec_in_place_right(
+                        &bm,
+                        n,
+                        &padded_left,
+                        left.len(),
+                        &mut got[offset..],
+                    );
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    got.fill(0xA7);
+                    got[offset + right.len()..offset + n].copy_from_slice(&left);
+                    let count = merge_vec_vec_in_place_left(
+                        &bm,
+                        n,
+                        right.len(),
+                        &right,
+                        &mut got[offset..],
+                    );
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    for invert in [false, true] {
+                        for constant in [0u8, 137] {
+                            let mut expected = want.clone();
+                            for i in 0..n {
+                                if ((bm[i / 8] >> (i & 7)) & 1 == 0) != invert {
+                                    expected[offset + i] = constant;
+                                }
+                            }
+                            got.fill(0xA7);
+                            let count = if invert {
+                                merge_vec_cst(
+                                    &bm,
+                                    n,
+                                    &padded_left,
+                                    constant,
+                                    &mut got[offset..offset + n],
+                                )
+                            } else {
+                                merge_cst_vec(
+                                    &bm,
+                                    n,
+                                    constant,
+                                    &padded_right,
+                                    &mut got[offset..offset + n],
+                                )
+                            };
+                            assert_eq!(count, if invert { left.len() } else { right.len() });
+                            assert_eq!(got, expected);
+                            got.fill(0xA7);
+                            let vector = if invert { &left } else { &right };
+                            let constant_count = n - vector.len();
+                            got[offset + constant_count..offset + n].copy_from_slice(vector);
+                            let count = if invert {
+                                merge_vec_cst_in_place(
+                                    &bm,
+                                    n,
+                                    constant_count,
+                                    constant,
+                                    &mut got[offset..],
+                                )
+                            } else {
+                                merge_cst_vec_in_place(
+                                    &bm,
+                                    n,
+                                    constant,
+                                    constant_count,
+                                    &mut got[offset..],
+                                )
+                            };
+                            assert_eq!(count, vector.len());
+                            assert_eq!(got, expected);
+                        }
+                    }
+                    got.fill(0xA7);
+                    got[offset + left.len()..offset + n].copy_from_slice(&right);
+                    let count =
+                        merge_vec_vec_in_place_right(&bm, n, &left, left.len(), &mut got[offset..]);
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Construct the packed stream one bit at a time, independently of SIMD packing,
+/// and check every output byte offset across the prefix threshold and final tails.
+#[test]
+fn test_flat_decode_output_alignment() -> Result<()> {
+    with_each_simd_level(|| {
+        let c2s: [u8; 256] = core::array::from_fn(|i| (i * 73 + 19) as u8);
+        let mut rng = StdRng::seed_from_u64(0xF1A7_A116_DECA_FBAD);
+        for depth in 2u8..=7 {
+            let code_mask = (1usize << depth) - 1;
+            for n in [1023usize, 1024, 1025, 2049] {
+                let mut packed = vec![0u8; (n * usize::from(depth)).div_ceil(8)];
+                let mut want = Vec::with_capacity(n);
+                for i in 0..n {
+                    let code = usize::from(rng.random::<u8>()) & code_mask;
+                    want.push(c2s[code]);
+                    for bit in 0..usize::from(depth) {
+                        if code >> bit & 1 != 0 {
+                            let at = i * usize::from(depth) + bit;
+                            packed[at / 8] |= 1 << (at & 7);
+                        }
+                    }
+                }
+                for offset in 0..64 {
+                    let mut out = vec![0xA7u8; offset + n + 64];
+                    crate::simd::unpack_flat_codes(
+                        depth,
+                        n,
+                        &packed,
+                        &c2s,
+                        &mut out[offset..offset + n],
+                    );
+                    assert_eq!(&out[offset..offset + n], &want);
+                    assert!(
+                        out[..offset]
+                            .iter()
+                            .chain(&out[offset + n..])
+                            .all(|&b| b == 0xA7)
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
 }
