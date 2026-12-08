@@ -2136,14 +2136,14 @@ pub(crate) fn dp_sweep_row_simd_precomputed<const NONNEGATIVE: bool>(
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                     );
                 }
             } else {
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon_general(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                     );
                 }
             }
