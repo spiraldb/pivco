@@ -645,6 +645,7 @@ pub(super) unsafe fn decode_byte_rans_sve256(
         unsafe {
             asm!(
                 "ptrue p0.s",
+                "ptrue p2.b",
                 "ld1w {{z0.s}}, p0/z, [{sp}]",
                 "ld1w {{z1.s}}, p0/z, [{sp}, #1, mul vl]",
                 "ld1w {{z2.s}}, p0/z, [{sp}, #2, mul vl]",
@@ -669,7 +670,7 @@ pub(super) unsafe fn decode_byte_rans_sve256(
                 "uzp1 z9.h, z6.h, z7.h",
                 "uzp1 z8.b, z8.b, z9.b",
                 "eor z8.d, z8.d, z22.d",
-                "st1b {{z8.b}}, p0, [{out}]",
+                "st1b {{z8.b}}, p2, [{out}]",
                 "add {out}, {out}, #32",
                 // State step: next = bias + (s >> 11) * freq
                 "lsr z0.s, z0.s, #11",
@@ -700,7 +701,7 @@ pub(super) unsafe fn decode_byte_rans_sve256(
                 "fmov {tmp1}, d14",
                 "ld1h {{z15.s}}, p0/z, [{wp}]",
                 "add {tmp1}, {shuf}, {tmp1}, lsl #5",
-                "ld1b {{z16.b}}, p0/z, [{tmp1}]",
+                "ld1b {{z16.b}}, p2/z, [{tmp1}]",
                 "tbl z15.b, {{z15.b}}, z16.b",
                 "lsl z4.s, p1/m, z4.s, #16",
                 "orr z4.s, p1/m, z4.s, z15.s",
@@ -713,7 +714,7 @@ pub(super) unsafe fn decode_byte_rans_sve256(
                 "fmov {tmp1}, d14",
                 "ld1h {{z15.s}}, p0/z, [{wp}]",
                 "add {tmp1}, {shuf}, {tmp1}, lsl #5",
-                "ld1b {{z16.b}}, p0/z, [{tmp1}]",
+                "ld1b {{z16.b}}, p2/z, [{tmp1}]",
                 "tbl z15.b, {{z15.b}}, z16.b",
                 "lsl z5.s, p1/m, z5.s, #16",
                 "orr z5.s, p1/m, z5.s, z15.s",
@@ -726,7 +727,7 @@ pub(super) unsafe fn decode_byte_rans_sve256(
                 "fmov {tmp1}, d14",
                 "ld1h {{z15.s}}, p0/z, [{wp}]",
                 "add {tmp1}, {shuf}, {tmp1}, lsl #5",
-                "ld1b {{z16.b}}, p0/z, [{tmp1}]",
+                "ld1b {{z16.b}}, p2/z, [{tmp1}]",
                 "tbl z15.b, {{z15.b}}, z16.b",
                 "lsl z6.s, p1/m, z6.s, #16",
                 "orr z6.s, p1/m, z6.s, z15.s",
@@ -739,7 +740,7 @@ pub(super) unsafe fn decode_byte_rans_sve256(
                 "fmov {tmp1}, d14",
                 "ld1h {{z15.s}}, p0/z, [{wp}]",
                 "add {tmp1}, {shuf}, {tmp1}, lsl #5",
-                "ld1b {{z16.b}}, p0/z, [{tmp1}]",
+                "ld1b {{z16.b}}, p2/z, [{tmp1}]",
                 "tbl z15.b, {{z15.b}}, z16.b",
                 "lsl z7.s, p1/m, z7.s, #16",
                 "orr z7.s, p1/m, z7.s, z15.s",
@@ -777,7 +778,7 @@ pub(super) unsafe fn decode_byte_rans_sve256(
                 out("z12") _, out("z13") _, out("z14") _, out("z15") _,
                 out("z16") _, out("z20") _, out("z21") _, out("z22") _,
                 out("z23") _, out("z24") _,
-                out("p0") _, out("p1") _,
+                out("p0") _, out("p1") _, out("p2") _,
                 options(nostack),
             );
             base = out_ptr.offset_from(out) as usize;
