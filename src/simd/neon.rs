@@ -251,14 +251,10 @@ unsafe fn merge_neon_16b(dest: *mut u8, l_ptr: *const u8, r_ptr: *const u8, mask
 
 #[target_feature(enable = "neon")]
 #[inline]
-#[expect(clippy::too_many_arguments)]
 unsafe fn merge_vec_vec_neon_64b(
-    out_ptr: *mut u8,
-    l_base: *const u8,
-    r_base: *const u8,
-    idx: usize,
-    lc: usize,
-    rc: usize,
+    o_ptr: *mut u8,
+    l_ptr: *const u8,
+    r_ptr: *const u8,
     mask: u64,
     pfx: u64,
 ) {
@@ -266,28 +262,23 @@ unsafe fn merge_vec_vec_neon_64b(
     let p1 = ((pfx >> 24) & 0xFF) as usize;
     let p2 = ((pfx >> 40) & 0xFF) as usize;
     unsafe {
+        merge_neon_16b(o_ptr, l_ptr, r_ptr, mask as usize);
         merge_neon_16b(
-            out_ptr.add(idx),
-            l_base.add(lc),
-            r_base.add(rc),
-            mask as usize,
-        );
-        merge_neon_16b(
-            out_ptr.add(idx + 16),
-            l_base.add(lc + 16 - p0),
-            r_base.add(rc + p0),
+            o_ptr.add(16),
+            l_ptr.add(16 - p0),
+            r_ptr.add(p0),
             (mask >> 16) as usize,
         );
         merge_neon_16b(
-            out_ptr.add(idx + 32),
-            l_base.add(lc + 32 - p1),
-            r_base.add(rc + p1),
+            o_ptr.add(32),
+            l_ptr.add(32 - p1),
+            r_ptr.add(p1),
             (mask >> 32) as usize,
         );
         merge_neon_16b(
-            out_ptr.add(idx + 48),
-            l_base.add(lc + 48 - p2),
-            r_base.add(rc + p2),
+            o_ptr.add(48),
+            l_ptr.add(48 - p2),
+            r_ptr.add(p2),
             (mask >> 48) as usize,
         );
     }
@@ -329,10 +320,13 @@ unsafe fn load_mask_and_pfx<const INVERT: bool>(bm_ptr: *const u8) -> (u64, u64)
     (mask, pfx)
 }
 
-/// 1-iter software-pipelined 64B/iter NEON `SABD` two-table merge (`neon.h:156-225`).
-/// Returns the total right elements consumed (`rc`).
+/// Fallback `merge_vec_vec_neon` when `l_len < k + 16 || r_len < k + 16` (final block or tight
+/// caller buffer). Kept out-of-line so the common unchecked fast path uses minimal callee-saved
+/// registers.
+#[cold]
+#[inline(never)]
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn merge_vec_vec_neon(
+unsafe fn merge_vec_vec_neon_checked(
     bm: &[u8],
     k: usize,
     l_base: *const u8,
@@ -348,59 +342,21 @@ pub(super) unsafe fn merge_vec_vec_neon(
 
     if idx + 64 <= k {
         let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr) };
-
-        if l_len >= k + 16 && r_len >= k + 16 {
-            // Unchecked fast path: `lc <= idx <= k` and `rc <= idx <= k`, so `+ 16` stays inside
-            // `l_len` and `r_len` for every 64-byte iteration without any loop-carried branch.
-            while idx + 128 <= k {
-                let next_bm = unsafe { bm_ptr.add((idx + 64) >> 3) };
-                let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<false>(next_bm) };
-                unsafe { merge_vec_vec_neon_64b(out_ptr, l_base, r_base, idx, lc, rc, mask, pfx) };
-                let p3 = (pfx >> 56) as usize;
-                rc += p3;
-                lc += 64 - p3;
-                idx += 64;
-                mask = next_mask;
-                pfx = next_pfx;
-            }
-            unsafe { merge_vec_vec_neon_64b(out_ptr, l_base, r_base, idx, lc, rc, mask, pfx) };
+        loop {
             let p3 = (pfx >> 56) as usize;
+            if lc + (64 - p3) + 16 > l_len || rc + p3 + 16 > r_len {
+                break;
+            }
+            unsafe {
+                merge_vec_vec_neon_64b(out_ptr.add(idx), l_base.add(lc), r_base.add(rc), mask, pfx);
+            }
             rc += p3;
             lc += 64 - p3;
             idx += 64;
-        } else {
-            if l_len >= 80 && r_len >= 80 {
-                let safe_l = l_len - 80;
-                let safe_r = r_len - 80;
-                while idx + 128 <= k && lc <= safe_l && rc <= safe_r {
-                    let next_bm = unsafe { bm_ptr.add((idx + 64) >> 3) };
-                    let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<false>(next_bm) };
-                    unsafe {
-                        merge_vec_vec_neon_64b(out_ptr, l_base, r_base, idx, lc, rc, mask, pfx);
-                    }
-                    let p3 = (pfx >> 56) as usize;
-                    rc += p3;
-                    lc += 64 - p3;
-                    idx += 64;
-                    mask = next_mask;
-                    pfx = next_pfx;
-                }
+            if idx + 64 > k {
+                break;
             }
-            loop {
-                let p3 = (pfx >> 56) as usize;
-                if lc + (64 - p3) + 16 > l_len || rc + p3 + 16 > r_len {
-                    break;
-                }
-                unsafe { merge_vec_vec_neon_64b(out_ptr, l_base, r_base, idx, lc, rc, mask, pfx) };
-                rc += p3;
-                lc += 64 - p3;
-                idx += 64;
-                if idx + 64 > k {
-                    break;
-                }
-                let next_bm = unsafe { bm_ptr.add(idx >> 3) };
-                (mask, pfx) = unsafe { load_mask_and_pfx::<false>(next_bm) };
-            }
+            (mask, pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr.add(idx >> 3)) };
         }
     }
 
@@ -423,6 +379,77 @@ pub(super) unsafe fn merge_vec_vec_neon(
     unsafe { merge_vec_vec_tail_raw(bm, idx, k, l_base, lc, l_len, r_base, rc, r_len, out_ptr) }
 }
 
+/// 1-iter software-pipelined 64B/iter NEON `SABD` two-table merge (`neon.h:156-225`).
+/// Returns the total right elements consumed (`rc`).
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn merge_vec_vec_neon(
+    bm: &[u8],
+    k: usize,
+    l_base: *const u8,
+    l_len: usize,
+    r_base: *const u8,
+    r_len: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    if l_len < k + 16 || r_len < k + 16 {
+        return unsafe { merge_vec_vec_neon_checked(bm, k, l_base, l_len, r_base, r_len, out_ptr) };
+    }
+
+    // Unchecked fast path: `lc <= idx <= k` and `rc <= idx <= k`, so `+ 16` stays inside
+    // `l_len` and `r_len` for every 64B, 16B, and 8B step without any loop-carried bounds check.
+    let bm_ptr = bm.as_ptr();
+    let mut l_ptr = l_base;
+    let mut r_ptr = r_base;
+    let mut o_ptr = out_ptr;
+    let mut idx = 0usize;
+
+    if k >= 64 {
+        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr) };
+        let mut bm_cur = bm_ptr;
+        if k >= 128 {
+            let end_128 = unsafe { out_ptr.add(k - 128) };
+            while o_ptr <= end_128 {
+                bm_cur = unsafe { bm_cur.add(8) };
+                let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<false>(bm_cur) };
+                unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
+                let p3 = (pfx >> 56) as usize;
+                r_ptr = unsafe { r_ptr.add(p3) };
+                l_ptr = unsafe { l_ptr.add(64 - p3) };
+                o_ptr = unsafe { o_ptr.add(64) };
+                mask = next_mask;
+                pfx = next_pfx;
+            }
+        }
+        unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
+        let p3 = (pfx >> 56) as usize;
+        r_ptr = unsafe { r_ptr.add(p3) };
+        l_ptr = unsafe { l_ptr.add(64 - p3) };
+        o_ptr = unsafe { o_ptr.add(64) };
+        idx = unsafe { o_ptr.offset_from(out_ptr) as usize };
+    }
+
+    while idx + 16 <= k {
+        let m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le() as usize;
+        unsafe { merge_neon_16b(o_ptr, l_ptr, r_ptr, m16) };
+        let pop = usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
+        r_ptr = unsafe { r_ptr.add(pop) };
+        l_ptr = unsafe { l_ptr.add(16 - pop) };
+        o_ptr = unsafe { o_ptr.add(16) };
+        idx += 16;
+    }
+    if idx + 8 <= k {
+        let m8 = usize::from(unsafe { *bm_ptr.add(idx >> 3) });
+        unsafe { merge_neon_8b_lo(o_ptr, l_ptr, r_ptr, m8) };
+        let pop = usize::from(POPCNT8[m8]);
+        r_ptr = unsafe { r_ptr.add(pop) };
+        l_ptr = unsafe { l_ptr.add(8 - pop) };
+        idx += 8;
+    }
+    let lc = unsafe { l_ptr.offset_from(l_base) as usize };
+    let rc = unsafe { r_ptr.offset_from(r_base) as usize };
+    unsafe { merge_vec_vec_tail_raw(bm, idx, k, l_base, lc, l_len, r_base, rc, r_len, out_ptr) }
+}
+
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn merge_cst_16b(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, mask16: usize) {
@@ -436,11 +463,9 @@ unsafe fn merge_cst_16b(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, mas
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn merge_cst_neon_64b(
-    out_ptr: *mut u8,
-    v_base: *const u8,
+    o_ptr: *mut u8,
+    v_ptr: *const u8,
     cst_vec: uint8x16_t,
-    idx: usize,
-    vc: usize,
     mask: u64,
     pfx: u64,
 ) {
@@ -448,25 +473,10 @@ unsafe fn merge_cst_neon_64b(
     let p1 = ((pfx >> 24) & 0xFF) as usize;
     let p2 = ((pfx >> 40) & 0xFF) as usize;
     unsafe {
-        merge_cst_16b(out_ptr.add(idx), v_base.add(vc), cst_vec, mask as usize);
-        merge_cst_16b(
-            out_ptr.add(idx + 16),
-            v_base.add(vc + p0),
-            cst_vec,
-            (mask >> 16) as usize,
-        );
-        merge_cst_16b(
-            out_ptr.add(idx + 32),
-            v_base.add(vc + p1),
-            cst_vec,
-            (mask >> 32) as usize,
-        );
-        merge_cst_16b(
-            out_ptr.add(idx + 48),
-            v_base.add(vc + p2),
-            cst_vec,
-            (mask >> 48) as usize,
-        );
+        merge_cst_16b(o_ptr, v_ptr, cst_vec, mask as usize);
+        merge_cst_16b(o_ptr.add(16), v_ptr.add(p0), cst_vec, (mask >> 16) as usize);
+        merge_cst_16b(o_ptr.add(32), v_ptr.add(p1), cst_vec, (mask >> 32) as usize);
+        merge_cst_16b(o_ptr.add(48), v_ptr.add(p2), cst_vec, (mask >> 48) as usize);
     }
 }
 
@@ -483,9 +493,12 @@ unsafe fn merge_cst_8b_lo(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, m
     unsafe { vst1_u8(dst, vget_low_u8(vqtbl2q_u8(src, sh))) };
 }
 
-/// 1-iter software-pipelined NEON constant-plus-vector merge. Returns `vc` (vector elements consumed).
+/// Fallback `merge_cst_side_neon` when `v_len < k + 16`. Kept out-of-line to keep the fast path
+/// register footprint minimal.
+#[cold]
+#[inline(never)]
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn merge_cst_side_neon<const INVERT: bool>(
+unsafe fn merge_cst_side_neon_checked<const INVERT: bool>(
     bm: &[u8],
     k: usize,
     cst_sym: u8,
@@ -500,47 +513,20 @@ pub(super) unsafe fn merge_cst_side_neon<const INVERT: bool>(
 
     if idx + 64 <= k {
         let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_ptr) };
-
-        if v_len >= k + 16 {
-            while idx + 128 <= k {
-                let next_bm = unsafe { bm_ptr.add((idx + 64) >> 3) };
-                let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<INVERT>(next_bm) };
-                unsafe { merge_cst_neon_64b(out_ptr, v_base, cst_vec, idx, vc, mask, pfx) };
-                vc += (pfx >> 56) as usize;
-                idx += 64;
-                mask = next_mask;
-                pfx = next_pfx;
+        loop {
+            let p3 = (pfx >> 56) as usize;
+            if vc + p3 + 16 > v_len {
+                break;
             }
-            unsafe { merge_cst_neon_64b(out_ptr, v_base, cst_vec, idx, vc, mask, pfx) };
-            vc += (pfx >> 56) as usize;
+            unsafe {
+                merge_cst_neon_64b(out_ptr.add(idx), v_base.add(vc), cst_vec, mask, pfx);
+            }
+            vc += p3;
             idx += 64;
-        } else {
-            if v_len >= 80 {
-                let safe_v = v_len - 80;
-                while idx + 128 <= k && vc <= safe_v {
-                    let next_bm = unsafe { bm_ptr.add((idx + 64) >> 3) };
-                    let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<INVERT>(next_bm) };
-                    unsafe { merge_cst_neon_64b(out_ptr, v_base, cst_vec, idx, vc, mask, pfx) };
-                    vc += (pfx >> 56) as usize;
-                    idx += 64;
-                    mask = next_mask;
-                    pfx = next_pfx;
-                }
+            if idx + 64 > k {
+                break;
             }
-            loop {
-                let p3 = (pfx >> 56) as usize;
-                if vc + p3 + 16 > v_len {
-                    break;
-                }
-                unsafe { merge_cst_neon_64b(out_ptr, v_base, cst_vec, idx, vc, mask, pfx) };
-                vc += p3;
-                idx += 64;
-                if idx + 64 > k {
-                    break;
-                }
-                let next_bm = unsafe { bm_ptr.add(idx >> 3) };
-                (mask, pfx) = unsafe { load_mask_and_pfx::<INVERT>(next_bm) };
-            }
+            (mask, pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_ptr.add(idx >> 3)) };
         }
     }
 
@@ -559,6 +545,123 @@ pub(super) unsafe fn merge_cst_side_neon<const INVERT: bool>(
         idx += 8;
     }
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
+}
+
+/// Shared unchecked fast path for `merge_cst_side_neon` (`v_len >= k + 16`), specialized on
+/// `SPARSE` so dense calls have zero branch overhead while sparse calls skip all-zero 64-bit
+/// bitmap words with four 16-byte `cst_vec` stores.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    let cst_vec = vdupq_n_u8(cst_sym);
+    let bm_ptr = bm.as_ptr();
+    let mut v_ptr = v_base;
+    let mut o_ptr = out_ptr;
+    let mut idx = 0usize;
+
+    if k >= 64 {
+        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_ptr) };
+        let mut bm_cur = bm_ptr;
+        if k >= 128 {
+            let end_128 = unsafe { out_ptr.add(k - 128) };
+            while o_ptr <= end_128 {
+                bm_cur = unsafe { bm_cur.add(8) };
+                let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_cur) };
+                if SPARSE && mask == 0 {
+                    unsafe {
+                        vst1q_u8(o_ptr, cst_vec);
+                        vst1q_u8(o_ptr.add(16), cst_vec);
+                        vst1q_u8(o_ptr.add(32), cst_vec);
+                        vst1q_u8(o_ptr.add(48), cst_vec);
+                    }
+                } else {
+                    unsafe { merge_cst_neon_64b(o_ptr, v_ptr, cst_vec, mask, pfx) };
+                    v_ptr = unsafe { v_ptr.add((pfx >> 56) as usize) };
+                }
+                o_ptr = unsafe { o_ptr.add(64) };
+                mask = next_mask;
+                pfx = next_pfx;
+            }
+        }
+        if SPARSE && mask == 0 {
+            unsafe {
+                vst1q_u8(o_ptr, cst_vec);
+                vst1q_u8(o_ptr.add(16), cst_vec);
+                vst1q_u8(o_ptr.add(32), cst_vec);
+                vst1q_u8(o_ptr.add(48), cst_vec);
+            }
+        } else {
+            unsafe { merge_cst_neon_64b(o_ptr, v_ptr, cst_vec, mask, pfx) };
+            v_ptr = unsafe { v_ptr.add((pfx >> 56) as usize) };
+        }
+        o_ptr = unsafe { o_ptr.add(64) };
+        idx = unsafe { o_ptr.offset_from(out_ptr) as usize };
+    }
+
+    while idx + 16 <= k {
+        let raw_m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
+        let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
+        unsafe { merge_cst_16b(o_ptr, v_ptr, cst_vec, m16) };
+        v_ptr =
+            unsafe { v_ptr.add(usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8])) };
+        o_ptr = unsafe { o_ptr.add(16) };
+        idx += 16;
+    }
+    if idx + 8 <= k {
+        let raw_m8 = unsafe { *bm_ptr.add(idx >> 3) };
+        let m8 = usize::from(if INVERT { !raw_m8 } else { raw_m8 });
+        unsafe { merge_cst_8b_lo(o_ptr, v_ptr, cst_vec, m8) };
+        v_ptr = unsafe { v_ptr.add(usize::from(POPCNT8[m8])) };
+        idx += 8;
+    }
+    let vc = unsafe { v_ptr.offset_from(v_base) as usize };
+    unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
+}
+
+/// Out-of-line sparse entry point (`v_count * 8 < k`) so the dense fast path keeps a minimal
+/// register footprint.
+#[inline(never)]
+#[target_feature(enable = "neon")]
+unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    unsafe { merge_cst_side_neon_fast::<INVERT, true>(bm, k, cst_sym, v_base, v_len, out_ptr) }
+}
+
+/// 1-iter software-pipelined NEON constant-plus-vector merge. Returns `vc` (vector elements consumed).
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn merge_cst_side_neon<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    sparse: bool,
+    out_ptr: *mut u8,
+) -> usize {
+    if v_len < k + 16 {
+        return unsafe {
+            merge_cst_side_neon_checked::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+        };
+    }
+    if sparse && k >= 64 {
+        return unsafe {
+            merge_cst_side_neon_sparse::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+        };
+    }
+    unsafe { merge_cst_side_neon_fast::<INVERT, false>(bm, k, cst_sym, v_base, v_len, out_ptr) }
 }
 
 /// Table-free D=1 `vqtbl1q` bit-spread `merge_cst_cst_neon` (`neon.h:297-334`).

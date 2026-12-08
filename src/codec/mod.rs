@@ -240,15 +240,14 @@ pub(super) fn read_hdr_u16(hdr: &[u8], hcur: &mut usize) -> Result<u16> {
 /// spine predicate pushdown.
 ///
 /// Larger children decode in-place into `out`'s tail while smaller children ping-pong through
-/// `scratch`, bounding both symbol buffers to `block_values + MERGE_OVERREAD` regardless of tree
-/// alphabet width (`~13.5 KiB` worst-case at `4,096` rows and `150` leaves).
+/// `scratch`, bounding both symbol buffers to `2 * block_values + MERGE_OVERREAD` regardless of
+/// tree alphabet width (bytes past `block_values` are never touched on valid streams, while the
+/// extra slack lets SIMD merges take their unchecked fast path).
 pub struct DecodeWorkspace {
-    /// Decoded root symbol buffer (`block_values + MERGE_OVERREAD`).
+    /// Decoded root symbol buffer (`2 * block_values + MERGE_OVERREAD`).
     pub(super) root_syms: Vec<u8>,
-    /// Ping-pong partner symbol scratch buffer (`block_values + MERGE_OVERREAD`).
+    /// Ping-pong partner symbol scratch buffer (`2 * block_values + MERGE_OVERREAD`).
     pub(super) scratch: Vec<u8>,
-    /// Kernel calls of the block being decoded, reused across blocks.
-    pub(super) plan_ops: Vec<plan::PlanOp>,
 }
 
 /// Odd 64-byte-multiple base offsets (`pivco_huffman_common.h:139-150`) so `base + 16,384` sits
@@ -257,6 +256,11 @@ pub struct DecodeWorkspace {
 pub(super) const ROOT_SYM_OFFSET: usize = 64 * 19;
 pub(super) const SCRATCH_SYM_OFFSET: usize = 64 * 39;
 
+#[inline]
+const fn workspace_sym_cap(block_len: usize) -> usize {
+    block_len * 2 + MERGE_OVERREAD
+}
+
 impl DecodeWorkspace {
     /// Creates an empty workspace that allocates nothing until a decode grows it.
     #[must_use]
@@ -264,14 +268,13 @@ impl DecodeWorkspace {
         Self {
             root_syms: Vec::new(),
             scratch: Vec::new(),
-            plan_ops: Vec::new(),
         }
     }
 
     /// Allocates an L1-resident workspace sized tightly to `tree` and `block_values`.
     #[must_use]
     pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {
-        let sym_cap = block_values + MERGE_OVERREAD;
+        let sym_cap = workspace_sym_cap(block_values);
         Self {
             root_syms: vec![0u8; ROOT_SYM_OFFSET + sym_cap],
             scratch: if tree.has_vec_vec {
@@ -279,7 +282,6 @@ impl DecodeWorkspace {
             } else {
                 Vec::new()
             },
-            plan_ops: Vec::with_capacity(tree.nodes.len()),
         }
     }
 
@@ -294,7 +296,7 @@ impl DecodeWorkspace {
     /// internal node.
     #[inline]
     pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
-        let sym_cap = block_len + MERGE_OVERREAD;
+        let sym_cap = workspace_sym_cap(block_len);
         if into_root && self.root_syms.len() < ROOT_SYM_OFFSET + sym_cap {
             self.root_syms.resize(ROOT_SYM_OFFSET + sym_cap, 0);
         }
