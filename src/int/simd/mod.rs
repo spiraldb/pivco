@@ -46,7 +46,14 @@ const WIDE_MAX_EBITS: u8 = 57;
 
 /// `Pow2-Bin` lookups for symbols below 64: raw width `e`, and the leading bits `l` such that a
 /// value is `(l << e) | raw`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+))]
 const fn pow2_luts64() -> ([u8; 64], [u8; 64]) {
     let mut e = [0u8; 64];
     let mut l = [0u8; 64];
@@ -63,7 +70,14 @@ const fn pow2_luts64() -> ([u8; 64], [u8; 64]) {
     (e, l)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+))]
 static POW2_LUTS64: ([u8; 64], [u8; 64]) = pow2_luts64();
 
 /// Reads a little-endian `u64` from `raw[byte_idx..]`, zero-padding any bytes past `raw.len()`.

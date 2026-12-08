@@ -37,6 +37,7 @@ use core::arch::x86_64::_mm256_srlv_epi64;
 use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi64;
 use core::arch::x86_64::_mm256_subs_epu8;
+use core::arch::x86_64::_mm256_testz_si256;
 
 use super::read_raw_u64_clamped;
 use crate::int::pow2_bin::raw_bits_of;
@@ -186,6 +187,7 @@ pub(super) unsafe fn decode_pow2_values_wide<Out, F: Fn(u64) -> Out>(
     let big_bias = _mm256_set1_epi64x(224);
     let high_half = _mm256_setr_epi64x(0, 0, -1, -1);
     let max_sym = _mm_set1_epi8(WIDE_MAX_SYM as i8);
+    let mask_e0 = _mm256_set1_epi8(0xE0u8 as i8);
 
     let count = syms.len();
     let out_ptr = dst.as_mut_ptr();
@@ -193,6 +195,21 @@ pub(super) unsafe fn decode_pow2_values_wide<Out, F: Fn(u64) -> Out>(
     let mut i = 0usize;
 
     while i + 4 <= count && (bit_pos >> 3) + 32 <= raw.len() {
+        if i + 32 <= count {
+            // SAFETY: `i + 32 <= count == syms.len()`.
+            let sym32 = unsafe { _mm256_loadu_si256(syms.as_ptr().add(i).cast()) };
+            if _mm256_testz_si256(sym32, mask_e0) != 0 {
+                for j in 0..32 {
+                    // SAFETY: `i + 32 <= count == dst.len()` and `syms[i + j] < 32`.
+                    unsafe {
+                        let s = *syms.as_ptr().add(i + j);
+                        (*out_ptr.add(i + j)).write(map_out(u64::from(s)));
+                    }
+                }
+                i += 32;
+                continue;
+            }
+        }
         // SAFETY: `i + 4 <= count == syms.len()`.
         let packed = unsafe { syms.as_ptr().add(i).cast::<i32>().read_unaligned() };
         let clamped = _mm_min_epu8(_mm_cvtsi32_si128(packed), max_sym);
@@ -247,6 +264,21 @@ pub(super) unsafe fn decode_pow2_values_wide<Out, F: Fn(u64) -> Out>(
     }
 
     while i < count {
+        if i + 32 <= count {
+            // SAFETY: `i + 32 <= count == syms.len()`.
+            let sym32 = unsafe { _mm256_loadu_si256(syms.as_ptr().add(i).cast()) };
+            if _mm256_testz_si256(sym32, mask_e0) != 0 {
+                for j in 0..32 {
+                    // SAFETY: `i + 32 <= count == dst.len()` and `syms[i + j] < 32`.
+                    unsafe {
+                        let s = *syms.as_ptr().add(i + j);
+                        (*out_ptr.add(i + j)).write(map_out(u64::from(s)));
+                    }
+                }
+                i += 32;
+                continue;
+            }
+        }
         let sym = syms[i].min(WIDE_MAX_SYM);
         let eb = raw_bits_of(sym);
         let val = if eb == 0 {
