@@ -732,5 +732,41 @@
     "log": "/home/ec2-user/pivco/target/extrema/logs/build-u4-v46-v4.txt",
     "isolated": true,
     "binary_sha256": "38dce9993eeabe8fe70647b0c0772566b75ecba78f08c9ae956d18d829f0fd4c"
+  },
+  "single-lut-v47:v3": {
+    "exit_code": 0,
+    "seconds": 3.0422332701273263,
+    "source_sha256": "b41c2ebcb656e2bc4e23f2fd624482742d512617869de8be8d5377f416f59d2c",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-single-lut-v47-v3.txt",
+    "isolated": true,
+    "binary_sha256": "449731aba753ae965313405da1749dbf53b7e3fc9f63665a930879f7bf357cfb"
+  },
+  "single-lut-v47:v4": {
+    "exit_code": 0,
+    "seconds": 3.0799421817064285,
+    "source_sha256": "b41c2ebcb656e2bc4e23f2fd624482742d512617869de8be8d5377f416f59d2c",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-single-lut-v47-v4.txt",
+    "isolated": true,
+    "binary_sha256": "04fca384ffe29c50ef53bf1e9d4f2613149e5c19da657cdeaf466ec9449f85df"
+  },
+  "pair64-v48:v3": {
+    "exit_code": 0,
+    "seconds": 3.1183202522806823,
+    "source_sha256": "ba5383e54be9cf6ea2a9fef333eece788d888699957caed6da7f13ee60340f81",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-pair64-v48-v3.txt",
+    "isolated": true,
+    "binary_sha256": "adbe826e84975d87f891240e95a1d058b1e72153626b4806a11a288d43b3be59"
+  },
+  "pair64-v48:v4": {
+    "exit_code": 0,
+    "seconds": 3.0390519280917943,
+    "source_sha256": "ba5383e54be9cf6ea2a9fef333eece788d888699957caed6da7f13ee60340f81",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-pair64-v48-v4.txt",
+    "isolated": true,
+    "binary_sha256": "25fd69c030908d6c7439827754967b02e11dc21f24c70e8f3276aac94c2c8457"
   }
 }

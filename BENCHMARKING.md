@@ -139,6 +139,24 @@ For a focused retest, `PIVCO_VS_C_INPUTS` and `PIVCO_VS_C_MODES` accept comma-se
 existing names (for example `hits.Title` and `pha`). Unknown or empty selections fail.
 These filters leave the default sweep and benchmark names unchanged.
 
+For a base/head comparison that uses the same physical input/output buffers, build both
+unchanged source trees under private package names and link the paired driver:
+
+```bash
+python3 tools/build_paired_versions.py --base-source /path/to/develop --head-source . \
+  --out target/paired
+PIVCO_PAIRED_RAW=1 target/paired/paired_versions .bench-data/bytes \
+  > paired.tsv 2> paired-samples.tsv
+python3 tools/report_paired_versions.py paired.tsv --out paired-summary.json
+```
+
+The driver compares actual encoded bytes and checks both roundtrips before timing. Each
+encoder reuses one output `Vec`; both decoders share one encoded slice and output slice.
+It alternates batches and retains all per-case flags. Build metadata records source hashes,
+compiler versions, flags and the linked binary hash. CPU flags control code generation;
+runtime dispatch still follows the host. Local v3 evidence uses capped source snapshots;
+Milan CI uses the actual AVX2 CPU. No CodSpeed workload or name changes.
+
 ## Writing benchmarks
 
 ### Separate setup from measured work
