@@ -7,50 +7,72 @@ packers. The target is every shared encode/decode case within 3% of C and encode
 
 ## Latest completed end-to-end CI
 
-[Run 48055514358](https://github.com/spiraldb/pivco/actions/runs/48055514358) compares
-`1bfc3e3` against `a729162` on actual Milan/Sapphire Rapids/Graviton3 hosts. The
-`ci-validated-*-head/base.tsv` files contain every result extracted from the completed job
-logs. `ci-validated-summary.json` retains every shared case and flags each gap individually.
+[Run 48060051676](https://github.com/spiraldb/pivco/actions/runs/48060051676) compares
+`2def652` against `a729162` on actual Milan/Sapphire Rapids/Graviton3 hosts. The
+`ci-compact-*-head/base.tsv` files contain every result extracted from the completed job
+logs. `ci-compact-summary.json` retains every shared case and flags each gap individually.
 These are whole-corpus end-to-end throughput ratios, not averages.
 
 | Runner | Encode cases >=20% faster than develop | Encode cases within 3% of C | Decode cases within 3% of C |
 | --- | ---: | ---: | ---: |
-| AVX2, Milan | 16 / 112 | 109 / 112 | 112 / 112 |
-| AVX-512, Sapphire Rapids | 50 / 112 | 112 / 112 | 111 / 112 |
+| AVX2, Milan | 17 / 112 | 109 / 112 | 110 / 112 |
+| AVX-512, Sapphire Rapids | 81 / 112 | 112 / 112 | 109 / 112 |
 
-Milan CounterID PH encode is 3.04x and MobilePhoneModel PH encode is 1.67x faster than
-develop. On the preceding completed Sapphire Rapids run, Chinese PH, Title PH and JSON PH
-encode improve 1.72x, 1.54x and 1.42x respectively; `ci-followup-v4-*.tsv` retains those
-measurements. The maximum encoded-size increase versus C is 1.376% on both x86 runners.
+Milan CounterID PH encode is 3.15x and MobilePhoneModel PH encode is 1.73x faster than
+develop. Sapphire Rapids Chinese PH, Title PH and JSON PH encode improve 1.71x, 1.57x and
+1.45x respectively. **All 28 AVX-512 Exact encode cases exceed 20% gains** over develop,
+with per-case speedups 1.20–1.51x. The maximum encoded-size increase versus C is 1.376%.
 
-The remaining Milan encode gaps versus C are SAO Exact (29.23% slower), HTML Exact
-(18.80%) and X-ray Exact (17.38%). The remaining Sapphire Rapids decode gap is URL Exact
-(4.70%). These cases are explicitly unresolved. This head's build/test/lint/docs/MSRV
-[CI also passes](https://github.com/spiraldb/pivco/actions/runs/48055514411).
+The remaining Milan encode gaps versus C are SAO Exact (22.56% slower), HTML Exact
+(12.18%) and X-ray Exact (11.46%). Milan URL Exact decode is 5.83% slower than C and MR PH
+is 3.01% slower. Sapphire Rapids URL Exact decode is 4.96% slower, SearchPhrase PH 3.46%,
+and SearchPhrase Auto 3.71%. These cases are explicitly unresolved.
 
-The local `final-v14` full sweep covers all 672 cases (28 inputs, six modes, two operations,
-two tiers) with three alternating >=25ms samples per executable. It records 26 AVX2 and 44
-AVX-512 encode wins >=20%, no encode regression >3%, and one AVX2 decode regression >3%
-(Calgary pic OP-PHA, 3.37% slower) that requires a longer retest. All remaining local decode
-cases are within 3% of develop. `final-full-summary.json` keeps each case; the compressed
-JSONL retains all 4,032 observations. Nine-sample >=30ms paired C results are in `final-c*`.
+The latest CI also flags regressions versus develop that the local run does not reproduce:
+Milan IsRefresh decode is about 18% slower and gzip decode 4–5% slower; Sapphire Rapids JPEG
+Auto/Exact decode is about 6% slower. All flags remain in the summary and require investigation.
+The all-case target is not met. Build/test CI caught test-only feature/lint configuration
+errors; the subsequent guards match the existing x86/std and NEON test callers and pass local
+strict Clippy/default-feature checks. CI for that final test-only correction is pending.
 
-## Compact DP follow-up
+The earlier fully green [build/test/lint/docs/MSRV CI](https://github.com/spiraldb/pivco/actions/runs/48055514411)
+and [benchmark CI](https://github.com/spiraldb/pivco/actions/runs/48055514358) at `1bfc3e3` are
+retained in `ci-validated-*`. That run records 16/112 AVX2 and 50/112 AVX-512 encode gains
+>=20%, all AVX2 decode cases within 3% of C, and one AVX-512 decode gap (URL Exact, 4.70%).
 
-The subsequent `coefficients-v16` source halves the slot-DP cost/traceback plane by storing
-only reachable triangular rows, and shares chunk coefficients across a level. The exact
+## Final local sweep and compact DP
+
+The `coefficients-v16` source halves the slot-DP cost/traceback plane by storing only
+reachable triangular rows, and shares chunk coefficients across a level. The exact
 floating-point operation order is retained. The independent rectangular/triangular oracle
 compares cost bits and complete traceback arrays across alphabet sizes 2 through 256,
 including forced AVX2 execution. All 93 library tests, workspace tests, doctests and strict
-Clippy pass. End-to-end CI for this follow-up is pending.
+Clippy pass. Native AVX-512 and explicitly capped AVX2 AddressSanitizer runs also pass all
+93 library tests and four Hegel property tests (100 cases), including malformed inputs.
+Compressed logs retain the actual commands' results.
 
 Seven alternating >=80ms samples over five inputs show additional Exact encode gains over
 `final-v14` of 1.012–1.028x AVX2 and 1.045–1.093x AVX-512; both Auto and Exact observations
 are retained in `coefficients-screen.jsonl.gz`, alongside the isolated triangular-layout
-screen. A separate run writes and compares the **actual encoded bytes** for all 336
-tier/input/mode combinations against fresh develop: every stream is identical and roundtrips.
+screen. The complete subsequent local sweep covers all 672 cases (28 inputs, six modes, two
+operations, two tiers), with three alternating >=30ms samples per executable. It records
+25 AVX2 and 53 AVX-512 encode wins >=20%, no encode or decode regression >3%, and largest
+encode gains of 3.30x AVX2 and 1.73x AVX-512. `compact-full-summary.json` retains every case;
+the compressed JSONL retains all 4,032 observations. A 15-sample >=200ms Calgary pic OP-PHA
+decode retest also falls within 3% of develop on both tiers.
+
+A separate run writes and compares the **actual encoded bytes** for all 336 tier/input/mode
+combinations against fresh develop: every stream is identical and roundtrips.
 `wire-coefficients-v16.json.gz` includes each length and SHA-256 digest. The final test-only
-change adds an explicit successful-solve assertion; production code matches that snapshot.
+changes strengthen the successful-solve assertion and fix its configuration guards;
+production code matches that measured snapshot.
+
+Nine-sample >=30ms paired C results at the preceding `final-v14` source are retained in
+`final-c*`. On this Granite Rapids host, their remaining >3% gaps include AVX2 HTML/SAO
+Exact encode and AVX-512 SAO Auto encode, plus seven AVX-512 decode cases (largest: JSON
+Exact, 10.55% slower than C). These earlier local C results must not be conflated with the
+latest compact-DP CI results or a Milan emulation. The earlier full local sweep and every
+isolated/rejected measurement remain available; no averages are used to dismiss a loss.
 
 ## Changes and isolated measurements
 

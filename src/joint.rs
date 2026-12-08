@@ -1510,7 +1510,8 @@ pub(crate) fn joint_optimize_lengths_bounded(
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64", feature = "std"))]
+#[cfg(test)]
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 mod slot_layout_tests {
     use super::{JL_KAPPA_EFF, JL_LAMBDA, MAX_TREE_DEPTH, solve_slot_dp_with_layout};
     use alloc::vec;

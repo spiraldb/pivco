@@ -2053,7 +2053,11 @@ fn neon_disabled_for_tests() -> bool {
 /// returning `true` if handled.
 #[expect(clippy::too_many_arguments)]
 #[inline]
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
+#[cfg(any(
+    all(target_arch = "x86_64", feature = "std"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 pub(crate) fn dp_sweep_row_simd(
     row: &mut [f32],
     prow: &mut [MaybeUninit<u16>],
