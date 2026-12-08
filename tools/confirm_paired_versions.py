@@ -23,7 +23,7 @@ inputs = {
     # Keep the confirmed flag encoder and six-bit flat decoder outliers in the
     # longer comparison even when the new full sweep puts them inside 3%.
     'hits.IsRefresh.u8', 'hits.OS.u8', 'ref.dna_fasta.fa', 'silesia.nci',
-    'hits.MobilePhoneModel',
+    'hits.MobilePhoneModel', 'hits.Robotness.u8',
 }
 inputs.update(r['input'] for r in rows if float(r['head_ns']) > 1.03 * float(r['base_ns']))
 assert inputs <= {r['input'] for r in rows}
@@ -39,5 +39,5 @@ with (a.out / 'paired.tsv').open('w') as table, (a.out / 'samples.tsv').open('w'
 subprocess.run([sys.executable, str(Path(__file__).with_name('report_paired_versions.py')),
                 str(a.out / 'paired.tsv'), '--out', str(a.out / 'summary.json')], check=True)
 (a.out / 'selection.json').write_text(json.dumps({'inputs': sorted(inputs),
-    'samples': 15, 'batch_ms': 50, 'selection': 'all flagged inputs plus eight historical outliers'},
+    'samples': 15, 'batch_ms': 50, 'selection': 'all flagged inputs plus nine historical outliers'},
     indent=2) + '\n')

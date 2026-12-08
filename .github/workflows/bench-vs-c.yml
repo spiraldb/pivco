@@ -209,6 +209,7 @@ jobs:
             paired-samples.tsv
             paired-summary.json
             ${{ runner.temp }}/paired/metadata.json
+            ${{ runner.temp }}/paired/paired_versions
           if-no-files-found: ignore
           retention-days: 7
 

@@ -1,9 +1,34 @@
 # Per-case x86 optimization from fresh develop
 
-Current base: `6952b3b`, freshly fetched `develop` and merged into this branch after it advanced.
+Current base: `850da03`, freshly fetched `develop` and merged into this branch after it advanced.
 The original `a729162` baseline remains identified in the historical evidence. This repository
 has no `main`. The target is every comparable encode/decode case within 3% of C and develop,
 encoded sizes within 3%, and at least 20% throughput wins. It is **not yet established**.
+
+## Broad-alphabet guard and six-bit native decoder follow-up
+
+Develop advanced to `850da03` with integer SIMD work and merged cleanly. The byte
+codec is now measured against that exact base. The cutoff stays per case: claimed
+wins require at least 1.20x throughput, neither operation may take over 3% longer
+than develop or C, and encoded size must stay within 3% of C. A 1.20x speedup is a
+16.67% reduction in elapsed time.
+
+The preceding `6b1b20d` end-to-end run
+[48159037716](https://github.com/spiraldb/pivco/actions/runs/48159037716) passes all
+build, CodSpeed and benchmark jobs. Every shared C policy passes the full and
+longer C comparisons on both x86 runners. That green workflow does not establish
+the target: longer same-buffer comparison confirms Robotness shallow-d0/d1 encode
+at +3.95–4.22% and native DNA shallow-d0 decode at +16.39% versus develop. The
+full native DNA run had no loss, so the longer context is retained as a distinct
+measurement. The short Milan Mobile decode flags clear in the longer run.
+
+`bounded-six-v85` skips nibble-table construction when the caller already knows
+there are more than sixteen symbols. The native six-bit decoder reads exactly
+48 packed bytes for each group of 64 symbols and has a separate width-specific
+entry point. Existing scalar and all-output-offset oracles cover these kernels.
+No CodSpeed case is added; longer CI confirmation always includes Robotness as
+a ninth historical input and both x86 paired executables are retained as artifacts.
+New local and end-to-end results are required before claiming these gaps closed.
 
 ## Narrow-alphabet validation and four-bit native decode follow-up
 

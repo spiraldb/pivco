@@ -969,7 +969,13 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
         if feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
             // `out.len() == n`.
-            unsafe { x86_512::unpack_flat_avx512(d, n, packed, c2s_64, out.as_mut_ptr()) };
+            unsafe {
+                match d {
+                    4 => x86_512::unpack_flat_d4_avx512(n, packed, c2s_64, out.as_mut_ptr()),
+                    6 => x86_512::unpack_flat_d6_avx512(n, packed, c2s_64, out.as_mut_ptr()),
+                    _ => x86_512::unpack_flat_avx512(d, n, packed, c2s_64, out.as_mut_ptr()),
+                }
+            }
             return;
         }
         if feats.avx2 {
@@ -1557,7 +1563,9 @@ pub(crate) fn all_bytes_eq(bytes: &[u8], expected: u8) -> bool {
 
 /// Returns the index of the first byte `b` in `bytes` whose bit in `seen_bits` is `0`.
 #[inline]
-fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
+fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32], active: usize) -> Option<usize> {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = active;
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() && bytes.len() >= 64 {
@@ -1570,7 +1578,12 @@ fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
         if bytes.len() >= 64 {
             let feats = x86::features();
             if feats.avx2 {
-                if let Some(table) = x86::unique_nibble_membership(seen_bits) {
+                // More than sixteen symbols must share a low nibble. Reuse
+                // the caller's cardinality, avoiding repeated failed table
+                // construction while patching broad, sparsely sampled alphabets.
+                if active <= 16
+                    && let Some(table) = x86::unique_nibble_membership(seen_bits)
+                {
                     if feats.avx512 {
                         // SAFETY: CPUID verified AVX-512, and the lookup exactly
                         // represents the seen set without nibble collisions.
@@ -1611,7 +1624,7 @@ pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
         return;
     }
     let mut idx = 0usize;
-    while let Some(rel) = find_first_unseen(&bytes[idx..], &seen_bits) {
+    while let Some(rel) = find_first_unseen(&bytes[idx..], &seen_bits, active) {
         let start = idx + rel;
         let end = (start + 256).min(bytes.len());
         for &b in &bytes[start..end] {
@@ -1648,7 +1661,7 @@ pub(crate) fn all_bytes_covered(bytes: &[u8], lens: &[u8; 256]) -> bool {
     if active == 1 {
         return all_bytes_eq(bytes, s0);
     }
-    find_first_unseen(bytes, &seen_bits).is_none()
+    find_first_unseen(bytes, &seen_bits, active).is_none()
 }
 
 /// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]` (clearing
@@ -2832,7 +2845,8 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
 #[cfg(test)]
 pub(crate) mod test_only {
     pub(crate) fn find_first_unseen(bytes: &[u8], seen: &[u8; 32]) -> Option<usize> {
-        super::find_first_unseen(bytes, seen)
+        let active = seen.iter().map(|b| b.count_ones() as usize).sum();
+        super::find_first_unseen(bytes, seen, active)
     }
     use alloc::vec::Vec;
 
