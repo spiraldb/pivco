@@ -7,38 +7,41 @@ packers. The target is every shared encode/decode case within 3% of C and encode
 
 ## Latest completed end-to-end CI
 
-[Run 48060051676](https://github.com/spiraldb/pivco/actions/runs/48060051676) compares
-`2def652` against `a729162` on actual Milan/Sapphire Rapids/Graviton3 hosts. The
-`ci-compact-*-head/base.tsv` files contain every result extracted from the completed job
-logs. `ci-compact-summary.json` retains every shared case and flags each gap individually.
-These are whole-corpus end-to-end throughput ratios, not averages.
+[Run 48088098482](https://github.com/spiraldb/pivco/actions/runs/48088098482) compares
+`474b5d5` with `a729162` on actual Milan/Sapphire Rapids/Graviton3 hosts. All benchmark
+and build/test/lint/docs/MSRV jobs pass. The complete head/base tables are retained as
+`ci-costs-v25-*.tsv`; `ci-costs-v25-summary.json` keeps all 112 shared cases per x86 tier.
 
 | Runner | Encode cases >=20% faster than develop | Encode cases within 3% of C | Decode cases within 3% of C |
 | --- | ---: | ---: | ---: |
-| AVX2, Milan | 17 / 112 | 109 / 112 | 110 / 112 |
-| AVX-512, Sapphire Rapids | 81 / 112 | 112 / 112 | 109 / 112 |
+| AVX2, Milan | 20 / 112 | 110 / 112 | 112 / 112 |
+| AVX-512, Sapphire Rapids | 83 / 112 | 112 / 112 | 112 / 112 |
 
-Milan CounterID PH encode is 3.15x and MobilePhoneModel PH encode is 1.73x faster than
-develop. Sapphire Rapids Chinese PH, Title PH and JSON PH encode improve 1.71x, 1.57x and
-1.45x respectively. **All 28 AVX-512 Exact encode cases exceed 20% gains** over develop,
-with per-case speedups 1.20–1.51x. The maximum encoded-size increase versus C is 1.376%.
+The largest main-relative encode gains are 3.177x AVX2 and 1.704x AVX-512. Encoded
+sizes match develop; the largest shared-mode increase versus C is 1.376%. Every
+shared-mode AVX-512 encode/decode case and AVX2 decode case is within 3% of C. The
+remaining AVX2 encode gaps are HTML Exact (6.215% more time than C) and SAO Exact
+(14.946%). X-ray Exact is now within the cutoff. The two-symbol decode regression is
+resolved: IsRefresh improves 12.2–13.1% on Milan and 9.7–11.4% on Sapphire Rapids.
 
-The remaining Milan encode gaps versus C are SAO Exact (22.56% slower), HTML Exact
-(12.18%) and X-ray Exact (11.46%). Milan URL Exact decode is 5.83% slower than C and MR PH
-is 3.01% slower. Sapphire Rapids URL Exact decode is 4.96% slower, SearchPhrase PH 3.46%,
-and SearchPhrase Auto 3.71%. These cases are explicitly unresolved.
+Main-relative flags remain visible: Milan AdvEngineID adaptive, MobilePhoneModel adaptive,
+OS and SearchEngineID decode; Sapphire Rapids JPEG Auto/Exact decode. These have not
+been declared solved. For the raw gzip/JPEG cases, the same run separately tests exactly
+the same base-generated encoded stream at every source/output offset pair from
+`{0,16,32,48}`. No case exceeds 3% regression: worst runtime ratios are 1.0252 on Milan
+and 1.0074 on Sapphire Rapids. The 32 per-tier cases are retained in
+`ci-costs-v25-*-alignment.json`. This isolates allocation-dependent raw-copy behavior.
 
-The latest CI also flags regressions versus develop that the local run does not reproduce:
-Milan IsRefresh decode is about 18% slower and gzip decode 4–5% slower; Sapphire Rapids JPEG
-Auto/Exact decode is about 6% slower. All flags remain in the summary and require investigation.
-The all-case target is not met. Build/test CI caught test-only feature/lint configuration
-errors; the subsequent guards match the existing x86/std and NEON test callers and pass local
-strict Clippy/default-feature checks. CI for that final test-only correction is pending.
+The next candidate uses identical controlled page offsets for both C and Rust decode
+buffers, with setup and copies outside timing, and adds a packed decision-bit AVX2 DP
+sweep. Its local byte proof matches all 336 streams. The decision-bit-only trial gives
+about 2% additional local SAO/X-ray Exact encode improvement. Multiplication hoisting
+and scanning for a live DP interval were measured and rejected; neither improves Exact
+encoding. The latter slows Exact by 3–9%. CI for the next candidate is pending; the
+all-case target is not yet established.
 
-The earlier fully green [build/test/lint/docs/MSRV CI](https://github.com/spiraldb/pivco/actions/runs/48055514411)
-and [benchmark CI](https://github.com/spiraldb/pivco/actions/runs/48055514358) at `1bfc3e3` are
-retained in `ci-validated-*`. That run records 16/112 AVX2 and 50/112 AVX-512 encode gains
->=20%, all AVX2 decode cases within 3% of C, and one AVX-512 decode gap (URL Exact, 4.70%).
+Historical results below retain the earlier measurements and unresolved flags at each
+snapshot. They are superseded by the explicitly identified latest run above.
 
 ## Final local sweep and compact DP
 
@@ -176,7 +179,7 @@ skip a redundant negative-infinity check while the arbitrary-input test adapter 
 The scalar oracle now covers 1,000 model rows and 1,000 arbitrary/non-finite rows per tier.
 Seven >=80ms alternating local Exact samples show 4.9% HTML, 6.3% Mozilla, 8.4% SAO and 6.7%
 X-ray gains over `align512-v23`; the Auto cases and their small losses remain in the data.
-CI for this follow-up is pending.
+The completed run for this follow-up is linked at the top.
 
 Aligning long native vector-vector merges also gives 1–2.5% gains in the targeted screen,
 with all losses below 1%. Its independent oracle varies all output byte offsets and checks

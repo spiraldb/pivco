@@ -113,7 +113,7 @@ chosen at run time, whatever `RUSTFLAGS` says. Force a C tier with `PIVCO_PRIMS`
 ## Comparing with C in a pull request
 
 Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
-`pivco` and C on every input, whole, on AVX-512 and NEON hosts, and updates the reports on each
+`pivco` and C on every input, whole, on AVX2, AVX-512 and NEON hosts, and updates the reports on each
 later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
 better), encode time and decode time (below 1 is faster). The comment opens with geometric means
 per mode, for integer columns and for text and binary inputs apart, and the cases furthest behind
@@ -130,6 +130,11 @@ python3 scripts/vs_c_report.py vs_c.tsv
 
 `examples/vs_c.rs` alternates batches of `pivco` and C calls on the same input and keeps the
 median of 21 samples (`PIVCO_VS_C_SAMPLES`), so drift on the host hits both sides alike.
+Decode fixtures and output slices use identical page offsets for both libraries, independently
+of allocations made during encoding. They default to offset zero; set `PIVCO_VS_C_SRC_OFFSET`
+and `PIVCO_VS_C_DST_OFFSET` to values in `0..4096` to test other alignments. The runner reports
+the requested offsets on stderr and checks the actual addresses. Allocations, fixture copies
+and roundtrip validation happen outside the timed decode calls; encoded bytes are unchanged.
 
 ## Writing benchmarks
 

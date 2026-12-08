@@ -42,6 +42,9 @@ fn main() {
 
     let samples = env_usize("PIVCO_VS_C_SAMPLES", 21);
     let batch_ns = env_usize("PIVCO_VS_C_BATCH_MS", 2) as f64 * 1e6;
+    let source_offset = env_usize("PIVCO_VS_C_SRC_OFFSET", 0);
+    let output_offset = env_usize("PIVCO_VS_C_DST_OFFSET", 0);
+    eprintln!("BUFFER_ALIGNMENT\t{source_offset}\t{output_offset}");
 
     let inputs = byte_inputs();
     assert!(
@@ -128,25 +131,46 @@ fn main() {
                 },
             );
 
-            let mut ours_dec = vec![0u8; data.len()];
-            let mut c_dec = vec![0u8; data.len()];
+            let ours_wire = DecodeBuffer::with_bytes(&ours_encoded, source_offset);
+            let c_wire = DecodeBuffer::with_bytes(&c_encoded, source_offset);
+            let mut ours_dec = DecodeBuffer::new(data.len(), output_offset);
+            let mut c_dec = DecodeBuffer::new(data.len(), output_offset);
             assert_eq!(
-                pivco::decompress_bytes_into(&ours_encoded, &mut ours_dec).unwrap(),
+                pivco::decompress_bytes_into(ours_wire.as_slice(), ours_dec.as_mut_slice())
+                    .unwrap(),
                 data.len()
             );
-            assert!(ours_dec == data, "{}/{mode}: pivco round trip", input.name);
-            assert_eq!(c::decompress(&c_encoded, &mut c_dec), data.len());
-            assert!(c_dec == data, "{}/{mode}: C round trip", input.name);
+            assert!(
+                ours_dec.as_slice() == data,
+                "{}/{mode}: pivco round trip",
+                input.name
+            );
+            assert_eq!(
+                c::decompress(c_wire.as_slice(), c_dec.as_mut_slice()),
+                data.len()
+            );
+            assert!(
+                c_dec.as_slice() == data,
+                "{}/{mode}: C round trip",
+                input.name
+            );
             let (ours_decode, c_decode) = time_pair(
                 samples,
                 batch_ns,
                 || {
-                    pivco::decompress_bytes_into(black_box(&ours_encoded), &mut ours_dec).unwrap();
-                    black_box(&ours_dec);
+                    pivco::decompress_bytes_into(
+                        black_box(ours_wire.as_slice()),
+                        ours_dec.as_mut_slice(),
+                    )
+                    .unwrap();
+                    black_box(ours_dec.as_slice());
                 },
                 || {
-                    black_box(c::decompress(black_box(&c_encoded), &mut c_dec));
-                    black_box(&c_dec);
+                    black_box(c::decompress(
+                        black_box(c_wire.as_slice()),
+                        c_dec.as_mut_slice(),
+                    ));
+                    black_box(c_dec.as_slice());
                 },
             );
 
@@ -219,4 +243,43 @@ fn batch(iters: usize, f: &mut impl FnMut()) -> f64 {
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
+}
+
+/// Identical page offsets make decode comparisons independent of the allocator's
+/// state after encoding. Both libraries receive exactly the same requested offset.
+#[cfg(pivco_c)]
+struct DecodeBuffer {
+    storage: Vec<u8>,
+    start: usize,
+    len: usize,
+}
+
+#[cfg(pivco_c)]
+impl DecodeBuffer {
+    fn new(len: usize, offset: usize) -> Self {
+        assert!(offset < 4096, "decode offset must fit in a page");
+        // Leave initialized guard bytes beyond the logical encoded/output slice.
+        let storage = vec![0u8; len + 3 * 4096];
+        let start = storage.as_ptr().align_offset(4096) + offset;
+        assert_eq!((storage.as_ptr() as usize + start) % 4096, offset);
+        Self {
+            storage,
+            start,
+            len,
+        }
+    }
+
+    fn with_bytes(bytes: &[u8], offset: usize) -> Self {
+        let mut buffer = Self::new(bytes.len(), offset);
+        buffer.as_mut_slice().copy_from_slice(bytes);
+        buffer
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.storage[self.start..self.start + self.len]
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.storage[self.start..self.start + self.len]
+    }
 }

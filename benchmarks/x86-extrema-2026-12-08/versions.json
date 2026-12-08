@@ -1,4 +1,44 @@
 {
+  "packed-ci-v38": {
+    "snapshot": "working-tree",
+    "head": "474b5d574e996e750ce3f98955619510d75a9d1d",
+    "source_sha256": "303a4d176ceaf4c9e9cd7fdf7a5991a74d77b01a7cc8591796c34bd04a9a44b8"
+  },
+  "live-packed-v37": {
+    "snapshot": "working-tree",
+    "head": "474b5d574e996e750ce3f98955619510d75a9d1d",
+    "source_sha256": "c6bd358fa696cc09b77804776d642a45ce77ac49dbda83d233c790c0e2143bb6"
+  },
+  "live-packed-v36": {
+    "snapshot": "working-tree",
+    "head": "474b5d574e996e750ce3f98955619510d75a9d1d",
+    "source_sha256": "39a10ce74e35ef8a98c6348f07a62fd75c2cf35301559780e06ea5c7fd4f3d1d"
+  },
+  "packed-raw-v35": {
+    "snapshot": "working-tree",
+    "head": "474b5d574e996e750ce3f98955619510d75a9d1d",
+    "source_sha256": "1a2d9b6c884837afd9ddf5f058a29fcf3a2f280ed73a1a2b92635429555faadd"
+  },
+  "packed-decision-v34": {
+    "snapshot": "working-tree",
+    "head": "474b5d574e996e750ce3f98955619510d75a9d1d",
+    "source_sha256": "008d13b09addee4b54615dfab9952ae622092dde170a221d1f7feac55ab36707"
+  },
+  "weighted-v33": {
+    "snapshot": "working-tree",
+    "head": "474b5d574e996e750ce3f98955619510d75a9d1d",
+    "source_sha256": "b03dd2df65bf47d1b9f460a03d02a384b7dd90c567c02c77d2cad1628c7959b0"
+  },
+  "flat-alignment-v31": {
+    "snapshot": "working-tree",
+    "head": "474b5d574e996e750ce3f98955619510d75a9d1d",
+    "source_sha256": "0e079d75e843e34792f4e127c4e0eb452ee5cef9d8ce05bf842874c98fa79e10"
+  },
+  "u32-path-v29": {
+    "snapshot": "working-tree",
+    "head": "474b5d574e996e750ce3f98955619510d75a9d1d",
+    "source_sha256": "93b288187e3aad62341ef37f7c42e95035737e68a2a9a47791a8b691fc00afee"
+  },
   "aligned-vv-v27": {
     "snapshot": "working-tree",
     "head": "737722b600d0fc382f36ba48f92feab6cdf9d6cf",

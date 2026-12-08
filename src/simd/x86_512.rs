@@ -426,6 +426,22 @@ pub(super) unsafe fn unpack_flat_avx512(
     let step = 8 * du;
     let mut i = 0usize;
     let mut byte = 0usize;
+    let lead = out.align_offset(64);
+    if n >= 1024 && lead != 0 && lead.is_multiple_of(8) {
+        // SAFETY: n >= 1024 covers the first 64 codes; the masked store writes
+        // only the prefix. Whole groups of eight codes end on a packed-byte boundary.
+        unsafe {
+            let src = raw_window(packed, 0);
+            let codes = _mm512_and_si512(
+                _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
+                code_mask,
+            );
+            let syms = _mm512_permutexvar_epi8(codes, lut);
+            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), syms);
+        }
+        i = lead;
+        byte = lead * du / 8;
+    }
     while i < n {
         // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
         let src = unsafe { raw_window(packed, byte) };
@@ -468,6 +484,21 @@ pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 2
     let code_mask = _mm512_set1_epi8(0x7F);
     let mut i = 0usize;
     let mut byte = 0usize;
+    let lead = out.align_offset(64);
+    if n >= 1024 && lead != 0 && lead.is_multiple_of(8) {
+        // SAFETY: The first 64 codes exist and the masked prefix store is bounded.
+        unsafe {
+            let src = raw_window(packed, 0);
+            let codes = _mm512_and_si512(
+                _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
+                code_mask,
+            );
+            let syms = _mm512_permutex2var_epi8(lut_lo, codes, lut_hi);
+            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), syms);
+        }
+        i = lead;
+        byte = lead * 7 / 8;
+    }
     while i < n {
         // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
         let src = unsafe { raw_window(packed, byte) };

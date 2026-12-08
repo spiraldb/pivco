@@ -2049,6 +2049,18 @@ fn neon_disabled_for_tests() -> bool {
     }
 }
 
+/// Whether wide model rows can record packed item decisions on this CPU.
+#[inline]
+pub(crate) fn packed_dp_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx2 && !f.avx512
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 /// Runs the `solve_slot_dp` 0/1 row knapsack sweep with a target SIMD kernel when available,
 /// returning `true` if handled.
 #[expect(clippy::too_many_arguments)]
@@ -2164,6 +2176,60 @@ pub(crate) fn dp_sweep_row_simd_precomputed<const NONNEGATIVE: bool>(
         row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride, a_row,
     );
     false
+}
+
+/// Model sweep recording item decisions, with no writes when AVX2 is unavailable.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn dp_sweep_row_packed_simd(
+    row: &mut [f32],
+    marks: &mut [MaybeUninit<u8>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_row: &[f32; 9],
+    tc1: f32,
+    dpt: &[f32],
+    stride: usize,
+) -> bool {
+    assert!(row.len() > jcap && stride > jcap && bmax <= 8);
+    assert!(marks.len() >= 8 * (jcap + 1).div_ceil(8));
+    assert!(dpt.len() >= (bmax + 1) * stride);
+    debug_assert!(row[..=jcap].iter().all(|&x| x >= 0.0));
+    #[cfg(target_arch = "x86_64")]
+    if x86::features().avx2 {
+        // SAFETY: Runtime gate and the initialized slice bounds above cover the kernel.
+        unsafe {
+            x86_dp::sweep_packed_avx2(row, marks, jcap, border, bmax, a_row, tc1, dpt, stride);
+        }
+        return true;
+    }
+    let _ = (row, marks, jcap, border, bmax, a_row, tc1, dpt, stride);
+    false
+}
+
+/// Reconstruct a row's chunk powers by undoing item decisions in reverse pass order.
+pub(crate) fn dp_trace_packed(
+    marks: &[u8],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    mut j: usize,
+) -> u16 {
+    assert!(j <= jcap);
+    let width = (jcap + 1).div_ceil(8);
+    assert!(marks.len() >= 8 * width);
+    let pad = width * 8 - (jcap + 1);
+    let mut picked = 0u16;
+    for &b in border.iter().rev() {
+        if b <= bmax {
+            let step = 1usize << (b - 1);
+            if j >= step && marks[(b - 1) * width + (pad + j) / 8] >> ((pad + j) & 7) & 1 != 0 {
+                picked |= 1 << b;
+                j -= step;
+            }
+        }
+    }
+    picked
 }
 /// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
 /// returning `false` without touching `cost` when none applies.

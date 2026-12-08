@@ -539,6 +539,7 @@ fn solve_slot_dp_inner(
     }
     // SAFETY: Every element of `dpt[..2 * (bcap + 1) * dpt_stride]` was initialized above.
     let dpt = unsafe { core::slice::from_raw_parts(dpt.as_ptr().cast::<f32>(), dpt.len()) };
+    let wide_avx2 = sigma >= 128 && crate::simd::packed_dp_available();
     let mut dp0 = [0.0f32; MAX_SYMBOLS + 1];
     for k in 1..=sigma {
         dp0[k] = (p_prefix[k] - p_prefix[k - 1]) as f32;
@@ -588,7 +589,6 @@ fn solve_slot_dp_inner(
             };
             let dpt_p_off = p * (bcap + 1) * dpt_stride;
             let dpt_p_end = dpt_p_off + (bcap + 1) * dpt_stride;
-
             // SAFETY: Every `cost[row_off..row_off + simd_len]` was initialized either by the
             // level-1 priming loop (`l == 1`) or by level `l - 1`'s doubling transition (`l >= 2`),
             // with `+inf` beyond `jcap`.
@@ -599,6 +599,32 @@ fn solve_slot_dp_inner(
                 )
             };
             let simd_picks = &mut arch[prow_off..prow_off + simd_len];
+            if wide_avx2 && jcap >= 32 {
+                let packed_len = 8 * (jcap + 1).div_ceil(8);
+                // SAFETY: At jcap >= 32 the packed planes take at most jcap+8
+                // bytes, fitting the 2*(jcap+1) bytes of this archived u16 row.
+                // The kernel initializes every byte before any traceback read.
+                let marks = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        simd_picks.as_mut_ptr().cast::<MaybeUninit<u8>>(),
+                        packed_len,
+                    )
+                };
+                if !crate::simd::dp_sweep_row_packed_simd(
+                    simd_row,
+                    marks,
+                    jcap,
+                    border,
+                    bmax,
+                    &a_row,
+                    tc1 as f32,
+                    &dpt[dpt_p_off..dpt_p_end],
+                    dpt_stride,
+                ) {
+                    return None;
+                }
+                continue;
+            }
             if crate::simd::dp_sweep_row_simd_precomputed::<true>(
                 simd_row,
                 simd_picks,
@@ -744,11 +770,23 @@ fn solve_slot_dp_inner(
         let arow_off = (l - 1) * plane + row_offsets[t];
         // SAFETY: Every state visited on the optimal path from `cost[row_offsets[sigma] + term_j] < +inf`
         // lies inside `tlo[l]..=thi[l]` and `<= dp_row_cap(t, lmax - l, sigma)`, so `arch` was initialized.
-        let bl = if ((k ^ t) & 1) != 0 {
-            (unsafe { arch[arow_off + ((k - 1 - p) >> 1)].assume_init() }) | 1u16
+        let odd = ((k ^ t) & 1) != 0;
+        let j = if odd { (k - 1 - p) >> 1 } else { (k - p) >> 1 };
+        let jcap = dp_row_cap(t, lmax - l, sigma)?;
+        let picked = if wide_avx2 && jcap >= 32 {
+            // SAFETY: This level/row used the packed kernel, which initialized
+            // all eight decision planes before returning.
+            let marks = unsafe {
+                core::slice::from_raw_parts(
+                    arch.as_ptr().add(arow_off).cast::<u8>(),
+                    8 * (jcap + 1).div_ceil(8),
+                )
+            };
+            crate::simd::dp_trace_packed(marks, jcap, border, l.min(bcap), j)
         } else {
-            unsafe { arch[arow_off + ((k - p) >> 1)].assume_init() }
+            unsafe { arch[arow_off + j].assume_init() }
         };
+        let bl = picked | u16::from(odd);
         out_bl[l] = bl;
         let mut c_l = 0usize;
         for b in 0..=JL_MAX_FLAT {

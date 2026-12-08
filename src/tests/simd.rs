@@ -1227,3 +1227,46 @@ fn test_vector_merge_output_alignment() -> Result<()> {
         Ok(())
     })
 }
+
+/// Construct the packed stream one bit at a time, independently of SIMD packing,
+/// and check every output byte offset across the prefix threshold and final tails.
+#[test]
+fn test_flat_decode_output_alignment() -> Result<()> {
+    with_each_simd_level(|| {
+        let c2s: [u8; 256] = core::array::from_fn(|i| (i * 73 + 19) as u8);
+        for depth in 2u8..=7 {
+            for n in [1023usize, 1024, 1025, 2049] {
+                let mut packed = vec![0u8; (n * usize::from(depth)).div_ceil(8)];
+                let mut want = Vec::with_capacity(n);
+                for i in 0..n {
+                    let code = (i * 85 + i / 3) & ((1usize << depth) - 1);
+                    want.push(c2s[code]);
+                    for bit in 0..usize::from(depth) {
+                        if code >> bit & 1 != 0 {
+                            let at = i * usize::from(depth) + bit;
+                            packed[at / 8] |= 1 << (at & 7);
+                        }
+                    }
+                }
+                for offset in 0..64 {
+                    let mut out = vec![0xA7u8; offset + n + 64];
+                    crate::simd::unpack_flat_codes(
+                        depth,
+                        n,
+                        &packed,
+                        &c2s,
+                        &mut out[offset..offset + n],
+                    );
+                    assert_eq!(&out[offset..offset + n], &want);
+                    assert!(
+                        out[..offset]
+                            .iter()
+                            .chain(&out[offset + n..])
+                            .all(|&b| b == 0xA7)
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
+}

@@ -1,0 +1,1798 @@
+{
+  "x86_v3": [
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.4010124188904645,
+      "decodeSpeedup": 0.9880672137757026,
+      "encodeC": 0.2182795396347469,
+      "decodeC": 0.4662383613227541
+    },
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.2649249695586793,
+      "decodeSpeedup": 0.9706155938375589,
+      "encodeC": 0.2897101385795679,
+      "decodeC": 0.3243618749088654
+    },
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2491105122505446,
+      "decodeSpeedup": 0.9699340788566131,
+      "encodeC": 0.29412641607161333,
+      "decodeC": 0.32374692617231005
+    },
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2469014995933076,
+      "decodeSpeedup": 0.9718057509361759,
+      "encodeC": 0.29405480120012656,
+      "decodeC": 0.3237304334041639
+    },
+    {
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "encodeSpeedup": 3.1769511589990787,
+      "decodeSpeedup": 0.989567452193231,
+      "encodeC": 0.0609218713815223,
+      "decodeC": 0.14903562131176273
+    },
+    {
+      "input": "hits.CounterID.u8",
+      "mode": "pha",
+      "encodeSpeedup": 3.1210790033633056,
+      "decodeSpeedup": 0.9850720622033207,
+      "encodeC": 0.049945149125814194,
+      "decodeC": 0.04549541010071003
+    },
+    {
+      "input": "hits.CounterID.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 2.9904385258241177,
+      "decodeSpeedup": 0.9867676074461698,
+      "encodeC": 0.05218857006231337,
+      "decodeC": 0.04554676533764954
+    },
+    {
+      "input": "hits.CounterID.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 2.9884068597498876,
+      "decodeSpeedup": 0.9877200515242593,
+      "encodeC": 0.05212053220734243,
+      "decodeC": 0.04557221601504333
+    },
+    {
+      "input": "hits.IsRefresh.u8",
+      "mode": "ph",
+      "encodeSpeedup": 0.9921307881741672,
+      "decodeSpeedup": 1.1241146065981749,
+      "encodeC": 0.4448135187814679,
+      "decodeC": 0.21514573236864867
+    },
+    {
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha",
+      "encodeSpeedup": 0.9900342972451267,
+      "decodeSpeedup": 1.1216221957851802,
+      "encodeC": 0.44693158166130487,
+      "decodeC": 0.21442660289260904
+    },
+    {
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 0.987945712193871,
+      "decodeSpeedup": 1.1250346076030242,
+      "encodeC": 0.44129776261244286,
+      "decodeC": 0.21452590027321156
+    },
+    {
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 0.9876237824887316,
+      "decodeSpeedup": 1.1307315403213727,
+      "encodeC": 0.4414086077371053,
+      "decodeC": 0.2138014638609332
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "encodeSpeedup": 1.7161674019336326,
+      "decodeSpeedup": 0.986078348491253,
+      "encodeC": 0.1793521961223084,
+      "decodeC": 0.5174496407530662
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "encodeSpeedup": 1.5080871227670978,
+      "decodeSpeedup": 0.9659188213120593,
+      "encodeC": 0.21575250928159784,
+      "decodeC": 0.3848519070608549
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.4415645285456518,
+      "decodeSpeedup": 0.9586759069915444,
+      "encodeC": 0.2442728936691357,
+      "decodeC": 0.38624176054568815
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.4469424635648043,
+      "decodeSpeedup": 0.9619180622220136,
+      "encodeC": 0.2434581935714163,
+      "decodeC": 0.3864072932670419
+    },
+    {
+      "input": "hits.OS.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.1543447532168516,
+      "decodeSpeedup": 0.963328011374231,
+      "encodeC": 0.4693340665075159,
+      "decodeC": 0.5546484645167962
+    },
+    {
+      "input": "hits.OS.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.1447975300196183,
+      "decodeSpeedup": 0.9633900048550254,
+      "encodeC": 0.4741461309873375,
+      "decodeC": 0.5250685030369485
+    },
+    {
+      "input": "hits.OS.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1376812560196494,
+      "decodeSpeedup": 0.9602740271461184,
+      "encodeC": 0.5062810088871403,
+      "decodeC": 0.5274203220484915
+    },
+    {
+      "input": "hits.OS.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1286993259790017,
+      "decodeSpeedup": 0.960418030901014,
+      "encodeC": 0.5079790389281066,
+      "decodeC": 0.5277774858809505
+    },
+    {
+      "input": "hits.Robotness.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.1150545789997446,
+      "decodeSpeedup": 1.0410313582966506,
+      "encodeC": 0.5507203588017028,
+      "decodeC": 0.6321682359534478
+    },
+    {
+      "input": "hits.Robotness.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.126173986720587,
+      "decodeSpeedup": 1.0454025577929504,
+      "encodeC": 0.5154199558697516,
+      "decodeC": 0.5421639204616631
+    },
+    {
+      "input": "hits.Robotness.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1413303592496529,
+      "decodeSpeedup": 1.04407691759901,
+      "encodeC": 0.5434365357962347,
+      "decodeC": 0.5420058752102016
+    },
+    {
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1585836490983379,
+      "decodeSpeedup": 1.027559501073456,
+      "encodeC": 0.6703642482712903,
+      "decodeC": 0.4519791164371737
+    },
+    {
+      "input": "hits.SearchEngineID.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.298398819784816,
+      "decodeSpeedup": 0.9106950354609928,
+      "encodeC": 0.4069863598175445,
+      "decodeC": 0.5489457127729156
+    },
+    {
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.2148609412898626,
+      "decodeSpeedup": 0.9433471308004423,
+      "encodeC": 0.46175688710743784,
+      "decodeC": 0.4996936615163982
+    },
+    {
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2026232311270417,
+      "decodeSpeedup": 0.9394331734545364,
+      "encodeC": 0.47515023324544375,
+      "decodeC": 0.5012525840218386
+    },
+    {
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2057550682310103,
+      "decodeSpeedup": 0.9461661352743733,
+      "encodeC": 0.47350947239681085,
+      "decodeC": 0.4985401997382896
+    },
+    {
+      "input": "hits.SearchPhrase",
+      "mode": "ph",
+      "encodeSpeedup": 0.9932523027953077,
+      "decodeSpeedup": 1.0709657157321384,
+      "encodeC": 0.7347527195923523,
+      "decodeC": 0.8590495384804334
+    },
+    {
+      "input": "hits.SearchPhrase",
+      "mode": "pha",
+      "encodeSpeedup": 1.0083041936516535,
+      "decodeSpeedup": 1.0666247375891347,
+      "encodeC": 0.7229100114198028,
+      "decodeC": 0.8518644699090844
+    },
+    {
+      "input": "hits.SearchPhrase",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0139505019142074,
+      "decodeSpeedup": 1.0714723368791146,
+      "encodeC": 0.6678975110635059,
+      "decodeC": 0.8488063094138655
+    },
+    {
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.030052429701751,
+      "decodeSpeedup": 1.0641648386085867,
+      "encodeC": 0.602138512451629,
+      "decodeC": 0.8382942511523872
+    },
+    {
+      "input": "hits.Title",
+      "mode": "ph",
+      "encodeSpeedup": 1.0026612838620907,
+      "decodeSpeedup": 1.0394225261260266,
+      "encodeC": 0.7842528388357553,
+      "decodeC": 1.0037922362039684
+    },
+    {
+      "input": "hits.Title",
+      "mode": "pha",
+      "encodeSpeedup": 1.004384481032354,
+      "decodeSpeedup": 1.0333182653107098,
+      "encodeC": 0.7737600210184993,
+      "decodeC": 1.004480211864241
+    },
+    {
+      "input": "hits.Title",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0097392510882655,
+      "decodeSpeedup": 1.038741064633109,
+      "encodeC": 0.7323197476342261,
+      "decodeC": 1.0022581611282189
+    },
+    {
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0253066472604417,
+      "decodeSpeedup": 1.0581003367166493,
+      "encodeC": 0.5732874552149011,
+      "decodeC": 0.9561754279985843
+    },
+    {
+      "input": "hits.URL",
+      "mode": "ph",
+      "encodeSpeedup": 0.9960123872390544,
+      "decodeSpeedup": 1.0743050693592486,
+      "encodeC": 0.7808731690052404,
+      "decodeC": 0.9221269723437525
+    },
+    {
+      "input": "hits.URL",
+      "mode": "pha",
+      "encodeSpeedup": 1.0056389806828583,
+      "decodeSpeedup": 1.0906254735017766,
+      "encodeC": 0.7656132877538966,
+      "decodeC": 0.9251734860748458
+    },
+    {
+      "input": "hits.URL",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0118309357548596,
+      "decodeSpeedup": 1.0481056621218363,
+      "encodeC": 0.7412566866623269,
+      "decodeC": 0.9508544088454456
+    },
+    {
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0381851137568852,
+      "decodeSpeedup": 1.1248837104952212,
+      "encodeC": 0.6151049541039497,
+      "decodeC": 0.977693457076919
+    },
+    {
+      "input": "ref.calgary_pic",
+      "mode": "ph",
+      "encodeSpeedup": 1.3311860103258242,
+      "decodeSpeedup": 0.9955262425577698,
+      "encodeC": 0.4071229019353124,
+      "decodeC": 0.9070547758002541
+    },
+    {
+      "input": "ref.calgary_pic",
+      "mode": "pha",
+      "encodeSpeedup": 1.213042574200802,
+      "decodeSpeedup": 0.9897828310433093,
+      "encodeC": 0.45368711017604096,
+      "decodeC": 0.5309132177385758
+    },
+    {
+      "input": "ref.calgary_pic",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2309276928908661,
+      "decodeSpeedup": 0.9916719364507356,
+      "encodeC": 0.4456062328445773,
+      "decodeC": 0.5314727168928748
+    },
+    {
+      "input": "ref.calgary_pic",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2358331661157052,
+      "decodeSpeedup": 0.989757464907629,
+      "encodeC": 0.4974284411265796,
+      "decodeC": 0.5316551109065278
+    },
+    {
+      "input": "ref.cat-image.jpg",
+      "mode": "ph",
+      "encodeSpeedup": 0.9869965980475637,
+      "decodeSpeedup": 1.0567757139239098,
+      "encodeC": 0.765251343606446,
+      "decodeC": 0.8753156309645466
+    },
+    {
+      "input": "ref.cat-image.jpg",
+      "mode": "pha",
+      "encodeSpeedup": 0.9928265960608992,
+      "decodeSpeedup": 1.0597370702109217,
+      "encodeC": 0.7628069191308883,
+      "decodeC": 0.870638231823011
+    },
+    {
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0007285542434048,
+      "decodeSpeedup": 1.1022483263862572,
+      "encodeC": 0.4247476609208867,
+      "decodeC": 0.5147092286187953
+    },
+    {
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1547577179226405,
+      "decodeSpeedup": 1.1001010483769105,
+      "encodeC": 0.5068176206458221,
+      "decodeC": 0.5226389404629286
+    },
+    {
+      "input": "ref.cat-wiki.html",
+      "mode": "ph",
+      "encodeSpeedup": 0.9979029789579088,
+      "decodeSpeedup": 1.0953400084727793,
+      "encodeC": 0.8382760616233863,
+      "decodeC": 0.8987510393494436
+    },
+    {
+      "input": "ref.cat-wiki.html",
+      "mode": "pha",
+      "encodeSpeedup": 0.9969859028931222,
+      "decodeSpeedup": 1.0931158401323178,
+      "encodeC": 0.829025579565883,
+      "decodeC": 0.8773917448214444
+    },
+    {
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0713017067092026,
+      "decodeSpeedup": 1.0843732156520975,
+      "encodeC": 0.8625156659063083,
+      "decodeC": 0.8575248833885416
+    },
+    {
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1271482829462094,
+      "decodeSpeedup": 1.0769374820103137,
+      "encodeC": 1.0621499048596412,
+      "decodeC": 0.8658721388792133
+    },
+    {
+      "input": "ref.chinese_text.txt",
+      "mode": "ph",
+      "encodeSpeedup": 0.9819432733263247,
+      "decodeSpeedup": 1.0823211608026677,
+      "encodeC": 0.8157554581446463,
+      "decodeC": 0.8946140604538728
+    },
+    {
+      "input": "ref.chinese_text.txt",
+      "mode": "pha",
+      "encodeSpeedup": 0.9872279245754084,
+      "decodeSpeedup": 1.0808635735651997,
+      "encodeC": 0.7769069730888466,
+      "decodeC": 0.8811620424953284
+    },
+    {
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-auto",
+      "encodeSpeedup": 0.99014788846968,
+      "decodeSpeedup": 1.0810406281073677,
+      "encodeC": 0.7395240572626167,
+      "decodeC": 0.8323571889888705
+    },
+    {
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.040686347182715,
+      "decodeSpeedup": 1.0507682451783402,
+      "encodeC": 0.6855876858083862,
+      "decodeC": 0.7476458622870138
+    },
+    {
+      "input": "ref.csv_numeric.csv",
+      "mode": "ph",
+      "encodeSpeedup": 1.0010485228418289,
+      "decodeSpeedup": 1.0354282417450977,
+      "encodeC": 0.6822206444337712,
+      "decodeC": 0.8631444488530086
+    },
+    {
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha",
+      "encodeSpeedup": 0.9946256013276474,
+      "decodeSpeedup": 1.0362996647934535,
+      "encodeC": 0.6457829200503977,
+      "decodeC": 0.7677965259724131
+    },
+    {
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0447357996558475,
+      "decodeSpeedup": 1.0261344360755034,
+      "encodeC": 0.7102721389876925,
+      "decodeC": 0.7676882707779179
+    },
+    {
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0432181249867525,
+      "decodeSpeedup": 1.0258058888234056,
+      "encodeC": 0.7091916700315432,
+      "decodeC": 0.7679703667151677
+    },
+    {
+      "input": "ref.dna_fasta.fa",
+      "mode": "ph",
+      "encodeSpeedup": 0.995219446572623,
+      "decodeSpeedup": 1.0251083211190823,
+      "encodeC": 0.6595373876344477,
+      "decodeC": 0.85252864602244
+    },
+    {
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha",
+      "encodeSpeedup": 0.996312700570798,
+      "decodeSpeedup": 1.0193634599644283,
+      "encodeC": 0.6675592687508419,
+      "decodeC": 0.664919794822505
+    },
+    {
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.00383551178317,
+      "decodeSpeedup": 1.0214323088043327,
+      "encodeC": 0.6715682050495556,
+      "decodeC": 0.6649360524600276
+    },
+    {
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0038073733451482,
+      "decodeSpeedup": 1.0217415066968052,
+      "encodeC": 0.6714498745589004,
+      "decodeC": 0.6648283571577887
+    },
+    {
+      "input": "ref.gzip_random.gz",
+      "mode": "ph",
+      "encodeSpeedup": 1.0010049842571829,
+      "decodeSpeedup": 1.0205556406720802,
+      "encodeC": 0.5440167621202628,
+      "decodeC": 0.7874291229340089
+    },
+    {
+      "input": "ref.gzip_random.gz",
+      "mode": "pha",
+      "encodeSpeedup": 1.001946005605658,
+      "decodeSpeedup": 1.0196108511671909,
+      "encodeC": 0.5437226989757081,
+      "decodeC": 0.764125507971241
+    },
+    {
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.002577459749553,
+      "decodeSpeedup": 1.016156202143951,
+      "encodeC": 0.45160097797867604,
+      "decodeC": 0.7912753710996667
+    },
+    {
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0005758705934469,
+      "decodeSpeedup": 1.0217603034652452,
+      "encodeC": 0.18290856532000702,
+      "decodeC": 0.7841151171670887
+    },
+    {
+      "input": "ref.json_api.json",
+      "mode": "ph",
+      "encodeSpeedup": 0.9834461089915334,
+      "decodeSpeedup": 1.0945208651493834,
+      "encodeC": 0.8113723330231846,
+      "decodeC": 0.8735807165063152
+    },
+    {
+      "input": "ref.json_api.json",
+      "mode": "pha",
+      "encodeSpeedup": 0.9977942693046058,
+      "decodeSpeedup": 1.0941222682274268,
+      "encodeC": 0.798245680691596,
+      "decodeC": 0.874125801495004
+    },
+    {
+      "input": "ref.json_api.json",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0147215970618404,
+      "decodeSpeedup": 1.103112046397623,
+      "encodeC": 0.7246956543116907,
+      "decodeC": 0.8077719017903593
+    },
+    {
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0629257127516911,
+      "decodeSpeedup": 1.0680372359740253,
+      "encodeC": 0.7272969832723439,
+      "decodeC": 0.9032535623275542
+    },
+    {
+      "input": "ref.log_apache.log",
+      "mode": "ph",
+      "encodeSpeedup": 0.9963892866584165,
+      "decodeSpeedup": 1.096242983663547,
+      "encodeC": 0.7516583762354737,
+      "decodeC": 0.8883481628287446
+    },
+    {
+      "input": "ref.log_apache.log",
+      "mode": "pha",
+      "encodeSpeedup": 0.9972926334895841,
+      "decodeSpeedup": 1.094795932128583,
+      "encodeC": 0.757623035721587,
+      "decodeC": 0.8884628686111709
+    },
+    {
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "encodeSpeedup": 0.9831053029713251,
+      "decodeSpeedup": 1.0735073011103569,
+      "encodeC": 0.6693790256530195,
+      "decodeC": 0.8007499606808695
+    },
+    {
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0272182953811213,
+      "decodeSpeedup": 1.0534068550052227,
+      "encodeC": 0.6292493706643852,
+      "decodeC": 0.8494223630807578
+    },
+    {
+      "input": "ref.source_c.c",
+      "mode": "ph",
+      "encodeSpeedup": 0.9973559488303093,
+      "decodeSpeedup": 1.0624379192011135,
+      "encodeC": 0.8020082595444628,
+      "decodeC": 0.8992361456172723
+    },
+    {
+      "input": "ref.source_c.c",
+      "mode": "pha",
+      "encodeSpeedup": 1.0039340938950947,
+      "decodeSpeedup": 1.0683885822699402,
+      "encodeC": 0.8011783645785704,
+      "decodeC": 0.8972873986720721
+    },
+    {
+      "input": "ref.source_c.c",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0253103039634366,
+      "decodeSpeedup": 1.0690625780330323,
+      "encodeC": 0.8065482997680474,
+      "decodeC": 0.8968057911842597
+    },
+    {
+      "input": "ref.source_c.c",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.06905725184835,
+      "decodeSpeedup": 1.061411426987708,
+      "encodeC": 0.8087911239789406,
+      "decodeC": 0.9039336819240414
+    },
+    {
+      "input": "silesia.dickens",
+      "mode": "ph",
+      "encodeSpeedup": 1.0043680707360827,
+      "decodeSpeedup": 1.0893519391262525,
+      "encodeC": 0.7550537214646683,
+      "decodeC": 0.9291499831391332
+    },
+    {
+      "input": "silesia.dickens",
+      "mode": "pha",
+      "encodeSpeedup": 1.0007402440755713,
+      "decodeSpeedup": 1.0970101489539927,
+      "encodeC": 0.7313862698205961,
+      "decodeC": 0.9239742753530805
+    },
+    {
+      "input": "silesia.dickens",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.009636723247896,
+      "decodeSpeedup": 1.0640600811657628,
+      "encodeC": 0.6817069809353496,
+      "decodeC": 0.9242785337313206
+    },
+    {
+      "input": "silesia.dickens",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0441706047216115,
+      "decodeSpeedup": 1.0323797754459334,
+      "encodeC": 0.6755583802575374,
+      "decodeC": 0.9305294961149447
+    },
+    {
+      "input": "silesia.mozilla",
+      "mode": "ph",
+      "encodeSpeedup": 1.008022284946107,
+      "decodeSpeedup": 1.0264853480192278,
+      "encodeC": 0.6880505869242731,
+      "decodeC": 0.7416805857664155
+    },
+    {
+      "input": "silesia.mozilla",
+      "mode": "pha",
+      "encodeSpeedup": 1.017834915861657,
+      "decodeSpeedup": 1.065257432359751,
+      "encodeC": 0.6564513229411363,
+      "decodeC": 0.6850854226007842
+    },
+    {
+      "input": "silesia.mozilla",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.052041845507895,
+      "decodeSpeedup": 1.0814882238089398,
+      "encodeC": 0.7038395356457262,
+      "decodeC": 0.7642534761894807
+    },
+    {
+      "input": "silesia.mozilla",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1135965019786864,
+      "decodeSpeedup": 1.0561356943965825,
+      "encodeC": 0.8548736648240358,
+      "decodeC": 0.7452274864166355
+    },
+    {
+      "input": "silesia.mr",
+      "mode": "ph",
+      "encodeSpeedup": 1.133310089241642,
+      "decodeSpeedup": 1.0797545503630859,
+      "encodeC": 0.5899941775549471,
+      "decodeC": 0.9955660244495448
+    },
+    {
+      "input": "silesia.mr",
+      "mode": "pha",
+      "encodeSpeedup": 1.1213208679453102,
+      "decodeSpeedup": 1.0517659792721128,
+      "encodeC": 0.5547468008751903,
+      "decodeC": 0.7781167376225075
+    },
+    {
+      "input": "silesia.mr",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1384014543047078,
+      "decodeSpeedup": 1.0257449341051432,
+      "encodeC": 0.538014489206682,
+      "decodeC": 0.776939544711897
+    },
+    {
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1772901610361943,
+      "decodeSpeedup": 1.0404428156449892,
+      "encodeC": 0.5830935353423383,
+      "decodeC": 0.760408376710267
+    },
+    {
+      "input": "silesia.nci",
+      "mode": "ph",
+      "encodeSpeedup": 1.0550124835670431,
+      "decodeSpeedup": 0.9950818273698213,
+      "encodeC": 0.6016579709005279,
+      "decodeC": 0.9161917027999368
+    },
+    {
+      "input": "silesia.nci",
+      "mode": "pha",
+      "encodeSpeedup": 1.055815074595754,
+      "decodeSpeedup": 0.9951438598793992,
+      "encodeC": 0.5984030066246414,
+      "decodeC": 0.9260579557680467
+    },
+    {
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0593818746858263,
+      "decodeSpeedup": 0.9976141839534516,
+      "encodeC": 0.5318818679496456,
+      "decodeC": 0.9565442609344176
+    },
+    {
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0609437318781583,
+      "decodeSpeedup": 0.9967240141588818,
+      "encodeC": 0.5315960453484704,
+      "decodeC": 0.951616025426037
+    },
+    {
+      "input": "silesia.samba",
+      "mode": "ph",
+      "encodeSpeedup": 1.0016217068955149,
+      "decodeSpeedup": 1.0329248750633737,
+      "encodeC": 0.7533112684235751,
+      "decodeC": 0.965002187772789
+    },
+    {
+      "input": "silesia.samba",
+      "mode": "pha",
+      "encodeSpeedup": 1.0011685497136025,
+      "decodeSpeedup": 1.0294932518878805,
+      "encodeC": 0.7295913979938775,
+      "decodeC": 0.9252112176588138
+    },
+    {
+      "input": "silesia.samba",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0389513793391854,
+      "decodeSpeedup": 1.0501665660949413,
+      "encodeC": 0.7486800753510382,
+      "decodeC": 0.9159334168672365
+    },
+    {
+      "input": "silesia.samba",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1047947149671709,
+      "decodeSpeedup": 1.015274222396322,
+      "encodeC": 0.8230097371719725,
+      "decodeC": 0.9240886338030606
+    },
+    {
+      "input": "silesia.sao",
+      "mode": "ph",
+      "encodeSpeedup": 0.991958678361222,
+      "decodeSpeedup": 1.0497038826896665,
+      "encodeC": 0.8362302431613627,
+      "decodeC": 0.9645408642186972
+    },
+    {
+      "input": "silesia.sao",
+      "mode": "pha",
+      "encodeSpeedup": 1.0075891739407081,
+      "decodeSpeedup": 1.0197405039779903,
+      "encodeC": 0.8336936442225416,
+      "decodeC": 0.9902959941851074
+    },
+    {
+      "input": "silesia.sao",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0369036763912287,
+      "decodeSpeedup": 1.030077982994385,
+      "encodeC": 0.9014709248349779,
+      "decodeC": 0.992842441572484
+    },
+    {
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1064216276291012,
+      "decodeSpeedup": 1.0405186013997172,
+      "encodeC": 1.1494625526284883,
+      "decodeC": 0.9970068140839315
+    },
+    {
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "encodeSpeedup": 1.0021585903690788,
+      "decodeSpeedup": 1.0958413121034842,
+      "encodeC": 0.7513812243109034,
+      "decodeC": 0.9908987677136907
+    },
+    {
+      "input": "silesia.x-ray",
+      "mode": "pha",
+      "encodeSpeedup": 0.9989741759957182,
+      "decodeSpeedup": 1.0691815512396434,
+      "encodeC": 0.7538865873717484,
+      "decodeC": 0.9574594455985436
+    },
+    {
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0293140963726273,
+      "decodeSpeedup": 1.0418038515454255,
+      "encodeC": 0.8033330444754196,
+      "decodeC": 0.970168986667886
+    },
+    {
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1248932227349735,
+      "decodeSpeedup": 1.0471157912280904,
+      "encodeC": 1.028184127348978,
+      "decodeC": 0.9855180472888112
+    },
+    {
+      "input": "silesia.xml",
+      "mode": "ph",
+      "encodeSpeedup": 0.9936569398787163,
+      "decodeSpeedup": 1.058936719402239,
+      "encodeC": 0.753991619770814,
+      "decodeC": 0.9085804211841554
+    },
+    {
+      "input": "silesia.xml",
+      "mode": "pha",
+      "encodeSpeedup": 1.001707777883781,
+      "decodeSpeedup": 1.0650127218041237,
+      "encodeC": 0.738414577906692,
+      "decodeC": 0.8935337566895902
+    },
+    {
+      "input": "silesia.xml",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.0467875465782308,
+      "decodeSpeedup": 1.0608997380563507,
+      "encodeC": 0.7714081284316147,
+      "decodeC": 0.9033951419510264
+    },
+    {
+      "input": "silesia.xml",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.0761821276557098,
+      "decodeSpeedup": 1.0486350929963586,
+      "encodeC": 0.8152681058092999,
+      "decodeC": 0.8939836036449944
+    }
+  ],
+  "v4": [
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.425205808799064,
+      "decodeSpeedup": 1.0173884868776326,
+      "encodeC": 0.6552946008828321,
+      "decodeC": 0.47867799113737075
+    },
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.2950262988379817,
+      "decodeSpeedup": 1.0016547804268257,
+      "encodeC": 0.7309705082502378,
+      "decodeC": 0.22488423901117513
+    },
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.300977548582163,
+      "decodeSpeedup": 0.9997395225178293,
+      "encodeC": 0.7025067599197893,
+      "decodeC": 0.22226592094900327
+    },
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.3196059064027705,
+      "decodeSpeedup": 1.019604987049875,
+      "encodeC": 0.7089408035625646,
+      "decodeC": 0.22156297968215166
+    },
+    {
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.4979331667154716,
+      "decodeSpeedup": 1.0084271318286289,
+      "encodeC": 0.828703808212375,
+      "decodeC": 0.36995021983212817
+    },
+    {
+      "input": "hits.CounterID.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.5138431809940833,
+      "decodeSpeedup": 0.9987727432111273,
+      "encodeC": 0.4132098016159011,
+      "decodeC": 0.05430726865139523
+    },
+    {
+      "input": "hits.CounterID.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.5223177629778304,
+      "decodeSpeedup": 0.9997288135593221,
+      "encodeC": 0.41034990743635197,
+      "decodeC": 0.05458977043217122
+    },
+    {
+      "input": "hits.CounterID.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.5064386073730485,
+      "decodeSpeedup": 1.0000192771084337,
+      "encodeC": 0.41824371702011265,
+      "decodeC": 0.05486091502189677
+    },
+    {
+      "input": "hits.IsRefresh.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.2695800240091613,
+      "decodeSpeedup": 1.1115781933343387,
+      "encodeC": 0.8360659527373391,
+      "decodeC": 0.42409222454950996
+    },
+    {
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.276702406238516,
+      "decodeSpeedup": 1.113793421173869,
+      "encodeC": 0.8235691607214917,
+      "decodeC": 0.4317024661893397
+    },
+    {
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2755140101892286,
+      "decodeSpeedup": 1.0969139144558744,
+      "encodeC": 0.7905667094602612,
+      "decodeC": 0.4217658684850823
+    },
+    {
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2605290259634667,
+      "decodeSpeedup": 1.112018952748708,
+      "encodeC": 0.7914204514987399,
+      "decodeC": 0.4335697705453692
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "encodeSpeedup": 1.4129045500725315,
+      "decodeSpeedup": 0.9986897501854581,
+      "encodeC": 0.6700867444534984,
+      "decodeC": 0.5751099832670294
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "encodeSpeedup": 1.2890520457102255,
+      "decodeSpeedup": 1.022187080697719,
+      "encodeC": 0.6780210932920879,
+      "decodeC": 0.336507164688604
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.267583364250348,
+      "decodeSpeedup": 1.0160979935460843,
+      "encodeC": 0.6646299033688573,
+      "decodeC": 0.33656682592639375
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2312955066796474,
+      "decodeSpeedup": 1.0123136076988646,
+      "encodeC": 0.6611537203070893,
+      "decodeC": 0.3319386246522925
+    },
+    {
+      "input": "hits.OS.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.2787604910093449,
+      "decodeSpeedup": 1.050382083680109,
+      "encodeC": 0.7537710055654617,
+      "decodeC": 0.5240183329104288
+    },
+    {
+      "input": "hits.OS.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.312416782345109,
+      "decodeSpeedup": 1.0188732972952785,
+      "encodeC": 0.7464116248974448,
+      "decodeC": 0.5148839925874472
+    },
+    {
+      "input": "hits.OS.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2327705125259703,
+      "decodeSpeedup": 1.0262914049849776,
+      "encodeC": 0.715775783086987,
+      "decodeC": 0.5129558057469333
+    },
+    {
+      "input": "hits.OS.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.257912849252351,
+      "decodeSpeedup": 1.0463544932880053,
+      "encodeC": 0.7126804957614514,
+      "decodeC": 0.507968633236889
+    },
+    {
+      "input": "hits.Robotness.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.2693865584627773,
+      "decodeSpeedup": 1.084528539471613,
+      "encodeC": 0.8669762097243943,
+      "decodeC": 0.6169902826907118
+    },
+    {
+      "input": "hits.Robotness.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.2020864886350398,
+      "decodeSpeedup": 1.0690603375305465,
+      "encodeC": 0.7595374493234702,
+      "decodeC": 0.48165244330811136
+    },
+    {
+      "input": "hits.Robotness.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2181191397120739,
+      "decodeSpeedup": 1.0888864290458267,
+      "encodeC": 0.7162282638124949,
+      "decodeC": 0.47021949249009354
+    },
+    {
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.4706242142531496,
+      "decodeSpeedup": 1.1143666704279032,
+      "encodeC": 0.4522794836671346,
+      "decodeC": 0.4120216236320573
+    },
+    {
+      "input": "hits.SearchEngineID.u8",
+      "mode": "ph",
+      "encodeSpeedup": 1.3557005597515837,
+      "decodeSpeedup": 0.9794731687200371,
+      "encodeC": 0.6821768583746066,
+      "decodeC": 0.5304128136842623
+    },
+    {
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "encodeSpeedup": 1.2685253389210307,
+      "decodeSpeedup": 1.00275454148199,
+      "encodeC": 0.6891644132229776,
+      "decodeC": 0.490830818255634
+    },
+    {
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2546575741553998,
+      "decodeSpeedup": 0.9905139750167732,
+      "encodeC": 0.677987304518184,
+      "decodeC": 0.5020609865086674
+    },
+    {
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2801098435733214,
+      "decodeSpeedup": 1.0004298167808285,
+      "encodeC": 0.6736124845329218,
+      "decodeC": 0.49668132576183954
+    },
+    {
+      "input": "hits.SearchPhrase",
+      "mode": "ph",
+      "encodeSpeedup": 1.327423694574591,
+      "decodeSpeedup": 1.1264772246929455,
+      "encodeC": 0.7902084691063518,
+      "decodeC": 0.9894299600615888
+    },
+    {
+      "input": "hits.SearchPhrase",
+      "mode": "pha",
+      "encodeSpeedup": 1.2305324369877502,
+      "decodeSpeedup": 1.1143320975283597,
+      "encodeC": 0.7942880142799643,
+      "decodeC": 0.9574584491630684
+    },
+    {
+      "input": "hits.SearchPhrase",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.201366851544296,
+      "decodeSpeedup": 1.1245464019903042,
+      "encodeC": 0.662487479678345,
+      "decodeC": 0.978315358111458
+    },
+    {
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2351251201133564,
+      "decodeSpeedup": 1.117748286834304,
+      "encodeC": 0.544169761482567,
+      "decodeC": 0.9614776460275911
+    },
+    {
+      "input": "hits.Title",
+      "mode": "ph",
+      "encodeSpeedup": 1.5682720782685484,
+      "decodeSpeedup": 1.1015190896230234,
+      "encodeC": 0.7400910911320865,
+      "decodeC": 0.806166428287033
+    },
+    {
+      "input": "hits.Title",
+      "mode": "pha",
+      "encodeSpeedup": 1.209791500473536,
+      "decodeSpeedup": 1.0832155405255424,
+      "encodeC": 0.7415257008520738,
+      "decodeC": 0.8215068702416145
+    },
+    {
+      "input": "hits.Title",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.167810925788372,
+      "decodeSpeedup": 1.066257040912421,
+      "encodeC": 0.6625474104592386,
+      "decodeC": 0.8289059531747116
+    },
+    {
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.212616233683811,
+      "decodeSpeedup": 1.069104515838614,
+      "encodeC": 0.4381543472254067,
+      "decodeC": 0.9307511541022834
+    },
+    {
+      "input": "hits.URL",
+      "mode": "ph",
+      "encodeSpeedup": 1.2055981861224558,
+      "decodeSpeedup": 1.0691645560205545,
+      "encodeC": 0.7798600098785973,
+      "decodeC": 0.8484704492960111
+    },
+    {
+      "input": "hits.URL",
+      "mode": "pha",
+      "encodeSpeedup": 1.2019036057283374,
+      "decodeSpeedup": 1.0773903338910464,
+      "encodeC": 0.7699768142581868,
+      "decodeC": 0.8239509484433727
+    },
+    {
+      "input": "hits.URL",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2070921492713202,
+      "decodeSpeedup": 1.0729740763421107,
+      "encodeC": 0.7528003699886104,
+      "decodeC": 0.9253044145110307
+    },
+    {
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2518655883239946,
+      "decodeSpeedup": 1.0721649484536082,
+      "encodeC": 0.49656073219923963,
+      "decodeC": 0.9899342796166891
+    },
+    {
+      "input": "ref.calgary_pic",
+      "mode": "ph",
+      "encodeSpeedup": 1.2547338380701372,
+      "decodeSpeedup": 1.1066670328111199,
+      "encodeC": 0.8725849338072352,
+      "decodeC": 0.8086133963960963
+    },
+    {
+      "input": "ref.calgary_pic",
+      "mode": "pha",
+      "encodeSpeedup": 1.2001267896179966,
+      "decodeSpeedup": 1.043802938566833,
+      "encodeC": 0.7315674841705899,
+      "decodeC": 0.3890126014483113
+    },
+    {
+      "input": "ref.calgary_pic",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1811480509886263,
+      "decodeSpeedup": 1.0366037757957705,
+      "encodeC": 0.6214547204045469,
+      "decodeC": 0.3917656311924556
+    },
+    {
+      "input": "ref.calgary_pic",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2698557095282175,
+      "decodeSpeedup": 1.0245160340364854,
+      "encodeC": 0.49842364976122727,
+      "decodeC": 0.393704415055827
+    },
+    {
+      "input": "ref.cat-image.jpg",
+      "mode": "ph",
+      "encodeSpeedup": 1.2122925675425953,
+      "decodeSpeedup": 1.1118011645694135,
+      "encodeC": 0.8904213749766172,
+      "decodeC": 0.8356682085434838
+    },
+    {
+      "input": "ref.cat-image.jpg",
+      "mode": "pha",
+      "encodeSpeedup": 1.213952640240373,
+      "decodeSpeedup": 1.0856868395773294,
+      "encodeC": 0.9033102401591775,
+      "decodeC": 0.8546213313265376
+    },
+    {
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1352407475968707,
+      "decodeSpeedup": 0.945311541763768,
+      "encodeC": 0.5776889359940842,
+      "decodeC": 0.7446257121002821
+    },
+    {
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.372918016294614,
+      "decodeSpeedup": 0.9387242899118512,
+      "encodeC": 0.2880164403961008,
+      "decodeC": 0.7395619942278309
+    },
+    {
+      "input": "ref.cat-wiki.html",
+      "mode": "ph",
+      "encodeSpeedup": 1.2332473590378235,
+      "decodeSpeedup": 1.072873307433781,
+      "encodeC": 0.8912004517123395,
+      "decodeC": 0.9615819067123729
+    },
+    {
+      "input": "ref.cat-wiki.html",
+      "mode": "pha",
+      "encodeSpeedup": 1.1457942232819243,
+      "decodeSpeedup": 1.0560566958442474,
+      "encodeC": 0.8653651654984749,
+      "decodeC": 0.8654637415615268
+    },
+    {
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2103449035206035,
+      "decodeSpeedup": 1.0374491322449513,
+      "encodeC": 0.9420455337134349,
+      "decodeC": 0.8750051388613778
+    },
+    {
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.3111743317327522,
+      "decodeSpeedup": 1.0516973625664159,
+      "encodeC": 0.8188281945017033,
+      "decodeC": 0.8701649698984976
+    },
+    {
+      "input": "ref.chinese_text.txt",
+      "mode": "ph",
+      "encodeSpeedup": 1.7039610273675618,
+      "decodeSpeedup": 1.0630844810304123,
+      "encodeC": 0.8953814785955251,
+      "decodeC": 0.9569178445571097
+    },
+    {
+      "input": "ref.chinese_text.txt",
+      "mode": "pha",
+      "encodeSpeedup": 1.200182064389251,
+      "decodeSpeedup": 1.094398363908677,
+      "encodeC": 0.8380898771456935,
+      "decodeC": 0.9304692916059477
+    },
+    {
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1863965470272593,
+      "decodeSpeedup": 1.0713748583411886,
+      "encodeC": 0.744774910337156,
+      "decodeC": 0.8501394734046097
+    },
+    {
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2646696218744886,
+      "decodeSpeedup": 1.1039024010786702,
+      "encodeC": 0.5489118065433854,
+      "decodeC": 0.7969285004329111
+    },
+    {
+      "input": "ref.csv_numeric.csv",
+      "mode": "ph",
+      "encodeSpeedup": 1.2707236078142767,
+      "decodeSpeedup": 1.0875759904394935,
+      "encodeC": 0.939722845151094,
+      "decodeC": 0.9282379848759078
+    },
+    {
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha",
+      "encodeSpeedup": 1.3201373938149836,
+      "decodeSpeedup": 1.0980483015037676,
+      "encodeC": 0.786366317053505,
+      "decodeC": 0.7602527046137381
+    },
+    {
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.3147560429683487,
+      "decodeSpeedup": 1.090962756010184,
+      "encodeC": 0.825231724798659,
+      "decodeC": 0.7783077597544936
+    },
+    {
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.3331600469990565,
+      "decodeSpeedup": 1.1066874452571351,
+      "encodeC": 0.8340141423752271,
+      "decodeC": 0.768721580972368
+    },
+    {
+      "input": "ref.dna_fasta.fa",
+      "mode": "ph",
+      "encodeSpeedup": 1.3213662655061533,
+      "decodeSpeedup": 1.1001151364232735,
+      "encodeC": 0.9258654787453312,
+      "decodeC": 0.9576750200561941
+    },
+    {
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha",
+      "encodeSpeedup": 1.3167220231351862,
+      "decodeSpeedup": 1.1088095697691582,
+      "encodeC": 0.8828089691910942,
+      "decodeC": 0.46490046123695966
+    },
+    {
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.313221922712961,
+      "decodeSpeedup": 1.11158327896249,
+      "encodeC": 0.8414097366905159,
+      "decodeC": 0.46400142339870964
+    },
+    {
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.320776669572171,
+      "decodeSpeedup": 1.0766796474229052,
+      "encodeC": 0.8511150016413174,
+      "decodeC": 0.4668526025366282
+    },
+    {
+      "input": "ref.gzip_random.gz",
+      "mode": "ph",
+      "encodeSpeedup": 1.147783029078577,
+      "decodeSpeedup": 1.0062006224563083,
+      "encodeC": 0.93407780752211,
+      "decodeC": 0.7878902197491277
+    },
+    {
+      "input": "ref.gzip_random.gz",
+      "mode": "pha",
+      "encodeSpeedup": 1.130116345603662,
+      "decodeSpeedup": 1.0147667147667148,
+      "encodeC": 0.9252000788897309,
+      "decodeC": 0.7803175318094808
+    },
+    {
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1561604836687012,
+      "decodeSpeedup": 1.0234109684722659,
+      "encodeC": 0.6175129982786707,
+      "decodeC": 0.781269405189771
+    },
+    {
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1318345804959307,
+      "decodeSpeedup": 1.0197628458498025,
+      "encodeC": 0.1612317643121492,
+      "decodeC": 0.7913549772945676
+    },
+    {
+      "input": "ref.json_api.json",
+      "mode": "ph",
+      "encodeSpeedup": 1.4210048416166996,
+      "decodeSpeedup": 1.101680156405346,
+      "encodeC": 0.8159196654238219,
+      "decodeC": 0.8617106912452995
+    },
+    {
+      "input": "ref.json_api.json",
+      "mode": "pha",
+      "encodeSpeedup": 1.187285411407256,
+      "decodeSpeedup": 1.0789816492976891,
+      "encodeC": 0.8105329151719805,
+      "decodeC": 0.8556372908848083
+    },
+    {
+      "input": "ref.json_api.json",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.226811376411251,
+      "decodeSpeedup": 1.0607137903106725,
+      "encodeC": 0.7128119046721745,
+      "decodeC": 0.8172285616597401
+    },
+    {
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.308716027649786,
+      "decodeSpeedup": 1.0741780331630402,
+      "encodeC": 0.6611947973028245,
+      "decodeC": 1.0105583384118397
+    },
+    {
+      "input": "ref.log_apache.log",
+      "mode": "ph",
+      "encodeSpeedup": 1.1646504719957458,
+      "decodeSpeedup": 1.0854986666666666,
+      "encodeC": 0.8236402524021835,
+      "decodeC": 0.8745526177497644
+    },
+    {
+      "input": "ref.log_apache.log",
+      "mode": "pha",
+      "encodeSpeedup": 1.1638783562142672,
+      "decodeSpeedup": 1.080682724574141,
+      "encodeC": 0.8522704472065805,
+      "decodeC": 0.8749854278160065
+    },
+    {
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1950824766693025,
+      "decodeSpeedup": 1.090091528436725,
+      "encodeC": 0.7989869695869619,
+      "decodeC": 0.8684812324477805
+    },
+    {
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2645944356056358,
+      "decodeSpeedup": 1.0921971787257694,
+      "encodeC": 0.6731013688024768,
+      "decodeC": 0.9799997546283233
+    },
+    {
+      "input": "ref.source_c.c",
+      "mode": "ph",
+      "encodeSpeedup": 1.2987676989010768,
+      "decodeSpeedup": 1.0612990383187384,
+      "encodeC": 0.8684869185199207,
+      "decodeC": 0.91263107834978
+    },
+    {
+      "input": "ref.source_c.c",
+      "mode": "pha",
+      "encodeSpeedup": 1.1788688440662136,
+      "decodeSpeedup": 1.0809042770933197,
+      "encodeC": 0.906447032978629,
+      "decodeC": 0.9347643617152591
+    },
+    {
+      "input": "ref.source_c.c",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1813395031962464,
+      "decodeSpeedup": 1.0449832599481714,
+      "encodeC": 0.8500157592691526,
+      "decodeC": 0.9039202778365779
+    },
+    {
+      "input": "ref.source_c.c",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.330632050492211,
+      "decodeSpeedup": 1.0484296413732779,
+      "encodeC": 0.7700965182545395,
+      "decodeC": 0.9005403143423304
+    },
+    {
+      "input": "silesia.dickens",
+      "mode": "ph",
+      "encodeSpeedup": 1.4132392116164978,
+      "decodeSpeedup": 1.0977861161490914,
+      "encodeC": 0.7944938321946686,
+      "decodeC": 0.8566830760937636
+    },
+    {
+      "input": "silesia.dickens",
+      "mode": "pha",
+      "encodeSpeedup": 1.1991541161521009,
+      "decodeSpeedup": 1.1014395719398369,
+      "encodeC": 0.7478671481290425,
+      "decodeC": 0.8608418738726429
+    },
+    {
+      "input": "silesia.dickens",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2145887516278517,
+      "decodeSpeedup": 1.0568982333264216,
+      "encodeC": 0.7151572276934426,
+      "decodeC": 0.88697457076241
+    },
+    {
+      "input": "silesia.dickens",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2760808382257105,
+      "decodeSpeedup": 1.0305307182841799,
+      "encodeC": 0.6640410798213482,
+      "decodeC": 0.910006986475498
+    },
+    {
+      "input": "silesia.mozilla",
+      "mode": "ph",
+      "encodeSpeedup": 1.20195750289827,
+      "decodeSpeedup": 1.086530906319095,
+      "encodeC": 0.8077055624373212,
+      "decodeC": 0.7236942777679332
+    },
+    {
+      "input": "silesia.mozilla",
+      "mode": "pha",
+      "encodeSpeedup": 1.16582514761014,
+      "decodeSpeedup": 1.0986881448369399,
+      "encodeC": 0.7032918701652177,
+      "decodeC": 0.5395585896877726
+    },
+    {
+      "input": "silesia.mozilla",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1802765987874133,
+      "decodeSpeedup": 1.0719270429168521,
+      "encodeC": 0.7439372190502452,
+      "decodeC": 0.5706193565511222
+    },
+    {
+      "input": "silesia.mozilla",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.3510575393883097,
+      "decodeSpeedup": 1.0761252770932148,
+      "encodeC": 0.5124933252464757,
+      "decodeC": 0.58547233375135
+    },
+    {
+      "input": "silesia.mr",
+      "mode": "ph",
+      "encodeSpeedup": 1.2361508017614597,
+      "decodeSpeedup": 1.0016985737755961,
+      "encodeC": 0.815999260098406,
+      "decodeC": 0.8179783185424522
+    },
+    {
+      "input": "silesia.mr",
+      "mode": "pha",
+      "encodeSpeedup": 1.2230102200026873,
+      "decodeSpeedup": 1.0016937696539305,
+      "encodeC": 0.6888066594381242,
+      "decodeC": 0.558791761989605
+    },
+    {
+      "input": "silesia.mr",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2172008929545963,
+      "decodeSpeedup": 0.9900958005855266,
+      "encodeC": 0.6329539293154878,
+      "decodeC": 0.5581940522319252
+    },
+    {
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.3896972086220178,
+      "decodeSpeedup": 1.014026731470231,
+      "encodeC": 0.39532572682419787,
+      "decodeC": 0.5972088649113064
+    },
+    {
+      "input": "silesia.nci",
+      "mode": "ph",
+      "encodeSpeedup": 1.2321211325255472,
+      "decodeSpeedup": 1.016389539470937,
+      "encodeC": 0.7636094013243543,
+      "decodeC": 0.8258370646788744
+    },
+    {
+      "input": "silesia.nci",
+      "mode": "pha",
+      "encodeSpeedup": 1.2539167967229836,
+      "decodeSpeedup": 1.0150326187713887,
+      "encodeC": 0.7593315884593594,
+      "decodeC": 0.822999577169555
+    },
+    {
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.2587917100180965,
+      "decodeSpeedup": 0.9989688796336422,
+      "encodeC": 0.5829325789061179,
+      "decodeC": 0.8601684560469891
+    },
+    {
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.1981913333029552,
+      "decodeSpeedup": 1.0202565228824227,
+      "encodeC": 0.5973197727769681,
+      "decodeC": 0.8594812070279283
+    },
+    {
+      "input": "silesia.samba",
+      "mode": "ph",
+      "encodeSpeedup": 1.2218264650738972,
+      "decodeSpeedup": 1.0813521252589018,
+      "encodeC": 0.8507032027279167,
+      "decodeC": 0.8434283281138985
+    },
+    {
+      "input": "silesia.samba",
+      "mode": "pha",
+      "encodeSpeedup": 1.1450884251284066,
+      "decodeSpeedup": 1.0763140504520121,
+      "encodeC": 0.7911100329803954,
+      "decodeC": 0.7328177628668125
+    },
+    {
+      "input": "silesia.samba",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1249596605230088,
+      "decodeSpeedup": 1.053710505297584,
+      "encodeC": 0.8496712071438504,
+      "decodeC": 0.8226323478528315
+    },
+    {
+      "input": "silesia.samba",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.311701771247629,
+      "decodeSpeedup": 1.021125711711165,
+      "encodeC": 0.6561142988620446,
+      "decodeC": 0.7932568290022648
+    },
+    {
+      "input": "silesia.sao",
+      "mode": "ph",
+      "encodeSpeedup": 1.1443517063681479,
+      "decodeSpeedup": 1.0538282291343692,
+      "encodeC": 0.8827371013155194,
+      "decodeC": 0.8949780702829857
+    },
+    {
+      "input": "silesia.sao",
+      "mode": "pha",
+      "encodeSpeedup": 1.1277592064996578,
+      "decodeSpeedup": 1.0441520592765827,
+      "encodeC": 0.9007570073966004,
+      "decodeC": 0.8785268399190331
+    },
+    {
+      "input": "silesia.sao",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1594425237107524,
+      "decodeSpeedup": 1.0303308953629982,
+      "encodeC": 1.0003448086057634,
+      "decodeC": 0.9629104063590238
+    },
+    {
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.2967034738073908,
+      "decodeSpeedup": 1.0254645026187905,
+      "encodeC": 0.6818228355179462,
+      "decodeC": 0.951410268448465
+    },
+    {
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "encodeSpeedup": 1.1782529438113205,
+      "decodeSpeedup": 1.075234099607696,
+      "encodeC": 0.8563225067631487,
+      "decodeC": 0.8777761609756219
+    },
+    {
+      "input": "silesia.x-ray",
+      "mode": "pha",
+      "encodeSpeedup": 1.142658123190397,
+      "decodeSpeedup": 1.1216984433106298,
+      "encodeC": 0.8877481626072374,
+      "decodeC": 0.8732929644945142
+    },
+    {
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.1702993216909532,
+      "decodeSpeedup": 1.0456545007179383,
+      "encodeC": 0.9509714214895719,
+      "decodeC": 0.9343462722894798
+    },
+    {
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.3960906649828324,
+      "decodeSpeedup": 1.0580345162180111,
+      "encodeC": 0.6120821269629508,
+      "decodeC": 0.9402503399903719
+    },
+    {
+      "input": "silesia.xml",
+      "mode": "ph",
+      "encodeSpeedup": 1.2301540271182398,
+      "decodeSpeedup": 1.0890731079142486,
+      "encodeC": 0.8491346728121462,
+      "decodeC": 0.8641319066457797
+    },
+    {
+      "input": "silesia.xml",
+      "mode": "pha",
+      "encodeSpeedup": 1.1289040756242499,
+      "decodeSpeedup": 1.0571006163639947,
+      "encodeC": 0.8240513094601817,
+      "decodeC": 0.8464148121948544
+    },
+    {
+      "input": "silesia.xml",
+      "mode": "pha-auto",
+      "encodeSpeedup": 1.189216036828,
+      "decodeSpeedup": 1.0692293173312202,
+      "encodeC": 0.8988310080488761,
+      "decodeC": 0.9246154661298419
+    },
+    {
+      "input": "silesia.xml",
+      "mode": "pha-exact",
+      "encodeSpeedup": 1.268257301328697,
+      "decodeSpeedup": 1.0812599546248354,
+      "encodeC": 0.8378436835863996,
+      "decodeC": 0.914770378631918
+    }
+  ]
+}
