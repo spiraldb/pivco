@@ -1787,3 +1787,34 @@ pub(super) use leaf::partition_leaf_child_avx512;
 #[path = "x86_512_encode_spine.rs"]
 mod encode_spine;
 pub(super) use encode_spine::encode_spine_bits_fast;
+
+/// Moves an overlapping PH body toward the start of its allocation.
+///
+/// # Safety
+/// CPU supports avx512f; both pointers share provenance over an allocation, source covers
+/// `len` initialized bytes, destination covers `len` writable bytes, and dst <= src.
+#[target_feature(enable = "avx512f")]
+pub(super) unsafe fn shift_ph_body_left(src: *const u8, dst: *mut u8, len: usize) {
+    let mut i = 0;
+    // SAFETY: Complete vector batches stay in bounds. All source bytes in first batch
+    // are loaded before its overlapping stores; stores cannot reach the next batch.
+    unsafe {
+        while i + 256 <= len {
+            let first = _mm512_loadu_si512(src.add(i).cast());
+            let second = _mm512_loadu_si512(src.add(i + 64).cast());
+            let third = _mm512_loadu_si512(src.add(i + 128).cast());
+            let fourth = _mm512_loadu_si512(src.add(i + 192).cast());
+            _mm512_storeu_si512(dst.add(i).cast(), first);
+            _mm512_storeu_si512(dst.add(i + 64).cast(), second);
+            _mm512_storeu_si512(dst.add(i + 128).cast(), third);
+            _mm512_storeu_si512(dst.add(i + 192).cast(), fourth);
+            i += 256;
+        }
+        while i + 64 <= len {
+            let v = _mm512_loadu_si512(src.add(i).cast());
+            _mm512_storeu_si512(dst.add(i).cast(), v);
+            i += 64;
+        }
+        core::ptr::copy(src.add(i), dst.add(i), len - i);
+    }
+}

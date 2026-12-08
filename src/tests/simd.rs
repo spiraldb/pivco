@@ -1114,3 +1114,24 @@ fn test_mapped_root_partition_matches_scalar() {
         }
     }
 }
+
+/// Vary overlap distance, source alignment and residue independently. Include identical
+/// ranges, empty tails, and lengths on either side of every unrolled vector batch.
+#[test]
+fn test_shift_ph_body_left_matches_copy_within() {
+    for offset in 0..8 {
+        for shift in [0usize, 1, 2, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 256] {
+            for n in [
+                0usize, 1, 7, 15, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 4097,
+            ] {
+                let mut got: Vec<u8> = (0..offset + shift + n)
+                    .map(|i| (i * 73 + i / 7) as u8)
+                    .collect();
+                let mut want = got.clone();
+                want.copy_within(offset + shift.., offset);
+                crate::simd::shift_ph_body_left(&mut got, offset + shift, offset);
+                assert_eq!(got, want, "offset={offset} shift={shift} n={n}");
+            }
+        }
+    }
+}

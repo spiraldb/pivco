@@ -41,7 +41,7 @@ pub(super) fn finish_direct_ph_frame(
     let body_end = dst.len();
     let body_len = body_end - (block_start + b0_max);
     if b0 < b0_max {
-        dst.copy_within(block_start + b0_max..body_end, block_start + b0);
+        crate::simd::shift_ph_body_left(dst, block_start + b0_max, block_start + b0);
         dst.truncate(block_start + b0 + body_len);
     }
     dst[block_start..block_start + 2].copy_from_slice(&hdr_len_u16.to_le_bytes());

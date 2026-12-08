@@ -1,4 +1,24 @@
 {
+  "shift-v8": {
+    "snapshot": "working-tree",
+    "head": "46f545f0ea3e46c8e36b39604312c375c8587626",
+    "source_sha256": "ea755e782c0b59c0fef2437777c8460a541a52a571801aa20300f9b4e405e934"
+  },
+  "shift-v7": {
+    "snapshot": "working-tree",
+    "head": "46f545f0ea3e46c8e36b39604312c375c8587626",
+    "source_sha256": "d99bda7c555764fc2c339800be0a04b97839d8cfd12308203db837d9aab67d36"
+  },
+  "histogram-v6": {
+    "snapshot": "working-tree",
+    "head": "46f545f0ea3e46c8e36b39604312c375c8587626",
+    "source_sha256": "a1edef9f00a2c6044757fa2ecbf79bd1ddfcc79d4921a101b1a3bcb66a9c97ff"
+  },
+  "direct-leaf-v5": {
+    "snapshot": "working-tree",
+    "head": "2692ed9413c7bdf8ff52466ed0b3eddd46351b47",
+    "source_sha256": "197baec90bce4791df495568e058043dc9ad98cf65f02a6d5c250f8959b01b5c"
+  },
   "candidate-v4": {
     "snapshot": "working-tree",
     "head": "a7291628c8483618f0b6ee05bb17e420f4aec61c",

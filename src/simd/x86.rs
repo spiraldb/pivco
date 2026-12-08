@@ -2654,3 +2654,34 @@ pub(super) use leaf::partition_leaf_child_avx2;
 #[path = "x86_encode_spine.rs"]
 mod encode_spine;
 pub(super) use encode_spine::encode_spine_bits_fast;
+
+/// Moves an overlapping PH body toward the start of its allocation.
+///
+/// # Safety
+/// CPU supports avx2; both pointers share provenance over an allocation, source covers
+/// `len` initialized bytes, destination covers `len` writable bytes, and dst <= src.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn shift_ph_body_left(src: *const u8, dst: *mut u8, len: usize) {
+    let mut i = 0;
+    // SAFETY: Complete vector batches stay in bounds. All source bytes in first batch
+    // are loaded before its overlapping stores; stores cannot reach the next batch.
+    unsafe {
+        while i + 128 <= len {
+            let first = _mm256_loadu_si256(src.add(i).cast());
+            let second = _mm256_loadu_si256(src.add(i + 32).cast());
+            let third = _mm256_loadu_si256(src.add(i + 64).cast());
+            let fourth = _mm256_loadu_si256(src.add(i + 96).cast());
+            _mm256_storeu_si256(dst.add(i).cast(), first);
+            _mm256_storeu_si256(dst.add(i + 32).cast(), second);
+            _mm256_storeu_si256(dst.add(i + 64).cast(), third);
+            _mm256_storeu_si256(dst.add(i + 96).cast(), fourth);
+            i += 128;
+        }
+        while i + 32 <= len {
+            let v = _mm256_loadu_si256(src.add(i).cast());
+            _mm256_storeu_si256(dst.add(i).cast(), v);
+            i += 32;
+        }
+        core::ptr::copy(src.add(i), dst.add(i), len - i);
+    }
+}

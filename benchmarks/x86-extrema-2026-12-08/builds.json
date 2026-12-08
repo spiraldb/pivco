@@ -88,5 +88,59 @@
     "log": "/home/ec2-user/pivco/target/extrema/logs/build-candidate-v4-v4.txt",
     "isolated": true,
     "binary_sha256": "2d4168e9dd037b236ae8246c14e41fb3905d0bf4b83b877c274b3067e803f8a0"
+  },
+  "shift-v8:v3": {
+    "exit_code": 0,
+    "seconds": 2.9987850482575595,
+    "source_sha256": "ea755e782c0b59c0fef2437777c8460a541a52a571801aa20300f9b4e405e934",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-shift-v8-v3.txt",
+    "isolated": true,
+    "binary_sha256": "d647824265d9b9f89b6bc8ff1fef2d0f06c8b4a0a373be59f657df3e4e5992f9"
+  },
+  "histogram-v6:v3": {
+    "exit_code": 0,
+    "seconds": 3.0051728920079768,
+    "source_sha256": "a1edef9f00a2c6044757fa2ecbf79bd1ddfcc79d4921a101b1a3bcb66a9c97ff",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-histogram-v6-v3.txt",
+    "isolated": true,
+    "binary_sha256": "c995f09264c2243082d0d2b5e1cdea940be4d368efd739a702850f76f79f1d06"
+  },
+  "direct-leaf-v5:v3": {
+    "exit_code": 0,
+    "seconds": 2.9883132190443575,
+    "source_sha256": "197baec90bce4791df495568e058043dc9ad98cf65f02a6d5c250f8959b01b5c",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-direct-leaf-v5-v3.txt",
+    "isolated": true,
+    "binary_sha256": "2079cb9b6ce3531153f1770bd53d3e2281fac69e2682aeb31d488d81eb49ccdc"
+  },
+  "shift-v8:v4": {
+    "exit_code": 0,
+    "seconds": 3.048881731927395,
+    "source_sha256": "ea755e782c0b59c0fef2437777c8460a541a52a571801aa20300f9b4e405e934",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-shift-v8-v4.txt",
+    "isolated": true,
+    "binary_sha256": "df5b3820a41e133be8aae2356f7c082659fa00bc142cc2e2dded8da456cd156b"
+  },
+  "histogram-v6:v4": {
+    "exit_code": 0,
+    "seconds": 3.0077484608627856,
+    "source_sha256": "a1edef9f00a2c6044757fa2ecbf79bd1ddfcc79d4921a101b1a3bcb66a9c97ff",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-histogram-v6-v4.txt",
+    "isolated": true,
+    "binary_sha256": "c919cc6a697494dbad9371d964468311294846cdfb7de7f457b3a7ca0b918627"
+  },
+  "direct-leaf-v5:v4": {
+    "exit_code": 0,
+    "seconds": 2.980596583802253,
+    "source_sha256": "197baec90bce4791df495568e058043dc9ad98cf65f02a6d5c250f8959b01b5c",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-direct-leaf-v5-v4.txt",
+    "isolated": true,
+    "binary_sha256": "efb12bb65aff1165443ec594b29690601cdd924472144e056942836637b9c4c3"
   }
 }

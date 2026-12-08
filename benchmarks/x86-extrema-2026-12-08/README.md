@@ -41,3 +41,43 @@ The baseline C sweep and all samples are already included. Every loss remains vi
 
 The `bench/vs-c` draft PR run measures the base and head end to end on actual Milan/Sapphire
 Rapids/Graviton3 hosts; its results will be linked here. No CI performance result is claimed yet.
+
+## Follow-up: 20% wins and the PH compaction bottleneck
+
+The first [completed CI comparison](https://github.com/spiraldb/pivco/actions/runs/48053466151)
+measured `5c5011e` against `a729162` on all three runners. The six `ci-initial-*-*.tsv` files
+are the actual head/base tables extracted from the completed job logs, including every mode.
+On Sapphire Rapids, Exact encode gains over develop are HTML 1.201x, Mozilla 1.225x,
+Samba 1.202x, SAO 1.256x and X-ray 1.271x. This still leaves 11 shared encode cases and five
+decode cases more than 3% slower than C on that CPU; these are not claimed solved by the
+initial implementation. Initial x86/ARM build, lint, test, docs and MSRV CI all pass.
+
+The `candidate-v4` local full sweep covers all 672 tier/input/mode/operation cases and retains
+all 4,032 alternating observations. On native v4 the largest encode gain is X-ray Exact 1.247x.
+The AVX2 screen flags four AdvEngineID adaptive encode cases and CounterID OP-PH decode more
+than 3% slower; these require follow-up, and are not hidden by averages.
+
+The follow-up integrates the repository's existing direct-byte leaf/spine encoder (`28b0723`,
+PR #128) and reusable-scratch AVX-512 histogram (`0114598`, PR #129) as separate immutable
+measurements. It then replaces PH body compaction's generic overlapping memmove with a bounded
+forward SIMD copy. A cycle profile on Chinese PH attributes 35% of samples to memmove called
+from the block encoder. The copy processes complete batches with all loads before stores;
+source/destination bounds and forward overlap are checked. A scalar copy_within oracle varies
+alignment, overlap distance, empty tails, vector boundaries and unroll boundaries independently.
+
+Five alternating whole-input >=40ms samples, seven inputs x four modes on each tier:
+
+| Case | Tier | Follow-up speedup over candidate-v4 |
+| --- | --- | ---: |
+| Chinese PH encode | AVX-512 | 1.609x |
+| JSON PH encode | AVX-512 | 1.352x |
+| Chinese PH encode | AVX2 | 1.228x |
+| CounterID PH encode | AVX2 | 3.173x |
+| CounterID PHA encode | AVX2 | 3.119x |
+| AdvEngineID PH encode | AVX2 | 1.419x |
+
+These are per-case throughput gains, not means, and the denominator is the already optimized
+candidate-v4, not develop. `encode-followup.json` keeps all 56 cases and each isolated version;
+`encode-followup.jsonl.gz` keeps all 1,120 observations. Encoded sizes and hashes match across
+all compared sources. The full follow-up against develop and C, retests of every regression,
+and a new end-to-end CI run are pending. The workspace std tests and strict Clippy pass.
