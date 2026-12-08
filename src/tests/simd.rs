@@ -1135,3 +1135,38 @@ fn test_shift_ph_body_left_matches_copy_within() {
         }
     }
 }
+
+/// A peeled constant merge must keep its bitmap position and leave both output
+/// canaries intact for every byte alignment, including unaligned fallback slices.
+#[test]
+fn test_leaf_pair_merge_output_alignment() -> Result<()> {
+    with_each_simd_level(|| {
+        for offset in 0..64 {
+            for bitmap_offset in 0..4 {
+                for n in [
+                    0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 191, 255, 256, 257,
+                    511, 1023, 1024, 1025, 2047,
+                ] {
+                    let bits: Vec<u8> = (0..bitmap_offset + n.div_ceil(8))
+                        .map(|i| (i * 73 + i / 3 + offset * 11) as u8)
+                        .collect();
+                    let bm = &bits[bitmap_offset..];
+                    for (left, right) in [(0u8, 1u8), (255, 0), (93, 171)] {
+                        let mut got = vec![0xA7u8; offset + n + 64];
+                        let mut want = got.clone();
+                        for i in 0..n {
+                            want[offset + i] = if (bm[i / 8] >> (i & 7)) & 1 == 0 {
+                                left
+                            } else {
+                                right
+                            };
+                        }
+                        merge_cst_cst(bm, n, left, right, &mut got[offset..offset + n]);
+                        assert_eq!(got, want, "offset={offset} n={n}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}

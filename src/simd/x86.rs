@@ -599,6 +599,33 @@ pub(super) unsafe fn merge_cst_cst_avx2(
     let out_ptr = out.as_mut_ptr();
     let mut pos = 0usize;
 
+    // A caller's byte slice may start half a vector into a cache line. Peel whole
+    // bitmap bytes so the long run's stores no longer cross cache-line boundaries.
+    // Other byte alignments keep the existing unaligned path.
+    let lead = out_ptr.align_offset(32);
+    if k >= 1024 && lead != 0 && lead.is_multiple_of(8) {
+        // SAFETY: k >= 128 guarantees this first word and every prefix store fit.
+        let word = unsafe { bm_ptr.cast::<i32>().read_unaligned() };
+        let bytes = _mm256_shuffle_epi8(_mm256_set1_epi32(word), shuf);
+        let eq = _mm256_cmpeq_epi8(_mm256_and_si256(bytes, bit_mask), bit_mask);
+        let values = _mm256_blendv_epi8(vleft, vright, eq);
+        if lead >= 16 {
+            // SAFETY: The first 16 output bytes are in the peeled prefix.
+            unsafe { _mm_storeu_si128(out_ptr.cast(), _mm256_castsi256_si128(values)) };
+            pos = 16;
+        }
+        if lead & 8 != 0 {
+            let tail = if pos == 16 {
+                _mm256_extracti128_si256::<1>(values)
+            } else {
+                _mm256_castsi256_si128(values)
+            };
+            // SAFETY: The eight bytes at pos are still in the peeled prefix.
+            unsafe { _mm_storel_epi64(out_ptr.add(pos).cast(), tail) };
+            pos += 8;
+        }
+    }
+
     while pos + 64 <= k {
         let m0 = unsafe { bm_ptr.add(pos >> 3).cast::<u32>().read_unaligned() }.to_le() as i32;
         let m1 =
@@ -2697,91 +2724,54 @@ pub(super) unsafe fn dp_double_row_triangular_avx2(
     tcz: f32,
     dp0: &[f32],
 ) {
-    use core::arch::x86_64::_mm256_add_epi32;
-    use core::arch::x86_64::_mm256_add_ps;
-    use core::arch::x86_64::_mm256_and_ps;
-    use core::arch::x86_64::_mm256_and_si256;
-    use core::arch::x86_64::_mm256_andnot_si256;
-    use core::arch::x86_64::_mm256_blendv_ps;
-    use core::arch::x86_64::_mm256_castsi256_ps;
-    use core::arch::x86_64::_mm256_cmpeq_epi32;
-    use core::arch::x86_64::_mm256_mask_i32gather_ps;
-    use core::arch::x86_64::_mm256_mul_ps;
-    use core::arch::x86_64::_mm256_mullo_epi32;
-    use core::arch::x86_64::_mm256_set_epi32;
-    use core::arch::x86_64::_mm256_set1_epi32;
-    use core::arch::x86_64::_mm256_set1_ps;
-    use core::arch::x86_64::_mm256_setzero_ps;
-    use core::arch::x86_64::_mm256_setzero_si256;
-    use core::arch::x86_64::_mm256_srli_epi32;
-    use core::arch::x86_64::_mm256_storeu_ps;
-    use core::arch::x86_64::_mm256_sub_epi32;
-    use core::arch::x86_64::_mm256_xor_si256;
-
     debug_assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
     let base = cost.as_mut_ptr().cast::<f32>();
-    let iota = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
-    let one = _mm256_set1_epi32(1);
-    let all_ones = _mm256_set1_epi32(-1);
-    let vpp = _mm256_set1_epi32(pp as i32);
-    let vt0 = _mm256_set1_epi32(t0 as i32);
-    let vsub_take = _mm256_sub_epi32(one, vpp);
-    let va0 = _mm256_set1_ps(a0);
-    let vtc = _mm256_set1_ps(tcz);
-    let vinf = _mm256_set1_ps(f32::INFINITY);
-    let zeros = _mm256_setzero_si256();
-    let mut j0 = jlo;
-
-    while j0 + 8 <= jhi2 + 1 {
-        let j = _mm256_add_epi32(_mm256_set1_epi32(j0 as i32), iota);
-        let t1 = _mm256_add_epi32(vt0, j);
-        let k1 = _mm256_add_epi32(_mm256_add_epi32(j, j), vpp);
-        let same_parity = _mm256_cmpeq_epi32(_mm256_and_si256(t1, one), vpp);
-        let take_i = _mm256_xor_si256(same_parity, all_ones);
-        let take_f = _mm256_castsi256_ps(take_i);
-        let src = _mm256_sub_epi32(j, _mm256_and_si256(take_i, vsub_take));
-        let idx = _mm256_add_epi32(
-            _mm256_mullo_epi32(
-                _mm256_srli_epi32::<1>(_mm256_add_epi32(t1, one)),
-                _mm256_srli_epi32::<1>(_mm256_add_epi32(_mm256_add_epi32(t1, one), one)),
-            ),
-            src,
-        );
-        let no_leaf = _mm256_and_si256(_mm256_cmpeq_epi32(k1, zeros), take_i);
-        let g_mask = _mm256_castsi256_ps(_mm256_andnot_si256(no_leaf, all_ones));
-        let take_leaf = _mm256_and_ps(take_f, g_mask);
-        // SAFETY: `g_mask` masks out `no_leaf` lanes; remaining lanes read initialized `cost`
-        // entries and `take_leaf` lanes read `dp0[k1]` with `k1 <= 2 * jhi2 + pp` (caller).
-        unsafe {
-            let g = _mm256_mask_i32gather_ps::<4>(vinf, base.cast(), idx, g_mask);
-            let d = _mm256_mask_i32gather_ps::<4>(
-                _mm256_setzero_ps(),
-                dp0.as_ptr().cast(),
-                k1,
-                take_leaf,
-            );
-            let with_leaf = _mm256_add_ps(_mm256_add_ps(g, _mm256_mul_ps(va0, d)), vtc);
-            let val = _mm256_blendv_ps(g, with_leaf, take_leaf);
-            _mm256_storeu_ps(base.add(nrow_off + j0), val);
+    // Splitting parity removes all per-lane gather masks and index vectors. The
+    // highest chain runs first: only its top cell can read this destination row.
+    for half in 0..2 {
+        if jhi2 < jlo + half {
+            continue;
         }
-        j0 += 8;
-    }
-
-    while j0 <= jhi2 {
-        let t1 = t0 + j0;
-        let k1 = 2 * j0 + pp;
-        // SAFETY: `j0 <= jhi2`, so `nrow_off + j0 < cost.len()` and source indices are valid.
-        unsafe {
-            let val = if (t1 & 1) == pp {
-                *base.add(t1.div_ceil(2) * (t1 / 2 + 1) + j0)
-            } else if k1 == 0 {
-                f32::INFINITY
-            } else {
-                let src_j = j0 + pp - 1;
-                (*base.add(t1.div_ceil(2) * (t1 / 2 + 1) + src_j) + a0 * dp0[k1]) + tcz
-            };
-            *base.add(nrow_off + j0) = val;
+        let mut j = jhi2 - half;
+        let t1 = t0 + j;
+        let take = (t1 & 1) != pp;
+        let patch_zero = take && pp == 0 && j & 1 == 0 && jlo == 0;
+        let floor = if patch_zero { 2 } else { jlo };
+        if patch_zero {
+            // SAFETY: nrow_off is in the destination row. k=0 has no leaf predecessor.
+            unsafe { *base.add(nrow_off) = f32::INFINITY };
         }
-        j0 += 1;
+        if j < floor {
+            continue;
+        }
+        let src_j = if take { j + pp - 1 } else { j };
+        let mut src = t1.div_ceil(2) * (t1 / 2 + 1) + src_j;
+        let mut stride = t1 + 2;
+        if take {
+            loop {
+                // SAFETY: These are the scalar transition's initialized source and
+                // in-bounds destination/dp0 entries. Sums preserve scalar rounding.
+                unsafe {
+                    *base.add(nrow_off + j) = (*base.add(src) + a0 * dp0[2 * j + pp]) + tcz;
+                }
+                if j < floor + 2 {
+                    break;
+                }
+                j -= 2;
+                src -= stride;
+                stride -= 2;
+            }
+        } else {
+            loop {
+                // SAFETY: The same initialized-state invariant applies to this chain.
+                unsafe { *base.add(nrow_off + j) = *base.add(src) };
+                if j < floor + 2 {
+                    break;
+                }
+                j -= 2;
+                src -= stride;
+                stride -= 2;
+            }
+        }
     }
 }

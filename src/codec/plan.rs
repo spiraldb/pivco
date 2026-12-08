@@ -188,7 +188,7 @@ impl DecodeWorkspace {
     }
 }
 
-/// Fast-path for `SingleLeaf` and `Flat` root trees, decoding straight into `out[..block_len]`
+/// Fast-path for leaf-only root trees, decoding straight into `out[..block_len]`
 /// without touching `DecodeWorkspace` buffers while preserving all wire framing and zero-pad
 /// checks.
 #[inline]
@@ -240,8 +240,57 @@ fn try_decode_trivial_root(
             }
             Some(Ok(()))
         }
+        PivcoNode::Internal {
+            left_child: ChildSpec::Leaf(left),
+            right_child: ChildSpec::Leaf(right),
+            ..
+        } => Some(decode_leaf_pair_root(
+            tree, block_len, wire, out, *left, *right, trace,
+        )),
         PivcoNode::Internal { .. } => None,
     }
+}
+
+/// A leaf pair needs only the bitmap scratch, and never needs symbol overread slack.
+/// Keep its coded-bitmap stack frame out of the flat/single-symbol root paths.
+#[inline(never)]
+fn decode_leaf_pair_root(
+    tree: &PivcoTree,
+    len: usize,
+    wire: &[u8],
+    out: &mut [u8],
+    left: u8,
+    right: u8,
+    trace: &mut impl Trace,
+) -> Result<()> {
+    let (hdr, body) = split_internal_block(wire)?;
+    let b0 = wire.len() - body.len();
+    trace.node(0, len);
+    trace.field(0, 2, Field::HdrLen(hdr.len() as u16));
+    if b0 > 2 + hdr.len() {
+        trace.field(2 + hdr.len(), b0, Field::HeaderPad);
+    }
+    let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
+    let mut dec = DirectDec::new(tree, hdr, body, b0, &mut bm_buf, trace);
+    match parse_internal_node_traced(
+        true,
+        len,
+        dec.hdr,
+        &mut dec.hcur,
+        dec.body,
+        &mut dec.bcur,
+        dec.b0,
+        dec.trace,
+    )? {
+        ParsedNode::AllZero => out[..len].fill(left),
+        ParsedNode::AllOne => out[..len].fill(right),
+        ParsedNode::Coded { bm, .. } => {
+            let dense = bm.materialize(len, dec.bm_buf, dec.trace)?;
+            dec.trace.bitmap(0, dense);
+            merge_cst_cst(dense, len, left, right, &mut out[..len]);
+        }
+    }
+    dec.finish()
 }
 
 /// Reports `wire[used..]`, the zero tail pad of a block or its body at `base`, if there is one.

@@ -3299,6 +3299,19 @@ fn decode_block_at(
     let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
     if shift == 0 {
         ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
+    } else if matches!(
+        tree.nodes[0],
+        PivcoNode::SingleLeaf { .. }
+            | PivcoNode::Flat { .. }
+            | PivcoNode::Internal {
+                left_child: ChildSpec::Leaf(_),
+                right_child: ChildSpec::Leaf(_),
+                ..
+            }
+    ) {
+        // Leaf-only roots write exactly block_len bytes. Their final block needs
+        // neither the scratch-space shift nor the overlapping copy back.
+        ws.decode_block_symbols_exact(tree, block_len, wire, &mut out[start..start + block_len])
     } else if shift <= start {
         let lo = start - shift;
         let mut saved = [0u8; MERGE_OVERREAD];
