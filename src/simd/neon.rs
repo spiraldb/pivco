@@ -14,6 +14,8 @@ use core::arch::aarch64::uint8x16x2_t;
 use core::arch::aarch64::uint8x16x4_t;
 use core::arch::aarch64::uint16x4_t;
 use core::arch::aarch64::uint32x4_t;
+#[cfg(target_endian = "little")]
+use core::arch::aarch64::uint64x2_t;
 use core::arch::aarch64::vabdq_s8;
 use core::arch::aarch64::vaddlvq_u16;
 use core::arch::aarch64::vaddq_f32;
@@ -112,6 +114,8 @@ use core::arch::aarch64::vreinterpretq_u16_u32;
 use core::arch::aarch64::vreinterpretq_u32_u8;
 use core::arch::aarch64::vreinterpretq_u32_u16;
 use core::arch::aarch64::vreinterpretq_u32_u64;
+#[cfg(target_endian = "little")]
+use core::arch::aarch64::vreinterpretq_u64_u8;
 use core::arch::aarch64::vreinterpretq_u64_u32;
 use core::arch::aarch64::vrev64q_u16;
 use core::arch::aarch64::vrev64q_u32;
@@ -379,7 +383,57 @@ unsafe fn merge_vec_vec_neon_checked(
     unsafe { merge_vec_vec_tail_raw(bm, idx, k, l_base, lc, l_len, r_base, rc, r_len, out_ptr) }
 }
 
-/// 1-iter software-pipelined 64B/iter NEON `SABD` two-table merge (`neon.h:156-225`).
+/// Keep two prefetched masks and their byte counts in vector registers. Extract each
+/// group only when it is consumed, so the four-group pipeline needs fewer live GPRs.
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn load_mask_counts_pair(bm: *const u8) -> (uint64x2_t, uint64x2_t) {
+    let raw: uint8x16_t;
+    // SAFETY: The caller provides 16 readable bitmap bytes.
+    unsafe {
+        core::arch::asm!(
+            "ldr {raw:q}, [{ptr}]",
+            raw = out(vreg) raw,
+            ptr = in(reg) bm,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+    let counts = vreinterpretq_u64_u8(vcntq_u8(raw));
+    (vreinterpretq_u64_u8(raw), counts)
+}
+
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn mask_prefix_from_pair<const LANE: usize>(
+    masks: uint64x2_t,
+    counts: uint64x2_t,
+) -> (u64, u64) {
+    let mask: u64;
+    let pfx: u64;
+    // SAFETY: Callers select lane 0 or 1 from a pair returned by load_mask_counts_pair.
+    // Its byte counts sum to at most 64, so multiplication forms byte prefixes without
+    // carries. Early outputs must not alias the still-live multiplier input.
+    unsafe {
+        core::arch::asm!(
+            "umov {mask}, {masks:v}.d[{lane}]",
+            "umov {pfx}, {counts:v}.d[{lane}]",
+            "mul {pfx}, {pfx}, {ones}",
+            mask = out(reg) mask,
+            pfx = out(reg) pfx,
+            masks = in(vreg) masks,
+            counts = in(vreg) counts,
+            lane = const LANE,
+            ones = in(reg) 0x0101_0101_0101_0101u64,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    (mask.to_le(), pfx)
+}
+
+/// NEON `SABD` two-table merge with a four-group pipeline for fully padded little-endian
+/// inputs. Tight inputs retain the checked 64-byte loop and scalar tail.
 /// Returns the total right elements consumed (`rc`).
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn merge_vec_vec_neon(
@@ -403,10 +457,51 @@ pub(super) unsafe fn merge_vec_vec_neon(
     let mut o_ptr = out_ptr;
     let mut idx = 0usize;
 
-    if k >= 64 {
-        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr) };
-        let mut bm_cur = bm_ptr;
-        if k >= 128 {
+    #[cfg(target_endian = "little")]
+    macro_rules! consume_pair {
+        ($masks:expr, $counts:expr) => {{
+            let (mask, pfx) = unsafe { mask_prefix_from_pair::<0>($masks, $counts) };
+            unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
+            let pop = (pfx >> 56) as usize;
+            r_ptr = unsafe { r_ptr.add(pop) };
+            l_ptr = unsafe { l_ptr.add(64 - pop) };
+            o_ptr = unsafe { o_ptr.add(64) };
+            let (mask, pfx) = unsafe { mask_prefix_from_pair::<1>($masks, $counts) };
+            unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
+            let pop = (pfx >> 56) as usize;
+            r_ptr = unsafe { r_ptr.add(pop) };
+            l_ptr = unsafe { l_ptr.add(64 - pop) };
+            o_ptr = unsafe { o_ptr.add(64) };
+        }};
+    }
+    // Keep a full 256-output batch of masks/counts ahead of the merge loads. Consume
+    // groups in output order so an in-place source is loaded before it is overwritten.
+    #[cfg(target_endian = "little")]
+    if k >= 256 {
+        let (mut masks_ab, mut counts_ab) = unsafe { load_mask_counts_pair(bm_ptr) };
+        let (mut masks_cd, mut counts_cd) = unsafe { load_mask_counts_pair(bm_ptr.add(16)) };
+        while idx + 512 <= k {
+            let (next_ab, next_counts_ab) =
+                unsafe { load_mask_counts_pair(bm_ptr.add((idx + 256) >> 3)) };
+            let (next_cd, next_counts_cd) =
+                unsafe { load_mask_counts_pair(bm_ptr.add((idx + 384) >> 3)) };
+            consume_pair!(masks_ab, counts_ab);
+            consume_pair!(masks_cd, counts_cd);
+            idx += 256;
+            masks_ab = next_ab;
+            counts_ab = next_counts_ab;
+            masks_cd = next_cd;
+            counts_cd = next_counts_cd;
+        }
+        consume_pair!(masks_ab, counts_ab);
+        consume_pair!(masks_cd, counts_cd);
+        idx += 256;
+    }
+
+    if idx + 64 <= k {
+        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr.add(idx >> 3)) };
+        let mut bm_cur = unsafe { bm_ptr.add(idx >> 3) };
+        if idx + 128 <= k {
             let end_128 = unsafe { out_ptr.add(k - 128) };
             while o_ptr <= end_128 {
                 bm_cur = unsafe { bm_cur.add(8) };
