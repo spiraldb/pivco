@@ -517,13 +517,15 @@ fn inspect_bytes_into(
                 ((hdr_start, hdr_start + hdr.len()), (body_start, body_end))
             });
         rec.rans_steps.clear();
+        let mut bitmaps = core::mem::take(&mut rec.bitmaps);
+        bitmaps.sort_by_key(|bm| bm.node);
         layout.blocks.push(BlockLayout {
             tree: t as u16,
             is_raw: false,
             payload: (start, start + wire.len()),
             split,
             visits: core::mem::take(&mut rec.visits),
-            bitmaps: core::mem::take(&mut rec.bitmaps),
+            bitmaps,
             symbols: decoded.clone().unwrap_or_default(),
         });
         decoded?;
