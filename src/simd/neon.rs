@@ -14,6 +14,8 @@ use core::arch::aarch64::uint8x16x2_t;
 use core::arch::aarch64::uint8x16x4_t;
 use core::arch::aarch64::uint16x4_t;
 use core::arch::aarch64::uint32x4_t;
+#[cfg(target_endian = "little")]
+use core::arch::aarch64::uint64x2_t;
 use core::arch::aarch64::vabdq_s8;
 use core::arch::aarch64::vaddlvq_u16;
 use core::arch::aarch64::vaddq_f32;
@@ -32,6 +34,7 @@ use core::arch::aarch64::vbicq_u8;
 use core::arch::aarch64::vbsl_u16;
 use core::arch::aarch64::vbslq_f32;
 use core::arch::aarch64::vbslq_u8;
+#[cfg(target_endian = "big")]
 use core::arch::aarch64::vbslq_u16;
 use core::arch::aarch64::vbslq_u32;
 use core::arch::aarch64::vceq_u8;
@@ -44,6 +47,7 @@ use core::arch::aarch64::vcltq_u32;
 use core::arch::aarch64::vcnt_u8;
 use core::arch::aarch64::vcntq_u8;
 use core::arch::aarch64::vcombine_u8;
+#[cfg(target_endian = "big")]
 use core::arch::aarch64::vcombine_u16;
 use core::arch::aarch64::vcombine_u32;
 use core::arch::aarch64::vdup_n_u8;
@@ -94,6 +98,7 @@ use core::arch::aarch64::vmvn_u8;
 use core::arch::aarch64::vmvnq_u8;
 use core::arch::aarch64::vorr_u16;
 use core::arch::aarch64::vorrq_u8;
+#[cfg(target_endian = "big")]
 use core::arch::aarch64::vorrq_u16;
 use core::arch::aarch64::vorrq_u32;
 use core::arch::aarch64::vpadalq_u8;
@@ -386,7 +391,57 @@ unsafe fn merge_vec_vec_neon_checked(
     unsafe { merge_vec_vec_tail_raw(bm, idx, k, l_base, lc, l_len, r_base, rc, r_len, out_ptr) }
 }
 
-/// 1-iter software-pipelined 64B/iter NEON `SABD` two-table merge (`neon.h:156-225`).
+/// Keep two prefetched masks and their byte counts in vector registers. Extract each
+/// group only when it is consumed, so the four-group pipeline needs fewer live GPRs.
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn load_mask_counts_pair(bm: *const u8) -> (uint64x2_t, uint64x2_t) {
+    let raw: uint8x16_t;
+    // SAFETY: The caller provides 16 readable bitmap bytes.
+    unsafe {
+        core::arch::asm!(
+            "ldr {raw:q}, [{ptr}]",
+            raw = out(vreg) raw,
+            ptr = in(reg) bm,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+    let counts = vreinterpretq_u64_u8(vcntq_u8(raw));
+    (vreinterpretq_u64_u8(raw), counts)
+}
+
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn mask_prefix_from_pair<const LANE: usize>(
+    masks: uint64x2_t,
+    counts: uint64x2_t,
+) -> (u64, u64) {
+    let mask: u64;
+    let pfx: u64;
+    // SAFETY: Callers select lane 0 or 1 from a pair returned by load_mask_counts_pair.
+    // Its byte counts sum to at most 64, so multiplication forms byte prefixes without
+    // carries. Early outputs must not alias the still-live multiplier input.
+    unsafe {
+        core::arch::asm!(
+            "umov {mask}, {masks:v}.d[{lane}]",
+            "umov {pfx}, {counts:v}.d[{lane}]",
+            "mul {pfx}, {pfx}, {ones}",
+            mask = out(reg) mask,
+            pfx = out(reg) pfx,
+            masks = in(vreg) masks,
+            counts = in(vreg) counts,
+            lane = const LANE,
+            ones = in(reg) 0x0101_0101_0101_0101u64,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    (mask.to_le(), pfx)
+}
+
+/// NEON `SABD` two-table merge with a four-group pipeline for fully padded little-endian
+/// inputs. Tight inputs retain the checked 64-byte loop and scalar tail.
 /// Returns the total right elements consumed (`rc`).
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn merge_vec_vec_neon(
@@ -410,10 +465,51 @@ pub(super) unsafe fn merge_vec_vec_neon(
     let mut o_ptr = out_ptr;
     let mut idx = 0usize;
 
-    if k >= 64 {
-        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr) };
-        let mut bm_cur = bm_ptr;
-        if k >= 128 {
+    #[cfg(target_endian = "little")]
+    macro_rules! consume_pair {
+        ($masks:expr, $counts:expr) => {{
+            let (mask, pfx) = unsafe { mask_prefix_from_pair::<0>($masks, $counts) };
+            unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
+            let pop = (pfx >> 56) as usize;
+            r_ptr = unsafe { r_ptr.add(pop) };
+            l_ptr = unsafe { l_ptr.add(64 - pop) };
+            o_ptr = unsafe { o_ptr.add(64) };
+            let (mask, pfx) = unsafe { mask_prefix_from_pair::<1>($masks, $counts) };
+            unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
+            let pop = (pfx >> 56) as usize;
+            r_ptr = unsafe { r_ptr.add(pop) };
+            l_ptr = unsafe { l_ptr.add(64 - pop) };
+            o_ptr = unsafe { o_ptr.add(64) };
+        }};
+    }
+    // Keep a full 256-output batch of masks/counts ahead of the merge loads. Consume
+    // groups in output order so an in-place source is loaded before it is overwritten.
+    #[cfg(target_endian = "little")]
+    if k >= 256 {
+        let (mut masks_ab, mut counts_ab) = unsafe { load_mask_counts_pair(bm_ptr) };
+        let (mut masks_cd, mut counts_cd) = unsafe { load_mask_counts_pair(bm_ptr.add(16)) };
+        while idx + 512 <= k {
+            let (next_ab, next_counts_ab) =
+                unsafe { load_mask_counts_pair(bm_ptr.add((idx + 256) >> 3)) };
+            let (next_cd, next_counts_cd) =
+                unsafe { load_mask_counts_pair(bm_ptr.add((idx + 384) >> 3)) };
+            consume_pair!(masks_ab, counts_ab);
+            consume_pair!(masks_cd, counts_cd);
+            idx += 256;
+            masks_ab = next_ab;
+            counts_ab = next_counts_ab;
+            masks_cd = next_cd;
+            counts_cd = next_counts_cd;
+        }
+        consume_pair!(masks_ab, counts_ab);
+        consume_pair!(masks_cd, counts_cd);
+        idx += 256;
+    }
+
+    if idx + 64 <= k {
+        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr.add(idx >> 3)) };
+        let mut bm_cur = unsafe { bm_ptr.add(idx >> 3) };
+        if idx + 128 <= k {
             let end_128 = unsafe { out_ptr.add(k - 128) };
             while o_ptr <= end_128 {
                 bm_cur = unsafe { bm_cur.add(8) };
@@ -3104,6 +3200,51 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
             // `start+jstep..start+jstep+8` stay inside `row`, `prow`, and `dpt_parity`.
             // Both `lo` and `hi` sources and destinations are loaded before either store,
             // preserving exact 0/1 knapsack semantics for all `jstep >= 1`.
+            // Keep the mask arithmetic in NEON as well as the stores. LLVM otherwise
+            // expands the narrowed mask into extra compares and boolean conversions.
+            // Separate FMUL/FADD instructions retain the scalar oracle's rounding; loading
+            // both halves before either store preserves overlapping 0/1 DP updates.
+            #[cfg(target_endian = "little")]
+            unsafe {
+                core::arch::asm!(
+                    "ldp q0, q1, [{src}]",
+                    "ldp q2, q3, [{dp}]",
+                    "ldp q4, q5, [{dst}]",
+                    "ldr q6, [{psrc}]",
+                    "ldr q7, [{pdst}]",
+                    "fmul v2.4s, v2.4s, {a:v}.4s",
+                    "fmul v3.4s, v3.4s, {a:v}.4s",
+                    "fcmgt v16.4s, v0.4s, {neg:v}.4s",
+                    "fcmgt v17.4s, v1.4s, {neg:v}.4s",
+                    "fadd v2.4s, v0.4s, v2.4s",
+                    "fadd v3.4s, v1.4s, v3.4s",
+                    "orr v6.16b, v6.16b, {bit:v}.16b",
+                    "fadd v2.4s, v2.4s, {tc:v}.4s",
+                    "fadd v3.4s, v3.4s, {tc:v}.4s",
+                    "fcmgt v18.4s, v4.4s, v2.4s",
+                    "fcmgt v19.4s, v5.4s, v3.4s",
+                    "and v16.16b, v16.16b, v18.16b",
+                    "and v17.16b, v17.16b, v19.16b",
+                    "bif v2.16b, v4.16b, v16.16b",
+                    "bif v3.16b, v5.16b, v17.16b",
+                    "uzp1 v16.8h, v16.8h, v17.8h",
+                    "bsl v16.16b, v6.16b, v7.16b",
+                    "stp q2, q3, [{dst}]",
+                    "str q16, [{pdst}]",
+                    src = in(reg) rp.add(start),
+                    dp = in(reg) dpb.add(start),
+                    dst = in(reg) rp.add(start + jstep),
+                    psrc = in(reg) pp.add(start),
+                    pdst = in(reg) pp.add(start + jstep),
+                    a = in(vreg) va, tc = in(vreg) vtc,
+                    neg = in(vreg) vneg_inf, bit = in(vreg) vbit_q,
+                    out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+                    out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+                    out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                    options(nostack, preserves_flags),
+                );
+            }
+            #[cfg(target_endian = "big")]
             unsafe {
                 let s_lo = vld1q_f32(rp.add(start));
                 let s_hi = vld1q_f32(rp.add(start + 4));
@@ -3121,25 +3262,9 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
                 let r_hi = vbslq_f32(m_hi, c_hi, dst_hi);
                 let m16 = vcombine_u16(vmovn_u32(m_lo), vmovn_u32(m_hi));
                 let provenance = vbslq_u16(m16, vorrq_u16(psrc, vbit_q), pdst);
-                // Keep full-width NEON stores even when SVE is enabled. LLVM otherwise
-                // turns these selects into masked SVE stores and predicate conversions.
-                #[cfg(target_endian = "little")]
-                core::arch::asm!(
-                    "stp {lo:q}, {hi:q}, [{row}]",
-                    "str {provenance:q}, [{prow}]",
-                    lo = in(vreg) r_lo,
-                    hi = in(vreg) r_hi,
-                    provenance = in(vreg) provenance,
-                    row = in(reg) rp.add(start + jstep),
-                    prow = in(reg) pp.add(start + jstep),
-                    options(nostack, preserves_flags),
-                );
-                #[cfg(target_endian = "big")]
-                {
-                    vst1q_f32(rp.add(start + jstep), r_lo);
-                    vst1q_f32(rp.add(start + 4 + jstep), r_hi);
-                    vst1q_u16(pp.add(start + jstep), provenance);
-                }
+                vst1q_f32(rp.add(start + jstep), r_lo);
+                vst1q_f32(rp.add(start + 4 + jstep), r_hi);
+                vst1q_u16(pp.add(start + jstep), provenance);
             }
             end = start;
         }

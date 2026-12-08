@@ -112,11 +112,11 @@ fn simd_decode_merges_and_popcount_match_scalar() {
     };
 
     // Sweep every length `0..=550` on `Uniform`, `SkewLow`, and `SkewHigh` (hitting every NEON
-    // 512-bit popcount iteration, 128-byte pipelined merge, 64-byte epilogue, 16-byte loop, 8-byte
-    // residue, and bit tail), plus key lengths up to 2,048 across all 7 bitmap patterns.
+    // 512-bit popcount iteration, 256-byte pipelined merge, 64-byte epilogue, 16-byte loop, 8-byte
+    // residue, and bit tail), plus pipeline boundaries up to 2,049 across all 7 patterns.
     let key_lengths = [
         0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 512, 513,
-        1_024, 2_048,
+        767, 768, 769, 1_023, 1_024, 1_025, 2_047, 2_048, 2_049,
     ];
     let patterns = [
         Pattern::AllZero,
@@ -131,11 +131,15 @@ fn simd_decode_merges_and_popcount_match_scalar() {
     for (pat_i, pat) in patterns.into_iter().enumerate() {
         let sweep_all_550 = matches!(pat, Pattern::Uniform | Pattern::SkewLow | Pattern::SkewHigh);
         let lengths: Vec<usize> = if sweep_all_550 {
-            (0..=550).chain([1_024usize, 2_048]).collect()
+            (0..=550)
+                .chain([767usize, 768, 769, 1_023, 1_024, 1_025, 2_047, 2_048, 2_049])
+                .collect()
         } else {
             key_lengths.to_vec()
         };
-        for slack in [MERGE_OVERREAD, 0] {
+        // The generous padding makes both vector inputs at least k + 16 bytes long,
+        // exercising the unchecked pipeline for disjoint and both in-place directions.
+        for slack in [MERGE_OVERREAD, 0, 2_049 + MERGE_OVERREAD] {
             for &k in &lengths {
                 let bm = make_bm(k, pat, 0xD00D_0000 + (pat_i as u64) * 997 + k as u64);
                 let pop_ref = naive_popcount(&bm, k);
