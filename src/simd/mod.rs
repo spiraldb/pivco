@@ -20,10 +20,80 @@ use core::mem::MaybeUninit;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod sve;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_512;
+
+/// Returns `true` iff the current `aarch64` CPU supports SVE with a 256-bit (`32`-byte) vector
+/// length (e.g. AWS Graviton3 / Neoverse V1). Zero-cost `false` on targets without SVE.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn has_sve256() -> bool {
+    #[cfg(target_vendor = "apple")]
+    {
+        false
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        use core::sync::atomic::AtomicU8;
+        use core::sync::atomic::Ordering;
+        static CACHE: AtomicU8 = AtomicU8::new(0);
+        match CACHE.load(Ordering::Relaxed) {
+            1 => false,
+            2 => true,
+            _ => {
+                let has_sve = detect_sve_runtime();
+                // SAFETY: `sve::sve_vl_bytes` is only called after `has_sve` is verified.
+                let ok = has_sve && unsafe { sve::sve_vl_bytes() } == 32;
+                CACHE.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+                ok
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    not(target_vendor = "apple")
+))]
+#[cold]
+fn detect_sve_runtime() -> bool {
+    #[cfg(target_feature = "sve")]
+    {
+        true
+    }
+    #[cfg(all(not(target_feature = "sve"), feature = "std"))]
+    {
+        std::arch::is_aarch64_feature_detected!("sve")
+    }
+    #[cfg(all(
+        not(target_feature = "sve"),
+        not(feature = "std"),
+        target_os = "linux",
+        any(target_env = "gnu", target_env = "musl")
+    ))]
+    {
+        const AT_HWCAP: usize = 16;
+        const HWCAP_SVE: usize = 1 << 22;
+        unsafe extern "C" {
+            fn getauxval(ty: usize) -> usize;
+        }
+        // SAFETY: `getauxval` is a standard Linux libc symbol returning a bitmask for `AT_HWCAP`.
+        (unsafe { getauxval(AT_HWCAP) } & HWCAP_SVE) != 0
+    }
+    #[cfg(all(
+        not(target_feature = "sve"),
+        not(feature = "std"),
+        not(all(target_os = "linux", any(target_env = "gnu", target_env = "musl")))
+    ))]
+    {
+        false
+    }
+}
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
 /// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
@@ -852,8 +922,13 @@ pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [
     let out = &mut out[..k];
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        // SAFETY: `cfg` guarantees NEON; `bm` covers all `k` bits and `out.len() == k`.
-        unsafe { neon::merge_cst_cst_neon(bm, k, cst0, cst1, out) };
+        if k >= 64 && has_sve256() {
+            // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `bm` covers `k` bits and `out.len() == k`.
+            unsafe { sve::merge_cst_cst_sve256(bm, k, cst0, cst1, out) };
+        } else {
+            // SAFETY: `cfg` guarantees NEON; `bm` covers all `k` bits and `out.len() == k`.
+            unsafe { neon::merge_cst_cst_neon(bm, k, cst0, cst1, out) };
+        }
     }
     #[cfg(target_arch = "x86_64")]
     {
@@ -914,6 +989,36 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
     };
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
+        if n >= 32 && has_sve256() {
+            match d {
+                2 if n >= 128 => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d2_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                3 if n >= 64 => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d3_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                4 if n >= 64 => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d4_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                5 => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d5_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                6 => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d6_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                _ => {}
+            }
+        }
         match d {
             2 if n >= 16 => {
                 // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
@@ -1001,6 +1106,11 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
+        if d == 7 && n >= 32 && has_sve256() {
+            // SAFETY: `has_sve256()` verified SVE with `VL == 32`, `packed` covers `n` codes, and `out.len() == n`.
+            unsafe { sve::unpack_flat_d7_sve256(n, packed, c2s, out) };
+            return;
+        }
         if d == 7 && n >= 16 {
             // SAFETY: `aarch64` provides NEON, `packed` covers `n` codes, and `out.len() == n`.
             unsafe { neon::unpack_flat_d7_neon(n, packed, c2s, out) };
@@ -2085,6 +2195,13 @@ pub(crate) fn dp_sweep_row_simd(
                         row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
                     );
                 }
+            } else if has_sve256() {
+                // SAFETY: `has_sve256()` verified SVE with `VL == 32` and slice bounds were asserted above.
+                unsafe {
+                    sve::dp_sweep_row_sve256(
+                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    );
+                }
             } else {
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
@@ -2316,17 +2433,32 @@ pub(crate) fn decode_byte_rans(
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() {
-            // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
-            let read = unsafe {
-                neon::decode_byte_rans_neon(
-                    states,
-                    table,
-                    words,
-                    xor_mask,
-                    rans_l,
-                    out.as_mut_ptr().cast(),
-                    out.len(),
-                )
+            let read = if out.len() >= 32 && words.len() >= 32 && has_sve256() {
+                // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out` holds `out.len()` bytes.
+                unsafe {
+                    sve::decode_byte_rans_sve256(
+                        states,
+                        table,
+                        words,
+                        xor_mask,
+                        rans_l,
+                        out.as_mut_ptr().cast(),
+                        out.len(),
+                    )
+                }
+            } else {
+                // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
+                unsafe {
+                    neon::decode_byte_rans_neon(
+                        states,
+                        table,
+                        words,
+                        xor_mask,
+                        rans_l,
+                        out.as_mut_ptr().cast(),
+                        out.len(),
+                    )
+                }
             };
             return Some(read.ok_or_else(|| {
                 crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
