@@ -227,10 +227,6 @@ pub(crate) fn decode_pow2_values_into<Out, F: Fn(u64) -> Out>(
                 neon::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
             });
         }
-        if max_ebits <= neon::U32_MAX_EBITS {
-            // SAFETY: `cfg` guarantees little-endian NEON and `dst` matches `syms`.
-            return Some(unsafe { neon::decode_pow2_values_u32(syms, raw, bit_pos, dst, map_out) });
-        }
         if max_ebits <= WIDE_MAX_EBITS {
             return Some(neon::decode_pow2_values_wide(
                 syms, raw, bit_pos, dst, map_out,
