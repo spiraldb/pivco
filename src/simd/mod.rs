@@ -2053,6 +2053,7 @@ fn neon_disabled_for_tests() -> bool {
 /// returning `true` if handled.
 #[expect(clippy::too_many_arguments)]
 #[inline]
+#[cfg(test)]
 pub(crate) fn dp_sweep_row_simd(
     row: &mut [f32],
     prow: &mut [MaybeUninit<u16>],
@@ -2065,6 +2066,34 @@ pub(crate) fn dp_sweep_row_simd(
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
+) -> bool {
+    let mut a_row = [0.0f32; 9];
+    for &b in border {
+        if b <= bmax && (1usize << (b - 1)) <= jcap {
+            a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        }
+    }
+    dp_sweep_row_simd_precomputed(
+        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride, &a_row,
+    )
+}
+
+/// The same sweep with chunk coefficients shared by every row at a level.
+#[expect(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn dp_sweep_row_simd_precomputed(
+    row: &mut [f32],
+    prow: &mut [MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    level: usize,
+    lam: f64,
+    kap: &[f64],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+    a_row: &[f32; 9],
 ) -> bool {
     assert!(
         row.len() > jcap
@@ -2106,7 +2135,7 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; slice bounds were asserted above.
             unsafe {
                 x86_512::dp_sweep_row_avx512(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                 );
             }
             return true;
@@ -2115,14 +2144,14 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX2`; slice bounds were asserted above.
             unsafe {
                 x86::dp_sweep_row_avx2(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                 );
             }
             return true;
         }
     }
     let _ = (
-        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride, a_row,
     );
     false
 }
@@ -2651,6 +2680,45 @@ pub(crate) fn shift_ph_body_left(buf: &mut [u8], src: usize, dst: usize) {
         }
     }
     buf.copy_within(src.., dst);
+}
+
+/// SIMD doubling for a triangular slot table. Sources must satisfy the same live-state
+/// invariant as the rectangular transition; every row t has t/2+1 entries.
+/// # Safety
+/// Every source lane the scalar transition reads is initialized; destination/dp0 bounds
+/// hold for jlo..=jhi2. Source rows are no higher than the destination row.
+#[expect(clippy::too_many_arguments)]
+pub(crate) unsafe fn dp_double_row_triangular_simd(
+    cost: &mut [MaybeUninit<f32>],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) -> bool {
+    assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        // SAFETY: Runtime gate and the caller's initialized-state invariant cover the kernels.
+        unsafe {
+            if f.avx512 {
+                x86_512::dp_double_row_triangular_avx512(
+                    cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
+                );
+                return true;
+            }
+            if f.avx2 {
+                x86::dp_double_row_triangular_avx2(cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+                return true;
+            }
+        }
+    }
+    let _ = (cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+    false
 }
 
 #[cfg(test)]

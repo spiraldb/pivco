@@ -373,7 +373,7 @@ const MIN_SIMD_DPT_STRIDE: usize = 36;
 
 /// Exact diagonal-major slot-ledger DP over `(k symbols placed, s open slots)` for
 /// `J = sum_s n_s * (L_s + lam * (L_s - b_s + kap[b_s])) + tc`.
-#[expect(clippy::too_many_arguments, clippy::large_stack_arrays)]
+#[expect(clippy::too_many_arguments)]
 fn solve_slot_dp(
     p_prefix: &[f64],
     sigma: usize,
@@ -384,6 +384,33 @@ fn solve_slot_dp(
     tc0: f64,
     tc1: f64,
     out_bl: &mut [u16; MAX_TREE_DEPTH as usize + 1],
+) -> Option<f64> {
+    solve_slot_dp_with_layout(
+        p_prefix,
+        sigma,
+        lam,
+        lmax,
+        bcap,
+        kap,
+        tc0,
+        tc1,
+        out_bl,
+        cfg!(target_arch = "x86_64"),
+    )
+}
+
+#[expect(clippy::too_many_arguments, clippy::large_stack_arrays)]
+fn solve_slot_dp_with_layout(
+    p_prefix: &[f64],
+    sigma: usize,
+    lam: f64,
+    lmax: usize,
+    bcap: usize,
+    kap: &[f64],
+    tc0: f64,
+    tc1: f64,
+    out_bl: &mut [u16; MAX_TREE_DEPTH as usize + 1],
+    triangular: bool,
 ) -> Option<f64> {
     if lmax == 0 || sigma < 2 || sigma > (1usize << lmax) {
         return None;
@@ -400,7 +427,13 @@ fn solve_slot_dp(
         ((sigma >> 1) + 2).max(36)
     };
     let dpt_stride = w.max(MIN_SIMD_DPT_STRIDE);
-    let plane = (sigma + 1) * w;
+    // Reachable column j never exceeds t/2. Compacting both cost and traceback
+    // halves the wide Exact working set; non-x86 retains its padded SIMD rows.
+    let mut row_offsets = [0usize; MAX_SYMBOLS + 2];
+    for t in 0..=sigma {
+        row_offsets[t + 1] = row_offsets[t] + if triangular { t / 2 + 1 } else { w };
+    }
+    let plane = row_offsets[sigma + 1];
     let dpt_len = 2 * (bcap + 1) * dpt_stride;
 
     let mut dpt = [MaybeUninit::<f32>::uninit(); 2 * (JL_MAX_FLAT + 1) * MAX_DP_W];
@@ -420,6 +453,8 @@ fn solve_slot_dp(
             tc0,
             tc1,
             &border[..nb],
+            &row_offsets,
+            triangular,
             w,
             dpt_stride,
             plane,
@@ -447,6 +482,8 @@ fn solve_slot_dp(
             tc0,
             tc1,
             &border[..nb],
+            &row_offsets,
+            triangular,
             w,
             dpt_stride,
             plane,
@@ -469,6 +506,8 @@ fn solve_slot_dp_inner(
     tc0: f64,
     tc1: f64,
     border: &[usize],
+    row_offsets: &[usize; MAX_SYMBOLS + 2],
+    triangular: bool,
     w: usize,
     dpt_stride: usize,
     plane: usize,
@@ -516,23 +555,31 @@ fn solve_slot_dp_inner(
     // Lazy init: only the level-1 band rows (`t in tlo[1]..=thi[1]`) need priming; the doubling
     // transition initializes every reachable row `[0..=jcap2]` of subsequent levels before read.
     for t in tlo[1]..=thi[1] {
-        cost[t * w..(t + 1) * w].fill(MaybeUninit::new(f32::INFINITY));
+        cost[row_offsets[t]..row_offsets[t + 1]].fill(MaybeUninit::new(f32::INFINITY));
     }
-    cost[2 * w] = MaybeUninit::new(0.0f32);
+    cost[row_offsets[2]] = MaybeUninit::new(0.0f32);
 
     for l in 1..=lmax {
         let h = lmax - l;
         let bmax = l.min(bcap);
         let arch_l_off = (l - 1) * plane;
 
+        let mut a_row = [0.0f32; 9];
+        for &b in border {
+            if b <= bmax {
+                a_row[b] = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
+            }
+        }
         for t in tlo[l]..=thi[l] {
             let Some(jcap) = dp_row_cap(t, h, sigma) else {
                 continue;
             };
             let p = t & 1;
-            let row_off = t * w;
+            let row_off = row_offsets[t];
             let prow_off = arch_l_off + row_off;
-            let simd_len = if jcap < 20 {
+            let simd_len = if triangular {
+                jcap + 1
+            } else if jcap < 20 {
                 20
             } else if jcap < 36 {
                 36
@@ -552,7 +599,7 @@ fn solve_slot_dp_inner(
                 )
             };
             let simd_picks = &mut arch[prow_off..prow_off + simd_len];
-            if crate::simd::dp_sweep_row_simd(
+            if crate::simd::dp_sweep_row_simd_precomputed(
                 simd_row,
                 simd_picks,
                 jcap,
@@ -564,6 +611,7 @@ fn solve_slot_dp_inner(
                 tc1 as f32,
                 &dpt[dpt_p_off..dpt_p_end],
                 dpt_stride,
+                &a_row,
             ) {
                 continue;
             }
@@ -586,7 +634,7 @@ fn solve_slot_dp_inner(
                     continue;
                 }
                 let jhi = jcap - jstep;
-                let a = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
+                let a = a_row[b];
                 let tc = tc1 as f32;
                 let dpb_off = dpt_p_off + b * dpt_stride;
                 let bit = 1u16 << b;
@@ -620,8 +668,10 @@ fn solve_slot_dp_inner(
                 continue;
             };
             let pp = tp & 1;
-            let nrow_off = tp * w;
-            let row_end = if jcap2 < 20 {
+            let nrow_off = row_offsets[tp];
+            let row_end = if triangular {
+                jcap2 + 1
+            } else if jcap2 < 20 {
                 20
             } else if jcap2 < 36 {
                 36
@@ -645,9 +695,15 @@ fn solve_slot_dp_inner(
             // and `src_j <= dp_row_cap(t1, h, sigma)`, so it was initialized at level `l`.
             if jlo <= jhi2
                 && unsafe {
-                    crate::simd::dp_double_row_simd(
-                        cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
-                    )
+                    if triangular {
+                        crate::simd::dp_double_row_triangular_simd(
+                            cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                        )
+                    } else {
+                        crate::simd::dp_double_row_simd(
+                            cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                        )
+                    }
                 }
             {
                 continue;
@@ -660,12 +716,12 @@ fn solve_slot_dp_inner(
                 // place `sigma - k1` leaves in `h` remaining doublings.
                 let val = if ((t1 ^ k1) & 1) == 0 {
                     let src_j = (k1 - (t1 & 1)) >> 1;
-                    unsafe { cost[t1 * w + src_j].assume_init() }
+                    unsafe { cost[row_offsets[t1] + src_j].assume_init() }
                 } else if k1 == 0 {
                     f32::INFINITY
                 } else {
                     let src_j = (k1 - 1 - (t1 & 1)) >> 1;
-                    (unsafe { cost[t1 * w + src_j].assume_init() }) + a0 * dp0[k1] + tcz
+                    (unsafe { cost[row_offsets[t1] + src_j].assume_init() }) + a0 * dp0[k1] + tcz
                 };
                 cost[nrow_off + jp2] = MaybeUninit::new(val);
             }
@@ -674,7 +730,7 @@ fn solve_slot_dp_inner(
 
     let term_j = (sigma - (sigma & 1)) >> 1;
     // SAFETY: `sigma in tlo[lmax]..=thi[lmax]` and `term_j <= dp_row_cap(sigma, 0, sigma)`.
-    let total_j = f64::from(unsafe { cost[sigma * w + term_j].assume_init() });
+    let total_j = f64::from(unsafe { cost[row_offsets[sigma] + term_j].assume_init() });
     if !total_j.is_finite() {
         return None;
     }
@@ -685,8 +741,8 @@ fn solve_slot_dp_inner(
     for l in (1..=lmax).rev() {
         let t = k + s;
         let p = t & 1;
-        let arow_off = (l - 1) * plane + t * w;
-        // SAFETY: Every state visited on the optimal path from `cost[sigma * w + term_j] < +inf`
+        let arow_off = (l - 1) * plane + row_offsets[t];
+        // SAFETY: Every state visited on the optimal path from `cost[row_offsets[sigma] + term_j] < +inf`
         // lies inside `tlo[l]..=thi[l]` and `<= dp_row_cap(t, lmax - l, sigma)`, so `arch` was initialized.
         let bl = if ((k ^ t) & 1) != 0 {
             (unsafe { arch[arow_off + ((k - 1 - p) >> 1)].assume_init() }) | 1u16
@@ -1451,5 +1507,79 @@ pub(crate) fn joint_optimize_lengths_bounded(
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod slot_layout_tests {
+    use super::{JL_KAPPA_EFF, JL_LAMBDA, MAX_TREE_DEPTH, solve_slot_dp_with_layout};
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use rand::{Rng, SeedableRng};
+
+    #[test]
+    fn triangular_matches_rectangular_cost_and_traceback() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0x51_07_7A);
+        for disable_avx512 in [false, true] {
+            crate::simd::test_only::set_avx512_disabled(disable_avx512);
+            let mut solved = 0;
+            for sigma in [
+                2usize, 3, 7, 8, 15, 16, 31, 32, 63, 64, 65, 79, 80, 81, 127, 128, 129, 255, 256,
+            ] {
+                for trial in 0..8 {
+                    let mut weights: Vec<f64> = (0..sigma)
+                        .map(|_| f64::from(rng.random_range(1..10000)))
+                        .collect();
+                    weights.sort_by(|a, b| b.total_cmp(a));
+                    let mut prefix = vec![0.0; sigma + 1];
+                    for i in 0..sigma {
+                        prefix[i + 1] = prefix[i] + weights[i];
+                    }
+                    let lmax = (sigma - 1).min(MAX_TREE_DEPTH as usize);
+                    let bcap = lmax.min(8);
+                    let lam = if trial == 0 {
+                        JL_LAMBDA
+                    } else {
+                        rng.random_range(0.0..0.8)
+                    };
+                    let tc = rng.random_range(0.0..400.0);
+                    let mut rect = [0u16; MAX_TREE_DEPTH as usize + 1];
+                    let mut tri = rect;
+                    let want = solve_slot_dp_with_layout(
+                        &prefix,
+                        sigma,
+                        lam,
+                        lmax,
+                        bcap,
+                        &JL_KAPPA_EFF,
+                        tc,
+                        2.0 * tc,
+                        &mut rect,
+                        false,
+                    );
+                    let got = solve_slot_dp_with_layout(
+                        &prefix,
+                        sigma,
+                        lam,
+                        lmax,
+                        bcap,
+                        &JL_KAPPA_EFF,
+                        tc,
+                        2.0 * tc,
+                        &mut tri,
+                        true,
+                    );
+                    assert_eq!(
+                        got.map(f64::to_bits),
+                        want.map(f64::to_bits),
+                        "sigma={sigma}"
+                    );
+                    assert_eq!(tri, rect, "sigma={sigma}");
+                    solved += usize::from(want.is_some());
+                }
+            }
+            assert!(solved >= 19, "the comparison must include successful solves");
+            crate::simd::test_only::set_avx512_disabled(false);
+        }
     }
 }

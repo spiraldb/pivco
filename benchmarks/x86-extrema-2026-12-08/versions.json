@@ -1,4 +1,34 @@
 {
+  "coefficients-v16": {
+    "snapshot": "working-tree",
+    "head": "1bfc3e32e222b3cecc3d2599bad6ad04de6789aa",
+    "source_sha256": "5b967e250d470b5e960d45dab23a82c95561e942521ec1809d94715c00d9b3f6"
+  },
+  "triangular-v15": {
+    "snapshot": "working-tree",
+    "head": "1bfc3e32e222b3cecc3d2599bad6ad04de6789aa",
+    "source_sha256": "1e7e64cb31223d254296ca19a387f85ed1884d7718fb949518005f73f4b1c9a9"
+  },
+  "final-v14": {
+    "snapshot": "working-tree",
+    "head": "1bfc3e32e222b3cecc3d2599bad6ad04de6789aa",
+    "source_sha256": "be16dc541f0e474493ce2e74b3ac83c8caa539a7e599e0285bf32c442ef6e06a"
+  },
+  "flat-bulk-v13": {
+    "snapshot": "working-tree",
+    "head": "1bfc3e32e222b3cecc3d2599bad6ad04de6789aa",
+    "source_sha256": "63cbdf79b747edb558ffb6275e483730d11bf71eee0bde8c193e2cd80933d024"
+  },
+  "cv-pipeline-v12": {
+    "snapshot": "working-tree",
+    "head": "1bfc3e32e222b3cecc3d2599bad6ad04de6789aa",
+    "source_sha256": "e23866f51829aefafe9c4f2f209e198b63ba59be5c5110902978c8fc26938da6"
+  },
+  "decode-chain-v10": {
+    "snapshot": "working-tree",
+    "head": "cd03d252a2b1a3a5d9d5a61802ef13f25ffe8530",
+    "source_sha256": "f71f66a3e9eb53a474d8476124a88710c0603aed8e47328460840dda4b609a78"
+  },
   "shift-v8": {
     "snapshot": "working-tree",
     "head": "46f545f0ea3e46c8e36b39604312c375c8587626",

@@ -2141,9 +2141,7 @@ pub(super) unsafe fn dp_sweep_row_avx2(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_row: &[f32; 9],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2168,17 +2166,11 @@ pub(super) unsafe fn dp_sweep_row_avx2(
 
     debug_assert!(row.len() > jcap && prow.len() > jcap);
     if jcap < 32 && dpt_stride > jcap && bmax <= 8 {
-        let mut a_row = [0.0f32; 9];
-        for &b in border {
-            if b <= bmax && (1usize << (b - 1)) <= jcap {
-                a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
-            }
-        }
         // SAFETY: Same initialized bounds as this sweep; the width and stride guards
         // ensure all live lanes fit the register specialization.
         unsafe {
             super::x86_dp::sweep_avx2(
-                row, prow, jcap, border, bmax, &a_row, tc1, dpt_parity, dpt_stride,
+                row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
             );
         }
         return;
@@ -2198,7 +2190,7 @@ pub(super) unsafe fn dp_sweep_row_avx2(
             continue;
         }
         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = a_row[b];
         let va = _mm256_set1_ps(a);
         let bit = 1u16 << b;
         let vbit = _mm_set1_epi16(bit as i16);
@@ -2683,5 +2675,113 @@ pub(super) unsafe fn shift_ph_body_left(src: *const u8, dst: *mut u8, len: usize
             i += 32;
         }
         core::ptr::copy(src.add(i), dst.add(i), len - i);
+    }
+}
+
+/// Doubling transition over rows with t/2+1 columns. Row t starts at
+/// floor((t+1)/2)*floor((t+2)/2); arithmetic/rounding match the rectangular kernel.
+///
+/// # Safety
+/// Target features are available. Every unmasked scalar-equivalent source is initialized;
+/// `nrow_off+jhi2` is in cost and `2*jhi2+pp` is in dp0. Rows follow the triangular layout.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn dp_double_row_triangular_avx2(
+    cost: &mut [core::mem::MaybeUninit<f32>],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) {
+    use core::arch::x86_64::_mm256_add_epi32;
+    use core::arch::x86_64::_mm256_add_ps;
+    use core::arch::x86_64::_mm256_and_ps;
+    use core::arch::x86_64::_mm256_and_si256;
+    use core::arch::x86_64::_mm256_andnot_si256;
+    use core::arch::x86_64::_mm256_blendv_ps;
+    use core::arch::x86_64::_mm256_castsi256_ps;
+    use core::arch::x86_64::_mm256_cmpeq_epi32;
+    use core::arch::x86_64::_mm256_mask_i32gather_ps;
+    use core::arch::x86_64::_mm256_mul_ps;
+    use core::arch::x86_64::_mm256_mullo_epi32;
+    use core::arch::x86_64::_mm256_set_epi32;
+    use core::arch::x86_64::_mm256_set1_epi32;
+    use core::arch::x86_64::_mm256_set1_ps;
+    use core::arch::x86_64::_mm256_setzero_ps;
+    use core::arch::x86_64::_mm256_setzero_si256;
+    use core::arch::x86_64::_mm256_srli_epi32;
+    use core::arch::x86_64::_mm256_storeu_ps;
+    use core::arch::x86_64::_mm256_sub_epi32;
+    use core::arch::x86_64::_mm256_xor_si256;
+
+    debug_assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    let base = cost.as_mut_ptr().cast::<f32>();
+    let iota = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
+    let one = _mm256_set1_epi32(1);
+    let all_ones = _mm256_set1_epi32(-1);
+    let vpp = _mm256_set1_epi32(pp as i32);
+    let vt0 = _mm256_set1_epi32(t0 as i32);
+    let vsub_take = _mm256_sub_epi32(one, vpp);
+    let va0 = _mm256_set1_ps(a0);
+    let vtc = _mm256_set1_ps(tcz);
+    let vinf = _mm256_set1_ps(f32::INFINITY);
+    let zeros = _mm256_setzero_si256();
+    let mut j0 = jlo;
+
+    while j0 + 8 <= jhi2 + 1 {
+        let j = _mm256_add_epi32(_mm256_set1_epi32(j0 as i32), iota);
+        let t1 = _mm256_add_epi32(vt0, j);
+        let k1 = _mm256_add_epi32(_mm256_add_epi32(j, j), vpp);
+        let same_parity = _mm256_cmpeq_epi32(_mm256_and_si256(t1, one), vpp);
+        let take_i = _mm256_xor_si256(same_parity, all_ones);
+        let take_f = _mm256_castsi256_ps(take_i);
+        let src = _mm256_sub_epi32(j, _mm256_and_si256(take_i, vsub_take));
+        let idx = _mm256_add_epi32(
+            _mm256_mullo_epi32(
+                _mm256_srli_epi32::<1>(_mm256_add_epi32(t1, one)),
+                _mm256_srli_epi32::<1>(_mm256_add_epi32(_mm256_add_epi32(t1, one), one)),
+            ),
+            src,
+        );
+        let no_leaf = _mm256_and_si256(_mm256_cmpeq_epi32(k1, zeros), take_i);
+        let g_mask = _mm256_castsi256_ps(_mm256_andnot_si256(no_leaf, all_ones));
+        let take_leaf = _mm256_and_ps(take_f, g_mask);
+        // SAFETY: `g_mask` masks out `no_leaf` lanes; remaining lanes read initialized `cost`
+        // entries and `take_leaf` lanes read `dp0[k1]` with `k1 <= 2 * jhi2 + pp` (caller).
+        unsafe {
+            let g = _mm256_mask_i32gather_ps::<4>(vinf, base.cast(), idx, g_mask);
+            let d = _mm256_mask_i32gather_ps::<4>(
+                _mm256_setzero_ps(),
+                dp0.as_ptr().cast(),
+                k1,
+                take_leaf,
+            );
+            let with_leaf = _mm256_add_ps(_mm256_add_ps(g, _mm256_mul_ps(va0, d)), vtc);
+            let val = _mm256_blendv_ps(g, with_leaf, take_leaf);
+            _mm256_storeu_ps(base.add(nrow_off + j0), val);
+        }
+        j0 += 8;
+    }
+
+    while j0 <= jhi2 {
+        let t1 = t0 + j0;
+        let k1 = 2 * j0 + pp;
+        // SAFETY: `j0 <= jhi2`, so `nrow_off + j0 < cost.len()` and source indices are valid.
+        unsafe {
+            let val = if (t1 & 1) == pp {
+                *base.add(t1.div_ceil(2) * (t1 / 2 + 1) + j0)
+            } else if k1 == 0 {
+                f32::INFINITY
+            } else {
+                let src_j = j0 + pp - 1;
+                (*base.add(t1.div_ceil(2) * (t1 / 2 + 1) + src_j) + a0 * dp0[k1]) + tcz
+            };
+            *base.add(nrow_off + j0) = val;
+        }
+        j0 += 1;
     }
 }
