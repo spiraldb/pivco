@@ -24,6 +24,8 @@ mod neon;
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_512;
+#[cfg(target_arch = "x86_64")]
+mod x86_512_mapped_root;
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
 /// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
@@ -2454,6 +2456,122 @@ pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] 
         }
     }
     totals
+}
+
+/// Whether the fused map/partition can replace a trusted root's separate map pass.
+#[inline]
+pub(crate) fn mapped_partition_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx512 || (f.avx2 && f.popcnt)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Maps trusted symbols and partitions ranks; preserves the ordinary bitmap/rank streams.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn partition_mapped_root(
+    symbols: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    pivot: u8,
+    bm: &mut [u8],
+    left: &mut [u8],
+    right: &mut [u8],
+    keep_left: bool,
+    keep_right: bool,
+) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert!(mapped_partition_available());
+        assert!(bm.len() >= symbols.len().div_ceil(8));
+        assert!(left.len() >= symbols.len() + 64 && right.len() >= symbols.len() + 64);
+        macro_rules! run {
+            ($l:literal, $r:literal) => {{
+                // SAFETY: Runtime gate checks all required features, all outputs are bounded above,
+                // and the caller uses the same trusted-symbol/max-symbol contract as bounded LUT map.
+                unsafe {
+                    if !x86::features().avx512 {
+                        if max_sym < 16 {
+                            x86::partition_mapped_avx2::<1, $l, $r>(
+                                symbols, lut, pivot, bm, left, right,
+                            )
+                        } else if max_sym < 32 {
+                            x86::partition_mapped_avx2::<2, $l, $r>(
+                                symbols, lut, pivot, bm, left, right,
+                            )
+                        } else if max_sym < 64 {
+                            x86::partition_mapped_avx2::<4, $l, $r>(
+                                symbols, lut, pivot, bm, left, right,
+                            )
+                        } else if max_sym < 128 {
+                            x86::partition_mapped_avx2::<8, $l, $r>(
+                                symbols, lut, pivot, bm, left, right,
+                            )
+                        } else {
+                            x86::partition_mapped_avx2::<16, $l, $r>(
+                                symbols, lut, pivot, bm, left, right,
+                            )
+                        }
+                    } else if max_sym < 64 {
+                        x86_512_mapped_root::mapped_partition::<1, $l, $r>(
+                            symbols, lut, pivot, bm, left, right,
+                        )
+                    } else if max_sym < 128 {
+                        x86_512_mapped_root::mapped_partition::<2, $l, $r>(
+                            symbols, lut, pivot, bm, left, right,
+                        )
+                    } else {
+                        x86_512_mapped_root::mapped_partition::<4, $l, $r>(
+                            symbols, lut, pivot, bm, left, right,
+                        )
+                    }
+                }
+            }};
+        }
+        match (keep_left, keep_right) {
+            (true, true) => run!(true, true),
+            (true, false) => run!(true, false),
+            (false, true) => run!(false, true),
+            (false, false) => run!(false, false),
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (
+            symbols, lut, max_sym, pivot, bm, left, right, keep_left, keep_right,
+        );
+        unreachable!("fused mapped partition requires x86 SIMD")
+    }
+}
+
+/// Compacts an initialized PH body without an intermediate buffer. The forward SIMD
+/// copies avoid the short-distance overlapping memmove path used by libc on x86.
+pub(crate) fn shift_ph_body_left(buf: &mut [u8], src: usize, dst: usize) {
+    assert!(dst <= src && src <= buf.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        let n = buf.len() - src;
+        let f = x86::features();
+        let p = buf.as_mut_ptr();
+        // SAFETY: The pointers share the unique slice's provenance; dst <= src and
+        // src + n == buf.len() bound reads/writes. Dispatch checks target features.
+        unsafe {
+            if f.avx512 {
+                x86_512::shift_ph_body_left(p.add(src), p.add(dst), n);
+                return;
+            }
+            if f.avx2 {
+                x86::shift_ph_body_left(p.add(src), p.add(dst), n);
+                return;
+            }
+        }
+    }
+    buf.copy_within(src.., dst);
 }
 
 #[cfg(test)]

@@ -1363,30 +1363,41 @@ impl ByteEncoder {
 
         self.ensure_capacity(n, usize::from(tree.max_internal_depth));
 
-        if trusted_symbols || tree.has_all_256 {
-            map_bytes_lut_bounded(
+        let fused = (trusted_symbols || tree.has_all_256)
+            && n >= 128
+            && matches!(tree.nodes[0], PivcoNode::Internal { .. })
+            && crate::simd::mapped_partition_available();
+        if !fused {
+            if trusted_symbols || tree.has_all_256 {
+                map_bytes_lut_bounded(
+                    symbols,
+                    &tree.sym_to_rank,
+                    tree.max_sym,
+                    &mut self.ranks_root[..n],
+                );
+            } else if map_bytes_lut_checked(
                 symbols,
                 &tree.sym_to_rank,
                 tree.max_sym,
                 &mut self.ranks_root[..n],
-            );
-        } else if map_bytes_lut_checked(
-            symbols,
-            &tree.sym_to_rank,
-            tree.max_sym,
-            &mut self.ranks_root[..n],
-        ) {
-            let sym = symbols
-                .iter()
-                .copied()
-                .find(|&b| tree.sym_to_rank[usize::from(b)] == 0xFF)
-                .unwrap_or_default();
-            return Err(pivco_err!("Byte {sym:#04x} is not present in PivcoTree"));
+            ) {
+                let sym = symbols
+                    .iter()
+                    .copied()
+                    .find(|&b| tree.sym_to_rank[usize::from(b)] == 0xFF)
+                    .unwrap_or_default();
+                return Err(pivco_err!("Byte {sym:#04x} is not present in PivcoTree"));
+            }
         }
 
         encode_block_ranks(
             tree,
-            &self.ranks_root[..n],
+            if fused {
+                symbols
+            } else {
+                &self.ranks_root[..n]
+            },
+            fused.then_some((&tree.sym_to_rank, tree.max_sym)),
             pha_enabled,
             &mut self.bm_scratch,
             &mut self.part_arena,

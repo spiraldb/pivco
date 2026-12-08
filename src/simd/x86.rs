@@ -1012,6 +1012,131 @@ pub(super) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
     u64::from(m0) | (u64::from(m1) << 32)
 }
 
+/// Maps trusted original symbols and partitions their ranks without a temporary map pass.
+///
+/// # Safety
+/// AVX2 and POPCNT are available, ROWS is 1/2/4/8/16, and each input is below
+/// ROWS*16. The bitmap holds ceil(n/8) bytes; each output has n+64 writable
+/// bytes and is disjoint from the input and the other output.
+#[target_feature(enable = "avx2,popcnt")]
+pub(super) unsafe fn partition_mapped_avx2<
+    const ROWS: usize,
+    const KEEP_LEFT: bool,
+    const KEEP_RIGHT: bool,
+>(
+    symbols: &[u8],
+    lut: &[u8; 256],
+    pivot_rank: u8,
+    bm_out: &mut [u8],
+    left_out: &mut [u8],
+    right_out: &mut [u8],
+) -> usize {
+    debug_assert!(matches!(ROWS, 1 | 2 | 4 | 8 | 16));
+    let rows = lut_rows_avx2::<ROWS>(lut);
+    let len = symbols.len();
+    let r_ptr = symbols.as_ptr();
+    let (mut idx, mut lc, mut rc) = (0usize, 0usize, 0usize);
+    let vpivot256 = _mm256_set1_epi8(pivot_rank as i8);
+    let rev16 = _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    let l_ptr = left_out.as_mut_ptr();
+    let right_ptr = right_out.as_mut_ptr();
+    while idx + 32 <= len {
+        let input = unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) };
+        let vec256 = if ROWS == 1 {
+            _mm256_shuffle_epi8(rows[0], input)
+        } else if ROWS == 2 {
+            unsafe { map256_d5(input, rows[0], rows[1]) }
+        } else if ROWS == 4 {
+            unsafe { map256_d6(input, &[rows[0], rows[1], rows[2], rows[3]]) }
+        } else {
+            lut_avx2(&rows, input)
+        };
+        let cmp = _mm256_cmpeq_epi8(_mm256_min_epu8(vec256, vpivot256), vpivot256);
+        let m32 = _mm256_movemask_epi8(cmp) as u32;
+        unsafe {
+            bm_out
+                .as_mut_ptr()
+                .add(idx >> 3)
+                .cast::<u32>()
+                .write_unaligned(m32.to_le());
+        }
+        if !KEEP_LEFT && !KEEP_RIGHT {
+            let pop = m32.count_ones() as usize;
+            rc += pop;
+            lc += 32 - pop;
+            idx += 32;
+            continue;
+        }
+        let m0 = (m32 & 0xFF) as usize;
+        let m1 = ((m32 >> 8) & 0xFF) as usize;
+        let m2 = ((m32 >> 16) & 0xFF) as usize;
+        let m3 = (m32 >> 24) as usize;
+        let pc0 = m0.count_ones() as usize;
+        let pc01 = (m32 & 0xFFFF).count_ones() as usize;
+        let pc2 = m2.count_ones() as usize;
+        let pc_all = m32.count_ones() as usize;
+
+        let v0 = _mm256_castsi256_si128(vec256);
+        let cidx0 = _mm_or_si128(
+            unsafe { _mm_load_si128(P16REV_TABA.0[m0].as_ptr().cast()) },
+            unsafe { _mm_loadu_si128(P16REV_TABB0.0[m1].as_ptr().add(pc0).cast()) },
+        );
+        let comb0 = _mm_shuffle_epi8(v0, cidx0);
+        if KEEP_LEFT {
+            unsafe { _mm_storeu_si128(l_ptr.add(lc).cast(), comb0) };
+        }
+        if KEEP_RIGHT {
+            unsafe {
+                _mm_storeu_si128(right_ptr.add(rc).cast(), _mm_shuffle_epi8(comb0, rev16));
+            }
+        }
+
+        let v1 = _mm256_extracti128_si256::<1>(vec256);
+        let cidx1 = _mm_or_si128(
+            unsafe { _mm_load_si128(P16REV_TABA.0[m2].as_ptr().cast()) },
+            unsafe { _mm_loadu_si128(P16REV_TABB0.0[m3].as_ptr().add(pc2).cast()) },
+        );
+        let comb1 = _mm_shuffle_epi8(v1, cidx1);
+        if KEEP_LEFT {
+            unsafe { _mm_storeu_si128(l_ptr.add(lc + (16 - pc01)).cast(), comb1) };
+        }
+        if KEEP_RIGHT {
+            unsafe {
+                _mm_storeu_si128(
+                    right_ptr.add(rc + pc01).cast(),
+                    _mm_shuffle_epi8(comb1, rev16),
+                );
+            }
+        }
+
+        rc += pc_all;
+        lc += 32 - pc_all;
+        idx += 32;
+    }
+
+    if idx < len {
+        bm_out[idx >> 3..len.div_ceil(8)].fill(0);
+        while idx < len {
+            let rank = lut[usize::from(symbols[idx])];
+            if rank >= pivot_rank {
+                bm_out[idx >> 3] |= 1u8 << (idx & 7);
+                if KEEP_RIGHT {
+                    right_out[rc] = rank;
+                }
+                rc += 1;
+            } else {
+                if KEEP_LEFT {
+                    left_out[lc] = rank;
+                }
+                lc += 1;
+            }
+            idx += 1;
+        }
+    }
+    debug_assert_eq!(lc + rc, len);
+    rc
+}
+
 #[target_feature(enable = "avx2,popcnt")]
 pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
     ranks: &[u8],
@@ -2589,4 +2714,35 @@ pub(super) unsafe fn encode_byte_rans_avx2(
         _mm256_storeu_si256(states.as_mut_ptr().add(24).cast(), lanes[3]);
     }
     written
+}
+
+/// Moves an overlapping PH body toward the start of its allocation.
+///
+/// # Safety
+/// CPU supports avx2; both pointers share provenance over an allocation, source covers
+/// `len` initialized bytes, destination covers `len` writable bytes, and dst <= src.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn shift_ph_body_left(src: *const u8, dst: *mut u8, len: usize) {
+    let mut i = 0;
+    // SAFETY: Complete vector batches stay in bounds. All source bytes in first batch
+    // are loaded before its overlapping stores; stores cannot reach the next batch.
+    unsafe {
+        while i + 128 <= len {
+            let first = _mm256_loadu_si256(src.add(i).cast());
+            let second = _mm256_loadu_si256(src.add(i + 32).cast());
+            let third = _mm256_loadu_si256(src.add(i + 64).cast());
+            let fourth = _mm256_loadu_si256(src.add(i + 96).cast());
+            _mm256_storeu_si256(dst.add(i).cast(), first);
+            _mm256_storeu_si256(dst.add(i + 32).cast(), second);
+            _mm256_storeu_si256(dst.add(i + 64).cast(), third);
+            _mm256_storeu_si256(dst.add(i + 96).cast(), fourth);
+            i += 128;
+        }
+        while i + 32 <= len {
+            let v = _mm256_loadu_si256(src.add(i).cast());
+            _mm256_storeu_si256(dst.add(i).cast(), v);
+            i += 32;
+        }
+        core::ptr::copy(src.add(i), dst.add(i), len - i);
+    }
 }
