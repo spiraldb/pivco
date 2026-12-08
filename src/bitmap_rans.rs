@@ -131,32 +131,25 @@ const RANS_ESTIMATE_SLACK_BYTES: usize = 2 * BM_LANES;
 const COST_FRAC_BITS: u32 = 16;
 
 static STATIC_CATALOG: AtomicPtr<StaticByteCatalog> = AtomicPtr::new(ptr::null_mut());
-static STATIC_TANS_TABLES: AtomicPtr<[StaticTansTable; NUM_STATIC_TABLES]> =
-    AtomicPtr::new(ptr::null_mut());
+static STATIC_TANS_TABLES: [AtomicPtr<StaticTansTable>; NUM_STATIC_TABLES] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; NUM_STATIC_TABLES];
 
 #[inline]
-fn static_tans_tables() -> &'static [StaticTansTable; NUM_STATIC_TABLES] {
-    let ptr = STATIC_TANS_TABLES.load(Ordering::Acquire);
-    // SAFETY: Any non-null pointer stored in `STATIC_TANS_TABLES` came from `Box::into_raw` in
-    // `init_static_tans_tables` and remains valid for `'static`.
-    if let Some(tabs) = unsafe { ptr.as_ref() } {
-        return tabs;
+fn static_tans_table(table_idx: usize) -> &'static StaticTansTable {
+    let slot = &STATIC_TANS_TABLES[table_idx];
+    let ptr = slot.load(Ordering::Acquire);
+    // SAFETY: Any non-null pointer stored in `STATIC_TANS_TABLES[table_idx]` came from
+    // `Box::into_raw` in `init_static_tans_table` and remains valid for `'static`.
+    if let Some(tab) = unsafe { ptr.as_ref() } {
+        return tab;
     }
-    init_static_tans_tables()
+    init_static_tans_table(table_idx)
 }
 
 #[cold]
-fn init_static_tans_tables() -> &'static [StaticTansTable; NUM_STATIC_TABLES] {
-    let mut tabs: Vec<StaticTansTable> = Vec::with_capacity(NUM_STATIC_TABLES);
-    for idx in 0..NUM_STATIC_TABLES {
-        tabs.push(build_tans_table((idx + 1) as u64));
-    }
-    let boxed: Box<[StaticTansTable; NUM_STATIC_TABLES]> = tabs
-        .into_boxed_slice()
-        .try_into()
-        .unwrap_or_else(|_| unreachable!());
-    let new_ptr = Box::into_raw(boxed);
-    match STATIC_TANS_TABLES.compare_exchange(
+fn init_static_tans_table(table_idx: usize) -> &'static StaticTansTable {
+    let new_ptr = Box::into_raw(Box::new(build_tans_table((table_idx + 1) as u64)));
+    match STATIC_TANS_TABLES[table_idx].compare_exchange(
         ptr::null_mut(),
         new_ptr,
         Ordering::Release,
@@ -649,6 +642,7 @@ pub(crate) fn write_split_node_bitmap(
     depth: usize,
     both_leaves: bool,
     pha_enabled: bool,
+    allow_tans: bool,
     rans_words: &mut Vec<u16>,
     hdr_out: &mut Vec<u8>,
     body_out: &mut Vec<u8>,
@@ -700,10 +694,12 @@ pub(crate) fn write_split_node_bitmap(
             return Ok(());
         }
 
-        // 2a. 4-state `L=2048` static Bernoulli byte-tANS (`variant = 1`) for rare/skewed small
-        //     bitmaps (`16 <= nbytes < BM_TANS_MAX_BYTES`): only 6 B state+sentinel overhead, 0 pad
-        //     bytes, gated to save `>= 20%` so marginal byte nodes stay raw and fast.
-        if (BM_PHA_MIN_BYTES..BM_TANS_MAX_BYTES).contains(&nbytes)
+        // 2a. 4-state `L=2048` static Bernoulli byte-tANS (`variant = 1`) for small-block (`<= 1024`)
+        //     rare/skewed bitmaps (`16 <= nbytes < BM_TANS_MAX_BYTES`): only 6 B state+sentinel
+        //     overhead, 0 pad bytes, gated to save `>= 20%` while keeping 16 KiB byte streams at 0%
+        //     overhead.
+        if allow_tans
+            && (BM_PHA_MIN_BYTES..BM_TANS_MAX_BYTES).contains(&nbytes)
             && u16::try_from(len).is_ok()
             && n_minor * 100 <= len * BM_TANS_MAX_MINOR_PCT
         {
@@ -1347,7 +1343,7 @@ pub(crate) fn encode_static_byte_tans_into(
     out: &mut Vec<u8>,
 ) {
     let nbytes = bm.len();
-    let table = &static_tans_tables()[table_idx];
+    let table = static_tans_table(table_idx);
     let sym_enc = &table.sym;
     let state_tab = &table.state_table;
     let flip = if xor_flip { 0xFFu8 } else { 0 };
@@ -1488,7 +1484,7 @@ pub(crate) fn decode_static_byte_tans<'s>(
     let mut s2 = tans_read_bits(&mut bit_buf, &mut bit_cnt, BM_PROB_BITS)? as usize;
     let mut s3 = tans_read_bits(&mut bit_buf, &mut bit_cnt, BM_PROB_BITS)? as usize;
 
-    let dec = &static_tans_tables()[table_idx].dec;
+    let dec = &static_tans_table(table_idx).dec;
     let flip = if xor_flip { 0xFFu8 } else { 0 };
     let out_ptr = out.as_mut_ptr().cast::<u8>();
 

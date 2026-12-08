@@ -216,7 +216,7 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
     let mut hdr = Vec::new();
     let mut body = Vec::new();
     write_split_node_bitmap(
-        &bm, len, k_right, 0, true, true, &mut words, &mut hdr, &mut body,
+        &bm, len, k_right, 0, true, true, false, &mut words, &mut hdr, &mut body,
     )?;
     let BitmapMarker::Rans { table, .. } = BitmapMarker::from_byte(hdr[0])? else {
         panic!("expected a rANS bitmap");
