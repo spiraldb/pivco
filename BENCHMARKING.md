@@ -150,7 +150,8 @@ PIVCO_PAIRED_RAW=1 target/paired/paired_versions .bench-data/bytes \
 python3 tools/report_paired_versions.py paired.tsv --out paired-summary.json
 ```
 
-For longer confirmation, retest every flagged input plus AdvEngineID, CounterID and JPEG:
+For longer confirmation, retest every flagged input plus the nine historical outlier inputs
+kept in `tools/confirm_paired_versions.py`:
 
 ```bash
 python3 tools/confirm_paired_versions.py --binary target/paired/paired_versions \

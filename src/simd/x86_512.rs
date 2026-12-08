@@ -493,6 +493,20 @@ pub(super) unsafe fn unpack_flat_d4_avx512(n: usize, packed: &[u8], c2s: &[u8; 6
             i = lead;
             byte = lead / 2;
         }
+        // Four independent groups amortize cursor/loop instructions and keep
+        // the widening and lookup pipelines occupied without extra input reads.
+        while i + 256 <= n {
+            let syms0 = decode!(_mm256_loadu_si256(p.add(byte).cast()));
+            let syms1 = decode!(_mm256_loadu_si256(p.add(byte + 32).cast()));
+            let syms2 = decode!(_mm256_loadu_si256(p.add(byte + 64).cast()));
+            let syms3 = decode!(_mm256_loadu_si256(p.add(byte + 96).cast()));
+            _mm512_storeu_si512(out.add(i).cast(), syms0);
+            _mm512_storeu_si512(out.add(i + 64).cast(), syms1);
+            _mm512_storeu_si512(out.add(i + 128).cast(), syms2);
+            _mm512_storeu_si512(out.add(i + 192).cast(), syms3);
+            i += 256;
+            byte += 128;
+        }
         while i + 64 <= n {
             let syms = decode!(_mm256_loadu_si256(p.add(byte).cast()));
             _mm512_storeu_si512(out.add(i).cast(), syms);

@@ -523,18 +523,19 @@ fn solve_slot_dp_inner(
         for b in 1..=bcap {
             let cnk = 1usize << b;
             let base = (p * (bcap + 1) + b) * dpt_stride;
-            for j in 0..w {
+            // The live frequency range is contiguous. Bound it once, leaving
+            // a branch-free subtraction loop and a vectorizable zero suffix.
+            let live = if cnk + p <= sigma {
+                (sigma - cnk - p) / 2 + 1
+            } else {
+                0
+            };
+            debug_assert!(live <= w);
+            for j in 0..live {
                 let k = 2 * j + p;
-                let v = if k + cnk <= sigma {
-                    (p_prefix[k + cnk] - p_prefix[k]) as f32
-                } else {
-                    0.0
-                };
-                dpt[base + j].write(v);
+                dpt[base + j].write((p_prefix[k + cnk] - p_prefix[k]) as f32);
             }
-            if w < dpt_stride {
-                dpt[base + w..base + dpt_stride].fill(MaybeUninit::new(0.0));
-            }
+            dpt[base + live..base + dpt_stride].fill(MaybeUninit::new(0.0));
         }
     }
     // SAFETY: Every element of `dpt[..2 * (bcap + 1) * dpt_stride]` was initialized above.
@@ -571,6 +572,19 @@ fn solve_slot_dp_inner(
                 a_row[b] = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
             }
         }
+        let packed_sweep = if wide_avx2 {
+            let parity_len = (bcap + 1) * dpt_stride;
+            Some(crate::simd::PackedDpSweep::new(
+                border,
+                bmax,
+                &a_row,
+                tc1 as f32,
+                [&dpt[..parity_len], &dpt[parity_len..]],
+                dpt_stride,
+            )?)
+        } else {
+            None
+        };
         for t in tlo[l]..=thi[l] {
             let Some(jcap) = dp_row_cap(t, h, sigma) else {
                 continue;
@@ -610,19 +624,7 @@ fn solve_slot_dp_inner(
                         packed_len,
                     )
                 };
-                if !crate::simd::dp_sweep_row_packed_simd(
-                    simd_row,
-                    marks,
-                    jcap,
-                    border,
-                    bmax,
-                    &a_row,
-                    tc1 as f32,
-                    &dpt[dpt_p_off..dpt_p_end],
-                    dpt_stride,
-                ) {
-                    return None;
-                }
+                packed_sweep.as_ref()?.apply(p, simd_row, marks, jcap);
                 continue;
             }
             if crate::simd::dp_sweep_row_simd_precomputed::<true>(

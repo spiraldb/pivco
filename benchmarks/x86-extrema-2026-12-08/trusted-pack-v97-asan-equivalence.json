@@ -1,0 +1,10 @@
+{
+  "sanitizer_source": "trusted-pack-v96",
+  "candidate_source": "trusted-pack-v97",
+  "differences": "documentation formatting only",
+  "files": [
+    "src/simd/x86.rs"
+  ],
+  "asan_log": "trusted-pack-v96-asan.log",
+  "library_tests": 97
+}

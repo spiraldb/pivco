@@ -1,0 +1,67 @@
+{
+  "rustflags": "-C target-cpu=x86-64-v3",
+  "versions": {
+    "base": {
+      "source_sha256": "806e69db9f6095fb9c97b641c61ec4310314ce55b621c4266df05f8c5e5e657a",
+      "alias": "pivco_base",
+      "revision": "6952b3b1d91d5f3872527b3750fc368b541b799b",
+      "source": "/home/runner/work/_temp/base",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/runner/work/_temp/paired/pivco_base/Cargo.toml",
+        "--target-dir",
+        "/home/runner/work/_temp/paired/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    },
+    "head": {
+      "source_sha256": "a27c1a3b38176e556962fbbc542e549ff7b279b6444db1165a8bceb5b36505ec",
+      "alias": "pivco_head",
+      "revision": "6b1b20dfc402b15c683198e2a5a81e1cb0777eca",
+      "source": "/home/runner/work/pivco/pivco",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/runner/work/_temp/paired/pivco_head/Cargo.toml",
+        "--target-dir",
+        "/home/runner/work/_temp/paired/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    }
+  },
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "driver_sha256": "defee00a76100726ff7b60f1f81aab95bea51d3e45070c35d3eca1e0304ec815",
+  "binary_sha256": "df7fb6ab7b2be3e871dc4bdf9218b983e5ea940df99aece2f956bf90fd724823",
+  "link_command": [
+    "rustc",
+    "--edition=2024",
+    "-O",
+    "--crate-name",
+    "pivco_compare_versions",
+    "-C",
+    "target-cpu=x86-64-v3",
+    "/home/runner/work/pivco/pivco/tools/paired_versions.rs",
+    "-o",
+    "/home/runner/work/_temp/paired/paired_versions",
+    "--extern",
+    "pivco_base=/home/runner/work/_temp/paired/target/release/libpivco_base.rlib",
+    "--extern",
+    "pivco_head=/home/runner/work/_temp/paired/target/release/libpivco_head.rlib",
+    "-L",
+    "dependency=/home/runner/work/_temp/paired/target/release",
+    "-L",
+    "dependency=/home/runner/work/_temp/paired/target/release/build/autocfg/67c59c73bfd826c3/out",
+    "-L",
+    "dependency=/home/runner/work/_temp/paired/target/release/build/num-traits/4d5486f9c3e199f6/out"
+  ]
+}

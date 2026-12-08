@@ -1,0 +1,11 @@
+{
+  "trusted-pack-v97-paired-v3": 0,
+  "trusted-pack-v97-fresh-v3": 0,
+  "trusted-pack-v97-paired-v4": 0,
+  "trusted-pack-v97-fresh-v4": 0,
+  "trusted-pack-v97-c-build": 0,
+  "trusted-pack-v97-tests": 0,
+  "trusted-pack-v97-clippy": 0,
+  "trusted-pack-v97-nostd": 0,
+  "trusted-pack-v97-arm": 0
+}

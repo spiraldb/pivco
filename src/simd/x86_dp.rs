@@ -66,22 +66,27 @@ use core::mem::MaybeUninit;
 /// AVX2, nonnegative model inputs, initialized row/DP bounds as in `sweep_avx2`,
 /// and marks holds eight planes of `(jcap+1).div_ceil(8)` bytes.
 #[target_feature(enable = "avx2")]
-#[expect(clippy::too_many_arguments)]
 pub(super) unsafe fn sweep_packed_avx2(
-    row: &mut [f32],
-    marks: &mut [MaybeUninit<u8>],
+    model: &super::PackedDpSweep<'_>,
+    parity: usize,
+    row: *mut f32,
+    marks: *mut u8,
     jcap: usize,
-    border: &[usize],
-    bmax: usize,
-    a_row: &[f32; 9],
-    tc1: f32,
-    dpt: &[f32],
-    stride: usize,
 ) {
+    let super::PackedDpSweep {
+        border,
+        bmax,
+        a_row,
+        tc1,
+        dpt,
+        stride,
+    } = *model;
+    let dpt = dpt[parity];
     let width = (jcap + 1).div_ceil(8);
     let pad = width * 8 - (jcap + 1);
-    marks[..8 * width].fill(MaybeUninit::new(0));
-    let rp = row.as_mut_ptr();
+    // SAFETY: The safe context entry point checked all eight writable planes.
+    unsafe { core::ptr::write_bytes(marks, 0, 8 * width) };
+    let rp = row;
     let vtc = _mm256_set1_ps(tc1);
     // SAFETY: Each pass reads initialized source columns and writes higher
     // destination columns <= jcap. Every decision byte belongs to this item.
@@ -97,7 +102,7 @@ pub(super) unsafe fn sweep_packed_avx2(
             let coef = a_row[b];
             let va = _mm256_set1_ps(coef);
             let dp = dpt.as_ptr().add(b * stride);
-            let bits = marks.as_mut_ptr().add((b - 1) * width).cast::<u8>();
+            let bits = marks.add((b - 1) * width);
             let mut end = jcap - step + 1;
             while end >= 8 {
                 let start = end - 8;

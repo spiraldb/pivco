@@ -1,0 +1,67 @@
+{
+  "rustflags": "-C target-cpu=x86-64-v4",
+  "versions": {
+    "base": {
+      "source_sha256": "fbca05c342af0f5ae3a15ad9f096ba880e0f863731dc9191cf468d397644ab40",
+      "alias": "pivco_base",
+      "revision": "base-850da03c",
+      "source": "/home/ec2-user/pivco/target/extrema/sources/base-850da03c",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/pivco_base/Cargo.toml",
+        "--target-dir",
+        "/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    },
+    "head": {
+      "source_sha256": "95090956470254d3abc9dfe6d7bf848be6161de1e8e9e8a775a392e71426492c",
+      "alias": "pivco_head",
+      "revision": "inline-packed-v92",
+      "source": "/home/ec2-user/pivco/target/extrema/sources/inline-packed-v92",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/pivco_head/Cargo.toml",
+        "--target-dir",
+        "/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    }
+  },
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+  "driver_sha256": "defee00a76100726ff7b60f1f81aab95bea51d3e45070c35d3eca1e0304ec815",
+  "binary_sha256": "cf36c31f18259a69c0b7b0e356d5820897055f4a2bc833d73ee648abd18afc21",
+  "link_command": [
+    "rustc",
+    "--edition=2024",
+    "-O",
+    "--crate-name",
+    "pivco_compare_versions",
+    "-C",
+    "target-cpu=x86-64-v4",
+    "/home/ec2-user/pivco/tools/paired_versions.rs",
+    "-o",
+    "/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/paired_versions",
+    "--extern",
+    "pivco_base=/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/target/release/libpivco_base.rlib",
+    "--extern",
+    "pivco_head=/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/target/release/libpivco_head.rlib",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/target/release",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/target/release/build/autocfg/719cfa1543a1abd3/out",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/inline-packed-v92-fresh-v4/target/release/build/num-traits/c9a5070517887a3f/out"
+  ]
+}

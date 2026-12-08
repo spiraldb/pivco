@@ -1890,8 +1890,15 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
             done = unsafe { x86_512::pack_flat_codes_avx512(d, ranks, base_rank, out_ptr) };
         }
         if done == 0 && len >= 32 && d <= 7 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
-            done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
+            // SAFETY: CPUID verified AVX2, all rank differences fit `d` bits, and
+            // `out_ptr` holds `nbytes + 16` bytes. The branch verifies ZERO_BASE.
+            done = unsafe {
+                if base_rank == 0 {
+                    x86::pack_flat_codes_avx2::<true>(d, ranks, base_rank, out_ptr, nbytes + 16)
+                } else {
+                    x86::pack_flat_codes_avx2::<false>(d, ranks, base_rank, out_ptr, nbytes + 16)
+                }
+            };
         }
     }
     if d == 8 {
@@ -2223,7 +2230,76 @@ pub(crate) fn dp_sweep_row_simd_precomputed<const NONNEGATIVE: bool>(
     false
 }
 
-/// Model sweep recording item decisions, with no writes when AVX2 is unavailable.
+/// Fixed model inputs shared by every packed DP row at a level.
+pub(crate) struct PackedDpSweep<'a> {
+    border: &'a [usize],
+    bmax: usize,
+    a_row: &'a [f32; 9],
+    tc1: f32,
+    dpt: [&'a [f32]; 2],
+    stride: usize,
+}
+
+impl<'a> PackedDpSweep<'a> {
+    pub(crate) fn new(
+        border: &'a [usize],
+        bmax: usize,
+        a_row: &'a [f32; 9],
+        tc1: f32,
+        dpt: [&'a [f32]; 2],
+        stride: usize,
+    ) -> Option<Self> {
+        assert!(bmax <= 8 && border.iter().all(|&b| (1..=8).contains(&b)));
+        assert!(
+            (bmax + 1)
+                .checked_mul(stride)
+                .is_some_and(|need| dpt.iter().all(|p| p.len() >= need))
+        );
+        #[cfg(target_arch = "x86_64")]
+        if x86::features().avx2 {
+            return Some(Self {
+                border,
+                bmax,
+                a_row,
+                tc1,
+                dpt,
+                stride,
+            });
+        }
+        let _ = (border, bmax, a_row, tc1, dpt, stride);
+        None
+    }
+
+    #[inline]
+    pub(crate) fn apply(
+        &self,
+        parity: usize,
+        row: &mut [f32],
+        marks: &mut [MaybeUninit<u8>],
+        jcap: usize,
+    ) {
+        assert!(parity < 2 && row.len() > jcap && self.stride > jcap);
+        assert!(marks.len() >= 8 * (jcap + 1).div_ceil(8));
+        debug_assert!(row[..=jcap].iter().all(|&x| x >= 0.0));
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: Construction verified AVX2 and immutable model bounds once.
+        // The row, mark-plane and parity bounds are checked above for this call.
+        unsafe {
+            x86_dp::sweep_packed_avx2(
+                self,
+                parity,
+                row.as_mut_ptr(),
+                marks.as_mut_ptr().cast(),
+                jcap,
+            );
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (self.border, self.bmax, self.a_row, self.tc1, self.dpt);
+    }
+}
+
+/// Test entry point for one parity plane; production shares a context across rows.
+#[cfg(all(test, target_arch = "x86_64", feature = "std"))]
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn dp_sweep_row_packed_simd(
     row: &mut [f32],
@@ -2236,20 +2312,11 @@ pub(crate) fn dp_sweep_row_packed_simd(
     dpt: &[f32],
     stride: usize,
 ) -> bool {
-    assert!(row.len() > jcap && stride > jcap && bmax <= 8);
-    assert!(marks.len() >= 8 * (jcap + 1).div_ceil(8));
-    assert!(dpt.len() >= (bmax + 1) * stride);
-    debug_assert!(row[..=jcap].iter().all(|&x| x >= 0.0));
-    #[cfg(target_arch = "x86_64")]
-    if x86::features().avx2 {
-        // SAFETY: Runtime gate and the initialized slice bounds above cover the kernel.
-        unsafe {
-            x86_dp::sweep_packed_avx2(row, marks, jcap, border, bmax, a_row, tc1, dpt, stride);
-        }
-        return true;
-    }
-    let _ = (row, marks, jcap, border, bmax, a_row, tc1, dpt, stride);
-    false
+    let Some(sweep) = PackedDpSweep::new(border, bmax, a_row, tc1, [dpt, dpt], stride) else {
+        return false;
+    };
+    sweep.apply(0, row, marks, jcap);
+    true
 }
 
 /// Reconstruct a row's chunk powers by undoing item decisions in reverse pass order.
@@ -2725,10 +2792,13 @@ pub(crate) fn encode_spine_bits(
 pub(crate) fn mapped_partition_available() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        x86::features().avx512
+        let f = x86::features();
+        f.avx512 || f.avx2
     }
     #[cfg(not(target_arch = "x86_64"))]
-    false
+    {
+        false
+    }
 }
 
 /// Maps trusted symbols and partitions ranks; preserves the ordinary bitmap/rank streams.
@@ -2753,7 +2823,19 @@ pub(crate) fn partition_mapped_root(
             // SAFETY: Runtime gate checks all required features, all outputs are bounded above,
             // and the caller uses the same trusted-symbol/max-symbol contract as bounded LUT map.
             unsafe {
-                if max_sym < 64 {
+                if !x86::features().avx512 {
+                    if max_sym < 16 {
+                        x86::partition_mapped_avx2::<1,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    } else if max_sym < 32 {
+                        x86::partition_mapped_avx2::<2,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    } else if max_sym < 64 {
+                        x86::partition_mapped_avx2::<4,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    } else if max_sym < 128 {
+                        x86::partition_mapped_avx2::<8,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    } else {
+                        x86::partition_mapped_avx2::<16,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    }
+                } else if max_sym < 64 {
                     x86_512_mapped_root::mapped_partition::<1,$l,$r>(symbols,lut,pivot,bm,left,right)
                 } else if max_sym < 128 {
                     x86_512_mapped_root::mapped_partition::<2,$l,$r>(symbols,lut,pivot,bm,left,right)
@@ -2774,7 +2856,7 @@ pub(crate) fn partition_mapped_root(
         let _ = (
             symbols, lut, max_sym, pivot, bm, left, right, keep_left, keep_right,
         );
-        unreachable!("fused mapped partition requires AVX-512")
+        unreachable!("fused mapped partition requires x86 SIMD")
     }
 }
 

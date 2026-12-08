@@ -1,0 +1,10 @@
+SAMPLE	ref.cat-wiki.html	pha-exact	encode	0	1490859.66	1324000.25	202	228
+SAMPLE	ref.cat-wiki.html	pha-exact	encode	1	1492241.36	1320094.60	202	228
+SAMPLE	ref.cat-wiki.html	pha-exact	encode	2	1487777.61	1321277.67	202	228
+SAMPLE	ref.cat-wiki.html	pha-exact	encode	3	1491020.18	1326040.18	202	228
+SAMPLE	ref.cat-wiki.html	pha-exact	encode	4	1488140.87	1325892.05	202	228
+SAMPLE	ref.cat-wiki.html	pha-exact	decode	0	166899.03	151934.21	1796	1976
+SAMPLE	ref.cat-wiki.html	pha-exact	decode	1	167154.11	152149.85	1796	1976
+SAMPLE	ref.cat-wiki.html	pha-exact	decode	2	166710.03	152479.11	1796	1976
+SAMPLE	ref.cat-wiki.html	pha-exact	decode	3	166935.29	152496.58	1796	1976
+SAMPLE	ref.cat-wiki.html	pha-exact	decode	4	167230.90	152908.45	1796	1976

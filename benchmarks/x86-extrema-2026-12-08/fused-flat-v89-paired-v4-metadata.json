@@ -1,0 +1,67 @@
+{
+  "rustflags": "-C target-cpu=x86-64-v4",
+  "versions": {
+    "base": {
+      "source_sha256": "a24aa7094469873519709060b9b5de008f818f0d4a33c37c60293ab936ee9ab1",
+      "alias": "pivco_base",
+      "revision": "bounded-six-v85",
+      "source": "/home/ec2-user/pivco/target/extrema/sources/bounded-six-v85",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/pivco_base/Cargo.toml",
+        "--target-dir",
+        "/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    },
+    "head": {
+      "source_sha256": "52ac29e09952a5b71ebb8fba9ce52c8427c221979d9b210deb28c7364106f29a",
+      "alias": "pivco_head",
+      "revision": "fused-flat-v89",
+      "source": "/home/ec2-user/pivco/target/extrema/sources/fused-flat-v89",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/pivco_head/Cargo.toml",
+        "--target-dir",
+        "/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    }
+  },
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+  "driver_sha256": "defee00a76100726ff7b60f1f81aab95bea51d3e45070c35d3eca1e0304ec815",
+  "binary_sha256": "104d9acf70c516d977539dc408b45f43c65a986e239585bcb3817546c46e183a",
+  "link_command": [
+    "rustc",
+    "--edition=2024",
+    "-O",
+    "--crate-name",
+    "pivco_compare_versions",
+    "-C",
+    "target-cpu=x86-64-v4",
+    "/home/ec2-user/pivco/tools/paired_versions.rs",
+    "-o",
+    "/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/paired_versions",
+    "--extern",
+    "pivco_base=/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/target/release/libpivco_base.rlib",
+    "--extern",
+    "pivco_head=/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/target/release/libpivco_head.rlib",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/target/release",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/target/release/build/autocfg/719cfa1543a1abd3/out",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/fused-flat-v89-paired-v4/target/release/build/num-traits/c9a5070517887a3f/out"
+  ]
+}

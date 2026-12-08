@@ -8,19 +8,33 @@ encoded sizes within 3%, and at least 20% throughput wins. It is **not yet estab
 ## Broad-alphabet guard and six-bit native decoder follow-up
 
 Develop advanced to `850da03` with integer SIMD work and merged cleanly. The byte
-codec is now measured against that exact base. The cutoff stays per case: claimed
+codec is measured against that exact base. The cutoff stays per case: claimed
 wins require at least 1.20x throughput, neither operation may take over 3% longer
 than develop or C, and encoded size must stay within 3% of C. A 1.20x speedup is a
 16.67% reduction in elapsed time.
 
-The preceding `6b1b20d` end-to-end run
-[48159037716](https://github.com/spiraldb/pivco/actions/runs/48159037716) passes all
-build, CodSpeed and benchmark jobs. Every shared C policy passes the full and
-longer C comparisons on both x86 runners. That green workflow does not establish
-the target: longer same-buffer comparison confirms Robotness shallow-d0/d1 encode
-at +3.95–4.22% and native DNA shallow-d0 decode at +16.39% versus develop. The
-full native DNA run had no loss, so the longer context is retained as a distinct
-measurement. The short Milan Mobile decode flags clear in the longer run.
+The `a206e61` end-to-end run
+[48165211588](https://github.com/spiraldb/pivco/actions/runs/48165211588) passes all
+build/test, CodSpeed and benchmark jobs. `bounded-ci-*` retains the full and longer
+per-case results. These are actual CI runners, separate from the local host.
+
+| CI runner, full same-buffer sweep | Encode cases >=20% faster | Decode cases >=20% faster | Peak encode / decode gains |
+| --- | ---: | ---: | ---: |
+| AVX2, Milan | 57 / 280 | 9 / 280 | 3.232x / 1.299x |
+| AVX-512, Sapphire Rapids | 56 / 280 | 0 / 280 | 1.902x / 1.123x |
+
+Every native full operation passes 3%. The short Milan DNA shallow-d1 encode flag
+(+5.82%) clears in longer confirmation. All 90 longer encode/decode pairs on each
+runner pass. Native DNA shallow-d0 decode is now +1.66%, versus +16.39% in the prior
+longer run. Robotness shallow-d0/d1 encode clears on both runners. Every shared C
+policy passes the full CI tables and the longer C checks.
+
+The complete local 12-policy sweep (`bounded-six-v85-all-*`) has no >3% loss in
+1,344 operations and all 672 actual streams match develop. AVX2 has 71/336 encode
+and 11/336 decode gains >=20%; native has 51/336 encode gains and no decode gain
+>=20%. Both complete 112-case local C sweeps pass, with maximum encoded-size growth
+1.376%. Longer local C confirmation still flags HTML Exact encode at +3.38% and
+JSON Exact decode at +4.47%; those prevent claiming the target complete.
 
 `bounded-six-v85` skips nibble-table construction when the caller already knows
 there are more than sixteen symbols. The native six-bit decoder reads exactly
@@ -28,7 +42,31 @@ there are more than sixteen symbols. The native six-bit decoder reads exactly
 entry point. Existing scalar and all-output-offset oracles cover these kernels.
 No CodSpeed case is added; longer CI confirmation always includes Robotness as
 a ninth historical input and both x86 paired executables are retained as artifacts.
-New local and end-to-end results are required before claiming these gaps closed.
+
+Subsequent local experiments keep the exact streams. `fused-flat-v89` fuses trusted
+AVX2 root mapping/partitioning and unrolls native four-bit unpacking. Its AVX2 screen
+has several 3–5% encode gains; the longer native JSON Exact C check passes at
++0.93%. HTML Exact encode remains +3.48%. Paired DP sweeps (`packed-pairs-v90`) and
+sixteen-stripe histograms (`sixteen-hist-v91`) do not close that gap and are rejected.
+Inlining the packed dispatcher (`inline-packed-v92`) also loses and is rejected.
+`context-dp-v94` shares its fixed model inputs per level, reducing the row call to
+five register arguments while keeping checked buffers and identical arithmetic.
+`bounded-model-v95` bounds the contiguous live frequency range before its loop
+and folds private histogram counts in u32 before the saturating u64 addition.
+
+`trusted-pack-v97` removes redundant AVX2 rank masks under the existing valid-code
+contract and specializes zero-base nodes to eliminate their subtraction. The
+15 x 100ms C confirmations now pass: **HTML Exact encode +2.57%** and **native JSON
+Exact decode +1.91%**. The C primitive selectors, source/binary/cache hashes,
+raw observations and all four policies remain in `trusted-c-v97-*`. Source
+verification checks all 44 Rust files against the frozen snapshot.
+
+Validation passes: workspace/library tests (97), no_std (94), strict Clippy and
+the ARM cross-check. All 97 AddressSanitizer tests pass at `trusted-pack-v96`;
+`trusted-pack-v97-asan-equivalence.json` verifies the only difference is one
+safety-documentation formatting line. Existing scalar pack/DP/merge oracles and
+the extended fused-map oracle cover both native and capped AVX2 paths. The final
+12-policy local sweeps and end-to-end CI at this candidate are still required.
 
 ## Narrow-alphabet validation and four-bit native decode follow-up
 
