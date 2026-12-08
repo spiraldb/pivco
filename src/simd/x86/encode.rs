@@ -544,6 +544,26 @@ pub(in crate::simd) unsafe fn pack_eq_bytes_avx2(
     let bp = bm_out.as_mut_ptr();
     let mut idx = 0usize;
     let mut rc = 0usize;
+    while idx + 128 <= len {
+        // SAFETY: The complete batch covers 128 source bytes and 16 bitmap bytes.
+        // Load all four vectors before writing the two packed bitmap words.
+        unsafe {
+            let a = _mm256_loadu_si256(sp.add(idx).cast());
+            let b = _mm256_loadu_si256(sp.add(idx + 32).cast());
+            let c = _mm256_loadu_si256(sp.add(idx + 64).cast());
+            let d = _mm256_loadu_si256(sp.add(idx + 96).cast());
+            let ma = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, vt)) as u32;
+            let mb = _mm256_movemask_epi8(_mm256_cmpeq_epi8(b, vt)) as u32;
+            let mc = _mm256_movemask_epi8(_mm256_cmpeq_epi8(c, vt)) as u32;
+            let md = _mm256_movemask_epi8(_mm256_cmpeq_epi8(d, vt)) as u32;
+            let first = u64::from(ma) | (u64::from(mb) << 32);
+            let second = u64::from(mc) | (u64::from(md) << 32);
+            core::ptr::write_unaligned(bp.add(idx >> 3).cast::<u64>(), first.to_le());
+            core::ptr::write_unaligned(bp.add((idx >> 3) + 8).cast::<u64>(), second.to_le());
+            rc += first.count_ones() as usize + second.count_ones() as usize;
+        }
+        idx += 128;
+    }
     while idx + 32 <= len {
         // SAFETY: `idx + 32 <= len` bounds both the 32-byte load and the 4-byte bitmap store.
         unsafe {
@@ -585,6 +605,80 @@ pub(in crate::simd) unsafe fn all_bytes_eq_avx2(bytes: &[u8], expected: u8) -> b
         idx += 32;
     }
     bytes[idx..].iter().all(|&b| b == expected)
+}
+
+/// A one-shuffle membership table when each low nibble identifies at most one symbol.
+#[inline]
+pub(in crate::simd) fn unique_nibble_membership(seen_bits: &[u8; 32]) -> Option<[u8; 16]> {
+    // An unused slot differs in its low nibble from its own index, so it cannot
+    // falsely match any input byte that selects that slot.
+    let mut table = [1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14];
+    let mut used = 0u16;
+    for (bucket, &bits) in seen_bits.iter().enumerate() {
+        let mut bits = bits;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as u8;
+            let sym = (bucket as u8) * 8 + bit;
+            bits &= bits - 1;
+            let nibble = usize::from(sym & 15);
+            let key = 1u16 << nibble;
+            if used & key != 0 {
+                return None;
+            }
+            used |= key;
+            table[nibble] = sym;
+        }
+    }
+    Some(table)
+}
+
+/// # Safety
+/// CPU supports AVX2, and `table` is the exact unique-nibble representation of `seen_bits`.
+#[target_feature(enable = "avx2")]
+pub(in crate::simd) unsafe fn find_first_unseen_nibbles_avx2(
+    bytes: &[u8],
+    seen_bits: &[u8; 32],
+    table: &[u8; 16],
+) -> Option<usize> {
+    let mask = _mm256_set1_epi8(15);
+    // SAFETY: The lookup contains 16 initialized bytes. Every vector source load
+    // below is bounded to bytes; the remaining suffix uses scalar membership.
+    unsafe {
+        let lut = _mm256_broadcastsi128_si256(_mm_loadu_si128(table.as_ptr().cast()));
+        let mut idx = 0;
+        while idx + 128 <= bytes.len() {
+            macro_rules! known {
+                ($off:literal) => {{
+                    let v = _mm256_loadu_si256(bytes.as_ptr().add(idx + $off).cast());
+                    _mm256_cmpeq_epi8(_mm256_shuffle_epi8(lut, _mm256_and_si256(v, mask)), v)
+                }};
+            }
+            let known = _mm256_and_si256(
+                _mm256_and_si256(known!(0), known!(32)),
+                _mm256_and_si256(known!(64), known!(96)),
+            );
+            if _mm256_movemask_epi8(known) != -1 {
+                return bytes[idx..idx + 128]
+                    .iter()
+                    .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+                    .map(|off| idx + off);
+            }
+            idx += 128;
+        }
+        while idx + 32 <= bytes.len() {
+            let v = _mm256_loadu_si256(bytes.as_ptr().add(idx).cast());
+            let known = _mm256_cmpeq_epi8(_mm256_shuffle_epi8(lut, _mm256_and_si256(v, mask)), v);
+            let missing = !(_mm256_movemask_epi8(known) as u32);
+            if missing != 0 {
+                return Some(idx + missing.trailing_zeros() as usize);
+            }
+            idx += 32;
+        }
+        bytes[idx..]
+            .iter()
+            .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+            .map(|off| idx + off)
+    }
 }
 
 /// Returns the index of the first byte `b` in `bytes` whose bit in `seen_bits` is `0`.

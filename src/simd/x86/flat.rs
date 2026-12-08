@@ -510,8 +510,12 @@ pub(in crate::simd) unsafe fn unpack_flat_d7_avx2(
 }
 
 /// AVX2 `vpmaddubsw` + `vpmaddwd` flat packer (`avx2_pack.h:60-93`).
+///
+/// # Safety
+/// AVX2 is available, all rank differences are in `0..(1 << depth)`, and
+/// `out_ptr` has `total_bytes` writable bytes. `ZERO_BASE` requires `base_rank == 0`.
 #[target_feature(enable = "avx2")]
-pub(in crate::simd) unsafe fn pack_flat_codes_avx2(
+pub(in crate::simd) unsafe fn pack_flat_codes_avx2<const ZERO_BASE: bool>(
     depth: u8,
     ranks: &[u8],
     base_rank: u8,
@@ -521,7 +525,7 @@ pub(in crate::simd) unsafe fn pack_flat_codes_avx2(
     let len = ranks.len();
     let r_ptr = ranks.as_ptr();
     let vbase = _mm256_set1_epi8(base_rank as i8);
-    let vmask = _mm256_set1_epi8(((1u8 << depth) - 1) as i8);
+    debug_assert!(!ZERO_BASE || base_rank == 0);
     let mut idx = 0usize;
 
     match depth {
@@ -554,10 +558,14 @@ pub(in crate::simd) unsafe fn pack_flat_codes_avx2(
                 ),
             };
             while idx + 32 <= len && ((idx * d_usize) >> 3) + 2 * d_usize + 16 <= total_bytes {
-                let cb = _mm256_and_si256(
-                    _mm256_sub_epi8(unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) }, vbase),
-                    vmask,
-                );
+                // The caller guarantees normalized ranks fit the code width;
+                // no mask is needed, and zero-base nodes need no subtraction.
+                let ranks = unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) };
+                let cb = if ZERO_BASE {
+                    ranks
+                } else {
+                    _mm256_sub_epi8(ranks, vbase)
+                };
                 let mut val = _mm256_maddubs_epi16(c0, cb);
                 val = _mm256_madd_epi16(val, c1);
                 let shifted = match depth {
@@ -587,10 +595,14 @@ pub(in crate::simd) unsafe fn pack_flat_codes_avx2(
                 14, -1, -1, -1, -1, -1, -1, -1, -1,
             );
             while idx + 32 <= len {
-                let cb = _mm256_and_si256(
-                    _mm256_sub_epi8(unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) }, vbase),
-                    vmask,
-                );
+                // The caller guarantees normalized ranks fit the code width;
+                // no mask is needed, and zero-base nodes need no subtraction.
+                let ranks = unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) };
+                let cb = if ZERO_BASE {
+                    ranks
+                } else {
+                    _mm256_sub_epi8(ranks, vbase)
+                };
                 let packed = _mm256_shuffle_epi8(_mm256_maddubs_epi16(c0, cb), compact);
                 let outpos = idx >> 1;
                 unsafe {

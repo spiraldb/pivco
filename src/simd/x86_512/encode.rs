@@ -797,3 +797,50 @@ pub(in crate::simd) unsafe fn histogram_tail_avx512(bytes: &[u8], counts: &mut [
     // SAFETY: The original histogram accepts every remaining prefix.
     unsafe { histogram_stack_avx512(bytes, counts) };
 }
+
+/// Finds the first symbol outside an alphabet with distinct low nibbles.
+///
+/// # Safety
+/// CPU supports AVX-512 VBMI, and `table` exactly represents `seen_bits`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+pub(in crate::simd) unsafe fn find_first_unseen_nibbles(
+    bytes: &[u8],
+    seen_bits: &[u8; 32],
+    table: &[u8; 16],
+) -> Option<usize> {
+    use core::arch::x86_64::{_mm_loadu_si128, _mm512_broadcast_i32x4};
+    // SAFETY: The lookup is initialized, and every full vector load stays in
+    // bytes. A repeated 16-byte table makes VPERMB ignore the high nibble;
+    // comparing the complete source byte rejects every non-member.
+    unsafe {
+        let lut = _mm512_broadcast_i32x4(_mm_loadu_si128(table.as_ptr().cast()));
+        let mut idx = 0;
+        while idx + 256 <= bytes.len() {
+            macro_rules! known {
+                ($off:literal) => {{
+                    let v = _mm512_loadu_si512(bytes.as_ptr().add(idx + $off).cast());
+                    _mm512_cmpeq_epi8_mask(_mm512_permutexvar_epi8(v, lut), v)
+                }};
+            }
+            if known!(0) & known!(64) & known!(128) & known!(192) != u64::MAX {
+                return bytes[idx..idx + 256]
+                    .iter()
+                    .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+                    .map(|off| idx + off);
+            }
+            idx += 256;
+        }
+        while idx + 64 <= bytes.len() {
+            let v = _mm512_loadu_si512(bytes.as_ptr().add(idx).cast());
+            let missing = !_mm512_cmpeq_epi8_mask(_mm512_permutexvar_epi8(v, lut), v);
+            if missing != 0 {
+                return Some(idx + missing.trailing_zeros() as usize);
+            }
+            idx += 64;
+        }
+        bytes[idx..]
+            .iter()
+            .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+            .map(|off| idx + off)
+    }
+}
