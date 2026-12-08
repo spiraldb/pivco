@@ -24,6 +24,7 @@ use core::arch::x86_64::_mm256_loadu_ps;
 use core::arch::x86_64::_mm256_mask_storeu_epi16;
 use core::arch::x86_64::_mm256_maskload_ps;
 use core::arch::x86_64::_mm256_maskstore_ps;
+use core::arch::x86_64::_mm256_min_ps;
 use core::arch::x86_64::_mm256_movemask_ps;
 use core::arch::x86_64::_mm256_mul_ps;
 use core::arch::x86_64::_mm256_or_si256;
@@ -105,7 +106,9 @@ pub(super) unsafe fn sweep_packed_avx2(
                 let dst = _mm256_loadu_ps(rp.add(start + step));
                 let cand = _mm256_add_ps(_mm256_add_ps(src, _mm256_mul_ps(va, freq)), vtc);
                 let take = _mm256_cmp_ps::<_CMP_LT_OQ>(cand, dst);
-                _mm256_storeu_ps(rp.add(start + step), _mm256_blendv_ps(dst, cand, take));
+                // MINPS keeps its second operand on ties or an unordered
+                // comparison, exactly matching the strict scalar improvement.
+                _mm256_storeu_ps(rp.add(start + step), _mm256_min_ps(cand, dst));
                 debug_assert_eq!((pad + start + step) & 7, 0);
                 *bits.add((pad + start + step) / 8) = _mm256_movemask_ps(take) as u8;
                 end = start;

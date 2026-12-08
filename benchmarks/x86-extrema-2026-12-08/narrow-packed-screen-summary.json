@@ -1,0 +1,95 @@
+{
+  "base": "min-packed-v40",
+  "head": "min-narrow-v41",
+  "summary": {
+    "v3:encode": {
+      "cases": 3,
+      "wins_ge20pct": 0,
+      "slowdowns_gt3pct": 1,
+      "min_speedup": 0.9624111688770152,
+      "max_speedup": 0.9788864020111318,
+      "worst": [
+        {
+          "tier": "v3",
+          "input": "silesia.x-ray",
+          "mode": "pha-exact",
+          "operation": "encode",
+          "base_ns": 13585448.8,
+          "head_ns": 14116054.8,
+          "speedup": 0.9624111688770152,
+          "base_encoded_bytes": 6756452,
+          "head_encoded_bytes": 6756452,
+          "matching_size_and_fnv": true,
+          "samples": 7
+        },
+        {
+          "tier": "v3",
+          "input": "ref.cat-wiki.html",
+          "mode": "pha-exact",
+          "operation": "encode",
+          "base_ns": 1286511.2,
+          "head_ns": 1315467.1,
+          "speedup": 0.9779881230020879,
+          "base_encoded_bytes": 690540,
+          "head_encoded_bytes": 690540,
+          "matching_size_and_fnv": true,
+          "samples": 7
+        },
+        {
+          "tier": "v3",
+          "input": "silesia.sao",
+          "mode": "pha-exact",
+          "operation": "encode",
+          "base_ns": 11752331.3,
+          "head_ns": 12005817.3,
+          "speedup": 0.9788864020111318,
+          "base_encoded_bytes": 6795252,
+          "head_encoded_bytes": 6795252,
+          "matching_size_and_fnv": true,
+          "samples": 7
+        }
+      ]
+    }
+  },
+  "rows": [
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "operation": "encode",
+      "base_ns": 1286511.2,
+      "head_ns": 1315467.1,
+      "speedup": 0.9779881230020879,
+      "base_encoded_bytes": 690540,
+      "head_encoded_bytes": 690540,
+      "matching_size_and_fnv": true,
+      "samples": 7
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "operation": "encode",
+      "base_ns": 11752331.3,
+      "head_ns": 12005817.3,
+      "speedup": 0.9788864020111318,
+      "base_encoded_bytes": 6795252,
+      "head_encoded_bytes": 6795252,
+      "matching_size_and_fnv": true,
+      "samples": 7
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "operation": "encode",
+      "base_ns": 13585448.8,
+      "head_ns": 14116054.8,
+      "speedup": 0.9624111688770152,
+      "base_encoded_bytes": 6756452,
+      "head_encoded_bytes": 6756452,
+      "matching_size_and_fnv": true,
+      "samples": 7
+    }
+  ]
+}

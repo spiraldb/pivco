@@ -183,6 +183,63 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Temporary diagnostic while the draft's remaining Milan outliers are investigated.
+      # This runs after all timings and does not change the CodSpeed case inventory.
+      - name: Profile Milan outliers
+        if: matrix.features == 'x86_v3' && github.event.pull_request.draft && steps.base.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          if ! perf --version >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y linux-tools-common linux-tools-generic
+          fi
+          perf_bin="$(command -v perf)"
+          if ! "$perf_bin" --version >/dev/null 2>&1; then
+            perf_bin="$(rg --files /usr/lib/linux-tools | rg '/perf$' | head -n 1)"
+          fi
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          profile_event=cycles:u
+          if ! "$perf_bin" stat -e "$profile_event" true >/dev/null 2>&1; then
+            profile_event=cpu-clock:u
+          fi
+          export PIVCO_PROFILE_SRC_OFFSET=0 PIVCO_PROFILE_DST_OFFSET=0
+          mkdir -p profiles
+          while read -r corpus mode operation iterations; do
+            stem="${corpus}-${mode}-${operation}"
+            if [[ "$operation" == decode ]]; then
+              PIVCO_BENCH_ENCODED_OUTPUT="profiles/${stem}.wire" \
+                target/alignment-base/release/examples/profile_bytes \
+                ".bench-data/bytes/$corpus" "$mode" decode 1
+              export PIVCO_BENCH_ENCODED_INPUT="$PWD/profiles/${stem}.wire"
+            else
+              unset PIVCO_BENCH_ENCODED_INPUT
+            fi
+            for profile_side in head base; do
+              bash scripts/bench-taskset.sh "$perf_bin" record -q -e "$profile_event" -F 997 \
+                --call-graph fp -o "profiles/${stem}-${profile_side}.data" -- \
+                "target/alignment-${profile_side}/release/examples/profile_bytes" \
+                ".bench-data/bytes/$corpus" "$mode" "$operation" "$iterations"
+              "$perf_bin" report --stdio --no-children --percent-limit 1 \
+                -i "profiles/${stem}-${profile_side}.data" > "profiles/${stem}-${profile_side}.txt"
+              cat "profiles/${stem}-${profile_side}.txt"
+            done
+          done <<'CASES'
+          silesia.sao pha-exact encode 200
+          ref.cat-wiki.html pha-exact encode 1000
+          hits.Title pha decode 1000
+          silesia.nci pha-exact decode 1000
+          ref.cat-image.jpg pha-auto decode 50000
+          CASES
+      - name: Upload Milan profiles
+        if: always() && matrix.features == 'x86_v3' && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-extrema-profiles
+          path: profiles
+          if-no-files-found: ignore
+          retention-days: 7
+
   # All legs' tables go into one sticky comment, upserted by this job once all have finished, so
   # the legs never race to write it.
   comment:

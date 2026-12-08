@@ -1,47 +1,58 @@
 # Per-case x86 optimization from fresh develop
 
-Base: `a729162` (freshly fetched default branch, `develop`; this repository has no `main`).
-The branch starts from this commit and retains its tree format, encoder policy, and AVX-512
-packers. The target is every shared encode/decode case within 3% of C and encoded sizes within
-3%, assessed individually, with at least 20% wins. That target is **not yet established**.
+Current base: `6952b3b`, freshly fetched `develop` and merged into this branch after it advanced.
+The original `a729162` baseline remains identified in the historical evidence. This repository
+has no `main`. The target is every comparable encode/decode case within 3% of C and develop,
+encoded sizes within 3%, and at least 20% throughput wins. It is **not yet established**.
 
 ## Latest completed end-to-end CI
 
-[Run 48088098482](https://github.com/spiraldb/pivco/actions/runs/48088098482) compares
-`474b5d5` with `a729162` on actual Milan/Sapphire Rapids/Graviton3 hosts. All benchmark
-and build/test/lint/docs/MSRV jobs pass. The complete head/base tables are retained as
-`ci-costs-v25-*.tsv`; `ci-costs-v25-summary.json` keeps all 112 shared cases per x86 tier.
+[Run 48097171622](https://github.com/spiraldb/pivco/actions/runs/48097171622) compares
+`90e2646` with fresh `6952b3b` on actual Milan/Sapphire Rapids/Graviton3 hosts. All benchmark
+and build/test/lint/docs/MSRV jobs pass. `ci-merged-v39-*-head/base.tsv` retains all 280 cases
+per x86 tier; the matching summary JSON retains every raw timing, ratio and threshold flag.
+The shared C policies are PH, PHA, Auto and Exact (112 cases per runner). Additional sampled
+and Rust-only shallow policies remain in the full tables and main-relative summaries.
 
-| Runner | Encode cases >=20% faster than develop | Encode cases within 3% of C | Decode cases within 3% of C |
+| Runner | Shared encode cases >=20% faster than develop | Encode within 3% of C | Decode within 3% of C |
 | --- | ---: | ---: | ---: |
-| AVX2, Milan | 20 / 112 | 110 / 112 | 112 / 112 |
-| AVX-512, Sapphire Rapids | 83 / 112 | 112 / 112 | 112 / 112 |
+| AVX2, Milan | 19 / 112 | 109 / 112 | 90 / 112 |
+| AVX-512, Sapphire Rapids | 16 / 112 | 112 / 112 | 112 / 112 |
 
-The largest main-relative encode gains are 3.177x AVX2 and 1.704x AVX-512. Encoded
-sizes match develop; the largest shared-mode increase versus C is 1.376%. Every
-shared-mode AVX-512 encode/decode case and AVX2 decode case is within 3% of C. The
-remaining AVX2 encode gaps are HTML Exact (6.215% more time than C) and SAO Exact
-(14.946%). X-ray Exact is now within the cutoff. The two-symbol decode regression is
-resolved: IsRefresh improves 12.2–13.1% on Milan and 9.7–11.4% on Sapphire Rapids.
+Against this newer baseline, the largest encode gains are 3.357x AVX2 and 1.639x AVX-512.
+Milan has one shared decode win >=20% (see the exact case in the summary); all shared encode
+cases stay within 3% of develop. All native encode/decode cases stay within 3% of develop
+and C. Main-relative gains exclude the histogram and coefficient-hoisting work now merged
+into develop; counts from the old baseline are not claimed against the new baseline.
 
-Main-relative flags remain visible: Milan AdvEngineID adaptive, MobilePhoneModel adaptive,
-OS and SearchEngineID decode; Sapphire Rapids JPEG Auto/Exact decode. These have not
-been declared solved. For the raw gzip/JPEG cases, the same run separately tests exactly
-the same base-generated encoded stream at every source/output offset pair from
-`{0,16,32,48}`. No case exceeds 3% regression: worst runtime ratios are 1.0252 on Milan
-and 1.0074 on Sapphire Rapids. The 32 per-tier cases are retained in
-`ci-costs-v25-*-alignment.json`. This isolates allocation-dependent raw-copy behavior.
+Controlled page offsets give both libraries the same source/output alignment, with fixture
+copies outside timing. This exposes 22 Milan decode gaps versus C: the largest is Title PHA
+(21.26% more elapsed time), followed by Title Auto (17.78%). Milan Exact encode gaps are
+HTML 7.12%, SAO 17.00%, X-ray 4.46%. Three shared main-relative decode flags remain: JPEG
+Auto/Exact (11.87%/10.90%) and NCI Exact (9.46%). Every gap is retained individually; earlier
+unaligned-buffer results do not override these observations.
 
-The next candidate uses identical controlled page offsets for both C and Rust decode
-buffers, with setup and copies outside timing, and adds a packed decision-bit AVX2 DP
-sweep. Its local byte proof matches all 336 streams. The decision-bit-only trial gives
-about 2% additional local SAO/X-ray Exact encode improvement. Multiplication hoisting
-and scanning for a live DP interval were measured and rejected; neither improves Exact
-encoding. The latter slows Exact by 3–9%. CI for the next candidate is pending; the
-all-case target is not yet established.
+Separate 32-case shared-stream alignment grids are retained in `ci-merged-v39-*-alignment.json`.
+Native has no >3% flag (worst ratio 1.00084). Milan has two flags, JPEG at source/output
+48/48 (7.59%) and gzip at 16/16 (3.50%); other offsets stay within 3%. These diagnostic
+observations remain open rather than being dismissed as noise.
 
-Historical results below retain the earlier measurements and unresolved flags at each
-snapshot. They are superseded by the explicitly identified latest run above.
+The refreshed local full sweep `fresh-min-full*` compares `min-packed-v40` with `6952b3b`:
+672 cases, three alternating >=30ms samples per executable. It records 28/168 AVX2 encode
+wins >=20%, 17/168 native encode wins and 6/168 native decode wins. Flags are AVX2 pic
+OP-PHA decode (3.10% more time), native JPEG Auto encode (3.26%) and gzip OP-PH encode
+(3.13%). These need longer retests. All actual 336 streams at the merged snapshot match
+fresh develop byte for byte. The ARM cross-check passes in addition to the complete CI.
+
+The pending small follow-up replaces packed-DP cost blending with MINPS, preserving strict
+ties/NaNs; the scalar oracle passes and three Exact screens gain 0.8–1.0%. The shorter-row
+packed trial loses 2–4%, and the AVX2 merge alignment/pipeline trial has no clear gain; both
+are removed. Their observations remain archived. Temporary Milan profiles will investigate
+the remaining losses after ordinary end-to-end timings. The 22-case CodSpeed inventory and
+its benchmark names are unchanged.
+
+Historical results below retain measurements at each explicitly identified older snapshot.
+They are superseded by the latest fresh-baseline run above.
 
 ## Final local sweep and compact DP
 

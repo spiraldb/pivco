@@ -574,5 +574,127 @@
     "log": "/home/ec2-user/pivco/target/extrema/logs/build-packed-ci-v38-v4.txt",
     "isolated": true,
     "binary_sha256": "8a5b4b56cd37f984b6d2dad0d5cb87b63c5598e767111c4033a3d637cfc935e1"
+  },
+  "base-6952b3b1:v3": {
+    "exit_code": 0,
+    "seconds": 2.9123395243659616,
+    "source_sha256": "7ab3da499a52e769279ad354c6d95e67a9668567ad927e4fd13eb030fbefdb1c",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-base-6952b3b1-v3.txt",
+    "isolated": true,
+    "binary_sha256": "f0fc832b75458da63c7f5b422f8bbe14b2f4817adadeb6a2e69dc8a70a225414"
+  },
+  "merged-v39:v3": {
+    "exit_code": 0,
+    "seconds": 3.0590489180758595,
+    "source_sha256": "8bb6e4caec02a82003800ef84d00546df194e4f0f4ee55e5fe00b5c84bdbf655",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-merged-v39-v3.txt",
+    "isolated": true,
+    "binary_sha256": "481d4ebe0ab056d4a035c4e41603ea0efdd3b129ee9f4b2f3e4cb61c1657d691"
+  },
+  "base-6952b3b1:v4": {
+    "exit_code": 0,
+    "seconds": 2.939139070920646,
+    "source_sha256": "7ab3da499a52e769279ad354c6d95e67a9668567ad927e4fd13eb030fbefdb1c",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-base-6952b3b1-v4.txt",
+    "isolated": true,
+    "binary_sha256": "93c248ae6dee7e7676382234205e4892b45ce6526dda7d358795cae12c398b53"
+  },
+  "merged-v39:v4": {
+    "exit_code": 0,
+    "seconds": 3.024560044053942,
+    "source_sha256": "8bb6e4caec02a82003800ef84d00546df194e4f0f4ee55e5fe00b5c84bdbf655",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-merged-v39-v4.txt",
+    "isolated": true,
+    "binary_sha256": "45619b3df4f22f445beaf7e8b917cea44c77a2db072807b2b500fd895301643d"
+  },
+  "min-packed-v40:v3": {
+    "exit_code": 0,
+    "seconds": 3.0457771667279303,
+    "source_sha256": "9bb596c7b31abca697806f22710127a6754e9aaae12e3fea05ea8876fa5550d8",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-min-packed-v40-v3.txt",
+    "isolated": true,
+    "binary_sha256": "2d7837d4d3645548c51e8f29d61f65ff0c79f576c4b9295cf6f05e54c91820e5"
+  },
+  "min-packed-v40:v4": {
+    "exit_code": 0,
+    "seconds": 3.039940555114299,
+    "source_sha256": "9bb596c7b31abca697806f22710127a6754e9aaae12e3fea05ea8876fa5550d8",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-min-packed-v40-v4.txt",
+    "isolated": true,
+    "binary_sha256": "c224bbfbe0b18ff5fcb7f2b44736feb96ef486b37259dad9ad89f8bb4c495b8d"
+  },
+  "min-narrow-v41:v3": {
+    "exit_code": 0,
+    "seconds": 3.0396748897619545,
+    "source_sha256": "d7eea97c4fb1898c5ed7124ce4bbe34671be85131e46598cc3fee3c9836e86cd",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-min-narrow-v41-v3.txt",
+    "isolated": true,
+    "binary_sha256": "ff42c7b72c6d15edf62d0d8560a7bf9c0895e98bf97016076c071d68aa1ac0cc"
+  },
+  "min-narrow-v41:v4": {
+    "exit_code": 0,
+    "seconds": 3.00928360177204,
+    "source_sha256": "d7eea97c4fb1898c5ed7124ce4bbe34671be85131e46598cc3fee3c9836e86cd",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-min-narrow-v41-v4.txt",
+    "isolated": true,
+    "binary_sha256": "5958e3512f44b141e9316a9ad2afd57c2a009c83bdf46393faf59b51735241f4"
+  },
+  "merges-v42:v3": {
+    "exit_code": 101,
+    "seconds": 1.390811293385923,
+    "source_sha256": "45cd759f6202ea683fe6739df6d4d3254b8af30df4643c990fb831d16b97ca0c",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-merges-v42-v3.txt",
+    "isolated": true
+  },
+  "merges-v42:v4": {
+    "exit_code": 101,
+    "seconds": 1.4130569603294134,
+    "source_sha256": "45cd759f6202ea683fe6739df6d4d3254b8af30df4643c990fb831d16b97ca0c",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-merges-v42-v4.txt",
+    "isolated": true
+  },
+  "merges-v43:v3": {
+    "exit_code": 101,
+    "seconds": 1.3967739092186093,
+    "source_sha256": "6a508e5b3413e49d77e55fb2f4639699eec1b4b30738dfbfdb3a7f82cf37a2c7",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-merges-v43-v3.txt",
+    "isolated": true
+  },
+  "merges-v43:v4": {
+    "exit_code": 101,
+    "seconds": 1.423285576980561,
+    "source_sha256": "6a508e5b3413e49d77e55fb2f4639699eec1b4b30738dfbfdb3a7f82cf37a2c7",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-merges-v43-v4.txt",
+    "isolated": true
+  },
+  "merges-v44:v3": {
+    "exit_code": 0,
+    "seconds": 3.110604469664395,
+    "source_sha256": "c62c6f0862be2805da2fa3da01984be47c0d87681c91432bf8a04034f8efab78",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-merges-v44-v3.txt",
+    "isolated": true,
+    "binary_sha256": "5917cc5c4cb340a8c07d060825211cd7b2f53657790ac7b53f8d2ca5b5d581ce"
+  },
+  "merges-v44:v4": {
+    "exit_code": 0,
+    "seconds": 3.0829667039215565,
+    "source_sha256": "c62c6f0862be2805da2fa3da01984be47c0d87681c91432bf8a04034f8efab78",
+    "features": [],
+    "log": "/home/ec2-user/pivco/target/extrema/logs/build-merges-v44-v4.txt",
+    "isolated": true,
+    "binary_sha256": "09c711e1fb57d8e76ce2a03c57926395b0cf0961538b08cda7da438aafa9b51e"
   }
 }

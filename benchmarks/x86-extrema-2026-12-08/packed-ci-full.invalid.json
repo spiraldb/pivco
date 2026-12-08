@@ -1,0 +1,6 @@
+{
+  "base": "base-a729162",
+  "head": "packed-ci-v38",
+  "usable_for_claims": false,
+  "reason": "Develop advanced during collection. Builds/tests for the required merge overlapped the tail of this sweep. Use the subsequent fresh-baseline sweep for timing claims."
+}
