@@ -1507,17 +1507,16 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
 
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= HIST_SIMD_MIN_BYTES && x86::features().avx512_hist {
-            let mut scratch = Vec::with_capacity(x86_512::HIST_SCRATCH_BYTES);
-            // SAFETY: Runtime CPUID verified the AVX-512, `GFNI`, and `BITALG` sets, and
-            // `spare_capacity_mut()` holds `HIST_SCRATCH_BYTES` uninitialized bytes.
-            unsafe {
-                x86_512::histogram_avx512(
-                    bytes,
-                    counts,
-                    &mut scratch.spare_capacity_mut()[..x86_512::HIST_SCRATCH_BYTES],
-                );
-            }
+        // The vector fold uses ordinary additions. Preserve the public accumulator's
+        // saturating semantics by using its scalar path when any bin could overflow.
+        if bytes.len() >= HIST_SIMD_MIN_BYTES
+            && x86::features().avx512_hist
+            && counts
+                .iter()
+                .all(|&count| count <= u64::MAX - bytes.len() as u64)
+        {
+            // SAFETY: Runtime CPUID verified the complete histogram feature set.
+            unsafe { x86_512::histogram_stack_avx512(bytes, counts) };
             return true;
         }
     }
@@ -2613,6 +2612,28 @@ pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] 
         }
     }
     totals
+}
+
+/// Update dense shallow-tree DP candidates, returning the number handled. The caller handles
+/// remaining indices and sparse rows. Prefix sums are monotone and each weight * unit fits u32.
+pub(crate) fn shallow_cost_row(
+    source: &[u32],
+    prefix: &[u32],
+    count: usize,
+    unit: u32,
+    destination: &mut [u32],
+) -> usize {
+    assert!(destination.len() == source.len() && prefix.len() >= source.len() + count);
+    debug_assert!(
+        u32::try_from(u64::from(prefix.last().copied().unwrap_or(0)) * u64::from(unit)).is_ok()
+    );
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if !neon_disabled_for_tests() {
+        // SAFETY: Slice lengths cover every vector load/store; cfg guarantees NEON.
+        return unsafe { neon::shallow_cost_row_neon(source, prefix, count, unit, destination) };
+    }
+    let _ = unit;
+    0
 }
 
 #[cfg(test)]

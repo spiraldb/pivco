@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+//! End-to-end benchmark across all `pivco` codecs and block sizes (`ints-1024`, `ints-4096`,
+//! `bytes-1024`, `bytes-16k`), printing one TSV row per `(suite, input, mode)`.
+//! `scripts/bench_all_report.py` turns head and base TSVs into the Markdown comment posted by the
+//! `bench/all` pull request label.
+//!
+//! ```bash
+//! PIVCO_BENCH_INPUTS=all PIVCO_BENCH_MAX_BYTES=0 PIVCO_BENCH_MAX_ROWS=0 \
+//!   cargo run --release -p pivco-bench --example bench_all > head.tsv
+//! ```
+//!
+//! Environment knobs:
+//! - `PIVCO_BENCH_ALL_SAMPLES`: median over this many batches (default `11`).
+//! - `PIVCO_BENCH_ALL_BATCH_MS`: target duration of one batch in ms (default `2`).
+//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`ints-1024,ints-4096,bytes-1024,bytes-16k`).
+
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::unwrap_used
+)]
+
+use std::hint::black_box;
+use std::mem::MaybeUninit;
+use std::time::Instant;
+
+use pivco::BlockReader;
+use pivco::ByteOptions;
+use pivco::DecodeWorkspace;
+use pivco::JointEffort;
+use pivco::PivcoOptions;
+use pivco::Validity;
+use pivco::encode_primitive_slice;
+use pivco_bench::byte_inputs;
+use pivco_bench::int_inputs;
+
+fn main() {
+    let samples = env_usize("PIVCO_BENCH_ALL_SAMPLES", 11);
+    let batch_ns = env_usize("PIVCO_BENCH_ALL_BATCH_MS", 2) as f64 * 1e6;
+    let suite_filter: Option<Vec<String>> = std::env::var("PIVCO_BENCH_ALL_SUITES")
+        .ok()
+        .map(|s| s.split(',').map(|x| x.trim().to_owned()).collect());
+    let run_suite = |name: &str| {
+        suite_filter
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|x| x == name))
+    };
+
+    println!("suite\tinput\tmode\tbytes\tsize\ttree_payload\tencode_ns\tdecode_ns");
+
+    if run_suite("ints-1024") {
+        bench_int_suite("ints-1024", 10, samples, batch_ns);
+    }
+    if run_suite("ints-4096") {
+        bench_int_suite("ints-4096", 12, samples, batch_ns);
+    }
+    if run_suite("bytes-1024") {
+        bench_byte_suite(
+            "bytes-1024",
+            &[
+                ("ph", ByteOptions::ph().with_block_size(1024)),
+                ("pha", ByteOptions::pha().with_block_size(1024)),
+            ],
+            samples,
+            batch_ns,
+        );
+    }
+    if run_suite("bytes-16k") {
+        bench_byte_suite(
+            "bytes-16k",
+            &[
+                ("ph", ByteOptions::ph()),
+                ("pha", ByteOptions::pha()),
+                ("op-pha", ByteOptions::op_pha()),
+                (
+                    "pha-auto",
+                    ByteOptions::pha().with_joint_effort(JointEffort::Auto),
+                ),
+            ],
+            samples,
+            batch_ns,
+        );
+    }
+}
+
+fn bench_int_suite(suite: &str, block_shift: u8, samples: usize, batch_ns: f64) {
+    let inputs = int_inputs();
+    assert!(
+        !inputs.is_empty(),
+        "no int inputs: run scripts/fetch-bench-data.sh"
+    );
+    let modes = [
+        ("ph", PivcoOptions::ph().with_block_shift(block_shift)),
+        ("pha", PivcoOptions::pha().with_block_shift(block_shift)),
+        (
+            "op-pha",
+            PivcoOptions::op_pha().with_block_shift(block_shift),
+        ),
+    ];
+
+    for input in inputs {
+        let vals = &input.data;
+        let raw_input_bytes = vals.len() * size_of::<u64>();
+        for (mode, opts) in modes {
+            let encoded = encode_primitive_slice(vals, false, Validity::AllValid, opts).unwrap();
+            let tree_bytes = encoded.tree.to_bytes();
+            let headers_bytes: Vec<u8> = encoded
+                .block_headers
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            let raw_bytes: Vec<u8> = encoded
+                .raw_bits
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            let total_size = tree_bytes.len()
+                + headers_bytes.len()
+                + encoded.tree_payload.len()
+                + raw_bytes.len();
+            let payload_size = encoded.tree_payload.len();
+
+            let reader = BlockReader::try_new(
+                &encoded.tree,
+                encoded.features.bits(),
+                &headers_bytes,
+                &encoded.tree_payload,
+                &raw_bytes,
+                0,
+                0,
+                encoded.block_shift,
+                0,
+                vals.len(),
+                encoded.last_block_len,
+            )
+            .unwrap();
+
+            let mut ws = DecodeWorkspace::for_tree(reader.tree, reader.block_values());
+            let mut decoded = vec![MaybeUninit::<u64>::uninit(); vals.len()];
+            decode_all_u64_into(&reader, &mut ws, &mut decoded);
+            // SAFETY: `decode_all_u64_into` initialized all `vals.len()` entries.
+            let decoded_slice =
+                unsafe { core::slice::from_raw_parts(decoded.as_ptr().cast::<u64>(), vals.len()) };
+            assert!(
+                decoded_slice == vals.as_slice(),
+                "{suite}/{}/{mode}: int roundtrip mismatch",
+                input.name
+            );
+
+            let encode_ns = time_one(samples, batch_ns, || {
+                let enc = encode_primitive_slice(black_box(vals), false, Validity::AllValid, opts)
+                    .unwrap();
+                black_box(enc);
+            });
+            let decode_ns = time_one(samples, batch_ns, || {
+                decode_all_u64_into(black_box(&reader), &mut ws, &mut decoded);
+                black_box(&decoded);
+            });
+
+            println!(
+                "{suite}\t{}\t{mode}\t{raw_input_bytes}\t{total_size}\t{payload_size}\t{encode_ns:.1}\t{decode_ns:.1}",
+                input.name
+            );
+        }
+    }
+}
+
+fn decode_all_u64_into(
+    reader: &BlockReader<'_>,
+    ws: &mut DecodeWorkspace,
+    out: &mut [MaybeUninit<u64>],
+) {
+    let bv = reader.block_values();
+    let offset = usize::from(reader.offset);
+    let total_end = offset + reader.len;
+    let mut dst_pos = 0usize;
+    for block_idx in 0..reader.num_blocks() {
+        let block_abs_start = block_idx * bv;
+        let in_block_start = if block_idx == 0 { offset } else { 0 };
+        let in_block_end = (total_end - block_abs_start).min(bv);
+        let n = in_block_end - in_block_start;
+        reader
+            .decode_range_into(
+                block_idx,
+                in_block_start,
+                in_block_end,
+                ws,
+                &mut out[dst_pos..dst_pos + n],
+                |v| v,
+            )
+            .unwrap();
+        dst_pos += n;
+    }
+    debug_assert_eq!(dst_pos, reader.len);
+}
+
+fn bench_byte_suite(suite: &str, modes: &[(&str, ByteOptions)], samples: usize, batch_ns: f64) {
+    let inputs = byte_inputs();
+    assert!(
+        !inputs.is_empty(),
+        "no byte inputs: run scripts/fetch-bench-data.sh"
+    );
+
+    for input in inputs {
+        let data = &input.data[..];
+        for &(mode, opts) in modes {
+            let encoded = pivco::compress_bytes(data, opts).unwrap();
+            let mut dec = vec![0u8; data.len()];
+            assert_eq!(
+                pivco::decompress_bytes_into(&encoded, &mut dec).unwrap(),
+                data.len()
+            );
+            assert!(
+                dec == data,
+                "{suite}/{}/{mode}: byte roundtrip mismatch",
+                input.name
+            );
+
+            let mut out = Vec::with_capacity(encoded.len());
+            let encode_ns = time_one(samples, batch_ns, || {
+                out.clear();
+                pivco::compress_bytes_into(black_box(data), opts, &mut out).unwrap();
+                black_box(&out);
+            });
+            let decode_ns = time_one(samples, batch_ns, || {
+                pivco::decompress_bytes_into(black_box(&encoded), &mut dec).unwrap();
+                black_box(&dec);
+            });
+
+            println!(
+                "{suite}\t{}\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}",
+                input.name,
+                data.len(),
+                encoded.len(),
+                encoded.len(),
+            );
+        }
+    }
+}
+
+fn env_usize(var: &str, default: usize) -> usize {
+    std::env::var(var).map_or(default, |v| {
+        v.parse()
+            .unwrap_or_else(|_| panic!("{var}={v} is not a number"))
+    })
+}
+
+fn time_one(samples: usize, batch_ns: f64, mut f: impl FnMut()) -> f64 {
+    let iters = calibrate(batch_ns, &mut f);
+    let mut times = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        times.push(batch(iters, &mut f));
+    }
+    median(times)
+}
+
+fn calibrate(batch_ns: f64, f: &mut impl FnMut()) -> usize {
+    let mut iters = 1;
+    loop {
+        let per_call = batch(iters, f);
+        if per_call * iters as f64 >= batch_ns / 4.0 || iters >= 1 << 24 {
+            return ((batch_ns / per_call).ceil() as usize).max(1);
+        }
+        iters *= 2;
+    }
+}
+
+fn batch(iters: usize, f: &mut impl FnMut()) -> f64 {
+    let start = Instant::now();
+    for _ in 0..iters {
+        f();
+    }
+    start.elapsed().as_nanos() as f64 / iters as f64
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}

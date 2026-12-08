@@ -46,6 +46,7 @@ use core::arch::x86_64::_mm512_permutexvar_epi8;
 use core::arch::x86_64::_mm512_sad_epu8;
 use core::arch::x86_64::_mm512_set_epi32;
 use core::arch::x86_64::_mm512_set_epi64;
+use core::arch::x86_64::_mm512_set1_epi8;
 use core::arch::x86_64::_mm512_set1_epi32;
 use core::arch::x86_64::_mm512_set1_epi64;
 use core::arch::x86_64::_mm512_set4_epi32;
@@ -62,6 +63,7 @@ use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_sub_epi32;
 use core::arch::x86_64::_mm512_sub_epi64;
+use core::arch::x86_64::_mm512_test_epi8_mask;
 use core::mem::MaybeUninit;
 
 use super::POW2_LUTS64;
@@ -281,6 +283,7 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
         )
     };
     let c32 = _mm512_set1_epi32(32);
+    let mask_e0 = _mm512_set1_epi8(0xE0u8 as i8);
     let seven = _mm512_set1_epi32(7);
     // Within each 128-bit lane, dword `d` broadcasts its byte `4 * d`.
     let bcast = _mm512_set4_epi32(0x0C0C_0C0C, 0x0808_0808, 0x0404_0404, 0);
@@ -306,6 +309,17 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
         // SAFETY: the masked load reads `syms[start..start + valid]`.
         let sym_vec =
             unsafe { _mm512_maskz_loadu_epi8(low_mask(valid), syms.as_ptr().add(start).cast()) };
+        if _mm512_test_epi8_mask(sym_vec, mask_e0) == 0 {
+            for j in 0..valid {
+                // SAFETY: `start + valid <= count == dst.len()` and `syms[start + j] < 32`.
+                unsafe {
+                    let s = *syms.as_ptr().add(start + j);
+                    (*out.add(start + j)).write(map_out(u64::from(s)));
+                }
+            }
+            start += valid;
+            continue;
+        }
         let ebits = _mm512_permutexvar_epi8(sym_vec, e_lut);
         let lead = _mm512_permutexvar_epi8(sym_vec, l_lut);
         // Inclusive byte prefix sums within each 16-symbol lane; at most `16 * 15` each.

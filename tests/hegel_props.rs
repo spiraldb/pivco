@@ -78,14 +78,16 @@ impl SplitMix64 {
 }
 
 fn draw_byte_options(tc: &TestCase) -> ByteOptions {
-    let mode_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(5));
+    let mode_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(7));
     let mut opts = match mode_idx {
         0 => ByteOptions::ph(),
         1 => ByteOptions::pha(),
         2 => ByteOptions::pha().with_joint_effort(JointEffort::Auto),
         3 => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
         4 => ByteOptions::op_ph(),
-        _ => ByteOptions::op_pha(),
+        5 => ByteOptions::op_pha(),
+        6 => ByteOptions::fast(),
+        _ => ByteOptions::fast().with_pha(true),
     };
     let block_size = tc.draw(gs::integers::<usize>().min_value(64).max_value(16_384));
     let allow_flat = tc.draw(gs::booleans());
@@ -302,7 +304,9 @@ fn prop_bytes_malformed_containers_never_panic(tc: TestCase) {
             0 => ByteOptions::ph(),
             1 => ByteOptions::pha(),
             2 => ByteOptions::op_ph(),
-            _ => ByteOptions::op_pha(),
+            5 => ByteOptions::op_pha(),
+            6 => ByteOptions::fast(),
+            _ => ByteOptions::fast().with_pha(true),
         }
         .with_block_size(tc.draw(gs::sampled_from(&[64usize, 256, 1024][..])));
         let mut wire = compress_bytes(&input, opts).expect("valid compression should succeed");

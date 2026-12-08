@@ -792,24 +792,52 @@ pub(super) unsafe fn merge_cst_cst_neon(
     let dup2 = unsafe { vld1q_u8(DUP2.as_ptr()) };
     let dup3 = unsafe { vld1q_u8(DUP3.as_ptr()) };
     let bit_mask = unsafe { vld1q_u8(BIT_MASK.as_ptr()) };
-    let zero8 = vdup_n_u8(0);
     let bm_ptr = bm.as_ptr();
     let out_ptr = out.as_mut_ptr();
     let mut pos = 0usize;
 
     // 64B/iter D=1 decode: 1 SIMD 8B load -> 4x (tbl + cmtst + bsl + st1), zero GPR->SIMD moves.
+    // Inline `cmtst + bsl` prevents LLVM from splitting `vtstq_u8` + `vbslq_u8` into `and + cmeq + bsl`.
     while pos + 64 <= k {
-        let bm8 = unsafe { vld1_u8(bm_ptr.add(pos >> 3)) };
-        let bm16 = vcombine_u8(bm8, zero8);
-        let m0 = vtstq_u8(vqtbl1q_u8(bm16, dup0), bit_mask);
-        let m1 = vtstq_u8(vqtbl1q_u8(bm16, dup1), bit_mask);
-        let m2 = vtstq_u8(vqtbl1q_u8(bm16, dup2), bit_mask);
-        let m3 = vtstq_u8(vqtbl1q_u8(bm16, dup3), bit_mask);
+        let mut o0: uint8x16_t;
+        let mut o1: uint8x16_t;
+        let mut o2: uint8x16_t;
+        let mut o3: uint8x16_t;
+        // SAFETY: `pos + 64 <= k`, so `bm_ptr.add(pos >> 3)` has 8 readable bytes.
         unsafe {
-            vst1q_u8(out_ptr.add(pos), vbslq_u8(m0, r_vec, l_vec));
-            vst1q_u8(out_ptr.add(pos + 16), vbslq_u8(m1, r_vec, l_vec));
-            vst1q_u8(out_ptr.add(pos + 32), vbslq_u8(m2, r_vec, l_vec));
-            vst1q_u8(out_ptr.add(pos + 48), vbslq_u8(m3, r_vec, l_vec));
+            core::arch::asm!(
+                "ldr {b:d}, [{bm}]",
+                "tbl {o0:v}.16b, {{{b:v}.16b}}, {d0:v}.16b",
+                "tbl {o1:v}.16b, {{{b:v}.16b}}, {d1:v}.16b",
+                "tbl {o2:v}.16b, {{{b:v}.16b}}, {d2:v}.16b",
+                "tbl {o3:v}.16b, {{{b:v}.16b}}, {d3:v}.16b",
+                "cmtst {o0:v}.16b, {o0:v}.16b, {m:v}.16b",
+                "cmtst {o1:v}.16b, {o1:v}.16b, {m:v}.16b",
+                "cmtst {o2:v}.16b, {o2:v}.16b, {m:v}.16b",
+                "cmtst {o3:v}.16b, {o3:v}.16b, {m:v}.16b",
+                "bsl {o0:v}.16b, {rv:v}.16b, {lv:v}.16b",
+                "bsl {o1:v}.16b, {rv:v}.16b, {lv:v}.16b",
+                "bsl {o2:v}.16b, {rv:v}.16b, {lv:v}.16b",
+                "bsl {o3:v}.16b, {rv:v}.16b, {lv:v}.16b",
+                bm = in(reg) bm_ptr.add(pos >> 3),
+                b = out(vreg) _,
+                o0 = out(vreg) o0,
+                o1 = out(vreg) o1,
+                o2 = out(vreg) o2,
+                o3 = out(vreg) o3,
+                d0 = in(vreg) dup0,
+                d1 = in(vreg) dup1,
+                d2 = in(vreg) dup2,
+                d3 = in(vreg) dup3,
+                m = in(vreg) bit_mask,
+                lv = in(vreg) l_vec,
+                rv = in(vreg) r_vec,
+                options(readonly, nostack, preserves_flags),
+            );
+            vst1q_u8(out_ptr.add(pos), o0);
+            vst1q_u8(out_ptr.add(pos + 16), o1);
+            vst1q_u8(out_ptr.add(pos + 32), o2);
+            vst1q_u8(out_ptr.add(pos + 48), o3);
         }
         pos += 64;
     }
@@ -3462,20 +3490,20 @@ unsafe fn rans_lookup_step4(
     t_ptr: *const u32,
     mask_2047: uint32x4_t,
 ) -> (uint32x4_t, uint32x4_t) {
-    let slots = vandq_u32(s, mask_2047);
-    let s64 = vreinterpretq_u64_u32(slots);
+    let s64 = vreinterpretq_u64_u32(s);
     let p01 = vgetq_lane_u64::<0>(s64);
     let p23 = vgetq_lane_u64::<1>(s64);
-    // SAFETY: `slots` is masked with `2047`, so all 4 indices are `< 2048`. Load the two 64-bit
+    // Extract slots directly in GPRs to avoid a vector-mask dependency before each gather.
+    // SAFETY: Each index is masked with 2047. Load the two 64-bit
     // halves independently so `lo` and `hi` execute in parallel instead of a 4-deep lane chain.
     let entry = unsafe {
         let lo = vld1_lane_u32::<1>(
-            t_ptr.add((p01 >> 32) as usize),
-            vld1_dup_u32(t_ptr.add((p01 as u32) as usize)),
+            t_ptr.add(((p01 >> 32) & 2047) as usize),
+            vld1_dup_u32(t_ptr.add((p01 & 2047) as usize)),
         );
         let hi = vld1_lane_u32::<1>(
-            t_ptr.add((p23 >> 32) as usize),
-            vld1_dup_u32(t_ptr.add((p23 as u32) as usize)),
+            t_ptr.add(((p23 >> 32) & 2047) as usize),
+            vld1_dup_u32(t_ptr.add((p23 & 2047) as usize)),
         );
         vcombine_u32(lo, hi)
     };
@@ -3534,7 +3562,10 @@ unsafe fn rans_renorm4_at(
         )
     };
     let words32 = vreinterpretq_u32_u8(vqtbl1q_u8(raw_w, shuf));
-    vbslq_u32(need, vorrq_u32(vshlq_n_u32::<16>(next), words32), next)
+    // Unselected words are zero. Shifting only selected states avoids a dependent select
+    // after the shift/OR; both paths retain exactly the same 32-bit state arithmetic.
+    let shifts = core::arch::aarch64::vreinterpretq_s32_u32(vandq_u32(need, vdupq_n_u32(16)));
+    vorrq_u32(core::arch::aarch64::vshlq_u32(next, shifts), words32)
 }
 
 #[cfg(target_endian = "little")]
@@ -3625,127 +3656,195 @@ pub(super) unsafe fn decode_byte_rans_neon(
     let mut word_pos = 0usize;
     let mut base = 0usize;
 
-    while base < nbytes {
-        // SAFETY: `t_ptr` points to 2048 `u32`s.
-        let ((e0, n0), (e1, n1), (e2, n2), (e3, n3), (e4, n4), (e5, n5), (e6, n6), (e7, n7)) = unsafe {
-            (
-                rans_lookup_step4(s0, t_ptr, mask_2047),
-                rans_lookup_step4(s1, t_ptr, mask_2047),
-                rans_lookup_step4(s2, t_ptr, mask_2047),
-                rans_lookup_step4(s3, t_ptr, mask_2047),
-                rans_lookup_step4(s4, t_ptr, mask_2047),
-                rans_lookup_step4(s5, t_ptr, mask_2047),
-                rans_lookup_step4(s6, t_ptr, mask_2047),
-                rans_lookup_step4(s7, t_ptr, mask_2047),
-            )
-        };
-
-        let syms_lo = pack_syms16(e0, e1, e2, e3, vflip);
-        let syms_hi = pack_syms16(e4, e5, e6, e7, vflip);
-        if base + 32 <= nbytes {
-            // SAFETY: `base + 32 <= nbytes`.
+    // Renormalize each half before looking up the next one. This shortens the mask/count
+    // dependency chain and keeps fewer lookup results live than the 32-state schedule.
+    macro_rules! decode16 {
+        ($a:ident, $b:ident, $c:ident, $d:ident, $offset:expr) => {{
+            // SAFETY: The caller has room for 32 output bytes and at least 32 words.
+            // Each half consumes at most 16 words; each 4-lane load stays within that bound.
+            let ((e0, n0), (e1, n1), (e2, n2), (e3, n3)) = unsafe {
+                (
+                    rans_lookup_step4($a, t_ptr, mask_2047),
+                    rans_lookup_step4($b, t_ptr, mask_2047),
+                    rans_lookup_step4($c, t_ptr, mask_2047),
+                    rans_lookup_step4($d, t_ptr, mask_2047),
+                )
+            };
+            let symbols = pack_syms16(e0, e1, e2, e3, vflip);
             unsafe {
-                vst1q_u8(out.add(base), syms_lo);
-                vst1q_u8(out.add(base + 16), syms_hi);
+                vst1q_u8(out.add(base + $offset), symbols);
             }
-        } else {
-            let mut tmp = [0u8; 32];
-            // SAFETY: `tmp` holds 32 bytes and `nbytes - base < 32` is within `out[..nbytes]`.
-            unsafe {
-                vst1q_u8(tmp.as_mut_ptr(), syms_lo);
-                vst1q_u8(tmp.as_mut_ptr().add(16), syms_hi);
-                core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
-            }
-        }
-
-        if word_pos + 32 <= words.len() {
             let need0 = vcltq_u32(n0, v_rans_l);
             let need1 = vcltq_u32(n1, v_rans_l);
             let need2 = vcltq_u32(n2, v_rans_l);
             let need3 = vcltq_u32(n3, v_rans_l);
-            let need4 = vcltq_u32(n4, v_rans_l);
-            let need5 = vcltq_u32(n5, v_rans_l);
-            let need6 = vcltq_u32(n6, v_rans_l);
-            let need7 = vcltq_u32(n7, v_rans_l);
-            let (m8, pfx) = pack_8_masks4_neon(
-                need0, need1, need2, need3, need4, need5, need6, need7, vweights4,
+            let a = vuzp1q_u16(vreinterpretq_u16_u32(need0), vreinterpretq_u16_u32(need1));
+            let b = vuzp1q_u16(vreinterpretq_u16_u32(need2), vreinterpretq_u16_u32(need3));
+            let bytes = vandq_u8(
+                vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)),
+                vweights4,
             );
-            // SAFETY: `word_pos + 32 <= words.len()`, and each group's prefix offset is `<= 28`,
-            // so `word_off + 4 <= words.len()` holds for all 8 independent calls.
+            let pairs = vpaddq_u8(bytes, bytes);
+            let masks = vget_low_u8(vpaddq_u8(pairs, pairs));
+            let m = vget_lane_u64::<0>(vreinterpret_u64_u8(masks));
+            let pfx = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(masks)))
+                .wrapping_mul(0x0101010101010101);
             unsafe {
-                s0 = rans_renorm4_at(n0, need0, (m8 & 0xF) as usize, zero8, w_bytes, word_pos);
-                s1 = rans_renorm4_at(
+                $a = rans_renorm4_at(n0, need0, (m & 15) as usize, zero8, w_bytes, word_pos);
+                $b = rans_renorm4_at(
                     n1,
                     need1,
-                    ((m8 >> 8) & 0xF) as usize,
+                    ((m >> 8) & 15) as usize,
                     zero8,
                     w_bytes,
-                    word_pos + ((pfx & 0xFF) as usize),
+                    word_pos + (pfx & 255) as usize,
                 );
-                s2 = rans_renorm4_at(
+                $c = rans_renorm4_at(
                     n2,
                     need2,
-                    ((m8 >> 16) & 0xF) as usize,
+                    ((m >> 16) & 15) as usize,
                     zero8,
                     w_bytes,
-                    word_pos + (((pfx >> 8) & 0xFF) as usize),
+                    word_pos + ((pfx >> 8) & 255) as usize,
                 );
-                s3 = rans_renorm4_at(
+                $d = rans_renorm4_at(
                     n3,
                     need3,
-                    ((m8 >> 24) & 0xF) as usize,
+                    ((m >> 24) & 15) as usize,
                     zero8,
                     w_bytes,
-                    word_pos + (((pfx >> 16) & 0xFF) as usize),
-                );
-                s4 = rans_renorm4_at(
-                    n4,
-                    need4,
-                    ((m8 >> 32) & 0xF) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (((pfx >> 24) & 0xFF) as usize),
-                );
-                s5 = rans_renorm4_at(
-                    n5,
-                    need5,
-                    ((m8 >> 40) & 0xF) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (((pfx >> 32) & 0xFF) as usize),
-                );
-                s6 = rans_renorm4_at(
-                    n6,
-                    need6,
-                    ((m8 >> 48) & 0xF) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (((pfx >> 40) & 0xFF) as usize),
-                );
-                s7 = rans_renorm4_at(
-                    n7,
-                    need7,
-                    ((m8 >> 56) & 0xF) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (((pfx >> 48) & 0xFF) as usize),
+                    word_pos + ((pfx >> 16) & 255) as usize,
                 );
             }
-            word_pos += (pfx >> 56) as usize;
+            word_pos += ((pfx >> 24) & 255) as usize;
+        }};
+    }
+
+    while base < nbytes {
+        if base + 32 <= nbytes && word_pos + 32 <= words.len() {
+            decode16!(s0, s1, s2, s3, 0);
+            decode16!(s4, s5, s6, s7, 16);
         } else {
-            // SAFETY: `rans_renorm4_checked` bounds-checks `word_pos < words.len()`.
-            unsafe {
-                s0 = rans_renorm4_checked(n0, rans_l, words, &mut word_pos)?;
-                s1 = rans_renorm4_checked(n1, rans_l, words, &mut word_pos)?;
-                s2 = rans_renorm4_checked(n2, rans_l, words, &mut word_pos)?;
-                s3 = rans_renorm4_checked(n3, rans_l, words, &mut word_pos)?;
-                s4 = rans_renorm4_checked(n4, rans_l, words, &mut word_pos)?;
-                s5 = rans_renorm4_checked(n5, rans_l, words, &mut word_pos)?;
-                s6 = rans_renorm4_checked(n6, rans_l, words, &mut word_pos)?;
-                s7 = rans_renorm4_checked(n7, rans_l, words, &mut word_pos)?;
+            // SAFETY: `t_ptr` points to 2048 `u32`s.
+            let ((e0, n0), (e1, n1), (e2, n2), (e3, n3), (e4, n4), (e5, n5), (e6, n6), (e7, n7)) = unsafe {
+                (
+                    rans_lookup_step4(s0, t_ptr, mask_2047),
+                    rans_lookup_step4(s1, t_ptr, mask_2047),
+                    rans_lookup_step4(s2, t_ptr, mask_2047),
+                    rans_lookup_step4(s3, t_ptr, mask_2047),
+                    rans_lookup_step4(s4, t_ptr, mask_2047),
+                    rans_lookup_step4(s5, t_ptr, mask_2047),
+                    rans_lookup_step4(s6, t_ptr, mask_2047),
+                    rans_lookup_step4(s7, t_ptr, mask_2047),
+                )
+            };
+
+            let syms_lo = pack_syms16(e0, e1, e2, e3, vflip);
+            let syms_hi = pack_syms16(e4, e5, e6, e7, vflip);
+            if base + 32 <= nbytes {
+                // SAFETY: `base + 32 <= nbytes`.
+                unsafe {
+                    vst1q_u8(out.add(base), syms_lo);
+                    vst1q_u8(out.add(base + 16), syms_hi);
+                }
+            } else {
+                let mut tmp = [0u8; 32];
+                // SAFETY: `tmp` holds 32 bytes and `nbytes - base < 32` is within `out[..nbytes]`.
+                unsafe {
+                    vst1q_u8(tmp.as_mut_ptr(), syms_lo);
+                    vst1q_u8(tmp.as_mut_ptr().add(16), syms_hi);
+                    core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
+                }
+            }
+
+            if word_pos + 32 <= words.len() {
+                let need0 = vcltq_u32(n0, v_rans_l);
+                let need1 = vcltq_u32(n1, v_rans_l);
+                let need2 = vcltq_u32(n2, v_rans_l);
+                let need3 = vcltq_u32(n3, v_rans_l);
+                let need4 = vcltq_u32(n4, v_rans_l);
+                let need5 = vcltq_u32(n5, v_rans_l);
+                let need6 = vcltq_u32(n6, v_rans_l);
+                let need7 = vcltq_u32(n7, v_rans_l);
+                let (m8, pfx) = pack_8_masks4_neon(
+                    need0, need1, need2, need3, need4, need5, need6, need7, vweights4,
+                );
+                // SAFETY: `word_pos + 32 <= words.len()`, and each group's prefix offset is `<= 28`,
+                // so `word_off + 4 <= words.len()` holds for all 8 independent calls.
+                unsafe {
+                    s0 = rans_renorm4_at(n0, need0, (m8 & 0xF) as usize, zero8, w_bytes, word_pos);
+                    s1 = rans_renorm4_at(
+                        n1,
+                        need1,
+                        ((m8 >> 8) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + ((pfx & 0xFF) as usize),
+                    );
+                    s2 = rans_renorm4_at(
+                        n2,
+                        need2,
+                        ((m8 >> 16) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 8) & 0xFF) as usize),
+                    );
+                    s3 = rans_renorm4_at(
+                        n3,
+                        need3,
+                        ((m8 >> 24) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 16) & 0xFF) as usize),
+                    );
+                    s4 = rans_renorm4_at(
+                        n4,
+                        need4,
+                        ((m8 >> 32) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 24) & 0xFF) as usize),
+                    );
+                    s5 = rans_renorm4_at(
+                        n5,
+                        need5,
+                        ((m8 >> 40) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 32) & 0xFF) as usize),
+                    );
+                    s6 = rans_renorm4_at(
+                        n6,
+                        need6,
+                        ((m8 >> 48) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 40) & 0xFF) as usize),
+                    );
+                    s7 = rans_renorm4_at(
+                        n7,
+                        need7,
+                        ((m8 >> 56) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 48) & 0xFF) as usize),
+                    );
+                }
+                word_pos += (pfx >> 56) as usize;
+            } else {
+                // SAFETY: `rans_renorm4_checked` bounds-checks `word_pos < words.len()`.
+                unsafe {
+                    s0 = rans_renorm4_checked(n0, rans_l, words, &mut word_pos)?;
+                    s1 = rans_renorm4_checked(n1, rans_l, words, &mut word_pos)?;
+                    s2 = rans_renorm4_checked(n2, rans_l, words, &mut word_pos)?;
+                    s3 = rans_renorm4_checked(n3, rans_l, words, &mut word_pos)?;
+                    s4 = rans_renorm4_checked(n4, rans_l, words, &mut word_pos)?;
+                    s5 = rans_renorm4_checked(n5, rans_l, words, &mut word_pos)?;
+                    s6 = rans_renorm4_checked(n6, rans_l, words, &mut word_pos)?;
+                    s7 = rans_renorm4_checked(n7, rans_l, words, &mut word_pos)?;
+                }
             }
         }
-
         base += 32;
     }
 
@@ -4431,4 +4530,34 @@ unsafe fn repeated_word_prefix64_neon(blocks: &[[u8; 64]], word: u64) -> usize {
         matched += 1;
     }
     matched
+}
+
+/// Dense min-plus updates for the shallow flat-tree builder. Product bounds are established
+/// by its scaled histogram; saturating addition keeps unreachable `u32::MAX` states unreachable.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn shallow_cost_row_neon(
+    source: &[u32],
+    prefix: &[u32],
+    count: usize,
+    unit: u32,
+    destination: &mut [u32],
+) -> usize {
+    let unit = vdupq_n_u32(unit);
+    let mut k = 0;
+    while k + 4 <= source.len() {
+        // SAFETY: The dispatcher checked source/destination lengths and prefix overhang.
+        unsafe {
+            let base = vld1q_u32(source.as_ptr().add(k));
+            let low = vld1q_u32(prefix.as_ptr().add(k));
+            let high = vld1q_u32(prefix.as_ptr().add(k + count));
+            let weight = core::arch::aarch64::vsubq_u32(high, low);
+            let cost =
+                core::arch::aarch64::vqaddq_u32(base, core::arch::aarch64::vmulq_u32(weight, unit));
+            let dst = destination.as_mut_ptr().add(k);
+            let old = vld1q_u32(dst);
+            vst1q_u32(dst, core::arch::aarch64::vminq_u32(cost, old));
+        }
+        k += 4;
+    }
+    k
 }

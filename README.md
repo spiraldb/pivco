@@ -8,6 +8,14 @@ A Rust implementation of the [PIVCO-Huffman](https://github.com/MarcinZukowski/p
 
 PIVCO-Huffman applies PIVoted COding to Huffman coding: instead of decoding symbols one at a time via table lookup, it processes an entire block of symbols simultaneously using bottom-up SIMD wavelet-tree merges (`PH`), optional skewed-bitmap compression (`PHA`), and equal-depth flat-subtree SIMD unpacking.
 
+## Byte encoding options
+
+`ByteOptions::ph()` and `ByteOptions::pha()` retain the standard tree policies.
+`ByteOptions::fast()` uses sampled histograms and a guarded shallow-tree search to reduce
+encoding work and decode depth. Add `.with_pha(true)` for adaptive bitmap compression.
+The fast preset uses the existing wire format. Its 3% tree-cost budget is a planning heuristic,
+not a bound on final compressed size; compare sizes on your data before choosing a preset.
+
 ## Stability & Versioning
 
 > [!WARNING]

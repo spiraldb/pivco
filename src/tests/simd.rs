@@ -881,7 +881,10 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
         let mut rng = StdRng::seed_from_u64(0x514D_D2A5);
         for table_idx in [0usize, 3, 7, 15] {
             let (enc_soa, dec_packed) = static_enc_dec_tables(table_idx);
-            for len in [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029] {
+            for len in [
+                1usize, 7, 8, 31, 32, 33, 127, 128, 129, 255, 256, 257, 383, 384, 385, 511, 512,
+                513, 1_029, 32_768,
+            ] {
                 let nbytes = len.div_ceil(8);
                 let tail_mask = if len.is_multiple_of(8) {
                     0xFFu8
@@ -1097,6 +1100,52 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
             assert_eq!(act_bm, exp_bm, "bitmap mismatch at len={len}");
         }
 
+        Ok(())
+    })
+}
+
+#[test]
+fn test_shallow_cost_rows_match_scalar_min_plus() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x4641_5354);
+        for len in 0..=256 {
+            for count in [0, 1, 4, 16, 128] {
+                let mut prefix = vec![0u32; len + count + 1];
+                for i in 1..prefix.len() {
+                    prefix[i] = prefix[i - 1] + rng.random_range(0..32768);
+                }
+                let source: Vec<u32> = (0..len)
+                    .map(|i| match i % 3 {
+                        0 => u32::MAX,
+                        1 => u32::MAX - 1,
+                        _ => rng.random_range(0..1_000_000),
+                    })
+                    .collect();
+                let mut actual: Vec<u32> = (0..len)
+                    .map(|i| {
+                        if i % 2 == 0 {
+                            u32::MAX
+                        } else {
+                            rng.random_range(0..1_000_000)
+                        }
+                    })
+                    .collect();
+                let mut expected = actual.clone();
+                let unit = 236;
+                for i in 0..len {
+                    expected[i] = expected[i]
+                        .min(source[i].saturating_add((prefix[i + count] - prefix[i]) * unit));
+                }
+                let done =
+                    crate::simd::shallow_cost_row(&source, &prefix, count, unit, &mut actual);
+                assert!(done <= len);
+                for i in done..len {
+                    actual[i] = actual[i]
+                        .min(source[i].saturating_add((prefix[i + count] - prefix[i]) * unit));
+                }
+                assert_eq!(actual, expected, "len={len}, count={count}");
+            }
+        }
         Ok(())
     })
 }

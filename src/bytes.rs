@@ -141,6 +141,16 @@ impl ByteOptions {
         Self::ph().with_pha(true)
     }
 
+    /// Throughput-oriented Huffman trees with stratified sampling and raw bitmaps.
+    /// Use `with_pha(true)` for adaptive bitmap coding. Uses the existing wire format;
+    /// the tree-planning size budget does not guarantee a final container-size bound.
+    #[must_use]
+    pub const fn fast() -> Self {
+        Self::ph()
+            .with_joint_effort(JointEffort::Fast)
+            .with_sampled_histograms(true)
+    }
+
     /// Order-preserving alphabet tree + raw wavelet-tree bitmaps (`OP-PH` mode: enables direct
     /// `<` / `<=` / `>` / `>=` predicate pushdown on encoded byte blocks).
     #[must_use]
@@ -2606,6 +2616,20 @@ fn plan_trees(
     max_depth: u8,
     seg_hists_scratch: &mut Vec<[u64; MAX_SYMBOLS]>,
 ) -> Result<TreePlan> {
+    let mut opts = opts;
+    if opts.joint_effort == JointEffort::Fast && opts.sampled_histograms && input.len() <= 524_288 {
+        let mut sample = [0u64; MAX_SYMBOLS];
+        sample_histogram_unpatched(input, &mut sample);
+        let total: u64 = sample.iter().sum();
+        // A short skewed input can hide many rare symbols from 4 KiB of samples. Exact
+        // counting and plain Huffman avoid both sampling inflation and unamortized DP work.
+        if sample.iter().filter(|&&n| n > 0).count() > 64
+            && sample.iter().copied().max().unwrap_or(0) > total / 2
+        {
+            opts.sampled_histograms = false;
+            opts.joint_effort = JointEffort::Plain;
+        }
+    }
     let build = |counts: &[u64; MAX_SYMBOLS]| {
         PivcoTree::from_histogram_with_options(
             counts,
@@ -2689,34 +2713,36 @@ fn plan_trees(
     } else {
         JointEffort::Plain
     };
-    let (first_tree, baseline_lens) =
-        if effective_effort == JointEffort::Plain || effective_effort.is_shallow_flat() {
-            let t0 = build(&total)?;
-            let l0 = t0.code_lens();
-            (t0, l0)
-        } else {
-            let base = huffman_code_lens(
-                &total,
-                max_depth,
-                JointEffort::Plain,
-                opts.pha_enabled,
-                block_size,
-            );
-            let joint = apply_joint_code_lens(
-                &total,
-                &base,
-                max_depth,
-                effective_effort,
-                opts.pha_enabled,
-                block_size,
-            );
-            let t0 = match PivcoTree::from_code_lens(&joint, opts.allow_flat) {
-                Ok(tree) => tree,
-                Err(_) => build(&total)?,
-            };
-            debug_assert_eq!(t0.to_bytes(), build(&total)?.to_bytes());
-            (t0, base)
+    let (first_tree, baseline_lens) = if effective_effort == JointEffort::Plain
+        || effective_effort == JointEffort::Fast
+        || effective_effort.is_shallow_flat()
+    {
+        let t0 = build(&total)?;
+        let l0 = t0.code_lens();
+        (t0, l0)
+    } else {
+        let base = huffman_code_lens(
+            &total,
+            max_depth,
+            JointEffort::Plain,
+            opts.pha_enabled,
+            block_size,
+        );
+        let joint = apply_joint_code_lens(
+            &total,
+            &base,
+            max_depth,
+            effective_effort,
+            opts.pha_enabled,
+            block_size,
+        );
+        let t0 = match PivcoTree::from_code_lens(&joint, opts.allow_flat) {
+            Ok(tree) => tree,
+            Err(_) => build(&total)?,
         };
+        debug_assert_eq!(t0.to_bytes(), build(&total)?.to_bytes());
+        (t0, base)
+    };
     let mut trees = vec![first_tree];
     let first_tree_bits = 8 * trees[0].serialized_len() as u64;
     if max_seg_bits <= first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS {
@@ -2823,7 +2849,7 @@ fn plan_trees(
             // `OrderPreserving` candidate rather than solving its DP twice.
             match opts.tree_mode {
                 PivcoTreeMode::Huffman => {
-                    if effective_effort.is_shallow_flat() {
+                    if effective_effort == JointEffort::Fast || effective_effort.is_shallow_flat() {
                         let own_lens = huffman_code_lens(
                             own_counts,
                             max_depth,

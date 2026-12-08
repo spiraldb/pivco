@@ -1109,7 +1109,7 @@ unsafe fn hist_consume_bin(data: &mut [MaybeUninit<u8>], n: usize, hist16: &mut 
 const HIST_BIN_BYTES: usize = 16 * 1024;
 
 /// Scratch bytes [`histogram_avx512`] needs: four bin buffers.
-pub(super) const HIST_SCRATCH_BYTES: usize = 4 * HIST_BIN_BYTES;
+const HIST_SCRATCH_BYTES: usize = 4 * HIST_BIN_BYTES;
 
 /// Positional (bit-plane) byte histogram, adding into `counts`.
 ///
@@ -1121,11 +1121,26 @@ pub(super) const HIST_SCRATCH_BYTES: usize = 4 * HIST_BIN_BYTES;
 ///
 /// # Safety
 /// The CPU must support the AVX-512 set this module targets plus `GFNI` and `AVX512_BITALG`.
+/// `scratch` must hold `HIST_SCRATCH_BYTES` bytes. Each initial count plus `bytes.len()`
+/// must fit in `u64`; the caller handles saturating accumulation otherwise.
 #[target_feature(
     enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,gfni,avx512bitalg,popcnt"
 )]
-pub(super) unsafe fn histogram_avx512(
-    bytes: &[u8],
+unsafe fn histogram_avx512(bytes: &[u8], counts: &mut [u64; 256], scratch: &mut [MaybeUninit<u8>]) {
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    // SAFETY: Each iterator item is a complete, readable 64-byte block.
+    unsafe { histogram_blocks_avx512(blocks.iter(), counts, scratch) };
+    for &b in tail {
+        counts[usize::from(b)] += 1;
+    }
+}
+
+#[inline]
+#[target_feature(
+    enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,avx512bitalg,gfni,popcnt"
+)]
+unsafe fn histogram_blocks_avx512<'a>(
+    mut blocks: impl Iterator<Item = &'a [u8; 64]>,
     counts: &mut [u64; 256],
     scratch: &mut [MaybeUninit<u8>],
 ) {
@@ -1136,39 +1151,53 @@ pub(super) unsafe fn histogram_avx512(
     let (b2, b3) = rest.split_at_mut(HIST_BIN_BYTES);
     let bufs = [b0, b1, b2, b3];
     let morsel = _mm512_set1_epi64(0x2010_0102_0408_0000);
-    let mut pos = 0usize;
-    while bytes.len() - pos >= 64 {
+    loop {
         let mut hist16 = [0u16; 256];
-        let round = (bytes.len() - pos).min(65_472) & !63;
         let mut cnt = [0usize; 4];
-        let mut i = 0usize;
-        while i < round {
-            // SAFETY: `pos + i + 64 <= bytes.len()`; each buffer keeps 64 bytes of slack past
-            // its count because it is drained at `HIST_BIN_BYTES - 64`.
+        let mut consumed = false;
+        // At most 65,472 bytes per round, so the 16-bit counters cannot overflow.
+        for block in blocks.by_ref().take(1023) {
+            consumed = true;
+            // SAFETY: `block` holds 64 initialized bytes. Before each store the cursor
+            // is below HIST_BIN_BYTES - 64, so the complete 64-byte store is in bounds.
+            // Every store initializes all 64 bytes, including masked-off padding; after
+            // advancing by popcount, the entire prefix through the new cursor is initialized.
+            // Draining consumes only this prefix, initializes its rounded tail, and resets
+            // the cursor. No load depends on the initial contents of scratch.
             unsafe {
-                let data = _mm512_loadu_si512(bytes.as_ptr().add(pos + i).cast());
+                let data = _mm512_loadu_si512(block.as_ptr().cast());
                 let bit7 = _mm512_movepi8_mask(data);
                 let bit6 = _mm512_movepi8_mask(_mm512_add_epi8(data, data));
                 let masks = [!(bit6 | bit7), bit6 & !bit7, bit7 & !bit6, bit7 & bit6];
                 let d = _mm512_gf2p8affine_epi64_epi8::<0>(data, morsel);
-                for b in 0..4 {
-                    _mm512_storeu_si512(
-                        bufs[b].as_mut_ptr().add(cnt[b]).cast(),
-                        _mm512_mask_compress_epi8(d, masks[b], d),
-                    );
-                    cnt[b] += masks[b].count_ones() as usize;
-                    if cnt[b] >= HIST_BIN_BYTES - 64 {
-                        hist_consume_bin(bufs[b], cnt[b], &mut hist16[64 * b..]);
-                        cnt[b] = 0;
-                    }
+                // Keep each bin's cursor in a register instead of indexing four scratch
+                // descriptors and spilling the masks on every 64-byte block.
+                macro_rules! bin {
+                    ($b:literal) => {{
+                        _mm512_storeu_si512(
+                            bufs[$b].as_mut_ptr().add(cnt[$b]).cast(),
+                            _mm512_mask_compress_epi8(d, masks[$b], d),
+                        );
+                        cnt[$b] += masks[$b].count_ones() as usize;
+                        if cnt[$b] >= HIST_BIN_BYTES - 64 {
+                            hist_consume_bin(bufs[$b], cnt[$b], &mut hist16[64 * $b..]);
+                            cnt[$b] = 0;
+                        }
+                    }};
                 }
+                bin!(0);
+                bin!(1);
+                bin!(2);
+                bin!(3);
             }
-            i += 64;
         }
-        pos += round;
+        if !consumed {
+            break;
+        }
         for b in 0..4 {
             if cnt[b] != 0 {
-                // SAFETY: as above.
+                // SAFETY: Stores above initialized the entire live prefix. The buffer
+                // holds its rounded tail, and the round contains fewer than 65,536 bytes.
                 unsafe { hist_consume_bin(bufs[b], cnt[b], &mut hist16[64 * b..]) };
             }
         }
@@ -1179,17 +1208,76 @@ pub(super) unsafe fn histogram_avx512(
                 let hi = hist16[g + 2 * j + 1];
                 let lo2 = hist16[g + 32 + 2 * j];
                 let hi2 = hist16[g + 32 + 2 * j + 1];
-                counts[g + j] = counts[g + j].saturating_add(u64::from(lo));
-                counts[g + 16 + j] = counts[g + 16 + j].saturating_add(u64::from(hi));
-                counts[g + 32 + j] = counts[g + 32 + j].saturating_add(u64::from(lo2));
-                counts[g + 48 + j] = counts[g + 48 + j].saturating_add(u64::from(hi2));
+                counts[g + j] += u64::from(lo);
+                counts[g + 16 + j] += u64::from(hi);
+                counts[g + 32 + j] += u64::from(lo2);
+                counts[g + 48 + j] += u64::from(hi2);
             }
         }
     }
-    for &b in &bytes[pos..] {
-        let slot = usize::from(b);
-        counts[slot] = counts[slot].saturating_add(1);
+}
+
+/// Runs `f` with a `HIST_SCRATCH_BYTES` uninitialized buffer off the caller's stack.
+/// On `std` builds, reuses a per-thread heap allocation to avoid per-call allocator overhead
+/// without risking stack overflow on small thread stacks.
+#[inline]
+fn with_hist_scratch(f: impl FnOnce(&mut [MaybeUninit<u8>])) {
+    #[cfg(feature = "std")]
+    let mut f = Some(f);
+    #[cfg(feature = "std")]
+    {
+        use alloc::boxed::Box;
+        use core::cell::RefCell;
+        std::thread_local! {
+            static SCRATCH: RefCell<Box<[MaybeUninit<u8>]>> = RefCell::new(
+                alloc::vec::Vec::with_capacity(HIST_SCRATCH_BYTES).into_boxed_slice(),
+            );
+        }
+        let ran = SCRATCH
+            .try_with(|cell| {
+                if let Ok(mut buf) = cell.try_borrow_mut() {
+                    if buf.len() < HIST_SCRATCH_BYTES {
+                        let mut v = alloc::vec::Vec::with_capacity(HIST_SCRATCH_BYTES);
+                        // SAFETY: `MaybeUninit<u8>` requires no initialization.
+                        unsafe { v.set_len(HIST_SCRATCH_BYTES) };
+                        *buf = v.into_boxed_slice();
+                    }
+                    if let Some(f) = f.take() {
+                        f(&mut buf[..HIST_SCRATCH_BYTES]);
+                    }
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if ran {
+            return;
+        }
     }
+    let mut scratch = alloc::vec::Vec::with_capacity(HIST_SCRATCH_BYTES);
+    #[cfg(feature = "std")]
+    if let Some(f) = f {
+        f(&mut scratch.spare_capacity_mut()[..HIST_SCRATCH_BYTES]);
+    }
+    #[cfg(not(feature = "std"))]
+    f(&mut scratch.spare_capacity_mut()[..HIST_SCRATCH_BYTES]);
+}
+
+/// Counts using a reusable heap scratch buffer, separate from scalar and AVX2 callers.
+///
+/// # Safety
+/// The CPU feature and count-overflow requirements are those of [`histogram_avx512`].
+#[inline(never)]
+#[target_feature(
+    enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,gfni,avx512bitalg,popcnt"
+)]
+pub(super) unsafe fn histogram_stack_avx512(bytes: &[u8], counts: &mut [u64; 256]) {
+    with_hist_scratch(|scratch| {
+        // SAFETY: `with_hist_scratch` supplies `HIST_SCRATCH_BYTES` bytes; the bin writer
+        // initializes every live prefix, and `hist_consume_bin` initializes rounded tails.
+        unsafe { histogram_avx512(bytes, counts, scratch) };
+    });
 }
 
 /// Decodes the 32-lane static byte-rANS stream of a node bitmap, 16 lanes per step, as
