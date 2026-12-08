@@ -1578,7 +1578,10 @@ mod slot_layout_tests {
                     solved += usize::from(want.is_some());
                 }
             }
-            assert!(solved >= 19, "the comparison must include successful solves");
+            assert!(
+                solved >= 19,
+                "the comparison must include successful solves"
+            );
             crate::simd::test_only::set_avx512_disabled(false);
         }
     }
