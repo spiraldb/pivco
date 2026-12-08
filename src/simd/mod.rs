@@ -1567,9 +1567,25 @@ fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= 64 && x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`.
-            return unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) };
+        if bytes.len() >= 64 {
+            let feats = x86::features();
+            if feats.avx2 {
+                if let Some(table) = x86::unique_nibble_membership(seen_bits) {
+                    if feats.avx512 {
+                        // SAFETY: CPUID verified AVX-512, and the lookup exactly
+                        // represents the seen set without nibble collisions.
+                        return unsafe {
+                            x86_512::find_first_unseen_nibbles(bytes, seen_bits, &table)
+                        };
+                    }
+                    // SAFETY: CPUID verified AVX2 and the same exact lookup.
+                    return unsafe {
+                        x86::find_first_unseen_nibbles_avx2(bytes, seen_bits, &table)
+                    };
+                }
+                // SAFETY: Runtime CPUID verified `avx2`.
+                return unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) };
+            }
         }
     }
     bytes
@@ -2815,6 +2831,9 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
 
 #[cfg(test)]
 pub(crate) mod test_only {
+    pub(crate) fn find_first_unseen(bytes: &[u8], seen: &[u8; 32]) -> Option<usize> {
+        super::find_first_unseen(bytes, seen)
+    }
     use alloc::vec::Vec;
 
     pub(crate) fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {

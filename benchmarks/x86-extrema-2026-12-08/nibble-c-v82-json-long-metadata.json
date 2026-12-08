@@ -1,0 +1,17 @@
+{
+  "snapshot": "nibble-scan-v82",
+  "source_sha256": "625c8f90a6df9a019502b202dfa3f0b6dcf5c046e2fdca804c69dc6d55093f0b",
+  "binary_sha256": "e8acbd6627e537ba52a620044f0e992cc1d6b07ab232023bcc950c1ee29fa044",
+  "cmake_cache_sha256": "a4c48fddc041cab0cbe2b940fd736318c9f49e41fcb5863bbfbdb047a3994991",
+  "c_commit": "16b48fcfcbd5cd71d945eb48e2702eec398bb36b",
+  "compiler": "GCC 14.2.1",
+  "rustflags": "-C target-cpu=x86-64-v4",
+  "c_primitives": "avx512_spr_gnr",
+  "samples": 15,
+  "batch_ms": 100,
+  "input": "ref.json_api.json",
+  "max_bytes": 0,
+  "cpu": 4,
+  "summary_tsv": "nibble-c-v82-json-long.tsv",
+  "raw_samples": "nibble-c-v82-json-long-samples.tsv"
+}

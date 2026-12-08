@@ -5,7 +5,55 @@ The original `a729162` baseline remains identified in the historical evidence. T
 has no `main`. The target is every comparable encode/decode case within 3% of C and develop,
 encoded sizes within 3%, and at least 20% throughput wins. It is **not yet established**.
 
-## Six-bit decoder and flag encoder follow-up
+## Narrow-alphabet validation and four-bit native decode follow-up
+
+Profiling the exact previous executable puts unseen-symbol validation at roughly
+35–46% of CounterID/IsRefresh sampled encoding. A nibble-unique alphabet now uses
+one lookup and a full-byte comparison. Every seen symbol must have a different low
+nibble; colliding alphabets retain the previous bitset path. Unused slots contain
+a byte with a different low nibble, so they cannot falsely match an input.
+AVX2 checks 128 bytes per group, while native AVX-512 checks 256. The independent
+first-miss oracle covers collisions, high-bit symbols, unused slots, tails and
+all input offsets modulo 32.
+
+The native four-bit unpacker widens 32 input bytes into 64 symbol positions and
+uses a repeated 16-symbol lookup. It eliminates the generic byte-spreading
+permutation and reads exactly the packed bytes of each complete group. Prefix and
+tail stores remain bounded. Existing independent bit-by-bit and all-offset decode
+oracles cover it.
+
+The `nibble-scan-v82-*` local screens compare with the current PR codec `9f51bfb`:
+AVX2 has **16 additional encode gains >=20% in 80 pairs**, including sampled
+IsRefresh +42–43% and CounterID +29–41%. Native has **11 additional encode gains
+>=20% in 88 pairs**, including sampled IsRefresh +29–30%. Neither screen has a
+>3% loss in either operation, and every actual stream matches. The 15 x 100ms
+native C confirmation puts JSON Exact decode at **+1.79% elapsed time**, inside
+the cutoff. These are incremental screens; the full fresh-develop and C sweeps
+and the new end-to-end CI are still required.
+
+Validation passes: 97 library tests, 94 no_std tests, workspace tests, strict
+Clippy, all 97 tests under AddressSanitizer, and the ARM cross-check. The CodSpeed
+inventory stays unchanged. Longer CI confirmation keeps MobilePhoneModel as an
+eighth historical input, and diagnostic profiles include the two encode outliers.
+
+The previous `9f51bfb` CI run (48148895982) passes build and benchmark jobs. Its full
+paired sweep has 54/280 encode gains >=20% on each x86 runner, nine AVX2 decode
+gains >=20%, and no full-sweep AVX2 flag. The longer confirmation still flags four
+Milan encode cases at +3.04–3.28% (CounterID shallow-d0 and three IsRefresh policies);
+every confirmed decode and every native operation passes. All longer C checks pass.
+The full local 12-policy sweep at that source has no >3% loss in 1,344 operations:
+64/336 AVX2 encode gains >=20%, 11 AVX2 decode gains, and 50/336 native encode gains.
+Its local native C sweep still flags JSON Exact decode at +4.96%. All observations
+remain in `repeated-lut-v74-*`, `lut-c-v74-*` and `flat-ci-*`.
+
+Frame inlining and tighter/aligned workspaces did not establish the per-case target
+and are rejected. Their source patches, raw timings and test results are preserved.
+The inspected stream layouts show that CounterID shallow-d0 has a two-bit flat tree
+followed by a constant tree, IsRefresh has a two-leaf bitmap, and JSON Exact spends
+most of its symbols in four-bit flat nodes. Source and profile records retain the
+reason for these new fast paths.
+
+## Earlier 9f51bfb decoder and flag encoder follow-up
 
 The new AVX2 six-bit flat unpacker right-normalizes each byte pair and removes a
 shift from both AVX2 and SSE loops. Bitmap packing processes 128 bytes at once,
@@ -31,7 +79,7 @@ outliers alongside the three earlier historical inputs. No CodSpeed case is adde
 Memory-expand tail changes, inline-assembly merges, eight-group native merges and
 separate left cursors are rejected; every source patch and observation is retained.
 
-## Latest measured source: a803922
+## Earlier a803922 measurements
 
 [End-to-end C/base/head run 48134478963](https://github.com/spiraldb/pivco/actions/runs/48134478963)
 compares the retained zero/XOR AVX2 merge and inlineable no_std feature getter with

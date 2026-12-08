@@ -414,6 +414,99 @@ const fn flat_tables() -> [([u8; 64], [u8; 64]); 8] {
 
 static FLAT_TABLES: [([u8; 64], [u8; 64]); 8] = flat_tables();
 
+/// Finds the first symbol outside an alphabet with distinct low nibbles.
+///
+/// # Safety
+/// CPU supports AVX-512 VBMI, and `table` exactly represents `seen_bits`.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+pub(super) unsafe fn find_first_unseen_nibbles(
+    bytes: &[u8],
+    seen_bits: &[u8; 32],
+    table: &[u8; 16],
+) -> Option<usize> {
+    use core::arch::x86_64::{_mm_loadu_si128, _mm512_broadcast_i32x4, _mm512_cmpeq_epi8_mask};
+    // SAFETY: The lookup is initialized, and every full vector load stays in
+    // bytes. A repeated 16-byte table makes VPERMB ignore the high nibble;
+    // comparing the complete source byte rejects every non-member.
+    unsafe {
+        let lut = _mm512_broadcast_i32x4(_mm_loadu_si128(table.as_ptr().cast()));
+        let mut idx = 0;
+        while idx + 256 <= bytes.len() {
+            macro_rules! known {
+                ($off:literal) => {{
+                    let v = _mm512_loadu_si512(bytes.as_ptr().add(idx + $off).cast());
+                    _mm512_cmpeq_epi8_mask(_mm512_permutexvar_epi8(v, lut), v)
+                }};
+            }
+            if known!(0) & known!(64) & known!(128) & known!(192) != u64::MAX {
+                return bytes[idx..idx + 256]
+                    .iter()
+                    .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+                    .map(|off| idx + off);
+            }
+            idx += 256;
+        }
+        while idx + 64 <= bytes.len() {
+            let v = _mm512_loadu_si512(bytes.as_ptr().add(idx).cast());
+            let missing = !_mm512_cmpeq_epi8_mask(_mm512_permutexvar_epi8(v, lut), v);
+            if missing != 0 {
+                return Some(idx + missing.trailing_zeros() as usize);
+            }
+            idx += 64;
+        }
+        bytes[idx..]
+            .iter()
+            .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
+            .map(|off| idx + off)
+    }
+}
+
+/// Unpacks two nibbles per source byte with one widening load per 64 symbols.
+///
+/// # Safety
+/// CPU supports the declared features, `packed` covers `ceil(n/2)` bytes and
+/// `out` covers `n` writable bytes.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
+unsafe fn unpack_flat_d4_avx512(n: usize, packed: &[u8], c2s: &[u8; 64], out: *mut u8) {
+    use core::arch::x86_64::{_mm_loadu_si128, _mm512_broadcast_i32x4, _mm512_cvtepu8_epi16};
+    // SAFETY: The lookup has 16 initialized symbols. Prefix and bulk loads need
+    // exactly 32 packed bytes; tail loads/stores mask out every remaining lane.
+    unsafe {
+        let lut = _mm512_broadcast_i32x4(_mm_loadu_si128(c2s.as_ptr().cast()));
+        macro_rules! decode {
+            ($raw:expr) => {{
+                let words = _mm512_cvtepu8_epi16($raw);
+                // The low nibble remains in each low byte; shifting puts the
+                // high nibble in the high byte. The repeated LUT ignores the
+                // other bits via VPERMB's six-bit index wrapping.
+                let codes = _mm512_or_si512(words, _mm512_slli_epi16::<4>(words));
+                _mm512_permutexvar_epi8(codes, lut)
+            }};
+        }
+        let p = packed.as_ptr();
+        let mut i = 0;
+        let mut byte = 0;
+        let lead = out.align_offset(64);
+        if n >= 1024 && lead != 0 && lead.is_multiple_of(2) {
+            let syms = decode!(_mm256_loadu_si256(p.cast()));
+            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), syms);
+            i = lead;
+            byte = lead / 2;
+        }
+        while i + 64 <= n {
+            let syms = decode!(_mm256_loadu_si256(p.add(byte).cast()));
+            _mm512_storeu_si512(out.add(i).cast(), syms);
+            i += 64;
+            byte += 32;
+        }
+        if i < n {
+            let raw =
+                _mm256_maskz_loadu_epi8(low_mask((n - i).div_ceil(2)) as u32, p.add(byte).cast());
+            _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), decode!(raw));
+        }
+    }
+}
+
 /// Unpacks `n` `d`-bit codes (`2 <= d <= 6`, packed LSB first) through `c2s` into `out`, 64 codes
 /// per step: `VPERMB` gives each 8-code qword the `d` bytes that hold its codes,
 /// `VPMULTISHIFTQB` moves each code to its own byte, and a second `VPERMB` maps codes to symbols.
@@ -430,6 +523,11 @@ pub(super) unsafe fn unpack_flat_avx512(
     c2s: &[u8; 64],
     out: *mut u8,
 ) {
+    if d == 4 {
+        // SAFETY: The caller provides the same bounds and CPU features.
+        unsafe { unpack_flat_d4_avx512(n, packed, c2s, out) };
+        return;
+    }
     let du = usize::from(d);
     let (spread, shifts) = &FLAT_TABLES[du];
     // SAFETY: the tables hold 64 bytes each.

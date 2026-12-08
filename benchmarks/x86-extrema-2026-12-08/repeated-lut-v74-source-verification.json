@@ -1,0 +1,7 @@
+{
+  "production_commit": "9f51bfb53a958beb9a85cbfc5be4d939b0be50a2",
+  "snapshot": "repeated-lut-v74",
+  "files_compared": 44,
+  "differences": "whitespace and the declared local-only ISA capability wrapper",
+  "normalized_source_equal": true
+}

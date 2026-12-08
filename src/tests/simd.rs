@@ -1360,3 +1360,63 @@ fn test_flat_decode_output_alignment() -> Result<()> {
         Ok(())
     })
 }
+
+/// Verify exact first-miss positions for nibble-unique and colliding alphabets,
+/// including unused lookup slots, high-bit symbols, tails and unaligned inputs.
+#[test]
+fn test_simd_unseen_lookup_matches_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        let alphabets = [
+            vec![],
+            vec![0, 1],
+            vec![0, 1, 3, 21],
+            vec![0, 16, 128, 255],
+            (0u8..16).map(|i| i * 17).collect(),
+            (0u8..=255).collect(),
+        ];
+        for alphabet in alphabets {
+            let mut seen = [0u8; 32];
+            for &b in &alphabet {
+                seen[usize::from(b >> 3)] |= 1 << (b & 7);
+            }
+            let missing = (0u8..=255).find(|b| !alphabet.contains(b));
+            for len in [
+                0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 255, 256, 257, 513,
+            ] {
+                for offset in 0..32 {
+                    let mut storage = vec![0xA7u8; offset + len];
+                    let bytes = &mut storage[offset..];
+                    for (i, b) in bytes.iter_mut().enumerate() {
+                        *b = if alphabet.is_empty() {
+                            0x87
+                        } else {
+                            alphabet[i % alphabet.len()]
+                        };
+                    }
+                    let expected = bytes.iter().position(|b| !alphabet.contains(b));
+                    assert_eq!(
+                        crate::simd::test_only::find_first_unseen(bytes, &seen),
+                        expected
+                    );
+                    if let Some(missing) = missing {
+                        for at in [0, 31, 32, 63, 64, 127, 128, 255, 256, len.saturating_sub(1)] {
+                            if at >= len {
+                                continue;
+                            }
+                            let saved = bytes[at];
+                            bytes[at] = missing;
+                            let expected = bytes.iter().position(|b| !alphabet.contains(b));
+                            assert_eq!(
+                                crate::simd::test_only::find_first_unseen(bytes, &seen),
+                                expected,
+                                "alphabet={alphabet:?} len={len} offset={offset} miss={at}"
+                            );
+                            bytes[at] = saved;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}

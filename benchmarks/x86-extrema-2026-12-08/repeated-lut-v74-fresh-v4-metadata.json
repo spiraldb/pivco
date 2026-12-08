@@ -1,0 +1,67 @@
+{
+  "rustflags": "-C target-cpu=x86-64-v4",
+  "versions": {
+    "base": {
+      "source_sha256": "7ab3da499a52e769279ad354c6d95e67a9668567ad927e4fd13eb030fbefdb1c",
+      "alias": "pivco_base",
+      "revision": "6952b3b1",
+      "source": "/home/ec2-user/pivco/target/extrema/sources/base-6952b3b1",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/pivco_base/Cargo.toml",
+        "--target-dir",
+        "/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    },
+    "head": {
+      "source_sha256": "63741381cffdea28a174f0932b99d7b379190fd8c99d04961a84492784386645",
+      "alias": "pivco_head",
+      "revision": "repeated-lut-v74",
+      "source": "/home/ec2-user/pivco/target/extrema/sources/repeated-lut-v74",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/pivco_head/Cargo.toml",
+        "--target-dir",
+        "/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    }
+  },
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+  "driver_sha256": "defee00a76100726ff7b60f1f81aab95bea51d3e45070c35d3eca1e0304ec815",
+  "binary_sha256": "333d39cd67049aed0a7e34ba0fd97bbaea8c33a3ac8be1fa7fd1e7d1e817ba2c",
+  "link_command": [
+    "rustc",
+    "--edition=2024",
+    "-O",
+    "--crate-name",
+    "pivco_compare_versions",
+    "-C",
+    "target-cpu=x86-64-v4",
+    "/home/ec2-user/pivco/tools/paired_versions.rs",
+    "-o",
+    "/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/paired_versions",
+    "--extern",
+    "pivco_base=/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/target/release/libpivco_base.rlib",
+    "--extern",
+    "pivco_head=/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/target/release/libpivco_head.rlib",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/target/release",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/target/release/build/autocfg/719cfa1543a1abd3/out",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/repeated-lut-v74-fresh-v4/target/release/build/num-traits/c9a5070517887a3f/out"
+  ]
+}
