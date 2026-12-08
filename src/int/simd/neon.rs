@@ -18,12 +18,10 @@
 use core::arch::aarch64::uint8x16_t;
 use core::arch::aarch64::uint8x16x2_t;
 use core::arch::aarch64::uint8x16x3_t;
-use core::arch::aarch64::uint8x16x4_t;
 use core::arch::aarch64::uint16x8_t;
 use core::arch::aarch64::vaddlvq_u16;
 use core::arch::aarch64::vaddq_u8;
 use core::arch::aarch64::vaddq_u16;
-use core::arch::aarch64::vaddq_u32;
 use core::arch::aarch64::vandq_u8;
 use core::arch::aarch64::vandq_u16;
 use core::arch::aarch64::vandq_u32;
@@ -35,20 +33,30 @@ use core::arch::aarch64::vdupq_n_u16;
 use core::arch::aarch64::vdupq_n_u32;
 use core::arch::aarch64::vextq_u8;
 use core::arch::aarch64::vextq_u16;
+use core::arch::aarch64::vget_low_s8;
+use core::arch::aarch64::vget_low_s16;
 use core::arch::aarch64::vget_low_u8;
+use core::arch::aarch64::vget_low_u16;
 use core::arch::aarch64::vgetq_lane_u8;
 use core::arch::aarch64::vgetq_lane_u16;
 use core::arch::aarch64::vld1q_u8;
+use core::arch::aarch64::vmaxvq_u8;
 use core::arch::aarch64::vminq_u8;
+use core::arch::aarch64::vmovl_high_s8;
+use core::arch::aarch64::vmovl_high_s16;
 use core::arch::aarch64::vmovl_high_u8;
+use core::arch::aarch64::vmovl_high_u16;
+use core::arch::aarch64::vmovl_s8;
+use core::arch::aarch64::vmovl_s16;
 use core::arch::aarch64::vmovl_u8;
+use core::arch::aarch64::vmovl_u16;
 use core::arch::aarch64::vnegq_s32;
 use core::arch::aarch64::vorrq_u32;
 use core::arch::aarch64::vpadalq_u8;
 use core::arch::aarch64::vqtbl1q_u8;
 use core::arch::aarch64::vqtbl2q_u8;
 use core::arch::aarch64::vqtbl3q_u8;
-use core::arch::aarch64::vqtbl4q_u8;
+use core::arch::aarch64::vreinterpretq_s8_u8;
 use core::arch::aarch64::vreinterpretq_s32_u8;
 use core::arch::aarch64::vreinterpretq_s32_u32;
 use core::arch::aarch64::vreinterpretq_u8_u16;
@@ -57,7 +65,6 @@ use core::arch::aarch64::vreinterpretq_u32_u8;
 use core::arch::aarch64::vshlq_u32;
 use core::arch::aarch64::vshrq_n_u8;
 use core::arch::aarch64::vshrq_n_u16;
-use core::arch::aarch64::vshrq_n_u32;
 use core::arch::aarch64::vst1q_u32;
 use core::arch::aarch64::vsubq_s32;
 use core::arch::aarch64::vsubq_u8;
@@ -67,7 +74,6 @@ use core::arch::aarch64::vuzp1q_u8;
 use core::mem::MaybeUninit;
 
 use super::BYTE_MAX_EBITS;
-use super::POW2_LUTS64;
 use super::WIDE_MAX_EBITS;
 use super::read_raw_u64_clamped;
 use crate::int::pow2_bin::raw_bits_of;
@@ -93,6 +99,15 @@ static SPREAD_U8_TO_U32: [[u8; 16]; 4] = [
 ];
 
 static BCAST_DWORD_LOW: [u8; 16] = [0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12];
+
+static BCAST_BYTE_GROUPS: [[u8; 16]; 4] = [
+    [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3],
+    [4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7],
+    [8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11],
+    [
+        12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15,
+    ],
+];
 
 #[target_feature(enable = "neon")]
 #[inline]
@@ -128,6 +143,139 @@ unsafe fn load_raw_window48(raw: &[u8], byte_pos: usize) -> uint8x16x3_t {
     }
 }
 
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn rebuild4_u32(
+    words: core::arch::aarch64::uint32x4_t,
+    lsh32: core::arch::aarch64::int32x4_t,
+    rsh32: core::arch::aarch64::int32x4_t,
+    e32: core::arch::aarch64::int32x4_t,
+    l32: core::arch::aarch64::uint32x4_t,
+) -> core::arch::aarch64::uint32x4_t {
+    // Extract `[boff .. boff + e)` via left-then-right `USHL`:
+    // `lsh = 32 - (boff + e) in [10, 32]`, `rsh = e - 32 in [-32, -17]`.
+    // On AArch64, `USHL` with shift `-32` yields 0, so `e == 0` produces `raw = 0` without masking.
+    let raw = vshlq_u32(vshlq_u32(words, lsh32), rsh32);
+    vorrq_u32(vshlq_u32(l32, e32), raw)
+}
+
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn step16_bytes_neon(
+    sym_vec: uint8x16_t,
+    raw: &[u8],
+    bit_pos: &mut usize,
+    bcast_groups: &[uint8x16_t; 4],
+    vals: &mut [u32; 16],
+) {
+    let zero8 = vdupq_n_u8(0);
+    let one8 = vdupq_n_u8(1);
+    let two8 = vdupq_n_u8(2);
+    let seven8 = vdupq_n_u8(7);
+    let c15 = vdupq_n_u8(BYTE_MAX_EBITS);
+    let c24 = vdupq_n_u8(24);
+    let c32 = vdupq_n_u8(32);
+    let ramp = vreinterpretq_u8_u32(vdupq_n_u32(0x0302_0100));
+
+    let big = vcgeq_u8(sym_vec, c32);
+    let raw_ebits = vandq_u8(big, vshrq_n_u8::<1>(vsubq_u8(sym_vec, c24)));
+    let ebits = vminq_u8(raw_ebits, c15);
+    let lead = vbslq_u8(big, vaddq_u8(two8, vandq_u8(sym_vec, one8)), sym_vec);
+
+    let mut incl = vaddq_u8(ebits, vextq_u8::<15>(zero8, ebits));
+    incl = vaddq_u8(incl, vextq_u8::<14>(zero8, incl));
+    incl = vaddq_u8(incl, vextq_u8::<12>(zero8, incl));
+    incl = vaddq_u8(incl, vextq_u8::<8>(zero8, incl));
+    let excl = vsubq_u8(incl, ebits);
+
+    let step_bits = usize::from(vgetq_lane_u8::<15>(incl));
+    let cur_pos = *bit_pos;
+    *bit_pos = cur_pos + step_bits;
+
+    // `excl[i] <= 15 * 15 = 225`, so `rel8 <= 232 <= 255` never overflows `u8`.
+    let rel8 = vaddq_u8(excl, vdupq_n_u8((cur_pos & 7) as u8));
+    let byte8 = vshrq_n_u8::<3>(rel8);
+    let boff8 = vandq_u8(rel8, seven8);
+    let lsh8 = vreinterpretq_s8_u8(vsubq_u8(c32, vaddq_u8(boff8, ebits)));
+    let rsh8 = vreinterpretq_s8_u8(vsubq_u8(ebits, c32));
+
+    let e16_lo = vmovl_u8(vget_low_u8(ebits));
+    let e16_hi = vmovl_high_u8(ebits);
+    let l16_lo = vmovl_u8(vget_low_u8(lead));
+    let l16_hi = vmovl_high_u8(lead);
+    let lsh16_lo = vmovl_s8(vget_low_s8(lsh8));
+    let lsh16_hi = vmovl_high_s8(lsh8);
+    let rsh16_lo = vmovl_s8(vget_low_s8(rsh8));
+    let rsh16_hi = vmovl_high_s8(rsh8);
+
+    let e_groups = [
+        vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(e16_lo))),
+        vreinterpretq_s32_u32(vmovl_high_u16(e16_lo)),
+        vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(e16_hi))),
+        vreinterpretq_s32_u32(vmovl_high_u16(e16_hi)),
+    ];
+    let l_groups = [
+        vmovl_u16(vget_low_u16(l16_lo)),
+        vmovl_high_u16(l16_lo),
+        vmovl_u16(vget_low_u16(l16_hi)),
+        vmovl_high_u16(l16_hi),
+    ];
+    let lsh_groups = [
+        vmovl_s16(vget_low_s16(lsh16_lo)),
+        vmovl_high_s16(lsh16_lo),
+        vmovl_s16(vget_low_s16(lsh16_hi)),
+        vmovl_high_s16(lsh16_hi),
+    ];
+    let rsh_groups = [
+        vmovl_s16(vget_low_s16(rsh16_lo)),
+        vmovl_high_s16(rsh16_lo),
+        vmovl_s16(vget_low_s16(rsh16_hi)),
+        vmovl_high_s16(rsh16_hi),
+    ];
+
+    // When `step_bits <= 224`, `rel8[15] <= 231` -> `byte8[15] <= 28`, so every 4-byte word
+    // `[byte8[i]..byte8[i] + 4]` fits inside a 32-byte `vqtbl2q_u8` window.
+    if step_bits <= 224 {
+        // SAFETY: NEON is enabled; `load_raw_window32` bounds its reads to `raw`.
+        let win = unsafe { load_raw_window32(raw, cur_pos >> 3) };
+        for g in 0..4 {
+            let idx = vaddq_u8(vqtbl1q_u8(byte8, bcast_groups[g]), ramp);
+            let words = vreinterpretq_u32_u8(vqtbl2q_u8(win, idx));
+            // SAFETY: NEON is enabled.
+            let value = unsafe {
+                rebuild4_u32(
+                    words,
+                    lsh_groups[g],
+                    rsh_groups[g],
+                    e_groups[g],
+                    l_groups[g],
+                )
+            };
+            // SAFETY: `vals` holds 16 `u32` elements.
+            unsafe { vst1q_u32(vals.as_mut_ptr().add(4 * g), value) };
+        }
+    } else {
+        // SAFETY: NEON is enabled; `load_raw_window48` bounds its reads to `raw`.
+        let win = unsafe { load_raw_window48(raw, cur_pos >> 3) };
+        for g in 0..4 {
+            let idx = vaddq_u8(vqtbl1q_u8(byte8, bcast_groups[g]), ramp);
+            let words = vreinterpretq_u32_u8(vqtbl3q_u8(win, idx));
+            // SAFETY: NEON is enabled.
+            let value = unsafe {
+                rebuild4_u32(
+                    words,
+                    lsh_groups[g],
+                    rsh_groups[g],
+                    e_groups[g],
+                    l_groups[g],
+                )
+            };
+            // SAFETY: `vals` holds 16 `u32` elements.
+            unsafe { vst1q_u32(vals.as_mut_ptr().add(4 * g), value) };
+        }
+    }
+}
+
 /// Rebuilds `Pow2-Bin` values (`max_ebits <= 15`) 16 symbols per step in 32-bit lanes and writes
 /// them through `map_out` into `dst`. Raw loads are clamped to `raw`.
 #[inline(never)]
@@ -140,77 +288,37 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
     map_out: F,
 ) -> usize {
     debug_assert_eq!(syms.len(), dst.len());
-    let ep = POW2_LUTS64.0.as_ptr();
-    let lp = POW2_LUTS64.1.as_ptr();
-    // SAFETY: Each LUT holds 64 bytes (`4 * 16`), and the spread/broadcast tables hold 16 bytes.
-    let (e_lut, l_lut, sp0, sp1, sp2, sp3, bcast) = unsafe {
-        (
-            uint8x16x4_t(
-                vld1q_u8(ep),
-                vld1q_u8(ep.add(16)),
-                vld1q_u8(ep.add(32)),
-                vld1q_u8(ep.add(48)),
-            ),
-            uint8x16x4_t(
-                vld1q_u8(lp),
-                vld1q_u8(lp.add(16)),
-                vld1q_u8(lp.add(32)),
-                vld1q_u8(lp.add(48)),
-            ),
-            vld1q_u8(SPREAD_U8_TO_U32[0].as_ptr()),
-            vld1q_u8(SPREAD_U8_TO_U32[1].as_ptr()),
-            vld1q_u8(SPREAD_U8_TO_U32[2].as_ptr()),
-            vld1q_u8(SPREAD_U8_TO_U32[3].as_ptr()),
-            vld1q_u8(BCAST_DWORD_LOW.as_ptr()),
-        )
+    // SAFETY: Each broadcast table holds 16 bytes.
+    let bcast_groups = unsafe {
+        [
+            vld1q_u8(BCAST_BYTE_GROUPS[0].as_ptr()),
+            vld1q_u8(BCAST_BYTE_GROUPS[1].as_ptr()),
+            vld1q_u8(BCAST_BYTE_GROUPS[2].as_ptr()),
+            vld1q_u8(BCAST_BYTE_GROUPS[3].as_ptr()),
+        ]
     };
-    let spreads = [sp0, sp1, sp2, sp3];
-    let zero8 = vdupq_n_u8(0);
-    let one32 = vdupq_n_u32(1);
-    let seven32 = vdupq_n_u32(7);
-    let ramp = vreinterpretq_u8_u32(vdupq_n_u32(0x0302_0100));
 
     let count = syms.len();
     let out = dst.as_mut_ptr();
     let mut start = 0usize;
+    let mut vals = [0u32; 16];
 
     while start + 16 <= count {
         // SAFETY: `start + 16 <= count`.
         let sym_vec = unsafe { vld1q_u8(syms.as_ptr().add(start)) };
-        let ebits = vqtbl4q_u8(e_lut, sym_vec);
-        let lead = vqtbl4q_u8(l_lut, sym_vec);
-        let mut incl = vaddq_u8(ebits, vextq_u8::<15>(zero8, ebits));
-        incl = vaddq_u8(incl, vextq_u8::<14>(zero8, incl));
-        incl = vaddq_u8(incl, vextq_u8::<12>(zero8, incl));
-        incl = vaddq_u8(incl, vextq_u8::<8>(zero8, incl));
-        let excl = vsubq_u8(incl, ebits);
-
-        let cur_pos = bit_pos;
-        bit_pos += usize::from(vgetq_lane_u8::<15>(incl));
-
-        // SAFETY: NEON is enabled; `load_raw_window48` bounds its reads to `raw`.
-        let win = unsafe { load_raw_window48(raw, cur_pos >> 3) };
-        let bit_rem = vdupq_n_u32((cur_pos & 7) as u32);
-        let mut vals = [0u32; 16];
-
-        for (g, &sp) in spreads.iter().enumerate() {
-            let rel = vaddq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(excl, sp)), bit_rem);
-            let e32 = vreinterpretq_u32_u8(vqtbl1q_u8(ebits, sp));
-            let l32 = vreinterpretq_u32_u8(vqtbl1q_u8(lead, sp));
-            let idx = vaddq_u8(
-                vqtbl1q_u8(vreinterpretq_u8_u32(vshrq_n_u32::<3>(rel)), bcast),
-                ramp,
-            );
-            let words = vreinterpretq_u32_u8(vqtbl3q_u8(win, idx));
-            let rshift = vnegq_s32(vreinterpretq_s32_u32(vandq_u32(rel, seven32)));
-            let eshift = vreinterpretq_s32_u32(e32);
-            let aligned = vshlq_u32(words, rshift);
-            let mask = vsubq_u32(vshlq_u32(one32, eshift), one32);
-            let value = vorrq_u32(vshlq_u32(l32, eshift), vandq_u32(aligned, mask));
-            // SAFETY: `vals` holds 16 `u32` elements.
-            unsafe { vst1q_u32(vals.as_mut_ptr().add(4 * g), value) };
+        if vmaxvq_u8(sym_vec) < 32 {
+            for j in 0..16 {
+                // SAFETY: `start + 16 <= count == dst.len()` and `syms[start + j] < 32`.
+                unsafe {
+                    let s = *syms.as_ptr().add(start + j);
+                    (*out.add(start + j)).write(map_out(u64::from(s)));
+                }
+            }
+            start += 16;
+            continue;
         }
-
+        // SAFETY: NEON is enabled; `step16_bytes_neon` clamps raw loads to `raw`.
+        unsafe { step16_bytes_neon(sym_vec, raw, &mut bit_pos, &bcast_groups, &mut vals) };
         for (j, &val) in vals.iter().enumerate() {
             // SAFETY: `start + 16 <= count == dst.len()`.
             unsafe { (*out.add(start + j)).write(map_out(u64::from(val))) };
@@ -222,47 +330,21 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
         let valid = count - start;
         let mut pad = [0u8; 16];
         pad[..valid].copy_from_slice(&syms[start..count]);
-        // SAFETY: `pad` is 16 bytes.
+        // SAFETY: `pad` is 16 bytes; unused lanes are zero (`ebits == 0`).
         let sym_vec = unsafe { vld1q_u8(pad.as_ptr()) };
-        let ebits = vqtbl4q_u8(e_lut, sym_vec);
-        let lead = vqtbl4q_u8(l_lut, sym_vec);
-        let mut incl = vaddq_u8(ebits, vextq_u8::<15>(zero8, ebits));
-        incl = vaddq_u8(incl, vextq_u8::<14>(zero8, incl));
-        incl = vaddq_u8(incl, vextq_u8::<12>(zero8, incl));
-        incl = vaddq_u8(incl, vextq_u8::<8>(zero8, incl));
-        let excl = vsubq_u8(incl, ebits);
-
-        // SAFETY: NEON is enabled; `load_raw_window48` bounds its reads to `raw`.
-        let win = unsafe { load_raw_window48(raw, bit_pos >> 3) };
-        let bit_rem = vdupq_n_u32((bit_pos & 7) as u32);
-        let mut vals = [0u32; 16];
-
-        for (g, &sp) in spreads.iter().enumerate() {
-            if 4 * g >= valid {
-                break;
+        if vmaxvq_u8(sym_vec) < 32 {
+            for (j, &s) in pad[..valid].iter().enumerate() {
+                // SAFETY: `start + valid == count == dst.len()`.
+                unsafe { (*out.add(start + j)).write(map_out(u64::from(s))) };
             }
-            let rel = vaddq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(excl, sp)), bit_rem);
-            let e32 = vreinterpretq_u32_u8(vqtbl1q_u8(ebits, sp));
-            let l32 = vreinterpretq_u32_u8(vqtbl1q_u8(lead, sp));
-            let idx = vaddq_u8(
-                vqtbl1q_u8(vreinterpretq_u8_u32(vshrq_n_u32::<3>(rel)), bcast),
-                ramp,
-            );
-            let words = vreinterpretq_u32_u8(vqtbl3q_u8(win, idx));
-            let rshift = vnegq_s32(vreinterpretq_s32_u32(vandq_u32(rel, seven32)));
-            let eshift = vreinterpretq_s32_u32(e32);
-            let aligned = vshlq_u32(words, rshift);
-            let mask = vsubq_u32(vshlq_u32(one32, eshift), one32);
-            let value = vorrq_u32(vshlq_u32(l32, eshift), vandq_u32(aligned, mask));
-            // SAFETY: `vals` holds 16 `u32` elements.
-            unsafe { vst1q_u32(vals.as_mut_ptr().add(4 * g), value) };
+        } else {
+            // SAFETY: NEON is enabled; `step16_bytes_neon` clamps raw loads to `raw`.
+            unsafe { step16_bytes_neon(sym_vec, raw, &mut bit_pos, &bcast_groups, &mut vals) };
+            for (j, &val) in vals[..valid].iter().enumerate() {
+                // SAFETY: `start + valid == count == dst.len()`.
+                unsafe { (*out.add(start + j)).write(map_out(u64::from(val))) };
+            }
         }
-
-        for (j, &val) in vals[..valid].iter().enumerate() {
-            // SAFETY: `start + valid == count == dst.len()`.
-            unsafe { (*out.add(start + j)).write(map_out(u64::from(val))) };
-        }
-        bit_pos += usize::from(vgetq_lane_u8::<15>(incl));
     }
     bit_pos
 }
@@ -382,6 +464,17 @@ pub(super) unsafe fn decode_pow2_values_u32<Out, F: Fn(u64) -> Out>(
     while start + 16 <= count {
         // SAFETY: `start + 16 <= count`.
         let sym_vec = unsafe { vld1q_u8(syms.as_ptr().add(start)) };
+        if vmaxvq_u8(sym_vec) < 32 {
+            for j in 0..16 {
+                // SAFETY: `start + 16 <= count == dst.len()` and `syms[start + j] < 32`.
+                unsafe {
+                    let s = *syms.as_ptr().add(start + j);
+                    (*out_ptr.add(start + j)).write(map_out(u64::from(s)));
+                }
+            }
+            start += 16;
+            continue;
+        }
         unsafe { step16_u32_neon(sym_vec, raw, &mut bit_pos, sp0, sp1, bcast, &mut vals) };
         for (j, &v) in vals.iter().enumerate() {
             // SAFETY: `start + 16 <= count == dst.len()`.
