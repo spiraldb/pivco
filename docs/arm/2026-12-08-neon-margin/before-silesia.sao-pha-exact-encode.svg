@@ -1,0 +1,914 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1400" height="438" onload="init(evt)" viewBox="0 0 1400 438" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+		if (currentSearchTerm === null) return;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1400.0" height="438.0" fill="url(#background)"  />
+<text id="title" x="700.00" y="24" >before-silesia.sao-pha-exact-encode</text>
+<text id="details" x="10.00" y="421" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1290.00" y="24" >Search</text>
+<text id="ignorecase" x="1374.00" y="24" >ic</text>
+<text id="matched" x="1290.00" y="421" > </text>
+<g id="frames">
+<g >
+<title>pivco::simd::neon::pack_flat_codes_neon (161,332,225 samples, 2.32%)</title><rect x="92.3" y="85" width="32.0" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="95.26" y="95.5" >pi..</text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (155,135,740 samples, 2.23%)</title><rect x="40.9" y="101" width="30.8" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="43.88" y="111.5" >pi..</text>
+</g>
+<g >
+<title>pivco::joint::solve_slot_dp (48,426,921 samples, 0.70%)</title><rect x="382.2" y="165" width="9.6" height="15.0" fill="rgb(228,106,25)" rx="2" ry="2" />
+<text  x="385.21" y="175.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_one_side_neon::&lt;true&gt; (9,682,346 samples, 0.14%)</title><rect x="55.0" y="85" width="1.9" height="15.0" fill="rgb(250,209,50)" rx="2" ry="2" />
+<text  x="58.01" y="95.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (1,152,518,121 samples, 16.60%)</title><rect x="36.4" y="149" width="229.0" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="39.38" y="159.5" >pivco::codec::encode::encode_i..</text>
+</g>
+<g >
+<title>&lt;pivco::bytes::ByteEncoder&gt;::encode_container_block (11,223,263 samples, 0.16%)</title><rect x="10.0" y="197" width="2.3" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="13.03" y="207.5" ></text>
+</g>
+<g >
+<title>__libc_start_main@@GLIBC_2.34 (6,944,320,700 samples, 100.00%)</title><rect x="10.0" y="341" width="1380.0" height="15.0" fill="rgb(229,113,27)" rx="2" ry="2" />
+<text  x="13.00" y="351.5" >__libc_start_main@@GLIBC_2.34</text>
+</g>
+<g >
+<title>pivco::joint::sim_subtree_time (19,393,066 samples, 0.28%)</title><rect x="723.5" y="133" width="3.8" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="726.48" y="143.5" ></text>
+</g>
+<g >
+<title>__GI___memset_generic (3,230,266 samples, 0.05%)</title><rect x="1378.0" y="149" width="0.6" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="1380.98" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (2,744,462 samples, 0.04%)</title><rect x="10.0" y="133" width="0.6" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="13.03" y="143.5" ></text>
+</g>
+<g >
+<title>pivco::tree::accumulate_histogram (1,633,413,965 samples, 23.52%)</title><rect x="391.8" y="181" width="324.6" height="15.0" fill="rgb(250,209,49)" rx="2" ry="2" />
+<text  x="394.84" y="191.5" >pivco::tree::accumulate_histogram</text>
+</g>
+<g >
+<title>__GI___memset_generic (3,224,298 samples, 0.05%)</title><rect x="1363.2" y="133" width="0.7" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="1366.23" y="143.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_one_side_neon::&lt;true&gt; (3,231,758 samples, 0.05%)</title><rect x="44.7" y="69" width="0.7" height="15.0" fill="rgb(250,209,50)" rx="2" ry="2" />
+<text  x="47.73" y="79.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_one_side_neon::&lt;true&gt; (3,229,583 samples, 0.05%)</title><rect x="44.1" y="53" width="0.6" height="15.0" fill="rgb(250,209,50)" rx="2" ry="2" />
+<text  x="47.09" y="63.5" ></text>
+</g>
+<g >
+<title>pivco::joint::sim_subtree_time (19,393,066 samples, 0.28%)</title><rect x="723.5" y="117" width="3.8" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="726.48" y="127.5" ></text>
+</g>
+<g >
+<title>&lt;pivco::tree::PivcoTree&gt;::from_code_lens (32,233,882 samples, 0.46%)</title><rect x="355.3" y="181" width="6.4" height="15.0" fill="rgb(215,49,11)" rx="2" ry="2" />
+<text  x="358.28" y="191.5" ></text>
+</g>
+<g >
+<title>pivco::tree::apply_joint_code_lens (16,752,095 samples, 0.24%)</title><rect x="13.8" y="181" width="3.3" height="15.0" fill="rgb(210,27,6)" rx="2" ry="2" />
+<text  x="16.79" y="191.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (12,928,739 samples, 0.19%)</title><rect x="42.2" y="69" width="2.5" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="45.16" y="79.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::pack_flat_codes_neon (6,471,063 samples, 0.09%)</title><rect x="53.7" y="53" width="1.3" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="56.73" y="63.5" ></text>
+</g>
+<g >
+<title>&lt;pivco::bytes::ByteEncoder&gt;::encode_block_inner (1,679,107,756 samples, 24.18%)</title><rect x="17.8" y="181" width="333.6" height="15.0" fill="rgb(227,103,24)" rx="2" ry="2" />
+<text  x="20.77" y="191.5" >&lt;pivco::bytes::ByteEncoder&gt;::encode_block_inner</text>
+</g>
+<g >
+<title>pivco::tree::compile_arena_subtree (3,224,214 samples, 0.05%)</title><rect x="356.6" y="149" width="0.6" height="15.0" fill="rgb(238,153,36)" rx="2" ry="2" />
+<text  x="359.56" y="159.5" ></text>
+</g>
+<g >
+<title>&lt;pivco::bytes::ByteEncoder&gt;::compress_into (35,711,450 samples, 0.51%)</title><rect x="10.0" y="213" width="7.1" height="15.0" fill="rgb(211,32,7)" rx="2" ry="2" />
+<text  x="13.03" y="223.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_ranks_neon (319,490,096 samples, 4.60%)</title><rect x="124.3" y="117" width="63.5" height="15.0" fill="rgb(237,150,35)" rx="2" ry="2" />
+<text  x="127.32" y="127.5" >pivco:..</text>
+</g>
+<g >
+<title>all (6,944,482,131 samples, 100%)</title><rect x="10.0" y="389" width="1380.0" height="15.0" fill="rgb(213,39,9)" rx="2" ry="2" />
+<text  x="13.00" y="399.5" ></text>
+</g>
+<g >
+<title>pivco::joint::realized_chunks (3,226,784 samples, 0.05%)</title><rect x="381.6" y="165" width="0.6" height="15.0" fill="rgb(250,210,50)" rx="2" ry="2" />
+<text  x="384.57" y="175.5" ></text>
+</g>
+<g >
+<title>&lt;pivco::bytes::ByteDecoder&gt;::decompress_view (5,439,516 samples, 0.08%)</title><rect x="1388.9" y="213" width="1.1" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="1391.89" y="223.5" ></text>
+</g>
+<g >
+<title>__GI___memset_generic (3,239,011 samples, 0.05%)</title><rect x="363.0" y="181" width="0.6" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="365.97" y="191.5" ></text>
+</g>
+<g >
+<title>pivco::tree::radix_sort_packed_u64 (48,425,750 samples, 0.70%)</title><rect x="1378.6" y="149" width="9.6" height="15.0" fill="rgb(234,135,32)" rx="2" ry="2" />
+<text  x="1381.62" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::joint::joint_optimize_lengths_bounded (3,258,096,598 samples, 46.92%)</title><rect x="716.4" y="165" width="647.5" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="719.43" y="175.5" >pivco::joint::joint_optimize_lengths_bounded</text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_ranks_neon (38,785,101 samples, 0.56%)</title><rect x="45.4" y="69" width="7.7" height="15.0" fill="rgb(237,150,35)" rx="2" ry="2" />
+<text  x="48.37" y="79.5" ></text>
+</g>
+<g >
+<title>pivco::tree::serialized_node_len (3,231,218 samples, 0.05%)</title><rect x="1388.2" y="181" width="0.7" height="15.0" fill="rgb(240,162,38)" rx="2" ry="2" />
+<text  x="1391.24" y="191.5" ></text>
+</g>
+<g >
+<title>pivco::tree::accumulate_histogram (7,736,092 samples, 0.11%)</title><rect x="12.3" y="181" width="1.5" height="15.0" fill="rgb(250,209,49)" rx="2" ry="2" />
+<text  x="15.26" y="191.5" ></text>
+</g>
+<g >
+<title>pivco::tree::apply_joint_code_lens (3,258,096,598 samples, 46.92%)</title><rect x="716.4" y="181" width="647.5" height="15.0" fill="rgb(210,27,6)" rx="2" ry="2" />
+<text  x="719.43" y="191.5" >pivco::tree::apply_joint_code_lens</text>
+</g>
+<g >
+<title>__GI___memcpy_sve (6,451,417 samples, 0.09%)</title><rect x="361.7" y="181" width="1.3" height="15.0" fill="rgb(238,152,36)" rx="2" ry="2" />
+<text  x="364.69" y="191.5" ></text>
+</g>
+<g >
+<title>before-neon (6,944,443,529 samples, 100.00%)</title><rect x="10.0" y="373" width="1380.0" height="15.0" fill="rgb(231,123,29)" rx="2" ry="2" />
+<text  x="13.00" y="383.5" >before-neon</text>
+</g>
+<g >
+<title>&lt;pivco::tree::PivcoTree&gt;::compile_raw_tree (6,447,799 samples, 0.09%)</title><rect x="355.9" y="165" width="1.3" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="358.92" y="175.5" ></text>
+</g>
+<g >
+<title>pivco::joint::chunk_list_time (22,617,739 samples, 0.33%)</title><rect x="722.8" y="149" width="4.5" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="725.84" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::joint::solve_slot_dp_inner (3,119,242,238 samples, 44.92%)</title><rect x="735.0" y="133" width="619.9" height="15.0" fill="rgb(226,96,23)" rx="2" ry="2" />
+<text  x="738.04" y="143.5" >pivco::joint::solve_slot_dp_inner</text>
+</g>
+<g >
+<title>pivco::bytes::entropy_bits (90,382,048 samples, 1.30%)</title><rect x="363.6" y="181" width="18.0" height="15.0" fill="rgb(246,191,45)" rx="2" ry="2" />
+<text  x="366.61" y="191.5" ></text>
+</g>
+<g >
+<title>__libc_start_call_main (6,944,320,700 samples, 100.00%)</title><rect x="10.0" y="325" width="1380.0" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="13.00" y="335.5" >__libc_start_call_main</text>
+</g>
+<g >
+<title>__GI___memcpy_sve (90,456,761 samples, 1.30%)</title><rect x="18.4" y="149" width="18.0" height="15.0" fill="rgb(238,152,36)" rx="2" ry="2" />
+<text  x="21.41" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (426,364,181 samples, 6.14%)</title><rect x="39.6" y="117" width="84.7" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="42.59" y="127.5" >pivco::co..</text>
+</g>
+<g >
+<title>pivco::joint::joint_optimize_lengths_bounded (16,752,095 samples, 0.24%)</title><rect x="13.8" y="165" width="3.3" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="16.79" y="175.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (3,230,891 samples, 0.05%)</title><rect x="42.8" y="37" width="0.6" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="45.81" y="47.5" ></text>
+</g>
+<g >
+<title>pivco::tree::radix_sort_packed_u64 (45,196,267 samples, 0.65%)</title><rect x="1354.9" y="149" width="9.0" height="15.0" fill="rgb(234,135,32)" rx="2" ry="2" />
+<text  x="1357.89" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::simd::pack_flat_codes (6,468,751 samples, 0.09%)</title><rect x="187.8" y="117" width="1.3" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="190.81" y="127.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::dp_sweep_row_neon (216,320,868 samples, 3.12%)</title><rect x="872.8" y="117" width="43.0" height="15.0" fill="rgb(219,66,15)" rx="2" ry="2" />
+<text  x="875.83" y="127.5" >pivc..</text>
+</g>
+<g >
+<title>pivco::simd::neon::merge_vec_vec_neon (2,696,059 samples, 0.04%)</title><rect x="1389.4" y="165" width="0.6" height="15.0" fill="rgb(231,123,29)" rx="2" ry="2" />
+<text  x="1392.43" y="175.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::map_bytes_lut_neon::&lt;false&gt; (2,817,852 samples, 0.04%)</title><rect x="11.7" y="165" width="0.6" height="15.0" fill="rgb(218,63,15)" rx="2" ry="2" />
+<text  x="14.70" y="175.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::dp_sweep_row_neon_general (2,209,526,328 samples, 31.82%)</title><rect x="915.8" y="117" width="439.1" height="15.0" fill="rgb(214,42,10)" rx="2" ry="2" />
+<text  x="918.82" y="127.5" >pivco::simd::neon::dp_sweep_row_neon_general</text>
+</g>
+<g >
+<title>__GI___memset_generic (3,225,651 samples, 0.05%)</title><rect x="715.8" y="165" width="0.6" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="718.79" y="175.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::map_bytes_lut_neon::&lt;false&gt; (432,898,948 samples, 6.23%)</title><rect x="265.4" y="165" width="86.0" height="15.0" fill="rgb(218,63,15)" rx="2" ry="2" />
+<text  x="268.41" y="175.5" >pivco::sim..</text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_ranks_neon (93,739,387 samples, 1.35%)</title><rect x="71.7" y="101" width="18.6" height="15.0" fill="rgb(237,150,35)" rx="2" ry="2" />
+<text  x="74.71" y="111.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_ranks_neon (48,482,766 samples, 0.70%)</title><rect x="56.9" y="85" width="9.7" height="15.0" fill="rgb(237,150,35)" rx="2" ry="2" />
+<text  x="59.94" y="95.5" ></text>
+</g>
+<g >
+<title>std::sys::backtrace::__rust_begin_short_backtrace::&lt;fn (6,944,187,943 samples, 100.00%)</title><rect x="10.0" y="261" width="1380.0" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="13.03" y="271.5" >std::sys::backtrace::__rust_begin_short_backtrace::&lt;fn</text>
+</g>
+<g >
+<title>pivco::simd::pack_flat_codes (25,859,381 samples, 0.37%)</title><rect x="66.6" y="85" width="5.1" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="69.57" y="95.5" ></text>
+</g>
+<g >
+<title>pivco::joint::dp_take_order (3,224,578 samples, 0.05%)</title><rect x="734.4" y="133" width="0.6" height="15.0" fill="rgb(249,204,48)" rx="2" ry="2" />
+<text  x="737.40" y="143.5" ></text>
+</g>
+<g >
+<title>pivco::bytes::decompress_bytes_into (5,439,516 samples, 0.08%)</title><rect x="1388.9" y="229" width="1.1" height="15.0" fill="rgb(235,140,33)" rx="2" ry="2" />
+<text  x="1391.89" y="239.5" ></text>
+</g>
+<g >
+<title>pivco::joint::solve_slot_dp_inner (48,426,921 samples, 0.70%)</title><rect x="382.2" y="149" width="9.6" height="15.0" fill="rgb(226,96,23)" rx="2" ry="2" />
+<text  x="385.21" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_block_ranks (8,405,411 samples, 0.12%)</title><rect x="10.0" y="165" width="1.7" height="15.0" fill="rgb(250,209,50)" rx="2" ry="2" />
+<text  x="13.03" y="175.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::dp_sweep_row_neon_general (14,180,996 samples, 0.20%)</title><rect x="14.3" y="117" width="2.8" height="15.0" fill="rgb(214,42,10)" rx="2" ry="2" />
+<text  x="17.30" y="127.5" ></text>
+</g>
+<g >
+<title>std::rt::lang_start::&lt; (6,944,320,700 samples, 100.00%)</title><rect x="10.0" y="277" width="1380.0" height="15.0" fill="rgb(235,139,33)" rx="2" ry="2" />
+<text  x="13.00" y="287.5" >std::rt::lang_start::&lt;</text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (64,651,588 samples, 0.93%)</title><rect x="42.2" y="85" width="12.8" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="45.16" y="95.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (2,744,462 samples, 0.04%)</title><rect x="10.0" y="101" width="0.6" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="13.03" y="111.5" ></text>
+</g>
+<g >
+<title>pivco::bytes::compress_bytes (35,711,450 samples, 0.51%)</title><rect x="10.0" y="229" width="7.1" height="15.0" fill="rgb(252,220,52)" rx="2" ry="2" />
+<text  x="13.03" y="239.5" ></text>
+</g>
+<g >
+<title>worst_pair::main (6,944,187,943 samples, 100.00%)</title><rect x="10.0" y="245" width="1380.0" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="13.03" y="255.5" >worst_pair::main</text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (9,699,156 samples, 0.14%)</title><rect x="42.2" y="53" width="1.9" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="45.16" y="63.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::pack_flat_codes_neon (19,395,178 samples, 0.28%)</title><rect x="67.9" y="69" width="3.8" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="70.85" y="79.5" ></text>
+</g>
+<g >
+<title>pivco::joint::sim_subtree_time (12,930,871 samples, 0.19%)</title><rect x="724.8" y="101" width="2.5" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="727.77" y="111.5" ></text>
+</g>
+<g >
+<title>pivco::tree::compute_huffman_lengths (109,766,895 samples, 1.58%)</title><rect x="1366.4" y="165" width="21.8" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="1369.43" y="175.5" >p..</text>
+</g>
+<g >
+<title>pivco::joint::realized_chunks (29,066,529 samples, 0.42%)</title><rect x="727.3" y="149" width="5.8" height="15.0" fill="rgb(250,210,50)" rx="2" ry="2" />
+<text  x="730.34" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::joint::joint_optimize_lengths_bounded (51,653,705 samples, 0.74%)</title><rect x="381.6" y="181" width="10.2" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="384.57" y="191.5" ></text>
+</g>
+<g >
+<title>pivco::joint::solve_slot_dp (3,128,934,019 samples, 45.06%)</title><rect x="733.1" y="149" width="621.8" height="15.0" fill="rgb(228,106,25)" rx="2" ry="2" />
+<text  x="736.11" y="159.5" >pivco::joint::solve_slot_dp</text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_ranks_neon (5,660,949 samples, 0.08%)</title><rect x="10.6" y="133" width="1.1" height="15.0" fill="rgb(237,150,35)" rx="2" ry="2" />
+<text  x="13.57" y="143.5" ></text>
+</g>
+<g >
+<title>pivco::joint::sim_subtree_time (3,234,087 samples, 0.05%)</title><rect x="726.7" y="53" width="0.6" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="729.70" y="63.5" ></text>
+</g>
+<g >
+<title>pivco::joint::solve_slot_dp_inner (16,752,095 samples, 0.24%)</title><rect x="13.8" y="133" width="3.3" height="15.0" fill="rgb(226,96,23)" rx="2" ry="2" />
+<text  x="16.79" y="143.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_block_ranks (1,242,974,882 samples, 17.90%)</title><rect x="18.4" y="165" width="247.0" height="15.0" fill="rgb(250,209,50)" rx="2" ry="2" />
+<text  x="21.41" y="175.5" >pivco::codec::encode::encode_blo..</text>
+</g>
+<g >
+<title>pivco::simd::neon::pack_flat_codes_neon (6,468,751 samples, 0.09%)</title><rect x="187.8" y="101" width="1.3" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="190.81" y="111.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_ranks_neon (3,237,295 samples, 0.05%)</title><rect x="43.4" y="37" width="0.7" height="15.0" fill="rgb(237,150,35)" rx="2" ry="2" />
+<text  x="46.45" y="47.5" ></text>
+</g>
+<g >
+<title>pivco::simd::pack_flat_codes (171,020,315 samples, 2.46%)</title><rect x="90.3" y="101" width="34.0" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="93.34" y="111.5" >pi..</text>
+</g>
+<g >
+<title>&lt;pivco::bytes::ByteEncoder&gt;::encode_container_block (1,682,342,579 samples, 24.23%)</title><rect x="17.1" y="197" width="334.3" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="20.12" y="207.5" >&lt;pivco::bytes::ByteEncoder&gt;::encode_container..</text>
+</g>
+<g >
+<title>std::rt::lang_start_internal (6,944,320,700 samples, 100.00%)</title><rect x="10.0" y="293" width="1380.0" height="15.0" fill="rgb(246,191,45)" rx="2" ry="2" />
+<text  x="13.00" y="303.5" >std::rt::lang_start_internal</text>
+</g>
+<g >
+<title>pivco::joint::sim_subtree_time (12,930,871 samples, 0.19%)</title><rect x="724.8" y="85" width="2.5" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="727.77" y="95.5" ></text>
+</g>
+<g >
+<title>pivco::bytes::plan_trees (5,220,694,398 samples, 75.18%)</title><rect x="351.4" y="197" width="1037.5" height="15.0" fill="rgb(229,111,26)" rx="2" ry="2" />
+<text  x="354.44" y="207.5" >pivco::bytes::plan_trees</text>
+</g>
+<g >
+<title>pivco::simd::neon::dp_double_row_neon (300,086,397 samples, 4.32%)</title><rect x="813.2" y="117" width="59.6" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="816.20" y="127.5" >pivco:..</text>
+</g>
+<g >
+<title>pivco::tree::serialized_node_len (3,231,218 samples, 0.05%)</title><rect x="1388.2" y="165" width="0.7" height="15.0" fill="rgb(240,162,38)" rx="2" ry="2" />
+<text  x="1391.24" y="175.5" ></text>
+</g>
+<g >
+<title>pivco::tree::build_flat_aware_from_code_lens (22,554,997 samples, 0.32%)</title><rect x="357.2" y="165" width="4.5" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="360.21" y="175.5" ></text>
+</g>
+<g >
+<title>&lt;pivco::bytes::ByteEncoder&gt;::compress_into (6,903,036,977 samples, 99.40%)</title><rect x="17.1" y="213" width="1371.8" height="15.0" fill="rgb(211,32,7)" rx="2" ry="2" />
+<text  x="20.12" y="223.5" >&lt;pivco::bytes::ByteEncoder&gt;::compress_into</text>
+</g>
+<g >
+<title>&lt;pivco::codec::DecodeWorkspace&gt;::decode_block_symbols_into (5,439,516 samples, 0.08%)</title><rect x="1388.9" y="197" width="1.1" height="15.0" fill="rgb(226,97,23)" rx="2" ry="2" />
+<text  x="1391.89" y="207.5" ></text>
+</g>
+<g >
+<title>pivco::bytes::compress_bytes_into (6,903,036,977 samples, 99.40%)</title><rect x="17.1" y="229" width="1371.8" height="15.0" fill="rgb(233,132,31)" rx="2" ry="2" />
+<text  x="20.12" y="239.5" >pivco::bytes::compress_bytes_into</text>
+</g>
+<g >
+<title>&lt;pivco::bytes::ByteEncoder&gt;::encode_block_inner (11,223,263 samples, 0.16%)</title><rect x="10.0" y="181" width="2.3" height="15.0" fill="rgb(227,103,24)" rx="2" ry="2" />
+<text  x="13.03" y="191.5" ></text>
+</g>
+<g >
+<title>pivco::joint::sim_subtree_time (12,930,871 samples, 0.19%)</title><rect x="724.8" y="69" width="2.5" height="15.0" fill="rgb(244,183,43)" rx="2" ry="2" />
+<text  x="727.77" y="79.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (8,405,411 samples, 0.12%)</title><rect x="10.0" y="149" width="1.7" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="13.03" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::partition_ranks_neon (384,039,160 samples, 5.53%)</title><rect x="189.1" y="133" width="76.3" height="15.0" fill="rgb(237,150,35)" rx="2" ry="2" />
+<text  x="192.10" y="143.5" >pivco::s..</text>
+</g>
+<g >
+<title>__GI___memcpy_sve (3,233,662 samples, 0.05%)</title><rect x="39.0" y="101" width="0.6" height="15.0" fill="rgb(238,152,36)" rx="2" ry="2" />
+<text  x="41.95" y="111.5" ></text>
+</g>
+<g >
+<title>&lt;pivco::codec::plan::DirectDec&lt; (2,743,457 samples, 0.04%)</title><rect x="1388.9" y="165" width="0.5" height="15.0" fill="rgb(240,161,38)" rx="2" ry="2" />
+<text  x="1391.89" y="175.5" ></text>
+</g>
+<g >
+<title>&lt;pivco::codec::plan::DirectDec&lt; (5,439,516 samples, 0.08%)</title><rect x="1388.9" y="181" width="1.1" height="15.0" fill="rgb(240,161,38)" rx="2" ry="2" />
+<text  x="1391.89" y="191.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::dp_sweep_row_neon_general (22,603,815 samples, 0.33%)</title><rect x="387.3" y="133" width="4.5" height="15.0" fill="rgb(214,42,10)" rx="2" ry="2" />
+<text  x="390.35" y="143.5" ></text>
+</g>
+<g >
+<title>main (6,944,320,700 samples, 100.00%)</title><rect x="10.0" y="309" width="1380.0" height="15.0" fill="rgb(243,179,42)" rx="2" ry="2" />
+<text  x="13.00" y="319.5" >main</text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (2,744,462 samples, 0.04%)</title><rect x="10.0" y="117" width="0.6" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="13.03" y="127.5" ></text>
+</g>
+<g >
+<title>pivco::bytes::plan_trees (24,488,187 samples, 0.35%)</title><rect x="12.3" y="197" width="4.8" height="15.0" fill="rgb(229,111,26)" rx="2" ry="2" />
+<text  x="15.26" y="207.5" ></text>
+</g>
+<g >
+<title>pivco::bitmap_rans::min_possible_rans_bits (2,744,462 samples, 0.04%)</title><rect x="10.0" y="69" width="0.6" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="13.03" y="79.5" ></text>
+</g>
+<g >
+<title>pivco::bitmap_rans::min_possible_rans_bits (3,227,144 samples, 0.05%)</title><rect x="41.5" y="69" width="0.7" height="15.0" fill="rgb(207,9,2)" rx="2" ry="2" />
+<text  x="44.52" y="79.5" ></text>
+</g>
+<g >
+<title>pivco::simd::pack_flat_codes (9,705,990 samples, 0.14%)</title><rect x="53.1" y="69" width="1.9" height="15.0" fill="rgb(234,134,32)" rx="2" ry="2" />
+<text  x="56.08" y="79.5" ></text>
+</g>
+<g >
+<title>__GI___memset_generic (19,064,813 samples, 0.27%)</title><rect x="1351.1" y="101" width="3.8" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="1354.10" y="111.5" ></text>
+</g>
+<g >
+<title>pivco::bitmap_rans::init_static_catalog (2,744,462 samples, 0.04%)</title><rect x="10.0" y="53" width="0.6" height="15.0" fill="rgb(246,193,46)" rx="2" ry="2" />
+<text  x="13.03" y="63.5" ></text>
+</g>
+<g >
+<title>pivco::joint::solve_slot_dp (16,752,095 samples, 0.24%)</title><rect x="13.8" y="149" width="3.3" height="15.0" fill="rgb(228,106,25)" rx="2" ry="2" />
+<text  x="16.79" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::bitmap_rans::write_split_node_bitmap (3,233,662 samples, 0.05%)</title><rect x="39.0" y="117" width="0.6" height="15.0" fill="rgb(240,161,38)" rx="2" ry="2" />
+<text  x="41.95" y="127.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::dp_double_row_neon (6,458,323 samples, 0.09%)</title><rect x="385.4" y="133" width="1.3" height="15.0" fill="rgb(207,11,2)" rx="2" ry="2" />
+<text  x="388.42" y="143.5" ></text>
+</g>
+<g >
+<title>pivco::bitmap_rans::write_split_node_bitmap (6,459,659 samples, 0.09%)</title><rect x="40.9" y="85" width="1.3" height="15.0" fill="rgb(240,161,38)" rx="2" ry="2" />
+<text  x="43.88" y="95.5" ></text>
+</g>
+<g >
+<title>__GI___memset_generic (3,231,905 samples, 0.05%)</title><rect x="40.2" y="101" width="0.7" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="43.24" y="111.5" ></text>
+</g>
+<g >
+<title>pivco::tree::huffman_code_lens (122,639,917 samples, 1.77%)</title><rect x="1363.9" y="181" width="24.3" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="1366.87" y="191.5" >p..</text>
+</g>
+<g >
+<title>_int_malloc (3,235,500 samples, 0.05%)</title><rect x="733.8" y="117" width="0.6" height="15.0" fill="rgb(215,47,11)" rx="2" ry="2" />
+<text  x="736.76" y="127.5" ></text>
+</g>
+<g >
+<title>pivco::bitmap_rans::write_split_node_bitmap (2,744,462 samples, 0.04%)</title><rect x="10.0" y="85" width="0.6" height="15.0" fill="rgb(240,161,38)" rx="2" ry="2" />
+<text  x="13.03" y="95.5" ></text>
+</g>
+<g >
+<title>_start (6,944,443,529 samples, 100.00%)</title><rect x="10.0" y="357" width="1380.0" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="13.00" y="367.5" >_start</text>
+</g>
+<g >
+<title>pivco::tree::compile_arena_subtree (3,224,214 samples, 0.05%)</title><rect x="356.6" y="133" width="0.6" height="15.0" fill="rgb(238,153,36)" rx="2" ry="2" />
+<text  x="359.56" y="143.5" ></text>
+</g>
+<g >
+<title>malloc (3,235,500 samples, 0.05%)</title><rect x="733.8" y="133" width="0.6" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="736.76" y="143.5" ></text>
+</g>
+<g >
+<title>pivco::simd::neon::merge_vec_vec_neon (2,743,457 samples, 0.04%)</title><rect x="1388.9" y="149" width="0.5" height="15.0" fill="rgb(231,123,29)" rx="2" ry="2" />
+<text  x="1391.89" y="159.5" ></text>
+</g>
+<g >
+<title>pivco::codec::encode::encode_internal_node (768,478,961 samples, 11.07%)</title><rect x="36.4" y="133" width="152.7" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="39.38" y="143.5" >pivco::codec::encod..</text>
+</g>
+<g >
+<title>pivco::simd::neon::dp_sweep_row_neon (3,220,647 samples, 0.05%)</title><rect x="386.7" y="133" width="0.6" height="15.0" fill="rgb(219,66,15)" rx="2" ry="2" />
+<text  x="389.71" y="143.5" ></text>
+</g>
+</g>
+</svg>

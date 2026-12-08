@@ -1,5 +1,7 @@
 # ARM per-case parity with the C reference
 
+For the current PR results after the NEON follow-up, see [Wider NEON margins](../2026-12-08-neon-margin/README.md). This report preserves the initial implementation measurements.
+
 This fresh implementation starts from `develop` at `a729162`. All measured changes preserve the exact encoded bytes. The goal is per-case encode time ≤ C, decode time ≤ C, and compressed size no more than 3% above C. Results apply to this Neoverse V2 host; they are not a guarantee for other ARM CPUs or unseen inputs.
 
 ## Worst cases, not averages

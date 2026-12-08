@@ -1,0 +1,11 @@
+unit-neon 0 (86 tests; expanded padded/in-place merge oracle)
+clippy 0
+clippy-no-std 0
+unit-std 0
+unit-sve 0
+unit-sve2 0
+x86-check 0
+wasm-check 0
+msrv 0
+asan 0
+fmt 0
