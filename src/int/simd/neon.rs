@@ -39,6 +39,7 @@ use core::arch::aarch64::vget_low_u8;
 use core::arch::aarch64::vgetq_lane_u8;
 use core::arch::aarch64::vgetq_lane_u16;
 use core::arch::aarch64::vld1q_u8;
+use core::arch::aarch64::vmaxvq_u8;
 use core::arch::aarch64::vminq_u8;
 use core::arch::aarch64::vmovl_high_u8;
 use core::arch::aarch64::vmovl_u8;
@@ -177,6 +178,17 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
     while start + 16 <= count {
         // SAFETY: `start + 16 <= count`.
         let sym_vec = unsafe { vld1q_u8(syms.as_ptr().add(start)) };
+        if vmaxvq_u8(sym_vec) < 32 {
+            for j in 0..16 {
+                // SAFETY: `start + 16 <= count == dst.len()` and `syms[start + j] < 32`.
+                unsafe {
+                    let s = *syms.as_ptr().add(start + j);
+                    (*out.add(start + j)).write(map_out(u64::from(s)));
+                }
+            }
+            start += 16;
+            continue;
+        }
         let ebits = vqtbl4q_u8(e_lut, sym_vec);
         let lead = vqtbl4q_u8(l_lut, sym_vec);
         let mut incl = vaddq_u8(ebits, vextq_u8::<15>(zero8, ebits));
@@ -185,30 +197,55 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
         incl = vaddq_u8(incl, vextq_u8::<8>(zero8, incl));
         let excl = vsubq_u8(incl, ebits);
 
+        let step_bits = usize::from(vgetq_lane_u8::<15>(incl));
         let cur_pos = bit_pos;
-        bit_pos += usize::from(vgetq_lane_u8::<15>(incl));
+        bit_pos = cur_pos + step_bits;
 
-        // SAFETY: NEON is enabled; `load_raw_window48` bounds its reads to `raw`.
-        let win = unsafe { load_raw_window48(raw, cur_pos >> 3) };
         let bit_rem = vdupq_n_u32((cur_pos & 7) as u32);
         let mut vals = [0u32; 16];
 
-        for (g, &sp) in spreads.iter().enumerate() {
-            let rel = vaddq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(excl, sp)), bit_rem);
-            let e32 = vreinterpretq_u32_u8(vqtbl1q_u8(ebits, sp));
-            let l32 = vreinterpretq_u32_u8(vqtbl1q_u8(lead, sp));
-            let idx = vaddq_u8(
-                vqtbl1q_u8(vreinterpretq_u8_u32(vshrq_n_u32::<3>(rel)), bcast),
-                ramp,
-            );
-            let words = vreinterpretq_u32_u8(vqtbl3q_u8(win, idx));
-            let rshift = vnegq_s32(vreinterpretq_s32_u32(vandq_u32(rel, seven32)));
-            let eshift = vreinterpretq_s32_u32(e32);
-            let aligned = vshlq_u32(words, rshift);
-            let mask = vsubq_u32(vshlq_u32(one32, eshift), one32);
-            let value = vorrq_u32(vshlq_u32(l32, eshift), vandq_u32(aligned, mask));
-            // SAFETY: `vals` holds 16 `u32` elements.
-            unsafe { vst1q_u32(vals.as_mut_ptr().add(4 * g), value) };
+        // When `step_bits <= 224`, `excl[15] + (cur_pos & 7) <= 231` -> byte offset `<= 28`, so
+        // every 4-byte word fits inside a 32-byte `vqtbl2q_u8` window.
+        if step_bits <= 224 {
+            // SAFETY: NEON is enabled; `load_raw_window32` bounds its reads to `raw`.
+            let win = unsafe { load_raw_window32(raw, cur_pos >> 3) };
+            for (g, &sp) in spreads.iter().enumerate() {
+                let rel = vaddq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(excl, sp)), bit_rem);
+                let e32 = vreinterpretq_u32_u8(vqtbl1q_u8(ebits, sp));
+                let l32 = vreinterpretq_u32_u8(vqtbl1q_u8(lead, sp));
+                let idx = vaddq_u8(
+                    vqtbl1q_u8(vreinterpretq_u8_u32(vshrq_n_u32::<3>(rel)), bcast),
+                    ramp,
+                );
+                let words = vreinterpretq_u32_u8(vqtbl2q_u8(win, idx));
+                let rshift = vnegq_s32(vreinterpretq_s32_u32(vandq_u32(rel, seven32)));
+                let eshift = vreinterpretq_s32_u32(e32);
+                let aligned = vshlq_u32(words, rshift);
+                let mask = vsubq_u32(vshlq_u32(one32, eshift), one32);
+                let value = vorrq_u32(vshlq_u32(l32, eshift), vandq_u32(aligned, mask));
+                // SAFETY: `vals` holds 16 `u32` elements.
+                unsafe { vst1q_u32(vals.as_mut_ptr().add(4 * g), value) };
+            }
+        } else {
+            // SAFETY: NEON is enabled; `load_raw_window48` bounds its reads to `raw`.
+            let win = unsafe { load_raw_window48(raw, cur_pos >> 3) };
+            for (g, &sp) in spreads.iter().enumerate() {
+                let rel = vaddq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(excl, sp)), bit_rem);
+                let e32 = vreinterpretq_u32_u8(vqtbl1q_u8(ebits, sp));
+                let l32 = vreinterpretq_u32_u8(vqtbl1q_u8(lead, sp));
+                let idx = vaddq_u8(
+                    vqtbl1q_u8(vreinterpretq_u8_u32(vshrq_n_u32::<3>(rel)), bcast),
+                    ramp,
+                );
+                let words = vreinterpretq_u32_u8(vqtbl3q_u8(win, idx));
+                let rshift = vnegq_s32(vreinterpretq_s32_u32(vandq_u32(rel, seven32)));
+                let eshift = vreinterpretq_s32_u32(e32);
+                let aligned = vshlq_u32(words, rshift);
+                let mask = vsubq_u32(vshlq_u32(one32, eshift), one32);
+                let value = vorrq_u32(vshlq_u32(l32, eshift), vandq_u32(aligned, mask));
+                // SAFETY: `vals` holds 16 `u32` elements.
+                unsafe { vst1q_u32(vals.as_mut_ptr().add(4 * g), value) };
+            }
         }
 
         for (j, &val) in vals.iter().enumerate() {
@@ -382,6 +419,17 @@ pub(super) unsafe fn decode_pow2_values_u32<Out, F: Fn(u64) -> Out>(
     while start + 16 <= count {
         // SAFETY: `start + 16 <= count`.
         let sym_vec = unsafe { vld1q_u8(syms.as_ptr().add(start)) };
+        if vmaxvq_u8(sym_vec) < 32 {
+            for j in 0..16 {
+                // SAFETY: `start + 16 <= count == dst.len()` and `syms[start + j] < 32`.
+                unsafe {
+                    let s = *syms.as_ptr().add(start + j);
+                    (*out_ptr.add(start + j)).write(map_out(u64::from(s)));
+                }
+            }
+            start += 16;
+            continue;
+        }
         unsafe { step16_u32_neon(sym_vec, raw, &mut bit_pos, sp0, sp1, bcast, &mut vals) };
         for (j, &v) in vals.iter().enumerate() {
             // SAFETY: `start + 16 <= count == dst.len()`.
