@@ -1,0 +1,16 @@
+Exit codes from the local validation runs (0 = pass).
+The initial Clippy failures were a numeric-literal separator and a helper below the test module; both were fixed, and both strict Clippy configurations passed on recheck.
+
+clippy 101
+clippy-no-std 101
+unit-std 0
+unit-neon 0
+unit-sve 0
+unit-sve2 0
+x86-check 0
+wasm-check 0
+msrv 0
+asan 0
+fmt 0
+clippy recheck 0
+clippy-no-std recheck 0

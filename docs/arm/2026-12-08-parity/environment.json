@@ -1,0 +1,288 @@
+{
+  "baseline": "a7291628c8483618f0b6ee05bb17e420f4aec61c",
+  "lscpu": {
+    "lscpu": [
+      {
+        "field": "Architecture:",
+        "data": "aarch64"
+      },
+      {
+        "field": "CPU op-mode(s):",
+        "data": "64-bit"
+      },
+      {
+        "field": "Byte Order:",
+        "data": "Little Endian"
+      },
+      {
+        "field": "CPU(s):",
+        "data": "32"
+      },
+      {
+        "field": "On-line CPU(s) list:",
+        "data": "0-31"
+      },
+      {
+        "field": "Vendor ID:",
+        "data": "ARM"
+      },
+      {
+        "field": "Model:",
+        "data": "1"
+      },
+      {
+        "field": "Thread(s) per core:",
+        "data": "1"
+      },
+      {
+        "field": "Core(s) per socket:",
+        "data": "32"
+      },
+      {
+        "field": "Socket(s):",
+        "data": "1"
+      },
+      {
+        "field": "Stepping:",
+        "data": "r0p1"
+      },
+      {
+        "field": "BogoMIPS:",
+        "data": "2000.00"
+      },
+      {
+        "field": "Flags:",
+        "data": "fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 asimddp sha512 sve asimdfhm dit uscat ilrcpc flagm sb paca pacg dcpodp sve2 sveaes svepmull svebitperm svesha3 flagm2 frint svei8mm svebf16 i8mm bf16 dgh rng bti ecv afp wfxt"
+      },
+      {
+        "field": "L1d cache:",
+        "data": "2 MiB (32 instances)"
+      },
+      {
+        "field": "L1i cache:",
+        "data": "2 MiB (32 instances)"
+      },
+      {
+        "field": "L2 cache:",
+        "data": "64 MiB (32 instances)"
+      },
+      {
+        "field": "L3 cache:",
+        "data": "48 MiB (1 instance)"
+      },
+      {
+        "field": "NUMA node(s):",
+        "data": "1"
+      },
+      {
+        "field": "NUMA node0 CPU(s):",
+        "data": "0-31"
+      },
+      {
+        "field": "Vulnerability Gather data sampling:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Ghostwrite:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Indirect target selection:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Itlb multihit:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability L1tf:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Mds:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Meltdown:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Mmio stale data:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Old microcode:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Reg file data sampling:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Retbleed:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Spec rstack overflow:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Spec store bypass:",
+        "data": "Mitigation; Speculative Store Bypass disabled via prctl"
+      },
+      {
+        "field": "Vulnerability Spectre v1:",
+        "data": "Mitigation; __user pointer sanitization"
+      },
+      {
+        "field": "Vulnerability Spectre v2:",
+        "data": "Mitigation; CSV2, BHB"
+      },
+      {
+        "field": "Vulnerability Srbds:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Tsa:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Tsx async abort:",
+        "data": "Not affected"
+      },
+      {
+        "field": "Vulnerability Vmscape:",
+        "data": "Not affected"
+      }
+    ]
+  },
+  "kernel": {
+    "system": "Linux",
+    "node": "ip-172-31-35-180.ec2.internal",
+    "release": "6.18.51-120.163.amzn2023.aarch64",
+    "version": "#2 SMP Fri Sep 25 01:46:09 UTC 2026",
+    "machine": "aarch64"
+  },
+  "sve_vector_length_bytes": "16",
+  "timing_cpu": 4,
+  "samples": 21,
+  "batch_ns": 5000000,
+  "corpus": {
+    "hits.AdvEngineID.u8": {
+      "bytes": 262144,
+      "sha256": "e04438befa78af27ed3ceb95990f7fccd8f8539902b841f755b3c8ea7be4e584"
+    },
+    "hits.CounterID.u8": {
+      "bytes": 262144,
+      "sha256": "40f2401b0a7c896d6ba56833e7493daa3d95a855c28db314fef98ff181833d3d"
+    },
+    "hits.IsRefresh.u8": {
+      "bytes": 262144,
+      "sha256": "cde6ee60c816ba8f17ce0fcf4fa871a6abd2ec972c3dcc23c02bfd2f62752838"
+    },
+    "hits.MobilePhoneModel": {
+      "bytes": 284618,
+      "sha256": "c670873ecc97dfd21a8dc1a275faf4a788017e0550987bd2c7069ac329a07cec"
+    },
+    "hits.OS.u8": {
+      "bytes": 262144,
+      "sha256": "74ae3843a557d366c8b593bee18b57736be269ef62af7171bb433a7418506551"
+    },
+    "hits.Robotness.u8": {
+      "bytes": 262144,
+      "sha256": "eb529975f6b083413cc26048e282c93a182e9d432b7c01f19ed0ee4244bbe774"
+    },
+    "hits.SearchEngineID.u8": {
+      "bytes": 262144,
+      "sha256": "cb1b1f00f97a27240bfd81d185ea3db4b532fa9ced6b0ec2d5f560bee49023d8"
+    },
+    "hits.SearchPhrase": {
+      "bytes": 1956953,
+      "sha256": "748288aa55f2588633b30db3cee27e0a85bb289fb51e1e9b6050b46001e981cd"
+    },
+    "hits.Title": {
+      "bytes": 8388608,
+      "sha256": "5894ced13936f5c1ed5cc8a45efabf81cbcd897d3ad6051a01dc274f1ffc3684"
+    },
+    "hits.URL": {
+      "bytes": 8388608,
+      "sha256": "8e3603e32e91794e6469a0eb18b8896c57c2b27520c98d84da844add6cc39a13"
+    },
+    "ref.calgary_pic": {
+      "bytes": 513216,
+      "sha256": "0ec3a75089bb52342813496b17e51377bc9eba3cb519a444d67025354841d650"
+    },
+    "ref.cat-image.jpg": {
+      "bytes": 279603,
+      "sha256": "ec8ff0a6954a5f54e4ad246f0a788d076f675e457bca16a04248718cca3fe631"
+    },
+    "ref.cat-wiki.html": {
+      "bytes": 1008695,
+      "sha256": "290c13b4b4e461d1781463e36bd80b4fa0ca9eeef0453e005214243fce065196"
+    },
+    "ref.chinese_text.txt": {
+      "bytes": 494259,
+      "sha256": "d4763acdf93d36cb8410d7f0623db8b0f3ab06257d344b7c2790cc91aa9494da"
+    },
+    "ref.csv_numeric.csv": {
+      "bytes": 500000,
+      "sha256": "eecb7a9de3f7191ea8b3e0c57a03f7b4fe749ca75f506a6e24450ead1a47ae30"
+    },
+    "ref.dna_fasta.fa": {
+      "bytes": 500000,
+      "sha256": "55f7409ddbdf45ada644424f4a01dd4062965804ba665eb6d5e1a41976972acb"
+    },
+    "ref.gzip_random.gz": {
+      "bytes": 180726,
+      "sha256": "b62bfefc4651f8bf2cc315597eb3cdb9c55a9d6499ae8b9661c9838c7dd0c30a"
+    },
+    "ref.json_api.json": {
+      "bytes": 526902,
+      "sha256": "58f3f23c21971ba53badccd6bfee4ed70ad6d1ed1a3fe6332688498b80e5dbbc"
+    },
+    "ref.log_apache.log": {
+      "bytes": 500000,
+      "sha256": "2696f5c97f83e4048c4fecb96bf135066f2cb1f7f3210d9d37c4de20dd7dbc11"
+    },
+    "ref.source_c.c": {
+      "bytes": 368435,
+      "sha256": "645d6c6a7b94fa6cc7d0baea51dfa355dc0e436bc074ff2ddf08cf3e53d35fe1"
+    },
+    "silesia.dickens": {
+      "bytes": 8388608,
+      "sha256": "3812ea503d30ec1b32554565eb82ecf931b1c4c59b528ca5248e4f3b13dd3ed0"
+    },
+    "silesia.mozilla": {
+      "bytes": 8388608,
+      "sha256": "73b17755b519e309861705ee26ae8f59b04872fef8404dd08ec135669e3bc27f"
+    },
+    "silesia.mr": {
+      "bytes": 8388608,
+      "sha256": "554ff938f8d286dd7b7f007324234f4d585a1fd59c8ada2fe14832110af3e1c9"
+    },
+    "silesia.nci": {
+      "bytes": 8388608,
+      "sha256": "1b314e436e2a3f3d5294bfe6e07f3bfa2c9fe08a445128056e779ebe4b8b7bee"
+    },
+    "silesia.samba": {
+      "bytes": 8388608,
+      "sha256": "b9bac868334538000e49f7f9e680fb78740bc488fdc34004e05e2b9878acc189"
+    },
+    "silesia.sao": {
+      "bytes": 7251944,
+      "sha256": "c2d0ea2cc59d4c21b7fe43a71499342a00cbe530a1d5548770e91ecd6214adcc"
+    },
+    "silesia.x-ray": {
+      "bytes": 8388608,
+      "sha256": "4c3f3254a8063d6726c50cf5cb24c3fd25f815f1e8d0ecd2d58fcf4044b3e72b"
+    },
+    "silesia.xml": {
+      "bytes": 5345280,
+      "sha256": "0e82e54e695c1938e4193448022543845b33020c8be6bf3bf3ead2224903e08c"
+    }
+  },
+  "c_libraries": {
+    "libpivco_huffman.a": "707db719d070a4b9282d8f767488b48d7fd6239d77686491bfc01557aaf6e4eb",
+    "libc_reference_shim.a": "9f81508c82a64b826524f0eb579fcd1c189922e596d74d4f0fc4455ec570e69f"
+  }
+}
