@@ -270,7 +270,7 @@ pub(super) unsafe fn unpack_flat_d3_sve256(
     }
 }
 
-/// 64B/iter 256-bit SVE1 `Flat(4)` unpack (`ld1b + 2x tbl + st2b`).
+/// 128B/iter (2×64B) 256-bit SVE1 `Flat(4)` unpack (`2x (ld1b + 2x tbl + st2b)`).
 ///
 /// # Safety
 /// The CPU must support SVE with `VL == 32` bytes, `packed.len() >= len.div_ceil(2)`, and
@@ -282,12 +282,12 @@ pub(super) unsafe fn unpack_flat_d4_sve256(
     c2s: &[u8; 64],
     out: &mut [u8],
 ) {
-    let chunks = len / 64;
-    if chunks > 0 {
+    let chunks2 = len / 128;
+    if chunks2 > 0 {
         let p_ptr = packed.as_ptr();
         let out_ptr = out.as_mut_ptr();
-        // SAFETY: `chunks * 64 <= len`, so `p_ptr` has `chunks * 32` readable bytes and `out_ptr`
-        // has `chunks * 64` writable bytes; `c2s` has 64 bytes (`>= 32`), `VL == 32`.
+        // SAFETY: `chunks2 * 128 <= len`, so `p_ptr` has `chunks2 * 64` readable bytes and `out_ptr`
+        // has `chunks2 * 128` writable bytes; `c2s` has 64 bytes (`>= 32`), `VL == 32`.
         unsafe {
             asm!(
                 "ptrue p0.b",
@@ -295,28 +295,36 @@ pub(super) unsafe fn unpack_flat_d4_sve256(
                 "dup z1.b, #0x0f",
                 "2:",
                 "ld1b {{z2.b}}, p0/z, [{p}]",
-                "add {p}, {p}, #32",
+                "ld1b {{z6.b}}, p0/z, [{p}, #1, mul vl]",
+                "add {p}, {p}, #64",
                 "and z3.d, z2.d, z1.d",
+                "and z7.d, z6.d, z1.d",
                 "lsr z2.b, z2.b, #4",
+                "lsr z6.b, z6.b, #4",
                 "tbl z4.b, {{z0.b}}, z3.b",
                 "tbl z5.b, {{z0.b}}, z2.b",
+                "tbl z8.b, {{z0.b}}, z7.b",
+                "tbl z9.b, {{z0.b}}, z6.b",
                 "st2b {{z4.b, z5.b}}, p0, [{out}]",
+                "add {out}, {out}, #64",
+                "st2b {{z8.b, z9.b}}, p0, [{out}]",
                 "add {out}, {out}, #64",
                 "subs {rem}, {rem}, #1",
                 "b.ne 2b",
                 p = inout(reg) p_ptr => _,
                 out = inout(reg) out_ptr => _,
-                rem = inout(reg) chunks => _,
+                rem = inout(reg) chunks2 => _,
                 c2s = in(reg) c2s.as_ptr(),
-                out("z0") _, out("z1") _, out("z2") _, out("z3") _, out("z4") _, out("z5") _,
+                out("z0") _, out("z1") _, out("z2") _, out("z3") _, out("z4") _,
+                out("z5") _, out("z6") _, out("z7") _, out("z8") _, out("z9") _,
                 out("p0") _,
                 options(nostack),
             );
         }
     }
-    let done = chunks * 64;
+    let done = chunks2 * 128;
     if done < len {
-        // SAFETY: `done` is a multiple of 64 (32 packed bytes), NEON is mandatory.
+        // SAFETY: `done` is a multiple of 128 (64 packed bytes), NEON is mandatory.
         unsafe {
             neon::unpack_flat_d4_neon(len - done, &packed[done >> 1..], c2s, &mut out[done..]);
         }
@@ -364,16 +372,16 @@ pub(super) unsafe fn unpack_flat_d5_sve256(
     static RSH_EV: Aligned32<[u16; 16]> = Aligned32(TABS.2);
     static RSH_OD: Aligned32<[u16; 16]> = Aligned32(TABS.3);
 
-    let chunks = if packed.len() >= 32 {
-        (len / 32).min((packed.len() - 32) / 20 + 1)
+    let chunks2 = if packed.len() >= 52 {
+        (len / 64).min((packed.len() - 52) / 40 + 1)
     } else {
         0
     };
-    if chunks > 0 {
+    if chunks2 > 0 {
         let p_ptr = packed.as_ptr();
         let out_ptr = out.as_mut_ptr();
-        // SAFETY: For every iteration `k < chunks`, `20 * k + 32 <= packed.len()` and
-        // `32 * (k + 1) <= len`; `c2s` has 64 bytes (`>= 32`), `VL == 32`.
+        // SAFETY: For every iteration `k < chunks2`, `40 * k + 52 <= packed.len()` and
+        // `64 * (k + 1) <= len`; `c2s` has 64 bytes (`>= 32`), `VL == 32`.
         unsafe {
             asm!(
                 "ptrue p0.b",
@@ -385,38 +393,49 @@ pub(super) unsafe fn unpack_flat_d5_sve256(
                 "dup z5.b, #0x1f",
                 "2:",
                 "ld1b {{z6.b}}, p0/z, [{p}]",
-                "add {p}, {p}, #20",
+                "add {p1}, {p}, #20",
+                "ld1b {{z8.b}}, p0/z, [{p1}]",
+                "add {p}, {p}, #40",
                 "tbl z7.b, {{z6.b}}, z1.b",
+                "tbl z9.b, {{z8.b}}, z1.b",
                 "tbl z6.b, {{z6.b}}, z2.b",
+                "tbl z8.b, {{z8.b}}, z2.b",
                 "lsr z7.h, p0/m, z7.h, z3.h",
+                "lsr z9.h, p0/m, z9.h, z3.h",
                 "lsr z6.h, p0/m, z6.h, z4.h",
+                "lsr z8.h, p0/m, z8.h, z4.h",
                 "trn1 z7.b, z7.b, z6.b",
+                "trn1 z9.b, z9.b, z8.b",
                 "and z7.d, z7.d, z5.d",
+                "and z9.d, z9.d, z5.d",
                 "tbl z7.b, {{z0.b}}, z7.b",
+                "tbl z9.b, {{z0.b}}, z9.b",
                 "st1b {{z7.b}}, p0, [{out}]",
-                "add {out}, {out}, #32",
+                "st1b {{z9.b}}, p0, [{out}, #1, mul vl]",
+                "add {out}, {out}, #64",
                 "subs {rem}, {rem}, #1",
                 "b.ne 2b",
                 p = inout(reg) p_ptr => _,
+                p1 = out(reg) _,
                 out = inout(reg) out_ptr => _,
-                rem = inout(reg) chunks => _,
+                rem = inout(reg) chunks2 => _,
                 c2s = in(reg) c2s.as_ptr(),
                 sev = in(reg) SHUF_EV.0.as_ptr(),
                 sod = in(reg) SHUF_OD.0.as_ptr(),
                 rev = in(reg) RSH_EV.0.as_ptr(),
                 rod = in(reg) RSH_OD.0.as_ptr(),
-                out("z0") _, out("z1") _, out("z2") _, out("z3") _,
-                out("z4") _, out("z5") _, out("z6") _, out("z7") _,
+                out("z0") _, out("z1") _, out("z2") _, out("z3") _, out("z4") _,
+                out("z5") _, out("z6") _, out("z7") _, out("z8") _, out("z9") _,
                 out("p0") _,
                 options(nostack),
             );
         }
     }
-    let done = chunks * 32;
+    let done = chunks2 * 64;
     if done < len {
-        // SAFETY: `done` is a multiple of 32 (`chunks * 20` packed bytes), NEON is mandatory.
+        // SAFETY: `done` is a multiple of 64 (`chunks2 * 40` packed bytes), NEON is mandatory.
         unsafe {
-            neon::unpack_flat_d5_neon(len - done, &packed[chunks * 20..], c2s, &mut out[done..]);
+            neon::unpack_flat_d5_neon(len - done, &packed[chunks2 * 40..], c2s, &mut out[done..]);
         }
     }
 }
@@ -439,16 +458,16 @@ pub(super) unsafe fn unpack_flat_d6_sve256(
     static RSH_EV: Aligned32<[u16; 16]> = Aligned32(TABS.2);
     static RSH_OD: Aligned32<[u16; 16]> = Aligned32(TABS.3);
 
-    let chunks = if packed.len() >= 32 {
-        (len / 32).min((packed.len() - 32) / 24 + 1)
+    let chunks2 = if packed.len() >= 56 {
+        (len / 64).min((packed.len() - 56) / 48 + 1)
     } else {
         0
     };
-    if chunks > 0 {
+    if chunks2 > 0 {
         let p_ptr = packed.as_ptr();
         let out_ptr = out.as_mut_ptr();
-        // SAFETY: For every iteration `k < chunks`, `24 * k + 32 <= packed.len()` and
-        // `32 * (k + 1) <= len`; `c2s` has 64 bytes (`2 * 32`), `VL == 32`.
+        // SAFETY: For every iteration `k < chunks2`, `48 * k + 56 <= packed.len()` and
+        // `64 * (k + 1) <= len`; `c2s` has 64 bytes (`2 * 32`), `VL == 32`.
         unsafe {
             asm!(
                 "ptrue p0.b",
@@ -461,24 +480,38 @@ pub(super) unsafe fn unpack_flat_d6_sve256(
                 "dup z6.b, #0x3f",
                 "2:",
                 "ld1b {{z7.b}}, p0/z, [{p}]",
-                "add {p}, {p}, #24",
+                "add {p1}, {p}, #24",
+                "ld1b {{z10.b}}, p0/z, [{p1}]",
+                "add {p}, {p}, #48",
                 "tbl z8.b, {{z7.b}}, z2.b",
+                "tbl z11.b, {{z10.b}}, z2.b",
                 "tbl z7.b, {{z7.b}}, z3.b",
+                "tbl z10.b, {{z10.b}}, z3.b",
                 "lsr z8.h, p0/m, z8.h, z4.h",
+                "lsr z11.h, p0/m, z11.h, z4.h",
                 "lsr z7.h, p0/m, z7.h, z5.h",
+                "lsr z10.h, p0/m, z10.h, z5.h",
                 "trn1 z8.b, z8.b, z7.b",
+                "trn1 z11.b, z11.b, z10.b",
                 "and z8.d, z8.d, z6.d",
+                "and z11.d, z11.d, z6.d",
                 "tbl z9.b, {{z0.b}}, z8.b",
+                "tbl z12.b, {{z0.b}}, z11.b",
                 "sub z8.b, z8.b, #32",
+                "sub z11.b, z11.b, #32",
                 "tbl z8.b, {{z1.b}}, z8.b",
+                "tbl z11.b, {{z1.b}}, z11.b",
                 "orr z9.d, z9.d, z8.d",
+                "orr z12.d, z12.d, z11.d",
                 "st1b {{z9.b}}, p0, [{out}]",
-                "add {out}, {out}, #32",
+                "st1b {{z12.b}}, p0, [{out}, #1, mul vl]",
+                "add {out}, {out}, #64",
                 "subs {rem}, {rem}, #1",
                 "b.ne 2b",
                 p = inout(reg) p_ptr => _,
+                p1 = out(reg) _,
                 out = inout(reg) out_ptr => _,
-                rem = inout(reg) chunks => _,
+                rem = inout(reg) chunks2 => _,
                 c2s = in(reg) c2s.as_ptr(),
                 sev = in(reg) SHUF_EV.0.as_ptr(),
                 sod = in(reg) SHUF_OD.0.as_ptr(),
@@ -486,16 +519,17 @@ pub(super) unsafe fn unpack_flat_d6_sve256(
                 rod = in(reg) RSH_OD.0.as_ptr(),
                 out("z0") _, out("z1") _, out("z2") _, out("z3") _, out("z4") _,
                 out("z5") _, out("z6") _, out("z7") _, out("z8") _, out("z9") _,
+                out("z10") _, out("z11") _, out("z12") _,
                 out("p0") _,
                 options(nostack),
             );
         }
     }
-    let done = chunks * 32;
+    let done = chunks2 * 64;
     if done < len {
-        // SAFETY: `done` is a multiple of 32 (`chunks * 24` packed bytes), NEON is mandatory.
+        // SAFETY: `done` is a multiple of 64 (`chunks2 * 48` packed bytes), NEON is mandatory.
         unsafe {
-            neon::unpack_flat_d6_neon(len - done, &packed[chunks * 24..], c2s, &mut out[done..]);
+            neon::unpack_flat_d6_neon(len - done, &packed[chunks2 * 48..], c2s, &mut out[done..]);
         }
     }
 }
@@ -518,16 +552,16 @@ pub(super) unsafe fn unpack_flat_d7_sve256(
     static RSH_EV: Aligned32<[u16; 16]> = Aligned32(TABS.2);
     static RSH_OD: Aligned32<[u16; 16]> = Aligned32(TABS.3);
 
-    let chunks = if packed.len() >= 32 {
-        (len / 32).min((packed.len() - 32) / 28 + 1)
+    let chunks2 = if packed.len() >= 60 {
+        (len / 64).min((packed.len() - 60) / 56 + 1)
     } else {
         0
     };
-    if chunks > 0 {
+    if chunks2 > 0 {
         let p_ptr = packed.as_ptr();
         let out_ptr = out.as_mut_ptr();
-        // SAFETY: For every iteration `k < chunks`, `28 * k + 32 <= packed.len()` and
-        // `32 * (k + 1) <= len`; `c2s` has 256 bytes (`>= 128`), `VL == 32`.
+        // SAFETY: For every iteration `k < chunks2`, `56 * k + 60 <= packed.len()` and
+        // `64 * (k + 1) <= len`; `c2s` has 256 bytes (`>= 128`), `VL == 32`.
         unsafe {
             asm!(
                 "ptrue p0.b",
@@ -542,30 +576,50 @@ pub(super) unsafe fn unpack_flat_d7_sve256(
                 "dup z8.b, #0x7f",
                 "2:",
                 "ld1b {{z9.b}}, p0/z, [{p}]",
-                "add {p}, {p}, #28",
+                "add {p1}, {p}, #28",
+                "ld1b {{z14.b}}, p0/z, [{p1}]",
+                "add {p}, {p}, #56",
                 "tbl z10.b, {{z9.b}}, z4.b",
+                "tbl z15.b, {{z14.b}}, z4.b",
                 "tbl z9.b, {{z9.b}}, z5.b",
+                "tbl z14.b, {{z14.b}}, z5.b",
                 "lsr z10.h, p0/m, z10.h, z6.h",
+                "lsr z15.h, p0/m, z15.h, z6.h",
                 "lsr z9.h, p0/m, z9.h, z7.h",
+                "lsr z14.h, p0/m, z14.h, z7.h",
                 "trn1 z10.b, z10.b, z9.b",
+                "trn1 z15.b, z15.b, z14.b",
                 "and z10.d, z10.d, z8.d",
+                "and z15.d, z15.d, z8.d",
                 "tbl z11.b, {{z0.b}}, z10.b",
+                "tbl z16.b, {{z0.b}}, z15.b",
                 "sub z10.b, z10.b, #32",
+                "sub z15.b, z15.b, #32",
                 "tbl z12.b, {{z1.b}}, z10.b",
+                "tbl z17.b, {{z1.b}}, z15.b",
                 "sub z10.b, z10.b, #32",
+                "sub z15.b, z15.b, #32",
                 "tbl z13.b, {{z2.b}}, z10.b",
+                "tbl z18.b, {{z2.b}}, z15.b",
                 "sub z10.b, z10.b, #32",
+                "sub z15.b, z15.b, #32",
                 "tbl z10.b, {{z3.b}}, z10.b",
+                "tbl z15.b, {{z3.b}}, z15.b",
                 "orr z11.d, z11.d, z12.d",
+                "orr z16.d, z16.d, z17.d",
                 "orr z13.d, z13.d, z10.d",
+                "orr z18.d, z18.d, z15.d",
                 "orr z11.d, z11.d, z13.d",
+                "orr z16.d, z16.d, z18.d",
                 "st1b {{z11.b}}, p0, [{out}]",
-                "add {out}, {out}, #32",
+                "st1b {{z16.b}}, p0, [{out}, #1, mul vl]",
+                "add {out}, {out}, #64",
                 "subs {rem}, {rem}, #1",
                 "b.ne 2b",
                 p = inout(reg) p_ptr => _,
+                p1 = out(reg) _,
                 out = inout(reg) out_ptr => _,
-                rem = inout(reg) chunks => _,
+                rem = inout(reg) chunks2 => _,
                 c2s = in(reg) c2s.as_ptr(),
                 sev = in(reg) SHUF_EV.0.as_ptr(),
                 sod = in(reg) SHUF_OD.0.as_ptr(),
@@ -573,17 +627,18 @@ pub(super) unsafe fn unpack_flat_d7_sve256(
                 rod = in(reg) RSH_OD.0.as_ptr(),
                 out("z0") _, out("z1") _, out("z2") _, out("z3") _, out("z4") _,
                 out("z5") _, out("z6") _, out("z7") _, out("z8") _, out("z9") _,
-                out("z10") _, out("z11") _, out("z12") _, out("z13") _,
+                out("z10") _, out("z11") _, out("z12") _, out("z13") _, out("z14") _,
+                out("z15") _, out("z16") _, out("z17") _, out("z18") _,
                 out("p0") _,
                 options(nostack),
             );
         }
     }
-    let done = chunks * 32;
+    let done = chunks2 * 64;
     if done < len {
-        // SAFETY: `done` is a multiple of 32 (`chunks * 28` packed bytes), NEON is mandatory.
+        // SAFETY: `done` is a multiple of 64 (`chunks2 * 56` packed bytes), NEON is mandatory.
         unsafe {
-            neon::unpack_flat_d7_neon(len - done, &packed[chunks * 28..], c2s, &mut out[done..]);
+            neon::unpack_flat_d7_neon(len - done, &packed[chunks2 * 56..], c2s, &mut out[done..]);
         }
     }
 }
