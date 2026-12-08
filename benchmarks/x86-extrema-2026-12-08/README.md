@@ -7,52 +7,61 @@ encoded sizes within 3%, and at least 20% throughput wins. It is **not yet estab
 
 ## Latest completed end-to-end CI
 
-[Run 48097171622](https://github.com/spiraldb/pivco/actions/runs/48097171622) compares
-`90e2646` with fresh `6952b3b` on actual Milan/Sapphire Rapids/Graviton3 hosts. All benchmark
-and build/test/lint/docs/MSRV jobs pass. `ci-merged-v39-*-head/base.tsv` retains all 280 cases
-per x86 tier; the matching summary JSON retains every raw timing, ratio and threshold flag.
-The shared C policies are PH, PHA, Auto and Exact (112 cases per runner). Additional sampled
-and Rust-only shallow policies remain in the full tables and main-relative summaries.
+[Run 48100185178](https://github.com/spiraldb/pivco/actions/runs/48100185178) compares
+`05c2c51` with fresh `6952b3b` on actual Milan/Sapphire Rapids/Graviton3 hosts. Benchmark
+and build/test/lint/docs/MSRV CI pass. `ci-min-v40-*-head/base.tsv` retains all 280 cases
+per x86 tier; matching summary JSON retains every timing, ratio and threshold flag.
+The shared C policies are PH, PHA, Auto and Exact (112 cases per runner). Sampled and
+Rust-only shallow policies remain in the full tables and main-relative summaries.
 
-| Runner | Shared encode cases >=20% faster than develop | Encode within 3% of C | Decode within 3% of C |
-| --- | ---: | ---: | ---: |
-| AVX2, Milan | 19 / 112 | 109 / 112 | 90 / 112 |
-| AVX-512, Sapphire Rapids | 16 / 112 | 112 / 112 | 112 / 112 |
+| Runner | Shared encode cases >=20% faster than develop | Shared decode cases >=20% faster | Encode within 3% of C | Decode within 3% of C |
+| --- | ---: | ---: | ---: | ---: |
+| AVX2, Milan | 27 / 112 | 1 / 112 | 112 / 112 | 104 / 112 |
+| AVX-512, Sapphire Rapids | 33 / 112 | 14 / 112 | 112 / 112 | 112 / 112 |
 
-Against this newer baseline, the largest encode gains are 3.357x AVX2 and 1.639x AVX-512.
-Milan has one shared decode win >=20% (see the exact case in the summary); all shared encode
-cases stay within 3% of develop. All native encode/decode cases stay within 3% of develop
-and C. Main-relative gains exclude the histogram and coefficient-hoisting work now merged
-into develop; counts from the old baseline are not claimed against the new baseline.
+All shared encode cases now pass the C cutoff on both runners. The largest main-relative
+encode gains are 3.353x AVX2 and 1.664x native. All native shared decode cases pass C too.
+Remaining Milan C decode gaps: Title PH 7.04%, Title PHA 8.26%, Dickens PHA 6.31%, MR PH
+11.48%, NCI Exact 3.47%, Samba PH 3.52%, SAO PH 6.56% and SAO Auto 3.32% more elapsed time.
+Every case remains visible; the all-case target is not met.
 
-Controlled page offsets give both libraries the same source/output alignment, with fixture
-copies outside timing. This exposes 22 Milan decode gaps versus C: the largest is Title PHA
-(21.26% more elapsed time), followed by Title Auto (17.78%). Milan Exact encode gaps are
-HTML 7.12%, SAO 17.00%, X-ray 4.46%. Three shared main-relative decode flags remain: JPEG
-Auto/Exact (11.87%/10.90%) and NCI Exact (9.46%). Every gap is retained individually; earlier
-unaligned-buffer results do not override these observations.
+The standard run still flags main-relative regressions. Milan has one shared encode flag
+(Dickens Auto 3.04%) and 18 decode flags (worst NCI PHA 12.50%). Native has four IsRefresh
+encode flags (3.56–5.12%) and three decode flags (Mobile PH 3.47%, OS PHA 3.93%, OS Exact
+5.03%). Additional sampled/shallow flags are retained. The next CI repeats every observed
+flag, plus historical outliers, with 11 >=25ms paired C/Rust samples and alternating
+head/base process order. It writes and compares the actual head/base stream bytes, keeps
+their SHA-256 digests, and retains the original full-sweep observations.
 
-Separate 32-case shared-stream alignment grids are retained in `ci-merged-v39-*-alignment.json`.
-Native has no >3% flag (worst ratio 1.00084). Milan has two flags, JPEG at source/output
-48/48 (7.59%) and gzip at 16/16 (3.50%); other offsets stay within 3%. These diagnostic
-observations remain open rather than being dismissed as noise.
+Temporary Milan profiles in `ci-min-profiles.json` locate about 80% of Title PHA decode in
+VV/CV vector merges, and 24% of SAO Exact encode in the packed DP sweep. These are profiles
+of separately instrumented executables, not headline timings. Six records were collected;
+a stale fixture stopped NCI/JPEG profiles. The follow-up clears the fixture per input and
+suppresses expanded call graphs in the report. The later records remain pending.
+
+The local paired C sweep `min-c*` keeps all nine >=30ms alternating samples per case. On
+Granite Rapids with AVX-512 explicitly disabled for v3, AVX2 decode passes all 112 cases;
+HTML Exact encode is 6.42% behind C. Native encode passes all 112; SearchPhrase Auto decode
+is 3.53% behind C and JSON Exact 6.01%. This host does not emulate Milan/Sapphire Rapids.
 
 The refreshed local full sweep `fresh-min-full*` compares `min-packed-v40` with `6952b3b`:
 672 cases, three alternating >=30ms samples per executable. It records 28/168 AVX2 encode
-wins >=20%, 17/168 native encode wins and 6/168 native decode wins. Flags are AVX2 pic
-OP-PHA decode (3.10% more time), native JPEG Auto encode (3.26%) and gzip OP-PH encode
-(3.13%). These need longer retests. All actual 336 streams at the merged snapshot match
-fresh develop byte for byte. The ARM cross-check passes in addition to the complete CI.
+wins >=20%, 17/168 native encode wins and 6/168 native decode wins. Its three cutoff flags
+are retained. Independent 15-sample >=150ms retests `fresh-min-confirm-*` bring all three
+within 3%: pic OP-PHA decode 1.15% slower, native JPEG Auto encode 2.73%, gzip OP-PH encode
+2.43%. Actual byte comparisons match all 336 streams. ARM cross-check passes alongside CI.
 
-The pending small follow-up replaces packed-DP cost blending with MINPS, preserving strict
-ties/NaNs; the scalar oracle passes and three Exact screens gain 0.8–1.0%. The shorter-row
-packed trial loses 2–4%, and the AVX2 merge alignment/pipeline trial has no clear gain; both
-are removed. Their observations remain archived. Temporary Milan profiles will investigate
-the remaining losses after ordinary end-to-end timings. The 22-case CodSpeed inventory and
-its benchmark names are unchanged.
+Rejected follow-ups remain visible: multiplication hoisting, live-interval scans, shorter
+packed rows, medium register rows, prevalidated merge bounds, and merge peeling/pipelining.
+The medium-row screen adds no clear encode gain; prevalidation slows all 21 decode cases
+by 8–15%. Reducing VV batches from eight to four groups also loses 0.6–4.9% on Intel. The
+next CI tests that exact four-group variant in an isolated Milan checkout, using the same
+actual encoded streams at controlled offsets, before any CPU-specific policy is considered.
+Production keeps the eight-group kernel. The CodSpeed inventory and names are unchanged.
 
 Historical results below retain measurements at each explicitly identified older snapshot.
-They are superseded by the latest fresh-baseline run above.
+They are superseded by the latest fresh-baseline run above. In particular, `ci-merged-v39-*`
+records the preceding `90e2646` run with larger encode gaps, not the current candidate.
 
 ## Final local sweep and compact DP
 

@@ -1204,6 +1204,44 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     let count = merge_vec_vec(&bm, n, &left, &right, &mut got[offset..offset + n]);
                     assert_eq!(count, right.len());
                     assert_eq!(got, want);
+                    // Initialized physical slack lets the AVX2 kernel validate
+                    // total consumption once, including empty logical children.
+                    let mut padded_left = left.clone();
+                    padded_left.resize(left.len() + MERGE_OVERREAD, 0xD3);
+                    let mut padded_right = right.clone();
+                    padded_right.resize(right.len() + MERGE_OVERREAD, 0xB9);
+                    got.fill(0xA7);
+                    let count = merge_vec_vec(
+                        &bm,
+                        n,
+                        &padded_left,
+                        &padded_right,
+                        &mut got[offset..offset + n],
+                    );
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    got.fill(0xA7);
+                    got[offset + right.len()..offset + n].copy_from_slice(&left);
+                    let count = merge_vec_vec_in_place_left(
+                        &bm,
+                        n,
+                        right.len(),
+                        &padded_right,
+                        &mut got[offset..],
+                    );
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    got.fill(0xA7);
+                    got[offset + left.len()..offset + n].copy_from_slice(&right);
+                    let count = merge_vec_vec_in_place_right(
+                        &bm,
+                        n,
+                        &padded_left,
+                        left.len(),
+                        &mut got[offset..],
+                    );
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
                     got.fill(0xA7);
                     got[offset + right.len()..offset + n].copy_from_slice(&left);
                     let count = merge_vec_vec_in_place_left(
@@ -1215,6 +1253,22 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     );
                     assert_eq!(count, right.len());
                     assert_eq!(got, want);
+                    for invert in [false, true] {
+                        let mut expected = want.clone();
+                        for i in 0..n {
+                            if ((bm[i / 8] >> (i & 7)) & 1 == 0) != invert {
+                                expected[offset + i] = 137;
+                            }
+                        }
+                        got.fill(0xA7);
+                        let count = if invert {
+                            merge_vec_cst(&bm, n, &padded_left, 137, &mut got[offset..offset + n])
+                        } else {
+                            merge_cst_vec(&bm, n, 137, &padded_right, &mut got[offset..offset + n])
+                        };
+                        assert_eq!(count, if invert { left.len() } else { right.len() });
+                        assert_eq!(got, expected);
+                    }
                     got.fill(0xA7);
                     got[offset + left.len()..offset + n].copy_from_slice(&right);
                     let count =

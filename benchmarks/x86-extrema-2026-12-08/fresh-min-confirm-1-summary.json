@@ -1,0 +1,43 @@
+{
+  "base": "base-6952b3b1",
+  "head": "min-packed-v40",
+  "summary": {
+    "v4:encode": {
+      "cases": 1,
+      "wins_ge20pct": 0,
+      "slowdowns_gt3pct": 0,
+      "min_speedup": 0.9734736534013724,
+      "max_speedup": 0.9734736534013724,
+      "worst": [
+        {
+          "tier": "v4",
+          "input": "ref.cat-image.jpg",
+          "mode": "pha-auto",
+          "operation": "encode",
+          "base_ns": 61198.2,
+          "head_ns": 62865.8,
+          "speedup": 0.9734736534013724,
+          "base_encoded_bytes": 279928,
+          "head_encoded_bytes": 279928,
+          "matching_size_and_fnv": true,
+          "samples": 15
+        }
+      ]
+    }
+  },
+  "rows": [
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "operation": "encode",
+      "base_ns": 61198.2,
+      "head_ns": 62865.8,
+      "speedup": 0.9734736534013724,
+      "base_encoded_bytes": 279928,
+      "head_encoded_bytes": 279928,
+      "matching_size_and_fnv": true,
+      "samples": 15
+    }
+  ]
+}

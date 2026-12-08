@@ -183,6 +183,41 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Confirm x86 extrema with longer paired cases
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
+        timeout-minutes: 10
+        run: |
+          bash scripts/bench-taskset.sh python3 tools/confirm_x86_extrema.py \
+            --base target/base/release/examples/vs_c --head target/release/examples/vs_c \
+            --head-table head.tsv --base-table base.tsv \
+            --out confirmation
+      - name: Check four-group AVX2 variant on Milan
+        if: matrix.features == 'x86_v3' && github.event.pull_request.draft && steps.base.outcome == 'success'
+        timeout-minutes: 10
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/avx2-u4" HEAD
+          python3 tools/prepare_avx2_four_group_probe.py "$RUNNER_TEMP/avx2-u4" > u4-source.json
+          export RUSTFLAGS="$RUSTFLAGS -C force-frame-pointers=yes"
+          export CARGO_PROFILE_RELEASE_DEBUG=1
+          cargo build --locked --release --manifest-path "$RUNNER_TEMP/avx2-u4/Cargo.toml" \
+            -p pivco --example profile_bytes --target-dir "$GITHUB_WORKSPACE/target/u4"
+          bash scripts/bench-taskset.sh python3 tools/probe_decode_alignment.py \
+            --base target/alignment-head/release/examples/profile_bytes \
+            --head target/u4/release/examples/profile_bytes --suite merges --samples 9 --ms 80 \
+            --output u4.jsonl
+      - name: Upload x86 confirmation and variant
+        if: always() && startsWith(matrix.features, 'x86_') && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-extrema-confirmation-${{ matrix.features }}
+          path: |
+            confirmation
+            u4-source.json
+            u4.jsonl
+            u4.summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+
       # Temporary diagnostic while the draft's remaining Milan outliers are investigated.
       # This runs after all timings and does not change the CodSpeed case inventory.
       - name: Profile Milan outliers
@@ -207,6 +242,7 @@ jobs:
           mkdir -p profiles
           while read -r corpus mode operation iterations; do
             stem="${corpus}-${mode}-${operation}"
+            unset PIVCO_BENCH_ENCODED_INPUT
             if [[ "$operation" == decode ]]; then
               PIVCO_BENCH_ENCODED_OUTPUT="profiles/${stem}.wire" \
                 target/alignment-base/release/examples/profile_bytes \
@@ -220,7 +256,7 @@ jobs:
                 --call-graph fp -o "profiles/${stem}-${profile_side}.data" -- \
                 "target/alignment-${profile_side}/release/examples/profile_bytes" \
                 ".bench-data/bytes/$corpus" "$mode" "$operation" "$iterations"
-              "$perf_bin" report --stdio --no-children --percent-limit 1 \
+              "$perf_bin" report --stdio --no-children --call-graph none --percent-limit 1 \
                 -i "profiles/${stem}-${profile_side}.data" > "profiles/${stem}-${profile_side}.txt"
               cat "profiles/${stem}-${profile_side}.txt"
             done

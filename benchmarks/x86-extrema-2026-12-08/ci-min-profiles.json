@@ -1,0 +1,262 @@
+[
+  {
+    "side": "head",
+    "input": "silesia.sao",
+    "mode": "pha-exact",
+    "op": "encode",
+    "bytes": 7251944,
+    "ns": 13471487.5,
+    "hot": [
+      {
+        "pct": 24.05,
+        "symbol": "pivco::simd::x86_dp::sweep_packed_avx2"
+      },
+      {
+        "pct": 16.52,
+        "symbol": "pivco::simd::x86::partition_ranks_sides_avx2::<true, true>"
+      },
+      {
+        "pct": 15.57,
+        "symbol": "pivco::tree::accumulate_histogram"
+      },
+      {
+        "pct": 8.64,
+        "symbol": "pivco::simd::x86::dp_double_row_triangular_avx2"
+      },
+      {
+        "pct": 7.28,
+        "symbol": "pivco::simd::x86::map_bytes_lut_bounded_avx2::<false>"
+      },
+      {
+        "pct": 5.66,
+        "symbol": "pivco::joint::solve_slot_dp_inner"
+      },
+      {
+        "pct": 5.66,
+        "symbol": "pivco::simd::x86_dp::sweep_avx2"
+      },
+      {
+        "pct": 2.57,
+        "symbol": "pivco::simd::x86::pack_flat_codes_avx2"
+      },
+      {
+        "pct": 1.46,
+        "symbol": "pivco::bytes::entropy_bits"
+      },
+      {
+        "pct": 1.37,
+        "symbol": "pivco::simd::x86::cpuid_features"
+      }
+    ]
+  },
+  {
+    "side": "base",
+    "input": "silesia.sao",
+    "mode": "pha-exact",
+    "op": "encode",
+    "bytes": 7251944,
+    "ns": 19120919.9,
+    "hot": [
+      {
+        "pct": 47.63,
+        "symbol": "pivco::simd::x86::dp_sweep_row_avx2"
+      },
+      {
+        "pct": 13.87,
+        "symbol": "pivco::joint::solve_slot_dp_inner"
+      },
+      {
+        "pct": 11.38,
+        "symbol": "pivco::simd::x86::partition_ranks_sides_avx2::<true, true>"
+      },
+      {
+        "pct": 10.75,
+        "symbol": "pivco::tree::accumulate_histogram"
+      },
+      {
+        "pct": 5.16,
+        "symbol": "pivco::simd::x86::map_bytes_lut_bounded_avx2::<false>"
+      },
+      {
+        "pct": 2.04,
+        "symbol": "pivco::simd::x86::pack_flat_codes_avx2"
+      },
+      {
+        "pct": 1.08,
+        "symbol": "pivco::bytes::entropy_bits"
+      }
+    ]
+  },
+  {
+    "side": "head",
+    "input": "ref.cat-wiki.html",
+    "mode": "pha-exact",
+    "op": "encode",
+    "bytes": 1008695,
+    "ns": 1462133.5,
+    "hot": [
+      {
+        "pct": 20.28,
+        "symbol": "pivco::tree::accumulate_histogram"
+      },
+      {
+        "pct": 16.04,
+        "symbol": "pivco::simd::x86::partition_ranks_sides_avx2::<true, true>"
+      },
+      {
+        "pct": 9.41,
+        "symbol": "pivco::simd::x86::map_bytes_lut_bounded_avx2::<false>"
+      },
+      {
+        "pct": 8.88,
+        "symbol": "pivco::simd::x86::dp_sweep_row_avx2::<true>"
+      },
+      {
+        "pct": 8.75,
+        "symbol": "pivco::simd::x86_dp::sweep_avx2"
+      },
+      {
+        "pct": 7.09,
+        "symbol": "pivco::simd::x86_dp::sweep_packed_avx2"
+      },
+      {
+        "pct": 6.16,
+        "symbol": "pivco::simd::x86::dp_double_row_triangular_avx2"
+      },
+      {
+        "pct": 5.83,
+        "symbol": "pivco::joint::solve_slot_dp_inner"
+      },
+      {
+        "pct": 1.92,
+        "symbol": "pivco::simd::x86::cpuid_features"
+      },
+      {
+        "pct": 1.92,
+        "symbol": "pivco::simd::x86::pack_flat_codes_avx2"
+      },
+      {
+        "pct": 1.26,
+        "symbol": "pivco::joint::realized_chunks"
+      },
+      {
+        "pct": 1.26,
+        "symbol": "pivco::tree::compute_huffman_lengths"
+      }
+    ]
+  },
+  {
+    "side": "base",
+    "input": "ref.cat-wiki.html",
+    "mode": "pha-exact",
+    "op": "encode",
+    "bytes": 1008695,
+    "ns": 1694626.0,
+    "hot": [
+      {
+        "pct": 34.32,
+        "symbol": "pivco::simd::x86::dp_sweep_row_avx2"
+      },
+      {
+        "pct": 17.28,
+        "symbol": "pivco::tree::accumulate_histogram"
+      },
+      {
+        "pct": 15.96,
+        "symbol": "pivco::simd::x86::partition_ranks_sides_avx2::<true, true>"
+      },
+      {
+        "pct": 13.39,
+        "symbol": "pivco::joint::solve_slot_dp_inner"
+      },
+      {
+        "pct": 6.41,
+        "symbol": "pivco::simd::x86::map_bytes_lut_bounded_avx2::<false>"
+      },
+      {
+        "pct": 1.6,
+        "symbol": "pivco::simd::x86::pack_flat_codes_avx2"
+      },
+      {
+        "pct": 1.14,
+        "symbol": "pivco::tree::radix_sort_packed_u64"
+      }
+    ]
+  },
+  {
+    "side": "head",
+    "input": "hits.Title",
+    "mode": "pha",
+    "op": "decode",
+    "bytes": 8388608,
+    "ns": 2901306.8,
+    "hot": [
+      {
+        "pct": 56.16,
+        "symbol": "pivco::simd::x86::merge_vec_vec_avx2"
+      },
+      {
+        "pct": 24.48,
+        "symbol": "pivco::simd::x86::merge_cst_side_avx2::<false>"
+      },
+      {
+        "pct": 4.02,
+        "symbol": "<pivco::codec::plan::DirectDec<()>>::decode_node"
+      },
+      {
+        "pct": 3.65,
+        "symbol": "pivco::simd::x86::unpack_flat_d2_avx2"
+      },
+      {
+        "pct": 2.58,
+        "symbol": "pivco::simd::x86::merge_cst_cst_avx2"
+      },
+      {
+        "pct": 2.14,
+        "symbol": "pivco::simd::x86::unpack_flat_d3_avx2"
+      },
+      {
+        "pct": 1.94,
+        "symbol": "pivco::simd::unpack_flat_tail_scalar"
+      }
+    ]
+  },
+  {
+    "side": "base",
+    "input": "hits.Title",
+    "mode": "pha",
+    "op": "decode",
+    "bytes": 8388608,
+    "ns": 3174560.3,
+    "hot": [
+      {
+        "pct": 63.72,
+        "symbol": "pivco::simd::x86::merge_vec_vec_avx2"
+      },
+      {
+        "pct": 19.02,
+        "symbol": "pivco::simd::x86::merge_cst_side_avx2::<false>"
+      },
+      {
+        "pct": 4.15,
+        "symbol": "<pivco::codec::plan::DirectDec<()>>::decode_node"
+      },
+      {
+        "pct": 3.57,
+        "symbol": "pivco::simd::x86::unpack_flat_d2_avx2"
+      },
+      {
+        "pct": 1.83,
+        "symbol": "pivco::simd::x86::merge_cst_cst_avx2"
+      },
+      {
+        "pct": 1.62,
+        "symbol": "pivco::simd::unpack_flat_tail_scalar"
+      },
+      {
+        "pct": 1.59,
+        "symbol": "pivco::simd::x86::unpack_flat_d3_avx2"
+      }
+    ]
+  }
+]

@@ -135,6 +135,9 @@ of allocations made during encoding. They default to offset zero; set `PIVCO_VS_
 and `PIVCO_VS_C_DST_OFFSET` to values in `0..4096` to test other alignments. The runner reports
 the requested offsets on stderr and checks the actual addresses. Allocations, fixture copies
 and roundtrip validation happen outside the timed decode calls; encoded bytes are unchanged.
+For a focused retest, `PIVCO_VS_C_INPUTS` and `PIVCO_VS_C_MODES` accept comma-separated
+existing names (for example `hits.Title` and `pha`). Unknown or empty selections fail.
+These filters leave the default sweep and benchmark names unchanged.
 
 ## Writing benchmarks
 

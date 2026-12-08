@@ -22,6 +22,7 @@ p.add_argument("--output", type=Path, required=True)
 p.add_argument("--samples", type=int, default=5)
 p.add_argument("--ms", type=float, default=50)
 p.add_argument("--data", type=Path, default=Path(".bench-data/bytes"))
+p.add_argument("--suite", choices=["raw", "merges"], default="raw")
 a = p.parse_args()
 assert a.samples >= 3 and a.ms > 0
 assert not a.output.exists(), "Use a fresh output filename"
@@ -46,15 +47,20 @@ def run(version, corpus, mode, iterations, settings):
             "encoded_bytes": int(fields[4]), "fnv": fields[7]}
 
 
+cases = [("ref.gzip_random.gz", "ph"), ("ref.cat-image.jpg", "pha-auto")] if a.suite == "raw" else [
+    ("hits.Title", "pha"), ("silesia.mr", "ph"), ("silesia.dickens", "pha"),
+    ("silesia.sao", "ph"), ("silesia.nci", "pha-exact"),
+]
+offsets = [0, 16, 32, 48] if a.suite == "raw" else [0]
 with tempfile.TemporaryDirectory(prefix="pivco-align-") as temp, a.output.open("x") as out:
-    for corpus, mode in [("ref.gzip_random.gz", "ph"), ("ref.cat-image.jpg", "pha-auto")]:
+    for corpus, mode in cases:
         fixture = Path(temp) / "fixture.bin"
         run("base", corpus, mode, 1, {"PIVCO_BENCH_ENCODED_OUTPUT": str(fixture)})
         sha = hashlib.sha256(fixture.read_bytes()).hexdigest()
         # Both binaries read the exact same base-generated stream, at each pair
         # of page offsets. Alternate their first side to limit clock drift.
-        for src in [0, 16, 32, 48]:
-            for dst in [0, 16, 32, 48]:
+        for src in offsets:
+            for dst in offsets:
                 settings = {"PIVCO_BENCH_ENCODED_INPUT": str(fixture),
                             "PIVCO_PROFILE_SRC_OFFSET": str(src),
                             "PIVCO_PROFILE_DST_OFFSET": str(dst)}
