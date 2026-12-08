@@ -192,7 +192,7 @@ fn build_tans_table(p_num: u64) -> StaticTansTable {
         let s = usize::from(sym);
         let x = u32::from(next_sym[s]);
         next_sym[s] += 1;
-        let nb_bits = BM_PROB_BITS - (31 - x.leading_zeros());
+        let nb_bits = BM_PROB_BITS - x.ilog2();
         let new_base = (x << nb_bits) - BM_PROB_SCALE;
         dec[state] = u32::from(sym) | (nb_bits << 8) | (new_base << 16);
     }
@@ -220,7 +220,7 @@ fn build_tans_table(p_num: u64) -> StaticTansTable {
     let mut sym_cum = 0i32;
     for (s, &freq) in freqs.iter().enumerate() {
         let f = u32::from(freq);
-        let max_bits_out = BM_PROB_BITS - (31 - f.leading_zeros());
+        let max_bits_out = BM_PROB_BITS - f.ilog2();
         let min_state_plus = f << max_bits_out;
         sym_enc[s] = TansSymEnc {
             delta_nb_bits: (max_bits_out << 16) - min_state_plus,
