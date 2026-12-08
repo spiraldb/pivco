@@ -238,20 +238,34 @@ def main():
             else:
                 s_delta = e_delta = d_delta = "–"
                 tag = ""
+        is_shallow = m.startswith("shallow-")
+        if is_shallow:
+            size_cell = fmt_bytes(h_size)
+            size_w10 = "–"
+            enc_cell = fmt(enc_gbs)
+            enc_w10_cell = "–"
+            dec_cell = fmt(dec_gbs)
+            dec_w10_cell = "–"
+        else:
+            size_cell = f"{fmt_bytes(h_size)} ({size_vs_c})"
+            enc_cell = f"{fmt(enc_gbs)} (C {fmt(c_enc_gbs)}, {fmt(enc_vs_c)}×)"
+            enc_w10_cell = f"{fmt(enc_w10)}×"
+            dec_cell = f"{fmt(dec_gbs)} (C {fmt(c_dec_gbs)}, {fmt(dec_vs_c)}×)"
+            dec_w10_cell = f"{fmt(dec_w10)}×"
         top_rows.append(
             "| "
             + " | ".join(
                 [
                     f"`{m}`{tag}",
-                    f"{fmt_bytes(h_size)} ({size_vs_c})",
+                    size_cell,
                     s_delta,
                     size_w10,
-                    f"{fmt(enc_gbs)} (C {fmt(c_enc_gbs)}, {fmt(enc_vs_c)}×)",
+                    enc_cell,
                     e_delta,
-                    f"{fmt(enc_w10)}×",
-                    f"{fmt(dec_gbs)} (C {fmt(c_dec_gbs)}, {fmt(dec_vs_c)}×)",
+                    enc_w10_cell,
+                    dec_cell,
                     d_delta,
-                    f"{fmt(dec_w10)}×",
+                    dec_w10_cell,
                 ]
             )
             + " |"
@@ -287,7 +301,7 @@ def main():
         args.marker,
         f"## {args.title}",
         "",
-        f"{num_inputs} inputs ({total_mib:.1f} MiB, aggregate GB/s). **vs C** < 1× = pivco faster than C. {delta_note} {w10_note}",
+        f"{num_inputs} inputs ({total_mib:.1f} MiB, aggregate GB/s). **vs C** < 1× = pivco faster than C. {delta_note} {w10_note} `shallow-*` modes have no C equivalent.",
         "",
         "| " + " | ".join(top_cols) + " |",
         "|---|" + "|".join(["---:"] * (len(top_cols) - 1)) + "|",
