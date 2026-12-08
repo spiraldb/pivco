@@ -689,24 +689,52 @@ pub(super) unsafe fn merge_cst_cst_neon(
     let dup2 = unsafe { vld1q_u8(DUP2.as_ptr()) };
     let dup3 = unsafe { vld1q_u8(DUP3.as_ptr()) };
     let bit_mask = unsafe { vld1q_u8(BIT_MASK.as_ptr()) };
-    let zero8 = vdup_n_u8(0);
     let bm_ptr = bm.as_ptr();
     let out_ptr = out.as_mut_ptr();
     let mut pos = 0usize;
 
     // 64B/iter D=1 decode: 1 SIMD 8B load -> 4x (tbl + cmtst + bsl + st1), zero GPR->SIMD moves.
+    // Inline `cmtst + bsl` prevents LLVM from splitting `vtstq_u8` + `vbslq_u8` into `and + cmeq + bsl`.
     while pos + 64 <= k {
-        let bm8 = unsafe { vld1_u8(bm_ptr.add(pos >> 3)) };
-        let bm16 = vcombine_u8(bm8, zero8);
-        let m0 = vtstq_u8(vqtbl1q_u8(bm16, dup0), bit_mask);
-        let m1 = vtstq_u8(vqtbl1q_u8(bm16, dup1), bit_mask);
-        let m2 = vtstq_u8(vqtbl1q_u8(bm16, dup2), bit_mask);
-        let m3 = vtstq_u8(vqtbl1q_u8(bm16, dup3), bit_mask);
+        let mut o0: uint8x16_t;
+        let mut o1: uint8x16_t;
+        let mut o2: uint8x16_t;
+        let mut o3: uint8x16_t;
+        // SAFETY: `pos + 64 <= k`, so `bm_ptr.add(pos >> 3)` has 8 readable bytes.
         unsafe {
-            vst1q_u8(out_ptr.add(pos), vbslq_u8(m0, r_vec, l_vec));
-            vst1q_u8(out_ptr.add(pos + 16), vbslq_u8(m1, r_vec, l_vec));
-            vst1q_u8(out_ptr.add(pos + 32), vbslq_u8(m2, r_vec, l_vec));
-            vst1q_u8(out_ptr.add(pos + 48), vbslq_u8(m3, r_vec, l_vec));
+            core::arch::asm!(
+                "ldr {b:d}, [{bm}]",
+                "tbl {o0:v}.16b, {{{b:v}.16b}}, {d0:v}.16b",
+                "tbl {o1:v}.16b, {{{b:v}.16b}}, {d1:v}.16b",
+                "tbl {o2:v}.16b, {{{b:v}.16b}}, {d2:v}.16b",
+                "tbl {o3:v}.16b, {{{b:v}.16b}}, {d3:v}.16b",
+                "cmtst {o0:v}.16b, {o0:v}.16b, {m:v}.16b",
+                "cmtst {o1:v}.16b, {o1:v}.16b, {m:v}.16b",
+                "cmtst {o2:v}.16b, {o2:v}.16b, {m:v}.16b",
+                "cmtst {o3:v}.16b, {o3:v}.16b, {m:v}.16b",
+                "bsl {o0:v}.16b, {rv:v}.16b, {lv:v}.16b",
+                "bsl {o1:v}.16b, {rv:v}.16b, {lv:v}.16b",
+                "bsl {o2:v}.16b, {rv:v}.16b, {lv:v}.16b",
+                "bsl {o3:v}.16b, {rv:v}.16b, {lv:v}.16b",
+                bm = in(reg) bm_ptr.add(pos >> 3),
+                b = out(vreg) _,
+                o0 = out(vreg) o0,
+                o1 = out(vreg) o1,
+                o2 = out(vreg) o2,
+                o3 = out(vreg) o3,
+                d0 = in(vreg) dup0,
+                d1 = in(vreg) dup1,
+                d2 = in(vreg) dup2,
+                d3 = in(vreg) dup3,
+                m = in(vreg) bit_mask,
+                lv = in(vreg) l_vec,
+                rv = in(vreg) r_vec,
+                options(readonly, nostack, preserves_flags),
+            );
+            vst1q_u8(out_ptr.add(pos), o0);
+            vst1q_u8(out_ptr.add(pos + 16), o1);
+            vst1q_u8(out_ptr.add(pos + 32), o2);
+            vst1q_u8(out_ptr.add(pos + 48), o3);
         }
         pos += 64;
     }
@@ -2686,9 +2714,7 @@ pub(super) unsafe fn dp_sweep_row_neon(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2722,7 +2748,7 @@ pub(super) unsafe fn dp_sweep_row_neon(
             if jcap < jstep {
                 continue;
             }
-            let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            let a = a_coeff[b];
             let va = vdupq_n_f32(a);
             let vbit = vdup_n_u16(1u16 << b);
             let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
@@ -2847,16 +2873,16 @@ pub(super) unsafe fn dp_sweep_row_neon(
     unsafe {
         match ng {
             6 => dp_sweep_reg_neon::<6>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr, p_ptr, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
             ),
             7 => dp_sweep_reg_neon::<7>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr, p_ptr, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
             ),
             8 => dp_sweep_reg_neon::<8>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr, p_ptr, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
             ),
             _ => dp_sweep_reg_neon::<9>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr, p_ptr, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
             ),
         }
     }
@@ -2874,9 +2900,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2900,7 +2924,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
         if jcap < jstep {
             continue;
         }
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = a_coeff[b];
         let va = vdupq_n_f32(a);
         let vbit = vdup_n_u16(1u16 << b);
         // SAFETY: `dpt_parity` holds `(bmax + 1) * dpt_stride` floats and `dpt_stride >= 4 * NG`.
@@ -3034,9 +3058,7 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -3057,7 +3079,7 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
             continue;
         }
         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = a_coeff[b];
         let va = vdupq_n_f32(a);
         let bit = 1u16 << b;
         let vbit = vdup_n_u16(bit);
