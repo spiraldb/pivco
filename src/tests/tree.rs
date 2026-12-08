@@ -859,7 +859,9 @@ fn test_dp_kernels_match_scalar_bits() {
         };
 
         // 0/1 row sweep, against the scalar loop in `solve_slot_dp_inner`.
-        for _ in 0..1_000 {
+        // Preserve 1,000 arbitrary/non-finite rows and also exercise 1,000
+        // nonnegative model rows through the specialized production path.
+        for case in 0..2_000 {
             let jcap = rng.random_range(0..140usize);
             let bmax = rng.random_range(1..=8usize);
             let level = rng.random_range(bmax..=12usize);
@@ -874,7 +876,21 @@ fn test_dp_kernels_match_scalar_bits() {
             let dpt: Vec<f32> = (0..9 * stride)
                 .map(|_| rng.random_range(0.0..1e4f32))
                 .collect();
-            let row0: Vec<f32> = (0..=jcap).map(|_| value(&mut rng)).collect();
+            let nonnegative = case % 2 == 0;
+            let row0: Vec<f32> = (0..=jcap)
+                .map(|_| {
+                    let v = value(&mut rng);
+                    if nonnegative {
+                        if v.is_finite() {
+                            v.abs()
+                        } else {
+                            f32::INFINITY
+                        }
+                    } else {
+                        v
+                    }
+                })
+                .collect();
 
             let mut want = row0.clone();
             let mut want_p = vec![0u16; jcap + 1];
@@ -900,9 +916,22 @@ fn test_dp_kernels_match_scalar_bits() {
             let mut got = row0.clone();
             let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
             crate::simd::test_only::set_avx512_disabled(disable_avx512);
-            let handled = crate::simd::dp_sweep_row_simd(
-                &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
-            );
+            let handled = if nonnegative {
+                let mut a_row = [0.0f32; 9];
+                for &b in &border {
+                    if b <= bmax && (1usize << (b - 1)) <= jcap {
+                        a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+                    }
+                }
+                crate::simd::dp_sweep_row_simd_precomputed::<true>(
+                    &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
+                    &a_row,
+                )
+            } else {
+                crate::simd::dp_sweep_row_simd(
+                    &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
+                )
+            };
             crate::simd::test_only::set_avx512_disabled(false);
             assert!(handled, "{mode_name} sweep not handled");
             let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();

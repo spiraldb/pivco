@@ -148,3 +148,44 @@ candidate-v4, not develop. `encode-followup.json` keeps all 56 cases and each is
 `encode-followup.jsonl.gz` keeps all 1,120 observations. Encoded sizes and hashes match across
 all compared sources. The completed full follow-up against develop and C and end-to-end CI are linked above.
 The workspace std tests and strict Clippy pass.
+
+## Continued work with the 3% per-case target
+
+[CI run 48083758380](https://github.com/spiraldb/pivco/actions/runs/48083758380) at `737722b`
+validates the direct leaf-pair root path, exact-length final leaf-only blocks, aligned AVX2
+constant merges, and parity-split scalar AVX2 doubling. Build/lint/test/docs/MSRV CI passes.
+The two-symbol decode regression is gone on Milan. Exact encode gaps versus C shrink to
+SAO 18.70%, HTML 8.90% and X-ray 6.93%; Title PH decode is 3.15% slower than C. The native
+encode cases remain within 3% of C; URL Exact decode is 3.40% slower. Main-relative flags
+remain in the complete `ci-root-v22-*.tsv` tables: especially Milan gzip/JPEG and AdvEngineID
+PH, and native JPEG. These have not been dismissed as noise.
+
+The local root-path screen records 112 cases with no regression >3%. A subsequent nine-sample
+>=80ms retest gives 10–11% AVX2 IsRefresh decode gains over the preceding candidate and no
+AdvEngineID loss >3%. The 1 KiB prefix threshold avoids overhead on short child merges.
+The native aligned leaf-merge follow-up gives 43–44% IsRefresh gains over `ci-probe-v22`
+across all four modes. All other 28 screened native decode cases are within 1% of that source.
+Actual byte comparisons still match develop for every one of the 336 streams. Native ASan
+passes all 94 tests plus four malformed-input/roundtrip property tests with 100 cases.
+
+The real Milan CPU lacks accessible hardware PMU events in this VM; the diagnostic falls
+back to cpu-clock sampling. `ci-milan-profiles.json` retains the observed functions and
+fixture hashes. The general AVX2 DP sweep consumes about 44% of SAO/X-ray encode, and 23%
+of HTML encode. The production DP's nonnegative cost invariant lets its general AVX2 sweep
+skip a redundant negative-infinity check while the arbitrary-input test adapter retains it.
+The scalar oracle now covers 1,000 model rows and 1,000 arbitrary/non-finite rows per tier.
+Seven >=80ms alternating local Exact samples show 4.9% HTML, 6.3% Mozilla, 8.4% SAO and 6.7%
+X-ray gains over `align512-v23`; the Auto cases and their small losses remain in the data.
+CI for this follow-up is pending.
+
+Aligning long native vector-vector merges also gives 1–2.5% gains in the targeted screen,
+with all losses below 1%. Its independent oracle varies all output byte offsets and checks
+disjoint and both in-place layouts against a direct bitmap partition, with output canaries.
+The encoder's format and mode policy remain unchanged.
+
+Two rejected follow-ups remain visible: a cached AVX2 raw copy slows local gzip by just over
+3%, and explicitly unrolling the DP sweep gives no clear gain. Both were removed. The CI
+alignment diagnostic now reads exactly the same base-generated raw fixtures into controlled
+source/output page offsets. Its 32-case local smoke run verifies byte/hash/alignment equality;
+it does not replace the ordinary vs_c report or add CodSpeed cases. The temporary profiling
+workflow is replaced by this diagnostic to investigate the persistent raw-copy flags.

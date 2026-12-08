@@ -2077,15 +2077,17 @@ pub(crate) fn dp_sweep_row_simd(
             a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
         }
     }
-    dp_sweep_row_simd_precomputed(
+    dp_sweep_row_simd_precomputed::<false>(
         row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride, &a_row,
     )
 }
 
 /// The same sweep with chunk coefficients shared by every row at a level.
+/// `NONNEGATIVE` specializes model inputs: costs start at zero/+infinity and
+/// only receive nonnegative increments, so no negative-infinity source is possible.
 #[expect(clippy::too_many_arguments)]
 #[inline]
-pub(crate) fn dp_sweep_row_simd_precomputed(
+pub(crate) fn dp_sweep_row_simd_precomputed<const NONNEGATIVE: bool>(
     row: &mut [f32],
     prow: &mut [MaybeUninit<u16>],
     jcap: usize,
@@ -2099,6 +2101,10 @@ pub(crate) fn dp_sweep_row_simd_precomputed(
     dpt_stride: usize,
     a_row: &[f32; 9],
 ) -> bool {
+    debug_assert!(!NONNEGATIVE || row[..=jcap].iter().all(|&x| x >= 0.0));
+    debug_assert!(!NONNEGATIVE || a_row.iter().all(|&x| x >= 0.0));
+    debug_assert!(!NONNEGATIVE || dpt_parity.iter().all(|&x| x >= 0.0));
+    debug_assert!(!NONNEGATIVE || tc1 >= 0.0);
     assert!(
         row.len() > jcap
             && prow.len() > jcap
@@ -2147,7 +2153,7 @@ pub(crate) fn dp_sweep_row_simd_precomputed(
         if feats.avx2 {
             // SAFETY: Runtime CPUID verified `AVX2`; slice bounds were asserted above.
             unsafe {
-                x86::dp_sweep_row_avx2(
+                x86::dp_sweep_row_avx2::<NONNEGATIVE>(
                     row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                 );
             }

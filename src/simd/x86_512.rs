@@ -186,6 +186,13 @@ pub(super) unsafe fn merge_cst_cst_avx512(
     let mut idx = 0usize;
     // SAFETY: every step stays inside `bm[..k.div_ceil(8)]` and `out[..k]`.
     unsafe {
+        // Peel whole bitmap bytes to align long runs of 64-byte output stores.
+        let lead = out.align_offset(64);
+        if k >= 1024 && lead != 0 && lead.is_multiple_of(8) {
+            let m = bm_word(bmp, 0);
+            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), _mm512_mask_blend_epi8(m, l, r));
+            idx = lead;
+        }
         while idx + 64 <= k {
             let m = bm_word(bmp, idx);
             _mm512_storeu_si512(out.add(idx).cast(), _mm512_mask_blend_epi8(m, l, r));
@@ -269,6 +276,18 @@ pub(super) unsafe fn merge_vec_vec_avx512(
     let mut idx = 0usize;
     // SAFETY: as `merge_cst_side_avx512`, for both children.
     unsafe {
+        // Align long output runs without scalarizing the bitmap prefix. Each
+        // child has a whole readable vector, and both loads precede the store
+        // when an input aliases the output's tail. Only prefix bits are consumed.
+        let lead = out.align_offset(64);
+        if k >= 1024 && lead != 0 && lead.is_multiple_of(8) && l_len >= 64 && r_len >= 64 {
+            let m = bm_word(bmp, 0);
+            let left = _mm512_mask_expandloadu_epi8(_mm512_setzero_si512(), !m, l_base.cast());
+            let merged = _mm512_mask_expandloadu_epi8(left, m, r_base.cast());
+            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), merged);
+            rc = (m & low_mask(lead)).count_ones() as usize;
+            idx = lead;
+        }
         // Bound several batches once. Within a window each child can consume at most
         // the number of outputs, even for malformed bitmaps. All child loads precede
         // the stores so the same kernel also supports an input at the output's tail.

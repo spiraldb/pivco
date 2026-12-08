@@ -155,52 +155,31 @@ jobs:
           path: report.md
           retention-days: 7
 
-      # Temporary diagnostic while the draft's remaining Milan outliers are investigated.
-      # This runs after all timings and does not change the CodSpeed case inventory.
-      - name: Profile Milan outliers
-        if: matrix.features == 'x86_v3' && github.event.pull_request.draft
-        continue-on-error: true
+      # Temporary diagnostic: distinguish code regressions from allocator-dependent
+      # memcpy performance, without altering the vs_c timings or CodSpeed inventory.
+      - name: Check decode buffer alignment
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
         timeout-minutes: 10
         run: |
-          if ! perf --version >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y linux-tools-common linux-tools-generic
-          fi
-          perf_bin="$(command -v perf)"
-          if ! "$perf_bin" --version >/dev/null 2>&1; then
-            perf_bin="$(rg --files /usr/lib/linux-tools | rg '/perf$' | head -n 1)"
-          fi
-          sudo sysctl -w kernel.perf_event_paranoid=-1
-          profile_event=cycles:u
-          if ! "$perf_bin" stat -e "$profile_event" true >/dev/null 2>&1; then
-            profile_event=cpu-clock:u
-          fi
-          RUSTFLAGS="$RUSTFLAGS -C force-frame-pointers=yes" CARGO_PROFILE_RELEASE_DEBUG=1 \
-            cargo build --locked --release -p pivco --example profile_bytes --target-dir target/profile
-          mkdir -p profiles
-          while read -r corpus mode operation iterations; do
-            stem="${corpus}-${mode}-${operation}"
-            bash scripts/bench-taskset.sh "$perf_bin" record -q -e "$profile_event" -F 997 \
-              --call-graph fp -o "profiles/${stem}.data" -- \
-              target/profile/release/examples/profile_bytes \
-              ".bench-data/bytes/$corpus" "$mode" "$operation" "$iterations"
-            "$perf_bin" report --stdio --no-children --percent-limit 1 \
-              -i "profiles/${stem}.data" > "profiles/${stem}.txt"
-            cat "profiles/${stem}.txt"
-          done <<'CASES'
-          silesia.sao pha-exact encode 200
-          ref.cat-wiki.html pha-exact encode 1000
-          silesia.x-ray pha-exact encode 200
-          hits.IsRefresh.u8 ph decode 500000
-          ref.gzip_random.gz ph decode 10000
-          hits.SearchPhrase pha decode 1000
-          CASES
-      - name: Upload Milan profiles
-        if: always() && matrix.features == 'x86_v3' && github.event.pull_request.draft
+          export RUSTFLAGS="$RUSTFLAGS -C force-frame-pointers=yes"
+          export CARGO_PROFILE_RELEASE_DEBUG=1
+          cargo build --locked --release -p pivco --example profile_bytes --target-dir target/alignment-head
+          mkdir -p "$RUNNER_TEMP/base/examples"
+          cp examples/profile_bytes.rs "$RUNNER_TEMP/base/examples/profile_bytes.rs"
+          cargo build --locked --release --manifest-path "$RUNNER_TEMP/base/Cargo.toml" \
+            -p pivco --example profile_bytes --target-dir "$GITHUB_WORKSPACE/target/alignment-base"
+          bash scripts/bench-taskset.sh python3 tools/probe_decode_alignment.py \
+            --base target/alignment-base/release/examples/profile_bytes \
+            --head target/alignment-head/release/examples/profile_bytes \
+            --output alignment.jsonl
+      - name: Upload alignment diagnosis
+        if: always() && startsWith(matrix.features, 'x86_') && github.event.pull_request.draft
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: x86-extrema-profiles
-          path: profiles
+          name: decode-alignment-${{ matrix.features }}
+          path: |
+            alignment.jsonl
+            alignment.summary.json
           if-no-files-found: ignore
           retention-days: 7
 

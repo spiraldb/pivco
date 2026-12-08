@@ -599,7 +599,7 @@ fn solve_slot_dp_inner(
                 )
             };
             let simd_picks = &mut arch[prow_off..prow_off + simd_len];
-            if crate::simd::dp_sweep_row_simd_precomputed(
+            if crate::simd::dp_sweep_row_simd_precomputed::<true>(
                 simd_row,
                 simd_picks,
                 jcap,

@@ -1,4 +1,59 @@
 {
+  "aligned-vv-v27": {
+    "snapshot": "working-tree",
+    "head": "737722b600d0fc382f36ba48f92feab6cdf9d6cf",
+    "source_sha256": "ef5fc64c23673f92599f5151d46af8bdabe25a33e4ad951e647fd3b119280683"
+  },
+  "unroll-v26": {
+    "snapshot": "working-tree",
+    "head": "737722b600d0fc382f36ba48f92feab6cdf9d6cf",
+    "source_sha256": "88e73ee6b6fd3d92ce0766a26ffcb9e487d324cc30404208a8f2bba2547aadd1"
+  },
+  "valid-costs-v25": {
+    "snapshot": "working-tree",
+    "head": "737722b600d0fc382f36ba48f92feab6cdf9d6cf",
+    "source_sha256": "35ff2b00a22e647c0a3c0cf3e3d9672edb716b6a004c62773830595f3906932b"
+  },
+  "rawcopy-v24": {
+    "snapshot": "working-tree",
+    "head": "737722b600d0fc382f36ba48f92feab6cdf9d6cf",
+    "source_sha256": "56d0ce6e8674d28b5da7a8585bf3f1c029cc85b58f716b2021b0c98e88b34df9"
+  },
+  "align512-v23": {
+    "snapshot": "working-tree",
+    "head": "737722b600d0fc382f36ba48f92feab6cdf9d6cf",
+    "source_sha256": "cb6c7abf19e762f0025dc895776719158d9d681b92c052d5d790ea3f0a514397"
+  },
+  "ci-probe-v22": {
+    "snapshot": "working-tree",
+    "head": "5f5e840e0364c7da73e381982f1ac0f303928cdb",
+    "source_sha256": "1136cc65535f3f7608277da0fc7e5158f5cf77cc9364e3e3e737dfa69abcd990"
+  },
+  "align-cc-v21": {
+    "snapshot": "working-tree",
+    "head": "5f5e840e0364c7da73e381982f1ac0f303928cdb",
+    "source_sha256": "ce132654b6bc2c01c0aba7caf1b12bb1153da7090dd71cd9d28b27cbd72bba76"
+  },
+  "scalar-double-v20": {
+    "snapshot": "working-tree",
+    "head": "5f5e840e0364c7da73e381982f1ac0f303928cdb",
+    "source_sha256": "51a6140b3ca1b713f62e38ff0c182fb1d74abd22cdc6f764d2e0de5a0ff754cb"
+  },
+  "leaf-root-v19": {
+    "snapshot": "working-tree",
+    "head": "5f5e840e0364c7da73e381982f1ac0f303928cdb",
+    "source_sha256": "e198f25310084f9ea194039a7bcf96d24e8851749c6616d6071ac8c08ae8c941"
+  },
+  "resume-base-v18": {
+    "snapshot": "working-tree",
+    "head": "5f5e840e0364c7da73e381982f1ac0f303928cdb",
+    "source_sha256": "1668d0eacb174cfc48261d4c1d63f4379010af2a19388d6e301b540468a513ae"
+  },
+  "compact-final-v17": {
+    "snapshot": "working-tree",
+    "head": "2f7189a75c0ee43d4e4024981af29c57ebcb2714",
+    "source_sha256": "92f44817ca63f70451684376ce9ed60f53cd53bca3d351215d59d4dfb2011074"
+  },
   "coefficients-v16": {
     "snapshot": "working-tree",
     "head": "1bfc3e32e222b3cecc3d2599bad6ad04de6789aa",

@@ -1170,3 +1170,60 @@ fn test_leaf_pair_merge_output_alignment() -> Result<()> {
         Ok(())
     })
 }
+
+/// Compare disjoint and both in-place merges at each output alignment. The
+/// reference partitions symbols directly from bitmap bits, independent of SIMD.
+#[test]
+fn test_vector_merge_output_alignment() -> Result<()> {
+    with_each_simd_level(|| {
+        for offset in 0..64 {
+            for n in [1023usize, 1024, 1025, 2047, 4097] {
+                for pattern in [0u8, 255, 0x5D] {
+                    let bm: Vec<u8> = (0..n.div_ceil(8))
+                        .map(|i| {
+                            if pattern == 0x5D {
+                                (i * 73 + i / 3) as u8
+                            } else {
+                                pattern
+                            }
+                        })
+                        .collect();
+                    let symbols: Vec<u8> = (0..n).map(|i| (i * 37 + i / 5) as u8).collect();
+                    let mut left = Vec::new();
+                    let mut right = Vec::new();
+                    for (i, &sym) in symbols.iter().enumerate() {
+                        if (bm[i / 8] >> (i & 7)) & 1 == 0 {
+                            left.push(sym);
+                        } else {
+                            right.push(sym);
+                        }
+                    }
+                    let mut want = vec![0xA7u8; offset + n + MERGE_OVERREAD];
+                    want[offset..offset + n].copy_from_slice(&symbols);
+                    let mut got = vec![0xA7u8; want.len()];
+                    let count = merge_vec_vec(&bm, n, &left, &right, &mut got[offset..offset + n]);
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    got.fill(0xA7);
+                    got[offset + right.len()..offset + n].copy_from_slice(&left);
+                    let count = merge_vec_vec_in_place_left(
+                        &bm,
+                        n,
+                        right.len(),
+                        &right,
+                        &mut got[offset..],
+                    );
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                    got.fill(0xA7);
+                    got[offset + left.len()..offset + n].copy_from_slice(&right);
+                    let count =
+                        merge_vec_vec_in_place_right(&bm, n, &left, left.len(), &mut got[offset..]);
+                    assert_eq!(count, right.len());
+                    assert_eq!(got, want);
+                }
+            }
+        }
+        Ok(())
+    })
+}

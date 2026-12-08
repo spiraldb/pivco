@@ -2162,7 +2162,7 @@ pub(super) unsafe fn decode_byte_rans_avx2(
 /// at least `(bmax + 1) * dpt_stride` floats with `dpt_stride > jcap`.
 #[expect(clippy::too_many_arguments)]
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn dp_sweep_row_avx2(
+pub(super) unsafe fn dp_sweep_row_avx2<const NONNEGATIVE: bool>(
     row: &mut [f32],
     prow: &mut [core::mem::MaybeUninit<u16>],
     jcap: usize,
@@ -2235,10 +2235,12 @@ pub(super) unsafe fn dp_sweep_row_avx2(
                 let psrc = _mm_loadu_si128(pp.add(start).cast());
                 let pdst = _mm_loadu_si128(pp.add(start + jstep).cast());
                 let cand = _mm256_add_ps(_mm256_add_ps(src, _mm256_mul_ps(va, dp)), vtc);
-                let take = _mm256_and_ps(
-                    _mm256_cmp_ps::<_CMP_LT_OQ>(cand, dst),
-                    _mm256_cmp_ps::<_CMP_GT_OQ>(src, vneg_inf),
-                );
+                let better = _mm256_cmp_ps::<_CMP_LT_OQ>(cand, dst);
+                let take = if NONNEGATIVE {
+                    better
+                } else {
+                    _mm256_and_ps(better, _mm256_cmp_ps::<_CMP_GT_OQ>(src, vneg_inf))
+                };
                 _mm256_storeu_ps(rp.add(start + jstep), _mm256_blendv_ps(dst, cand, take));
                 let take_i = _mm256_castps_si256(take);
                 let m16 = _mm_packs_epi32(
@@ -2257,7 +2259,7 @@ pub(super) unsafe fn dp_sweep_row_avx2(
             // SAFETY: `end < jcap - jstep + 1`, so `end` and `end + jstep` are in bounds.
             unsafe {
                 let src = *rp.add(end);
-                if src.is_finite() {
+                if NONNEGATIVE || src.is_finite() {
                     let cand = (src + a * *dpb.add(end)) + tc1;
                     let dst_ptr = rp.add(end + jstep);
                     if cand < *dst_ptr {

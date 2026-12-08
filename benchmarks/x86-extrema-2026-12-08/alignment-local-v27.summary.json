@@ -1,0 +1,290 @@
+[
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 0,
+    "dst_offset": 0,
+    "base_ns": 5794.4,
+    "head_ns": 5803.0,
+    "head_over_base": 1.0014841916333013
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 0,
+    "dst_offset": 16,
+    "base_ns": 5823.0,
+    "head_ns": 5820.3,
+    "head_over_base": 0.9995363214837713
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 0,
+    "dst_offset": 32,
+    "base_ns": 5857.0,
+    "head_ns": 5801.8,
+    "head_over_base": 0.9905753798873144
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 0,
+    "dst_offset": 48,
+    "base_ns": 5810.7,
+    "head_ns": 5824.6,
+    "head_over_base": 1.0023921386407835
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 16,
+    "dst_offset": 0,
+    "base_ns": 5809.6,
+    "head_ns": 5826.2,
+    "head_over_base": 1.0028573395758744
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 16,
+    "dst_offset": 16,
+    "base_ns": 5815.1,
+    "head_ns": 5830.8,
+    "head_over_base": 1.002699867586112
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 16,
+    "dst_offset": 32,
+    "base_ns": 5840.9,
+    "head_ns": 5827.6,
+    "head_over_base": 0.9977229536544027
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 16,
+    "dst_offset": 48,
+    "base_ns": 5815.7,
+    "head_ns": 5805.0,
+    "head_over_base": 0.9981601526901319
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 32,
+    "dst_offset": 0,
+    "base_ns": 5796.0,
+    "head_ns": 5820.7,
+    "head_over_base": 1.0042615596963422
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 32,
+    "dst_offset": 16,
+    "base_ns": 5826.7,
+    "head_ns": 5803.9,
+    "head_over_base": 0.9960869789074432
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 32,
+    "dst_offset": 32,
+    "base_ns": 5814.7,
+    "head_ns": 5796.0,
+    "head_over_base": 0.9967840129327394
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 32,
+    "dst_offset": 48,
+    "base_ns": 5812.2,
+    "head_ns": 5809.4,
+    "head_over_base": 0.9995182547056192
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 48,
+    "dst_offset": 0,
+    "base_ns": 5810.9,
+    "head_ns": 5800.0,
+    "head_over_base": 0.9981242148376328
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 48,
+    "dst_offset": 16,
+    "base_ns": 5830.5,
+    "head_ns": 5815.0,
+    "head_over_base": 0.9973415659034388
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 48,
+    "dst_offset": 32,
+    "base_ns": 5812.5,
+    "head_ns": 5823.0,
+    "head_over_base": 1.0018064516129033
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "mode": "pha-auto",
+    "src_offset": 48,
+    "dst_offset": 48,
+    "base_ns": 5781.9,
+    "head_ns": 5814.9,
+    "head_over_base": 1.0057074664037773
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 0,
+    "dst_offset": 0,
+    "base_ns": 3892.9,
+    "head_ns": 3910.4,
+    "head_over_base": 1.0044953633537979
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 0,
+    "dst_offset": 16,
+    "base_ns": 3919.1,
+    "head_ns": 3896.0,
+    "head_over_base": 0.9941057895945498
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 0,
+    "dst_offset": 32,
+    "base_ns": 3899.1,
+    "head_ns": 3908.9,
+    "head_over_base": 1.0025134005283272
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 0,
+    "dst_offset": 48,
+    "base_ns": 3913.0,
+    "head_ns": 3903.4,
+    "head_over_base": 0.9975466394071045
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 16,
+    "dst_offset": 0,
+    "base_ns": 3890.8,
+    "head_ns": 3888.8,
+    "head_over_base": 0.9994859668962681
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 16,
+    "dst_offset": 16,
+    "base_ns": 3906.5,
+    "head_ns": 3925.2,
+    "head_over_base": 1.0047868936388071
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 16,
+    "dst_offset": 32,
+    "base_ns": 3917.3,
+    "head_ns": 3912.1,
+    "head_over_base": 0.9986725550762003
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 16,
+    "dst_offset": 48,
+    "base_ns": 3915.1,
+    "head_ns": 3902.7,
+    "head_over_base": 0.9968327756634568
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 32,
+    "dst_offset": 0,
+    "base_ns": 3892.2,
+    "head_ns": 3902.6,
+    "head_over_base": 1.0026720106880427
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 32,
+    "dst_offset": 16,
+    "base_ns": 3885.5,
+    "head_ns": 3868.6,
+    "head_over_base": 0.9956504954317333
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 32,
+    "dst_offset": 32,
+    "base_ns": 3870.6,
+    "head_ns": 3903.5,
+    "head_over_base": 1.0084999741642122
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 32,
+    "dst_offset": 48,
+    "base_ns": 3908.7,
+    "head_ns": 3895.6,
+    "head_over_base": 0.9966485020595083
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 48,
+    "dst_offset": 0,
+    "base_ns": 3912.5,
+    "head_ns": 3905.4,
+    "head_over_base": 0.9981853035143771
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 48,
+    "dst_offset": 16,
+    "base_ns": 3913.6,
+    "head_ns": 3902.0,
+    "head_over_base": 0.9970359771054783
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 48,
+    "dst_offset": 32,
+    "base_ns": 3910.5,
+    "head_ns": 3894.0,
+    "head_over_base": 0.9957805907172996
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "mode": "ph",
+    "src_offset": 48,
+    "dst_offset": 48,
+    "base_ns": 3892.0,
+    "head_ns": 3880.8,
+    "head_over_base": 0.9971223021582735
+  }
+]
