@@ -1,0 +1,18 @@
+{
+  "binary": "/home/ec2-user/pivco/target/extrema/c-comparison-build/feature-clean-v66/v4/release/examples/vs_c_paired",
+  "binary_sha256": "d075d1d336542e26622f037a0766f40a6b3d9f0401c6db91e67e68f4af17e642",
+  "command": [
+    "/home/ec2-user/pivco/target/extrema/pivco-run-pinned",
+    "/home/ec2-user/pivco/target/extrema/c-comparison-build/feature-clean-v66/v4/release/examples/vs_c_paired"
+  ],
+  "environment_overrides": {
+    "PIVCO_BENCH_DATA": "/home/ec2-user/pivco/target/extrema/c-outlier-data",
+    "PIVCO_BENCH_INPUTS": "all",
+    "PIVCO_BENCH_MAX_BYTES": "0",
+    "PIVCO_BENCH_REQUIRE_C": "1",
+    "PIVCO_VS_C_SAMPLES": "15",
+    "PIVCO_VS_C_BATCH_MS": "100",
+    "PIVCO_PRIMS": "avx512_spr_gnr",
+    "GLIBC_TUNABLES": ""
+  }
+}

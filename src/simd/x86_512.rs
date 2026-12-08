@@ -376,6 +376,24 @@ pub(crate) unsafe fn raw_window(raw: &[u8], start_byte: usize) -> __m512i {
     }
 }
 
+// Replicate a narrow code alphabet across the 64-byte lookup table. VPERMB
+// then discards the unwanted high bits as part of its native index wrapping.
+const fn flat_lookup_indices() -> [[u8; 64]; 7] {
+    let mut tables = [[0u8; 64]; 7];
+    let mut d = 2;
+    while d <= 6 {
+        let mut j = 0;
+        while j < 64 {
+            tables[d][j] = (j & ((1 << d) - 1)) as u8;
+            j += 1;
+        }
+        d += 1;
+    }
+    tables
+}
+
+static FLAT_LOOKUP_INDICES: [[u8; 64]; 7] = flat_lookup_indices();
+
 /// Per code width `d`: the `VPERMB` index that gives qword `q` bytes `d * q..d * q + 8` of a
 /// 64-code chunk, and the `VPMULTISHIFTQB` bit offset `d * (j % 8)` of code `j` in its qword.
 const fn flat_tables() -> [([u8; 64], [u8; 64]); 8] {
@@ -422,7 +440,9 @@ pub(super) unsafe fn unpack_flat_avx512(
             _mm512_loadu_si512(c2s.as_ptr().cast()),
         )
     };
-    let code_mask = _mm512_set1_epi8(((1u16 << d) - 1) as i8);
+    // SAFETY: Each row has 64 initialized indices in the alphabet's range.
+    let lookup_indices = unsafe { _mm512_loadu_si512(FLAT_LOOKUP_INDICES[du].as_ptr().cast()) };
+    let lut = _mm512_permutexvar_epi8(lookup_indices, lut);
     let step = 8 * du;
     let mut i = 0usize;
     let mut byte = 0usize;
@@ -432,10 +452,7 @@ pub(super) unsafe fn unpack_flat_avx512(
         // only the prefix. Whole groups of eight codes end on a packed-byte boundary.
         unsafe {
             let src = raw_window(packed, 0);
-            let codes = _mm512_and_si512(
-                _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
-                code_mask,
-            );
+            let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src));
             let syms = _mm512_permutexvar_epi8(codes, lut);
             _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), syms);
         }
@@ -445,10 +462,7 @@ pub(super) unsafe fn unpack_flat_avx512(
     while i < n {
         // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
         let src = unsafe { raw_window(packed, byte) };
-        let codes = _mm512_and_si512(
-            _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
-            code_mask,
-        );
+        let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src));
         let syms = _mm512_permutexvar_epi8(codes, lut);
         if i + 64 <= n {
             // SAFETY: `i + 64 <= n`.
@@ -481,7 +495,7 @@ pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 2
             _mm512_loadu_si512(c2s.as_ptr().add(64).cast()),
         )
     };
-    let code_mask = _mm512_set1_epi8(0x7F);
+    // VPERMI2B already wraps indices to seven bits over the two source tables.
     let mut i = 0usize;
     let mut byte = 0usize;
     let lead = out.align_offset(64);
@@ -489,10 +503,7 @@ pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 2
         // SAFETY: The first 64 codes exist and the masked prefix store is bounded.
         unsafe {
             let src = raw_window(packed, 0);
-            let codes = _mm512_and_si512(
-                _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
-                code_mask,
-            );
+            let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src));
             let syms = _mm512_permutex2var_epi8(lut_lo, codes, lut_hi);
             _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), syms);
         }
@@ -502,10 +513,7 @@ pub(super) unsafe fn unpack_flat_d7_avx512(n: usize, packed: &[u8], c2s: &[u8; 2
     while i < n {
         // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
         let src = unsafe { raw_window(packed, byte) };
-        let codes = _mm512_and_si512(
-            _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src)),
-            code_mask,
-        );
+        let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src));
         let syms = _mm512_permutex2var_epi8(lut_lo, codes, lut_hi);
         if i + 64 <= n {
             // SAFETY: `i + 64 <= n`.

@@ -16,6 +16,7 @@ use core::arch::x86_64::__m256i;
 use core::arch::x86_64::_mm_add_epi8;
 use core::arch::x86_64::_mm_add_epi64;
 use core::arch::x86_64::_mm_and_si128;
+use core::arch::x86_64::_mm_blend_epi16;
 use core::arch::x86_64::_mm_blendv_epi8;
 use core::arch::x86_64::_mm_cmpeq_epi8;
 use core::arch::x86_64::_mm_cvtepu8_epi32;
@@ -56,6 +57,7 @@ use core::arch::x86_64::_mm256_add_epi32;
 use core::arch::x86_64::_mm256_add_epi64;
 use core::arch::x86_64::_mm256_and_si256;
 use core::arch::x86_64::_mm256_andnot_si256;
+use core::arch::x86_64::_mm256_blend_epi16;
 use core::arch::x86_64::_mm256_blend_epi32;
 use core::arch::x86_64::_mm256_blendv_epi8;
 use core::arch::x86_64::_mm256_broadcastq_epi64;
@@ -1041,7 +1043,6 @@ pub(super) unsafe fn unpack_flat_d6_avx2(
     let tab3 = _mm256_broadcastsi128_si256(tab3_128);
     let pair6_shuf128 = _mm_setr_epi8(0, 1, 1, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11);
     let pair6_shuf = _mm256_broadcastsi128_si256(pair6_shuf128);
-    let mul6 = _mm256_set1_epi32(0x0001_0010);
     let m3f_even = _mm256_set1_epi16(0x003F);
     let m3f_odd = _mm256_set1_epi16(0x3F00);
     let p_ptr = packed.as_ptr();
@@ -1053,10 +1054,13 @@ pub(super) unsafe fn unpack_flat_d6_avx2(
         let vec = unsafe {
             _mm256_loadu2_m128i(p_ptr.add(byte_pos + 12).cast(), p_ptr.add(byte_pos).cast())
         };
-        let x = _mm256_mullo_epi16(_mm256_shuffle_epi8(vec, pair6_shuf), mul6);
+        let pairs = _mm256_shuffle_epi8(vec, pair6_shuf);
+        // Each odd word starts four bits earlier in the shuffled byte pairs.
+        // Normalize right, then place the second six-bit value in the high byte.
+        let pairs = _mm256_blend_epi16::<0xAA>(pairs, _mm256_srli_epi16::<4>(pairs));
         let codes = _mm256_or_si256(
-            _mm256_and_si256(_mm256_srli_epi16::<4>(x), m3f_even),
-            _mm256_and_si256(_mm256_srli_epi16::<2>(x), m3f_odd),
+            _mm256_and_si256(pairs, m3f_even),
+            _mm256_and_si256(_mm256_slli_epi16::<2>(pairs), m3f_odd),
         );
         let r0 = _mm256_shuffle_epi8(tab0, codes);
         let r1 = _mm256_shuffle_epi8(tab1, codes);
@@ -1075,13 +1079,11 @@ pub(super) unsafe fn unpack_flat_d6_avx2(
     }
     while idx + 16 <= len && byte_pos + 16 <= packed.len() {
         let vec = unsafe { _mm_loadu_si128(p_ptr.add(byte_pos).cast()) };
-        let x = _mm_mullo_epi16(
-            _mm_shuffle_epi8(vec, pair6_shuf128),
-            _mm256_castsi256_si128(mul6),
-        );
+        let pairs = _mm_shuffle_epi8(vec, pair6_shuf128);
+        let pairs = _mm_blend_epi16::<0xAA>(pairs, _mm_srli_epi16::<4>(pairs));
         let codes = _mm_or_si128(
-            _mm_and_si128(_mm_srli_epi16::<4>(x), _mm256_castsi256_si128(m3f_even)),
-            _mm_and_si128(_mm_srli_epi16::<2>(x), _mm256_castsi256_si128(m3f_odd)),
+            _mm_and_si128(pairs, _mm256_castsi256_si128(m3f_even)),
+            _mm_and_si128(_mm_slli_epi16::<2>(pairs), _mm256_castsi256_si128(m3f_odd)),
         );
         let r0 = _mm_shuffle_epi8(tab0_128, codes);
         let r1 = _mm_shuffle_epi8(tab1_128, codes);
@@ -1753,6 +1755,26 @@ pub(super) unsafe fn pack_eq_bytes_avx2(src: &[u8], target_sym: u8, bm_out: &mut
     let bp = bm_out.as_mut_ptr();
     let mut idx = 0usize;
     let mut rc = 0usize;
+    while idx + 128 <= len {
+        // SAFETY: The complete batch covers 128 source bytes and 16 bitmap bytes.
+        // Load all four vectors before writing the two packed bitmap words.
+        unsafe {
+            let a = _mm256_loadu_si256(sp.add(idx).cast());
+            let b = _mm256_loadu_si256(sp.add(idx + 32).cast());
+            let c = _mm256_loadu_si256(sp.add(idx + 64).cast());
+            let d = _mm256_loadu_si256(sp.add(idx + 96).cast());
+            let ma = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, vt)) as u32;
+            let mb = _mm256_movemask_epi8(_mm256_cmpeq_epi8(b, vt)) as u32;
+            let mc = _mm256_movemask_epi8(_mm256_cmpeq_epi8(c, vt)) as u32;
+            let md = _mm256_movemask_epi8(_mm256_cmpeq_epi8(d, vt)) as u32;
+            let first = u64::from(ma) | (u64::from(mb) << 32);
+            let second = u64::from(mc) | (u64::from(md) << 32);
+            core::ptr::write_unaligned(bp.add(idx >> 3).cast::<u64>(), first.to_le());
+            core::ptr::write_unaligned(bp.add((idx >> 3) + 8).cast::<u64>(), second.to_le());
+            rc += first.count_ones() as usize + second.count_ones() as usize;
+        }
+        idx += 128;
+    }
     while idx + 32 <= len {
         // SAFETY: `idx + 32 <= len` bounds both the 32-byte load and the 4-byte bitmap store.
         unsafe {

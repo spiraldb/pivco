@@ -1,0 +1,19 @@
+{
+  "snapshot": "merge-asm-v73",
+  "source_sha256": "2b69c414a51373213bfce733eb25a19a8d46d05189a60b39feff13ed0146be25",
+  "binary_sha256": "8c4eee3c71c8cc616033d5a7396b9cb11c5c7a04633fd5e725243d04d964a8a4",
+  "cmake_cache_sha256": "489c9a4a521c701498623e17dcb1db0aa8d5f4e176d08fee5a3ee41afee97df8",
+  "runner_sha256": "08dee4b4e49502e30c0293ce448b5035886710b03a03f88c7adfa2fdba1eeb2a",
+  "c_commit": "16b48fcfcbd5cd71d945eb48e2702eec398bb36b",
+  "compiler": "GCC 14.2.1",
+  "rustflags": "-C target-cpu=x86-64-v4",
+  "c_primitives": "avx512_spr_gnr",
+  "samples": 15,
+  "batch_ms": 100,
+  "max_bytes": 0,
+  "input": "ref.json_api.json",
+  "cpu": 4,
+  "timing": "same-process alternating order, medians; ordinary release without forced frame pointers",
+  "summary_tsv": "asm-c-v73-json-long.tsv",
+  "raw_samples": "asm-c-v73-json-long-samples.tsv"
+}

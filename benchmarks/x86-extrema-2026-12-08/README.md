@@ -5,7 +5,91 @@ The original `a729162` baseline remains identified in the historical evidence. T
 has no `main`. The target is every comparable encode/decode case within 3% of C and develop,
 encoded sizes within 3%, and at least 20% throughput wins. It is **not yet established**.
 
-## Current decoder and dispatch follow-up, awaiting full comparison
+## Six-bit decoder and flag encoder follow-up
+
+The new AVX2 six-bit flat unpacker right-normalizes each byte pair and removes a
+shift from both AVX2 and SSE loops. Bitmap packing processes 128 bytes at once,
+combining four comparison masks into two words and two population counts. Native
+flat decoding repeats the symbol lookup table once per call, removing the per-group
+index mask; the seven-bit two-table lookup already wraps its indices.
+
+The isolated six-bit screen improves OS/DNA/NCI shallow-d0 decode by 5.7–8.0% versus
+`a803922`. Isolated bitmap packing improves sampled IsRefresh encode by 2.4–2.9%.
+The full capped-AVX2 develop comparison at `flat-right-v71b` has no >3% loss in 560
+operations: **60/280 encode cases >=20% faster (peak 3.492x)** and **9/280 decode
+cases >=20% faster (peak 1.243x)**. Every actual encoded stream matches.
+
+The native lookup screen has no >3% loss in 100 operation measurements. Its longer
+C test leaves **JSON Exact decode +3.40%**, so the target is still open. Full local
+12-policy develop and four-policy C comparisons and new CI are in progress. Do not
+infer a native 20% decoder gain from these small component changes.
+
+The unchanged scalar oracles, all 96 library tests, workspace tests, all 93 no_std
+tests, strict Clippy, AddressSanitizer (96 tests), and the ARM cross-check pass.
+The longer CI confirmation now always includes IsRefresh and the OS/DNA/NCI flat
+outliers alongside the three earlier historical inputs. No CodSpeed case is added.
+Memory-expand tail changes, inline-assembly merges, eight-group native merges and
+separate left cursors are rejected; every source patch and observation is retained.
+
+## Latest measured source: a803922
+
+[End-to-end C/base/head run 48134478963](https://github.com/spiraldb/pivco/actions/runs/48134478963)
+compares the retained zero/XOR AVX2 merge and inlineable no_std feature getter with
+fresh develop `6952b3b`. Build/test/lint/docs/MSRV and all three benchmark runners pass.
+The ordinary separate-process tables, longer C confirmations, and same-process
+comparisons are all retained under `zero-ci-*`; they are distinct measurements.
+
+| Actual CI runner | Encode cases >=20% faster than develop | Decode cases >=20% faster | Peak encode / decode gains |
+| --- | ---: | ---: | ---: |
+| AVX2, Milan | 54 / 280 | 9 / 280 | 3.183x / 1.270x |
+| AVX-512, Sapphire Rapids | 52 / 280 | 0 / 280 | 1.831x / 1.098x |
+
+The full same-process sweep has no >3% decode loss on either runner and no >3%
+native encode loss. Milan flags five IsRefresh encode policies, +3.19–4.16% elapsed
+time. The longer shared-buffer confirmation leaves **IsRefresh shallow-d3 encode
++3.079%**; all other confirmed operations pass. All 560 actual encoded stream pairs
+are identical, and both versions roundtrip. These results establish substantial
+20% wins, but do not establish the per-case target.
+
+The ordinary C tables have no encode gap on either x86 runner. Milan has five short
+run decode flags (Title PH/PHA/Auto, MR PH, X-ray PH); all pass the longer direct C
+confirmations. Native has no short-run C flag. These original observations are
+retained even where longer results pass. The actual job IDs are Milan
+`147719148850`, Sapphire Rapids `147719148904`, and NEON `147719148482`.
+
+The full local Granite Rapids comparison at this source covers all 280 default
+input/mode pairs plus 56 ordered pairs per tier: all 672 streams match. Encode
+wins >=20% are 53 default + 7 ordered on capped AVX2 and 41 + 5 on native.
+Capped AVX2 has three shallow-d0 decode losses, confirmed with 15 x 100ms batches:
+OS +5.66%, DNA +6.65%, NCI +7.33%. OS ordered PHA encode also confirms +4.36%.
+All default encode cases and every native operation pass. See
+`feature-clean-v66-fresh-*`, `feature-clean-v66-op-*` and
+`feature-clean-v66-flagged-long-*` for every observation.
+
+The ordinary-release, same-process local C sweep (`clean-c-v66-*`) uses the pinned
+C commit and GCC 14.2.1, with no forced frame pointers on either side. Capped AVX2
+passes all 112 shared cases for both operations. Native JSON Exact decode is
++5.43% in the full sweep and **+5.07%** in the longer 15 x 100ms confirmation;
+previous HTML and Apache flags pass. Maximum encoded size growth versus C is
+1.376%, and all encoded bytes are unchanged from develop.
+
+[CodSpeed run 48134479113](https://github.com/spiraldb/pivco/actions/runs/48134479113)
+compares this source directly with develop: 5 improved, 124 unchanged, no regression
+alerts. Mixed Exact AVX-512 encode improves 23.13%; simulated CounterID encode is
+2.1x and simulated AdvEngineID encode improves 27.4%. Its walltime runner warning
+remains a limitation; the direct comparisons enforce this task's stricter cutoff.
+The unchanged CI inventory remains 22 byte cases per runner (43 including integers).
+
+Follow-up trials are kept separately. Adaptive four-stripe histograms, feature-record
+caching, and four-state triangular doubling do not yield a useful gain and are
+rejected. Source patches and raw samples preserve these observations. The new
+six-bit unpack and bitmap-packing candidates pass independent scalar oracles;
+full develop and direct C comparisons are in progress. A native memory-expand tail
+candidate is being measured against the JSON gap. None of their component results
+supersedes the complete measurements above.
+
+## Decoder and dispatch follow-up methodology (historical)
+
 
 The new AVX2 CV/VC kernel handles a zero leaf without a blend. For other constants,
 it XOR-normalizes vector bytes before PSHUFB and XORs back afterward: cleared lanes
@@ -47,7 +131,7 @@ The explicit CodSpeed draft-label run at `623da2b` compares directly with develo
 reports 6 improvements and 123 unchanged cases, with no regression alerts. Exact
 check output is retained in `codspeed-623da2b-check.json`.
 
-## Latest completed end-to-end CI
+## Earlier c94299b end-to-end CI
 
 [Run 48119843043](https://github.com/spiraldb/pivco/actions/runs/48119843043) measures
 `c94299b` against `6952b3b`, including the retained sparse AVX2 merge. All benchmark

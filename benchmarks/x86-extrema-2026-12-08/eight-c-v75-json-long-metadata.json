@@ -1,0 +1,19 @@
+{
+  "snapshot": "eight-vv-v75",
+  "source_sha256": "b101f00268526e760a696344a3b6e74db6f24290512850dd33d424f68500af89",
+  "binary_sha256": "ec0b4636d95544d333234fc70c21f6f665409742409520f6463cd9af9bde24a1",
+  "cmake_cache_sha256": "6f5c060c892b38669b6dc3dd776b0bd720a4e318c62bb5d27f82577ca02da538",
+  "runner_sha256": "08dee4b4e49502e30c0293ce448b5035886710b03a03f88c7adfa2fdba1eeb2a",
+  "c_commit": "16b48fcfcbd5cd71d945eb48e2702eec398bb36b",
+  "compiler": "GCC 14.2.1",
+  "rustflags": "-C target-cpu=x86-64-v4",
+  "c_primitives": "avx512_spr_gnr",
+  "samples": 15,
+  "batch_ms": 100,
+  "max_bytes": 0,
+  "input": "ref.json_api.json",
+  "cpu": 4,
+  "timing": "same-process alternating order, medians; ordinary release without forced frame pointers",
+  "summary_tsv": "eight-c-v75-json-long.tsv",
+  "raw_samples": "eight-c-v75-json-long-samples.tsv"
+}
