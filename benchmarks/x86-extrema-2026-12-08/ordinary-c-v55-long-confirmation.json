@@ -1,0 +1,126 @@
+[
+  {
+    "corpus": "html",
+    "tier": "v3",
+    "binary_sha256": "2886a4db682dd5f0b2d0e8027e7e0edc9ce6fb1def42ccd930ad62b850fad24c",
+    "samples": 15,
+    "batch_ms": 100,
+    "scope": "Same immutable binary as full sweep; data directory selects one unchanged whole corpus; all four policies",
+    "rows": [
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "ph",
+        "bytes": "1008695",
+        "ours_size": "688784",
+        "c_size": "689335",
+        "ours_encode_ns": "863438.5",
+        "c_encode_ns": "962824.0",
+        "ours_decode_ns": "222938.2",
+        "c_decode_ns": "280044.9",
+        "encode_head_over_c": 0.8967770849085607,
+        "decode_head_over_c": 0.7960801999965005
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha",
+        "bytes": "1008695",
+        "ours_size": "688652",
+        "c_size": "688500",
+        "ours_encode_ns": "883479.2",
+        "c_encode_ns": "966238.6",
+        "ours_decode_ns": "222128.8",
+        "c_decode_ns": "270717.9",
+        "encode_head_over_c": 0.9143488989158578,
+        "decode_head_over_c": 0.820517594145049
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-auto",
+        "bytes": "1008695",
+        "ours_size": "690944",
+        "c_size": "689833",
+        "ours_encode_ns": "897726.8",
+        "c_encode_ns": "937504.8",
+        "ours_decode_ns": "143944.2",
+        "c_decode_ns": "178524.8",
+        "encode_head_over_c": 0.9575703505731384,
+        "decode_head_over_c": 0.8062980605495709
+      },
+      {
+        "input": "ref.cat-wiki.html",
+        "mode": "pha-exact",
+        "bytes": "1008695",
+        "ours_size": "690540",
+        "c_size": "689578",
+        "ours_encode_ns": "1280717.3",
+        "c_encode_ns": "1211037.1",
+        "ours_decode_ns": "142698.0",
+        "c_decode_ns": "178850.5",
+        "encode_head_over_c": 1.05753762622136,
+        "decode_head_over_c": 0.7978619014204601
+      }
+    ]
+  },
+  {
+    "corpus": "apache",
+    "tier": "v4",
+    "binary_sha256": "632d7f0f2d52cbebb59368e7f0f5412aa4969e88f8a5f2fce3604a8f4d7634c2",
+    "samples": 15,
+    "batch_ms": 100,
+    "scope": "Same immutable binary as full sweep; data directory selects one unchanged whole corpus; all four policies",
+    "rows": [
+      {
+        "input": "ref.log_apache.log",
+        "mode": "ph",
+        "bytes": "500000",
+        "ours_size": "347180",
+        "c_size": "346764",
+        "ours_encode_ns": "157080.8",
+        "c_encode_ns": "212054.2",
+        "ours_decode_ns": "50371.3",
+        "c_decode_ns": "68264.7",
+        "encode_head_over_c": 0.7407577873958638,
+        "decode_head_over_c": 0.7378820971893234
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha",
+        "bytes": "500000",
+        "ours_size": "347180",
+        "c_size": "346764",
+        "ours_encode_ns": "167368.2",
+        "c_encode_ns": "197466.4",
+        "ours_decode_ns": "50227.8",
+        "c_decode_ns": "53270.3",
+        "encode_head_over_c": 0.8475781196193378,
+        "decode_head_over_c": 0.9428856229456188
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-auto",
+        "bytes": "500000",
+        "ours_size": "348684",
+        "c_size": "348025",
+        "ours_encode_ns": "155578.7",
+        "c_encode_ns": "202912.1",
+        "ours_decode_ns": "37539.6",
+        "c_decode_ns": "40100.7",
+        "encode_head_over_c": 0.7667295346112923,
+        "decode_head_over_c": 0.9361332844563811
+      },
+      {
+        "input": "ref.log_apache.log",
+        "mode": "pha-exact",
+        "bytes": "500000",
+        "ours_size": "348888",
+        "c_size": "348886",
+        "ours_encode_ns": "158821.4",
+        "c_encode_ns": "245359.4",
+        "ours_decode_ns": "37089.1",
+        "c_decode_ns": "35930.4",
+        "encode_head_over_c": 0.6473010612187672,
+        "decode_head_over_c": 1.0322484581301627
+      }
+    ]
+  }
+]

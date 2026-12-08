@@ -1253,31 +1253,57 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     assert_eq!(count, right.len());
                     assert_eq!(got, want);
                     for invert in [false, true] {
-                        let mut expected = want.clone();
-                        for i in 0..n {
-                            if ((bm[i / 8] >> (i & 7)) & 1 == 0) != invert {
-                                expected[offset + i] = 137;
+                        for constant in [0u8, 137] {
+                            let mut expected = want.clone();
+                            for i in 0..n {
+                                if ((bm[i / 8] >> (i & 7)) & 1 == 0) != invert {
+                                    expected[offset + i] = constant;
+                                }
                             }
+                            got.fill(0xA7);
+                            let count = if invert {
+                                merge_vec_cst(
+                                    &bm,
+                                    n,
+                                    &padded_left,
+                                    constant,
+                                    &mut got[offset..offset + n],
+                                )
+                            } else {
+                                merge_cst_vec(
+                                    &bm,
+                                    n,
+                                    constant,
+                                    &padded_right,
+                                    &mut got[offset..offset + n],
+                                )
+                            };
+                            assert_eq!(count, if invert { left.len() } else { right.len() });
+                            assert_eq!(got, expected);
+                            got.fill(0xA7);
+                            let vector = if invert { &left } else { &right };
+                            let constant_count = n - vector.len();
+                            got[offset + constant_count..offset + n].copy_from_slice(vector);
+                            let count = if invert {
+                                merge_vec_cst_in_place(
+                                    &bm,
+                                    n,
+                                    constant_count,
+                                    constant,
+                                    &mut got[offset..],
+                                )
+                            } else {
+                                merge_cst_vec_in_place(
+                                    &bm,
+                                    n,
+                                    constant,
+                                    constant_count,
+                                    &mut got[offset..],
+                                )
+                            };
+                            assert_eq!(count, vector.len());
+                            assert_eq!(got, expected);
                         }
-                        got.fill(0xA7);
-                        let count = if invert {
-                            merge_vec_cst(&bm, n, &padded_left, 137, &mut got[offset..offset + n])
-                        } else {
-                            merge_cst_vec(&bm, n, 137, &padded_right, &mut got[offset..offset + n])
-                        };
-                        assert_eq!(count, if invert { left.len() } else { right.len() });
-                        assert_eq!(got, expected);
-                        got.fill(0xA7);
-                        let vector = if invert { &left } else { &right };
-                        let constant_count = n - vector.len();
-                        got[offset + constant_count..offset + n].copy_from_slice(vector);
-                        let count = if invert {
-                            merge_vec_cst_in_place(&bm, n, constant_count, 137, &mut got[offset..])
-                        } else {
-                            merge_cst_vec_in_place(&bm, n, 137, constant_count, &mut got[offset..])
-                        };
-                        assert_eq!(count, vector.len());
-                        assert_eq!(got, expected);
                     }
                     got.fill(0xA7);
                     got[offset + left.len()..offset + n].copy_from_slice(&right);

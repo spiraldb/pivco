@@ -5,6 +5,48 @@ The original `a729162` baseline remains identified in the historical evidence. T
 has no `main`. The target is every comparable encode/decode case within 3% of C and develop,
 encoded sizes within 3%, and at least 20% throughput wins. It is **not yet established**.
 
+## Current decoder and dispatch follow-up, awaiting full comparison
+
+The new AVX2 CV/VC kernel handles a zero leaf without a blend. For other constants,
+it XOR-normalizes vector bytes before PSHUFB and XORs back afterward: cleared lanes
+become the constant, while selected vector bytes recover their original values.
+All source/output bounds and tail behavior are retained. The existing independent
+bitmap oracle now checks both zero and nonzero constants at every byte alignment.
+
+The isolated capped-AVX2 `zero-cv-v58-*` screen improves nine AdvEngineID decode cases
+6.5–15.7%, with no >3% loss in 100 operation cases. The separate `xor-cv-v59-*` screen
+improves MobilePhoneModel decode up to 3.2%, with no decode loss >3% in 70 cases;
+its encode observations include three AdvEngineID losses versus that intermediate
+source (3.53–9.35%), which remain visible and require comparison against develop.
+
+The no_std CPU-feature getter is now inlineable, with first-call detection kept cold
+and out of line. This lets callers read only the flags they use. The isolated
+`feature-clean-v66-*` screen covers 28 input/mode pairs and both operations per tier,
+with no >3% loss: AVX2 HTML Exact encode improves 1.78%, native Apache Exact decode
+1.50%. All actual streams match. Full local/real-runner comparisons are pending.
+
+Validation passes: 96 std library tests, 93 no_std library tests, workspace tests,
+strict Clippy and all 96 library tests under AddressSanitizer. Rejected follow-ups
+include masked DP tails, two-group DP batching, CV pipelining, and direct-byte
+histograms; their full raw observations remain archived. The latter slows flag
+encoding 33%, so production retains the existing histogram and DP implementations.
+
+The latest ordinary-release local C sweep at the preceding `c94299b` source is
+`sparse-ordinary-c-v55-*`. Its two gaps are HTML Exact encode +5.75% on capped AVX2,
+and Apache Exact decode +7.05% on native. Fifteen-sample, 100ms-target confirmations
+using those same immutable binaries retain HTML +5.75% and narrow Apache to +3.22%.
+No C claim is inferred from the new component screens before rerunning C directly.
+
+The real Milan profile uses the exact same executable hash as the earlier full
+sweep. Its unchanged CV kernels have 327 identical normalized instructions apart
+from table relocations. Isolated profile timings put both flagged decode workloads
+within 0.6%; the full-sequence MobilePhoneModel loss reproduces in another run at
+6.68%. These observations motivate the new kernel work; none is discarded.
+
+The explicit CodSpeed draft-label run at `623da2b` compares directly with develop,
+reports 6 improvements and 123 unchanged cases, with no regression alerts. Exact
+check output is retained in `codspeed-623da2b-check.json`.
+
 ## Latest completed end-to-end CI
 
 [Run 48119843043](https://github.com/spiraldb/pivco/actions/runs/48119843043) measures

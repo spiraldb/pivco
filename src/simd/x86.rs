@@ -469,21 +469,27 @@ pub(super) unsafe fn merge_vec_vec_avx2(
 
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn merge_cv_step16(dest: *mut u8, vcst: __m128i, v_ptr: *const u8, lo: usize, hi: usize) {
-    let ones = _mm_set1_epi8(-1);
+unsafe fn merge_cv_step16<const ZERO: bool>(
+    dest: *mut u8,
+    vcst: __m128i,
+    v_ptr: *const u8,
+    lo: usize,
+    hi: usize,
+) {
     let shuf0 = unsafe { _mm_load_si128(X86_MERGE_SHUF0.0[lo].as_ptr().cast()) };
     let shuf1 =
         _mm_slli_si128::<8>(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[hi].as_ptr().cast()) });
     let merged = _mm_add_epi8(shuf0, shuf1);
     let vv = unsafe { _mm_loadu_si128(v_ptr.cast()) };
-    let rv = _mm_shuffle_epi8(vv, merged);
-    let rc = _mm_shuffle_epi8(vcst, _mm_xor_si128(merged, ones));
-    unsafe { _mm_storeu_si128(dest.cast(), _mm_or_si128(rv, rc)) };
+    let normalized = if ZERO { vv } else { _mm_xor_si128(vv, vcst) };
+    let rv = _mm_shuffle_epi8(normalized, merged);
+    let values = if ZERO { rv } else { _mm_xor_si128(rv, vcst) };
+    unsafe { _mm_storeu_si128(dest.cast(), values) };
 }
 
 #[target_feature(enable = "avx2,popcnt")]
 #[inline]
-unsafe fn merge_cv_step32<const INVERT: bool>(
+unsafe fn merge_cv_step32<const INVERT: bool, const ZERO: bool>(
     bm_ptr: *const u8,
     idx: usize,
     vcst256: __m256i,
@@ -503,9 +509,19 @@ unsafe fn merge_cv_step32<const INVERT: bool>(
     };
     let lo_pop = _popcnt64(i64::from(mask & 0xFFFF)) as usize;
     let vv = unsafe { load_halves_256(v_base.add(*vc), v_base.add(*vc + lo_pop)) };
-    let rv = _mm256_shuffle_epi8(vv, vshuf);
-    // `vshuf` has bit 7 set for constant lanes and clear (`0..15`) for vector lanes.
-    let out_v = _mm256_blendv_epi8(rv, vcst256, vshuf);
+    let normalized = if ZERO {
+        vv
+    } else {
+        _mm256_xor_si256(vv, vcst256)
+    };
+    let rv = _mm256_shuffle_epi8(normalized, vshuf);
+    // PSHUFB clears constant lanes. XOR restores the constant there and cancels
+    // the normalization in vector lanes, avoiding the variable blend.
+    let out_v = if ZERO {
+        rv
+    } else {
+        _mm256_xor_si256(rv, vcst256)
+    };
     unsafe { _mm256_storeu_si256(out_ptr.add(idx).cast(), out_v) };
     *vc += _popcnt64(i64::from(mask)) as usize;
 }
@@ -535,8 +551,15 @@ pub(super) unsafe fn merge_cst_side_sparse_avx2<const INVERT: bool>(
                 _mm256_storeu_si256(out_ptr.add(idx).cast(), cst);
                 _mm256_storeu_si256(out_ptr.add(idx + 32).cast(), cst);
             } else {
-                merge_cv_step32::<INVERT>(bm.as_ptr(), idx, cst, v_base, out_ptr, &mut vc);
-                merge_cv_step32::<INVERT>(bm.as_ptr(), idx + 32, cst, v_base, out_ptr, &mut vc);
+                merge_cv_step32::<INVERT, false>(bm.as_ptr(), idx, cst, v_base, out_ptr, &mut vc);
+                merge_cv_step32::<INVERT, false>(
+                    bm.as_ptr(),
+                    idx + 32,
+                    cst,
+                    v_base,
+                    out_ptr,
+                    &mut vc,
+                );
             }
         }
         idx += 64;
@@ -565,6 +588,26 @@ pub(super) unsafe fn merge_cst_side_avx2<const INVERT: bool>(
     v_len: usize,
     out_ptr: *mut u8,
 ) -> usize {
+    // PSHUFB already clears the constant lanes when the leaf symbol is zero.
+    // Specializing once per node removes the blend from every vector group.
+    if cst_sym == 0 {
+        unsafe { merge_cst_side_dense_avx2::<INVERT, true>(bm, k, 0, v_base, v_len, out_ptr) }
+    } else {
+        unsafe {
+            merge_cst_side_dense_avx2::<INVERT, false>(bm, k, cst_sym, v_base, v_len, out_ptr)
+        }
+    }
+}
+
+#[target_feature(enable = "avx2,popcnt")]
+unsafe fn merge_cst_side_dense_avx2<const INVERT: bool, const ZERO: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    out_ptr: *mut u8,
+) -> usize {
     let vcst256 = _mm256_set1_epi8(cst_sym as i8);
     let vcst128 = _mm_set1_epi8(cst_sym as i8);
     let mut vc = 0usize;
@@ -573,10 +616,10 @@ pub(super) unsafe fn merge_cst_side_avx2<const INVERT: bool>(
 
     while idx + 128 <= k && vc + 128 <= v_len {
         unsafe {
-            merge_cv_step32::<INVERT>(bm_ptr, idx, vcst256, v_base, out_ptr, &mut vc);
-            merge_cv_step32::<INVERT>(bm_ptr, idx + 32, vcst256, v_base, out_ptr, &mut vc);
-            merge_cv_step32::<INVERT>(bm_ptr, idx + 64, vcst256, v_base, out_ptr, &mut vc);
-            merge_cv_step32::<INVERT>(bm_ptr, idx + 96, vcst256, v_base, out_ptr, &mut vc);
+            merge_cv_step32::<INVERT, ZERO>(bm_ptr, idx, vcst256, v_base, out_ptr, &mut vc);
+            merge_cv_step32::<INVERT, ZERO>(bm_ptr, idx + 32, vcst256, v_base, out_ptr, &mut vc);
+            merge_cv_step32::<INVERT, ZERO>(bm_ptr, idx + 64, vcst256, v_base, out_ptr, &mut vc);
+            merge_cv_step32::<INVERT, ZERO>(bm_ptr, idx + 96, vcst256, v_base, out_ptr, &mut vc);
         }
         idx += 128;
     }
@@ -596,9 +639,17 @@ pub(super) unsafe fn merge_cst_side_avx2<const INVERT: bool>(
             )
         };
         let vv = unsafe { load_halves_256(v_base.add(vc), v_base.add(vc + lo_pop)) };
-        let rv = _mm256_shuffle_epi8(vv, vshuf);
-        // `vshuf` has bit 7 set for constant lanes and clear (`0..15`) for vector lanes.
-        let out_v = _mm256_blendv_epi8(rv, vcst256, vshuf);
+        let normalized = if ZERO {
+            vv
+        } else {
+            _mm256_xor_si256(vv, vcst256)
+        };
+        let rv = _mm256_shuffle_epi8(normalized, vshuf);
+        let out_v = if ZERO {
+            rv
+        } else {
+            _mm256_xor_si256(rv, vcst256)
+        };
         unsafe { _mm256_storeu_si256(out_ptr.add(idx).cast(), out_v) };
         vc += _popcnt64(i64::from(mask)) as usize;
         idx += 32;
@@ -607,7 +658,7 @@ pub(super) unsafe fn merge_cst_side_avx2<const INVERT: bool>(
         let raw_m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
         let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
         unsafe {
-            merge_cv_step16(
+            merge_cv_step16::<ZERO>(
                 out_ptr.add(idx),
                 vcst128,
                 v_base.add(vc),
@@ -1344,6 +1395,7 @@ pub(super) unsafe fn pack_flat_codes_avx2(
 /// Detects the kernels' feature sets with `CPUID` and `XGETBV`, for `no_std` builds where
 /// `is_x86_feature_detected!` is unavailable. The result is cached after the first call.
 #[cfg(not(feature = "std"))]
+#[inline]
 fn cpuid_features() -> X86Features {
     use core::sync::atomic::AtomicUsize;
     use core::sync::atomic::Ordering;
@@ -1381,6 +1433,8 @@ const FAST_PDEP: usize = 1 << 6;
 /// Reads `CPUID` leaves 1 and 7 and, when the OS enables `XSAVE`, the register state it saves
 /// (`XCR0`): a vector extension is usable only if the OS saves its registers.
 #[cfg(not(feature = "std"))]
+#[cold]
+#[inline(never)]
 fn detect_bits() -> usize {
     use core::arch::x86_64::__cpuid_count;
     use core::arch::x86_64::CpuidResult;

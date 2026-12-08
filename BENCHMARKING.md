@@ -167,6 +167,10 @@ compiler versions, flags and the linked binary hash. CPU flags control code gene
 runtime dispatch still follows the host. Local v3 evidence uses capped source snapshots;
 Milan CI uses the actual AVX2 CPU. No CodSpeed workload or name changes.
 
+The paired driver keeps its default ten policies. For a local ordered-policy sweep,
+set `PIVCO_VS_C_MODES=op-ph,op-pha`; those policies have no C counterpart. The driver
+still checks actual stream equality and both roundtrips for each selected case.
+
 ## Writing benchmarks
 
 ### Separate setup from measured work

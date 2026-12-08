@@ -6,7 +6,7 @@ use std::time::Instant;
 use pivco_base as base;
 use pivco_head as head;
 
-const MODES: [&str; 10] = [
+const MODES: [&str; 12] = [
     "ph",
     "pha",
     "pha-auto",
@@ -17,6 +17,8 @@ const MODES: [&str; 10] = [
     "shallow-d2",
     "shallow-d1",
     "shallow-d0",
+    "op-ph",
+    "op-pha",
 ];
 
 macro_rules! options {
@@ -26,6 +28,8 @@ macro_rules! options {
             "pha" => $p::ByteOptions::pha(),
             "pha-auto" => $p::ByteOptions::pha().with_joint_effort($p::JointEffort::Auto),
             "pha-exact" => $p::ByteOptions::pha().with_joint_effort($p::JointEffort::Exact),
+            "op-ph" => $p::ByteOptions::op_ph(),
+            "op-pha" => $p::ByteOptions::op_pha(),
             "ph-sampled" => $p::ByteOptions::ph().with_sampled_histograms(true),
             "pha-sampled" => $p::ByteOptions::pha().with_sampled_histograms(true),
             "shallow-d3" => $p::ByteOptions::ph()
@@ -163,6 +167,11 @@ fn main() {
             data.truncate(cap);
         }
         for mode in MODES {
+            // Ordered policies have no C counterpart. Keep the existing default
+            // ten-policy sweep and allow explicit local ordered-mode sweeps.
+            if mode.starts_with("op-") && std::env::var_os("PIVCO_VS_C_MODES").is_none() {
+                continue;
+            }
             if !selected("PIVCO_VS_C_MODES", mode) {
                 continue;
             }
