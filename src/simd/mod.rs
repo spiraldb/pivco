@@ -2632,9 +2632,9 @@ pub(crate) fn partition_mapped_root(
 /// copies avoid the short-distance overlapping memmove path used by libc on x86.
 pub(crate) fn shift_ph_body_left(buf: &mut [u8], src: usize, dst: usize) {
     assert!(dst <= src && src <= buf.len());
-    let n = buf.len() - src;
     #[cfg(target_arch = "x86_64")]
     {
+        let n = buf.len() - src;
         let f = x86::features();
         let p = buf.as_mut_ptr();
         // SAFETY: The pointers share the unique slice's provenance; dst <= src and
