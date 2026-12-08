@@ -20,12 +20,55 @@ use core::mem::MaybeUninit;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+mod sve;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_512;
 #[cfg(target_arch = "x86_64")]
 mod x86_dp;
+
+/// Returns `true` iff the current `aarch64` CPU supports SVE and the current thread's active SVE
+/// vector length is 256 bits (`32` bytes, e.g. AWS Graviton3 / Neoverse V1). Zero-cost `false` on
+/// targets without SVE.
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
+fn has_sve256() -> bool {
+    #[cfg(target_vendor = "apple")]
+    {
+        false
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let has_sve = {
+            #[cfg(target_feature = "sve")]
+            {
+                true
+            }
+            #[cfg(all(not(target_feature = "sve"), feature = "std"))]
+            {
+                std::arch::is_aarch64_feature_detected!("sve")
+            }
+            #[cfg(all(not(target_feature = "sve"), not(feature = "std")))]
+            {
+                false
+            }
+        };
+        // Linux SVE vector length is per-thread (`PR_SVE_SET_VL`), so check `cntb` on dispatch
+        // rather than caching the vector length process-wide.
+        // SAFETY: `sve::sve_vl_bytes` is only called after `has_sve` is verified.
+        has_sve && unsafe { sve::sve_vl_bytes() == 32 }
+    }
+}
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
 /// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
@@ -859,6 +902,37 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
     };
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
+        #[cfg(target_endian = "little")]
+        if n >= 64 {
+            match d {
+                2 if n >= 128 && has_sve256() => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d2_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                3 if packed.len() >= 32 && has_sve256() => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d3_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                4 if n >= 128 && has_sve256() => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d4_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                5 if packed.len() >= 52 && has_sve256() => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d5_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                6 if packed.len() >= 56 && has_sve256() => {
+                    // SAFETY: `has_sve256()` verified SVE with `VL == 32`; `out.len() == n`.
+                    unsafe { sve::unpack_flat_d6_sve256(n, packed, c2s_64, out) };
+                    return;
+                }
+                _ => {}
+            }
+        }
         match d {
             2 if n >= 16 => {
                 // SAFETY: `aarch64` provides NEON, `out.len() == n`, `packed` covers `n` codes.
@@ -952,6 +1026,12 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
+        #[cfg(target_endian = "little")]
+        if d == 7 && n >= 64 && packed.len() >= 60 && has_sve256() {
+            // SAFETY: `has_sve256()` verified SVE with `VL == 32`, `packed` covers `n` codes, and `out.len() == n`.
+            unsafe { sve::unpack_flat_d7_sve256(n, packed, c2s, out) };
+            return;
+        }
         if d == 7 && n >= 16 {
             // SAFETY: `aarch64` provides NEON, `packed` covers `n` codes, and `out.len() == n`.
             unsafe { neon::unpack_flat_d7_neon(n, packed, c2s, out) };
