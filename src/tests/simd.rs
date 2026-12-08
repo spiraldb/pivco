@@ -1037,3 +1037,105 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
         Ok(())
     })
 }
+
+/// Compare fused mapping/partitioning with an independent byte-by-byte oracle, including
+/// LUT boundaries, skipped leaf outputs, unaligned source slices and partial bitmap bytes.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn test_mapped_root_partition_matches_scalar() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut lut = [0u8; 256];
+        for (i, v) in lut.iter_mut().enumerate() {
+            *v = (i * 73 + 19) as u8;
+        }
+        for max_sym in [0u8, 15, 16, 31, 32, 63, 64, 127, 128, 191, 255] {
+            if !crate::simd::mapped_partition_available() {
+                continue;
+            }
+            for n in [
+                0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023,
+                4097,
+            ] {
+                for offset in [0usize, 1, 7] {
+                    let mut src = vec![0u8; n + offset];
+                    for (i, v) in src[offset..].iter_mut().enumerate() {
+                        *v = ((i * 17 + i / 7) % (usize::from(max_sym) + 1)) as u8;
+                    }
+                    for pivot in [0u8, 1, 17, 127, 255] {
+                        let mut want_left = Vec::new();
+                        let mut want_right = Vec::new();
+                        let mut want_bm = vec![0u8; n.div_ceil(8)];
+                        for (i, &v) in src[offset..].iter().enumerate() {
+                            let rank = lut[usize::from(v)];
+                            if rank >= pivot {
+                                want_right.push(rank);
+                                want_bm[i / 8] |= 1 << (i % 8);
+                            } else {
+                                want_left.push(rank);
+                            }
+                        }
+                        for (keep_left, keep_right) in
+                            [(true, true), (true, false), (false, true), (false, false)]
+                        {
+                            let mut left = vec![0xA7u8; n + 80];
+                            let mut right = left.clone();
+                            let mut bm = vec![0xA7u8; want_bm.len() + 16];
+                            let count = crate::simd::partition_mapped_root(
+                                &src[offset..],
+                                &lut,
+                                max_sym,
+                                pivot,
+                                &mut bm[..want_bm.len()],
+                                &mut left[..n + 64],
+                                &mut right[..n + 64],
+                                keep_left,
+                                keep_right,
+                            );
+                            assert_eq!(count, want_right.len());
+                            assert_eq!(&bm[..want_bm.len()], &want_bm);
+                            assert!(bm[want_bm.len()..].iter().all(|&b| b == 0xA7));
+                            if keep_left {
+                                assert_eq!(&left[..want_left.len()], &want_left);
+                            } else {
+                                assert!(left.iter().all(|&b| b == 0xA7));
+                            }
+                            if keep_right {
+                                assert_eq!(&right[..want_right.len()], &want_right);
+                            } else {
+                                assert!(right.iter().all(|&b| b == 0xA7));
+                            }
+                            assert!(
+                                left[n + 64..]
+                                    .iter()
+                                    .chain(&right[n + 64..])
+                                    .all(|&b| b == 0xA7)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Vary overlap distance, source alignment and residue independently. Include identical
+/// ranges, empty tails, and lengths on either side of every unrolled vector batch.
+#[test]
+fn test_shift_ph_body_left_matches_copy_within() {
+    for offset in 0..8 {
+        for shift in [0usize, 1, 2, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 256] {
+            for n in [
+                0usize, 1, 7, 15, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 4097,
+            ] {
+                let mut got: Vec<u8> = (0..offset + shift + n)
+                    .map(|i| (i * 73 + i / 7) as u8)
+                    .collect();
+                let mut want = got.clone();
+                want.copy_within(offset + shift.., offset);
+                crate::simd::shift_ph_body_left(&mut got, offset + shift, offset);
+                assert_eq!(got, want, "offset={offset} shift={shift} n={n}");
+            }
+        }
+    }
+}
