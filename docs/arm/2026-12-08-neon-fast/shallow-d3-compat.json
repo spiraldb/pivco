@@ -1,0 +1,114 @@
+[
+  {
+    "input": "hits.AdvEngineID.u8",
+    "sha256": "c61ed777818f60ad5dc910b551ccc4bbdae4758c2c92dd9f85ca884b119854ae"
+  },
+  {
+    "input": "hits.CounterID.u8",
+    "sha256": "340feb8764164de4c149ad036d7822a2291318d5996199ed88d2e1d65a829370"
+  },
+  {
+    "input": "hits.IsRefresh.u8",
+    "sha256": "86f2c63282e9ba69ec4e7d8457dcbbc66ed34cbe49903c84c3b6b11a4ce32daa"
+  },
+  {
+    "input": "hits.MobilePhoneModel",
+    "sha256": "d42d1ba2ae63dc871dde278ab6c81f7060873ff2acb523232304c28b4177c9c3"
+  },
+  {
+    "input": "hits.OS.u8",
+    "sha256": "a471821ca90d48773eb1e928e178a4a63e6afc0797c1d10e056873a0750faf97"
+  },
+  {
+    "input": "hits.Robotness.u8",
+    "sha256": "b67463c14aa5a539ccdc84243fd5a10d4fa3ea7c74157122d0be3acb0874dd1b"
+  },
+  {
+    "input": "hits.SearchEngineID.u8",
+    "sha256": "96e73e387c86541cba2bdbd19e05f85f1ae5f962ad31f12fb8df1fe894548fc6"
+  },
+  {
+    "input": "hits.SearchPhrase",
+    "sha256": "ac517cb68cd1972cb179920876d5e40f2f3a7c80d43545f3d5ad0dc2cd11718a"
+  },
+  {
+    "input": "hits.Title",
+    "sha256": "f530d55d195500486686706490b6c428f34ddda043e4789e4c4d9ac96d1872cc"
+  },
+  {
+    "input": "hits.URL",
+    "sha256": "13c6bbc2b04ade68426974ada47eedefd9dd78b38818b11a80ab63194e791668"
+  },
+  {
+    "input": "ref.calgary_pic",
+    "sha256": "053a624c862d02b2191a443f6c78db358f0f89a978c26263b61d7144c1696e29"
+  },
+  {
+    "input": "ref.cat-image.jpg",
+    "sha256": "baa36ae5188ef997bc4dcfe3976937dc3c8803bfd0d61334ceac3e700b10825c"
+  },
+  {
+    "input": "ref.cat-wiki.html",
+    "sha256": "e9f3d11cbdb08c6454636b28774579139921dc0d1d9e244499d2b0a2e2023d71"
+  },
+  {
+    "input": "ref.chinese_text.txt",
+    "sha256": "0e4e1936b2c474471a81b39568e9decf84418b256b76141fcb3c506f80ed2ddc"
+  },
+  {
+    "input": "ref.csv_numeric.csv",
+    "sha256": "05bf8410532081b25477c573113a24e71f3e3b624baec337716fc5f4a00479aa"
+  },
+  {
+    "input": "ref.dna_fasta.fa",
+    "sha256": "4f1bf4022884133e905f30da3b6afbcaa08ff5b8651765d5cab6a458c4dd4040"
+  },
+  {
+    "input": "ref.gzip_random.gz",
+    "sha256": "c8618e6e79a0fb915b16c3a26905eff6c9b59f813667d249a19b73a0120f3e80"
+  },
+  {
+    "input": "ref.json_api.json",
+    "sha256": "40c248cfdccbc3604067890453bfaf43d2951d92c8a31ec76ad6a676a15b235e"
+  },
+  {
+    "input": "ref.log_apache.log",
+    "sha256": "7a1ae83434b3f67bf9cb23e6243efb4d4e8675eb836ed0f0338d08d29982439a"
+  },
+  {
+    "input": "ref.source_c.c",
+    "sha256": "2b3cb84b39a5f37521df4677e14218b2bd35d277a5341ea32da337e8915835f0"
+  },
+  {
+    "input": "silesia.dickens",
+    "sha256": "fa4c16bd669ff60e541cd5cb376a8fe5a9afe2523e3f624fbacdc0b9094ac41a"
+  },
+  {
+    "input": "silesia.mozilla",
+    "sha256": "4af1a9faef8c0e5a06609ff3deac7d71bc354dbe5976039466b1394ac3c9492d"
+  },
+  {
+    "input": "silesia.mr",
+    "sha256": "6464277eb828c71313ba0f20160b5c8a049acfc98744c11cc1f5e1b1efe0d3da"
+  },
+  {
+    "input": "silesia.nci",
+    "sha256": "ae6832b614fae0dc69f4a7a4a8e394ad229eb642b3460d5ef628fe93fb9e5cb1"
+  },
+  {
+    "input": "silesia.samba",
+    "sha256": "33d37e26c6179fa1f705542f91d30fdc65a68261f48ac31f21334e81c1fe3a1d"
+  },
+  {
+    "input": "silesia.sao",
+    "sha256": "e98f2b3dc4157a0c0fccd67b5a8ef4e1deeb72f5d0cce26006445d4d78dc3c65"
+  },
+  {
+    "input": "silesia.x-ray",
+    "sha256": "22ff34f6db736a39dc4daac3b802f19152ca08cc1a9fd2104f9fc825fcd4b418"
+  },
+  {
+    "input": "silesia.xml",
+    "sha256": "2736a515747d62942fc143f48a023ec17d393a42dff259b902e091653514e001"
+  }
+]

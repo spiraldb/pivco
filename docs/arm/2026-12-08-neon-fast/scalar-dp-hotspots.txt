@@ -1,0 +1,28 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 2K of event 'cycles:u'
+# Event count (approx.): 6752546582
+#
+# Overhead  Command          Shared Object          Symbol
+# ........  ...............  .....................  .......................................................................................................
+#
+    20.65%  major12-nodense  major12-nodense-neon   [.] pivco::joint::build_flat_skeleton_lens::<16, 4, false>
+    17.46%  major12-nodense  major12-nodense-neon   [.] pivco::simd::neon::partition_ranks_neon
+    15.57%  major12-nodense  major12-nodense-neon   [.] pivco::simd::neon::find_first_unseen_neon
+    13.62%  major12-nodense  major12-nodense-neon   [.] pivco::simd::neon::map_bytes_lut_neon::<false>
+    12.88%  major12-nodense  major12-nodense-neon   [.] pivco::joint::joint_optimize_lengths_bounded
+     4.39%  major12-nodense  major12-nodense-neon   [.] pivco::simd::neon::pack_flat_codes_neon
+     3.04%  major12-nodense  major12-nodense-neon   [.] pivco::tree::sample_histogram_unpatched
+     1.50%  major12-nodense  major12-nodense-neon   [.] pivco::simd::patch_unseen_counts
+     1.36%  major12-nodense  major12-nodense-neon   [.] pivco::tree::compute_huffman_lengths
+     1.31%  major12-nodense  major12-nodense-neon   [.] pivco::bytes::entropy_bits
+     1.27%  major12-nodense  major12-nodense-neon   [.] pivco::tree::radix_sort_packed_u64
+     1.09%  major12-nodense  major12-nodense-neon   [.] pivco::bytes::plan_trees
+
+
+#
+# (Tip: System-wide collection from all CPUs: perf record -a)
+#

@@ -1,0 +1,28 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 2K of event 'cycles:u'
+# Event count (approx.): 5982849344
+#
+# Overhead  Command       Shared Object          Symbol
+# ........  ............  .....................  .......................................................................................................
+#
+    22.24%  major12-neon  major12-neon           [.] pivco::simd::neon::partition_ranks_neon
+    17.33%  major12-neon  major12-neon           [.] pivco::simd::neon::find_first_unseen_neon
+    14.95%  major12-neon  major12-neon           [.] pivco::simd::neon::map_bytes_lut_neon::<false>
+    11.11%  major12-neon  major12-neon           [.] pivco::joint::joint_optimize_lengths_bounded
+    10.93%  major12-neon  major12-neon           [.] pivco::joint::build_flat_skeleton_lens::<16, 4, false>
+     4.32%  major12-neon  major12-neon           [.] pivco::simd::shallow_cost_row
+     3.89%  major12-neon  major12-neon           [.] pivco::simd::neon::pack_flat_codes_neon
+     3.13%  major12-neon  major12-neon           [.] pivco::tree::sample_histogram_unpatched
+     1.87%  major12-neon  major12-neon           [.] pivco::tree::radix_sort_packed_u64
+     1.57%  major12-neon  major12-neon           [.] pivco::simd::patch_unseen_counts
+     1.42%  major12-neon  major12-neon           [.] pivco::bytes::entropy_bits
+     1.11%  major12-neon  major12-neon           [.] pivco::tree::compute_huffman_lengths
+
+
+#
+# (Tip: List events using substring match: perf list <keyword>)
+#

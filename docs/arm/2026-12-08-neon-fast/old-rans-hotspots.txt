@@ -1,0 +1,22 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 4117347998
+#
+# Overhead  Command          Shared Object          Symbol
+# ........  ...............  .....................  .....................................................................
+#
+    62.96%  major12-norans-  major12-norans-neon    [.] pivco::simd::neon::decode_byte_rans_neon
+    25.32%  major12-norans-  major12-norans-neon    [.] pivco::simd::neon::merge_cst_side_neon::<false>
+     3.65%  major12-norans-  major12-norans-neon    [.] pivco::simd::neon::merge_cst_side_neon_checked::<false>
+     2.04%  major12-norans-  major12-norans-neon    [.] pivco::simd::neon::merge_vec_vec_neon
+     1.33%  major12-norans-  libc.so.6              [.] __GI___memmove_sve
+     1.02%  major12-norans-  major12-norans-neon    [.] <pivco::codec::plan::DirectDec<()>>::decode_node
+
+
+#
+# (Tip: To add Node.js USDT(User-Level Statically Defined Tracing): perf buildid-cache --add `which node`)
+#

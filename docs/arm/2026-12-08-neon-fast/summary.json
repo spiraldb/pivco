@@ -1,0 +1,80 @@
+{
+  "neon-fast": {
+    "encode": {
+      "worst": [
+        0.7333580782480601,
+        "hits.Robotness.u8",
+        "fast-ph"
+      ],
+      "mean": 0.4573122404685375
+    },
+    "decode": {
+      "worst": [
+        0.7518030081228438,
+        "silesia.mr",
+        "fast-ph"
+      ],
+      "mean": 0.4741881410647418,
+      "reader_pair_mean": 0.4842177942106549
+    },
+    "max_size": 1.0289995501263107
+  },
+  "sve2-fast": {
+    "encode": {
+      "worst": [
+        0.7181926341050736,
+        "hits.Robotness.u8",
+        "fast-ph"
+      ],
+      "mean": 0.453973427210768
+    },
+    "decode": {
+      "worst": [
+        0.7431829233453293,
+        "silesia.mr",
+        "fast-ph"
+      ],
+      "mean": 0.4675961384209307,
+      "reader_pair_mean": 0.4766221681475687
+    },
+    "max_size": 1.0289995501263107
+  },
+  "neon-standard": {
+    "encode": {
+      "worst": [
+        0.9354640799715933,
+        "silesia.x-ray",
+        "pha-auto"
+      ],
+      "mean": 0.6942581263396039
+    },
+    "decode": {
+      "worst": [
+        0.8885507138118589,
+        "hits.Title",
+        "pha-auto"
+      ],
+      "mean": 0.5945813945137239
+    },
+    "max_size": 1.0137591592667468
+  },
+  "develop-standard": {
+    "encode": {
+      "worst": [
+        0.9932445355356782,
+        "silesia.sao",
+        "pha-exact"
+      ],
+      "mean": 0.7519179211450426
+    },
+    "decode": {
+      "worst": [
+        1.001094257473327,
+        "hits.Title",
+        "pha-auto"
+      ],
+      "mean": 0.6385728998884741
+    },
+    "max_size": 1.0137591592667468
+  }
+}

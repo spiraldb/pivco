@@ -1,0 +1,13 @@
+component	event	mean_count	variation	coverage
+component-eight-stripe	cycles:u	5810577473	0.04%	100.00
+component-eight-stripe	instructions:u	24674426243	0.00%	100.00
+component-four-stripe	cycles:u	6301909744	0.03%	100.00
+component-four-stripe	instructions:u	26519129876	0.00%	100.00
+component-new-rans	cycles:u	3794124582	0.19%	100.00
+component-new-rans	instructions:u	17226744577	0.00%	100.00
+component-old-rans	cycles:u	4118567847	0.06%	100.00
+component-old-rans	instructions:u	17525014244	0.00%	100.00
+component-scalar-dp	cycles:u	6728084908	0.05%	100.00
+component-scalar-dp	instructions:u	37742319438	0.00%	100.00
+component-simd-dp	cycles:u	5953738447	0.05%	100.00
+component-simd-dp	instructions:u	30423770686	0.00%	100.00

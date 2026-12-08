@@ -1,0 +1,36 @@
+validation-asan: PASS
+      Finished `test` profile [unoptimized + debuginfo] target(s) in 2.01s
+  test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.05s
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.33s
+validation-clippy-no-std: PASS
+      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.49s
+validation-clippy: PASS
+      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.50s
+validation-fmt: PASS
+
+validation-msrv: PASS
+      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.24s
+validation-unit-neon: PASS
+      Finished `test` profile [unoptimized + debuginfo] target(s) in 2.74s
+  test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.33s
+validation-unit-std: PASS
+      Finished `test` profile [unoptimized + debuginfo] target(s) in 1.65s
+  test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.54s
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.96s
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+validation-unit-sve: PASS
+      Finished `test` profile [unoptimized + debuginfo] target(s) in 2.97s
+  test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.35s
+validation-unit-sve2: PASS
+      Finished `test` profile [unoptimized + debuginfo] target(s) in 2.99s
+  test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.32s
+validation-wasm-check: PASS
+      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.30s
+validation-x86-check: PASS
+      Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.62s
+Old reader compatibility: 56 streams x readers 59a0cf5 and 850da03 passed.
+Existing PH/PHA/Auto/Exact streams: all 112 match develop850.
+Existing Shallow(D3) streams: all 28 match 59a0cf5.
+NEON / SVE2 Fast streams: all 56 match.
