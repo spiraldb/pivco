@@ -276,14 +276,11 @@ pub(super) fn parse_internal_node_traced<'a>(
             trace.field(*hcur, 2 + *hcur, Field::TansCodedLen(coded_len_u16));
             let (start, payload) = parse_tans_body(body, bcur, usize::from(coded_len_u16))?;
             trace.field(b0 + start, b0 + *bcur, Field::TansPayload);
-            (
-                start,
-                EncodedBitmap::Tans {
-                    payload,
-                    flip,
-                    table,
-                },
-            )
+            EncodedBitmap::Tans {
+                payload,
+                flip,
+                table,
+            }
         }
         BitmapMarker::AllZero | BitmapMarker::AllOne => {
             unreachable!("constant markers handled above")
