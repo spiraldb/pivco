@@ -2871,3 +2871,74 @@ pub(super) unsafe fn shift_ph_body_left(src: *const u8, dst: *mut u8, len: usize
         core::ptr::copy(src.add(i), dst.add(i), len - i);
     }
 }
+
+/// Doubling transition over rows with t/2+1 columns. Row t starts at
+/// floor((t+1)/2)*floor((t+2)/2); arithmetic/rounding match the rectangular kernel.
+///
+/// # Safety
+/// Target features are available. Every unmasked scalar-equivalent source is initialized;
+/// `nrow_off+jhi2` is in cost and `2*jhi2+pp` is in dp0. Rows follow the triangular layout.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn dp_double_row_triangular_avx2(
+    cost: &mut [core::mem::MaybeUninit<f32>],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) {
+    debug_assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    let base = cost.as_mut_ptr().cast::<f32>();
+    // Splitting parity removes all per-lane gather masks and index vectors. The
+    // highest chain runs first: only its top cell can read this destination row.
+    for half in 0..2 {
+        if jhi2 < jlo + half {
+            continue;
+        }
+        let mut j = jhi2 - half;
+        let t1 = t0 + j;
+        let take = (t1 & 1) != pp;
+        let patch_zero = take && pp == 0 && j & 1 == 0 && jlo == 0;
+        let floor = if patch_zero { 2 } else { jlo };
+        if patch_zero {
+            // SAFETY: nrow_off is in the destination row. k=0 has no leaf predecessor.
+            unsafe { *base.add(nrow_off) = f32::INFINITY };
+        }
+        if j < floor {
+            continue;
+        }
+        let src_j = if take { j + pp - 1 } else { j };
+        let mut src = t1.div_ceil(2) * (t1 / 2 + 1) + src_j;
+        let mut stride = t1 + 2;
+        if take {
+            loop {
+                // SAFETY: These are the scalar transition's initialized source and
+                // in-bounds destination/dp0 entries. Sums preserve scalar rounding.
+                unsafe {
+                    *base.add(nrow_off + j) = (*base.add(src) + a0 * dp0[2 * j + pp]) + tcz;
+                }
+                if j < floor + 2 {
+                    break;
+                }
+                j -= 2;
+                src -= stride;
+                stride -= 2;
+            }
+        } else {
+            loop {
+                // SAFETY: The same initialized-state invariant applies to this chain.
+                unsafe { *base.add(nrow_off + j) = *base.add(src) };
+                if j < floor + 2 {
+                    break;
+                }
+                j -= 2;
+                src -= stride;
+                stride -= 2;
+            }
+        }
+    }
+}
