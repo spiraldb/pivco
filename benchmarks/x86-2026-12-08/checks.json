@@ -1,0 +1,304 @@
+[
+  {
+    "step": "fmt",
+    "exit_code": 0,
+    "seconds": 0.48295092582702637,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "fmt",
+      "--all",
+      "--check"
+    ]
+  },
+  {
+    "step": "std",
+    "exit_code": 0,
+    "seconds": 15.632088422775269,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--features",
+      "std",
+      "--offline"
+    ]
+  },
+  {
+    "step": "nostd",
+    "exit_code": 0,
+    "seconds": 9.720512628555298,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--no-default-features",
+      "--offline"
+    ]
+  },
+  {
+    "step": "clippy-std",
+    "exit_code": 0,
+    "seconds": 1.3220319747924805,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "clippy",
+      "-p",
+      "pivco",
+      "--all-targets",
+      "--features",
+      "std",
+      "--offline",
+      "--",
+      "-D",
+      "warnings"
+    ]
+  },
+  {
+    "step": "clippy-nostd",
+    "exit_code": 0,
+    "seconds": 3.1387388706207275,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "clippy",
+      "-p",
+      "pivco",
+      "--all-targets",
+      "--no-default-features",
+      "--offline",
+      "--",
+      "-D",
+      "warnings"
+    ]
+  },
+  {
+    "step": "msrv-std",
+    "exit_code": 0,
+    "seconds": 2.1708405017852783,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.91.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "check",
+      "-p",
+      "pivco",
+      "--lib",
+      "--features",
+      "std",
+      "--offline"
+    ]
+  },
+  {
+    "step": "msrv-nostd",
+    "exit_code": 0,
+    "seconds": 1.7026276588439941,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.91.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "check",
+      "-p",
+      "pivco",
+      "--lib",
+      "--no-default-features",
+      "--offline"
+    ]
+  },
+  {
+    "step": "release-v3",
+    "exit_code": 0,
+    "seconds": 26.09905195236206,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--lib",
+      "--features",
+      "std",
+      "--release",
+      "--offline"
+    ]
+  },
+  {
+    "step": "asan-v3-std",
+    "exit_code": 0,
+    "seconds": 34.58088421821594,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--features",
+      "std",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
+  {
+    "step": "asan-v3-nostd",
+    "exit_code": 0,
+    "seconds": 18.251181840896606,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--no-default-features",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
+  {
+    "step": "release-v4",
+    "exit_code": 0,
+    "seconds": 26.47255277633667,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--lib",
+      "--features",
+      "std",
+      "--release",
+      "--offline"
+    ]
+  },
+  {
+    "step": "asan-v4-std",
+    "exit_code": 0,
+    "seconds": 41.42675185203552,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--features",
+      "std",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
+  {
+    "step": "asan-v4-nostd",
+    "exit_code": 0,
+    "seconds": 18.419407606124878,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--no-default-features",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
+  {
+    "step": "build",
+    "exit_code": 0,
+    "seconds": 8.560749292373657,
+    "command": [
+      "python3",
+      "scripts/compare-open-prs.py",
+      "build",
+      "--versions",
+      "candidate-fresh-final-v81",
+      "--tiers",
+      "v3",
+      "v4"
+    ]
+  },
+  {
+    "step": "isolated-final",
+    "exit_code": 0,
+    "seconds": 63.385464668273926,
+    "command": [
+      "python3",
+      "scripts/compare-open-prs.py",
+      "bench",
+      "--versions",
+      "candidate-fresh-raw-v73",
+      "candidate-fresh-final-v81",
+      "--tiers",
+      "v3",
+      "v4",
+      "--inputs",
+      "hits.SearchPhrase",
+      "hits.URL",
+      "silesia.x-ray",
+      "silesia.sao",
+      "ref.json_api.json",
+      "--modes",
+      "ph",
+      "pha",
+      "pha-auto",
+      "pha-exact",
+      "--operations",
+      "decode",
+      "--ms",
+      "80",
+      "--repeats",
+      "7",
+      "--result",
+      "fresh-final-v81-isolated"
+    ]
+  },
+  {
+    "step": "full-fresh-develop",
+    "exit_code": 0,
+    "seconds": 228.80903816223145,
+    "command": [
+      "python3",
+      "scripts/compare-open-prs.py",
+      "bench",
+      "--versions",
+      "base-ee4b849a",
+      "candidate-fresh-final-v81",
+      "--tiers",
+      "v3",
+      "v4",
+      "--suite",
+      "all",
+      "--ms",
+      "25",
+      "--repeats",
+      "3",
+      "--result",
+      "fresh-final-v81-develop"
+    ]
+  },
+  {
+    "step": "paired-c",
+    "exit_code": 0,
+    "seconds": 144.8811526298523,
+    "command": [
+      "python3",
+      "scripts/compare-c-baseline.py",
+      "--versions",
+      "candidate-fresh-final-v81",
+      "--tiers",
+      "v3",
+      "v4",
+      "--max-bytes",
+      "0",
+      "--samples",
+      "5",
+      "--ms",
+      "25",
+      "--result",
+      "fresh-final-v81-c"
+    ]
+  },
+  {
+    "step": "profiles",
+    "exit_code": 0,
+    "seconds": 35.3755464553833,
+    "command": [
+      "python3",
+      "/tmp/pivco-profile-fresh81.py",
+      "candidate-fresh-final-v81"
+    ]
+  }
+]

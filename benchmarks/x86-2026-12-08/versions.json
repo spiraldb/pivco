@@ -1,0 +1,67 @@
+{
+  "candidate-fresh-final-v81": {
+    "snapshot": "working-tree",
+    "head": "637184c5b95b48b94929d86dfcb7c6be7342ee86",
+    "source_sha256": "064d708ca4da232d2298010a5d0e3e6a9904991143eb56a4677ae383ffc0cb3f"
+  },
+  "candidate-fresh-final-v80": {
+    "snapshot": "working-tree",
+    "head": "637184c5b95b48b94929d86dfcb7c6be7342ee86",
+    "source_sha256": "c52c6bcaf2458c35324a42ea6ba1622c4a576b926759e901ab7e7d41b458748a"
+  },
+  "candidate-fresh-raw-v73": {
+    "snapshot": "working-tree",
+    "head": "637184c5b95b48b94929d86dfcb7c6be7342ee86",
+    "source_sha256": "558836bf8f82931526874b7c47b910d4086c54f6efdce8a5bf215ef0fd70424a"
+  },
+  "base-ee4b849a": {
+    "sha": "ee4b849aa7a57e2733908771c6545eb8a8942ed3",
+    "source_sha256": "0ea2dd70a95f2e33a2f27c8a5267572d16d388efa6b89b9d7e6fe56575ee3466"
+  },
+  "candidate-fresh-ee4-v70": {
+    "snapshot": "working-tree",
+    "head": "637184c5b95b48b94929d86dfcb7c6be7342ee86",
+    "source_sha256": "84d870b71a597fb3ade91a49c5b8a48c1c2ce10825d9ea7b1a1810fea0dd7276"
+  },
+  "probe-root-fused-cv-v71": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-fresh-ee4-v70",
+    "source_sha256": "c40331e45fd9120eb9a333f791709d93ff383c1104d9480bea1ef0b7a1403ae8"
+  },
+  "probe-root-fused-threeleaf-v72": {
+    "snapshot": "isolated probe",
+    "parent": "probe-root-fused-cv-v71",
+    "source_sha256": "100aac6b7a753d92306775cb546c20d5461a86d809c70c15d968b5ed0fce3da5"
+  },
+  "probe-root-fused-placement-v74": {
+    "snapshot": "isolated probe",
+    "parent": "probe-root-fused-threeleaf-v72",
+    "source_sha256": "5e93028df5b55838a0d7561f53a1ac82342dfc0ec4c3970432c15c5a46baa8b0"
+  },
+  "probe-root-fused-avx2-v75": {
+    "snapshot": "isolated probe",
+    "parent": "probe-root-fused-placement-v74",
+    "source_sha256": "5a853b82339207aba553a849ad55b674779e33f3f1815944b5344515d1c34257"
+  },
+  "probe-root-fused-avx2-v76": {
+    "snapshot": "isolated probe",
+    "parent": "probe-root-fused-avx2-v75",
+    "source_sha256": "d51c5b0d8bac40301edc2dcc74782dc0558794f2363785d041642bf0e075c8a0"
+  },
+  "probe-canonical-simd-v77": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-fresh-raw-v73",
+    "source_sha256": "062ec5d8167fd42723d5d17ed04f63fe6c6b7245d39303467b42ab589e3de0cd"
+  },
+  "probe-native-pack7-v78": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-fresh-raw-v73",
+    "upstream": "PR125 RYG multiply packing, extracted only for the existing natural 7-bit tail",
+    "source_sha256": "240f3a8d89309b737560ddbafee169c9d052638a8a36991f012fbdaf6ddaf27e"
+  },
+  "probe-canonical-validbins-v79": {
+    "snapshot": "isolated probe",
+    "parent": "probe-canonical-simd-v77",
+    "source_sha256": "7d70d8b055d1fe68feabe94dd0e4c106495c5b73392a3e262b36db61d2303399"
+  }
+}

@@ -1,0 +1,41 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5779763494
+#
+# Overhead  Symbol                                                                     IPC   [IPC Coverage]
+# ........  .........................................................................  ....................
+#
+    62.52%  [.] pivco::simd::x86_512::merge_vec_vec_avx512                             -      -            
+    24.78%  [.] pivco::simd::x86_512::vert512_merge_avx512                             -      -            
+     3.17%  [.] pivco::codec::plan::plan_block                                         -      -            
+     2.64%  [.] pivco::tree::build_flat_aware_from_code_lens::<128>                    -      -            
+     1.35%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -            
+     0.96%  [.] pivco::simd::x86_512::vert_merge_avx512                                -      -            
+     0.90%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -            
+     0.77%  [.] pivco::simd::unpack_flat_codes                                         -      -            
+     0.52%  [.] pivco::simd::x86_512::merge_cst_side_avx512::<false>                   -      -            
+     0.39%  [.] pivco::simd::x86_512::merge_cst_cstcst_avx512::<false>                 -      -            
+     0.32%  [.] pivco::simd::merge_vec_vec_raw                                         -      -            
+     0.26%  [.] __memmove_avx512_unaligned_erms                                        -      -            
+     0.19%  [.] pivco::codec::split_internal_block                                     -      -            
+     0.19%  [.] pivco::simd::x86_512::decode_canonical_nibbles_avx512                  -      -            
+     0.13%  [.] _int_free                                                              -      -            
+     0.13%  [.] pivco::bytes::decompress_bytes_into                                    -      -            
+     0.13%  [.] __memset_avx512_unaligned_erms                                         -      -            
+     0.13%  [.] pivco::simd::x86_512::unpack_flat_avx512                               -      -            
+     0.13%  [.] x86_roi::main::{closure#1}                                             -      -            
+     0.06%  [.] pivco::tree::compile_arena_subtree::<128, false>                       -      -            
+     0.06%  [k] 0xffffffffa9000df0                                                     -      -            
+     0.06%  [.] pivco::bytes::validate_block_offsets                                   -      -            
+     0.06%  [.] __memcmp_evex_movbe                                                    -      -            
+     0.06%  [.] _int_malloc                                                            -      -            
+     0.06%  [.] pivco::simd::x86_512::unpack_flat_d7_avx512                            -      -            
+
+
+#
+# (Tip: For memory address profiling, try: perf mem record / perf mem report)
+#

@@ -1,0 +1,38 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5719542824
+#
+# Overhead  Symbol                                                                     IPC   [IPC Coverage]
+# ........  .........................................................................  ....................
+#
+    58.28%  [.] pivco::simd::x86_512::merge_vec_vec_avx512                             -      -            
+    24.84%  [.] pivco::simd::x86_512::vert512_merge_avx512                             -      -            
+     4.48%  [.] pivco::codec::plan::plan_block                                         -      -            
+     3.05%  [.] pivco::tree::build_flat_aware_from_code_lens::<128>                    -      -            
+     2.86%  [.] pivco::simd::x86_512::merge_cst_side_avx512::<false>                   -      -            
+     1.82%  [.] pivco::simd::x86_512::vert_merge_avx512                                -      -            
+     1.28%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -            
+     0.72%  [.] pivco::simd::x86_512::unpack_flat_avx512                               -      -            
+     0.46%  [.] pivco::simd::unpack_flat_codes                                         -      -            
+     0.45%  [.] pivco::tree::compile_arena_subtree::<128, false>                       -      -            
+     0.45%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -            
+     0.26%  [.] pivco::simd::x86_512::merge_cst_cstcst_avx512::<false>                 -      -            
+     0.20%  [.] __memset_avx512_unaligned_erms                                         -      -            
+     0.20%  [.] __memmove_avx512_unaligned_erms                                        -      -            
+     0.20%  [.] pivco::simd::x86_512::decode_canonical_nibbles_avx512                  -      -            
+     0.07%  [.] pivco::simd::merge_cst_cst                                             -      -            
+     0.07%  [.] pivco::codec::split_internal_block                                     -      -            
+     0.07%  [.] pivco::tree::compile_complete_unflat::<false>                          -      -            
+     0.06%  [.] pivco::codec::plan::try_decode_trivial_root                            -      -            
+     0.06%  [.] pivco::simd::x86_512::merge_quad_avx512                                -      -            
+     0.06%  [.] pivco::simd::merge_vec_vec_raw                                         -      -            
+     0.06%  [.] pivco::bytes::decompress_bytes_into                                    -      -            
+
+
+#
+# (Tip: To add Node.js USDT(User-Level Statically Defined Tracing): perf buildid-cache --add `which node`)
+#

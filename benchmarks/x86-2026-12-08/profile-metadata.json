@@ -1,0 +1,21 @@
+{
+  "binaries": {
+    "candidate-fresh-raw-v73:v3": {
+      "path": "/home/ec2-user/pivco/target/x86-prs/build/v3/candidate-fresh-raw-v73/release/examples/x86_roi",
+      "sha256": "8df97efc947ac21dcbe9afc83f5eb3e30ab41cc34c92daf42988371b3edd2191"
+    },
+    "candidate-fresh-final-v81:v3": {
+      "path": "/home/ec2-user/pivco/target/x86-prs/build/v3/candidate-fresh-final-v81/release/examples/x86_roi",
+      "sha256": "f95606f3caa00537dfbb62b80a4baafa30751c7b251aa638356afd7dc26c6b8b"
+    },
+    "candidate-fresh-raw-v73:v4": {
+      "path": "/home/ec2-user/pivco/target/x86-prs/build/v4/candidate-fresh-raw-v73/release/examples/x86_roi",
+      "sha256": "ea980830aea7277a9b8166cc9aadc99105d13bba034812b263b84cd26f494d83"
+    },
+    "candidate-fresh-final-v81:v4": {
+      "path": "/home/ec2-user/pivco/target/x86-prs/build/v4/candidate-fresh-final-v81/release/examples/x86_roi",
+      "sha256": "6fea7af5dfa8d8468825bbc0f7370651a2aaa3f3d380b099bafe4545ddb2feb2"
+    }
+  },
+  "method": "CPU4, fixed argv0; perf enabled only between READY and DONE; five alternating samples per case, 250 ms each; local Granite Rapids, v3 dispatch/libc capped; setup/encoding excluded."
+}

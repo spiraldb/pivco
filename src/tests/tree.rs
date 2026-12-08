@@ -1820,7 +1820,9 @@ fn test_validate_tree_bytes_matches_materializing_parser() {
         let saved_map = *tree.sym_to_rank();
         let expected = tree.parse_for_decode_into(bytes).is_ok();
         assert_eq!(
-            PivcoTree::single_symbol(0).validate_unused_for_decode(bytes).is_ok(),
+            PivcoTree::single_symbol(0)
+                .validate_unused_for_decode(bytes)
+                .is_ok(),
             expected,
             "{bytes:?}"
         );
@@ -1865,7 +1867,11 @@ fn test_validate_tree_bytes_matches_materializing_parser() {
     }
     let step = if cfg!(miri) { 32 } else { 1 };
     for bytes in valid {
-        assert!(PivcoTree::single_symbol(0).validate_unused_for_decode(&bytes).is_ok());
+        assert!(
+            PivcoTree::single_symbol(0)
+                .validate_unused_for_decode(&bytes)
+                .is_ok()
+        );
         for cut in (0..=bytes.len()).step_by(step) {
             check(&bytes[..cut]);
         }

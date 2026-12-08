@@ -1408,19 +1408,26 @@ impl PivcoTree {
         let mut max_internal_depth = 0u8;
 
         if FULL {
-        deserialize_root::<FULL>(
-            bytes,
-            &mut pos,
-            max_syms,
-            &mut seen,
-            &mut self.sym_to_rank,
-            &mut self.rank_to_sym,
-            &mut self.nodes,
-            &mut max_internal_depth,
-            trace,
-        )?;
+            deserialize_root::<FULL>(
+                bytes,
+                &mut pos,
+                max_syms,
+                &mut seen,
+                &mut self.sym_to_rank,
+                &mut self.rank_to_sym,
+                &mut self.nodes,
+                &mut max_internal_depth,
+                trace,
+            )?;
         } else {
-            deserialize_decode(bytes, &mut pos, &mut seen, &mut self.rank_to_sym, &mut self.nodes, &mut max_internal_depth)?;
+            deserialize_decode(
+                bytes,
+                &mut pos,
+                &mut seen,
+                &mut self.rank_to_sym,
+                &mut self.nodes,
+                &mut max_internal_depth,
+            )?;
         }
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
@@ -1521,14 +1528,11 @@ impl PivcoTree {
         // a single post-loop check instead of branching 256 times inside the unpack loop.
         let mut code_lens = [0u8; MAX_SYMBOLS];
         let mut hist = [0usize; 16];
-        for (i, &b) in nibbles.iter().enumerate() {
-            let l0 = b & 0x0F;
-            let l1 = b >> 4;
-            code_lens[2 * i] = l0;
-            code_lens[2 * i + 1] = l1;
-            hist[usize::from(l0)] += 1;
-            hist[usize::from(l1)] += 1;
-        }
+        crate::simd::decode_canonical_nibbles(
+            nibbles.try_into().expect("validated nibble length"),
+            &mut code_lens,
+            &mut hist,
+        );
         if (hist[12] | hist[13] | hist[14] | hist[15]) != 0 {
             return Err(canonical_nibble_len_error(&code_lens));
         }
@@ -2130,7 +2134,10 @@ fn deserialize_decode(
                     return Err(flat_symbol_error(syms, MAX_SYMBOLS));
                 }
                 let base = rank_to_sym.len();
-                pivco_ensure!(base + count <= MAX_SYMBOLS, "PivcoTree has more than {MAX_SYMBOLS} leaf symbols");
+                pivco_ensure!(
+                    base + count <= MAX_SYMBOLS,
+                    "PivcoTree has more than {MAX_SYMBOLS} leaf symbols"
+                );
                 rank_to_sym.buf[base..base + count].copy_from_slice(syms);
                 rank_to_sym.len += count as u16;
                 *pos += count;

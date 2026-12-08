@@ -3990,6 +3990,33 @@ pub(crate) fn encode_spine_bits(
     }
 }
 
+/// Unpacks the fixed canonical table and counts every nibble, including invalid lengths.
+#[inline]
+pub(crate) fn decode_canonical_nibbles(
+    nibbles: &[u8; 128],
+    lens: &mut [u8; 256],
+    hist: &mut [usize; 16],
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        if f.avx512 && f.popcnt {
+            // SAFETY: Fixed slices cover every load/store and dispatch verifies the ISA.
+            unsafe { x86_512::decode_canonical_nibbles_avx512(nibbles, lens, hist) };
+            return;
+        }
+    }
+    hist.fill(0);
+    for (i, &b) in nibbles.iter().enumerate() {
+        let a = b & 15;
+        let c = b >> 4;
+        lens[2 * i] = a;
+        lens[2 * i + 1] = c;
+        hist[usize::from(a)] += 1;
+        hist[usize::from(c)] += 1;
+    }
+}
+
 /// Test-only scalar reference helpers and SIMD level toggles.
 #[cfg(test)]
 pub(crate) mod test_only {

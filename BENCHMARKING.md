@@ -253,7 +253,18 @@ Copyright the Vortex contributors, licensed under
 kept the microbenchmark and CodSpeed sections, added the walltime jobs, and replaced the examples
 with `pivco` ones.
 
-## Locally measured x86 integration (2026-12-07)
+## Locally measured x86 integration (2026-12-08)
+
+The [new fresh-develop report](benchmarks/x86-2026-12-08/README.md) rebases onto
+`ee4b849` (#126), preserves its iterative parser/raw-copy path, and adds a measured
+native AVX-512 canonical-table parser. The final isolated 20-case screen improves
+native decode 1.0125x; AVX2 remains neutral after excluding its experimental histogram.
+Full 168-case-per-operation comparisons with fresh develop, 112 paired C cases per
+tier, controlled counters, six cycle profiles and every remaining loss are included.
+Six capped/native ASAN configurations and std/no-std checks pass. The 22 CodSpeed
+cases and names are unchanged.
+
+### December 7 measurements (historical)
 
 The [remaining-decode follow-up](benchmarks/x86-2026-12-07/decode-burndown/README.md) records the
 rebase onto `03b1a9f` (#122), the actual Milan/Sapphire losses, and 17 additional local prototypes.
@@ -261,7 +272,7 @@ None established a broad enough local improvement to enter production. Actual-CP
 failed before starting jobs and were retried; no new CPU results are claimed.
 
 The prior comparison measured develop `c8a7e3ec09277fcf6c44c6405cc2a7258852455b`
-(#121); current develop `03b1a9f` has identical library source. The [fresh-develop follow-up](benchmarks/x86-2026-12-07/loss-burndown/README.md)
+(#121); benchmark-only develop `03b1a9f` had identical library source. The [fresh-develop follow-up](benchmarks/x86-2026-12-07/loss-burndown/README.md)
 records the new AVX2 register DP, isolated component measurements, counters, six
 flamegraphs and the full local corpus results. Across 168 cases per operation,
 encode/decode speedups over that base are 1.4894x/1.2132x for v3 and

@@ -2253,3 +2253,32 @@ fn test_flat_lookup_dirty_unused_bits_and_output_guards() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn test_canonical_nibble_vectors_match_scalar() -> crate::Result<()> {
+    super::with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x77ca_0011);
+        for pattern in 0..384 {
+            let mut input = [0u8; 128];
+            for b in &mut input {
+                *b = if pattern < 256 {
+                    pattern as u8
+                } else {
+                    rng.random()
+                };
+            }
+            let mut lens = [0u8; 256];
+            let mut hist = [usize::MAX; 16];
+            crate::simd::decode_canonical_nibbles(&input, &mut lens, &mut hist);
+            let mut expected = [0usize; 16];
+            for (i, &b) in input.iter().enumerate() {
+                assert_eq!(lens[2 * i], b & 15);
+                assert_eq!(lens[2 * i + 1], b >> 4);
+                expected[usize::from(b & 15)] += 1;
+                expected[usize::from(b >> 4)] += 1;
+            }
+            assert_eq!(hist, expected, "pattern={pattern}");
+        }
+        Ok(())
+    })
+}

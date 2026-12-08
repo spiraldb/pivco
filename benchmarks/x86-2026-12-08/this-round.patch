@@ -1,0 +1,514 @@
+diff --git a/src/bytes.rs b/src/bytes.rs
+index b4ca4d5..0dfecf0 100644
+--- a/src/bytes.rs
++++ b/src/bytes.rs
+@@ -1638,6 +1638,15 @@ impl ByteDecoder {
+             view.len
+         );
+         let out = &mut out[..view.len];
++        if view.all_blocks_raw() {
++            return decompress_raw_container(
++                encoded,
++                &view,
++                &self.extra_tree_spans,
++                &mut self.tree,
++                out,
++            );
++        }
+         if view.num_blocks() == 0 {
+             let (lo, hi) = view.tree_span(0, &self.extra_tree_spans);
+             self.tree.parse_for_decode_into(&encoded[lo..hi])?;
+@@ -3875,6 +3884,10 @@ impl<'a> ContainerView<'a> {
+         (le_u32_at(self.offsets, i) & BLOCK_OFFSET_MASK) as usize
+     }
+ 
++    fn all_blocks_raw(&self) -> bool {
++        self.num_blocks() != 0 && (0..self.num_blocks()).all(|b| self.block_is_raw(b))
++    }
++
+     #[inline]
+     pub(crate) fn block_is_raw(&self, block_idx: usize) -> bool {
+         (le_u32_at(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
+@@ -3893,6 +3906,28 @@ impl<'a> ContainerView<'a> {
+     }
+ }
+ 
++/// Copies an all-raw container after validating every tree, including unused segment trees.
++/// `ContainerView` already checked each raw span and its zero alignment padding.
++fn decompress_raw_container(
++    encoded: &[u8],
++    view: &ContainerView<'_>,
++    extra_spans: &[(usize, usize)],
++    tree: &mut PivcoTree,
++    out: &mut [u8],
++) -> Result<usize> {
++    validate_unvisited_trees(encoded, view, extra_spans, 0, tree)?;
++    if view.block_size.is_multiple_of(4) || view.num_blocks() == 1 {
++        out.copy_from_slice(&view.payload[..view.len]);
++    } else {
++        for b in 0..view.num_blocks() {
++            let start = b * view.block_size;
++            let n = (view.len - start).min(view.block_size);
++            out[start..start + n].copy_from_slice(&view.block_wire(b)[..n]);
++        }
++    }
++    Ok(view.len)
++}
++
+ /// Validates trees not compiled for compressed blocks, including raw-only referenced trees
+ /// and unreferenced `SEGMENT_TREES` entries, so
+ /// [`decompress_bytes`] and [`ByteDecoder::decompress_into`] match [`EncodedBytes::from_bytes`].
+@@ -4066,6 +4101,15 @@ pub fn decompress_bytes_into(encoded: &[u8], out: &mut [u8]) -> Result<usize> {
+         view.len
+     );
+     let out = &mut out[..view.len];
++    if view.all_blocks_raw() {
++        return decompress_raw_container(
++            encoded,
++            &view,
++            extra_spans,
++            &mut PivcoTree::placeholder(),
++            out,
++        );
++    }
+     if view.num_blocks() == 0 {
+         let mut tree = PivcoTree::placeholder();
+         let (lo, hi) = view.first_tree;
+diff --git a/src/simd/mod.rs b/src/simd/mod.rs
+index 33fc4e4..5b2a120 100644
+--- a/src/simd/mod.rs
++++ b/src/simd/mod.rs
+@@ -3990,6 +3990,33 @@ pub(crate) fn encode_spine_bits(
+     }
+ }
+ 
++/// Unpacks the fixed canonical table and counts every nibble, including invalid lengths.
++#[inline]
++pub(crate) fn decode_canonical_nibbles(
++    nibbles: &[u8; 128],
++    lens: &mut [u8; 256],
++    hist: &mut [usize; 16],
++) {
++    #[cfg(target_arch = "x86_64")]
++    {
++        let f = x86::features();
++        if f.avx512 && f.popcnt {
++            // SAFETY: Fixed slices cover every load/store and dispatch verifies the ISA.
++            unsafe { x86_512::decode_canonical_nibbles_avx512(nibbles, lens, hist) };
++            return;
++        }
++    }
++    hist.fill(0);
++    for (i, &b) in nibbles.iter().enumerate() {
++        let a = b & 15;
++        let c = b >> 4;
++        lens[2 * i] = a;
++        lens[2 * i + 1] = c;
++        hist[usize::from(a)] += 1;
++        hist[usize::from(c)] += 1;
++    }
++}
++
+ /// Test-only scalar reference helpers and SIMD level toggles.
+ #[cfg(test)]
+ pub(crate) mod test_only {
+diff --git a/src/simd/x86_512.rs b/src/simd/x86_512.rs
+index 0cbcc16..160d684 100644
+--- a/src/simd/x86_512.rs
++++ b/src/simd/x86_512.rs
+@@ -3665,3 +3665,63 @@ pub(super) unsafe fn copy_shift_words_avx512(
+ include!("x86_512_mapped_root.rs");
+ 
+ include!("x86_512_encode_spine.rs");
++
++/// Fixed 128-byte nibble-table expansion and independent vector histogram bins.
++/// # Safety
++/// AVX-512 F/BW and POPCNT are available; all accesses fit the fixed arrays.
++#[target_feature(enable = "avx512f,avx512bw,popcnt")]
++pub(super) unsafe fn decode_canonical_nibbles_avx512(
++    nibbles: &[u8; 128],
++    lens: &mut [u8; 256],
++    hist: &mut [usize; 16],
++) {
++    use core::arch::x86_64::{
++        _mm512_permutex2var_epi64, _mm512_setr_epi64, _mm512_unpackhi_epi8, _mm512_unpacklo_epi8,
++    };
++    let mask = _mm512_set1_epi8(15);
++    let first = _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11);
++    let second = _mm512_setr_epi64(4, 5, 12, 13, 6, 7, 14, 15);
++    let mut planes = [_mm512_setzero_si512(); 4];
++    for i in 0..2 {
++        // SAFETY: Two complete 64-byte chunks cover the 128 input bytes.
++        let raw = unsafe { _mm512_loadu_si512(nibbles.as_ptr().add(64 * i).cast()) };
++        let lo = _mm512_and_si512(raw, mask);
++        let hi = _mm512_and_si512(_mm512_srli_epi16::<4>(raw), mask);
++        planes[2 * i] = lo;
++        planes[2 * i + 1] = hi;
++        let a = _mm512_unpacklo_epi8(lo, hi);
++        let b = _mm512_unpackhi_epi8(lo, hi);
++        // SAFETY: Each half expands to 128 consecutive output bytes.
++        unsafe {
++            _mm512_storeu_si512(
++                lens.as_mut_ptr().add(128 * i).cast(),
++                _mm512_permutex2var_epi64(a, first, b),
++            );
++            _mm512_storeu_si512(
++                lens.as_mut_ptr().add(128 * i + 64).cast(),
++                _mm512_permutex2var_epi64(a, second, b),
++            );
++        }
++    }
++    for (bin, count) in hist[..12].iter_mut().enumerate() {
++        let needle = _mm512_set1_epi8(bin as i8);
++        *count = planes
++            .iter()
++            .map(|&v| _mm512_cmpeq_epi8_mask(v, needle).count_ones() as usize)
++            .sum();
++    }
++    hist[12..].fill(0);
++    let mut max = _mm512_setzero_si512();
++    for &v in &planes {
++        max = core::arch::x86_64::_mm512_max_epu8(max, v);
++    }
++    if core::arch::x86_64::_mm512_cmpgt_epi8_mask(max, _mm512_set1_epi8(11)) != 0 {
++        for (off, count) in hist[12..].iter_mut().enumerate() {
++            let needle = _mm512_set1_epi8((off + 12) as i8);
++            *count = planes
++                .iter()
++                .map(|&v| _mm512_cmpeq_epi8_mask(v, needle).count_ones() as usize)
++                .sum();
++        }
++    }
++}
+diff --git a/src/tests/simd.rs b/src/tests/simd.rs
+index a3a4413..90655ea 100644
+--- a/src/tests/simd.rs
++++ b/src/tests/simd.rs
+@@ -2253,3 +2253,32 @@ fn test_flat_lookup_dirty_unused_bits_and_output_guards() -> Result<()> {
+         Ok(())
+     })
+ }
++
++#[test]
++fn test_canonical_nibble_vectors_match_scalar() -> crate::Result<()> {
++    super::with_each_simd_level(|| {
++        let mut rng = StdRng::seed_from_u64(0x77ca_0011);
++        for pattern in 0..384 {
++            let mut input = [0u8; 128];
++            for b in &mut input {
++                *b = if pattern < 256 {
++                    pattern as u8
++                } else {
++                    rng.random()
++                };
++            }
++            let mut lens = [0u8; 256];
++            let mut hist = [usize::MAX; 16];
++            crate::simd::decode_canonical_nibbles(&input, &mut lens, &mut hist);
++            let mut expected = [0usize; 16];
++            for (i, &b) in input.iter().enumerate() {
++                assert_eq!(lens[2 * i], b & 15);
++                assert_eq!(lens[2 * i + 1], b >> 4);
++                expected[usize::from(b & 15)] += 1;
++                expected[usize::from(b >> 4)] += 1;
++            }
++            assert_eq!(hist, expected, "pattern={pattern}");
++        }
++        Ok(())
++    })
++}
+diff --git a/src/tests/tree.rs b/src/tests/tree.rs
+index b09f64e..c07d131 100644
+--- a/src/tests/tree.rs
++++ b/src/tests/tree.rs
+@@ -1812,3 +1812,105 @@ fn test_histogram_scratch_drain_boundaries_and_saturation() -> Result<()> {
+         Ok(())
+     })
+ }
++
++#[test]
++fn test_validate_tree_bytes_matches_materializing_parser() {
++    let check = |bytes: &[u8]| {
++        let mut tree = PivcoTree::single_symbol(99);
++        let saved_map = *tree.sym_to_rank();
++        let expected = tree.parse_for_decode_into(bytes).is_ok();
++        assert_eq!(
++            PivcoTree::single_symbol(0)
++                .validate_unused_for_decode(bytes)
++                .is_ok(),
++            expected,
++            "{bytes:?}"
++        );
++        let full = PivcoTree::from_bytes(bytes);
++        assert_eq!(full.is_ok(), expected, "{bytes:?}");
++        if let Ok(full) = full {
++            assert_eq!(tree.nodes, full.nodes, "{bytes:?}");
++            assert_eq!(tree.rank_to_sym, full.rank_to_sym, "{bytes:?}");
++            assert_eq!(tree.max_internal_depth, full.max_internal_depth);
++            assert_eq!(tree.has_all_256, full.has_all_256);
++            assert_eq!(tree.is_identity_flat8, full.is_identity_flat8);
++            assert_eq!(tree.to_bytes(), bytes);
++            // Decode-only parsing leaves the encoder map alone, both initially and on reuse.
++            assert_eq!(tree.sym_to_rank(), &saved_map);
++            tree.parse_for_decode_into(bytes).expect("valid on reuse");
++            assert_eq!(tree.sym_to_rank(), &saved_map);
++        } else {
++            assert_eq!(tree, PivcoTree::single_symbol(0));
++        }
++    };
++    let mut rng = StdRng::seed_from_u64(0xA11A_0005);
++    let mut valid = vec![
++        vec![0, 255],
++        (0..=255).fold(vec![8], |mut v, x| {
++            v.push(x);
++            v
++        }),
++    ];
++    let cases = if cfg!(miri) { 3 } else { 12 };
++    for case in 0..cases {
++        let mut counts = [0u64; 256];
++        for (i, c) in counts.iter_mut().enumerate() {
++            if i < 2 + case * 21 {
++                *c = rng.random_range(1..100_000);
++            }
++        }
++        for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
++            for flat in [false, true] {
++                valid.push(PivcoTree::from_histogram(&counts, mode, flat).to_bytes());
++            }
++        }
++    }
++    let step = if cfg!(miri) { 32 } else { 1 };
++    for bytes in valid {
++        assert!(
++            PivcoTree::single_symbol(0)
++                .validate_unused_for_decode(&bytes)
++                .is_ok()
++        );
++        for cut in (0..=bytes.len()).step_by(step) {
++            check(&bytes[..cut]);
++        }
++        if !bytes.is_empty() && !bytes.len().is_multiple_of(step) {
++            check(&bytes);
++        }
++        let mut mutated = bytes.clone();
++        for pos in (0..bytes.len()).step_by(step) {
++            for byte in [0, 1, 2, 8, 9, 255, bytes[pos] ^ 1, bytes[pos] ^ 128] {
++                mutated[pos] = byte;
++                check(&mutated);
++            }
++            mutated[pos] = bytes[pos];
++        }
++        for suffix in [0, 1, 8, 255] {
++            let mut trailing = bytes.clone();
++            trailing.push(suffix);
++            check(&trailing);
++        }
++    }
++    for n in 0..12 {
++        // Left-spine boundary depths and a flat subtree crossing the maximum depth.
++        let mut bytes = vec![1; n];
++        bytes.extend_from_slice(&[0, 0]);
++        for sym in 1..=n {
++            bytes.extend_from_slice(&[0, sym as u8]);
++        }
++        check(&bytes);
++        let mut flat = vec![1; n];
++        flat.extend_from_slice(&[2, 0, 1, 2, 3]);
++        for sym in 4..4 + n {
++            flat.extend_from_slice(&[0, sym as u8]);
++        }
++        check(&flat);
++    }
++    let random_cases = if cfg!(miri) { 64 } else { 4096 };
++    for _ in 0..random_cases {
++        let len = rng.random_range(0..128);
++        let bytes: Vec<u8> = (0..len).map(|_| rng.random()).collect();
++        check(&bytes);
++    }
++}
+diff --git a/src/tree.rs b/src/tree.rs
+index e7b4018..5b41623 100644
+--- a/src/tree.rs
++++ b/src/tree.rs
+@@ -1407,17 +1407,28 @@ impl PivcoTree {
+         self.nodes.clear();
+         let mut max_internal_depth = 0u8;
+ 
+-        deserialize_root::<FULL>(
+-            bytes,
+-            &mut pos,
+-            max_syms,
+-            &mut seen,
+-            &mut self.sym_to_rank,
+-            &mut self.rank_to_sym,
+-            &mut self.nodes,
+-            &mut max_internal_depth,
+-            trace,
+-        )?;
++        if FULL {
++            deserialize_root::<FULL>(
++                bytes,
++                &mut pos,
++                max_syms,
++                &mut seen,
++                &mut self.sym_to_rank,
++                &mut self.rank_to_sym,
++                &mut self.nodes,
++                &mut max_internal_depth,
++                trace,
++            )?;
++        } else {
++            deserialize_decode(
++                bytes,
++                &mut pos,
++                &mut seen,
++                &mut self.rank_to_sym,
++                &mut self.nodes,
++                &mut max_internal_depth,
++            )?;
++        }
+         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
+ 
+         self.has_all_256 = self.rank_to_sym.len() == MAX_SYMBOLS;
+@@ -1517,14 +1528,11 @@ impl PivcoTree {
+         // a single post-loop check instead of branching 256 times inside the unpack loop.
+         let mut code_lens = [0u8; MAX_SYMBOLS];
+         let mut hist = [0usize; 16];
+-        for (i, &b) in nibbles.iter().enumerate() {
+-            let l0 = b & 0x0F;
+-            let l1 = b >> 4;
+-            code_lens[2 * i] = l0;
+-            code_lens[2 * i + 1] = l1;
+-            hist[usize::from(l0)] += 1;
+-            hist[usize::from(l1)] += 1;
+-        }
++        crate::simd::decode_canonical_nibbles(
++            nibbles.try_into().expect("validated nibble length"),
++            &mut code_lens,
++            &mut hist,
++        );
+         if (hist[12] | hist[13] | hist[14] | hist[15]) != 0 {
+             return Err(canonical_nibble_len_error(&code_lens));
+         }
+@@ -2056,6 +2064,120 @@ fn read_validated_sym<const FULL: bool>(
+     Ok(sym)
+ }
+ 
++/// Materializes the byte decoder's tree with an explicit bounded parent stack. Nodes are
++/// still appended in preorder; completing a right child fills its parent's placeholder.
++/// Full parsing retains the recursive path for symbol maps, bounded alphabets and tracing.
++fn deserialize_decode(
++    bytes: &[u8],
++    pos: &mut usize,
++    seen: &mut [u64; 4],
++    rank_to_sym: &mut RankVec,
++    nodes: &mut NodeVec,
++    max_internal_depth: &mut u8,
++) -> Result<()> {
++    let mut parents = [(0u8, None::<ChildSpec>, 0u8); MAX_TREE_DEPTH as usize];
++    let mut depth = 0usize;
++    loop {
++        pivco_ensure!(*pos < bytes.len(), "Unexpected EOF in PivcoTree");
++        let opcode = TreeOpcode::from_byte(bytes[*pos])?;
++        *pos += 1;
++        let mut child = match opcode {
++            TreeOpcode::Internal => {
++                pivco_ensure!(
++                    depth < parents.len(),
++                    "PivcoTree internal node at depth {depth} exceeds max depth {MAX_TREE_DEPTH}"
++                );
++                pivco_ensure!(
++                    nodes.len() < MAX_TREE_NODES,
++                    "PivcoTree has more than {MAX_TREE_NODES} nodes"
++                );
++                parents[depth] = (nodes.len() as u8, None, 0);
++                nodes.push(EMPTY_NODE);
++                depth += 1;
++                *max_internal_depth = (*max_internal_depth).max(depth as u8);
++                continue;
++            }
++            TreeOpcode::Leaf => {
++                pivco_ensure!(*pos < bytes.len(), "Unexpected EOF reading PivcoTree leaf");
++                let sym = bytes[*pos];
++                *pos += 1;
++                let word = usize::from(sym >> 6);
++                let bit = 1u64 << (sym & 63);
++                pivco_ensure!((seen[word] & bit) == 0, "Duplicate leaf symbol {sym}");
++                seen[word] |= bit;
++                rank_to_sym.push(sym);
++                if depth == 0 {
++                    nodes.push(PivcoNode::SingleLeaf { sym });
++                    return Ok(());
++                }
++                ChildSpec::Leaf(sym)
++            }
++            TreeOpcode::Flat { depth: d } => {
++                pivco_ensure!(
++                    depth + usize::from(d) <= usize::from(MAX_TREE_DEPTH),
++                    "PivcoTree flat subtree at depth {depth} + {d} exceeds max depth {MAX_TREE_DEPTH}"
++                );
++                let count = 1usize << d;
++                pivco_ensure!(
++                    bytes.len().saturating_sub(*pos) >= count,
++                    "Unexpected EOF reading PivcoTree flat subtree of depth {d}"
++                );
++                let syms = &bytes[*pos..*pos + count];
++                let mut bad = false;
++                for &sym in syms {
++                    let word = usize::from(sym >> 6);
++                    let bit = 1u64 << (sym & 63);
++                    bad |= (seen[word] & bit) != 0;
++                    seen[word] |= bit;
++                }
++                if bad {
++                    return Err(flat_symbol_error(syms, MAX_SYMBOLS));
++                }
++                let base = rank_to_sym.len();
++                pivco_ensure!(
++                    base + count <= MAX_SYMBOLS,
++                    "PivcoTree has more than {MAX_SYMBOLS} leaf symbols"
++                );
++                rank_to_sym.buf[base..base + count].copy_from_slice(syms);
++                rank_to_sym.len += count as u16;
++                *pos += count;
++                pivco_ensure!(
++                    nodes.len() < MAX_TREE_NODES,
++                    "PivcoTree has more than {MAX_TREE_NODES} nodes"
++                );
++                let idx = nodes.len() as u8;
++                nodes.push(PivcoNode::Flat {
++                    depth: d,
++                    base_rank: base as u8,
++                });
++                ChildSpec::Node(idx)
++            }
++            TreeOpcode::CanonicalNibbles => {
++                pivco_bail!("PivcoTree canonical nibbles opcode 0x0a is only valid at the root")
++            }
++        };
++        loop {
++            if depth == 0 {
++                return Ok(());
++            }
++            let (idx, left_child, pivot_rank) = &mut parents[depth - 1];
++            let Some(left) = *left_child else {
++                *left_child = Some(child);
++                *pivot_rank = rank_to_sym.len() as u8;
++                break;
++            };
++            nodes[usize::from(*idx)] = PivcoNode::Internal {
++                tree_depth: (depth - 1) as u8,
++                pivot_rank: *pivot_rank,
++                left_child: left,
++                right_child: child,
++            };
++            child = ChildSpec::Node(*idx);
++            depth -= 1;
++        }
++    }
++}
++
+ #[expect(clippy::too_many_arguments)]
+ fn deserialize_root<const FULL: bool>(
+     bytes: &[u8],

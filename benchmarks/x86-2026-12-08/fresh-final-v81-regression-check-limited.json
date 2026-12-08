@@ -1,0 +1,420 @@
+{
+  "method": "Pilot limited to the harness default first 512 KiB per input. These observations cannot confirm the whole-file regression flags; superseded by the explicit uncapped recheck.",
+  "rows": [
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.9057711914694557,
+      "recheck_speedup": 0.9065952472468377,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.7476300965161894,
+      "recheck_speedup": 0.8419493561702913,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.7062268834181971,
+      "recheck_speedup": 0.6874279141362493,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.7538098062661911,
+      "recheck_speedup": 0.8423688643974997,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "encode",
+      "screen_speedup": 0.8955986566055306,
+      "recheck_speedup": 0.9047558619689469,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "decode",
+      "screen_speedup": 0.6243903487097952,
+      "recheck_speedup": 0.6232886258617178,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "decode",
+      "screen_speedup": 0.635347832595539,
+      "recheck_speedup": 0.6400542145346586,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.850452845856195,
+      "recheck_speedup": 0.8581011574301847,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.9117133509682291,
+      "recheck_speedup": 0.9113412858092202,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "op": "encode",
+      "screen_speedup": 0.9265646522013719,
+      "recheck_speedup": 0.9259983620277829,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.7979522390368938,
+      "recheck_speedup": 0.8018149674556577,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "screen_speedup": 0.8905791618546984,
+      "recheck_speedup": 0.8952968574334814,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "screen_speedup": 0.9023144175069727,
+      "recheck_speedup": 0.8804687086705814,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.9462463451000135,
+      "recheck_speedup": 0.9486471777328566,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "screen_speedup": 0.9180286821365751,
+      "recheck_speedup": 0.9059230398809263,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "op": "decode",
+      "screen_speedup": 0.9365452552076988,
+      "recheck_speedup": 0.9429667404499559,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.9256695901252067,
+      "recheck_speedup": 0.9273731466713923,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "screen_speedup": 0.944540318773098,
+      "recheck_speedup": 0.9383752242331126,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "screen_speedup": 0.9400419645253373,
+      "recheck_speedup": 0.9435060060060061,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.9396608661784284,
+      "recheck_speedup": 1.0158104213233563,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.7958998769672934,
+      "recheck_speedup": 0.9694644109558042,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-ph",
+      "op": "decode",
+      "screen_speedup": 0.8919386649181472,
+      "recheck_speedup": 1.0847699413273184,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.8624009546543415,
+      "recheck_speedup": 1.0526475767025054,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.7383032560589599,
+      "recheck_speedup": 0.7926837349785444,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.7935642735520985,
+      "recheck_speedup": 1.0319062997694823,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "decode",
+      "screen_speedup": 0.7689121372241843,
+      "recheck_speedup": 0.7728960149025348,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "decode",
+      "screen_speedup": 0.7895583503948522,
+      "recheck_speedup": 0.7934060657792953,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "op": "encode",
+      "screen_speedup": 0.7561988741572688,
+      "recheck_speedup": 1.248276771324505,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-ph",
+      "op": "decode",
+      "screen_speedup": 0.9044816373358551,
+      "recheck_speedup": 1.06537665040112,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.8975863335958151,
+      "recheck_speedup": 1.0506739182733185,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-ph",
+      "op": "decode",
+      "screen_speedup": 0.8919792694342307,
+      "recheck_speedup": 1.0707524561060577,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.8834775851039357,
+      "recheck_speedup": 1.0486354895809897,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-ph",
+      "op": "decode",
+      "screen_speedup": 0.8327548421155632,
+      "recheck_speedup": 1.0613866618116259,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.8334404408895416,
+      "recheck_speedup": 1.0431105739160513,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "op": "decode",
+      "screen_speedup": 0.9342618308791261,
+      "recheck_speedup": 0.9242940816504939,
+      "confirmed_gt5pct_time_regression": true
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-ph",
+      "op": "decode",
+      "screen_speedup": 0.9496849505092502,
+      "recheck_speedup": 0.9849326801333984,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.9013769719741866,
+      "recheck_speedup": 1.004952793278089,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "op": "decode",
+      "screen_speedup": 0.9398681091332269,
+      "recheck_speedup": 1.0131030485856731,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "op": "decode",
+      "screen_speedup": 0.9437442557844142,
+      "recheck_speedup": 1.0132224275573833,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.951000456795727,
+      "recheck_speedup": 1.1194513030288045,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-ph",
+      "op": "decode",
+      "screen_speedup": 0.8338358945778485,
+      "recheck_speedup": 1.0393003873850575,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.8302956073815702,
+      "recheck_speedup": 1.0267463155485037,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.9410214137147802,
+      "recheck_speedup": 1.0498108063049088,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "op": "decode",
+      "screen_speedup": 0.9373254142038794,
+      "recheck_speedup": 1.207862442075,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-ph",
+      "op": "decode",
+      "screen_speedup": 0.9266926830264467,
+      "recheck_speedup": 1.0682803226382258,
+      "confirmed_gt5pct_time_regression": false
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-pha",
+      "op": "decode",
+      "screen_speedup": 0.8844629143057248,
+      "recheck_speedup": 1.059727944639055,
+      "confirmed_gt5pct_time_regression": false
+    }
+  ],
+  "max_bytes": 524288
+}

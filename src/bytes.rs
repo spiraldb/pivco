@@ -1638,6 +1638,15 @@ impl ByteDecoder {
             view.len
         );
         let out = &mut out[..view.len];
+        if view.all_blocks_raw() {
+            return decompress_raw_container(
+                encoded,
+                &view,
+                &self.extra_tree_spans,
+                &mut self.tree,
+                out,
+            );
+        }
         if view.num_blocks() == 0 {
             let (lo, hi) = view.tree_span(0, &self.extra_tree_spans);
             self.tree.parse_for_decode_into(&encoded[lo..hi])?;
@@ -3875,6 +3884,10 @@ impl<'a> ContainerView<'a> {
         (le_u32_at(self.offsets, i) & BLOCK_OFFSET_MASK) as usize
     }
 
+    fn all_blocks_raw(&self) -> bool {
+        self.num_blocks() != 0 && (0..self.num_blocks()).all(|b| self.block_is_raw(b))
+    }
+
     #[inline]
     pub(crate) fn block_is_raw(&self, block_idx: usize) -> bool {
         (le_u32_at(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
@@ -3891,6 +3904,28 @@ impl<'a> ContainerView<'a> {
         let hi = self.offset(block_idx + 1);
         (&self.payload[lo..hi], &self.payload[lo..])
     }
+}
+
+/// Copies an all-raw container after validating every tree, including unused segment trees.
+/// `ContainerView` already checked each raw span and its zero alignment padding.
+fn decompress_raw_container(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    extra_spans: &[(usize, usize)],
+    tree: &mut PivcoTree,
+    out: &mut [u8],
+) -> Result<usize> {
+    validate_unvisited_trees(encoded, view, extra_spans, 0, tree)?;
+    if view.block_size.is_multiple_of(4) || view.num_blocks() == 1 {
+        out.copy_from_slice(&view.payload[..view.len]);
+    } else {
+        for b in 0..view.num_blocks() {
+            let start = b * view.block_size;
+            let n = (view.len - start).min(view.block_size);
+            out[start..start + n].copy_from_slice(&view.block_wire(b)[..n]);
+        }
+    }
+    Ok(view.len)
 }
 
 /// Validates trees not compiled for compressed blocks, including raw-only referenced trees
@@ -4066,6 +4101,15 @@ pub fn decompress_bytes_into(encoded: &[u8], out: &mut [u8]) -> Result<usize> {
         view.len
     );
     let out = &mut out[..view.len];
+    if view.all_blocks_raw() {
+        return decompress_raw_container(
+            encoded,
+            &view,
+            extra_spans,
+            &mut PivcoTree::placeholder(),
+            out,
+        );
+    }
     if view.num_blocks() == 0 {
         let mut tree = PivcoTree::placeholder();
         let (lo, hi) = view.first_tree;

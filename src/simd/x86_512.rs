@@ -3665,3 +3665,63 @@ pub(super) unsafe fn copy_shift_words_avx512(
 include!("x86_512_mapped_root.rs");
 
 include!("x86_512_encode_spine.rs");
+
+/// Fixed 128-byte nibble-table expansion and independent vector histogram bins.
+/// # Safety
+/// AVX-512 F/BW and POPCNT are available; all accesses fit the fixed arrays.
+#[target_feature(enable = "avx512f,avx512bw,popcnt")]
+pub(super) unsafe fn decode_canonical_nibbles_avx512(
+    nibbles: &[u8; 128],
+    lens: &mut [u8; 256],
+    hist: &mut [usize; 16],
+) {
+    use core::arch::x86_64::{
+        _mm512_permutex2var_epi64, _mm512_setr_epi64, _mm512_unpackhi_epi8, _mm512_unpacklo_epi8,
+    };
+    let mask = _mm512_set1_epi8(15);
+    let first = _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11);
+    let second = _mm512_setr_epi64(4, 5, 12, 13, 6, 7, 14, 15);
+    let mut planes = [_mm512_setzero_si512(); 4];
+    for i in 0..2 {
+        // SAFETY: Two complete 64-byte chunks cover the 128 input bytes.
+        let raw = unsafe { _mm512_loadu_si512(nibbles.as_ptr().add(64 * i).cast()) };
+        let lo = _mm512_and_si512(raw, mask);
+        let hi = _mm512_and_si512(_mm512_srli_epi16::<4>(raw), mask);
+        planes[2 * i] = lo;
+        planes[2 * i + 1] = hi;
+        let a = _mm512_unpacklo_epi8(lo, hi);
+        let b = _mm512_unpackhi_epi8(lo, hi);
+        // SAFETY: Each half expands to 128 consecutive output bytes.
+        unsafe {
+            _mm512_storeu_si512(
+                lens.as_mut_ptr().add(128 * i).cast(),
+                _mm512_permutex2var_epi64(a, first, b),
+            );
+            _mm512_storeu_si512(
+                lens.as_mut_ptr().add(128 * i + 64).cast(),
+                _mm512_permutex2var_epi64(a, second, b),
+            );
+        }
+    }
+    for (bin, count) in hist[..12].iter_mut().enumerate() {
+        let needle = _mm512_set1_epi8(bin as i8);
+        *count = planes
+            .iter()
+            .map(|&v| _mm512_cmpeq_epi8_mask(v, needle).count_ones() as usize)
+            .sum();
+    }
+    hist[12..].fill(0);
+    let mut max = _mm512_setzero_si512();
+    for &v in &planes {
+        max = core::arch::x86_64::_mm512_max_epu8(max, v);
+    }
+    if core::arch::x86_64::_mm512_cmpgt_epi8_mask(max, _mm512_set1_epi8(11)) != 0 {
+        for (off, count) in hist[12..].iter_mut().enumerate() {
+            let needle = _mm512_set1_epi8((off + 12) as i8);
+            *count = planes
+                .iter()
+                .map(|&v| _mm512_cmpeq_epi8_mask(v, needle).count_ones() as usize)
+                .sum();
+        }
+    }
+}
