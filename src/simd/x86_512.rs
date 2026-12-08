@@ -1505,9 +1505,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -1527,7 +1525,7 @@ pub(super) unsafe fn dp_sweep_row_avx512(
             continue;
         }
         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = a_coeff[b];
         let va = _mm512_set1_ps(a);
         let vbit = _mm256_set1_epi16((1u16 << b) as i16);
         // SAFETY: `b * dpt_stride + j` stays in `dpt_parity` for every `j <= jcap` (caller).

@@ -897,11 +897,23 @@ fn test_dp_kernels_match_scalar_bits() {
                 }
             }
 
+            let mut a_coeff = [0.0f32; 9];
+            for b in 1..=bmax {
+                a_coeff[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            }
             let mut got = row0.clone();
             let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
             crate::simd::test_only::set_avx512_disabled(disable_avx512);
             let handled = crate::simd::dp_sweep_row_simd(
-                &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
+                &mut got,
+                &mut got_p,
+                jcap,
+                &border,
+                bmax,
+                &a_coeff[..=bmax],
+                tc1,
+                &dpt,
+                stride,
             );
             crate::simd::test_only::set_avx512_disabled(false);
             assert!(handled, "{mode_name} sweep not handled");
@@ -1035,10 +1047,22 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
             }
         }
 
+        let mut a_coeff = [0.0f32; 9];
+        for b in 1..=bmax {
+            a_coeff[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        }
         let mut got = row0.clone();
         let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
         assert!(crate::simd::dp_sweep_row_simd(
-            &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
+            &mut got,
+            &mut got_p,
+            jcap,
+            &border,
+            bmax,
+            &a_coeff[..=bmax],
+            tc1,
+            &dpt,
+            stride,
         ));
         let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
         assert_eq!(
