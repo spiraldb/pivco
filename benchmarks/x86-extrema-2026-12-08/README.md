@@ -7,6 +7,49 @@ encoded sizes within 3%, and at least 20% throughput wins. It is **not yet estab
 
 ## Latest completed end-to-end CI
 
+[Run 48119843043](https://github.com/spiraldb/pivco/actions/runs/48119843043) measures
+`c94299b` against `6952b3b`, including the retained sparse AVX2 merge. All benchmark
+and build/test/lint/docs/MSRV jobs pass. The same-process full sweep records:
+
+| Actual runner | Encode cases >=20% faster | Decode cases >=20% faster | Peak encode / decode gains |
+| --- | ---: | ---: | ---: |
+| AVX2, Milan | 54 / 280 | 9 / 280 | 3.036x / 1.346x |
+| AVX-512, Sapphire Rapids | 46 / 280 | 0 / 280 | 1.810x / 1.103x |
+
+Every encode case passes the 3% main-relative cutoff. Native also passes every decode
+case. Milan's full sweep flags MobilePhoneModel shallow-d3 decode at +8.98% elapsed
+time. The 15-sample, 50ms-target shared-buffer confirmation covers all ten policies of
+four flagged/historical inputs (40 stream pairs); native confirms 30 stream pairs.
+All actual streams match. Native has no confirmed >3% loss. Milan confirms three:
+MobilePhoneModel shallow-d3 +9.20%, AdvEngineID PH-sampled +3.66%, and AdvEngineID
+shallow-d2 +3.86%. Nine CounterID decode gains remain 32–35%. These gaps keep the
+target open; all full and longer observations are retained in `ci-sparse-v55-*`.
+
+The independent C sweep has all 112 shared encode cases within 3% on both runners.
+Decode passes 111/112 on each ordinary sweep; MR PH on Milan (+8.49%) and JSON Exact
+on native (+4.22%) both pass their longer C retests. No shared C gap remains in the
+25 Milan / 38 native longer confirmations. Original tables and all process-based
+main-relative flags remain archived alongside the shared-buffer results.
+
+The final local `sparse-ci-v55-fresh-*` sweep uses ordinary release flags against fresh
+develop and passes all 1,120 operation cases, with all 560 streams identical. It records
+58/280 AVX2 and 40/280 native encode wins >=20% (maxima 3.450x / 1.916x), plus nine
+AVX2 CounterID decode wins >=20% (maximum 1.240x). These are Granite Rapids results.
+
+The subsequent constant-word tail trial (`sparse-zero-v56-*`) produces no useful
+CounterID gain and flags one NCI shallow-d0 encode loss of 4.55%; it is rejected and
+the production codec stays at `c94299b`. Its source patch and every sample are kept.
+The next CI diagnosis samples the same uninstrumented paired executable on Milan,
+so both versions retain their normal source and compiler flags.
+
+[CodSpeed run 48119974050](https://github.com/spiraldb/pivco/actions/runs/48119974050)
+also uploads all existing cases and reports no regression alerts, comparing `c94299b`
+with the previous branch run `6ea7b0a`. Its exact check output is retained. The explicit
+`bench/codspeed` label can now opt drafts into the ordinary PR comparison against
+develop, avoiding that manual branch-run baseline selection.
+
+## Earlier paired baseline
+
 [Run 48115716397](https://github.com/spiraldb/pivco/actions/runs/48115716397) measures
 `6ea7b0a` against `6952b3b`. The production codec is unchanged from `05c2c51`.
 All jobs pass, including the independent build/test/lint/docs/MSRV workflow. The new
@@ -40,7 +83,7 @@ The backend warns that it does not recognize these walltime hosts as Macro Runne
 its classification does not itself enforce this task's stricter 3% per-case cutoff.
 The exact check output is archived in `codspeed-6ea7b0a-check.json`.
 
-## Sparse AVX2 merge follow-up, awaiting CI
+## Isolated sparse AVX2 merge follow-up
 
 The new sparse CV/VC path skips shuffle and vector-source loads for constant-only
 64-bit bitmap words. It is selected only for in-place nodes of at least 256 output
@@ -60,9 +103,8 @@ later test changes strengthen sparse in-place coverage at every byte alignment.
 All 96 library tests, workspace tests, strict Clippy and AddressSanitizer pass. The
 existing alignment oracle now includes sparse masks and both in-place constant/vector
 directions, while corrupted-count cases cross 256-byte and 1KiB boundaries. No new
-CodSpeed case or benchmark name is added. Real-runner CI will compare the final
-source against fresh develop and C, then confirm every flagged input and three
-historical outliers with 15 alternating samples targeting 50ms per batch.
+CodSpeed case or benchmark name is added. The real-runner comparison and longer
+confirmation results are reported above.
 
 ## Previous independent-process confirmation
 

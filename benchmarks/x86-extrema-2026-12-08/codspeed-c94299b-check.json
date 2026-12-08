@@ -1,0 +1,106 @@
+{
+  "id": 147670104290,
+  "name": "CodSpeed Performance Analysis",
+  "node_id": "CR_kwDOWC6EY88AAAAiYdL44g",
+  "head_sha": "c94299b861f7338a0aa96fdb4af1be5c01ae2a39",
+  "external_id": "",
+  "url": "https://api.github.com/repos/spiraldb/pivco/check-runs/147670104290",
+  "html_url": "https://github.com/spiraldb/pivco/runs/147670104290",
+  "details_url": "https://app.codspeed.io/spiraldb/pivco/runs/6b184050fee76bde36637aa2?utm_source=github&utm_medium=check&utm_content=details",
+  "status": "completed",
+  "conclusion": "success",
+  "started_at": "2026-12-08T17:38:21Z",
+  "completed_at": "2026-12-08T17:38:21Z",
+  "output": {
+    "title": "Performance Gate Passed",
+    "summary": "\n<details>\n<summary><b>1 warning</b></summary>\n\n> :warning: **Walltime results may be unreliable**\n>\n> Some benchmarks used the Walltime instrument outside CodSpeed Macro Runners, which can make the results inconsistent.\n>\n> [Learn more about Macro Runners](https://codspeed.io/docs/features/macro-runners?utm_source=github&utm_medium=check&utm_content=walltime_unknown_machine)\n>\n> [See affected benchmarks](https://app.codspeed.io/spiraldb/pivco/runs/6b184050fee76bde36637aa2?q=has%3Awalltime_unknown_machine&utm_source=github&utm_medium=check&utm_content=affected_benchmarks)\n\n</details>\n\n\n`⚡ 1` improved benchmark  \n`✅ 128` untouched benchmarks  \n`⏩ 292` skipped benchmarks[^skipped]  \n\n\n\n### Performance Changes\n\n|     | Mode | Benchmark | `BASE` | `HEAD` | Efficiency |\n| --- | ---- | --------- | ------ | ------ | ---------- |\n| ⚡ | Walltime | [`` encode_avx512[skewed_gt_u64/pha] ``](https://app.codspeed.io/spiraldb/pivco/runs/6b184050fee76bde36637aa2?uri=benches%2Fint.rs%3A%3Aencode_avx512%255Bskewed_gt_u64%2Fpha%255D&runnerMode=WallTime&utm_source=github&utm_medium=check&utm_content=benchmark) | 491.8 µs | 445.1 µs | +10.5% |\n\n> [!TIP]\n> Curious why performance improved? Comment `@codspeedbot explain why performance improved` on this PR, or directly use the [CodSpeed MCP](https://codspeed.io/docs/ai/mcp?utm_source=github&utm_medium=check&utm_content=mcp_tip_improvement) with your agent.\n\n---\n\n<sub>Comparing <code>ji/codex/x86-extrema-fresh</code> (c94299b) with <code>ji/codex/x86-extrema-fresh</code> (6ea7b0a)</sub>\n\n<a href=\"https://app.codspeed.io/spiraldb/pivco/runs/6b184050fee76bde36637aa2?utm_source=github&utm_medium=check&utm_content=button\">\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"https://codspeed.io/pr-report/open-in-codspeed-dark.svg\">\n    <source media=\"(prefers-color-scheme: light)\" srcset=\"https://codspeed.io/pr-report/open-in-codspeed-light.svg\">\n    <img alt=\"Open in CodSpeed\" src=\"https://codspeed.io/pr-report/open-in-codspeed-light.svg\" width=\"169\" height=\"32\">\n  </picture>\n</a>\n\n\n[^skipped]: 292 benchmarks were skipped, so the baseline results were used instead. If they were deleted from the codebase, [click here and archive them to remove them from the performance reports](https://app.codspeed.io/spiraldb/pivco/runs/6b184050fee76bde36637aa2?q=is%3Askipped&utm_source=github&utm_medium=check&utm_content=archive).\n",
+    "text": null,
+    "annotations_count": 0,
+    "annotations_url": "https://api.github.com/repos/spiraldb/pivco/check-runs/147670104290/annotations"
+  },
+  "check_suite": {
+    "id": 130086293378
+  },
+  "app": {
+    "id": 257293,
+    "client_id": "Iv1.e7febeb3870a36fb",
+    "slug": "codspeed",
+    "node_id": "A_kwHOBvQP3M4AA-0N",
+    "owner": {
+      "login": "CodSpeedHQ",
+      "id": 116658140,
+      "node_id": "O_kgDOBvQP3A",
+      "avatar_url": "https://avatars.githubusercontent.com/u/116658140?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/CodSpeedHQ",
+      "html_url": "https://github.com/CodSpeedHQ",
+      "followers_url": "https://api.github.com/users/CodSpeedHQ/followers",
+      "following_url": "https://api.github.com/users/CodSpeedHQ/following{/other_user}",
+      "gists_url": "https://api.github.com/users/CodSpeedHQ/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/CodSpeedHQ/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/CodSpeedHQ/subscriptions",
+      "organizations_url": "https://api.github.com/users/CodSpeedHQ/orgs",
+      "repos_url": "https://api.github.com/users/CodSpeedHQ/repos",
+      "events_url": "https://api.github.com/users/CodSpeedHQ/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/CodSpeedHQ/received_events",
+      "type": "Organization",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "name": "CodSpeed",
+    "description": "## What is [CodSpeed](https://codspeed.io)?\r\nCodSpeed is a **continuous benchmarking** platform that allows you to **track** and **compare** the **performance** of your codebase during development.\r\n\r\nIt uses a smart **runtime engine** to measure the performance of your code in an **accurate** and **reproducible** way without creating a huge **runtime overhead**, unlike traditional benchmarks.\r\n\r\nCodSpeed produces detailed **performance reports** helping you **improve** your codebase **performance**, directly **within your repository provider** (Pull Requests comments, Merge checks, ...).\r\n\r\n## How it works\r\n\r\nThe core of the **performance measurement** is done directly within your **CI environment** through the **CodSpeed Action**. Allowing you to **stay the sole owner** of your data and to keep your **codebase private**.\r\n\r\nOnce the performance data is generated, **only the benchmark results** are sent to the CodSpeed servers to be **analyzed**.\r\n\r\nThen, performance reports are **generated** and **published** directly **within your repository provider**.\r\n\r\n## How long does it take to install?\r\n\r\nIf you're **already benchmarking** your codebase, you can plug your **existing benchmarks** to CodSpeed in **less than 5 minutes** since CodSpeed benchmark's API is **compatible** with the most **popular benchmarking frameworks**.\r\n\r\nIf **you haven't any benchmarks yet**, we provide an **intuitive** benchmarking API that allows you to **create your first benchmarks** in a **few minutes**.\r\n",
+    "external_url": "https://codspeed.io",
+    "html_url": "https://github.com/apps/codspeed",
+    "created_at": "2022-11-02T17:17:13Z",
+    "updated_at": "2026-11-30T14:14:36Z",
+    "permissions": {
+      "actions": "write",
+      "checks": "write",
+      "contents": "write",
+      "emails": "read",
+      "issues": "write",
+      "members": "read",
+      "metadata": "read",
+      "organization_self_hosted_runners": "write",
+      "pull_requests": "write",
+      "statuses": "read",
+      "workflows": "write"
+    },
+    "events": [
+      "issue_comment",
+      "organization",
+      "pull_request",
+      "pull_request_review",
+      "pull_request_review_comment",
+      "push",
+      "repository",
+      "workflow_job",
+      "workflow_run"
+    ]
+  },
+  "pull_requests": [
+    {
+      "url": "https://api.github.com/repos/spiraldb/pivco/pulls/131",
+      "id": 5711884157,
+      "number": 131,
+      "head": {
+        "ref": "ji/codex/x86-extrema-fresh",
+        "sha": "c94299b861f7338a0aa96fdb4af1be5c01ae2a39",
+        "repo": {
+          "id": 1479443555,
+          "url": "https://api.github.com/repos/spiraldb/pivco",
+          "name": "pivco"
+        }
+      },
+      "base": {
+        "ref": "develop",
+        "sha": "6952b3b1d91d5f3872527b3750fc368b541b799b",
+        "repo": {
+          "id": 1479443555,
+          "url": "https://api.github.com/repos/spiraldb/pivco",
+          "name": "pivco"
+        }
+      }
+    }
+  ]
+}

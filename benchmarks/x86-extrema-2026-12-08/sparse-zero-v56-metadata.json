@@ -1,0 +1,67 @@
+{
+  "rustflags": "-C target-cpu=x86-64-v3",
+  "versions": {
+    "base": {
+      "source_sha256": "5770d70885262d604095e9338a7d628b32250d9861e9236d06f8cf796539529c",
+      "alias": "pivco_base",
+      "revision": "c94299b",
+      "source": "/home/ec2-user/pivco/target/extrema/sources/sparse-ci-v55",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/pivco_base/Cargo.toml",
+        "--target-dir",
+        "/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    },
+    "head": {
+      "source_sha256": "74225a07817652d09d743faa3def8c8db9b8882ea3fdcc32ffb79d0f1fe51f2f",
+      "alias": "pivco_head",
+      "revision": "sparse-zero-v56",
+      "source": "/home/ec2-user/pivco/target/extrema/sources/sparse-zero-v56",
+      "build_command": [
+        "cargo",
+        "build",
+        "--offline",
+        "--release",
+        "--lib",
+        "--manifest-path",
+        "/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/pivco_head/Cargo.toml",
+        "--target-dir",
+        "/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/target",
+        "--message-format=json-render-diagnostics"
+      ]
+    }
+  },
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+  "driver_sha256": "76a8f8221b990109f11f06aa3fec9ba40a7b5589ac2fb1ac2597fa94e4f88a34",
+  "binary_sha256": "647de4b5be38b9b1df83f3174193c2c6e386186a015e4b301fe22fb750c439ae",
+  "link_command": [
+    "rustc",
+    "--edition=2024",
+    "-O",
+    "--crate-name",
+    "pivco_compare_versions",
+    "-C",
+    "target-cpu=x86-64-v3",
+    "/home/ec2-user/pivco/tools/paired_versions.rs",
+    "-o",
+    "/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/paired_versions",
+    "--extern",
+    "pivco_base=/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/target/release/libpivco_base.rlib",
+    "--extern",
+    "pivco_head=/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/target/release/libpivco_head.rlib",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/target/release",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/target/release/build/autocfg/a3d12e5083c7e451/out",
+    "-L",
+    "dependency=/home/ec2-user/pivco/target/extrema/sparse-zero-v56-paired/target/release/build/num-traits/072461b662e91f69/out"
+  ]
+}

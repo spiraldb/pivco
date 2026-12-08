@@ -255,6 +255,10 @@ A benchmark name identifies its history in CodSpeed. Renaming a benchmark starts
   reports into its own series. Pull requests run walltime only when they change the benchmarks or
   carry the `bench/codspeed` label.
 
+Draft pull requests require the explicit `bench/codspeed` label. This runs the normal
+PR comparison against develop; a manual branch run can instead compare with the previous
+run on that branch.
+
 ### Give short benchmarks enough measured work
 
 Simulation has a fixed harness cost, so most of a very short benchmark's reported time can come from
