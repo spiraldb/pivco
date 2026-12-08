@@ -138,7 +138,6 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
                 counts[i] = counts[i].saturating_add(sum);
             }
         }
-        return;
     }
 
     // Chunk by `2^30` bytes so no `u32` bin can ever overflow before folding into `u64`.
