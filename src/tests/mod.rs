@@ -29,7 +29,11 @@ use crate::Result;
 fn with_each_simd_level(f: impl Fn() -> Result<()>) -> Result<()> {
     f()?;
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    if crate::simd::test_only::has_avx512() {
+    if crate::simd::test_only::has_avx512_base() {
+        crate::simd::set_kernel_cap(crate::simd::KernelCap::V4);
+        let result = f();
+        crate::simd::set_kernel_cap(crate::simd::KernelCap::Native);
+        result?;
         crate::simd::test_only::set_avx512_disabled(true);
         let result = f();
         crate::simd::test_only::set_avx512_disabled(false);

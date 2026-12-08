@@ -1,0 +1,53 @@
+[
+  {
+    "step": "asan-native-std",
+    "exit_code": 0,
+    "seconds": 42.07312631607056,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--features",
+      "std",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
+  {
+    "step": "asan-native-nostd",
+    "exit_code": 0,
+    "seconds": 18.234705924987793,
+    "command": [
+      "/home/ec2-user/.rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/bin/cargo",
+      "test",
+      "-p",
+      "pivco",
+      "--no-default-features",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
+  {
+    "step": "regression-recheck",
+    "exit_code": 0,
+    "seconds": 53.68979239463806,
+    "command": [
+      "python3",
+      "/tmp/pivco-recheck-fresh.py"
+    ]
+  },
+  {
+    "step": "regression-recheck-whole",
+    "exit_code": 0,
+    "max_bytes": 0,
+    "samples": 7,
+    "observations": 644,
+    "command": [
+      "python3",
+      "/tmp/pivco-recheck-fresh-whole.py"
+    ]
+  }
+]

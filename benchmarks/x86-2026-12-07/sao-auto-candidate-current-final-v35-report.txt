@@ -1,0 +1,54 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5880411914
+#
+# Overhead  Symbol                                                                                             IPC   [IPC Coverage]
+# ........  .................................................................................................  ....................
+#
+    30.81%  [.] pivco::simd::x86_512::histogram_stack_avx512                                                   -      -
+    11.08%  [.] pivco::simd::x86_512::mapped_partition::<4, 4>                                                 -      -
+     9.97%  [.] pivco::simd::x86_512::partition_ranks_sides_avx512::<true, true>                               -      -
+     6.03%  [.] pivco::joint::solve_slot_dp_with_precomp                                                       -      -
+     5.37%  [.] pivco::simd::x86_512::dp_sweep_row_avx512                                                      -      -
+     5.35%  [.] pivco::simd::x86_512::vert512_pack_avx512                                                      -      -
+     5.10%  [.] pivco::bytes::plan_trees_with_scratch                                                          -      -
+     5.10%  [.] pivco::tree::compute_huffman_lengths                                                           -      -
+     4.23%  [.] __memmove_avx512_unaligned_erms                                                                -      -
+     2.65%  [.] pivco::bytes::entropy_bits_with_len                                                            -      -
+     2.50%  [.] pivco::joint::joint_optimize_lengths_bounded                                                   -      -
+     2.46%  [.] core::slice::sort::unstable::quicksort::quicksort::<u64, <u64 as core::cmp::PartialOrd>::lt>   -      -
+     1.52%  [.] <pivco::joint::DpPrecomp>::build                                                               -      -
+     1.45%  [.] pivco::simd::pack_flat_codes                                                                   -      -
+     0.82%  [.] <pivco::tree::PivcoTree>::from_code_lens                                                       -      -
+     0.76%  [.] pivco::codec::encode::encode_internal_node                                                     -      -
+     0.63%  [.] pivco::joint::joint_optimize_lengths_bounded::{closure#0}                                      -      -
+     0.57%  [.] __memset_avx512_unaligned_erms                                                                 -      -
+     0.51%  [.] pivco::simd::x86::vert_pack_avx2                                                               -      -
+     0.50%  [.] pivco::tree::build_flat_aware_from_code_lens::<128>                                            -      -
+     0.38%  [.] pivco::tree::compile_arena_subtree::<128, true>                                                -      -
+     0.32%  [.] pivco::tree::huffman_code_lens                                                                 -      -
+     0.25%  [.] pivco::codec::encode::encode_block_symbols_two_children                                        -      -
+     0.19%  [.] pivco::simd::x86::pack_flat_codes_avx2                                                         -      -
+     0.19%  [.] pivco::bytes::plan_trees_with_scratch::{closure#1}                                             -      -
+     0.13%  [.] pivco::joint::run_dp_cascade_buf::<pivco::joint::joint_optimize_lengths_bounded::{closure#2}>  -      -
+     0.13%  [.] pivco::joint::finish_bucket_eval                                                               -      -
+     0.13%  [.] <pivco::bytes::ByteEncoder>::try_encode_block_inner                                            -      -
+     0.13%  [.] _int_free                                                                                      -      -
+     0.13%  [.] pivco::bitmap_rans::write_node_bitmap                                                          -      -
+     0.13%  [.] pivco::codec::encode::pack_ordered_node                                                        -      -
+     0.13%  [.] <pivco::tree::PivcoTree>::compile_raw_tree::<128>                                              -      -
+     0.06%  [.] pivco::bytes::plan_trees_with_scratch::{closure#2}                                             -      -
+     0.06%  [.] pivco::tree::collect_code_lens                                                                 -      -
+     0.06%  [.] <pivco::bytes::ByteEncoder>::compress_into                                                     -      -
+     0.06%  [.] <pivco::bytes::TreePlanRef>::write_section_to                                                  -      -
+     0.06%  [.] pivco::tree::accumulate_histogram                                                              -      -
+     0.06%  [.] core::slice::sort::shared::pivot::median3_rec::<u64, <u64 as core::cmp::PartialOrd>::lt>       -      -
+
+
+#
+# (Tip: Show user configuration overrides: perf config --user --list)
+#

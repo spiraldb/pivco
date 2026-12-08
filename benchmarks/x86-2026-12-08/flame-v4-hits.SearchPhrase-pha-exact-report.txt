@@ -1,0 +1,35 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5442711271
+#
+# Overhead  Symbol                                                                     IPC   [IPC Coverage]
+# ........  .........................................................................  ....................
+#
+    61.13%  [.] pivco::simd::x86_512::merge_vec_vec_avx512                             -      -            
+    14.26%  [.] pivco::simd::x86_512::merge_cst_cstcst_avx512::<false>                 -      -            
+     9.98%  [.] pivco::simd::x86_512::vert512_merge_avx512                             -      -            
+     4.97%  [.] pivco::codec::plan::plan_block                                         -      -            
+     2.12%  [.] pivco::simd::x86_512::vert_merge_avx512                                -      -            
+     2.05%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -            
+     1.57%  [.] pivco::simd::x86_512::unpack_flat_avx512                               -      -            
+     1.44%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -            
+     0.81%  [.] pivco::simd::unpack_flat_codes                                         -      -            
+     0.50%  [.] __memset_avx512_unaligned_erms                                         -      -            
+     0.34%  [.] pivco::bytes::decompress_bytes_into                                    -      -            
+     0.14%  [.] __memmove_avx512_unaligned_erms                                        -      -            
+     0.14%  [.] cfree@GLIBC_2.2.5                                                      -      -            
+     0.14%  [.] pivco::codec::split_internal_block                                     -      -            
+     0.14%  [.] pivco::bytes::validate_block_offsets                                   -      -            
+     0.07%  [.] pivco::simd::merge_vec_vec_raw                                         -      -            
+     0.07%  [.] pivco::simd::x86_512::merge_cst_side_avx512::<false>                   -      -            
+     0.07%  [.] pivco::codec::plan::try_decode_trivial_root                            -      -            
+     0.07%  [.] _int_malloc                                                            -      -            
+
+
+#
+# (Tip: Sample related events with: perf record -e '{cycles,instructions}:S')
+#

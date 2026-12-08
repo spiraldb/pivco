@@ -1,0 +1,54 @@
+{
+  "base-20f63c1d": {
+    "sha": "20f63c1dc7fdc3f57972eeccbed5a88f039e9560",
+    "source_sha256": "fbebf7fb9e4bf27a971cbe9585c36e150604d51ca4cfa0ae03264e28a1c128b4"
+  },
+  "candidate-current-final-v34": {
+    "snapshot": "working-tree",
+    "head": "6d6e7eb76716dd96cfc4dd8eac848ceecd1cd7e0",
+    "source_sha256": "9ef266f1be7319cd91c5ecc938c7ac5b8040ff4897f954ca31c5312c14a4023e"
+  },
+  "candidate-current-final-v35": {
+    "snapshot": "working-tree",
+    "head": "ce292d5a62e219b00ae0b6c60225ffa118bc6ac3",
+    "source_sha256": "b77f64d932db5f4a8a7bab66620bfabcc484d2bb6a44b9230a4f0c024b7718c1"
+  },
+  "candidate-current-v31": {
+    "snapshot": "working-tree",
+    "head": "6d6e7eb76716dd96cfc4dd8eac848ceecd1cd7e0",
+    "source_sha256": "b9fd6206ec48ee0736613ab632aadcb26ee5c4d8a19aa2a689bf808ca240e1ad"
+  },
+  "current-pr-112-6aabc76b": {
+    "sha": "6aabc76b699b5bd941a2caa04ba69d0e03974719",
+    "api_observed_sha": "27f529d43722d624603425cdabcbcc62c7448fef",
+    "purpose": "Frozen fetched open PR head; selected x86 workload scope",
+    "source_sha256": "3713be2930eae6c40c5586dbd78ab1eb282b1ce7d8318267d01bc419fb21d395"
+  },
+  "current-pr-115-c16fc048": {
+    "sha": "c16fc048686cec3fcd181f8f6a7216a0d9d7fc69",
+    "purpose": "Pinned current develop / newly requested x86 decode and encode salvage PRs",
+    "source_sha256": "9ff17f7e260beafbeca7898e09170e0f7f93ce5bca26fb909692a4ee18f6092c"
+  },
+  "current-pr-116-7b24ca9b": {
+    "sha": "7b24ca9b975e538609d14f8d6c8cd77ce2e3a51f",
+    "purpose": "Pinned current develop / newly requested x86 decode and encode salvage PRs",
+    "source_sha256": "291e80c25d82a075bd7f12900f793c7d521f4fbe41b4f0f486b7edf6ea5d9b3e"
+  },
+  "current-pr-117-43cf86ca": {
+    "sha": "43cf86ca2878219dbfeadf4b13cf9b380782db39",
+    "api_observed_sha": "43cf86ca2878219dbfeadf4b13cf9b380782db39",
+    "purpose": "Frozen fetched open PR head; selected x86 workload scope",
+    "source_sha256": "93ef8f4b049998030c88f7013e4cc0cea171fd7331c764279b2b2c4743b9d315"
+  },
+  "current-pr-118-da2ae661": {
+    "sha": "da2ae6613b2f5933ac6ce92fb35275668f00814b",
+    "api_observed_sha": "da2ae6613b2f5933ac6ce92fb35275668f00814b",
+    "purpose": "Frozen fetched open PR head; selected x86 workload scope",
+    "source_sha256": "34cd9bfe188768aa79df02f4c642415c2d97744f5f7ac829b525708c83375d35"
+  },
+  "develop-0a2474c": {
+    "sha": "0a2474c72f9731e85b40223f3f4deac14f821efe",
+    "purpose": "Pinned current develop / newly requested x86 decode and encode salvage PRs",
+    "source_sha256": "34cd9bfe188768aa79df02f4c642415c2d97744f5f7ac829b525708c83375d35"
+  }
+}

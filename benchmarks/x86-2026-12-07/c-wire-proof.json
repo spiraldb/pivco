@@ -1,0 +1,9 @@
+{
+  "actual_C_paired_Rust_streams_matching_ordinary": 224,
+  "matched_fields": [
+    "encoded_bytes",
+    "hash"
+  ],
+  "ordinary_repetitions_checked_per_stream": 6,
+  "C_pin": "16b48fcfcbd5cd71d945eb48e2702eec398bb36b"
+}

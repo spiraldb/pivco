@@ -252,3 +252,211 @@ Copyright the Vortex contributors, licensed under
 [FastLanes](https://github.com/spiraldb/fastlanes/blob/develop/BENCHMARKING.md) guide. Changes:
 kept the microbenchmark and CodSpeed sections, added the walltime jobs, and replaced the examples
 with `pivco` ones.
+
+## Locally measured x86 integration (2026-12-08)
+
+The [new fresh-develop report](benchmarks/x86-2026-12-08/README.md) rebases onto
+`ee4b849` (#126), preserves its iterative parser/raw-copy path, and adds a measured
+native AVX-512 canonical-table parser. The final isolated 20-case screen improves
+native decode 1.0125x; AVX2 remains neutral after excluding its experimental histogram.
+Full 168-case-per-operation comparisons with fresh develop, 112 paired C cases per
+tier, controlled counters, six cycle profiles and every remaining loss are included.
+Six capped/native ASAN configurations and std/no-std checks pass. The 22 CodSpeed
+cases and names are unchanged.
+
+### December 7 measurements (historical)
+
+The [remaining-decode follow-up](benchmarks/x86-2026-12-07/decode-burndown/README.md) records the
+rebase onto `03b1a9f` (#122), the actual Milan/Sapphire losses, and 17 additional local prototypes.
+None established a broad enough local improvement to enter production. Actual-CPU experiments
+failed before starting jobs and were retried; no new CPU results are claimed.
+
+The prior comparison measured develop `c8a7e3ec09277fcf6c44c6405cc2a7258852455b`
+(#121); benchmark-only develop `03b1a9f` had identical library source. The [fresh-develop follow-up](benchmarks/x86-2026-12-07/loss-burndown/README.md)
+records the new AVX2 register DP, isolated component measurements, counters, six
+flamegraphs and the full local corpus results. Across 168 cases per operation,
+encode/decode speedups over that base are 1.4894x/1.2132x for v3 and
+1.6268x/1.1121x for native v4. Longer runs confirm 39 of 42 regression flags;
+those cases remain visible alongside the averages.
+
+Against pinned C, the local 112-case sweeps leave one encode / zero decode losses
+on v3 and two encode / fourteen decode losses on native v4. These are Granite
+Rapids observations; Milan/Sapphire Rapids CI is separate evidence. V44 is the
+measured x86 source. Checkout V49 changes only the target-gated NEON unseen-symbol
+scanner to preserve its exact early-stop prefix; all 336 corpus streams match V44
+in the follow-up smoke check. Native ARM unit and ASAN CI subsequently passed; the
+follow-up bundle preserves its earlier capture state.
+
+### Earlier V35 measurements
+
+The V35 measurement below used develop `20f63c1dc7fdc3f57972eeccbed5a88f039e9560`
+(including the integer cache/options and AVX2 merges). The measured source is
+`candidate-current-final-v35`, library SHA256
+`432de08d5a47885263f04d4b0f856670e1d2236646c21bf878258b79ad9dfc14`.
+The committed [evidence directory](benchmarks/x86-2026-12-07) contains the raw
+samples, every per-case comparison, counter observations, 20 flamegraphs,
+regression checks, source hashes and linked-feature proofs. This is a local
+Granite Rapids result, not a claim about all x86 processors or CI runners.
+
+Speedup below means baseline time / candidate time: larger is faster. Whole
+inputs, 28 files, six modes, two operations and two ISA tiers yield 4,032
+ordinary observations (three alternating samples per version). Each tier has
+168 input/mode cases per operation. CPU 4 is pinned, argv[0] is fixed, each
+sample targets 20 ms, and heavy work runs sequentially. Results use medians
+per case and geometric means across paired cases. PH/PHA use each source's
+actual defaults, including exact histograms (`sampled_histograms=false`).
+
+| Baseline and scope | v3 encode | v3 decode | native v4 encode | native v4 decode |
+| --- | ---: | ---: | ---: | ---: |
+| develop `20f63c1`, 168 cases/operation | 1.4754x | 1.2141x | 1.6260x | 1.1148x |
+| PR115 `c16fc048`, 52 shared cases/operation | 1.2122x | 1.3159x | 1.3167x | 1.1330x |
+| PR116 `7b24ca9b`, 52 shared cases/operation | 1.1294x | 1.4262x | 1.2044x | 1.1197x |
+| PR112 `6aabc76b`, 52 shared cases/operation | 1.2181x | 1.4289x | 1.3211x | 1.1235x |
+| PR117 `43cf86ca`, 52 shared cases/operation | 1.2157x | 1.4335x | 1.3198x | 1.1295x |
+| PR118 `da2ae661`, 52 shared cases/operation | 1.2223x | 1.4281x | 1.3219x | 1.1266x |
+
+The five pinned PR-head comparisons (captured before the latest merges) use 13 selected files and the four shared Huffman
+modes; they are not full-corpus six-mode results. Branch discovery found 112
+names / 110 distinct heads, but timing every head is not claimed. The exact
+fetched PR SHAs are in [inventory.json](benchmarks/x86-2026-12-07/inventory.json).
+PR112 moved between API discovery and fetch; both observations are retained.
+The raw archive has 11,808 rows at ten immutable labels, including earlier
+candidates as separately named controls. All 168 V35 corpus streams per tier
+match V34 in size and hash after the latest rebase.
+
+### Why the retained components are present
+
+| Component | Purpose and evidence | Limits and tradeoffs |
+| --- | --- | --- |
+| AVX2 merge pipeline, BMI2 three-leaf reconstruction, vertical flat kernels and popcounts | Reduce merge/plan overhead; whole-input URL PH decode is 1.62x faster than develop, with 1.63x fewer cycles and 1.73x fewer instructions. SAO PH is 1.44x faster with 1.46x fewer cycles. Independent scalar/lane, count, tail and malformed-input oracles cover the kernels. | BMI2 has a CPU policy; optional instructions stay behind feature checks. The gains include tree/layout and caller changes, so they are not an isolated gain from one intrinsic. |
+| Native partitioning, CSA histograms and direct PH header writes | Reduce full-input counting, rank mapping and repeated metadata work. Native Dickens PH encode is 1.36x develop in the controlled region; SAO Auto is 1.39x. | These are full entry-point results. Exact default histogram counting remains a major encode cost. |
+| Triangular joint DP, shared precomputation, single-lambda Fast path, radix Huffman and MaybeUninit InlineVec | Remove repeated tree-builder work and scratch initialization. Native SAO Exact encode is 1.49x develop with 1.21x fewer instructions; HTML Exact is 1.75x with 1.47x fewer instructions. | Exact mode still loses on several other text inputs. Unsafe initialized-prefix operations require the included differential tests and sanitizer checks. |
+| Bucket sorting | Use insertion sort through 24 keys and standard unstable sort above that threshold. The isolated 13-file/four-mode/five-repeat screen improves native encoding 1.0206x; SAO Auto 1.0816x and X-ray Auto 1.0892x, with identical streams. | v3 is effectively flat (1.0016x). A more complex custom radix implementation did not beat the standard sort and is excluded. |
+| Grouped identity Flat8 shortcut | Avoid solving a wide, near-uniform alphabet when the existing modeled budget permits identity Flat8. Native synthetic alphabets of 240/250 symbols improve Auto encode 2.01/2.12x and decode 1.75/1.79x at equal sizes. | Synthetic streams can differ in metadata. Natural-file comparisons are effectively flat and byte-identical. Exact effort and bounded alphabets retain missing-symbol guards; the modeled budget is not a universal bound on actual container growth. |
+| Compact runtime trees, canonical nibble serialization, RawQuad and reusable decode/predicate plans | Reduce metadata, node walks and intermediate materialization. Canonical parsing, raw-only unused-tree validation, tree queries and malformed buffers have dedicated tests. The full sweep measures the combined effect. | These are a coupled codec architecture, not individually isolated wins in the final sweep. Wire compatibility changes and ordered-decode losses are explicit below. |
+| Integer staged symbols, packed predicates and AVX-512 mask-register exception discovery | Keep exact histograms/raw order while avoiding repeated conversion and byte-mask widening. Earlier isolated u32/i32 natural-column screens improved encode about 1.24x v3 and 1.38x native; lane oracles check 16/32/64-bit mask order. The AVX2 u16 pack/permute/movemask extension has its own every-lane/tail oracle. | These integer measurements precede the final rebase and retain their original labels in the historical component archive. Modal staging can allocate an N-byte symbol cache: one million rare-outlier values raised tracked peak allocation from 152,464 to 1,201,072 bytes. Inline assembly memory operands are not sanitizer-instrumented; complete-group bounds are checked in code. |
+| Portable and NEON implementations | Keep the shared extended layouts usable outside x86 and provide scalar references for differential tests. AArch64 cross-check passes. | This host supplies no ARM runtime or performance evidence; the large NEON diff is support for the retained architecture. |
+| Byte Shallow D0–D3/TreeCache, integer joint-effort/cached-tree APIs and sampling options | Preserve the new develop APIs while using the retained writer. Cache equality, unseen-symbol fallback, nullable integer cache drift/sign validation and tree/header roundtrips pass; randomized byte options now include all Shallow depths and both histogram settings. | Cache reuse is caller-controlled. New API availability is compatibility work, not an isolated speedup claim. |
+
+The [historical component archive](benchmarks/x86-2026-12-07/historical-component-evidence.json.gz)
+contains original labels, component comparisons and known losses; its results
+must not be relabeled as final-source timings. The current bucket-sort and Flat8
+screens are archived separately. No-op shuffle barriers and alternate AVX2
+shuffle constructions failed to provide a useful broad gain and are excluded.
+
+### Counters, assembly and flamegraphs
+
+Ten selected cases have five alternating controlled measurements of at least
+250 ms per version: 100 counter observations. Fixture construction and warmup
+precede `READY`; perf enables at `go` and disables at `DONE`. Each version also
+has a cycle profile of at least 1.5 seconds, giving 20 flamegraphs. Counters are
+normalized by actual iteration counts. These profiles compare actual candidate
+and baseline streams, which may differ.
+
+The final URL PH v3 profile spends 66.82% of cycle samples in vector/vector
+merging and 17.65% in vertical flat merging; develop spends 69.59% in its
+vector/vector merge and 10.87% in plan execution. Native SAO Auto spends 30.81%
+in histogram counting and 6.03% in the joint solver, versus develop's 27.23% and
+13.42%. These are sample shares, not directly comparable absolute cycle counts.
+Actual counter ratios are in
+[counters-summary.json](benchmarks/x86-2026-12-07/counters-summary.json).
+
+Native integer exception masks use 2/4/8 memory comparisons, 1/3/7 KUNPCK
+operations and one KMOVQ for 16/32/64-bit stages. Runtime F/BW/DQ/VL checks guard
+entry; groups cover exactly 128/256/512 initialized bytes and tails stay scalar.
+Every-lane independent oracles establish bit order. The v3 u16 path packs two
+comparison vectors, permutes 64-bit groups with D8 and takes one movemask.
+
+### Comparison with pinned C
+
+C is pinned at `16b48fcfcbd5cd71d945eb48e2702eec398bb36b`, GCC 14.2.1,
+Release/O3, `PIVCO_PROF=OFF`. Five alternating paired 15 ms batches cover whole
+files in the four shared Huffman modes: 112 cases per tier. C has no OP mode.
+v3 selects C AVX2 and disables Rust/runtime libc AVX-512; native v4 selects C's
+Granite Rapids/Sapphire Rapids AVX-512 backend and uses optional host extensions.
+Native results therefore do not establish performance on minimum-feature v4.
+
+| Scope | v3 encode | v3 decode | native encode | native decode | Size GM / C |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All 112 cases | 1.8369x | 1.6889x | 1.4905x | 1.5755x | 0.93002 |
+| Text and binary, 88 cases | 1.4472x | 1.4906x | 1.3890x | 1.3410x | 0.99507 |
+
+Targeted C comparisons: v3 URL PH decode is 1.691x C and SAO PH is 1.430x C;
+URL/SAO Exact decode is 1.111/1.144x C. Native SAO/HTML/X-ray Exact encode is
+1.512/1.782/1.611x C. Native SAO Auto encode remains only 1.063x C. Some native
+Auto/Exact decode cases remain slower than C, including URL Exact at 0.911x.
+The broad twice-C-at-equal-compression target is unmet.
+
+Sizes include each implementation's actual container. Only 39/112 candidate
+cases are equal or smaller than C; the largest growth is 1.6782%. A favorable
+size geometric mean does not imply equal compression for every input. All 224
+C-paired Rust streams match ordinary binaries in size and hash. Twenty actual
+linked-example/library/dependency marker proofs confirm features: ordinary
+NumTraits has no features, C-paired NumTraits has default/std. Encoded identity
+does not imply timing equivalence between these feature configurations.
+
+### Confirmed regressions and compatibility
+
+All 42 short-screen losses over 5% against develop were rerun with five
+alternating whole-input measurements targeting at least 150 ms. Forty remain
+over 5%. See every input, mode, size, hash and timing in
+[regressions.json](benchmarks/x86-2026-12-07/regressions.json).
+The worst is v3 JPEG Auto decode at 0.660x develop. V3 Title Exact encode is
+0.669x; native Title/URL Exact encode is 0.732/0.782x. Several native ordered
+readers remain around 0.84–0.95x; the AdvEngineID PH and OP-PH losses occur even
+with identical encoded bytes. Different trees explain different workloads but
+do not excuse a regression. The combined architecture is retained for its
+aggregate and targeted gains, not because every case improves.
+
+The 24-byte develop header is preserved. Canonical-nibble trees, RawQuad and
+hybrid vertical flat payloads are retained wire extensions. In particular,
+version 1 and the feature word do not distinguish the flat layouts from older
+natural packing. A coordinated writer/reader update is required; this is not a
+wire-compatible drop-in optimization. [FORMAT.md](FORMAT.md) specifies the
+layout and writer policy. Default PH/PHA Fast planning, 128 KiB segment targets
+and raw-block thresholds can also change chosen streams.
+
+### Local correctness and reproduction
+
+The final V35 source passes 165 std / 162 no_std unit tests, four property tests and
+four doctests in each configuration; a separate nullable integer cache
+regression passes std/no_std and ASAN; all-target strict Clippy both ways;
+full ASAN std/no_std; Rust 1.91 std/no_std checks; capped-v3 release unit tests;
+strict docs; viewer check; and AArch64 cross-compilation. The four randomized
+properties also pass with 2,000 requested cases, including Shallow and sampled
+histogram options. This is not a final-source full MSAN or ARM runtime claim.
+`src/codec` retains `forbid(unsafe_code)`.
+
+Fetch the data with `scripts/fetch-bench-data.sh`. Install Rust 1.100.0 and cache
+dependencies with `cargo fetch` before using the offline snapshot builds.
+Fetch the inventory SHAs (including GitHub pull refs) into the local object
+store. For a fresh measurement, choose a new label/result rather than replacing
+an old snapshot. For example:
+
+```bash
+python3 scripts/compare-open-prs.py prepare --label candidate-review \
+  --baseline 20f63c1dc7fdc3f57972eeccbed5a88f039e9560
+python3 scripts/compare-open-prs.py build \
+  --versions candidate-review base-20f63c1d
+PIVCO_BENCH_MAX_BYTES=0 python3 scripts/compare-open-prs.py bench \
+  --versions base-20f63c1d candidate-review --suite all \
+  --ms 20 --repeats 3 --result review-whole
+python3 scripts/summarize-x86-prs.py --candidate candidate-review \
+  --baselines base-20f63c1d --inventory inventory.json --result review-whole
+python3 scripts/compare-c-baseline.py --versions candidate-review \
+  --max-bytes 0 --samples 5 --ms 15 --result review-c-whole
+```
+
+The C benchmark requires CMake and GCC/G++ 14; override compiler paths with
+`--cc` and `--cxx`. The C source pin is checked before building. The ordinary
+harness checks immutable source hashes and records roundtripped stream hashes.
+Compressed raw observations and readable per-case summaries are committed with
+the evidence; binaries and downloaded input corpora remain local.
+
+Earlier V34 measurements remain in `frozen-v34.json.gz` with their original
+source labels and baseline. The current two short V35-vs-V34 encode losses were
+also checked with five alternating >=150 ms runs: AdvEngineID PH is 1.009x and
+MobilePhoneModel PH is 1.013x V34, clearing both flags. The historical control is
+not substituted for current develop. The archived `profile_roi.rs` is the actual
+READY/go/DONE/exit harness used for the counter measurements; fixtures and warmup
+are outside that region. Ordinary and C-paired raw observations are both included.

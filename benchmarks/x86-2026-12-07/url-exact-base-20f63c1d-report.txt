@@ -1,0 +1,35 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5690149659
+#
+# Overhead  Symbol                                                           IPC   [IPC Coverage]
+# ........  ...............................................................  ....................
+#
+    63.09%  [.] pivco::simd::x86::merge_vec_vec_avx2                         -      -
+    24.44%  [.] pivco::codec::plan::run_plan                                 -      -
+     4.24%  [.] pivco::simd::x86::merge_cst_side_avx2::<false>               -      -
+     2.35%  [.] pivco::codec::plan::plan_block::<()>                         -      -
+     1.88%  [.] pivco::simd::x86::unpack_flat_d3_avx2                        -      -
+     1.18%  [.] pivco::simd::x86::unpack_flat_d6_avx2                        -      -
+     0.85%  [.] pivco::simd::unpack_flat_tail_scalar                         -      -
+     0.65%  [.] pivco::simd::x86::cpuid_features                             -      -
+     0.33%  [.] pivco::simd::x86::merge_cst_cst_avx2                         -      -
+     0.26%  [.] pivco::codec::plan::materialize_plan_bm::<()>                -      -
+     0.20%  [.] <pivco::bytes::ByteDecoder>::decompress_view                 -      -
+     0.07%  [.] pivco::bytes::decode_block_at                                -      -
+     0.07%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into              -      -
+     0.07%  [.] <pivco::codec::DecodeWorkspace>::decode_block_planned::<()>  -      -
+     0.07%  [.] _int_free                                                    -      -
+     0.07%  [.] cfree@GLIBC_2.2.5                                            -      -
+     0.07%  [.] __memmove_avx_unaligned_erms                                 -      -
+     0.07%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_into   -      -
+     0.07%  [.] pivco::tree::deserialize_non_leaf::<false, ()>               -      -
+
+
+#
+# (Tip: Use parent filter to see specific call path: perf report -p <regex>)
+#

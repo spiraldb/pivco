@@ -1,0 +1,71 @@
+{
+  "base-c8a7e3ec": {
+    "sha": "c8a7e3ec09277fcf6c44c6405cc2a7258852455b",
+    "source_sha256": "938c7bc5bc74404ae910255e816691dc46c26f180c66eb967c1164adeec60d32"
+  },
+  "candidate-loss-base-v36": {
+    "snapshot": "working-tree",
+    "head": "1e8d6df9f9b0acdea44285ccb4268f148e544495",
+    "source_sha256": "b77f64d932db5f4a8a7bab66620bfabcc484d2bb6a44b9230a4f0c024b7718c1"
+  },
+  "candidate-loss-final-v44": {
+    "snapshot": "working-tree",
+    "head": "1e8d6df9f9b0acdea44285ccb4268f148e544495",
+    "source_sha256": "8c361bd94d05d0f54fb3541ecef602712e062d3a66a13964febcf0024f0ad10f"
+  },
+  "candidate-loss-neon-fix-v49": {
+    "snapshot": "working-tree",
+    "head": "1e8d6df9f9b0acdea44285ccb4268f148e544495",
+    "source_sha256": "3344a050c39cece769cfecc4af0b3d66e11b160111115c9e2f4cae05069dc752"
+  },
+  "probe-native-merge4-v37": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-loss-base-v36",
+    "source_sha256": "1ec46aef4755ddd6536bc15e407a9f9ea584077ec923ad9b84563643ac0cd117"
+  },
+  "probe-preweight-dp-v38": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-loss-base-v36",
+    "source_sha256": "cf205fd377deb903d844170e99cb4764dd134263d28c4d8f350cef14eb3bf20f"
+  },
+  "probe-native-memmerge-v39": {
+    "snapshot": "isolated probe",
+    "parent": "probe-native-merge4-v37",
+    "source_sha256": "a6d5acc1cd3b0b32c84f3e2bf4d8b022dd89fb74967963ee884c86139b1644eb"
+  },
+  "probe-dp-unreachable-v40": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-loss-base-v36",
+    "source_sha256": "84507ade56d9c020bd636d993f0ed26c1e680253d8752151acdad48737d7b224"
+  },
+  "probe-preweight-fixed-v41": {
+    "snapshot": "isolated probe",
+    "parent": "probe-preweight-dp-v38",
+    "source_sha256": "b8d7201d604e947d91a12b925980d7e020ffcccef3822064a22b6d65859c2ad8"
+  },
+  "probe-dp-load-extra-v42": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-loss-base-v36",
+    "source_sha256": "ea4f5879ffa229489136624cc5f446ce974f80f69c3ba7148f4fe44b4445bb8a"
+  },
+  "probe-dp-noop-chunks-v43": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-loss-base-v36",
+    "source_sha256": "2cfd858f99e0623521a2bab18b8180080fc85d139e883d4fac016e06ed020d8d"
+  },
+  "probe-native-indexed-expand-v45": {
+    "snapshot": "isolated probe",
+    "parent": "probe-native-memmerge-v39",
+    "source_sha256": "0ac35c90772f3512157ba55068c1caccbc42b8e2da2b3d10808d4c79a5d33fbb"
+  },
+  "probe-avx2-register16-v47": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-loss-base-v36",
+    "source_sha256": "c388c03211b1231a7c771b4c1a6de829053d0bafe19777ea194ee812e7d1e53b"
+  },
+  "probe-avx2-register32-v48": {
+    "snapshot": "isolated probe",
+    "parent": "probe-avx2-register16-v47",
+    "source_sha256": "d22cb02ca63e2db9d79f52e04eb60ae9e10b43a9f458536370e769c66e134c42"
+  }
+}

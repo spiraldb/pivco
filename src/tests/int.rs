@@ -53,6 +53,51 @@ fn decode_all_u64(reader: &BlockReader<'_>) -> Result<Vec<u64>> {
         .collect())
 }
 
+#[test]
+fn test_integer_decode_rejects_bad_ranges_and_output_lengths() -> Result<()> {
+    let input: Vec<u64> = (0..1024).map(|i| (i * 47 + 1234) as u64).collect();
+    let enc = encode_primitive_slice(&input, false, Validity::AllValid, PivcoOptions::ph())?;
+    let headers = headers_to_le_bytes(&enc.block_headers);
+    let raw = raw_words_to_le_bytes(&enc.raw_bits);
+    let reader = BlockReader::try_new(
+        &enc.tree,
+        enc.features.bits(),
+        &headers,
+        &enc.tree_payload,
+        &raw,
+        0,
+        0,
+        enc.block_shift,
+        0,
+        input.len(),
+        enc.last_block_len,
+    )?;
+    with_each_simd_level(|| {
+        let mut ws = DecodeWorkspace::for_tree(&enc.tree, reader.block_values());
+        for (block, start, end, len) in [
+            (0, 5, 4, 0),
+            (0, 0, 10, 9),
+            (0, 0, 10, 11),
+            (0, 1024, 1025, 1),
+            (reader.num_blocks(), 0, 1, 1),
+        ] {
+            let mut out = vec![MaybeUninit::<u64>::uninit(); len];
+            assert!(
+                reader
+                    .decode_range_into(block, start, end, &mut ws, &mut out, |u| u)
+                    .is_err()
+            );
+        }
+        let mut out = vec![MaybeUninit::<u64>::uninit(); 70];
+        reader.decode_range_into(0, 3, 73, &mut ws, &mut out, |u| u)?;
+        for (got, &want) in out.iter().zip(&input[3..73]) {
+            // SAFETY: Successful decode initialized every element of the exact output range.
+            assert_eq!(unsafe { got.assume_init() }, want);
+        }
+        Ok(())
+    })
+}
+
 fn headers_to_le_bytes(words: &[u32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(words.len() * 4);
     for &w in words {
@@ -591,42 +636,6 @@ fn test_int_decode_rejects_reserved_bitmap_markers() -> Result<()> {
     Ok(())
 }
 
-/// Malformed integer final-block metadata exceeding `MAX_BYTE_BLOCK_SIZE` returns an error
-/// instead of panicking on the fixed-size stack bitmap buffer.
-#[test]
-fn test_int_decode_rejects_oversized_last_block_len() -> Result<()> {
-    let mut values = vec![0u64; 256];
-    values[7] = 1;
-    let enc = encode_primitive_slice(
-        &values,
-        false,
-        Validity::AllValid,
-        PivcoOptions::pha().with_block_shift(10),
-    )?;
-    let headers = headers_to_le_bytes(&enc.block_headers);
-    let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
-    let reader = BlockReader {
-        tree: &enc.tree,
-        headers_bytes: &headers,
-        tree_payload: &enc.tree_payload,
-        raw_bits: &raw_bytes,
-        tree_base_offset: 0,
-        raw_base_word_offset: 0,
-        block_shift: enc.block_shift,
-        offset: 0,
-        len: 1,
-        last_block_len: (crate::MAX_BYTE_BLOCK_SIZE + 1) as u16,
-    };
-    let mut ws = DecodeWorkspace::empty();
-    let mut out = [MaybeUninit::<u64>::uninit(); 1];
-    assert!(
-        reader
-            .decode_range_into(0, 0, 1, &mut ws, &mut out, |u| u)
-            .is_err()
-    );
-    Ok(())
-}
-
 fn fnv1a_128(bytes: &[u8]) -> u128 {
     let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     for &b in bytes {
@@ -1019,6 +1028,40 @@ fn test_block_reader_try_new_and_validate_block_headers() -> Result<()> {
             1,
         )
         .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_int_decode_rejects_oversized_last_block_len() -> Result<()> {
+    let mut values = vec![0u64; 256];
+    values[7] = 1;
+    let enc = encode_primitive_slice(
+        &values,
+        false,
+        Validity::AllValid,
+        PivcoOptions::pha().with_block_shift(10),
+    )?;
+    let headers = headers_to_le_bytes(&enc.block_headers);
+    let raw_bytes = raw_words_to_le_bytes(&enc.raw_bits);
+    let reader = BlockReader {
+        tree: &enc.tree,
+        headers_bytes: &headers,
+        tree_payload: &enc.tree_payload,
+        raw_bits: &raw_bytes,
+        tree_base_offset: 0,
+        raw_base_word_offset: 0,
+        block_shift: enc.block_shift,
+        offset: 0,
+        len: 1,
+        last_block_len: (crate::MAX_BYTE_BLOCK_SIZE + 1) as u16,
+    };
+    let mut ws = DecodeWorkspace::empty();
+    let mut out = [MaybeUninit::<u64>::uninit(); 1];
+    assert!(
+        reader
+            .decode_range_into(0, 0, 1, &mut ws, &mut out, |u| u)
+            .is_err()
     );
     Ok(())
 }

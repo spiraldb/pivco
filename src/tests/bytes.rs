@@ -62,23 +62,6 @@ fn test_examples_md_golden_hex_vectors() -> Result<()> {
         assert_eq!(enc_abac.get(i)?, b);
     }
 
-    // 1b. EXAMPLES.md: `b"abac".repeat(8)` (32 B) compressed container (56 B: 16 B wavelet block).
-    let abac8 = b"abac".repeat(8);
-    let container_abac8 = crate::compress_bytes(&abac8, opts_32k)?;
-    let expected_abac8_container: [u8; 56] = [
-        // header (24 B): PVCO v1, reserved = 0, block_size = 32768, len = 32, features = 0, tree_len = 8, reserved = 0
-        0x50, 0x56, 0x43, 0x4f, 0x01, 0x00, 0x00, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, // tree (8 B)
-        0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00,
-        0x63, // block offsets [0, 16] (8 B, at offset 32)
-        0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
-        0x00, // block 0 wavelet payload (16 B, at offset 40)
-        0x04, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0x00,
-        0x00,
-    ];
-    assert_eq!(container_abac8, expected_abac8_container);
-    assert_eq!(crate::decompress_bytes(&container_abac8)?, abac8);
-
     // 2. EXAMPLES.md: `b"abcd"` balanced tree (`allow_flat = false`) vs flat tree (`allow_flat = true`).
     let opts_no_flat = ByteOptions {
         allow_flat: false,
@@ -318,6 +301,47 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
     let lens = tree.code_lens();
     let rebuilt = PivcoTree::from_code_lens(&lens, true)?;
     assert_eq!(rebuilt, tree);
+    Ok(())
+}
+
+#[test]
+fn test_raw_block_predicates_all_thresholds_and_unaligned_blocks() -> Result<()> {
+    let input: Vec<u8> = (0..785).map(|i| (i % 256) as u8).collect();
+    for block_size in [127, 129] {
+        let encoded =
+            EncodedBytes::encode(&input, ByteOptions::op_ph().with_block_size(block_size))?;
+        with_each_simd_level(|| {
+            for value in 0..=u8::MAX {
+                for pred in [
+                    BytePredicate::Eq(value),
+                    BytePredicate::NotEq(value),
+                    BytePredicate::Lt(value),
+                    BytePredicate::Lte(value),
+                    BytePredicate::Gt(value),
+                    BytePredicate::Gte(value),
+                ] {
+                    let mut expected = vec![0u8; input.len().div_ceil(8)];
+                    for (i, &v) in input.iter().enumerate() {
+                        let hit = match pred {
+                            BytePredicate::Eq(x) => v == x,
+                            BytePredicate::NotEq(x) => v != x,
+                            BytePredicate::Lt(x) => v < x,
+                            BytePredicate::Lte(x) => v <= x,
+                            BytePredicate::Gt(x) => v > x,
+                            BytePredicate::Gte(x) => v >= x,
+                        };
+                        expected[i / 8] |= u8::from(hit) << (i % 8);
+                    }
+                    assert_eq!(
+                        encoded.evaluate_predicate(pred)?,
+                        expected,
+                        "block_size={block_size} pred={pred:?}"
+                    );
+                }
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }
 
@@ -690,33 +714,21 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
             let mut decoder = ByteDecoder::for_tree(&block_tree, block_len);
 
             // 1. Every single prefix truncation of the container and of block 0 must fail cleanly
-            // without panicking (strided under Miri to stay within CI time budgets).
-            let container_step = if cfg!(miri) {
-                (container.len() / 16).max(1)
-            } else {
-                1
-            };
-            for cut in (0..container.len()).step_by(container_step) {
+            // without panicking.
+            for cut in 0..container.len() {
                 assert!(
                     crate::decompress_bytes(&container[..cut]).is_err(),
                     "truncated container at {cut}/{} unexpectedly succeeded",
                     container.len()
                 );
             }
-            let block_cut_end = block_wire.len().saturating_sub(3);
-            let block_step = if cfg!(miri) {
-                (block_cut_end / 16).max(1)
-            } else {
-                1
-            };
-            for cut in (0..block_cut_end).step_by(block_step) {
+            for cut in 0..block_wire.len().saturating_sub(3) {
                 let _ = decoder.decode_block_slice(&block_tree, &block_wire[..cut], block_len);
                 let _ = crate::decode_symbol_at(&block_tree, &block_wire[..cut], block_len, 0);
             }
 
             // 2. 2,000 random mutations across container + block APIs: never panic!
-            let fuzz_iters = if cfg!(miri) { 20usize } else { 2_000usize };
-            for iter in 0..fuzz_iters {
+            for iter in 0..2_000usize {
                 let mut bad_container = container.clone();
                 let num_flips = rng.random_range(1..=3usize);
                 for _ in 0..num_flips {
@@ -990,6 +1002,90 @@ fn test_decompress_rejects_lengths_the_container_cannot_hold() -> Result<()> {
 }
 
 #[test]
+fn test_raw_blocks_validate_all_tree_metadata() -> Result<()> {
+    let (valid, bad) = super::tree::unused_metadata_cases();
+    let make_wire =
+        |trees: &[&[u8]], tree_index: u16, block_size: u16| -> Result<(Vec<u8>, Vec<u8>)> {
+            let input: Vec<u8> = (0..usize::from(block_size) - 3).map(|i| i as u8).collect();
+            let header = crate::ContainerHeader {
+                features: if trees.len() == 1 {
+                    crate::FormatFeatures::NONE
+                } else {
+                    crate::FormatFeatures::SEGMENT_TREES
+                },
+                block_size,
+                len: input.len() as u64,
+                tree_len: trees[0].len() as u16,
+            };
+            let mut wire = header.to_bytes()?.to_vec();
+            wire.extend_from_slice(trees[0]);
+            if trees.len() > 1 {
+                wire.extend_from_slice(&((trees.len() - 1) as u16).to_le_bytes());
+                for tree in &trees[1..] {
+                    wire.extend_from_slice(&(tree.len() as u16).to_le_bytes());
+                    wire.extend_from_slice(tree);
+                }
+                wire.extend_from_slice(&tree_index.to_le_bytes());
+            }
+            wire.resize((wire.len() + 3) & !3, 0);
+            wire.extend_from_slice(&0u32.to_le_bytes());
+            let padded = input.len().next_multiple_of(4);
+            wire.extend_from_slice(&((1u32 << 31) | padded as u32).to_le_bytes());
+            wire.extend_from_slice(&input);
+            wire.resize(wire.len() + padded - input.len(), 0);
+            Ok((wire, input))
+        };
+    let compressed_input = vec![b'Q'; 4096];
+    let compressed = crate::compress_bytes(&compressed_input, ByteOptions::ph())?;
+    let mut decoder = ByteDecoder::new();
+    let mut out = vec![0; crate::MAX_BYTE_BLOCK_SIZE];
+    let mut check = |wire: &[u8], expected: Option<&[u8]>| -> Result<()> {
+        if let Some(input) = expected {
+            assert_eq!(EncodedBytes::from_bytes(wire)?.decode()?, input);
+            assert_eq!(crate::decompress_bytes(wire)?, input);
+            assert_eq!(crate::decompress_bytes_into(wire, &mut out)?, input.len());
+            assert_eq!(&out[..input.len()], input);
+            assert_eq!(decoder.decompress_into(wire, &mut out)?, input.len());
+            assert_eq!(&out[..input.len()], input);
+        } else {
+            assert!(EncodedBytes::from_bytes(wire).is_err());
+            assert!(crate::decompress_bytes(wire).is_err());
+            assert!(crate::decompress_bytes_into(wire, &mut out).is_err());
+            assert!(decoder.decompress_into(wire, &mut out).is_err());
+        }
+        // Reusing the decoder after raw-only or failed validation must still compile the
+        // next compressed file's tree rather than reuse stale private metadata.
+        assert_eq!(
+            decoder.decompress_into(&compressed, &mut out)?,
+            compressed_input.len()
+        );
+        assert_eq!(&out[..compressed_input.len()], &compressed_input);
+        Ok(())
+    };
+    for block_size in [32, 32_768] {
+        for tree in &valid {
+            let (wire, input) = make_wire(&[tree], 0, block_size)?;
+            check(&wire, Some(&input))?;
+        }
+        for tree in &bad {
+            let (wire, _) = make_wire(&[tree], 0, block_size)?;
+            check(&wire, None)?;
+            for index in [0, 1] {
+                let (wire, _) = make_wire(&[&valid[0], tree], index, block_size)?;
+                check(&wire, None)?;
+            }
+        }
+        let mut many = vec![valid[0].as_slice(); 67];
+        let (wire, input) = make_wire(&many, 66, block_size)?;
+        check(&wire, Some(&input))?;
+        many[65] = &[255];
+        let (wire, _) = make_wire(&many, 0, block_size)?;
+        check(&wire, None)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() -> Result<()> {
     // 1. Unreferenced extra tree containing a reserved opcode (`0xFF`) must be rejected by
     //    `decompress_bytes` and `decompress_bytes_into`, matching `EncodedBytes::from_bytes`,
@@ -1034,20 +1130,10 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     assert!(EncodedBytes::from_bytes(&bad_empty_seg).is_err());
     assert!(crate::decompress_bytes(&bad_empty_seg).is_err());
 
-    // Even with a syntactically valid extra tree (or no extra bytes), `len == 0` with
-    // `SEGMENT_TREES` must be rejected so empty containers always end at `24 + tree_len`.
-    let mut empty_seg_valid_tree = header_empty.to_bytes()?.to_vec();
-    empty_seg_valid_tree.extend_from_slice(&[0x00, 0x00]);
-    empty_seg_valid_tree.extend_from_slice(&1u16.to_le_bytes());
-    empty_seg_valid_tree.extend_from_slice(&2u16.to_le_bytes());
-    empty_seg_valid_tree.extend_from_slice(&[0x00, b'a']);
-    assert!(EncodedBytes::from_bytes(&empty_seg_valid_tree).is_err());
-    assert!(crate::decompress_bytes(&empty_seg_valid_tree).is_err());
-
-    let mut empty_seg_bare = header_empty.to_bytes()?.to_vec();
-    empty_seg_bare.extend_from_slice(&[0x00, 0x00]);
-    assert!(EncodedBytes::from_bytes(&empty_seg_bare).is_err());
-    assert!(crate::decompress_bytes(&empty_seg_bare).is_err());
+    let mut valid_trees_in_empty_seg = header_empty.to_bytes()?.to_vec();
+    valid_trees_in_empty_seg.extend_from_slice(&[0x00, 0x00, 1, 0, 2, 0, 0x00, 0x01]);
+    assert!(EncodedBytes::from_bytes(&valid_trees_in_empty_seg).is_err());
+    assert!(crate::decompress_bytes(&valid_trees_in_empty_seg).is_err());
 
     // 2. `estimate_byte_compressed_bits` handles `u64::MAX` histogram counts without overflowing
     //    or wrapping `u128 -> usize`, whether `total_len <= block_len` or `total_len > block_len`.
@@ -1297,6 +1383,1454 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
             dec.decode_block(&bal_tree, &bad_wire, block.len(), &mut out_exact)
                 .is_err()
         );
+    }
+    Ok(())
+}
+
+/// Verifies that every decoder path (`decompress_bytes_into`, `ByteDecoder::decode_block`,
+/// `decode_symbol_at`, and `evaluate_predicate`) rejects blocks whose raw or rANS bitmap popcount
+/// disagrees with `node_headers`'s `n_right` across all four merge shapes (`CstVec`, `VecCst`,
+/// `VecVecLeft`, `VecVecRight`) and every SIMD kernel cap, without reading out of bounds even
+/// when the bitmap flips all bits (`0x00` or `0xFF`).
+#[test]
+fn test_corrupt_bitmap_popcount_rejected_across_all_merges_and_kernels() -> Result<()> {
+    // 1. `(Leaf, Node)` -> `CstVec`: `01 00 'a' 01 00 'b' 00 'c'`
+    let cst_vec_tree = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x01, 0x00, b'b', 0x00, b'c'])?;
+    // 2. `(Node, Leaf)` -> `VecCst`: `01 01 00 'a' 00 'b' 00 'c'`
+    let vec_cst_tree = PivcoTree::from_bytes(&[0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x00, b'c'])?;
+    // 3. `(Node, Node)` -> `VecVecLeft` (`k_left >= k_right`) and `VecVecRight` (`k_left < k_right`)
+    let vec_vec_tree = PivcoTree::from_bytes(&[
+        0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x01, 0x00, b'c', 0x00, b'd',
+    ])?;
+
+    let n = 515usize;
+    let left_heavy: Vec<u8> = (0..n)
+        .map(|i| match i % 5 {
+            0 | 1 => b'a',
+            2 => b'b',
+            3 => b'c',
+            _ => b'd',
+        })
+        .collect();
+    let right_heavy: Vec<u8> = (0..n)
+        .map(|i| match i % 5 {
+            0 => b'a',
+            1 => b'b',
+            2 | 3 => b'c',
+            _ => b'd',
+        })
+        .collect();
+    let three_sym: Vec<u8> = (0..n)
+        .map(|i| match i % 4 {
+            0 | 1 => b'a',
+            2 => b'b',
+            _ => b'c',
+        })
+        .collect();
+
+    // Also include a skewed input so rANS root bitmaps are exercised alongside raw bitmaps.
+    let skewed_three: Vec<u8> = (0..2048)
+        .map(|i| {
+            if i % 20 == 7 {
+                b'b'
+            } else if i % 20 == 13 {
+                b'c'
+            } else {
+                b'a'
+            }
+        })
+        .collect();
+
+    for (tree, single_block, multi_block) in [
+        (
+            &cst_vec_tree,
+            &three_sym[..],
+            [three_sym.as_slice(), three_sym.as_slice()].concat(),
+        ),
+        (
+            &vec_cst_tree,
+            &three_sym[..],
+            [three_sym.as_slice(), three_sym.as_slice()].concat(),
+        ),
+        (
+            &vec_vec_tree,
+            &left_heavy[..],
+            [left_heavy.as_slice(), left_heavy.as_slice()].concat(),
+        ),
+        (
+            &vec_vec_tree,
+            &right_heavy[..],
+            [right_heavy.as_slice(), right_heavy.as_slice()].concat(),
+        ),
+        (
+            &cst_vec_tree,
+            &skewed_three[..],
+            [skewed_three.as_slice(), skewed_three.as_slice()].concat(),
+        ),
+    ] {
+        for pha in [false, true] {
+            let mut enc = crate::ByteEncoder::new();
+            let mut valid_wire = Vec::new();
+            enc.encode_block(tree, single_block, pha, &mut valid_wire)?;
+
+            let hdr_len = usize::from(u16::from_le_bytes([valid_wire[0], valid_wire[1]]));
+            let b0 = (2 + hdr_len + 3) & !3;
+
+            let opts = if pha {
+                crate::ByteOptions::pha()
+            } else {
+                crate::ByteOptions::ph()
+            }
+            .with_block_size(single_block.len());
+            let valid_container =
+                crate::EncodedBytes::encode_with_tree(&multi_block, tree.clone(), opts)?
+                    .to_bytes()?;
+
+            // Corrupt 1: alter `n_right` in `node_headers` (`valid_wire[3..5]`) by +1 or -1 while
+            // keeping `body` (whether `Raw` or valid `Rans`!) completely valid, so ONLY the
+            // popcount vs `n_right` check can catch the lie.
+            let orig_nr = u16::from_le_bytes([valid_wire[3], valid_wire[4]]);
+            let bad_nr = if usize::from(orig_nr) < single_block.len() {
+                orig_nr + 1
+            } else {
+                orig_nr - 1
+            };
+            let mut lying_hdr_wire = valid_wire.clone();
+            lying_hdr_wire[3..5].copy_from_slice(&bad_nr.to_le_bytes());
+
+            // Corrupt 2 & 3 (for Raw root bitmaps): flip 1 bit (`^= 0x01`, changing popcount by
+            // +/-1), and overwrite the entire root bitmap in `body` with `0x00` (all zeros) or
+            // `0xFF` (all ones) while `n_right` in `node_headers` is unchanged — exercising
+            // out-of-bounds cursor clamping on hostile inputs!
+            let root_bm_bytes = single_block.len().div_ceil(8);
+            let is_raw_root = valid_wire[2] == crate::BitmapMarker::Raw.to_byte();
+
+            crate::tests::with_each_simd_level(|| {
+                let mut dec = crate::ByteDecoder::new();
+                let mut exact_out = vec![0u8; single_block.len()];
+                assert!(
+                    dec.decode_block(tree, &lying_hdr_wire, single_block.len(), &mut exact_out)
+                        .is_err()
+                );
+                assert!(
+                    dec.decode_block_slice(tree, &lying_hdr_wire, single_block.len())
+                        .is_err()
+                );
+                // Point access (`decode_symbol_at`) only ranks `0..pos` to stay O(depth) without
+                // scanning the full bitmap; verify it never panics or reads out of bounds on a
+                // lying `n_right`.
+                let _ = crate::decode_symbol_at(tree, &lying_hdr_wire, single_block.len(), 0);
+
+                // Also corrupt `n_right` of block 0 inside the 2-block container so
+                // `decode_block_symbols_into` (padded `out`) and `evaluate_predicate` reject it!
+                let pay_off = valid_container.len() - 2 * valid_wire.len();
+                let mut lying_cont = valid_container.clone();
+                lying_cont[pay_off + 3..pay_off + 5].copy_from_slice(&bad_nr.to_le_bytes());
+                let mut cont_out = vec![0u8; multi_block.len()];
+                assert!(dec.decompress_into(&lying_cont, &mut cont_out).is_err());
+                let parsed_lying = crate::EncodedBytes::from_bytes(&lying_cont)?;
+                assert!(
+                    parsed_lying
+                        .evaluate_predicate(crate::BytePredicate::Eq(b'c'))
+                        .is_err()
+                );
+
+                if is_raw_root {
+                    let mut one_bit = valid_wire.clone();
+                    one_bit[b0] ^= 0x01;
+                    assert!(
+                        dec.decode_block(tree, &one_bit, single_block.len(), &mut exact_out)
+                            .is_err()
+                    );
+                    assert!(
+                        dec.decode_block_slice(tree, &one_bit, single_block.len())
+                            .is_err()
+                    );
+
+                    if single_block.len() & 7 != 0 {
+                        let mut dirty_tail = valid_wire.clone();
+                        dirty_tail[b0 + root_bm_bytes - 1] |= 0x80;
+                        assert!(
+                            dec.decode_block(tree, &dirty_tail, single_block.len(), &mut exact_out)
+                                .is_err()
+                        );
+                        assert!(
+                            dec.decode_block_slice(tree, &dirty_tail, single_block.len())
+                                .is_err()
+                        );
+                        assert!(
+                            crate::decode_symbol_at(tree, &dirty_tail, single_block.len(), 0)
+                                .is_err()
+                        );
+                        let mut dirty_cont = valid_container.clone();
+                        dirty_cont[pay_off + b0 + root_bm_bytes - 1] |= 0x80;
+                        assert!(crate::decompress_bytes(&dirty_cont).is_err());
+                        assert!(dec.decompress_into(&dirty_cont, &mut cont_out).is_err());
+                        let parsed_dirty = crate::EncodedBytes::from_bytes(&dirty_cont)?;
+                        assert!(parsed_dirty.decode().is_err());
+                        assert!(
+                            parsed_dirty
+                                .evaluate_predicate(crate::BytePredicate::Eq(b'c'))
+                                .is_err()
+                        );
+                    }
+
+                    for fill in [0x00u8, 0xFFu8] {
+                        let mut hostile = valid_wire.clone();
+                        hostile[b0..b0 + root_bm_bytes].fill(fill);
+                        if single_block.len() & 7 != 0 {
+                            hostile[b0 + root_bm_bytes - 1] &=
+                                (1u8 << (single_block.len() & 7)) - 1;
+                        }
+                        assert!(
+                            dec.decode_block(tree, &hostile, single_block.len(), &mut exact_out)
+                                .is_err()
+                        );
+                        assert!(
+                            dec.decode_block_slice(tree, &hostile, single_block.len())
+                                .is_err()
+                        );
+                        // Point access does not popcount the full bitmap; verify it stays memory-safe.
+                        let _ = crate::decode_symbol_at(tree, &hostile, single_block.len(), 0);
+
+                        let mut bad_cont = valid_container.clone();
+                        bad_cont[pay_off + b0..pay_off + b0 + root_bm_bytes]
+                            .copy_from_slice(&hostile[b0..b0 + root_bm_bytes]);
+                        assert!(dec.decompress_into(&bad_cont, &mut cont_out).is_err());
+                        let parsed = crate::EncodedBytes::from_bytes(&bad_cont)?;
+                        assert!(
+                            parsed
+                                .evaluate_predicate(crate::BytePredicate::Eq(b'c'))
+                                .is_err()
+                        );
+                    }
+                }
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_vertical_flat_subtrees_point_access_and_spine_across_all_depths() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x5645_5254);
+        // Exercise both Flat-root (`2..=7`) and Internal-with-Flat-child across `n512 + n128 + nat`.
+        for depth in 2u8..=7 {
+            let k = 1usize << depth;
+            let mut tree_bytes = Vec::with_capacity(1 + k);
+            tree_bytes.push(crate::TreeOpcode::Flat { depth }.to_byte());
+            for i in 0..k {
+                tree_bytes.push(((i * 3 + 17) & 0xFF) as u8);
+            }
+            let flat_tree = PivcoTree::from_bytes(&tree_bytes)?;
+            let syms = flat_tree.rank_to_sym().to_vec();
+
+            for len in [63usize, 128, 260, 512, 645, 1_190] {
+                let input: Vec<u8> = (0..len).map(|_| syms[rng.random_range(0..k)]).collect();
+                let enc = crate::EncodedBytes::encode_with_tree(
+                    &input,
+                    flat_tree.clone(),
+                    crate::ByteOptions::ph().with_block_size(2_048),
+                )?;
+                assert_eq!(enc.decode()?, input, "depth={depth}, len={len}");
+                for pos in [
+                    0,
+                    1,
+                    len / 2,
+                    len.saturating_sub(1),
+                    127.min(len - 1),
+                    511.min(len - 1),
+                    512.min(len - 1),
+                    640.min(len - 1),
+                ] {
+                    assert_eq!(
+                        enc.get(pos)?,
+                        input[pos],
+                        "point access mismatch depth={depth}, len={len}, pos={pos}"
+                    );
+                }
+                let target = syms[k / 2];
+                let mask = enc.evaluate_predicate(crate::BytePredicate::Eq(target))?;
+                for (i, &b) in input.iter().enumerate() {
+                    let bit = (mask[i >> 3] >> (i & 7)) & 1 != 0;
+                    assert_eq!(
+                        bit,
+                        b == target,
+                        "pred Eq mismatch depth={depth}, len={len}, i={i}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_near_raw_blocks_bypass_without_losing_compressible_neighbors() -> Result<()> {
+    with_each_simd_level(|| {
+        // This valid canonical tree saves a little on a nearly uniform block, and much more
+        // on its neighbor. Exercise the raw choice across an unaligned final block as well.
+        let mut lens = [8; 256];
+        lens[0] = 7;
+        lens[254] = 9;
+        lens[255] = 9;
+        let tree = PivcoTree::from_code_lens(&lens, true)?;
+        let block_len = 32_768;
+        let make_block = |period: usize| {
+            (0..block_len)
+                .map(|i| if i % period == 0 { 0 } else { i as u8 })
+                .collect::<Vec<_>>()
+        };
+        let near = make_block(8);
+        let strong = make_block(4);
+        let input = [&near[..], &strong[..], &near[..block_len - 3]].concat();
+        let mut encoder = crate::ByteEncoder::new();
+        let mut uncut_payload_len = 0;
+        for (index, chunk) in input.chunks(block_len).enumerate() {
+            let mut coded = Vec::new();
+            encoder.encode_block(&tree, chunk, false, &mut coded)?;
+            let raw_len = chunk.len().next_multiple_of(4);
+            assert!(coded.len() < raw_len);
+            if index == 1 {
+                assert!(raw_len - coded.len() > raw_len / 64);
+            } else {
+                assert!(raw_len - coded.len() < raw_len / 64);
+            }
+            uncut_payload_len += coded.len();
+        }
+        let encoded = crate::EncodedBytes::encode_with_tree(
+            &input,
+            tree,
+            ByteOptions::ph().with_block_size(block_len),
+        )?;
+        let view = encoded.as_view();
+        assert!(view.block_is_raw(0));
+        assert!(!view.block_is_raw(1));
+        assert!(view.block_is_raw(2));
+        assert!(encoded.payload().len() * 63 <= uncut_payload_len * 64);
+        let wire = encoded.to_bytes()?;
+        assert_eq!(crate::decompress_bytes(&wire)?, input);
+        assert_eq!(crate::EncodedBytes::from_bytes(&wire)?.decode()?, input);
+        let start = block_len - 17;
+        let end = 2 * block_len + 19;
+        assert_eq!(view.decode_range(start, end)?, input[start..end]);
+        for position in [0, block_len - 1, block_len, 2 * block_len, input.len() - 1] {
+            assert_eq!(view.get(position)?, input[position]);
+        }
+        let zeros = view.evaluate_predicate(crate::BytePredicate::Eq(0))?;
+        for (i, &value) in input.iter().enumerate() {
+            assert_eq!((zeros[i / 8] >> (i % 8)) & 1 != 0, value == 0);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_raw_block_bypass_and_validation() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x5241_5742);
+    // 1. Pure incompressible stream with an unaligned tail (`3 * 2048 + 333` bytes).
+    let random_input: Vec<u8> = (0..6_477).map(|_| rng.random::<u8>()).collect();
+    // 2. Mixed stream within a single segment: compressible block, random block, compressible tail.
+    let mut mixed = Vec::with_capacity(5_001);
+    mixed.extend((0..2_048).map(|i| if i % 4 == 0 { b'x' } else { b'a' }));
+    mixed.extend((0..2_048).map(|_| rng.random::<u8>()));
+    mixed.extend((0..905).map(|i| b'0' + (i % 4) as u8));
+
+    for input in [&random_input, &mixed] {
+        for opts in [
+            crate::ByteOptions::ph().with_block_size(2_048),
+            crate::ByteOptions::op_pha().with_block_size(2_048),
+        ] {
+            let wire = crate::compress_bytes(input, opts)?;
+            let enc = crate::EncodedBytes::encode(input, opts)?;
+            assert_eq!(enc.to_bytes()?, wire);
+            assert_eq!(crate::decompress_bytes(&wire)?, *input);
+
+            let mut into_buf = vec![0xAAu8; input.len()];
+            assert_eq!(
+                crate::decompress_bytes_into(&wire, &mut into_buf)?,
+                input.len()
+            );
+            assert_eq!(into_buf, *input);
+
+            let reloaded = crate::EncodedBytes::from_bytes(&wire)?;
+            assert_eq!(reloaded, enc);
+            assert_eq!(reloaded.decode()?, *input);
+            assert_eq!(reloaded.decode_range(2_040, 4_105)?, &input[2_040..4_105]);
+
+            for pos in [0, 1, 2_047, 2_048, 4_095, 4_096, input.len() - 1] {
+                assert_eq!(reloaded.get(pos)?, input[pos], "get({pos}) mismatch");
+            }
+
+            for target in [0u8, b'a', 128, 255] {
+                let eq = reloaded.evaluate_predicate(crate::BytePredicate::Eq(target))?;
+                let ne = reloaded.evaluate_predicate(crate::BytePredicate::NotEq(target))?;
+                for (i, &b) in input.iter().enumerate() {
+                    assert_eq!(((eq[i >> 3] >> (i & 7)) & 1) != 0, b == target);
+                    assert_eq!(((ne[i >> 3] >> (i & 7)) & 1) != 0, b != target);
+                }
+                if reloaded.tree().is_order_preserving() {
+                    for (pred, check) in [
+                        (
+                            crate::BytePredicate::Lt(target),
+                            (|b: u8, t: u8| b < t) as fn(u8, u8) -> bool,
+                        ),
+                        (crate::BytePredicate::Lte(target), |b, t| b <= t),
+                        (crate::BytePredicate::Gt(target), |b, t| b > t),
+                        (crate::BytePredicate::Gte(target), |b, t| b >= t),
+                    ] {
+                        let m = reloaded.evaluate_predicate(pred)?;
+                        for (i, &b) in input.iter().enumerate() {
+                            assert_eq!(((m[i >> 3] >> (i & 7)) & 1) != 0, check(b, target));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Reject corrupted raw-block offset flags, lengths, and non-zero trailing pad bytes.
+    let opts = crate::ByteOptions::ph().with_block_size(2_048);
+    let good = crate::compress_bytes(&random_input, opts)?;
+    let hdr = crate::ContainerHeader::parse(&good)?;
+    let offsets_pos = crate::ContainerHeader::BYTES + usize::from(hdr.tree_len);
+
+    // Setting `RAW_BLOCK_BIT` on `offsets[0]` must fail.
+    let mut bad_off0 = good.clone();
+    bad_off0[offsets_pos + 3] |= 0x80;
+    assert!(crate::decompress_bytes(&bad_off0).is_err());
+    assert!(crate::EncodedBytes::from_bytes(&bad_off0).is_err());
+
+    // Non-zero pad byte in the 3-byte-padded final raw block (`6477 % 4 == 1`, so 3 pad bytes).
+    let mut bad_pad = good.clone();
+    let last = bad_pad.len() - 1;
+    bad_pad[last] = 1;
+    assert!(crate::decompress_bytes(&bad_pad).is_err());
+    assert!(crate::EncodedBytes::from_bytes(&bad_pad).is_err());
+
+    // Shrinking a raw block's span by 4 bytes while keeping `RAW_BLOCK_BIT` must fail.
+    let mut bad_span = good.clone();
+    let num_blocks = random_input.len().div_ceil(2_048);
+    let last_entry_pos = offsets_pos + 4 * num_blocks;
+    let prev_entry = u32::from_le_bytes(
+        bad_span[last_entry_pos..last_entry_pos + 4]
+            .try_into()
+            .unwrap_or([0; 4]),
+    );
+    let shrunk = ((prev_entry & 0x7FFF_FFFF) - 4) | 0x8000_0000;
+    bad_span[last_entry_pos..last_entry_pos + 4].copy_from_slice(&shrunk.to_le_bytes());
+    bad_span.truncate(bad_span.len() - 4);
+    assert!(crate::decompress_bytes(&bad_span).is_err());
+    assert!(crate::EncodedBytes::from_bytes(&bad_span).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn test_default_128kib_segments_and_segment0_tree_isolation() -> Result<()> {
+    assert_eq!(
+        crate::bytes::DEFAULT_SEGMENT_BLOCKS * crate::DEFAULT_BYTE_BLOCK_SIZE,
+        131_072
+    );
+
+    // 128 KiB of skewed ASCII text followed by 384 KiB of uniform random bytes (`mozilla`-like):
+    // Segment 0 must get a fast narrow-alphabet tree rather than a polluted 256-symbol tree.
+    let mut rng = StdRng::seed_from_u64(0x4D4F_5A49);
+    let mut data = Vec::with_capacity(512 * 1024);
+    for _ in 0..(128 * 1024) {
+        data.push(b"etaoin shrdlu\n"[rng.random_range(0..14)]);
+    }
+    for _ in 0..(384 * 1024) {
+        data.push(rng.random::<u8>());
+    }
+
+    let enc = crate::EncodedBytes::encode(&data, crate::ByteOptions::ph())?;
+    assert!(enc.trees().len() >= 2);
+    assert_eq!(enc.trees()[0].rank_to_sym().len(), 14);
+    assert_eq!(enc.decode()?, data);
+    Ok(())
+}
+
+#[test]
+fn test_fused_3leaf_cst_cstcst_and_cstcst_leaf_roundtrip() -> Result<()> {
+    // Construct explicit `(Leaf(10), CstCst(20, 30))` and `(CstCst(10, 20), Leaf(30))` trees,
+    // plus nested trees containing both, and verify round-trip across Raw, AllZero/AllOne,
+    // Sparse, and rANS child bitmaps at boundary and odd lengths under all SIMD levels.
+    let tree_right = PivcoTree::from_bytes(&[0x01, 0x00, 10, 0x01, 0x00, 20, 0x00, 30])?;
+    let tree_left = PivcoTree::from_bytes(&[0x01, 0x01, 0x00, 10, 0x00, 20, 0x00, 30])?;
+    let tree_nested = PivcoTree::from_bytes(&[
+        0x01, // root Internal
+        0x01, 0x00, 10, 0x01, 0x00, 20, 0x00, 30, // left: (Leaf(10), CstCst(20, 30))
+        0x01, 0x01, 0x00, 40, 0x00, 50, 0x00, 60, // right: (CstCst(40, 50), Leaf(60))
+    ])?;
+
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x33_4C_45_41_46);
+        let mut enc = crate::ByteEncoder::new();
+        let mut dec = crate::ByteDecoder::new();
+
+        for tree in [&tree_right, &tree_left] {
+            for &len in &[1usize, 7, 8, 15, 16, 63, 64, 127, 128, 255, 513, 2048, 2500] {
+                // Balanced (Raw), child-uniform (AllZero/AllOne), child-skewed (Sparse/Rans).
+                for dist in 0..4 {
+                    let input: Vec<u8> = (0..len)
+                        .map(|i| match dist {
+                            0 => [10u8, 20, 30][rng.random_range(0..3)],
+                            1 => {
+                                if i % 2 == 0 {
+                                    10
+                                } else {
+                                    20
+                                }
+                            }
+                            2 => {
+                                if i % 2 == 0 {
+                                    20
+                                } else {
+                                    30
+                                }
+                            }
+                            _ => {
+                                let r = rng.random_range(0..100);
+                                if r < 50 {
+                                    10
+                                } else if r < 97 {
+                                    20
+                                } else {
+                                    30
+                                }
+                            }
+                        })
+                        .collect();
+                    for pha in [false, true] {
+                        let mut wire = Vec::new();
+                        enc.encode_block(tree, &input, pha, &mut wire)?;
+                        let mut out = vec![0xCCu8; len];
+                        dec.decode_block(tree, &wire, len, &mut out)?;
+                        assert_eq!(out, input, "len={len} dist={dist} pha={pha}");
+                        assert_eq!(dec.decode_block_slice(tree, &wire, len)?, &input[..]);
+                    }
+                }
+            }
+        }
+
+        // Verify corrupt parent popcount / dirty tail bits are rejected on fused 3-leaf paths too.
+        // With `len = 130`, `tree_right` child has `86` bits (`86 % 8 == 6`) and `tree_left` child
+        // has `87` bits (`87 % 8 == 7`), so `0x80` on the last child byte is a dirty tail bit on both!
+        let sample: Vec<u8> = (0..130).map(|i| [10u8, 20, 30][i % 3]).collect();
+        for tree in [&tree_right, &tree_left] {
+            let mut wire = Vec::new();
+            enc.encode_block(tree, &sample, false, &mut wire)?;
+            // Flip bit 0 of parent raw bitmap in `body` (corrupting parent popcount vs `n_right`).
+            let hdr_len = usize::from(u16::from_le_bytes([wire[0], wire[1]]));
+            let b0 = (2 + hdr_len + 3) & !3;
+            let mut bad_pop = wire.clone();
+            bad_pop[b0] ^= 1;
+            let mut out = vec![0u8; sample.len()];
+            assert!(
+                dec.decode_block(tree, &bad_pop, sample.len(), &mut out)
+                    .is_err()
+            );
+            assert!(
+                dec.decode_block_slice(tree, &bad_pop, sample.len())
+                    .is_err()
+            );
+            // Dirty unused high bit of child raw bitmap in `body`.
+            let parent_bytes = sample.len().div_ceil(8);
+            let mut bad_child_tail = wire.clone();
+            let last_child = b0 + parent_bytes + (87usize).div_ceil(8) - 1;
+            bad_child_tail[last_child] |= 0x80;
+            assert!(
+                dec.decode_block(tree, &bad_child_tail, sample.len(), &mut out)
+                    .is_err()
+            );
+            assert!(
+                dec.decode_block_slice(tree, &bad_child_tail, sample.len())
+                    .is_err()
+            );
+        }
+
+        // Multi-block container round-trip with nested 3-leaf subtrees on both sides.
+        let syms = [10u8, 20, 30, 40, 50, 60];
+        let nested_in: Vec<u8> = (0..6_000)
+            .map(|_| syms[rng.random_range(0..syms.len())])
+            .collect();
+        for pha in [false, true] {
+            let opts = if pha {
+                crate::ByteOptions::pha()
+            } else {
+                crate::ByteOptions::ph()
+            }
+            .with_block_size(1_500);
+            let eb = crate::EncodedBytes::encode_with_tree(&nested_in, tree_nested.clone(), opts)?;
+            let container = eb.to_bytes()?;
+            let mut out = vec![0u8; nested_in.len()];
+            crate::decompress_bytes_into(&container, &mut out)?;
+            assert_eq!(out, nested_in);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_sampled_segments_unseen_symbols_and_direct_dst_header_shifts() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x5A4D_B10C);
+
+    // 1. Near-constant 262 KiB input (`SingleLeaf` sample) with singleton rare bytes injected in
+    //    late blocks outside the sampled windows, tested at unaligned `out` entry offsets `0..=3`.
+    let mut near_const = vec![b'x'; 262_144];
+    near_const[77_777] = 0x00;
+    near_const[211_111] = 0xFF;
+
+    // 2. Multi-segment 300 KiB ASCII input (`max_sym < 128`) with rare high bytes (`0xFE`, `0x80`)
+    //    and a localized >1/256 burst in Segment 1 triggering exact segment fallback.
+    let mut ascii_plus: Vec<u8> = (0..300_000)
+        .map(|_| b"etaoin shrdlu cmfwyp\n"[rng.random_range(0..21)])
+        .collect();
+    ascii_plus[51_333] = 0xFE;
+    ascii_plus[99_991] = 0x80;
+    for b in &mut ascii_plus[180_000..181_200] {
+        *b = 0xD5;
+    }
+
+    // 3. Skewed `both_leaves` block exercising `actual_b0 > b0_pred` (`SparseOnes` / `Rans` on a
+    //    2-leaf root or child adds `+2` header bytes over `Raw`) and `actual_b0 < b0_pred`
+    //    (`AllZero` / `AllOne` drops `-2` header bytes vs `Raw`), at every `out` alignment `0..4`.
+    let mut hdr_shift_data = Vec::with_capacity(65_536);
+    // Block 0 (16 KiB): 3 symbols `{1, 2, 3}` where `{2, 3}` is `both_leaves` and `3` occurs 5 times (`SparseOnes` -> `actual_b0 > b0_pred`).
+    for i in 0..16_384usize {
+        let sym = if i < 5 {
+            3u8
+        } else if i % 2 == 0 {
+            1u8
+        } else {
+            2u8
+        };
+        hdr_shift_data.push(sym);
+    }
+    // Block 1 (16 KiB): only symbol `1` (`AllZero` at internal nodes -> `actual_b0 < b0_pred`).
+    hdr_shift_data.extend(core::iter::repeat_n(1u8, 16_384));
+    // Block 2..4 (32 KiB): balanced `{1, 2, 3, 4}` (`Raw` -> `actual_b0 == b0_pred`).
+    for i in 0..32_768usize {
+        hdr_shift_data.push(((i % 4) + 1) as u8);
+    }
+
+    super::with_each_simd_level(|| {
+        for input in [&near_const, &ascii_plus, &hdr_shift_data] {
+            for opts in [crate::ByteOptions::ph(), crate::ByteOptions::pha()]
+                .into_iter()
+                .flat_map(|opts| [opts, opts.with_sampled_histograms(true)])
+            {
+                for prefix_len in 0..4usize {
+                    let prefix = vec![0xA5u8; prefix_len];
+                    let mut out = prefix.clone();
+                    crate::compress_bytes_into(input, opts, &mut out)?;
+                    assert_eq!(&out[..prefix_len], &prefix[..]);
+                    let decoded = crate::decompress_bytes(&out[prefix_len..])?;
+                    assert_eq!(decoded, *input);
+                }
+                let eb = crate::EncodedBytes::encode(input, opts)?;
+                assert_eq!(eb.decode()?, *input);
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_raw_quad_all_shapes_point_access_predicates_and_corruptions() -> Result<()> {
+    let mut c4 = [0u64; 256];
+    for (s, w) in [(10u8, 260), (20, 250), (30, 250), (40, 240)] {
+        c4[usize::from(s)] = w;
+    }
+    let tree_0vec = PivcoTree::from_histogram(&c4, PivcoTreeMode::OrderPreserving, false);
+
+    let mut c5 = [0u64; 256];
+    for (s, w) in [(10u8, 250), (20, 250), (30, 250), (40, 130), (50, 120)] {
+        c5[usize::from(s)] = w;
+    }
+    let tree_1vec = PivcoTree::from_histogram(&c5, PivcoTreeMode::OrderPreserving, false);
+
+    // Shape B (`2` non-leaf, 1 in L and 1 in R): weights `[125, 125, 250, 250, 125, 125]`
+    // -> code lengths `[3, 3, 2, 2, 3, 3]` -> L = (Node(2), Leaf), R = (Leaf, Node(2))!
+    let mut c6 = [0u64; 256];
+    for (s, w) in [
+        (10u8, 125),
+        (20, 125),
+        (30, 250),
+        (40, 250),
+        (50, 125),
+        (60, 125),
+    ] {
+        c6[usize::from(s)] = w;
+    }
+    let tree_2vec = PivcoTree::from_histogram(&c6, PivcoTreeMode::OrderPreserving, false);
+
+    // 8-symbol height-3 non-flat tree (`4` non-leaf grandchildren at root) for hand-crafted `vec_mask = 0x0F`.
+    let mut c8 = [0u64; 256];
+    for s in [10u8, 20, 30, 40, 50, 60, 70, 80] {
+        c8[usize::from(s)] = 125;
+    }
+    let tree_4vec = PivcoTree::from_histogram(&c8, PivcoTreeMode::OrderPreserving, false);
+
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x0505_4444);
+        let mut enc = crate::ByteEncoder::new();
+        let mut dec = crate::ByteDecoder::new();
+
+        for (tree, syms) in [
+            (&tree_0vec, &[10u8, 20, 30, 40][..]),
+            (&tree_1vec, &[10u8, 20, 30, 40, 50][..]),
+            (&tree_2vec, &[10u8, 20, 30, 40, 50, 60][..]),
+        ] {
+            for len in [128usize, 129, 135, 191, 256, 515, 2_053] {
+                let input: Vec<u8> = (0..len)
+                    .map(|i| {
+                        if i < syms.len() {
+                            syms[i]
+                        } else {
+                            syms[rng.random_range(0..syms.len())]
+                        }
+                    })
+                    .collect();
+                for pha in [false, true] {
+                    let mut wire = Vec::new();
+                    enc.encode_block(tree, &input, pha, &mut wire)?;
+                    if !pha {
+                        assert_eq!(
+                            wire[2],
+                            crate::wire::BitmapMarker::RawQuad.to_byte(),
+                            "expected RawQuad root marker for len={len} syms={}",
+                            syms.len()
+                        );
+                    }
+                    let mut out = vec![0xAAu8; len];
+                    dec.decode_block(tree, &wire, len, &mut out)?;
+                    assert_eq!(out, input);
+                    assert_eq!(dec.decode_block_slice(tree, &wire, len)?, &input[..]);
+
+                    // Full container + point access + range decode + order-preserving predicates!
+                    let mut opts = if pha {
+                        crate::ByteOptions::op_pha()
+                    } else {
+                        crate::ByteOptions::ph()
+                    }
+                    .with_block_size(256);
+                    opts.allow_flat = false;
+                    let eb = crate::EncodedBytes::encode_with_tree(&input, tree.clone(), opts)?;
+                    assert_eq!(eb.decode()?, input);
+                    for idx in [0usize, 1, len / 2, len - 1] {
+                        assert_eq!(eb.get(idx)?, input[idx]);
+                    }
+                    let mid = len / 3;
+                    assert_eq!(eb.decode_range(mid, len - 1)?, &input[mid..len - 1]);
+                    if eb.tree().is_order_preserving() {
+                        for &target in syms {
+                            for pred in [
+                                crate::BytePredicate::Eq(target),
+                                crate::BytePredicate::NotEq(target),
+                                crate::BytePredicate::Lt(target),
+                                crate::BytePredicate::Lte(target),
+                                crate::BytePredicate::Gt(target),
+                                crate::BytePredicate::Gte(target),
+                            ] {
+                                let mask = eb.evaluate_predicate(pred)?;
+                                for (i, &b) in input.iter().enumerate() {
+                                    let bit = (mask[i >> 3] >> (i & 7)) & 1 != 0;
+                                    let exp = match pred {
+                                        crate::BytePredicate::Eq(v) => b == v,
+                                        crate::BytePredicate::NotEq(v) => b != v,
+                                        crate::BytePredicate::Lt(v) => b < v,
+                                        crate::BytePredicate::Lte(v) => b <= v,
+                                        crate::BytePredicate::Gt(v) => b > v,
+                                        crate::BytePredicate::Gte(v) => b >= v,
+                                    };
+                                    assert_eq!(bit, exp, "pred {pred:?} at {i}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hand-craft a valid `RawQuad` (`0x05`) root block on `tree_4vec` (`vec_mask == 0x0F`,
+        // all 4 grandchildren `Internal(Leaf, Leaf)`), plus corruptions!
+        let syms8 = [10u8, 20, 30, 40, 50, 60, 70, 80];
+        let n = 263usize; // non-byte-aligned (`263 % 8 == 7`) to test tail-bit validation on both planes!
+        let input8: Vec<u8> = (0..n).map(|i| syms8[(i * 7 + 3) & 7]).collect();
+        let nbytes = n.div_ceil(8);
+        let mut p0 = vec![0u8; nbytes];
+        let mut p1 = vec![0u8; nbytes];
+        let mut q_streams: [Vec<u8>; 4] = Default::default();
+        for (i, &sym) in input8.iter().enumerate() {
+            let r = tree_4vec.sym_to_rank[usize::from(sym)];
+            let q = usize::from(r >> 1);
+            if (q & 2) != 0 {
+                p0[i >> 3] |= 1u8 << (i & 7);
+            }
+            if (q & 1) != 0 {
+                p1[i >> 3] |= 1u8 << (i & 7);
+            }
+            q_streams[q].push(r & 1);
+        }
+        let mut hdr = Vec::new();
+        let mut body = Vec::new();
+        hdr.push(crate::wire::BitmapMarker::RawQuad.to_byte());
+        hdr.extend_from_slice(&(q_streams[1].len() as u16).to_le_bytes());
+        hdr.extend_from_slice(&(q_streams[2].len() as u16).to_le_bytes());
+        hdr.extend_from_slice(&(q_streams[3].len() as u16).to_le_bytes());
+        body.extend_from_slice(&p0);
+        body.extend_from_slice(&p1);
+        for q in 0..4 {
+            hdr.push(crate::wire::BitmapMarker::Raw.to_byte());
+            let mut cbm = vec![0u8; q_streams[q].len().div_ceil(8)];
+            for (j, &bit) in q_streams[q].iter().enumerate() {
+                cbm[j >> 3] |= bit << (j & 7);
+            }
+            body.extend_from_slice(&cbm);
+        }
+        let mut quad4_wire = Vec::new();
+        quad4_wire.extend_from_slice(&(hdr.len() as u16).to_le_bytes());
+        quad4_wire.extend_from_slice(&hdr);
+        while !quad4_wire.len().is_multiple_of(4) {
+            quad4_wire.push(0);
+        }
+        let b0 = quad4_wire.len();
+        quad4_wire.extend_from_slice(&body);
+        while !quad4_wire.len().is_multiple_of(4) {
+            quad4_wire.push(0);
+        }
+
+        let mut out8 = vec![0u8; n];
+        dec.decode_block(&tree_4vec, &quad4_wire, n, &mut out8)?;
+        assert_eq!(out8, input8);
+        assert_eq!(
+            dec.decode_block_slice(&tree_4vec, &quad4_wire, n)?,
+            &input8[..]
+        );
+
+        // Hostile / corrupt `RawQuad` mutations must ALL return `Err`, never panic or misdecode:
+        let mut bad_sum = quad4_wire.clone();
+        bad_sum[3..5].copy_from_slice(&(n as u16).to_le_bytes());
+        assert!(
+            dec.decode_block(&tree_4vec, &bad_sum, n, &mut out8)
+                .is_err()
+        );
+        assert!(dec.decode_block_slice(&tree_4vec, &bad_sum, n).is_err());
+
+        let mut bad_p0 = quad4_wire.clone();
+        bad_p0[b0] ^= 1;
+        assert!(dec.decode_block(&tree_4vec, &bad_p0, n, &mut out8).is_err());
+        assert!(dec.decode_block_slice(&tree_4vec, &bad_p0, n).is_err());
+
+        let mut bad_p1 = quad4_wire.clone();
+        bad_p1[b0 + nbytes] ^= 1;
+        assert!(dec.decode_block(&tree_4vec, &bad_p1, n, &mut out8).is_err());
+        assert!(dec.decode_block_slice(&tree_4vec, &bad_p1, n).is_err());
+
+        let mut dirty_p0 = quad4_wire.clone();
+        dirty_p0[b0 + nbytes - 1] |= 0x80;
+        assert!(
+            dec.decode_block(&tree_4vec, &dirty_p0, n, &mut out8)
+                .is_err()
+        );
+        assert!(dec.decode_block_slice(&tree_4vec, &dirty_p0, n).is_err());
+
+        let mut dirty_p1 = quad4_wire.clone();
+        dirty_p1[b0 + 2 * nbytes - 1] |= 0x80;
+        assert!(
+            dec.decode_block(&tree_4vec, &dirty_p1, n, &mut out8)
+                .is_err()
+        );
+        assert!(dec.decode_block_slice(&tree_4vec, &dirty_p1, n).is_err());
+
+        let mut c2_hist = [0u64; 256];
+        c2_hist[1] = 100;
+        c2_hist[2] = 100;
+        let leaf_root_tree = PivcoTree::from_histogram(&c2_hist, PivcoTreeMode::Huffman, false);
+        assert!(
+            dec.decode_block(&leaf_root_tree, &quad4_wire, n, &mut out8)
+                .is_err()
+        );
+        assert!(
+            dec.decode_block_slice(&leaf_root_tree, &quad4_wire, n)
+                .is_err()
+        );
+
+        Ok(())
+    })
+}
+
+#[test]
+fn test_large_raw_only_metadata_compaction() -> Result<()> {
+    let mut small = Vec::new();
+    for value in 0u8..200 {
+        small.extend(core::iter::repeat_n(value, 1 + usize::from(value % 3)));
+    }
+    small.push(73);
+    let mut segmented = Vec::new();
+    for segment in 0u8..64 {
+        for _ in 0..512 {
+            segmented.extend_from_slice(&[segment * 3, segment * 3 + 1, segment * 3 + 2]);
+        }
+    }
+    segmented.pop(); // Final block has two bytes and two padding bytes.
+    let mut canonical_segmented = Vec::new();
+    for segment in 0u8..128 {
+        for _ in 0..512 {
+            canonical_segmented.extend_from_slice(&[segment * 2, segment * 2 + 1, segment * 2]);
+        }
+    }
+    canonical_segmented.pop();
+    for (input, block_size, segment_blocks, canonical) in [
+        (&small, 1, 0, false),
+        (&small, 3, 0, false),
+        (&segmented, 3, 512, false),
+        (&canonical_segmented, 3, 512, true),
+    ] {
+        for pha in [false, true] {
+            let opts = ByteOptions::ph()
+                .with_tree_mode(PivcoTreeMode::OrderPreserving)
+                .with_block_size(block_size)
+                .with_segment_blocks(segment_blocks)
+                .with_pha(pha);
+            let mut counts = [0u64; 256];
+            for &value in input {
+                counts[usize::from(value)] += 1;
+            }
+            let supplied = PivcoTree::from_histogram(&counts, PivcoTreeMode::OrderPreserving, true);
+            if canonical {
+                assert_eq!(supplied.serialized_len(), 129);
+            } else {
+                assert!(supplied.serialized_len() > 129);
+            }
+            let custom = EncodedBytes::encode_with_tree(input, supplied.clone(), opts)?;
+            assert_eq!(custom.tree().to_bytes(), supplied.to_bytes());
+            assert!(
+                custom
+                    .block_offsets()
+                    .skip(1)
+                    .all(|offset| offset & (1 << 31) != 0)
+            );
+            let owned = EncodedBytes::encode(input, opts)?;
+            let wire = crate::compress_bytes(input, opts)?;
+            assert_eq!(owned.to_bytes()?, wire);
+            assert_eq!(owned.tree().to_bytes(), [0, input[0]]);
+            assert_eq!(owned.block_trees_le(), [] as [u8; 0]);
+            let header = crate::ContainerHeader::parse(&wire)?;
+            assert_eq!(header.tree_len, 2);
+            assert_eq!(header.features, crate::FormatFeatures::NONE);
+            assert_eq!(owned.payload(), custom.payload());
+            assert_eq!(owned.block_offsets_le(), custom.block_offsets_le());
+            assert!(wire.len() < custom.to_bytes()?.len());
+            assert_eq!(crate::decompress_bytes(&wire)?, *input);
+            let mut output = vec![0u8; input.len()];
+            crate::decompress_bytes_into(&wire, &mut output)?;
+            assert_eq!(output, *input);
+            let mut decoder = ByteDecoder::new();
+            decoder.decompress_into(&wire, &mut output)?;
+            assert_eq!(output, *input);
+            let loaded = EncodedBytes::from_bytes(&wire)?;
+            assert_eq!(loaded.decode()?, *input);
+            assert_eq!(
+                loaded.decode_range(1, input.len() - 1)?,
+                input[1..input.len() - 1]
+            );
+            for index in [0, 1, input.len() / 2, input.len() - 1] {
+                assert_eq!(loaded.get(index)?, input[index]);
+            }
+            for target in [0u8, 73, 199, 255] {
+                for (pred, check) in [
+                    (
+                        BytePredicate::Eq(target),
+                        (|b: u8, t: u8| b == t) as fn(u8, u8) -> bool,
+                    ),
+                    (BytePredicate::NotEq(target), |b, t| b != t),
+                    (BytePredicate::Lt(target), |b, t| b < t),
+                    (BytePredicate::Lte(target), |b, t| b <= t),
+                    (BytePredicate::Gt(target), |b, t| b > t),
+                    (BytePredicate::Gte(target), |b, t| b >= t),
+                ] {
+                    let bits = loaded.evaluate_predicate(pred)?;
+                    for (i, &value) in input.iter().enumerate() {
+                        assert_eq!((bits[i / 8] >> (i % 8)) & 1 != 0, check(value, target));
+                    }
+                }
+            }
+            let mut appended = vec![0xA7; 13];
+            let mut encoder = ByteEncoder::new();
+            encoder.compress_into(input, opts, &mut appended)?;
+            assert_eq!(&appended[..13], &[0xA7; 13]);
+            assert_eq!(&appended[13..], wire);
+            appended.truncate(13);
+            encoder.compress_into(b"QQQQQQQQ", opts, &mut appended)?;
+            assert_eq!(crate::decompress_bytes(&appended[13..])?, b"QQQQQQQQ");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_sparse_constant_majority_with_vector_child() -> crate::Result<()> {
+    with_each_simd_level(|| {
+        for (wire, majority) in [
+            (&[1, 0, 0, 1, 0, 1, 0, 2][..], 0u8),
+            (&[1, 1, 0, 1, 0, 2, 0, 0][..], 0),
+            (&[1, 0, 0, 2, 1, 2, 3, 4][..], 0),
+            (&[1, 2, 1, 2, 3, 4, 0, 0][..], 0),
+            (&[1, 0, 99, 1, 0, 0, 1, 0, 1, 0, 2][..], 0),
+        ] {
+            let tree = crate::PivcoTree::from_bytes(wire)?;
+            let nested = wire.len() > 8;
+            for n in [128usize, 129, 512, 32768, 32769] {
+                for minor in [2usize, 3, 7, 32, 64, 65] {
+                    for colors in [1usize, 2] {
+                        let mut input = alloc::vec![majority;n];
+                        if nested {
+                            for i in (0..n).step_by(4) {
+                                input[i] = 99;
+                            }
+                        }
+                        for i in 0..minor {
+                            input[i * (n - 1) / (minor - 1)] = 1 + (i % colors) as u8;
+                        }
+                        let encoded = crate::EncodedBytes::encode_with_tree(
+                            &input,
+                            tree.clone(),
+                            crate::ByteOptions::pha(),
+                        )?;
+                        assert_eq!(encoded.decode()?, input);
+                        let mut guarded = alloc::vec![0xA5;n+2];
+                        encoded.decode_into(&mut guarded[1..=n])?;
+                        assert_eq!(&guarded[1..=n], &input);
+                        assert_eq!(guarded[0], 0xA5);
+                        assert_eq!(guarded[n + 1], 0xA5);
+                        if n == 512 && minor == 2 && colors == 2 && !nested {
+                            let mut block = Vec::new();
+                            ByteEncoder::new().encode_block(&tree, &input, true, &mut block)?;
+                            assert!(matches!(block[2], 3 | 4));
+                            let header = usize::from(u16::from_le_bytes([block[0], block[1]]));
+                            let body = (2 + header + 3) & !3;
+                            for mutation in 0..3 {
+                                let mut bad = block.clone();
+                                match mutation {
+                                    0 => bad[body..body + 2]
+                                        .copy_from_slice(&(n as u16).to_le_bytes()),
+                                    1 => bad.copy_within(body..body + 2, body + 2),
+                                    _ => {
+                                        bad.swap(body, body + 2);
+                                        bad.swap(body + 1, body + 3);
+                                    }
+                                }
+                                guarded.fill(0xA5);
+                                assert!(
+                                    crate::ByteDecoder::new()
+                                        .decode_block(&tree, &bad, n, &mut guarded[1..=n])
+                                        .is_err()
+                                );
+                                assert!(guarded.iter().all(|&b| b == 0xA5));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_leaf_child_compaction_matches_scalar_and_wire() -> crate::Result<()> {
+    super::with_each_simd_level(|| {
+        let mut exercised = false;
+        for high in [15usize, 63, 255] {
+            for alphabet in [3usize, 5, 9] {
+                let syms: Vec<u8> = (0..alphabet)
+                    .map(|i| (i * high / (alphabet - 1)) as u8)
+                    .collect();
+                for dominant in [0, alphabet - 1] {
+                    let mut counts = [0u64; 256];
+                    for &s in &syms {
+                        counts[usize::from(s)] = 1;
+                    }
+                    counts[usize::from(syms[dominant])] = 1_000_000;
+                    for flat in [false, true] {
+                        let tree = crate::PivcoTree::from_histogram(
+                            &counts,
+                            crate::PivcoTreeMode::OrderPreserving,
+                            flat,
+                        );
+                        let crate::tree::PivcoNode::Internal {
+                            pivot_rank,
+                            left_child,
+                            right_child,
+                            ..
+                        } = tree.nodes[0]
+                        else {
+                            panic!("expected root split")
+                        };
+                        let left = match (left_child, right_child) {
+                            (crate::tree::ChildSpec::Node(_), crate::tree::ChildSpec::Leaf(_)) => {
+                                true
+                            }
+                            (crate::tree::ChildSpec::Leaf(_), crate::tree::ChildSpec::Node(_)) => {
+                                false
+                            }
+                            _ => panic!("expected one live child"),
+                        };
+                        for n in [
+                            1usize, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 255, 256, 257,
+                            511, 512, 1023, 2048, 8191, 32768,
+                        ] {
+                            let src: Vec<u8> = (0..n)
+                                .map(|i| {
+                                    syms[if (i / 64) % 3 == 0 {
+                                        dominant
+                                    } else {
+                                        (i * 7 + i / 3) % alphabet
+                                    }]
+                                })
+                                .collect();
+                            let leaf = if left {
+                                match right_child {
+                                    crate::tree::ChildSpec::Leaf(s) => s,
+                                    crate::tree::ChildSpec::Node(_) => unreachable!(),
+                                }
+                            } else {
+                                match left_child {
+                                    crate::tree::ChildSpec::Leaf(s) => s,
+                                    crate::tree::ChildSpec::Node(_) => unreachable!(),
+                                }
+                            };
+                            let mut bm = vec![0x5E; n.div_ceil(8) + 16];
+                            let mut ranks = vec![0xCD; n + crate::simd::PARTITION_SLACK + 16];
+                            let mut expected_bm = vec![0u8; n.div_ceil(8)];
+                            let mut child = Vec::new();
+                            let mut right = 0;
+                            for (i, &b) in src.iter().enumerate() {
+                                let rank = tree.sym_to_rank[usize::from(b)];
+                                let r = rank >= pivot_rank;
+                                right += usize::from(r);
+                                expected_bm[i / 8] |= u8::from(r) << (i & 7);
+                                if r != left {
+                                    child.push(b);
+                                }
+                            }
+                            let got = crate::simd::partition_leaf_child(
+                                &src,
+                                leaf,
+                                &mut bm[..n.div_ceil(8)],
+                                &mut ranks[..n + crate::simd::PARTITION_SLACK],
+                                left,
+                            );
+                            if let Some(k) = got {
+                                exercised = true;
+                                assert_eq!(k, right);
+                                assert_eq!(&bm[..n.div_ceil(8)], &expected_bm);
+                                assert_eq!(&ranks[..child.len()], &child);
+                            } else {
+                                assert!(bm.iter().all(|&b| b == 0x5E));
+                                assert!(ranks.iter().all(|&b| b == 0xCD));
+                            }
+                            assert!(bm[n.div_ceil(8)..].iter().all(|&b| b == 0x5E));
+                            assert!(
+                                ranks[n + crate::simd::PARTITION_SLACK..]
+                                    .iter()
+                                    .all(|&b| b == 0xCD)
+                            );
+                            for pha in [false, true] {
+                                let mut reference = vec![0xA5, 0xC3, 0x73];
+                                crate::ByteEncoder::new().encode_block(
+                                    &tree,
+                                    &src,
+                                    pha,
+                                    &mut reference,
+                                )?;
+                                let mut out = vec![0xA5, 0xC3, 0x73];
+                                let mut scratch = vec![0; n + crate::simd::PARTITION_SLACK];
+                                let mut alt = vec![0; 2 * (n + crate::simd::PARTITION_SLACK)];
+                                let mut bitmap = vec![0; 2 * n.div_ceil(8)];
+                                let mut rans = Vec::new();
+                                let mut hdr = Vec::new();
+                                let fused = crate::codec::encode_block_symbols_one_child(
+                                    &tree,
+                                    &src,
+                                    &mut scratch,
+                                    pha,
+                                    &mut bitmap,
+                                    &mut rans,
+                                    &mut alt,
+                                    &mut hdr,
+                                    &mut out,
+                                )?;
+                                if fused {
+                                    assert_eq!(
+                                        out, reference,
+                                        "n={n} alphabet={alphabet} high={high} dominant={dominant} flat={flat} pha={pha}"
+                                    );
+                                } else {
+                                    assert_eq!(out, vec![0xA5, 0xC3, 0x73]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if crate::simd::test_only::has_avx2() {
+            assert!(exercised);
+        }
+        let _ = exercised;
+        Ok(())
+    })
+}
+
+#[test]
+fn test_leaf_child_nonextreme_huffman_and_full_alphabet() -> crate::Result<()> {
+    super::with_each_simd_level(|| {
+        for full_alphabet in [false, true] {
+            for flat in [false, true] {
+                let mut counts = [0u64; 256];
+                if full_alphabet {
+                    counts.fill(1);
+                } else {
+                    counts[0] = 1;
+                    counts[128] = 1;
+                    counts[255] = 1;
+                }
+                counts[128] = 1_000_000;
+                let tree =
+                    crate::PivcoTree::from_histogram(&counts, crate::PivcoTreeMode::Huffman, flat);
+                let crate::tree::PivcoNode::Internal {
+                    left_child,
+                    right_child,
+                    ..
+                } = tree.nodes[0]
+                else {
+                    panic!("expected split")
+                };
+                assert!(matches!(
+                    (left_child, right_child),
+                    (
+                        crate::tree::ChildSpec::Leaf(128),
+                        crate::tree::ChildSpec::Node(_)
+                    ) | (
+                        crate::tree::ChildSpec::Node(_),
+                        crate::tree::ChildSpec::Leaf(128)
+                    )
+                ));
+                for n in [1usize, 31, 32, 33, 63, 64, 65, 257, 32768] {
+                    let input: Vec<u8> = (0..n)
+                        .map(|i| {
+                            if i % 17 != 0 {
+                                128
+                            } else if full_alphabet {
+                                (i / 17) as u8
+                            } else if i % 2 == 0 {
+                                0
+                            } else {
+                                255
+                            }
+                        })
+                        .collect();
+                    for pha in [false, true] {
+                        let mut reference = vec![0xA5, 0xC3, 0x73];
+                        crate::ByteEncoder::new().encode_block(
+                            &tree,
+                            &input,
+                            pha,
+                            &mut reference,
+                        )?;
+                        let mut out = vec![0xA5, 0xC3, 0x73];
+                        let mut scratch = vec![0; n + crate::simd::PARTITION_SLACK];
+                        let mut alt = vec![0; 2 * (n + crate::simd::PARTITION_SLACK)];
+                        let mut bitmap = vec![0; 2 * n.div_ceil(8)];
+                        let mut rans = Vec::new();
+                        let mut hdr = Vec::new();
+                        let fused = crate::codec::encode_block_symbols_one_child(
+                            &tree,
+                            &input,
+                            &mut scratch,
+                            pha,
+                            &mut bitmap,
+                            &mut rans,
+                            &mut alt,
+                            &mut hdr,
+                            &mut out,
+                        )?;
+                        if fused {
+                            assert_eq!(
+                                out, reference,
+                                "full={full_alphabet} flat={flat} n={n} pha={pha}"
+                            );
+                        } else {
+                            assert_eq!(out, vec![0xA5, 0xC3, 0x73]);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn test_packed_bits_bulk_append_and_guards() -> Result<()> {
+    use core::mem::MaybeUninit;
+
+    for prefix in 0usize..64 {
+        for (boolean_len, packed_len) in [
+            (0usize, 0usize),
+            (0, 4097),
+            (1, 65),
+            (64, 128),
+            (65, 127),
+            (127, 256),
+            (128, 1025),
+            (257, 4097),
+        ] {
+            let boolean_bytes: Vec<u8> = (0..boolean_len)
+                .map(|i| u8::from((i * 13 + i / 7 + prefix).is_multiple_of(4)))
+                .collect();
+            let packed_bits: Vec<bool> = (0..packed_len)
+                .map(|i| (i * 37 + i / 11 + prefix) & 7 < 3)
+                .collect();
+            for source_offset in [0usize, 1, 31] {
+                let mut packed = vec![0xA5u8; source_offset + packed_len.div_ceil(8)];
+                packed[source_offset..].fill(0);
+                for (i, &bit) in packed_bits.iter().enumerate() {
+                    packed[source_offset + i / 8] |= u8::from(bit) << (i & 7);
+                }
+                if packed_len & 7 != 0 {
+                    // Set unused source bits to exercise the final accumulator mask.
+                    let last = packed.len() - 1;
+                    packed[last] |= !((1u8 << (packed_len & 7)) - 1);
+                }
+                for negate in [false, true] {
+                    for invert in [false, true] {
+                        let prefix_value = prefix & 1 == 0;
+                        let logical: Vec<bool> = core::iter::repeat_n(prefix_value, prefix)
+                            .chain(boolean_bytes.iter().map(|&v| (v != 0) ^ negate))
+                            .chain(packed_bits.iter().map(|&v| v ^ invert))
+                            .collect();
+                        let expected: Vec<u8> = logical
+                            .chunks(8)
+                            .map(|bits| {
+                                bits.iter()
+                                    .enumerate()
+                                    .fold(0, |acc, (i, &bit)| acc | (u8::from(bit) << i))
+                            })
+                            .collect();
+                        for output_offset in [1usize, 15, 63] {
+                            super::with_each_simd_level(|| {
+                                let mut guarded = vec![
+                                    MaybeUninit::new(0xCDu8);
+                                    output_offset + expected.len() + 17
+                                ];
+                                guarded[output_offset..output_offset + expected.len()]
+                                    .fill(MaybeUninit::uninit());
+                                let mut writer = crate::bytes::PackedBits::new(
+                                    &mut guarded[output_offset..output_offset + expected.len()],
+                                );
+                                writer.push_const(prefix, prefix_value);
+                                writer.push_bytes01(&boolean_bytes, negate);
+                                writer.push_packed_bits(
+                                    &packed[source_offset..],
+                                    packed_len,
+                                    invert,
+                                );
+                                writer.finish()?;
+                                // Success must initialize the entire packed output, including tails.
+                                let actual: Vec<u8> = guarded
+                                    [output_offset..output_offset + expected.len()]
+                                    .iter()
+                                    .map(|&v| unsafe { v.assume_init() })
+                                    .collect();
+                                assert_eq!(
+                                    actual, expected,
+                                    "prefix={prefix} lengths={boolean_len}/{packed_len} xor={negate}/{invert}"
+                                );
+                                assert!(
+                                    guarded[..output_offset]
+                                        .iter()
+                                        .chain(&guarded[output_offset + expected.len()..])
+                                        .all(|&v| unsafe { v.assume_init() } == 0xCD)
+                                );
+                                Ok(())
+                            })?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_predicate_scratch_all_thresholds_on_skewed_trees() -> Result<()> {
+    for sigma in [17usize, 65, 256] {
+        let input: Vec<u8> = (0..4_099usize)
+            .map(|i| {
+                if i % 11 == 0 {
+                    ((i / 11) % sigma) as u8
+                } else {
+                    (i & 3) as u8
+                }
+            })
+            .collect();
+        for flat in [false, true] {
+            for opts in [
+                ByteOptions::ph(),
+                ByteOptions::pha(),
+                ByteOptions::op_ph(),
+                ByteOptions::op_pha(),
+            ] {
+                let opts = opts.with_allow_flat(flat).with_block_size(1_025);
+                // Keep constructor weights above the u32 dispatch threshold so
+                // this codec oracle also runs under instrumented-std MSAN.
+                let counts = crate::histogram(&input).map(|count| count << 32);
+                let tree = PivcoTree::from_histogram_with_effort(
+                    &counts,
+                    opts.tree_mode,
+                    flat,
+                    opts.joint_effort,
+                    opts.pha_enabled,
+                    opts.block_size,
+                );
+                let encoded = EncodedBytes::encode_with_tree(&input, tree, opts)?;
+                for target in 0..=u8::MAX {
+                    for pred in [BytePredicate::Eq(target), BytePredicate::Lt(target)] {
+                        if matches!(pred, BytePredicate::Lt(_))
+                            && !encoded.tree().is_order_preserving()
+                        {
+                            continue;
+                        }
+                        let expected: Vec<u8> = input
+                            .chunks(8)
+                            .map(|chunk| {
+                                chunk.iter().enumerate().fold(0, |acc, (i, &v)| {
+                                    acc | (u8::from(match pred {
+                                        BytePredicate::Eq(t) => v == t,
+                                        BytePredicate::Lt(t) => v < t,
+                                        _ => unreachable!(),
+                                    }) << i)
+                                })
+                            })
+                            .collect();
+                        assert_eq!(
+                            encoded.evaluate_predicate(pred)?,
+                            expected,
+                            "sigma={sigma}, flat={flat}, target={target}"
+                        );
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

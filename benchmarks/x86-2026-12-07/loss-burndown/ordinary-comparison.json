@@ -1,0 +1,7176 @@
+{
+  "candidate": "candidate-loss-final-v44",
+  "base": "c8a7e3ec09277fcf6c44c6405cc2a7258852455b",
+  "summary": {
+    "v3": {
+      "encode": {
+        "cases": 168,
+        "geomean_speedup": 1.4893837169714148,
+        "regressions_over_5pct": [
+          {
+            "tier": "v3",
+            "input": "hits.Robotness.u8",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.9034720338740881,
+            "same_wire": false,
+            "baseline_wire_bytes": 118844,
+            "candidate_wire_bytes": 117728
+          },
+          {
+            "tier": "v3",
+            "input": "hits.SearchPhrase",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.7689016727816246,
+            "same_wire": false,
+            "baseline_wire_bytes": 1002876,
+            "candidate_wire_bytes": 1001860
+          },
+          {
+            "tier": "v3",
+            "input": "hits.Title",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.7075798316739361,
+            "same_wire": false,
+            "baseline_wire_bytes": 4973596,
+            "candidate_wire_bytes": 4977472
+          },
+          {
+            "tier": "v3",
+            "input": "hits.URL",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.7565082500552731,
+            "same_wire": false,
+            "baseline_wire_bytes": 5899556,
+            "candidate_wire_bytes": 5887988
+          },
+          {
+            "tier": "v3",
+            "input": "ref.cat-image.jpg",
+            "mode": "pha-auto",
+            "op": "encode",
+            "speedup": 0.9032358730994309,
+            "same_wire": false,
+            "baseline_wire_bytes": 279928,
+            "candidate_wire_bytes": 279660
+          },
+          {
+            "tier": "v3",
+            "input": "ref.chinese_text.txt",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.8570151240862807,
+            "same_wire": false,
+            "baseline_wire_bytes": 366160,
+            "candidate_wire_bytes": 363064
+          },
+          {
+            "tier": "v3",
+            "input": "ref.json_api.json",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.9263411714715413,
+            "same_wire": false,
+            "baseline_wire_bytes": 347680,
+            "candidate_wire_bytes": 347456
+          },
+          {
+            "tier": "v3",
+            "input": "ref.log_apache.log",
+            "mode": "pha-auto",
+            "op": "encode",
+            "speedup": 0.9299922167399828,
+            "same_wire": false,
+            "baseline_wire_bytes": 348684,
+            "candidate_wire_bytes": 348708
+          },
+          {
+            "tier": "v3",
+            "input": "ref.log_apache.log",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.8017588235972518,
+            "same_wire": false,
+            "baseline_wire_bytes": 348888,
+            "candidate_wire_bytes": 348880
+          }
+        ]
+      },
+      "decode": {
+        "cases": 168,
+        "geomean_speedup": 1.2131710391843082,
+        "regressions_over_5pct": [
+          {
+            "tier": "v3",
+            "input": "ref.cat-image.jpg",
+            "mode": "pha-auto",
+            "op": "decode",
+            "speedup": 0.654256615691137,
+            "same_wire": false,
+            "baseline_wire_bytes": 279928,
+            "candidate_wire_bytes": 279660
+          },
+          {
+            "tier": "v3",
+            "input": "ref.cat-image.jpg",
+            "mode": "pha-exact",
+            "op": "decode",
+            "speedup": 0.6759615796003935,
+            "same_wire": false,
+            "baseline_wire_bytes": 279928,
+            "candidate_wire_bytes": 279660
+          }
+        ]
+      }
+    },
+    "v4": {
+      "encode": {
+        "cases": 168,
+        "geomean_speedup": 1.626843312919516,
+        "regressions_over_5pct": [
+          {
+            "tier": "v4",
+            "input": "hits.SearchPhrase",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.817168309763454,
+            "same_wire": false,
+            "baseline_wire_bytes": 1002876,
+            "candidate_wire_bytes": 1001860
+          },
+          {
+            "tier": "v4",
+            "input": "hits.Title",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.7566947231558732,
+            "same_wire": false,
+            "baseline_wire_bytes": 4973596,
+            "candidate_wire_bytes": 4977472
+          },
+          {
+            "tier": "v4",
+            "input": "hits.URL",
+            "mode": "pha-exact",
+            "op": "encode",
+            "speedup": 0.8035569382114469,
+            "same_wire": false,
+            "baseline_wire_bytes": 5899556,
+            "candidate_wire_bytes": 5887988
+          }
+        ]
+      },
+      "decode": {
+        "cases": 168,
+        "geomean_speedup": 1.1121194229415938,
+        "regressions_over_5pct": [
+          {
+            "tier": "v4",
+            "input": "hits.AdvEngineID.u8",
+            "mode": "ph",
+            "op": "decode",
+            "speedup": 0.9225280326197758,
+            "same_wire": true,
+            "baseline_wire_bytes": 34028,
+            "candidate_wire_bytes": 34028
+          },
+          {
+            "tier": "v4",
+            "input": "hits.AdvEngineID.u8",
+            "mode": "op-ph",
+            "op": "decode",
+            "speedup": 0.9365583505704945,
+            "same_wire": true,
+            "baseline_wire_bytes": 34028,
+            "candidate_wire_bytes": 34028
+          },
+          {
+            "tier": "v4",
+            "input": "hits.Robotness.u8",
+            "mode": "pha-exact",
+            "op": "decode",
+            "speedup": 0.8927704703198562,
+            "same_wire": false,
+            "baseline_wire_bytes": 118844,
+            "candidate_wire_bytes": 117728
+          },
+          {
+            "tier": "v4",
+            "input": "hits.SearchEngineID.u8",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.9415273535129131,
+            "same_wire": false,
+            "baseline_wire_bytes": 27684,
+            "candidate_wire_bytes": 27732
+          },
+          {
+            "tier": "v4",
+            "input": "hits.SearchEngineID.u8",
+            "mode": "pha-exact",
+            "op": "decode",
+            "speedup": 0.9517535993217132,
+            "same_wire": true,
+            "baseline_wire_bytes": 27112,
+            "candidate_wire_bytes": 27112
+          },
+          {
+            "tier": "v4",
+            "input": "hits.SearchPhrase",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.9266816519308244,
+            "same_wire": false,
+            "baseline_wire_bytes": 1043244,
+            "candidate_wire_bytes": 1043584
+          },
+          {
+            "tier": "v4",
+            "input": "hits.Title",
+            "mode": "op-ph",
+            "op": "decode",
+            "speedup": 0.9189822523024721,
+            "same_wire": false,
+            "baseline_wire_bytes": 5332576,
+            "candidate_wire_bytes": 5324440
+          },
+          {
+            "tier": "v4",
+            "input": "hits.Title",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.8831658412971714,
+            "same_wire": false,
+            "baseline_wire_bytes": 5217992,
+            "candidate_wire_bytes": 5208720
+          },
+          {
+            "tier": "v4",
+            "input": "ref.cat-image.jpg",
+            "mode": "pha-auto",
+            "op": "decode",
+            "speedup": 0.7901994519849614,
+            "same_wire": false,
+            "baseline_wire_bytes": 279928,
+            "candidate_wire_bytes": 279660
+          },
+          {
+            "tier": "v4",
+            "input": "ref.cat-image.jpg",
+            "mode": "pha-exact",
+            "op": "decode",
+            "speedup": 0.8100951380974942,
+            "same_wire": false,
+            "baseline_wire_bytes": 279928,
+            "candidate_wire_bytes": 279660
+          },
+          {
+            "tier": "v4",
+            "input": "ref.chinese_text.txt",
+            "mode": "pha-exact",
+            "op": "decode",
+            "speedup": 0.9519912349988535,
+            "same_wire": false,
+            "baseline_wire_bytes": 366160,
+            "candidate_wire_bytes": 363064
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.dickens",
+            "mode": "op-ph",
+            "op": "decode",
+            "speedup": 0.9291271530699208,
+            "same_wire": false,
+            "baseline_wire_bytes": 5012404,
+            "candidate_wire_bytes": 5014296
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.dickens",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.9321794048104113,
+            "same_wire": false,
+            "baseline_wire_bytes": 4978128,
+            "candidate_wire_bytes": 4979012
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.mozilla",
+            "mode": "op-ph",
+            "op": "decode",
+            "speedup": 0.912880189876168,
+            "same_wire": false,
+            "baseline_wire_bytes": 7000076,
+            "candidate_wire_bytes": 6998924
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.mozilla",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.895543000293052,
+            "same_wire": false,
+            "baseline_wire_bytes": 6877220,
+            "candidate_wire_bytes": 6875816
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.mr",
+            "mode": "op-ph",
+            "op": "decode",
+            "speedup": 0.846659593463173,
+            "same_wire": false,
+            "baseline_wire_bytes": 3809504,
+            "candidate_wire_bytes": 3807876
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.mr",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.8400906978709897,
+            "same_wire": false,
+            "baseline_wire_bytes": 3745140,
+            "candidate_wire_bytes": 3755800
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.mr",
+            "mode": "pha-exact",
+            "op": "decode",
+            "speedup": 0.917231888614815,
+            "same_wire": false,
+            "baseline_wire_bytes": 3733532,
+            "candidate_wire_bytes": 3730908
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.nci",
+            "mode": "op-ph",
+            "op": "decode",
+            "speedup": 0.9514904569876722,
+            "same_wire": false,
+            "baseline_wire_bytes": 3180932,
+            "candidate_wire_bytes": 3179328
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.nci",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.8999150210206559,
+            "same_wire": false,
+            "baseline_wire_bytes": 2685724,
+            "candidate_wire_bytes": 2684128
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.nci",
+            "mode": "pha-auto",
+            "op": "decode",
+            "speedup": 0.9350059276712843,
+            "same_wire": false,
+            "baseline_wire_bytes": 2578636,
+            "candidate_wire_bytes": 2575664
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.nci",
+            "mode": "pha-exact",
+            "op": "decode",
+            "speedup": 0.9306345904791806,
+            "same_wire": false,
+            "baseline_wire_bytes": 2578636,
+            "candidate_wire_bytes": 2575664
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.sao",
+            "mode": "op-ph",
+            "op": "decode",
+            "speedup": 0.8352099385571841,
+            "same_wire": false,
+            "baseline_wire_bytes": 6949320,
+            "candidate_wire_bytes": 6942792
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.sao",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.8422007788824392,
+            "same_wire": false,
+            "baseline_wire_bytes": 6949320,
+            "candidate_wire_bytes": 6942820
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.x-ray",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.9335808455442105,
+            "same_wire": false,
+            "baseline_wire_bytes": 6805688,
+            "candidate_wire_bytes": 6804248
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.x-ray",
+            "mode": "pha-auto",
+            "op": "decode",
+            "speedup": 0.9294577774598185,
+            "same_wire": false,
+            "baseline_wire_bytes": 6772644,
+            "candidate_wire_bytes": 6769184
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.xml",
+            "mode": "op-ph",
+            "op": "decode",
+            "speedup": 0.9356197651176814,
+            "same_wire": false,
+            "baseline_wire_bytes": 3479332,
+            "candidate_wire_bytes": 3477888
+          },
+          {
+            "tier": "v4",
+            "input": "silesia.xml",
+            "mode": "op-pha",
+            "op": "decode",
+            "speedup": 0.9053384150861084,
+            "same_wire": false,
+            "baseline_wire_bytes": 3456164,
+            "candidate_wire_bytes": 3454984
+          }
+        ]
+      }
+    }
+  },
+  "rows": [
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.3423574204380893,
+      "same_wire": true,
+      "baseline_wire_bytes": 34028,
+      "candidate_wire_bytes": 34028
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.1429099244469243,
+      "same_wire": true,
+      "baseline_wire_bytes": 34028,
+      "candidate_wire_bytes": 34028
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1919399418677223,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 0.9757615967954959,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.3806990434142752,
+      "same_wire": true,
+      "baseline_wire_bytes": 34028,
+      "candidate_wire_bytes": 34028
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.137959923015963,
+      "same_wire": true,
+      "baseline_wire_bytes": 34028,
+      "candidate_wire_bytes": 34028
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.1883812155157105,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9708873145235205,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1903106049934749,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9625418306407334,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.2261049035655827,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9664814235504113,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 3.362995960806293,
+      "same_wire": true,
+      "baseline_wire_bytes": 4204,
+      "candidate_wire_bytes": 4204
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.0042530568846357,
+      "same_wire": true,
+      "baseline_wire_bytes": 4204,
+      "candidate_wire_bytes": 4204
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 3.3075415983126315,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1956296895274272,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 3.4879828414268714,
+      "same_wire": true,
+      "baseline_wire_bytes": 4204,
+      "candidate_wire_bytes": 4204
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0017507334153497,
+      "same_wire": true,
+      "baseline_wire_bytes": 4204,
+      "candidate_wire_bytes": 4204
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 3.367829716027371,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.214227894806197,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 3.5051649387370407,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.191217572358425,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 3.520639285747921,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1968539325842695,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 7.641732131109477,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.1319740500463393,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 7.643435523114356,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1207323816740737,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 7.610068565554295,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1184421676336254,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 7.578402738825167,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1371729914176405,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 7.8513733705772815,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1260329301213758,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 7.877194178729374,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1319886984676937,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.8673840797594556,
+      "same_wire": false,
+      "baseline_wire_bytes": 43304,
+      "candidate_wire_bytes": 43300
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.0898840968225183,
+      "same_wire": false,
+      "baseline_wire_bytes": 43304,
+      "candidate_wire_bytes": 43300
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.3360445454680834,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 0.9937108929466065,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.9009016855706358,
+      "same_wire": false,
+      "baseline_wire_bytes": 44452,
+      "candidate_wire_bytes": 44424
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0087998702008472,
+      "same_wire": false,
+      "baseline_wire_bytes": 44452,
+      "candidate_wire_bytes": 44424
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.3729135849164138,
+      "same_wire": false,
+      "baseline_wire_bytes": 15548,
+      "candidate_wire_bytes": 15524
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9636914857326805,
+      "same_wire": false,
+      "baseline_wire_bytes": 15548,
+      "candidate_wire_bytes": 15524
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.4246333396381705,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9887194829807396,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.4168992016617479,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9791049587410129,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.153162910653433,
+      "same_wire": false,
+      "baseline_wire_bytes": 64432,
+      "candidate_wire_bytes": 64512
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2253984817048262,
+      "same_wire": false,
+      "baseline_wire_bytes": 64432,
+      "candidate_wire_bytes": 64512
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1418861237881215,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57648
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1143106287612228,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57648
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.3961983133688585,
+      "same_wire": false,
+      "baseline_wire_bytes": 88856,
+      "candidate_wire_bytes": 88812
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0303057542127256,
+      "same_wire": false,
+      "baseline_wire_bytes": 88856,
+      "candidate_wire_bytes": 88812
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2902032117246631,
+      "same_wire": false,
+      "baseline_wire_bytes": 55392,
+      "candidate_wire_bytes": 55368
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9777969526634559,
+      "same_wire": false,
+      "baseline_wire_bytes": 55392,
+      "candidate_wire_bytes": 55368
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2039413513034563,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57388
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0407273276385025,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57388
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1873225771888574,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57388
+    },
+    {
+      "tier": "v3",
+      "input": "hits.OS.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.054381015161503,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57388
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.3540624916546005,
+      "same_wire": false,
+      "baseline_wire_bytes": 119044,
+      "candidate_wire_bytes": 118580
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.5334736962809128,
+      "same_wire": false,
+      "baseline_wire_bytes": 119044,
+      "candidate_wire_bytes": 118580
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.3044357452103805,
+      "same_wire": false,
+      "baseline_wire_bytes": 119024,
+      "candidate_wire_bytes": 117504
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.41497866943049,
+      "same_wire": false,
+      "baseline_wire_bytes": 119024,
+      "candidate_wire_bytes": 117504
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 7.224662177037609,
+      "same_wire": false,
+      "baseline_wire_bytes": 120480,
+      "candidate_wire_bytes": 120588
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1138137348876038,
+      "same_wire": false,
+      "baseline_wire_bytes": 120480,
+      "candidate_wire_bytes": 120588
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 7.018293995835689,
+      "same_wire": false,
+      "baseline_wire_bytes": 120200,
+      "candidate_wire_bytes": 120592
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1497492050168427,
+      "same_wire": false,
+      "baseline_wire_bytes": 120200,
+      "candidate_wire_bytes": 120592
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.472523284944246,
+      "same_wire": false,
+      "baseline_wire_bytes": 119024,
+      "candidate_wire_bytes": 117612
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.3557229510509239,
+      "same_wire": false,
+      "baseline_wire_bytes": 119024,
+      "candidate_wire_bytes": 117612
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.9034720338740881,
+      "same_wire": false,
+      "baseline_wire_bytes": 118844,
+      "candidate_wire_bytes": 117728
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.045308915025114,
+      "same_wire": false,
+      "baseline_wire_bytes": 118844,
+      "candidate_wire_bytes": 117728
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.4096138738314086,
+      "same_wire": true,
+      "baseline_wire_bytes": 41916,
+      "candidate_wire_bytes": 41916
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.1160097659119939,
+      "same_wire": true,
+      "baseline_wire_bytes": 41916,
+      "candidate_wire_bytes": 41916
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.3142993520256585,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 0.985200727231986,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.4801992712238272,
+      "same_wire": false,
+      "baseline_wire_bytes": 45012,
+      "candidate_wire_bytes": 45060
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0442644373800938,
+      "same_wire": false,
+      "baseline_wire_bytes": 45012,
+      "candidate_wire_bytes": 45060
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.3706224630950452,
+      "same_wire": false,
+      "baseline_wire_bytes": 27684,
+      "candidate_wire_bytes": 27732
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9752099974770212,
+      "same_wire": false,
+      "baseline_wire_bytes": 27684,
+      "candidate_wire_bytes": 27732
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.3797947192254036,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9828167030562157,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.395394921922259,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9838663224135777,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.1181308631826783,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002500,
+      "candidate_wire_bytes": 1005268
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.3572438586362903,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002500,
+      "candidate_wire_bytes": 1005268
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.0709835382646125,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002344,
+      "candidate_wire_bytes": 1005268
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.3663134886668518,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002344,
+      "candidate_wire_bytes": 1005268
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.5338664279649683,
+      "same_wire": false,
+      "baseline_wire_bytes": 1060136,
+      "candidate_wire_bytes": 1060348
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1143819147966485,
+      "same_wire": false,
+      "baseline_wire_bytes": 1060136,
+      "candidate_wire_bytes": 1060348
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.3167585653888227,
+      "same_wire": false,
+      "baseline_wire_bytes": 1043244,
+      "candidate_wire_bytes": 1043584
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0967840403501692,
+      "same_wire": false,
+      "baseline_wire_bytes": 1043244,
+      "candidate_wire_bytes": 1043584
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.002372544012948,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002344,
+      "candidate_wire_bytes": 1001892
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.3040327990599152,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002344,
+      "candidate_wire_bytes": 1001892
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.7689016727816246,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002876,
+      "candidate_wire_bytes": 1001860
+    },
+    {
+      "tier": "v3",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0571254650391744,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002876,
+      "candidate_wire_bytes": 1001860
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.296429026296413,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981284,
+      "candidate_wire_bytes": 5002544
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.6130883400751719,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981284,
+      "candidate_wire_bytes": 5002544
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.116958688567082,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981272,
+      "candidate_wire_bytes": 5002544
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.5970872056297667,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981272,
+      "candidate_wire_bytes": 5002544
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.5420703324227867,
+      "same_wire": false,
+      "baseline_wire_bytes": 5332576,
+      "candidate_wire_bytes": 5324440
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1079344096641983,
+      "same_wire": false,
+      "baseline_wire_bytes": 5332576,
+      "candidate_wire_bytes": 5324440
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.360173293088127,
+      "same_wire": false,
+      "baseline_wire_bytes": 5217992,
+      "candidate_wire_bytes": 5208720
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1020542447800183,
+      "same_wire": false,
+      "baseline_wire_bytes": 5217992,
+      "candidate_wire_bytes": 5208720
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1138890201775042,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981272,
+      "candidate_wire_bytes": 4999592
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.5918385365262826,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981272,
+      "candidate_wire_bytes": 4999592
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.7075798316739361,
+      "same_wire": false,
+      "baseline_wire_bytes": 4973596,
+      "candidate_wire_bytes": 4977472
+    },
+    {
+      "tier": "v3",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1499256349883353,
+      "same_wire": false,
+      "baseline_wire_bytes": 4973596,
+      "candidate_wire_bytes": 4977472
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.1002132868366403,
+      "same_wire": false,
+      "baseline_wire_bytes": 5880720,
+      "candidate_wire_bytes": 5902652
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.6049932797674238,
+      "same_wire": false,
+      "baseline_wire_bytes": 5880720,
+      "candidate_wire_bytes": 5902652
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1308592608594925,
+      "same_wire": false,
+      "baseline_wire_bytes": 5880588,
+      "candidate_wire_bytes": 5902652
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.5999154748040902,
+      "same_wire": false,
+      "baseline_wire_bytes": 5880588,
+      "candidate_wire_bytes": 5902652
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.4647628379143114,
+      "same_wire": false,
+      "baseline_wire_bytes": 6043192,
+      "candidate_wire_bytes": 6041532
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1359760045276266,
+      "same_wire": false,
+      "baseline_wire_bytes": 6043192,
+      "candidate_wire_bytes": 6041532
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2490567476932253,
+      "same_wire": false,
+      "baseline_wire_bytes": 6036548,
+      "candidate_wire_bytes": 6035184
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1301336401452835,
+      "same_wire": false,
+      "baseline_wire_bytes": 6036548,
+      "candidate_wire_bytes": 6035184
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 0.9832295392457825,
+      "same_wire": false,
+      "baseline_wire_bytes": 5912360,
+      "candidate_wire_bytes": 5900068
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1646137674489692,
+      "same_wire": false,
+      "baseline_wire_bytes": 5912360,
+      "candidate_wire_bytes": 5900068
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.7565082500552731,
+      "same_wire": false,
+      "baseline_wire_bytes": 5899556,
+      "candidate_wire_bytes": 5887988
+    },
+    {
+      "tier": "v3",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1773430025710494,
+      "same_wire": false,
+      "baseline_wire_bytes": 5899556,
+      "candidate_wire_bytes": 5887988
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.5510572314051714,
+      "same_wire": false,
+      "baseline_wire_bytes": 106032,
+      "candidate_wire_bytes": 105504
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.3788528591825178,
+      "same_wire": false,
+      "baseline_wire_bytes": 106032,
+      "candidate_wire_bytes": 105504
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.5086568448654325,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68452
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1365767789749104,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68452
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 3.80131759113902,
+      "same_wire": false,
+      "baseline_wire_bytes": 109684,
+      "candidate_wire_bytes": 109520
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.2006774196378989,
+      "same_wire": false,
+      "baseline_wire_bytes": 109684,
+      "candidate_wire_bytes": 109520
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 3.5035842586372308,
+      "same_wire": false,
+      "baseline_wire_bytes": 72568,
+      "candidate_wire_bytes": 72436
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.178985835712797,
+      "same_wire": false,
+      "baseline_wire_bytes": 72568,
+      "candidate_wire_bytes": 72436
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2023988005997002,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68936
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9993031861213898,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68936
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.0202782851608525,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68372
+    },
+    {
+      "tier": "v3",
+      "input": "ref.calgary_pic",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0195495321008026,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68372
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.6863664800656488,
+      "same_wire": false,
+      "baseline_wire_bytes": 277368,
+      "candidate_wire_bytes": 279644
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 5.995530657581638,
+      "same_wire": false,
+      "baseline_wire_bytes": 277368,
+      "candidate_wire_bytes": 279644
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.7374769655455953,
+      "same_wire": false,
+      "baseline_wire_bytes": 277248,
+      "candidate_wire_bytes": 279644
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 6.035958164820737,
+      "same_wire": false,
+      "baseline_wire_bytes": 277248,
+      "candidate_wire_bytes": 279644
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.7834824852845133,
+      "same_wire": false,
+      "baseline_wire_bytes": 280068,
+      "candidate_wire_bytes": 279672
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 4.616385627262294,
+      "same_wire": false,
+      "baseline_wire_bytes": 280068,
+      "candidate_wire_bytes": 279672
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.7324631279530116,
+      "same_wire": false,
+      "baseline_wire_bytes": 279936,
+      "candidate_wire_bytes": 279672
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 4.717337174972433,
+      "same_wire": false,
+      "baseline_wire_bytes": 279936,
+      "candidate_wire_bytes": 279672
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 0.9032358730994309,
+      "same_wire": false,
+      "baseline_wire_bytes": 279928,
+      "candidate_wire_bytes": 279660
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.654256615691137,
+      "same_wire": false,
+      "baseline_wire_bytes": 279928,
+      "candidate_wire_bytes": 279660
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.9857387932544152,
+      "same_wire": false,
+      "baseline_wire_bytes": 279928,
+      "candidate_wire_bytes": 279660
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.6759615796003935,
+      "same_wire": false,
+      "baseline_wire_bytes": 279928,
+      "candidate_wire_bytes": 279660
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.31518601722645,
+      "same_wire": false,
+      "baseline_wire_bytes": 688784,
+      "candidate_wire_bytes": 694108
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.7548107166585374,
+      "same_wire": false,
+      "baseline_wire_bytes": 688784,
+      "candidate_wire_bytes": 694108
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.3058586105625511,
+      "same_wire": false,
+      "baseline_wire_bytes": 688652,
+      "candidate_wire_bytes": 694036
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.748769782397894,
+      "same_wire": false,
+      "baseline_wire_bytes": 688652,
+      "candidate_wire_bytes": 694036
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.9600008380430167,
+      "same_wire": false,
+      "baseline_wire_bytes": 712140,
+      "candidate_wire_bytes": 711744
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.114254295905865,
+      "same_wire": false,
+      "baseline_wire_bytes": 712140,
+      "candidate_wire_bytes": 711744
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.895714041038558,
+      "same_wire": false,
+      "baseline_wire_bytes": 708340,
+      "candidate_wire_bytes": 707984
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1004580056377389,
+      "same_wire": false,
+      "baseline_wire_bytes": 708340,
+      "candidate_wire_bytes": 707984
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.263661462230732,
+      "same_wire": false,
+      "baseline_wire_bytes": 690944,
+      "candidate_wire_bytes": 691252
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0738894763453082,
+      "same_wire": false,
+      "baseline_wire_bytes": 690944,
+      "candidate_wire_bytes": 691252
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.302579640533942,
+      "same_wire": false,
+      "baseline_wire_bytes": 690540,
+      "candidate_wire_bytes": 690112
+    },
+    {
+      "tier": "v3",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0527030131334627,
+      "same_wire": false,
+      "baseline_wire_bytes": 690540,
+      "candidate_wire_bytes": 690112
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.4281553470386046,
+      "same_wire": false,
+      "baseline_wire_bytes": 365004,
+      "candidate_wire_bytes": 365868
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.6855059636089265,
+      "same_wire": false,
+      "baseline_wire_bytes": 365004,
+      "candidate_wire_bytes": 365868
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1834868326316588,
+      "same_wire": false,
+      "baseline_wire_bytes": 364724,
+      "candidate_wire_bytes": 365868
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.695819541069245,
+      "same_wire": false,
+      "baseline_wire_bytes": 364724,
+      "candidate_wire_bytes": 365868
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.2713396507172483,
+      "same_wire": false,
+      "baseline_wire_bytes": 366872,
+      "candidate_wire_bytes": 367444
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1895503264738256,
+      "same_wire": false,
+      "baseline_wire_bytes": 366872,
+      "candidate_wire_bytes": 367444
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.0269862884754164,
+      "same_wire": false,
+      "baseline_wire_bytes": 366516,
+      "candidate_wire_bytes": 366048
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1834702284270275,
+      "same_wire": false,
+      "baseline_wire_bytes": 366516,
+      "candidate_wire_bytes": 366048
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 0.9868076709801528,
+      "same_wire": false,
+      "baseline_wire_bytes": 362340,
+      "candidate_wire_bytes": 361664
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0900750606539242,
+      "same_wire": false,
+      "baseline_wire_bytes": 362340,
+      "candidate_wire_bytes": 361664
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.8570151240862807,
+      "same_wire": false,
+      "baseline_wire_bytes": 366160,
+      "candidate_wire_bytes": 363064
+    },
+    {
+      "tier": "v3",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0280177507979011,
+      "same_wire": false,
+      "baseline_wire_bytes": 366160,
+      "candidate_wire_bytes": 363064
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.137764238200987,
+      "same_wire": false,
+      "baseline_wire_bytes": 206684,
+      "candidate_wire_bytes": 209156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2103362474676396,
+      "same_wire": false,
+      "baseline_wire_bytes": 206684,
+      "candidate_wire_bytes": 209156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.091936437612556,
+      "same_wire": false,
+      "baseline_wire_bytes": 203372,
+      "candidate_wire_bytes": 206064
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1697716726429024,
+      "same_wire": false,
+      "baseline_wire_bytes": 203372,
+      "candidate_wire_bytes": 206064
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.3496683181383737,
+      "same_wire": false,
+      "baseline_wire_bytes": 233268,
+      "candidate_wire_bytes": 233236
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.9865035146223574,
+      "same_wire": false,
+      "baseline_wire_bytes": 233268,
+      "candidate_wire_bytes": 233236
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.373015296082661,
+      "same_wire": false,
+      "baseline_wire_bytes": 208368,
+      "candidate_wire_bytes": 208360
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0270500242438745,
+      "same_wire": false,
+      "baseline_wire_bytes": 208368,
+      "candidate_wire_bytes": 208360
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2513547636150717,
+      "same_wire": false,
+      "baseline_wire_bytes": 203528,
+      "candidate_wire_bytes": 203272
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.094268452349534,
+      "same_wire": false,
+      "baseline_wire_bytes": 203528,
+      "candidate_wire_bytes": 203272
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.258000887734781,
+      "same_wire": false,
+      "baseline_wire_bytes": 203528,
+      "candidate_wire_bytes": 203272
+    },
+    {
+      "tier": "v3",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0881831772920882,
+      "same_wire": false,
+      "baseline_wire_bytes": 203528,
+      "candidate_wire_bytes": 203272
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.118901877324142,
+      "same_wire": false,
+      "baseline_wire_bytes": 141212,
+      "candidate_wire_bytes": 141196
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.0801478568981062,
+      "same_wire": false,
+      "baseline_wire_bytes": 141212,
+      "candidate_wire_bytes": 141196
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.101027377502771,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.0537933764970755,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.1172141459421918,
+      "same_wire": false,
+      "baseline_wire_bytes": 144296,
+      "candidate_wire_bytes": 144312
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1017666165176827,
+      "same_wire": false,
+      "baseline_wire_bytes": 144296,
+      "candidate_wire_bytes": 144312
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2182549314255242,
+      "same_wire": false,
+      "baseline_wire_bytes": 132460,
+      "candidate_wire_bytes": 132476
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.061168121223746,
+      "same_wire": false,
+      "baseline_wire_bytes": 132460,
+      "candidate_wire_bytes": 132476
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1478262775896702,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0597762635925159,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1450184295302115,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.055829445774468,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.0352282324489916,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.1397064785534745,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.0244886724144366,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1416505988105259,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 0.9675447321658079,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.13622265972653,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 0.9729328907647095,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.14672066538012,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.318163355849804,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1424507658643326,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 3.1755255801125752,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1424856430815908,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.4439704722641813,
+      "same_wire": false,
+      "baseline_wire_bytes": 346144,
+      "candidate_wire_bytes": 348592
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.8929250969927949,
+      "same_wire": false,
+      "baseline_wire_bytes": 346144,
+      "candidate_wire_bytes": 348592
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.309137218106314,
+      "same_wire": false,
+      "baseline_wire_bytes": 346144,
+      "candidate_wire_bytes": 348592
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.8706948099814933,
+      "same_wire": false,
+      "baseline_wire_bytes": 346144,
+      "candidate_wire_bytes": 348592
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.768262997120192,
+      "same_wire": false,
+      "baseline_wire_bytes": 357992,
+      "candidate_wire_bytes": 357652
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1248382207303247,
+      "same_wire": false,
+      "baseline_wire_bytes": 357992,
+      "candidate_wire_bytes": 357652
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.754411405908046,
+      "same_wire": false,
+      "baseline_wire_bytes": 353616,
+      "candidate_wire_bytes": 353300
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1511511578205031,
+      "same_wire": false,
+      "baseline_wire_bytes": 353616,
+      "candidate_wire_bytes": 353300
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.091382308142448,
+      "same_wire": false,
+      "baseline_wire_bytes": 349476,
+      "candidate_wire_bytes": 347368
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1610315281729156,
+      "same_wire": false,
+      "baseline_wire_bytes": 349476,
+      "candidate_wire_bytes": 347368
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.9263411714715413,
+      "same_wire": false,
+      "baseline_wire_bytes": 347680,
+      "candidate_wire_bytes": 347456
+    },
+    {
+      "tier": "v3",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0599650909250085,
+      "same_wire": false,
+      "baseline_wire_bytes": 347680,
+      "candidate_wire_bytes": 347456
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.0594889317736647,
+      "same_wire": false,
+      "baseline_wire_bytes": 347180,
+      "candidate_wire_bytes": 348324
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.4469995773618758,
+      "same_wire": false,
+      "baseline_wire_bytes": 347180,
+      "candidate_wire_bytes": 348324
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.07738927886654,
+      "same_wire": false,
+      "baseline_wire_bytes": 347180,
+      "candidate_wire_bytes": 348324
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.445040564491198,
+      "same_wire": false,
+      "baseline_wire_bytes": 347180,
+      "candidate_wire_bytes": 348324
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.195132337385382,
+      "same_wire": false,
+      "baseline_wire_bytes": 357648,
+      "candidate_wire_bytes": 357236
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1011145661354764,
+      "same_wire": false,
+      "baseline_wire_bytes": 357648,
+      "candidate_wire_bytes": 357236
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.192524001626969,
+      "same_wire": false,
+      "baseline_wire_bytes": 354316,
+      "candidate_wire_bytes": 353964
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.088845616598363,
+      "same_wire": false,
+      "baseline_wire_bytes": 354316,
+      "candidate_wire_bytes": 353964
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 0.9299922167399828,
+      "same_wire": false,
+      "baseline_wire_bytes": 348684,
+      "candidate_wire_bytes": 348708
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1090098843375436,
+      "same_wire": false,
+      "baseline_wire_bytes": 348684,
+      "candidate_wire_bytes": 348708
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.8017588235972518,
+      "same_wire": false,
+      "baseline_wire_bytes": 348888,
+      "candidate_wire_bytes": 348880
+    },
+    {
+      "tier": "v3",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0331775687983127,
+      "same_wire": false,
+      "baseline_wire_bytes": 348888,
+      "candidate_wire_bytes": 348880
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2226970966966602,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 231156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.335589729348191,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 231156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2022931463457298,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 231156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.3387721745734311,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 231156
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.8392924882852555,
+      "same_wire": false,
+      "baseline_wire_bytes": 243220,
+      "candidate_wire_bytes": 243044
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0422574386388614,
+      "same_wire": false,
+      "baseline_wire_bytes": 243220,
+      "candidate_wire_bytes": 243044
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.6387595343079473,
+      "same_wire": false,
+      "baseline_wire_bytes": 236792,
+      "candidate_wire_bytes": 236620
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0522339499547886,
+      "same_wire": false,
+      "baseline_wire_bytes": 236792,
+      "candidate_wire_bytes": 236620
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2723434697395735,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 232160
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.5779952314530101,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 232160
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.0386153786178896,
+      "same_wire": false,
+      "baseline_wire_bytes": 231788,
+      "candidate_wire_bytes": 231556
+    },
+    {
+      "tier": "v3",
+      "input": "ref.source_c.c",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0854641851730198,
+      "same_wire": false,
+      "baseline_wire_bytes": 231788,
+      "candidate_wire_bytes": 231556
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.176422377756976,
+      "same_wire": false,
+      "baseline_wire_bytes": 4830832,
+      "candidate_wire_bytes": 4839076
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.440888919651788,
+      "same_wire": false,
+      "baseline_wire_bytes": 4830832,
+      "candidate_wire_bytes": 4839076
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.0890102900049574,
+      "same_wire": false,
+      "baseline_wire_bytes": 4830820,
+      "candidate_wire_bytes": 4839076
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.4511252106062988,
+      "same_wire": false,
+      "baseline_wire_bytes": 4830820,
+      "candidate_wire_bytes": 4839076
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.4161536772885719,
+      "same_wire": false,
+      "baseline_wire_bytes": 5012404,
+      "candidate_wire_bytes": 5014296
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0371052471474242,
+      "same_wire": false,
+      "baseline_wire_bytes": 5012404,
+      "candidate_wire_bytes": 5014296
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2898514914116603,
+      "same_wire": false,
+      "baseline_wire_bytes": 4978128,
+      "candidate_wire_bytes": 4979012
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0067555113078388,
+      "same_wire": false,
+      "baseline_wire_bytes": 4978128,
+      "candidate_wire_bytes": 4979012
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.0534281457813934,
+      "same_wire": false,
+      "baseline_wire_bytes": 4859100,
+      "candidate_wire_bytes": 4842888
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1480177500155948,
+      "same_wire": false,
+      "baseline_wire_bytes": 4859100,
+      "candidate_wire_bytes": 4842888
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.9824569908856692,
+      "same_wire": false,
+      "baseline_wire_bytes": 4843456,
+      "candidate_wire_bytes": 4834292
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.dickens",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0928591826657068,
+      "same_wire": false,
+      "baseline_wire_bytes": 4843456,
+      "candidate_wire_bytes": 4834292
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.127516466360801,
+      "same_wire": false,
+      "baseline_wire_bytes": 6882968,
+      "candidate_wire_bytes": 6910864
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.3801261217876712,
+      "same_wire": false,
+      "baseline_wire_bytes": 6882968,
+      "candidate_wire_bytes": 6910864
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1392911908772136,
+      "same_wire": false,
+      "baseline_wire_bytes": 6782436,
+      "candidate_wire_bytes": 6816884
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.3425213750240013,
+      "same_wire": false,
+      "baseline_wire_bytes": 6782436,
+      "candidate_wire_bytes": 6816884
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 3.054445934812258,
+      "same_wire": false,
+      "baseline_wire_bytes": 7000076,
+      "candidate_wire_bytes": 6998924
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1323361879326577,
+      "same_wire": false,
+      "baseline_wire_bytes": 7000076,
+      "candidate_wire_bytes": 6998924
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.87515426560809,
+      "same_wire": false,
+      "baseline_wire_bytes": 6877220,
+      "candidate_wire_bytes": 6875816
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1314420787737838,
+      "same_wire": false,
+      "baseline_wire_bytes": 6877220,
+      "candidate_wire_bytes": 6875816
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2207506638502912,
+      "same_wire": false,
+      "baseline_wire_bytes": 6788456,
+      "candidate_wire_bytes": 6799344
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.2541847424724617,
+      "same_wire": false,
+      "baseline_wire_bytes": 6788456,
+      "candidate_wire_bytes": 6799344
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1020461863949833,
+      "same_wire": false,
+      "baseline_wire_bytes": 6794168,
+      "candidate_wire_bytes": 6793252
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mozilla",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1064804423063306,
+      "same_wire": false,
+      "baseline_wire_bytes": 6794168,
+      "candidate_wire_bytes": 6793252
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2386338341568164,
+      "same_wire": false,
+      "baseline_wire_bytes": 3786736,
+      "candidate_wire_bytes": 3799364
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.3769911282983693,
+      "same_wire": false,
+      "baseline_wire_bytes": 3786736,
+      "candidate_wire_bytes": 3799364
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.279248204129819,
+      "same_wire": false,
+      "baseline_wire_bytes": 3737456,
+      "candidate_wire_bytes": 3732244
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.2791628672322046,
+      "same_wire": false,
+      "baseline_wire_bytes": 3737456,
+      "candidate_wire_bytes": 3732244
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 4.010214472039791,
+      "same_wire": false,
+      "baseline_wire_bytes": 3809504,
+      "candidate_wire_bytes": 3807876
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.080621211751305,
+      "same_wire": false,
+      "baseline_wire_bytes": 3809504,
+      "candidate_wire_bytes": 3807876
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 3.9001252772649977,
+      "same_wire": false,
+      "baseline_wire_bytes": 3745140,
+      "candidate_wire_bytes": 3755800
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0683401912052124,
+      "same_wire": false,
+      "baseline_wire_bytes": 3745140,
+      "candidate_wire_bytes": 3755800
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.3015028048649635,
+      "same_wire": false,
+      "baseline_wire_bytes": 3737680,
+      "candidate_wire_bytes": 3747840
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.299312899289953,
+      "same_wire": false,
+      "baseline_wire_bytes": 3737680,
+      "candidate_wire_bytes": 3747840
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1120229527844812,
+      "same_wire": false,
+      "baseline_wire_bytes": 3733532,
+      "candidate_wire_bytes": 3730908
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1062089534071444,
+      "same_wire": false,
+      "baseline_wire_bytes": 3733532,
+      "candidate_wire_bytes": 3730908
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.0648866444796037,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2581892
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.184865750442937,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2581892
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1215584348597316,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2581892
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1765876678011895,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2581892
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.189794438376998,
+      "same_wire": false,
+      "baseline_wire_bytes": 3180932,
+      "candidate_wire_bytes": 3179328
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1449234027695618,
+      "same_wire": false,
+      "baseline_wire_bytes": 3180932,
+      "candidate_wire_bytes": 3179328
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2390880778852393,
+      "same_wire": false,
+      "baseline_wire_bytes": 2685724,
+      "candidate_wire_bytes": 2684128
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0607644513547347,
+      "same_wire": false,
+      "baseline_wire_bytes": 2685724,
+      "candidate_wire_bytes": 2684128
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.0585138038847777,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2575664
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1059759507740705,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2575664
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.0461954853070536,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2575664
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1156784693849546,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2575664
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.1818779138065154,
+      "same_wire": false,
+      "baseline_wire_bytes": 6040520,
+      "candidate_wire_bytes": 6072880
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.7199726618165536,
+      "same_wire": false,
+      "baseline_wire_bytes": 6040520,
+      "candidate_wire_bytes": 6072880
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1780175068440712,
+      "same_wire": false,
+      "baseline_wire_bytes": 6004236,
+      "candidate_wire_bytes": 6035588
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.6436568953298263,
+      "same_wire": false,
+      "baseline_wire_bytes": 6004236,
+      "candidate_wire_bytes": 6035588
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.28164048868192,
+      "same_wire": false,
+      "baseline_wire_bytes": 6192660,
+      "candidate_wire_bytes": 6193924
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.152060249984654,
+      "same_wire": false,
+      "baseline_wire_bytes": 6192660,
+      "candidate_wire_bytes": 6193924
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.1412232729433445,
+      "same_wire": false,
+      "baseline_wire_bytes": 6123740,
+      "candidate_wire_bytes": 6128028
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.148570375726758,
+      "same_wire": false,
+      "baseline_wire_bytes": 6123740,
+      "candidate_wire_bytes": 6128028
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1587266522199067,
+      "same_wire": false,
+      "baseline_wire_bytes": 6032504,
+      "candidate_wire_bytes": 6034352
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.196020730122702,
+      "same_wire": false,
+      "baseline_wire_bytes": 6032504,
+      "candidate_wire_bytes": 6034352
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1019099873374332,
+      "same_wire": false,
+      "baseline_wire_bytes": 6026980,
+      "candidate_wire_bytes": 6027868
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.samba",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1801697080294347,
+      "same_wire": false,
+      "baseline_wire_bytes": 6026980,
+      "candidate_wire_bytes": 6027868
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.0849598482003322,
+      "same_wire": false,
+      "baseline_wire_bytes": 6792900,
+      "candidate_wire_bytes": 6813404
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.4508757957969989,
+      "same_wire": false,
+      "baseline_wire_bytes": 6792900,
+      "candidate_wire_bytes": 6813404
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1029302590566157,
+      "same_wire": false,
+      "baseline_wire_bytes": 6792900,
+      "candidate_wire_bytes": 6813404
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.447176908290429,
+      "same_wire": false,
+      "baseline_wire_bytes": 6792900,
+      "candidate_wire_bytes": 6813404
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.9996760571943626,
+      "same_wire": false,
+      "baseline_wire_bytes": 6949320,
+      "candidate_wire_bytes": 6942792
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1067586305004709,
+      "same_wire": false,
+      "baseline_wire_bytes": 6949320,
+      "candidate_wire_bytes": 6942792
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.9723750691902058,
+      "same_wire": false,
+      "baseline_wire_bytes": 6949320,
+      "candidate_wire_bytes": 6942820
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1039918376233704,
+      "same_wire": false,
+      "baseline_wire_bytes": 6949320,
+      "candidate_wire_bytes": 6942820
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1159170029637926,
+      "same_wire": false,
+      "baseline_wire_bytes": 6800384,
+      "candidate_wire_bytes": 6792840
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1768343389675833,
+      "same_wire": false,
+      "baseline_wire_bytes": 6800384,
+      "candidate_wire_bytes": 6792840
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1139545933747292,
+      "same_wire": false,
+      "baseline_wire_bytes": 6795252,
+      "candidate_wire_bytes": 6788316
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.179001379134437,
+      "same_wire": false,
+      "baseline_wire_bytes": 6795252,
+      "candidate_wire_bytes": 6788316
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.021644691688088,
+      "same_wire": false,
+      "baseline_wire_bytes": 6740176,
+      "candidate_wire_bytes": 6769808
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2343689889547231,
+      "same_wire": false,
+      "baseline_wire_bytes": 6740176,
+      "candidate_wire_bytes": 6769808
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.0512362032270202,
+      "same_wire": false,
+      "baseline_wire_bytes": 6737012,
+      "candidate_wire_bytes": 6766656
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.2328756743543046,
+      "same_wire": false,
+      "baseline_wire_bytes": 6737012,
+      "candidate_wire_bytes": 6766656
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.447761916288857,
+      "same_wire": false,
+      "baseline_wire_bytes": 6854448,
+      "candidate_wire_bytes": 6852880
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1085798127195363,
+      "same_wire": false,
+      "baseline_wire_bytes": 6854448,
+      "candidate_wire_bytes": 6852880
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.370986203211973,
+      "same_wire": false,
+      "baseline_wire_bytes": 6805688,
+      "candidate_wire_bytes": 6804248
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1157772090282085,
+      "same_wire": false,
+      "baseline_wire_bytes": 6805688,
+      "candidate_wire_bytes": 6804248
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1188017356708095,
+      "same_wire": false,
+      "baseline_wire_bytes": 6772644,
+      "candidate_wire_bytes": 6769184
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0713616814003994,
+      "same_wire": false,
+      "baseline_wire_bytes": 6772644,
+      "candidate_wire_bytes": 6769184
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.0955551310274916,
+      "same_wire": false,
+      "baseline_wire_bytes": 6756452,
+      "candidate_wire_bytes": 6752236
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.174006049656036,
+      "same_wire": false,
+      "baseline_wire_bytes": 6756452,
+      "candidate_wire_bytes": 6752236
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.1503486635059286,
+      "same_wire": false,
+      "baseline_wire_bytes": 3359764,
+      "candidate_wire_bytes": 3379088
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.6859450637017515,
+      "same_wire": false,
+      "baseline_wire_bytes": 3359764,
+      "candidate_wire_bytes": 3379088
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1796263935184579,
+      "same_wire": false,
+      "baseline_wire_bytes": 3358240,
+      "candidate_wire_bytes": 3378756
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.693659538015485,
+      "same_wire": false,
+      "baseline_wire_bytes": 3358240,
+      "candidate_wire_bytes": 3378756
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.575109184982621,
+      "same_wire": false,
+      "baseline_wire_bytes": 3479332,
+      "candidate_wire_bytes": 3477888
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0478566164873075,
+      "same_wire": false,
+      "baseline_wire_bytes": 3479332,
+      "candidate_wire_bytes": 3477888
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.478922300408278,
+      "same_wire": false,
+      "baseline_wire_bytes": 3456164,
+      "candidate_wire_bytes": 3454984
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0528076954296903,
+      "same_wire": false,
+      "baseline_wire_bytes": 3456164,
+      "candidate_wire_bytes": 3454984
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2048809283298798,
+      "same_wire": false,
+      "baseline_wire_bytes": 3372108,
+      "candidate_wire_bytes": 3376848
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.168882143715668,
+      "same_wire": false,
+      "baseline_wire_bytes": 3372108,
+      "candidate_wire_bytes": 3376848
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.180879925240218,
+      "same_wire": false,
+      "baseline_wire_bytes": 3370764,
+      "candidate_wire_bytes": 3370544
+    },
+    {
+      "tier": "v3",
+      "input": "silesia.xml",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1472585383770009,
+      "same_wire": false,
+      "baseline_wire_bytes": 3370764,
+      "candidate_wire_bytes": 3370544
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.3397357173355167,
+      "same_wire": true,
+      "baseline_wire_bytes": 34028,
+      "candidate_wire_bytes": 34028
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 0.9225280326197758,
+      "same_wire": true,
+      "baseline_wire_bytes": 34028,
+      "candidate_wire_bytes": 34028
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2234117665937427,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 0.9982892566256057,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.3731709773813388,
+      "same_wire": true,
+      "baseline_wire_bytes": 34028,
+      "candidate_wire_bytes": 34028
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.9365583505704945,
+      "same_wire": true,
+      "baseline_wire_bytes": 34028,
+      "candidate_wire_bytes": 34028
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2200330838361635,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9965622486937955,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2725748202619391,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9957346841736069,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.255939238835189,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9964910470096495,
+      "same_wire": true,
+      "baseline_wire_bytes": 7380,
+      "candidate_wire_bytes": 7380
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 2.2093785853194134,
+      "same_wire": true,
+      "baseline_wire_bytes": 4204,
+      "candidate_wire_bytes": 4204
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.0751630582008378,
+      "same_wire": true,
+      "baseline_wire_bytes": 4204,
+      "candidate_wire_bytes": 4204
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 2.2135856462692174,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 0.9950782040308148,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.3493854498407645,
+      "same_wire": true,
+      "baseline_wire_bytes": 4204,
+      "candidate_wire_bytes": 4204
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0529410542500364,
+      "same_wire": true,
+      "baseline_wire_bytes": 4204,
+      "candidate_wire_bytes": 4204
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.2398884239888424,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9717200263249585,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 2.3389475302523355,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9857045873339153,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 2.2934728753949494,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.CounterID.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9938208032955715,
+      "same_wire": true,
+      "baseline_wire_bytes": 136,
+      "candidate_wire_bytes": 136
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 5.446825359854661,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2809848008085896,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 5.37448003448959,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.2850845387580627,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 5.484570877531341,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.2774894983938718,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 5.324026476601938,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.2625101153621772,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 5.769332925911997,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.2827159318160175,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 5.723840662377833,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.IsRefresh.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.2737214538436796,
+      "same_wire": true,
+      "baseline_wire_bytes": 32868,
+      "candidate_wire_bytes": 32868
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2959345559125337,
+      "same_wire": false,
+      "baseline_wire_bytes": 43304,
+      "candidate_wire_bytes": 43300
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.0221452861883886,
+      "same_wire": false,
+      "baseline_wire_bytes": 43304,
+      "candidate_wire_bytes": 43300
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2036254416719554,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.0423350245485767,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.397657448706512,
+      "same_wire": false,
+      "baseline_wire_bytes": 44452,
+      "candidate_wire_bytes": 44424
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0030368396565579,
+      "same_wire": false,
+      "baseline_wire_bytes": 44452,
+      "candidate_wire_bytes": 44424
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2439463212972917,
+      "same_wire": false,
+      "baseline_wire_bytes": 15548,
+      "candidate_wire_bytes": 15524
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0522226885946502,
+      "same_wire": false,
+      "baseline_wire_bytes": 15548,
+      "candidate_wire_bytes": 15524
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2601549076976282,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0445455663510024,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.2572346171679458,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.MobilePhoneModel",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0448373972057199,
+      "same_wire": false,
+      "baseline_wire_bytes": 14564,
+      "candidate_wire_bytes": 14564
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.1239735821583854,
+      "same_wire": false,
+      "baseline_wire_bytes": 64432,
+      "candidate_wire_bytes": 64512
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.1298243491934579,
+      "same_wire": false,
+      "baseline_wire_bytes": 64432,
+      "candidate_wire_bytes": 64512
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1261688373857757,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57648
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.0087743116313683,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57648
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.2430960809018126,
+      "same_wire": false,
+      "baseline_wire_bytes": 88856,
+      "candidate_wire_bytes": 88812
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1291405504130174,
+      "same_wire": false,
+      "baseline_wire_bytes": 88856,
+      "candidate_wire_bytes": 88812
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.1288675127677605,
+      "same_wire": false,
+      "baseline_wire_bytes": 55392,
+      "candidate_wire_bytes": 55368
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0512727192787477,
+      "same_wire": false,
+      "baseline_wire_bytes": 55392,
+      "candidate_wire_bytes": 55368
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.216123529269701,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57388
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9821790355884854,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57388
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.2031011723543752,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57388
+    },
+    {
+      "tier": "v4",
+      "input": "hits.OS.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9996454424582656,
+      "same_wire": false,
+      "baseline_wire_bytes": 57676,
+      "candidate_wire_bytes": 57388
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.358250325432072,
+      "same_wire": false,
+      "baseline_wire_bytes": 119044,
+      "candidate_wire_bytes": 118580
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.405761475447956,
+      "same_wire": false,
+      "baseline_wire_bytes": 119044,
+      "candidate_wire_bytes": 118580
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2749379980368891,
+      "same_wire": false,
+      "baseline_wire_bytes": 119024,
+      "candidate_wire_bytes": 117504
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.2097528196632044,
+      "same_wire": false,
+      "baseline_wire_bytes": 119024,
+      "candidate_wire_bytes": 117504
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 11.292398365783532,
+      "same_wire": false,
+      "baseline_wire_bytes": 120480,
+      "candidate_wire_bytes": 120588
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.2235097503925567,
+      "same_wire": false,
+      "baseline_wire_bytes": 120480,
+      "candidate_wire_bytes": 120588
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 10.772443993957339,
+      "same_wire": false,
+      "baseline_wire_bytes": 120200,
+      "candidate_wire_bytes": 120592
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.196889873238773,
+      "same_wire": false,
+      "baseline_wire_bytes": 120200,
+      "candidate_wire_bytes": 120592
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.4352581429000464,
+      "same_wire": false,
+      "baseline_wire_bytes": 119024,
+      "candidate_wire_bytes": 117612
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1907143859649123,
+      "same_wire": false,
+      "baseline_wire_bytes": 119024,
+      "candidate_wire_bytes": 117612
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.166197599125488,
+      "same_wire": false,
+      "baseline_wire_bytes": 118844,
+      "candidate_wire_bytes": 117728
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Robotness.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.8927704703198562,
+      "same_wire": false,
+      "baseline_wire_bytes": 118844,
+      "candidate_wire_bytes": 117728
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2706286286932245,
+      "same_wire": true,
+      "baseline_wire_bytes": 41916,
+      "candidate_wire_bytes": 41916
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 0.994772035179625,
+      "same_wire": true,
+      "baseline_wire_bytes": 41916,
+      "candidate_wire_bytes": 41916
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.199716379395783,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 0.9547098651537443,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.494592816922246,
+      "same_wire": false,
+      "baseline_wire_bytes": 45012,
+      "candidate_wire_bytes": 45060
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.048554712178507,
+      "same_wire": false,
+      "baseline_wire_bytes": 45012,
+      "candidate_wire_bytes": 45060
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2848935058237383,
+      "same_wire": false,
+      "baseline_wire_bytes": 27684,
+      "candidate_wire_bytes": 27732
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9415273535129131,
+      "same_wire": false,
+      "baseline_wire_bytes": 27684,
+      "candidate_wire_bytes": 27732
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2563138104190963,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9539926008381351,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.2655953676125251,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchEngineID.u8",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9517535993217132,
+      "same_wire": true,
+      "baseline_wire_bytes": 27112,
+      "candidate_wire_bytes": 27112
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2812614116415841,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002500,
+      "candidate_wire_bytes": 1005268
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2384791966553284,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002500,
+      "candidate_wire_bytes": 1005268
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.162904985303448,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002344,
+      "candidate_wire_bytes": 1005268
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.2572295691837332,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002344,
+      "candidate_wire_bytes": 1005268
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.8362001889828388,
+      "same_wire": false,
+      "baseline_wire_bytes": 1060136,
+      "candidate_wire_bytes": 1060348
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.9742945845739922,
+      "same_wire": false,
+      "baseline_wire_bytes": 1060136,
+      "candidate_wire_bytes": 1060348
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.4094150528432587,
+      "same_wire": false,
+      "baseline_wire_bytes": 1043244,
+      "candidate_wire_bytes": 1043584
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9266816519308244,
+      "same_wire": false,
+      "baseline_wire_bytes": 1043244,
+      "candidate_wire_bytes": 1043584
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.0399583440828915,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002344,
+      "candidate_wire_bytes": 1001892
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1673562526914412,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002344,
+      "candidate_wire_bytes": 1001892
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.817168309763454,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002876,
+      "candidate_wire_bytes": 1001860
+    },
+    {
+      "tier": "v4",
+      "input": "hits.SearchPhrase",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0174721028649356,
+      "same_wire": false,
+      "baseline_wire_bytes": 1002876,
+      "candidate_wire_bytes": 1001860
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.5460751070934735,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981284,
+      "candidate_wire_bytes": 5002544
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.3014375551944322,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981284,
+      "candidate_wire_bytes": 5002544
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1981983981751794,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981272,
+      "candidate_wire_bytes": 5002544
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.296458022257609,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981272,
+      "candidate_wire_bytes": 5002544
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.8692827180251754,
+      "same_wire": false,
+      "baseline_wire_bytes": 5332576,
+      "candidate_wire_bytes": 5324440
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.9189822523024721,
+      "same_wire": false,
+      "baseline_wire_bytes": 5332576,
+      "candidate_wire_bytes": 5324440
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.502361554530652,
+      "same_wire": false,
+      "baseline_wire_bytes": 5217992,
+      "candidate_wire_bytes": 5208720
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.8831658412971714,
+      "same_wire": false,
+      "baseline_wire_bytes": 5217992,
+      "candidate_wire_bytes": 5208720
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1222574976378998,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981272,
+      "candidate_wire_bytes": 4999592
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.2927692039544365,
+      "same_wire": false,
+      "baseline_wire_bytes": 4981272,
+      "candidate_wire_bytes": 4999592
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.7566947231558732,
+      "same_wire": false,
+      "baseline_wire_bytes": 4973596,
+      "candidate_wire_bytes": 4977472
+    },
+    {
+      "tier": "v4",
+      "input": "hits.Title",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.002996203096533,
+      "same_wire": false,
+      "baseline_wire_bytes": 4973596,
+      "candidate_wire_bytes": 4977472
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2268299237212292,
+      "same_wire": false,
+      "baseline_wire_bytes": 5880720,
+      "candidate_wire_bytes": 5902652
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.3087850157527152,
+      "same_wire": false,
+      "baseline_wire_bytes": 5880720,
+      "candidate_wire_bytes": 5902652
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2759876727083523,
+      "same_wire": false,
+      "baseline_wire_bytes": 5880588,
+      "candidate_wire_bytes": 5902652
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.3049999645079435,
+      "same_wire": false,
+      "baseline_wire_bytes": 5880588,
+      "candidate_wire_bytes": 5902652
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.7337118212212812,
+      "same_wire": false,
+      "baseline_wire_bytes": 6043192,
+      "candidate_wire_bytes": 6041532
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0123684988792825,
+      "same_wire": false,
+      "baseline_wire_bytes": 6043192,
+      "candidate_wire_bytes": 6041532
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.319292026686,
+      "same_wire": false,
+      "baseline_wire_bytes": 6036548,
+      "candidate_wire_bytes": 6035184
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.991688939845222,
+      "same_wire": false,
+      "baseline_wire_bytes": 6036548,
+      "candidate_wire_bytes": 6035184
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1384586723287358,
+      "same_wire": false,
+      "baseline_wire_bytes": 5912360,
+      "candidate_wire_bytes": 5900068
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.005823007712329,
+      "same_wire": false,
+      "baseline_wire_bytes": 5912360,
+      "candidate_wire_bytes": 5900068
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.8035569382114469,
+      "same_wire": false,
+      "baseline_wire_bytes": 5899556,
+      "candidate_wire_bytes": 5887988
+    },
+    {
+      "tier": "v4",
+      "input": "hits.URL",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0247129349926507,
+      "same_wire": false,
+      "baseline_wire_bytes": 5899556,
+      "candidate_wire_bytes": 5887988
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.3074219673465608,
+      "same_wire": false,
+      "baseline_wire_bytes": 106032,
+      "candidate_wire_bytes": 105504
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2516837155285492,
+      "same_wire": false,
+      "baseline_wire_bytes": 106032,
+      "candidate_wire_bytes": 105504
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2419856165664,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68452
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.0973411506533521,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68452
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 4.967907378272214,
+      "same_wire": false,
+      "baseline_wire_bytes": 109684,
+      "candidate_wire_bytes": 109520
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1994225936768446,
+      "same_wire": false,
+      "baseline_wire_bytes": 109684,
+      "candidate_wire_bytes": 109520
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 4.3609722200119885,
+      "same_wire": false,
+      "baseline_wire_bytes": 72568,
+      "candidate_wire_bytes": 72436
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1350984769710686,
+      "same_wire": false,
+      "baseline_wire_bytes": 72568,
+      "candidate_wire_bytes": 72436
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.0633592590535361,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68936
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9823554392100021,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68936
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.0351446001938875,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68372
+    },
+    {
+      "tier": "v4",
+      "input": "ref.calgary_pic",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0040036500281475,
+      "same_wire": false,
+      "baseline_wire_bytes": 69000,
+      "candidate_wire_bytes": 68372
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.3601094793191755,
+      "same_wire": false,
+      "baseline_wire_bytes": 277368,
+      "candidate_wire_bytes": 279644
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 2.7011291460832747,
+      "same_wire": false,
+      "baseline_wire_bytes": 277368,
+      "candidate_wire_bytes": 279644
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.449105983166557,
+      "same_wire": false,
+      "baseline_wire_bytes": 277248,
+      "candidate_wire_bytes": 279644
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 2.6371572863599697,
+      "same_wire": false,
+      "baseline_wire_bytes": 277248,
+      "candidate_wire_bytes": 279644
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.4988441451270775,
+      "same_wire": false,
+      "baseline_wire_bytes": 280068,
+      "candidate_wire_bytes": 279672
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 3.173263882695018,
+      "same_wire": false,
+      "baseline_wire_bytes": 280068,
+      "candidate_wire_bytes": 279672
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.367388720081995,
+      "same_wire": false,
+      "baseline_wire_bytes": 279936,
+      "candidate_wire_bytes": 279672
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 3.2470600831563736,
+      "same_wire": false,
+      "baseline_wire_bytes": 279936,
+      "candidate_wire_bytes": 279672
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.0890977555782326,
+      "same_wire": false,
+      "baseline_wire_bytes": 279928,
+      "candidate_wire_bytes": 279660
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.7901994519849614,
+      "same_wire": false,
+      "baseline_wire_bytes": 279928,
+      "candidate_wire_bytes": 279660
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.2700733659231942,
+      "same_wire": false,
+      "baseline_wire_bytes": 279928,
+      "candidate_wire_bytes": 279660
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-image.jpg",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.8100951380974942,
+      "same_wire": false,
+      "baseline_wire_bytes": 279928,
+      "candidate_wire_bytes": 279660
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.5808548422500313,
+      "same_wire": false,
+      "baseline_wire_bytes": 688784,
+      "candidate_wire_bytes": 694108
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.5431473870380976,
+      "same_wire": false,
+      "baseline_wire_bytes": 688784,
+      "candidate_wire_bytes": 694108
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.5750618932930969,
+      "same_wire": false,
+      "baseline_wire_bytes": 688652,
+      "candidate_wire_bytes": 694036
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.5156831214161057,
+      "same_wire": false,
+      "baseline_wire_bytes": 688652,
+      "candidate_wire_bytes": 694036
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 3.9473448424260806,
+      "same_wire": false,
+      "baseline_wire_bytes": 712140,
+      "candidate_wire_bytes": 711744
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.034609547300088,
+      "same_wire": false,
+      "baseline_wire_bytes": 712140,
+      "candidate_wire_bytes": 711744
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 3.9163120363629043,
+      "same_wire": false,
+      "baseline_wire_bytes": 708340,
+      "candidate_wire_bytes": 707984
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9777979049177112,
+      "same_wire": false,
+      "baseline_wire_bytes": 708340,
+      "candidate_wire_bytes": 707984
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.6036941460468808,
+      "same_wire": false,
+      "baseline_wire_bytes": 690944,
+      "candidate_wire_bytes": 691252
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.057366691938337,
+      "same_wire": false,
+      "baseline_wire_bytes": 690944,
+      "candidate_wire_bytes": 691252
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.7777319201985373,
+      "same_wire": false,
+      "baseline_wire_bytes": 690540,
+      "candidate_wire_bytes": 690112
+    },
+    {
+      "tier": "v4",
+      "input": "ref.cat-wiki.html",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0211898720192376,
+      "same_wire": false,
+      "baseline_wire_bytes": 690540,
+      "candidate_wire_bytes": 690112
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.9638229099243447,
+      "same_wire": false,
+      "baseline_wire_bytes": 365004,
+      "candidate_wire_bytes": 365868
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.4462477007804482,
+      "same_wire": false,
+      "baseline_wire_bytes": 365004,
+      "candidate_wire_bytes": 365868
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.3439113356892887,
+      "same_wire": false,
+      "baseline_wire_bytes": 364724,
+      "candidate_wire_bytes": 365868
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.4543099374867616,
+      "same_wire": false,
+      "baseline_wire_bytes": 364724,
+      "candidate_wire_bytes": 365868
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 3.5567787439756753,
+      "same_wire": false,
+      "baseline_wire_bytes": 366872,
+      "candidate_wire_bytes": 367444
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1538060763470377,
+      "same_wire": false,
+      "baseline_wire_bytes": 366872,
+      "candidate_wire_bytes": 367444
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.97311988751477,
+      "same_wire": false,
+      "baseline_wire_bytes": 366516,
+      "candidate_wire_bytes": 366048
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1450322693832375,
+      "same_wire": false,
+      "baseline_wire_bytes": 366516,
+      "candidate_wire_bytes": 366048
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.148097483690691,
+      "same_wire": false,
+      "baseline_wire_bytes": 362340,
+      "candidate_wire_bytes": 361664
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0083586207504467,
+      "same_wire": false,
+      "baseline_wire_bytes": 362340,
+      "candidate_wire_bytes": 361664
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.052252945638297,
+      "same_wire": false,
+      "baseline_wire_bytes": 366160,
+      "candidate_wire_bytes": 363064
+    },
+    {
+      "tier": "v4",
+      "input": "ref.chinese_text.txt",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9519912349988535,
+      "same_wire": false,
+      "baseline_wire_bytes": 366160,
+      "candidate_wire_bytes": 363064
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.418953746935742,
+      "same_wire": false,
+      "baseline_wire_bytes": 206684,
+      "candidate_wire_bytes": 209156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.114980833492675,
+      "same_wire": false,
+      "baseline_wire_bytes": 206684,
+      "candidate_wire_bytes": 209156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.3053691055376964,
+      "same_wire": false,
+      "baseline_wire_bytes": 203372,
+      "candidate_wire_bytes": 206064
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1007190796930073,
+      "same_wire": false,
+      "baseline_wire_bytes": 203372,
+      "candidate_wire_bytes": 206064
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.5770976482261205,
+      "same_wire": false,
+      "baseline_wire_bytes": 233268,
+      "candidate_wire_bytes": 233236
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0739425789385804,
+      "same_wire": false,
+      "baseline_wire_bytes": 233268,
+      "candidate_wire_bytes": 233236
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.5525973820493013,
+      "same_wire": false,
+      "baseline_wire_bytes": 208368,
+      "candidate_wire_bytes": 208360
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0007027067385184,
+      "same_wire": false,
+      "baseline_wire_bytes": 208368,
+      "candidate_wire_bytes": 208360
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.4867180406219624,
+      "same_wire": false,
+      "baseline_wire_bytes": 203528,
+      "candidate_wire_bytes": 203272
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0519230265990727,
+      "same_wire": false,
+      "baseline_wire_bytes": 203528,
+      "candidate_wire_bytes": 203272
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.4577066307789703,
+      "same_wire": false,
+      "baseline_wire_bytes": 203528,
+      "candidate_wire_bytes": 203272
+    },
+    {
+      "tier": "v4",
+      "input": "ref.csv_numeric.csv",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0322478554963532,
+      "same_wire": false,
+      "baseline_wire_bytes": 203528,
+      "candidate_wire_bytes": 203272
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2792189525864637,
+      "same_wire": false,
+      "baseline_wire_bytes": 141212,
+      "candidate_wire_bytes": 141196
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.6965486210364724,
+      "same_wire": false,
+      "baseline_wire_bytes": 141212,
+      "candidate_wire_bytes": 141196
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.236345647868948,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.402210180273977,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.21947973144904,
+      "same_wire": false,
+      "baseline_wire_bytes": 144296,
+      "candidate_wire_bytes": 144312
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0472041360315265,
+      "same_wire": false,
+      "baseline_wire_bytes": 144296,
+      "candidate_wire_bytes": 144312
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2956463795479973,
+      "same_wire": false,
+      "baseline_wire_bytes": 132460,
+      "candidate_wire_bytes": 132476
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.04181710284848,
+      "same_wire": false,
+      "baseline_wire_bytes": 132460,
+      "candidate_wire_bytes": 132476
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.3085882358350742,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.4279793213432106,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.2885085630465016,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.dna_fasta.fa",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.4204557559468693,
+      "same_wire": false,
+      "baseline_wire_bytes": 132224,
+      "candidate_wire_bytes": 132172
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2404430782223586,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.1527542719877708,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2290514552037786,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1506532389765922,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.1572530020056784,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.1565743237721664,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.1409185967071536,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1527577480884874,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.7016004916902352,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.138012575912291,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 3.5513099067183833,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.gzip_random.gz",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.1421581951617288,
+      "same_wire": false,
+      "baseline_wire_bytes": 181040,
+      "candidate_wire_bytes": 180912
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.7790295789406296,
+      "same_wire": false,
+      "baseline_wire_bytes": 346144,
+      "candidate_wire_bytes": 348592
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.6355034705893419,
+      "same_wire": false,
+      "baseline_wire_bytes": 346144,
+      "candidate_wire_bytes": 348592
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.4570623571745573,
+      "same_wire": false,
+      "baseline_wire_bytes": 346144,
+      "candidate_wire_bytes": 348592
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.645572848832161,
+      "same_wire": false,
+      "baseline_wire_bytes": 346144,
+      "candidate_wire_bytes": 348592
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.553691537748111,
+      "same_wire": false,
+      "baseline_wire_bytes": 357992,
+      "candidate_wire_bytes": 357652
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.126332158754596,
+      "same_wire": false,
+      "baseline_wire_bytes": 357992,
+      "candidate_wire_bytes": 357652
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.4256980089999534,
+      "same_wire": false,
+      "baseline_wire_bytes": 353616,
+      "candidate_wire_bytes": 353300
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.1165540866855124,
+      "same_wire": false,
+      "baseline_wire_bytes": 353616,
+      "candidate_wire_bytes": 353300
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.2170369019146838,
+      "same_wire": false,
+      "baseline_wire_bytes": 349476,
+      "candidate_wire_bytes": 347368
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.1440796129431314,
+      "same_wire": false,
+      "baseline_wire_bytes": 349476,
+      "candidate_wire_bytes": 347368
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.0748445689946036,
+      "same_wire": false,
+      "baseline_wire_bytes": 347680,
+      "candidate_wire_bytes": 347456
+    },
+    {
+      "tier": "v4",
+      "input": "ref.json_api.json",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.056095516845675,
+      "same_wire": false,
+      "baseline_wire_bytes": 347680,
+      "candidate_wire_bytes": 347456
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.1060489913144824,
+      "same_wire": false,
+      "baseline_wire_bytes": 347180,
+      "candidate_wire_bytes": 348324
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.321792323201798,
+      "same_wire": false,
+      "baseline_wire_bytes": 347180,
+      "candidate_wire_bytes": 348324
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.172185607622402,
+      "same_wire": false,
+      "baseline_wire_bytes": 347180,
+      "candidate_wire_bytes": 348324
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.3384931877226187,
+      "same_wire": false,
+      "baseline_wire_bytes": 347180,
+      "candidate_wire_bytes": 348324
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.2864675239148604,
+      "same_wire": false,
+      "baseline_wire_bytes": 357648,
+      "candidate_wire_bytes": 357236
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0905043323059316,
+      "same_wire": false,
+      "baseline_wire_bytes": 357648,
+      "candidate_wire_bytes": 357236
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.278675024883891,
+      "same_wire": false,
+      "baseline_wire_bytes": 354316,
+      "candidate_wire_bytes": 353964
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0705885379039168,
+      "same_wire": false,
+      "baseline_wire_bytes": 354316,
+      "candidate_wire_bytes": 353964
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.0988260083071488,
+      "same_wire": false,
+      "baseline_wire_bytes": 348684,
+      "candidate_wire_bytes": 348708
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0864661361910954,
+      "same_wire": false,
+      "baseline_wire_bytes": 348684,
+      "candidate_wire_bytes": 348708
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 0.9725439421819968,
+      "same_wire": false,
+      "baseline_wire_bytes": 348888,
+      "candidate_wire_bytes": 348880
+    },
+    {
+      "tier": "v4",
+      "input": "ref.log_apache.log",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0326822471673807,
+      "same_wire": false,
+      "baseline_wire_bytes": 348888,
+      "candidate_wire_bytes": 348880
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.308816074236291,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 231156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2841317829980499,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 231156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2479649638187684,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 231156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.283758691261978,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 231156
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.5056432330185974,
+      "same_wire": false,
+      "baseline_wire_bytes": 243220,
+      "candidate_wire_bytes": 243044
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.088260205253951,
+      "same_wire": false,
+      "baseline_wire_bytes": 243220,
+      "candidate_wire_bytes": 243044
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.0236558645514098,
+      "same_wire": false,
+      "baseline_wire_bytes": 236792,
+      "candidate_wire_bytes": 236620
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 1.0705616974282457,
+      "same_wire": false,
+      "baseline_wire_bytes": 236792,
+      "candidate_wire_bytes": 236620
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.347739573745169,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 232160
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.4425912239128944,
+      "same_wire": false,
+      "baseline_wire_bytes": 230396,
+      "candidate_wire_bytes": 232160
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1760946200648479,
+      "same_wire": false,
+      "baseline_wire_bytes": 231788,
+      "candidate_wire_bytes": 231556
+    },
+    {
+      "tier": "v4",
+      "input": "ref.source_c.c",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0604627653599912,
+      "same_wire": false,
+      "baseline_wire_bytes": 231788,
+      "candidate_wire_bytes": 231556
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.3974683469881501,
+      "same_wire": false,
+      "baseline_wire_bytes": 4830832,
+      "candidate_wire_bytes": 4839076
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2273131761650604,
+      "same_wire": false,
+      "baseline_wire_bytes": 4830832,
+      "candidate_wire_bytes": 4839076
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1798338054232884,
+      "same_wire": false,
+      "baseline_wire_bytes": 4830820,
+      "candidate_wire_bytes": 4839076
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.2350098021531537,
+      "same_wire": false,
+      "baseline_wire_bytes": 4830820,
+      "candidate_wire_bytes": 4839076
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.657221798984724,
+      "same_wire": false,
+      "baseline_wire_bytes": 5012404,
+      "candidate_wire_bytes": 5014296
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.9291271530699208,
+      "same_wire": false,
+      "baseline_wire_bytes": 5012404,
+      "candidate_wire_bytes": 5014296
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.3460605000276245,
+      "same_wire": false,
+      "baseline_wire_bytes": 4978128,
+      "candidate_wire_bytes": 4979012
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9321794048104113,
+      "same_wire": false,
+      "baseline_wire_bytes": 4978128,
+      "candidate_wire_bytes": 4979012
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1986271167709408,
+      "same_wire": false,
+      "baseline_wire_bytes": 4859100,
+      "candidate_wire_bytes": 4842888
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0296559323645313,
+      "same_wire": false,
+      "baseline_wire_bytes": 4859100,
+      "candidate_wire_bytes": 4842888
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1550054512641548,
+      "same_wire": false,
+      "baseline_wire_bytes": 4843456,
+      "candidate_wire_bytes": 4834292
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.dickens",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.007060730372725,
+      "same_wire": false,
+      "baseline_wire_bytes": 4843456,
+      "candidate_wire_bytes": 4834292
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2190416310316297,
+      "same_wire": false,
+      "baseline_wire_bytes": 6882968,
+      "candidate_wire_bytes": 6910864
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.149904463211239,
+      "same_wire": false,
+      "baseline_wire_bytes": 6882968,
+      "candidate_wire_bytes": 6910864
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2007912616493488,
+      "same_wire": false,
+      "baseline_wire_bytes": 6782436,
+      "candidate_wire_bytes": 6816884
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.1220986322772128,
+      "same_wire": false,
+      "baseline_wire_bytes": 6782436,
+      "candidate_wire_bytes": 6816884
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 4.314058038189518,
+      "same_wire": false,
+      "baseline_wire_bytes": 7000076,
+      "candidate_wire_bytes": 6998924
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.912880189876168,
+      "same_wire": false,
+      "baseline_wire_bytes": 7000076,
+      "candidate_wire_bytes": 6998924
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 3.9807441527267016,
+      "same_wire": false,
+      "baseline_wire_bytes": 6877220,
+      "candidate_wire_bytes": 6875816
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.895543000293052,
+      "same_wire": false,
+      "baseline_wire_bytes": 6877220,
+      "candidate_wire_bytes": 6875816
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.3354001306382175,
+      "same_wire": false,
+      "baseline_wire_bytes": 6788456,
+      "candidate_wire_bytes": 6799344
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0725615595987492,
+      "same_wire": false,
+      "baseline_wire_bytes": 6788456,
+      "candidate_wire_bytes": 6799344
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.421098712776718,
+      "same_wire": false,
+      "baseline_wire_bytes": 6794168,
+      "candidate_wire_bytes": 6793252
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mozilla",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9855284040738407,
+      "same_wire": false,
+      "baseline_wire_bytes": 6794168,
+      "candidate_wire_bytes": 6793252
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.227704650162442,
+      "same_wire": false,
+      "baseline_wire_bytes": 3786736,
+      "candidate_wire_bytes": 3799364
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.097637426940835,
+      "same_wire": false,
+      "baseline_wire_bytes": 3786736,
+      "candidate_wire_bytes": 3799364
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2282855693209085,
+      "same_wire": false,
+      "baseline_wire_bytes": 3737456,
+      "candidate_wire_bytes": 3732244
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.0300679330652118,
+      "same_wire": false,
+      "baseline_wire_bytes": 3737456,
+      "candidate_wire_bytes": 3732244
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 5.670057964158359,
+      "same_wire": false,
+      "baseline_wire_bytes": 3809504,
+      "candidate_wire_bytes": 3807876
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.846659593463173,
+      "same_wire": false,
+      "baseline_wire_bytes": 3809504,
+      "candidate_wire_bytes": 3807876
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 5.534928036709978,
+      "same_wire": false,
+      "baseline_wire_bytes": 3745140,
+      "candidate_wire_bytes": 3755800
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.8400906978709897,
+      "same_wire": false,
+      "baseline_wire_bytes": 3745140,
+      "candidate_wire_bytes": 3755800
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.326489900314839,
+      "same_wire": false,
+      "baseline_wire_bytes": 3737680,
+      "candidate_wire_bytes": 3747840
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.042344638013347,
+      "same_wire": false,
+      "baseline_wire_bytes": 3737680,
+      "candidate_wire_bytes": 3747840
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.316977328424843,
+      "same_wire": false,
+      "baseline_wire_bytes": 3733532,
+      "candidate_wire_bytes": 3730908
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.mr",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.917231888614815,
+      "same_wire": false,
+      "baseline_wire_bytes": 3733532,
+      "candidate_wire_bytes": 3730908
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.1836724709470716,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2581892
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 0.9730760818596873,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2581892
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1949737260749305,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2581892
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 0.9707076127760522,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2581892
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 1.3607166240869897,
+      "same_wire": false,
+      "baseline_wire_bytes": 3180932,
+      "candidate_wire_bytes": 3179328
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.9514904569876722,
+      "same_wire": false,
+      "baseline_wire_bytes": 3180932,
+      "candidate_wire_bytes": 3179328
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.2512808936373647,
+      "same_wire": false,
+      "baseline_wire_bytes": 2685724,
+      "candidate_wire_bytes": 2684128
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.8999150210206559,
+      "same_wire": false,
+      "baseline_wire_bytes": 2685724,
+      "candidate_wire_bytes": 2684128
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.1015407668418906,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2575664
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9350059276712843,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2575664
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.1067908241514628,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2575664
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.nci",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9306345904791806,
+      "same_wire": false,
+      "baseline_wire_bytes": 2578636,
+      "candidate_wire_bytes": 2575664
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.342363516474434,
+      "same_wire": false,
+      "baseline_wire_bytes": 6040520,
+      "candidate_wire_bytes": 6072880
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.3910558242720052,
+      "same_wire": false,
+      "baseline_wire_bytes": 6040520,
+      "candidate_wire_bytes": 6072880
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.328647811307432,
+      "same_wire": false,
+      "baseline_wire_bytes": 6004236,
+      "candidate_wire_bytes": 6035588
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.3183192854042642,
+      "same_wire": false,
+      "baseline_wire_bytes": 6004236,
+      "candidate_wire_bytes": 6035588
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 3.1454930502548475,
+      "same_wire": false,
+      "baseline_wire_bytes": 6192660,
+      "candidate_wire_bytes": 6193924
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 1.0007133375792079,
+      "same_wire": false,
+      "baseline_wire_bytes": 6192660,
+      "candidate_wire_bytes": 6193924
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.9509211303885317,
+      "same_wire": false,
+      "baseline_wire_bytes": 6123740,
+      "candidate_wire_bytes": 6128028
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.959892325255998,
+      "same_wire": false,
+      "baseline_wire_bytes": 6123740,
+      "candidate_wire_bytes": 6128028
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.3831859000058992,
+      "same_wire": false,
+      "baseline_wire_bytes": 6032504,
+      "candidate_wire_bytes": 6034352
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.0358675528866714,
+      "same_wire": false,
+      "baseline_wire_bytes": 6032504,
+      "candidate_wire_bytes": 6034352
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.4261927131421952,
+      "same_wire": false,
+      "baseline_wire_bytes": 6026980,
+      "candidate_wire_bytes": 6027868
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.samba",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0202348627371598,
+      "same_wire": false,
+      "baseline_wire_bytes": 6026980,
+      "candidate_wire_bytes": 6027868
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.2147816983411543,
+      "same_wire": false,
+      "baseline_wire_bytes": 6792900,
+      "candidate_wire_bytes": 6813404
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.2544647551726524,
+      "same_wire": false,
+      "baseline_wire_bytes": 6792900,
+      "candidate_wire_bytes": 6813404
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.2677054924971116,
+      "same_wire": false,
+      "baseline_wire_bytes": 6792900,
+      "candidate_wire_bytes": 6813404
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.2244542886745413,
+      "same_wire": false,
+      "baseline_wire_bytes": 6792900,
+      "candidate_wire_bytes": 6813404
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 3.089952088162543,
+      "same_wire": false,
+      "baseline_wire_bytes": 6949320,
+      "candidate_wire_bytes": 6942792
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.8352099385571841,
+      "same_wire": false,
+      "baseline_wire_bytes": 6949320,
+      "candidate_wire_bytes": 6942792
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 2.9345832177011206,
+      "same_wire": false,
+      "baseline_wire_bytes": 6949320,
+      "candidate_wire_bytes": 6942820
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.8422007788824392,
+      "same_wire": false,
+      "baseline_wire_bytes": 6949320,
+      "candidate_wire_bytes": 6942820
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.4040665729949935,
+      "same_wire": false,
+      "baseline_wire_bytes": 6800384,
+      "candidate_wire_bytes": 6792840
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.028662368386251,
+      "same_wire": false,
+      "baseline_wire_bytes": 6800384,
+      "candidate_wire_bytes": 6792840
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.4968572654245125,
+      "same_wire": false,
+      "baseline_wire_bytes": 6795252,
+      "candidate_wire_bytes": 6788316
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.sao",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0269582094294987,
+      "same_wire": false,
+      "baseline_wire_bytes": 6795252,
+      "candidate_wire_bytes": 6788316
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.0846300223568468,
+      "same_wire": false,
+      "baseline_wire_bytes": 6740176,
+      "candidate_wire_bytes": 6769808
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.0437651318437478,
+      "same_wire": false,
+      "baseline_wire_bytes": 6740176,
+      "candidate_wire_bytes": 6769808
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.1479938763725432,
+      "same_wire": false,
+      "baseline_wire_bytes": 6737012,
+      "candidate_wire_bytes": 6766656
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.0412024787990084,
+      "same_wire": false,
+      "baseline_wire_bytes": 6737012,
+      "candidate_wire_bytes": 6766656
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 3.618834115606651,
+      "same_wire": false,
+      "baseline_wire_bytes": 6854448,
+      "candidate_wire_bytes": 6852880
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.9727982545051744,
+      "same_wire": false,
+      "baseline_wire_bytes": 6854448,
+      "candidate_wire_bytes": 6852880
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 3.395056637974101,
+      "same_wire": false,
+      "baseline_wire_bytes": 6805688,
+      "candidate_wire_bytes": 6804248
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9335808455442105,
+      "same_wire": false,
+      "baseline_wire_bytes": 6805688,
+      "candidate_wire_bytes": 6804248
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.3625558270593359,
+      "same_wire": false,
+      "baseline_wire_bytes": 6772644,
+      "candidate_wire_bytes": 6769184
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 0.9294577774598185,
+      "same_wire": false,
+      "baseline_wire_bytes": 6772644,
+      "candidate_wire_bytes": 6769184
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.5001916842274268,
+      "same_wire": false,
+      "baseline_wire_bytes": 6756452,
+      "candidate_wire_bytes": 6752236
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.x-ray",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 0.9820501673986256,
+      "same_wire": false,
+      "baseline_wire_bytes": 6756452,
+      "candidate_wire_bytes": 6752236
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "ph",
+      "op": "encode",
+      "speedup": 1.4273426325673335,
+      "same_wire": false,
+      "baseline_wire_bytes": 3359764,
+      "candidate_wire_bytes": 3379088
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "ph",
+      "op": "decode",
+      "speedup": 1.3599172317368349,
+      "same_wire": false,
+      "baseline_wire_bytes": 3359764,
+      "candidate_wire_bytes": 3379088
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha",
+      "op": "encode",
+      "speedup": 1.394303566277714,
+      "same_wire": false,
+      "baseline_wire_bytes": 3358240,
+      "candidate_wire_bytes": 3378756
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha",
+      "op": "decode",
+      "speedup": 1.328806352374104,
+      "same_wire": false,
+      "baseline_wire_bytes": 3358240,
+      "candidate_wire_bytes": 3378756
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-ph",
+      "op": "encode",
+      "speedup": 2.0806459891802143,
+      "same_wire": false,
+      "baseline_wire_bytes": 3479332,
+      "candidate_wire_bytes": 3477888
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-ph",
+      "op": "decode",
+      "speedup": 0.9356197651176814,
+      "same_wire": false,
+      "baseline_wire_bytes": 3479332,
+      "candidate_wire_bytes": 3477888
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-pha",
+      "op": "encode",
+      "speedup": 1.8914687259272696,
+      "same_wire": false,
+      "baseline_wire_bytes": 3456164,
+      "candidate_wire_bytes": 3454984
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "op-pha",
+      "op": "decode",
+      "speedup": 0.9053384150861084,
+      "same_wire": false,
+      "baseline_wire_bytes": 3456164,
+      "candidate_wire_bytes": 3454984
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha-auto",
+      "op": "encode",
+      "speedup": 1.459706197830369,
+      "same_wire": false,
+      "baseline_wire_bytes": 3372108,
+      "candidate_wire_bytes": 3376848
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha-auto",
+      "op": "decode",
+      "speedup": 1.051839232477137,
+      "same_wire": false,
+      "baseline_wire_bytes": 3372108,
+      "candidate_wire_bytes": 3376848
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha-exact",
+      "op": "encode",
+      "speedup": 1.4597268360064433,
+      "same_wire": false,
+      "baseline_wire_bytes": 3370764,
+      "candidate_wire_bytes": 3370544
+    },
+    {
+      "tier": "v4",
+      "input": "silesia.xml",
+      "mode": "pha-exact",
+      "op": "decode",
+      "speedup": 1.0286764251008251,
+      "same_wire": false,
+      "baseline_wire_bytes": 3370764,
+      "candidate_wire_bytes": 3370544
+    }
+  ]
+}

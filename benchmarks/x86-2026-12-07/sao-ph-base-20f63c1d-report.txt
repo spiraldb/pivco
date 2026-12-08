@@ -1,0 +1,34 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5804432113
+#
+# Overhead  Symbol                                                           IPC   [IPC Coverage]
+# ........  ...............................................................  ....................
+#
+    60.06%  [.] pivco::simd::x86::merge_vec_vec_avx2                         -      -
+    13.45%  [.] pivco::simd::x86::unpack_flat_d7_avx2                        -      -
+     8.99%  [.] pivco::codec::plan::run_plan                                 -      -
+     3.78%  [.] pivco::simd::x86::merge_cst_side_avx2::<false>               -      -
+     3.64%  [.] pivco::simd::x86::unpack_flat_d6_avx2                        -      -
+     2.50%  [.] pivco::codec::plan::plan_block::<()>                         -      -
+     2.18%  [.] pivco::simd::x86::unpack_flat_d3_avx2                        -      -
+     1.54%  [.] pivco::simd::unpack_flat_tail_scalar                         -      -
+     1.28%  [.] pivco::tree::deserialize_non_leaf::<false, ()>               -      -
+     1.03%  [.] pivco::simd::x86::merge_cst_cst_avx2                         -      -
+     0.51%  [.] pivco::simd::x86::cpuid_features                             -      -
+     0.38%  [.] pivco::codec::plan::materialize_plan_bm::<()>                -      -
+     0.26%  [.] pivco::tree::deserialize_child::<false, ()>                  -      -
+     0.13%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_into   -      -
+     0.06%  [.] <pivco::bytes::ContainerView>::parse::<()>                   -      -
+     0.06%  [.] pivco::bytes::decode_block_at                                -      -
+     0.06%  [.] <pivco::codec::DecodeWorkspace>::decode_block_planned::<()>  -      -
+     0.06%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into              -      -
+
+
+#
+# (Tip: Skip collecting build-id when recording: perf record -B)
+#

@@ -1,0 +1,231 @@
+{
+  "scope": "The two >5% short losses of V35 versus V34, v3PHencode, five alternating >=150ms full-input repetitions per version.",
+  "summary": [
+    {
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "speedup": 0.9522450585728015,
+      "before_ns": 54690.1,
+      "after_ns": 57432.8,
+      "before_bytes": 34028,
+      "after_bytes": 34028,
+      "size_change_pct": 0.0,
+      "same_bytes": true,
+      "long_speedup": 1.0092874243878744
+    },
+    {
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "speedup": 0.9521390477971101,
+      "before_ns": 41759.2,
+      "after_ns": 43858.3,
+      "before_bytes": 43300,
+      "after_bytes": 43300,
+      "size_change_pct": 0.0,
+      "same_bytes": true,
+      "long_speedup": 1.0132379463748948
+    }
+  ],
+  "records": [
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 52358.4,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 0
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 52296.4,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 0
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 51797.1,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 1
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 52101.5,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 1
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 51902.1,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 2
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 51717.8,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 2
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 53663.0,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 3
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 52452.7,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 3
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 52492.3,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 4
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.AdvEngineID.u8",
+      "mode": "ph",
+      "ns": 51876.6,
+      "hash": "69973f8e19cf4ff2",
+      "encoded_bytes": 34028,
+      "iterations": 2374,
+      "sample": 4
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 42135.5,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 0
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 41554.6,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 0
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 42505.3,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 1
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 42053.2,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 1
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 42165.4,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 2
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 41474.3,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 2
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 41624.7,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 3
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 42109.1,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 3
+    },
+    {
+      "version": "candidate-current-final-v34",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 46159.8,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 4
+    },
+    {
+      "version": "candidate-current-final-v35",
+      "input": "hits.MobilePhoneModel",
+      "mode": "ph",
+      "ns": 41585.0,
+      "hash": "397605e03e73b1d0",
+      "encoded_bytes": 43300,
+      "iterations": 3455,
+      "sample": 4
+    }
+  ]
+}

@@ -26,6 +26,7 @@ use pivco::PivcoOptions;
 use pivco::PivcoTree;
 use pivco::PivcoTreeMode;
 use pivco::RankPredicate;
+use pivco::ShallowDepth;
 use pivco::Validity;
 use pivco::compress_bytes;
 use pivco::decompress_bytes;
@@ -78,14 +79,18 @@ impl SplitMix64 {
 }
 
 fn draw_byte_options(tc: &TestCase) -> ByteOptions {
-    let mode_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(5));
+    let mode_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(9));
     let mut opts = match mode_idx {
         0 => ByteOptions::ph(),
         1 => ByteOptions::pha(),
         2 => ByteOptions::pha().with_joint_effort(JointEffort::Auto),
         3 => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
         4 => ByteOptions::op_ph(),
-        _ => ByteOptions::op_pha(),
+        5 => ByteOptions::op_pha(),
+        6 => ByteOptions::ph().with_joint_effort(JointEffort::Shallow(ShallowDepth::D0)),
+        7 => ByteOptions::pha().with_joint_effort(JointEffort::Shallow(ShallowDepth::D1)),
+        8 => ByteOptions::pha().with_joint_effort(JointEffort::Shallow(ShallowDepth::D2)),
+        _ => ByteOptions::pha().with_joint_effort(JointEffort::Shallow(ShallowDepth::D3)),
     };
     let block_size = tc.draw(gs::integers::<usize>().min_value(64).max_value(16_384));
     let allow_flat = tc.draw(gs::booleans());
@@ -93,7 +98,8 @@ fn draw_byte_options(tc: &TestCase) -> ByteOptions {
     opts = opts
         .with_block_size(block_size)
         .with_allow_flat(allow_flat)
-        .with_segment_blocks(segment_blocks);
+        .with_segment_blocks(segment_blocks)
+        .with_sampled_histograms(tc.draw(gs::booleans()));
     opts
 }
 

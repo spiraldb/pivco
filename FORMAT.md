@@ -107,6 +107,7 @@ A tree serializes in pre-order. Each node starts with a one-byte opcode:
 | `0x00` | Leaf | Symbol (1 byte) |
 | `0x01` | Internal node | Left child, then right child |
 | `0x02`–`0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order (`0..2^d`) |
+| `0x0A` | Canonical lengths (root only) | 128 bytes, low nibble = length of symbol `2*i`, high nibble = length of `2*i+1`; zero means absent, valid nonzero lengths are `1..=11` |
 | Others | Reserved | — |
 
 Validity rules:
@@ -129,7 +130,7 @@ A block of `n > 0` values dispatches on the root of the tree:
 
 - **Leaf root (`0x00`)**: the block payload is **empty** (`0` bytes).
 - **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: one `d`-bit code per value, packed LSB-first
-  into `ceil(n * d / 8)` bytes (unused high bits of the last byte `0`), followed by `0`–`3` zero pad
+  into `ceil(n * d / 8)` bytes using the hybrid flat layout below, followed by `0`–`3` zero pad
   bytes to a multiple of `4` bytes (`0` header overhead; at `d = 8` with symbols in byte order
   `0..=255`, the payload is the block itself padded to `4` bytes).
 - **Internal-node root (`0x01`)**: splits the active pre-order walk into **node headers**
@@ -149,8 +150,7 @@ nothing to `node_headers` and nothing to `body`:
 
 - **Leaf (`0x00`)**: writes nothing to `node_headers` and nothing to `body`.
 - **Flat subtree of depth `d` (`0x02`–`0x08`) with `n > 0` values**: writes nothing to
-  `node_headers`, and writes `ceil(n * d / 8)` LSB-first packed code bytes to `body` (unused high
-  bits of the last byte `0`).
+  `node_headers`, and writes `ceil(n * d / 8)` hybrid flat code bytes to `body`.
 - **Internal node (`0x01`) with `n > 0` values**: represents an `n`-bit [bitmap](#bitmaps) where `0`
   routes a value to the left child and `1` routes it to the right child, preserving relative order
   (`n_right` ones go right; `n_left = n - n_right` zeros go left). Let `both_leaves` be true if and
@@ -160,7 +160,12 @@ nothing to `node_headers` and nothing to `body`:
      `node_headers` and nothing is written to `body`. For `AllZero` (`n_right = 0`, `n_left = n`),
      only the left child is visited (with `n` values); for `AllOne` (`n_right = n`, `n_left = 0`),
      only the right child is visited (with `n` values).
-  3. **When `marker` is `0x00` (`Raw`), `0x03` (`SparseOnes`), `0x04` (`SparseZeros`) or
+  3. **When `marker` is `0x05` (`RawQuad`)**: both children must be internal nodes. Read
+     three `u16` counts `n1, n2, n3`, derive `n0 = n - n1 - n2 - n3`, and read two
+     `ceil(n / 8)`-byte bitplanes. Classify each position as `2*plane0 + plane1`,
+     then visit the four grandchildren in order with the matching counts. Counts
+     must sum to `n`; unused high bitplane bits must be zero. There is no `n_right`.
+  4. **When `marker` is `0x00` (`Raw`), `0x03` (`SparseOnes`), `0x04` (`SparseZeros`) or
      `0x80`–`0xFF` (`Rans`)**:
      - **In `node_headers`**: if `!both_leaves` (at least one child is an internal node or a flat
        subtree), `n_right: u16` (`0 <= n_right <= n`) follows immediately (writers emit `AllZero` or
@@ -197,6 +202,23 @@ Framing and validation:
 See [Block payload](EXAMPLES.md#block-payload) in the examples, including skipping a left subtree
 and a flat subtree.
 
+### Hybrid flat layout
+
+For depth `2..=7`, encode all complete 512-value groups first, then all complete
+128-value groups in the remainder, then the natural LSB-first tail of fewer than
+128 values. A 512-value group has 64 lanes and a 128-value group has 16 lanes.
+For either lane count `L`, code at local index `v` occupies bits
+`(v / L) * depth .. (v / L + 1) * depth` in lane `v % L`. Byte column `j` of
+lane `k` is stored at group byte offset `L*j + k`. Each group occupies
+`L*depth` bytes. Codes that cross a byte boundary continue in the next column.
+The natural tail starts on a byte boundary and its unused high bits are zero.
+Depth 8 remains one byte per code. The byte count is always `ceil(n*depth/8)`.
+
+The root `CanonicalNibbles` table reconstructs the canonical Huffman tree,
+including eligible complete flat subtrees. Its blocks dispatch on that rebuilt
+root in the same way as a preorder tree. The writer uses the compact table only
+when its 129 bytes are strictly shorter than preorder serialization.
+
 ## Bitmaps
 
 Inside an internal-root block, `body` starts at block offset `b0 = (2 + hdr_len + 3) & !3`, a
@@ -213,6 +235,7 @@ iff both tree children are `0x00`):
 | `0x00` | Raw | Nothing | `ceil(n / 8)` bytes, LSB-first (unused high bits of the last byte `0`) |
 | `0x01` | All zero | Nothing (`n_right` omitted; `n_right = 0`) | Nothing |
 | `0x02` | All one | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
+| `0x05` | RawQuad | `n1: u16, n2: u16, n3: u16`, with no `n_right` | Two `ceil(n / 8)` byte bitplanes, LSB-first; see the four-grandchild rule above |
 | `0x03` | Sparse ones | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n_right`, so no second `u16` is written); requires `1 <= count` and `count * 64 <= n` | `b & 1` (`0` or `1`) zero pad byte to 2-byte alignment, then `count` strictly ascending `u16` positions (`< n`) of the `1` bits |
 | `0x04` | Sparse zeros | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n - n_right`, so no second `u16` is written); requires `1 <= count` and `count * 64 <= n` | As `0x03`, listing the `0` bits |
 | `0x80`–`0xFF` | rANS | `coded_len: u16` (`>= 128` and even) | `(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes to 4-byte alignment, then `coded_len` bytes (see below) |
@@ -323,7 +346,7 @@ What follows the tree depends on `len`:
     - When `raw_b` is `true` (**raw block bypass**): `off_{b + 1} - off_b` must equal
       `(n_b + 3) & !3`, holding the `n_b` uncompressed bytes verbatim followed by `(4 - (n_b & 3)) & 3`
       zero pad bytes (`0` per-block header bytes; writers emit a raw block whenever the 4-byte-aligned
-      compressed block would not be strictly smaller than the 4-byte-aligned raw block).
+      compressed block is at least `raw_padded - (raw_padded >> 6)` bytes).
 
 See [Byte container](EXAMPLES.md#byte-container) in the examples for complete containers (including
 raw block bypass and compressed wavelet blocks).
@@ -408,3 +431,42 @@ The codec produces three buffers:
 
 See [Integer codec buffers with raw bits](EXAMPLES.md#integer-codec-buffers-with-raw-bits) in the
 examples for one block and several blocks.
+
+## Format impact of this x86 integration
+
+The byte container uses develop's 24-byte header, version 1 and aligned payloads.
+This branch also retains three extensions: the root `CanonicalNibbles` opcode
+`0x0A`, the `RawQuad` bitmap marker `0x05`, and hybrid vertical flat payloads.
+Their fields, validation and bit order are specified above. Older readers that
+lack these extensions cannot be assumed to read this branch's output. The
+version 1 and its feature word do not distinguish natural and hybrid flat layouts.
+This integration therefore requires a coordinated writer/reader update. Writer
+policies also differ: PH/PHA use Fast joint effort, the default segment target
+is 128 KiB, and near-break-even blocks may be stored raw. The upstream
+`sampled_histograms` option is preserved and defaults to false.
+
+The byte Shallow D0–D3/TreeCache and integer joint-effort/cached-tree APIs use
+these existing layouts. Cached PH header
+lengths, triangular DP scratch, radix Huffman construction, bucket sorting,
+SIMD merging, rank partitioning and integer staging add no format fields.
+The grouped Flat8 shortcut may choose an existing identity Flat8 tree for a
+wide alphabet with unused symbols. It requires the complete byte symbol bound,
+a modeled bit/time budget and non-Exact effort when symbols are missing.
+Exact effort preserves missing-symbol restrictions. Eight natural files in
+four modes retain identical streams in the controlled shortcut comparison;
+near-uniform synthetic streams have equal sizes but may have different tree
+metadata. These observations do not imply byte equality with develop.
+
+Integer modal staging counts and validates every input value. Four distributed
+sample windows choose an implementation only; they do not supply the stored
+histogram. The temporary N-byte symbol cache affects heap use, not serialization.
+The native mask-register implementation reads complete 128/256/512-byte groups,
+uses bounded scalar tails, and preserves raw-word order. Signed, nullable and
+custom conversion fallbacks retain validation. SIMD predicates preserve packed
+LSB-first output and zero unused tail bits.
+
+Point queries and predicates use the same validated tree and bitmap layouts as
+full decode. Canonical and unused-tree parsing validates depth, unique symbols,
+complete consumption and padding. SIMD decoder capacity windows and initialized
+workspace slack are private allocation details. The portable and NEON paths
+support the retained layouts; AArch64 was cross-compiled, not timed on this host.

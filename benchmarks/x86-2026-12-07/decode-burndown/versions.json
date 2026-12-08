@@ -1,0 +1,95 @@
+{
+  "candidate-decode-base-v50": {
+    "snapshot": "working-tree",
+    "head": "b62d7d19ae1abd2306a7785a530eedfbf02391fb",
+    "source_sha256": "3344a050c39cece769cfecc4af0b3d66e11b160111115c9e2f4cae05069dc752"
+  },
+  "probe-avx2-window-v54": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "0a7940978c92f3b1bb55af33b4fef1eebbbcc0ff3bfe9c07afb7fe6baade207c"
+  },
+  "probe-cold-errors-v58": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "e327cb87acb9646d9a03438517cdfedb6dd1c98f124c1dc3cf884eddd2d1b8d3"
+  },
+  "probe-cursor-index-v53": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "e9940f7677e10c0ebb9b0fed88f84f3b34028ef4ef02ff6c9cce61a3a9ff5686"
+  },
+  "probe-expand-or-v52": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "f8651c0f989b73966ec637a5cf53ceb7235a83e83a9bc8662ddc55a63f5c0ac0"
+  },
+  "probe-iterative-tree-v69": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "upstream": "PR126 iterative parser, adapted for canonical opcode and u8 indices",
+    "source_sha256": "f40860cd50a0da8f4db15c5f8cb7f0f8ab39c17e8774bea079fe4a54af43d891"
+  },
+  "probe-leaf-bounded-full-v68": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "f339ae2e32eafe50fef49ca179178d7db42c3143db2b42ab73e1e784ea03b8b3"
+  },
+  "probe-leaf-expand-tail-v66": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "corrects": "probe-leaf-expand-tail-v64",
+    "source_sha256": "79d29c9abe701a0901c1aaccf7a3c92921ea2184235bc3036c0f731e96e4ad1b"
+  },
+  "probe-leaf-expand-v65": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "corrects": "probe-leaf-expand-v61",
+    "source_sha256": "044256a8d9a1eecdbf0cf3490110b162287babd6051cfd935cc1a7a9b81a3d43"
+  },
+  "probe-leaf-masked-tail-v63": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "68ae7e8044d6a5e69990636aca7c2b7df11db35e5b74399171045fd8be914df9"
+  },
+  "probe-leaf-vector-tail-v67": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "eafebe3a4fcaafb4eda14026223084477c4edca65cc1b8acbe084331dbf58985"
+  },
+  "probe-merge-tails-v60": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "9140abd2579dcb0f7a2938a159caaf529df66bbb700068390f3c61f419b2e288"
+  },
+  "probe-nibble-stripes-v56": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "89df4ca06c761e56dd522bf98f50844b54e6f20fe799394659693d0706d06b5c"
+  },
+  "probe-raw-arena-inline-v59": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "50dcb9c3542e7f903fc500e73f511b275c920c2741fafe367cd3c801652ccefc"
+  },
+  "probe-separate-leaves-v62": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "67fc4154e4ffd163a7b08015477a39402eb10b2d5716b5249e5f5321ef2d92fe"
+  },
+  "probe-shuffle-broadcast-v51": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "780059cd60e7f7196b5ce0dcf9ec0dd320c7d2116bb99ea94ea25c3cd8a72402"
+  },
+  "probe-tree-buckets-v57": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "a2ecb508a171294439e3b48b0a1eea07b98e07413ab0f351c2e2844df4d0b20f"
+  },
+  "probe-tree-setbits-v55": {
+    "snapshot": "isolated probe",
+    "parent": "candidate-decode-base-v50",
+    "source_sha256": "a22116a5eec313632c4adf25643333d9c80cafa6694f5b09077b48bfe3f02d09"
+  }
+}

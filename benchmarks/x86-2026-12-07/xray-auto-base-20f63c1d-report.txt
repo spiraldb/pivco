@@ -1,0 +1,60 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5716389266
+#
+# Overhead  Symbol                                                                                                                                                                                                                     IPC   [IPC Coverage]
+# ........  .........................................................................................................................................................................................................................  ....................
+#
+    28.06%  [.] pivco::simd::x86_512::histogram_avx512                                                                                                                                                                                 -      -
+    14.69%  [.] pivco::joint::solve_slot_dp_inner                                                                                                                                                                                      -      -
+    13.38%  [.] pivco::simd::x86_512::partition_ranks_sides_avx512::<true, true>                                                                                                                                                       -      -
+     6.03%  [.] __memmove_avx512_unaligned_erms                                                                                                                                                                                        -      -
+     5.37%  [.] pivco::simd::x86_512::map_bytes_lut_bounded_avx512::<false>                                                                                                                                                            -      -
+     4.62%  [.] pivco::simd::x86::pack_flat_codes_avx2                                                                                                                                                                                 -      -
+     3.38%  [.] pivco::tree::build_lengths_two_queue                                                                                                                                                                                   -      -
+     3.18%  [.] core::slice::sort::shared::smallsort::small_sort_general::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>                                  -      -
+     2.41%  [.] pivco::bytes::entropy_bits                                                                                                                                                                                             -      -
+     2.27%  [.] pivco::joint::realized_chunks                                                                                                                                                                                          -      -
+     2.21%  [.] core::slice::sort::shared::smallsort::small_sort_network::<(u32, u8), <[(u32, u8)]>::sort_unstable_by<pivco::joint::joint_optimize_lengths_bounded::{closure#0}>::{closure#0}>                                         -      -
+     1.53%  [.] core::slice::sort::unstable::quicksort::quicksort::<(u32, u8), <[(u32, u8)]>::sort_unstable_by<pivco::joint::joint_optimize_lengths_bounded::{closure#0}>::{closure#0}>                                                -      -
+     1.49%  [.] core::slice::sort::unstable::quicksort::quicksort::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>                                         -      -
+     1.24%  [.] pivco::bytes::plan_trees                                                                                                                                                                                               -      -
+     1.17%  [.] <pivco::tree::PivcoTree>::from_code_lens                                                                                                                                                                               -      -
+     1.04%  [.] pivco::joint::joint_optimize_lengths_bounded                                                                                                                                                                           -      -
+     1.03%  [.] pivco::simd::pack_flat_codes                                                                                                                                                                                           -      -
+     0.78%  [.] pivco::codec::encode::encode_internal_node                                                                                                                                                                             -      -
+     0.72%  [.] pivco::tree::build_flat_aware_tree                                                                                                                                                                                     -      -
+     0.65%  [.] pivco::simd::x86_512::pack_flat_d7_avx512                                                                                                                                                                              -      -
+     0.52%  [.] core::slice::sort::shared::smallsort::sort8_stable::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>                                        -      -
+     0.46%  [.] pivco::tree::huffman_code_lens                                                                                                                                                                                         -      -
+     0.39%  [.] pivco::joint::sim_subtree_time                                                                                                                                                                                         -      -
+     0.39%  [.] pivco::joint::chunk_list_time                                                                                                                                                                                          -      -
+     0.39%  [.] pivco::simd::x86_512::partition_ranks_sides_avx512::<false, true>                                                                                                                                                      -      -
+     0.30%  [.] __memset_avx512_unaligned_erms                                                                                                                                                                                         -      -
+     0.26%  [.] pivco::bitmap_rans::write_split_node_bitmap                                                                                                                                                                            -      -
+     0.26%  [.] pivco::simd::x86::cpuid_features                                                                                                                                                                                       -      -
+     0.26%  [.] pivco::simd::x86_512::encode_byte_rans_avx512                                                                                                                                                                          -      -
+     0.20%  [.] <pivco::tree::PivcoTree>::compile_raw_tree                                                                                                                                                                             -      -
+     0.20%  [.] core::slice::sort::shared::pivot::median3_rec::<(u32, u8), <[(u32, u8)]>::sort_unstable_by<pivco::joint::joint_optimize_lengths_bounded::{closure#0}>::{closure#0}>                                                    -      -
+     0.20%  [.] pivco::tree::compile_arena_subtree                                                                                                                                                                                     -      -
+     0.13%  [.] _int_free                                                                                                                                                                                                              -      -
+     0.13%  [.] _int_malloc                                                                                                                                                                                                            -      -
+     0.13%  [.] core::slice::sort::shared::pivot::median3_rec::<(u8, u64), <[(u8, u64)]>::sort_unstable_by_key<(u64, u8), pivco::tree::build_lengths_two_queue::{closure#0}>::{closure#0}>                                             -      -
+     0.07%  [.] pivco::joint::dp_take_order                                                                                                                                                                                            -      -
+     0.07%  [.] pivco::simd::x86_512::partition_ranks_sides_avx512::<false, false>                                                                                                                                                     -      -
+     0.07%  [.] pivco::codec::encode::encode_block_ranks                                                                                                                                                                               -      -
+     0.07%  [.] pivco::tree::serialize_node                                                                                                                                                                                            -      -
+     0.07%  [.] <pivco::bytes::ByteEncoder>::compress_into                                                                                                                                                                             -      -
+     0.06%  [.] x86_roi::main::{closure#1}                                                                                                                                                                                             -      -
+     0.06%  [.] <pivco::bytes::ByteEncoder>::encode_block_inner                                                                                                                                                                        -      -
+     0.06%  [.] <alloc::vec::Vec<u8> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<u8, core::iter::adapters::flatten::FlatMap<core::ops::range::Range<usize>, [u8; 2], pivco::bytes::plan_trees::{closure#3}>>>::from_iter  -      -
+     0.02%  [.] cfree@GLIBC_2.2.5                                                                                                                                                                                                      -      -
+
+
+#
+# (Tip: To see list of saved events and attributes: perf evlist -v)
+#

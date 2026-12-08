@@ -1,0 +1,38 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 1K of event 'cycles:u'
+# Event count (approx.): 5331507065
+#
+# Overhead  Symbol                                                                     IPC   [IPC Coverage]
+# ........  .........................................................................  ....................
+#
+    66.82%  [.] pivco::simd::x86::merge_vec_vec_avx2                                   -      -
+    17.65%  [.] pivco::simd::x86::vert512_merge_avx2                                   -      -
+     3.55%  [.] pivco::simd::x86::merge_cst_side_avx2::<false>                         -      -
+     2.09%  [.] pivco::codec::plan::plan_block                                         -      -
+     1.59%  [.] pivco::tree::build_flat_aware_from_code_lens::<128>                    -      -
+     1.39%  [.] pivco::simd::x86::vert_merge_avx2                                      -      -
+     1.27%  [.] <pivco::codec::DecodeWorkspace>::decode_block_symbols_exact_with_tail  -      -
+     1.11%  [.] <pivco::tree::PivcoTree>::parse_for_decode_into                        -      -
+     0.83%  [.] pivco::simd::unpack_flat_codes                                         -      -
+     0.70%  [.] pivco::simd::x86::unpack_flat_d4_avx2                                  -      -
+     0.70%  [.] pivco::simd::merge_cst_cst                                             -      -
+     0.56%  [.] pivco::simd::x86::unpack_flat_d6_avx2                                  -      -
+     0.35%  [.] pivco::bytes::decompress_bytes_into                                    -      -
+     0.35%  [.] pivco::tree::compile_arena_subtree::<128, false>                       -      -
+     0.28%  [.] __memset_avx2_unaligned_erms                                           -      -
+     0.21%  [.] pivco::simd::merge_vec_vec_raw                                         -      -
+     0.14%  [.] __memmove_avx_unaligned_erms                                           -      -
+     0.14%  [.] pivco::simd::unpack_flat_tail_scalar                                   -      -
+     0.07%  [.] pivco::simd::x86::unpack_flat_d3_avx2                                  -      -
+     0.07%  [.] cfree@GLIBC_2.2.5                                                      -      -
+     0.07%  [.] __rustc::__rust_no_alloc_shim_is_unstable_v2                           -      -
+     0.07%  [.] pivco::codec::split_internal_block                                     -      -
+
+
+#
+# (Tip: To show context switches in perf report sample context add --switch-events to perf record.)
+#

@@ -1,0 +1,65 @@
+{
+  "method": "Fixed public compress_bytes_into/decompress_bytes_into workloads, whole inputs, CPU4 and fixed argv0. Fixtures and warmup precede READY; counters and sampling enabled only until DONE. Five alternating >=250 ms counter repetitions and >=1.5 s cycle profiles. Upstream and candidate may write different streams; every stream is round-trip checked and its exact bytes/hash retained.",
+  "binaries": {
+    "candidate-loss-base-v36:v3": {
+      "path": "target/x86-prs/build/v3/candidate-loss-base-v36/release/examples/x86_roi",
+      "sha256": "26be01e473cc6e9fb0251aca908d60c01da11793e95741f57ad525f5b9291ca6"
+    },
+    "candidate-loss-final-v44:v3": {
+      "path": "target/x86-prs/build/v3/candidate-loss-final-v44/release/examples/x86_roi",
+      "sha256": "abceaf08ddacdc8e281925d3d78b534601b1674d3f2a859df7eccd94f1d462d3"
+    },
+    "candidate-loss-base-v36:v4": {
+      "path": "target/x86-prs/build/v4/candidate-loss-base-v36/release/examples/x86_roi",
+      "sha256": "339265bc7462a347535baf55a02c08c75d61d19f5a53363a2eb5dcd5d1155ebe"
+    },
+    "candidate-loss-final-v44:v4": {
+      "path": "target/x86-prs/build/v4/candidate-loss-final-v44/release/examples/x86_roi",
+      "sha256": "5b917e8e7229a10abc0a0d675981eb6896ffc276535c94b58c672c742cc0fd73"
+    }
+  },
+  "flames": [
+    {
+      "case": "sao-exact",
+      "version": "candidate-loss-base-v36",
+      "tier": "v3",
+      "iterations": 115,
+      "stem": "target/x86-prs/loss-burndown/latest-roi-flame-sao-exact-candidate-loss-base-v36"
+    },
+    {
+      "case": "sao-exact",
+      "version": "candidate-loss-final-v44",
+      "tier": "v3",
+      "iterations": 118,
+      "stem": "target/x86-prs/loss-burndown/latest-roi-flame-sao-exact-candidate-loss-final-v44"
+    },
+    {
+      "case": "xray-exact",
+      "version": "candidate-loss-base-v36",
+      "tier": "v3",
+      "iterations": 98,
+      "stem": "target/x86-prs/loss-burndown/latest-roi-flame-xray-exact-candidate-loss-base-v36"
+    },
+    {
+      "case": "xray-exact",
+      "version": "candidate-loss-final-v44",
+      "tier": "v3",
+      "iterations": 102,
+      "stem": "target/x86-prs/loss-burndown/latest-roi-flame-xray-exact-candidate-loss-final-v44"
+    },
+    {
+      "case": "html-exact",
+      "version": "candidate-loss-base-v36",
+      "tier": "v3",
+      "iterations": 1247,
+      "stem": "target/x86-prs/loss-burndown/latest-roi-flame-html-exact-candidate-loss-base-v36"
+    },
+    {
+      "case": "html-exact",
+      "version": "candidate-loss-final-v44",
+      "tier": "v3",
+      "iterations": 1312,
+      "stem": "target/x86-prs/loss-burndown/latest-roi-flame-html-exact-candidate-loss-final-v44"
+    }
+  ]
+}

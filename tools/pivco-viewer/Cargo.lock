@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "pivco"
-version = "0.0.1"
+version = "0.1.0-unstable.2"
 dependencies = [
  "num-traits",
 ]

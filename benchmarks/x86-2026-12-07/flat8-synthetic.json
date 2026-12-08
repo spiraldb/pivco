@@ -1,0 +1,362 @@
+[
+  {
+    "tier": "v3",
+    "alphabet": 192,
+    "mode": "ph",
+    "op": "encode",
+    "speedup": 1.0019170610620414,
+    "before_size": 47512,
+    "after_size": 47512,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 192,
+    "mode": "ph",
+    "op": "decode",
+    "speedup": 1.0015361496076138,
+    "before_size": 47512,
+    "after_size": 47512,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 192,
+    "mode": "pha-auto",
+    "op": "encode",
+    "speedup": 0.9990024070951382,
+    "before_size": 44792,
+    "after_size": 44792,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 192,
+    "mode": "pha-auto",
+    "op": "decode",
+    "speedup": 0.9995443804346148,
+    "before_size": 44792,
+    "after_size": 44792,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 192,
+    "mode": "pha-exact",
+    "op": "encode",
+    "speedup": 0.9951943497202773,
+    "before_size": 44792,
+    "after_size": 44792,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 192,
+    "mode": "pha-exact",
+    "op": "decode",
+    "speedup": 1.0006258547553373,
+    "before_size": 44792,
+    "after_size": 44792,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 240,
+    "mode": "ph",
+    "op": "encode",
+    "speedup": 2.1856024096385545,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": false
+  },
+  {
+    "tier": "v3",
+    "alphabet": 240,
+    "mode": "ph",
+    "op": "decode",
+    "speedup": 1.7411393864842006,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": false
+  },
+  {
+    "tier": "v3",
+    "alphabet": 240,
+    "mode": "pha-auto",
+    "op": "encode",
+    "speedup": 2.4563893128130174,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": false
+  },
+  {
+    "tier": "v3",
+    "alphabet": 240,
+    "mode": "pha-auto",
+    "op": "decode",
+    "speedup": 1.7416557968234483,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": false
+  },
+  {
+    "tier": "v3",
+    "alphabet": 240,
+    "mode": "pha-exact",
+    "op": "encode",
+    "speedup": 0.9994784542696785,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 240,
+    "mode": "pha-exact",
+    "op": "decode",
+    "speedup": 0.9947400990099009,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 250,
+    "mode": "ph",
+    "op": "encode",
+    "speedup": 1.1884945273919194,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 250,
+    "mode": "ph",
+    "op": "decode",
+    "speedup": 0.9959286401658154,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 250,
+    "mode": "pha-auto",
+    "op": "encode",
+    "speedup": 2.5427504379151933,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": false
+  },
+  {
+    "tier": "v3",
+    "alphabet": 250,
+    "mode": "pha-auto",
+    "op": "decode",
+    "speedup": 1.7953342774092569,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": false
+  },
+  {
+    "tier": "v3",
+    "alphabet": 250,
+    "mode": "pha-exact",
+    "op": "encode",
+    "speedup": 0.9995227544947342,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": true
+  },
+  {
+    "tier": "v3",
+    "alphabet": 250,
+    "mode": "pha-exact",
+    "op": "decode",
+    "speedup": 1.0022917621567566,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 192,
+    "mode": "ph",
+    "op": "encode",
+    "speedup": 0.9893538491036334,
+    "before_size": 47512,
+    "after_size": 47512,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 192,
+    "mode": "ph",
+    "op": "decode",
+    "speedup": 0.997698504027618,
+    "before_size": 47512,
+    "after_size": 47512,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 192,
+    "mode": "pha-auto",
+    "op": "encode",
+    "speedup": 0.9916432171395397,
+    "before_size": 44792,
+    "after_size": 44792,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 192,
+    "mode": "pha-auto",
+    "op": "decode",
+    "speedup": 1.0043047672735192,
+    "before_size": 44792,
+    "after_size": 44792,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 192,
+    "mode": "pha-exact",
+    "op": "encode",
+    "speedup": 1.0072112597281242,
+    "before_size": 44792,
+    "after_size": 44792,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 192,
+    "mode": "pha-exact",
+    "op": "decode",
+    "speedup": 0.9991837983982044,
+    "before_size": 44792,
+    "after_size": 44792,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 240,
+    "mode": "ph",
+    "op": "encode",
+    "speedup": 1.75873922435413,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": false
+  },
+  {
+    "tier": "v4",
+    "alphabet": 240,
+    "mode": "ph",
+    "op": "decode",
+    "speedup": 1.7402168063350503,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": false
+  },
+  {
+    "tier": "v4",
+    "alphabet": 240,
+    "mode": "pha-auto",
+    "op": "encode",
+    "speedup": 2.0091005178453907,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": false
+  },
+  {
+    "tier": "v4",
+    "alphabet": 240,
+    "mode": "pha-auto",
+    "op": "decode",
+    "speedup": 1.745992601726264,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": false
+  },
+  {
+    "tier": "v4",
+    "alphabet": 240,
+    "mode": "pha-exact",
+    "op": "encode",
+    "speedup": 1.0017916184606612,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 240,
+    "mode": "pha-exact",
+    "op": "decode",
+    "speedup": 0.9992476211551229,
+    "before_size": 61864,
+    "after_size": 61864,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 250,
+    "mode": "ph",
+    "op": "encode",
+    "speedup": 1.268100409333316,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 250,
+    "mode": "ph",
+    "op": "decode",
+    "speedup": 1.0006685981724983,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 250,
+    "mode": "pha-auto",
+    "op": "encode",
+    "speedup": 2.120338185124756,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": false
+  },
+  {
+    "tier": "v4",
+    "alphabet": 250,
+    "mode": "pha-auto",
+    "op": "decode",
+    "speedup": 1.7901988530572726,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": false
+  },
+  {
+    "tier": "v4",
+    "alphabet": 250,
+    "mode": "pha-exact",
+    "op": "encode",
+    "speedup": 1.0078074517283657,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": true
+  },
+  {
+    "tier": "v4",
+    "alphabet": 250,
+    "mode": "pha-exact",
+    "op": "decode",
+    "speedup": 0.9947514154647271,
+    "before_size": 64424,
+    "after_size": 64424,
+    "same_wire": true
+  }
+]
