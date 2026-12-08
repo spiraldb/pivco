@@ -2714,9 +2714,7 @@ pub(super) unsafe fn dp_sweep_row_neon(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2750,7 +2748,7 @@ pub(super) unsafe fn dp_sweep_row_neon(
             if jcap < jstep {
                 continue;
             }
-            let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+            let a = a_coeff[b];
             let va = vdupq_n_f32(a);
             let vbit = vdup_n_u16(1u16 << b);
             let dpb = unsafe { dpt_parity.as_ptr().add(b * dpt_stride) };
@@ -2875,16 +2873,16 @@ pub(super) unsafe fn dp_sweep_row_neon(
     unsafe {
         match ng {
             6 => dp_sweep_reg_neon::<6>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr, p_ptr, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
             ),
             7 => dp_sweep_reg_neon::<7>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr, p_ptr, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
             ),
             8 => dp_sweep_reg_neon::<8>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr, p_ptr, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
             ),
             _ => dp_sweep_reg_neon::<9>(
-                r_ptr, p_ptr, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                r_ptr, p_ptr, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
             ),
         }
     }
@@ -2902,9 +2900,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2928,7 +2924,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
         if jcap < jstep {
             continue;
         }
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = a_coeff[b];
         let va = vdupq_n_f32(a);
         let vbit = vdup_n_u16(1u16 << b);
         // SAFETY: `dpt_parity` holds `(bmax + 1) * dpt_stride` floats and `dpt_stride >= 4 * NG`.
@@ -3062,9 +3058,7 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -3085,7 +3079,7 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
             continue;
         }
         debug_assert!(dpt_parity.len() > b * dpt_stride + jcap);
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = a_coeff[b];
         let va = vdupq_n_f32(a);
         let bit = 1u16 << b;
         let vbit = vdup_n_u16(bit);

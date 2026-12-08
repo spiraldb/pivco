@@ -2166,9 +2166,7 @@ pub(crate) fn dp_sweep_row_simd(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -2176,7 +2174,7 @@ pub(crate) fn dp_sweep_row_simd(
     assert!(
         row.len() > jcap
             && prow.len() > jcap
-            && kap.len() > bmax
+            && a_coeff.len() > bmax
             && dpt_stride > jcap
             && bmax
                 .checked_add(1)
@@ -2192,21 +2190,21 @@ pub(crate) fn dp_sweep_row_simd(
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
                     );
                 }
             } else if has_sve256() {
                 // SAFETY: `has_sve256()` verified SVE with `VL == 32` and slice bounds were asserted above.
                 unsafe {
                     sve::dp_sweep_row_sve256(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
                     );
                 }
             } else {
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon_general(
-                        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                        row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
                     );
                 }
             }
@@ -2220,7 +2218,7 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; slice bounds were asserted above.
             unsafe {
                 x86_512::dp_sweep_row_avx512(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
                 );
             }
             return true;
@@ -2229,14 +2227,14 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX2`; slice bounds were asserted above.
             unsafe {
                 x86::dp_sweep_row_avx2(
-                    row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+                    row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
                 );
             }
             return true;
         }
     }
     let _ = (
-        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride,
+        row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
     );
     false
 }

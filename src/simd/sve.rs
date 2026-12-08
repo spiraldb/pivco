@@ -874,9 +874,7 @@ pub(super) unsafe fn dp_sweep_row_sve256(
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    level: usize,
-    lam: f64,
-    kap: &[f64],
+    a_coeff: &[f32],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
@@ -896,7 +894,7 @@ pub(super) unsafe fn dp_sweep_row_sve256(
         if jcap < jstep {
             continue;
         }
-        let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        let a = a_coeff[b];
         let a_bits = a.to_bits();
         let bit = 1u16 << b;
         // SAFETY: `b * dpt_stride + j` stays in `dpt_parity` for every `j <= jcap` (caller).
