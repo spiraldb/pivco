@@ -1,0 +1,3 @@
+input	mode	operation	bytes	encoded_bytes	base_ns	head_ns	speedup	equal_bytes	wire_fnv64	samples	batch_ms	source_offset	output_offset
+hits.IsRefresh.u8	shallow-d3	encode	262144	32868	16436.92	12633.29	1.30108040	true	8d1e9e78f99a942b	5	300	16	160
+hits.IsRefresh.u8	shallow-d3	decode	262144	32868	5409.62	5160.94	1.04818562	true	8d1e9e78f99a942b	5	300	0	0

@@ -1,0 +1,8 @@
+{
+  "archive": "history.tar.gz",
+  "sha256": "b3200fa648aabea8358e2f6cb1be71f678c4915ddfa63672baae59e4980a2ce0",
+  "members": 1092,
+  "uncompressed_bytes": 17606780,
+  "manifest": "MANIFEST.tsv inside archive",
+  "scope": "Earlier prototypes, full raw matrices, rejected experiments, profiles, source patches, metadata, logs, and exact local reproducer sources; final candidate tables are kept separately."
+}

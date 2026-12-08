@@ -1,0 +1,57 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 6K of event 'cpu-clock:u'
+# Event count (approx.): 6699097111
+#
+# Overhead  Symbol                                                                                                   IPC   [IPC Coverage]
+# ........  .......................................................................................................  ....................
+#
+    18.98%  [.] pivco_head::simd::x86::merge_cst_side_avx2::<false>                                                  -      -            
+    18.72%  [.] pivco_base::simd::x86::merge_cst_side_avx2::<false>                                                  -      -            
+     7.83%  [.] pivco_base::simd::x86::partition_ranks_sides_avx2::<false, true>                                     -      -            
+     6.36%  [.] pivco_head::simd::x86::find_first_unseen_avx2                                                        -      -            
+     4.82%  [.] pivco_base::simd::x86::map_bytes_lut_bounded_avx2::<false>                                           -      -            
+     4.49%  [.] pivco_head::simd::x86::leaf::partition_leaf_child_avx2::<false>                                      -      -            
+     4.22%  [.] pivco_head::joint::joint_optimize_lengths_bounded                                                    -      -            
+     3.70%  [.] pivco_base::simd::x86::find_first_unseen_avx2                                                        -      -            
+     2.74%  [.] pivco_base::joint::joint_optimize_lengths_bounded                                                    -      -            
+     2.11%  [.] pivco_head::simd::x86::merge_vec_vec_avx2                                                            -      -            
+     1.93%  [.] pivco_base::simd::x86::merge_vec_vec_avx2                                                            -      -            
+     1.65%  [.] pivco_head::tree::sample_histogram_unpatched                                                         -      -            
+     1.47%  [.] pivco_head::simd::x86::partition_ranks_sides_avx2::<true, true>                                      -      -            
+     1.08%  [.] 0x0000000000189813                                                                                   -      -            
+     0.84%  [.] pivco_base::tree::sample_histogram_unpatched                                                         -      -            
+     0.79%  [.] 0x0000000000189809                                                                                   -      -            
+     0.73%  [.] 0x0000000000189804                                                                                   -      -            
+     0.72%  [.] pivco_head::bytes::plan_trees                                                                        -      -            
+     0.70%  [.] pivco_base::simd::x86::partition_ranks_sides_avx2::<true, true>                                      -      -            
+     0.70%  [.] pivco_head::simd::x86::unpack_flat_d2_avx2                                                           -      -            
+     0.69%  [.] pivco_head::simd::x86::map_bytes_lut_bounded_avx2::<false>                                           -      -            
+     0.67%  [.] 0x000000000018980e                                                                                   -      -            
+     0.66%  [.] pivco_base::simd::x86::unpack_flat_d2_avx2                                                           -      -            
+     0.63%  [.] pivco_head::simd::pack_flat_codes                                                                    -      -            
+     0.60%  [.] <pivco_head::codec::plan::DirectDec<()>>::decode_node                                                -      -            
+     0.60%  [.] pivco_head::bytes::entropy_bits                                                                      -      -            
+     0.52%  [.] <pivco_base::codec::plan::DirectDec<()>>::decode_node                                                -      -            
+     0.45%  [.] pivco_base::bytes::plan_trees                                                                        -      -            
+     0.43%  [.] pivco_head::simd::patch_unseen_counts                                                                -      -            
+     0.42%  [.] pivco_base::simd::patch_unseen_counts                                                                -      -            
+     0.40%  [.] pivco_base::bytes::entropy_bits                                                                      -      -            
+     0.39%  [.] pivco_head::simd::x86::partition_ranks_sides_avx2::<false, true>                                     -      -            
+     0.34%  [.] pivco_base::simd::x86::pack_flat_codes_avx2                                                          -      -            
+     0.28%  [.] pivco_base::simd::x86::cpuid_features                                                                -      -            
+     0.27%  [.] pivco_base::simd::unpack_flat_tail_scalar                                                            -      -            
+     0.22%  [.] <pivco_head::tree::PivcoTree>::from_histogram_inner                                                  -      -            
+     0.22%  [.] pivco_head::simd::unpack_flat_tail_scalar                                                            -      -            
+     0.21%  [.] cfree                                                                                                -      -            
+     0.21%  [.] pivco_head::simd::unpack_flat_codes                                                                  -      -            
+     0.21%  [.] pivco_head::simd::x86::unpack_flat_d5_avx2                                                           -      -            
+     0.21%  [.] 0x0000000000188fbc                                                                                   -      -            
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#

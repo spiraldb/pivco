@@ -28,6 +28,8 @@ pub(crate) use decode::decode_symbol_at_inner;
 pub(crate) use decode::prefix_weight_sum;
 pub(crate) use encode::MAX_STACK_DEPTH;
 pub(crate) use encode::encode_block_ranks;
+pub(crate) use encode::encode_block_symbols_one_child;
+pub(crate) use encode::encode_block_symbols_spine;
 pub(crate) use encode::encode_two_leaf_block_trusted;
 pub use spine::RankPredicate;
 #[cfg(test)]

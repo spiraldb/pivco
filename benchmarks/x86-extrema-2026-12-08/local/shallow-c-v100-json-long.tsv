@@ -1,0 +1,5 @@
+input	mode	bytes	ours_size	c_size	ours_encode_ns	c_encode_ns	ours_decode_ns	c_decode_ns
+ref.json_api.json	ph	526902	346144	345729	178384.4	239317.8	52496.1	73261.1
+ref.json_api.json	pha	526902	346144	345729	178910.7	222022.8	52149.2	58018.8
+ref.json_api.json	pha-auto	526902	349476	348129	175892.0	244452.8	39345.1	44695.3
+ref.json_api.json	pha-exact	526902	347680	347443	187878.8	286774.7	36348.1	35949.3

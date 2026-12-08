@@ -1,0 +1,3 @@
+input	mode	operation	bytes	encoded_bytes	base_ns	head_ns	speedup	equal_bytes	wire_fnv64	samples	batch_ms	source_offset	output_offset
+hits.MobilePhoneModel	shallow-d1	encode	284618	49820	64794.16	30266.17	2.14081115	true	e896377c5a5310e2	5	300	16	160
+hits.MobilePhoneModel	shallow-d1	decode	284618	49820	16680.75	17232.41	0.96798730	true	e896377c5a5310e2	5	300	0	0

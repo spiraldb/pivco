@@ -33,6 +33,8 @@ pub(crate) use crate::codec::PackedBits;
 use crate::codec::RankPredicate;
 use crate::codec::decode_symbol_at_block;
 use crate::codec::encode_block_ranks;
+use crate::codec::encode_block_symbols_one_child;
+use crate::codec::encode_block_symbols_spine;
 use crate::codec::encode_two_leaf_block_trusted;
 use crate::codec::estimate_subtree_bits;
 use crate::error::Result;
@@ -1361,32 +1363,75 @@ impl ByteEncoder {
             PivcoNode::Flat { .. } | PivcoNode::Internal { .. } => {}
         }
 
+        if trusted_symbols
+            && encode_block_symbols_spine(
+                tree,
+                symbols,
+                pha_enabled,
+                &mut self.bm_scratch,
+                &mut self.rans_words,
+                &mut self.hdr_buf,
+                &mut self.body_buf,
+                out,
+            )?
+        {
+            return Ok(());
+        }
+
         self.ensure_capacity(n, usize::from(tree.max_internal_depth));
 
-        if trusted_symbols || tree.has_all_256 {
-            map_bytes_lut_bounded(
+        if trusted_symbols
+            && encode_block_symbols_one_child(
+                tree,
+                symbols,
+                &mut self.ranks_root,
+                pha_enabled,
+                &mut self.bm_scratch,
+                &mut self.part_arena,
+                &mut self.rans_words,
+                &mut self.hdr_buf,
+                &mut self.body_buf,
+                out,
+            )?
+        {
+            return Ok(());
+        }
+
+        let fused = (trusted_symbols || tree.has_all_256)
+            && n >= 128
+            && matches!(tree.nodes[0], PivcoNode::Internal { .. })
+            && crate::simd::mapped_partition_available(tree.max_sym);
+        if !fused {
+            if trusted_symbols || tree.has_all_256 {
+                map_bytes_lut_bounded(
+                    symbols,
+                    &tree.sym_to_rank,
+                    tree.max_sym,
+                    &mut self.ranks_root[..n],
+                );
+            } else if map_bytes_lut_checked(
                 symbols,
                 &tree.sym_to_rank,
                 tree.max_sym,
                 &mut self.ranks_root[..n],
-            );
-        } else if map_bytes_lut_checked(
-            symbols,
-            &tree.sym_to_rank,
-            tree.max_sym,
-            &mut self.ranks_root[..n],
-        ) {
-            let sym = symbols
-                .iter()
-                .copied()
-                .find(|&b| tree.sym_to_rank[usize::from(b)] == 0xFF)
-                .unwrap_or_default();
-            return Err(pivco_err!("Byte {sym:#04x} is not present in PivcoTree"));
+            ) {
+                let sym = symbols
+                    .iter()
+                    .copied()
+                    .find(|&b| tree.sym_to_rank[usize::from(b)] == 0xFF)
+                    .unwrap_or_default();
+                return Err(pivco_err!("Byte {sym:#04x} is not present in PivcoTree"));
+            }
         }
 
         encode_block_ranks(
             tree,
-            &self.ranks_root[..n],
+            if fused {
+                symbols
+            } else {
+                &self.ranks_root[..n]
+            },
+            fused.then_some((&tree.sym_to_rank, tree.max_sym)),
             pha_enabled,
             &mut self.bm_scratch,
             &mut self.part_arena,
@@ -3254,6 +3299,19 @@ fn decode_block_at(
     let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
     if shift == 0 {
         ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
+    } else if matches!(
+        tree.nodes[0],
+        PivcoNode::SingleLeaf { .. }
+            | PivcoNode::Flat { .. }
+            | PivcoNode::Internal {
+                left_child: ChildSpec::Leaf(_),
+                right_child: ChildSpec::Leaf(_),
+                ..
+            }
+    ) {
+        // Leaf-only roots write exactly block_len bytes. Their final block needs
+        // neither the scratch-space shift nor the overlapping copy back.
+        ws.decode_block_symbols_exact(tree, block_len, wire, &mut out[start..start + block_len])
     } else if shift <= start {
         let lo = start - shift;
         let mut saved = [0u8; MERGE_OVERREAD];

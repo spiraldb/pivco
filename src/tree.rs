@@ -228,15 +228,10 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
             h[0][usize::from(b)] += 1;
         }
         for i in 0..MAX_SYMBOLS {
-            let sum = u64::from(h[0][i])
-                + u64::from(h[1][i])
-                + u64::from(h[2][i])
-                + u64::from(h[3][i])
-                + u64::from(h[4][i])
-                + u64::from(h[5][i])
-                + u64::from(h[6][i])
-                + u64::from(h[7][i]);
-            counts[i] = counts[i].saturating_add(sum);
+            // A complete private chunk contains at most 2^30 bytes. Sum its
+            // bins in u32 before widening for the saturating public accumulator.
+            let sum: u32 = h.iter().map(|stripe| stripe[i]).sum();
+            counts[i] = counts[i].saturating_add(u64::from(sum));
         }
     }
 }

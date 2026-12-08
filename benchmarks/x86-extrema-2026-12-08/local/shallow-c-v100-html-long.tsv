@@ -1,0 +1,5 @@
+input	mode	bytes	ours_size	c_size	ours_encode_ns	c_encode_ns	ours_decode_ns	c_decode_ns
+ref.cat-wiki.html	ph	1008695	688784	689335	846801.2	963427.4	216883.2	280231.2
+ref.cat-wiki.html	pha	1008695	688652	688500	870735.7	970026.9	219453.3	270756.1
+ref.cat-wiki.html	pha-auto	1008695	690944	689833	877924.5	943438.9	144166.7	179357.0
+ref.cat-wiki.html	pha-exact	1008695	690540	689578	1243039.9	1219854.2	142612.6	177512.7

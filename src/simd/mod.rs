@@ -24,6 +24,10 @@ mod neon;
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_512;
+#[cfg(target_arch = "x86_64")]
+mod x86_512_mapped_root;
+#[cfg(target_arch = "x86_64")]
+mod x86_dp;
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
 /// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
@@ -609,6 +613,7 @@ pub(crate) fn merge_vec_vec_in_place_right(
 ///
 /// # Safety
 /// Same bounds and tail-aliasing provenance invariants as [`merge_vec_vec_raw`].
+/// `vector_count` is only a density hint; source reads always clamp to `v_len`.
 #[inline]
 unsafe fn merge_cst_side_raw<const INVERT: bool>(
     bm: &[u8],
@@ -616,7 +621,7 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
     cst_sym: u8,
     v_base: *const u8,
     v_len: usize,
-    sparse: bool,
+    vector_count: usize,
     out_ptr: *mut u8,
 ) -> usize {
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -624,13 +629,20 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
         if v_len >= 16 {
             // SAFETY: Preconditions guarantee valid ranges and `cfg` guarantees NEON.
             return unsafe {
-                neon::merge_cst_side_neon::<INVERT>(bm, k, cst_sym, v_base, v_len, sparse, out_ptr)
+                neon::merge_cst_side_neon::<INVERT>(
+                    bm,
+                    k,
+                    cst_sym,
+                    v_base,
+                    v_len,
+                    vector_count.saturating_mul(8) < k,
+                    out_ptr,
+                )
             };
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
-        let _ = sparse;
         let feats = x86::features();
         if feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set; preconditions as above.
@@ -641,11 +653,19 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
         if v_len >= 16 && feats.avx2 && feats.popcnt {
             // SAFETY: Runtime CPUID verified `avx2+popcnt`; preconditions as above.
             return unsafe {
-                x86::merge_cst_side_avx2::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+                // The branch per bitmap word pays off only at very low density
+                // on AVX2; moderately sparse nodes keep the unrolled dense loop.
+                if vector_count.saturating_mul(64) < k && k >= 256 {
+                    x86::merge_cst_side_sparse_avx2::<INVERT>(
+                        bm, k, cst_sym, v_base, v_len, out_ptr,
+                    )
+                } else {
+                    x86::merge_cst_side_avx2::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+                }
             };
         }
     }
-    let _ = sparse;
+    let _ = vector_count;
     // SAFETY: Caller upholds slice/pointer bounds; reads from `v_base` are clamped to `v_len`.
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, 0, k, cst_sym, v_base, 0, v_len, out_ptr) }
 }
@@ -706,7 +726,7 @@ pub(crate) fn merge_cst_vec(
             cst0,
             vec_right.as_ptr(),
             vec_right.len(),
-            false,
+            k,
             out.as_mut_ptr(),
         )
     }
@@ -758,10 +778,10 @@ pub(crate) fn merge_cst_vec_in_place(
     // SAFETY: `v_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `v_base` shares
     // `out_ptr`'s provenance over `buf` with `v_len` readable bytes, and `merge_cst_side_raw`
     // clamps reads to `v_len`.
-    let sparse = k.saturating_sub(k_left).saturating_mul(8) < k;
+    let vector_count = k.saturating_sub(k_left);
     unsafe {
         let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<false>(bm, k, cst0, v_base, v_len, sparse, out_ptr)
+        merge_cst_side_raw::<false>(bm, k, cst0, v_base, v_len, vector_count, out_ptr)
     }
 }
 
@@ -786,7 +806,7 @@ pub(crate) fn merge_vec_cst(
             cst1,
             vec_left.as_ptr(),
             vec_left.len(),
-            false,
+            k,
             out.as_mut_ptr(),
         )
     }
@@ -838,10 +858,10 @@ pub(crate) fn merge_vec_cst_in_place(
     // SAFETY: `v_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `v_base` shares
     // `out_ptr`'s provenance over `buf` with `v_len` readable bytes, and `merge_cst_side_raw`
     // clamps reads to `v_len`.
-    let sparse = k.saturating_sub(k_right).saturating_mul(8) < k;
+    let vector_count = k.saturating_sub(k_right);
     unsafe {
         let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<true>(bm, k, cst1, v_base, v_len, sparse, out_ptr)
+        merge_cst_side_raw::<true>(bm, k, cst1, v_base, v_len, vector_count, out_ptr)
     }
 }
 
@@ -949,7 +969,13 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
         if feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
             // `out.len() == n`.
-            unsafe { x86_512::unpack_flat_avx512(d, n, packed, c2s_64, out.as_mut_ptr()) };
+            unsafe {
+                match d {
+                    4 => x86_512::unpack_flat_d4_avx512(n, packed, c2s_64, out.as_mut_ptr()),
+                    6 => x86_512::unpack_flat_d6_avx512(n, packed, c2s_64, out.as_mut_ptr()),
+                    _ => x86_512::unpack_flat_avx512(d, n, packed, c2s_64, out.as_mut_ptr()),
+                }
+            }
             return;
         }
         if feats.avx2 {
@@ -1537,7 +1563,9 @@ pub(crate) fn all_bytes_eq(bytes: &[u8], expected: u8) -> bool {
 
 /// Returns the index of the first byte `b` in `bytes` whose bit in `seen_bits` is `0`.
 #[inline]
-fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
+fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32], active: usize) -> Option<usize> {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = active;
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() && bytes.len() >= 64 {
@@ -1547,9 +1575,30 @@ fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= 64 && x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`.
-            return unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) };
+        if bytes.len() >= 64 {
+            let feats = x86::features();
+            if feats.avx2 {
+                // More than sixteen symbols must share a low nibble. Reuse
+                // the caller's cardinality, avoiding repeated failed table
+                // construction while patching broad, sparsely sampled alphabets.
+                if active <= 16
+                    && let Some(table) = x86::unique_nibble_membership(seen_bits)
+                {
+                    if feats.avx512 {
+                        // SAFETY: CPUID verified AVX-512, and the lookup exactly
+                        // represents the seen set without nibble collisions.
+                        return unsafe {
+                            x86_512::find_first_unseen_nibbles(bytes, seen_bits, &table)
+                        };
+                    }
+                    // SAFETY: CPUID verified AVX2 and the same exact lookup.
+                    return unsafe {
+                        x86::find_first_unseen_nibbles_avx2(bytes, seen_bits, &table)
+                    };
+                }
+                // SAFETY: Runtime CPUID verified `avx2`.
+                return unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) };
+            }
         }
     }
     bytes
@@ -1575,7 +1624,7 @@ pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
         return;
     }
     let mut idx = 0usize;
-    while let Some(rel) = find_first_unseen(&bytes[idx..], &seen_bits) {
+    while let Some(rel) = find_first_unseen(&bytes[idx..], &seen_bits, active) {
         let start = idx + rel;
         let end = (start + 256).min(bytes.len());
         for &b in &bytes[start..end] {
@@ -1612,7 +1661,7 @@ pub(crate) fn all_bytes_covered(bytes: &[u8], lens: &[u8; 256]) -> bool {
     if active == 1 {
         return all_bytes_eq(bytes, s0);
     }
-    find_first_unseen(bytes, &seen_bits).is_none()
+    find_first_unseen(bytes, &seen_bits, active).is_none()
 }
 
 /// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]` (clearing
@@ -1841,8 +1890,15 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
             done = unsafe { x86_512::pack_flat_codes_avx512(d, ranks, base_rank, out_ptr) };
         }
         if done == 0 && len >= 32 && d <= 7 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
-            done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
+            // SAFETY: CPUID verified AVX2, all rank differences fit `d` bits, and
+            // `out_ptr` holds `nbytes + 16` bytes. The branch verifies ZERO_BASE.
+            done = unsafe {
+                if base_rank == 0 {
+                    x86::pack_flat_codes_avx2::<true>(d, ranks, base_rank, out_ptr, nbytes + 16)
+                } else {
+                    x86::pack_flat_codes_avx2::<false>(d, ranks, base_rank, out_ptr, nbytes + 16)
+                }
+            };
         }
     }
     if d == 8 {
@@ -2045,25 +2101,78 @@ fn neon_disabled_for_tests() -> bool {
     }
 }
 
+/// Whether wide model rows can record packed item decisions on this CPU.
+#[inline]
+pub(crate) fn packed_dp_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx2 && !f.avx512
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 /// Runs the `solve_slot_dp` 0/1 row knapsack sweep with a target SIMD kernel when available,
 /// returning `true` if handled.
 #[expect(clippy::too_many_arguments)]
 #[inline]
+#[cfg(test)]
+#[cfg(any(
+    all(target_arch = "x86_64", feature = "std"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 pub(crate) fn dp_sweep_row_simd(
     row: &mut [f32],
     prow: &mut [MaybeUninit<u16>],
     jcap: usize,
     border: &[usize],
     bmax: usize,
-    a_coeff: &[f32],
+    level: usize,
+    lam: f64,
+    kap: &[f64],
     tc1: f32,
     dpt_parity: &[f32],
     dpt_stride: usize,
 ) -> bool {
+    let mut a_row = [0.0f32; 9];
+    for &b in border {
+        if b <= bmax && (1usize << (b - 1)) <= jcap {
+            a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        }
+    }
+    dp_sweep_row_simd_precomputed::<false>(
+        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride, &a_row,
+    )
+}
+
+/// The same sweep with chunk coefficients shared by every row at a level.
+/// `NONNEGATIVE` specializes model inputs: costs start at zero/+infinity and
+/// only receive nonnegative increments, so no negative-infinity source is possible.
+#[expect(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn dp_sweep_row_simd_precomputed<const NONNEGATIVE: bool>(
+    row: &mut [f32],
+    prow: &mut [MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    level: usize,
+    lam: f64,
+    kap: &[f64],
+    tc1: f32,
+    dpt_parity: &[f32],
+    dpt_stride: usize,
+    a_row: &[f32; 9],
+) -> bool {
+    debug_assert!(!NONNEGATIVE || row[..=jcap].iter().all(|&x| x >= 0.0));
+    debug_assert!(!NONNEGATIVE || a_row.iter().all(|&x| x >= 0.0));
+    debug_assert!(!NONNEGATIVE || dpt_parity.iter().all(|&x| x >= 0.0));
+    debug_assert!(!NONNEGATIVE || tc1 >= 0.0);
     assert!(
         row.len() > jcap
             && prow.len() > jcap
-            && a_coeff.len() > bmax
+            && kap.len() > bmax
             && dpt_stride > jcap
             && bmax
                 .checked_add(1)
@@ -2079,14 +2188,14 @@ pub(crate) fn dp_sweep_row_simd(
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon(
-                        row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
+                        row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                     );
                 }
             } else {
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon_general(
-                        row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
+                        row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                     );
                 }
             }
@@ -2100,7 +2209,7 @@ pub(crate) fn dp_sweep_row_simd(
             // SAFETY: Runtime CPUID verified `AVX512F`+`BW`+`VL`; slice bounds were asserted above.
             unsafe {
                 x86_512::dp_sweep_row_avx512(
-                    row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                 );
             }
             return true;
@@ -2108,17 +2217,131 @@ pub(crate) fn dp_sweep_row_simd(
         if feats.avx2 {
             // SAFETY: Runtime CPUID verified `AVX2`; slice bounds were asserted above.
             unsafe {
-                x86::dp_sweep_row_avx2(
-                    row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
+                x86::dp_sweep_row_avx2::<NONNEGATIVE>(
+                    row, prow, jcap, border, bmax, a_row, tc1, dpt_parity, dpt_stride,
                 );
             }
             return true;
         }
     }
     let _ = (
-        row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
+        row, prow, jcap, border, bmax, level, lam, kap, tc1, dpt_parity, dpt_stride, a_row,
     );
     false
+}
+
+/// Fixed model inputs shared by every packed DP row at a level.
+pub(crate) struct PackedDpSweep<'a> {
+    border: &'a [usize],
+    bmax: usize,
+    a_row: &'a [f32; 9],
+    tc1: f32,
+    dpt: [&'a [f32]; 2],
+    stride: usize,
+}
+
+impl<'a> PackedDpSweep<'a> {
+    pub(crate) fn new(
+        border: &'a [usize],
+        bmax: usize,
+        a_row: &'a [f32; 9],
+        tc1: f32,
+        dpt: [&'a [f32]; 2],
+        stride: usize,
+    ) -> Option<Self> {
+        assert!(bmax <= 8 && border.iter().all(|&b| (1..=8).contains(&b)));
+        assert!(
+            (bmax + 1)
+                .checked_mul(stride)
+                .is_some_and(|need| dpt.iter().all(|p| p.len() >= need))
+        );
+        #[cfg(target_arch = "x86_64")]
+        if x86::features().avx2 {
+            return Some(Self {
+                border,
+                bmax,
+                a_row,
+                tc1,
+                dpt,
+                stride,
+            });
+        }
+        let _ = (border, bmax, a_row, tc1, dpt, stride);
+        None
+    }
+
+    #[inline]
+    pub(crate) fn apply(
+        &self,
+        parity: usize,
+        row: &mut [f32],
+        marks: &mut [MaybeUninit<u8>],
+        jcap: usize,
+    ) {
+        assert!(parity < 2 && row.len() > jcap && self.stride > jcap);
+        assert!(marks.len() >= 8 * (jcap + 1).div_ceil(8));
+        debug_assert!(row[..=jcap].iter().all(|&x| x >= 0.0));
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: Construction verified AVX2 and immutable model bounds once.
+        // The row, mark-plane and parity bounds are checked above for this call.
+        unsafe {
+            x86_dp::sweep_packed_avx2(
+                self,
+                parity,
+                row.as_mut_ptr(),
+                marks.as_mut_ptr().cast(),
+                jcap,
+            );
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (self.border, self.bmax, self.a_row, self.tc1, self.dpt);
+    }
+}
+
+/// Test entry point for one parity plane; production shares a context across rows.
+#[cfg(all(test, target_arch = "x86_64", feature = "std"))]
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn dp_sweep_row_packed_simd(
+    row: &mut [f32],
+    marks: &mut [MaybeUninit<u8>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_row: &[f32; 9],
+    tc1: f32,
+    dpt: &[f32],
+    stride: usize,
+) -> bool {
+    let Some(sweep) = PackedDpSweep::new(border, bmax, a_row, tc1, [dpt, dpt], stride) else {
+        return false;
+    };
+    sweep.apply(0, row, marks, jcap);
+    true
+}
+
+/// Reconstruct a row's chunk powers by undoing item decisions in reverse pass order.
+pub(crate) fn dp_trace_packed(
+    marks: &[u8],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    mut j: usize,
+) -> u16 {
+    assert!(j <= jcap);
+    let width = (jcap + 1).div_ceil(8);
+    assert!(marks.len() >= 8 * width);
+    let pad = width * 8 - (jcap + 1);
+    let mut picked = 0u16;
+    for &b in border.iter().rev() {
+        if b <= bmax {
+            let step = 1usize << (b - 1);
+            if j >= step && marks[(b - 1) * width + (pad + j) / 8] >> ((pad + j) & 7) & 1 != 0 {
+                picked |= 1 << b;
+                j -= step;
+            }
+        }
+    }
+    picked
 }
 /// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
 /// returning `false` without touching `cost` when none applies.
@@ -2456,8 +2679,256 @@ pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] 
     totals
 }
 
+/// Returns `true` when [`partition_leaf_child`] has a SIMD kernel available on this CPU.
+#[inline]
+pub(crate) fn partition_leaf_child_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx512 || (f.avx2 && f.popcnt)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// Returns `None` without writes when SIMD compaction is unsupported. Only bytes unequal to
+/// `leaf` are copied to `out`, with stable order and [`PARTITION_SLACK`] bytes of writable slack.
+pub(crate) fn partition_leaf_child(
+    src: &[u8],
+    leaf: u8,
+    bm: &mut [u8],
+    out: &mut [u8],
+    left: bool,
+) -> Option<usize> {
+    assert!(bm.len() >= src.len().div_ceil(8));
+    assert!(out.len() >= src.len() + PARTITION_SLACK);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        if f.avx512 {
+            // SAFETY: CPUID checked the complete feature set, slice borrows are disjoint,
+            // and the upfront checks leave room for every full-width compacting store.
+            return Some(unsafe {
+                if left {
+                    x86_512::partition_leaf_child_avx512::<true>(src, leaf, bm, out)
+                } else {
+                    x86_512::partition_leaf_child_avx512::<false>(src, leaf, bm, out)
+                }
+            });
+        }
+        if f.avx2 && f.popcnt {
+            // SAFETY: CPUID checked the complete feature set, slice borrows are disjoint,
+            // and the upfront checks leave room for every full-width compacting store.
+            return Some(unsafe {
+                if left {
+                    x86::partition_leaf_child_avx2::<true>(src, leaf, bm, out)
+                } else {
+                    x86::partition_leaf_child_avx2::<false>(src, leaf, bm, out)
+                }
+            });
+        }
+    }
+    let _ = (src, leaf, bm, out, left);
+    None
+}
+
+/// Returns `true` when direct 3-symbol spine bitmap encoding is supported on this CPU.
+pub(crate) fn encode_spine_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx2 && f.fast_pdep && f.popcnt
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// Directly encodes the two binary bitmaps of a trusted 3-symbol leaf chain into `out[..stride]`
+/// and `out[stride..2 * stride]`, returning `(child_len, child_ones)`.
+///
+/// The caller must check [`encode_spine_available`] before calling.
+pub(crate) fn encode_spine_bits(
+    src: &[u8],
+    leaves: [u8; 2],
+    root_right: bool,
+    out: &mut [u8],
+) -> (usize, usize) {
+    let stride = src.len().div_ceil(8);
+    assert!(out.len() >= 2 * stride);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        assert!(f.avx2 && f.fast_pdep && f.popcnt);
+        // SAFETY: feature checks cover the complete kernel requirements, input and output
+        // borrows are disjoint, and the upfront bound covers both bitmap planes.
+        unsafe {
+            if f.avx512 {
+                let child_len = if root_right {
+                    x86_512::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+                } else {
+                    x86_512::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+                };
+                // Count the completed bitmap with the existing SIMD popcount kernel.
+                let child_ones =
+                    popcount_bits(&out[stride..stride + child_len.div_ceil(8)], child_len);
+                return (child_len, child_ones);
+            }
+            if root_right {
+                x86::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+            } else {
+                x86::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (src, leaves, root_right, out);
+        unreachable!("feature-gated x86 kernel");
+    }
+}
+
+/// Whether the fused map/partition can replace a trusted root's separate map pass.
+#[inline]
+pub(crate) fn mapped_partition_available(max_sym: u8) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx512 || (max_sym < 128 && f.avx2)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = max_sym;
+        false
+    }
+}
+
+/// Maps trusted symbols and partitions ranks; preserves the ordinary bitmap/rank streams.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn partition_mapped_root(
+    symbols: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    pivot: u8,
+    bm: &mut [u8],
+    left: &mut [u8],
+    right: &mut [u8],
+    keep_left: bool,
+    keep_right: bool,
+) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        assert!(mapped_partition_available(max_sym));
+        assert!(bm.len() >= symbols.len().div_ceil(8));
+        assert!(left.len() >= symbols.len() + 64 && right.len() >= symbols.len() + 64);
+        macro_rules! run { ($l:literal, $r:literal) => {{
+            // SAFETY: Runtime gate checks all required features, all outputs are bounded above,
+            // and the caller uses the same trusted-symbol/max-symbol contract as bounded LUT map.
+            unsafe {
+                if !x86::features().avx512 {
+                    if max_sym < 16 {
+                        x86::partition_mapped_avx2::<1,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    } else if max_sym < 32 {
+                        x86::partition_mapped_avx2::<2,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    } else if max_sym < 64 {
+                        x86::partition_mapped_avx2::<4,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    } else {
+                        x86::partition_mapped_avx2::<8,$l,$r>(symbols,lut,pivot,bm,left,right)
+                    }
+                } else if max_sym < 64 {
+                    x86_512_mapped_root::mapped_partition::<1,$l,$r>(symbols,lut,pivot,bm,left,right)
+                } else if max_sym < 128 {
+                    x86_512_mapped_root::mapped_partition::<2,$l,$r>(symbols,lut,pivot,bm,left,right)
+                } else {
+                    x86_512_mapped_root::mapped_partition::<4,$l,$r>(symbols,lut,pivot,bm,left,right)
+                }
+            }
+        }}; }
+        match (keep_left, keep_right) {
+            (true, true) => run!(true, true),
+            (true, false) => run!(true, false),
+            (false, true) => run!(false, true),
+            (false, false) => run!(false, false),
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (
+            symbols, lut, max_sym, pivot, bm, left, right, keep_left, keep_right,
+        );
+        unreachable!("fused mapped partition requires x86 SIMD")
+    }
+}
+
+/// Compacts an initialized PH body without an intermediate buffer. The forward SIMD
+/// copies avoid the short-distance overlapping memmove path used by libc on x86.
+pub(crate) fn shift_ph_body_left(buf: &mut [u8], src: usize, dst: usize) {
+    assert!(dst <= src && src <= buf.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        let n = buf.len() - src;
+        let f = x86::features();
+        let p = buf.as_mut_ptr();
+        // SAFETY: The pointers share the unique slice's provenance; dst <= src and
+        // src + n == buf.len() bound reads/writes. Dispatch checks target features.
+        unsafe {
+            if f.avx512 {
+                x86_512::shift_ph_body_left(p.add(src), p.add(dst), n);
+                return;
+            }
+            if f.avx2 {
+                x86::shift_ph_body_left(p.add(src), p.add(dst), n);
+                return;
+            }
+        }
+    }
+    buf.copy_within(src.., dst);
+}
+
+/// SIMD doubling for a triangular slot table. Sources must satisfy the same live-state
+/// invariant as the rectangular transition; every row t has t/2+1 entries.
+/// # Safety
+/// Every source lane the scalar transition reads is initialized; destination/dp0 bounds
+/// hold for jlo..=jhi2. Source rows are no higher than the destination row.
+#[expect(clippy::too_many_arguments)]
+pub(crate) unsafe fn dp_double_row_triangular_simd(
+    cost: &mut [MaybeUninit<f32>],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) -> bool {
+    assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        // SAFETY: Runtime gate and the caller's initialized-state invariant cover the kernels.
+        unsafe {
+            if f.avx512 {
+                x86_512::dp_double_row_triangular_avx512(
+                    cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
+                );
+                return true;
+            }
+            if f.avx2 {
+                x86::dp_double_row_triangular_avx2(cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+                return true;
+            }
+        }
+    }
+    let _ = (cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+    false
+}
+
 #[cfg(test)]
 pub(crate) mod test_only {
+    pub(crate) fn find_first_unseen(bytes: &[u8], seen: &[u8; 32]) -> Option<usize> {
+        let active = seen.iter().map(|b| b.count_ones() as usize).sum();
+        super::find_first_unseen(bytes, seen, active)
+    }
     use alloc::vec::Vec;
 
     pub(crate) fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {

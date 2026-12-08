@@ -113,7 +113,7 @@ chosen at run time, whatever `RUSTFLAGS` says. Force a C tier with `PIVCO_PRIMS`
 ## Comparing with C in a pull request
 
 Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
-`pivco` and C on every input, whole, on AVX-512 and NEON hosts, and updates the reports on each
+`pivco` and C on every input, whole, on AVX2, AVX-512 and NEON hosts, and updates the reports on each
 later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
 better), encode time and decode time (below 1 is faster). The comment opens with geometric means
 per mode, for integer columns and for text and binary inputs apart, and the cases furthest behind
@@ -130,6 +130,47 @@ python3 scripts/vs_c_report.py vs_c.tsv
 
 `examples/vs_c.rs` alternates batches of `pivco` and C calls on the same input and keeps the
 median of 21 samples (`PIVCO_VS_C_SAMPLES`), so drift on the host hits both sides alike.
+Decode fixtures and output slices use identical page offsets for both libraries, independently
+of allocations made during encoding. They default to offset zero; set `PIVCO_VS_C_SRC_OFFSET`
+and `PIVCO_VS_C_DST_OFFSET` to values in `0..4096` to test other alignments. The runner reports
+the requested offsets on stderr and checks the actual addresses. Allocations, fixture copies
+and roundtrip validation happen outside the timed decode calls; encoded bytes are unchanged.
+For a focused retest, `PIVCO_VS_C_INPUTS` and `PIVCO_VS_C_MODES` accept comma-separated
+existing names (for example `hits.Title` and `pha`). Unknown or empty selections fail.
+These filters leave the default sweep and benchmark names unchanged.
+
+For a base/head comparison that uses the same physical input/output buffers, build both
+unchanged source trees under private package names and link the paired driver:
+
+```bash
+python3 tools/build_paired_versions.py --base-source /path/to/develop --head-source . \
+  --out target/paired
+PIVCO_PAIRED_RAW=1 target/paired/paired_versions .bench-data/bytes \
+  > paired.tsv 2> paired-samples.tsv
+python3 tools/report_paired_versions.py paired.tsv --out paired-summary.json
+```
+
+For longer confirmation, retest every flagged input plus the nine historical outlier inputs
+kept in `tools/confirm_paired_versions.py`:
+
+```bash
+python3 tools/confirm_paired_versions.py --binary target/paired/paired_versions \
+  --table paired.tsv --data .bench-data/bytes --out paired-confirmation
+```
+
+This keeps all ten policies for those inputs, uses 15 alternating samples targeting
+50ms per batch, and retains every raw observation.
+
+The driver compares actual encoded bytes and checks both roundtrips before timing. Each
+encoder reuses one output `Vec`; both decoders share one encoded slice and output slice.
+It alternates batches and retains all per-case flags. Build metadata records source hashes,
+compiler versions, flags and the linked binary hash. CPU flags control code generation;
+runtime dispatch still follows the host. Local v3 evidence uses capped source snapshots;
+Milan CI uses the actual AVX2 CPU. No CodSpeed workload or name changes.
+
+The paired driver keeps its default ten policies. For a local ordered-policy sweep,
+set `PIVCO_VS_C_MODES=op-ph,op-pha`; those policies have no C counterpart. The driver
+still checks actual stream equality and both roundtrips for each selected case.
 
 ## Writing benchmarks
 
@@ -218,6 +259,10 @@ A benchmark name identifies its history in CodSpeed. Renaming a benchmark starts
   Graviton3). `PIVCO_BENCH_SUFFIX` appends the feature set to every benchmark name, so each host
   reports into its own series. Pull requests run walltime only when they change the benchmarks or
   carry the `bench/codspeed` label.
+
+Draft pull requests require the explicit `bench/codspeed` label. This runs the normal
+PR comparison against develop; a manual branch run can instead compare with the previous
+run on that branch.
 
 ### Give short benchmarks enough measured work
 

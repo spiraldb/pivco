@@ -859,7 +859,8 @@ fn test_dp_kernels_match_scalar_bits() {
         };
 
         // 0/1 row sweep, against the scalar loop in `solve_slot_dp_inner`.
-        for _ in 0..1_000 {
+        // Cover arbitrary rows and model costs and packed decisions.
+        for case in 0..3_000 {
             let jcap = rng.random_range(0..140usize);
             let bmax = rng.random_range(1..=8usize);
             let level = rng.random_range(bmax..=12usize);
@@ -874,7 +875,29 @@ fn test_dp_kernels_match_scalar_bits() {
             let dpt: Vec<f32> = (0..9 * stride)
                 .map(|_| rng.random_range(0.0..1e4f32))
                 .collect();
-            let row0: Vec<f32> = (0..=jcap).map(|_| value(&mut rng)).collect();
+            let nonnegative = case % 3 != 0;
+            let mut row0: Vec<f32> = (0..=jcap)
+                .map(|_| {
+                    let v = value(&mut rng);
+                    if nonnegative {
+                        if v.is_finite() {
+                            v.abs()
+                        } else {
+                            f32::INFINITY
+                        }
+                    } else {
+                        v
+                    }
+                })
+                .collect();
+            if case % 3 == 2 {
+                // Narrow or empty live intervals exercise skipped groups and
+                // decision-byte tails that begin above column zero.
+                let lo = rng.random_range(0..=jcap + 1);
+                let hi = rng.random_range(lo..=jcap + 1);
+                row0[..lo].fill(f32::INFINITY);
+                row0[hi..].fill(f32::INFINITY);
+            }
 
             let mut want = row0.clone();
             let mut want_p = vec![0u16; jcap + 1];
@@ -897,24 +920,40 @@ fn test_dp_kernels_match_scalar_bits() {
                 }
             }
 
-            let mut a_coeff = [0.0f32; 9];
-            for b in 1..=bmax {
-                a_coeff[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
-            }
             let mut got = row0.clone();
             let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
             crate::simd::test_only::set_avx512_disabled(disable_avx512);
-            let handled = crate::simd::dp_sweep_row_simd(
-                &mut got,
-                &mut got_p,
-                jcap,
-                &border,
-                bmax,
-                &a_coeff[..=bmax],
-                tc1,
-                &dpt,
-                stride,
-            );
+            let handled = if nonnegative {
+                let mut a_row = [0.0f32; 9];
+                for &b in &border {
+                    if b <= bmax && (1usize << (b - 1)) <= jcap {
+                        a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+                    }
+                }
+                let packed = disable_avx512 && case % 3 == 2;
+                if packed {
+                    let mut marks = vec![MaybeUninit::uninit(); 8 * (jcap + 1).div_ceil(8)];
+                    let handled = crate::simd::dp_sweep_row_packed_simd(
+                        &mut got, &mut marks, jcap, &border, bmax, &a_row, tc1, &dpt, stride,
+                    );
+                    assert!(handled);
+                    let marks: Vec<u8> = marks.iter().map(|x| unsafe { x.assume_init() }).collect();
+                    for j in 0..=jcap {
+                        got_p[j]
+                            .write(crate::simd::dp_trace_packed(&marks, jcap, &border, bmax, j));
+                    }
+                    true
+                } else {
+                    crate::simd::dp_sweep_row_simd_precomputed::<true>(
+                        &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt,
+                        stride, &a_row,
+                    )
+                }
+            } else {
+                crate::simd::dp_sweep_row_simd(
+                    &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
+                )
+            };
             crate::simd::test_only::set_avx512_disabled(false);
             assert!(handled, "{mode_name} sweep not handled");
             let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
@@ -1047,22 +1086,10 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
             }
         }
 
-        let mut a_coeff = [0.0f32; 9];
-        for b in 1..=bmax {
-            a_coeff[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
-        }
         let mut got = row0.clone();
         let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
         assert!(crate::simd::dp_sweep_row_simd(
-            &mut got,
-            &mut got_p,
-            jcap,
-            &border,
-            bmax,
-            &a_coeff[..=bmax],
-            tc1,
-            &dpt,
-            stride,
+            &mut got, &mut got_p, jcap, &border, bmax, level, lam, &kap, tc1, &dpt, stride,
         ));
         let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
         assert_eq!(

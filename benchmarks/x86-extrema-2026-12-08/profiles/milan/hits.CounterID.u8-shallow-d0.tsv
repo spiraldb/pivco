@@ -1,0 +1,3 @@
+input	mode	operation	bytes	encoded_bytes	base_ns	head_ns	speedup	equal_bytes	wire_fnv64	samples	batch_ms	source_offset	output_offset
+hits.CounterID.u8	shallow-d0	encode	262144	32856	23631.06	19956.73	1.18411497	true	796cfcb6eedefa69	5	300	16	160
+hits.CounterID.u8	shallow-d0	decode	262144	32856	5528.97	5213.85	1.06043926	true	796cfcb6eedefa69	5	300	0	0

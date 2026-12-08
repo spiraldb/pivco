@@ -1,0 +1,3 @@
+input	mode	operation	bytes	encoded_bytes	base_ns	head_ns	speedup	equal_bytes	wire_fnv64	samples	batch_ms	source_offset	output_offset
+hits.AdvEngineID.u8	ph-sampled	encode	262144	34028	31514.11	16995.26	1.85428782	true	69973f8e19cf4ff2	5	300	16	160
+hits.AdvEngineID.u8	ph-sampled	decode	262144	34028	5784.34	5785.57	0.99978872	true	69973f8e19cf4ff2	5	300	0	0

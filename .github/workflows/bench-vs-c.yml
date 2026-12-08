@@ -116,8 +116,41 @@ jobs:
           fi
       # Pinning clocks and reserving CPUs must come after the builds, which would otherwise run on
       # the housekeeping CPUs alone. The benchmark is single-threaded, so it takes one CPU.
+      - name: Build paired base and head codec
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
+        run: |
+          python3 tools/build_paired_versions.py --base-source "$RUNNER_TEMP/base" --head-source . \
+            --base-id "$BASE_SHA" --head-id "${{ github.event.pull_request.head.sha }}" \
+            --out "$RUNNER_TEMP/paired"
       - name: Setup benchmark environment
         run: sudo bash scripts/setup-benchmark.sh
+      # Diagnose the outstanding gaps before the full timing sweeps.
+      - name: Profile remaining x86 cases in the paired executable
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          if ! perf --version >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y linux-tools-common linux-tools-generic
+          fi
+          perf_bin="$(command -v perf)"
+          if ! "$perf_bin" --version >/dev/null 2>&1; then
+            perf_bin="$(rg --files /usr/lib/linux-tools | rg '/perf$' | head -n 1)"
+          fi
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          bash scripts/bench-taskset.sh python3 tools/profile_paired_versions.py \
+            --binary "$RUNNER_TEMP/paired/paired_versions" --data .bench-data/bytes \
+            --perf "$perf_bin" --out paired-profiles
+      - name: Upload paired x86 profiles
+        if: always() && startsWith(matrix.features, 'x86_') && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-profiles-${{ matrix.features }}
+          path: paired-profiles
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Run
         env:
           BENCH_MAX_CPUS: "1"
@@ -154,6 +187,95 @@ jobs:
           name: vs-c-report-${{ matrix.features }}
           path: report.md
           retention-days: 7
+
+      - name: Compare base and head on the same buffers
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
+        timeout-minutes: 15
+        env:
+          PIVCO_VS_C_SAMPLES: "9"
+          PIVCO_VS_C_BATCH_MS: "15"
+          PIVCO_PAIRED_RAW: "1"
+        run: |
+          bash scripts/bench-taskset.sh "$RUNNER_TEMP/paired/paired_versions" .bench-data/bytes \
+            > paired.tsv 2> paired-samples.tsv
+          python3 tools/report_paired_versions.py paired.tsv --out paired-summary.json
+      - name: Upload paired version results
+        if: always() && startsWith(matrix.features, 'x86_') && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-base-head-${{ matrix.features }}
+          path: |
+            paired.tsv
+            paired-samples.tsv
+            paired-summary.json
+            ${{ runner.temp }}/paired/metadata.json
+            ${{ runner.temp }}/paired/paired_versions
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Confirm paired extrema with longer batches
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
+        timeout-minutes: 15
+        run: |
+          bash scripts/bench-taskset.sh python3 tools/confirm_paired_versions.py \
+            --binary "$RUNNER_TEMP/paired/paired_versions" --table paired.tsv \
+            --data .bench-data/bytes --out paired-confirmation
+      - name: Upload paired confirmation
+        if: always() && startsWith(matrix.features, 'x86_') && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-confirmation-${{ matrix.features }}
+          path: paired-confirmation
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Temporary diagnostic: distinguish code regressions from allocator-dependent
+      # memcpy performance, without altering the vs_c timings or CodSpeed inventory.
+      - name: Check decode buffer alignment
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
+        timeout-minutes: 10
+        run: |
+          export RUSTFLAGS="$RUSTFLAGS -C force-frame-pointers=yes"
+          export CARGO_PROFILE_RELEASE_DEBUG=1
+          cargo build --locked --release -p pivco --example profile_bytes --target-dir target/alignment-head
+          mkdir -p "$RUNNER_TEMP/base/examples"
+          cp examples/profile_bytes.rs "$RUNNER_TEMP/base/examples/profile_bytes.rs"
+          cargo build --locked --release --manifest-path "$RUNNER_TEMP/base/Cargo.toml" \
+            -p pivco --example profile_bytes --target-dir "$GITHUB_WORKSPACE/target/alignment-base"
+          bash scripts/bench-taskset.sh python3 tools/probe_decode_alignment.py \
+            --base target/alignment-base/release/examples/profile_bytes \
+            --head target/alignment-head/release/examples/profile_bytes \
+            --output alignment.jsonl
+      - name: Upload alignment diagnosis
+        if: always() && startsWith(matrix.features, 'x86_') && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decode-alignment-${{ matrix.features }}
+          path: |
+            alignment.jsonl
+            alignment.summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Confirm x86 extrema with longer paired cases
+        if: startsWith(matrix.features, 'x86_') && github.event.pull_request.draft && steps.base.outcome == 'success'
+        timeout-minutes: 10
+        run: |
+          bash scripts/bench-taskset.sh python3 tools/confirm_x86_extrema.py \
+            --base target/base/release/examples/vs_c --head target/release/examples/vs_c \
+            --head-table head.tsv --base-table base.tsv \
+            --out confirmation
+      - name: Upload x86 confirmation
+        if: always() && startsWith(matrix.features, 'x86_') && github.event.pull_request.draft
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: x86-extrema-confirmation-${{ matrix.features }}
+          path: |
+            confirmation
+          if-no-files-found: ignore
+          retention-days: 7
+
+
 
   # All legs' tables go into one sticky comment, upserted by this job once all have finished, so
   # the legs never race to write it.
