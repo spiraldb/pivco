@@ -386,7 +386,8 @@ fn solve_slot_dp(
         tc0,
         tc1,
         out_bl,
-        cfg!(target_arch = "x86_64"),
+        cfg!(target_arch = "x86_64")
+            || (cfg!(all(target_arch = "aarch64", target_feature = "neon")) && sigma >= 128),
     )
 }
 
@@ -544,7 +545,7 @@ fn solve_slot_dp_inner(
     }
     // SAFETY: Every element of `dpt[..2 * (bcap + 1) * dpt_stride]` was initialized above.
     let dpt = unsafe { core::slice::from_raw_parts(dpt.as_ptr().cast::<f32>(), dpt.len()) };
-    let wide_avx2 = sigma >= 128 && crate::simd::packed_dp_available();
+    let wide_packed = sigma >= 128 && crate::simd::packed_dp_available();
     let mut dp0 = [0.0f32; MAX_SYMBOLS + 1];
     for k in 1..=sigma {
         dp0[k] = (p_prefix[k] - p_prefix[k - 1]) as f32;
@@ -576,7 +577,7 @@ fn solve_slot_dp_inner(
                 a_row[b] = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
             }
         }
-        let packed_sweep = if wide_avx2 {
+        let packed_sweep = if wide_packed {
             let parity_len = (bcap + 1) * dpt_stride;
             Some(crate::simd::PackedDpSweep::new(
                 border,
@@ -609,7 +610,7 @@ fn solve_slot_dp_inner(
                 )
             };
             let simd_picks = &mut arch[prow_off..prow_off + simd_len];
-            if wide_avx2 && jcap >= 32 {
+            if wide_packed && jcap >= 32 {
                 let packed_len = 8 * (jcap + 1).div_ceil(8);
                 // SAFETY: At jcap >= 32 the packed planes take at most jcap+8
                 // bytes, fitting the 2*(jcap+1) bytes of this archived u16 row.
@@ -760,7 +761,7 @@ fn solve_slot_dp_inner(
         let odd = ((k ^ t) & 1) != 0;
         let j = if odd { (k - 1 - p) >> 1 } else { (k - p) >> 1 };
         let jcap = dp_row_cap(t, lmax - l, sigma)?;
-        let picked = if wide_avx2 && jcap >= 32 {
+        let picked = if wide_packed && jcap >= 32 {
             // SAFETY: This level/row used the packed kernel, which initialized
             // all eight decision planes before returning.
             let marks = unsafe {

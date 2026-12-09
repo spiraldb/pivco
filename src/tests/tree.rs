@@ -1105,3 +1105,88 @@ fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
         Ok(())
     })
 }
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[test]
+fn test_dp_sweep_packed_neon_matches_scalar_bits() {
+    use core::mem::MaybeUninit;
+    use rand::Rng;
+    use rand::SeedableRng;
+
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x9E0E_D97A_1234_5678);
+    let cases = if cfg!(miri) { 32 } else { 1_000 };
+    for case in 0..cases {
+        let jcap = rng.random_range(0..140usize);
+        let bmax = rng.random_range(1..=8usize);
+        let level = rng.random_range(bmax..=12usize);
+        let stride = jcap + 1 + rng.random_range(0..8usize);
+        let mut border: Vec<usize> = (1..=8).collect();
+        for i in (1..border.len()).rev() {
+            border.swap(i, rng.random_range(0..=i));
+        }
+        let lam = rng.random_range(0.0..4.0f64);
+        let kap: Vec<f64> = (0..=8).map(|_| rng.random_range(0.0..3.0)).collect();
+        let tc1 = rng.random_range(0.0..64.0f32);
+        let dpt: Vec<f32> = (0..9 * stride)
+            .map(|_| rng.random_range(0.0..1e4f32))
+            .collect();
+        let mut row0: Vec<f32> = (0..=jcap)
+            .map(|_| {
+                if rng.random_range(0..6u8) == 0 {
+                    f32::INFINITY
+                } else {
+                    rng.random_range(0.0..1e6f32)
+                }
+            })
+            .collect();
+        if case % 4 == 3 {
+            let lo = rng.random_range(0..=jcap + 1);
+            let hi = rng.random_range(lo..=jcap + 1);
+            row0[..lo].fill(f32::INFINITY);
+            row0[hi..].fill(f32::INFINITY);
+        }
+
+        let mut a_row = [0.0f32; 9];
+        for b in 1..=bmax {
+            a_row[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
+        }
+
+        let mut want = row0.clone();
+        let mut want_p = vec![0u16; jcap + 1];
+        for &b in &border {
+            if b > bmax || jcap < (1usize << (b - 1)) {
+                continue;
+            }
+            let jstep = 1usize << (b - 1);
+            let a = a_row[b];
+            for j in (0..=jcap - jstep).rev() {
+                let v = want[j];
+                if !v.is_finite() {
+                    continue;
+                }
+                let cand = (v + a * dpt[b * stride + j]) + tc1;
+                if cand < want[j + jstep] {
+                    want[j + jstep] = cand;
+                    want_p[j + jstep] = want_p[j] | (1u16 << b);
+                }
+            }
+        }
+
+        let mut got = row0;
+        let mut marks = vec![MaybeUninit::uninit(); 8 * (jcap + 1).div_ceil(8)];
+        assert!(crate::simd::dp_sweep_row_packed_simd(
+            &mut got, &mut marks, jcap, &border, bmax, &a_row, tc1, &dpt, stride,
+        ));
+        // SAFETY: `dp_sweep_row_packed_simd` initialized all `8 * width` mark bytes.
+        let marks: Vec<u8> = marks.iter().map(|x| unsafe { x.assume_init() }).collect();
+        for j in 0..=jcap {
+            assert_eq!(
+                got[j].to_bits(),
+                want[j].to_bits(),
+                "case {case} j={j} cost mismatch"
+            );
+            let got_p = crate::simd::dp_trace_packed(&marks, jcap, &border, bmax, j);
+            assert_eq!(got_p, want_p[j], "case {case} j={j} traceback mismatch");
+        }
+    }
+}

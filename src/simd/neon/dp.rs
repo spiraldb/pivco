@@ -8,6 +8,7 @@
 use core::arch::aarch64::float32x4_t;
 use core::arch::aarch64::uint16x4_t;
 use core::arch::aarch64::vaddq_f32;
+use core::arch::aarch64::vaddvq_u32;
 use core::arch::aarch64::vandq_u32;
 use core::arch::aarch64::vbsl_u16;
 use core::arch::aarch64::vbslq_f32;
@@ -27,11 +28,13 @@ use core::arch::aarch64::vld1_u16;
 use core::arch::aarch64::vld1q_f32;
 #[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vld1q_u16;
+use core::arch::aarch64::vld1q_u32;
 use core::arch::aarch64::vmovn_u32;
 use core::arch::aarch64::vmulq_f32;
 use core::arch::aarch64::vorr_u16;
 #[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vorrq_u16;
+use core::arch::aarch64::vorrq_u32;
 use core::arch::aarch64::vst1_u16;
 use core::arch::aarch64::vst1q_f32;
 #[cfg(not(target_endian = "little"))]
@@ -588,5 +591,162 @@ pub(in crate::simd) unsafe fn dp_double_row_neon(
     }
     if j_start == 1 {
         cost[nrow_off] = core::mem::MaybeUninit::new(f32::INFINITY);
+    }
+}
+
+/// Bit-packed NEON slot-DP sweep: stores one decision bit per `(b, j)` instead of writing a full
+/// `u16` traceback word at every improvement. Processes 8 floats (`2 × float32x4_t`) per step so
+/// each descending 8-lane decision mask packs into a single byte matching `dp_trace_packed`.
+///
+/// # Safety
+///
+/// Requires `aarch64` NEON, nonnegative model inputs, `row` initialized for at least `jcap + 1`
+/// floats, `model.dpt[parity]` holding at least `(model.bmax + 1) * model.stride` floats with
+/// `model.stride > jcap`, and `marks` writable for `8 * (jcap + 1).div_ceil(8)` bytes.
+#[target_feature(enable = "neon")]
+pub(in crate::simd) unsafe fn sweep_packed_neon(
+    model: &crate::simd::PackedDpSweep<'_>,
+    parity: usize,
+    row: *mut f32,
+    marks: *mut u8,
+    jcap: usize,
+) {
+    const BITS_LO: [u32; 4] = [1, 2, 4, 8];
+    const BITS_HI: [u32; 4] = [16, 32, 64, 128];
+    let crate::simd::PackedDpSweep {
+        border,
+        bmax,
+        a_row,
+        tc1,
+        dpt,
+        stride,
+    } = *model;
+    let dpt = dpt[parity];
+    let width = (jcap + 1).div_ceil(8);
+    let pad = width * 8 - (jcap + 1);
+    // SAFETY: Caller verified `marks` holds `8 * width` writable bytes.
+    unsafe { core::ptr::write_bytes(marks, 0, 8 * width) };
+    let vtc = vdupq_n_f32(tc1);
+    // SAFETY: Each constant table holds 4 `u32` lanes.
+    let (bits_lo, bits_hi) = unsafe { (vld1q_u32(BITS_LO.as_ptr()), vld1q_u32(BITS_HI.as_ptr())) };
+
+    // SAFETY: Each pass reads initialized source columns and writes higher destination columns
+    // `<= jcap`. Every decision byte belongs exclusively to this `b` plane.
+    unsafe {
+        for &b in border {
+            if b > bmax {
+                continue;
+            }
+            let step = 1usize << (b - 1);
+            if step > jcap {
+                continue;
+            }
+            let coef = a_row[b];
+            let va = vdupq_n_f32(coef);
+            let dp = dpt.as_ptr().add(b * stride);
+            let bits = marks.add((b - 1) * width);
+            let mut end = jcap - step + 1;
+            while end >= 8 {
+                let start = end - 8;
+                let src0 = vld1q_f32(row.add(start));
+                let src1 = vld1q_f32(row.add(start + 4));
+                let freq0 = vld1q_f32(dp.add(start));
+                let freq1 = vld1q_f32(dp.add(start + 4));
+                let dst0 = vld1q_f32(row.add(start + step));
+                let dst1 = vld1q_f32(row.add(start + step + 4));
+                let cand0 = vaddq_f32(vaddq_f32(src0, vmulq_f32(va, freq0)), vtc);
+                let cand1 = vaddq_f32(vaddq_f32(src1, vmulq_f32(va, freq1)), vtc);
+                let take0 = vcltq_f32(cand0, dst0);
+                let take1 = vcltq_f32(cand1, dst1);
+                vst1q_f32(row.add(start + step), vbslq_f32(take0, cand0, dst0));
+                vst1q_f32(row.add(start + step + 4), vbslq_f32(take1, cand1, dst1));
+                let m0 = vandq_u32(take0, bits_lo);
+                let m1 = vandq_u32(take1, bits_hi);
+                debug_assert_eq!((pad + start + step) & 7, 0);
+                *bits.add((pad + start + step) / 8) = vaddvq_u32(vorrq_u32(m0, m1)) as u8;
+                end = start;
+            }
+            if end != 0 {
+                let at = (pad + step) / 8;
+                let mut tail = 0u8;
+                while end > 0 {
+                    end -= 1;
+                    let cand = (*row.add(end) + coef * *dp.add(end)) + tc1;
+                    if cand < *row.add(end + step) {
+                        *row.add(end + step) = cand;
+                        tail |= 1 << ((pad + end + step) & 7);
+                    }
+                }
+                *bits.add(at) = tail;
+            }
+        }
+    }
+}
+
+/// Parity-split triangular slot-DP doubling transition for `aarch64` NEON.
+///
+/// # Safety
+///
+/// Every source cell read by the scalar transition for `j in jlo..=jhi2` must be initialized in
+/// `cost`, `nrow_off + jhi2 < cost.len()`, and `2 * jhi2 + pp < dp0.len()`.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "neon")]
+pub(in crate::simd) unsafe fn dp_double_row_triangular_neon(
+    cost: &mut [core::mem::MaybeUninit<f32>],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) {
+    debug_assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    let base = cost.as_mut_ptr().cast::<f32>();
+    for half in 0..2 {
+        if jhi2 < jlo + half {
+            continue;
+        }
+        let mut j = jhi2 - half;
+        let t1 = t0 + j;
+        let take = (t1 & 1) != pp;
+        let patch_zero = take && pp == 0 && (j & 1) == 0 && jlo == 0;
+        let floor = if patch_zero { 2 } else { jlo };
+        if patch_zero {
+            // SAFETY: `nrow_off` is in the destination row; `k = 0` has no leaf predecessor.
+            unsafe { *base.add(nrow_off) = f32::INFINITY };
+        }
+        if j < floor {
+            continue;
+        }
+        let src_j = if take { j + pp - 1 } else { j };
+        let mut src = t1.div_ceil(2) * (t1 / 2 + 1) + src_j;
+        let mut stride = t1 + 2;
+        if take {
+            loop {
+                // SAFETY: Initialized source and in-bounds destination/`dp0` entries.
+                unsafe {
+                    *base.add(nrow_off + j) = (*base.add(src) + a0 * dp0[2 * j + pp]) + tcz;
+                }
+                if j < floor + 2 {
+                    break;
+                }
+                j -= 2;
+                src -= stride;
+                stride -= 2;
+            }
+        } else {
+            loop {
+                // SAFETY: Initialized source and in-bounds destination entries.
+                unsafe { *base.add(nrow_off + j) = *base.add(src) };
+                if j < floor + 2 {
+                    break;
+                }
+                j -= 2;
+                src -= stride;
+                stride -= 2;
+            }
+        }
     }
 }
