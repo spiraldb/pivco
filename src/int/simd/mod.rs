@@ -80,6 +80,57 @@ const fn pow2_luts64() -> ([u8; 64], [u8; 64]) {
 ))]
 static POW2_LUTS64: ([u8; 64], [u8; 64]) = pow2_luts64();
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub(super) struct WideEntry {
+    pub(super) base: u64,
+    pub(super) mask: u64,
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+const fn pow2_wide_tables() -> ([u8; 256], [WideEntry; 256]) {
+    let mut eb = [0u8; 256];
+    let mut entries = [WideEntry { base: 0, mask: 0 }; 256];
+    let mut s = 0usize;
+    while s < 32 {
+        entries[s].base = s as u64;
+        s += 1;
+    }
+    while s < 256 {
+        let raw_e = ((s - 24) >> 1) as u8;
+        let clamped = if raw_e > WIDE_MAX_EBITS {
+            WIDE_MAX_EBITS
+        } else {
+            raw_e
+        };
+        eb[s] = clamped;
+        entries[s].mask = (1u64 << clamped) - 1;
+        if s < super::pow2_bin::MAX_SYMS {
+            entries[s].base = ((2 + (s & 1)) as u64) << clamped;
+        }
+        s += 1;
+    }
+    (eb, entries)
+}
+
+/// 256-entry `Pow2-Bin` wide decode tables (`eb` clamped to [`WIDE_MAX_EBITS`], plus paired
+/// 16-byte aligned `(base, mask)` entries).
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+pub(super) static POW2_WIDE256: ([u8; 256], [WideEntry; 256]) = pow2_wide_tables();
+
 /// Reads a little-endian `u64` from `raw[byte_idx..]`, zero-padding any bytes past `raw.len()`.
 #[cfg(any(
     target_arch = "x86_64",
@@ -226,10 +277,6 @@ pub(crate) fn decode_pow2_values_into<Out, F: Fn(u64) -> Out>(
             return Some(unsafe {
                 neon::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
             });
-        }
-        if max_ebits <= neon::U32_MAX_EBITS {
-            // SAFETY: `cfg` guarantees little-endian NEON and `dst` matches `syms`.
-            return Some(unsafe { neon::decode_pow2_values_u32(syms, raw, bit_pos, dst, map_out) });
         }
         if max_ebits <= WIDE_MAX_EBITS {
             return Some(neon::decode_pow2_values_wide(
