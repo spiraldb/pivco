@@ -20,6 +20,8 @@ use core::mem::MaybeUninit;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod neon_histogram;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
@@ -1276,6 +1278,14 @@ const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 /// leaving `counts` untouched) when no SIMD kernel applies so the caller counts with scalar code.
 #[inline]
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if bytes.len() >= 1024 && bytes[0] <= 1 && !neon_disabled_for_tests() {
+        // SAFETY: The target enables NEON. The kernel validates the complete
+        // alphabet before committing saturating counts.
+        if unsafe { neon_histogram::accumulate_boolean(bytes, counts) } {
+            return true;
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if bytes.len() >= 1024 && bytes[0] <= 1 && x86::features().avx2 {
