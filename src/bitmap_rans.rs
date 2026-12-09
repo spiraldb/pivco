@@ -527,124 +527,122 @@ pub(crate) fn write_split_node_bitmap(
     let kr_u16 = u16::try_from(k_right)
         .map_err(|_| pivco_err!("PIVCO node n_right {k_right} exceeds u16::MAX"))?;
     let nbytes = len.div_ceil(8);
-    if !pha_enabled || nbytes < BM_PHA_MIN_BYTES {
-        hdr_out.push(BitmapMarker::Raw.to_byte());
-        if !both_leaves {
-            hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
-        }
-        body_out.extend_from_slice(&bm[..nbytes]);
-        return Ok(());
-    }
-
-    let k_left = len - k_right;
-    let (n_minor, xor_flip) = if k_right <= k_left {
-        (k_right, false)
-    } else {
-        (k_left, true)
-    };
-    let body_pos = body_out.len();
-
-    // 1. Sparse minority bit list (`count * 64 <= len`): in `node_headers`, `count: u16` is written
-    //    only when `both_leaves` (when `!both_leaves`, `n_right` already determines `count`). In
-    //    `body`, `b & 1` zero pad byte aligns the `u16` positions to 2 bytes.
-    let sparse_pad = body_pos & 1;
-    let sparse_body_bytes = sparse_pad + n_minor * 2;
-    let sparse_hdr_extra = if both_leaves { 2 } else { 0 };
-    if sparse_mode_eligible(len, n_minor, sparse_hdr_extra + sparse_body_bytes, nbytes) {
-        let marker = if xor_flip {
-            BitmapMarker::SparseZeros
+    if pha_enabled && nbytes >= BM_PHA_MIN_BYTES {
+        let k_left = len - k_right;
+        let (n_minor, xor_flip) = if k_right <= k_left {
+            (k_right, false)
         } else {
-            BitmapMarker::SparseOnes
+            (k_left, true)
         };
-        hdr_out.push(marker.to_byte());
-        if both_leaves {
-            hdr_out.extend_from_slice(&(n_minor as u16).to_le_bytes());
-        } else {
-            hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
-        }
-        if sparse_pad != 0 {
-            body_out.push(0);
-        }
-        debug_assert!(body_out.len().is_multiple_of(2));
-        write_sparse_indices(bm, len, n_minor, xor_flip, body_out);
-        return Ok(());
-    }
+        let body_pos = body_out.len();
 
-    // 2. 32-lane static Bernoulli byte-rANS: `coded_len: u16` in `node_headers`, and
-    //    `(4 - (b & 3)) & 3` zero pad bytes + `states: [u32; 32]` + `words: [u16]` in `body`.
-    if rans_mode_eligible(nbytes, len, n_minor) {
-        let rans_pad = (4 - (body_pos & 3)) & 3;
-        // `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2 >= BM_RANS_STATE_BYTES` (`128`),
-        // so reject in `O(1)` before touching the catalog or `bm` whenever even 0 emitted words
-        // cannot satisfy the commit gate at `(len, depth)`.
-        let state_gate = rans_passes_commit_gate(
-            len,
-            depth,
-            BM_RANS_STATE_BYTES,
-            2 + rans_pad + BM_RANS_STATE_BYTES,
-            nbytes,
-        );
-        let min_coded = if state_gate {
-            let min_bits = min_possible_rans_bits(nbytes, n_minor);
-            (BM_RANS_STATE_BYTES + (min_bits as usize).div_ceil(8))
-                .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
-                .max(BM_RANS_STATE_BYTES)
-        } else {
-            usize::MAX
-        };
-        if state_gate
-            && rans_passes_commit_gate(len, depth, min_coded, 2 + rans_pad + min_coded, nbytes)
-        {
-            let (table_idx, cost_bits) =
-                cheapest_static_table(&bm[..nbytes], len, n_minor, xor_flip);
-            let est_coded = (BM_RANS_STATE_BYTES + (cost_bits as usize).div_ceil(8))
-                .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
-                .max(BM_RANS_STATE_BYTES);
-            if rans_passes_commit_gate(len, depth, est_coded, 2 + rans_pad + est_coded, nbytes) {
-                let states = encode_static_byte_rans_into(
-                    &bm[..nbytes],
-                    len,
-                    xor_flip,
-                    table_idx,
-                    rans_words,
-                );
-                let coded_len = BM_RANS_STATE_BYTES + rans_words.len() * 2;
-                let total_after_marker = 2 + rans_pad + coded_len;
-                if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
-                    let marker = BitmapMarker::Rans {
-                        flip: xor_flip,
-                        table: table_idx as u8,
-                    };
-                    hdr_out.push(marker.to_byte());
-                    if !both_leaves {
-                        hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
-                    }
-                    hdr_out.extend_from_slice(&(coded_len as u16).to_le_bytes());
-                    if rans_pad > 0 {
-                        body_out.extend_from_slice(&[0u8; 3][..rans_pad]);
-                    }
-                    debug_assert!(body_out.len().is_multiple_of(4));
-                    let out_start = body_out.len();
-                    body_out.reserve(coded_len);
-                    // SAFETY: `body_out` reserved `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2`
-                    // bytes; all `coded_len` bytes are written before `set_len`.
-                    unsafe {
-                        let out_ptr = body_out.as_mut_ptr().add(out_start);
-                        #[cfg(target_endian = "little")]
-                        core::ptr::copy_nonoverlapping(
-                            states.as_ptr().cast::<u8>(),
-                            out_ptr,
-                            BM_RANS_STATE_BYTES,
-                        );
-                        #[cfg(not(target_endian = "little"))]
-                        for (idx, state) in states.iter().enumerate() {
-                            let le = state.to_le_bytes();
-                            core::ptr::copy_nonoverlapping(le.as_ptr(), out_ptr.add(idx * 4), 4);
+        // 1. Sparse minority bit list (`count * 64 <= len`): in `node_headers`, `count: u16` is written
+        //    only when `both_leaves` (when `!both_leaves`, `n_right` already determines `count`). In
+        //    `body`, `b & 1` zero pad byte aligns the `u16` positions to 2 bytes.
+        let sparse_pad = body_pos & 1;
+        let sparse_body_bytes = sparse_pad + n_minor * 2;
+        let sparse_hdr_extra = if both_leaves { 2 } else { 0 };
+        if sparse_mode_eligible(len, n_minor, sparse_hdr_extra + sparse_body_bytes, nbytes) {
+            let marker = if xor_flip {
+                BitmapMarker::SparseZeros
+            } else {
+                BitmapMarker::SparseOnes
+            };
+            hdr_out.push(marker.to_byte());
+            if both_leaves {
+                hdr_out.extend_from_slice(&(n_minor as u16).to_le_bytes());
+            } else {
+                hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
+            }
+            if sparse_pad != 0 {
+                body_out.push(0);
+            }
+            debug_assert!(body_out.len().is_multiple_of(2));
+            write_sparse_indices(bm, len, n_minor, xor_flip, body_out);
+            return Ok(());
+        }
+
+        // 2. 32-lane static Bernoulli byte-rANS: `coded_len: u16` in `node_headers`, and
+        //    `(4 - (b & 3)) & 3` zero pad bytes + `states: [u32; 32]` + `words: [u16]` in `body`.
+        if rans_mode_eligible(nbytes, len, n_minor) {
+            let rans_pad = (4 - (body_pos & 3)) & 3;
+            // `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2 >= BM_RANS_STATE_BYTES` (`128`),
+            // so reject in `O(1)` before touching the catalog or `bm` whenever even 0 emitted words
+            // cannot satisfy the commit gate at `(len, depth)`.
+            let state_gate = rans_passes_commit_gate(
+                len,
+                depth,
+                BM_RANS_STATE_BYTES,
+                2 + rans_pad + BM_RANS_STATE_BYTES,
+                nbytes,
+            );
+            let min_coded = if state_gate {
+                let min_bits = min_possible_rans_bits(nbytes, n_minor);
+                (BM_RANS_STATE_BYTES + (min_bits as usize).div_ceil(8))
+                    .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
+                    .max(BM_RANS_STATE_BYTES)
+            } else {
+                usize::MAX
+            };
+            if state_gate
+                && rans_passes_commit_gate(len, depth, min_coded, 2 + rans_pad + min_coded, nbytes)
+            {
+                let (table_idx, cost_bits) =
+                    cheapest_static_table(&bm[..nbytes], len, n_minor, xor_flip);
+                let est_coded = (BM_RANS_STATE_BYTES + (cost_bits as usize).div_ceil(8))
+                    .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
+                    .max(BM_RANS_STATE_BYTES);
+                if rans_passes_commit_gate(len, depth, est_coded, 2 + rans_pad + est_coded, nbytes)
+                {
+                    let states = encode_static_byte_rans_into(
+                        &bm[..nbytes],
+                        len,
+                        xor_flip,
+                        table_idx,
+                        rans_words,
+                    );
+                    let coded_len = BM_RANS_STATE_BYTES + rans_words.len() * 2;
+                    let total_after_marker = 2 + rans_pad + coded_len;
+                    if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
+                        let marker = BitmapMarker::Rans {
+                            flip: xor_flip,
+                            table: table_idx as u8,
+                        };
+                        hdr_out.push(marker.to_byte());
+                        if !both_leaves {
+                            hdr_out.extend_from_slice(&kr_u16.to_le_bytes());
                         }
-                        reverse_copy_u16_le(rans_words, out_ptr.add(BM_RANS_STATE_BYTES));
-                        body_out.set_len(out_start + coded_len);
+                        hdr_out.extend_from_slice(&(coded_len as u16).to_le_bytes());
+                        if rans_pad > 0 {
+                            body_out.extend_from_slice(&[0u8; 3][..rans_pad]);
+                        }
+                        debug_assert!(body_out.len().is_multiple_of(4));
+                        let out_start = body_out.len();
+                        body_out.reserve(coded_len);
+                        // SAFETY: `body_out` reserved `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2`
+                        // bytes; all `coded_len` bytes are written before `set_len`.
+                        unsafe {
+                            let out_ptr = body_out.as_mut_ptr().add(out_start);
+                            #[cfg(target_endian = "little")]
+                            core::ptr::copy_nonoverlapping(
+                                states.as_ptr().cast::<u8>(),
+                                out_ptr,
+                                BM_RANS_STATE_BYTES,
+                            );
+                            #[cfg(not(target_endian = "little"))]
+                            for (idx, state) in states.iter().enumerate() {
+                                let le = state.to_le_bytes();
+                                core::ptr::copy_nonoverlapping(
+                                    le.as_ptr(),
+                                    out_ptr.add(idx * 4),
+                                    4,
+                                );
+                            }
+                            reverse_copy_u16_le(rans_words, out_ptr.add(BM_RANS_STATE_BYTES));
+                            body_out.set_len(out_start + coded_len);
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
             }
         }
@@ -675,6 +673,16 @@ fn min_possible_rans_bits(nbytes: usize, n_minor: usize) -> u64 {
     best >> COST_FRAC_BITS
 }
 
+/// Bitmask for the valid low bits of the final byte of a `len`-bit bitmap (`0xFF` when byte-aligned).
+#[inline]
+const fn tail_mask(len: usize) -> u8 {
+    if len.trailing_zeros() >= 3 {
+        0xFFu8
+    } else {
+        (1u8 << (len & 7)) - 1
+    }
+}
+
 /// Selects the static table that minimizes coded bits for `bm[..ceil(len/8)]` (after `xor_flip`
 /// and tail masking) and returns `(table_idx, cost_bits)` with zero stack histogram allocation.
 ///
@@ -686,12 +694,7 @@ fn cheapest_static_table(bm: &[u8], len: usize, n_minor: usize, xor_flip: bool) 
     let nbytes = bm.len();
     let flip = if xor_flip { 0xFFu8 } else { 0x00u8 };
     let mut c = count_pop01238_bytes(&bm[..nbytes - 1], flip);
-    let tail_mask = if len.trailing_zeros() >= 3 {
-        0xFFu8
-    } else {
-        (1u8 << (len & 7)) - 1
-    };
-    let last_w = ((bm[nbytes - 1] ^ flip) & tail_mask).count_ones();
+    let last_w = ((bm[nbytes - 1] ^ flip) & tail_mask(len)).count_ones();
     match last_w {
         0 => c[0] += 1,
         1 => c[1] += 1,
@@ -819,94 +822,20 @@ unsafe fn encode_rans_stripe32(
 ) {
     // SAFETY: Caller reserved `n_stripes * 32 + 1` words for all stripes.
     unsafe {
-        encode_rans_group4(
-            enc,
-            states,
-            28,
-            src32[28] ^ flip,
-            src32[29] ^ flip,
-            src32[30] ^ flip,
-            src32[31] ^ flip,
-            out_ptr,
-            written,
-        );
-        encode_rans_group4(
-            enc,
-            states,
-            24,
-            src32[24] ^ flip,
-            src32[25] ^ flip,
-            src32[26] ^ flip,
-            src32[27] ^ flip,
-            out_ptr,
-            written,
-        );
-        encode_rans_group4(
-            enc,
-            states,
-            20,
-            src32[20] ^ flip,
-            src32[21] ^ flip,
-            src32[22] ^ flip,
-            src32[23] ^ flip,
-            out_ptr,
-            written,
-        );
-        encode_rans_group4(
-            enc,
-            states,
-            16,
-            src32[16] ^ flip,
-            src32[17] ^ flip,
-            src32[18] ^ flip,
-            src32[19] ^ flip,
-            out_ptr,
-            written,
-        );
-        encode_rans_group4(
-            enc,
-            states,
-            12,
-            src32[12] ^ flip,
-            src32[13] ^ flip,
-            src32[14] ^ flip,
-            src32[15] ^ flip,
-            out_ptr,
-            written,
-        );
-        encode_rans_group4(
-            enc,
-            states,
-            8,
-            src32[8] ^ flip,
-            src32[9] ^ flip,
-            src32[10] ^ flip,
-            src32[11] ^ flip,
-            out_ptr,
-            written,
-        );
-        encode_rans_group4(
-            enc,
-            states,
-            4,
-            src32[4] ^ flip,
-            src32[5] ^ flip,
-            src32[6] ^ flip,
-            src32[7] ^ flip,
-            out_ptr,
-            written,
-        );
-        encode_rans_group4(
-            enc,
-            states,
-            0,
-            src32[0] ^ flip,
-            src32[1] ^ flip,
-            src32[2] ^ flip,
-            src32[3] ^ flip,
-            out_ptr,
-            written,
-        );
+        for g in (0..8).rev() {
+            let base = g * 4;
+            encode_rans_group4(
+                enc,
+                states,
+                base,
+                src32[base] ^ flip,
+                src32[base + 1] ^ flip,
+                src32[base + 2] ^ flip,
+                src32[base + 3] ^ flip,
+                out_ptr,
+                written,
+            );
+        }
     }
 }
 
@@ -927,17 +856,13 @@ pub(crate) fn encode_static_byte_rans_into(
     if nbytes == 0 {
         return states;
     }
-    let tail_mask = if len.trailing_zeros() >= 3 {
-        0xFFu8
-    } else {
-        (1u8 << (len & 7)) - 1
-    };
+    let mask = tail_mask(len);
 
     let flip = if xor_flip { 0xFFu8 } else { 0 };
     if encode_byte_rans_simd(
         &bm[..nbytes],
         flip,
-        tail_mask,
+        mask,
         &table.enc_soa,
         &mut states,
         emitted_rev,
@@ -963,11 +888,7 @@ pub(crate) fn encode_static_byte_rans_scalar_into(
     if nbytes == 0 {
         return states;
     }
-    let tail_mask = if len.trailing_zeros() >= 3 {
-        0xFFu8
-    } else {
-        (1u8 << (len & 7)) - 1
-    };
+    let mask = tail_mask(len);
     let n_stripes = nbytes.div_ceil(BM_LANES);
     let flip = if xor_flip { 0xFFu8 } else { 0 };
     // Reserve one word per lane per stripe plus 1 overhang slot for branchless speculative stores.
@@ -982,7 +903,7 @@ pub(crate) fn encode_static_byte_rans_scalar_into(
     for (dst, &b) in tail_stripe.iter_mut().zip(&bm[last_base..nbytes]) {
         *dst = b ^ flip;
     }
-    tail_stripe[nbytes - 1 - last_base] &= tail_mask;
+    tail_stripe[nbytes - 1 - last_base] &= mask;
     // SAFETY: `emitted_rev` has capacity `>= n_stripes * BM_LANES + 1`.
     unsafe {
         encode_rans_stripe32(enc, &mut states, &tail_stripe, 0, out_ptr, &mut written);
@@ -1077,34 +998,25 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
         while sub_off < BM_LANES {
             let base = stripe_base + sub_off;
             let mut next = [0u32; 8];
-
+            let mut syms = [0u8; 8];
+            for lane in 0..8 {
+                let state = states[sub_off + lane];
+                let packed = dec_packed[(state & BM_PROB_MASK) as usize];
+                let byte_sym = (packed & 0xFF) as u8;
+                let bias = (packed >> 8) & 0x7FF;
+                let freq = packed >> 19;
+                syms[lane] = byte_sym ^ xor_mask;
+                next[lane] = freq * (state >> BM_PROB_BITS) + bias;
+            }
             if base + 8 <= nbytes {
                 let dst = &mut out[base..base + 8];
                 for lane in 0..8 {
-                    let state = states[sub_off + lane];
-                    let packed = dec_packed[(state & BM_PROB_MASK) as usize];
-                    let byte_sym = (packed & 0xFF) as u8;
-                    let bias = (packed >> 8) & 0x7FF;
-                    let freq = packed >> 19;
-                    dst[lane].write(byte_sym ^ xor_mask);
-                    next[lane] = freq * (state >> BM_PROB_BITS) + bias;
+                    dst[lane].write(syms[lane]);
                 }
-            } else {
-                let mut syms = [0u8; 8];
-                for lane in 0..8 {
-                    let state = states[sub_off + lane];
-                    let packed = dec_packed[(state & BM_PROB_MASK) as usize];
-                    let byte_sym = (packed & 0xFF) as u8;
-                    let bias = (packed >> 8) & 0x7FF;
-                    let freq = packed >> 19;
-                    syms[lane] = byte_sym ^ xor_mask;
-                    next[lane] = freq * (state >> BM_PROB_BITS) + bias;
-                }
-                if base < nbytes {
-                    let valid = (nbytes - base).min(8);
-                    for j in 0..valid {
-                        out[base + j].write(syms[j]);
-                    }
+            } else if base < nbytes {
+                let valid = nbytes - base;
+                for j in 0..valid {
+                    out[base + j].write(syms[j]);
                 }
             }
 
@@ -1251,6 +1163,28 @@ pub(crate) fn parse_rans_body<'a>(
     Ok((states_start, &body[states_start..end]))
 }
 
+/// Validates strictly increasing `u16` indices `< len` in `idx_bytes`, invoking `visit` for each.
+#[inline]
+fn for_each_sparse_index(idx_bytes: &[u8], len: usize, mut visit: impl FnMut(usize)) -> Result<()> {
+    let mut prev: Option<usize> = None;
+    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
+        let idx = usize::from(u16::from_le_bytes([lo, hi]));
+        pivco_ensure!(
+            idx < len,
+            "PIVCO sparse index {idx} out of bounds for length {len}"
+        );
+        if let Some(p) = prev {
+            pivco_ensure!(
+                idx > p,
+                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
+            );
+        }
+        prev = Some(idx);
+        visit(idx);
+    }
+    Ok(())
+}
+
 /// Validates strictly ascending `u16` indices `< len` in `idx_bytes` and scatters them into
 /// `out[..len.div_ceil(8)]` (`invert == false` => `SparseOnes`, `true` => `SparseZeros`).
 pub(crate) fn scatter_sparse_indices<'s>(
@@ -1271,26 +1205,13 @@ pub(crate) fn scatter_sparse_indices<'s>(
     }
     // SAFETY: Every byte in `out[..nbytes]` was initialized above.
     let dense = unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), nbytes) };
-    let mut prev: Option<usize> = None;
-    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
-        let idx = usize::from(u16::from_le_bytes([lo, hi]));
-        pivco_ensure!(
-            idx < len,
-            "PIVCO sparse index {idx} out of bounds for length {len}"
-        );
-        if let Some(p) = prev {
-            pivco_ensure!(
-                idx > p,
-                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
-            );
-        }
-        prev = Some(idx);
+    for_each_sparse_index(idx_bytes, len, |idx| {
         if invert {
             dense[idx >> 3] &= !(1u8 << (idx & 7));
         } else {
             dense[idx >> 3] |= 1u8 << (idx & 7);
         }
-    }
+    })?;
     if invert && (len & 7) != 0 && nbytes > 0 {
         dense[nbytes - 1] &= (1u8 << (len & 7)) - 1;
     }
@@ -1305,28 +1226,15 @@ pub(crate) fn scan_sparse_at(
     pos: usize,
     invert: bool,
 ) -> Result<(bool, usize)> {
-    let mut prev: Option<usize> = None;
     let mut minor_before = 0usize;
     let mut is_minor = false;
-    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
-        let idx = usize::from(u16::from_le_bytes([lo, hi]));
-        pivco_ensure!(
-            idx < len,
-            "PIVCO sparse index {idx} out of bounds for length {len}"
-        );
-        if let Some(p) = prev {
-            pivco_ensure!(
-                idx > p,
-                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
-            );
-        }
-        prev = Some(idx);
+    for_each_sparse_index(idx_bytes, len, |idx| {
         if idx < pos {
             minor_before += 1;
         } else if idx == pos {
             is_minor = true;
         }
-    }
+    })?;
     if invert {
         Ok((!is_minor, pos - minor_before))
     } else {
@@ -1342,30 +1250,7 @@ pub(crate) fn scan_sparse_prefix(
     prefix_len: usize,
     invert: bool,
 ) -> Result<usize> {
-    let mut prev: Option<usize> = None;
-    let mut minor_before = 0usize;
-    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
-        let idx = usize::from(u16::from_le_bytes([lo, hi]));
-        pivco_ensure!(
-            idx < len,
-            "PIVCO sparse index {idx} out of bounds for length {len}"
-        );
-        if let Some(p) = prev {
-            pivco_ensure!(
-                idx > p,
-                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
-            );
-        }
-        prev = Some(idx);
-        if idx < prefix_len {
-            minor_before += 1;
-        }
-    }
-    if invert {
-        Ok(prefix_len - minor_before)
-    } else {
-        Ok(minor_before)
-    }
+    Ok(scan_sparse_at(idx_bytes, len, prefix_len, invert)?.1)
 }
 
 /// Returns `&scratch[..nbytes]` as an initialized byte slice once a bitmap was decoded into it.
