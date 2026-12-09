@@ -1124,6 +1124,75 @@ pub(super) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
     u64::from(m0) | (u64::from(m1) << 32)
 }
 
+/// Compares 32 ranks against `vpivot256`, writes 4 bitmap bytes to `bm_ptr`, and compresses
+/// kept sides into `l_ptr`/`right_ptr` using the `p16rev` shuffle tables.
+#[inline]
+#[target_feature(enable = "avx2,popcnt")]
+#[expect(clippy::too_many_arguments)]
+unsafe fn partition_32b_p16rev_avx2<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
+    vec256: __m256i,
+    vpivot256: __m256i,
+    rev16: __m128i,
+    bm_ptr: *mut u8,
+    l_ptr: *mut u8,
+    right_ptr: *mut u8,
+    lc: &mut usize,
+    rc: &mut usize,
+) {
+    let cmp = _mm256_cmpeq_epi8(_mm256_min_epu8(vec256, vpivot256), vpivot256);
+    let m32 = _mm256_movemask_epi8(cmp) as u32;
+    unsafe { bm_ptr.cast::<u32>().write_unaligned(m32.to_le()) };
+    let pc_all = m32.count_ones() as usize;
+    if !KEEP_LEFT && !KEEP_RIGHT {
+        *rc += pc_all;
+        *lc += 32 - pc_all;
+        return;
+    }
+    let m0 = (m32 & 0xFF) as usize;
+    let m1 = ((m32 >> 8) & 0xFF) as usize;
+    let m2 = ((m32 >> 16) & 0xFF) as usize;
+    let m3 = (m32 >> 24) as usize;
+    let pc0 = m0.count_ones() as usize;
+    let pc01 = (m32 & 0xFFFF).count_ones() as usize;
+    let pc2 = m2.count_ones() as usize;
+
+    let v0 = _mm256_castsi256_si128(vec256);
+    let cidx0 = _mm_or_si128(
+        unsafe { _mm_load_si128(P16REV_TABA.0[m0].as_ptr().cast()) },
+        unsafe { _mm_loadu_si128(P16REV_TABB0.0[m1].as_ptr().add(pc0).cast()) },
+    );
+    let comb0 = _mm_shuffle_epi8(v0, cidx0);
+    if KEEP_LEFT {
+        unsafe { _mm_storeu_si128(l_ptr.add(*lc).cast(), comb0) };
+    }
+    if KEEP_RIGHT {
+        unsafe {
+            _mm_storeu_si128(right_ptr.add(*rc).cast(), _mm_shuffle_epi8(comb0, rev16));
+        }
+    }
+
+    let v1 = _mm256_extracti128_si256::<1>(vec256);
+    let cidx1 = _mm_or_si128(
+        unsafe { _mm_load_si128(P16REV_TABA.0[m2].as_ptr().cast()) },
+        unsafe { _mm_loadu_si128(P16REV_TABB0.0[m3].as_ptr().add(pc2).cast()) },
+    );
+    let comb1 = _mm_shuffle_epi8(v1, cidx1);
+    if KEEP_LEFT {
+        unsafe { _mm_storeu_si128(l_ptr.add(*lc + (16 - pc01)).cast(), comb1) };
+    }
+    if KEEP_RIGHT {
+        unsafe {
+            _mm_storeu_si128(
+                right_ptr.add(*rc + pc01).cast(),
+                _mm_shuffle_epi8(comb1, rev16),
+            );
+        }
+    }
+
+    *rc += pc_all;
+    *lc += 32 - pc_all;
+}
+
 /// Maps trusted original symbols and partitions their ranks without a temporary map pass.
 ///
 /// # Safety
@@ -1154,75 +1223,19 @@ pub(super) unsafe fn partition_mapped_avx2<
     let right_ptr = right_out.as_mut_ptr();
     while idx + 32 <= len {
         let input = unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) };
-        let vec256 = if ROWS == 1 {
-            _mm256_shuffle_epi8(rows[0], input)
-        } else if ROWS == 2 {
-            unsafe { map256_d5(input, rows[0], rows[1]) }
-        } else if ROWS == 4 {
-            unsafe { map256_d6(input, &[rows[0], rows[1], rows[2], rows[3]]) }
-        } else {
-            lut_avx2(&rows, input)
-        };
-        let cmp = _mm256_cmpeq_epi8(_mm256_min_epu8(vec256, vpivot256), vpivot256);
-        let m32 = _mm256_movemask_epi8(cmp) as u32;
+        let vec256 = lut_avx2(&rows, input);
         unsafe {
-            bm_out
-                .as_mut_ptr()
-                .add(idx >> 3)
-                .cast::<u32>()
-                .write_unaligned(m32.to_le());
+            partition_32b_p16rev_avx2::<KEEP_LEFT, KEEP_RIGHT>(
+                vec256,
+                vpivot256,
+                rev16,
+                bm_out.as_mut_ptr().add(idx >> 3),
+                l_ptr,
+                right_ptr,
+                &mut lc,
+                &mut rc,
+            );
         }
-        if !KEEP_LEFT && !KEEP_RIGHT {
-            let pop = m32.count_ones() as usize;
-            rc += pop;
-            lc += 32 - pop;
-            idx += 32;
-            continue;
-        }
-        let m0 = (m32 & 0xFF) as usize;
-        let m1 = ((m32 >> 8) & 0xFF) as usize;
-        let m2 = ((m32 >> 16) & 0xFF) as usize;
-        let m3 = (m32 >> 24) as usize;
-        let pc0 = m0.count_ones() as usize;
-        let pc01 = (m32 & 0xFFFF).count_ones() as usize;
-        let pc2 = m2.count_ones() as usize;
-        let pc_all = m32.count_ones() as usize;
-
-        let v0 = _mm256_castsi256_si128(vec256);
-        let cidx0 = _mm_or_si128(
-            unsafe { _mm_load_si128(P16REV_TABA.0[m0].as_ptr().cast()) },
-            unsafe { _mm_loadu_si128(P16REV_TABB0.0[m1].as_ptr().add(pc0).cast()) },
-        );
-        let comb0 = _mm_shuffle_epi8(v0, cidx0);
-        if KEEP_LEFT {
-            unsafe { _mm_storeu_si128(l_ptr.add(lc).cast(), comb0) };
-        }
-        if KEEP_RIGHT {
-            unsafe {
-                _mm_storeu_si128(right_ptr.add(rc).cast(), _mm_shuffle_epi8(comb0, rev16));
-            }
-        }
-
-        let v1 = _mm256_extracti128_si256::<1>(vec256);
-        let cidx1 = _mm_or_si128(
-            unsafe { _mm_load_si128(P16REV_TABA.0[m2].as_ptr().cast()) },
-            unsafe { _mm_loadu_si128(P16REV_TABB0.0[m3].as_ptr().add(pc2).cast()) },
-        );
-        let comb1 = _mm_shuffle_epi8(v1, cidx1);
-        if KEEP_LEFT {
-            unsafe { _mm_storeu_si128(l_ptr.add(lc + (16 - pc01)).cast(), comb1) };
-        }
-        if KEEP_RIGHT {
-            unsafe {
-                _mm_storeu_si128(
-                    right_ptr.add(rc + pc01).cast(),
-                    _mm_shuffle_epi8(comb1, rev16),
-                );
-            }
-        }
-
-        rc += pc_all;
-        lc += 32 - pc_all;
         idx += 32;
     }
 
@@ -1273,64 +1286,18 @@ pub(super) unsafe fn partition_ranks_sides_avx2<const KEEP_LEFT: bool, const KEE
         let right_ptr = right_out.as_mut_ptr();
         while idx + 32 <= len {
             let vec256 = unsafe { _mm256_loadu_si256(r_ptr.add(idx).cast()) };
-            let cmp = _mm256_cmpeq_epi8(_mm256_min_epu8(vec256, vpivot256), vpivot256);
-            let m32 = _mm256_movemask_epi8(cmp) as u32;
             unsafe {
-                bm_out
-                    .as_mut_ptr()
-                    .add(idx >> 3)
-                    .cast::<u32>()
-                    .write_unaligned(m32.to_le());
+                partition_32b_p16rev_avx2::<KEEP_LEFT, KEEP_RIGHT>(
+                    vec256,
+                    vpivot256,
+                    rev16,
+                    bm_out.as_mut_ptr().add(idx >> 3),
+                    l_ptr,
+                    right_ptr,
+                    &mut lc,
+                    &mut rc,
+                );
             }
-            if !KEEP_LEFT && !KEEP_RIGHT {
-                rc += m32.count_ones() as usize;
-                idx += 32;
-                continue;
-            }
-            let m0 = (m32 & 0xFF) as usize;
-            let m1 = ((m32 >> 8) & 0xFF) as usize;
-            let m2 = ((m32 >> 16) & 0xFF) as usize;
-            let m3 = (m32 >> 24) as usize;
-            let pc0 = m0.count_ones() as usize;
-            let pc01 = (m32 & 0xFFFF).count_ones() as usize;
-            let pc2 = m2.count_ones() as usize;
-            let pc_all = m32.count_ones() as usize;
-
-            let v0 = _mm256_castsi256_si128(vec256);
-            let cidx0 = _mm_or_si128(
-                unsafe { _mm_load_si128(P16REV_TABA.0[m0].as_ptr().cast()) },
-                unsafe { _mm_loadu_si128(P16REV_TABB0.0[m1].as_ptr().add(pc0).cast()) },
-            );
-            let comb0 = _mm_shuffle_epi8(v0, cidx0);
-            if KEEP_LEFT {
-                unsafe { _mm_storeu_si128(l_ptr.add(lc).cast(), comb0) };
-            }
-            if KEEP_RIGHT {
-                unsafe {
-                    _mm_storeu_si128(right_ptr.add(rc).cast(), _mm_shuffle_epi8(comb0, rev16));
-                }
-            }
-
-            let v1 = _mm256_extracti128_si256::<1>(vec256);
-            let cidx1 = _mm_or_si128(
-                unsafe { _mm_load_si128(P16REV_TABA.0[m2].as_ptr().cast()) },
-                unsafe { _mm_loadu_si128(P16REV_TABB0.0[m3].as_ptr().add(pc2).cast()) },
-            );
-            let comb1 = _mm_shuffle_epi8(v1, cidx1);
-            if KEEP_LEFT {
-                unsafe { _mm_storeu_si128(l_ptr.add(lc + (16 - pc01)).cast(), comb1) };
-            }
-            if KEEP_RIGHT {
-                unsafe {
-                    _mm_storeu_si128(
-                        right_ptr.add(rc + pc01).cast(),
-                        _mm_shuffle_epi8(comb1, rev16),
-                    );
-                }
-            }
-
-            rc += pc_all;
-            lc += 32 - pc_all;
             idx += 32;
         }
     }
@@ -1639,16 +1606,16 @@ fn lut_rows_avx2<const K: usize>(table: &[u8]) -> [__m256i; K] {
     })
 }
 
-/// Looks up every byte of `idx` in a `K * 16`-entry table (`K` is 8 or 16): a `VPSHUFB` per
-/// 16-entry row on the low four bits, then a tree of `VPBLENDVB` on bits 4 and up. Bytes of
-/// `idx` must be below `K * 16`.
+/// Looks up every byte of `idx` in a `K * 16`-entry table (`K` in `{1, 2, 4, 8, 16}`): a
+/// `VPSHUFB` per 16-entry row on the low four bits, then a tree of `VPBLENDVB` on bits 4 and up.
+/// Bytes of `idx` must be below `K * 16` unless the caller overwrites out-of-range lanes.
 #[inline]
 #[target_feature(enable = "avx2")]
 fn lut_avx2<const K: usize>(rows: &[__m256i; K], idx: __m256i) -> __m256i {
-    debug_assert!(K == 8 || K == 16);
-    // When `K == 8`, every byte of `idx` is `< 128` (MSB clear) so `VPSHUFB` already masks to the
-    // low 4 bits; only `K == 16` needs `AND 0x0F` to clear bit 7.
-    let lo = if K == 8 {
+    debug_assert!(matches!(K, 1 | 2 | 4 | 8 | 16));
+    // When `K < 16`, in-range bytes of `idx` are `< 128` (MSB clear) so `VPSHUFB` already masks
+    // to the low 4 bits; only `K == 16` needs `AND 0x0F` to clear bit 7.
+    let lo = if K < 16 {
         idx
     } else {
         _mm256_and_si256(idx, _mm256_set1_epi8(0x0F))
@@ -1674,29 +1641,33 @@ fn lut_avx2<const K: usize>(rows: &[__m256i; K], idx: __m256i) -> __m256i {
     v[0]
 }
 
-/// Maps 32 bytes per step through a 256-entry table. Returns `true` if any output byte is
-/// `0xFF`.
-///
-/// # Safety
-/// The CPU must support AVX2, and `dst` must hold `src.len()` bytes.
+#[inline]
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn map_bytes_lut_avx2<const CHECK_FF: bool>(
+unsafe fn map_bytes_lut_k_avx2<const K: usize, const CHECK_FF: bool>(
     src: &[u8],
     lut: &[u8; 256],
     dst: &mut [u8],
 ) -> bool {
     let len = src.len();
     debug_assert!(dst.len() >= len);
-    let rows = lut_rows_avx2::<16>(lut);
+    let rows = lut_rows_avx2::<K>(lut);
+    let zero = _mm256_setzero_si256();
     let ff = _mm256_set1_epi8(-1);
+    let hi_mask = _mm256_set1_epi8((!((K * 16 - 1) as u8)) as i8);
     let mut hit = _mm256_setzero_si256();
     let mut idx = 0usize;
     while idx + 32 <= len {
         // SAFETY: `idx + 32 <= len` for both `src` and `dst`.
         unsafe {
             let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
-            let r = lut_avx2(&rows, v);
+            let mut r = lut_avx2(&rows, v);
             if CHECK_FF {
+                if K < 8 {
+                    let in_range = _mm256_cmpeq_epi8(_mm256_and_si256(v, hi_mask), zero);
+                    r = _mm256_blendv_epi8(ff, r, in_range);
+                } else if K == 8 {
+                    r = _mm256_blendv_epi8(r, ff, v);
+                }
                 hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
             }
             _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
@@ -1714,31 +1685,19 @@ pub(super) unsafe fn map_bytes_lut_avx2<const CHECK_FF: bool>(
     CHECK_FF && (_mm256_movemask_epi8(hit) != 0 || tail != 0)
 }
 
+/// Maps 32 bytes per step through a 256-entry table. Returns `true` if any output byte is
+/// `0xFF`.
+///
+/// # Safety
+/// The CPU must support AVX2, and `dst` must hold `src.len()` bytes.
 #[target_feature(enable = "avx2")]
-#[inline]
-unsafe fn map256_d5(v: __m256i, t0: __m256i, t1: __m256i) -> __m256i {
-    _mm256_blendv_epi8(
-        _mm256_shuffle_epi8(t0, v),
-        _mm256_shuffle_epi8(t1, v),
-        _mm256_slli_epi16::<3>(v),
-    )
-}
-
-#[target_feature(enable = "avx2")]
-#[inline]
-unsafe fn map256_d6(v: __m256i, t: &[__m256i; 4]) -> __m256i {
-    let s3 = _mm256_slli_epi16::<3>(v);
-    let lo = _mm256_blendv_epi8(
-        _mm256_shuffle_epi8(t[0], v),
-        _mm256_shuffle_epi8(t[1], v),
-        s3,
-    );
-    let hi = _mm256_blendv_epi8(
-        _mm256_shuffle_epi8(t[2], v),
-        _mm256_shuffle_epi8(t[3], v),
-        s3,
-    );
-    _mm256_blendv_epi8(lo, hi, _mm256_slli_epi16::<2>(v))
+pub(super) unsafe fn map_bytes_lut_avx2<const CHECK_FF: bool>(
+    src: &[u8],
+    lut: &[u8; 256],
+    dst: &mut [u8],
+) -> bool {
+    // SAFETY: Caller upholds AVX2 and `dst.len() >= src.len()`.
+    unsafe { map_bytes_lut_k_avx2::<16, CHECK_FF>(src, lut, dst) }
 }
 
 /// Bounded AVX2 LUT map exploiting `max_sym < 16`, `< 32`, `< 64`, or `< 128`.
@@ -1755,102 +1714,20 @@ pub(super) unsafe fn map_bytes_lut_bounded_avx2<const CHECK_FF: bool>(
     max_sym: u8,
     dst: &mut [u8],
 ) -> bool {
-    let len = src.len();
-    debug_assert!(dst.len() >= len);
-    if max_sym >= 128 {
-        // SAFETY: Same preconditions as `map_bytes_lut_avx2`.
-        return unsafe { map_bytes_lut_avx2::<CHECK_FF>(src, lut, dst) };
-    }
-    let zero = _mm256_setzero_si256();
-    let ff = _mm256_set1_epi8(-1);
-    let mut hit = _mm256_setzero_si256();
-    let mut idx = 0usize;
-    if max_sym < 16 {
-        // SAFETY: `lut` has 256 bytes.
-        let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().cast()) });
-        let hi_mask = _mm256_set1_epi8(0xF0u8 as i8);
-        while idx + 32 <= len {
-            // SAFETY: `idx + 32 <= len`.
-            unsafe {
-                let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
-                let mut r = _mm256_shuffle_epi8(t0, v);
-                if CHECK_FF {
-                    let in_range = _mm256_cmpeq_epi8(_mm256_and_si256(v, hi_mask), zero);
-                    r = _mm256_blendv_epi8(ff, r, in_range);
-                    hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
-                }
-                _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
-            }
-            idx += 32;
-        }
-    } else if max_sym < 32 {
-        // SAFETY: `lut` has 256 bytes.
-        let t0 = _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().cast()) });
-        let t1 =
-            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().add(16).cast()) });
-        let hi_mask = _mm256_set1_epi8(0xE0u8 as i8);
-        while idx + 32 <= len {
-            // SAFETY: `idx + 32 <= len`.
-            unsafe {
-                let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
-                let mut r = map256_d5(v, t0, t1);
-                if CHECK_FF {
-                    let in_range = _mm256_cmpeq_epi8(_mm256_and_si256(v, hi_mask), zero);
-                    r = _mm256_blendv_epi8(ff, r, in_range);
-                    hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
-                }
-                _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
-            }
-            idx += 32;
-        }
-    } else if max_sym < 64 {
-        // SAFETY: `lut` has 256 bytes.
-        let t = [
-            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().cast()) }),
-            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().add(16).cast()) }),
-            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().add(32).cast()) }),
-            _mm256_broadcastsi128_si256(unsafe { _mm_loadu_si128(lut.as_ptr().add(48).cast()) }),
-        ];
-        let hi_mask = _mm256_set1_epi8(0xC0u8 as i8);
-        while idx + 32 <= len {
-            // SAFETY: `idx + 32 <= len`.
-            unsafe {
-                let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
-                let mut r = map256_d6(v, &t);
-                if CHECK_FF {
-                    let in_range = _mm256_cmpeq_epi8(_mm256_and_si256(v, hi_mask), zero);
-                    r = _mm256_blendv_epi8(ff, r, in_range);
-                    hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
-                }
-                _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
-            }
-            idx += 32;
-        }
-    } else {
-        let rows = lut_rows_avx2::<8>(lut);
-        while idx + 32 <= len {
-            // SAFETY: `idx + 32 <= len`.
-            unsafe {
-                let v = _mm256_loadu_si256(src.as_ptr().add(idx).cast());
-                let mut r = lut_avx2(&rows, v);
-                if CHECK_FF {
-                    r = _mm256_blendv_epi8(r, ff, v);
-                    hit = _mm256_or_si256(hit, _mm256_cmpeq_epi8(r, ff));
-                }
-                _mm256_storeu_si256(dst.as_mut_ptr().add(idx).cast(), r);
-            }
-            idx += 32;
+    // SAFETY: Caller upholds AVX2, `dst.len() >= src.len()`, and `lut` bounds.
+    unsafe {
+        if max_sym < 16 {
+            map_bytes_lut_k_avx2::<1, CHECK_FF>(src, lut, dst)
+        } else if max_sym < 32 {
+            map_bytes_lut_k_avx2::<2, CHECK_FF>(src, lut, dst)
+        } else if max_sym < 64 {
+            map_bytes_lut_k_avx2::<4, CHECK_FF>(src, lut, dst)
+        } else if max_sym < 128 {
+            map_bytes_lut_k_avx2::<8, CHECK_FF>(src, lut, dst)
+        } else {
+            map_bytes_lut_k_avx2::<16, CHECK_FF>(src, lut, dst)
         }
     }
-    let mut tail = 0u8;
-    for (d, &s) in dst[idx..len].iter_mut().zip(&src[idx..]) {
-        let v = lut[usize::from(s)];
-        if CHECK_FF {
-            tail |= u8::from(v == 0xFF);
-        }
-        *d = v;
-    }
-    CHECK_FF && (_mm256_movemask_epi8(hit) != 0 || tail != 0)
 }
 
 /// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]`, clearing
@@ -2941,4 +2818,54 @@ pub(super) unsafe fn dp_double_row_triangular_avx2(
             }
         }
     }
+}
+
+/// Adds a verified zero/one histogram without indexed per-byte updates.
+/// Returns false with counts untouched when any other symbol occurs.
+///
+/// # Safety
+/// AVX2 must be available.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn accumulate_boolean(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    let one = _mm256_set1_epi8(1);
+    let zero = _mm256_setzero_si256();
+    let mut total = _mm256_setzero_si256();
+    let mut at = 0usize;
+    while at + 128 <= bytes.len() {
+        // SAFETY: The loop bounds cover four complete source vectors.
+        let [first, second, third, fourth] = unsafe {
+            let p = bytes.as_ptr().add(at);
+            [
+                _mm256_loadu_si256(p.cast()),
+                _mm256_loadu_si256(p.add(32).cast()),
+                _mm256_loadu_si256(p.add(64).cast()),
+                _mm256_loadu_si256(p.add(96).cast()),
+            ]
+        };
+        let all = _mm256_or_si256(
+            _mm256_or_si256(first, second),
+            _mm256_or_si256(third, fourth),
+        );
+        let invalid = _mm256_andnot_si256(one, all);
+        if _mm256_testz_si256(invalid, invalid) == 0 {
+            return false;
+        }
+        let ab = _mm256_add_epi64(_mm256_sad_epu8(first, zero), _mm256_sad_epu8(second, zero));
+        let cd = _mm256_add_epi64(_mm256_sad_epu8(third, zero), _mm256_sad_epu8(fourth, zero));
+        total = _mm256_add_epi64(total, _mm256_add_epi64(ab, cd));
+        at += 128;
+    }
+    let mut lanes = [0u64; 4];
+    // SAFETY: lanes is exactly one writable 32-byte vector.
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), total) };
+    let mut ones: u64 = lanes.into_iter().sum();
+    for &b in &bytes[at..] {
+        if b > 1 {
+            return false;
+        }
+        ones += u64::from(b);
+    }
+    counts[0] = counts[0].saturating_add(bytes.len() as u64 - ones);
+    counts[1] = counts[1].saturating_add(ones);
+    true
 }
