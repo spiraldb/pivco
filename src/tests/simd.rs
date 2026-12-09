@@ -83,6 +83,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
         SkewLow,
         SkewHigh,
         Uniform,
+        BlockRuns,
     }
 
     let make_bm = |len: usize, pat: Pattern, seed: u64| -> Vec<u8> {
@@ -108,12 +109,19 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 bm
             }
             Pattern::Uniform => (0..nbytes).map(|_| rng.random::<u8>()).collect(),
+            Pattern::BlockRuns => (0..nbytes)
+                .map(|i| match (i / 8) % 3 {
+                    0 => 0,
+                    1 => 0xFF,
+                    _ => 0xA5,
+                })
+                .collect(),
         }
     };
 
     // Sweep every length `0..=550` on `Uniform`, `SkewLow`, and `SkewHigh` (hitting every NEON
     // 512-bit popcount iteration, 256-byte pipelined merge, 64-byte epilogue, 16-byte loop, 8-byte
-    // residue, and bit tail), plus pipeline boundaries up to 2,049 across all 7 patterns.
+    // residue, and bit tail), plus pipeline boundaries up to 2,049 across all patterns.
     let key_lengths = [
         0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 512, 513,
         767, 768, 769, 1_023, 1_024, 1_025, 2_047, 2_048, 2_049,
@@ -126,6 +134,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
         Pattern::SkewLow,
         Pattern::SkewHigh,
         Pattern::Uniform,
+        Pattern::BlockRuns,
     ];
 
     for (pat_i, pat) in patterns.into_iter().enumerate() {
@@ -187,43 +196,54 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 assert_eq!(rc_ip_right, k_right);
                 assert_eq!(&ip_right[..k], &ref_vv[..]);
 
-                // 2. cst_vec disjoint + in-place
-                let cst_left = vec![42u8; k_left];
-                let (ref_cv, _) = naive_merge(&bm, k, &cst_left, &right[..k_right]);
-                let mut expected_cv = vec![0u8; k];
-                let mut actual_cv = vec![0u8; k];
-                assert_eq!(
-                    merge_cst_vec_scalar(&bm, k, 42, &right, &mut expected_cv),
-                    k_right
-                );
-                assert_eq!(expected_cv, ref_cv);
-                assert_eq!(merge_cst_vec(&bm, k, 42, &right, &mut actual_cv), k_right);
-                assert_eq!(actual_cv, ref_cv);
+                // Include zero leaves with mixed runs at ordinary, non-sparse density.
+                for cst_sym in [0, 42] {
+                    // 2. cst_vec disjoint + in-place
+                    let cst_left = vec![cst_sym; k_left];
+                    let (ref_cv, _) = naive_merge(&bm, k, &cst_left, &right[..k_right]);
+                    let mut expected_cv = vec![0u8; k];
+                    let mut actual_cv = vec![0u8; k];
+                    assert_eq!(
+                        merge_cst_vec_scalar(&bm, k, cst_sym, &right, &mut expected_cv),
+                        k_right
+                    );
+                    assert_eq!(expected_cv, ref_cv);
+                    assert_eq!(
+                        merge_cst_vec(&bm, k, cst_sym, &right, &mut actual_cv),
+                        k_right
+                    );
+                    assert_eq!(actual_cv, ref_cv);
 
-                let mut ip_cv = vec![0u8; k + slack];
-                ip_cv[k_left..k].copy_from_slice(&right[..k_right]);
-                let vc_ip_cv = merge_cst_vec_in_place(&bm, k, 42, k_left, &mut ip_cv);
-                assert_eq!(vc_ip_cv, k_right);
-                assert_eq!(&ip_cv[..k], &ref_cv[..]);
+                    let mut ip_cv = vec![0u8; k + slack];
+                    ip_cv[k_left..k].copy_from_slice(&right[..k_right]);
+                    let vc_ip_cv = merge_cst_vec_in_place(&bm, k, cst_sym, k_left, &mut ip_cv);
+                    assert_eq!(vc_ip_cv, k_right);
+                    assert_eq!(&ip_cv[..k], &ref_cv[..]);
+                }
 
-                // 3. vec_cst disjoint + in-place
-                let cst_right = vec![99u8; k_right];
-                let (ref_vc, _) = naive_merge(&bm, k, &left[..k_left], &cst_right);
-                let mut expected_vc = vec![0u8; k];
-                let mut actual_vc = vec![0u8; k];
-                assert_eq!(
-                    merge_vec_cst_scalar(&bm, k, &left, 99, &mut expected_vc),
-                    k_left
-                );
-                assert_eq!(expected_vc, ref_vc);
-                assert_eq!(merge_vec_cst(&bm, k, &left, 99, &mut actual_vc), k_left);
-                assert_eq!(actual_vc, ref_vc);
+                for cst_sym in [0, 99] {
+                    // 3. vec_cst disjoint + in-place
+                    let cst_right = vec![cst_sym; k_right];
+                    let (ref_vc, _) = naive_merge(&bm, k, &left[..k_left], &cst_right);
+                    let mut expected_vc = vec![0u8; k];
+                    let mut actual_vc = vec![0u8; k];
+                    assert_eq!(
+                        merge_vec_cst_scalar(&bm, k, &left, cst_sym, &mut expected_vc),
+                        k_left
+                    );
+                    assert_eq!(expected_vc, ref_vc);
+                    assert_eq!(
+                        merge_vec_cst(&bm, k, &left, cst_sym, &mut actual_vc),
+                        k_left
+                    );
+                    assert_eq!(actual_vc, ref_vc);
 
-                let mut ip_vc = vec![0u8; k + slack];
-                ip_vc[k_right..k].copy_from_slice(&left[..k_left]);
-                let vc_ip_vc = merge_vec_cst_in_place(&bm, k, k_right, 99, &mut ip_vc);
-                assert_eq!(vc_ip_vc, k_left);
-                assert_eq!(&ip_vc[..k], &ref_vc[..]);
+                    let mut ip_vc = vec![0u8; k + slack];
+                    ip_vc[k_right..k].copy_from_slice(&left[..k_left]);
+                    let vc_ip_vc = merge_vec_cst_in_place(&bm, k, k_right, cst_sym, &mut ip_vc);
+                    assert_eq!(vc_ip_vc, k_left);
+                    assert_eq!(&ip_vc[..k], &ref_vc[..]);
+                }
 
                 // 4. cst_cst (depth-1 flat decode)
                 let (ref_cc, _) = naive_merge(&bm, k, &vec![17u8; k_left], &vec![131u8; k_right]);

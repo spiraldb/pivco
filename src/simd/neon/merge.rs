@@ -346,17 +346,29 @@ pub(in crate::simd) unsafe fn merge_vec_vec_neon(
 
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn merge_cst_16b(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, mask16: usize) {
+unsafe fn merge_cst_16b<const ZERO: bool>(
+    dst: *mut u8,
+    v_ptr: *const u8,
+    cst_vec: uint8x16_t,
+    mask16: usize,
+) {
     let s0 = unsafe { vld1q_s8(G_MERGE_SHUF0.0[mask16 & 0xFF].as_ptr()) };
     let s1 = unsafe { vld1q_s8(G_MERGE_SHUF1.0[(mask16 >> 8) & 0xFF].as_ptr()) };
     let sh = vreinterpretq_u8_s8(vabdq_s8(s0, s1));
-    let src = uint8x16x2_t(unsafe { vld1q_u8(v_ptr) }, cst_vec);
-    unsafe { vst1q_u8(dst, vqtbl2q_u8(src, sh)) };
+    let values = unsafe { vld1q_u8(v_ptr) };
+    let merged = if ZERO {
+        // Constant-side indices are >= 16. A single-table lookup supplies zeros
+        // there without loading a second table register.
+        vqtbl1q_u8(values, sh)
+    } else {
+        vqtbl2q_u8(uint8x16x2_t(values, cst_vec), sh)
+    };
+    unsafe { vst1q_u8(dst, merged) };
 }
 
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn merge_cst_neon_64b(
+unsafe fn merge_cst_neon_64b<const ZERO: bool>(
     o_ptr: *mut u8,
     v_ptr: *const u8,
     cst_vec: uint8x16_t,
@@ -367,10 +379,10 @@ unsafe fn merge_cst_neon_64b(
     let p1 = ((pfx >> 24) & 0xFF) as usize;
     let p2 = ((pfx >> 40) & 0xFF) as usize;
     unsafe {
-        merge_cst_16b(o_ptr, v_ptr, cst_vec, mask as usize);
-        merge_cst_16b(o_ptr.add(16), v_ptr.add(p0), cst_vec, (mask >> 16) as usize);
-        merge_cst_16b(o_ptr.add(32), v_ptr.add(p1), cst_vec, (mask >> 32) as usize);
-        merge_cst_16b(o_ptr.add(48), v_ptr.add(p2), cst_vec, (mask >> 48) as usize);
+        merge_cst_16b::<ZERO>(o_ptr, v_ptr, cst_vec, mask as usize);
+        merge_cst_16b::<ZERO>(o_ptr.add(16), v_ptr.add(p0), cst_vec, (mask >> 16) as usize);
+        merge_cst_16b::<ZERO>(o_ptr.add(32), v_ptr.add(p1), cst_vec, (mask >> 32) as usize);
+        merge_cst_16b::<ZERO>(o_ptr.add(48), v_ptr.add(p2), cst_vec, (mask >> 48) as usize);
     }
 }
 
@@ -413,7 +425,7 @@ unsafe fn merge_cst_side_neon_checked<const INVERT: bool>(
                 break;
             }
             unsafe {
-                merge_cst_neon_64b(out_ptr.add(idx), v_base.add(vc), cst_vec, mask, pfx);
+                merge_cst_neon_64b::<false>(out_ptr.add(idx), v_base.add(vc), cst_vec, mask, pfx);
             }
             vc += p3;
             idx += 64;
@@ -427,7 +439,7 @@ unsafe fn merge_cst_side_neon_checked<const INVERT: bool>(
     while idx + 16 <= k && vc + 16 <= v_len {
         let raw_m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
         let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
-        unsafe { merge_cst_16b(out_ptr.add(idx), v_base.add(vc), cst_vec, m16) };
+        unsafe { merge_cst_16b::<false>(out_ptr.add(idx), v_base.add(vc), cst_vec, m16) };
         vc += usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
         idx += 16;
     }
@@ -446,7 +458,7 @@ unsafe fn merge_cst_side_neon_checked<const INVERT: bool>(
 /// bitmap words with four 16-byte `cst_vec` stores.
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
+unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool, const ZERO: bool>(
     bm: &[u8],
     k: usize,
     cst_sym: u8,
@@ -476,7 +488,7 @@ unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
                         vst1q_u8(o_ptr.add(48), cst_vec);
                     }
                 } else {
-                    unsafe { merge_cst_neon_64b(o_ptr, v_ptr, cst_vec, mask, pfx) };
+                    unsafe { merge_cst_neon_64b::<ZERO>(o_ptr, v_ptr, cst_vec, mask, pfx) };
                     v_ptr = unsafe { v_ptr.add((pfx >> 56) as usize) };
                 }
                 o_ptr = unsafe { o_ptr.add(64) };
@@ -492,7 +504,7 @@ unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
                 vst1q_u8(o_ptr.add(48), cst_vec);
             }
         } else {
-            unsafe { merge_cst_neon_64b(o_ptr, v_ptr, cst_vec, mask, pfx) };
+            unsafe { merge_cst_neon_64b::<ZERO>(o_ptr, v_ptr, cst_vec, mask, pfx) };
             v_ptr = unsafe { v_ptr.add((pfx >> 56) as usize) };
         }
         o_ptr = unsafe { o_ptr.add(64) };
@@ -502,7 +514,7 @@ unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
     while idx + 16 <= k {
         let raw_m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
         let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
-        unsafe { merge_cst_16b(o_ptr, v_ptr, cst_vec, m16) };
+        unsafe { merge_cst_16b::<ZERO>(o_ptr, v_ptr, cst_vec, m16) };
         v_ptr =
             unsafe { v_ptr.add(usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8])) };
         o_ptr = unsafe { o_ptr.add(16) };
@@ -519,11 +531,11 @@ unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
 }
 
-/// Out-of-line sparse entry point (`v_count * 8 < k`) so the dense fast path keeps a minimal
-/// register footprint.
+/// Out-of-line sparse or zero-constant entry point so the dense fast path keeps a minimal
+/// register footprint. `ZERO` requires `cst_sym == 0`.
 #[inline(never)]
 #[target_feature(enable = "neon")]
-unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
+unsafe fn merge_cst_side_neon_sparse<const INVERT: bool, const ZERO: bool>(
     bm: &[u8],
     k: usize,
     cst_sym: u8,
@@ -531,7 +543,9 @@ unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
     v_len: usize,
     out_ptr: *mut u8,
 ) -> usize {
-    unsafe { merge_cst_side_neon_fast::<INVERT, true>(bm, k, cst_sym, v_base, v_len, out_ptr) }
+    unsafe {
+        merge_cst_side_neon_fast::<INVERT, true, ZERO>(bm, k, cst_sym, v_base, v_len, out_ptr)
+    }
 }
 
 /// 1-iter software-pipelined NEON constant-plus-vector merge. Returns `vc` (vector elements consumed).
@@ -550,12 +564,21 @@ pub(in crate::simd) unsafe fn merge_cst_side_neon<const INVERT: bool>(
             merge_cst_side_neon_checked::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
         };
     }
-    if sparse && k >= 64 {
+    // Zero-valued leaves can contain long zero runs even when the vector side
+    // is not globally sparse. Skip those words and use a one-table merge elsewhere.
+    if cst_sym == 0 {
         return unsafe {
-            merge_cst_side_neon_sparse::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+            merge_cst_side_neon_sparse::<INVERT, true>(bm, k, 0, v_base, v_len, out_ptr)
         };
     }
-    unsafe { merge_cst_side_neon_fast::<INVERT, false>(bm, k, cst_sym, v_base, v_len, out_ptr) }
+    if sparse && k >= 64 {
+        return unsafe {
+            merge_cst_side_neon_sparse::<INVERT, false>(bm, k, cst_sym, v_base, v_len, out_ptr)
+        };
+    }
+    unsafe {
+        merge_cst_side_neon_fast::<INVERT, false, false>(bm, k, cst_sym, v_base, v_len, out_ptr)
+    }
 }
 
 /// Table-free D=1 `vqtbl1q` bit-spread `merge_cst_cst_neon` (`neon.h:297-334`).
