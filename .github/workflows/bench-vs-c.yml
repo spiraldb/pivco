@@ -21,7 +21,7 @@ concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/vs-c'
         && format('label-{0}', github.run_id)
-        || github.event.pull_request.number || github.ref }}-${{ inputs.paired_head_sha }}
+        || github.event.pull_request.number || github.ref }}-${{ inputs.paired_head_sha }}-${{ inputs.canonical_e2e }}
   cancel-in-progress: true
 
 on:
@@ -37,6 +37,10 @@ on:
         description: Optional candidate commit SHA for paired Rust comparison
         type: string
         default: ""
+      canonical_e2e:
+        description: Compare canonical E2E executables with a same-executable control
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -204,7 +208,7 @@ jobs:
           mode: upsert
 
   paired:
-    if: github.repository == 'spiraldb/pivco' && inputs.paired_head_sha != ''
+    if: github.repository == 'spiraldb/pivco' && inputs.paired_head_sha != '' && !inputs.canonical_e2e
     strategy:
       fail-fast: false
       matrix:
@@ -322,5 +326,126 @@ jobs:
             paired-confirmation
             ${{ runner.temp }}/paired/metadata.json
             ${{ runner.temp }}/paired/paired_versions
+          if-no-files-found: ignore
+          retention-days: 30
+
+  canonical:
+    if: github.repository == 'spiraldb/pivco' && inputs.paired_head_sha != '' && inputs.canonical_e2e
+    name: Canonical E2E — ${{ matrix.features }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - features: x86_v4
+            family: c7i.2xlarge
+            rustflags: "-C target-cpu=x86-64-v4"
+          - features: x86_v3
+            family: c6a.2xlarge
+            rustflags: "-C target-cpu=x86-64-v3"
+    runs-on: >-
+      runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=ubuntu24-full-x64/spot=false/tag=canonical-${{ matrix.features }}
+    timeout-minutes: 45
+    env:
+      BASE_SHA: ${{ inputs.paired_base_sha }}
+      HEAD_SHA: ${{ inputs.paired_head_sha }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      BENCH_MAX_CPUS: "1"
+      PIVCO_BENCH_DATA: ${{ github.workspace }}/.bench-data
+      PIVCO_BENCH_REQUIRE_C: "1"
+      PIVCO_BENCH_INPUTS: all
+      PIVCO_BENCH_MAX_BYTES: "0"
+      PIVCO_BENCH_MAX_ROWS: "0"
+      PIVCO_BENCH_ALL_SAMPLES: "21"
+      PIVCO_BENCH_ALL_BATCH_MS: "5"
+      PIVCO_VS_C_SAMPLES: "21"
+      PIVCO_VS_C_BATCH_MS: "5"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/system-info
+      - name: Cache benchmark data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .bench-data
+          key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
+      - name: Fetch benchmark data
+        run: scripts/fetch-bench-data.sh
+      - name: Resolve immutable codec versions
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "$BASE_SHA" "$HEAD_SHA"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          git worktree add --detach "$RUNNER_TEMP/head" "$HEAD_SHA"
+          cargo fetch --locked --manifest-path "$RUNNER_TEMP/base/Cargo.toml"
+          cargo fetch --locked --manifest-path "$RUNNER_TEMP/head/Cargo.toml"
+      - name: Build canonical E2E executables
+        run: |
+          python3 tools/build_canonical_versions.py \
+            --base-source "$RUNNER_TEMP/base" --head-source "$RUNNER_TEMP/head" \
+            --base-id "$BASE_SHA" --head-id "$HEAD_SHA" --out "$RUNNER_TEMP/canonical"
+      - name: Build wire-equality verifier
+        run: |
+          python3 tools/build_paired_versions.py \
+            --base-source "$RUNNER_TEMP/base" --head-source "$RUNNER_TEMP/head" \
+            --base-id "$BASE_SHA" --head-id "$HEAD_SHA" --out "$RUNNER_TEMP/wire"
+      - name: Reserve benchmark CPU
+        run: sudo bash scripts/setup-benchmark.sh
+      - name: Check encoded streams without interpreting alias timings
+        env:
+          PIVCO_VS_C_SAMPLES: "1"
+          PIVCO_VS_C_BATCH_MS: "1"
+          PIVCO_VS_C_MODES: ph,pha,pha-auto,pha-exact,ph-sampled,pha-sampled,shallow-d3,shallow-d2,shallow-d1,shallow-d0,op-ph,op-pha
+        run: bash scripts/bench-taskset.sh "$RUNNER_TEMP/wire/paired_versions" .bench-data/bytes > wire-equality.tsv
+      - name: Run E2E benchmarks and identical-executable control
+        run: |
+          for side in control head base; do
+            version="$side"
+            [[ "$side" != control ]] || version=base
+            for example in bench_all vs_c; do
+              bash scripts/bench-taskset.sh "$RUNNER_TEMP/canonical/$version/$example" > "$side-$example.tsv"
+            done
+          done
+      - name: Report extrema and enforce unchanged cutoff
+        run: |
+          python3 tools/report_canonical_versions.py --tables . \
+            --metadata "$RUNNER_TEMP/canonical/metadata.json" --out canonical-summary.json
+        # Preserve the report even when its gate rejects the control or candidate.
+      - name: Write comparison summary
+        if: always()
+        run: |
+          if [[ -s canonical-summary.json ]]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          result = json.loads(Path('canonical-summary.json').read_text())
+          print('## Canonical E2E comparison\n')
+          print('Both revisions use the same crate names, build path, target directory, and benchmark drivers.\n')
+          print('The baseline executable is measured before and after the candidate. Control changes in either direction over 3% reject certification. Candidate times use the final baseline directly.\n')
+          summary = {k:result[k] for k in ['summary','cutoff_certified']}
+          summary['control_failure_count'] = len(result['control_failures'])
+          summary['candidate_failure_count'] = len(result['candidate_failures'])
+          summary['worst_controls'] = sorted(result['control_failures'],key=lambda r:r['control_spread'],reverse=True)[:10]
+          summary['worst_candidates'] = sorted(result['candidate_failures'],key=lambda r:r['head_over_base'],reverse=True)[:10]
+          print('All measurements and failures are retained in canonical-summary.json.\n')
+          print('```json\n' + json.dumps(summary,indent=2) + '\n```')
+          PY
+          fi
+      - name: Upload canonical comparisons and executables
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: canonical-e2e-${{ matrix.features }}
+          path: |
+            control-*.tsv
+            base-*.tsv
+            head-*.tsv
+            wire-equality.tsv
+            canonical-summary.json
+            ${{ runner.temp }}/canonical/metadata.json
+            ${{ runner.temp }}/canonical/*-build.log
+            ${{ runner.temp }}/canonical/base
+            ${{ runner.temp }}/canonical/head
           if-no-files-found: ignore
           retention-days: 30
