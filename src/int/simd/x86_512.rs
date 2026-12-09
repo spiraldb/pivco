@@ -18,6 +18,9 @@ use core::arch::x86_64::_mm_cvtsi128_si64;
 use core::arch::x86_64::_mm_extract_epi32;
 use core::arch::x86_64::_mm_extract_epi64;
 use core::arch::x86_64::_mm_loadu_si128;
+use core::arch::x86_64::_mm_maskz_loadu_epi8;
+use core::arch::x86_64::_mm_set1_epi8;
+use core::arch::x86_64::_mm_test_epi8_mask;
 use core::arch::x86_64::_mm512_add_epi8;
 use core::arch::x86_64::_mm512_add_epi32;
 use core::arch::x86_64::_mm512_add_epi64;
@@ -52,6 +55,7 @@ use core::arch::x86_64::_mm512_set1_epi64;
 use core::arch::x86_64::_mm512_set4_epi32;
 use core::arch::x86_64::_mm512_setzero_si512;
 use core::arch::x86_64::_mm512_shldv_epi32;
+use core::arch::x86_64::_mm512_shldv_epi64;
 use core::arch::x86_64::_mm512_shuffle_epi8;
 use core::arch::x86_64::_mm512_sllv_epi32;
 use core::arch::x86_64::_mm512_sllv_epi64;
@@ -370,6 +374,199 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
             lane_bits >>= 16;
         }
         start += 64;
+    }
+    bit_pos
+}
+
+/// Writes `map_out` of the first `n` (at most 8) 64-bit lanes of `v` to `dst`.
+///
+/// # Safety
+///
+/// `dst` is valid for `n` writes.
+#[inline]
+#[target_feature(enable = "avx512f")]
+unsafe fn emit8<Out, F: Fn(u64) -> Out>(
+    v: __m512i,
+    dst: *mut MaybeUninit<Out>,
+    n: usize,
+    map_out: &F,
+) {
+    // SAFETY: `__m512i` and `[u64; 8]` have the same size and every bit pattern is valid.
+    let lanes: [u64; 8] = unsafe { core::mem::transmute(v) };
+    for (j, &lane) in lanes[..n].iter().enumerate() {
+        // SAFETY: the caller guarantees `n` writes.
+        unsafe { (*dst.add(j)).write(map_out(lane)) };
+    }
+}
+
+/// One-pass AVX-512 `Pow2-Bin` decode in 32-bit lanes (16 symbols per step) for `max_ebits <= 25`,
+/// writing directly through `map_out` into `dst` with no intermediate `u64` buffer and no separate
+/// `sum_pow2_raw_bits` pass.
+///
+/// # Safety
+///
+/// `dst.len() == syms.len()`, and every symbol has at most [`NARROW_MAX_EBITS`] raw bits (other
+/// symbols give wrong values). Raw loads are masked to `raw`.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2")]
+pub(super) unsafe fn decode_pow2_values_narrow<Out, F: Fn(u64) -> Out>(
+    syms: &[u8],
+    raw: &[u8],
+    mut bit_pos: usize,
+    dst: &mut [MaybeUninit<Out>],
+    map_out: F,
+) -> usize {
+    debug_assert_eq!(syms.len(), dst.len());
+    let zero = _mm512_setzero_si512();
+    let one = _mm512_set1_epi32(1);
+    let two = _mm512_set1_epi32(2);
+    let c24 = _mm512_set1_epi32(24);
+    let c31 = _mm512_set1_epi32(31);
+    let c32 = _mm512_set1_epi32(32);
+    let seven = _mm512_set1_epi32(7);
+    let mask_e0 = _mm_set1_epi8(0xE0u8 as i8);
+    // Within each 128-bit lane, dword `d` broadcasts its byte `4 * d`.
+    let bcast = _mm512_set4_epi32(0x0C0C_0C0C, 0x0808_0808, 0x0404_0404, 0);
+    let ramp = _mm512_set1_epi32(0x0302_0100);
+    let count = syms.len();
+    let out = dst.as_mut_ptr();
+    let mut start = 0usize;
+    while start < count {
+        let valid = (count - start).min(16);
+        // SAFETY: the masked load reads `syms[start..start + valid]` and zeroes lanes `valid..16`.
+        let packed = unsafe {
+            _mm_maskz_loadu_epi8(low_mask(valid) as u16, syms.as_ptr().add(start).cast())
+        };
+        if _mm_test_epi8_mask(packed, mask_e0) == 0 {
+            for j in 0..valid {
+                // SAFETY: `start + valid <= count == dst.len()` and `syms[start + j] < 32`.
+                unsafe {
+                    let s = *syms.as_ptr().add(start + j);
+                    (*out.add(start + j)).write(map_out(u64::from(s)));
+                }
+            }
+            start += valid;
+            continue;
+        }
+        let sym = _mm512_cvtepu8_epi32(packed);
+        let big = _mm512_cmpgt_epu32_mask(sym, c31);
+        let e32 = _mm512_maskz_srli_epi32::<1>(big, _mm512_sub_epi32(sym, c24));
+        let mut incl = _mm512_add_epi32(e32, _mm512_alignr_epi32::<15>(e32, zero));
+        incl = _mm512_add_epi32(incl, _mm512_alignr_epi32::<14>(incl, zero));
+        incl = _mm512_add_epi32(incl, _mm512_alignr_epi32::<12>(incl, zero));
+        incl = _mm512_add_epi32(incl, _mm512_alignr_epi32::<8>(incl, zero));
+        let rel = _mm512_add_epi32(
+            _mm512_sub_epi32(incl, e32),
+            _mm512_set1_epi32((bit_pos & 7) as i32),
+        );
+        // SAFETY: AVX-512 is enabled here; the load is masked to `raw`.
+        let window = unsafe { raw_window(raw, bit_pos >> 3) };
+        let idx = _mm512_add_epi8(
+            _mm512_shuffle_epi8(_mm512_srli_epi32::<3>(rel), bcast),
+            ramp,
+        );
+        let words = _mm512_permutexvar_epi8(idx, window);
+        let field = _mm512_sllv_epi32(
+            words,
+            _mm512_sub_epi32(_mm512_sub_epi32(c32, e32), _mm512_and_si512(rel, seven)),
+        );
+        let l32 =
+            _mm512_mask_blend_epi32(big, sym, _mm512_add_epi32(two, _mm512_and_si512(sym, one)));
+        let value = _mm512_shldv_epi32(l32, field, e32);
+        // SAFETY: `start + valid <= count == dst.len()`.
+        unsafe { emit16(value, out.add(start), valid, &map_out) };
+        bit_pos += _mm_extract_epi32::<3>(_mm512_extracti32x4_epi32::<3>(incl)) as u32 as usize;
+        start += 16;
+    }
+    bit_pos
+}
+
+/// One-pass AVX-512 `Pow2-Bin` decode in 64-bit lanes (8 symbols per step) for `max_ebits <= 57`,
+/// writing directly through `map_out` into `dst` with no intermediate `u64` buffer and no separate
+/// `sum_pow2_raw_bits` pass.
+///
+/// # Safety
+///
+/// `dst.len() == syms.len()`, and every symbol has at most [`super::WIDE_MAX_EBITS`] raw bits
+/// (other symbols give wrong values). Raw loads are masked to `raw`.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi2")]
+pub(super) unsafe fn decode_pow2_values_wide<Out, F: Fn(u64) -> Out>(
+    syms: &[u8],
+    raw: &[u8],
+    mut bit_pos: usize,
+    dst: &mut [MaybeUninit<Out>],
+    map_out: F,
+) -> usize {
+    debug_assert_eq!(syms.len(), dst.len());
+    let zero = _mm512_setzero_si512();
+    let one = _mm512_set1_epi64(1);
+    let two = _mm512_set1_epi64(2);
+    let c24 = _mm512_set1_epi64(24);
+    let c31 = _mm512_set1_epi64(31);
+    let c64 = _mm512_set1_epi64(64);
+    let seven = _mm512_set1_epi64(7);
+    let mask_e0 = _mm_set1_epi8(0xE0u8 as i8);
+    // Byte `j` of qword lane `l` selects byte `8 * l`: the lane's start byte index.
+    let bcast = _mm512_set_epi64(
+        0x3838_3838_3838_3838,
+        0x3030_3030_3030_3030,
+        0x2828_2828_2828_2828,
+        0x2020_2020_2020_2020,
+        0x1818_1818_1818_1818,
+        0x1010_1010_1010_1010,
+        0x0808_0808_0808_0808,
+        0,
+    );
+    let ramp = _mm512_set1_epi64(0x0706_0504_0302_0100);
+    let count = syms.len();
+    let out = dst.as_mut_ptr();
+    let mut start = 0usize;
+    while start < count {
+        let valid = (count - start).min(8);
+        // SAFETY: the masked load reads `syms[start..start + valid]` and zeroes lanes `valid..8`.
+        let packed = unsafe {
+            _mm_maskz_loadu_epi8(low_mask(valid) as u16, syms.as_ptr().add(start).cast())
+        };
+        if _mm_test_epi8_mask(packed, mask_e0) == 0 {
+            for j in 0..valid {
+                // SAFETY: `start + valid <= count == dst.len()` and `syms[start + j] < 32`.
+                unsafe {
+                    let s = *syms.as_ptr().add(start + j);
+                    (*out.add(start + j)).write(map_out(u64::from(s)));
+                }
+            }
+            start += valid;
+            continue;
+        }
+        let sym = _mm512_cvtepu8_epi64(packed);
+        let big = _mm512_cmpgt_epu64_mask(sym, c31);
+        let e64 = _mm512_maskz_srli_epi64::<1>(big, _mm512_sub_epi64(sym, c24));
+        let mut incl = _mm512_add_epi64(e64, _mm512_alignr_epi64::<7>(e64, zero));
+        incl = _mm512_add_epi64(incl, _mm512_alignr_epi64::<6>(incl, zero));
+        incl = _mm512_add_epi64(incl, _mm512_alignr_epi64::<4>(incl, zero));
+        let rel = _mm512_add_epi64(
+            _mm512_sub_epi64(incl, e64),
+            _mm512_set1_epi64((bit_pos & 7) as i64),
+        );
+        // SAFETY: AVX-512 is enabled here; the load is masked to `raw`.
+        let window = unsafe { raw_window(raw, bit_pos >> 3) };
+        let idx = _mm512_add_epi8(
+            _mm512_shuffle_epi8(_mm512_srli_epi64::<3>(rel), bcast),
+            ramp,
+        );
+        let words = _mm512_permutexvar_epi8(idx, window);
+        let field = _mm512_sllv_epi64(
+            words,
+            _mm512_sub_epi64(_mm512_sub_epi64(c64, e64), _mm512_and_si512(rel, seven)),
+        );
+        let l64 =
+            _mm512_mask_blend_epi64(big, sym, _mm512_add_epi64(two, _mm512_and_si512(sym, one)));
+        let value = _mm512_shldv_epi64(l64, field, e64);
+        // SAFETY: `start + valid <= count == dst.len()`.
+        unsafe { emit8(value, out.add(start), valid, &map_out) };
+        bit_pos += _mm_extract_epi64::<1>(_mm512_extracti32x4_epi32::<3>(incl)) as usize;
+        start += 8;
     }
     bit_pos
 }
