@@ -39,6 +39,7 @@ use core::arch::x86_64::_mm256_shuffle_epi8;
 use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_xor_si256;
 use core::arch::x86_64::_popcnt64;
+use core::mem::MaybeUninit;
 
 use super::super::X86_MERGE_SHUF0;
 use super::super::X86_MERGE_SHUF1;
@@ -282,9 +283,9 @@ pub(in crate::simd) unsafe fn merge_cst_side_sparse_avx2<const INVERT: bool>(
     let cst = _mm256_set1_epi8(cst_sym as i8);
     let mut idx = 0;
     let mut vc = 0;
-    while idx + 64 <= k && vc + 64 <= v_len {
-        // SAFETY: The guard covers the bitmap word, both output stores and
-        // the worst-case source reads of the two 32-byte merges.
+    while idx + 64 <= k {
+        // SAFETY: `idx + 64 <= k` covers the bitmap word and both 32-byte output stores; the
+        // non-zero branch verifies `vc + pop64 + 16 <= v_len` before both 32-byte merges.
         unsafe {
             let raw = bm.as_ptr().add(idx / 8).cast::<u64>().read_unaligned();
             let mask = if INVERT { !raw } else { raw };
@@ -292,6 +293,9 @@ pub(in crate::simd) unsafe fn merge_cst_side_sparse_avx2<const INVERT: bool>(
                 _mm256_storeu_si256(out_ptr.add(idx).cast(), cst);
                 _mm256_storeu_si256(out_ptr.add(idx + 32).cast(), cst);
             } else {
+                if vc + (mask.count_ones() as usize) + 16 > v_len {
+                    break;
+                }
                 merge_cv_step32::<INVERT, false>(bm.as_ptr(), idx, cst, v_base, out_ptr, &mut vc);
                 merge_cv_step32::<INVERT, false>(
                     bm.as_ptr(),
@@ -420,7 +424,7 @@ pub(in crate::simd) unsafe fn merge_cst_cst_avx2(
     k: usize,
     left_sym: u8,
     right_sym: u8,
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let vleft = _mm256_set1_epi8(left_sym as i8);
     let vright = _mm256_set1_epi8(right_sym as i8);
@@ -433,7 +437,7 @@ pub(in crate::simd) unsafe fn merge_cst_cst_avx2(
         1, 2, 4, 8, 16, 32, 64, -128,
     );
     let bm_ptr = bm.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut pos = 0usize;
 
     // A caller's byte slice may start half a vector into a cache line. Peel whole
@@ -510,7 +514,7 @@ pub(in crate::simd) unsafe fn merge_cst_cst_avx2(
     }
     while pos < k {
         let mb = (bm[pos >> 3] >> (pos & 7)) & 1;
-        out[pos] = if mb != 0 { right_sym } else { left_sym };
+        out[pos].write(if mb != 0 { right_sym } else { left_sym });
         pos += 1;
     }
 }

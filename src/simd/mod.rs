@@ -59,6 +59,236 @@ where
 /// (64 bytes with AVX-512) never read out of bounds or drop out of the fast loop.
 pub(crate) const MERGE_OVERREAD: usize = 64;
 
+/// Minimum trailing slack bytes needed by the active SIMD merge kernels on this CPU.
+#[inline]
+fn target_overread() -> usize {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        16
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let feats = x86::features();
+        if feats.avx512 {
+            64
+        } else if feats.avx2 && feats.popcnt {
+            16
+        } else {
+            0
+        }
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    {
+        0
+    }
+}
+
+/// Zeroes `overread` trailing slack bytes with fixed-width stores so LLVM avoids calling `memset`.
+///
+/// # Safety
+/// `ptr` must be valid for writes of `overread` bytes.
+#[inline]
+unsafe fn zero_overread(ptr: *mut MaybeUninit<u8>, overread: usize) {
+    #[cfg(target_arch = "x86_64")]
+    match overread {
+        16 => {
+            // SAFETY: caller guarantees `16` writable bytes at `ptr`.
+            unsafe { ptr.write_bytes(0, 16) };
+            return;
+        }
+        64 => {
+            // SAFETY: caller guarantees `64` writable bytes at `ptr`.
+            unsafe { ptr.write_bytes(0, 64) };
+            return;
+        }
+        _ => {}
+    }
+    // SAFETY: caller guarantees `overread` writable bytes at `ptr`.
+    unsafe { ptr.write_bytes(0, overread) };
+}
+
+/// Allocates a `Vec<MaybeUninit<u8>>` of `len` bytes without zero-filling it.
+#[inline]
+pub(crate) fn alloc_uninit_u8_vec(len: usize) -> Vec<MaybeUninit<u8>> {
+    let mut v = Vec::with_capacity(len);
+    // SAFETY: `MaybeUninit<u8>` requires no initialization and capacity >= len.
+    unsafe { v.set_len(len) };
+    v
+}
+
+/// Grows `v` to at least `needed` bytes without zero-filling the newly exposed elements.
+#[inline]
+pub(crate) fn grow_uninit_u8_vec(v: &mut Vec<MaybeUninit<u8>>, needed: usize) {
+    if v.len() < needed {
+        v.reserve(needed - v.len());
+        // SAFETY: `MaybeUninit<u8>` requires no initialization and capacity >= needed.
+        unsafe { v.set_len(needed) };
+    }
+}
+
+/// Mutable byte buffer that may start uninitialized and tracks a contiguous initialized span
+/// `buf[init.start..init.end]`.
+///
+/// Invariant: `self.init.start <= self.init.end <= self.buf.len()`, and every byte in
+/// `self.buf[self.init.start..self.init.end]` is initialized.
+///
+/// Because no method exposes `&mut [MaybeUninit<u8>]` to safe callers, converting `&mut [u8]` into
+/// [`UninitMut`] is sound even in `#![forbid(unsafe_code)]` modules.
+pub(crate) struct UninitMut<'a> {
+    buf: &'a mut [MaybeUninit<u8>],
+    init: core::ops::Range<usize>,
+}
+
+impl<'a> UninitMut<'a> {
+    #[inline]
+    pub(crate) fn from_uninit(buf: &'a mut [MaybeUninit<u8>]) -> Self {
+        Self { buf, init: 0..0 }
+    }
+
+    #[inline]
+    pub(crate) fn from_init(slice: &'a mut [u8]) -> Self {
+        let len = slice.len();
+        // SAFETY: `MaybeUninit<u8>` has identical layout to `u8`, and `UninitMut` only allows
+        // writing initialized `u8` values so `slice` can never become uninitialized.
+        let buf = unsafe {
+            core::slice::from_raw_parts_mut(slice.as_mut_ptr().cast::<MaybeUninit<u8>>(), len)
+        };
+        Self { buf, init: 0..len }
+    }
+
+    #[inline]
+    pub(crate) fn empty() -> Self {
+        Self {
+            buf: &mut [],
+            init: 0..0,
+        }
+    }
+
+    /// Runs `f` on `&mut self.buf[off..]`, propagating the child's initialized span back into
+    /// `self.init`.
+    #[inline]
+    pub(crate) fn with_tail<R>(
+        &mut self,
+        off: usize,
+        f: impl FnOnce(&mut UninitMut<'_>) -> R,
+    ) -> R {
+        let mut sub = UninitMut {
+            buf: &mut self.buf[off..],
+            init: self.init.start.saturating_sub(off)..self.init.end.saturating_sub(off),
+        };
+        let ret = f(&mut sub);
+        let child_start = off + sub.init.start;
+        let child_end = off + sub.init.end;
+        if self.init.start <= child_start && child_start <= self.init.end {
+            self.init = self.init.start..self.init.end.max(child_end);
+        } else {
+            self.init = child_start..child_end;
+        }
+        ret
+    }
+
+    /// Runs `f` on `&mut self.buf[off..]` as scratch without disturbing `self.init`.
+    #[inline]
+    pub(crate) fn with_scratch_tail<R>(
+        &mut self,
+        off: usize,
+        f: impl FnOnce(&mut UninitMut<'_>) -> R,
+    ) -> R {
+        let mut sub = UninitMut {
+            buf: &mut self.buf[off..],
+            init: self.init.start.saturating_sub(off)..self.init.end.saturating_sub(off),
+        };
+        f(&mut sub)
+    }
+
+    /// Runs `f` on `&mut self.buf[..len]` as scratch without touching `self.buf[len..]` or
+    /// disturbing `self.init`.
+    #[inline]
+    pub(crate) fn with_scratch_prefix<R>(
+        &mut self,
+        len: usize,
+        f: impl FnOnce(&mut UninitMut<'_>) -> R,
+    ) -> R {
+        let mut sub = UninitMut {
+            buf: &mut self.buf[..len],
+            init: self.init.start.min(len)..self.init.end.min(len),
+        };
+        f(&mut sub)
+    }
+
+    /// Returns the number of contiguous initialized bytes starting at `off` (0 if `off` is
+    /// outside `self.init`).
+    #[inline]
+    fn init_len_from(&self, off: usize) -> usize {
+        if self.init.start <= off && off <= self.init.end {
+            self.init.end - off
+        } else {
+            0
+        }
+    }
+
+    /// Returns the initialized prefix starting at index `0` (empty if `self.init.start > 0`).
+    #[inline]
+    pub(crate) fn init_slice(&self) -> &[u8] {
+        self.init_slice_from(0)
+    }
+
+    /// Returns the contiguous initialized slice starting at `off` (empty if `off` is outside
+    /// `self.init`).
+    #[inline]
+    pub(crate) fn init_slice_from(&self, off: usize) -> &[u8] {
+        let len = self.init_len_from(off);
+        if len == 0 {
+            return &[];
+        }
+        // SAFETY: `self.init.start <= off < off + len == self.init.end <= self.buf.len()`, and
+        // `UninitMut`'s invariant guarantees every byte in `self.buf[self.init]` is initialized.
+        unsafe { core::slice::from_raw_parts(self.buf.as_ptr().add(off).cast::<u8>(), len) }
+    }
+
+    /// Consumes `self` and returns the initialized prefix starting at index `0`.
+    #[inline]
+    pub(crate) fn into_init_slice(self) -> &'a [u8] {
+        let len = self.init_len_from(0);
+        if len == 0 {
+            return &[];
+        }
+        // SAFETY: `0..len` is within `self.buf` and guaranteed initialized by `UninitMut`.
+        unsafe { core::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), len) }
+    }
+
+    /// Records that `self.buf[..k]` was just initialized and ensures up to `target_overread()`
+    /// trailing bytes are initialized (zeroing only if not already covered by `self.init`).
+    #[inline]
+    fn finish_write(&mut self, k: usize) {
+        let overread = target_overread();
+        let end = (k + overread).min(self.buf.len());
+        if self.init.start <= k && end <= self.init.end {
+            self.init = 0..self.init.end;
+            return;
+        }
+        if overread > 0 && k + overread <= self.buf.len() {
+            // SAFETY: `k + overread <= self.buf.len()`.
+            unsafe { zero_overread(self.buf.as_mut_ptr().add(k), overread) };
+        } else if k < end {
+            // SAFETY: `k < end <= self.buf.len()`.
+            unsafe { self.buf.as_mut_ptr().add(k).write_bytes(0, end - k) };
+        }
+        self.init = 0..end;
+    }
+
+    /// Fills the first `len` bytes with `val` and initializes up to [`MERGE_OVERREAD`] trailing
+    /// slack bytes.
+    #[inline]
+    pub(crate) fn fill_prefix(&mut self, len: usize, val: u8) {
+        self.buf[..len].fill(MaybeUninit::new(val));
+        self.finish_write(len);
+    }
+}
+
 /// Bytes past `len` reserved in [`partition_ranks_by_pivot`]'s left and right outputs so 64-wide
 /// SIMD kernels can store whole vectors.
 pub(crate) const PARTITION_SLACK: usize = 64;
@@ -521,13 +751,71 @@ pub(crate) fn merge_vec_vec(
     }
 }
 
+/// In-place 2-way merge on [`UninitMut`] where `left` resides at `buf[k_right..]` and `right` is a
+/// separate initialized slice, writing the merged `k` symbols to `buf[..k]` and returning `rc`,
+/// the count of `1`-bits in `bm[0..k]`.
+#[inline]
+pub(crate) fn merge_vec_vec_in_place_left_uninit(
+    bm: &[u8],
+    k: usize,
+    k_right: usize,
+    right: &[u8],
+    buf: &mut UninitMut<'_>,
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    assert!(
+        buf.buf.len() >= k,
+        "in-place left buffer too short for k={k}"
+    );
+    let l_off = k_right.min(buf.buf.len());
+    let l_len = buf.init_len_from(l_off);
+    let out_ptr = buf.buf.as_mut_ptr().cast::<u8>();
+    // SAFETY: `l_off <= buf.buf.len()`, `out_ptr` is valid for `k <= buf.buf.len()` writes,
+    // `l_base` shares `out_ptr`'s provenance over `buf.buf` with `l_len` guaranteed-initialized
+    // bytes, `right` is an initialized slice, and `merge_vec_vec_raw` writes all `k` bytes of
+    // `out_ptr[..k]`.
+    let rc = unsafe {
+        let l_base = out_ptr.add(l_off).cast_const();
+        merge_vec_vec_raw(bm, k, l_base, l_len, right.as_ptr(), right.len(), out_ptr)
+    };
+    buf.finish_write(k);
+    rc
+}
+
+/// In-place 2-way merge on [`UninitMut`] where `right` resides at `buf[k_left..]` and `left` is a
+/// separate initialized slice, writing the merged `k` symbols to `buf[..k]` and returning `rc`,
+/// the count of `1`-bits in `bm[0..k]`.
+#[inline]
+pub(crate) fn merge_vec_vec_in_place_right_uninit(
+    bm: &[u8],
+    k: usize,
+    left: &[u8],
+    k_left: usize,
+    buf: &mut UninitMut<'_>,
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    assert!(
+        buf.buf.len() >= k,
+        "in-place right buffer too short for k={k}"
+    );
+    let r_off = k_left.min(buf.buf.len());
+    let r_len = buf.init_len_from(r_off);
+    let out_ptr = buf.buf.as_mut_ptr().cast::<u8>();
+    // SAFETY: `r_off <= buf.buf.len()`, `out_ptr` is valid for `k <= buf.buf.len()` writes,
+    // `r_base` shares `out_ptr`'s provenance over `buf.buf` with `r_len` guaranteed-initialized
+    // bytes, `left` is an initialized slice, and `merge_vec_vec_raw` writes all `k` bytes of
+    // `out_ptr[..k]`.
+    let rc = unsafe {
+        let r_base = out_ptr.add(r_off).cast_const();
+        merge_vec_vec_raw(bm, k, left.as_ptr(), left.len(), r_base, r_len, out_ptr)
+    };
+    buf.finish_write(k);
+    rc
+}
 /// In-place 2-way merge where `left` resides at `buf[k_right..]` and `right` is a separate
 /// buffer, writing the merged `k` symbols to `buf[..k]` and returning `rc`, the count of `1`-bits
 /// in `bm[0..k]`.
-///
-/// Reads are clamped to `buf[k_right..]` and `right` so a corrupted `k_right` that disagrees with
-/// `popcount_bits(bm, k)` never reads out of bounds or panics; callers compare the returned `rc`
-/// against `k_right` afterwards.
+#[cfg(test)]
 #[inline]
 pub(crate) fn merge_vec_vec_in_place_left(
     bm: &[u8],
@@ -536,28 +824,13 @@ pub(crate) fn merge_vec_vec_in_place_left(
     right: &[u8],
     buf: &mut [u8],
 ) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    assert!(buf.len() >= k, "in-place left buffer too short for k={k}");
-    let buf_len = buf.len();
-    let out_ptr = buf.as_mut_ptr();
-    let l_off = k_right.min(buf_len);
-    let l_len = buf_len - l_off;
-    // SAFETY: `l_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `l_base` shares
-    // `out_ptr`'s provenance over `buf` with `l_len` readable bytes, and `merge_vec_vec_raw`
-    // clamps reads to `l_len` and `right.len()`.
-    unsafe {
-        let l_base = out_ptr.add(l_off).cast_const();
-        merge_vec_vec_raw(bm, k, l_base, l_len, right.as_ptr(), right.len(), out_ptr)
-    }
+    merge_vec_vec_in_place_left_uninit(bm, k, k_right, right, &mut UninitMut::from_init(buf))
 }
 
 /// In-place 2-way merge where `right` resides at `buf[k_left..]` and `left` is a separate buffer,
 /// writing the merged `k` symbols to `buf[..k]` and returning `rc`, the count of `1`-bits in
 /// `bm[0..k]`.
-///
-/// Reads are clamped to `left` and `buf[k_left..]` so a corrupted `k_left` that disagrees with
-/// `k - popcount_bits(bm, k)` never reads out of bounds or panics; callers compare the returned
-/// `rc` against `k - k_left` afterwards.
+#[cfg(test)]
 #[inline]
 pub(crate) fn merge_vec_vec_in_place_right(
     bm: &[u8],
@@ -566,19 +839,7 @@ pub(crate) fn merge_vec_vec_in_place_right(
     k_left: usize,
     buf: &mut [u8],
 ) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    assert!(buf.len() >= k, "in-place right buffer too short for k={k}");
-    let buf_len = buf.len();
-    let out_ptr = buf.as_mut_ptr();
-    let r_off = k_left.min(buf_len);
-    let r_len = buf_len - r_off;
-    // SAFETY: `r_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `r_base` shares
-    // `out_ptr`'s provenance over `buf` with `r_len` readable bytes, and `merge_vec_vec_raw`
-    // clamps reads to `left.len()` and `r_len`.
-    unsafe {
-        let r_base = out_ptr.add(r_off).cast_const();
-        merge_vec_vec_raw(bm, k, left.as_ptr(), left.len(), r_base, r_len, out_ptr)
-    }
+    merge_vec_vec_in_place_right_uninit(bm, k, left, k_left, &mut UninitMut::from_init(buf))
 }
 
 /// Raw-pointer inner dispatcher for bounded constant-plus-vector merge:
@@ -679,33 +940,6 @@ unsafe fn merge_cst_side_tail_raw<const INVERT: bool>(
     vc
 }
 
-#[inline]
-fn merge_cst_side_in_place<const INVERT: bool>(
-    bm: &[u8],
-    k: usize,
-    cst_sym: u8,
-    cst_count: usize,
-    buf: &mut [u8],
-) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    assert!(
-        buf.len() >= k,
-        "in-place constant merge buffer too short for k={k}"
-    );
-    let buf_len = buf.len();
-    let out_ptr = buf.as_mut_ptr();
-    let v_off = cst_count.min(buf_len);
-    let v_len = buf_len - v_off;
-    let vector_count = k.saturating_sub(cst_count);
-    // SAFETY: `v_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `v_base` shares
-    // `out_ptr`'s provenance over `buf` with `v_len` readable bytes, and `merge_cst_side_raw`
-    // clamps reads to `v_len`.
-    unsafe {
-        let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<INVERT>(bm, k, cst_sym, v_base, v_len, vector_count, out_ptr)
-    }
-}
-
 /// Bottom-up merge where `left` is a constant leaf symbol `cst0` and `right` is a decoded buffer
 /// `vec_right`, returning `vc`, the count of `1`-bits in `bm[0..k]`.
 #[inline]
@@ -733,10 +967,38 @@ pub(crate) fn merge_cst_vec(
     }
 }
 
+/// In-place `merge_cst_vec` on [`UninitMut`] where `right` resides at `buf[k_left..]`, writing
+/// `k` merged bytes to `buf[..k]` and returning `vc`, the count of `1`-bits in `bm[0..k]`.
+#[inline]
+pub(crate) fn merge_cst_vec_in_place_uninit(
+    bm: &[u8],
+    k: usize,
+    cst0: u8,
+    k_left: usize,
+    buf: &mut UninitMut<'_>,
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    assert!(
+        buf.buf.len() >= k,
+        "in-place cst_vec buffer too short for k={k}"
+    );
+    let v_off = k_left.min(buf.buf.len());
+    let v_len = buf.init_len_from(v_off);
+    let vector_count = k.saturating_sub(k_left);
+    let out_ptr = buf.buf.as_mut_ptr().cast::<u8>();
+    // SAFETY: `v_off <= buf.buf.len()`, `out_ptr` is valid for `k <= buf.buf.len()` writes,
+    // `v_base` shares `out_ptr`'s provenance over `buf.buf` with `v_len` guaranteed-initialized
+    // bytes, and `merge_cst_side_raw` writes all `k` bytes of `out_ptr[..k]`.
+    let vc = unsafe {
+        let v_base = out_ptr.add(v_off).cast_const();
+        merge_cst_side_raw::<false>(bm, k, cst0, v_base, v_len, vector_count, out_ptr)
+    };
+    buf.finish_write(k);
+    vc
+}
 /// In-place `merge_cst_vec` where `right` resides at `buf[k_left..]`, writing `k` merged bytes to
 /// `buf[..k]` and returning `vc`, the count of `1`-bits in `bm[0..k]`.
-///
-/// Reads are clamped to `buf[k_left..]` so a corrupted `k_left` never reads out of bounds.
+#[cfg(test)]
 #[inline]
 pub(crate) fn merge_cst_vec_in_place(
     bm: &[u8],
@@ -745,7 +1007,7 @@ pub(crate) fn merge_cst_vec_in_place(
     k_left: usize,
     buf: &mut [u8],
 ) -> usize {
-    merge_cst_side_in_place::<false>(bm, k, cst0, k_left, buf)
+    merge_cst_vec_in_place_uninit(bm, k, cst0, k_left, &mut UninitMut::from_init(buf))
 }
 
 /// Bottom-up merge where `left` is a decoded buffer `vec_left` and `right` is a constant leaf
@@ -775,10 +1037,38 @@ pub(crate) fn merge_vec_cst(
     }
 }
 
+/// In-place `merge_vec_cst` on [`UninitMut`] where `left` resides at `buf[k_right..]`, writing
+/// `k` merged bytes to `buf[..k]` and returning `vc`, the count of `0`-bits in `bm[0..k]`.
+#[inline]
+pub(crate) fn merge_vec_cst_in_place_uninit(
+    bm: &[u8],
+    k: usize,
+    k_right: usize,
+    cst1: u8,
+    buf: &mut UninitMut<'_>,
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    assert!(
+        buf.buf.len() >= k,
+        "in-place vec_cst buffer too short for k={k}"
+    );
+    let v_off = k_right.min(buf.buf.len());
+    let v_len = buf.init_len_from(v_off);
+    let vector_count = k.saturating_sub(k_right);
+    let out_ptr = buf.buf.as_mut_ptr().cast::<u8>();
+    // SAFETY: `v_off <= buf.buf.len()`, `out_ptr` is valid for `k <= buf.buf.len()` writes,
+    // `v_base` shares `out_ptr`'s provenance over `buf.buf` with `v_len` guaranteed-initialized
+    // bytes, and `merge_cst_side_raw` writes all `k` bytes of `out_ptr[..k]`.
+    let vc = unsafe {
+        let v_base = out_ptr.add(v_off).cast_const();
+        merge_cst_side_raw::<true>(bm, k, cst1, v_base, v_len, vector_count, out_ptr)
+    };
+    buf.finish_write(k);
+    vc
+}
 /// In-place `merge_vec_cst` where `left` resides at `buf[k_right..]`, writing `k` merged bytes to
 /// `buf[..k]` and returning `vc`, the count of `0`-bits in `bm[0..k]`.
-///
-/// Reads are clamped to `buf[k_right..]` so a corrupted `k_right` never reads out of bounds.
+#[cfg(test)]
 #[inline]
 pub(crate) fn merge_vec_cst_in_place(
     bm: &[u8],
@@ -787,14 +1077,31 @@ pub(crate) fn merge_vec_cst_in_place(
     cst1: u8,
     buf: &mut [u8],
 ) -> usize {
-    merge_cst_side_in_place::<true>(bm, k, cst1, k_right, buf)
+    merge_vec_cst_in_place_uninit(bm, k, k_right, cst1, &mut UninitMut::from_init(buf))
 }
 
 /// Bottom-up merge where both children are leaf symbols (`0 -> cst0`, `1 -> cst1`).
 #[inline]
 pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
+    merge_cst_cst_uninit(bm, k, cst0, cst1, &mut UninitMut::from_init(&mut out[..k]));
+}
+
+/// [`merge_cst_cst`] writing into [`UninitMut`].
+#[inline]
+pub(crate) fn merge_cst_cst_uninit(
+    bm: &[u8],
+    k: usize,
+    cst0: u8,
+    cst1: u8,
+    out: &mut UninitMut<'_>,
+) {
     assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    let out = &mut out[..k];
+    merge_cst_cst_into(bm, k, cst0, cst1, &mut out.buf[..k]);
+    out.finish_write(k);
+}
+
+#[inline]
+fn merge_cst_cst_into(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [MaybeUninit<u8>]) {
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         // SAFETY: `cfg` guarantees NEON; `bm` covers all `k` bits and `out.len() == k`.
@@ -805,7 +1112,9 @@ pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [
         let feats = x86::features();
         if feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set; `bm` covers `k` bits and `out.len() == k`.
-            unsafe { x86_512::merge_cst_cst_avx512(bm, k, cst0, cst1, out.as_mut_ptr()) };
+            unsafe {
+                x86_512::merge_cst_cst_avx512(bm, k, cst0, cst1, out.as_mut_ptr().cast::<u8>());
+            }
             return;
         }
         if feats.avx2 {
@@ -815,13 +1124,25 @@ pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [
         }
     }
     #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-    merge_cst_cst_scalar(bm, k, cst0, cst1, out);
+    merge_cst_cst_scalar_uninit(bm, k, cst0, cst1, out);
 }
 
 /// Portable scalar implementation of [`merge_cst_cst`].
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
+#[cfg(test)]
 #[inline]
 fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
+    merge_cst_cst_scalar_uninit(bm, k, cst0, cst1, UninitMut::from_init(&mut out[..k]).buf);
+}
+
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
+#[inline]
+fn merge_cst_cst_scalar_uninit(
+    bm: &[u8],
+    k: usize,
+    cst0: u8,
+    cst1: u8,
+    out: &mut [MaybeUninit<u8>],
+) {
     assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
     let out = &mut out[..k];
     let delta = cst0 ^ cst1;
@@ -829,27 +1150,51 @@ fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8])
     while pos + 8 <= k {
         let row = MERGE_BITS_TAB.0[usize::from(bm[pos >> 3])];
         for bit in 0..8 {
-            out[pos + bit] = cst0 ^ (delta & row[bit]);
+            out[pos + bit].write(cst0 ^ (delta & row[bit]));
         }
         pos += 8;
     }
     while pos < k {
         let mb = (bm[pos >> 3] >> (pos & 7)) & 1;
-        out[pos] = if mb != 0 { cst1 } else { cst0 };
+        out[pos].write(if mb != 0 { cst1 } else { cst0 });
         pos += 1;
     }
 }
 
 /// Unpacks `n` packed `d`-bit codes (`d in 2..=8`) from `packed` through `c2s[0..(1 << d)]` into
 /// `out[..n]`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
-    let out = &mut out[..n];
+    unpack_flat_codes_uninit(d, n, packed, c2s, &mut UninitMut::from_init(&mut out[..n]));
+}
+
+/// [`unpack_flat_codes`] writing into [`UninitMut`].
+#[inline]
+pub(crate) fn unpack_flat_codes_uninit(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out: &mut UninitMut<'_>,
+) {
     assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
     assert!(
         packed.len() >= (n * usize::from(d)).div_ceil(8),
         "packed flat-code buffer too short"
     );
+    unpack_flat_codes_into(d, n, packed, c2s, &mut out.buf[..n]);
+    out.finish_write(n);
+}
+
+#[inline]
+fn unpack_flat_codes_into(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out: &mut [MaybeUninit<u8>],
+) {
     if d >= 7 {
         unpack_flat_wide(d, n, packed, c2s, out);
         return;
@@ -895,10 +1240,11 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
             // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
             // `out.len() == n`.
             unsafe {
+                let ptr = out.as_mut_ptr().cast::<u8>();
                 match d {
-                    4 => x86_512::unpack_flat_d4_avx512(n, packed, c2s_64, out.as_mut_ptr()),
-                    6 => x86_512::unpack_flat_d6_avx512(n, packed, c2s_64, out.as_mut_ptr()),
-                    _ => x86_512::unpack_flat_avx512(d, n, packed, c2s_64, out.as_mut_ptr()),
+                    4 => x86_512::unpack_flat_d4_avx512(n, packed, c2s_64, ptr),
+                    6 => x86_512::unpack_flat_d6_avx512(n, packed, c2s_64, ptr),
+                    _ => x86_512::unpack_flat_avx512(d, n, packed, c2s_64, ptr),
                 }
             }
             return;
@@ -934,19 +1280,24 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
             }
         }
     }
-    unpack_flat_codes_scalar(d, n, packed, c2s_64, out);
+    unpack_flat_codes_scalar_uninit(d, n, packed, c2s_64, out);
 }
 
 /// Depth-7 and depth-8 flat subtrees. A depth-8 subtree is the whole 256-symbol tree, so its
 /// codes are bytes: an identity table makes decode a copy, and any other table a byte lookup.
 #[inline]
-fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
+fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [MaybeUninit<u8>]) {
     if d == 8 {
         let codes = &packed[..n];
         if c2s.iter().enumerate().all(|(i, &s)| usize::from(s) == i) {
-            out.copy_from_slice(codes);
+            // SAFETY: `codes` and `out` are non-overlapping and have length `n`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(codes.as_ptr(), out.as_mut_ptr().cast::<u8>(), n);
+            }
         } else {
-            map_bytes_lut_unchecked(codes, c2s, out);
+            for (o, &b) in out.iter_mut().zip(codes) {
+                o.write(c2s[usize::from(b)]);
+            }
         }
         return;
     }
@@ -964,7 +1315,9 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
         if feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
             // `out.len() == n`.
-            unsafe { x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr()) };
+            unsafe {
+                x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr().cast::<u8>());
+            }
             return;
         }
         if packed.len() >= (n * usize::from(d)).div_ceil(8) && feats.avx2 {
@@ -974,11 +1327,22 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
             return;
         }
     }
-    unpack_flat_wide_scalar(d, n, packed, c2s, out);
+    unpack_flat_wide_scalar_uninit(d, n, packed, c2s, out);
+}
+
+#[cfg(test)]
+fn unpack_flat_wide_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
+    unpack_flat_wide_scalar_uninit(d, n, packed, c2s, UninitMut::from_init(&mut out[..n]).buf);
 }
 
 /// Scalar unpack for any depth `2..=8`, reading codes LSB-first through a 16-bit window.
-fn unpack_flat_wide_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [u8]) {
+fn unpack_flat_wide_scalar_uninit(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out: &mut [MaybeUninit<u8>],
+) {
     assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
     assert!(
         packed.len() >= (n * usize::from(d)).div_ceil(8),
@@ -992,13 +1356,25 @@ fn unpack_flat_wide_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out:
         let lo = u16::from(packed[byte]);
         let hi = packed.get(byte + 1).copied().map_or(0, u16::from);
         let code = ((lo | (hi << 8)) >> (bit & 7)) & mask;
-        *o = c2s[usize::from(code)];
+        o.write(c2s[usize::from(code)]);
     }
 }
 
 /// Portable scalar unpack for flat subtrees of depth `2..=6` (`2^d <= 64` symbols).
+#[cfg(test)]
 #[inline]
 fn unpack_flat_codes_scalar(d: u8, n: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
+    unpack_flat_codes_scalar_uninit(d, n, packed, c2s, UninitMut::from_init(&mut out[..n]).buf);
+}
+
+#[inline]
+fn unpack_flat_codes_scalar_uninit(
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 64],
+    out: &mut [MaybeUninit<u8>],
+) {
     assert!(
         (2..=6).contains(&d),
         "invalid narrow flat subtree depth {d}"
@@ -1017,34 +1393,34 @@ fn unpack_flat_tail_scalar(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     match depth {
         2 => {
             while idx + 4 <= len {
                 let byte = packed[idx >> 2];
-                out[idx] = c2s[usize::from(byte & 3)];
-                out[idx + 1] = c2s[usize::from((byte >> 2) & 3)];
-                out[idx + 2] = c2s[usize::from((byte >> 4) & 3)];
-                out[idx + 3] = c2s[usize::from((byte >> 6) & 3)];
+                out[idx].write(c2s[usize::from(byte & 3)]);
+                out[idx + 1].write(c2s[usize::from((byte >> 2) & 3)]);
+                out[idx + 2].write(c2s[usize::from((byte >> 4) & 3)]);
+                out[idx + 3].write(c2s[usize::from((byte >> 6) & 3)]);
                 idx += 4;
             }
             if idx < len {
                 let byte = packed[idx >> 2];
                 for rem in 0..(len - idx) {
-                    out[idx + rem] = c2s[usize::from((byte >> (rem * 2)) & 3)];
+                    out[idx + rem].write(c2s[usize::from((byte >> (rem * 2)) & 3)]);
                 }
             }
         }
         4 => {
             while idx + 2 <= len {
                 let byte = packed[idx >> 1];
-                out[idx] = c2s[usize::from(byte & 0x0F)];
-                out[idx + 1] = c2s[usize::from(byte >> 4)];
+                out[idx].write(c2s[usize::from(byte & 0x0F)]);
+                out[idx + 1].write(c2s[usize::from(byte >> 4)]);
                 idx += 2;
             }
             if idx < len {
-                out[idx] = c2s[usize::from(packed[idx >> 1] & 0x0F)];
+                out[idx].write(c2s[usize::from(packed[idx >> 1] & 0x0F)]);
             }
         }
         _ => {
@@ -1065,7 +1441,7 @@ fn unpack_flat_tail_scalar(
                 let word = u64::from_le_bytes(chunk) >> (bp & 7);
                 for slot in 0..8 {
                     let code = ((word >> (slot * depth)) & mask) as usize;
-                    out[idx + slot] = c2s[code];
+                    out[idx + slot].write(c2s[code]);
                 }
                 idx += 8;
             }
@@ -1081,7 +1457,7 @@ fn unpack_flat_tail_scalar(
                 if bit_off + depth > 16 && byte_idx + 2 < packed.len() {
                     val |= u32::from(packed[byte_idx + 2]) << 16;
                 }
-                out[idx] = c2s[((val >> bit_off) & mask32) as usize];
+                out[idx].write(c2s[((val >> bit_off) & mask32) as usize]);
                 idx += 1;
             }
         }
