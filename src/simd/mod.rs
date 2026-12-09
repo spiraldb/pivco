@@ -26,6 +26,8 @@ pub(crate) mod x86;
 pub(crate) mod x86_512;
 #[cfg(target_arch = "x86_64")]
 mod x86_512_mapped_root;
+#[cfg(target_arch = "x86_64")]
+mod x86_dp;
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
 /// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.

@@ -1714,6 +1714,16 @@ pub(super) unsafe fn dp_sweep_row_avx512(
     dpt_stride: usize,
 ) {
     debug_assert!(row.len() > jcap && prow.len() > jcap);
+    if jcap < 128 && dpt_stride > jcap && bmax <= 8 {
+        // SAFETY: Same initialized bounds as this sweep; the width and stride guards
+        // ensure all live lanes fit the register specialization.
+        unsafe {
+            super::x86_dp::sweep_avx512(
+                row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
+            );
+        }
+        return;
+    }
     prow[..=jcap].fill(MaybeUninit::new(0));
     let rp = row.as_mut_ptr();
     let pp = prow.as_mut_ptr().cast::<u16>();
