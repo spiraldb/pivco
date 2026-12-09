@@ -49,7 +49,7 @@ use core::mem::MaybeUninit;
 
 use super::BYTE_MAX_EBITS;
 use super::POW2_LUTS64;
-use super::WIDE_MAX_EBITS;
+use super::POW2_WIDE256;
 use super::read_raw_u64_clamped;
 use crate::int::pow2_bin::raw_bits_of;
 
@@ -288,40 +288,6 @@ pub(super) unsafe fn decode_pow2_values_bytes<Out, F: Fn(u64) -> Out>(
     }
     bit_pos
 }
-
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-struct WideEntry {
-    base: u64,
-    mask: u64,
-}
-
-const fn pow2_wide_tables() -> ([u8; 256], [WideEntry; 256]) {
-    let mut eb = [0u8; 256];
-    let mut entries = [WideEntry { base: 0, mask: 0 }; 256];
-    let mut s = 0usize;
-    while s < 32 {
-        entries[s].base = s as u64;
-        s += 1;
-    }
-    while s < 256 {
-        let raw_e = ((s - 24) >> 1) as u8;
-        let clamped = if raw_e > WIDE_MAX_EBITS {
-            WIDE_MAX_EBITS
-        } else {
-            raw_e
-        };
-        eb[s] = clamped;
-        entries[s].mask = (1u64 << clamped) - 1;
-        if s < crate::int::pow2_bin::MAX_SYMS {
-            entries[s].base = ((2 + (s & 1)) as u64) << clamped;
-        }
-        s += 1;
-    }
-    (eb, entries)
-}
-
-static POW2_WIDE256: ([u8; 256], [WideEntry; 256]) = pow2_wide_tables();
 
 /// Rebuilds `Pow2-Bin` values (`max_ebits <= 57`) 8 symbols per step with zero per-element bounds
 /// checks using a parallel prefix sum, paired `(base, mask)` table loads, and unaligned 64-bit
