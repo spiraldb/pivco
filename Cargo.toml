@@ -1,6 +1,6 @@
 [package]
 name = "pivco"
-version = "0.1.0-unstable.3"
+version = "0.1.0-unstable.4"
 description = "Rust implementation of the PIVCO-Huffman wavelet-tree compression codec"
 license = "Apache-2.0"
 repository = "https://github.com/spiraldb/pivco"
