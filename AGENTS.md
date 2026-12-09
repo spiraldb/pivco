@@ -1,3 +1,14 @@
+# Pull requests
+
+Keep pull requests small and single-purpose (one optimization or feature per PR). Never commit
+local benchmark logs, JSON/CSV dumps, flamegraphs, or scratch harnesses.
+
+GitHub copies the PR description into the squash-merge commit message. Keep descriptions to a
+short `## Summary` describing only what the PR changes:
+
+- Do not reference draft or source PRs (`Extracted from #...`, `Split out of #...`).
+- Do not list excluded changes, LOC counts, or `## Verification` command/test-count checklists.
+
 # Benchmark changes
 
 CodSpeed tracks 22 Rust cases per runner. Before adding one, identify the regression it
@@ -20,5 +31,7 @@ Keep separate encode measurements when the cost of building those streams matter
 
 Keep existing benchmark names when the workload stays the same so CodSpeed can compare its
 history. Put full mode and corpus sweeps in local runs. Use the `bench/vs-c` PR label for
-comparisons with the C reference. See [BENCHMARKING.md](BENCHMARKING.md#local-codspeed-cli)
-for commands to list, filter, and run cases.
+comparisons with the C reference, and the `bench/all` PR label for end-to-end Rust sweeps
+covering integer columns (`ints-1024`, `ints-4096`) and byte block sizes (`bytes-1024`,
+`bytes-16k`). See [BENCHMARKING.md](BENCHMARKING.md#local-codspeed-cli) for commands to list,
+filter, and run cases.
