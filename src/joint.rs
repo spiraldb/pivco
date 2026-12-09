@@ -896,6 +896,37 @@ fn depth3_huffman_lower_bound(keys: &[u64]) -> u32 {
     huffman_cost
 }
 
+// Keep the infrequent shortcut out of the shared optimizer's hot code.
+#[cold]
+#[inline(never)]
+fn try_depth3_flat_bound(
+    counts: &[u64],
+    keys: &[u64],
+    code_lens: &mut [u8; MAX_SYMBOLS],
+    depth: u8,
+    split_penalty: u32,
+) -> bool {
+    let total: u32 = keys.iter().map(|&key| !(key >> 8) as u32).sum();
+    // Every non-root-flat skeleton pays at least one internal split per active symbol.
+    let lower_bound = depth3_huffman_lower_bound(keys)
+        .saturating_mul(16)
+        .saturating_add(total.saturating_mul(split_penalty));
+    if lower_bound < total.saturating_mul(16 * u32::from(depth)) {
+        return false;
+    }
+    code_lens.fill(0);
+    let mut ghosts = (1usize << depth) - keys.len();
+    for (sym, &count) in counts.iter().enumerate() {
+        if count > 0 {
+            code_lens[sym] = depth;
+        } else if ghosts > 0 {
+            code_lens[sym] = depth;
+            ghosts -= 1;
+        }
+    }
+    true
+}
+
 /// Exact globally optimal flat-aware skeleton with `max_internal_depth <= 3` (`8` internal slots
 /// at depth 3). Each terminal is either a single leaf (`a = 0`) or a `Flat(a)` (`a in 2..=7`)
 /// placed at internal depth `d in {1, 2, 3}` (consuming `8 >> d` = `4, 2, 1` slots).
@@ -943,29 +974,20 @@ fn build_depth3_flat_lens(
         u32::MAX
     };
 
-    // Any split skeleton pays at least one internal split per active symbol.
-    // Unconstrained Huffman cost is a lower bound even when the skeleton pads with ghosts.
-    // Spend O(sigma) on this bound only for broad alphabets without a dominant symbol.
+    // Spend O(sigma) on the bound only for broad alphabets without a dominant symbol.
     let largest_weight = !(keys[0] >> 8) as u32;
-    if flat0_cost != u32::MAX && sigma >= 128 && largest_weight * 32 <= total {
-        let huffman_cost = depth3_huffman_lower_bound(&keys[..sigma]);
-        if huffman_cost
-            .saturating_mul(16)
-            .saturating_add(total.saturating_mul(LAMBDA_X16))
-            >= flat0_cost
-        {
-            code_lens.fill(0);
-            let mut ghosts = n0 - sigma;
-            for (sym, &count) in counts[..sym_bound].iter().enumerate() {
-                if count > 0 {
-                    code_lens[sym] = d0;
-                } else if ghosts > 0 {
-                    code_lens[sym] = d0;
-                    ghosts -= 1;
-                }
-            }
-            return true;
-        }
+    if flat0_cost != u32::MAX
+        && sigma >= 128
+        && largest_weight * 32 <= total
+        && try_depth3_flat_bound(
+            &counts[..sym_bound],
+            &keys[..sigma],
+            code_lens,
+            d0,
+            LAMBDA_X16,
+        )
+    {
+        return true;
     }
 
     // `dp[s][k]` = min Lagrangian cost to cover `k < sigma` most-frequent symbols using `s`
