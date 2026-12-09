@@ -19,6 +19,7 @@ mod format;
 mod int;
 mod rans;
 mod simd;
+mod tans4;
 mod tree;
 
 use crate::Result;
