@@ -43,6 +43,84 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
+#[test]
+fn test_patch_unseen_preserves_sampled_counts() -> Result<()> {
+    with_each_simd_level(|| {
+        for n in [
+            0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 255, 256, 257, 4097,
+        ] {
+            for offset in [0usize, 1, 15, 31, 63] {
+                for pattern in 0..4 {
+                    let mut backing = vec![0xA7u8; offset + n];
+                    for (i, b) in backing[offset..].iter_mut().enumerate() {
+                        *b = match pattern {
+                            0 => (i as u8).wrapping_mul(73).wrapping_add(19),
+                            1 => 255,
+                            2 => {
+                                if i < 64 {
+                                    0
+                                } else {
+                                    128
+                                }
+                            }
+                            _ => {
+                                if i % 65 == 0 {
+                                    127
+                                } else {
+                                    1
+                                }
+                            }
+                        };
+                    }
+                    let bytes = &backing[offset..];
+                    for seed in 0..8 {
+                        let mut initial = [0u64; 256];
+                        for (symbol, count) in initial.iter_mut().enumerate() {
+                            let present = match seed {
+                                0 => false,
+                                1 => true,
+                                2 => symbol < 128,
+                                3 => symbol >= 128,
+                                4 => symbol == 0,
+                                5 => symbol != 255,
+                                6 => symbol != 127,
+                                _ => (symbol * 73 + 19) % 7 < 4,
+                            };
+                            if present {
+                                *count = if symbol % 2 == 0 {
+                                    u64::MAX
+                                } else {
+                                    symbol as u64 + 2
+                                };
+                            }
+                        }
+                        let mut expected = initial;
+                        for &byte in bytes {
+                            expected[usize::from(byte)] = expected[usize::from(byte)].max(1);
+                        }
+                        let mut actual = initial;
+                        crate::simd::patch_unseen_counts(bytes, &mut actual);
+                        assert_eq!(
+                            actual, expected,
+                            "n={n} offset={offset} pattern={pattern} seed={seed}"
+                        );
+                    }
+                }
+            }
+        }
+        // Exercise every membership bit with its symbol missing from the initial set.
+        for absent in 0..=255u8 {
+            let bytes: Vec<u8> = (0..256).map(|i| (i as u8).wrapping_mul(73)).collect();
+            let mut actual = [9u64; 256];
+            actual[usize::from(absent)] = 0;
+            crate::simd::patch_unseen_counts(&bytes, &mut actual);
+            let mut expected = [9u64; 256];
+            expected[usize::from(absent)] = 1;
+            assert_eq!(actual, expected, "absent={absent}");
+        }
+        Ok(())
+    })
+}
 fn naive_popcount(bm: &[u8], k: usize) -> usize {
     (0..k)
         .filter(|&i| ((bm[i >> 3] >> (i & 7)) & 1) != 0)

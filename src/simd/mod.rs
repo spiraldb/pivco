@@ -26,6 +26,8 @@ pub(crate) mod x86;
 pub(crate) mod x86_512;
 #[cfg(target_arch = "x86_64")]
 mod x86_dp;
+#[cfg(target_arch = "x86_64")]
+mod x86_unseen_counts;
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
 /// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
@@ -1466,6 +1468,20 @@ pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
     let (mut seen_bits, mut active, s0) = build_seen_bits(counts);
     if active == 256 || bytes.is_empty() || (active == 1 && all_bytes_eq(bytes, s0)) {
         return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if bytes.len() >= 64 {
+        let features = x86::features();
+        if features.avx512 {
+            // SAFETY: Runtime dispatch verifies the AVX-512 feature set, including VBMI.
+            unsafe { x86_unseen_counts::patch_avx512(bytes, counts, &mut seen_bits, active) };
+            return;
+        }
+        if bytes.len() >= 128 && features.avx2 {
+            // SAFETY: Runtime dispatch verifies AVX2.
+            unsafe { x86_unseen_counts::patch_avx2(bytes, counts, &mut seen_bits, active) };
+            return;
+        }
     }
     let mut idx = 0usize;
     while let Some(rel) = find_first_unseen(&bytes[idx..], &seen_bits) {
