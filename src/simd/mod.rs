@@ -27,6 +27,8 @@ pub(crate) mod x86_512;
 #[cfg(target_arch = "x86_64")]
 mod x86_512_mapped_root;
 #[cfg(target_arch = "x86_64")]
+mod x86_boolean_histogram;
+#[cfg(target_arch = "x86_64")]
 mod x86_dp;
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
@@ -1415,6 +1417,13 @@ const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
+        if bytes.len() >= 1024 && bytes[0] <= 1 && x86::features().avx2 {
+            // SAFETY: Runtime dispatch verifies AVX2. The kernel checks the entire
+            // alphabet and commits saturating counts only after successful validation.
+            if unsafe { x86_boolean_histogram::accumulate_boolean(bytes, counts) } {
+                return true;
+            }
+        }
         // The vector fold uses ordinary additions. Preserve the public accumulator's
         // saturating semantics by using its scalar path when any bin could overflow.
         if bytes.len() >= HIST_SIMD_MIN_BYTES
