@@ -287,17 +287,39 @@ pub(crate) fn decode_pow2_values_into<Out, F: Fn(u64) -> Out>(
     #[cfg(target_arch = "x86_64")]
     {
         let feats = x86::features();
-        if feats.avx512 && max_ebits <= BYTE_MAX_EBITS {
-            // SAFETY: AVX-512 support was checked at runtime and `dst` matches `syms`.
-            return Some(unsafe {
-                x86_512::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
-            });
+        if feats.avx512 {
+            if max_ebits <= BYTE_MAX_EBITS {
+                // SAFETY: AVX-512 support was checked at runtime and `dst` matches `syms`.
+                return Some(unsafe {
+                    x86_512::decode_pow2_values_bytes(syms, raw, bit_pos, dst, map_out)
+                });
+            }
+            if max_ebits <= x86_512::NARROW_MAX_EBITS {
+                // SAFETY: AVX-512 support was checked at runtime and `dst` matches `syms`.
+                return Some(unsafe {
+                    x86_512::decode_pow2_values_narrow(syms, raw, bit_pos, dst, map_out)
+                });
+            }
+            if max_ebits <= WIDE_MAX_EBITS {
+                // SAFETY: AVX-512 support was checked at runtime and `dst` matches `syms`.
+                return Some(unsafe {
+                    x86_512::decode_pow2_values_wide(syms, raw, bit_pos, dst, map_out)
+                });
+            }
         }
-        if feats.avx2 && !feats.avx512 && max_ebits <= WIDE_MAX_EBITS {
-            // SAFETY: AVX2 support was checked at runtime and `dst` matches `syms`.
-            return Some(unsafe {
-                x86_256::decode_pow2_values_wide(syms, raw, bit_pos, dst, map_out)
-            });
+        if feats.avx2 {
+            if max_ebits <= x86_512::NARROW_MAX_EBITS {
+                // SAFETY: AVX2 support was checked at runtime and `dst` matches `syms`.
+                return Some(unsafe {
+                    x86_256::decode_pow2_values_narrow(syms, raw, bit_pos, dst, map_out)
+                });
+            }
+            if max_ebits <= WIDE_MAX_EBITS {
+                // SAFETY: AVX2 support was checked at runtime and `dst` matches `syms`.
+                return Some(unsafe {
+                    x86_256::decode_pow2_values_wide(syms, raw, bit_pos, dst, map_out)
+                });
+            }
         }
     }
     let _ = (max_ebits, syms, raw, bit_pos, dst, map_out);
