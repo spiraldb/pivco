@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "pivco"
-version = "0.1.0-unstable.2"
+version = "0.1.0-unstable.3"
 dependencies = [
  "codspeed-divan-compat",
  "hegeltest",
