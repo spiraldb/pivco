@@ -1463,7 +1463,8 @@ fn build_seen_bits<T: Copy + PartialEq + Default>(table: &[T; 256]) -> ([u8; 32]
 
 /// Ensures every byte occurring in `bytes` has a non-zero count in `counts` by setting
 /// `counts[b] = 1` for any byte `b` whose count is currently `0`.
-#[inline]
+// Keep the coverage pass out of its tree-planning callers.
+#[inline(never)]
 pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
     let (mut seen_bits, mut active, s0) = build_seen_bits(counts);
     if active == 256 || bytes.is_empty() || (active == 1 && all_bytes_eq(bytes, s0)) {
