@@ -80,6 +80,33 @@ fn test_histogram_matches_naive_counts() {
     }
 }
 
+/// Repeated suffixes preserve the public accumulator's existing counts and saturation.
+#[test]
+fn test_histogram_repeated_tails_accumulate_and_saturate() {
+    for symbol in [0u8, 127, 255] {
+        for prefix in [0usize, 1, 63, 64, 65, 257, 1023, 1024, 1025, 65_535] {
+            for suffix in [0usize, 1, 63, 64, 65, 4096, 65_536] {
+                let mut data: Vec<u8> = (0..prefix)
+                    .map(|i| (i as u8).wrapping_mul(73).wrapping_add(19))
+                    .collect();
+                data.resize(prefix + suffix, symbol);
+                for initial in [0, u64::MAX - 17, u64::MAX - data.len() as u64] {
+                    let mut expected = [initial; 256];
+                    for &b in &data {
+                        expected[usize::from(b)] = expected[usize::from(b)].saturating_add(1);
+                    }
+                    let mut actual = [initial; 256];
+                    crate::accumulate_histogram(&data, &mut actual);
+                    assert_eq!(
+                        actual, expected,
+                        "symbol={symbol} prefix={prefix} suffix={suffix}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Every unlisted tree opcode is reserved, and the tree parser rejects it.
 #[test]
 fn test_tree_rejects_reserved_opcodes() {

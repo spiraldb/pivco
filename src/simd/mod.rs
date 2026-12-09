@@ -25,6 +25,8 @@ pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_512;
 #[cfg(target_arch = "x86_64")]
+mod x86_512_histogram_tail;
+#[cfg(target_arch = "x86_64")]
 mod x86_512_mapped_root;
 #[cfg(target_arch = "x86_64")]
 mod x86_dp;
@@ -1424,7 +1426,7 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
                 .all(|&count| count <= u64::MAX - bytes.len() as u64)
         {
             // SAFETY: Runtime CPUID verified the complete histogram feature set.
-            unsafe { x86_512::histogram_stack_avx512(bytes, counts) };
+            unsafe { x86_512_histogram_tail::histogram_tail_avx512(bytes, counts) };
             return true;
         }
     }
