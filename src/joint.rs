@@ -16,6 +16,7 @@ use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
+use crate::bytes::log2_f64;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::radix_sort_packed_u64;
@@ -94,18 +95,8 @@ const JL_FSE_WMIN: f64 = 64.0;
 /// matching `joint_defaults.kappa = {0}` in `pivco-huffman`.
 const JL_KAPPA_EFF: [f64; JL_MAX_FLAT + 1] = [0.0; JL_MAX_FLAT + 1];
 
-/// `no_std`-compatible `log2(x)` for `x > 0.0` (accurate to `< 2e-5`, used only for the guard's
-/// binary-entropy `PHA`/rANS commit predictor).
-#[inline]
-fn fast_log2(x: f64) -> f64 {
-    let bits = x.to_bits();
-    let exp = (((bits >> 52) & 0x7ff) as i32) - 1023;
-    let mant = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
-    let u = (mant - 1.0) / (mant + 1.0);
-    let u2 = u * u;
-    let ln_m = 2.0 * u * (1.0 + u2 * (1.0 / 3.0 + u2 * (1.0 / 5.0 + u2 * (1.0 / 7.0))));
-    f64::from(exp) + ln_m * core::f64::consts::LOG2_E
-}
+/// Valid terminal powers `a` in shallow flat skeletons: single leaf (`0`) or `Flat(2..=7)`.
+const FLAT_POWS: [u8; 7] = [0, 2, 3, 4, 5, 6, 7];
 
 #[derive(Clone, Copy, Default)]
 struct JlChunk {
@@ -148,7 +139,7 @@ fn sim_subtree_time(
         if wb >= JL_FSE_WMIN {
             let q = wl / w;
             if q > 0.0 && q < 1.0 {
-                let h2 = -(q * fast_log2(q) + (1.0 - q) * fast_log2(1.0 - q));
+                let h2 = -(q * log2_f64(q) + (1.0 - q) * log2_f64(1.0 - q));
                 if 1.0 - h2 > (1.0 - JL_FSE_ETA) + 16.0 / wb {
                     t += JL_FSE_TAU * w;
                 }
@@ -495,6 +486,19 @@ fn solve_slot_dp_with_layout(
     }
 }
 
+#[inline]
+const fn dp_simd_row_len(jcap: usize, triangular: bool) -> usize {
+    if triangular {
+        jcap + 1
+    } else if jcap < 20 {
+        20
+    } else if jcap < 36 {
+        36
+    } else {
+        jcap + 1
+    }
+}
+
 #[expect(clippy::too_many_arguments, clippy::many_single_char_names)]
 fn solve_slot_dp_inner(
     p_prefix: &[f64],
@@ -592,15 +596,7 @@ fn solve_slot_dp_inner(
             let p = t & 1;
             let row_off = row_offsets[t];
             let prow_off = arch_l_off + row_off;
-            let simd_len = if triangular {
-                jcap + 1
-            } else if jcap < 20 {
-                20
-            } else if jcap < 36 {
-                36
-            } else {
-                jcap + 1
-            };
+            let simd_len = dp_simd_row_len(jcap, triangular);
             let dpt_p_off = p * (bcap + 1) * dpt_stride;
             let dpt_p_end = dpt_p_off + (bcap + 1) * dpt_stride;
             // SAFETY: Every `cost[row_off..row_off + simd_len]` was initialized either by the
@@ -694,15 +690,7 @@ fn solve_slot_dp_inner(
             };
             let pp = tp & 1;
             let nrow_off = row_offsets[tp];
-            let row_end = if triangular {
-                jcap2 + 1
-            } else if jcap2 < 20 {
-                20
-            } else if jcap2 < 36 {
-                36
-            } else {
-                jcap2 + 1
-            };
+            let row_end = dp_simd_row_len(jcap2, triangular);
             let t0 = usize::midpoint(tp, pp);
             if thi[l] < t0 {
                 cost[nrow_off..nrow_off + row_end].fill(MaybeUninit::new(f32::INFINITY));
@@ -812,15 +800,6 @@ struct DealChunk {
     size: usize,
 }
 
-/// Reshapes length-limited (`<= 11`) Huffman `code_lens` to favor larger `2^d` flat subtrees and
-/// fewer internal merges, adopting the candidate only if its modeled compressed bits stay within
-/// `+1.5%` of baseline AND its modeled decode cost improves by at least `10%`.
-///
-/// Returns `true` if `code_lens` was updated, or `false` if the baseline was kept.
-///
-/// Ghost symbols added by grouped DP tiers ([`JointEffort::Coarse`] / [`JointEffort::Auto`]) are
-/// strictly chosen from unused symbols `< max_syms`, so `Pow2-Bin` trees (`max_syms = MAX_SYMS`)
-/// remain valid under [`crate::PivcoTree::from_bytes_bounded`].
 #[inline]
 const fn ceil_log2_u8(n: usize) -> u8 {
     if n <= 1 {
@@ -828,6 +807,63 @@ const fn ceil_log2_u8(n: usize) -> u8 {
     } else {
         (usize::BITS - (n - 1).leading_zeros()) as u8
     }
+}
+
+/// Scales `counts[..sym_bound]` into `<= max_bits`-bit positive frequencies, packs
+/// `(u64::from(!f) << 8) | sym` into `keys[..sigma]`, and sorts descending by frequency
+/// (ascending by symbol on ties). Returns `None` if all counts are zero.
+fn pack_and_sort_active_symbols(
+    counts: &[u64; MAX_SYMBOLS],
+    sym_bound: usize,
+    max_bits: u32,
+    keys: &mut [u64; MAX_SYMBOLS],
+) -> Option<usize> {
+    let max_count = counts[..sym_bound].iter().copied().max().unwrap_or(0);
+    if max_count == 0 {
+        return None;
+    }
+    let shift = (64 - max_count.leading_zeros()).saturating_sub(max_bits);
+
+    let mut sigma = 0usize;
+    let mut first_inv_f = 0u32;
+    let mut diff_mask = 0u32;
+    for (sym, &c) in counts[..sym_bound].iter().enumerate() {
+        if c > 0 {
+            let f = ((c >> shift).max(1)) as u32;
+            let inv_f = !f;
+            if sigma == 0 {
+                first_inv_f = inv_f;
+            } else {
+                diff_mask |= inv_f ^ first_inv_f;
+            }
+            keys[sigma] = (u64::from(inv_f) << 8) | (sym as u64);
+            sigma += 1;
+        }
+    }
+    radix_sort_packed_u64(&mut keys[..sigma], u64::from(diff_mask));
+    Some(sigma)
+}
+
+/// Appends unused symbols `< sym_bound` (with `counts[s] == 0`) into `syms[sigma..target_len]`.
+/// Returns `false` if fewer than `target_len - sigma` unused symbols exist.
+fn append_ghost_symbols(
+    counts: &[u64; MAX_SYMBOLS],
+    sym_bound: usize,
+    sigma: usize,
+    target_len: usize,
+    syms: &mut [u8; MAX_SYMBOLS],
+) -> bool {
+    let mut cur = sigma;
+    for (s, &c) in counts[..sym_bound].iter().enumerate() {
+        if cur >= target_len {
+            break;
+        }
+        if c == 0 {
+            syms[cur] = s as u8;
+            cur += 1;
+        }
+    }
+    cur >= target_len
 }
 
 /// Exact globally optimal flat-aware skeleton with `max_internal_depth <= 3` (`8` internal slots
@@ -842,37 +878,24 @@ fn build_depth3_flat_lens(
     max_depth: u8,
 ) -> bool {
     const SLOTS: usize = 8;
-    const FLAT_POWS: [u8; 7] = [0, 2, 3, 4, 5, 6, 7];
     // Lagrangian objective in 1/16-bit units: `16 * code_len + LAMBDA_X16 * int_d`.
     // A `0.375` bits/split penalty (`6 / 16`) avoids pointless depth-3 splits on near-flat binary
     // distributions while preserving depth-3 structure on skewed text/JSON/SQL.
     const LAMBDA_X16: u32 = 6;
 
     let sym_bound = max_syms.min(MAX_SYMBOLS);
-    let max_count = counts[..sym_bound].iter().copied().max().unwrap_or(0);
-    if max_count == 0 {
-        return false;
-    }
-    // Scale counts so `total * 256 <= u32::MAX` (16-bit max per symbol -> `<= 256 * 2^16 * 256`
+    // Scale counts so `total * 256 <= u32::MAX` (15-bit max per symbol -> `<= 256 * 2^15 * 256`
     // fits in `u32` when total <= 2^23), keeping `dp[9][257]` at `9.2 KiB` on the stack.
-    let shift = (64 - max_count.leading_zeros()).saturating_sub(15);
-
     let mut keys = [0u64; MAX_SYMBOLS];
-    let mut sigma = 0usize;
-    for (sym, &c) in counts[..sym_bound].iter().enumerate() {
-        if c > 0 {
-            let f = ((c >> shift).max(1)) as u32;
-            keys[sigma] = (u64::from(!f) << 8) | (sym as u64);
-            sigma += 1;
-        }
-    }
+    let Some(sigma) = pack_and_sort_active_symbols(counts, sym_bound, 15, &mut keys) else {
+        return false;
+    };
     if sigma <= 1 {
         return false;
     }
     if sigma <= 2 {
         return build_shallow_flat_lens(counts, code_lens, 2, max_syms, max_depth);
     }
-    keys[..sigma].sort_unstable();
 
     let mut pf = [0u32; MAX_SYMBOLS + 1];
     for i in 0..sigma {
@@ -970,17 +993,7 @@ fn build_depth3_flat_lens(
     for i in 0..sigma {
         syms[i] = (keys[i] & 0xFF) as u8;
     }
-    let mut cur = sigma;
-    for (s, &c) in counts[..sym_bound].iter().enumerate() {
-        if cur >= total_leaves {
-            break;
-        }
-        if c == 0 {
-            syms[cur] = s as u8;
-            cur += 1;
-        }
-    }
-    if cur < total_leaves {
+    if !append_ghost_symbols(counts, sym_bound, sigma, total_leaves, &mut syms) {
         return false;
     }
 
@@ -1038,25 +1051,13 @@ pub(crate) fn build_shallow_flat_lens(
     max_depth: u8,
 ) -> bool {
     let sym_bound = max_syms.min(MAX_SYMBOLS);
-    let max_count = counts[..sym_bound].iter().copied().max().unwrap_or(0);
-    if max_count == 0 {
-        return false;
-    }
-    let shift = (64 - max_count.leading_zeros()).saturating_sub(32);
-
     let mut keys = [0u64; MAX_SYMBOLS];
-    let mut sigma = 0usize;
-    for (sym, &c) in counts[..sym_bound].iter().enumerate() {
-        if c > 0 {
-            let f = ((c >> shift).max(1)) as u32;
-            keys[sigma] = (u64::from(!f) << 8) | (sym as u64);
-            sigma += 1;
-        }
-    }
+    let Some(sigma) = pack_and_sort_active_symbols(counts, sym_bound, 32, &mut keys) else {
+        return false;
+    };
     if sigma <= 1 {
         return false;
     }
-    keys[..sigma].sort_unstable();
 
     let mut pf = [0u64; MAX_SYMBOLS + 1];
     for i in 0..sigma {
@@ -1075,10 +1076,7 @@ pub(crate) fn build_shallow_flat_lens(
     let mut best = [(n0, d0), (0, 0), (0, 0), (0, 0)];
 
     if max_splits >= 1 {
-        for a in 0u8..=7 {
-            if a == 1 {
-                continue;
-            }
+        for &a in &FLAT_POWS {
             let na = 1usize << a;
             if na >= sigma || 1 + a > max_depth {
                 continue;
@@ -1101,18 +1099,12 @@ pub(crate) fn build_shallow_flat_lens(
 
     if max_splits >= 2 {
         // 3-flat chain: `I(F(a), I(F(b), F(c)))` -> depths `(1+a, 2+b, 2+c)`.
-        for a in 0u8..=7 {
-            if a == 1 {
-                continue;
-            }
+        for &a in &FLAT_POWS {
             let na = 1usize << a;
             if na >= sigma || 1 + a > max_depth {
                 continue;
             }
-            for b in 0u8..=7 {
-                if b == 1 {
-                    continue;
-                }
+            for &b in &FLAT_POWS {
                 let nb = 1usize << b;
                 if na + nb >= sigma || 2 + b > max_depth {
                     continue;
@@ -1135,26 +1127,17 @@ pub(crate) fn build_shallow_flat_lens(
         }
         // 4-flat balanced 2-level tree: `I(I(F(a), F(b)), I(F(c), F(d)))` -> depths
         // `(2+a, 2+b, 2+c, 2+d)` with `a <= b <= c <= d` (still `<= 2` internal splits per byte!).
-        for a in 0u8..=6 {
-            if a == 1 {
-                continue;
-            }
+        for (ai, &a) in FLAT_POWS[..6].iter().enumerate() {
             let na = 1usize << a;
             if na >= sigma || 2 + a > max_depth {
                 continue;
             }
-            for b in a..=6 {
-                if b == 1 {
-                    continue;
-                }
+            for (bi, &b) in FLAT_POWS[ai..6].iter().enumerate() {
                 let nb = 1usize << b;
                 if na + nb >= sigma || 2 + b > max_depth {
                     continue;
                 }
-                for c in b..=7 {
-                    if c == 1 {
-                        continue;
-                    }
+                for &c in &FLAT_POWS[ai + bi..] {
                     let nc = 1usize << c;
                     let used = na + nb + nc;
                     if used >= sigma || 2 + c > max_depth {
@@ -1189,17 +1172,7 @@ pub(crate) fn build_shallow_flat_lens(
     for i in 0..sigma {
         syms[i] = (keys[i] & 0xFF) as u8;
     }
-    let mut cur = sigma;
-    for (s, &c) in counts[..sym_bound].iter().enumerate() {
-        if cur >= total_leaves {
-            break;
-        }
-        if c == 0 {
-            syms[cur] = s as u8;
-            cur += 1;
-        }
-    }
-    if cur < total_leaves {
+    if !append_ghost_symbols(counts, sym_bound, sigma, total_leaves, &mut syms) {
         return false;
     }
 
@@ -1214,6 +1187,15 @@ pub(crate) fn build_shallow_flat_lens(
     true
 }
 
+/// Reshapes length-limited (`<= 11`) Huffman `code_lens` to favor larger `2^d` flat subtrees and
+/// fewer internal merges, adopting the candidate only if its modeled compressed bits stay within
+/// `+1.5%` of baseline AND its modeled decode cost improves by at least `10%`.
+///
+/// Returns `true` if `code_lens` was updated, or `false` if the baseline was kept.
+///
+/// Ghost symbols added by grouped DP tiers ([`JointEffort::Coarse`] / [`JointEffort::Auto`]) are
+/// strictly chosen from unused symbols `< max_syms`, so `Pow2-Bin` trees (`max_syms = MAX_SYMS`)
+/// remain valid under [`crate::PivcoTree::from_bytes_bounded`].
 pub fn joint_optimize_lengths(
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
@@ -1233,11 +1215,7 @@ pub fn joint_optimize_lengths(
     )
 }
 
-/// Sorts `keys[..sigma]` ascending where each entry packs `(u64::from(!freq) << 8) | u64::from(sym)`
-/// so sorting ascending yields `(freq desc, sym asc)`.
-///
-/// Entries arrive in strictly ascending `sym` order, so byte `0` is pre-sorted; uses insertion
-/// sort for `<= 40` and 8-bit LSD radix sort over the active `!freq` bytes above byte `0`.
+/// [`joint_optimize_lengths`] with an explicit leaf-depth bound `max_depth`.
 pub(crate) fn joint_optimize_lengths_bounded(
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
@@ -1408,21 +1386,12 @@ pub(crate) fn joint_optimize_lengths_bounded(
     let mut sigma_pad = sigma;
     if glog > 0 {
         let pad = (gran - (sigma % gran)) % gran;
-        let mut added = 0usize;
-        for s in 0..sym_bound {
-            if added >= pad {
-                break;
-            }
-            if counts[s] == 0 {
-                leaves[sigma_pad] = s as u8;
-                p_prefix[sigma_pad + 1] = p_prefix[sigma];
-                sigma_pad += 1;
-                added += 1;
-            }
-        }
-        if added < pad {
+        sigma_pad = sigma + pad;
+        if !append_ghost_symbols(counts, sym_bound, sigma, sigma_pad, &mut leaves) {
             return false;
         }
+        let last_prefix = p_prefix[sigma];
+        p_prefix[sigma + 1..=sigma_pad].fill(last_prefix);
     }
 
     let mut bl = [0u16; MAX_TREE_DEPTH as usize + 1];

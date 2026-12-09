@@ -921,7 +921,7 @@ fn test_simd_count_pop01238_bytes_matches_scalar() -> Result<()> {
         for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 3840, 4096] {
             let data: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
             for flip in [0x00u8, 0xFF, 0x5A] {
-                let expected = crate::simd::count_pop01238_bytes_scalar(&data, flip);
+                let expected = crate::simd::test_only::count_pop01238_bytes_scalar(&data, flip);
                 let actual = crate::simd::count_pop01238_bytes(&data, flip);
                 assert_eq!(actual, expected, "len={len} flip={flip:#x}");
             }

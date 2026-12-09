@@ -25,12 +25,6 @@ pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_512;
 #[cfg(target_arch = "x86_64")]
-mod x86_512_histogram_tail;
-#[cfg(target_arch = "x86_64")]
-mod x86_512_mapped_root;
-#[cfg(target_arch = "x86_64")]
-mod x86_boolean_histogram;
-#[cfg(target_arch = "x86_64")]
 mod x86_dp;
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
@@ -527,30 +521,6 @@ pub(crate) fn merge_vec_vec(
     }
 }
 
-/// Portable scalar implementation of [`merge_vec_vec`].
-#[cfg(test)]
-#[inline]
-fn merge_vec_vec_scalar(bm: &[u8], k: usize, left: &[u8], right: &[u8], out: &mut [u8]) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    let out = &mut out[..k];
-    // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
-    // `left.len()` and `right.len()`.
-    unsafe {
-        merge_vec_vec_tail_raw(
-            bm,
-            0,
-            k,
-            left.as_ptr(),
-            0,
-            left.len(),
-            right.as_ptr(),
-            0,
-            right.len(),
-            out.as_mut_ptr(),
-        )
-    }
-}
-
 /// In-place 2-way merge where `left` resides at `buf[k_right..]` and `right` is a separate
 /// buffer, writing the merged `k` symbols to `buf[..k]` and returning `rc`, the count of `1`-bits
 /// in `bm[0..k]`.
@@ -709,6 +679,33 @@ unsafe fn merge_cst_side_tail_raw<const INVERT: bool>(
     vc
 }
 
+#[inline]
+fn merge_cst_side_in_place<const INVERT: bool>(
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    cst_count: usize,
+    buf: &mut [u8],
+) -> usize {
+    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+    assert!(
+        buf.len() >= k,
+        "in-place constant merge buffer too short for k={k}"
+    );
+    let buf_len = buf.len();
+    let out_ptr = buf.as_mut_ptr();
+    let v_off = cst_count.min(buf_len);
+    let v_len = buf_len - v_off;
+    let vector_count = k.saturating_sub(cst_count);
+    // SAFETY: `v_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `v_base` shares
+    // `out_ptr`'s provenance over `buf` with `v_len` readable bytes, and `merge_cst_side_raw`
+    // clamps reads to `v_len`.
+    unsafe {
+        let v_base = out_ptr.add(v_off).cast_const();
+        merge_cst_side_raw::<INVERT>(bm, k, cst_sym, v_base, v_len, vector_count, out_ptr)
+    }
+}
+
 /// Bottom-up merge where `left` is a constant leaf symbol `cst0` and `right` is a decoded buffer
 /// `vec_right`, returning `vc`, the count of `1`-bits in `bm[0..k]`.
 #[inline]
@@ -736,28 +733,6 @@ pub(crate) fn merge_cst_vec(
     }
 }
 
-/// Portable scalar implementation of [`merge_cst_vec`].
-#[cfg(test)]
-#[inline]
-fn merge_cst_vec_scalar(bm: &[u8], k: usize, cst0: u8, vec_right: &[u8], out: &mut [u8]) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    let out = &mut out[..k];
-    // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
-    // `vec_right.len()`.
-    unsafe {
-        merge_cst_side_tail_raw::<false>(
-            bm,
-            0,
-            k,
-            cst0,
-            vec_right.as_ptr(),
-            0,
-            vec_right.len(),
-            out.as_mut_ptr(),
-        )
-    }
-}
-
 /// In-place `merge_cst_vec` where `right` resides at `buf[k_left..]`, writing `k` merged bytes to
 /// `buf[..k]` and returning `vc`, the count of `1`-bits in `bm[0..k]`.
 ///
@@ -770,23 +745,7 @@ pub(crate) fn merge_cst_vec_in_place(
     k_left: usize,
     buf: &mut [u8],
 ) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    assert!(
-        buf.len() >= k,
-        "in-place cst_vec buffer too short for k={k}"
-    );
-    let buf_len = buf.len();
-    let out_ptr = buf.as_mut_ptr();
-    let v_off = k_left.min(buf_len);
-    let v_len = buf_len - v_off;
-    // SAFETY: `v_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `v_base` shares
-    // `out_ptr`'s provenance over `buf` with `v_len` readable bytes, and `merge_cst_side_raw`
-    // clamps reads to `v_len`.
-    let vector_count = k.saturating_sub(k_left);
-    unsafe {
-        let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<false>(bm, k, cst0, v_base, v_len, vector_count, out_ptr)
-    }
+    merge_cst_side_in_place::<false>(bm, k, cst0, k_left, buf)
 }
 
 /// Bottom-up merge where `left` is a decoded buffer `vec_left` and `right` is a constant leaf
@@ -816,28 +775,6 @@ pub(crate) fn merge_vec_cst(
     }
 }
 
-/// Portable scalar implementation of [`merge_vec_cst`].
-#[cfg(test)]
-#[inline]
-fn merge_vec_cst_scalar(bm: &[u8], k: usize, vec_left: &[u8], cst1: u8, out: &mut [u8]) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    let out = &mut out[..k];
-    // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
-    // `vec_left.len()`.
-    unsafe {
-        merge_cst_side_tail_raw::<true>(
-            bm,
-            0,
-            k,
-            cst1,
-            vec_left.as_ptr(),
-            0,
-            vec_left.len(),
-            out.as_mut_ptr(),
-        )
-    }
-}
-
 /// In-place `merge_vec_cst` where `left` resides at `buf[k_right..]`, writing `k` merged bytes to
 /// `buf[..k]` and returning `vc`, the count of `0`-bits in `bm[0..k]`.
 ///
@@ -850,23 +787,7 @@ pub(crate) fn merge_vec_cst_in_place(
     cst1: u8,
     buf: &mut [u8],
 ) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    assert!(
-        buf.len() >= k,
-        "in-place vec_cst buffer too short for k={k}"
-    );
-    let buf_len = buf.len();
-    let out_ptr = buf.as_mut_ptr();
-    let v_off = k_right.min(buf_len);
-    let v_len = buf_len - v_off;
-    // SAFETY: `v_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `v_base` shares
-    // `out_ptr`'s provenance over `buf` with `v_len` readable bytes, and `merge_cst_side_raw`
-    // clamps reads to `v_len`.
-    let vector_count = k.saturating_sub(k_right);
-    unsafe {
-        let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<true>(bm, k, cst1, v_base, v_len, vector_count, out_ptr)
-    }
+    merge_cst_side_in_place::<true>(bm, k, cst1, k_right, buf)
 }
 
 /// Bottom-up merge where both children are leaf symbols (`0 -> cst0`, `1 -> cst1`).
@@ -1168,72 +1089,8 @@ fn unpack_flat_tail_scalar(
 }
 
 /// Top-down rank partition for encoder: splits `ranks` by `rank >= pivot_rank`, writing the
-/// `ceil(ranks.len() / 8)`-byte bitmap into `bm_out`, left ranks (`< pivot_rank`) into `left_out`,
-/// and right ranks (`>= pivot_rank`) into `right_out`. Returns `k_right`.
-#[inline]
-fn partition_ranks_by_pivot(
-    ranks: &[u8],
-    pivot_rank: u8,
-    bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
-) -> usize {
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
-    let len = ranks.len();
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if len >= 16
-            && bm_out.len() >= len.div_ceil(8)
-            && left_out.len() >= len + 8
-            && right_out.len() >= len + 8
-        {
-            // SAFETY: `cfg` guarantees NEON and output slices have >= 8 bytes trailing slack.
-            return unsafe {
-                neon::partition_ranks_neon(ranks, pivot_rank, bm_out, left_out, right_out)
-            };
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if len >= 64
-            && bm_out.len() >= len.div_ceil(8)
-            && left_out.len() >= len + PARTITION_SLACK
-            && right_out.len() >= len + PARTITION_SLACK
-            && feats.avx512
-        {
-            // SAFETY: Runtime CPUID verified the AVX-512 set, and both outputs hold
-            // `PARTITION_SLACK` bytes past `len`.
-            return unsafe {
-                x86_512::partition_ranks_sides_avx512::<true, true>(
-                    ranks, pivot_rank, bm_out, left_out, right_out,
-                )
-            };
-        }
-        if len >= 16
-            && bm_out.len() >= len.div_ceil(8)
-            && left_out.len() >= len + 8
-            && right_out.len() >= len + 8
-            && feats.avx2
-            && feats.popcnt
-        {
-            // SAFETY: Runtime CPUID verified `avx2+popcnt`.
-            return unsafe {
-                x86::partition_ranks_sides_avx2::<true, true>(
-                    ranks, pivot_rank, bm_out, left_out, right_out,
-                )
-            };
-        }
-    }
-    partition_ranks_scalar(ranks, pivot_rank, bm_out, left_out, right_out)
-}
-
-/// [`partition_ranks_by_pivot`] for a node whose children may be leaves: ranks are written only
-/// to the sides marked `keep_left`/`keep_right`, as a leaf never reads its ranks. The bitmap and
-/// return value match [`partition_ranks_by_pivot`].
+/// `ceil(ranks.len() / 8)`-byte bitmap into `bm_out` and ranks only to the sides marked
+/// `keep_left`/`keep_right` (as a leaf never reads its ranks). Returns `k_right`.
 #[inline]
 pub(crate) fn partition_ranks_for_children(
     ranks: &[u8],
@@ -1244,9 +1101,6 @@ pub(crate) fn partition_ranks_for_children(
     keep_left: bool,
     keep_right: bool,
 ) -> usize {
-    if keep_left && keep_right {
-        return partition_ranks_by_pivot(ranks, pivot_rank, bm_out, left_out, right_out);
-    }
     #[cfg(any(
         target_arch = "x86_64",
         all(target_arch = "aarch64", target_feature = "neon")
@@ -1254,7 +1108,18 @@ pub(crate) fn partition_ranks_for_children(
     let len = ranks.len();
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     match (keep_left, keep_right) {
-        (true, true) => unreachable!(),
+        (true, true) => {
+            if len >= 16
+                && bm_out.len() >= len.div_ceil(8)
+                && left_out.len() >= len + 8
+                && right_out.len() >= len + 8
+            {
+                // SAFETY: `cfg` guarantees NEON and output slices have >= 8 bytes trailing slack.
+                return unsafe {
+                    neon::partition_ranks_neon(ranks, pivot_rank, bm_out, left_out, right_out)
+                };
+            }
+        }
         (true, false) => {
             if bm_out.len() >= len.div_ceil(8) && left_out.len() >= len + PARTITION_SLACK {
                 // SAFETY: `cfg` guarantees NEON and `left_out` holds `PARTITION_SLACK` slack.
@@ -1292,7 +1157,9 @@ pub(crate) fn partition_ranks_for_children(
             // `PARTITION_SLACK` trailing bytes.
             return unsafe {
                 match (keep_left, keep_right) {
-                    (true, true) => unreachable!(),
+                    (true, true) => x86_512::partition_ranks_sides_avx512::<true, true>(
+                        ranks, pivot_rank, bm_out, left_out, right_out,
+                    ),
                     (true, false) => x86_512::partition_ranks_sides_avx512::<true, false>(
                         ranks,
                         pivot_rank,
@@ -1328,7 +1195,9 @@ pub(crate) fn partition_ranks_for_children(
             // trailing bytes.
             return unsafe {
                 match (keep_left, keep_right) {
-                    (true, true) => unreachable!(),
+                    (true, true) => x86::partition_ranks_sides_avx2::<true, true>(
+                        ranks, pivot_rank, bm_out, left_out, right_out,
+                    ),
                     (true, false) => x86::partition_ranks_sides_avx2::<true, false>(
                         ranks,
                         pivot_rank,
@@ -1355,7 +1224,9 @@ pub(crate) fn partition_ranks_for_children(
         }
     }
     match (keep_left, keep_right) {
-        (true, true) => unreachable!(),
+        (true, true) => partition_ranks_sides_scalar::<true, true>(
+            ranks, pivot_rank, bm_out, left_out, right_out,
+        ),
         (true, false) => partition_ranks_sides_scalar::<true, false>(
             ranks, pivot_rank, bm_out, left_out, right_out,
         ),
@@ -1366,18 +1237,6 @@ pub(crate) fn partition_ranks_for_children(
             ranks, pivot_rank, bm_out, left_out, right_out,
         ),
     }
-}
-
-/// Portable scalar implementation of [`partition_ranks_by_pivot`].
-#[inline]
-fn partition_ranks_scalar(
-    ranks: &[u8],
-    pivot_rank: u8,
-    bm_out: &mut [u8],
-    left_out: &mut [u8],
-    right_out: &mut [u8],
-) -> usize {
-    partition_ranks_sides_scalar::<true, true>(ranks, pivot_rank, bm_out, left_out, right_out)
 }
 
 #[inline]
@@ -1422,7 +1281,7 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
         if bytes.len() >= 1024 && bytes[0] <= 1 && x86::features().avx2 {
             // SAFETY: Runtime dispatch verifies AVX2. The kernel checks the entire
             // alphabet and commits saturating counts only after successful validation.
-            if unsafe { x86_boolean_histogram::accumulate_boolean(bytes, counts) } {
+            if unsafe { x86::accumulate_boolean(bytes, counts) } {
                 return true;
             }
         }
@@ -1435,7 +1294,7 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
                 .all(|&count| count <= u64::MAX - bytes.len() as u64)
         {
             // SAFETY: Runtime CPUID verified the complete histogram feature set.
-            unsafe { x86_512_histogram_tail::histogram_tail_avx512(bytes, counts) };
+            unsafe { x86_512::histogram_tail_avx512(bytes, counts) };
             return true;
         }
     }
@@ -1448,6 +1307,7 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
 /// Encoders map absent symbols to `0xFF`, so the result flags a symbol that may be missing from
 /// the tree. When the tree holds all 256 symbols, `0xFF` is also the last real rank, so a `true`
 /// result is not proof of a missing symbol: callers must check the tree's symbol count first.
+#[cfg(test)]
 #[inline]
 pub(crate) fn map_bytes_lut(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
     map_bytes_lut_inner::<true>(src, lut, dst)
@@ -1460,39 +1320,59 @@ pub(crate) fn map_bytes_lut_unchecked(src: &[u8], lut: &[u8; 256], dst: &mut [u8
     let _ = map_bytes_lut_inner::<false>(src, lut, dst);
 }
 
-/// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF`, exploiting `max_sym` when every
-/// byte in `src` is known to be `<= max_sym` (1-table `64B/iter` NEON shuffle for `< 64`, 2-table
-/// `64B/iter` for `< 128`, 3-table `64B/iter` for `< 192`, and 48B/iter parallel NEON + GPR above).
 #[inline]
-pub(crate) fn map_bytes_lut_bounded(src: &[u8], lut: &[u8; 256], max_sym: u8, dst: &mut [u8]) {
+fn map_bytes_lut_bounded_inner<const CHECK_FF: bool>(
+    src: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    dst: &mut [u8],
+) -> bool {
     assert!(dst.len() >= src.len(), "LUT output buffer too short");
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() && src.len() >= 16 && max_sym < 192 {
-            // SAFETY: `cfg` guarantees NEON and `dst.len() >= src.len()`.
-            let _ = unsafe {
-                neon::map_bytes_lut_bounded_neon::<false>(src, lut, max_sym, dst.as_mut_ptr())
+            if CHECK_FF {
+                debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
+            }
+            // SAFETY: `cfg` guarantees NEON, `max_sym < 192`, `dst.len() >= src.len()`, and when
+            // `CHECK_FF`, `lut` past `max_sym` is `0xFF`.
+            return unsafe {
+                neon::map_bytes_lut_bounded_neon::<CHECK_FF>(src, lut, max_sym, dst.as_mut_ptr())
             };
-            return;
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
         let feats = x86::features();
         if feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set and `dst.len() >= src.len()`.
-            let _ =
-                unsafe { x86_512::map_bytes_lut_bounded_avx512::<false>(src, lut, max_sym, dst) };
-            return;
+            if CHECK_FF {
+                debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
+            }
+            // SAFETY: Runtime CPUID verified the AVX-512 set, `dst.len() >= src.len()`, and when
+            // `CHECK_FF`, `lut` past `max_sym` is `0xFF`.
+            return unsafe {
+                x86_512::map_bytes_lut_bounded_avx512::<CHECK_FF>(src, lut, max_sym, dst)
+            };
         }
         if src.len() >= 32 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `dst.len() >= src.len()`.
-            let _ = unsafe { x86::map_bytes_lut_bounded_avx2::<false>(src, lut, max_sym, dst) };
-            return;
+            if CHECK_FF {
+                debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
+            }
+            // SAFETY: Runtime CPUID verified `avx2`, `dst.len() >= src.len()`, and when `CHECK_FF`,
+            // `lut` past `max_sym` is `0xFF`.
+            return unsafe { x86::map_bytes_lut_bounded_avx2::<CHECK_FF>(src, lut, max_sym, dst) };
         }
     }
     let _ = max_sym;
-    map_bytes_lut_unchecked(src, lut, dst);
+    map_bytes_lut_inner::<CHECK_FF>(src, lut, dst)
+}
+
+/// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF`, exploiting `max_sym` when every
+/// byte in `src` is known to be `<= max_sym` (1-table `64B/iter` NEON shuffle for `< 64`, 2-table
+/// `64B/iter` for `< 128`, 3-table `64B/iter` for `< 192`, and 48B/iter parallel NEON + GPR above).
+#[inline]
+pub(crate) fn map_bytes_lut_bounded(src: &[u8], lut: &[u8; 256], max_sym: u8, dst: &mut [u8]) {
+    let _ = map_bytes_lut_bounded_inner::<false>(src, lut, max_sym, dst);
 }
 
 /// Writes `lut[src[i]]` into `dst[i]` and returns `true` iff any mapped byte equals `0xFF`,
@@ -1506,38 +1386,7 @@ pub(crate) fn map_bytes_lut_checked(
     max_sym: u8,
     dst: &mut [u8],
 ) -> bool {
-    assert!(dst.len() >= src.len(), "LUT output buffer too short");
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if !neon_disabled_for_tests() && src.len() >= 16 && max_sym < 192 {
-            debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
-            // SAFETY: `cfg` guarantees NEON, `max_sym < 192`, `lut` past `max_sym` is `0xFF`,
-            // and `dst.len() >= src.len()`.
-            return unsafe {
-                neon::map_bytes_lut_bounded_neon::<true>(src, lut, max_sym, dst.as_mut_ptr())
-            };
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
-            // SAFETY: Runtime CPUID verified the AVX-512 set, `lut` past `max_sym` is `0xFF`, and
-            // `dst.len() >= src.len()`.
-            return unsafe {
-                x86_512::map_bytes_lut_bounded_avx512::<true>(src, lut, max_sym, dst)
-            };
-        }
-        if src.len() >= 32 && feats.avx2 {
-            debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
-            // SAFETY: Runtime CPUID verified `avx2`, `lut` past `max_sym` is `0xFF`, and
-            // `dst.len() >= src.len()`.
-            return unsafe { x86::map_bytes_lut_bounded_avx2::<true>(src, lut, max_sym, dst) };
-        }
-    }
-    let _ = max_sym;
-    map_bytes_lut(src, lut, dst)
+    map_bytes_lut_bounded_inner::<true>(src, lut, max_sym, dst)
 }
 
 /// Returns `true` iff every byte in `bytes` equals `expected`.
@@ -1594,20 +1443,27 @@ fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
         .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
 }
 
-/// Ensures every byte occurring in `bytes` has a non-zero count in `counts` by setting
-/// `counts[b] = 1` for any byte `b` whose count is currently `0`.
 #[inline]
-pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
+fn build_seen_bits<T: Copy + PartialEq + Default>(table: &[T; 256]) -> ([u8; 32], usize, u8) {
+    let zero = T::default();
     let mut seen_bits = [0u8; 32];
     let mut active = 0usize;
     let mut s0 = 0u8;
-    for (sym, &c) in counts.iter().enumerate() {
-        if c != 0 {
+    for (sym, &v) in table.iter().enumerate() {
+        if v != zero {
             seen_bits[sym >> 3] |= 1u8 << (sym & 7);
             s0 = sym as u8;
             active += 1;
         }
     }
+    (seen_bits, active, s0)
+}
+
+/// Ensures every byte occurring in `bytes` has a non-zero count in `counts` by setting
+/// `counts[b] = 1` for any byte `b` whose count is currently `0`.
+#[inline]
+pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
+    let (mut seen_bits, mut active, s0) = build_seen_bits(counts);
     if active == 256 || bytes.is_empty() || (active == 1 && all_bytes_eq(bytes, s0)) {
         return;
     }
@@ -1633,16 +1489,7 @@ pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
 /// Returns `true` iff every byte `b` in `bytes` has `lens[b] != 0`.
 #[inline]
 pub(crate) fn all_bytes_covered(bytes: &[u8], lens: &[u8; 256]) -> bool {
-    let mut seen_bits = [0u8; 32];
-    let mut active = 0usize;
-    let mut s0 = 0u8;
-    for (sym, &l) in lens.iter().enumerate() {
-        if l != 0 {
-            seen_bits[sym >> 3] |= 1u8 << (sym & 7);
-            s0 = sym as u8;
-            active += 1;
-        }
-    }
+    let (seen_bits, active, s0) = build_seen_bits(lens);
     if active == 256 || bytes.is_empty() {
         return true;
     }
@@ -1689,14 +1536,6 @@ pub(crate) fn pack_eq_bytes(src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> us
         }
     }
     rc
-}
-
-/// Portable scalar implementation of [`map_bytes_lut`].
-#[cfg(test)]
-#[inline]
-fn map_bytes_lut_scalar(src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
-    assert!(dst.len() >= src.len(), "LUT output buffer too short");
-    unsafe { map_bytes_lut_scalar_raw::<true>(src, lut, dst.as_mut_ptr()) }
 }
 
 #[inline]
@@ -1812,11 +1651,11 @@ pub(crate) fn try_encode_flat_root(
                 // SAFETY: `done` is a multiple of 8 (`done * d` is byte-aligned) and
                 // `dst[start_len..start_len + nbytes]` covers the remaining packed bytes.
                 unsafe {
-                    pack_flat_mapped_tail_raw(
+                    pack_flat_tail_raw(
                         d,
                         symbols,
                         done,
-                        sym_to_rank,
+                        |sym| sym_to_rank[usize::from(sym)],
                         dst.as_mut_ptr().add(start_len),
                     );
                 }
@@ -1883,22 +1722,9 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
         }
     }
     if d == 8 {
-        if base_rank == 0 {
-            if done < len {
-                // SAFETY: `done..len` lies within `ranks` and `out_ptr` (`nbytes == len`).
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        ranks.as_ptr().add(done),
-                        out_ptr.add(done),
-                        len - done,
-                    );
-                }
-            }
-        } else {
-            for (i, &r) in ranks[done..len].iter().enumerate() {
-                // SAFETY: `done + i < len == nbytes`.
-                unsafe { *out_ptr.add(done + i) = r.wrapping_sub(base_rank) };
-            }
+        for (i, &r) in ranks[done..len].iter().enumerate() {
+            // SAFETY: `done + i < len == nbytes`.
+            unsafe { *out_ptr.add(done + i) = r.wrapping_sub(base_rank) };
         }
         // SAFETY: Every byte in `0..len == nbytes` was written above.
         unsafe { dst.set_len(start_len + nbytes) };
@@ -1907,36 +1733,23 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
     if done < len {
         // SAFETY: Every SIMD packer advances `done` by a multiple of 8 (`done * d` is byte-aligned)
         // and `out_ptr` has `nbytes` reserved bytes.
-        unsafe { pack_flat_codes_tail_raw(d, ranks, done, base_rank, out_ptr) };
+        unsafe {
+            pack_flat_tail_raw(d, ranks, done, |rank| rank.wrapping_sub(base_rank), out_ptr);
+        }
     }
     // SAFETY: Every byte in `start_len..start_len + nbytes` was initialized above.
     unsafe { dst.set_len(start_len + nbytes) };
 }
 
-/// Portable scalar implementation of [`pack_flat_codes`].
-#[cfg(test)]
 #[inline]
-fn pack_flat_codes_scalar(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
-    assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
-    let depth_usize = usize::from(d);
-    let start_len = dst.len();
-    let nbytes = (ranks.len() * depth_usize).div_ceil(8);
-    dst.resize(start_len + nbytes, 0);
-    // SAFETY: `dst[start_len..]` has `nbytes` initialized bytes.
-    unsafe {
-        pack_flat_codes_tail_raw(d, ranks, 0, base_rank, dst.as_mut_ptr().add(start_len));
-    }
-}
-
-#[inline]
-unsafe fn pack_flat_codes_tail_raw(
+unsafe fn pack_flat_tail_raw(
     depth: u8,
-    ranks: &[u8],
+    src: &[u8],
     start: usize,
-    base_rank: u8,
+    map: impl Fn(u8) -> u8,
     out_ptr: *mut u8,
 ) {
-    let len = ranks.len();
+    let len = src.len();
     let depth_usize = usize::from(depth);
     let bit_pos = start * depth_usize;
     debug_assert_eq!(bit_pos & 7, 0);
@@ -1944,43 +1757,8 @@ unsafe fn pack_flat_codes_tail_raw(
     let mut bits = 0usize;
     let mut acc = 0u64;
     let code_mask = (1u64 << depth_usize) - 1;
-    for &rank in &ranks[start..len] {
-        let code = u64::from(rank.wrapping_sub(base_rank)) & code_mask;
-        acc |= code << bits;
-        bits += depth_usize;
-        while bits >= 8 {
-            // SAFETY: Caller reserved `ceil(len * depth / 8)` bytes at `out_ptr`.
-            unsafe { *out_ptr.add(byte_idx) = acc as u8 };
-            acc >>= 8;
-            bits -= 8;
-            byte_idx += 1;
-        }
-    }
-    if bits > 0 {
-        // SAFETY: Final partial byte sits at `ceil(len * depth / 8) - 1`.
-        unsafe { *out_ptr.add(byte_idx) = acc as u8 };
-    }
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline]
-unsafe fn pack_flat_mapped_tail_raw(
-    depth: u8,
-    symbols: &[u8],
-    start: usize,
-    sym_to_rank: &[u8; 256],
-    out_ptr: *mut u8,
-) {
-    let len = symbols.len();
-    let depth_usize = usize::from(depth);
-    let bit_pos = start * depth_usize;
-    debug_assert_eq!(bit_pos & 7, 0);
-    let mut byte_idx = bit_pos >> 3;
-    let mut bits = 0usize;
-    let mut acc = 0u64;
-    let code_mask = (1u64 << depth_usize) - 1;
-    for &sym in &symbols[start..len] {
-        let code = u64::from(sym_to_rank[usize::from(sym)]) & code_mask;
+    for &byte in &src[start..len] {
+        let code = u64::from(map(byte)) & code_mask;
         acc |= code << bits;
         bits += depth_usize;
         while bits >= 8 {
@@ -2331,7 +2109,9 @@ pub(crate) unsafe fn dp_double_row_simd(
             // SAFETY: Runtime CPUID verified `AVX512F`; `solve_slot_dp_inner` passes the bounds
             // its scalar loop reads, and `cost` indices fit `i32`.
             unsafe {
-                x86_512::dp_double_row_avx512(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+                x86_512::dp_double_row_avx512::<false>(
+                    cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
+                );
             }
             return true;
         }
@@ -2375,6 +2155,32 @@ pub(crate) struct RansEncTables {
     pub(crate) slots16: [RansEncSlot16; 256],
 }
 
+#[cfg(any(
+    target_arch = "x86_64",
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )
+))]
+#[inline]
+fn run_rans_encode(
+    bm_len: usize,
+    emitted_rev: &mut Vec<u16>,
+    encode: impl FnOnce(*mut u16) -> usize,
+) -> bool {
+    let n_stripes = bm_len.div_ceil(32);
+    emitted_rev.reserve(n_stripes * 32 + 16);
+    let base = emitted_rev.len();
+    // SAFETY: `emitted_rev` has room for `n_stripes * 32 + 16` words after `base`, and `encode`
+    // initializes `written` words.
+    unsafe {
+        let written = encode(emitted_rev.as_mut_ptr().add(base));
+        emitted_rev.set_len(base + written);
+    }
+    true
+}
+
 /// Runs the 32-lane static byte-rANS encoder over `bm` with a SIMD kernel, pushing renormalization
 /// words to `emitted_rev` in the exact same order as the scalar encoder. Returns `false` without
 /// touching anything when no SIMD kernel applies.
@@ -2387,71 +2193,42 @@ pub(crate) fn encode_byte_rans_simd(
     states: &mut [u32; 32],
     emitted_rev: &mut Vec<u16>,
 ) -> bool {
+    if bm.is_empty() {
+        return false;
+    }
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
         target_endian = "little"
     ))]
     {
-        if !bm.is_empty() && !neon_disabled_for_tests() {
-            let n_stripes = bm.len().div_ceil(32);
-            emitted_rev.reserve(n_stripes * 32 + 16);
-            // SAFETY: `aarch64` guarantees NEON, and `emitted_rev` has room for 16-word overhang.
-            unsafe {
-                let base = emitted_rev.len();
-                let written = neon::encode_byte_rans_neon(
-                    bm,
-                    flip,
-                    tail_mask,
-                    &tables.slots16,
-                    states,
-                    emitted_rev.as_mut_ptr().add(base),
-                );
-                emitted_rev.set_len(base + written);
-            }
-            return true;
+        if !neon_disabled_for_tests() {
+            return run_rans_encode(bm.len(), emitted_rev, |out| {
+                // SAFETY: `aarch64` guarantees NEON, and `out` has room for 16-word overhang.
+                unsafe {
+                    neon::encode_byte_rans_neon(bm, flip, tail_mask, &tables.slots16, states, out)
+                }
+            });
         }
     }
     #[cfg(target_arch = "x86_64")]
     {
         let feats = x86::features();
-        if feats.avx512 && !bm.is_empty() {
-            let n_stripes = bm.len().div_ceil(32);
-            emitted_rev.reserve(n_stripes * 32 + 16);
-            // SAFETY: Runtime CPUID verified the AVX-512 set, and `emitted_rev` has room for one
-            // word per lane per stripe plus a 16-word store overhang.
-            unsafe {
-                let base = emitted_rev.len();
-                let written = x86_512::encode_byte_rans_avx512(
-                    bm,
-                    flip,
-                    tail_mask,
-                    tables,
-                    states,
-                    emitted_rev.as_mut_ptr().add(base),
-                );
-                emitted_rev.set_len(base + written);
-            }
-            return true;
+        if feats.avx512 {
+            return run_rans_encode(bm.len(), emitted_rev, |out| {
+                // SAFETY: Runtime CPUID verified the AVX-512 set, and `out` has room for one word
+                // per lane per stripe plus a 16-word store overhang.
+                unsafe {
+                    x86_512::encode_byte_rans_avx512(bm, flip, tail_mask, tables, states, out)
+                }
+            });
         }
-        if feats.avx2 && feats.popcnt && !bm.is_empty() {
-            let n_stripes = bm.len().div_ceil(32);
-            emitted_rev.reserve(n_stripes * 32 + 16);
-            // SAFETY: Runtime CPUID verified `AVX2`+`POPCNT`, and `emitted_rev` has room for one
-            // word per lane per stripe plus a 16-word store overhang.
-            unsafe {
-                let base = emitted_rev.len();
-                let written = x86::encode_byte_rans_avx2(
-                    bm,
-                    flip,
-                    tail_mask,
-                    tables,
-                    states,
-                    emitted_rev.as_mut_ptr().add(base),
-                );
-                emitted_rev.set_len(base + written);
-            }
-            return true;
+        if feats.avx2 && feats.popcnt {
+            return run_rans_encode(bm.len(), emitted_rev, |out| {
+                // SAFETY: Runtime CPUID verified `AVX2`+`POPCNT`, and `out` has room for one word
+                // per lane per stripe plus a 16-word store overhang.
+                unsafe { x86::encode_byte_rans_avx2(bm, flip, tail_mask, tables, states, out) }
+            });
         }
     }
     let _ = (bm, flip, tail_mask, tables, states, emitted_rev);
@@ -2473,11 +2250,11 @@ pub(crate) fn decode_byte_rans(
     rans_l: u32,
     out: &mut [MaybeUninit<u8>],
 ) -> Option<crate::error::Result<usize>> {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
+    let read: Option<usize> = 'simd: {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         if !neon_disabled_for_tests() {
             // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
-            let read = unsafe {
+            break 'simd unsafe {
                 neon::decode_byte_rans_neon(
                     states,
                     table,
@@ -2488,51 +2265,45 @@ pub(crate) fn decode_byte_rans(
                     out.len(),
                 )
             };
-            return Some(read.ok_or_else(|| {
-                crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
-            }));
         }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            // SAFETY: AVX-512 support was checked at runtime; `out` holds `out.len()` bytes.
-            let read = unsafe {
-                x86_512::decode_byte_rans_avx512(
-                    states,
-                    table,
-                    words,
-                    xor_mask,
-                    rans_l,
-                    out.as_mut_ptr().cast(),
-                    out.len(),
-                )
-            };
-            return Some(read.ok_or_else(|| {
-                crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
-            }));
+        #[cfg(target_arch = "x86_64")]
+        {
+            let feats = x86::features();
+            if feats.avx512 {
+                // SAFETY: AVX-512 support was checked at runtime; `out` holds `out.len()` bytes.
+                break 'simd unsafe {
+                    x86_512::decode_byte_rans_avx512(
+                        states,
+                        table,
+                        words,
+                        xor_mask,
+                        rans_l,
+                        out.as_mut_ptr().cast(),
+                        out.len(),
+                    )
+                };
+            }
+            if feats.avx2 && feats.popcnt {
+                // SAFETY: Runtime CPUID verified `avx2+popcnt`; `out` holds `out.len()` bytes.
+                break 'simd unsafe {
+                    x86::decode_byte_rans_avx2(
+                        states,
+                        table,
+                        words,
+                        xor_mask,
+                        rans_l,
+                        out.as_mut_ptr().cast(),
+                        out.len(),
+                    )
+                };
+            }
         }
-        if feats.avx2 && feats.popcnt {
-            // SAFETY: Runtime CPUID verified `avx2+popcnt`; `out` holds `out.len()` bytes.
-            let read = unsafe {
-                x86::decode_byte_rans_avx2(
-                    states,
-                    table,
-                    words,
-                    xor_mask,
-                    rans_l,
-                    out.as_mut_ptr().cast(),
-                    out.len(),
-                )
-            };
-            return Some(read.ok_or_else(|| {
-                crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
-            }));
-        }
-    }
-    let _ = (states, table, words, xor_mask, rans_l, out);
-    None
+        let _ = (states, table, words, xor_mask, rans_l, out);
+        return None;
+    };
+    Some(read.ok_or_else(|| {
+        crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
+    }))
 }
 
 /// Reverses `words_rev` (`u16` words) and writes them in little-endian byte order to `dst_bytes`.
@@ -2604,7 +2375,7 @@ pub(crate) fn count_pop01238_bytes(bytes: &[u8], flip: u8) -> [usize; 5] {
 }
 
 #[inline]
-pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] {
+fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] {
     let mut totals = [0usize; 5];
     for &b in bytes {
         match POPCNT8[usize::from(b ^ flip)] {
@@ -2679,15 +2450,15 @@ pub(crate) fn partition_mapped_root(
                             )
                         }
                     } else if max_sym < 64 {
-                        x86_512_mapped_root::mapped_partition::<1, $l, $r>(
+                        x86_512::mapped_partition::<1, $l, $r>(
                             symbols, lut, pivot, bm, left, right,
                         )
                     } else if max_sym < 128 {
-                        x86_512_mapped_root::mapped_partition::<2, $l, $r>(
+                        x86_512::mapped_partition::<2, $l, $r>(
                             symbols, lut, pivot, bm, left, right,
                         )
                     } else {
-                        x86_512_mapped_root::mapped_partition::<4, $l, $r>(
+                        x86_512::mapped_partition::<4, $l, $r>(
                             symbols, lut, pivot, bm, left, right,
                         )
                     }
@@ -2759,8 +2530,8 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
         // SAFETY: Runtime gate and the caller's initialized-state invariant cover the kernels.
         unsafe {
             if f.avx512 {
-                x86_512::dp_double_row_triangular_avx512(
-                    cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
+                x86_512::dp_double_row_avx512::<true>(
+                    cost, 0, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
                 );
                 return true;
             }
@@ -2789,7 +2560,24 @@ pub(crate) mod test_only {
         right: &[u8],
         out: &mut [u8],
     ) -> usize {
-        super::merge_vec_vec_scalar(bm, k, left, right, out)
+        assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+        let out = &mut out[..k];
+        // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
+        // `left.len()` and `right.len()`.
+        unsafe {
+            super::merge_vec_vec_tail_raw(
+                bm,
+                0,
+                k,
+                left.as_ptr(),
+                0,
+                left.len(),
+                right.as_ptr(),
+                0,
+                right.len(),
+                out.as_mut_ptr(),
+            )
+        }
     }
 
     pub(crate) fn merge_cst_vec_scalar(
@@ -2799,7 +2587,22 @@ pub(crate) mod test_only {
         vec_right: &[u8],
         out: &mut [u8],
     ) -> usize {
-        super::merge_cst_vec_scalar(bm, k, cst0, vec_right, out)
+        assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+        let out = &mut out[..k];
+        // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
+        // `vec_right.len()`.
+        unsafe {
+            super::merge_cst_side_tail_raw::<false>(
+                bm,
+                0,
+                k,
+                cst0,
+                vec_right.as_ptr(),
+                0,
+                vec_right.len(),
+                out.as_mut_ptr(),
+            )
+        }
     }
 
     pub(crate) fn merge_vec_cst_scalar(
@@ -2809,7 +2612,22 @@ pub(crate) mod test_only {
         cst1: u8,
         out: &mut [u8],
     ) -> usize {
-        super::merge_vec_cst_scalar(bm, k, vec_left, cst1, out)
+        assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
+        let out = &mut out[..k];
+        // SAFETY: Disjoint slices; `bm` covers `k` bits, `out` has length `k`, and reads clamp to
+        // `vec_left.len()`.
+        unsafe {
+            super::merge_cst_side_tail_raw::<true>(
+                bm,
+                0,
+                k,
+                cst1,
+                vec_left.as_ptr(),
+                0,
+                vec_left.len(),
+                out.as_mut_ptr(),
+            )
+        }
     }
 
     pub(crate) fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
@@ -2843,7 +2661,9 @@ pub(crate) mod test_only {
         left_out: &mut [u8],
         right_out: &mut [u8],
     ) -> usize {
-        super::partition_ranks_by_pivot(ranks, pivot_rank, bm_out, left_out, right_out)
+        super::partition_ranks_for_children(
+            ranks, pivot_rank, bm_out, left_out, right_out, true, true,
+        )
     }
 
     pub(crate) fn partition_ranks_scalar(
@@ -2853,19 +2673,41 @@ pub(crate) mod test_only {
         left_out: &mut [u8],
         right_out: &mut [u8],
     ) -> usize {
-        super::partition_ranks_scalar(ranks, pivot_rank, bm_out, left_out, right_out)
+        super::partition_ranks_sides_scalar::<true, true>(
+            ranks, pivot_rank, bm_out, left_out, right_out,
+        )
     }
 
     pub(crate) fn map_bytes_lut_scalar(input: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
-        super::map_bytes_lut_scalar(input, lut, out)
+        assert!(out.len() >= input.len(), "LUT output buffer too short");
+        // SAFETY: `out` has at least `input.len()` writable bytes.
+        unsafe { super::map_bytes_lut_scalar_raw::<true>(input, lut, out.as_mut_ptr()) }
     }
 
     pub(crate) fn pack_flat_codes_scalar(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
-        super::pack_flat_codes_scalar(d, ranks, base_rank, dst);
+        assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
+        let depth_usize = usize::from(d);
+        let start_len = dst.len();
+        let nbytes = (ranks.len() * depth_usize).div_ceil(8);
+        dst.resize(start_len + nbytes, 0);
+        // SAFETY: `dst[start_len..]` has `nbytes` initialized bytes.
+        unsafe {
+            super::pack_flat_tail_raw(
+                d,
+                ranks,
+                0,
+                |rank| rank.wrapping_sub(base_rank),
+                dst.as_mut_ptr().add(start_len),
+            );
+        }
     }
 
     pub(crate) fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
         super::pack_64_bytes01_scalar(bytes01)
+    }
+
+    pub(crate) fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] {
+        super::count_pop01238_bytes_scalar(bytes, flip)
     }
 
     #[cfg(all(target_arch = "x86_64", feature = "std"))]

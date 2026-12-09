@@ -394,25 +394,42 @@ unsafe fn dp_sweep_registers_avx512<const N: usize>(
         let vbit = _mm512_set1_epi32(1 << b);
         // Literal group indices let LLVM keep each vector in a register. Runtime array indexing
         // here would force the state back onto the stack. Higher groups update before lower ones.
-        macro_rules! group {($g:literal,$prev:literal,$p2:literal,$p4:literal)=>{
-   if N>$g && 16*$g<=jcap && 16*$g+15>=step {
-    let begin=16*$g;
-    let live=((1u32<<((jcap+1-begin).min(16)))-1)as u16;
-    let mask=live & if step>begin {u16::MAX<<(step-begin)}else{u16::MAX};
-    let (src,psrc)=if step<16 {
-     (_mm512_permutex2var_ps(values[$prev],ix,values[$g]),_mm512_permutex2var_epi32(paths[$prev],ix,paths[$g]))
-    }else if step==16 {(values[$prev],paths[$prev])}
-    else if step==32 {(values[$p2],paths[$p2])}
-    else {(values[$p4],paths[$p4])};
-    // SAFETY: `stride > jcap >= step` bounds the shifted base within `dpt`; active lanes
-    // map to this b-row's initialized source columns, and `mask` excludes all other lanes.
-    let dp=unsafe{_mm512_maskz_loadu_ps(mask,dpt.as_ptr().add(b*stride+begin-step))};
-    let cand=_mm512_add_ps(_mm512_add_ps(src,_mm512_mul_ps(va,dp)),vtc);
-    let take=_mm512_cmp_ps_mask::<_CMP_LT_OQ>(cand,values[$g])&_mm512_cmp_ps_mask::<_CMP_GT_OQ>(src,neg_inf)&mask;
-    paths[$g]=_mm512_mask_mov_epi32(paths[$g],take,_mm512_or_si512(psrc,vbit));
-    values[$g]=_mm512_mask_mov_ps(values[$g],take,cand);
-   }
-  };}
+        macro_rules! group {
+            ($g:literal, $prev:literal, $p2:literal, $p4:literal) => {
+                if N > $g && 16 * $g <= jcap && 16 * $g + 15 >= step {
+                    let begin = 16 * $g;
+                    let live = ((1u32 << ((jcap + 1 - begin).min(16))) - 1) as u16;
+                    let mask = live
+                        & if step > begin {
+                            u16::MAX << (step - begin)
+                        } else {
+                            u16::MAX
+                        };
+                    let (src, psrc) = if step < 16 {
+                        (
+                            _mm512_permutex2var_ps(values[$prev], ix, values[$g]),
+                            _mm512_permutex2var_epi32(paths[$prev], ix, paths[$g]),
+                        )
+                    } else if step == 16 {
+                        (values[$prev], paths[$prev])
+                    } else if step == 32 {
+                        (values[$p2], paths[$p2])
+                    } else {
+                        (values[$p4], paths[$p4])
+                    };
+                    // SAFETY: `stride > jcap >= step` bounds the shifted base within `dpt`; active lanes
+                    // map to this b-row's initialized source columns, and `mask` excludes all other lanes.
+                    let dp =
+                        unsafe { _mm512_maskz_loadu_ps(mask, dpt.as_ptr().add(b * stride + begin - step)) };
+                    let cand = _mm512_add_ps(_mm512_add_ps(src, _mm512_mul_ps(va, dp)), vtc);
+                    let take = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(cand, values[$g])
+                        & _mm512_cmp_ps_mask::<_CMP_GT_OQ>(src, neg_inf)
+                        & mask;
+                    paths[$g] = _mm512_mask_mov_epi32(paths[$g], take, _mm512_or_si512(psrc, vbit));
+                    values[$g] = _mm512_mask_mov_ps(values[$g], take, cand);
+                }
+            };
+        }
         group!(7, 6, 5, 3);
         group!(6, 5, 4, 2);
         group!(5, 4, 3, 1);
