@@ -81,28 +81,81 @@ pub(in crate::simd) unsafe fn decode_byte_rans_avx512(
     nbytes: usize,
 ) -> Option<usize> {
     // SAFETY: `states` holds 32 lanes.
-    let mut lanes = unsafe {
-        [
+    let (mut s0, mut s1) = unsafe {
+        (
             _mm512_loadu_si512(states.as_ptr().cast()),
             _mm512_loadu_si512(states.as_ptr().add(16).cast()),
-        ]
+        )
     };
     let slot_mask = _mm512_set1_epi32(2047);
     let low11 = _mm512_set1_epi32(0x7FF);
     let l = _mm512_set1_epi32(rans_l as i32);
     let flip = _mm_set1_epi8(xor_mask as i8);
+    let t_ptr = table.as_ptr().cast::<i32>();
+    let w_ptr = words.as_ptr();
+    let w_len = words.len();
     let mut word_pos = 0usize;
     let mut base = 0usize;
+
+    // Fast path: full 32-byte stripes with at least 32 words remaining (at most 16 words per
+    // 16-lane half). Issue both 16-lane gathers up front to overlap gather latency.
+    while base + 32 <= nbytes && w_len - word_pos >= 32 {
+        // SAFETY: masked slots are below 2048, inside `table`.
+        let (slot0, slot1) = unsafe {
+            (
+                _mm512_i32gather_epi32::<4>(_mm512_and_si512(s0, slot_mask), t_ptr),
+                _mm512_i32gather_epi32::<4>(_mm512_and_si512(s1, slot_mask), t_ptr),
+            )
+        };
+        let bytes0 = _mm_xor_si128(_mm512_cvtepi32_epi8(slot0), flip);
+        let bytes1 = _mm_xor_si128(_mm512_cvtepi32_epi8(slot1), flip);
+        // SAFETY: `base + 32 <= nbytes`.
+        unsafe {
+            _mm_storeu_si128(out.add(base).cast(), bytes0);
+            _mm_storeu_si128(out.add(base + 16).cast(), bytes1);
+        }
+        let next0 = _mm512_add_epi32(
+            _mm512_mullo_epi32(_mm512_srli_epi32::<19>(slot0), _mm512_srli_epi32::<11>(s0)),
+            _mm512_and_si512(_mm512_srli_epi32::<8>(slot0), low11),
+        );
+        let next1 = _mm512_add_epi32(
+            _mm512_mullo_epi32(_mm512_srli_epi32::<19>(slot1), _mm512_srli_epi32::<11>(s1)),
+            _mm512_and_si512(_mm512_srli_epi32::<8>(slot1), low11),
+        );
+        let need0 = _mm512_cmplt_epu32_mask(next0, l);
+        let need1 = _mm512_cmplt_epu32_mask(next1, l);
+        let count0 = need0.count_ones() as usize;
+        let count1 = need1.count_ones() as usize;
+        // SAFETY: `w_len - word_pos >= 32` and `count0 <= 16`, so both 16-word loads are in bounds.
+        let (fresh0, fresh1) = unsafe {
+            (
+                _mm512_cvtepu16_epi32(_mm256_loadu_si256(w_ptr.add(word_pos).cast())),
+                _mm512_cvtepu16_epi32(_mm256_loadu_si256(w_ptr.add(word_pos + count0).cast())),
+            )
+        };
+        s0 = _mm512_mask_or_epi32(
+            next0,
+            need0,
+            _mm512_slli_epi32::<16>(next0),
+            _mm512_maskz_expand_epi32(need0, fresh0),
+        );
+        s1 = _mm512_mask_or_epi32(
+            next1,
+            need1,
+            _mm512_slli_epi32::<16>(next1),
+            _mm512_maskz_expand_epi32(need1, fresh1),
+        );
+        word_pos += count0 + count1;
+        base += 32;
+    }
+
+    let mut lanes = [s0, s1];
     while base < nbytes {
         for lane in &mut lanes {
             let state = *lane;
             // SAFETY: slots are below 2048, inside `table`.
-            let slot = unsafe {
-                _mm512_i32gather_epi32::<4>(
-                    _mm512_and_si512(state, slot_mask),
-                    table.as_ptr().cast(),
-                )
-            };
+            let slot =
+                unsafe { _mm512_i32gather_epi32::<4>(_mm512_and_si512(state, slot_mask), t_ptr) };
             let bytes = _mm_xor_si128(_mm512_cvtepi32_epi8(slot), flip);
             if base + 16 <= nbytes {
                 // SAFETY: `base + 16 <= nbytes`.
@@ -126,7 +179,7 @@ pub(in crate::simd) unsafe fn decode_byte_rans_avx512(
             );
             let need = _mm512_cmplt_epu32_mask(next, l);
             let count = need.count_ones() as usize;
-            let left = words.len() - word_pos;
+            let left = w_len - word_pos;
             if count > left {
                 return None;
             }
@@ -134,7 +187,7 @@ pub(in crate::simd) unsafe fn decode_byte_rans_avx512(
             let fresh = unsafe {
                 _mm512_cvtepu16_epi32(_mm256_maskz_loadu_epi16(
                     low_mask(left.min(16)) as u16,
-                    words.as_ptr().add(word_pos).cast(),
+                    w_ptr.add(word_pos).cast(),
                 ))
             };
             *lane = _mm512_mask_or_epi32(
