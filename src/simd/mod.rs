@@ -1908,8 +1908,8 @@ pub(crate) fn dp_sweep_row_simd(
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() {
-            let need_len = if jcap < 20 { 20 } else { 36 };
-            if jcap < 36 && dpt_stride >= 36 && row.len() >= need_len && prow.len() >= need_len {
+            let need_stride = 4 * ((jcap >> 2) + 1);
+            if jcap < 36 && dpt_stride >= need_stride {
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon(
