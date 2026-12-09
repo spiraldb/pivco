@@ -299,8 +299,6 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
         #[cfg(target_arch = "x86_64")]
         cumfreq: [0; 256],
         #[cfg(target_arch = "x86_64")]
-        recip: [0; 256],
-        #[cfg(target_arch = "x86_64")]
         avx2_pack: [0; 256],
         #[cfg(any(target_arch = "aarch64", test))]
         slots16: [RansEncSlot16::default(); 256],
@@ -322,7 +320,6 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
             enc_soa.x_max[i] = info.x_max;
             enc_soa.freq[i] = freq_u32;
             enc_soa.cumfreq[i] = cum_u32;
-            enc_soa.recip[i] = info.recip;
             let shift_u32 = (-neg_sh) as u32;
             debug_assert!(freq_u32 <= 2048 && cum_u32 < 2048 && (31..=42).contains(&shift_u32));
             let meta = freq_u32 | (cum_u32 << 12) | (shift_u32 << 23);
