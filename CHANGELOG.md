@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-unstable.4](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.3...pivco-v0.1.0-unstable.4) - 2026-12-09
+
+### Added
+
+- *(bytes)* add zero-alloc EncodedBytes::serialized_len ([#155](https://github.com/spiraldb/pivco/pull/155))
+
+### Other
+
+- *(simd)* speed up NEON and AVX2 Pow2-Bin value decode ([#142](https://github.com/spiraldb/pivco/pull/142))
+- *(x86)* reduce verified Boolean histograms with AVX2 SAD ([#162](https://github.com/spiraldb/pivco/pull/162))
+- *(avx512)* peel constant histogram tails before allocating scratch ([#153](https://github.com/spiraldb/pivco/pull/153))
+- *(neon)* shorten byte-rANS decode dependencies with 16-state halves ([#156](https://github.com/spiraldb/pivco/pull/156))
+- *(neon)* streamline NEON DP row sweep masks ([#157](https://github.com/spiraldb/pivco/pull/157))
+- *(simd,joint)* add triangular slot DP layout and packed AVX2 traceback ([#145](https://github.com/spiraldb/pivco/pull/145))
+
 ## [0.1.0-unstable.3](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.2...pivco-v0.1.0-unstable.3) - 2026-12-09
 
 ### Added
