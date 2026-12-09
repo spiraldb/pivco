@@ -1910,6 +1910,20 @@ impl EncodedBytes {
         self.as_view().evaluate_predicate_into(pred, ws, out)
     }
 
+    /// Returns the exact byte length that [`Self::to_bytes`] writes, without allocating.
+    #[must_use]
+    pub fn serialized_len(&self) -> usize {
+        let plan = TreePlanRef {
+            trees: &self.trees,
+            block_trees: &self.block_trees,
+        };
+        let mut len = ContainerHeader::BYTES + self.tree().serialized_len() + plan.section_len();
+        if self.len > 0 {
+            len += (4 - (len & 3)) & 3;
+        }
+        len + self.block_offsets.len() + self.payload.len()
+    }
+
     /// Serializes this [`EncodedBytes`] into a self-contained binary representation.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let plan = TreePlanRef {
@@ -1918,14 +1932,7 @@ impl EncodedBytes {
         };
         let block_size_u16 = u16::try_from(self.block_size)
             .map_err(|_| pivco_err!("Pivco block_size exceeds u16::MAX"))?;
-        let mut out = Vec::with_capacity(
-            ContainerHeader::BYTES
-                + 512 * self.trees.len()
-                + self.block_trees.len()
-                + 3
-                + self.block_offsets.len()
-                + self.payload.len(),
-        );
+        let mut out = Vec::with_capacity(self.serialized_len());
         out.resize(ContainerHeader::BYTES, 0);
         let tree_start = out.len();
         self.tree().write_to(&mut out);
@@ -2576,6 +2583,15 @@ impl TreePlanRef<'_> {
         } else {
             FormatFeatures::NONE
         }
+    }
+
+    /// Exact byte length that [`Self::write_section_to`] appends, without allocating.
+    fn section_len(self) -> usize {
+        if self.trees.len() <= 1 {
+            return 0;
+        }
+        let extra_trees_len: usize = self.trees[1..].iter().map(|t| 2 + t.serialized_len()).sum();
+        2 + extra_trees_len + self.block_trees.len()
     }
 
     /// Appends the `SEGMENT_TREES` section that follows the first tree: the number of extra trees
