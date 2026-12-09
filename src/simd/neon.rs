@@ -3454,20 +3454,20 @@ unsafe fn rans_lookup_step4(
     t_ptr: *const u32,
     mask_2047: uint32x4_t,
 ) -> (uint32x4_t, uint32x4_t) {
-    let slots = vandq_u32(s, mask_2047);
-    let s64 = vreinterpretq_u64_u32(slots);
+    let s64 = vreinterpretq_u64_u32(s);
     let p01 = vgetq_lane_u64::<0>(s64);
     let p23 = vgetq_lane_u64::<1>(s64);
-    // SAFETY: `slots` is masked with `2047`, so all 4 indices are `< 2048`. Load the two 64-bit
+    // Extract slots directly in GPRs to avoid a vector-mask dependency before each gather.
+    // SAFETY: Each index is masked with 2047. Load the two 64-bit
     // halves independently so `lo` and `hi` execute in parallel instead of a 4-deep lane chain.
     let entry = unsafe {
         let lo = vld1_lane_u32::<1>(
-            t_ptr.add((p01 >> 32) as usize),
-            vld1_dup_u32(t_ptr.add((p01 as u32) as usize)),
+            t_ptr.add(((p01 >> 32) & 2047) as usize),
+            vld1_dup_u32(t_ptr.add((p01 & 2047) as usize)),
         );
         let hi = vld1_lane_u32::<1>(
-            t_ptr.add((p23 >> 32) as usize),
-            vld1_dup_u32(t_ptr.add((p23 as u32) as usize)),
+            t_ptr.add(((p23 >> 32) & 2047) as usize),
+            vld1_dup_u32(t_ptr.add((p23 & 2047) as usize)),
         );
         vcombine_u32(lo, hi)
     };
@@ -3526,7 +3526,10 @@ unsafe fn rans_renorm4_at(
         )
     };
     let words32 = vreinterpretq_u32_u8(vqtbl1q_u8(raw_w, shuf));
-    vbslq_u32(need, vorrq_u32(vshlq_n_u32::<16>(next), words32), next)
+    // Unselected words are zero. Shifting only selected states avoids a dependent select
+    // after the shift/OR; both paths retain exactly the same 32-bit state arithmetic.
+    let shifts = core::arch::aarch64::vreinterpretq_s32_u32(vandq_u32(need, vdupq_n_u32(16)));
+    vorrq_u32(core::arch::aarch64::vshlq_u32(next, shifts), words32)
 }
 
 #[cfg(target_endian = "little")]
@@ -3617,127 +3620,195 @@ pub(super) unsafe fn decode_byte_rans_neon(
     let mut word_pos = 0usize;
     let mut base = 0usize;
 
-    while base < nbytes {
-        // SAFETY: `t_ptr` points to 2048 `u32`s.
-        let ((e0, n0), (e1, n1), (e2, n2), (e3, n3), (e4, n4), (e5, n5), (e6, n6), (e7, n7)) = unsafe {
-            (
-                rans_lookup_step4(s0, t_ptr, mask_2047),
-                rans_lookup_step4(s1, t_ptr, mask_2047),
-                rans_lookup_step4(s2, t_ptr, mask_2047),
-                rans_lookup_step4(s3, t_ptr, mask_2047),
-                rans_lookup_step4(s4, t_ptr, mask_2047),
-                rans_lookup_step4(s5, t_ptr, mask_2047),
-                rans_lookup_step4(s6, t_ptr, mask_2047),
-                rans_lookup_step4(s7, t_ptr, mask_2047),
-            )
-        };
-
-        let syms_lo = pack_syms16(e0, e1, e2, e3, vflip);
-        let syms_hi = pack_syms16(e4, e5, e6, e7, vflip);
-        if base + 32 <= nbytes {
-            // SAFETY: `base + 32 <= nbytes`.
+    // Renormalize each half before looking up the next one. This shortens the mask/count
+    // dependency chain and keeps fewer lookup results live than the 32-state schedule.
+    macro_rules! decode16 {
+        ($a:ident, $b:ident, $c:ident, $d:ident, $offset:expr) => {{
+            // SAFETY: The caller has room for 32 output bytes and at least 32 words.
+            // Each half consumes at most 16 words; each 4-lane load stays within that bound.
+            let ((e0, n0), (e1, n1), (e2, n2), (e3, n3)) = unsafe {
+                (
+                    rans_lookup_step4($a, t_ptr, mask_2047),
+                    rans_lookup_step4($b, t_ptr, mask_2047),
+                    rans_lookup_step4($c, t_ptr, mask_2047),
+                    rans_lookup_step4($d, t_ptr, mask_2047),
+                )
+            };
+            let symbols = pack_syms16(e0, e1, e2, e3, vflip);
             unsafe {
-                vst1q_u8(out.add(base), syms_lo);
-                vst1q_u8(out.add(base + 16), syms_hi);
+                vst1q_u8(out.add(base + $offset), symbols);
             }
-        } else {
-            let mut tmp = [0u8; 32];
-            // SAFETY: `tmp` holds 32 bytes and `nbytes - base < 32` is within `out[..nbytes]`.
-            unsafe {
-                vst1q_u8(tmp.as_mut_ptr(), syms_lo);
-                vst1q_u8(tmp.as_mut_ptr().add(16), syms_hi);
-                core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
-            }
-        }
-
-        if word_pos + 32 <= words.len() {
             let need0 = vcltq_u32(n0, v_rans_l);
             let need1 = vcltq_u32(n1, v_rans_l);
             let need2 = vcltq_u32(n2, v_rans_l);
             let need3 = vcltq_u32(n3, v_rans_l);
-            let need4 = vcltq_u32(n4, v_rans_l);
-            let need5 = vcltq_u32(n5, v_rans_l);
-            let need6 = vcltq_u32(n6, v_rans_l);
-            let need7 = vcltq_u32(n7, v_rans_l);
-            let (m8, pfx) = pack_8_masks4_neon(
-                need0, need1, need2, need3, need4, need5, need6, need7, vweights4,
+            let a = vuzp1q_u16(vreinterpretq_u16_u32(need0), vreinterpretq_u16_u32(need1));
+            let b = vuzp1q_u16(vreinterpretq_u16_u32(need2), vreinterpretq_u16_u32(need3));
+            let bytes = vandq_u8(
+                vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)),
+                vweights4,
             );
-            // SAFETY: `word_pos + 32 <= words.len()`, and each group's prefix offset is `<= 28`,
-            // so `word_off + 4 <= words.len()` holds for all 8 independent calls.
+            let pairs = vpaddq_u8(bytes, bytes);
+            let masks = vget_low_u8(vpaddq_u8(pairs, pairs));
+            let m = vget_lane_u64::<0>(vreinterpret_u64_u8(masks));
+            let pfx = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(masks)))
+                .wrapping_mul(0x0101010101010101);
             unsafe {
-                s0 = rans_renorm4_at(n0, need0, (m8 & 0xF) as usize, zero8, w_bytes, word_pos);
-                s1 = rans_renorm4_at(
+                $a = rans_renorm4_at(n0, need0, (m & 15) as usize, zero8, w_bytes, word_pos);
+                $b = rans_renorm4_at(
                     n1,
                     need1,
-                    ((m8 >> 8) & 0xF) as usize,
+                    ((m >> 8) & 15) as usize,
                     zero8,
                     w_bytes,
-                    word_pos + ((pfx & 0xFF) as usize),
+                    word_pos + (pfx & 255) as usize,
                 );
-                s2 = rans_renorm4_at(
+                $c = rans_renorm4_at(
                     n2,
                     need2,
-                    ((m8 >> 16) & 0xF) as usize,
+                    ((m >> 16) & 15) as usize,
                     zero8,
                     w_bytes,
-                    word_pos + (((pfx >> 8) & 0xFF) as usize),
+                    word_pos + ((pfx >> 8) & 255) as usize,
                 );
-                s3 = rans_renorm4_at(
+                $d = rans_renorm4_at(
                     n3,
                     need3,
-                    ((m8 >> 24) & 0xF) as usize,
+                    ((m >> 24) & 15) as usize,
                     zero8,
                     w_bytes,
-                    word_pos + (((pfx >> 16) & 0xFF) as usize),
-                );
-                s4 = rans_renorm4_at(
-                    n4,
-                    need4,
-                    ((m8 >> 32) & 0xF) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (((pfx >> 24) & 0xFF) as usize),
-                );
-                s5 = rans_renorm4_at(
-                    n5,
-                    need5,
-                    ((m8 >> 40) & 0xF) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (((pfx >> 32) & 0xFF) as usize),
-                );
-                s6 = rans_renorm4_at(
-                    n6,
-                    need6,
-                    ((m8 >> 48) & 0xF) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (((pfx >> 40) & 0xFF) as usize),
-                );
-                s7 = rans_renorm4_at(
-                    n7,
-                    need7,
-                    ((m8 >> 56) & 0xF) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (((pfx >> 48) & 0xFF) as usize),
+                    word_pos + ((pfx >> 16) & 255) as usize,
                 );
             }
-            word_pos += (pfx >> 56) as usize;
+            word_pos += ((pfx >> 24) & 255) as usize;
+        }};
+    }
+
+    while base < nbytes {
+        if base + 32 <= nbytes && word_pos + 32 <= words.len() {
+            decode16!(s0, s1, s2, s3, 0);
+            decode16!(s4, s5, s6, s7, 16);
         } else {
-            // SAFETY: `rans_renorm4_checked` bounds-checks `word_pos < words.len()`.
-            unsafe {
-                s0 = rans_renorm4_checked(n0, rans_l, words, &mut word_pos)?;
-                s1 = rans_renorm4_checked(n1, rans_l, words, &mut word_pos)?;
-                s2 = rans_renorm4_checked(n2, rans_l, words, &mut word_pos)?;
-                s3 = rans_renorm4_checked(n3, rans_l, words, &mut word_pos)?;
-                s4 = rans_renorm4_checked(n4, rans_l, words, &mut word_pos)?;
-                s5 = rans_renorm4_checked(n5, rans_l, words, &mut word_pos)?;
-                s6 = rans_renorm4_checked(n6, rans_l, words, &mut word_pos)?;
-                s7 = rans_renorm4_checked(n7, rans_l, words, &mut word_pos)?;
+            // SAFETY: `t_ptr` points to 2048 `u32`s.
+            let ((e0, n0), (e1, n1), (e2, n2), (e3, n3), (e4, n4), (e5, n5), (e6, n6), (e7, n7)) = unsafe {
+                (
+                    rans_lookup_step4(s0, t_ptr, mask_2047),
+                    rans_lookup_step4(s1, t_ptr, mask_2047),
+                    rans_lookup_step4(s2, t_ptr, mask_2047),
+                    rans_lookup_step4(s3, t_ptr, mask_2047),
+                    rans_lookup_step4(s4, t_ptr, mask_2047),
+                    rans_lookup_step4(s5, t_ptr, mask_2047),
+                    rans_lookup_step4(s6, t_ptr, mask_2047),
+                    rans_lookup_step4(s7, t_ptr, mask_2047),
+                )
+            };
+
+            let syms_lo = pack_syms16(e0, e1, e2, e3, vflip);
+            let syms_hi = pack_syms16(e4, e5, e6, e7, vflip);
+            if base + 32 <= nbytes {
+                // SAFETY: `base + 32 <= nbytes`.
+                unsafe {
+                    vst1q_u8(out.add(base), syms_lo);
+                    vst1q_u8(out.add(base + 16), syms_hi);
+                }
+            } else {
+                let mut tmp = [0u8; 32];
+                // SAFETY: `tmp` holds 32 bytes and `nbytes - base < 32` is within `out[..nbytes]`.
+                unsafe {
+                    vst1q_u8(tmp.as_mut_ptr(), syms_lo);
+                    vst1q_u8(tmp.as_mut_ptr().add(16), syms_hi);
+                    core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
+                }
+            }
+
+            if word_pos + 32 <= words.len() {
+                let need0 = vcltq_u32(n0, v_rans_l);
+                let need1 = vcltq_u32(n1, v_rans_l);
+                let need2 = vcltq_u32(n2, v_rans_l);
+                let need3 = vcltq_u32(n3, v_rans_l);
+                let need4 = vcltq_u32(n4, v_rans_l);
+                let need5 = vcltq_u32(n5, v_rans_l);
+                let need6 = vcltq_u32(n6, v_rans_l);
+                let need7 = vcltq_u32(n7, v_rans_l);
+                let (m8, pfx) = pack_8_masks4_neon(
+                    need0, need1, need2, need3, need4, need5, need6, need7, vweights4,
+                );
+                // SAFETY: `word_pos + 32 <= words.len()`, and each group's prefix offset is `<= 28`,
+                // so `word_off + 4 <= words.len()` holds for all 8 independent calls.
+                unsafe {
+                    s0 = rans_renorm4_at(n0, need0, (m8 & 0xF) as usize, zero8, w_bytes, word_pos);
+                    s1 = rans_renorm4_at(
+                        n1,
+                        need1,
+                        ((m8 >> 8) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + ((pfx & 0xFF) as usize),
+                    );
+                    s2 = rans_renorm4_at(
+                        n2,
+                        need2,
+                        ((m8 >> 16) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 8) & 0xFF) as usize),
+                    );
+                    s3 = rans_renorm4_at(
+                        n3,
+                        need3,
+                        ((m8 >> 24) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 16) & 0xFF) as usize),
+                    );
+                    s4 = rans_renorm4_at(
+                        n4,
+                        need4,
+                        ((m8 >> 32) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 24) & 0xFF) as usize),
+                    );
+                    s5 = rans_renorm4_at(
+                        n5,
+                        need5,
+                        ((m8 >> 40) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 32) & 0xFF) as usize),
+                    );
+                    s6 = rans_renorm4_at(
+                        n6,
+                        need6,
+                        ((m8 >> 48) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 40) & 0xFF) as usize),
+                    );
+                    s7 = rans_renorm4_at(
+                        n7,
+                        need7,
+                        ((m8 >> 56) & 0xF) as usize,
+                        zero8,
+                        w_bytes,
+                        word_pos + (((pfx >> 48) & 0xFF) as usize),
+                    );
+                }
+                word_pos += (pfx >> 56) as usize;
+            } else {
+                // SAFETY: `rans_renorm4_checked` bounds-checks `word_pos < words.len()`.
+                unsafe {
+                    s0 = rans_renorm4_checked(n0, rans_l, words, &mut word_pos)?;
+                    s1 = rans_renorm4_checked(n1, rans_l, words, &mut word_pos)?;
+                    s2 = rans_renorm4_checked(n2, rans_l, words, &mut word_pos)?;
+                    s3 = rans_renorm4_checked(n3, rans_l, words, &mut word_pos)?;
+                    s4 = rans_renorm4_checked(n4, rans_l, words, &mut word_pos)?;
+                    s5 = rans_renorm4_checked(n5, rans_l, words, &mut word_pos)?;
+                    s6 = rans_renorm4_checked(n6, rans_l, words, &mut word_pos)?;
+                    s7 = rans_renorm4_checked(n7, rans_l, words, &mut word_pos)?;
+                }
             }
         }
-
         base += 32;
     }
 
