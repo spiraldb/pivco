@@ -1745,3 +1745,67 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_encoded_bytes_serialized_len_matches_to_bytes() -> Result<()> {
+    // 1. Empty container.
+    for opts in [ByteOptions::ph(), ByteOptions::pha(), ByteOptions::op_pha()] {
+        let eb = EncodedBytes::encode(&[], opts)?;
+        let wire = eb.to_bytes()?;
+        assert_eq!(eb.serialized_len(), wire.len());
+    }
+
+    // 2. Single-tree inputs covering all 4 header+tree alignment remainders (0..=3) and modes.
+    for k in 1u8..=12 {
+        let data: Vec<u8> = (0..2048).map(|i| (i % usize::from(k)) as u8).collect();
+        for opts in [
+            ByteOptions::ph().with_block_size(512),
+            ByteOptions::pha().with_block_size(512),
+            ByteOptions::op_pha().with_block_size(512),
+        ] {
+            let eb = EncodedBytes::encode(&data, opts)?;
+            let wire = eb.to_bytes()?;
+            assert_eq!(
+                eb.serialized_len(),
+                wire.len(),
+                "mismatch for alphabet size {k} with opts {opts:?}"
+            );
+        }
+    }
+
+    // 3. Multi-segment container (`SEGMENT_TREES` feature, `trees.len() > 1`).
+    let mut multi = Vec::with_capacity(16 * 1024);
+    for i in 0..8192usize {
+        multi.push(b'a' + (i % 4) as u8);
+    }
+    for i in 0..8192usize {
+        multi.push(b'0' + (i % 4) as u8);
+    }
+    let eb_seg = EncodedBytes::encode(
+        &multi,
+        ByteOptions::pha()
+            .with_block_size(1024)
+            .with_segment_blocks(2),
+    )?;
+    assert!(
+        eb_seg.trees().len() > 1,
+        "expected multi-segment container to emit >1 tree"
+    );
+    let wire_seg = eb_seg.to_bytes()?;
+    assert_eq!(eb_seg.serialized_len(), wire_seg.len());
+
+    // 4. Incompressible raw-block-bypass container.
+    let mut rng = 0x1234_5678_9ABC_DEF0u64;
+    let mut noise = Vec::with_capacity(4096);
+    for _ in 0..4096 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        noise.push(rng as u8);
+    }
+    let eb_raw = EncodedBytes::encode(&noise, ByteOptions::ph().with_block_size(1024))?;
+    let wire_raw = eb_raw.to_bytes()?;
+    assert_eq!(eb_raw.serialized_len(), wire_raw.len());
+
+    Ok(())
+}
