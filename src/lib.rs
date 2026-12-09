@@ -106,6 +106,7 @@
 
 extern crate alloc;
 
+pub mod binned;
 mod bitmap_rans;
 mod bytes;
 mod codec;
