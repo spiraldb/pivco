@@ -2250,7 +2250,7 @@ pub(crate) fn decode_byte_rans(
     rans_l: u32,
     out: &mut [MaybeUninit<u8>],
 ) -> Option<crate::error::Result<usize>> {
-    let read = 'simd: {
+    let read: Option<usize> = 'simd: {
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         if !neon_disabled_for_tests() {
             // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
