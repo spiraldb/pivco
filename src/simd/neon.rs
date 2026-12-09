@@ -23,6 +23,7 @@ use core::arch::aarch64::vaddq_u8;
 use core::arch::aarch64::vaddq_u16;
 use core::arch::aarch64::vaddq_u32;
 use core::arch::aarch64::vaddv_u8;
+use core::arch::aarch64::vaddvq_u8;
 use core::arch::aarch64::vaddw_u8;
 use core::arch::aarch64::vand_u8;
 use core::arch::aarch64::vandq_u8;
@@ -90,6 +91,7 @@ use core::arch::aarch64::vmull_high_u32;
 use core::arch::aarch64::vmull_u32;
 use core::arch::aarch64::vmulq_f32;
 use core::arch::aarch64::vmvn_u8;
+use core::arch::aarch64::vmvnq_u8;
 use core::arch::aarch64::vorr_u16;
 use core::arch::aarch64::vorrq_u8;
 use core::arch::aarch64::vorrq_u16;
@@ -4179,4 +4181,184 @@ pub(super) unsafe fn count_pop01238_bytes_neon(bytes: &[u8], flip: u8) -> [usize
         }
     }
     totals
+}
+
+/// Counts exactly while avoiding updates for a sampled dominant byte. Rejection leaves counts
+/// untouched. The probe selects a counting strategy; it never approximates frequencies.
+///
+/// # Safety
+/// The caller guarantees NEON, little-endian byte order, and at least 16 input bytes.
+#[target_feature(enable = "neon")]
+#[cfg(target_endian = "little")]
+pub(super) unsafe fn histogram_dominant_neon(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    let step = (bytes.len() - 16) / 7;
+    let mut candidate = 0u8;
+    let mut vote = 0u8;
+    for i in 0..8 {
+        let b = bytes[i * step];
+        if vote == 0 {
+            candidate = b;
+            vote = 1;
+        } else if b == candidate {
+            vote += 1;
+        } else {
+            vote -= 1;
+        }
+    }
+    let common = vdupq_n_u8(candidate);
+    let mut misses = 0usize;
+    for i in 0..8 {
+        // SAFETY: i <= 7 and 7 * step <= bytes.len() - 16.
+        let v = unsafe { vld1q_u8(bytes.as_ptr().add(i * step)) };
+        misses += 16 - usize::from(vaddvq_u8(vshrq_n_u8::<7>(vceqq_u8(v, common))));
+        if misses > 16 {
+            return false;
+        }
+    }
+    // Keep the large scratch frame out of the rejected-probe path.
+    // SAFETY: NEON is enabled; both specializations count the complete input exactly.
+    unsafe {
+        if candidate == 0 {
+            histogram_dominant_count_neon::<true>(bytes, candidate, counts);
+        } else {
+            histogram_dominant_count_neon::<false>(bytes, candidate, counts);
+        }
+    }
+    true
+}
+
+#[inline(never)]
+#[target_feature(enable = "neon")]
+#[cfg(target_endian = "little")]
+unsafe fn histogram_dominant_count_neon<const ZERO: bool>(
+    bytes: &[u8],
+    candidate: u8,
+    counts: &mut [u64; 256],
+) {
+    let candidate = if ZERO { 0 } else { candidate };
+    let common = vdupq_n_u8(candidate);
+    // SAFETY: BIT_WEIGHTS_16 has 16 initialized bytes.
+    let weights = unsafe { vld1q_u8(BIT_WEIGHTS_16.as_ptr()) };
+    // Each stripe and the skipped-byte total are bounded by the chunk length.
+    for sub in bytes.chunks(1usize << 30) {
+        let mut stripes = [[0u32; 272]; 8];
+        let mut skipped = 0usize;
+        macro_rules! count_word {
+            ($w:expr, $inc:expr) => {{
+                let w: u64 = $w;
+                let inc: u32 = $inc;
+                stripes[0][(w & 255) as usize] += inc;
+                stripes[1][((w >> 8) & 255) as usize] += inc;
+                stripes[2][((w >> 16) & 255) as usize] += inc;
+                stripes[3][((w >> 24) & 255) as usize] += inc;
+                stripes[4][((w >> 32) & 255) as usize] += inc;
+                stripes[5][((w >> 40) & 255) as usize] += inc;
+                stripes[6][((w >> 48) & 255) as usize] += inc;
+                stripes[7][(w >> 56) as usize] += inc;
+            }};
+        }
+        let (blocks, tail) = sub.as_chunks::<64>();
+        let mut block_idx = 0;
+        while block_idx < blocks.len() {
+            let block = &blocks[block_idx];
+            block_idx += 1;
+            let ptr = block.as_ptr();
+            // SAFETY: block contains all 64 bytes read by these four loads.
+            let (a, b, c, d) = unsafe {
+                (
+                    vld1q_u8(ptr),
+                    vld1q_u8(ptr.add(16)),
+                    vld1q_u8(ptr.add(32)),
+                    vld1q_u8(ptr.add(48)),
+                )
+            };
+            let diff = vorrq_u8(
+                vorrq_u8(veorq_u8(a, common), veorq_u8(b, common)),
+                vorrq_u8(veorq_u8(c, common), veorq_u8(d, common)),
+            );
+            if vmaxvq_u8(diff) == 0 {
+                skipped += 64;
+                continue;
+            }
+            let m0 = vandq_u8(vmvnq_u8(vceqq_u8(a, common)), weights);
+            let m1 = vandq_u8(vmvnq_u8(vceqq_u8(b, common)), weights);
+            let m2 = vandq_u8(vmvnq_u8(vceqq_u8(c, common)), weights);
+            let m3 = vandq_u8(vmvnq_u8(vceqq_u8(d, common)), weights);
+            let half = vpaddq_u8(vpaddq_u8(m0, m1), vpaddq_u8(m2, m3));
+            let mut mask = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vpaddq_u8(half, half)));
+            // A sampled common byte can be absent from a long run elsewhere. Preserve
+            // repeated-word coalescing for those runs instead of doing dense updates.
+            if mask == u64::MAX {
+                let word = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(a));
+                let pattern = vreinterpretq_u8_u64(vdupq_n_u64(word));
+                let diff = vorrq_u8(
+                    vorrq_u8(veorq_u8(a, pattern), veorq_u8(b, pattern)),
+                    vorrq_u8(veorq_u8(c, pattern), veorq_u8(d, pattern)),
+                );
+                if vmaxvq_u8(diff) == 0 {
+                    // SAFETY: NEON is enabled and the remaining slice contains whole blocks.
+                    let extra = unsafe { repeated_word_prefix64_neon(&blocks[block_idx..], word) };
+                    block_idx += extra;
+                    count_word!(word, ((extra + 1) * 8) as u32);
+                    continue;
+                }
+            }
+            // Sparse masks avoid stores for the common byte. Dense masks use all eight
+            // stripes so a misleading probe does not serialize updates in one counter.
+            let minority = mask.count_ones() as usize;
+            if minority <= 16 {
+                let mut stripe = 0usize;
+                while mask != 0 {
+                    let pos = mask.trailing_zeros() as usize;
+                    stripes[stripe][usize::from(block[pos])] += 1;
+                    stripe = (stripe + 1) & 7;
+                    mask &= mask - 1;
+                }
+                skipped += 64 - minority;
+            } else {
+                for &word in block.as_chunks::<8>().0 {
+                    count_word!(u64::from_le_bytes(word), 1);
+                }
+            }
+        }
+        for &b in tail {
+            stripes[0][usize::from(b)] += 1;
+        }
+        for i in 0..256 {
+            let sum: u64 = stripes.iter().map(|stripe| u64::from(stripe[i])).sum();
+            counts[i] = counts[i].saturating_add(sum);
+        }
+        counts[usize::from(candidate)] =
+            counts[usize::from(candidate)].saturating_add(skipped as u64);
+    }
+}
+
+/// The caller guarantees little-endian NEON and complete 64-byte blocks.
+#[target_feature(enable = "neon")]
+#[inline]
+#[cfg(target_endian = "little")]
+unsafe fn repeated_word_prefix64_neon(blocks: &[[u8; 64]], word: u64) -> usize {
+    let pattern = vreinterpretq_u8_u64(vdupq_n_u64(word));
+    let mut matched = 0;
+    for block in blocks {
+        let ptr = block.as_ptr();
+        // SAFETY: block contains all 64 bytes read by these four loads.
+        let (a, b, c, d) = unsafe {
+            (
+                vld1q_u8(ptr),
+                vld1q_u8(ptr.add(16)),
+                vld1q_u8(ptr.add(32)),
+                vld1q_u8(ptr.add(48)),
+            )
+        };
+        let diff = vorrq_u8(
+            vorrq_u8(veorq_u8(a, pattern), veorq_u8(b, pattern)),
+            vorrq_u8(veorq_u8(c, pattern), veorq_u8(d, pattern)),
+        );
+        if vmaxvq_u8(diff) != 0 {
+            break;
+        }
+        matched += 1;
+    }
+    matched
 }

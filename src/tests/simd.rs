@@ -1370,3 +1370,61 @@ fn test_flat_decode_output_alignment() -> Result<()> {
         Ok(())
     })
 }
+
+/// Sampling chooses an exact counting kernel even when the sampled bytes misrepresent the input.
+#[test]
+fn test_histogram_misleading_probes_and_sve_duplicates() -> Result<()> {
+    with_each_simd_level(|| {
+        let mut rng = StdRng::seed_from_u64(0x4157_5E12);
+        for len in [32768usize, 32769, 65536, 65537, 131_135] {
+            for common in [0u8, 127, 255] {
+                let mut data: Vec<u8> = (0..len).map(|_| rng.random()).collect();
+                // Force a dominant-byte probe to succeed while most bytes remain diverse.
+                let step = (len - 16) / 7;
+                for i in 0..8 {
+                    data[i * step..i * step + 16].fill(common);
+                }
+                for offset in [0, 1, 7, 15] {
+                    let bytes = &data[offset..];
+                    let mut expected = [u64::MAX - len as u64 / 128; 256];
+                    for &b in bytes {
+                        expected[usize::from(b)] = expected[usize::from(b)].saturating_add(1);
+                    }
+                    let mut actual = [u64::MAX - len as u64 / 128; 256];
+                    crate::accumulate_histogram(bytes, &mut actual);
+                    assert_eq!(
+                        actual, expected,
+                        "misleading probe len={len} offset={offset}"
+                    );
+                }
+            }
+        }
+        // All duplicate-lane patterns and every tail length in the fixed four-lane SVE2
+        // gather/HISTCNT/scatter loop; preserve sentinel bins and stripe padding.
+        for len in 0..160 {
+            for alphabet in [1u8, 2, 3, 7, 255] {
+                let data: Vec<u8> = (0..len).map(|_| rng.random_range(0..alphabet)).collect();
+                let mut stripes = [[13u32; 272]; 4];
+                let used = crate::simd::accumulate_histogram_4stripe(&data, &mut stripes);
+                if used {
+                    let mut expected = [52u64; 256];
+                    for &b in &data {
+                        expected[usize::from(b)] += 1;
+                    }
+                    for i in 0..256 {
+                        assert_eq!(
+                            stripes.iter().map(|h| u64::from(h[i])).sum::<u64>(),
+                            expected[i]
+                        );
+                    }
+                    for stripe in stripes {
+                        assert_eq!(&stripe[256..], &[13u32; 16]);
+                    }
+                } else {
+                    assert_eq!(stripes, [[13u32; 272]; 4]);
+                }
+            }
+        }
+        Ok(())
+    })
+}
