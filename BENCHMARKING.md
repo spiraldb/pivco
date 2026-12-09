@@ -59,6 +59,13 @@ encoded streams, and confirms flagged cases with longer batches before enforcing
 per-case elapsed-time limit. Raw samples, compiler/source hashes, and the executable are
 uploaded with the run; no CodSpeed cases are added.
 
+Run a no-change control with both SHAs set to the baseline before interpreting
+few-percent differences. The libraries use distinct crate names, so even identical
+source can differ in build placement as well as measurement noise. A failed control
+means this harness cannot certify the 3% cutoff on that runner. Preserve those flags
+and corroborate large wins with the standalone end-to-end and CodSpeed runs; do not
+subtract the control's difference or widen the cutoff to make a candidate pass.
+
 `pivco-bench/` is a separate, unpublished crate in the workspace, so the C toolchain it needs never
 reaches users of `pivco`. Its inputs and the C source are downloaded on demand into `.bench-data/`
 (about 140 MB, ignored by Git):

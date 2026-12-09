@@ -280,6 +280,8 @@ jobs:
           from pathlib import Path
           full = json.loads(Path('paired-summary.json').read_text())
           long = json.loads(Path('paired-confirmation/summary.json').read_text())
+          provenance = json.loads((Path(os.environ['RUNNER_TEMP']) / 'paired/metadata.json').read_text())
+          control = provenance['identical_sources']
           key = lambda r: (r['input'], r['mode'], r['operation'])
           first = {key(r): r for r in full['rows']}
           repeated = [r for r in long['rows'] if r['operation'] == 'encode'
@@ -288,6 +290,13 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
               f.write(f"## {os.environ['RUNNER_FEATURES']}: paired codec comparison\n\n")
               f.write(f"Base `{os.environ['BASE_SHA']}`; candidate `{os.environ['HEAD_SHA']}`.\n\n")
+              if control:
+                  f.write('**No-change control:** both codec source hashes are identical. '
+                          'A cutoff failure measures benchmark variation or build placement, '
+                          'and cannot establish a code regression.\n\n')
+              else:
+                  f.write('Interpret few-percent differences only alongside a passing '
+                          'no-change control on the same baseline and runner.\n\n')
               f.write('All measured encoded streams are byte-identical between versions.\n\n')
               f.write('Full matrix:\n```json\n' + json.dumps(full['summary'], indent=2) + '\n```\n')
               f.write('Longer confirmation:\n```json\n' + json.dumps(long['summary'], indent=2) + '\n```\n')
@@ -297,6 +306,8 @@ jobs:
                   f.write(f"| {r['input']} | {r['mode']} | {first[key(r)]['speedup']:.3f}x | {r['speedup']:.3f}x |\n")
           if failures:
               print(json.dumps(failures, indent=2))
+              if control:
+                  raise SystemExit('No-change control exceeds 3%; benchmark cannot certify the cutoff')
               raise SystemExit('Confirmed case exceeds the 3% elapsed-time limit')
           PY
       - name: Upload raw comparisons and provenance

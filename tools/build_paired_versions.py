@@ -66,6 +66,10 @@ for side in ['base', 'head']:
                                  'revision': getattr(a, side+'_id'),
                                  'source': str(source), 'build_command': command}
 assert len(libraries) == 2
+metadata['identical_sources'] = (
+    metadata['versions']['base']['source_sha256']
+    == metadata['versions']['head']['source_sha256']
+)
 binary = (a.out / 'paired_versions').resolve()
 command = ['rustc', '--edition=2024', '-O', '--crate-name', 'pivco_compare_versions',
            *shlex.split(os.environ.get('RUSTFLAGS', '')),
