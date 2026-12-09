@@ -52,6 +52,13 @@ again. Rebuild with the variable unset to restore the full local suite.
 
 ## Real data against C
 
+The manually dispatched `bench-vs-c.yml` workflow accepts `paired_base_sha` and
+`paired_head_sha` to compare two full codec commit SHAs on Milan and Sapphire Rapids.
+Without these inputs it runs the ordinary comparison with C. It alternates both versions on the same buffers, requires identical
+encoded streams, and confirms flagged cases with longer batches before enforcing a 3%
+per-case elapsed-time limit. Raw samples, compiler/source hashes, and the executable are
+uploaded with the run; no CodSpeed cases are added.
+
 `pivco-bench/` is a separate, unpublished crate in the workspace, so the C toolchain it needs never
 reaches users of `pivco`. Its inputs and the C source are downloaded on demand into `.bench-data/`
 (about 140 MB, ignored by Git):
