@@ -3,7 +3,13 @@ name: Nightly Safety (Miri, ASan, Hegel)
 on:
   schedule:
     - cron: "0 4 * * *"
-  workflow_dispatch: { }
+  workflow_dispatch:
+    inputs:
+      hegel_test_cases:
+        description: "Number of Hegel property test cases per test"
+        required: false
+        default: "500"
+        type: string
   pull_request:
     paths:
       - ".github/workflows/nightly-safety.yml"
@@ -75,5 +81,5 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
           ASAN_OPTIONS: "detect_leaks=0"
-          HEGEL_TEST_CASES: ${{ github.event_name == 'pull_request' && '100' || '500' }}
+          HEGEL_TEST_CASES: ${{ github.event_name == 'pull_request' && '100' || inputs.hegel_test_cases || '500' }}
         run: cargo +nightly test --target ${{ matrix.target }} -p pivco --lib --test hegel_props --features std
