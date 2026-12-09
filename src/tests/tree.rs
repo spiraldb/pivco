@@ -1540,3 +1540,55 @@ fn test_validate_tree_bytes_matches_materializing_parser() {
         check(&bytes);
     }
 }
+
+/// Boolean SIMD must validate every vector and tail before committing counts, and
+/// rejected alphabets must reach the ordinary histogram without a partial update.
+#[test]
+fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
+    super::with_each_simd_level(|| {
+        for offset in [0usize, 1, 7, 15, 16, 31] {
+            for n in [
+                0usize, 1, 31, 32, 127, 128, 129, 1023, 1024, 1025, 16384, 16385,
+            ] {
+                for pattern in 0..5 {
+                    let mut storage = vec![0xA7u8; offset + n];
+                    for (i, b) in storage[offset..].iter_mut().enumerate() {
+                        *b = match pattern {
+                            0 => 0,
+                            1 => 1,
+                            2 => (i & 1) as u8,
+                            3 => ((i / 127) & 1) as u8,
+                            _ => (((i * 73) ^ (i / 3)) & 1) as u8,
+                        };
+                    }
+                    let mut initial = core::array::from_fn(|i| (i * 37) as u64);
+                    if pattern == 4 {
+                        initial[0] = u64::MAX - 19;
+                        initial[1] = u64::MAX - 17;
+                    }
+                    let check = |bytes: &[u8]| {
+                        let mut want = initial;
+                        for &b in bytes {
+                            want[usize::from(b)] = want[usize::from(b)].saturating_add(1);
+                        }
+                        let mut got = initial;
+                        crate::tree::accumulate_histogram(bytes, &mut got);
+                        assert_eq!(got, want, "offset={offset} n={n} pattern={pattern}");
+                    };
+                    check(&storage[offset..]);
+                    if n == 1024 || n == 16385 {
+                        for pos in [0, 31, 32, 63, 127, 128, n / 2, n - 1] {
+                            let old = storage[offset + pos];
+                            for bad in [2u8, 3, 127, 128, 255] {
+                                storage[offset + pos] = bad;
+                                check(&storage[offset..]);
+                            }
+                            storage[offset + pos] = old;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
