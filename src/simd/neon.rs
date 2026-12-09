@@ -32,6 +32,7 @@ use core::arch::aarch64::vbicq_u8;
 use core::arch::aarch64::vbsl_u16;
 use core::arch::aarch64::vbslq_f32;
 use core::arch::aarch64::vbslq_u8;
+#[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vbslq_u16;
 use core::arch::aarch64::vbslq_u32;
 use core::arch::aarch64::vceq_u8;
@@ -44,6 +45,7 @@ use core::arch::aarch64::vcltq_u32;
 use core::arch::aarch64::vcnt_u8;
 use core::arch::aarch64::vcntq_u8;
 use core::arch::aarch64::vcombine_u8;
+#[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vcombine_u16;
 use core::arch::aarch64::vcombine_u32;
 use core::arch::aarch64::vdup_n_u8;
@@ -92,6 +94,7 @@ use core::arch::aarch64::vmulq_f32;
 use core::arch::aarch64::vmvn_u8;
 use core::arch::aarch64::vorr_u16;
 use core::arch::aarch64::vorrq_u8;
+#[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vorrq_u16;
 use core::arch::aarch64::vorrq_u32;
 use core::arch::aarch64::vpadalq_u8;
@@ -135,6 +138,7 @@ use core::arch::aarch64::vst1_u8;
 use core::arch::aarch64::vst1_u16;
 use core::arch::aarch64::vst1q_f32;
 use core::arch::aarch64::vst1q_u8;
+#[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vst1q_u16;
 use core::arch::aarch64::vst1q_u32;
 use core::arch::aarch64::vst2q_u8;
@@ -3188,6 +3192,51 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
             // `start+jstep..start+jstep+8` stay inside `row`, `prow`, and `dpt_parity`.
             // Both `lo` and `hi` sources and destinations are loaded before either store,
             // preserving exact 0/1 knapsack semantics for all `jstep >= 1`.
+            // Keep the mask arithmetic in NEON as well as the stores. LLVM otherwise
+            // expands the narrowed mask into extra compares and boolean conversions.
+            // Separate FMUL/FADD instructions retain the scalar oracle's rounding; loading
+            // both halves before either store preserves overlapping 0/1 DP updates.
+            #[cfg(target_endian = "little")]
+            unsafe {
+                core::arch::asm!(
+                    "ldp q0, q1, [{src}]",
+                    "ldp q2, q3, [{dp}]",
+                    "ldp q4, q5, [{dst}]",
+                    "ldr q6, [{psrc}]",
+                    "ldr q7, [{pdst}]",
+                    "fmul v2.4s, v2.4s, {a:v}.4s",
+                    "fmul v3.4s, v3.4s, {a:v}.4s",
+                    "fcmgt v16.4s, v0.4s, {neg:v}.4s",
+                    "fcmgt v17.4s, v1.4s, {neg:v}.4s",
+                    "fadd v2.4s, v0.4s, v2.4s",
+                    "fadd v3.4s, v1.4s, v3.4s",
+                    "orr v6.16b, v6.16b, {bit:v}.16b",
+                    "fadd v2.4s, v2.4s, {tc:v}.4s",
+                    "fadd v3.4s, v3.4s, {tc:v}.4s",
+                    "fcmgt v18.4s, v4.4s, v2.4s",
+                    "fcmgt v19.4s, v5.4s, v3.4s",
+                    "and v16.16b, v16.16b, v18.16b",
+                    "and v17.16b, v17.16b, v19.16b",
+                    "bif v2.16b, v4.16b, v16.16b",
+                    "bif v3.16b, v5.16b, v17.16b",
+                    "uzp1 v16.8h, v16.8h, v17.8h",
+                    "bsl v16.16b, v6.16b, v7.16b",
+                    "stp q2, q3, [{dst}]",
+                    "str q16, [{pdst}]",
+                    src = in(reg) rp.add(start),
+                    dp = in(reg) dpb.add(start),
+                    dst = in(reg) rp.add(start + jstep),
+                    psrc = in(reg) pp.add(start),
+                    pdst = in(reg) pp.add(start + jstep),
+                    a = in(vreg) va, tc = in(vreg) vtc,
+                    neg = in(vreg) vneg_inf, bit = in(vreg) vbit_q,
+                    out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+                    out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+                    out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                    options(nostack, preserves_flags),
+                );
+            }
+            #[cfg(target_endian = "big")]
             unsafe {
                 let s_lo = vld1q_f32(rp.add(start));
                 let s_hi = vld1q_f32(rp.add(start + 4));
@@ -3201,13 +3250,13 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
                 let c_hi = vaddq_f32(vaddq_f32(s_hi, vmulq_f32(va, dp_hi)), vtc);
                 let m_lo = vandq_u32(vcltq_f32(c_lo, dst_lo), vcgtq_f32(s_lo, vneg_inf));
                 let m_hi = vandq_u32(vcltq_f32(c_hi, dst_hi), vcgtq_f32(s_hi, vneg_inf));
-                vst1q_f32(rp.add(start + 4 + jstep), vbslq_f32(m_hi, c_hi, dst_hi));
-                vst1q_f32(rp.add(start + jstep), vbslq_f32(m_lo, c_lo, dst_lo));
+                let r_lo = vbslq_f32(m_lo, c_lo, dst_lo);
+                let r_hi = vbslq_f32(m_hi, c_hi, dst_hi);
                 let m16 = vcombine_u16(vmovn_u32(m_lo), vmovn_u32(m_hi));
-                vst1q_u16(
-                    pp.add(start + jstep),
-                    vbslq_u16(m16, vorrq_u16(psrc, vbit_q), pdst),
-                );
+                let provenance = vbslq_u16(m16, vorrq_u16(psrc, vbit_q), pdst);
+                vst1q_f32(rp.add(start + jstep), r_lo);
+                vst1q_f32(rp.add(start + 4 + jstep), r_hi);
+                vst1q_u16(pp.add(start + jstep), provenance);
             }
             end = start;
         }
@@ -3223,26 +3272,41 @@ pub(super) unsafe fn dp_sweep_row_neon_general(
                 let pdst = vld1_u16(pp.add(start + jstep));
                 let cand = vaddq_f32(vaddq_f32(src, vmulq_f32(va, dp)), vtc);
                 let take = vandq_u32(vcltq_f32(cand, dst), vcgtq_f32(src, vneg_inf));
-                vst1q_f32(rp.add(start + jstep), vbslq_f32(take, cand, dst));
+                let result = vbslq_f32(take, cand, dst);
                 let m16 = vmovn_u32(take);
-                vst1_u16(
-                    pp.add(start + jstep),
-                    vbsl_u16(m16, vorr_u16(psrc, vbit), pdst),
+                let provenance = vbsl_u16(m16, vorr_u16(psrc, vbit), pdst);
+                #[cfg(target_endian = "little")]
+                core::arch::asm!(
+                    "str {result:q}, [{row}]",
+                    "str {provenance:d}, [{prow}]",
+                    result = in(vreg) result,
+                    provenance = in(vreg) provenance,
+                    row = in(reg) rp.add(start + jstep),
+                    prow = in(reg) pp.add(start + jstep),
+                    options(nostack, preserves_flags),
                 );
+                #[cfg(target_endian = "big")]
+                {
+                    vst1q_f32(rp.add(start + jstep), result);
+                    vst1_u16(pp.add(start + jstep), provenance);
+                }
             }
             end = start;
         }
-        while end > 0 {
-            end -= 1;
-            // SAFETY: `end < jcap - jstep + 1`, so `end` and `end + jstep` are in bounds.
+        // At most three candidates remain after the eight- and four-wide updates.
+        for j in (0..3).rev() {
+            if j >= end {
+                continue;
+            }
+            // SAFETY: `j < jcap - jstep + 1`, so `j` and `j + jstep` are in bounds.
             unsafe {
-                let src = *rp.add(end);
+                let src = *rp.add(j);
                 if src.is_finite() {
-                    let cand = (src + a * *dpb.add(end)) + tc1;
-                    let dst_ptr = rp.add(end + jstep);
+                    let cand = (src + a * *dpb.add(j)) + tc1;
+                    let dst_ptr = rp.add(j + jstep);
                     if cand < *dst_ptr {
                         *dst_ptr = cand;
-                        *pp.add(end + jstep) = *pp.add(end) | bit;
+                        *pp.add(j + jstep) = *pp.add(j) | bit;
                     }
                 }
             }
