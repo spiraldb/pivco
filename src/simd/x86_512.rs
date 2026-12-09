@@ -1968,3 +1968,65 @@ pub(super) unsafe fn shift_ph_body_left(src: *const u8, dst: *mut u8, len: usize
         core::ptr::copy(src.add(i), dst.add(i), len - i);
     }
 }
+
+/// Doubling transition over rows with t/2+1 columns. Row t starts at
+/// floor((t+1)/2)*floor((t+2)/2); arithmetic/rounding match the rectangular kernel.
+///
+/// # Safety
+/// Target features are available. Every unmasked scalar-equivalent source is initialized;
+/// `nrow_off+jhi2` is in cost and `2*jhi2+pp` is in dp0. Rows follow the triangular layout.
+#[expect(clippy::too_many_arguments)]
+#[target_feature(enable = "avx512f")]
+pub(super) unsafe fn dp_double_row_triangular_avx512(
+    cost: &mut [MaybeUninit<f32>],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) {
+    use core::arch::x86_64::_mm512_srli_epi32;
+    debug_assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    let base = cost.as_mut_ptr().cast::<f32>();
+    let iota = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    let one = _mm512_set1_epi32(1);
+    let vpp = _mm512_set1_epi32(pp as i32);
+    let vt0 = _mm512_set1_epi32(t0 as i32);
+    let va0 = _mm512_set1_ps(a0);
+    let vtc = _mm512_set1_ps(tcz);
+    let vinf = _mm512_set1_ps(f32::INFINITY);
+    let mut j0 = jlo;
+    while j0 <= jhi2 {
+        let n = (jhi2 + 1 - j0).min(16);
+        let valid: u16 = ((1u32 << n) - 1) as u16;
+        let j = _mm512_add_epi32(_mm512_set1_epi32(j0 as i32), iota);
+        let t1 = _mm512_add_epi32(vt0, j);
+        let k1 = _mm512_add_epi32(_mm512_add_epi32(j, j), vpp);
+        // Lone-leaf take where `t1` and `k1` (parity `pp`) differ in parity: it reads
+        // `src_j = jp2 + pp - 1`, the plain transition `src_j = jp2`.
+        let take = _mm512_cmpneq_epi32_mask(_mm512_and_si512(t1, one), vpp) & valid;
+        let src = _mm512_mask_sub_epi32(j, take, j, _mm512_sub_epi32(one, vpp));
+        let idx = _mm512_add_epi32(
+            _mm512_mullo_epi32(
+                _mm512_srli_epi32::<1>(_mm512_add_epi32(t1, one)),
+                _mm512_srli_epi32::<1>(_mm512_add_epi32(_mm512_add_epi32(t1, one), one)),
+            ),
+            src,
+        );
+        let no_leaf = _mm512_cmpeq_epi32_mask(k1, _mm512_setzero_si512()) & take;
+        // SAFETY: lanes in `valid & !no_leaf` read exactly the elements the scalar loop reads,
+        // and lanes in `take` read `dp0[k1]` with `k1 <= 2 * jhi2 + pp` (caller).
+        unsafe {
+            let g = _mm512_mask_i32gather_ps::<4>(vinf, valid & !no_leaf, idx, base.cast());
+            let d =
+                _mm512_mask_i32gather_ps::<4>(_mm512_setzero_ps(), take, k1, dp0.as_ptr().cast());
+            let with_leaf = _mm512_add_ps(_mm512_add_ps(g, _mm512_mul_ps(va0, d)), vtc);
+            let val = _mm512_mask_blend_ps(take, g, with_leaf);
+            _mm512_mask_storeu_ps(base.add(nrow_off + j0), valid, val);
+        }
+        j0 += 16;
+    }
+}

@@ -20,9 +20,12 @@ use core::arch::x86_64::_mm256_castsi256_si128;
 use core::arch::x86_64::_mm256_cmp_ps;
 use core::arch::x86_64::_mm256_cmpgt_epi32;
 use core::arch::x86_64::_mm256_extracti128_si256;
+use core::arch::x86_64::_mm256_loadu_ps;
 use core::arch::x86_64::_mm256_mask_storeu_epi16;
 use core::arch::x86_64::_mm256_maskload_ps;
 use core::arch::x86_64::_mm256_maskstore_ps;
+use core::arch::x86_64::_mm256_min_ps;
+use core::arch::x86_64::_mm256_movemask_ps;
 use core::arch::x86_64::_mm256_mul_ps;
 use core::arch::x86_64::_mm256_or_si256;
 use core::arch::x86_64::_mm256_permutevar8x32_epi32;
@@ -32,6 +35,7 @@ use core::arch::x86_64::_mm256_set1_ps;
 use core::arch::x86_64::_mm256_setr_epi32;
 use core::arch::x86_64::_mm256_setzero_ps;
 use core::arch::x86_64::_mm256_setzero_si256;
+use core::arch::x86_64::_mm256_storeu_ps;
 use core::arch::x86_64::_mm256_sub_epi32;
 use core::arch::x86_64::_mm512_add_ps;
 use core::arch::x86_64::_mm512_cmp_ps_mask;
@@ -432,6 +436,86 @@ unsafe fn dp_sweep_registers_avx512<const N: usize>(
                 live,
                 _mm512_cvtepi32_epi16(paths[g]),
             );
+        }
+    }
+}
+
+/// Store one decision bit per item/state instead of propagating a full traceback
+/// word at every improvement. Padding each plane at its low end makes every
+/// descending eight-lane decision mask a single byte store.
+///
+/// # Safety
+/// AVX2, nonnegative model inputs, initialized row/DP bounds (`row` holds at least
+/// `jcap + 1` elements and `dpt[parity]` holds at least `(bmax + 1) * stride` floats
+/// with `stride > jcap`), and `marks` holds eight planes of `(jcap + 1).div_ceil(8)` bytes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn sweep_packed_avx2(
+    model: &super::PackedDpSweep<'_>,
+    parity: usize,
+    row: *mut f32,
+    marks: *mut u8,
+    jcap: usize,
+) {
+    let super::PackedDpSweep {
+        border,
+        bmax,
+        a_row,
+        tc1,
+        dpt,
+        stride,
+    } = *model;
+    let dpt = dpt[parity];
+    let width = (jcap + 1).div_ceil(8);
+    let pad = width * 8 - (jcap + 1);
+    // SAFETY: The safe context entry point checked all eight writable planes.
+    unsafe { core::ptr::write_bytes(marks, 0, 8 * width) };
+    let rp = row;
+    let vtc = _mm256_set1_ps(tc1);
+    // SAFETY: Each pass reads initialized source columns and writes higher
+    // destination columns <= jcap. Every decision byte belongs to this item.
+    unsafe {
+        for &b in border {
+            if b > bmax {
+                continue;
+            }
+            let step = 1usize << (b - 1);
+            if step > jcap {
+                continue;
+            }
+            let coef = a_row[b];
+            let va = _mm256_set1_ps(coef);
+            let dp = dpt.as_ptr().add(b * stride);
+            let bits = marks.add((b - 1) * width);
+            let mut end = jcap - step + 1;
+            while end >= 8 {
+                let start = end - 8;
+                let src = _mm256_loadu_ps(rp.add(start));
+                let freq = _mm256_loadu_ps(dp.add(start));
+                let dst = _mm256_loadu_ps(rp.add(start + step));
+                let cand = _mm256_add_ps(_mm256_add_ps(src, _mm256_mul_ps(va, freq)), vtc);
+                let take = _mm256_cmp_ps::<_CMP_LT_OQ>(cand, dst);
+                // MINPS keeps its second operand on ties or an unordered
+                // comparison, exactly matching the strict scalar improvement.
+                _mm256_storeu_ps(rp.add(start + step), _mm256_min_ps(cand, dst));
+                debug_assert_eq!((pad + start + step) & 7, 0);
+                *bits.add((pad + start + step) / 8) = _mm256_movemask_ps(take) as u8;
+                end = start;
+            }
+            if end != 0 {
+                // The remaining destinations end immediately below the next
+                // aligned vector group, so all of them fit a single decision byte.
+                let at = (pad + step) / 8;
+                let mut tail = 0u8;
+                while end > 0 {
+                    end -= 1;
+                    let cand = (*rp.add(end) + coef * *dp.add(end)) + tc1;
+                    if cand < *rp.add(end + step) {
+                        *rp.add(end + step) = cand;
+                        tail |= 1 << ((pad + end + step) & 7);
+                    }
+                }
+                *bits.add(at) = tail;
+            }
         }
     }
 }

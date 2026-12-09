@@ -2071,6 +2071,18 @@ fn neon_disabled_for_tests() -> bool {
     }
 }
 
+/// Whether wide model rows can record packed item decisions on this CPU.
+#[inline]
+pub(crate) fn packed_dp_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx2 && !f.avx512
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 /// Runs the `solve_slot_dp` 0/1 row knapsack sweep with a target SIMD kernel when available,
 /// returning `true` if handled.
 #[expect(clippy::too_many_arguments)]
@@ -2145,6 +2157,120 @@ pub(crate) fn dp_sweep_row_simd(
         row, prow, jcap, border, bmax, a_coeff, tc1, dpt_parity, dpt_stride,
     );
     false
+}
+
+/// Fixed model inputs shared by every packed DP row at a level.
+pub(crate) struct PackedDpSweep<'a> {
+    border: &'a [usize],
+    bmax: usize,
+    a_row: &'a [f32; 9],
+    tc1: f32,
+    dpt: [&'a [f32]; 2],
+    stride: usize,
+}
+
+impl<'a> PackedDpSweep<'a> {
+    pub(crate) fn new(
+        border: &'a [usize],
+        bmax: usize,
+        a_row: &'a [f32; 9],
+        tc1: f32,
+        dpt: [&'a [f32]; 2],
+        stride: usize,
+    ) -> Option<Self> {
+        assert!(bmax <= 8 && border.iter().all(|&b| (1..=8).contains(&b)));
+        assert!(
+            (bmax + 1)
+                .checked_mul(stride)
+                .is_some_and(|need| dpt.iter().all(|p| p.len() >= need))
+        );
+        #[cfg(target_arch = "x86_64")]
+        if x86::features().avx2 {
+            return Some(Self {
+                border,
+                bmax,
+                a_row,
+                tc1,
+                dpt,
+                stride,
+            });
+        }
+        let _ = (border, bmax, a_row, tc1, dpt, stride);
+        None
+    }
+
+    #[inline]
+    pub(crate) fn apply(
+        &self,
+        parity: usize,
+        row: &mut [f32],
+        marks: &mut [MaybeUninit<u8>],
+        jcap: usize,
+    ) {
+        assert!(parity < 2 && row.len() > jcap && self.stride > jcap);
+        assert!(marks.len() >= 8 * (jcap + 1).div_ceil(8));
+        debug_assert!(row[..=jcap].iter().all(|&x| x >= 0.0));
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: Construction verified AVX2 and immutable model bounds once.
+        // The row, mark-plane and parity bounds are checked above for this call.
+        unsafe {
+            x86_dp::sweep_packed_avx2(
+                self,
+                parity,
+                row.as_mut_ptr(),
+                marks.as_mut_ptr().cast(),
+                jcap,
+            );
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (self.border, self.bmax, self.a_row, self.tc1, self.dpt);
+    }
+}
+
+/// Test entry point for one parity plane; production shares a context across rows.
+#[cfg(all(test, target_arch = "x86_64", feature = "std"))]
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn dp_sweep_row_packed_simd(
+    row: &mut [f32],
+    marks: &mut [MaybeUninit<u8>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_row: &[f32; 9],
+    tc1: f32,
+    dpt: &[f32],
+    stride: usize,
+) -> bool {
+    let Some(sweep) = PackedDpSweep::new(border, bmax, a_row, tc1, [dpt, dpt], stride) else {
+        return false;
+    };
+    sweep.apply(0, row, marks, jcap);
+    true
+}
+
+/// Reconstruct a row's chunk powers by undoing item decisions in reverse pass order.
+pub(crate) fn dp_trace_packed(
+    marks: &[u8],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    mut j: usize,
+) -> u16 {
+    assert!(j <= jcap);
+    let width = (jcap + 1).div_ceil(8);
+    assert!(marks.len() >= 8 * width);
+    let pad = width * 8 - (jcap + 1);
+    let mut picked = 0u16;
+    for &b in border.iter().rev() {
+        if b <= bmax {
+            let step = 1usize << (b - 1);
+            if j >= step && marks[(b - 1) * width + (pad + j) / 8] >> ((pad + j) & 7) & 1 != 0 {
+                picked |= 1 << b;
+                j -= step;
+            }
+        }
+    }
+    picked
 }
 /// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
 /// returning `false` without touching `cost` when none applies.
@@ -2596,6 +2722,45 @@ pub(crate) fn shift_ph_body_left(buf: &mut [u8], src: usize, dst: usize) {
         }
     }
     buf.copy_within(src.., dst);
+}
+
+/// SIMD doubling for a triangular slot table. Sources must satisfy the same live-state
+/// invariant as the rectangular transition; every row t has t/2+1 entries.
+/// # Safety
+/// Every source lane the scalar transition reads is initialized; destination/dp0 bounds
+/// hold for jlo..=jhi2. Source rows are no higher than the destination row.
+#[expect(clippy::too_many_arguments)]
+pub(crate) unsafe fn dp_double_row_triangular_simd(
+    cost: &mut [MaybeUninit<f32>],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) -> bool {
+    assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        // SAFETY: Runtime gate and the caller's initialized-state invariant cover the kernels.
+        unsafe {
+            if f.avx512 {
+                x86_512::dp_double_row_triangular_avx512(
+                    cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
+                );
+                return true;
+            }
+            if f.avx2 {
+                x86::dp_double_row_triangular_avx2(cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+                return true;
+            }
+        }
+    }
+    let _ = (cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+    false
 }
 
 #[cfg(test)]
