@@ -394,7 +394,7 @@ jobs:
         run: sudo bash scripts/setup-benchmark.sh
       - name: Check encoded streams without interpreting alias timings
         env:
-          PIVCO_VS_C_SAMPLES: "1"
+          PIVCO_VS_C_SAMPLES: "3"
           PIVCO_VS_C_BATCH_MS: "1"
           PIVCO_VS_C_MODES: ph,pha,pha-auto,pha-exact,ph-sampled,pha-sampled,shallow-d3,shallow-d2,shallow-d1,shallow-d0,op-ph,op-pha
         run: bash scripts/bench-taskset.sh "$RUNNER_TEMP/wire/paired_versions" .bench-data/bytes > wire-equality.tsv
