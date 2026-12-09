@@ -25,7 +25,11 @@ pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86_512;
 #[cfg(target_arch = "x86_64")]
+mod x86_512_encode_spine;
+#[cfg(target_arch = "x86_64")]
 mod x86_dp;
+#[cfg(target_arch = "x86_64")]
+mod x86_encode_spine;
 
 /// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
 /// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
@@ -2543,6 +2547,61 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
     }
     let _ = (cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
     false
+}
+
+/// Returns `true` when direct 3-symbol spine bitmap encoding is supported on this CPU.
+pub(crate) fn encode_spine_available() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        f.avx2 && f.popcnt && x86_encode_spine::fast_pext_available()
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
+/// Directly encodes the two binary bitmaps of a trusted 3-symbol leaf chain into `out[..stride]`
+/// and `out[stride..2 * stride]`, returning `(child_len, child_ones)`.
+///
+/// The caller must check [`encode_spine_available`] before calling.
+pub(crate) fn encode_spine_bits(
+    src: &[u8],
+    leaves: [u8; 2],
+    root_right: bool,
+    out: &mut [u8],
+) -> (usize, usize) {
+    let stride = src.len().div_ceil(8);
+    assert!(out.len() >= 2 * stride);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let f = x86::features();
+        assert!(f.avx2 && f.popcnt && x86_encode_spine::fast_pext_available());
+        // SAFETY: feature checks cover the complete kernel requirements, input and output
+        // borrows are disjoint, and the upfront bound covers both bitmap planes.
+        unsafe {
+            if f.avx512 {
+                let child_len = if root_right {
+                    x86_512_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+                } else {
+                    x86_512_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+                };
+                // Count the completed bitmap with the existing SIMD popcount kernel.
+                let child_ones =
+                    popcount_bits(&out[stride..stride + child_len.div_ceil(8)], child_len);
+                return (child_len, child_ones);
+            }
+            if root_right {
+                x86_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+            } else {
+                x86_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (src, leaves, root_right, out);
+        unreachable!("feature-gated x86 kernel");
+    }
 }
 
 #[cfg(test)]
