@@ -61,6 +61,7 @@ use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_sub_epi8;
 use core::arch::x86_64::_mm256_unpackhi_epi8;
 use core::arch::x86_64::_mm256_unpacklo_epi8;
+use core::mem::MaybeUninit;
 
 use super::super::unpack_flat_tail_scalar;
 use super::lut_avx2;
@@ -72,7 +73,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d2_avx2(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let c2s128 = unsafe { _mm_loadl_epi64(c2s.as_ptr().cast()) };
     let c2s256 = _mm256_broadcastsi128_si256(c2s128);
@@ -83,7 +84,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d2_avx2(
         14, 3, 7, 11, 15,
     );
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
 
     while idx + 32 <= len {
@@ -118,13 +119,13 @@ pub(in crate::simd) unsafe fn unpack_flat_d4_avx2(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let tab128 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
     let tab = _mm256_broadcastsi128_si256(tab128);
     let m0f = _mm256_set1_epi8(0x0F);
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
 
     while idx + 64 <= len {
@@ -176,7 +177,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d3_avx2(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let c2s8 = unsafe { _mm_loadl_epi64(c2s.as_ptr().cast()) };
     let c2s16 = _mm_unpacklo_epi64(c2s8, c2s8);
@@ -188,7 +189,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d3_avx2(
     let m3f_odd = _mm256_set1_epi16(0x3F00);
     let m7 = _mm256_set1_epi8(7);
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
 
@@ -257,7 +258,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d5_avx2(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let tab0_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
     let tab1_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(16).cast()) };
@@ -269,7 +270,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d5_avx2(
     let m1f_even = _mm256_set1_epi16(0x001F);
     let m1f_odd = _mm256_set1_epi16(0x1F00);
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
 
@@ -321,7 +322,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d6_avx2(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let tab0_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().cast()) };
     let tab1_128 = unsafe { _mm_loadu_si128(c2s.as_ptr().add(16).cast()) };
@@ -336,7 +337,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d6_avx2(
     let m3f_even = _mm256_set1_epi16(0x003F);
     let m3f_odd = _mm256_set1_epi16(0x3F00);
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
 
@@ -404,7 +405,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d7_avx2(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 256],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     debug_assert!(out.len() >= len);
     let rows = lut_rows_avx2::<8>(c2s);
@@ -417,7 +418,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d7_avx2(
     let m7f_even = _mm256_set1_epi32(0x0000_007F);
     let m7f_odd = _mm256_set1_epi32(0x0000_7F00);
     let p = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
     let mut byte = 0usize;
     // Each step reads 16 bytes from `byte + 14` (bytes `[byte .. byte + 30)`).
@@ -489,14 +490,14 @@ pub(in crate::simd) unsafe fn unpack_flat_d7_avx2(
             | (u64::from(packed[byte + 4]) << 32)
             | (u64::from(packed[byte + 5]) << 40)
             | (u64::from(packed[byte + 6]) << 48);
-        out[idx] = c2s[(w & 0x7F) as usize];
-        out[idx + 1] = c2s[((w >> 7) & 0x7F) as usize];
-        out[idx + 2] = c2s[((w >> 14) & 0x7F) as usize];
-        out[idx + 3] = c2s[((w >> 21) & 0x7F) as usize];
-        out[idx + 4] = c2s[((w >> 28) & 0x7F) as usize];
-        out[idx + 5] = c2s[((w >> 35) & 0x7F) as usize];
-        out[idx + 6] = c2s[((w >> 42) & 0x7F) as usize];
-        out[idx + 7] = c2s[((w >> 49) & 0x7F) as usize];
+        out[idx].write(c2s[(w & 0x7F) as usize]);
+        out[idx + 1].write(c2s[((w >> 7) & 0x7F) as usize]);
+        out[idx + 2].write(c2s[((w >> 14) & 0x7F) as usize]);
+        out[idx + 3].write(c2s[((w >> 21) & 0x7F) as usize]);
+        out[idx + 4].write(c2s[((w >> 28) & 0x7F) as usize]);
+        out[idx + 5].write(c2s[((w >> 35) & 0x7F) as usize]);
+        out[idx + 6].write(c2s[((w >> 42) & 0x7F) as usize]);
+        out[idx + 7].write(c2s[((w >> 49) & 0x7F) as usize]);
         idx += 8;
         byte += 7;
     }
@@ -505,7 +506,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d7_avx2(
         let b = bit >> 3;
         let lo = u16::from(packed[b]);
         let hi = packed.get(b + 1).map_or(0, |&x| u16::from(x));
-        *o = c2s[usize::from(((lo | (hi << 8)) >> (bit & 7)) & 0x7F)];
+        o.write(c2s[usize::from(((lo | (hi << 8)) >> (bit & 7)) & 0x7F)]);
     }
 }
 

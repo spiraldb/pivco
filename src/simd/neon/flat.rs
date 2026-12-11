@@ -57,6 +57,7 @@ use core::arch::aarch64::vtbl1_u8;
 use core::arch::aarch64::vuzp1q_u8;
 use core::arch::aarch64::vzip1q_u8;
 use core::arch::aarch64::vzip2q_u8;
+use core::mem::MaybeUninit;
 
 use super::load_lut64_neon;
 use super::lut256_lookup_16;
@@ -82,12 +83,12 @@ pub(in crate::simd) unsafe fn unpack_flat_d2_neon(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     static TH_IDX: [u8; 16] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
     let mut idx = 0usize;
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
 
     if len >= 64 {
         let word = u32::from_le_bytes([c2s[0], c2s[1], c2s[2], c2s[3]]);
@@ -138,13 +139,13 @@ pub(in crate::simd) unsafe fn unpack_flat_d3_neon(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let c2s8 = unsafe { vld1_u8(c2s.as_ptr()) };
     let c2s16 = vcombine_u8(c2s8, c2s8);
     let m7 = vdupq_n_u8(7);
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
 
@@ -197,14 +198,14 @@ pub(in crate::simd) unsafe fn unpack_flat_d4_neon(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     static DUP_TAB: [u8; 16] = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7];
     static SHIFT_TAB: [i8; 16] = [0, -4, 0, -4, 0, -4, 0, -4, 0, -4, 0, -4, 0, -4, 0, -4];
     let tab = unsafe { vld1q_u8(c2s.as_ptr()) };
     let m0f = vdupq_n_u8(0x0F);
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
 
     while idx + 64 <= len {
@@ -266,13 +267,13 @@ pub(in crate::simd) unsafe fn unpack_flat_d5_neon(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let c2s_vec = uint8x16x2_t(unsafe { vld1q_u8(c2s.as_ptr()) }, unsafe {
         vld1q_u8(c2s.as_ptr().add(16))
     });
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
 
@@ -339,11 +340,11 @@ pub(in crate::simd) unsafe fn unpack_flat_d6_neon(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 64],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     let c2s_vec = unsafe { load_lut64_neon(c2s.as_ptr()) };
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
 
@@ -392,7 +393,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d7_neon(
     len: usize,
     packed: &[u8],
     c2s: &[u8; 256],
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     static GATHER_LO: [u8; 16] = [0, 1, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7];
     static GATHER_HI: [u8; 16] = [7, 8, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14];
@@ -407,7 +408,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d7_neon(
     let sh = unsafe { vld1q_s16(SHIFT_D7.as_ptr()) };
 
     let p_ptr = packed.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut idx = 0usize;
     let mut byte_pos = 0usize;
     while idx + 32 <= len && byte_pos + 30 <= packed.len() {
@@ -456,7 +457,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d7_neon(
         let lo_b = u16::from(packed[b]);
         let hi_b = packed.get(b + 1).copied().map_or(0, u16::from);
         let code = ((lo_b | (hi_b << 8)) >> (bit & 7)) & 0x7F;
-        out[idx] = c2s[usize::from(code)];
+        out[idx].write(c2s[usize::from(code)]);
         idx += 1;
     }
 }

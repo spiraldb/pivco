@@ -35,6 +35,7 @@ use core::arch::aarch64::vsetq_lane_u16;
 use core::arch::aarch64::vst1_u8;
 use core::arch::aarch64::vst1q_u8;
 use core::arch::aarch64::vtstq_u8;
+use core::mem::MaybeUninit;
 
 use super::super::G_MERGE_SHUF0;
 use super::super::G_MERGE_SHUF1;
@@ -123,65 +124,6 @@ unsafe fn load_mask_and_pfx<const INVERT: bool>(bm_ptr: *const u8) -> (u64, u64)
     (mask, pfx)
 }
 
-/// Fallback `merge_vec_vec_neon` when `l_len < k + 16 || r_len < k + 16` (final block or tight
-/// caller buffer). Kept out-of-line so the common unchecked fast path uses minimal callee-saved
-/// registers.
-#[cold]
-#[inline(never)]
-#[target_feature(enable = "neon")]
-unsafe fn merge_vec_vec_neon_checked(
-    bm: &[u8],
-    k: usize,
-    l_base: *const u8,
-    l_len: usize,
-    r_base: *const u8,
-    r_len: usize,
-    out_ptr: *mut u8,
-) -> usize {
-    let mut lc = 0usize;
-    let mut rc = 0usize;
-    let mut idx = 0usize;
-    let bm_ptr = bm.as_ptr();
-
-    if idx + 64 <= k {
-        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr) };
-        loop {
-            let p3 = (pfx >> 56) as usize;
-            if lc + (64 - p3) + 16 > l_len || rc + p3 + 16 > r_len {
-                break;
-            }
-            unsafe {
-                merge_vec_vec_neon_64b(out_ptr.add(idx), l_base.add(lc), r_base.add(rc), mask, pfx);
-            }
-            rc += p3;
-            lc += 64 - p3;
-            idx += 64;
-            if idx + 64 > k {
-                break;
-            }
-            (mask, pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr.add(idx >> 3)) };
-        }
-    }
-
-    while idx + 16 <= k && lc + 16 <= l_len && rc + 16 <= r_len {
-        let m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le() as usize;
-        unsafe { merge_neon_16b(out_ptr.add(idx), l_base.add(lc), r_base.add(rc), m16) };
-        let pop = usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
-        rc += pop;
-        lc += 16 - pop;
-        idx += 16;
-    }
-    if idx + 8 <= k && lc + 8 <= l_len && rc + 8 <= r_len {
-        let m8 = usize::from(bm[idx >> 3]);
-        unsafe { merge_neon_8b_lo(out_ptr.add(idx), l_base.add(lc), r_base.add(rc), m8) };
-        let pop = usize::from(POPCNT8[m8]);
-        rc += pop;
-        lc += 8 - pop;
-        idx += 8;
-    }
-    unsafe { merge_vec_vec_tail_raw(bm, idx, k, l_base, lc, l_len, r_base, rc, r_len, out_ptr) }
-}
-
 /// Keep two prefetched masks and their byte counts in vector registers. Extract each
 /// group only when it is consumed, so the four-group pipeline needs fewer live GPRs.
 #[cfg(target_endian = "little")]
@@ -231,9 +173,11 @@ unsafe fn mask_prefix_from_pair<const LANE: usize>(
     (mask.to_le(), pfx)
 }
 
-/// NEON `SABD` two-table merge with a four-group pipeline for fully padded little-endian
-/// inputs. Tight inputs retain the checked 64-byte loop and scalar tail.
-/// Returns the total right elements consumed (`rc`).
+/// NEON `SABD` two-table merge with a windowed four-group 256-byte pipeline (little-endian) and
+/// windowed 64-byte software-pipelined loop. Each outer window bounds `l_len - lc` and
+/// `r_len - rc` once so inner loops run with zero per-step bounds checks even when child buffers
+/// carry only `target_overread()` trailing slack, and corrupt bitmaps safely exit to the checked
+/// tail. Returns the total right elements consumed (`rc`).
 #[target_feature(enable = "neon")]
 pub(in crate::simd) unsafe fn merge_vec_vec_neon(
     bm: &[u8],
@@ -244,12 +188,6 @@ pub(in crate::simd) unsafe fn merge_vec_vec_neon(
     r_len: usize,
     out_ptr: *mut u8,
 ) -> usize {
-    if l_len < k + 16 || r_len < k + 16 {
-        return unsafe { merge_vec_vec_neon_checked(bm, k, l_base, l_len, r_base, r_len, out_ptr) };
-    }
-
-    // Unchecked fast path: `lc <= idx <= k` and `rc <= idx <= k`, so `+ 16` stays inside
-    // `l_len` and `r_len` for every 64B, 16B, and 8B step without any loop-carried bounds check.
     let bm_ptr = bm.as_ptr();
     let mut l_ptr = l_base;
     let mut r_ptr = r_base;
@@ -273,13 +211,23 @@ pub(in crate::simd) unsafe fn merge_vec_vec_neon(
             o_ptr = unsafe { o_ptr.add(64) };
         }};
     }
-    // Keep a full 256-output batch of masks/counts ahead of the merge loads. Consume
-    // groups in output order so an in-place source is loaded before it is overwritten.
+
+    // Keep a full 256-output batch of masks/counts ahead of the merge loads. Each 64-output group
+    // reads at most 64 bytes from each child (even on corrupt masks), so a window of `span`
+    // outputs reads at most `span` bytes from each child.
     #[cfg(target_endian = "little")]
-    if k >= 256 {
-        let (mut masks_ab, mut counts_ab) = unsafe { load_mask_counts_pair(bm_ptr) };
-        let (mut masks_cd, mut counts_cd) = unsafe { load_mask_counts_pair(bm_ptr.add(16)) };
-        while idx + 512 <= k {
+    loop {
+        let lc = unsafe { l_ptr.offset_from(l_base) as usize };
+        let rc = unsafe { r_ptr.offset_from(r_base) as usize };
+        let span = (k - idx).min(l_len - lc).min(r_len - rc) & !255;
+        if span == 0 {
+            break;
+        }
+        let end = idx + span;
+        let (mut masks_ab, mut counts_ab) = unsafe { load_mask_counts_pair(bm_ptr.add(idx >> 3)) };
+        let (mut masks_cd, mut counts_cd) =
+            unsafe { load_mask_counts_pair(bm_ptr.add((idx + 128) >> 3)) };
+        while end - idx >= 512 {
             let (next_ab, next_counts_ab) =
                 unsafe { load_mask_counts_pair(bm_ptr.add((idx + 256) >> 3)) };
             let (next_cd, next_counts_cd) =
@@ -297,11 +245,18 @@ pub(in crate::simd) unsafe fn merge_vec_vec_neon(
         idx += 256;
     }
 
-    if idx + 64 <= k {
-        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr.add(idx >> 3)) };
+    loop {
+        let lc = unsafe { l_ptr.offset_from(l_base) as usize };
+        let rc = unsafe { r_ptr.offset_from(r_base) as usize };
+        let span = (k - idx).min(l_len - lc).min(r_len - rc) & !63;
+        if span == 0 {
+            break;
+        }
+        let end = idx + span;
         let mut bm_cur = unsafe { bm_ptr.add(idx >> 3) };
-        if idx + 128 <= k {
-            let end_128 = unsafe { out_ptr.add(k - 128) };
+        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<false>(bm_cur) };
+        if span >= 128 {
+            let end_128 = unsafe { out_ptr.add(end - 128) };
             while o_ptr <= end_128 {
                 bm_cur = unsafe { bm_cur.add(8) };
                 let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<false>(bm_cur) };
@@ -319,28 +274,45 @@ pub(in crate::simd) unsafe fn merge_vec_vec_neon(
         r_ptr = unsafe { r_ptr.add(p3) };
         l_ptr = unsafe { l_ptr.add(64 - p3) };
         o_ptr = unsafe { o_ptr.add(64) };
-        idx = unsafe { o_ptr.offset_from(out_ptr) as usize };
+        idx = end;
     }
 
-    while idx + 16 <= k {
+    let mut lc = unsafe { l_ptr.offset_from(l_base) as usize };
+    let mut rc = unsafe { r_ptr.offset_from(r_base) as usize };
+    while idx + 64 <= k {
+        let (mask, pfx) = unsafe { load_mask_and_pfx::<false>(bm_ptr.add(idx >> 3)) };
+        let p3 = (pfx >> 56) as usize;
+        if lc + (64 - p3) + 16 > l_len || rc + p3 + 16 > r_len {
+            break;
+        }
+        unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
+        r_ptr = unsafe { r_ptr.add(p3) };
+        l_ptr = unsafe { l_ptr.add(64 - p3) };
+        o_ptr = unsafe { o_ptr.add(64) };
+        rc += p3;
+        lc += 64 - p3;
+        idx += 64;
+    }
+
+    while idx + 16 <= k && lc + 16 <= l_len && rc + 16 <= r_len {
         let m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le() as usize;
         unsafe { merge_neon_16b(o_ptr, l_ptr, r_ptr, m16) };
         let pop = usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
         r_ptr = unsafe { r_ptr.add(pop) };
         l_ptr = unsafe { l_ptr.add(16 - pop) };
         o_ptr = unsafe { o_ptr.add(16) };
+        rc += pop;
+        lc += 16 - pop;
         idx += 16;
     }
-    if idx + 8 <= k {
+    if idx + 8 <= k && lc + 8 <= l_len && rc + 8 <= r_len {
         let m8 = usize::from(unsafe { *bm_ptr.add(idx >> 3) });
         unsafe { merge_neon_8b_lo(o_ptr, l_ptr, r_ptr, m8) };
         let pop = usize::from(POPCNT8[m8]);
-        r_ptr = unsafe { r_ptr.add(pop) };
-        l_ptr = unsafe { l_ptr.add(8 - pop) };
+        rc += pop;
+        lc += 8 - pop;
         idx += 8;
     }
-    let lc = unsafe { l_ptr.offset_from(l_base) as usize };
-    let rc = unsafe { r_ptr.offset_from(r_base) as usize };
     unsafe { merge_vec_vec_tail_raw(bm, idx, k, l_base, lc, l_len, r_base, rc, r_len, out_ptr) }
 }
 
@@ -387,63 +359,9 @@ unsafe fn merge_cst_8b_lo(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, m
     unsafe { vst1_u8(dst, vget_low_u8(vqtbl2q_u8(src, sh))) };
 }
 
-/// Fallback `merge_cst_side_neon` when `v_len < k + 16`. Kept out-of-line to keep the fast path
-/// register footprint minimal.
-#[cold]
-#[inline(never)]
-#[target_feature(enable = "neon")]
-unsafe fn merge_cst_side_neon_checked<const INVERT: bool>(
-    bm: &[u8],
-    k: usize,
-    cst_sym: u8,
-    v_base: *const u8,
-    v_len: usize,
-    out_ptr: *mut u8,
-) -> usize {
-    let cst_vec = vdupq_n_u8(cst_sym);
-    let mut vc = 0usize;
-    let mut idx = 0usize;
-    let bm_ptr = bm.as_ptr();
-
-    if idx + 64 <= k {
-        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_ptr) };
-        loop {
-            let p3 = (pfx >> 56) as usize;
-            if vc + p3 + 16 > v_len {
-                break;
-            }
-            unsafe {
-                merge_cst_neon_64b(out_ptr.add(idx), v_base.add(vc), cst_vec, mask, pfx);
-            }
-            vc += p3;
-            idx += 64;
-            if idx + 64 > k {
-                break;
-            }
-            (mask, pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_ptr.add(idx >> 3)) };
-        }
-    }
-
-    while idx + 16 <= k && vc + 16 <= v_len {
-        let raw_m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
-        let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
-        unsafe { merge_cst_16b(out_ptr.add(idx), v_base.add(vc), cst_vec, m16) };
-        vc += usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
-        idx += 16;
-    }
-    if idx + 8 <= k && vc + 8 <= v_len {
-        let raw_m8 = bm[idx >> 3];
-        let m8 = usize::from(if INVERT { !raw_m8 } else { raw_m8 });
-        unsafe { merge_cst_8b_lo(out_ptr.add(idx), v_base.add(vc), cst_vec, m8) };
-        vc += usize::from(POPCNT8[m8]);
-        idx += 8;
-    }
-    unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
-}
-
-/// Shared unchecked fast path for `merge_cst_side_neon` (`v_len >= k + 16`), specialized on
-/// `SPARSE` so dense calls have zero branch overhead while sparse calls skip all-zero 64-bit
-/// bitmap words with four 16-byte `cst_vec` stores.
+/// Shared windowed fast path for `merge_cst_side_neon`, specialized on `SPARSE` so dense calls
+/// have zero branch overhead while sparse calls skip all-zero 64-bit bitmap words with four
+/// 16-byte `cst_vec` stores.
 #[inline]
 #[target_feature(enable = "neon")]
 unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
@@ -460,11 +378,17 @@ unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
     let mut o_ptr = out_ptr;
     let mut idx = 0usize;
 
-    if k >= 64 {
-        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_ptr) };
-        let mut bm_cur = bm_ptr;
-        if k >= 128 {
-            let end_128 = unsafe { out_ptr.add(k - 128) };
+    loop {
+        let vc = unsafe { v_ptr.offset_from(v_base) as usize };
+        let span = (k - idx).min(v_len - vc) & !63;
+        if span == 0 {
+            break;
+        }
+        let end = idx + span;
+        let mut bm_cur = unsafe { bm_ptr.add(idx >> 3) };
+        let (mut mask, mut pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_cur) };
+        if span >= 128 {
+            let end_128 = unsafe { out_ptr.add(end - 128) };
             while o_ptr <= end_128 {
                 bm_cur = unsafe { bm_cur.add(8) };
                 let (next_mask, next_pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_cur) };
@@ -496,26 +420,51 @@ unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
             v_ptr = unsafe { v_ptr.add((pfx >> 56) as usize) };
         }
         o_ptr = unsafe { o_ptr.add(64) };
-        idx = unsafe { o_ptr.offset_from(out_ptr) as usize };
+        idx = end;
     }
 
-    while idx + 16 <= k {
+    let mut vc = unsafe { v_ptr.offset_from(v_base) as usize };
+    while idx + 64 <= k {
+        let (mask, pfx) = unsafe { load_mask_and_pfx::<INVERT>(bm_ptr.add(idx >> 3)) };
+        if SPARSE && mask == 0 {
+            unsafe {
+                vst1q_u8(o_ptr, cst_vec);
+                vst1q_u8(o_ptr.add(16), cst_vec);
+                vst1q_u8(o_ptr.add(32), cst_vec);
+                vst1q_u8(o_ptr.add(48), cst_vec);
+            }
+            o_ptr = unsafe { o_ptr.add(64) };
+            idx += 64;
+            continue;
+        }
+        let p3 = (pfx >> 56) as usize;
+        if vc + p3 + 16 > v_len {
+            break;
+        }
+        unsafe { merge_cst_neon_64b(o_ptr, v_ptr, cst_vec, mask, pfx) };
+        v_ptr = unsafe { v_ptr.add(p3) };
+        o_ptr = unsafe { o_ptr.add(64) };
+        vc += p3;
+        idx += 64;
+    }
+
+    while idx + 16 <= k && vc + 16 <= v_len {
         let raw_m16 = unsafe { bm_ptr.add(idx >> 3).cast::<u16>().read_unaligned() }.to_le();
         let m16 = usize::from(if INVERT { !raw_m16 } else { raw_m16 });
         unsafe { merge_cst_16b(o_ptr, v_ptr, cst_vec, m16) };
-        v_ptr =
-            unsafe { v_ptr.add(usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8])) };
+        let pop = usize::from(POPCNT8[m16 & 0xFF]) + usize::from(POPCNT8[m16 >> 8]);
+        v_ptr = unsafe { v_ptr.add(pop) };
         o_ptr = unsafe { o_ptr.add(16) };
+        vc += pop;
         idx += 16;
     }
-    if idx + 8 <= k {
+    if idx + 8 <= k && vc + 8 <= v_len {
         let raw_m8 = unsafe { *bm_ptr.add(idx >> 3) };
         let m8 = usize::from(if INVERT { !raw_m8 } else { raw_m8 });
         unsafe { merge_cst_8b_lo(o_ptr, v_ptr, cst_vec, m8) };
-        v_ptr = unsafe { v_ptr.add(usize::from(POPCNT8[m8])) };
+        vc += usize::from(POPCNT8[m8]);
         idx += 8;
     }
-    let vc = unsafe { v_ptr.offset_from(v_base) as usize };
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
 }
 
@@ -545,11 +494,6 @@ pub(in crate::simd) unsafe fn merge_cst_side_neon<const INVERT: bool>(
     sparse: bool,
     out_ptr: *mut u8,
 ) -> usize {
-    if v_len < k + 16 {
-        return unsafe {
-            merge_cst_side_neon_checked::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
-        };
-    }
     if sparse && k >= 64 {
         return unsafe {
             merge_cst_side_neon_sparse::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
@@ -565,7 +509,7 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
     k: usize,
     left_sym: u8,
     right_sym: u8,
-    out: &mut [u8],
+    out: &mut [MaybeUninit<u8>],
 ) {
     static DUP0: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
     static DUP1: [u8; 16] = [2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3];
@@ -584,7 +528,7 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
     let dup3 = unsafe { vld1q_u8(DUP3.as_ptr()) };
     let bit_mask = unsafe { vld1q_u8(BIT_MASK.as_ptr()) };
     let bm_ptr = bm.as_ptr();
-    let out_ptr = out.as_mut_ptr();
+    let out_ptr = out.as_mut_ptr().cast::<u8>();
     let mut pos = 0usize;
 
     // 64B/iter D=1 decode: 1 SIMD 8B load -> 4x (tbl + cmtst + bsl + st1), zero GPR->SIMD moves.
@@ -647,7 +591,7 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
     }
     while pos < k {
         let mb = (bm[pos >> 3] >> (pos & 7)) & 1;
-        out[pos] = if mb != 0 { right_sym } else { left_sym };
+        out[pos].write(if mb != 0 { right_sym } else { left_sym });
         pos += 1;
     }
 }

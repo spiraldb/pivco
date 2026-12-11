@@ -185,10 +185,10 @@ pub(in crate::simd) unsafe fn merge_vec_vec_avx512(
         // Bound several batches once. Within a window each child can consume at most
         // the number of outputs, even for malformed bitmaps. All child loads precede
         // the stores so the same kernel also supports an input at the output's tail.
-        while idx + 512 <= k {
+        while idx + 256 <= k {
             let lc = idx - rc;
             let span = (k - idx).min(l_len - lc).min(r_len - rc) & !255;
-            if span < 512 {
+            if span == 0 {
                 break;
             }
             let end = idx + span;
