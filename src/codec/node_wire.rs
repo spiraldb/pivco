@@ -8,8 +8,10 @@ use core::mem::MaybeUninit;
 
 use crate::bitmap_rans::BM_RANS_STATE_BYTES;
 use crate::bitmap_rans::decode_static_byte_rans_traced;
+use crate::bitmap_rans::decode_static_byte_tans;
 use crate::bitmap_rans::parse_rans_body;
 use crate::bitmap_rans::parse_sparse_body;
+use crate::bitmap_rans::parse_tans_body;
 use crate::bitmap_rans::scatter_sparse_indices;
 use crate::error::Result;
 use crate::error::pivco_ensure;
@@ -29,6 +31,12 @@ pub(super) enum EncodedBitmap<'a> {
     Sparse { idx_bytes: &'a [u8], invert: bool },
     /// 32-lane static byte-rANS payload (states + renormalization words).
     Rans {
+        payload: &'a [u8],
+        flip: bool,
+        table: u8,
+    },
+    /// 4-state `L=2048` static Bernoulli byte-tANS payload (backward bitstream + 4 states + sentinel).
+    Tans {
         payload: &'a [u8],
         flip: bool,
         table: u8,
@@ -98,6 +106,25 @@ impl<'a> EncodedBitmap<'a> {
                     usize::from(table),
                     &mut bm_scratch[..nbytes],
                     trace,
+                )?;
+                Ok(dense)
+            }
+            Self::Tans {
+                payload,
+                flip,
+                table,
+            } => {
+                pivco_ensure!(
+                    bm_scratch.len() >= nbytes,
+                    "PIVCO bitmap scratch too small ({} < {nbytes})",
+                    bm_scratch.len()
+                );
+                let dense = decode_static_byte_tans(
+                    payload,
+                    len,
+                    flip,
+                    usize::from(table),
+                    &mut bm_scratch[..nbytes],
                 )?;
                 Ok(dense)
             }
@@ -180,7 +207,8 @@ pub(super) fn parse_internal_node_traced<'a>(
         BitmapMarker::Raw
         | BitmapMarker::SparseOnes
         | BitmapMarker::SparseZeros
-        | BitmapMarker::Rans { .. } => {}
+        | BitmapMarker::Rans { .. }
+        | BitmapMarker::Tans { .. } => {}
     }
 
     let n_right = if both_leaves {
@@ -238,6 +266,17 @@ pub(super) fn parse_internal_node_traced<'a>(
             trace.field(b0 + states_start, words_start, Field::RansStates);
             trace.field(words_start, b0 + *bcur, Field::RansWords);
             EncodedBitmap::Rans {
+                payload,
+                flip,
+                table,
+            }
+        }
+        BitmapMarker::Tans { flip, table } => {
+            let coded_len_u16 = read_hdr_u16(hdr, hcur)?;
+            trace.field(*hcur, 2 + *hcur, Field::TansCodedLen(coded_len_u16));
+            let (start, payload) = parse_tans_body(body, bcur, usize::from(coded_len_u16))?;
+            trace.field(b0 + start, b0 + *bcur, Field::TansPayload);
+            EncodedBitmap::Tans {
                 payload,
                 flip,
                 table,

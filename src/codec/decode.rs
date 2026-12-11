@@ -8,7 +8,6 @@
 
 use core::mem::MaybeUninit;
 
-use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::scan_sparse_at;
 use crate::bitmap_rans::scan_sparse_prefix;
 use crate::error::Result;
@@ -279,11 +278,7 @@ pub(crate) fn decode_symbol_at_inner(
                         }
                         (bit, ob)
                     }
-                    EncodedBitmap::Rans {
-                        payload,
-                        flip,
-                        table,
-                    } => {
+                    EncodedBitmap::Rans { .. } | EncodedBitmap::Tans { .. } => {
                         let nbytes = len.div_ceil(8);
                         let bm: &[u8] = if node_idx == 0
                             && let Some((cache_buf, after_hcur, after_bcur, cached_nr)) =
@@ -294,13 +289,7 @@ pub(crate) fn decode_symbol_at_inner(
                                 "PIVCO root bitmap cache too small ({} < {nbytes})",
                                 cache_buf.len()
                             );
-                            let init = decode_static_byte_rans(
-                                payload,
-                                len,
-                                flip,
-                                usize::from(table),
-                                &mut cache_buf[..nbytes],
-                            )?;
+                            let init = bm.materialize(len, &mut cache_buf[..nbytes], &mut ())?;
                             *after_hcur = hcur;
                             *after_bcur = bcur;
                             *cached_nr = n_right;
@@ -535,7 +524,7 @@ fn prefix_weight_sum_node(
                                 EncodedBitmap::Sparse { idx_bytes, invert } => {
                                     scan_sparse_prefix(idx_bytes, len, prefix_len, invert)?
                                 }
-                                EncodedBitmap::Rans { .. } => {
+                                EncodedBitmap::Rans { .. } | EncodedBitmap::Tans { .. } => {
                                     let bm = bm.materialize(len, bm_scratch, &mut ())?;
                                     if !both_leaves {
                                         pivco_ensure_eq!(

@@ -147,21 +147,27 @@ impl TreeOpcode {
 /// ```
 ///
 /// `table` selects a static table whose minority bit has probability `(table + 1) / 64`, and
-/// `flip` inverts the bits before coding so that the minority bit can be either value. Variants
-/// `1..=3` are reserved.
+/// `flip` inverts the bits before coding so that the minority bit can be either value. Variant `0`
+/// is 32-lane byte-rANS; variant `1` is 4-state `L=2048` byte-tANS for skewed small bitmaps.
+/// Variants `2..=3` are reserved.
 ///
 /// # Examples
 ///
 /// ```
 /// use pivco::BitmapMarker;
 ///
-/// // 0xC7 = 0x80 | flip << 6 | table 7: mostly-one bits, coded with table 7.
+/// // 0xC7 = 0x80 | flip << 6 | table 7: mostly-one bits, coded with rANS table 7.
 /// assert_eq!(
 ///     BitmapMarker::from_byte(0xC7)?,
 ///     BitmapMarker::Rans { flip: true, table: 7 },
 /// );
-/// // Variant 1 (bit 4) is reserved.
-/// assert!(BitmapMarker::from_byte(0x90).is_err());
+/// // 0x90 = 0x80 | 1 << 4 | table 0: 4-state tANS variant 1.
+/// assert_eq!(
+///     BitmapMarker::from_byte(0x90)?,
+///     BitmapMarker::Tans { flip: false, table: 0 },
+/// );
+/// // Variant 2 (bit 5) is reserved.
+/// assert!(BitmapMarker::from_byte(0xA0).is_err());
 /// # Ok::<(), pivco::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,9 +183,15 @@ pub enum BitmapMarker {
     SparseOnes,
     /// `0x04`: the positions of the zero bits, as a sorted `u16` list in `body`.
     SparseZeros,
-    /// `0x80 | flip << 6 | variant << 4 | table`: interleaved byte-rANS. Only variant `0`, 32
-    /// lanes with `u32` states, is defined.
+    /// `0x80 | flip << 6 | 0 << 4 | table`: 32-lane interleaved byte-rANS (variant `0`).
     Rans {
+        /// Whether the coded bits are inverted.
+        flip: bool,
+        /// Static table index in `0..RANS_TABLES`.
+        table: u8,
+    },
+    /// `0x80 | flip << 6 | 1 << 4 | table`: 4-state `L=2048` static Bernoulli byte-tANS (variant `1`).
+    Tans {
         /// Whether the coded bits are inverted.
         flip: bool,
         /// Static table index in `0..RANS_TABLES`.
@@ -194,13 +206,14 @@ impl BitmapMarker {
     const RANS_BIT: u8 = 0x80;
     const RANS_FLIP_BIT: u8 = 0x40;
     const RANS_VARIANT_MASK: u8 = 0x30;
+    const TANS_VARIANT_BITS: u8 = 0x10;
     const RANS_TABLE_MASK: u8 = 0x0F;
 
     /// Parses a marker byte.
     ///
     /// # Errors
     ///
-    /// Returns an error for `0x05..=0x7F` and for rANS markers with a nonzero variant, all of
+    /// Returns an error for `0x05..=0x7F` and for ANS markers with variant `2..=3`, all of
     /// which are reserved.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
@@ -211,20 +224,19 @@ impl BitmapMarker {
             0x03 => Ok(Self::SparseOnes),
             0x04 => Ok(Self::SparseZeros),
             _ if byte & Self::RANS_BIT != 0 => {
-                pivco_ensure!(
-                    byte & Self::RANS_VARIANT_MASK == 0,
-                    "Unsupported PIVCO byte-rANS variant in marker {byte:#x}"
-                );
-                Ok(Self::Rans {
-                    flip: byte & Self::RANS_FLIP_BIT != 0,
-                    table: byte & Self::RANS_TABLE_MASK,
-                })
+                let flip = byte & Self::RANS_FLIP_BIT != 0;
+                let table = byte & Self::RANS_TABLE_MASK;
+                match byte & Self::RANS_VARIANT_MASK {
+                    0x00 => Ok(Self::Rans { flip, table }),
+                    Self::TANS_VARIANT_BITS => Ok(Self::Tans { flip, table }),
+                    _ => pivco_bail!("Unsupported PIVCO byte-ANS variant in marker {byte:#x}"),
+                }
             }
             _ => pivco_bail!("Unknown PIVCO bitmap marker {byte:#x}"),
         }
     }
 
-    /// Returns the marker byte. A `Rans` table index is masked to its low 4 bits.
+    /// Returns the marker byte. A table index is masked to its low 4 bits.
     #[inline]
     #[must_use]
     pub const fn to_byte(self) -> u8 {
@@ -237,6 +249,13 @@ impl BitmapMarker {
             Self::Rans { flip, table } => {
                 let flip_bit = if flip { Self::RANS_FLIP_BIT } else { 0 };
                 Self::RANS_BIT | flip_bit | (table & Self::RANS_TABLE_MASK)
+            }
+            Self::Tans { flip, table } => {
+                let flip_bit = if flip { Self::RANS_FLIP_BIT } else { 0 };
+                Self::RANS_BIT
+                    | Self::TANS_VARIANT_BITS
+                    | flip_bit
+                    | (table & Self::RANS_TABLE_MASK)
             }
         }
     }
@@ -415,7 +434,7 @@ mod tests {
     #[test]
     fn test_bitmap_markers_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
-            let listed = byte <= 0x04 || (byte & 0x80 != 0 && byte & 0x30 == 0);
+            let listed = byte <= 0x04 || (byte & 0x80 != 0 && matches!(byte & 0x30, 0x00 | 0x10));
             let parsed = BitmapMarker::from_byte(byte);
             assert_eq!(parsed.is_ok(), listed, "marker {byte:#x}");
             if let Ok(marker) = parsed {

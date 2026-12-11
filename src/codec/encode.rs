@@ -93,6 +93,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
         0,
         true,
         pha_enabled,
+        n <= 1024,
         rans_words,
         hdr_buf,
         body_buf,
@@ -150,6 +151,7 @@ pub(crate) fn encode_block_ranks(
                     ranks,
                     root_mapping,
                     false,
+                    false,
                     bm_scratch,
                     arena,
                     rans_words,
@@ -161,12 +163,14 @@ pub(crate) fn encode_block_ranks(
 
             hdr_buf.clear();
             body_buf.clear();
+            let allow_tans = ranks.len() <= 1024;
             encode_internal_node(
                 tree,
                 0,
                 ranks,
                 root_mapping,
                 pha_enabled,
+                allow_tans,
                 bm_scratch,
                 arena,
                 rans_words,
@@ -186,6 +190,7 @@ fn encode_internal_node(
     ranks: &[u8],
     root_mapping: Option<(&[u8; 256], u8)>,
     pha_enabled: bool,
+    allow_tans: bool,
     bm_scratch: &mut [u8],
     arena: &mut [Vec<u8>],
     rans_words: &mut Vec<u16>,
@@ -258,6 +263,7 @@ fn encode_internal_node(
                 usize::from(*tree_depth),
                 both_leaves,
                 pha_enabled,
+                allow_tans,
                 rans_words,
                 hdr_out,
                 body_out,
@@ -273,6 +279,7 @@ fn encode_internal_node(
                     &left_buf[..k_left],
                     None,
                     pha_enabled,
+                    allow_tans,
                     bm_scratch,
                     rest2,
                     rans_words,
@@ -289,6 +296,7 @@ fn encode_internal_node(
                     &right_buf[..k_right],
                     None,
                     pha_enabled,
+                    allow_tans,
                     bm_scratch,
                     rest2,
                     rans_words,
