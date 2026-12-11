@@ -101,19 +101,26 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
     }
 });
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(any(test, feature = "__fuzz"), feature = "std"))]
 std::thread_local! {
-    /// Lets tests run the `AVX2` kernels on a machine that also has `AVX-512`.
+    /// Lets tests and the fuzzer run the `AVX2` kernels on a machine that also has `AVX-512`.
     pub(super) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     /// Lets tests fall back past `AVX2` to scalar paths.
     pub(super) static DISABLE_AVX2: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Caps this thread's kernels for the fuzzer: below `AVX-512`, and below `AVX2` as well.
+#[cfg(feature = "__fuzz")]
+pub(crate) fn set_kernel_cap(no_avx512: bool, no_avx2: bool) {
+    DISABLE_AVX512.with(|cell| cell.set(no_avx512));
+    DISABLE_AVX2.with(|cell| cell.set(no_avx2));
 }
 
 #[inline]
 pub(crate) fn features() -> X86Features {
     #[cfg(feature = "std")]
     {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "__fuzz"))]
         {
             let mut feats = *X86_FEATURES;
             if DISABLE_AVX512.with(core::cell::Cell::get) {
@@ -126,7 +133,7 @@ pub(crate) fn features() -> X86Features {
             }
             feats
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "__fuzz")))]
         *X86_FEATURES
     }
     #[cfg(not(feature = "std"))]

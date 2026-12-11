@@ -1,0 +1,85 @@
+[package]
+name = "pivco-fuzz"
+version = "0.0.0"
+description = "Fuzz targets for pivco"
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+default = ["libfuzzer"]
+# The `fuzz_targets/` binaries. Off for `cargo test`, which runs the same targets without
+# libFuzzer.
+libfuzzer = ["dep:libfuzzer-sys"]
+
+[dependencies]
+arbitrary = { version = "1.4", features = ["derive"] }
+libfuzzer-sys = { version = "0.4", optional = true }
+num-traits = "0.2"
+pivco = { path = "..", features = ["__fuzz"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(fuzzing)'] }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[[bin]]
+name = "valid_bytes"
+path = "fuzz_targets/valid_bytes.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "valid_int"
+path = "fuzz_targets/valid_int.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "bytes_roundtrip"
+path = "fuzz_targets/bytes_roundtrip.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "int_roundtrip"
+path = "fuzz_targets/int_roundtrip.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "corrupt_bytes"
+path = "fuzz_targets/corrupt_bytes.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+# Keep the fuzz crate out of any enclosing workspace.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1

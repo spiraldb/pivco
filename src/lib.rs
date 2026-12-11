@@ -115,6 +115,14 @@ pub mod inspect;
 mod int;
 mod joint;
 mod simd;
+
+/// Hooks for the fuzzer in `fuzz/`; not a public API.
+#[cfg(feature = "__fuzz")]
+#[doc(hidden)]
+pub mod __fuzz {
+    pub use crate::simd::KernelCap;
+    pub use crate::simd::set_kernel_cap;
+}
 mod tree;
 mod wire;
 
