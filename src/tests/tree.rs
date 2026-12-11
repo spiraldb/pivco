@@ -1061,7 +1061,8 @@ fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
     super::with_each_simd_level(|| {
         for offset in [0usize, 1, 7, 15, 16, 31] {
             for n in [
-                0usize, 1, 31, 32, 127, 128, 129, 1023, 1024, 1025, 16384, 16385,
+                0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 4095, 4096, 4097,
+                16384, 16385,
             ] {
                 for pattern in 0..5 {
                     let mut storage = vec![0xA7u8; offset + n];

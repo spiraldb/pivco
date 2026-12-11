@@ -13,6 +13,7 @@
 
 use core::mem::MaybeUninit;
 
+use crate::bitmap_rans::scatter_sparse_bytes;
 use crate::bytes::MAX_BYTE_BLOCK_SIZE;
 use crate::error::Result;
 use crate::error::pivco_ensure;
@@ -39,6 +40,7 @@ use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
 use super::ROOT_SYM_OFFSET;
 use super::SCRATCH_SYM_OFFSET;
+use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
 use super::split_internal_block;
@@ -258,14 +260,14 @@ fn try_decode_trivial_root(
 /// A leaf pair needs only the bitmap scratch, and never needs symbol overread slack.
 /// Keep its coded-bitmap stack frame out of the flat/single-symbol root paths.
 #[inline(never)]
-fn decode_leaf_pair_root(
+fn decode_leaf_pair_root<T: Trace>(
     tree: &PivcoTree,
     len: usize,
     wire: &[u8],
     out: &mut [u8],
     left: u8,
     right: u8,
-    trace: &mut impl Trace,
+    trace: &mut T,
 ) -> Result<()> {
     let (hdr, body) = split_internal_block(wire)?;
     let b0 = wire.len() - body.len();
@@ -288,6 +290,12 @@ fn decode_leaf_pair_root(
     )? {
         ParsedNode::AllZero => out[..len].fill(left),
         ParsedNode::AllOne => out[..len].fill(right),
+        ParsedNode::Coded {
+            bm: EncodedBitmap::Sparse { idx_bytes, invert },
+            ..
+        } if !T::WANTS_BITMAP => {
+            scatter_sparse_bytes(idx_bytes, left, right, invert, &mut out[..len])?;
+        }
         ParsedNode::Coded { bm, .. } => {
             let dense = bm.materialize(len, dec.bm_buf, dec.trace)?;
             dec.trace.bitmap(0, dense);
@@ -600,12 +608,26 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 let k_left = len - k_right;
                 match (left_child, right_child) {
                     (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
-                        let bm_slice = match bm.materialize(len, self.bm_buf, self.trace) {
-                            Ok(s) => s,
-                            Err(e) => return self.fail(e),
-                        };
-                        self.trace.bitmap(node_idx, bm_slice);
-                        merge_cst_cst(bm_slice, len, l_sym, r_sym, &mut out[..len]);
+                        if let EncodedBitmap::Sparse { idx_bytes, invert } = bm
+                            && !T::WANTS_BITMAP
+                        {
+                            if let Err(e) = scatter_sparse_bytes(
+                                idx_bytes,
+                                l_sym,
+                                r_sym,
+                                invert,
+                                &mut out[..len],
+                            ) {
+                                return self.fail(e);
+                            }
+                        } else {
+                            let bm_slice = match bm.materialize(len, self.bm_buf, self.trace) {
+                                Ok(s) => s,
+                                Err(e) => return self.fail(e),
+                            };
+                            self.trace.bitmap(node_idx, bm_slice);
+                            merge_cst_cst(bm_slice, len, l_sym, r_sym, &mut out[..len]);
+                        }
                     }
                     (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                         if k_right > 0 && !self.decode_node(r_idx, k_right, &mut out[k_left..], scr)

@@ -1166,20 +1166,27 @@ pub(crate) fn parse_rans_body<'a>(
 /// Validates strictly increasing `u16` indices `< len` in `idx_bytes`, invoking `visit` for each.
 #[inline]
 fn for_each_sparse_index(idx_bytes: &[u8], len: usize, mut visit: impl FnMut(usize)) -> Result<()> {
-    let mut prev: Option<usize> = None;
-    for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
+    let mut pairs = idx_bytes.as_chunks::<2>().0.iter();
+    let Some(&[lo0, hi0]) = pairs.next() else {
+        return Ok(());
+    };
+    let mut prev = usize::from(u16::from_le_bytes([lo0, hi0]));
+    pivco_ensure!(
+        prev < len,
+        "PIVCO sparse index {prev} out of bounds for length {len}"
+    );
+    visit(prev);
+    for &[lo, hi] in pairs {
         let idx = usize::from(u16::from_le_bytes([lo, hi]));
         pivco_ensure!(
             idx < len,
             "PIVCO sparse index {idx} out of bounds for length {len}"
         );
-        if let Some(p) = prev {
-            pivco_ensure!(
-                idx > p,
-                "PIVCO sparse indices must be strictly increasing ({idx} <= {p})"
-            );
-        }
-        prev = Some(idx);
+        pivco_ensure!(
+            idx > prev,
+            "PIVCO sparse indices must be strictly increasing ({idx} <= {prev})"
+        );
+        prev = idx;
         visit(idx);
     }
     Ok(())
@@ -1216,6 +1223,27 @@ pub(crate) fn scatter_sparse_indices<'s>(
         dense[nbytes - 1] &= (1u8 << (len & 7)) - 1;
     }
     Ok(dense)
+}
+
+/// Validates strictly ascending `u16` indices `< out.len()` in `idx_bytes` and writes a 2-leaf
+/// symbol stream directly (`invert == false` => fill `left`, scatter `right`; `true` => reverse),
+/// avoiding intermediate bitmap materialization and `merge_cst_cst`.
+pub(crate) fn scatter_sparse_bytes(
+    idx_bytes: &[u8],
+    left: u8,
+    right: u8,
+    invert: bool,
+    out: &mut [u8],
+) -> Result<()> {
+    let (fill, exc) = if invert { (right, left) } else { (left, right) };
+    out.fill(fill);
+    let len = out.len();
+    for_each_sparse_index(idx_bytes, len, |idx| {
+        // SAFETY: `for_each_sparse_index` verified `idx < len == out.len()`.
+        unsafe {
+            *out.get_unchecked_mut(idx) = exc;
+        }
+    })
 }
 
 /// Validates all `u16` indices in `idx_bytes` (`< len` and strictly increasing) and returns

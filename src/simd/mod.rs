@@ -1276,6 +1276,13 @@ const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 /// leaving `counts` untouched) when no SIMD kernel applies so the caller counts with scalar code.
 #[inline]
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if bytes.len() >= 1024 && bytes[0] <= 1 && !neon_disabled_for_tests() {
+        // SAFETY: NEON is enabled; the kernel validates the entire alphabet before committing.
+        if unsafe { neon::accumulate_boolean(bytes, counts) } {
+            return true;
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         if bytes.len() >= 1024 && bytes[0] <= 1 && x86::features().avx2 {

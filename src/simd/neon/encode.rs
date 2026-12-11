@@ -883,3 +883,50 @@ pub(in crate::simd) unsafe fn partition_ranks_neon(
     }
     rc
 }
+
+/// Counts a verified `{0, 1}` byte alphabet in NEON registers without indexed counter updates.
+/// Returns `false` with `counts` untouched if any byte `> 1` occurs.
+///
+/// # Safety
+/// NEON must be available.
+#[target_feature(enable = "neon")]
+pub(in crate::simd) unsafe fn accumulate_boolean(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    use core::arch::aarch64::{vaddq_u8, vmaxvq_u8};
+
+    let mut ones = 0u64;
+    // 4 KiB chunks keep the deferred alphabet check fast on bail-out while eliminating
+    // horizontal `umaxv` reductions from the 64-byte inner loop. Each 64B block adds at most 4
+    // per lane; 64 iterations -> at most 512 per u16 lane (well within u16).
+    for chunk in bytes.chunks(4 * 1024) {
+        let mut sum = vdupq_n_u16(0);
+        let mut or_all = vdupq_n_u8(0);
+        let (blocks, tail) = chunk.as_chunks::<64>();
+        for block in blocks {
+            // SAFETY: Each block is 64 readable bytes.
+            let [a, b, c, d] = unsafe {
+                let p = block.as_ptr();
+                [
+                    vld1q_u8(p),
+                    vld1q_u8(p.add(16)),
+                    vld1q_u8(p.add(32)),
+                    vld1q_u8(p.add(48)),
+                ]
+            };
+            or_all = vorrq_u8(or_all, vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, d)));
+            sum = vpadalq_u8(sum, vaddq_u8(vaddq_u8(a, b), vaddq_u8(c, d)));
+        }
+        if vmaxvq_u8(or_all) > 1 {
+            return false;
+        }
+        ones += u64::from(vaddlvq_u16(sum));
+        for &b in tail {
+            if b > 1 {
+                return false;
+            }
+            ones += u64::from(b);
+        }
+    }
+    counts[0] = counts[0].saturating_add(bytes.len() as u64 - ones);
+    counts[1] = counts[1].saturating_add(ones);
+    true
+}
