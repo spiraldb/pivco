@@ -866,6 +866,67 @@ fn append_ghost_symbols(
     cur >= target_len
 }
 
+/// Weighted path length of unconstrained Huffman coding, merging two sorted queues.
+#[inline(never)]
+fn depth3_huffman_lower_bound(keys: &[u64]) -> u32 {
+    let sigma = keys.len();
+    let mut merged = [0u32; MAX_SYMBOLS];
+    let mut leaf = sigma;
+    let mut merge = 0usize;
+    let mut huffman_cost = 0u32;
+    for i in 0..sigma - 1 {
+        let mut weight = 0u32;
+        for _ in 0..2 {
+            let freq = if leaf > 0 {
+                !(keys[leaf - 1] >> 8) as u32
+            } else {
+                u32::MAX
+            };
+            if leaf > 0 && (merge == i || freq <= merged[merge]) {
+                leaf -= 1;
+                weight += freq;
+            } else {
+                weight += merged[merge];
+                merge += 1;
+            }
+        }
+        merged[i] = weight;
+        huffman_cost += weight;
+    }
+    huffman_cost
+}
+
+// Keep the infrequent shortcut out of the shared optimizer's hot code.
+#[cold]
+#[inline(never)]
+fn try_depth3_flat_bound(
+    counts: &[u64],
+    keys: &[u64],
+    code_lens: &mut [u8; MAX_SYMBOLS],
+    depth: u8,
+    split_penalty: u32,
+) -> bool {
+    let total: u32 = keys.iter().map(|&key| !(key >> 8) as u32).sum();
+    // Every non-root-flat skeleton pays at least one internal split per active symbol.
+    let lower_bound = depth3_huffman_lower_bound(keys)
+        .saturating_mul(16)
+        .saturating_add(total.saturating_mul(split_penalty));
+    if lower_bound < total.saturating_mul(16 * u32::from(depth)) {
+        return false;
+    }
+    code_lens.fill(0);
+    let mut ghosts = (1usize << depth) - keys.len();
+    for (sym, &count) in counts.iter().enumerate() {
+        if count > 0 {
+            code_lens[sym] = depth;
+        } else if ghosts > 0 {
+            code_lens[sym] = depth;
+            ghosts -= 1;
+        }
+    }
+    true
+}
+
 /// Exact globally optimal flat-aware skeleton with `max_internal_depth <= 3` (`8` internal slots
 /// at depth 3). Each terminal is either a single leaf (`a = 0`) or a `Flat(a)` (`a in 2..=7`)
 /// placed at internal depth `d in {1, 2, 3}` (consuming `8 >> d` = `4, 2, 1` slots).
@@ -912,6 +973,22 @@ fn build_depth3_flat_lens(
     } else {
         u32::MAX
     };
+
+    // Spend O(sigma) on the bound only for broad alphabets without a dominant symbol.
+    let largest_weight = !(keys[0] >> 8) as u32;
+    if flat0_cost != u32::MAX
+        && sigma >= 128
+        && largest_weight * 32 <= total
+        && try_depth3_flat_bound(
+            &counts[..sym_bound],
+            &keys[..sigma],
+            code_lens,
+            d0,
+            LAMBDA_X16,
+        )
+    {
+        return true;
+    }
 
     // `dp[s][k]` = min Lagrangian cost to cover `k < sigma` most-frequent symbols using `s`
     // depth-3 slots. Any transition reaching `nk >= sigma` covers all active symbols and directly
@@ -1590,6 +1667,74 @@ mod slot_layout_tests {
                 "the comparison must include successful solves"
             );
             crate::simd::test_only::set_avx512_disabled(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod depth3_bound_tests {
+    use super::{MAX_SYMBOLS, build_depth3_flat_lens, depth3_huffman_lower_bound};
+    use alloc::collections::BinaryHeap;
+    use alloc::vec::Vec;
+    use core::cmp::Reverse;
+    use rand::{Rng, SeedableRng};
+
+    #[test]
+    fn huffman_bound_matches_heap_with_ties_and_skew() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0xD310_B0A1);
+        for sigma in [3usize, 7, 64, 127, 128, 129, 150, 255, 256] {
+            for shape in 0..4 {
+                let mut weights: Vec<u32> = (0..sigma)
+                    .map(|i| match shape {
+                        0 => 1,
+                        1 => 32_767,
+                        2 => 1 + (i % 7) as u32,
+                        _ => rng.random_range(1..=32_767),
+                    })
+                    .collect();
+                let mut heap: BinaryHeap<_> = weights.iter().copied().map(Reverse).collect();
+                let mut expected = 0;
+                while heap.len() > 1 {
+                    let sum = heap.pop().unwrap().0 + heap.pop().unwrap().0;
+                    expected += sum;
+                    heap.push(Reverse(sum));
+                }
+                weights.sort_unstable_by(|a, b| b.cmp(a));
+                let keys: Vec<u64> = weights
+                    .iter()
+                    .enumerate()
+                    .map(|(sym, &f)| (u64::from(!f) << 8) | sym as u64)
+                    .collect();
+                assert_eq!(depth3_huffman_lower_bound(&keys), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn flat_bound_preserves_ghost_order_and_symbol_limits() {
+        for (sigma, bound, depth) in [(128, 150, 7), (250, 256, 8)] {
+            let mut counts = [0u64; MAX_SYMBOLS];
+            // Leave holes before, between, and after the active symbols.
+            for i in 0..sigma {
+                counts[(i * 137 + 11) % bound] = u64::MAX - i as u64;
+            }
+            // The chosen multiplier is coprime to both symbol bounds.
+            assert_eq!(counts.iter().filter(|&&c| c > 0).count(), sigma);
+            let mut lengths = [99u8; MAX_SYMBOLS];
+            assert!(build_depth3_flat_lens(&counts, &mut lengths, bound, depth));
+            let mut ghosts = (1usize << depth) - sigma;
+            for sym in 0..MAX_SYMBOLS {
+                let expected = if sym < bound && (counts[sym] > 0 || ghosts > 0) {
+                    if counts[sym] == 0 {
+                        ghosts -= 1;
+                    }
+                    depth
+                } else {
+                    0
+                };
+                assert_eq!(lengths[sym], expected, "symbol {sym}");
+            }
+            assert_eq!(ghosts, 0);
         }
     }
 }
