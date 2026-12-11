@@ -76,6 +76,50 @@ fn test_histogram_repeated_tails_accumulate_and_saturate() {
     }
 }
 
+#[test]
+fn test_zero_heavy_histogram_probe_misses_and_chunk_tails() -> Result<()> {
+    super::with_each_simd_level(|| {
+        for offset in [0, 1, 15, 31] {
+            for len in [32_767, 32_768, 32_769, 65_535, 65_536, 65_537] {
+                for pattern in 0..5 {
+                    let mut storage = vec![0u8; offset + len];
+                    let bytes = &mut storage[offset..];
+                    for (i, b) in bytes.iter_mut().enumerate() {
+                        *b = match pattern {
+                            0 if i % 3 != 0 => 0,
+                            1 if i % 2 == 0 => 0,
+                            2 if i % 4096 < 3072 => 0,
+                            3 => 255,
+                            _ => (i as u8).wrapping_mul(73).wrapping_add(19),
+                        };
+                    }
+                    if pattern >= 3 {
+                        // All probe windows see zeros, while the rest of the input has
+                        // either a single nonzero symbol or a broad alphabet.
+                        let step = (len - 16) / 7;
+                        for i in 0..8 {
+                            bytes[i * step..i * step + 16].fill(0);
+                        }
+                    }
+                    let initial =
+                        core::array::from_fn(|i| if i % 3 == 0 { u64::MAX - 17 } else { i as u64 });
+                    let mut expected = initial;
+                    for &b in bytes.iter() {
+                        expected[usize::from(b)] = expected[usize::from(b)].saturating_add(1);
+                    }
+                    let mut actual = initial;
+                    crate::accumulate_histogram(bytes, &mut actual);
+                    assert_eq!(
+                        actual, expected,
+                        "offset={offset} len={len} pattern={pattern}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Every unlisted tree opcode is reserved, and the tree parser rejects it.
 #[test]
 fn test_tree_rejects_reserved_opcodes() {

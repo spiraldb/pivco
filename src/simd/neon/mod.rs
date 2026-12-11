@@ -8,6 +8,7 @@
 mod dp;
 mod encode;
 mod flat;
+mod histogram;
 mod merge;
 mod rans;
 
@@ -42,6 +43,7 @@ pub(super) use flat::unpack_flat_d4_neon;
 pub(super) use flat::unpack_flat_d5_neon;
 pub(super) use flat::unpack_flat_d6_neon;
 pub(super) use flat::unpack_flat_d7_neon;
+pub(super) use histogram::accumulate_zero_heavy_neon;
 pub(super) use merge::merge_cst_cst_neon;
 pub(super) use merge::merge_cst_side_neon;
 pub(super) use merge::merge_vec_vec_neon;
