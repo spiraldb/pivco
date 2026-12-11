@@ -33,10 +33,10 @@ use core::arch::x86_64::_mm512_cvtepu8_epi32;
 use core::arch::x86_64::_mm512_cvtepu16_epi32;
 use core::arch::x86_64::_mm512_cvtepu32_epi64;
 use core::arch::x86_64::_mm512_extracti64x4_epi64;
-use core::arch::x86_64::_mm512_i32gather_epi32;
-use core::arch::x86_64::_mm512_i32gather_epi64;
 use core::arch::x86_64::_mm512_inserti64x4;
 use core::arch::x86_64::_mm512_loadu_si512;
+use core::arch::x86_64::_mm512_mask_i32gather_epi32;
+use core::arch::x86_64::_mm512_mask_i32gather_epi64;
 use core::arch::x86_64::_mm512_mask_or_epi32;
 use core::arch::x86_64::_mm512_mask_srli_epi32;
 use core::arch::x86_64::_mm512_maskz_compress_epi32;
@@ -44,17 +44,20 @@ use core::arch::x86_64::_mm512_maskz_expand_epi32;
 use core::arch::x86_64::_mm512_maskz_loadu_epi8;
 use core::arch::x86_64::_mm512_mullo_epi32;
 use core::arch::x86_64::_mm512_mullo_epi64;
+use core::arch::x86_64::_mm512_or_si512;
 use core::arch::x86_64::_mm512_permutexvar_epi16;
 use core::arch::x86_64::_mm512_permutexvar_epi32;
 use core::arch::x86_64::_mm512_popcnt_epi8;
 use core::arch::x86_64::_mm512_set1_epi8;
 use core::arch::x86_64::_mm512_set1_epi32;
+use core::arch::x86_64::_mm512_set1_epi64;
 use core::arch::x86_64::_mm512_setzero_si512;
 use core::arch::x86_64::_mm512_slli_epi32;
 use core::arch::x86_64::_mm512_srli_epi32;
 use core::arch::x86_64::_mm512_srli_epi64;
 use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi32;
+use core::arch::x86_64::_mm512_test_epi32_mask;
 use core::arch::x86_64::_mm512_xor_si512;
 
 use super::super::RansEncTables;
@@ -91,15 +94,25 @@ pub(in crate::simd) unsafe fn decode_byte_rans_avx512(
     let low11 = _mm512_set1_epi32(0x7FF);
     let l = _mm512_set1_epi32(rans_l as i32);
     let flip = _mm_set1_epi8(xor_mask as i8);
+    // Symbol 0x00 occupies slots `0..freq0` (byte=0, bias=slot, freq=freq0). Masking the gather
+    // to `slot >= freq0` skips cache loads for all 0x00 lanes branchlessly.
+    let freq0 = table[0] >> 19;
+    let freq0_vec = _mm512_set1_epi32(freq0 as i32);
+    let freq0_shifted = _mm512_set1_epi32((freq0 << 19) as i32);
     let mut word_pos = 0usize;
     let mut base = 0usize;
     while base < nbytes {
         for lane in &mut lanes {
             let state = *lane;
+            let slots = _mm512_and_si512(state, slot_mask);
+            let non_zero = _mm512_cmpge_epu32_mask(slots, freq0_vec);
+            let default_slot = _mm512_or_si512(_mm512_slli_epi32::<8>(slots), freq0_shifted);
             // SAFETY: slots are below 2048, inside `table`.
             let slot = unsafe {
-                _mm512_i32gather_epi32::<4>(
-                    _mm512_and_si512(state, slot_mask),
+                _mm512_mask_i32gather_epi32::<4>(
+                    default_slot,
+                    non_zero,
+                    slots,
                     table.as_ptr().cast(),
                 )
             };
@@ -170,21 +183,39 @@ unsafe fn rans_step16(
     rev: __m512i,
     out: *mut u16,
 ) -> usize {
+    // Mask all gathers to non-zero bytes; symbol 0x00 (the majority on sparse bitmaps) uses
+    // broadcast register constants with zero cache loads and zero branches.
+    let nz = _mm512_test_epi32_mask(idx, idx);
+    let x_max0 = _mm512_set1_epi32(t.x_max[0] as i32);
+    let freq0 = _mm512_set1_epi32(t.freq[0] as i32);
+    let cum0 = _mm512_setzero_si512();
+    let recip0 = _mm512_set1_epi64(t.recip[0] as i64);
+
     // SAFETY (gathers): every index is a byte, inside the 256-entry tables.
-    let x_max = unsafe { _mm512_i32gather_epi32::<4>(idx, t.x_max.as_ptr().cast()) };
+    let x_max =
+        unsafe { _mm512_mask_i32gather_epi32::<4>(x_max0, nz, idx, t.x_max.as_ptr().cast()) };
     let emit = _mm512_cmpge_epu32_mask(*st, x_max);
     let rev_st = _mm512_permutexvar_epi32(rev, *st);
     let words = _mm512_cvtepi32_epi16(_mm512_maskz_compress_epi32(emit.reverse_bits(), rev_st));
     // SAFETY: the caller leaves 16 words of room at `out`.
     unsafe { _mm256_storeu_si256(out.cast(), words) };
     let s = _mm512_mask_srli_epi32(*st, emit, *st, 16);
+    let nz_lo = nz as u8;
+    let nz_hi = (nz >> 8) as u8;
     // SAFETY: every index is a byte in `0..256`.
     let (freq, cum, recip_lo, recip_hi) = unsafe {
         (
-            _mm512_i32gather_epi32::<4>(idx, t.freq.as_ptr().cast()),
-            _mm512_i32gather_epi32::<4>(idx, t.cumfreq.as_ptr().cast()),
-            _mm512_i32gather_epi64::<8>(_mm512_castsi512_si256(idx), t.recip.as_ptr().cast()),
-            _mm512_i32gather_epi64::<8>(
+            _mm512_mask_i32gather_epi32::<4>(freq0, nz, idx, t.freq.as_ptr().cast()),
+            _mm512_mask_i32gather_epi32::<4>(cum0, nz, idx, t.cumfreq.as_ptr().cast()),
+            _mm512_mask_i32gather_epi64::<8>(
+                recip0,
+                nz_lo,
+                _mm512_castsi512_si256(idx),
+                t.recip.as_ptr().cast(),
+            ),
+            _mm512_mask_i32gather_epi64::<8>(
+                recip0,
+                nz_hi,
                 _mm512_extracti64x4_epi64::<1>(idx),
                 t.recip.as_ptr().cast(),
             ),

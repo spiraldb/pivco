@@ -8,6 +8,7 @@
 
 use alloc::vec::Vec;
 
+use crate::bitmap_rans::BM_PHA_MIN_BYTES;
 use crate::bitmap_rans::write_split_node_bitmap;
 use crate::error::Result;
 use crate::error::pivco_err;
@@ -19,6 +20,7 @@ use crate::tree::ChildSpec;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::wire::BitmapMarker;
 
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 pub(crate) const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
@@ -72,7 +74,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
     symbols: &[u8],
     right_sym: u8,
     pha_enabled: bool,
-    bm_scratch: &mut [u8],
+    _bm_scratch: &mut [u8],
     rans_words: &mut Vec<u16>,
     hdr_buf: &mut Vec<u8>,
     body_buf: &mut Vec<u8>,
@@ -83,21 +85,43 @@ pub(crate) fn encode_two_leaf_block_trusted(
         return Ok(());
     }
     let nbytes = n.div_ceil(8);
+    let padded_nbytes = nbytes.next_multiple_of(4);
+    let start = dst.len();
+    dst.resize(start + 4 + padded_nbytes, 0);
+    let k_right = pack_eq_bytes(symbols, right_sym, &mut dst[start + 4..start + 4 + nbytes]);
+    if k_right == 0 {
+        dst.truncate(start + 4);
+        dst[start..start + 4].copy_from_slice(&[1, 0, BitmapMarker::AllZero.to_byte(), 0]);
+        return Ok(());
+    }
+    if k_right == n {
+        dst.truncate(start + 4);
+        dst[start..start + 4].copy_from_slice(&[1, 0, BitmapMarker::AllOne.to_byte(), 0]);
+        return Ok(());
+    }
+    if !pha_enabled || nbytes < BM_PHA_MIN_BYTES {
+        dst[start..start + 4].copy_from_slice(&[1, 0, BitmapMarker::Raw.to_byte(), 0]);
+        return Ok(());
+    }
+
     hdr_buf.clear();
     body_buf.clear();
-    let k_right = pack_eq_bytes(symbols, right_sym, &mut bm_scratch[..nbytes]);
     write_split_node_bitmap(
-        &bm_scratch[..nbytes],
+        &dst[start + 4..start + 4 + nbytes],
         n,
         k_right,
         0,
         true,
-        pha_enabled,
+        true,
         rans_words,
         hdr_buf,
         body_buf,
     )?;
-
+    if hdr_buf.first().copied() == Some(BitmapMarker::Raw.to_byte()) {
+        dst[start..start + 4].copy_from_slice(&[1, 0, BitmapMarker::Raw.to_byte(), 0]);
+        return Ok(());
+    }
+    dst.truncate(start);
     finish_buffered_frame(hdr_buf, body_buf, dst)
 }
 

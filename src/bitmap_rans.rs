@@ -48,7 +48,7 @@ const BM_LANES: usize = 32;
 pub(crate) const BM_RANS_STATE_BYTES: usize = BM_LANES * 4;
 
 /// Shared `PHA` bitmap-mode gating constants used by both encoder and size estimator.
-const BM_PHA_MIN_BYTES: usize = 16;
+pub(crate) const BM_PHA_MIN_BYTES: usize = 16;
 const BM_SPARSE_MAX_RATIO_INV: usize = 64;
 const BM_SPARSE_MIN_SAVINGS_BYTES: usize = 8;
 const BM_RANS_MIN_BYTES: usize = BM_RANS_STATE_BYTES + 16;

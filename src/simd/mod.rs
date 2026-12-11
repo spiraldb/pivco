@@ -2257,6 +2257,10 @@ pub(crate) fn decode_byte_rans(
     rans_l: u32,
     out: &mut [MaybeUninit<u8>],
 ) -> Option<crate::error::Result<usize>> {
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    ))]
     let read: Option<Option<usize>> = 'simd: {
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         if !neon_disabled_for_tests() {
@@ -2305,6 +2309,14 @@ pub(crate) fn decode_byte_rans(
                 });
             }
         }
+        let _ = (states, table, words, xor_mask, rans_l, out);
+        None
+    };
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
+    let read: Option<Option<usize>> = {
         let _ = (states, table, words, xor_mask, rans_l, out);
         None
     };
