@@ -56,6 +56,10 @@ pub enum JointEffort {
     /// Plain length-limited Huffman (no joint length/shape optimization).
     #[default]
     Plain,
+    /// Guarded flat-skeleton search for throughput. Tries shallow candidates within 3%
+    /// of plain Huffman's modeled raw code bits, then retains plain Huffman if none fit.
+    /// This is a tree-planning budget, not a bound on final container size or PHA payloads.
+    Fast,
     /// Coarse grouped slot-DP (`g = 2` for `sigma <= 64`, `g = 4` for `<= 128`, `g = 8` for `> 128`).
     Coarse,
     /// Auto-grouped slot-DP (`g = 1` for `sigma <= 64`, `g = 2` for `<= 128`, `g = 4` for `> 128`).
@@ -866,26 +870,93 @@ fn append_ghost_symbols(
     cur >= target_len
 }
 
-/// Exact globally optimal flat-aware skeleton with `max_internal_depth <= 3` (`8` internal slots
-/// at depth 3). Each terminal is either a single leaf (`a = 0`) or a `Flat(a)` (`a in 2..=7`)
-/// placed at internal depth `d in {1, 2, 3}` (consuming `8 >> d` = `4, 2, 1` slots).
-///
-/// Runs in `~5 us` with zero heap allocations (`dp[9][257]` on stack).
-fn build_depth3_flat_lens(
+/// Choose a bounded-size flat skeleton. `code_lens` contains plain Huffman lengths.
+fn build_fast_flat_lens(
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
     max_syms: usize,
     max_depth: u8,
 ) -> bool {
-    const SLOTS: usize = 8;
-    // Lagrangian objective in 1/16-bit units: `16 * code_len + LAMBDA_X16 * int_d`.
-    // A `0.375` bits/split penalty (`6 / 16`) avoids pointless depth-3 splits on near-flat binary
-    // distributions while preserving depth-3 structure on skewed text/JSON/SQL.
-    const LAMBDA_X16: u32 = 6;
+    let weights = &counts[..max_syms.min(MAX_SYMBOLS)];
+    let active = weights.iter().filter(|&&n| n > 0).count();
+    if active <= 8 {
+        return false;
+    }
+    let bits = |lens: &[u8; MAX_SYMBOLS]| {
+        weights
+            .iter()
+            .zip(lens)
+            .map(|(&n, &l)| u128::from(n) * u128::from(l))
+            .sum::<u128>()
+    };
+    let budget = bits(code_lens) * 10300 / 10000;
+    let total: u128 = weights.iter().map(|&n| u128::from(n)).sum();
+    let largest = u128::from(weights.iter().copied().max().unwrap_or(0));
+    let mut candidate = [0u8; MAX_SYMBOLS];
+    if largest * 2 >= total {
+        // A dominant leaf occupies half the slots. Search only its remaining half.
+        if build_flat_skeleton_lens::<32, 12, true>(counts, &mut candidate, max_syms, max_depth)
+            && bits(&candidate) <= budget
+        {
+            *code_lens = candidate;
+            return true;
+        }
+    } else {
+        // Near-full broad alphabets benefit from the extra flexibility before depth 3.
+        let broad = active >= 224 && largest * 4 < total;
+        if broad
+            && build_flat_skeleton_lens::<16, 4, false>(counts, &mut candidate, max_syms, max_depth)
+            && bits(&candidate) <= budget
+        {
+            *code_lens = candidate;
+            return true;
+        }
+        if build_flat_skeleton_lens::<8, 2, false>(counts, &mut candidate, max_syms, max_depth)
+            && bits(&candidate) <= budget
+        {
+            *code_lens = candidate;
+            return true;
+        }
+        if !broad
+            && build_flat_skeleton_lens::<16, 4, false>(counts, &mut candidate, max_syms, max_depth)
+            && bits(&candidate) <= budget
+        {
+            *code_lens = candidate;
+            return true;
+        }
+        if build_flat_skeleton_lens::<16, 2, false>(counts, &mut candidate, max_syms, max_depth)
+            && bits(&candidate) <= budget
+        {
+            *code_lens = candidate;
+            return true;
+        }
+    }
+    false
+}
+
+/// Minimum-cost flat skeleton on 8, 16, or 32 deepest-level slots. Terminals are leaves or
+/// power-of-two flat subtrees, with a penalty for internal splits. Uses at most 32 KiB of
+/// stack cost rows and no heap allocation. MAJORITY fixes a dominant leaf at depth one.
+fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORITY: bool>(
+    counts: &[u64; MAX_SYMBOLS],
+    code_lens: &mut [u8; MAX_SYMBOLS],
+    max_syms: usize,
+    max_depth: u8,
+) -> bool {
+    const FLAT_POWS: [u8; 7] = [0, 2, 3, 4, 5, 6, 7];
+    debug_assert!(matches!(SLOTS, 8 | 16 | 32));
+    // Integer objective: 16 * code length + PENALTY * internal depth.
+    let depths = [
+        (1u8, SLOTS / 2),
+        (2, SLOTS / 4),
+        (3, SLOTS / 8),
+        (4, SLOTS / 16),
+        (5, SLOTS / 32),
+    ];
+    let depths = &depths[..SLOTS.ilog2() as usize];
 
     let sym_bound = max_syms.min(MAX_SYMBOLS);
-    // Scale counts so `total * 256 <= u32::MAX` (15-bit max per symbol -> `<= 256 * 2^15 * 256`
-    // fits in `u32` when total <= 2^23), keeping `dp[9][257]` at `9.2 KiB` on the stack.
+    // Scale each count to 15 bits so total < 2^23 and every weighted transition fits u32.
     let mut keys = [0u64; MAX_SYMBOLS];
     let Some(sigma) = pack_and_sort_active_symbols(counts, sym_bound, 15, &mut keys) else {
         return false;
@@ -914,18 +985,23 @@ fn build_depth3_flat_lens(
     };
 
     // `dp[s][k]` = min Lagrangian cost to cover `k < sigma` most-frequent symbols using `s`
-    // depth-3 slots. Any transition reaching `nk >= sigma` covers all active symbols and directly
+    // deepest-level slots. Any transition reaching `nk >= sigma` covers all active symbols and directly
     // updates `best_*` (padding the remaining `SLOTS - ns` slots with `rem_slots.count_ones()`
     // zero-weight ghost leaves).
     let mut dp = [[u32::MAX; MAX_SYMBOLS]; SLOTS];
-    let mut choice = [[0u32; MAX_SYMBOLS]; SLOTS];
     dp[0][0] = 0;
+    let start = if MAJORITY && u64::from(pf[1]) * 2 >= u64::from(total) {
+        dp[SLOTS / 2][1] = pf[1] * (16 + PENALTY);
+        SLOTS / 2
+    } else {
+        0
+    };
 
     let mut best_bits = flat0_cost;
     let mut best_end: Option<(usize, usize, u32)> = None; // (ns, nk, packed_choice)
 
-    // Try internal depths d = 1 (4 slots), d = 2 (2 slots), d = 3 (1 slot).
-    for s in 0..SLOTS {
+    // Each internal depth consumes its share of the deepest-level slots.
+    for s in start..SLOTS {
         let mut reachable = [0u16; MAX_SYMBOLS];
         let mut n_reach = 0usize;
         for (k, &v) in dp[s][..sigma].iter().enumerate() {
@@ -937,13 +1013,13 @@ fn build_depth3_flat_lens(
         if n_reach == 0 {
             continue;
         }
-        for &(int_d, slot_cost) in &[(1u8, 4usize), (2u8, 2usize), (3u8, 1usize)] {
+        for &(int_d, slot_cost) in depths {
             let ns = s + slot_cost;
             if ns > SLOTS {
                 continue;
             }
             let rem_ghosts = (SLOTS - ns).count_ones() as usize;
-            let split_pen = LAMBDA_X16 * u32::from(int_d);
+            let split_pen = PENALTY * u32::from(int_d);
             for &a in &FLAT_POWS {
                 let code_len = int_d + a;
                 if code_len > max_depth {
@@ -955,7 +1031,25 @@ fn build_depth3_flat_lens(
                 };
                 let unit_cost = 16 * u32::from(code_len) + split_pen;
                 let packed_meta = ((s as u32) << 23) | ((u32::from(code_len)) << 9) | (cnt as u32);
-                for &k_u16 in &reachable[..n_reach] {
+                let end = if ns < SLOTS && cnt < sigma {
+                    (sigma - cnt).min(max_k_total + 1)
+                } else {
+                    0
+                };
+                let mut vk = 0;
+                if n_reach >= 16 && end > 0 {
+                    // ns > s: the immutable source row precedes the destination row.
+                    let (source, destination) = dp.split_at_mut(ns);
+                    vk = crate::simd::shallow_cost_row(
+                        &source[s][..end],
+                        &pf[..=sigma],
+                        cnt,
+                        unit_cost,
+                        &mut destination[0][cnt..cnt + end],
+                    );
+                }
+                let first = reachable[..n_reach].partition_point(|&k| usize::from(k) < vk);
+                for &k_u16 in &reachable[first..n_reach] {
                     let k = usize::from(k_u16);
                     if k > max_k_total {
                         break;
@@ -972,8 +1066,6 @@ fn build_depth3_flat_lens(
                         }
                     } else if ns < SLOTS && cost < dp[ns][nk] {
                         dp[ns][nk] = cost;
-                        // Pack `(s: 4b, k: 9b, code_len: 5b, cnt: 9b)` into u32.
-                        choice[ns][nk] = packed_meta | ((k as u32) << 14);
                     }
                 }
             }
@@ -1006,17 +1098,18 @@ fn build_depth3_flat_lens(
     };
 
     // Fill any remaining slots (`SLOTS - end_slots`) with binary-decomposed zero-weight ghost leaves
-    // (4 slots -> depth 1, 2 slots -> depth 2, 1 slot -> depth 3).
+    // (SLOTS / 2 -> depth 1, SLOTS / 4 -> depth 2, and so on).
     let rem_slots = SLOTS - end_slots;
     let mut g_pos = end_leaves;
-    for &(bit, depth) in &[(4usize, 1u8), (2usize, 2u8), (1usize, 3u8)] {
+    for &(depth, bit) in depths {
         if (rem_slots & bit) != 0 {
             code_lens[usize::from(syms[g_pos])] = depth;
             g_pos += 1;
         }
     }
 
-    // Backtrack `choice` from `(end_slots, end_leaves)`.
+    // Recover predecessors from the retained cost rows. Searching in transition order
+    // preserves strict-less-than tie breaking without writing a choice table on every update.
     let mut packed = end_ch;
     let mut k = end_leaves;
     loop {
@@ -1030,7 +1123,42 @@ fn build_depth3_flat_lens(
             break;
         }
         k = prev_k;
-        packed = choice[prev_s][prev_k];
+        let target = dp[prev_s][prev_k];
+        let mut found = None;
+        'predecessor: for ps in 0..prev_s {
+            for &(int_d, slots) in depths {
+                if ps + slots != prev_s {
+                    continue;
+                }
+                let rem_ghosts = (SLOTS - prev_s).count_ones() as usize;
+                for &bit in &FLAT_POWS {
+                    let cl = int_d + bit;
+                    if cl > max_depth {
+                        continue;
+                    }
+                    let cnt = 1usize << bit;
+                    let Some(pk) = prev_k.checked_sub(cnt) else {
+                        continue;
+                    };
+                    if pk + cnt + rem_ghosts > sym_bound {
+                        continue;
+                    }
+                    let unit = 16 * u32::from(cl) + PENALTY * u32::from(int_d);
+                    let candidate =
+                        dp[ps][pk].saturating_add((pf[prev_k] - pf[pk]).saturating_mul(unit));
+                    if candidate == target {
+                        found = Some(
+                            ((ps as u32) << 23)
+                                | ((pk as u32) << 14)
+                                | (u32::from(cl) << 9)
+                                | (cnt as u32),
+                        );
+                        break 'predecessor;
+                    }
+                }
+            }
+        }
+        packed = found.expect("reachable shallow DP predecessor");
     }
     true
 }
@@ -1228,9 +1356,14 @@ pub(crate) fn joint_optimize_lengths_bounded(
     if effort == JointEffort::Plain {
         return false;
     }
+    if effort == JointEffort::Fast {
+        return build_fast_flat_lens(counts, code_lens, max_syms, max_depth);
+    }
     if let JointEffort::Shallow(depth) = effort {
         return match depth {
-            ShallowDepth::D3 => build_depth3_flat_lens(counts, code_lens, max_syms, max_depth),
+            ShallowDepth::D3 => {
+                build_flat_skeleton_lens::<8, 6, false>(counts, code_lens, max_syms, max_depth)
+            }
             ShallowDepth::D0 | ShallowDepth::D1 | ShallowDepth::D2 => {
                 build_shallow_flat_lens(counts, code_lens, depth as usize, max_syms, max_depth)
             }
@@ -1338,7 +1471,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
 
     // Resolve grouping granularity `gran = 2^glog`.
     let mut gran = match effort {
-        JointEffort::Plain | JointEffort::Shallow(_) => {
+        JointEffort::Plain | JointEffort::Fast | JointEffort::Shallow(_) => {
             return false;
         }
         JointEffort::Exact => 1usize,

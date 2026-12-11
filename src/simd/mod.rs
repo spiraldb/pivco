@@ -2606,6 +2606,28 @@ pub(crate) fn encode_spine_bits(
     }
 }
 
+/// Update dense shallow-tree DP candidates, returning the number handled. The caller handles
+/// remaining indices and sparse rows. Prefix sums are monotone and each weight * unit fits u32.
+pub(crate) fn shallow_cost_row(
+    source: &[u32],
+    prefix: &[u32],
+    count: usize,
+    unit: u32,
+    destination: &mut [u32],
+) -> usize {
+    assert!(destination.len() == source.len() && prefix.len() >= source.len() + count);
+    debug_assert!(
+        u32::try_from(u64::from(prefix.last().copied().unwrap_or(0)) * u64::from(unit)).is_ok()
+    );
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if !neon_disabled_for_tests() {
+        // SAFETY: Slice lengths cover every vector load/store; cfg guarantees NEON.
+        return unsafe { neon::shallow_cost_row_neon(source, prefix, count, unit, destination) };
+    }
+    let _ = unit;
+    0
+}
+
 #[cfg(test)]
 pub(crate) mod test_only {
     use alloc::vec::Vec;

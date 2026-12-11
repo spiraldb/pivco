@@ -1459,3 +1459,31 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn test_fast_sampled_segments_and_rare_symbols() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x4641_5354_4259_5445);
+    let mut data: Vec<u8> = (0..600_003)
+        .map(|i| {
+            if i % 11 < 9 {
+                (i / 131_072) as u8
+            } else {
+                rng.random_range(0..48)
+            }
+        })
+        .collect();
+    // Rare symbols between sampled stripes and across a segment transition must be covered.
+    for symbol in 0..=255u8 {
+        data[131_001 + usize::from(symbol) * 67] = symbol;
+    }
+    for len in [262_144, data.len()] {
+        for pha in [false, true] {
+            let opts = ByteOptions::fast().with_pha(pha);
+            let encoded = crate::compress_bytes(&data[..len], opts)?;
+            let mut decoded = vec![0; len];
+            assert_eq!(crate::decompress_bytes_into(&encoded, &mut decoded)?, len);
+            assert_eq!(decoded, data[..len]);
+        }
+    }
+    Ok(())
+}

@@ -1105,3 +1105,75 @@ fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
+    use crate::JointEffort;
+    let mut rng = StdRng::seed_from_u64(0x4641_5354_5452_4545);
+    for bound in [9, 31, 128, 256] {
+        for shape in 0..12 {
+            let mut counts = [0u64; 256];
+            for (i, n) in counts[..bound].iter_mut().enumerate() {
+                *n = match shape {
+                    0 => 1,
+                    1 => u64::MAX - i as u64,
+                    2 => {
+                        if i == 0 {
+                            u64::MAX
+                        } else {
+                            1
+                        }
+                    }
+                    3 => {
+                        if i == 0 {
+                            1_000_000
+                        } else {
+                            100
+                        }
+                    }
+                    _ => rng.random_range(1..100_000) >> (i % 16),
+                };
+            }
+            let plain =
+                crate::tree::huffman_code_lens(&counts, 11, JointEffort::Plain, false, 32768);
+            let bits = |lens: &[u8; 256]| {
+                counts
+                    .iter()
+                    .zip(lens)
+                    .map(|(&n, &l)| u128::from(n) * u128::from(l))
+                    .sum::<u128>()
+            };
+            let build = || {
+                let mut lengths = plain;
+                crate::joint::joint_optimize_lengths_bounded(
+                    &counts,
+                    &mut lengths,
+                    JointEffort::Fast,
+                    false,
+                    32768,
+                    bound,
+                    11,
+                );
+                lengths
+            };
+            let expected = build();
+            super::with_each_simd_level(|| {
+                let lengths = build();
+                assert_eq!(lengths, expected, "bound={bound}, shape={shape}");
+                assert!(bits(&lengths) <= bits(&plain) * 10300 / 10000);
+                assert!(lengths[bound..].iter().all(|&l| l == 0));
+                assert!(
+                    counts
+                        .iter()
+                        .zip(lengths)
+                        .all(|(&n, l)| n == 0 || (1..=11).contains(&l))
+                );
+                let tree = PivcoTree::from_code_lens(&lengths, true)?;
+                let restored = PivcoTree::from_bytes_bounded(&tree.to_bytes(), bound)?;
+                assert_eq!(restored.code_lens(), lengths);
+                Ok(())
+            })?;
+        }
+    }
+    Ok(())
+}
