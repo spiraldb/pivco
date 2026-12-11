@@ -64,6 +64,32 @@ def fmt_speedup(head_ns: float | None, base_ns: float | None) -> str:
     return f"{pct:+.1f}%"
 
 
+def geomean(ratios: list[float]) -> float | None:
+    valid = [r for r in ratios if r > 0 and not math.isnan(r)]
+    if not valid:
+        return None
+    return math.exp(sum(math.log(r) for r in valid) / len(valid))
+
+
+def fmt_ratio_delta(ratio: float | None, *, size: bool = False) -> str:
+    if ratio is None or math.isnan(ratio) or ratio <= 0:
+        return "–"
+    pct = (ratio - 1.0) * 100.0
+    if size:
+        if abs(pct) < 0.005:
+            return "0.00%"
+        return f"{pct:+.2f}%"
+    if abs(pct) < 0.05:
+        return "0.0%"
+    return f"{pct:+.1f}%"
+
+
+def fmt_gbps_val(val: float | None) -> str:
+    if val is None or val <= 0 or math.isnan(val):
+        return "–"
+    return f"{val:.2f}"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("head")
@@ -89,18 +115,26 @@ def main() -> None:
     print()
     print(
         "**Δ**: direct aggregate vs base (`size`/`payload`: `-` smaller; `enc`/`dec`: `+` faster). "
+        "**gmΔ**: geometric mean of per-input speedups vs base (`+` faster). "
         "`payload` is `tree_payload` for `ints-*` (excludes raw extra-bits/headers/tree) and full container size for `bytes-*`."
     )
     print()
 
     if base is not None:
         print(
-            "| suite | mode | size (B) | size Δ | payload (B) | payload Δ | enc GB/s | enc Δ | dec GB/s | dec Δ |"
+            "| suite | mode | size (B) | size Δ | payload (B) | payload Δ | enc GB/s | enc Δ | enc gmΔ | dec GB/s | dec Δ | dec gmΔ |"
         )
-        print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+        print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     else:
-        print("| suite | mode | size (B) | payload (B) | enc GB/s | dec GB/s |")
-        print("|---|---|---:|---:|---:|---:|")
+        print("| suite | mode | size (B) | payload (B) | enc GB/s | enc gm | dec GB/s | dec gm |")
+        print("|---|---|---:|---:|---:|---:|---:|---:|")
+
+    all_enc_gbps: list[float] = []
+    all_dec_gbps: list[float] = []
+    all_size_ratios: list[float] = []
+    all_payload_ratios: list[float] = []
+    all_enc_speedups: list[float] = []
+    all_dec_speedups: list[float] = []
 
     for suite, mode in suite_modes:
         keys = [k for k in head if k[0] == suite and k[2] == mode]
@@ -111,6 +145,18 @@ def main() -> None:
         h_dec = sum(head[k]["decode_ns"] for k in keys)
         enc_s = fmt_gbps(h_bytes, h_enc)
         dec_s = fmt_gbps(h_bytes, h_dec)
+        per_enc_gbps = [
+            head[k]["bytes"] / head[k]["encode_ns"]
+            for k in keys
+            if head[k]["encode_ns"] > 0
+        ]
+        per_dec_gbps = [
+            head[k]["bytes"] / head[k]["decode_ns"]
+            for k in keys
+            if head[k]["decode_ns"] > 0
+        ]
+        all_enc_gbps.extend(per_enc_gbps)
+        all_dec_gbps.extend(per_dec_gbps)
 
         if base is not None:
             common = [k for k in keys if k in base]
@@ -127,15 +173,55 @@ def main() -> None:
                 payload_d = fmt_size_delta(bh_payload, bb_payload)
                 enc_d = fmt_speedup(bh_enc, bb_enc)
                 dec_d = fmt_speedup(bh_dec, bb_dec)
+                enc_ratios = [
+                    base[k]["encode_ns"] / head[k]["encode_ns"]
+                    for k in common
+                    if head[k]["encode_ns"] > 0 and base[k]["encode_ns"] > 0
+                ]
+                dec_ratios = [
+                    base[k]["decode_ns"] / head[k]["decode_ns"]
+                    for k in common
+                    if head[k]["decode_ns"] > 0 and base[k]["decode_ns"] > 0
+                ]
+                enc_gm_d = fmt_ratio_delta(geomean(enc_ratios))
+                dec_gm_d = fmt_ratio_delta(geomean(dec_ratios))
+                all_size_ratios.extend(
+                    head[k]["size"] / base[k]["size"]
+                    for k in common
+                    if base[k]["size"] > 0 and head[k]["size"] > 0
+                )
+                all_payload_ratios.extend(
+                    head[k]["tree_payload"] / base[k]["tree_payload"]
+                    for k in common
+                    if base[k]["tree_payload"] > 0 and head[k]["tree_payload"] > 0
+                )
+                all_enc_speedups.extend(enc_ratios)
+                all_dec_speedups.extend(dec_ratios)
             else:
-                size_d = payload_d = enc_d = dec_d = "–"
+                size_d = payload_d = enc_d = dec_d = enc_gm_d = dec_gm_d = "–"
             print(
                 f"| `{suite}` | `{mode}` | {h_size:,} | {size_d} | {h_payload:,} | {payload_d} "
-                f"| {enc_s} | {enc_d} | {dec_s} | {dec_d} |"
+                f"| {enc_s} | {enc_d} | {enc_gm_d} | {dec_s} | {dec_d} | {dec_gm_d} |"
+            )
+        else:
+            enc_gm_s = fmt_gbps_val(geomean(per_enc_gbps))
+            dec_gm_s = fmt_gbps_val(geomean(per_dec_gbps))
+            print(
+                f"| `{suite}` | `{mode}` | {h_size:,} | {h_payload:,} | {enc_s} | {enc_gm_s} | {dec_s} | {dec_gm_s} |"
+            )
+
+    if suite_modes:
+        if base is not None:
+            print(
+                f"| **geomean** | all | – | {fmt_ratio_delta(geomean(all_size_ratios), size=True)} "
+                f"| – | {fmt_ratio_delta(geomean(all_payload_ratios), size=True)} "
+                f"| {fmt_gbps_val(geomean(all_enc_gbps))} | – | {fmt_ratio_delta(geomean(all_enc_speedups))} "
+                f"| {fmt_gbps_val(geomean(all_dec_gbps))} | – | {fmt_ratio_delta(geomean(all_dec_speedups))} |"
             )
         else:
             print(
-                f"| `{suite}` | `{mode}` | {h_size:,} | {h_payload:,} | {enc_s} | {dec_s} |"
+                f"| **geomean** | all | – | – | – | {fmt_gbps_val(geomean(all_enc_gbps))} "
+                f"| – | {fmt_gbps_val(geomean(all_dec_gbps))} |"
             )
 
     print()

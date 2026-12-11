@@ -1,7 +1,7 @@
 name: Benchmark all codecs
 
 # Runs end-to-end benchmarks across all pivco codecs and block sizes (`ints-1024`, `ints-4096`,
-# `bytes-1024`, `bytes-16k`) on x86_v4 (AVX-512), x86_v3 (AVX2), and NEON, comparing HEAD against
+# `bytes-1024`, `bytes-16k`, `bytes-bool`) on x86_v4 (AVX-512), x86_v3 (AVX2), and NEON, comparing HEAD against
 # BASE on the same dedicated host and posting one sticky pull request comment.
 #
 # Runs when a pull request is labelled `bench/all`, and on every push to a pull request that
