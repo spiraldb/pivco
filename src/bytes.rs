@@ -2282,6 +2282,7 @@ impl<'a> BytesView<'a> {
         if start == end {
             return Ok(());
         }
+        let out = &mut out[..end - start];
         let first_block = start / self.block_size;
         let last_block = (end - 1) / self.block_size;
         let mut w = 0usize;
@@ -2290,16 +2291,25 @@ impl<'a> BytesView<'a> {
             let block_len = self.block_len(block_idx);
             let lo = start.saturating_sub(block_start);
             let hi = (end - block_start).min(block_len);
+            let n = hi - lo;
             let wire = self.block_payload(block_idx);
-            let slice = if self.block_is_raw(block_idx) {
-                &wire[lo..hi]
+            if self.block_is_raw(block_idx) {
+                out[w..w + n].copy_from_slice(&wire[lo..hi]);
+            } else if lo == 0 && hi == block_len {
+                decode_block_into_at(
+                    &mut decoder.ws,
+                    self.block_tree(block_idx),
+                    w,
+                    block_len,
+                    wire,
+                    out,
+                )?;
             } else {
                 let block_bytes =
                     decoder.decode_block_slice(self.block_tree(block_idx), wire, block_len)?;
-                &block_bytes[lo..hi]
-            };
-            out[w..w + slice.len()].copy_from_slice(slice);
-            w += slice.len();
+                out[w..w + n].copy_from_slice(&block_bytes[lo..hi]);
+            }
+            w += n;
         }
         Ok(())
     }
@@ -3196,6 +3206,36 @@ impl<'a> ContainerView<'a> {
     }
 }
 
+/// Copies an all-raw container into uninitialized output after validating every tree, including
+/// unused segment trees. `ContainerView` already checked each raw span and its zero alignment
+/// padding. On `Ok`, all `view.len` bytes of `out` have been initialized.
+fn decompress_raw_container_uninit(
+    encoded: &[u8],
+    view: &ContainerView<'_>,
+    tree_spans: &[(usize, usize)],
+    out: &mut [MaybeUninit<u8>],
+) -> Result<usize> {
+    debug_assert_eq!(out.len(), view.len);
+    for &(lo, hi) in tree_spans {
+        crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
+    }
+    let dst = out.as_mut_ptr().cast::<u8>();
+    if view.block_size.is_multiple_of(4) || view.num_blocks() == 1 {
+        // Full blocks have no padding; only the final block may have up to three pad bytes.
+        // SAFETY: `out.len() == view.len <= view.payload.len()` and the buffers do not overlap.
+        unsafe { core::ptr::copy_nonoverlapping(view.payload.as_ptr(), dst, view.len) };
+    } else {
+        for b in 0..view.num_blocks() {
+            let start = b * view.block_size;
+            let n = (view.len - start).min(view.block_size);
+            let src = view.block_wire(b);
+            // SAFETY: `start + n <= view.len == out.len()`, `n <= src.len()`, non-overlapping.
+            unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst.add(start), n) };
+        }
+    }
+    Ok(view.len)
+}
+
 /// Copies an all-raw container after validating every tree, including unused segment trees.
 /// `ContainerView` already checked each raw span and its zero alignment padding.
 fn decompress_raw_container(
@@ -3204,41 +3244,28 @@ fn decompress_raw_container(
     tree_spans: &[(usize, usize)],
     out: &mut [u8],
 ) -> Result<usize> {
-    for &(lo, hi) in tree_spans {
-        crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
-    }
-    if view.block_size.is_multiple_of(4) || view.num_blocks() == 1 {
-        // Full blocks have no padding; only the final block may have up to three pad bytes.
-        out.copy_from_slice(&view.payload[..view.len]);
-    } else {
-        for b in 0..view.num_blocks() {
-            let start = b * view.block_size;
-            let n = (view.len - start).min(view.block_size);
-            out[start..start + n].copy_from_slice(&view.block_wire(b)[..n]);
-        }
-    }
-    Ok(view.len)
+    // SAFETY: `MaybeUninit<u8>` has the same layout as `u8` and `decompress_raw_container_uninit`
+    // only writes initialized bytes into `out`.
+    let out_uninit = unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), out.len()) };
+    decompress_raw_container_uninit(encoded, view, tree_spans, out_uninit)
 }
 
-/// Decodes block `block_idx` of a stream of length `stream_len` into `out` (`out.len() >=
-/// stream_len`).
+/// Decodes a block of `block_len` bytes into `out[start..start + block_len]` (`start + block_len
+/// <= out.len()`).
 ///
 /// A block with at least `MERGE_OVERREAD` bytes of `out` after it decodes in place. One without
 /// that slack but with `MERGE_OVERREAD` bytes of `out` before it decodes in place shifted back by
 /// the missing slack, then moves forward over the bytes it shifted into, which are saved and put
 /// back. A single block (or early block) lacking both writes its root merge directly into
 /// `out[start..start + block_len]` without copying `ws.root_syms -> out`.
-fn decode_block_at(
+fn decode_block_into_at(
     ws: &mut DecodeWorkspace,
     tree: &PivcoTree,
-    block_idx: usize,
-    block_size: usize,
-    stream_len: usize,
+    start: usize,
+    block_len: usize,
     wire: &[u8],
     out: &mut [u8],
 ) -> Result<()> {
-    let start = block_idx * block_size;
-    let block_len = (stream_len - start).min(block_size);
     let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
     if shift == 0 {
         ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
@@ -3255,6 +3282,22 @@ fn decode_block_at(
     } else {
         ws.decode_block_symbols_exact(tree, block_len, wire, &mut out[start..start + block_len])
     }
+}
+
+/// Decodes block `block_idx` of a stream of length `stream_len` into `out` (`out.len() >=
+/// stream_len`).
+fn decode_block_at(
+    ws: &mut DecodeWorkspace,
+    tree: &PivcoTree,
+    block_idx: usize,
+    block_size: usize,
+    stream_len: usize,
+    wire: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
+    let start = block_idx * block_size;
+    let block_len = (stream_len - start).min(block_size);
+    decode_block_into_at(ws, tree, start, block_len, wire, out)
 }
 
 /// Returns the decompressed length of a [`compress_bytes`] container.
@@ -3291,6 +3334,18 @@ fn payload_capacity(len: usize, block_size: usize) -> usize {
 pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>> {
     let mut decoder = ByteDecoder::new();
     let view = ContainerView::parse(encoded, Some(&mut decoder.tree_spans), &mut ())?;
+    if view.all_blocks_raw() {
+        let mut out = Vec::<u8>::with_capacity(view.len);
+        decompress_raw_container_uninit(
+            encoded,
+            &view,
+            &decoder.tree_spans,
+            &mut out.spare_capacity_mut()[..view.len],
+        )?;
+        // SAFETY: `decompress_raw_container_uninit` initialized all `view.len` bytes on `Ok`.
+        unsafe { out.set_len(view.len) };
+        return Ok(out);
+    }
     let mut out = vec![0u8; view.len];
     decoder.decompress_view(encoded, &view, &mut out)?;
     Ok(out)

@@ -64,60 +64,30 @@ fn read_raw_bits_fast(raw_bytes: &[u8], bit_pos: usize, eb: u8) -> u64 {
     (word >> (bit_pos & 7)) & mask
 }
 
-struct WideBitReader<'a> {
-    chunks: &'a [[u8; 8]],
-    pos: usize,
-    acc: u128,
-    bits: u32,
-}
-
-impl<'a> WideBitReader<'a> {
-    #[inline]
-    fn new_at_bit(raw_bytes: &'a [u8], bit_offset: usize) -> Self {
-        let chunks = raw_bytes.as_chunks::<8>().0;
-        let word_idx = bit_offset >> 6;
-        let rem_bits = (bit_offset & 63) as u32;
-        let mut acc = 0u128;
-        let mut bits = 0u32;
-        let mut pos = word_idx;
-        if pos < chunks.len() {
-            acc = u128::from(u64::from_le_bytes(chunks[pos]));
-            bits = 64;
-            pos += 1;
+/// Reads a `Pow2-Bin` raw field of up to `62` bits from `raw_bytes` at `bit_pos` using a single
+/// little-endian `u128` load (clamped at the end of `raw_bytes`).
+#[inline]
+fn read_raw_bits_wide(raw_bytes: &[u8], bit_pos: usize, eb: u8) -> u64 {
+    let byte_idx = bit_pos >> 3;
+    let word = if byte_idx + 16 <= raw_bytes.len() {
+        // SAFETY: `byte_idx + 16 <= raw_bytes.len()` holds by the branch condition.
+        unsafe {
+            raw_bytes
+                .as_ptr()
+                .add(byte_idx)
+                .cast::<u128>()
+                .read_unaligned()
         }
-        if pos < chunks.len() {
-            acc |= u128::from(u64::from_le_bytes(chunks[pos])) << 64;
-            bits = 128;
-            pos += 1;
-        }
-        acc >>= rem_bits;
-        bits = bits.saturating_sub(rem_bits);
-        if bits <= 64 && pos < chunks.len() {
-            acc |= u128::from(u64::from_le_bytes(chunks[pos])) << bits;
-            pos += 1;
-            bits += 64;
-        }
-        Self {
-            chunks,
-            pos,
-            acc,
-            bits,
-        }
-    }
-
-    #[inline]
-    fn read(&mut self, ebits: u8) -> u64 {
-        let n = u32::from(ebits);
-        let val = (self.acc as u64) & ((1u64 << n) - 1);
-        self.acc >>= n;
-        self.bits = self.bits.saturating_sub(n);
-        if self.bits <= 64 && self.pos < self.chunks.len() {
-            self.acc |= u128::from(u64::from_le_bytes(self.chunks[self.pos])) << self.bits;
-            self.pos += 1;
-            self.bits += 64;
-        }
-        val
-    }
+        .to_le()
+    } else if byte_idx < raw_bytes.len() {
+        let mut buf = [0u8; 16];
+        let avail = raw_bytes.len() - byte_idx;
+        buf[..avail].copy_from_slice(&raw_bytes[byte_idx..]);
+        u128::from_le_bytes(buf)
+    } else {
+        0
+    };
+    ((word >> (bit_pos & 7)) as u64) & ((1u64 << eb) - 1)
 }
 
 impl BlockReader<'_> {
@@ -255,12 +225,73 @@ impl BlockReader<'_> {
                 dst.write(map_out(BASE_TABLE[sym_idx] | raw));
             }
         } else {
-            let mut reader = WideBitReader::new_at_bit(raw_bytes, bit_pos);
-            for (dst, &s) in dst_slice.iter_mut().zip(target_syms) {
-                let sym_idx = usize::from(s);
+            let count = target_syms.len();
+            let sym_ptr = target_syms.as_ptr();
+            let raw_ptr = raw_bytes.as_ptr();
+            let out_ptr = dst_slice.as_mut_ptr();
+            let mut i = 0usize;
+            // 4 fields of `<= 62` bits span at most `((7 + 3 * 62) >> 3) + 16 = 40 <= 48` bytes.
+            while i + 4 <= count && (bit_pos >> 3) + 48 <= raw_bytes.len() {
+                // SAFETY: `i + 4 <= count == dst_slice.len()` and
+                // `(bit_pos >> 3) + 48 <= raw_bytes.len()`. Every `EBITS_TABLE` entry is `<= 62`,
+                // so `(p3 >> 3) + 16 <= (p0 >> 3) + 40 <= raw_bytes.len()`.
+                unsafe {
+                    let sw = sym_ptr.add(i).cast::<u32>().read_unaligned().to_le();
+                    if (sw & 0xE0E0_E0E0) == 0 {
+                        (*out_ptr.add(i)).write(map_out(u64::from(sw & 0xFF)));
+                        (*out_ptr.add(i + 1)).write(map_out(u64::from((sw >> 8) & 0xFF)));
+                        (*out_ptr.add(i + 2)).write(map_out(u64::from((sw >> 16) & 0xFF)));
+                        (*out_ptr.add(i + 3)).write(map_out(u64::from(sw >> 24)));
+                        i += 4;
+                        continue;
+                    }
+                    let s0 = (sw & 0xFF) as usize;
+                    let s1 = ((sw >> 8) & 0xFF) as usize;
+                    let s2 = ((sw >> 16) & 0xFF) as usize;
+                    let s3 = (sw >> 24) as usize;
+
+                    let e0 = EBITS_TABLE[s0];
+                    let e1 = EBITS_TABLE[s1];
+                    let e2 = EBITS_TABLE[s2];
+                    let e3 = EBITS_TABLE[s3];
+
+                    let e01 = usize::from(e0) + usize::from(e1);
+                    let e23 = usize::from(e2) + usize::from(e3);
+
+                    let p0 = bit_pos;
+                    let p1 = p0 + usize::from(e0);
+                    let p2 = p0 + e01;
+                    let p3 = p2 + usize::from(e2);
+                    bit_pos = p0 + e01 + e23;
+
+                    let w0 = raw_ptr.add(p0 >> 3).cast::<u128>().read_unaligned().to_le();
+                    let w1 = raw_ptr.add(p1 >> 3).cast::<u128>().read_unaligned().to_le();
+                    let w2 = raw_ptr.add(p2 >> 3).cast::<u128>().read_unaligned().to_le();
+                    let w3 = raw_ptr.add(p3 >> 3).cast::<u128>().read_unaligned().to_le();
+
+                    let r0 = ((w0 >> (p0 & 7)) as u64) & ((1u64 << e0) - 1);
+                    let r1 = ((w1 >> (p1 & 7)) as u64) & ((1u64 << e1) - 1);
+                    let r2 = ((w2 >> (p2 & 7)) as u64) & ((1u64 << e2) - 1);
+                    let r3 = ((w3 >> (p3 & 7)) as u64) & ((1u64 << e3) - 1);
+
+                    (*out_ptr.add(i)).write(map_out(BASE_TABLE[s0] | r0));
+                    (*out_ptr.add(i + 1)).write(map_out(BASE_TABLE[s1] | r1));
+                    (*out_ptr.add(i + 2)).write(map_out(BASE_TABLE[s2] | r2));
+                    (*out_ptr.add(i + 3)).write(map_out(BASE_TABLE[s3] | r3));
+                }
+                i += 4;
+            }
+            while i < count {
+                let sym_idx = usize::from(target_syms[i]);
                 let eb = EBITS_TABLE[sym_idx];
-                let raw = if eb > 0 { reader.read(eb) } else { 0 };
-                dst.write(map_out(BASE_TABLE[sym_idx] | raw));
+                let raw = if eb > 0 {
+                    read_raw_bits_wide(raw_bytes, bit_pos, eb)
+                } else {
+                    0
+                };
+                bit_pos += usize::from(eb);
+                dst_slice[i].write(map_out(BASE_TABLE[sym_idx] | raw));
+                i += 1;
             }
         }
 
@@ -350,8 +381,7 @@ impl BlockReader<'_> {
         let raw = if self.tree.max_ebits() <= FAST_EXTRA_MAX_EBITS && eb <= FAST_EXTRA_MAX_EBITS {
             read_raw_bits_fast(raw_bytes, bit_pos, eb)
         } else {
-            let mut reader = WideBitReader::new_at_bit(raw_bytes, bit_pos);
-            reader.read(eb)
+            read_raw_bits_wide(raw_bytes, bit_pos, eb)
         };
 
         Ok(BASE_TABLE[sym_idx] | raw)
