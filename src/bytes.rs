@@ -120,6 +120,12 @@ impl Default for ByteOptions {
 
 impl ByteOptions {
     /// Raw wavelet-tree bitmaps + flat subtrees (`PH` mode: peak decode bandwidth, zero rANS).
+    ///
+    /// Uses [`JointEffort::Exact`]: its code lengths group symbols into more flat subtrees, so
+    /// fewer values pass through each wavelet merge. Decode time is roughly linear in merged
+    /// values, so this decodes text-like inputs about 1.2-1.5x faster for about 0.2% more
+    /// bytes, at about 1.4x the encode time. Use [`Self::with_joint_effort`] with
+    /// [`JointEffort::Plain`] for the fastest encode.
     #[must_use]
     pub const fn ph() -> Self {
         Self {
@@ -129,7 +135,7 @@ impl ByteOptions {
             block_size: DEFAULT_BYTE_BLOCK_SIZE,
             segment_blocks: DEFAULT_SEGMENT_BLOCKS,
             max_depth: MAX_TREE_DEPTH,
-            joint_effort: JointEffort::Plain,
+            joint_effort: JointEffort::Exact,
             sampled_histograms: false,
         }
     }
