@@ -52,6 +52,33 @@ again. Rebuild with the variable unset to restore the full local suite.
 
 ## Real data against C
 
+The manually dispatched `bench-vs-c.yml` workflow accepts `paired_base_sha` and
+`paired_head_sha` to compare two full codec commit SHAs on Milan and Sapphire Rapids.
+Without these inputs it runs the ordinary comparison with C. It alternates both versions on the same buffers, requires identical
+encoded streams, and confirms flagged cases with longer batches before enforcing a 3%
+per-case elapsed-time limit. Raw samples, compiler/source hashes, and the executable are
+uploaded with the run; no CodSpeed cases are added.
+
+Set `canonical_e2e=true` on that dispatch to compare the E2E and C-reference executables
+instead of interpreting timings from two crate aliases. Both revisions build sequentially
+with the same crate names, source path, target directory, release flags, and benchmark
+drivers. Identical compiled sources must produce byte-identical executables. A separate
+pass still compares the actual encoded streams across all modes; its alias timings are
+discarded.
+
+The canonical job measures the baseline executable before and after the candidate. A
+per-case control difference above 3% in either direction rejects certification. Candidate
+times are compared directly with the final baseline, with the same 3% elapsed-time limit
+and no control subtraction or threshold adjustment. Every Rust input/mode in `bench_all`
+and `vs_c` is retained in the report alongside the executable hashes and raw tables.
+
+Run a no-change control with both SHAs set to the baseline before interpreting
+few-percent differences. The libraries use distinct crate names, so even identical
+source can differ in build placement as well as measurement noise. A failed control
+means this harness cannot certify the 3% cutoff on that runner. Preserve those flags
+and corroborate large wins with the standalone end-to-end and CodSpeed runs; do not
+subtract the control's difference or widen the cutoff to make a candidate pass.
+
 `pivco-bench/` is a separate, unpublished crate in the workspace, so the C toolchain it needs never
 reaches users of `pivco`. Its inputs and the C source are downloaded on demand into `.bench-data/`
 (about 140 MB, ignored by Git):
