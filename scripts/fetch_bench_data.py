@@ -13,11 +13,9 @@ Run with `scripts/fetch-bench-data.sh`, which provides `pyarrow` and `numpy`. Wr
 
 - `pivco-huffman/`: the C reference implementation at the commit `pivco` follows, with its FSE
   submodule. `pivco-bench/build.rs` builds it.
-- `bytes/`: byte streams for the byte container. The 11 files the C repository ships in
-  `extras/datasets/`, 11 Silesia files, 5 ClickBench string columns, and the ClickBench integer
-  columns whose range after frame-of-reference fits a byte, as `u8`.
-- `ints/`: ClickBench integer columns as little-endian `u64` after frame-of-reference, and
-  dictionary codes of two string columns.
+- `bytes/`: byte streams for the byte container. The 10 files the C repository ships in
+  `extras/datasets/`, 8 Silesia files, 4 ClickBench string columns, and the 6 ClickBench columns
+  whose range after frame-of-reference fits a byte, as `u8`.
 
 Every input is real data. Each download is checked against a pinned SHA-256, and a step whose
 output already exists is skipped, so a rerun only fetches what is missing.
@@ -68,8 +66,8 @@ HITS_SHA256 = "fa134fe101e68324e0de851146fda69624f5cbb707d387141d1c2a88a219a16d"
 HITS_ROWS = 262_144
 # `Referer` is left out: it has the same shape as `URL`.
 HITS_STRINGS = ["URL", "Title", "SearchPhrase", "MobilePhoneModel"]
-# Range after frame-of-reference fits a byte: these also go to `bytes/` as `u8`, so the C byte
-# codec can decode them: a skewed flag, a binary column, a near-constant sorted column
+# Range after frame-of-reference fits a byte: these go to `bytes/` as `u8`, so the byte codec and
+# C reference can both decode them: a skewed flag, a binary column, a near-constant sorted column
 # (`CounterID`), two mid-size skewed enums and a near-full byte alphabet (`Robotness`). More small
 # enums (`Age`, `UserAgent`, ...) would repeat the shape of `OS`.
 HITS_BYTE_INTS = [
@@ -80,11 +78,6 @@ HITS_BYTE_INTS = [
     "Robotness",
     "SearchEngineID",
 ]
-# Wider ranges, `pivco` only: rare large values (`ResolutionWidth`), a region id with a long tail,
-# high-cardinality screen widths, and sorted second-of-day timestamps.
-HITS_WIDE_INTS = ["EventTime", "RegionID", "ResolutionWidth", "WindowClientWidth"]
-# String columns as first-occurrence dictionary codes, the way a dictionary encoder emits them.
-HITS_DICT = ["MobilePhoneModel", "SearchPhrase"]
 
 # Reference datasets left out: `pride.txt` is English prose like Silesia's `dickens`.
 REFERENCE_SKIP = {"README.md", "pride.txt"}
@@ -159,47 +152,27 @@ def frame_of_reference(column) -> np.ndarray:
     return (a - a.min()).astype(np.uint64)
 
 
-def dictionary_codes(column) -> np.ndarray:
-    _, first, inverse = np.unique(
-        np.asarray(column.to_pylist(), dtype=object),
-        return_index=True,
-        return_inverse=True,
-    )
-    # Renumber so that codes follow first occurrence, as a streaming dictionary encoder emits them.
-    rank = np.empty(len(first), dtype=np.uint64)
-    rank[np.argsort(first)] = np.arange(len(first), dtype=np.uint64)
-    return rank[inverse]
-
-
-def expected_files() -> tuple[set[str], set[str]]:
+def expected_files() -> set[str]:
     byte_files = {f"silesia.{n}" for n in SILESIA}
     byte_files |= {f"hits.{n}" for n in HITS_STRINGS}
     byte_files |= {f"hits.{n}.u8" for n in HITS_BYTE_INTS}
-    int_files = {f"hits.{n}.u64" for n in HITS_BYTE_INTS + HITS_WIDE_INTS}
-    int_files |= {f"hits.{n}.dict.u64" for n in HITS_DICT}
-    return byte_files, int_files
+    return byte_files
 
 
-def prune(bytes_out: Path, ints_out: Path) -> None:
+def prune(bytes_out: Path) -> None:
     """Remove inputs an older version of this script fetched, so the benchmarks skip them."""
-    byte_files, int_files = expected_files()
+    byte_files = expected_files()
     for f in bytes_out.iterdir():
         if f.name.startswith("ref."):
             if f.name.removeprefix("ref.") in REFERENCE_SKIP:
                 f.unlink()
         elif f.name not in byte_files:
             f.unlink()
-    for f in ints_out.iterdir():
-        if f.name not in int_files:
-            f.unlink()
 
 
-def fetch_hits(root: Path, bytes_out: Path, ints_out: Path) -> None:
-    byte_files, int_files = expected_files()
-    hits_bytes = {f for f in byte_files if f.startswith("hits.")}
-    if all((bytes_out / f).exists() for f in hits_bytes) and all(
-        (ints_out / f).exists() for f in int_files
-    ):
+def fetch_hits(root: Path, bytes_out: Path) -> None:
+    hits_bytes = {f for f in expected_files() if f.startswith("hits.")}
+    if all((bytes_out / f).exists() for f in hits_bytes):
         return
     parquet = root / "hits_0.parquet"
     if not parquet.exists():
@@ -211,18 +184,13 @@ def fetch_hits(root: Path, bytes_out: Path, ints_out: Path) -> None:
             for v in table.column(name).to_pylist()
         ]
         write(bytes_out / f"hits.{name}", b"\n".join(values)[:MAX_FILE_BYTES])
-    for name in HITS_BYTE_INTS + HITS_WIDE_INTS:
+    for name in HITS_BYTE_INTS:
         values = frame_of_reference(table.column(name))
-        write(ints_out / f"hits.{name}.u64", values.astype("<u8").tobytes())
-        if name in HITS_BYTE_INTS:
-            if values.max() > 255:
-                raise SystemExit(
-                    f"hits.{name} does not fit a byte after frame-of-reference"
-                )
-            write(bytes_out / f"hits.{name}.u8", values.astype(np.uint8).tobytes())
-    for name in HITS_DICT:
-        codes = dictionary_codes(table.column(name))
-        write(ints_out / f"hits.{name}.dict.u64", codes.astype("<u8").tobytes())
+        if values.max() > 255:
+            raise SystemExit(
+                f"hits.{name} does not fit a byte after frame-of-reference"
+            )
+        write(bytes_out / f"hits.{name}.u8", values.astype(np.uint8).tobytes())
     parquet.unlink()
 
 
@@ -230,14 +198,12 @@ def main() -> None:
     default = Path(__file__).resolve().parent.parent / ".bench-data"
     root = Path(os.environ.get("PIVCO_BENCH_DATA") or default)
     bytes_out = root / "bytes"
-    ints_out = root / "ints"
     bytes_out.mkdir(parents=True, exist_ok=True)
-    ints_out.mkdir(parents=True, exist_ok=True)
     src = fetch_pivco_huffman(root)
     fetch_reference_datasets(src, bytes_out)
     fetch_silesia(bytes_out)
-    fetch_hits(root, bytes_out, ints_out)
-    prune(bytes_out, ints_out)
+    fetch_hits(root, bytes_out)
+    prune(bytes_out)
     log(f"done: {root}")
 
 

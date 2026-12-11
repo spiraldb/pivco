@@ -49,7 +49,7 @@ fn prop_settings() -> Settings {
 }
 
 /// Tiny deterministic PRNG (`splitmix64`) used to expand compact Hegel specs into multi-block
-/// byte/integer streams without exhausting Hegel's choice buffer.
+/// byte streams without exhausting Hegel's choice buffer.
 struct SplitMix64(u64);
 
 impl SplitMix64 {

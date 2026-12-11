@@ -355,7 +355,7 @@ fn dp_take_order(
 
 /// Maximum `sigma` kept entirely on the stack in [`solve_slot_dp`] (`80` covers every
 /// [`JointEffort::Auto`] and [`JointEffort::Coarse`] call across `1..=256` symbols, including
-/// `MAX_SYMS = 150` grouped padding).
+/// grouped padding for bounded alphabets).
 const MAX_STACK_DP_SIGMA: usize = 80;
 const MAX_STACK_DP_W: usize = (MAX_STACK_DP_SIGMA >> 1) + 2;
 const MAX_STACK_DP_PLANE: usize = (MAX_STACK_DP_SIGMA + 1) * MAX_STACK_DP_W;

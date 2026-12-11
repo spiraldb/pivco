@@ -3,8 +3,8 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! The symbol codec: one block of leaf ranks in, one wavelet-tree payload out, and back. Shared by
-//! the byte container and the integer codec; it knows nothing about what the symbols mean.
+//! The symbol codec: one block of leaf ranks in, one wavelet-tree payload out, and back. It
+//! knows nothing about what the symbols mean.
 
 #![forbid(unsafe_code)]
 #![expect(clippy::cast_possible_truncation)]

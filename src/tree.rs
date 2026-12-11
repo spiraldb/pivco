@@ -535,7 +535,7 @@ type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
 
 const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
 
-/// Compiled chunk-level wavelet tree shared across all blocks in an encoded byte or integer stream.
+/// Compiled chunk-level wavelet tree shared across blocks in an encoded byte stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "cached tree metadata flags")]
 pub struct PivcoTree {
@@ -754,7 +754,7 @@ impl PivcoTree {
     }
 
     /// Builds a [`PivcoTree`] over symbols `< max_syms` (`1..=MAX_SYMBOLS`), restricting any
-    /// grouped-DP ghost symbols to `< max_syms` so bounded alphabets (such as `Pow2-Bin`) stay
+    /// grouped-DP ghost symbols to `< max_syms` so bounded alphabets stay within their symbol range.
     /// valid under [`Self::from_bytes_bounded`].
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn from_histogram_bounded(
