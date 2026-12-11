@@ -1423,7 +1423,9 @@ pub(crate) fn all_bytes_eq(bytes: &[u8], expected: u8) -> bool {
 
 /// Returns the index of the first byte `b` in `bytes` whose bit in `seen_bits` is `0`.
 #[inline]
-fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
+fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32], active: usize) -> Option<usize> {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = active;
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() && bytes.len() >= 64 {
@@ -1433,9 +1435,30 @@ fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= 64 && x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`.
-            return unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) };
+        if bytes.len() >= 64 {
+            let feats = x86::features();
+            if feats.avx2 {
+                // More than sixteen symbols must share a low nibble. Reuse
+                // the caller's cardinality, avoiding repeated failed table
+                // construction while patching broad, sparsely sampled alphabets.
+                if active <= 16
+                    && let Some(table) = x86::unique_nibble_membership(seen_bits)
+                {
+                    if feats.avx512 {
+                        // SAFETY: CPUID verified AVX-512, and the lookup exactly
+                        // represents the seen set without nibble collisions.
+                        return unsafe {
+                            x86_512::find_first_unseen_nibbles(bytes, seen_bits, &table)
+                        };
+                    }
+                    // SAFETY: CPUID verified AVX2 and the same exact lookup.
+                    return unsafe {
+                        x86::find_first_unseen_nibbles_avx2(bytes, seen_bits, &table)
+                    };
+                }
+                // SAFETY: Runtime CPUID verified `avx2`.
+                return unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) };
+            }
         }
     }
     bytes
@@ -1468,7 +1491,7 @@ pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
         return;
     }
     let mut idx = 0usize;
-    while let Some(rel) = find_first_unseen(&bytes[idx..], &seen_bits) {
+    while let Some(rel) = find_first_unseen(&bytes[idx..], &seen_bits, active) {
         let start = idx + rel;
         let end = (start + 256).min(bytes.len());
         for &b in &bytes[start..end] {
@@ -1496,7 +1519,7 @@ pub(crate) fn all_bytes_covered(bytes: &[u8], lens: &[u8; 256]) -> bool {
     if active == 1 {
         return all_bytes_eq(bytes, s0);
     }
-    find_first_unseen(bytes, &seen_bits).is_none()
+    find_first_unseen(bytes, &seen_bits, active).is_none()
 }
 
 /// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]` (clearing
@@ -1717,8 +1740,15 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
             done = unsafe { x86_512::pack_flat_codes_avx512(d, ranks, base_rank, out_ptr) };
         }
         if done == 0 && len >= 32 && d <= 7 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
-            done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
+            // SAFETY: CPUID verified AVX2, all rank differences fit `d` bits, and
+            // `out_ptr` holds `nbytes + 16` bytes. The branch verifies ZERO_BASE.
+            done = unsafe {
+                if base_rank == 0 {
+                    x86::pack_flat_codes_avx2::<true>(d, ranks, base_rank, out_ptr, nbytes + 16)
+                } else {
+                    x86::pack_flat_codes_avx2::<false>(d, ranks, base_rank, out_ptr, nbytes + 16)
+                }
+            };
         }
     }
     if d == 8 {
@@ -2550,6 +2580,11 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
 #[cfg(test)]
 pub(crate) mod test_only {
     use alloc::vec::Vec;
+
+    pub(crate) fn find_first_unseen(bytes: &[u8], seen: &[u8; 32]) -> Option<usize> {
+        let active = seen.iter().map(|b| b.count_ones() as usize).sum();
+        super::find_first_unseen(bytes, seen, active)
+    }
 
     pub(crate) fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {
         super::popcount_bits_scalar(bm, bit_len)
