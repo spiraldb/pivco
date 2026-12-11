@@ -2303,7 +2303,7 @@ pub(crate) fn decode_byte_rans(
             }
         }
         let _ = (states, table, words, xor_mask, rans_l, out);
-        None
+        break 'simd None;
     };
     read.map(|r| {
         r.ok_or_else(|| {
