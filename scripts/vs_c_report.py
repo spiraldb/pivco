@@ -93,7 +93,7 @@ def main():
     base = load(args.base) if args.base else None
 
     metrics = ("ratio", "encode", "decode")
-    std_mode_order = ("ph", "pha", "pha-auto", "pha-exact")
+    std_mode_order = ("ph", "pha", "pha-auto", "pha-plain")
     extra_mode_order = ("ph-sampled", "pha-sampled", "swift", "turbo", "hyper", "flat")
     modes = [m for m in std_mode_order if any(k[1] == m for k in head)]
     extra_modes = [m for m in extra_mode_order if any(k[1] == m for k in head)]

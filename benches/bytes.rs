@@ -29,7 +29,7 @@ enum Mode {
     OpPh,
     OpPha,
     PhaAuto,
-    PhaExact,
+    PhaPlain,
 }
 
 const ALL_MODES: [Mode; 6] = [
@@ -38,7 +38,7 @@ const ALL_MODES: [Mode; 6] = [
     Mode::OpPh,
     Mode::OpPha,
     Mode::PhaAuto,
-    Mode::PhaExact,
+    Mode::PhaPlain,
 ];
 
 const OP_MODES: [Mode; 2] = [Mode::OpPh, Mode::OpPha];
@@ -59,7 +59,7 @@ impl Mode {
             Self::OpPh => ByteOptions::op_ph(),
             Self::OpPha => ByteOptions::op_pha(),
             Self::PhaAuto => ByteOptions::pha().with_joint_effort(JointEffort::Auto),
-            Self::PhaExact => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
+            Self::PhaPlain => ByteOptions::pha().with_joint_effort(JointEffort::Plain),
         }
     }
 }
@@ -72,7 +72,7 @@ impl Display for Mode {
             Self::OpPh => write!(f, "op-ph"),
             Self::OpPha => write!(f, "op-pha"),
             Self::PhaAuto => write!(f, "pha-auto"),
-            Self::PhaExact => write!(f, "pha-exact"),
+            Self::PhaPlain => write!(f, "pha-plain"),
         }
     }
 }
@@ -127,7 +127,7 @@ fn gen_mixed_bytes() -> Vec<u8> {
 }
 
 #[divan::bench(
-    args = modes(&[Mode::Pha, Mode::OpPh, Mode::OpPha, Mode::PhaExact]),
+    args = modes(&[Mode::Pha, Mode::OpPh, Mode::OpPha, Mode::PhaPlain]),
     name = concat!("bytes_encode", env!("PIVCO_BENCH_SUFFIX")),
 )]
 fn bytes_encode(bencher: Bencher, mode: Mode) {

@@ -30,7 +30,7 @@ enum Mode {
     OpPh,
     OpPha,
     PhaAuto,
-    PhaExact,
+    PhaPlain,
 }
 
 const ALL_MODES: [Mode; 6] = [
@@ -39,11 +39,11 @@ const ALL_MODES: [Mode; 6] = [
     Mode::OpPh,
     Mode::OpPha,
     Mode::PhaAuto,
-    Mode::PhaExact,
+    Mode::PhaPlain,
 ];
 
 #[cfg(all(pivco_c, not(codspeed)))]
-const C_MODES: [Mode; 4] = [Mode::Ph, Mode::Pha, Mode::PhaAuto, Mode::PhaExact];
+const C_MODES: [Mode; 4] = [Mode::Ph, Mode::Pha, Mode::PhaAuto, Mode::PhaPlain];
 
 impl Display for Mode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -53,7 +53,7 @@ impl Display for Mode {
             Self::OpPh => write!(f, "op-ph"),
             Self::OpPha => write!(f, "op-pha"),
             Self::PhaAuto => write!(f, "pha-auto"),
-            Self::PhaExact => write!(f, "pha-exact"),
+            Self::PhaPlain => write!(f, "pha-plain"),
         }
     }
 }
@@ -119,7 +119,7 @@ const fn byte_options(mode: Mode) -> ByteOptions {
         Mode::OpPh => ByteOptions::op_ph(),
         Mode::OpPha => ByteOptions::op_pha(),
         Mode::PhaAuto => ByteOptions::pha().with_joint_effort(JointEffort::Auto),
-        Mode::PhaExact => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
+        Mode::PhaPlain => ByteOptions::pha().with_joint_effort(JointEffort::Plain),
     }
 }
 

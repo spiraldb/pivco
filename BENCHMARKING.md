@@ -38,12 +38,12 @@ cargo codspeed run -m walltime -- --list
 
 Divan’s `--list` prints benchmark groups. Use `--test` to print every input and mode and run
 each once. To select an individual case, including one outside CI, pass a regex against the
-benchmark name. For example, this selects the mixed-input Exact decoder:
+benchmark name. For example, this selects the mixed-input Plain-effort decoder:
 
 ```bash
 cargo codspeed run -m walltime -- --test
-cargo codspeed run -m walltime --bench bytes -- --test 'bytes_decode.*pha-exact'
-cargo codspeed run -m walltime --bench bytes 'bytes_decode.*pha-exact'
+cargo codspeed run -m walltime --bench bytes -- --test 'bytes_decode.*pha-plain'
+cargo codspeed run -m walltime --bench bytes 'bytes_decode.*pha-plain'
 ```
 
 Set `PIVCO_BENCH_INPUTS=all` on the **run** command to include all 28 real inputs.
@@ -76,8 +76,9 @@ Local walltime builds include the C twins when the reference is present. Both Co
 builds set `PIVCO_BENCH_CI` to select the Rust cases and skip building the C reference.
 
 Each `pivco` case is named `<input>/<mode>`, across `ph`, `pha`, `op-ph`, `op-pha`, `pha-auto`
-(`JointEffort::Auto`), and `pha-exact` (`JointEffort::Exact`); the C twins and `examples/vs_c.rs`
-cover every mode the C library supports (`ph`, `pha`, `pha-auto`, `pha-exact`; C has no
+(`JointEffort::Auto`), and `pha-plain` (`JointEffort::Plain`; `ph` and `pha` default to
+`JointEffort::Exact`); the C twins and `examples/vs_c.rs`
+cover every mode the C library supports (`ph`, `pha`, `pha-auto`, `pha-plain`; C has no
 order-preserving trees). All inputs are real data:
 
 | Inputs | Source |
