@@ -2545,6 +2545,28 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
     false
 }
 
+/// The widest kernels the fuzzer lets a thread use.
+#[cfg(feature = "__fuzz")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelCap {
+    /// Whatever the CPU supports.
+    Native,
+    /// No `AVX-512`, so `AVX2` where the CPU has it.
+    NoAvx512,
+    /// The scalar kernels only.
+    Scalar,
+}
+
+/// Caps this thread's kernels until the next call. A no-op where the cap has no kernels to
+/// remove.
+#[cfg(feature = "__fuzz")]
+pub fn set_kernel_cap(cap: KernelCap) {
+    #[cfg(target_arch = "x86_64")]
+    x86::set_kernel_cap(cap != KernelCap::Native, cap == KernelCap::Scalar);
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = cap;
+}
+
 #[cfg(test)]
 pub(crate) mod test_only {
     use alloc::vec::Vec;

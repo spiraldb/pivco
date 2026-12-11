@@ -10,11 +10,13 @@ keywords = ["pivco", "huffman", "compression", "codec", "wavelet-tree"]
 categories = ["compression"]
 edition = "2024"
 rust-version = "1.91"
-exclude = [".github/*", "release-plz.toml", "renovate.json", ".git/*", "tools/*"]
+exclude = [".github/*", "release-plz.toml", "renovate.json", ".git/*", "fuzz/*", "tools/*"]
 
 [features]
 default = []
 std = []
+# Hooks for the fuzzer in `fuzz/`; not a public API.
+__fuzz = ["std"]
 
 [dependencies]
 num-traits = { version = "0.2", default-features = false }
