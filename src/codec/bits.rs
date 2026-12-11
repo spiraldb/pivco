@@ -79,6 +79,26 @@ impl<'a> PackedBits<'a> {
         }
     }
 
+    #[inline]
+    pub(crate) const fn is_byte_aligned(&self) -> bool {
+        self.acc_bits == 0
+    }
+
+    /// Exposes the next `nbytes` uninitialized output bytes for direct writing when byte-aligned,
+    /// advancing the cursor only if `f` succeeds.
+    #[inline]
+    pub(crate) fn write_aligned_bytes<E>(
+        &mut self,
+        nbytes: usize,
+        f: impl FnOnce(&mut [MaybeUninit<u8>]) -> core::result::Result<(), E>,
+    ) -> core::result::Result<(), E> {
+        debug_assert!(self.acc_bits == 0);
+        let dst = &mut self.out[self.written..self.written + nbytes];
+        f(dst)?;
+        self.written += nbytes;
+        Ok(())
+    }
+
     /// Appends `n` packed LSB-first bits from `bm`, xor-ed with `invert`.
     #[inline]
     pub(crate) fn push_packed_bits(&mut self, bm: &[u8], n: usize, invert: bool) {
@@ -88,7 +108,17 @@ impl<'a> PackedBits<'a> {
         let rem = n & 63;
 
         if self.acc_bits == 0 {
-            self.push_words(full_words, |w| u64::from_le_bytes(words[w]) ^ xor);
+            let dst = &mut self.out[self.written..self.written + full_words * 8];
+            if invert {
+                for (d, w) in dst.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+                    write_word(d, u64::from_le_bytes(*w) ^ !0u64);
+                }
+            } else {
+                for (d, b) in dst.iter_mut().zip(&bm[..full_words * 8]) {
+                    d.write(*b);
+                }
+            }
+            self.written += full_words * 8;
             if rem > 0 {
                 let tail_bytes = rem.div_ceil(8);
                 let mut buf = [0u8; 8];

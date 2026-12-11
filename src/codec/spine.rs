@@ -101,8 +101,38 @@ impl DecodeWorkspace {
                     return Ok(());
                 }
                 ParsedNode::Coded { n_right, bm, .. } => {
+                    if let EncodedBitmap::Raw(slice) = bm {
+                        if !both_leaves {
+                            pivco_ensure_eq!(
+                                popcount_bits(slice, block_len),
+                                usize::from(n_right),
+                                "Corrupt PIVCO bitmap popcount mismatch"
+                            );
+                        }
+                        bits.push_packed_bits(slice, block_len, invert);
+                        return Ok(());
+                    }
+                    if bits.is_byte_aligned() && block_len.is_multiple_of(8) {
+                        bits.write_aligned_bytes(block_len / 8, |dst| {
+                            let bm_slice = bm.materialize_coded(block_len, invert, dst, &mut ())?;
+                            if !both_leaves && !matches!(bm, EncodedBitmap::Sparse { .. }) {
+                                let expected = if invert {
+                                    block_len - usize::from(n_right)
+                                } else {
+                                    usize::from(n_right)
+                                };
+                                pivco_ensure_eq!(
+                                    popcount_bits(bm_slice, block_len),
+                                    expected,
+                                    "Corrupt PIVCO bitmap popcount mismatch"
+                                );
+                            }
+                            Ok(())
+                        })?;
+                        return Ok(());
+                    }
                     let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-                    let bm_slice = bm.materialize(block_len, &mut bm_buf, &mut ())?;
+                    let bm_slice = bm.materialize_coded(block_len, false, &mut bm_buf, &mut ())?;
                     if !both_leaves && !matches!(bm, EncodedBitmap::Sparse { .. }) {
                         pivco_ensure_eq!(
                             popcount_bits(bm_slice, block_len),

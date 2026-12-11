@@ -55,13 +55,14 @@ impl<'a> EncodedBitmap<'a> {
         if let Self::Raw(slice) = self {
             return Ok(slice);
         }
-        self.materialize_coded(len, bm_scratch, trace)
+        self.materialize_coded(len, false, bm_scratch, trace)
     }
 
     #[inline(never)]
-    fn materialize_coded<'s>(
+    pub(super) fn materialize_coded<'s>(
         self,
         len: usize,
+        xor_invert: bool,
         bm_scratch: &'s mut [MaybeUninit<u8>],
         trace: &mut impl Trace,
     ) -> Result<&'s [u8]>
@@ -77,8 +78,12 @@ impl<'a> EncodedBitmap<'a> {
                     "PIVCO bitmap scratch too small ({} < {nbytes})",
                     bm_scratch.len()
                 );
-                let dense =
-                    scatter_sparse_indices(idx_bytes, len, invert, &mut bm_scratch[..nbytes])?;
+                let dense = scatter_sparse_indices(
+                    idx_bytes,
+                    len,
+                    invert ^ xor_invert,
+                    &mut bm_scratch[..nbytes],
+                )?;
                 Ok(dense)
             }
             Self::Rans {
@@ -94,7 +99,7 @@ impl<'a> EncodedBitmap<'a> {
                 let dense = decode_static_byte_rans_traced(
                     payload,
                     len,
-                    flip,
+                    flip ^ xor_invert,
                     usize::from(table),
                     &mut bm_scratch[..nbytes],
                     trace,
