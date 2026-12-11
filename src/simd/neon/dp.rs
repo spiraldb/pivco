@@ -20,6 +20,7 @@ use core::arch::aarch64::vcombine_u16;
 use core::arch::aarch64::vdup_n_u16;
 use core::arch::aarch64::vdupq_n_f32;
 use core::arch::aarch64::vdupq_n_u16;
+use core::arch::aarch64::vdupq_n_u32;
 use core::arch::aarch64::vext_u16;
 use core::arch::aarch64::vextq_f32;
 use core::arch::aarch64::vfmaq_f32;
@@ -27,15 +28,21 @@ use core::arch::aarch64::vld1_u16;
 use core::arch::aarch64::vld1q_f32;
 #[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vld1q_u16;
+use core::arch::aarch64::vld1q_u32;
+use core::arch::aarch64::vminq_u32;
 use core::arch::aarch64::vmovn_u32;
 use core::arch::aarch64::vmulq_f32;
+use core::arch::aarch64::vmulq_u32;
 use core::arch::aarch64::vorr_u16;
 #[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vorrq_u16;
+use core::arch::aarch64::vqaddq_u32;
 use core::arch::aarch64::vst1_u16;
 use core::arch::aarch64::vst1q_f32;
 #[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vst1q_u16;
+use core::arch::aarch64::vst1q_u32;
+use core::arch::aarch64::vsubq_u32;
 
 #[target_feature(enable = "neon")]
 #[inline]
@@ -589,4 +596,33 @@ pub(in crate::simd) unsafe fn dp_double_row_neon(
     if j_start == 1 {
         cost[nrow_off] = core::mem::MaybeUninit::new(f32::INFINITY);
     }
+}
+
+/// Dense min-plus updates for the shallow flat-tree builder. Product bounds are established
+/// by its scaled histogram; saturating addition keeps unreachable `u32::MAX` states unreachable.
+#[target_feature(enable = "neon")]
+pub(in crate::simd) unsafe fn shallow_cost_row_neon(
+    source: &[u32],
+    prefix: &[u32],
+    count: usize,
+    unit: u32,
+    destination: &mut [u32],
+) -> usize {
+    let unit = vdupq_n_u32(unit);
+    let mut k = 0;
+    while k + 4 <= source.len() {
+        // SAFETY: The dispatcher checked source/destination lengths and prefix overhang.
+        unsafe {
+            let base = vld1q_u32(source.as_ptr().add(k));
+            let low = vld1q_u32(prefix.as_ptr().add(k));
+            let high = vld1q_u32(prefix.as_ptr().add(k + count));
+            let weight = vsubq_u32(high, low);
+            let cost = vqaddq_u32(base, vmulq_u32(weight, unit));
+            let dst = destination.as_mut_ptr().add(k);
+            let old = vld1q_u32(dst);
+            vst1q_u32(dst, vminq_u32(cost, old));
+        }
+        k += 4;
+    }
+    k
 }

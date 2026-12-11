@@ -24,6 +24,7 @@ use super::AlignedU8Table32;
 pub(super) use dp::dp_double_row_neon;
 pub(super) use dp::dp_sweep_row_neon;
 pub(super) use dp::dp_sweep_row_neon_general;
+pub(super) use dp::shallow_cost_row_neon;
 pub(super) use encode::all_bytes_eq_neon;
 pub(super) use encode::build_bitmap_ge_neon;
 pub(super) use encode::find_first_unseen_neon;
