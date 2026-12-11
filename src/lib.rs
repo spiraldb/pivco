@@ -114,6 +114,7 @@ mod format;
 pub mod inspect;
 mod int;
 mod joint;
+pub mod pp_v3;
 mod simd;
 mod tree;
 mod wire;

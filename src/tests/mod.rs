@@ -17,6 +17,7 @@ mod bytes;
 mod bytes_view;
 mod format;
 mod int;
+mod pp_v3;
 mod rans;
 mod simd;
 mod tree;
