@@ -58,20 +58,29 @@ fn main() {
         bench_int_suite("ints-4096", 12, samples, batch_ns);
     }
     if run_suite("bytes-1024") {
+        let inputs: Vec<(&str, &[u8])> = byte_inputs()
+            .iter()
+            .map(|i| (i.name.as_str(), i.data.as_slice()))
+            .collect();
         bench_byte_suite(
             "bytes-1024",
+            &inputs,
             &[
                 ("ph", ByteOptions::ph().with_block_size(1024)),
                 ("pha", ByteOptions::pha().with_block_size(1024)),
             ],
-            |_| true,
             samples,
             batch_ns,
         );
     }
     if run_suite("bytes-16k") {
+        let inputs: Vec<(&str, &[u8])> = byte_inputs()
+            .iter()
+            .map(|i| (i.name.as_str(), i.data.as_slice()))
+            .collect();
         bench_byte_suite(
             "bytes-16k",
+            &inputs,
             &[
                 ("ph", ByteOptions::ph()),
                 ("pha", ByteOptions::pha()),
@@ -81,20 +90,60 @@ fn main() {
                     ByteOptions::pha().with_joint_effort(JointEffort::Auto),
                 ),
             ],
-            |_| true,
             samples,
             batch_ns,
         );
     }
     if run_suite("bytes-bool") {
+        let synth = synthetic_bool_inputs();
+        let mut inputs: Vec<(&str, &[u8])> = byte_inputs()
+            .iter()
+            .filter(|i| i.data.iter().all(|&b| b <= 1))
+            .map(|i| (i.name.as_str(), i.data.as_slice()))
+            .collect();
+        inputs.extend(synth.iter().map(|(n, d)| (*n, d.as_slice())));
         bench_byte_suite(
             "bytes-bool",
+            &inputs,
             &[("ph", ByteOptions::ph()), ("pha", ByteOptions::pha())],
-            |data| data.iter().all(|&b| b <= 1),
             samples,
             batch_ns,
         );
     }
+}
+
+fn lcg_bools(n: usize, density: f64) -> Vec<u8> {
+    let thresh = (density * f64::from(u32::MAX)) as u64;
+    let mut s = 0x1234_5678_9abc_def0u64;
+    (0..n)
+        .map(|_| {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u8::from((s >> 32) < thresh)
+        })
+        .collect()
+}
+
+/// Sparse and skewed `{0, 1}` byte streams modeled on `vortex-btrblocks`'s `BoolSparseScheme`
+/// and validity-density benchmarks, exercising `PHA` (`AllZero`, `Sparse`, and 32-lane rANS).
+fn synthetic_bool_inputs() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        (
+            "bool.sparse-4.5pct",
+            (0..65_536).map(|i| u8::from(i % 22 == 0)).collect(),
+        ),
+        (
+            "bool.clustered-0.3pct",
+            (0..64_000)
+                .map(|i| u8::from(i < 256 && i % 4 != 3))
+                .collect(),
+        ),
+        ("bool.random-1pct", lcg_bools(262_144, 0.01)),
+        ("bool.random-2pct", lcg_bools(262_144, 0.02)),
+        ("bool.random-5pct", lcg_bools(262_144, 0.05)),
+        ("bool.random-10pct", lcg_bools(262_144, 0.10)),
+    ]
 }
 
 fn bench_int_suite(suite: &str, block_shift: u8, samples: usize, batch_ns: f64) {
@@ -210,22 +259,17 @@ fn decode_all_u64_into(
 
 fn bench_byte_suite(
     suite: &str,
+    inputs: &[(&str, &[u8])],
     modes: &[(&str, ByteOptions)],
-    include: impl Fn(&[u8]) -> bool,
     samples: usize,
     batch_ns: f64,
 ) {
-    let inputs: Vec<_> = byte_inputs()
-        .iter()
-        .filter(|input| include(&input.data))
-        .collect();
     assert!(
         !inputs.is_empty(),
         "no byte inputs for suite `{suite}`: run scripts/fetch-bench-data.sh"
     );
 
-    for input in inputs {
-        let data = &input.data[..];
+    for &(name, data) in inputs {
         for &(mode, opts) in modes {
             let encoded = pivco::compress_bytes(data, opts).unwrap();
             let mut dec = vec![0u8; data.len()];
@@ -235,8 +279,7 @@ fn bench_byte_suite(
             );
             assert!(
                 dec == data,
-                "{suite}/{}/{mode}: byte roundtrip mismatch",
-                input.name
+                "{suite}/{name}/{mode}: byte roundtrip mismatch"
             );
 
             let mut out = Vec::with_capacity(encoded.len());
@@ -251,8 +294,7 @@ fn bench_byte_suite(
             });
 
             println!(
-                "{suite}\t{}\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}",
-                input.name,
+                "{suite}\t{name}\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}",
                 data.len(),
                 encoded.len(),
                 encoded.len(),
