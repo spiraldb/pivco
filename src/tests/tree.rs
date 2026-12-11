@@ -1110,7 +1110,9 @@ fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
 fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
     use crate::JointEffort;
     let mut rng = StdRng::seed_from_u64(0x4641_5354_5452_4545);
-    for bound in [9, 31, 128, 256] {
+    for bound in [
+        9, 15, 16, 17, 31, 63, 64, 65, 127, 128, 129, 223, 224, 225, 255, 256,
+    ] {
         for shape in 0..12 {
             let mut counts = [0u64; 256];
             for (i, n) in counts[..bound].iter_mut().enumerate() {

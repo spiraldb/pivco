@@ -1048,9 +1048,20 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
                         &mut destination[0][cnt..cnt + end],
                     );
                 }
-                let first = reachable[..n_reach].partition_point(|&k| usize::from(k) < vk);
-                for &k_u16 in &reachable[first..n_reach] {
-                    let k = usize::from(k_u16);
+                // After a dense SIMD sweep, visit only its bounded scalar suffix. Looking
+                // that suffix up in `reachable` costs a binary search for every transition;
+                // unreachable entries already carry MAX and cannot improve any cost.
+                let tail_len = if vk == 0 {
+                    n_reach
+                } else {
+                    (max_k_total + 1).min(sigma).saturating_sub(vk)
+                };
+                for index in 0..tail_len {
+                    let k = if vk == 0 {
+                        usize::from(reachable[index])
+                    } else {
+                        vk + index
+                    };
                     if k > max_k_total {
                         break;
                     }
