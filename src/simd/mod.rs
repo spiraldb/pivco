@@ -1868,7 +1868,14 @@ pub(crate) fn packed_dp_available() -> bool {
         let f = x86::features();
         f.avx2 && !f.avx512
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        !neon_disabled_for_tests()
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     false
 }
 
@@ -1901,8 +1908,8 @@ pub(crate) fn dp_sweep_row_simd(
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if !neon_disabled_for_tests() {
-            let need_len = if jcap < 20 { 20 } else { 36 };
-            if jcap < 36 && dpt_stride >= 36 && row.len() >= need_len && prow.len() >= need_len {
+            let need_stride = 4 * ((jcap >> 2) + 1);
+            if jcap < 36 && dpt_stride >= need_stride {
                 // SAFETY: `cfg` guarantees NEON and slice bounds were asserted above.
                 unsafe {
                     neon::dp_sweep_row_neon(
@@ -1984,6 +1991,17 @@ impl<'a> PackedDpSweep<'a> {
                 stride,
             });
         }
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        if !neon_disabled_for_tests() {
+            return Some(Self {
+                border,
+                bmax,
+                a_row,
+                tc1,
+                dpt,
+                stride,
+            });
+        }
         let _ = (border, bmax, a_row, tc1, dpt, stride);
         None
     }
@@ -2011,13 +2029,34 @@ impl<'a> PackedDpSweep<'a> {
                 jcap,
             );
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        // SAFETY: `cfg` guarantees NEON and immutable model bounds were verified at construction.
+        // The row, mark-plane and parity bounds are checked above for this call.
+        unsafe {
+            neon::sweep_packed_neon(
+                self,
+                parity,
+                row.as_mut_ptr(),
+                marks.as_mut_ptr().cast(),
+                jcap,
+            );
+        }
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )))]
         let _ = (self.border, self.bmax, self.a_row, self.tc1, self.dpt);
     }
 }
 
 /// Test entry point for one parity plane; production shares a context across rows.
-#[cfg(all(test, target_arch = "x86_64", feature = "std"))]
+#[cfg(all(
+    test,
+    any(
+        all(target_arch = "x86_64", feature = "std"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    )
+))]
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn dp_sweep_row_packed_simd(
     row: &mut [f32],
@@ -2526,6 +2565,18 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
     dp0: &[f32],
 ) -> bool {
     assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if !neon_disabled_for_tests() {
+            // SAFETY: `cfg` guarantees NEON and the caller's initialized-state invariant holds.
+            unsafe {
+                neon::dp_double_row_triangular_neon(
+                    cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
+                );
+            }
+            return true;
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let f = x86::features();
