@@ -33,6 +33,8 @@ pub(crate) use crate::codec::PackedBits;
 use crate::codec::RankPredicate;
 use crate::codec::decode_symbol_at_block;
 use crate::codec::encode_block_ranks;
+use crate::codec::encode_block_symbols_one_child;
+use crate::codec::encode_block_symbols_spine;
 use crate::codec::encode_two_leaf_block_trusted;
 use crate::codec::estimate_subtree_bits;
 use crate::error::Result;
@@ -1347,7 +1349,39 @@ impl ByteEncoder {
             PivcoNode::Flat { .. } | PivcoNode::Internal { .. } => {}
         }
 
+        if trusted_symbols
+            && encode_block_symbols_spine(
+                tree,
+                symbols,
+                pha_enabled,
+                &mut self.bm_scratch,
+                &mut self.rans_words,
+                &mut self.hdr_buf,
+                &mut self.body_buf,
+                out,
+            )?
+        {
+            return Ok(());
+        }
+
         self.ensure_capacity(n, usize::from(tree.max_internal_depth));
+
+        if trusted_symbols
+            && encode_block_symbols_one_child(
+                tree,
+                symbols,
+                &mut self.ranks_root,
+                pha_enabled,
+                &mut self.bm_scratch,
+                &mut self.part_arena,
+                &mut self.rans_words,
+                &mut self.hdr_buf,
+                &mut self.body_buf,
+                out,
+            )?
+        {
+            return Ok(());
+        }
 
         let fused = (trusted_symbols || tree.has_all_256)
             && n >= 128

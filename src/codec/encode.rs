@@ -23,7 +23,12 @@ use crate::tree::PivcoTree;
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 pub(crate) const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
 
-fn finish_direct_ph_frame(
+#[path = "encode_leaf.rs"]
+mod leaf;
+pub(crate) use leaf::encode_block_symbols_one_child;
+pub(crate) use leaf::encode_block_symbols_spine;
+
+pub(super) fn finish_direct_ph_frame(
     hdr_buf: &[u8],
     dst: &mut Vec<u8>,
     block_start: usize,
@@ -47,7 +52,11 @@ fn finish_direct_ph_frame(
     Ok(())
 }
 
-fn finish_buffered_frame(hdr_buf: &[u8], body_buf: &[u8], dst: &mut Vec<u8>) -> Result<()> {
+pub(super) fn finish_buffered_frame(
+    hdr_buf: &[u8],
+    body_buf: &[u8],
+    dst: &mut Vec<u8>,
+) -> Result<()> {
     let hdr_len = hdr_buf.len();
     let hdr_len_u16 = u16::try_from(hdr_len)
         .map_err(|_| pivco_err!("PIVCO block hdr_len {hdr_len} exceeds u16::MAX"))?;
@@ -180,7 +189,7 @@ pub(crate) fn encode_block_ranks(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn encode_internal_node(
+pub(super) fn encode_internal_node(
     tree: &PivcoTree,
     node_idx: u16,
     ranks: &[u8],
