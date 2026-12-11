@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! End-to-end benchmark across all `pivco` codecs and block sizes (`ints-1024`, `ints-4096`,
-//! `bytes-1024`, `bytes-16k`), printing one TSV row per `(suite, input, mode)`.
+//! `bytes-1024`, `bytes-16k`, `bytes-bool`), printing one TSV row per `(suite, input, mode)`.
 //! `scripts/bench_all_report.py` turns head and base TSVs into the Markdown comment posted by the
 //! `bench/all` pull request label.
 //!
@@ -14,7 +14,7 @@
 //! Environment knobs:
 //! - `PIVCO_BENCH_ALL_SAMPLES`: median over this many batches (default `11`).
 //! - `PIVCO_BENCH_ALL_BATCH_MS`: target duration of one batch in ms (default `2`).
-//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`ints-1024,ints-4096,bytes-1024,bytes-16k`).
+//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`ints-1024,ints-4096,bytes-1024,bytes-16k,bytes-bool`).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -64,6 +64,7 @@ fn main() {
                 ("ph", ByteOptions::ph().with_block_size(1024)),
                 ("pha", ByteOptions::pha().with_block_size(1024)),
             ],
+            |_| true,
             samples,
             batch_ns,
         );
@@ -80,6 +81,16 @@ fn main() {
                     ByteOptions::pha().with_joint_effort(JointEffort::Auto),
                 ),
             ],
+            |_| true,
+            samples,
+            batch_ns,
+        );
+    }
+    if run_suite("bytes-bool") {
+        bench_byte_suite(
+            "bytes-bool",
+            &[("ph", ByteOptions::ph()), ("pha", ByteOptions::pha())],
+            |data| data.iter().all(|&b| b <= 1),
             samples,
             batch_ns,
         );
@@ -197,11 +208,20 @@ fn decode_all_u64_into(
     debug_assert_eq!(dst_pos, reader.len);
 }
 
-fn bench_byte_suite(suite: &str, modes: &[(&str, ByteOptions)], samples: usize, batch_ns: f64) {
-    let inputs = byte_inputs();
+fn bench_byte_suite(
+    suite: &str,
+    modes: &[(&str, ByteOptions)],
+    include: impl Fn(&[u8]) -> bool,
+    samples: usize,
+    batch_ns: f64,
+) {
+    let inputs: Vec<_> = byte_inputs()
+        .iter()
+        .filter(|input| include(&input.data))
+        .collect();
     assert!(
         !inputs.is_empty(),
-        "no byte inputs: run scripts/fetch-bench-data.sh"
+        "no byte inputs for suite `{suite}`: run scripts/fetch-bench-data.sh"
     );
 
     for input in inputs {
