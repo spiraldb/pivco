@@ -2250,11 +2250,11 @@ pub(crate) fn decode_byte_rans(
     rans_l: u32,
     out: &mut [MaybeUninit<u8>],
 ) -> Option<crate::error::Result<usize>> {
-    let read: Option<usize> = 'simd: {
+    let read: Option<Option<usize>> = 'simd: {
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         if !neon_disabled_for_tests() {
             // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
-            break 'simd unsafe {
+            break 'simd Some(unsafe {
                 neon::decode_byte_rans_neon(
                     states,
                     table,
@@ -2264,14 +2264,14 @@ pub(crate) fn decode_byte_rans(
                     out.as_mut_ptr().cast(),
                     out.len(),
                 )
-            };
+            });
         }
         #[cfg(target_arch = "x86_64")]
         {
             let feats = x86::features();
             if feats.avx512 {
                 // SAFETY: AVX-512 support was checked at runtime; `out` holds `out.len()` bytes.
-                break 'simd unsafe {
+                break 'simd Some(unsafe {
                     x86_512::decode_byte_rans_avx512(
                         states,
                         table,
@@ -2281,11 +2281,11 @@ pub(crate) fn decode_byte_rans(
                         out.as_mut_ptr().cast(),
                         out.len(),
                     )
-                };
+                });
             }
             if feats.avx2 && feats.popcnt {
                 // SAFETY: Runtime CPUID verified `avx2+popcnt`; `out` holds `out.len()` bytes.
-                break 'simd unsafe {
+                break 'simd Some(unsafe {
                     x86::decode_byte_rans_avx2(
                         states,
                         table,
@@ -2295,15 +2295,17 @@ pub(crate) fn decode_byte_rans(
                         out.as_mut_ptr().cast(),
                         out.len(),
                     )
-                };
+                });
             }
         }
         let _ = (states, table, words, xor_mask, rans_l, out);
-        return None;
+        None
     };
-    Some(read.ok_or_else(|| {
-        crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
-    }))
+    read.map(|r| {
+        r.ok_or_else(|| {
+            crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
+        })
+    })
 }
 
 /// Reverses `words_rev` (`u16` words) and writes them in little-endian byte order to `dst_bytes`.
