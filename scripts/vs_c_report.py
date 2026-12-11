@@ -133,8 +133,8 @@ def main():
             row_label = f"**{label}**" if label == "all" else f"{label} ({n})"
             if base is not None:
                 common = [k for k in keys if k in base]
-                hc = means(head, common, ("encode", "decode"))
-                b = means(base, common, ("encode", "decode"))
+                hc = means(head, common, ("ours_encode_ns", "ours_decode_ns"))
+                b = means(base, common, ("ours_encode_ns", "ours_decode_ns"))
                 h_common_size = sum(head[k]["ours_size"] for k in common) if common else None
                 b_common_size = sum(base[k]["ours_size"] for k in common) if common else None
                 cells = [
@@ -144,9 +144,9 @@ def main():
                     fmt_size_delta(h_common_size, b_common_size),
                     fmt(h["ratio"]),
                     fmt(h["encode"]),
-                    fmt_speedup(hc["encode"], b["encode"]),
+                    fmt_speedup(hc["ours_encode_ns"], b["ours_encode_ns"]),
                     fmt(h["decode"]),
-                    fmt_speedup(hc["decode"], b["decode"]),
+                    fmt_speedup(hc["ours_decode_ns"], b["ours_decode_ns"]),
                 ]
             else:
                 cells = [row_label, mode, fmt_bytes(h_size)] + [fmt(h[m]) for m in metrics]
