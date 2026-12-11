@@ -23,6 +23,10 @@ use crate::tree::PivcoTree;
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 pub(crate) const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
 
+#[path = "encode_spine.rs"]
+mod three_symbol;
+pub(crate) use three_symbol::encode_block_symbols_spine;
+
 fn finish_direct_ph_frame(
     hdr_buf: &[u8],
     dst: &mut Vec<u8>,

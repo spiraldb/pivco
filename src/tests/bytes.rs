@@ -1386,3 +1386,76 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
     }
     Ok(())
 }
+#[test]
+fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
+    let alphabet = [7u8, 79, 240];
+    let mut cases = Vec::new();
+    for dominant in 0..3 {
+        let mut hist = [0u64; 256];
+        for i in 0..3 {
+            hist[usize::from(alphabet[(i + dominant) % 3])] = (1u64 << (6 * i)) << 32;
+        }
+        for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
+            cases.push(PivcoTree::from_histogram(&hist, mode, false));
+        }
+    }
+    with_each_simd_level(|| {
+        if !crate::simd::encode_spine_available() {
+            return Ok(());
+        }
+        for tree in &cases {
+            for n in [
+                1usize, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256,
+                257, 511, 512, 513, 1023, 1024, 1025, 8191, 16384, 32767, 32768,
+            ] {
+                for pattern in 0..6 {
+                    for alignment in [0usize, 1, 15, 31] {
+                        let mut backing = vec![0xA7u8; alignment + n];
+                        for (i, b) in backing[alignment..].iter_mut().enumerate() {
+                            let rank = match pattern {
+                                0..=2 => pattern,
+                                3 => i % 3,
+                                4 => {
+                                    if i % 257 < 3 {
+                                        i % 257
+                                    } else {
+                                        0
+                                    }
+                                }
+                                _ => ((i * 37) ^ (i / 7)) % 3,
+                            };
+                            *b = alphabet[rank];
+                        }
+                        let input = &backing[alignment..];
+                        for pha in [false, true] {
+                            let mut expected = vec![0xA7u8; 15];
+                            ByteEncoder::new().encode_block(tree, input, pha, &mut expected)?;
+                            let mut actual = vec![0xA7u8; 15];
+                            let plane_bytes = 2 * n.div_ceil(8);
+                            let mut bm = vec![0xA7u8; plane_bytes + 31];
+                            let mut rans = Vec::new();
+                            let mut hdr = Vec::new();
+                            let mut body = Vec::new();
+                            assert!(crate::codec::encode_block_symbols_spine(
+                                tree,
+                                input,
+                                pha,
+                                &mut bm,
+                                &mut rans,
+                                &mut hdr,
+                                &mut body,
+                                &mut actual,
+                            )?);
+                            assert_eq!(&bm[plane_bytes..], &[0xA7u8; 31]);
+                            assert_eq!(
+                                actual, expected,
+                                "n={n} pattern={pattern} alignment={alignment} pha={pha}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
