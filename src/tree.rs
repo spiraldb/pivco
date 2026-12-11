@@ -532,7 +532,6 @@ impl core::fmt::Debug for RankVec {
 }
 
 type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
-type UniformVec = InlineVec<Option<u8>, MAX_TREE_NODES>;
 
 const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
 
@@ -1311,60 +1310,6 @@ fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
         }
     }
     depth.first().copied().unwrap_or(0)
-}
-
-/// Per-symbol weights, such as raw-bit widths, and for every node the weight that all leaves
-/// under it share, if they share one. Lets a caller sum weights over a block prefix and skip whole
-/// subtrees in `O(1)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct NodeWeights {
-    pub(crate) per_sym: [u8; MAX_SYMBOLS],
-    pub(crate) uniform: UniformVec,
-}
-
-impl NodeWeights {
-    /// Computes the uniform weight of every node of `tree` under `per_sym`.
-    pub(crate) fn new(tree: &PivcoTree, per_sym: &[u8; MAX_SYMBOLS]) -> Self {
-        let mut uniform = UniformVec::new();
-        let nodes = &tree.nodes;
-        for _ in 0..nodes.len() {
-            uniform.push(None);
-        }
-        let w = |sym: u8| per_sym[usize::from(sym)];
-        // Nodes are stored in DFS pre-order so children always have indices > parent.
-        for idx in (0..nodes.len()).rev() {
-            uniform[idx] = match &nodes[idx] {
-                PivcoNode::SingleLeaf { sym } => Some(w(*sym)),
-                PivcoNode::Flat { depth, base_rank } => {
-                    let c2s = flat_window(&tree.rank_to_sym, *base_rank);
-                    let count = 1usize << *depth;
-                    let first = w(c2s[0]);
-                    c2s[1..count]
-                        .iter()
-                        .all(|&sym| w(sym) == first)
-                        .then_some(first)
-                }
-                PivcoNode::Internal {
-                    left_child,
-                    right_child,
-                    ..
-                } => {
-                    let side = |child: &ChildSpec| match child {
-                        ChildSpec::Leaf(sym) => Some(w(*sym)),
-                        ChildSpec::Node(c) => uniform[usize::from(*c)],
-                    };
-                    match (side(left_child), side(right_child)) {
-                        (Some(l), Some(r)) if l == r => Some(l),
-                        _ => None,
-                    }
-                }
-            };
-        }
-        Self {
-            per_sym: *per_sym,
-            uniform,
-        }
-    }
 }
 
 #[inline]

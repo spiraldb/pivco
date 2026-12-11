@@ -1194,7 +1194,7 @@ pub(crate) fn build_shallow_flat_lens(
 /// Returns `true` if `code_lens` was updated, or `false` if the baseline was kept.
 ///
 /// Ghost symbols added by grouped DP tiers ([`JointEffort::Coarse`] / [`JointEffort::Auto`]) are
-/// strictly chosen from unused symbols `< max_syms`, so `Pow2-Bin` trees (`max_syms = MAX_SYMS`)
+/// strictly chosen from unused symbols `< max_syms`, so bounded-alphabet trees
 /// remain valid under [`crate::PivcoTree::from_bytes_bounded`].
 pub fn joint_optimize_lengths(
     counts: &[u64; MAX_SYMBOLS],

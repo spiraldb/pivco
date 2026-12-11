@@ -32,6 +32,5 @@ Keep separate encode measurements when the cost of building those streams matter
 Keep existing benchmark names when the workload stays the same so CodSpeed can compare its
 history. Put full mode and corpus sweeps in local runs. Use the `bench/vs-c` PR label for
 comparisons with the C reference, and the `bench/all` PR label for end-to-end Rust sweeps
-covering integer columns (`ints-1024`, `ints-4096`) and byte block sizes (`bytes-1024`,
-`bytes-16k`). See [BENCHMARKING.md](BENCHMARKING.md#local-codspeed-cli) for commands to list,
+covering byte block sizes (`bytes-1024`, `bytes-16k`, `bytes-bool`). See [BENCHMARKING.md](BENCHMARKING.md#local-codspeed-cli) for commands to list,
 filter, and run cases.

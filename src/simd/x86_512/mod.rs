@@ -20,7 +20,6 @@ use core::arch::x86_64::_bzhi_u64;
 use core::arch::x86_64::_mm512_loadu_si512;
 use core::arch::x86_64::_mm512_maskz_loadu_epi8;
 use core::arch::x86_64::_mm512_storeu_si512;
-use core::mem::MaybeUninit;
 
 pub(super) use dp::{dp_double_row_avx512, dp_sweep_row_avx512};
 pub(super) use encode::{
@@ -60,23 +59,6 @@ pub(crate) unsafe fn raw_window(raw: &[u8], start_byte: usize) -> __m512i {
         let ptr = raw.as_ptr().wrapping_add(start_byte.min(raw.len()));
         // SAFETY: the masked load only touches `raw[start_byte..start_byte + avail]`.
         unsafe { _mm512_maskz_loadu_epi8(low_mask(avail), ptr.cast()) }
-    }
-}
-
-/// Writes `map_out(src[i])` to `dst[i]`, compiled with AVX-512 so the widening and narrowing
-/// loops vectorize. `dst` and `src` have equal lengths.
-///
-/// # Safety
-///
-/// The CPU supports the enabled features.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
-    dst: &mut [MaybeUninit<Out>],
-    src: &[In],
-    map_out: F,
-) {
-    for (d, &s) in dst.iter_mut().zip(src) {
-        d.write(map_out(s.into()));
     }
 }
 

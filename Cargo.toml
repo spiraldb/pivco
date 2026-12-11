@@ -28,10 +28,6 @@ rand = "0.9"
 name = "bytes"
 harness = false
 
-[[bench]]
-name = "int"
-harness = false
-
 [profile.bench]
 codegen-units = 1
 

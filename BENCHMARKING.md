@@ -87,8 +87,7 @@ order-preserving trees). All inputs are real data:
 | `hits.<column>` (4) | ClickBench `hits_0.parquet` string columns, one value per line |
 | `hits.<column>.u8` (6) | ClickBench integer columns whose range after frame-of-reference fits a byte: a skewed flag, a binary column, two skewed enums, a near-constant sorted column and a near-full byte alphabet |
 
-The fetch script also stores integer columns for the integer codec's benchmarks, which land with
-it. Each input covers a distribution shape the others do not; `scripts/fetch_bench_data.py` says
+Each input covers a distribution shape the others do not; `scripts/fetch_bench_data.py` says
 why each one is there and which near-duplicates were left out. Add an input only when it brings a
 new shape.
 

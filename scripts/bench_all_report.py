@@ -115,8 +115,7 @@ def main() -> None:
     print()
     print(
         "**Δ**: direct aggregate vs base (`size`/`payload`: `-` smaller; `enc`/`dec`: `+` faster). "
-        "**gmΔ**: geometric mean of per-input speedups vs base (`+` faster). "
-        "`payload` is `tree_payload` for `ints-*` (excludes raw extra-bits/headers/tree) and full container size for `bytes-*`."
+        "**gmΔ**: geometric mean of per-input speedups vs base (`+` faster)."
     )
     print()
 

@@ -24,15 +24,11 @@ use num_traits::float::FloatCore;
 pub(crate) use bits::PackedBits;
 
 pub(crate) use decode::decode_symbol_at_block;
-pub(crate) use decode::decode_symbol_at_inner;
-pub(crate) use decode::prefix_weight_sum;
 pub(crate) use encode::MAX_STACK_DEPTH;
 pub(crate) use encode::encode_block_ranks;
 pub(crate) use encode::encode_block_symbols_spine;
 pub(crate) use encode::encode_two_leaf_block_trusted;
 pub use spine::RankPredicate;
-#[cfg(test)]
-pub(crate) use spine::root_only_decision;
 
 use crate::bitmap_rans::estimate_node_bitmap_bits;
 use crate::error::Result;
@@ -45,12 +41,6 @@ use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 
 const _: () = assert!(crate::bytes::MAX_BYTE_BLOCK_SIZE <= u16::MAX as usize);
-
-/// Maximum supported `log2(block_values)` (`2^13 = 8,192`).
-pub const MAX_BLOCK_SHIFT: u8 = 13;
-
-/// Maximum number of elements per block in the integer codec (`8,192`).
-pub const MAX_BLOCK_VALUES: usize = 1 << MAX_BLOCK_SHIFT;
 
 /// Maximum bytes in one block's bitmap (`32,768 / 8 = 4,096`).
 pub(crate) const MAX_BM_BYTES: usize = crate::bytes::MAX_BYTE_BLOCK_SIZE / 8;
