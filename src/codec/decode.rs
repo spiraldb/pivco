@@ -3,14 +3,12 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-//! Zero-heap-allocation top-down point access: one symbol at a position, subtree skipping across
-//! `node_headers` + `body`, and weighted prefix sums over a block (`PH` and `PHA`).
+//! Zero-heap-allocation top-down point access: one symbol at a position and subtree skipping
+//! across `node_headers` + `body` (`PH` and `PHA`).
 
 use core::mem::MaybeUninit;
 
-use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::scan_sparse_at;
-use crate::bitmap_rans::scan_sparse_prefix;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -18,25 +16,14 @@ use crate::error::pivco_err;
 use crate::simd::popcount_bits;
 use crate::tree::ChildSpec;
 use crate::tree::MAX_TREE_DEPTH;
-use crate::tree::NodeWeights;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 
-use super::MAX_BM_BYTES;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
 use super::split_internal_block;
 use super::verify_zero_tail_pad;
-
-/// Optional root-bitmap cache `(bm_buf, after_hcur, after_bcur, cached_n_right)` for callers that
-/// follow a root decode with [`prefix_weight_sum`].
-pub(crate) type RootBmCache<'a> = (
-    &'a mut [MaybeUninit<u8>; MAX_BM_BYTES],
-    &'a mut usize,
-    &'a mut usize,
-    &'a mut usize,
-);
 
 /// Advances `hcur` and `bcur` past `root_idx` receiving `root_n` values without reading any
 /// skipped bitmaps in `body` (verifying zero alignment pad bytes on skipped `Sparse*` and `Rans`
@@ -148,31 +135,11 @@ fn decode_flat_at(packed: &[u8], depth_usize: usize, pos: usize, c2s: &[u8; 256]
 /// top-down `O(depth)` traversal with zero heap allocation.
 pub(crate) fn decode_symbol_at_block(
     tree: &PivcoTree,
-    block_tree_bytes: &[u8],
-    block_len: usize,
-    pos_in_block: usize,
-    bm_scratch: &mut [MaybeUninit<u8>],
-) -> Result<u8> {
-    let (sym, _) = decode_symbol_at_inner(
-        tree,
-        block_tree_bytes,
-        block_len,
-        pos_in_block,
-        bm_scratch,
-        None,
-    )?;
-    Ok(sym)
-}
-
-/// Inner top-down symbol walk over an encoded block payload, returning `(symbol, cached_root_rans)`.
-pub(crate) fn decode_symbol_at_inner(
-    tree: &PivcoTree,
     payload_bytes: &[u8],
     block_len: usize,
     pos_in_block: usize,
     bm_scratch: &mut [MaybeUninit<u8>],
-    mut root_rans_cache: Option<RootBmCache<'_>>,
-) -> Result<(u8, bool)> {
+) -> Result<u8> {
     pivco_ensure!(
         pos_in_block < block_len,
         "Pivco point access pos_in_block {pos_in_block} >= block_len {block_len}"
@@ -181,7 +148,7 @@ pub(crate) fn decode_symbol_at_inner(
     match &tree.nodes[0] {
         PivcoNode::SingleLeaf { sym } => {
             verify_zero_tail_pad(payload_bytes, 0)?;
-            return Ok((*sym, false));
+            return Ok(*sym);
         }
         PivcoNode::Flat { depth, base_rank } => {
             let depth_usize = usize::from(*depth);
@@ -192,9 +159,11 @@ pub(crate) fn decode_symbol_at_inner(
             );
             verify_zero_tail_pad(payload_bytes, nbytes)?;
             let c2s = tree.flat_c2s(*base_rank);
-            return Ok((
-                decode_flat_at(&payload_bytes[..nbytes], depth_usize, pos_in_block, c2s),
-                false,
+            return Ok(decode_flat_at(
+                &payload_bytes[..nbytes],
+                depth_usize,
+                pos_in_block,
+                c2s,
             ));
         }
         PivcoNode::Internal { .. } => {}
@@ -206,7 +175,6 @@ pub(crate) fn decode_symbol_at_inner(
     let mut pos = pos_in_block;
     let mut hcur = 0usize;
     let mut bcur = 0usize;
-    let mut did_cache_root = false;
 
     loop {
         pivco_ensure!(
@@ -214,7 +182,7 @@ pub(crate) fn decode_symbol_at_inner(
             "PIVCO point access pos {pos} >= node length {len}"
         );
         match &tree.nodes[usize::from(node_idx)] {
-            PivcoNode::SingleLeaf { sym } => return Ok((*sym, did_cache_root)),
+            PivcoNode::SingleLeaf { sym } => return Ok(*sym),
             PivcoNode::Flat { depth, base_rank } => {
                 let depth_usize = usize::from(*depth);
                 let nbytes = (len * depth_usize).div_ceil(8);
@@ -223,10 +191,7 @@ pub(crate) fn decode_symbol_at_inner(
                     .filter(|&e| e <= body.len())
                     .ok_or_else(|| pivco_err!("Truncated PIVCO flat subtree ({nbytes} bytes)"))?;
                 let c2s = tree.flat_c2s(*base_rank);
-                return Ok((
-                    decode_flat_at(&body[bcur..end], depth_usize, pos, c2s),
-                    did_cache_root,
-                ));
+                return Ok(decode_flat_at(&body[bcur..end], depth_usize, pos, c2s));
             }
             PivcoNode::Internal {
                 left_child,
@@ -247,14 +212,14 @@ pub(crate) fn decode_symbol_at_inner(
                 )? {
                     ParsedNode::AllZero => {
                         match *left_child {
-                            ChildSpec::Leaf(sym) => return Ok((sym, did_cache_root)),
+                            ChildSpec::Leaf(sym) => return Ok(sym),
                             ChildSpec::Node(l_idx) => node_idx = l_idx,
                         }
                         continue;
                     }
                     ParsedNode::AllOne => {
                         match *right_child {
-                            ChildSpec::Leaf(sym) => return Ok((sym, did_cache_root)),
+                            ChildSpec::Leaf(sym) => return Ok(sym),
                             ChildSpec::Node(r_idx) => node_idx = r_idx,
                         }
                         continue;
@@ -267,7 +232,7 @@ pub(crate) fn decode_symbol_at_inner(
                         let bit = ((bm[pos >> 3] >> (pos & 7)) & 1) != 0;
                         let chosen = if bit { *right_child } else { *left_child };
                         if let ChildSpec::Leaf(sym) = chosen {
-                            return Ok((sym, did_cache_root));
+                            return Ok(sym);
                         }
                         (bit, popcount_bits(bm, pos))
                     }
@@ -275,40 +240,12 @@ pub(crate) fn decode_symbol_at_inner(
                         let (bit, ob) = scan_sparse_at(idx_bytes, len, pos, invert)?;
                         let chosen = if bit { *right_child } else { *left_child };
                         if let ChildSpec::Leaf(sym) = chosen {
-                            return Ok((sym, did_cache_root));
+                            return Ok(sym);
                         }
                         (bit, ob)
                     }
-                    EncodedBitmap::Rans {
-                        payload,
-                        flip,
-                        table,
-                    } => {
-                        let nbytes = len.div_ceil(8);
-                        let bm: &[u8] = if node_idx == 0
-                            && let Some((cache_buf, after_hcur, after_bcur, cached_nr)) =
-                                root_rans_cache.take()
-                        {
-                            pivco_ensure!(
-                                cache_buf.len() >= nbytes,
-                                "PIVCO root bitmap cache too small ({} < {nbytes})",
-                                cache_buf.len()
-                            );
-                            let init = decode_static_byte_rans(
-                                payload,
-                                len,
-                                flip,
-                                usize::from(table),
-                                &mut cache_buf[..nbytes],
-                            )?;
-                            *after_hcur = hcur;
-                            *after_bcur = bcur;
-                            *cached_nr = n_right;
-                            did_cache_root = true;
-                            init
-                        } else {
-                            bm.materialize(len, bm_scratch, &mut ())?
-                        };
+                    EncodedBitmap::Rans { .. } => {
+                        let bm = bm.materialize(len, bm_scratch, &mut ())?;
                         if !both_leaves {
                             pivco_ensure_eq!(
                                 popcount_bits(bm, len),
@@ -319,7 +256,7 @@ pub(crate) fn decode_symbol_at_inner(
                         let bit = ((bm[pos >> 3] >> (pos & 7)) & 1) != 0;
                         let chosen = if bit { *right_child } else { *left_child };
                         if let ChildSpec::Leaf(sym) = chosen {
-                            return Ok((sym, did_cache_root));
+                            return Ok(sym);
                         }
                         (bit, popcount_bits(bm, pos))
                     }
@@ -361,290 +298,6 @@ pub(crate) fn decode_symbol_at_inner(
                     node_idx = l_idx;
                 }
             }
-        }
-    }
-}
-
-/// Computes `sum_{i = 0 .. prefix_len} weights.per_sym[sym_i]` over an encoded block payload with
-/// zero heap allocation, pruning uniform-weight subtrees and skipping left subtrees via
-/// `node_headers`.
-pub(crate) fn prefix_weight_sum(
-    tree: &PivcoTree,
-    weights: &NodeWeights,
-    block_len: usize,
-    prefix_len: usize,
-    cached_root_bm: Option<(&[u8], usize, usize, usize)>,
-    payload_bytes: &[u8],
-    bm_scratch: &mut [MaybeUninit<u8>],
-) -> Result<usize> {
-    pivco_ensure!(
-        prefix_len <= block_len,
-        "PIVCO prefix_len {prefix_len} > block_len {block_len}"
-    );
-    if block_len == 0 {
-        verify_zero_tail_pad(payload_bytes, 0)?;
-        return Ok(0);
-    }
-
-    match &tree.nodes[0] {
-        PivcoNode::SingleLeaf { sym } => {
-            verify_zero_tail_pad(payload_bytes, 0)?;
-            return Ok(prefix_len * usize::from(weights.per_sym[usize::from(*sym)]));
-        }
-        PivcoNode::Flat { depth, base_rank } => {
-            let depth_usize = usize::from(*depth);
-            let nbytes = (block_len * depth_usize).div_ceil(8);
-            pivco_ensure!(
-                nbytes <= payload_bytes.len(),
-                "Truncated PIVCO flat root ({nbytes} bytes)"
-            );
-            verify_zero_tail_pad(payload_bytes, nbytes)?;
-            if prefix_len == 0 {
-                return Ok(0);
-            }
-            if let Some(uniform_eb) = weights.uniform[0] {
-                return Ok(prefix_len * usize::from(uniform_eb));
-            }
-            let c2s = tree.flat_c2s(*base_rank);
-            let packed = &payload_bytes[..nbytes];
-            let mut sum = 0usize;
-            for idx in 0..prefix_len {
-                let sym = decode_flat_at(packed, depth_usize, idx, c2s);
-                sum += usize::from(weights.per_sym[usize::from(sym)]);
-            }
-            return Ok(sum);
-        }
-        PivcoNode::Internal { .. } => {}
-    }
-
-    let (hdr, body) = split_internal_block(payload_bytes)?;
-    if prefix_len == 0 {
-        return Ok(0);
-    }
-    let mut hcur = 0usize;
-    let mut bcur = 0usize;
-    prefix_weight_sum_node(
-        tree,
-        weights,
-        0,
-        block_len,
-        prefix_len,
-        cached_root_bm,
-        hdr,
-        &mut hcur,
-        body,
-        &mut bcur,
-        bm_scratch,
-        false,
-    )
-}
-
-#[expect(clippy::too_many_arguments)]
-fn prefix_weight_sum_node(
-    tree: &PivcoTree,
-    weights: &NodeWeights,
-    node_idx: u16,
-    len: usize,
-    prefix_len: usize,
-    cached_bm: Option<(&[u8], usize, usize, usize)>,
-    hdr: &[u8],
-    hcur: &mut usize,
-    body: &[u8],
-    bcur: &mut usize,
-    bm_scratch: &mut [MaybeUninit<u8>],
-    advance_end: bool,
-) -> Result<usize> {
-    if len == 0 {
-        return Ok(0);
-    }
-    if prefix_len == 0 {
-        if advance_end {
-            skip_subtree(tree, node_idx, len, hdr, hcur, body, bcur)?;
-        }
-        return Ok(0);
-    }
-    if cached_bm.is_none()
-        && let Some(uniform_eb) = weights.uniform[usize::from(node_idx)]
-    {
-        if advance_end {
-            skip_subtree(tree, node_idx, len, hdr, hcur, body, bcur)?;
-        }
-        return Ok(prefix_len * usize::from(uniform_eb));
-    }
-
-    match &tree.nodes[usize::from(node_idx)] {
-        PivcoNode::SingleLeaf { sym } => {
-            Ok(prefix_len * usize::from(weights.per_sym[usize::from(*sym)]))
-        }
-        PivcoNode::Flat { depth, base_rank } => {
-            let c2s = tree.flat_c2s(*base_rank);
-            let depth_usize = usize::from(*depth);
-            let nbytes = (len * depth_usize).div_ceil(8);
-            let end = bcur
-                .checked_add(nbytes)
-                .filter(|&e| e <= body.len())
-                .ok_or_else(|| pivco_err!("Truncated PIVCO flat subtree ({nbytes} bytes)"))?;
-            let packed = &body[*bcur..end];
-            *bcur = end;
-            let mut sum = 0usize;
-            for idx in 0..prefix_len {
-                let sym = decode_flat_at(packed, depth_usize, idx, c2s);
-                sum += usize::from(weights.per_sym[usize::from(sym)]);
-            }
-            Ok(sum)
-        }
-        PivcoNode::Internal {
-            left_child,
-            right_child,
-            ..
-        } => {
-            let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
-                && matches!(right_child, ChildSpec::Leaf(_));
-
-            let (prefix_right, n_right) =
-                if let Some((bm_slice, after_hcur, after_bcur, cached_nr)) = cached_bm {
-                    *hcur = after_hcur;
-                    *bcur = after_bcur;
-                    let nr = if both_leaves {
-                        popcount_bits(bm_slice, len)
-                    } else {
-                        pivco_ensure!(
-                            cached_nr <= len,
-                            "PIVCO cached n_right ({cached_nr}) exceeds node length ({len})"
-                        );
-                        cached_nr
-                    };
-                    (popcount_bits(bm_slice, prefix_len), nr)
-                } else {
-                    match parse_internal_node_traced(
-                        both_leaves,
-                        len,
-                        hdr,
-                        hcur,
-                        body,
-                        bcur,
-                        0,
-                        &mut (),
-                    )? {
-                        ParsedNode::AllZero => (0, 0),
-                        ParsedNode::AllOne => (prefix_len, len),
-                        ParsedNode::Coded { n_right, bm, .. } => {
-                            let nr = usize::from(n_right);
-                            let pr = match bm {
-                                EncodedBitmap::Raw(bm) => popcount_bits(bm, prefix_len),
-                                EncodedBitmap::Sparse { idx_bytes, invert } => {
-                                    scan_sparse_prefix(idx_bytes, len, prefix_len, invert)?
-                                }
-                                EncodedBitmap::Rans { .. } => {
-                                    let bm = bm.materialize(len, bm_scratch, &mut ())?;
-                                    if !both_leaves {
-                                        pivco_ensure_eq!(
-                                            popcount_bits(bm, len),
-                                            nr,
-                                            "Corrupt PIVCO bitmap popcount mismatch"
-                                        );
-                                    }
-                                    popcount_bits(bm, prefix_len)
-                                }
-                            };
-                            if both_leaves {
-                                let (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) =
-                                    (*left_child, *right_child)
-                                else {
-                                    unreachable!("both_leaves implies two leaf children");
-                                };
-                                let pl = prefix_len - pr;
-                                return Ok(pl * usize::from(weights.per_sym[usize::from(l_sym)])
-                                    + pr * usize::from(weights.per_sym[usize::from(r_sym)]));
-                            }
-                            (pr, nr)
-                        }
-                    }
-                };
-
-            let prefix_left = prefix_len - prefix_right;
-            let n_left = len - n_right;
-            pivco_ensure!(
-                prefix_right <= n_right && prefix_left <= n_left,
-                "Corrupt PIVCO bitmap prefix rank (prefix_right={prefix_right}, n_right={n_right}, prefix_left={prefix_left}, n_left={n_left})"
-            );
-
-            let need_after_left = advance_end
-                || (prefix_right > 0 && n_right > 0 && matches!(right_child, ChildSpec::Node(_)));
-
-            let left_sum = match *left_child {
-                ChildSpec::Leaf(sym) => {
-                    prefix_left * usize::from(weights.per_sym[usize::from(sym)])
-                }
-                ChildSpec::Node(l_idx) => {
-                    if n_left == 0 {
-                        0
-                    } else if prefix_left == 0 {
-                        if need_after_left {
-                            skip_subtree(tree, l_idx, n_left, hdr, hcur, body, bcur)?;
-                        }
-                        0
-                    } else if let Some(uw) = weights.uniform[usize::from(l_idx)] {
-                        if need_after_left {
-                            skip_subtree(tree, l_idx, n_left, hdr, hcur, body, bcur)?;
-                        }
-                        prefix_left * usize::from(uw)
-                    } else {
-                        prefix_weight_sum_node(
-                            tree,
-                            weights,
-                            l_idx,
-                            n_left,
-                            prefix_left,
-                            None,
-                            hdr,
-                            hcur,
-                            body,
-                            bcur,
-                            bm_scratch,
-                            need_after_left,
-                        )?
-                    }
-                }
-            };
-
-            let right_sum = match *right_child {
-                ChildSpec::Leaf(sym) => {
-                    prefix_right * usize::from(weights.per_sym[usize::from(sym)])
-                }
-                ChildSpec::Node(r_idx) => {
-                    if n_right == 0 {
-                        0
-                    } else if prefix_right == 0 {
-                        if advance_end {
-                            skip_subtree(tree, r_idx, n_right, hdr, hcur, body, bcur)?;
-                        }
-                        0
-                    } else if let Some(uw) = weights.uniform[usize::from(r_idx)] {
-                        if advance_end {
-                            skip_subtree(tree, r_idx, n_right, hdr, hcur, body, bcur)?;
-                        }
-                        prefix_right * usize::from(uw)
-                    } else {
-                        prefix_weight_sum_node(
-                            tree,
-                            weights,
-                            r_idx,
-                            n_right,
-                            prefix_right,
-                            None,
-                            hdr,
-                            hcur,
-                            body,
-                            bcur,
-                            bm_scratch,
-                            advance_end,
-                        )?
-                    }
-                }
-            };
-
-            Ok(left_sum + right_sum)
         }
     }
 }

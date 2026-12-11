@@ -481,8 +481,6 @@ mod tests {
             FormatFeatures::from_bits_for_bytes(1)?,
             FormatFeatures::SEGMENT_TREES
         );
-        assert_eq!(FormatFeatures::from_bits_for_int(0)?, FormatFeatures::NONE);
-        assert!(FormatFeatures::from_bits_for_int(1).is_err());
         for bits in [2u64, 1 << 7, 1 << 63, u64::MAX] {
             assert!(
                 FormatFeatures::from_bits(bits).is_err(),
@@ -491,10 +489,6 @@ mod tests {
             assert!(
                 FormatFeatures::from_bits_for_bytes(bits).is_err(),
                 "byte feature bits {bits:#x}"
-            );
-            assert!(
-                FormatFeatures::from_bits_for_int(bits).is_err(),
-                "int feature bits {bits:#x}"
             );
         }
         Ok(())

@@ -18,10 +18,6 @@ use std::sync::OnceLock;
 /// use whole files (up to the 8 MiB the fetch script stores).
 pub const DEFAULT_MAX_BYTES: usize = 512 << 10;
 
-/// Default cap on the rows of each integer column. Set `PIVCO_BENCH_MAX_ROWS` to change it, or
-/// to `0` to use every stored row.
-pub const DEFAULT_MAX_ROWS: usize = 256 << 10;
-
 /// One benchmark input: a file name without its directory, and its contents after the cap.
 pub struct Input<T> {
     pub name: String,
@@ -111,29 +107,6 @@ pub fn byte_inputs() -> &'static [Input<u8>] {
             .filter(|(name, _)| all || DEFAULT_BYTE_INPUTS.contains(&name.as_str()))
             .map(|(name, mut data)| {
                 data.truncate(max);
-                Input { name, data }
-            })
-            .collect()
-    })
-}
-
-/// ClickBench integer columns after frame-of-reference, and dictionary codes of string columns.
-/// Names drop the `.u64` suffix.
-pub fn int_inputs() -> &'static [Input<u64>] {
-    static INPUTS: OnceLock<Vec<Input<u64>>> = OnceLock::new();
-    INPUTS.get_or_init(|| {
-        let max = cap("PIVCO_BENCH_MAX_ROWS", DEFAULT_MAX_ROWS);
-        read_dir("ints")
-            .into_iter()
-            .map(|(name, raw)| {
-                let name = name.strip_suffix(".u64").unwrap_or(&name).to_owned();
-                let data = raw
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .take(max)
-                    .map(|&c| u64::from_le_bytes(c))
-                    .collect();
                 Input { name, data }
             })
             .collect()
