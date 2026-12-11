@@ -28,7 +28,7 @@ fn verify_bytes_roundtrip(data: &[u8], config: PivcoPpConfig) -> PivcoPpBytes {
     assert_eq!(enc.len(), data.len());
     assert_eq!(enc.is_empty(), data.is_empty());
 
-    let wire = enc.to_bytes();
+    let wire = enc.to_bytes().expect("to_bytes");
     let parsed = PivcoPpBytes::from_bytes(&wire).expect("valid PV3B wire");
     assert_eq!(parsed.len(), data.len());
     assert_eq!(parsed.is_empty(), data.is_empty());
@@ -81,7 +81,7 @@ fn verify_u32_roundtrip(data: &[u32], config: PivcoPpConfig) -> PivcoPpU32 {
     assert_eq!(enc.len(), data.len());
     assert_eq!(enc.is_empty(), data.is_empty());
 
-    let wire = enc.to_bytes();
+    let wire = enc.to_bytes().expect("to_bytes");
     let parsed = PivcoPpU32::from_bytes(&wire).expect("valid PV3I wire");
     assert_eq!(parsed.len(), data.len());
     assert_eq!(parsed.is_empty(), data.is_empty());
@@ -149,10 +149,14 @@ fn edge_cases_empty_singleton_constant() {
     let enc_b = encode_bytes(&[1, 2, 3, 4]);
     let mut small_b = [0u8; 3];
     assert!(decode_bytes_into(&enc_b, &mut small_b).is_err());
+    let mut big_b = [0u8; 5];
+    assert!(decode_bytes_into(&enc_b, &mut big_b).is_err());
 
     let enc_u = encode_u32(&[1, 2, 3, 4]);
     let mut small_u = [0u32; 3];
     assert!(decode_u32_into(&enc_u, &mut small_u).is_err());
+    let mut big_u = [0u32; 5];
+    assert!(decode_u32_into(&enc_u, &mut big_u).is_err());
 }
 
 #[test]
@@ -397,7 +401,7 @@ fn corrupt_and_truncated_wire_fuzz() {
             sample_bytes.push((lcg(&mut state) >> 56) as u8);
         }
     }
-    let bytes_wire = encode_bytes(&sample_bytes).to_bytes();
+    let bytes_wire = encode_bytes(&sample_bytes).to_bytes().expect("to_bytes");
 
     let mut sample_u32 = Vec::with_capacity(10_000);
     for i in 0..10_000usize {
@@ -408,7 +412,7 @@ fn corrupt_and_truncated_wire_fuzz() {
             sample_u32.push((r >> 32) as u32);
         }
     }
-    let ints_wire = encode_u32(&sample_u32).to_bytes();
+    let ints_wire = encode_u32(&sample_u32).to_bytes().expect("to_bytes");
 
     // Truncation checks
     for k in 0..bytes_wire.len() {
@@ -504,4 +508,101 @@ fn corrupt_and_truncated_wire_fuzz() {
             }
         }
     }
+}
+
+#[test]
+fn rejects_allocation_bomb_single_leaf_streams() {
+    // 12-byte single-leaf PV3B with len = u32::MAX
+    let mut bomb_b = Vec::new();
+    bomb_b.extend_from_slice(b"PV3B");
+    bomb_b.push(3); // version
+    bomb_b.push(1); // RRR_VARIANT_ID_DUAL15
+    bomb_b.extend_from_slice(&u32::MAX.to_le_bytes());
+    bomb_b.push(0); // n_act - 1 = 0 (single leaf)
+    bomb_b.push(0x42); // leaf symbol
+    assert!(PivcoPpBytes::from_bytes(&bomb_b).is_err());
+
+    // Direct-u8 PV3I wrapping the same single-leaf bomb
+    let mut bomb_i = Vec::new();
+    bomb_i.extend_from_slice(b"PV3I");
+    bomb_i.push(3); // version
+    bomb_i.push(1); // flags = direct_u8
+    bomb_i.extend_from_slice(&u32::MAX.to_le_bytes());
+    bomb_i.extend_from_slice(&(bomb_b.len() as u32).to_le_bytes());
+    bomb_i.extend_from_slice(&bomb_b);
+    assert!(PivcoPpU32::from_bytes(&bomb_i).is_err());
+}
+
+#[test]
+fn rejects_truncated_pv3i_raw_bits() {
+    // 1. Multi-block non-direct-u8 PV3I stream
+    let mut vals = Vec::with_capacity(BLOCK_LEN + 256);
+    for i in 0..(BLOCK_LEN + 256) {
+        vals.push(if i % 3 == 0 {
+            100_000 + (i as u32)
+        } else {
+            1_000_000 + (i as u32) * 7
+        });
+    }
+    let wire = encode_u32(&vals).to_bytes().expect("to_bytes");
+    assert!(PivcoPpU32::from_bytes(&wire).is_ok());
+
+    let syms_wire_len = u32::from_le_bytes([wire[10], wire[11], wire[12], wire[13]]) as usize;
+    let offsets_pos = 14 + syms_wire_len;
+    let num_blocks = vals.len().div_ceil(BLOCK_LEN);
+    assert_eq!(num_blocks, 2);
+    let raw_len_pos = offsets_pos + num_blocks * 4;
+    let raw_len = u32::from_le_bytes([
+        wire[raw_len_pos],
+        wire[raw_len_pos + 1],
+        wire[raw_len_pos + 2],
+        wire[raw_len_pos + 3],
+    ]) as usize;
+    assert!(raw_len > 16);
+
+    // Case A: shrink raw_bits_len by 1 byte and drop the final byte
+    let mut trunc_end = wire[..wire.len() - 1].to_vec();
+    trunc_end[raw_len_pos..raw_len_pos + 4].copy_from_slice(&((raw_len - 1) as u32).to_le_bytes());
+    assert!(
+        PivcoPpU32::from_bytes(&trunc_end).is_err(),
+        "truncated PV3I raw_bits tail must be rejected"
+    );
+
+    // Case B: shift block 1's raw offset earlier by 1 byte so block 0 is 1 byte short
+    // while total raw_bits_len remains unchanged
+    let mut shifted_blk = wire.clone();
+    let blk1_off_pos = offsets_pos + 4;
+    let blk1_off = u32::from_le_bytes([
+        shifted_blk[blk1_off_pos],
+        shifted_blk[blk1_off_pos + 1],
+        shifted_blk[blk1_off_pos + 2],
+        shifted_blk[blk1_off_pos + 3],
+    ]);
+    assert!(blk1_off > 1);
+    shifted_blk[blk1_off_pos..blk1_off_pos + 4].copy_from_slice(&(blk1_off - 1).to_le_bytes());
+    assert!(
+        PivcoPpU32::from_bytes(&shifted_blk).is_err(),
+        "shifted PV3I block raw_bits span must be rejected"
+    );
+
+    // 2. Single-leaf Pow2-Bin PV3I stream (all values share one symbol with ebits = 29)
+    let single_leaf_vals = vec![u32::MAX; 100];
+    let sl_wire = encode_u32(&single_leaf_vals).to_bytes().expect("to_bytes");
+    let sl_syms_len =
+        u32::from_le_bytes([sl_wire[10], sl_wire[11], sl_wire[12], sl_wire[13]]) as usize;
+    let sl_raw_len_pos = 14 + sl_syms_len + 4;
+    let sl_raw_len = u32::from_le_bytes([
+        sl_wire[sl_raw_len_pos],
+        sl_wire[sl_raw_len_pos + 1],
+        sl_wire[sl_raw_len_pos + 2],
+        sl_wire[sl_raw_len_pos + 3],
+    ]) as usize;
+    assert!(sl_raw_len > 1);
+    let mut sl_trunc = sl_wire[..sl_wire.len() - 1].to_vec();
+    sl_trunc[sl_raw_len_pos..sl_raw_len_pos + 4]
+        .copy_from_slice(&((sl_raw_len - 1) as u32).to_le_bytes());
+    assert!(
+        PivcoPpU32::from_bytes(&sl_trunc).is_err(),
+        "truncated single-leaf PV3I raw_bits must be rejected"
+    );
 }

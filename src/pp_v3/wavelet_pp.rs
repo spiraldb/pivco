@@ -30,6 +30,11 @@ pub const O1_LANES: usize = 8;
 pub const O1_LANE_LEN: usize = BLOCK_LEN / O1_LANES;
 /// Wire identifier for the Dual Plain/Gray-Tile RRR-15 bitmap codec.
 pub const RRR_VARIANT_ID_DUAL15: u8 = 1;
+/// Maximum decoded element count accepted by [`PivcoPpBytes::from_bytes`] and
+/// [`PivcoPpU32::from_bytes`] (64 Mi elements), preventing 12-byte single-leaf
+/// wire buffers from triggering multi-gigabyte allocations on [`PivcoPpBytes::decode`]
+/// or [`PivcoPpU32::decode`].
+pub const MAX_STREAM_LEN: usize = 64 * 1024 * 1024;
 
 const MAX_WORDS_PER_BLK: usize = BLOCK_LEN / 64 + 1;
 const MERGE_SLACK: usize = 64;
@@ -92,7 +97,7 @@ fn pow2_encode_u32(v: u32) -> (u8, u32, u32) {
     if v < 16 {
         (v as u8, 0, 0)
     } else {
-        let msb = 31 - v.leading_zeros();
+        let msb = v.ilog2();
         let ebits = msb - 2;
         let sub = (v >> ebits) & 3;
         let sym = (16 + (msb - 4) * 4 + sub) as u8;
@@ -537,7 +542,7 @@ impl WtTreeV3 {
             return Ok(Self::single_leaf(sym));
         }
         let need = n_act * 2;
-        if *pos + need > buf.len() {
+        if pos.checked_add(need).is_none_or(|end| end > buf.len()) {
             return Err(pivco_err!("truncated Huffman symbol table"));
         }
         let mut canon = Vec::with_capacity(n_act);
@@ -583,7 +588,7 @@ fn read_count_checked(src: &[u8], pos: &mut usize, n_parent: usize) -> Result<us
         *pos += 1;
         Ok(val)
     } else {
-        if *pos + 2 > src.len() {
+        if pos.checked_add(2).is_none_or(|end| end > src.len()) {
             return Err(pivco_err!("truncated u16 count"));
         }
         let val = usize::from(u16::from_le_bytes([src[*pos], src[*pos + 1]]));
@@ -594,7 +599,7 @@ fn read_count_checked(src: &[u8], pos: &mut usize, n_parent: usize) -> Result<us
 
 #[inline]
 fn read_u32_checked(buf: &[u8], pos: &mut usize) -> Result<u32> {
-    if *pos + 4 > buf.len() {
+    if pos.checked_add(4).is_none_or(|end| end > buf.len()) {
         return Err(pivco_err!("truncated u32"));
     }
     let val = u32::from_le_bytes([buf[*pos], buf[*pos + 1], buf[*pos + 2], buf[*pos + 3]]);
@@ -604,7 +609,7 @@ fn read_u32_checked(buf: &[u8], pos: &mut usize) -> Result<u32> {
 
 #[inline]
 fn read_u16_checked(buf: &[u8], pos: &mut usize) -> Result<u16> {
-    if *pos + 2 > buf.len() {
+    if pos.checked_add(2).is_none_or(|end| end > buf.len()) {
         return Err(pivco_err!("truncated u16"));
     }
     let val = u16::from_le_bytes([buf[*pos], buf[*pos + 1]]);
@@ -647,7 +652,8 @@ impl PpEncodeWorkspace {
 
 /// Reusable scratch buffers for decoding PIVCO++ v3 streams without per-call allocations.
 pub struct PpDecodeWorkspace {
-    bm_words: Vec<[u64; MAX_WORDS_PER_BLK]>,
+    bm_bufs: Vec<Vec<u8>>,
+    bm_words: [u64; MAX_WORDS_PER_BLK],
     sym_bufs: Vec<Vec<u8>>,
     classes: Vec<u8>,
     o1_s0: [u64; MAX_WORDS_PER_BLK],
@@ -666,7 +672,8 @@ impl PpDecodeWorkspace {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            bm_words: vec![[0u64; MAX_WORDS_PER_BLK]; 14],
+            bm_bufs: (0..14).map(|_| vec![0u8; MAX_WORDS_PER_BLK * 8]).collect(),
+            bm_words: [0u64; MAX_WORDS_PER_BLK],
             sym_bufs: (0..14)
                 .map(|_| vec![0u8; BLOCK_LEN + MERGE_SLACK * 2])
                 .collect(),
@@ -675,6 +682,20 @@ impl PpDecodeWorkspace {
             o1_s1: [0u64; MAX_WORDS_PER_BLK],
             o1_root_bm: [0u64; MAX_WORDS_PER_BLK],
         }
+    }
+}
+
+#[inline]
+fn words_to_le_bytes(words: &[u64], n_bytes: usize, out: &mut [u8]) {
+    let full_words = n_bytes >> 3;
+    let (chunks, _) = out[..full_words * 8].as_chunks_mut::<8>();
+    for (dst, &w) in chunks.iter_mut().zip(&words[..full_words]) {
+        *dst = w.to_le_bytes();
+    }
+    let rem = n_bytes & 7;
+    if rem > 0 {
+        let last = words[full_words].to_le_bytes();
+        out[full_words * 8..n_bytes].copy_from_slice(&last[..rem]);
     }
 }
 
@@ -912,20 +933,26 @@ fn validate_stream_checked(src: &[u8], pos: &mut usize, n_bits: usize) -> Result
         1 => Ok(n_bits),
         2 => {
             let raw_bytes = n_bits.div_ceil(8);
-            if *pos + raw_bytes > src.len() {
+            let end = pos
+                .checked_add(raw_bytes)
+                .ok_or_else(|| pivco_err!("Raw bitmap length overflow"))?;
+            if end > src.len() {
                 return Err(pivco_err!("truncated Raw bitmap stream"));
             }
-            let slice = &src[*pos..*pos + raw_bytes];
-            *pos += raw_bytes;
+            let slice = &src[*pos..end];
+            *pos = end;
             Ok(popcount_bits(slice, n_bits))
         }
         3 | 4 => {
             let rrr_len = usize::from(read_u16_checked(src, pos)?);
-            if *pos + rrr_len > src.len() {
+            let end = pos
+                .checked_add(rrr_len)
+                .ok_or_else(|| pivco_err!("RRR stream length overflow"))?;
+            if end > src.len() {
                 return Err(pivco_err!("truncated RRR stream payload"));
             }
-            let slice = &src[*pos..*pos + rrr_len];
-            *pos += rrr_len;
+            let slice = &src[*pos..end];
+            *pos = end;
             validate_rrr15_checked(slice, n_bits, tag == 3)
         }
         _ => Err(pivco_err!("invalid StreamTag: {tag}")),
@@ -946,10 +973,13 @@ fn validate_subtree_o0_checked(
         WtNodeFast::Leaf(_) => Ok(()),
         WtNodeFast::Flat { depth, .. } => {
             let nbytes = (n * usize::from(depth)).div_ceil(8);
-            if *pos + nbytes > src.len() {
+            let end = pos
+                .checked_add(nbytes)
+                .ok_or_else(|| pivco_err!("Flat node payload length overflow"))?;
+            if end > src.len() {
                 return Err(pivco_err!("truncated Flat node payload"));
             }
-            *pos += nbytes;
+            *pos = end;
             Ok(())
         }
         WtNodeFast::Internal { left, right } => {
@@ -991,7 +1021,7 @@ fn validate_block_o1_checked(
     let WtNodeFast::Internal { left, right } = tree.nodes[usize::from(tree.root)] else {
         return Err(pivco_err!("Order-1 mode on non-internal root"));
     };
-    if *pos + 6 > src.len() {
+    if pos.checked_add(6).is_none_or(|end| end > src.len()) {
         return Err(pivco_err!("truncated Order-1 block header"));
     }
     let num_lanes = usize::from(src[*pos]);
@@ -1032,11 +1062,11 @@ fn validate_block_o1_checked(
     }
 
     let mut p0 = s0_stream_start;
-    let s0_ptr =
-        decode_stream_to_u64_ptr(src, &mut p0, s0_len, s0_len, &mut ws.o1_s0, &mut ws.classes);
+    let s0 =
+        decode_stream_to_u64_slice(src, &mut p0, s0_len, s0_len, &mut ws.o1_s0, &mut ws.classes);
     let mut p1 = s1_stream_start;
-    let s1_ptr =
-        decode_stream_to_u64_ptr(src, &mut p1, s1_len, s1_len, &mut ws.o1_s1, &mut ws.classes);
+    let s1 =
+        decode_stream_to_u64_slice(src, &mut p1, s1_len, s1_len, &mut ws.o1_s1, &mut ws.classes);
 
     let mut total_ones = 0usize;
     for lane in 0..num_lanes {
@@ -1057,16 +1087,14 @@ fn validate_block_o1_checked(
                 if c0 >= s0_len {
                     return Err(pivco_err!("Order-1 lane s0 cursor overrun"));
                 }
-                // SAFETY: `c0 < s0_len <= MAX_WORDS_PER_BLK * 64`.
-                let b = unsafe { ((*s0_ptr.add(c0 >> 6) >> (c0 & 63)) & 1) as usize };
+                let b = ((s0[c0 >> 6] >> (c0 & 63)) & 1) as usize;
                 c0 += 1;
                 b
             } else {
                 if c1 >= s1_len {
                     return Err(pivco_err!("Order-1 lane s1 cursor overrun"));
                 }
-                // SAFETY: `c1 < s1_len <= MAX_WORDS_PER_BLK * 64`.
-                let b = unsafe { ((*s1_ptr.add(c1 >> 6) >> (c1 & 63)) & 1) as usize };
+                let b = ((s1[c1 >> 6] >> (c1 & 63)) & 1) as usize;
                 c1 += 1;
                 b
             };
@@ -1176,41 +1204,34 @@ fn stream_rank1_fast(
 }
 
 #[inline]
-fn decode_stream_to_u64_ptr<'a>(
-    src: &'a [u8],
+fn decode_stream_to_u64_slice<'a>(
+    src: &[u8],
     pos: &mut usize,
     n_bits: usize,
     limit_bits: usize,
     out_words: &'a mut [u64; MAX_WORDS_PER_BLK],
     classes: &mut [u8],
-) -> *const u64 {
+) -> &'a [u64] {
     let tag = src[*pos];
     *pos += 1;
     match tag {
-        0 => ZERO_WORDS.as_ptr(),
-        1 => ONES_WORDS.as_ptr(),
+        0 => &ZERO_WORDS,
+        1 => &ONES_WORDS,
         2 => {
             let raw_bytes = n_bits.div_ceil(8);
             let eff_bytes = limit_bits.min(n_bits).div_ceil(8);
             let base = *pos;
-            let full_words = eff_bytes / 8;
-            for i in 0..full_words {
-                // SAFETY: `base + full_words * 8 <= base + raw_bytes <= src.len()`.
-                out_words[i] = u64::from_le(unsafe {
-                    src.as_ptr()
-                        .add(base + i * 8)
-                        .cast::<u64>()
-                        .read_unaligned()
-                });
+            let (chunks, rem) = src[base..base + eff_bytes].as_chunks::<8>();
+            for (dst, &chunk) in out_words.iter_mut().zip(chunks) {
+                *dst = u64::from_le_bytes(chunk);
             }
-            let rem_b = eff_bytes % 8;
-            if rem_b > 0 {
+            if !rem.is_empty() {
                 let mut last = [0u8; 8];
-                last[..rem_b].copy_from_slice(&src[base + full_words * 8..base + eff_bytes]);
-                out_words[full_words] = u64::from_le_bytes(last);
+                last[..rem.len()].copy_from_slice(rem);
+                out_words[chunks.len()] = u64::from_le_bytes(last);
             }
             *pos += raw_bytes;
-            out_words.as_ptr()
+            &out_words[..]
         }
         3 | 4 => {
             let rrr_len = usize::from(u16::from_le_bytes([src[*pos], src[*pos + 1]]));
@@ -1218,11 +1239,11 @@ fn decode_stream_to_u64_ptr<'a>(
             let slice = &src[*pos..*pos + rrr_len];
             *pos += rrr_len;
             decode_bitmap_rrr15_fast(slice, n_bits, limit_bits, tag == 3, out_words, classes);
-            out_words.as_ptr()
+            &out_words[..]
         }
         _ => {
             debug_assert!(false, "validated StreamTag");
-            ZERO_WORDS.as_ptr()
+            &ZERO_WORDS
         }
     }
 }
@@ -1367,46 +1388,48 @@ fn decode_subtree_o0_fast(
                 return;
             }
 
-            let bm_bytes: &[u8] = if tag == StreamTag::Raw as u8 {
+            if tag == StreamTag::Raw as u8 {
                 let raw_bytes = n.div_ceil(8);
                 let start = *pos;
                 *pos += raw_bytes;
-                &src[start..start + raw_bytes]
+                let bm_bytes = &src[start..start + raw_bytes];
+                merge_root_children(
+                    nodes,
+                    left,
+                    right,
+                    n,
+                    n_right_hdr,
+                    bm_bytes,
+                    depth,
+                    src,
+                    pos,
+                    out,
+                    ws,
+                );
             } else {
                 let rrr_len = usize::from(u16::from_le_bytes([src[*pos], src[*pos + 1]]));
                 *pos += 2;
                 let slice = &src[*pos..*pos + rrr_len];
                 *pos += rrr_len;
-                decode_bitmap_rrr15_fast(
-                    slice,
-                    n,
-                    n,
-                    tag == 3,
-                    &mut ws.bm_words[depth],
-                    &mut ws.classes,
-                );
+                decode_bitmap_rrr15_fast(slice, n, n, tag == 3, &mut ws.bm_words, &mut ws.classes);
                 let n_bytes = n.div_ceil(8);
-                // SAFETY: `ws.bm_words[depth]` is `[u64; MAX_WORDS_PER_BLK]` (`>= n_bytes` bytes)
-                // and is little-endian on little-endian targets; `decode_bitmap_rrr15_fast`
-                // stores bits LSB-first in `u64` words.
-                unsafe {
-                    core::slice::from_raw_parts(ws.bm_words[depth].as_ptr().cast::<u8>(), n_bytes)
-                }
-            };
-
-            merge_root_children(
-                nodes,
-                left,
-                right,
-                n,
-                n_right_hdr,
-                bm_bytes,
-                depth,
-                src,
-                pos,
-                out,
-                ws,
-            );
+                let mut bm_buf = core::mem::take(&mut ws.bm_bufs[depth]);
+                words_to_le_bytes(&ws.bm_words, n_bytes, &mut bm_buf);
+                merge_root_children(
+                    nodes,
+                    left,
+                    right,
+                    n,
+                    n_right_hdr,
+                    &bm_buf[..n_bytes],
+                    depth,
+                    src,
+                    pos,
+                    out,
+                    ws,
+                );
+                ws.bm_bufs[depth] = bm_buf;
+            }
         }
     }
 }
@@ -1575,9 +1598,9 @@ fn prefix_ebits_o0_fast(
 }
 
 #[inline]
-unsafe fn reconstruct_lane_64b(
-    s0_ptr: *const u64,
-    s1_ptr: *const u64,
+fn reconstruct_lane_64b(
+    s0: &[u64],
+    s1: &[u64],
     c0: &mut usize,
     c1: &mut usize,
     ctx: &mut usize,
@@ -1588,39 +1611,37 @@ unsafe fn reconstruct_lane_64b(
     let mut st = *ctx;
     let mut bit_idx = 0usize;
 
-    unsafe {
-        while bit_idx < 64 {
-            if st == 0 {
-                let word = (*s0_ptr.add(i0 >> 6)) >> (i0 & 63);
-                let avail = (64 - (i0 & 63)).min(64 - bit_idx);
-                let zeros = (word.trailing_zeros() as usize).min(avail);
-                if zeros > 0 {
-                    i0 += zeros;
-                    bit_idx += zeros;
-                } else {
-                    out_w |= 1u64 << bit_idx;
-                    i0 += 1;
-                    bit_idx += 1;
-                    st = 1;
-                }
+    while bit_idx < 64 {
+        if st == 0 {
+            let word = s0[i0 >> 6] >> (i0 & 63);
+            let avail = (64 - (i0 & 63)).min(64 - bit_idx);
+            let zeros = (word.trailing_zeros() as usize).min(avail);
+            if zeros > 0 {
+                i0 += zeros;
+                bit_idx += zeros;
             } else {
-                let word = (*s1_ptr.add(i1 >> 6)) >> (i1 & 63);
-                let avail = (64 - (i1 & 63)).min(64 - bit_idx);
-                let ones = ((!word).trailing_zeros() as usize).min(avail);
-                if ones > 0 {
-                    let mask = if ones == 64 {
-                        u64::MAX
-                    } else {
-                        (1u64 << ones) - 1
-                    };
-                    out_w |= mask << bit_idx;
-                    i1 += ones;
-                    bit_idx += ones;
+                out_w |= 1u64 << bit_idx;
+                i0 += 1;
+                bit_idx += 1;
+                st = 1;
+            }
+        } else {
+            let word = s1[i1 >> 6] >> (i1 & 63);
+            let avail = (64 - (i1 & 63)).min(64 - bit_idx);
+            let ones = ((!word).trailing_zeros() as usize).min(avail);
+            if ones > 0 {
+                let mask = if ones == 64 {
+                    u64::MAX
                 } else {
-                    i1 += 1;
-                    bit_idx += 1;
-                    st = 0;
-                }
+                    (1u64 << ones) - 1
+                };
+                out_w |= mask << bit_idx;
+                i1 += ones;
+                bit_idx += ones;
+            } else {
+                i1 += 1;
+                bit_idx += 1;
+                st = 0;
             }
         }
     }
@@ -1658,33 +1679,29 @@ fn decode_block_o1_fast(
         *pos += 2;
     }
 
-    let s0_ptr = decode_stream_to_u64_ptr(src, pos, s0_len, s0_len, &mut ws.o1_s0, &mut ws.classes);
-    let s1_ptr = decode_stream_to_u64_ptr(src, pos, s1_len, s1_len, &mut ws.o1_s1, &mut ws.classes);
+    let s0 = decode_stream_to_u64_slice(src, pos, s0_len, s0_len, &mut ws.o1_s0, &mut ws.classes);
+    let s1 = decode_stream_to_u64_slice(src, pos, s1_len, s1_len, &mut ws.o1_s1, &mut ws.classes);
 
     let words_per_lane = O1_LANE_LEN / 64;
-    let root_ptr = ws.o1_root_bm.as_mut_ptr();
+    let root_bm = &mut ws.o1_root_bm;
 
     if num_lanes == O1_LANES && n == BLOCK_LEN {
-        // SAFETY: Block was validated by `validate_block_o1_checked`, so lane cursors stay
-        // strictly within `s0_len` and `s1_len` (`<= MAX_WORDS_PER_BLK * 64`).
-        unsafe {
-            for pair in 0..(O1_LANES / 2) {
-                let la = pair * 2;
-                let lb = la + 1;
-                let mut c1a = lane_s1_starts[la];
-                let mut c0a = la * O1_LANE_LEN - c1a;
-                let mut state_even = 0usize;
-                let mut c1b = lane_s1_starts[lb];
-                let mut c0b = lb * O1_LANE_LEN - c1b;
-                let mut state_odd = 0usize;
-                let base_a = la * words_per_lane;
-                let base_b = lb * words_per_lane;
-                for wi in 0..words_per_lane {
-                    *root_ptr.add(base_a + wi) =
-                        reconstruct_lane_64b(s0_ptr, s1_ptr, &mut c0a, &mut c1a, &mut state_even);
-                    *root_ptr.add(base_b + wi) =
-                        reconstruct_lane_64b(s0_ptr, s1_ptr, &mut c0b, &mut c1b, &mut state_odd);
-                }
+        for pair in 0..(O1_LANES / 2) {
+            let la = pair * 2;
+            let lb = la + 1;
+            let mut c1a = lane_s1_starts[la];
+            let mut c0a = la * O1_LANE_LEN - c1a;
+            let mut state_even = 0usize;
+            let mut c1b = lane_s1_starts[lb];
+            let mut c0b = lb * O1_LANE_LEN - c1b;
+            let mut state_odd = 0usize;
+            let base_a = la * words_per_lane;
+            let base_b = lb * words_per_lane;
+            for wi in 0..words_per_lane {
+                root_bm[base_a + wi] =
+                    reconstruct_lane_64b(s0, s1, &mut c0a, &mut c1a, &mut state_even);
+                root_bm[base_b + wi] =
+                    reconstruct_lane_64b(s0, s1, &mut c0b, &mut c1b, &mut state_odd);
             }
         }
     } else {
@@ -1697,53 +1714,49 @@ fn decode_block_o1_fast(
             let mut ctx = 0usize;
             let full_w = l_len >> 6;
             let base_w = lane * words_per_lane;
-            // SAFETY: Validated lane bounds keep `c0`, `c1`, and `base_w + full_w` in bounds.
-            unsafe {
-                for wi in 0..full_w {
-                    *root_ptr.add(base_w + wi) =
-                        reconstruct_lane_64b(s0_ptr, s1_ptr, &mut c0, &mut c1, &mut ctx);
-                }
-                let rem = l_len & 63;
-                if rem > 0 {
-                    let mut w_out = 0u64;
-                    for b in 0..rem {
-                        let bit = if ctx == 0 {
-                            let bit = ((*s0_ptr.add(c0 >> 6) >> (c0 & 63)) & 1) as usize;
-                            c0 += 1;
-                            bit
-                        } else {
-                            let bit = ((*s1_ptr.add(c1 >> 6) >> (c1 & 63)) & 1) as usize;
-                            c1 += 1;
-                            bit
-                        };
-                        if bit != 0 {
-                            w_out |= 1u64 << b;
-                        }
-                        ctx = bit;
+            for wi in 0..full_w {
+                root_bm[base_w + wi] = reconstruct_lane_64b(s0, s1, &mut c0, &mut c1, &mut ctx);
+            }
+            let rem = l_len & 63;
+            if rem > 0 {
+                let mut w_out = 0u64;
+                for b in 0..rem {
+                    let bit = if ctx == 0 {
+                        let bit = ((s0[c0 >> 6] >> (c0 & 63)) & 1) as usize;
+                        c0 += 1;
+                        bit
+                    } else {
+                        let bit = ((s1[c1 >> 6] >> (c1 & 63)) & 1) as usize;
+                        c1 += 1;
+                        bit
+                    };
+                    if bit != 0 {
+                        w_out |= 1u64 << b;
                     }
-                    *root_ptr.add(base_w + full_w) = w_out;
+                    ctx = bit;
                 }
+                root_bm[base_w + full_w] = w_out;
             }
         }
     }
 
     let n_bytes = n.div_ceil(8);
-    // SAFETY: `ws.o1_root_bm` has `MAX_WORDS_PER_BLK * 8 >= n_bytes` bytes.
-    let bm_bytes =
-        unsafe { core::slice::from_raw_parts(ws.o1_root_bm.as_ptr().cast::<u8>(), n_bytes) };
+    let mut bm_buf = core::mem::take(&mut ws.bm_bufs[0]);
+    words_to_le_bytes(&ws.o1_root_bm, n_bytes, &mut bm_buf);
     merge_root_children(
         &tree.nodes,
         left,
         right,
         n,
         n_right,
-        bm_bytes,
+        &bm_buf[..n_bytes],
         0,
         src,
         pos,
         out,
         ws,
     );
+    ws.bm_bufs[0] = bm_buf;
 }
 
 #[inline]
@@ -1788,50 +1801,47 @@ fn o1_root_bit_and_rank1(
     let mut s1_buf = [0u64; MAX_WORDS_PER_BLK];
     let mut classes = [0u8; MAX_RRR_TILES];
 
-    let s0_ptr = decode_stream_to_u64_ptr(src, pos, s0_len, s0_end, &mut s0_buf, &mut classes);
-    let s1_ptr = decode_stream_to_u64_ptr(src, pos, s1_len, s1_end, &mut s1_buf, &mut classes);
+    let s0 = decode_stream_to_u64_slice(src, pos, s0_len, s0_end, &mut s0_buf, &mut classes);
+    let s1 = decode_stream_to_u64_slice(src, pos, s1_len, s1_end, &mut s1_buf, &mut classes);
 
     let mut c0 = s0_start;
     let mut c1 = s1_start;
     let mut st = 0usize;
     let mut step = 0usize;
-    // SAFETY: Block was validated by `validate_block_o1_checked`, so `c0 < s0_end` and `c1 < s1_end`.
-    let bit = unsafe {
-        while step < in_lane {
-            let rem = in_lane - step;
-            if st == 0 {
-                let word = (*s0_ptr.add(c0 >> 6)) >> (c0 & 63);
-                let avail = (64 - (c0 & 63)).min(rem);
-                let zeros = (word.trailing_zeros() as usize).min(avail);
-                if zeros > 0 {
-                    c0 += zeros;
-                    step += zeros;
-                } else {
-                    c0 += 1;
-                    step += 1;
-                    rank1 += 1;
-                    st = 1;
-                }
+    while step < in_lane {
+        let rem = in_lane - step;
+        if st == 0 {
+            let word = s0[c0 >> 6] >> (c0 & 63);
+            let avail = (64 - (c0 & 63)).min(rem);
+            let zeros = (word.trailing_zeros() as usize).min(avail);
+            if zeros > 0 {
+                c0 += zeros;
+                step += zeros;
             } else {
-                let word = (*s1_ptr.add(c1 >> 6)) >> (c1 & 63);
-                let avail = (64 - (c1 & 63)).min(rem);
-                let ones = ((!word).trailing_zeros() as usize).min(avail);
-                if ones > 0 {
-                    c1 += ones;
-                    step += ones;
-                    rank1 += ones;
-                } else {
-                    c1 += 1;
-                    step += 1;
-                    st = 0;
-                }
+                c0 += 1;
+                step += 1;
+                rank1 += 1;
+                st = 1;
+            }
+        } else {
+            let word = s1[c1 >> 6] >> (c1 & 63);
+            let avail = (64 - (c1 & 63)).min(rem);
+            let ones = ((!word).trailing_zeros() as usize).min(avail);
+            if ones > 0 {
+                c1 += ones;
+                step += ones;
+                rank1 += ones;
+            } else {
+                c1 += 1;
+                step += 1;
+                st = 0;
             }
         }
-        if st == 0 {
-            ((*s0_ptr.add(c0 >> 6) >> (c0 & 63)) & 1) != 0
-        } else {
-            ((*s1_ptr.add(c1 >> 6) >> (c1 & 63)) & 1) != 0
-        }
+    }
+    let bit = if st == 0 {
+        ((s0[c0 >> 6] >> (c0 & 63)) & 1) != 0
+    } else {
+        ((s1[c1 >> 6] >> (c1 & 63)) & 1) != 0
     };
 
     (n_right, bit, rank1)
@@ -1873,15 +1883,16 @@ fn ra_block_o1_fast(
 /// Compressed byte stream encoded with PIVCO++ v3.
 ///
 /// Supports full-block decoding ([`decode`](Self::decode),
-/// [`decode_into`](Self::decode_into)), `O(depth)` point random access
-/// ([`get`](Self::get)), and checked wire serialization
-/// ([`to_bytes`](Self::to_bytes), [`from_bytes`](Self::from_bytes)).
+/// [`decode_into`](Self::decode_into)), bounded-work point random access
+/// ([`get`](Self::get): `O(depth)` on `Raw`/`Flat` nodes and `O(block)` worst-case
+/// on Gray RRR-15 / Order-1 `ctx1` roots), and eagerly-validated `O(n)` wire
+/// serialization ([`to_bytes`](Self::to_bytes), [`from_bytes`](Self::from_bytes)).
 #[derive(Clone)]
 pub struct PivcoPpBytes {
     len: usize,
     rrr_variant_id: u8,
     tree: WtTreeV3,
-    block_offsets: Vec<u32>,
+    block_offsets: Vec<usize>,
     payload: Vec<u8>,
     order1_blocks: usize,
     order0_blocks: usize,
@@ -1917,12 +1928,26 @@ impl PivcoPpBytes {
     }
 
     /// Serializes this encoded stream into the self-contained `PV3B` wire format.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
+    ///
+    /// Returns an error if the decoded length, any block offset, or the payload
+    /// length exceeds `u32::MAX`.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let len_u32 = u32::try_from(self.len)
+            .map_err(|_| pivco_err!("PIVCO++ v3 stream length {} exceeds u32::MAX", self.len))?;
         let is_leaf = matches!(
             self.tree.nodes[usize::from(self.tree.root)],
             WtNodeFast::Leaf(_)
         );
+        let payload_len_u32 = if is_leaf {
+            0u32
+        } else {
+            u32::try_from(self.payload.len()).map_err(|_| {
+                pivco_err!(
+                    "PIVCO++ v3 payload length {} exceeds u32::MAX",
+                    self.payload.len()
+                )
+            })?
+        };
         let est = 14
             + self.tree.active_syms.len() * 2
             + if is_leaf {
@@ -1934,28 +1959,31 @@ impl PivcoPpBytes {
         out.extend_from_slice(MAGIC_BYTES);
         out.push(WIRE_VERSION);
         out.push(self.rrr_variant_id);
-        out.extend_from_slice(&(self.len as u32).to_le_bytes());
+        out.extend_from_slice(&len_u32.to_le_bytes());
         if self.len == 0 {
-            return out;
+            return Ok(out);
         }
         self.tree.write_to(&mut out);
         if is_leaf {
-            return out;
+            return Ok(out);
         }
         for &off in &self.block_offsets {
-            out.extend_from_slice(&off.to_le_bytes());
+            let off_u32 = u32::try_from(off)
+                .map_err(|_| pivco_err!("PIVCO++ v3 block offset {off} exceeds u32::MAX"))?;
+            out.extend_from_slice(&off_u32.to_le_bytes());
         }
-        out.extend_from_slice(&(self.payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&payload_len_u32.to_le_bytes());
         out.extend_from_slice(&self.payload);
-        out
+        Ok(out)
     }
 
-    /// Parses and fully validates a `PV3B` wire buffer.
+    /// Parses and eagerly validates (`O(n)`) a `PV3B` wire buffer.
     ///
-    /// All headers, Huffman Kraft invariants, block offsets, RRR-15 class/offset
-    /// bounds, and Order-1 lane cursor invariants are verified up-front so
-    /// subsequent [`decode_into`](Self::decode_into) and [`get`](Self::get)
-    /// calls are guaranteed memory-safe and panic-free.
+    /// All headers, stream length bounds (`<= MAX_STREAM_LEN`), Huffman Kraft
+    /// invariants, block offsets, RRR-15 class/offset bounds, and Order-1 lane
+    /// cursor invariants are verified up-front so subsequent
+    /// [`decode_into`](Self::decode_into) and [`get`](Self::get) calls are
+    /// guaranteed memory-safe and panic-free.
     pub fn from_bytes(buf: &[u8]) -> Result<Self> {
         if buf.len() < 10 {
             return Err(pivco_err!("truncated PIVCO++ v3 bytes header"));
@@ -1972,6 +2000,11 @@ impl PivcoPpBytes {
         }
         let mut pos = 6usize;
         let len = read_u32_checked(buf, &mut pos)? as usize;
+        if len > MAX_STREAM_LEN {
+            return Err(pivco_err!(
+                "PIVCO++ v3 stream length {len} exceeds MAX_STREAM_LEN ({MAX_STREAM_LEN})"
+            ));
+        }
         if len == 0 {
             if pos != buf.len() {
                 return Err(pivco_err!(
@@ -2011,26 +2044,33 @@ impl PivcoPpBytes {
         let offsets_bytes = num_blocks
             .checked_mul(4)
             .ok_or_else(|| pivco_err!("block_offsets overflow"))?;
-        if pos + offsets_bytes + 4 > buf.len() {
+        let header_end = pos
+            .checked_add(offsets_bytes)
+            .and_then(|p| p.checked_add(4))
+            .ok_or_else(|| pivco_err!("block_offsets header overflow"))?;
+        if header_end > buf.len() {
             return Err(pivco_err!("truncated block_offsets"));
         }
         let mut block_offsets = Vec::with_capacity(num_blocks);
         for _ in 0..num_blocks {
-            block_offsets.push(read_u32_checked(buf, &mut pos)?);
+            block_offsets.push(read_u32_checked(buf, &mut pos)? as usize);
         }
         let payload_len = read_u32_checked(buf, &mut pos)? as usize;
-        if pos + payload_len != buf.len() {
+        let payload_end = pos
+            .checked_add(payload_len)
+            .ok_or_else(|| pivco_err!("payload_len overflow"))?;
+        if payload_end != buf.len() {
             return Err(pivco_err!("payload_len mismatch or trailing bytes"));
         }
-        let payload = buf[pos..pos + payload_len].to_vec();
+        let payload = buf[pos..payload_end].to_vec();
 
         let mut ws = PpDecodeWorkspace::new();
         let mut order1_blocks = 0usize;
         let mut order0_blocks = 0usize;
         for b in 0..num_blocks {
-            let off = block_offsets[b] as usize;
+            let off = block_offsets[b];
             let next_off = if b + 1 < num_blocks {
-                block_offsets[b + 1] as usize
+                block_offsets[b + 1]
             } else {
                 payload.len()
             };
@@ -2087,15 +2127,15 @@ impl PivcoPpBytes {
         self.decode_into_with_workspace(out, &mut ws)
     }
 
-    /// Decodes the entire byte stream into `out[..self.len()]` using a reusable workspace.
+    /// Decodes the entire byte stream into `out` (which must have length `self.len()`).
     pub fn decode_into_with_workspace(
         &self,
         out: &mut [u8],
         ws: &mut PpDecodeWorkspace,
     ) -> Result<()> {
-        if out.len() < self.len {
+        if out.len() != self.len {
             return Err(pivco_err!(
-                "decode output buffer too small: got {}, need {}",
+                "decode output buffer length mismatch: got {}, expected {}",
                 out.len(),
                 self.len
             ));
@@ -2104,13 +2144,13 @@ impl PivcoPpBytes {
             return Ok(());
         }
         if let WtNodeFast::Leaf(sym) = self.tree.nodes[usize::from(self.tree.root)] {
-            out[..self.len].fill(sym);
+            out.fill(sym);
             return Ok(());
         }
         for (b, &off) in self.block_offsets.iter().enumerate() {
             let start = b * BLOCK_LEN;
             let n = (self.len - start).min(BLOCK_LEN);
-            let mut pos = off as usize;
+            let mut pos = off;
             let mode = self.payload[pos];
             pos += 1;
             if mode == 0 {
@@ -2151,7 +2191,7 @@ impl PivcoPpBytes {
         let in_b = row % BLOCK_LEN;
         let start = b * BLOCK_LEN;
         let n = (self.len - start).min(BLOCK_LEN);
-        let mut pos = self.block_offsets[b] as usize;
+        let mut pos = self.block_offsets[b];
         let mode = self.payload[pos];
         pos += 1;
         let sym = if mode == 0 {
@@ -2224,7 +2264,7 @@ pub fn encode_bytes_with_workspace(
     let mut order0_blocks = 0usize;
 
     for b in 0..num_blocks {
-        block_offsets.push(payload.len() as u32);
+        block_offsets.push(payload.len());
         let start = b * BLOCK_LEN;
         let end = (start + BLOCK_LEN).min(len);
         let blk = &input[start..end];
@@ -2269,9 +2309,23 @@ pub struct PivcoPpU32 {
     len: usize,
     direct_u8: bool,
     syms: PivcoPpBytes,
-    raw_block_offsets: Vec<u32>,
+    raw_block_offsets: Vec<usize>,
     raw_bits: Vec<u8>,
     raw_bits_wire_len: usize,
+}
+
+#[inline]
+fn read_le_u64_at(data: &[u8], byte_pos: usize) -> u64 {
+    u64::from_le_bytes([
+        data[byte_pos],
+        data[byte_pos + 1],
+        data[byte_pos + 2],
+        data[byte_pos + 3],
+        data[byte_pos + 4],
+        data[byte_pos + 5],
+        data[byte_pos + 6],
+        data[byte_pos + 7],
+    ])
 }
 
 #[inline]
@@ -2290,13 +2344,12 @@ fn read_raw_extra(raw_slice: &[u8], bit_off: usize, ebits: u32) -> u32 {
 #[inline]
 fn unpack_pow2_block_u32(syms: &[u8], raw: &[u8], out: &mut [u32]) {
     let n = syms.len();
-    let raw_ptr = raw.as_ptr();
     let raw_len = raw.len();
     let mut bit_pos = 0usize;
     let mut i = 0usize;
 
     // SAFETY: `i + 2 <= n <= out.len()` and `byte_pos + 8 <= raw_len` is checked before
-    // unaligned `u64` loads.
+    // `read_le_u64_at`.
     unsafe {
         while i + 2 <= n {
             let byte_pos = bit_pos >> 3;
@@ -2308,16 +2361,14 @@ fn unpack_pow2_block_u32(syms: &[u8], raw: &[u8], out: &mut [u32]) {
             let e0 = usize::from(p0.ebits);
             let e1 = usize::from(p1.ebits);
             if e0 + e1 <= 56 {
-                let word = u64::from_le(raw_ptr.add(byte_pos).cast::<u64>().read_unaligned())
-                    >> (bit_pos & 7);
+                let word = read_le_u64_at(raw, byte_pos) >> (bit_pos & 7);
                 *out.get_unchecked_mut(i) = p0.base + ((word as u32) & p0.mask);
                 *out.get_unchecked_mut(i + 1) = p1.base + (((word >> e0) as u32) & p1.mask);
                 bit_pos += e0 + e1;
                 i += 2;
                 continue;
             }
-            let w0 =
-                u64::from_le(raw_ptr.add(byte_pos).cast::<u64>().read_unaligned()) >> (bit_pos & 7);
+            let w0 = read_le_u64_at(raw, byte_pos) >> (bit_pos & 7);
             *out.get_unchecked_mut(i) = p0.base + ((w0 as u32) & p0.mask);
             bit_pos += e0;
             i += 1;
@@ -2375,9 +2426,29 @@ impl PivcoPpU32 {
     }
 
     /// Serializes this encoded `u32` stream into the self-contained `PV3I` wire format.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let syms_wire = self.syms.to_bytes();
+    ///
+    /// Returns an error if the decoded length, embedded symbol stream length,
+    /// any raw-bit block offset, or `raw_bits` length exceeds `u32::MAX`.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let len_u32 = u32::try_from(self.len)
+            .map_err(|_| pivco_err!("PIVCO++ v3 ints length {} exceeds u32::MAX", self.len))?;
+        let syms_wire = self.syms.to_bytes()?;
+        let syms_wire_len_u32 = u32::try_from(syms_wire.len()).map_err(|_| {
+            pivco_err!(
+                "PIVCO++ v3 ints syms wire length {} exceeds u32::MAX",
+                syms_wire.len()
+            )
+        })?;
+        let raw_bits_len_u32 = if self.direct_u8 || self.len == 0 {
+            0u32
+        } else {
+            u32::try_from(self.raw_bits_wire_len).map_err(|_| {
+                pivco_err!(
+                    "PIVCO++ v3 ints raw_bits length {} exceeds u32::MAX",
+                    self.raw_bits_wire_len
+                )
+            })?
+        };
         let raw_extra = if self.direct_u8 || self.len == 0 {
             0
         } else {
@@ -2387,20 +2458,25 @@ impl PivcoPpU32 {
         out.extend_from_slice(MAGIC_INTS);
         out.push(WIRE_VERSION);
         out.push(u8::from(self.direct_u8));
-        out.extend_from_slice(&(self.len as u32).to_le_bytes());
-        out.extend_from_slice(&(syms_wire.len() as u32).to_le_bytes());
+        out.extend_from_slice(&len_u32.to_le_bytes());
+        out.extend_from_slice(&syms_wire_len_u32.to_le_bytes());
         out.extend_from_slice(&syms_wire);
         if !self.direct_u8 && self.len > 0 {
             for &off in &self.raw_block_offsets {
-                out.extend_from_slice(&off.to_le_bytes());
+                let off_u32 = u32::try_from(off).map_err(|_| {
+                    pivco_err!("PIVCO++ v3 ints raw block offset {off} exceeds u32::MAX")
+                })?;
+                out.extend_from_slice(&off_u32.to_le_bytes());
             }
-            out.extend_from_slice(&(self.raw_bits_wire_len as u32).to_le_bytes());
+            out.extend_from_slice(&raw_bits_len_u32.to_le_bytes());
             out.extend_from_slice(&self.raw_bits[..self.raw_bits_wire_len]);
         }
-        out
+        Ok(out)
     }
 
-    /// Parses and fully validates a `PV3I` wire buffer.
+    /// Parses and eagerly validates (`O(n)`) a `PV3I` wire buffer, including
+    /// exact per-block `raw_bits` byte-span verification against the decoded
+    /// `Pow2-Bin` symbols.
     pub fn from_bytes(buf: &[u8]) -> Result<Self> {
         if buf.len() < 14 {
             return Err(pivco_err!("truncated PIVCO++ v3 ints header"));
@@ -2418,12 +2494,20 @@ impl PivcoPpU32 {
         let direct_u8 = flags == 1;
         let mut pos = 6usize;
         let len = read_u32_checked(buf, &mut pos)? as usize;
+        if len > MAX_STREAM_LEN {
+            return Err(pivco_err!(
+                "PIVCO++ v3 ints length {len} exceeds MAX_STREAM_LEN ({MAX_STREAM_LEN})"
+            ));
+        }
         let syms_wire_len = read_u32_checked(buf, &mut pos)? as usize;
-        if pos + syms_wire_len > buf.len() {
+        let syms_end = pos
+            .checked_add(syms_wire_len)
+            .ok_or_else(|| pivco_err!("syms_wire_len overflow"))?;
+        if syms_end > buf.len() {
             return Err(pivco_err!("truncated syms wire in PIVCO++ v3 ints"));
         }
-        let syms = PivcoPpBytes::from_bytes(&buf[pos..pos + syms_wire_len])?;
-        pos += syms_wire_len;
+        let syms = PivcoPpBytes::from_bytes(&buf[pos..syms_end])?;
+        pos = syms_end;
         if syms.len != len {
             return Err(pivco_err!("syms.len != ints.len"));
         }
@@ -2454,31 +2538,83 @@ impl PivcoPpU32 {
         let offsets_bytes = num_blocks
             .checked_mul(4)
             .ok_or_else(|| pivco_err!("raw_block_offsets overflow"))?;
-        if pos + offsets_bytes + 4 > buf.len() {
+        let offsets_end = pos
+            .checked_add(offsets_bytes)
+            .and_then(|p| p.checked_add(4))
+            .ok_or_else(|| pivco_err!("raw_block_offsets header overflow"))?;
+        if offsets_end > buf.len() {
             return Err(pivco_err!("truncated raw_block_offsets"));
         }
         let mut raw_block_offsets = Vec::with_capacity(num_blocks);
         for _ in 0..num_blocks {
-            raw_block_offsets.push(read_u32_checked(buf, &mut pos)?);
+            raw_block_offsets.push(read_u32_checked(buf, &mut pos)? as usize);
         }
         let raw_bits_wire_len = read_u32_checked(buf, &mut pos)? as usize;
-        if pos + raw_bits_wire_len != buf.len() {
+        let raw_bits_end = pos
+            .checked_add(raw_bits_wire_len)
+            .ok_or_else(|| pivco_err!("raw_bits_len overflow"))?;
+        if raw_bits_end != buf.len() {
             return Err(pivco_err!("raw_bits_len mismatch or trailing bytes"));
         }
+
+        let mut ws = PpDecodeWorkspace::new();
+        let mut blk_syms = [0u8; BLOCK_LEN];
         for b in 0..num_blocks {
-            let off = raw_block_offsets[b] as usize;
+            let off = raw_block_offsets[b];
             let next = if b + 1 < num_blocks {
-                raw_block_offsets[b + 1] as usize
+                raw_block_offsets[b + 1]
             } else {
                 raw_bits_wire_len
             };
             if off > next || next > raw_bits_wire_len {
                 return Err(pivco_err!("invalid raw_block_offsets ordering or bounds"));
             }
+            let start = b * BLOCK_LEN;
+            let n = (len - start).min(BLOCK_LEN);
+            let req_bits: usize =
+                if let WtNodeFast::Leaf(sym) = syms.tree.nodes[usize::from(syms.tree.root)] {
+                    n * usize::from(POW2_LUT[usize::from(sym)].ebits)
+                } else {
+                    let mut spos = syms.block_offsets[b];
+                    let mode = syms.payload[spos];
+                    spos += 1;
+                    if mode == 0 {
+                        decode_subtree_o0_fast(
+                            &syms.tree.nodes,
+                            syms.tree.root,
+                            n,
+                            0,
+                            &syms.payload,
+                            &mut spos,
+                            &mut blk_syms[..n],
+                            &mut ws,
+                        );
+                    } else {
+                        decode_block_o1_fast(
+                            &syms.tree,
+                            n,
+                            &syms.payload,
+                            &mut spos,
+                            &mut blk_syms[..n],
+                            &mut ws,
+                        );
+                    }
+                    blk_syms[..n]
+                        .iter()
+                        .map(|&s| usize::from(POW2_LUT[usize::from(s)].ebits))
+                        .sum()
+                };
+            let req_bytes = req_bits.div_ceil(8);
+            let block_span = next - off;
+            if block_span != req_bytes {
+                return Err(pivco_err!(
+                    "PV3I block {b} raw_bits length mismatch: got {block_span}, need {req_bytes}"
+                ));
+            }
         }
 
         let mut raw_bits = Vec::with_capacity(raw_bits_wire_len + 8);
-        raw_bits.extend_from_slice(&buf[pos..pos + raw_bits_wire_len]);
+        raw_bits.extend_from_slice(&buf[pos..raw_bits_end]);
         raw_bits.extend_from_slice(&[0u8; 8]);
 
         Ok(Self {
@@ -2506,15 +2642,15 @@ impl PivcoPpU32 {
         self.decode_into_with_workspace(out, &mut ws)
     }
 
-    /// Decodes the entire `u32` stream into `out[..self.len()]` using a reusable workspace.
+    /// Decodes the entire `u32` stream into `out` (which must have length `self.len()`).
     pub fn decode_into_with_workspace(
         &self,
         out: &mut [u32],
         ws: &mut PpDecodeWorkspace,
     ) -> Result<()> {
-        if out.len() < self.len {
+        if out.len() != self.len {
             return Err(pivco_err!(
-                "decode output buffer too small: got {}, need {}",
+                "decode output buffer length mismatch: got {}, expected {}",
                 out.len(),
                 self.len
             ));
@@ -2522,21 +2658,26 @@ impl PivcoPpU32 {
         if self.len == 0 {
             return Ok(());
         }
+        let num_blocks = self.len.div_ceil(BLOCK_LEN);
         let mut blk_syms = [0u8; BLOCK_LEN];
         if let WtNodeFast::Leaf(sym) = self.syms.tree.nodes[usize::from(self.syms.tree.root)] {
             if self.direct_u8 {
-                out[..self.len].fill(u32::from(sym));
+                out.fill(u32::from(sym));
                 return Ok(());
             }
             blk_syms.fill(sym);
-            let num_blocks = self.len.div_ceil(BLOCK_LEN);
             for b in 0..num_blocks {
                 let start = b * BLOCK_LEN;
                 let n = (self.len - start).min(BLOCK_LEN);
-                let raw_off = self.raw_block_offsets[b] as usize;
+                let raw_off = self.raw_block_offsets[b];
+                let raw_next = if b + 1 < num_blocks {
+                    self.raw_block_offsets[b + 1]
+                } else {
+                    self.raw_bits_wire_len
+                };
                 unpack_pow2_block_u32(
                     &blk_syms[..n],
-                    &self.raw_bits[raw_off..],
+                    &self.raw_bits[raw_off..raw_next],
                     &mut out[start..start + n],
                 );
             }
@@ -2546,7 +2687,7 @@ impl PivcoPpU32 {
         for (b, &off) in self.syms.block_offsets.iter().enumerate() {
             let start = b * BLOCK_LEN;
             let n = (self.len - start).min(BLOCK_LEN);
-            let mut pos = off as usize;
+            let mut pos = off;
             let mode = self.syms.payload[pos];
             pos += 1;
             if mode == 0 {
@@ -2573,10 +2714,15 @@ impl PivcoPpU32 {
             if self.direct_u8 {
                 widen_u8_to_u32(&blk_syms[..n], &mut out[start..start + n]);
             } else {
-                let raw_off = self.raw_block_offsets[b] as usize;
+                let raw_off = self.raw_block_offsets[b];
+                let raw_next = if b + 1 < num_blocks {
+                    self.raw_block_offsets[b + 1]
+                } else {
+                    self.raw_bits_wire_len
+                };
                 unpack_pow2_block_u32(
                     &blk_syms[..n],
-                    &self.raw_bits[raw_off..],
+                    &self.raw_bits[raw_off..raw_next],
                     &mut out[start..start + n],
                 );
             }
@@ -2593,10 +2739,16 @@ impl PivcoPpU32 {
             return self.syms.get(row).map(u32::from);
         }
 
+        let num_blocks = self.len.div_ceil(BLOCK_LEN);
         let b = row / BLOCK_LEN;
         let in_b = row % BLOCK_LEN;
-        let raw_off = self.raw_block_offsets[b] as usize;
-        let raw_slice = &self.raw_bits[raw_off..];
+        let raw_off = self.raw_block_offsets[b];
+        let raw_next = if b + 1 < num_blocks {
+            self.raw_block_offsets[b + 1]
+        } else {
+            self.raw_bits_wire_len
+        };
+        let raw_slice = &self.raw_bits[raw_off..raw_next];
 
         if let WtNodeFast::Leaf(sym) = self.syms.tree.nodes[usize::from(self.syms.tree.root)] {
             let info = POW2_LUT[usize::from(sym)];
@@ -2609,7 +2761,7 @@ impl PivcoPpU32 {
 
         let start = b * BLOCK_LEN;
         let n = (self.len - start).min(BLOCK_LEN);
-        let blk_pos = self.syms.block_offsets[b] as usize;
+        let blk_pos = self.syms.block_offsets[b];
         let mode = self.syms.payload[blk_pos];
         let mut pos = blk_pos + 1;
 
@@ -2780,7 +2932,7 @@ pub fn encode_u32_with_workspace(
     let mut raw_bits = Vec::with_capacity(len * 2 + 8);
 
     for b in 0..num_blocks {
-        raw_block_offsets.push(raw_bits.len() as u32);
+        raw_block_offsets.push(raw_bits.len());
         let start = b * BLOCK_LEN;
         let end = (start + BLOCK_LEN).min(len);
         let mut bw = BitWriter64::new(&mut raw_bits);

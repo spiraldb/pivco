@@ -7,7 +7,11 @@
 
 use alloc::vec::Vec;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[allow(clippy::wildcard_imports)]
 use core::arch::aarch64::*;
 
@@ -24,24 +28,52 @@ const fn build_popcnt8() -> [u8; 256] {
     tab
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[repr(align(16))]
 struct AlignedI8Table([[i8; 16]; 256]);
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[repr(align(16))]
 struct AlignedU8x8Table([[u8; 8]; 256]);
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 static G_MERGE_SHUF0: AlignedI8Table = build_merge_shuf0();
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 static G_MERGE_SHUF1: AlignedI8Table = build_merge_shuf1();
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 static G_SPLIT_LEFT_SHUF: AlignedU8x8Table = build_split_left_shuf();
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 static G_SPLIT_RIGHT_SHUF: AlignedU8x8Table = build_split_right_shuf();
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 const fn build_split_left_shuf() -> AlignedU8x8Table {
     let mut tab = [[0u8; 8]; 256];
     let mut mask = 0usize;
@@ -60,7 +92,11 @@ const fn build_split_left_shuf() -> AlignedU8x8Table {
     AlignedU8x8Table(tab)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 const fn build_split_right_shuf() -> AlignedU8x8Table {
     let mut tab = [[0u8; 8]; 256];
     let mut mask = 0usize;
@@ -79,7 +115,11 @@ const fn build_split_right_shuf() -> AlignedU8x8Table {
     AlignedU8x8Table(tab)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 const fn build_merge_shuf0() -> AlignedI8Table {
     let mut tab = [[0i8; 16]; 256];
     let mut mask = 0usize;
@@ -105,7 +145,11 @@ const fn build_merge_shuf0() -> AlignedI8Table {
     AlignedI8Table(tab)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 const fn build_merge_shuf1() -> AlignedI8Table {
     let mut tab = [[0i8; 16]; 256];
     let mut mask = 0usize;
@@ -127,6 +171,11 @@ const fn build_merge_shuf1() -> AlignedI8Table {
     AlignedI8Table(tab)
 }
 
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 static IDENTITY64: [u8; 64] = {
     let mut arr = [0u8; 64];
     let mut idx = 0usize;
@@ -145,8 +194,7 @@ pub(crate) fn histogram_u8_4way(data: &[u8]) -> [u64; 256] {
     let mut h1 = [0u64; 256];
     let mut h2 = [0u64; 256];
     let mut h3 = [0u64; 256];
-    let chunks = data.chunks_exact(8);
-    let rem = chunks.remainder();
+    let (chunks, rem) = data.as_chunks::<8>();
     for chunk in chunks {
         h0[usize::from(chunk[0])] += 1;
         h1[usize::from(chunk[1])] += 1;
@@ -170,7 +218,14 @@ pub(crate) fn histogram_u8_4way(data: &[u8]) -> [u64; 256] {
 // Portable Scalar Implementations (used on non-aarch64 and cross-checked in tests)
 // ============================================================================
 
-#[cfg(any(not(target_arch = "aarch64"), test))]
+#[cfg(any(
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )),
+    test
+))]
 #[inline]
 pub(crate) fn popcount_bits_scalar(bm: &[u8], k: usize) -> usize {
     if k == 0 {
@@ -178,25 +233,13 @@ pub(crate) fn popcount_bits_scalar(bm: &[u8], k: usize) -> usize {
     }
     let full_bytes = k >> 3;
     let partial_bits = k & 7;
-    let mut pos = 0usize;
     let mut sum = 0usize;
-    while pos + 8 <= full_bytes {
-        let word = u64::from_le_bytes([
-            bm[pos],
-            bm[pos + 1],
-            bm[pos + 2],
-            bm[pos + 3],
-            bm[pos + 4],
-            bm[pos + 5],
-            bm[pos + 6],
-            bm[pos + 7],
-        ]);
-        sum += word.count_ones() as usize;
-        pos += 8;
+    let (chunks, rem_bytes) = bm[..full_bytes].as_chunks::<8>();
+    for &chunk in chunks {
+        sum += u64::from_le_bytes(chunk).count_ones() as usize;
     }
-    while pos < full_bytes {
-        sum += usize::from(POPCNT8[usize::from(bm[pos])]);
-        pos += 1;
+    for &byte in rem_bytes {
+        sum += usize::from(POPCNT8[usize::from(byte)]);
     }
     if partial_bits > 0 {
         let mask = (1u8 << partial_bits) - 1;
@@ -205,7 +248,14 @@ pub(crate) fn popcount_bits_scalar(bm: &[u8], k: usize) -> usize {
     sum
 }
 
-#[cfg(any(not(target_arch = "aarch64"), test))]
+#[cfg(any(
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )),
+    test
+))]
 #[inline]
 pub(crate) fn split_syms_scalar(
     syms: &[u8],
@@ -234,7 +284,14 @@ pub(crate) fn split_syms_scalar(
     (lc, rc)
 }
 
-#[cfg(any(not(target_arch = "aarch64"), test))]
+#[cfg(any(
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )),
+    test
+))]
 #[inline]
 pub(crate) fn merge_vec_vec_scalar(bm: &[u8], k: usize, left: &[u8], right: &[u8], out: &mut [u8]) {
     let mut lc = 0usize;
@@ -251,7 +308,14 @@ pub(crate) fn merge_vec_vec_scalar(bm: &[u8], k: usize, left: &[u8], right: &[u8
     }
 }
 
-#[cfg(any(not(target_arch = "aarch64"), test))]
+#[cfg(any(
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )),
+    test
+))]
 #[inline]
 pub(crate) fn merge_cst_side_scalar<const INVERT: bool>(
     bm: &[u8],
@@ -273,7 +337,14 @@ pub(crate) fn merge_cst_side_scalar<const INVERT: bool>(
     }
 }
 
-#[cfg(any(not(target_arch = "aarch64"), test))]
+#[cfg(any(
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )),
+    test
+))]
 #[inline]
 pub(crate) fn merge_cst_cst_scalar(
     bm: &[u8],
@@ -318,7 +389,14 @@ fn unpack_flat_tail_scalar(
     }
 }
 
-#[cfg(any(not(target_arch = "aarch64"), test))]
+#[cfg(any(
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )),
+    test
+))]
 #[inline]
 pub(crate) fn unpack_flat_scalar(
     depth: u8,
@@ -330,7 +408,14 @@ pub(crate) fn unpack_flat_scalar(
     unpack_flat_tail_scalar(usize::from(depth), 0, len, packed, c2s, out);
 }
 
-#[cfg(any(not(target_arch = "aarch64"), test))]
+#[cfg(any(
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )),
+    test
+))]
 #[inline]
 pub(crate) fn unpack_classes_bp_scalar(w: u32, src: &[u8], n: usize, out: &mut [u8]) {
     let width = w as usize;
@@ -348,7 +433,14 @@ pub(crate) fn unpack_classes_bp_scalar(w: u32, src: &[u8], n: usize, out: &mut [
     }
 }
 
-#[cfg(any(not(target_arch = "aarch64"), test))]
+#[cfg(any(
+    not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    )),
+    test
+))]
 #[inline]
 pub(crate) fn widen_u8_to_u32_scalar(src: &[u8], dst: &mut [u32]) {
     for (out, &val) in dst[..src.len()].iter_mut().zip(src.iter()) {
@@ -360,7 +452,11 @@ pub(crate) fn widen_u8_to_u32_scalar(src: &[u8], dst: &mut [u32]) {
 // AArch64 NEON Implementations
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 pub(crate) fn split_syms(
     syms: &[u8],
@@ -436,7 +532,11 @@ pub(crate) fn split_syms(
     (lc, rc)
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
 #[inline]
 pub(crate) fn split_syms(
     syms: &[u8],
@@ -450,7 +550,11 @@ pub(crate) fn split_syms(
 }
 
 /// Popcount of the first `k` bits of `bm`.
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 #[must_use]
 pub(crate) fn popcount_bits(bm: &[u8], k: usize) -> usize {
@@ -502,14 +606,22 @@ pub(crate) fn popcount_bits(bm: &[u8], k: usize) -> usize {
     sum
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
 #[inline]
 #[must_use]
 pub(crate) fn popcount_bits(bm: &[u8], k: usize) -> usize {
     popcount_bits_scalar(bm, k)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn merge_neon_16b(dest: *mut u8, l_ptr: *const u8, r_ptr: *const u8, mask16: usize) {
     unsafe {
@@ -521,7 +633,11 @@ unsafe fn merge_neon_16b(dest: *mut u8, l_ptr: *const u8, r_ptr: *const u8, mask
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 #[allow(clippy::too_many_arguments)]
 unsafe fn merge_vec_vec_neon_64b(
@@ -565,7 +681,11 @@ unsafe fn merge_vec_vec_neon_64b(
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn merge_neon_8b_lo(dest: *mut u8, l_ptr: *const u8, r_ptr: *const u8, m8: usize) {
     unsafe {
@@ -581,7 +701,11 @@ unsafe fn merge_neon_8b_lo(dest: *mut u8, l_ptr: *const u8, r_ptr: *const u8, m8
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 pub(crate) fn merge_vec_vec(
     bm: &[u8],
@@ -664,7 +788,11 @@ pub(crate) fn merge_vec_vec(
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
 #[inline]
 pub(crate) fn merge_vec_vec(
     bm: &[u8],
@@ -678,7 +806,11 @@ pub(crate) fn merge_vec_vec(
     merge_vec_vec_scalar(bm, k, left, right, out);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn merge_cst_16b(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, mask16: usize) {
     unsafe {
@@ -690,7 +822,11 @@ unsafe fn merge_cst_16b(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, mas
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn merge_cst_neon_64b(
     out_ptr: *mut u8,
@@ -727,7 +863,11 @@ unsafe fn merge_cst_neon_64b(
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn merge_cst_8b_lo(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, m8: usize) {
     unsafe {
@@ -739,7 +879,11 @@ unsafe fn merge_cst_8b_lo(dst: *mut u8, v_ptr: *const u8, cst_vec: uint8x16_t, m
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 pub(crate) fn merge_cst_side<const INVERT: bool>(
     bm: &[u8],
@@ -809,7 +953,11 @@ pub(crate) fn merge_cst_side<const INVERT: bool>(
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
 #[inline]
 pub(crate) fn merge_cst_side<const INVERT: bool>(
     bm: &[u8],
@@ -822,7 +970,11 @@ pub(crate) fn merge_cst_side<const INVERT: bool>(
     merge_cst_side_scalar::<INVERT>(bm, k, cst_sym, vec, out);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, left_sym: u8, right_sym: u8, out: &mut [u8]) {
     static DUP_TAB: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
@@ -863,7 +1015,11 @@ pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, left_sym: u8, right_sym: u8, ou
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
 #[inline]
 pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, left_sym: u8, right_sym: u8, out: &mut [u8]) {
     merge_cst_cst_scalar(bm, k, left_sym, right_sym, out);
@@ -873,7 +1029,11 @@ pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, left_sym: u8, right_sym: u8, ou
 // Flat-Subtree Unpack (D = 2..=6)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn flat_d2_unpack_16(bm_ptr: *const u8) -> uint8x16_t {
     static DUP_TAB: [u8; 16] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
@@ -889,7 +1049,11 @@ unsafe fn flat_d2_unpack_16(bm_ptr: *const u8) -> uint8x16_t {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 unsafe fn unpack_flat_d2_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     static TH_IDX: [u8; 16] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
     let mut idx = 0usize;
@@ -926,7 +1090,11 @@ unsafe fn unpack_flat_d2_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &m
     unpack_flat_tail_scalar(2, idx, len, packed, c2s, out);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn flat_d3_unpack_safe(bm_ptr: *const u8) -> uint8x8_t {
     static SHUF_TAB: [u8; 16] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 2, 1, 2, 1, 2];
@@ -945,7 +1113,11 @@ unsafe fn flat_d3_unpack_safe(bm_ptr: *const u8) -> uint8x8_t {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 unsafe fn unpack_flat_d3_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     unsafe {
         let c2s8 = vld1_u8(c2s.as_ptr());
@@ -986,7 +1158,11 @@ unsafe fn unpack_flat_d3_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &m
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 unsafe fn unpack_flat_d4_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     static DUP_TAB: [u8; 16] = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7];
     static SHIFT_TAB: [i8; 16] = [0, -4, 0, -4, 0, -4, 0, -4, 0, -4, 0, -4, 0, -4, 0, -4];
@@ -1017,7 +1193,11 @@ unsafe fn unpack_flat_d4_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &m
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn flat_d5_unpack_safe(bm_ptr: *const u8) -> uint8x8_t {
     static SHUF_TAB: [u8; 16] = [0, 1, 0, 1, 0, 1, 1, 2, 2, 3, 2, 3, 3, 4, 3, 4];
@@ -1038,7 +1218,11 @@ unsafe fn flat_d5_unpack_safe(bm_ptr: *const u8) -> uint8x8_t {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 unsafe fn unpack_flat_d5_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     unsafe {
         let c2s_vec = uint8x16x2_t(vld1q_u8(c2s.as_ptr()), vld1q_u8(c2s.as_ptr().add(16)));
@@ -1073,7 +1257,11 @@ unsafe fn unpack_flat_d5_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &m
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 unsafe fn flat_d6_unpack_safe(bm_ptr: *const u8) -> uint8x8_t {
     static SHUF_TAB: [u8; 16] = [0, 1, 0, 1, 1, 2, 1, 2, 3, 4, 3, 4, 4, 5, 4, 5];
@@ -1095,7 +1283,11 @@ unsafe fn flat_d6_unpack_safe(bm_ptr: *const u8) -> uint8x8_t {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 unsafe fn unpack_flat_d6_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     unsafe {
         let c2s_vec = uint8x16x4_t(
@@ -1135,7 +1327,11 @@ unsafe fn unpack_flat_d6_neon(len: usize, packed: &[u8], c2s: &[u8; 64], out: &m
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 pub(crate) fn unpack_flat(depth: u8, len: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     // SAFETY: Caller guarantees `packed.len() >= ceil(len * depth / 8)` and `out.len() >= len`.
@@ -1151,7 +1347,11 @@ pub(crate) fn unpack_flat(depth: u8, len: usize, packed: &[u8], c2s: &[u8; 64], 
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
 #[inline]
 pub(crate) fn unpack_flat(depth: u8, len: usize, packed: &[u8], c2s: &[u8; 64], out: &mut [u8]) {
     unpack_flat_scalar(depth, len, packed, c2s, out);
@@ -1246,7 +1446,11 @@ pub(crate) fn pack_flat_codes(depth: u8, syms: &[u8], sym_code: &[u16; 256], out
                     | (u32::from(*cp.add(usize::from(*sp.add(i + 5))) & 15) << 20)
                     | (u32::from(*cp.add(usize::from(*sp.add(i + 6))) & 15) << 24)
                     | (u32::from(*cp.add(usize::from(*sp.add(i + 7))) & 15) << 28);
-                dst.cast::<u32>().write_unaligned(word.to_le());
+                let bytes = word.to_le_bytes();
+                *dst = bytes[0];
+                *dst.add(1) = bytes[1];
+                *dst.add(2) = bytes[2];
+                *dst.add(3) = bytes[3];
                 dst = dst.add(4);
                 i += 8;
             }
@@ -1354,7 +1558,11 @@ pub(crate) fn pack_flat_codes(depth: u8, syms: &[u8], sym_code: &[u16; 256], out
 // RRR-15 Class Header Bit-Pack / Unpack (w = 1..=4)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 pub(crate) fn unpack_classes_bp(w: u32, src: &[u8], n: usize, out: &mut [u8]) {
     match w {
@@ -1381,7 +1589,11 @@ pub(crate) fn unpack_classes_bp(w: u32, src: &[u8], n: usize, out: &mut [u8]) {
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
 #[inline]
 pub(crate) fn unpack_classes_bp(w: u32, src: &[u8], n: usize, out: &mut [u8]) {
     unpack_classes_bp_scalar(w, src, n, out);
@@ -1483,7 +1695,11 @@ pub(crate) fn pack_classes_bp(w: u32, classes: &[u8], out: &mut Vec<u8>) {
             }
             4 => {
                 let mut i = 0usize;
-                #[cfg(target_arch = "aarch64")]
+                #[cfg(all(
+                    target_arch = "aarch64",
+                    target_feature = "neon",
+                    target_endian = "little"
+                ))]
                 while i + 32 <= n {
                     let v0 = vld1q_u8(cp.add(i));
                     let v1 = vld1q_u8(cp.add(i + 16));
@@ -1513,7 +1729,11 @@ pub(crate) fn pack_classes_bp(w: u32, classes: &[u8], out: &mut Vec<u8>) {
 // Byte Widening (u8 -> u32)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 #[inline]
 pub(crate) fn widen_u8_to_u32(src: &[u8], dst: &mut [u32]) {
     let n = src.len();
@@ -1540,7 +1760,11 @@ pub(crate) fn widen_u8_to_u32(src: &[u8], dst: &mut [u32]) {
     }
 }
 
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
 #[inline]
 pub(crate) fn widen_u8_to_u32(src: &[u8], dst: &mut [u32]) {
     widen_u8_to_u32_scalar(src, dst);

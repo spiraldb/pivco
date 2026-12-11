@@ -99,17 +99,19 @@ pub(crate) const fn inv_gray15(mut g: u16) -> u16 {
     g & 0x7FFF
 }
 
-pub(crate) struct Rrr15Tables {
+/// Decode-side RRR-15 tables (`<= 64 KiB` LUT: single `decode_plain` table).
+///
+/// Gray-coded tiles (`RrrGray`) decode through `decode_plain` followed by
+/// [`inv_gray15`] (4 shifts + 4 XORs), avoiding a second 64 KiB decode table.
+pub(crate) struct Rrr15DecodeTables {
     pub(crate) class_base: [u16; 17],
     pub(crate) class_count: [u16; 16],
     pub(crate) offset_bits: [u8; 16],
-    pub(crate) encode_offset: [u16; 32_768],
     pub(crate) decode_plain: [u16; 32_768],
-    pub(crate) decode_inv_gray: [u16; 32_768],
 }
 
 #[allow(clippy::large_stack_arrays)]
-const fn build_rrr15_tables() -> Rrr15Tables {
+const fn build_rrr15_decode_tables() -> Rrr15DecodeTables {
     let mut binom = [[0u32; 16]; 16];
     let mut n = 0usize;
     while n < 16 {
@@ -134,16 +136,14 @@ const fn build_rrr15_tables() -> Rrr15Tables {
         offset_bits[c] = if cnt <= 1 {
             0
         } else {
-            (32 - (cnt - 1).leading_zeros()) as u8
+            ((cnt - 1).ilog2() + 1) as u8
         };
         acc += cnt;
         c += 1;
     }
     class_base[16] = acc as u16;
 
-    let mut encode_offset = [0u16; 32_768];
     let mut decode_plain = [0u16; 32_768];
-    let mut decode_inv_gray = [0u16; 32_768];
     let mut cursor = [0u16; 16];
 
     let mut v = 0u32;
@@ -151,24 +151,39 @@ const fn build_rrr15_tables() -> Rrr15Tables {
         let cls = v.count_ones() as usize;
         let off = cursor[cls];
         cursor[cls] += 1;
-        encode_offset[v as usize] = off;
         let idx = class_base[cls] as usize + off as usize;
         decode_plain[idx] = v as u16;
-        decode_inv_gray[idx] = inv_gray15(v as u16);
         v += 1;
     }
 
-    Rrr15Tables {
+    Rrr15DecodeTables {
         class_base,
         class_count,
         offset_bits,
-        encode_offset,
         decode_plain,
-        decode_inv_gray,
     }
 }
 
-static RRR15_TABLES: Rrr15Tables = build_rrr15_tables();
+/// Encoder-only lookup table mapping each 15-bit tile to its binomial offset.
+/// Kept separate from [`RRR15_DECODE_TABLES`] so decode paths only touch the 64 KiB decode LUT.
+#[allow(clippy::large_stack_arrays)]
+const fn build_rrr15_encode_offset() -> [u16; 32_768] {
+    let mut encode_offset = [0u16; 32_768];
+    let mut cursor = [0u16; 16];
+    let mut v = 0u32;
+    while v < 32_768 {
+        let cls = v.count_ones() as usize;
+        encode_offset[v as usize] = cursor[cls];
+        cursor[cls] += 1;
+        v += 1;
+    }
+    encode_offset
+}
+
+static RRR15_DECODE_TABLES: Rrr15DecodeTables = build_rrr15_decode_tables();
+
+/// Encoder-only binomial offset table (64 KiB); unused on decode paths.
+static RRR15_ENCODE_OFFSET: [u16; 32_768] = build_rrr15_encode_offset();
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -234,7 +249,7 @@ fn eval_rrr15_cost_from_hist(
     if max_c == 0 {
         return (ClassHdrMode::AllZero, 1);
     }
-    let bp_w = (8 - (max_c as u8).leading_zeros()) as usize;
+    let bp_w = ((max_c as u8).ilog2() + 1) as usize;
     let mut best_mode = match bp_w {
         1 => ClassHdrMode::BitPack1,
         2 => ClassHdrMode::BitPack2,
@@ -263,7 +278,7 @@ fn encode_rrr15_winner(
     tiles: &[u16],
     classes: &[u8],
     hdr_mode: ClassHdrMode,
-    tbl: &Rrr15Tables,
+    ob_tab: &[u8; 16],
     out: &mut Vec<u8>,
 ) {
     out.push(hdr_mode as u8);
@@ -303,8 +318,7 @@ fn encode_rrr15_winner(
         }
     }
 
-    let enc_off = &tbl.encode_offset;
-    let ob_tab = &tbl.offset_bits;
+    let enc_off = &RRR15_ENCODE_OFFSET;
     let n_tiles = tiles.len();
     let mut bw = BitWriter64::new(out);
     let mut t = 0usize;
@@ -344,21 +358,14 @@ fn encode_rrr15_winner(
 #[inline]
 fn write_raw_words(words: &[u64], raw_bytes: usize, out: &mut Vec<u8>) {
     let full_words = raw_bytes >> 3;
-    let old_len = out.len();
     out.reserve(raw_bytes);
-    // SAFETY: `out` has reserved `raw_bytes` additional bytes and `words` has at least
-    // `ceil(raw_bytes / 8)` elements.
-    unsafe {
-        let dst = out.as_mut_ptr().add(old_len);
-        for (i, &word) in words.iter().take(full_words).enumerate() {
-            dst.add(i * 8).cast::<u64>().write_unaligned(word.to_le());
-        }
-        let rem = raw_bytes & 7;
-        if rem > 0 {
-            let last = words[full_words].to_le_bytes();
-            core::ptr::copy_nonoverlapping(last.as_ptr(), dst.add(full_words * 8), rem);
-        }
-        out.set_len(old_len + raw_bytes);
+    for &word in words.iter().take(full_words) {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    let rem = raw_bytes & 7;
+    if rem > 0 {
+        let last = words[full_words].to_le_bytes();
+        out.extend_from_slice(&last[..rem]);
     }
 }
 
@@ -421,7 +428,7 @@ pub(crate) fn encode_stream_dual_v3(
         }
     }
 
-    let tbl = &RRR15_TABLES;
+    let tbl = &RRR15_DECODE_TABLES;
     let n_tiles = n_bits.div_ceil(15);
     let mut plain_tiles = [0u16; MAX_RRR_TILES];
     let mut gray_tiles = [0u16; MAX_RRR_TILES];
@@ -551,7 +558,7 @@ pub(crate) fn encode_stream_dual_v3(
                 &gray_tiles[..n_tiles],
                 &gray_cls[..n_tiles],
                 gray_mode,
-                tbl,
+                &tbl.offset_bits,
                 out,
             );
             let rrr_len = out.len() - start;
@@ -567,7 +574,7 @@ pub(crate) fn encode_stream_dual_v3(
                 &plain_tiles[..n_tiles],
                 &plain_cls[..n_tiles],
                 plain_mode,
-                tbl,
+                &tbl.offset_bits,
                 out,
             );
             let rrr_len = out.len() - start;
@@ -580,6 +587,20 @@ pub(crate) fn encode_stream_dual_v3(
         }
     }
     best_tag
+}
+
+#[inline]
+fn read_le_u64_at(data: &[u8], byte_pos: usize) -> u64 {
+    u64::from_le_bytes([
+        data[byte_pos],
+        data[byte_pos + 1],
+        data[byte_pos + 2],
+        data[byte_pos + 3],
+        data[byte_pos + 4],
+        data[byte_pos + 5],
+        data[byte_pos + 6],
+        data[byte_pos + 7],
+    ])
 }
 
 #[inline]
@@ -676,16 +697,12 @@ pub(crate) fn validate_rrr15_checked(src: &[u8], n_bits: usize, use_gray: bool) 
         return Ok(0);
     }
 
-    let tbl = &RRR15_TABLES;
+    let tbl = &RRR15_DECODE_TABLES;
     let off_data = &src[hdr_len..];
     let avail_bits = off_data.len() * 8;
     let mut bit_pos = 0usize;
     let mut popcount = 0usize;
-    let dec_lut = if use_gray {
-        &tbl.decode_inv_gray
-    } else {
-        &tbl.decode_plain
-    };
+    let dec_lut = &tbl.decode_plain;
 
     for t in 0..n_tiles {
         let cu = usize::from(classes[t]);
@@ -693,7 +710,10 @@ pub(crate) fn validate_rrr15_checked(src: &[u8], n_bits: usize, use_gray: bool) 
             return Err(pivco_err!("RRR class exceeds 15"));
         }
         let ob = usize::from(tbl.offset_bits[cu]);
-        if bit_pos + ob > avail_bits {
+        let next_bit_pos = bit_pos
+            .checked_add(ob)
+            .ok_or_else(|| pivco_err!("RRR offset bit position overflow"))?;
+        if next_bit_pos > avail_bits {
             return Err(pivco_err!("truncated RRR offset stream"));
         }
         let off = if ob == 0 {
@@ -702,14 +722,19 @@ pub(crate) fn validate_rrr15_checked(src: &[u8], n_bits: usize, use_gray: bool) 
             let byte_pos = bit_pos >> 3;
             let shift = bit_pos & 7;
             let raw = read_le_u64_clamped(off_data, byte_pos);
-            bit_pos += ob;
+            bit_pos = next_bit_pos;
             ((raw >> shift) & OFFSET_MASK[ob]) as usize
         };
         if off >= usize::from(tbl.class_count[cu]) {
             return Err(pivco_err!("RRR offset out of binomial range"));
         }
         let idx = usize::from(tbl.class_base[cu]) + off;
-        let mut tile = dec_lut[idx];
+        let raw_tile = dec_lut[idx];
+        let mut tile = if use_gray {
+            inv_gray15(raw_tile)
+        } else {
+            raw_tile
+        };
         if t + 1 == n_tiles {
             let rem = n_bits % 15;
             if rem != 0 {
@@ -733,16 +758,13 @@ fn decode_classes_rice_fast<const K: u32>(body: &[u8], n_classes: usize, out: &m
     let mut bits = 0u32;
     let mut total_bits = 0usize;
     let body_len = body.len();
-    let ptr = body.as_ptr();
     let rmask = (1u64 << K) - 1;
 
     macro_rules! refill {
         () => {
             if bits <= 32 {
                 if byte_pos + 8 <= body_len {
-                    // SAFETY: `byte_pos + 8 <= body_len`.
-                    let raw =
-                        u64::from_le(unsafe { ptr.add(byte_pos).cast::<u64>().read_unaligned() });
+                    let raw = read_le_u64_at(body, byte_pos);
                     let take = ((64 - bits) >> 3) as usize;
                     let mask = if take == 8 {
                         u64::MAX
@@ -805,6 +827,11 @@ pub(crate) fn decode_classes_fast(data: &[u8], n_classes: usize, out: &mut [u8])
     }
 }
 
+#[inline]
+const fn decode_tile<const USE_GRAY: bool>(raw: u16) -> u16 {
+    if USE_GRAY { inv_gray15(raw) } else { raw }
+}
+
 /// Decodes the first `limit_bits.min(n_bits)` bits of a validated RRR-15 stream into `out_words`.
 #[inline]
 pub(crate) fn decode_bitmap_rrr15_fast(
@@ -812,6 +839,21 @@ pub(crate) fn decode_bitmap_rrr15_fast(
     n_bits: usize,
     limit_bits: usize,
     use_gray: bool,
+    out_words: &mut [u64],
+    scratch_classes: &mut [u8],
+) {
+    if use_gray {
+        decode_bitmap_rrr15_inner::<true>(src, n_bits, limit_bits, out_words, scratch_classes);
+    } else {
+        decode_bitmap_rrr15_inner::<false>(src, n_bits, limit_bits, out_words, scratch_classes);
+    }
+}
+
+#[inline]
+fn decode_bitmap_rrr15_inner<const USE_GRAY: bool>(
+    src: &[u8],
+    n_bits: usize,
+    limit_bits: usize,
     out_words: &mut [u64],
     scratch_classes: &mut [u8],
 ) {
@@ -828,18 +870,13 @@ pub(crate) fn decode_bitmap_rrr15_fast(
         return;
     }
 
-    let tbl = &RRR15_TABLES;
-    let dec_lut: &[u16; 32_768] = if use_gray {
-        &tbl.decode_inv_gray
-    } else {
-        &tbl.decode_plain
-    };
+    let tbl = &RRR15_DECODE_TABLES;
+    let dec_lut = &tbl.decode_plain;
     let ob_tab = &tbl.offset_bits;
     let cb_tab = &tbl.class_base;
 
     let hdr_len = decode_classes_fast(src, n_tiles_total, scratch_classes);
     let off_data = &src[hdr_len..];
-    let off_ptr = off_data.as_ptr();
     let off_len = off_data.len();
     let out_ptr = out_words.as_mut_ptr();
 
@@ -851,7 +888,7 @@ pub(crate) fn decode_bitmap_rrr15_fast(
 
     // SAFETY: `src` was validated by `validate_rrr15_checked`, so every class is `<= 15`,
     // every offset is within `class_count[c]`, `byte_pos + 8 <= off_len` is checked before
-    // unaligned `u64` loads, and `w_idx < n_words <= out_words.len()`.
+    // `read_le_u64_at`, and `w_idx < n_words <= out_words.len()`.
     unsafe {
         let cls_ptr = scratch_classes.as_ptr();
         while t + 4 <= n_tiles {
@@ -869,8 +906,7 @@ pub(crate) fn decode_bitmap_rrr15_fast(
             let ob2 = usize::from(*ob_tab.get_unchecked(c2));
             let ob3 = usize::from(*ob_tab.get_unchecked(c3));
 
-            let word =
-                u64::from_le(off_ptr.add(byte_pos).cast::<u64>().read_unaligned()) >> (bit_pos & 7);
+            let word = read_le_u64_at(off_data, byte_pos) >> (bit_pos & 7);
             let s1 = ob0;
             let s2 = s1 + ob1;
             let s3 = s2 + ob2;
@@ -881,14 +917,18 @@ pub(crate) fn decode_bitmap_rrr15_fast(
             let off3 = ((word >> s3) & *OFFSET_MASK.get_unchecked(ob3)) as usize;
             bit_pos += s3 + ob3;
 
-            let t0 =
-                u64::from(*dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c0)) + off0));
-            let t1 =
-                u64::from(*dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c1)) + off1));
-            let t2 =
-                u64::from(*dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c2)) + off2));
-            let t3 =
-                u64::from(*dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c3)) + off3));
+            let t0 = u64::from(decode_tile::<USE_GRAY>(
+                *dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c0)) + off0),
+            ));
+            let t1 = u64::from(decode_tile::<USE_GRAY>(
+                *dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c1)) + off1),
+            ));
+            let t2 = u64::from(decode_tile::<USE_GRAY>(
+                *dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c2)) + off2),
+            ));
+            let t3 = u64::from(decode_tile::<USE_GRAY>(
+                *dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c3)) + off3),
+            ));
 
             let chunk60 = t0 | (t1 << 15) | (t2 << 30) | (t3 << 45);
             acc |= chunk60 << acc_bits;
@@ -919,7 +959,9 @@ pub(crate) fn decode_bitmap_rrr15_fast(
             bit_pos += ob;
             ((raw >> shift) & OFFSET_MASK[ob]) as usize
         };
-        let tile = u64::from(dec_lut[usize::from(cb_tab[cu]) + off]);
+        let tile = u64::from(decode_tile::<USE_GRAY>(
+            dec_lut[usize::from(cb_tab[cu]) + off],
+        ));
         acc |= tile << acc_bits;
         acc_bits += 15;
         if acc_bits >= 64 {
@@ -964,7 +1006,7 @@ pub(crate) fn rrr15_bit_and_rank1_fast(
     if src[0] == ClassHdrMode::AllZero as u8 {
         return (false, 0);
     }
-    let tbl = &RRR15_TABLES;
+    let tbl = &RRR15_DECODE_TABLES;
     let ob_tab = &tbl.offset_bits;
     let cb_tab = &tbl.class_base;
     let n_tiles = n_bits.div_ceil(15);
@@ -974,7 +1016,6 @@ pub(crate) fn rrr15_bit_and_rank1_fast(
     let mut classes = [0u8; MAX_RRR_TILES];
     let hdr_len = decode_classes_fast(src, n_tiles, &mut classes);
     let off_data = &src[hdr_len..];
-    let off_ptr = off_data.as_ptr();
     let off_len = off_data.len();
 
     if !use_gray {
@@ -1002,12 +1043,12 @@ pub(crate) fn rrr15_bit_and_rank1_fast(
         return (bit, rank1);
     }
 
-    let dec_lut = &tbl.decode_inv_gray;
+    let dec_lut = &tbl.decode_plain;
     let mut bit_pos = 0usize;
     let mut rank1 = 0usize;
     let mut t = 0usize;
     // SAFETY: `src` was validated by `validate_rrr15_checked`; `byte_pos + 8 <= off_len` is
-    // checked before each unaligned `u64` load.
+    // checked before each `read_le_u64_at`.
     unsafe {
         while t + 4 <= target_tile {
             let byte_pos = bit_pos >> 3;
@@ -1022,8 +1063,7 @@ pub(crate) fn rrr15_bit_and_rank1_fast(
             let ob1 = usize::from(*ob_tab.get_unchecked(c1));
             let ob2 = usize::from(*ob_tab.get_unchecked(c2));
             let ob3 = usize::from(*ob_tab.get_unchecked(c3));
-            let word =
-                u64::from_le(off_ptr.add(byte_pos).cast::<u64>().read_unaligned()) >> (bit_pos & 7);
+            let word = read_le_u64_at(off_data, byte_pos) >> (bit_pos & 7);
             let s1 = ob0;
             let s2 = s1 + ob1;
             let s3 = s2 + ob2;
@@ -1032,10 +1072,14 @@ pub(crate) fn rrr15_bit_and_rank1_fast(
             let off2 = ((word >> s2) & *OFFSET_MASK.get_unchecked(ob2)) as usize;
             let off3 = ((word >> s3) & *OFFSET_MASK.get_unchecked(ob3)) as usize;
             bit_pos += s3 + ob3;
-            let t0 = *dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c0)) + off0);
-            let t1 = *dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c1)) + off1);
-            let t2 = *dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c2)) + off2);
-            let t3 = *dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c3)) + off3);
+            let t0 =
+                inv_gray15(*dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c0)) + off0));
+            let t1 =
+                inv_gray15(*dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c1)) + off1));
+            let t2 =
+                inv_gray15(*dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c2)) + off2));
+            let t3 =
+                inv_gray15(*dec_lut.get_unchecked(usize::from(*cb_tab.get_unchecked(c3)) + off3));
             rank1 +=
                 (t0.count_ones() + t1.count_ones() + t2.count_ones() + t3.count_ones()) as usize;
             t += 4;
@@ -1053,7 +1097,7 @@ pub(crate) fn rrr15_bit_and_rank1_fast(
             bit_pos += ob;
             ((raw >> shift) & OFFSET_MASK[ob]) as usize
         };
-        let tile = dec_lut[usize::from(cb_tab[cu]) + off];
+        let tile = inv_gray15(dec_lut[usize::from(cb_tab[cu]) + off]);
         rank1 += tile.count_ones() as usize;
         t += 1;
     }
@@ -1068,7 +1112,7 @@ pub(crate) fn rrr15_bit_and_rank1_fast(
         let raw = read_le_u64_clamped(off_data, byte_pos);
         ((raw >> shift) & OFFSET_MASK[ob]) as usize
     };
-    let tile = dec_lut[usize::from(cb_tab[cu]) + off];
+    let tile = inv_gray15(dec_lut[usize::from(cb_tab[cu]) + off]);
     let mask_before = (1u16 << in_tile) - 1;
     rank1 += (tile & mask_before).count_ones() as usize;
     let bit = ((tile >> in_tile) & 1) != 0;
