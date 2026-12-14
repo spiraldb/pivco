@@ -70,7 +70,13 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | Benchmark | What it runs |
 |---|---|
 | `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
+| `ph_d3_decode_into` | `EncodedBytes::decode_into` on a pre-parsed PH Shallow D3 array, one tree with 32 KiB blocks |
 | `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
+
+The `bench/all` report includes the matching `bytes-32k/ph-d3` container size and encode
+and decode throughput. To run just that suite locally, use
+`PIVCO_BENCH_ALL_SUITES=bytes-32k cargo run --release -p pivco-bench --example bench_all`.
+CodSpeed measures pre-parsed D3 decode on `hits.AdvEngineID.u8` separately from container parsing.
 
 Local walltime builds include the C twins when the reference is present. Both CodSpeed CI
 builds set `PIVCO_BENCH_CI` to select the Rust cases and skip building the C reference.
@@ -226,7 +232,7 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 22 Rust
+Simulation excludes system-call time and measures one cold iteration. CI measures the 23 Rust
 workloads listed in [AGENTS.md](AGENTS.md). Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! End-to-end benchmark across all `pivco` byte block sizes (`bytes-1024`, `bytes-16k`,
-//! `bytes-bool`), printing one TSV row per `(suite, input, mode)`.
+//! `bytes-32k`, `bytes-bool`), printing one TSV row per `(suite, input, mode)`.
 //! `scripts/bench_all_report.py` turns head and base TSVs into the Markdown comment posted by the
 //! `bench/all` pull request label.
 //!
@@ -14,7 +14,7 @@
 //! Environment knobs:
 //! - `PIVCO_BENCH_ALL_SAMPLES`: median over this many batches (default `11`).
 //! - `PIVCO_BENCH_ALL_BATCH_MS`: target duration of one batch in ms (default `2`).
-//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-1024,bytes-16k,bytes-bool`).
+//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-1024,bytes-16k,bytes-32k,bytes-bool`).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -28,6 +28,7 @@ use std::time::Instant;
 
 use pivco::ByteOptions;
 use pivco::JointEffort;
+use pivco::ShallowDepth;
 use pivco_bench::byte_inputs;
 
 fn main() {
@@ -44,11 +45,11 @@ fn main() {
 
     println!("suite\tinput\tmode\tbytes\tsize\ttree_payload\tencode_ns\tdecode_ns");
 
+    let inputs: Vec<(&str, &[u8])> = byte_inputs()
+        .iter()
+        .map(|i| (i.name.as_str(), i.data.as_slice()))
+        .collect();
     if run_suite("bytes-1024") {
-        let inputs: Vec<(&str, &[u8])> = byte_inputs()
-            .iter()
-            .map(|i| (i.name.as_str(), i.data.as_slice()))
-            .collect();
         bench_byte_suite(
             "bytes-1024",
             &inputs,
@@ -61,10 +62,6 @@ fn main() {
         );
     }
     if run_suite("bytes-16k") {
-        let inputs: Vec<(&str, &[u8])> = byte_inputs()
-            .iter()
-            .map(|i| (i.name.as_str(), i.data.as_slice()))
-            .collect();
         bench_byte_suite(
             "bytes-16k",
             &inputs,
@@ -81,12 +78,18 @@ fn main() {
             batch_ns,
         );
     }
+    if run_suite("bytes-32k") {
+        let ph_d3 = ByteOptions::ph()
+            .with_block_size(32_768)
+            .with_segment_blocks(0)
+            .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
+        bench_byte_suite("bytes-32k", &inputs, &[("ph-d3", ph_d3)], samples, batch_ns);
+    }
     if run_suite("bytes-bool") {
         let synth = synthetic_bool_inputs();
-        let mut inputs: Vec<(&str, &[u8])> = byte_inputs()
-            .iter()
-            .filter(|i| i.data.iter().all(|&b| b <= 1))
-            .map(|i| (i.name.as_str(), i.data.as_slice()))
+        let mut inputs: Vec<_> = inputs
+            .into_iter()
+            .filter(|(_, data)| data.iter().all(|&b| b <= 1))
             .collect();
         inputs.extend(synth.iter().map(|(n, d)| (*n, d.as_slice())));
         bench_byte_suite(
