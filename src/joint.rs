@@ -943,7 +943,6 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
     max_syms: usize,
     max_depth: u8,
 ) -> bool {
-    const FLAT_POWS: [u8; 7] = [0, 2, 3, 4, 5, 6, 7];
     debug_assert!(matches!(SLOTS, 8 | 16 | 32));
     // Integer objective: 16 * code length + PENALTY * internal depth.
     let depths = [
@@ -1002,17 +1001,23 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
 
     // Each internal depth consumes its share of the deepest-level slots.
     for s in start..SLOTS {
-        let mut reachable = [0u16; MAX_SYMBOLS];
-        let mut n_reach = 0usize;
+        // Keep only sparse rows as a list. Dense sweeps handle unreachable
+        // states directly, so stop scanning once we have enough for a sweep.
+        let mut reachable = [0u8; 16];
+        let mut n_reach = 0;
         for (k, &v) in dp[s][..sigma].iter().enumerate() {
             if v != u32::MAX {
-                reachable[n_reach] = k as u16;
+                reachable[n_reach] = k as u8;
                 n_reach += 1;
+                if n_reach == reachable.len() {
+                    break;
+                }
             }
         }
         if n_reach == 0 {
             continue;
         }
+        let dense = n_reach == reachable.len();
         for &(int_d, slot_cost) in depths {
             let ns = s + slot_cost;
             if ns > SLOTS {
@@ -1031,38 +1036,32 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
                 };
                 let unit_cost = 16 * u32::from(code_len) + split_pen;
                 let packed_meta = ((s as u32) << 23) | ((u32::from(code_len)) << 9) | (cnt as u32);
-                let end = if ns < SLOTS && cnt < sigma {
-                    (sigma - cnt).min(max_k_total + 1)
-                } else {
-                    0
-                };
-                let mut vk = 0;
-                if n_reach >= 16 && end > 0 {
-                    // ns > s: the immutable source row precedes the destination row.
+                let limit = (max_k_total + 1).min(sigma);
+                let terminal = sigma.saturating_sub(cnt);
+                let tail_start = if ns == SLOTS {
+                    // The final slot must cover all remaining symbols.
+                    terminal
+                } else if dense && terminal != 0 {
+                    let end = terminal.min(limit);
                     let (source, destination) = dp.split_at_mut(ns);
-                    vk = crate::simd::shallow_cost_row(
+                    crate::simd::shallow_cost_row(
                         &source[s][..end],
                         &pf[..=sigma],
                         cnt,
                         unit_cost,
                         &mut destination[0][cnt..cnt + end],
-                    );
-                }
-                // After a dense SIMD sweep, visit only its bounded scalar suffix. Looking
-                // that suffix up in `reachable` costs a binary search for every transition;
-                // unreachable entries already carry MAX and cannot improve any cost.
-                let tail_len = if vk == 0 {
-                    n_reach
+                    )
                 } else {
-                    (max_k_total + 1).min(sigma).saturating_sub(vk)
+                    0
                 };
-                for index in 0..tail_len {
-                    let k = if vk == 0 {
-                        usize::from(reachable[index])
+                let range = if dense { tail_start..limit } else { 0..n_reach };
+                for index in range {
+                    let k = if dense {
+                        index
                     } else {
-                        vk + index
+                        usize::from(reachable[index])
                     };
-                    if k > max_k_total {
+                    if k >= limit {
                         break;
                     }
                     let base = dp[s][k];

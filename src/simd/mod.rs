@@ -2592,8 +2592,9 @@ pub(crate) fn encode_spine_bits(
     }
 }
 
-/// Update dense shallow-tree DP candidates, returning the number handled. The caller handles
-/// remaining indices and sparse rows. Prefix sums are monotone and each weight * unit fits u32.
+/// Update the dense part of a shallow-tree cost row. Work on contiguous slices
+/// of equal length so LLVM can vectorize across candidate symbol counts.
+#[inline]
 pub(crate) fn shallow_cost_row(
     source: &[u32],
     prefix: &[u32],
@@ -2601,17 +2602,17 @@ pub(crate) fn shallow_cost_row(
     unit: u32,
     destination: &mut [u32],
 ) -> usize {
-    assert!(destination.len() == source.len() && prefix.len() >= source.len() + count);
-    debug_assert!(
-        u32::try_from(u64::from(prefix.last().copied().unwrap_or(0)) * u64::from(unit)).is_ok()
-    );
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    if !neon_disabled_for_tests() {
-        // SAFETY: Slice lengths cover every vector load/store; cfg guarantees NEON.
-        return unsafe { neon::shallow_cost_row_neon(source, prefix, count, unit, destination) };
+    let n = source.len() & !7;
+    let low = &prefix[..n];
+    let high = &prefix[count..][..n];
+    let dst = &mut destination[..n];
+    for k in 0..n {
+        // The scaled histogram bounds the product. Saturating addition keeps
+        // unreachable states (u32::MAX) from wrapping into winning costs.
+        let cost = source[k].saturating_add((high[k] - low[k]) * unit);
+        dst[k] = dst[k].min(cost);
     }
-    let _ = unit;
-    0
+    n
 }
 
 #[cfg(test)]
