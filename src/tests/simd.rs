@@ -23,6 +23,7 @@ use crate::simd::pack_64_bytes01;
 use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_for_children;
 use crate::simd::popcount_bits;
+use crate::simd::rank_before;
 use crate::simd::test_only::map_bytes_lut_scalar;
 use crate::simd::test_only::merge_cst_cst_scalar;
 use crate::simd::test_only::merge_cst_vec_scalar;
@@ -63,6 +64,19 @@ fn naive_merge(bm: &[u8], k: usize, left: &[u8], right: &[u8]) -> (Vec<u8>, usiz
         }
     }
     (out, rc)
+}
+
+#[test]
+fn rank_before_matches_every_prefix() {
+    let bm = core::array::from_fn::<_, 81, _>(|i| (i * 37 + 19) as u8);
+    for len in [1, 15, 16, 17, 63, 64, 65, 80, 81] {
+        let bytes = &bm[..len];
+        let mut ones = 0;
+        for pos in 0..len * 8 {
+            assert_eq!(rank_before(bytes, pos), ones, "len={len}, pos={pos}");
+            ones += usize::from((bytes[pos / 8] >> (pos % 8)) & 1);
+        }
+    }
 }
 
 #[test]
