@@ -1166,7 +1166,11 @@ pub(crate) fn parse_rans_body<'a>(
 
 /// Validates strictly increasing `u16` indices `< len` in `idx_bytes`, invoking `visit` for each.
 #[inline]
-fn for_each_sparse_index(idx_bytes: &[u8], len: usize, mut visit: impl FnMut(usize)) -> Result<()> {
+pub(crate) fn for_each_sparse_index(
+    idx_bytes: &[u8],
+    len: usize,
+    mut visit: impl FnMut(usize),
+) -> Result<()> {
     let mut prev: Option<usize> = None;
     for &[lo, hi] in idx_bytes.as_chunks::<2>().0 {
         let idx = usize::from(u16::from_le_bytes([lo, hi]));

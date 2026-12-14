@@ -486,3 +486,36 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
 
     Ok(())
 }
+
+#[test]
+fn sparse_leaf_pairs_keep_dense_inspection_and_validate_indices() -> Result<()> {
+    let tree = PivcoTree::from_bytes(&[1, 0, 7, 0, 241])?;
+    for (common, rare, marker) in [
+        (7, 241, BitmapMarker::SparseOnes),
+        (241, 7, BitmapMarker::SparseZeros),
+    ] {
+        for len in [128, 513, 32767] {
+            let mut input = vec![common; len];
+            input[len - 1] = rare;
+            let opts = ByteOptions::op_pha().with_block_size(len);
+            let enc = EncodedBytes::encode_with_tree(&input, tree.clone(), opts)?;
+            assert_eq!(enc.payload()[2], marker.to_byte());
+            assert_eq!(enc.decode()?, input);
+            let layout = crate::inspect::inspect_bytes(&enc.to_bytes()?);
+            assert!(layout.error.is_none());
+            assert_eq!(layout.blocks[0].symbols, input);
+            let bits = &layout.blocks[0].bitmaps[0].bits;
+            for (i, &b) in input.iter().enumerate() {
+                assert_eq!((bits[i / 8] >> (i % 8)) & 1, u8::from(b == 241));
+            }
+            let mut corrupt = enc.payload().to_vec();
+            corrupt[8..10].copy_from_slice(&(len as u16).to_le_bytes());
+            assert!(
+                ByteDecoder::new()
+                    .decode_block_slice(&tree, &corrupt, len)
+                    .is_err()
+            );
+        }
+    }
+    Ok(())
+}

@@ -26,6 +26,9 @@ use crate::wire::TreeOpcode;
 
 /// Receives the fields a parser reads. Offsets are relative to the slice the parser was given.
 pub(crate) trait Trace {
+    /// Whether decoding must materialize the dense bitmap for `bitmap`.
+    const WANTS_BITMAP: bool = false;
+
     /// The parser read `field` from `start..end`.
     #[inline]
     fn field(&mut self, _start: usize, _end: usize, _field: Field) {}
@@ -355,6 +358,8 @@ impl Recorder {
 }
 
 impl Trace for Recorder {
+    const WANTS_BITMAP: bool = true;
+
     fn field(&mut self, start: usize, end: usize, field: Field) {
         self.regions.push(Region {
             start: self.base + start,
