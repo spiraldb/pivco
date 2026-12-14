@@ -23,7 +23,12 @@ def load(path: str) -> dict[tuple[str, str, str], dict]:
         rows = list(csv.DictReader(f, delimiter="\t"))
     out = {}
     for r in rows:
-        out[(r["suite"], r["input"], r["mode"])] = {
+        # Older drivers called the platform default "bytes-16k", even on
+        # Linux where it was 32 KiB. Keep these separate from fixed sizes.
+        suite = r["suite"]
+        if suite == "bytes-16k" and "block_size" not in r:
+            suite = "bytes-default"
+        out[(suite, r["input"], r["mode"])] = {
             "bytes": int(r["bytes"]),
             "size": int(r["size"]),
             "tree_payload": int(r["tree_payload"]),
