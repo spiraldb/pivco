@@ -17,9 +17,11 @@ use crate::BytesView;
 use crate::DEFAULT_BYTE_BLOCK_SIZE;
 use crate::DecodeWorkspace;
 use crate::EncodedBytes;
+use crate::JointEffort;
 use crate::MAX_BYTE_BLOCK_SIZE;
 use crate::PivcoTree;
 use crate::Result;
+use crate::ShallowDepth;
 
 /// The parts of an [`EncodedBytes`], copied into separate buffers as a host would store them.
 struct HostParts {
@@ -219,6 +221,31 @@ fn test_view_from_parts_matches_encoded_bytes() -> Result<()> {
                 let parsed = BytesView::parse(&container, &mut trees)?;
                 assert_view_matches(&parsed, &enc, input)?;
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn shallow_decode_into_exact_output() -> Result<()> {
+    let block = MAX_BYTE_BLOCK_SIZE;
+    let opts = ByteOptions::ph()
+        .with_block_size(block)
+        .with_segment_blocks(0)
+        .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
+    // Single leaf, leaf pair, flat root, and a tree that needs a merge.
+    for alphabet in [
+        &[7u8][..],
+        &[7, 23],
+        &[1, 7, 23, 42],
+        &[1, 1, 1, 1, 7, 23, 42, 97],
+    ] {
+        for len in [block, block + 1, 2 * block - 1, 2 * block] {
+            let input: Vec<_> = alphabet.iter().copied().cycle().take(len).collect();
+            let encoded = EncodedBytes::encode(&input, opts)?;
+            let mut out = vec![0xFF; len];
+            encoded.as_view().decode_into(&mut out)?;
+            assert_eq!(out, input);
         }
     }
     Ok(())
