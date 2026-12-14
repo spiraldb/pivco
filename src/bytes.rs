@@ -2237,7 +2237,9 @@ impl<'a> BytesView<'a> {
         if self.len == 0 {
             return Ok(());
         }
-        let mut ws = DecodeWorkspace::for_tree(self.tree(), self.block_size.min(self.len));
+        // Full blocks decode directly into the caller's buffer. Grow scratch only for
+        // blocks that need it, including any later segment with a different tree.
+        let mut ws = DecodeWorkspace::empty();
         for b in 0..self.num_blocks() {
             if self.block_is_raw(b) {
                 let start = b * self.block_size;
@@ -3241,11 +3243,11 @@ fn decompress_raw_container(
 /// Decodes block `block_idx` of a stream of length `stream_len` into `out` (`out.len() >=
 /// stream_len`).
 ///
-/// A block with at least `MERGE_OVERREAD` bytes of `out` after it decodes in place. One without
-/// that slack but with `MERGE_OVERREAD` bytes of `out` before it decodes in place shifted back by
-/// the missing slack, then moves forward over the bytes it shifted into, which are saved and put
-/// back. A single block (or early block) lacking both writes its root merge directly into
-/// `out[start..start + block_len]` without copying `ws.root_syms -> out`.
+/// Decode in place when the output has room for SIMD overreads. A single-node tree
+/// (leaf, flat, or two leaves) needs no slack and can always use the exact output slice.
+/// For larger trees near the end, borrow slack from the previous block, then move the
+/// result forward and restore the borrowed bytes. If neither side has room, use the
+/// exact-length decoder with a separate root buffer.
 fn decode_block_at(
     ws: &mut DecodeWorkspace,
     tree: &PivcoTree,
@@ -3260,7 +3262,7 @@ fn decode_block_at(
     let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
     if shift == 0 {
         ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
-    } else if shift <= start {
+    } else if shift <= start && tree.nodes.len() > 1 {
         let lo = start - shift;
         let mut saved = [0u8; MERGE_OVERREAD];
         saved[..shift].copy_from_slice(&out[lo..start]);
