@@ -67,9 +67,11 @@ jobs:
       PIVCO_BENCH_INPUTS: all
       PIVCO_BENCH_MAX_BYTES: "0"
       PIVCO_BENCH_MAX_ROWS: "0"
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # Compare the tested merge with its actual base, even on older PRs.
+          fetch-depth: 2
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/system-info
       - name: Cache benchmark data
@@ -86,7 +88,8 @@ jobs:
         if: github.event_name == 'pull_request'
         continue-on-error: true
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          BASE_SHA=$(git rev-parse HEAD^1)
+          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           cp pivco-bench/examples/bench_all.rs "$RUNNER_TEMP/base/pivco-bench/examples/bench_all.rs"
           cd "$RUNNER_TEMP/base"
