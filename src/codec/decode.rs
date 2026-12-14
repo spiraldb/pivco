@@ -14,6 +14,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::simd::popcount_bits;
+use crate::simd::rank_before;
 use crate::tree::ChildSpec;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
@@ -47,9 +48,6 @@ pub(super) fn skip_subtree(
     while sp > 0 {
         sp -= 1;
         let (node_idx, n) = stack[sp];
-        if n == 0 {
-            continue;
-        }
         match &tree.nodes[usize::from(node_idx)] {
             PivcoNode::SingleLeaf { .. } => {}
             PivcoNode::Flat { depth, .. } => {
@@ -68,48 +66,28 @@ pub(super) fn skip_subtree(
             } => {
                 let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                     && matches!(right_child, ChildSpec::Leaf(_));
-                match parse_internal_node_traced(both_leaves, n, hdr, hcur, body, bcur, 0, &mut ())?
-                {
-                    ParsedNode::AllZero => {
-                        if let ChildSpec::Node(l_idx) = *left_child {
-                            pivco_ensure!(sp < stack.len(), "PIVCO skip_subtree stack overflow");
-                            stack[sp] = (l_idx, n);
-                            sp += 1;
-                        }
-                    }
-                    ParsedNode::AllOne => {
-                        if let ChildSpec::Node(r_idx) = *right_child {
-                            pivco_ensure!(sp < stack.len(), "PIVCO skip_subtree stack overflow");
-                            stack[sp] = (r_idx, n);
-                            sp += 1;
-                        }
-                    }
-                    ParsedNode::Coded { n_right, .. } => {
-                        if !both_leaves {
-                            let k_right = usize::from(n_right);
-                            let k_left = n - k_right;
-                            // Push right before left so left is popped first (DFS pre-order).
-                            if k_right > 0
-                                && let ChildSpec::Node(r_idx) = *right_child
-                            {
-                                pivco_ensure!(
-                                    sp < stack.len(),
-                                    "PIVCO skip_subtree stack overflow"
-                                );
-                                stack[sp] = (r_idx, k_right);
-                                sp += 1;
-                            }
-                            if k_left > 0
-                                && let ChildSpec::Node(l_idx) = *left_child
-                            {
-                                pivco_ensure!(
-                                    sp < stack.len(),
-                                    "PIVCO skip_subtree stack overflow"
-                                );
-                                stack[sp] = (l_idx, k_left);
-                                sp += 1;
-                            }
-                        }
+                let n_right = match parse_internal_node_traced(
+                    both_leaves,
+                    n,
+                    hdr,
+                    hcur,
+                    body,
+                    bcur,
+                    0,
+                    &mut (),
+                )? {
+                    ParsedNode::AllZero => 0,
+                    ParsedNode::AllOne => n,
+                    ParsedNode::Coded { n_right, .. } => usize::from(n_right),
+                };
+                // The wire stores the left subtree first, so push it last.
+                for (child, count) in [(*right_child, n_right), (*left_child, n - n_right)] {
+                    if count > 0
+                        && let ChildSpec::Node(idx) = child
+                    {
+                        pivco_ensure!(sp < stack.len(), "PIVCO skip_subtree stack overflow");
+                        stack[sp] = (idx, count);
+                        sp += 1;
                     }
                 }
             }
@@ -234,7 +212,7 @@ pub(crate) fn decode_symbol_at_block(
                         if let ChildSpec::Leaf(sym) = chosen {
                             return Ok(sym);
                         }
-                        (bit, popcount_bits(bm, pos))
+                        (bit, rank_before(bm, pos))
                     }
                     EncodedBitmap::Sparse { idx_bytes, invert } => {
                         let (bit, ob) = scan_sparse_at(idx_bytes, len, pos, invert)?;
@@ -258,7 +236,7 @@ pub(crate) fn decode_symbol_at_block(
                         if let ChildSpec::Leaf(sym) = chosen {
                             return Ok(sym);
                         }
-                        (bit, popcount_bits(bm, pos))
+                        (bit, rank_before(bm, pos))
                     }
                 };
 
