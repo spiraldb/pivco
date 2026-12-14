@@ -24,6 +24,12 @@ pub struct Input<T> {
     pub data: Vec<T>,
 }
 
+impl<T> std::fmt::Display for Input<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
 /// The directory `scripts/fetch-bench-data.sh` writes to.
 #[must_use]
 pub fn data_dir() -> PathBuf {

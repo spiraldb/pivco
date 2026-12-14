@@ -4,8 +4,8 @@
 //! `pivco` against the C `pivco-huffman` on real data: byte container encode and decode on real
 //! files.
 //!
-//! CI measures one mode per input plus the Auto encoder on Mozilla. Local runs include every
-//! mode and, when the reference is available, its C counterparts. See `BENCHMARKING.md`.
+//! CI measures one mode per input plus Auto encode on Mozilla and PH D3 view decode on
+//! AdvEngineID. Local runs include every mode and the C reference when available.
 
 #![allow(clippy::unwrap_used)]
 
@@ -15,7 +15,9 @@ use std::fmt::Formatter;
 use divan::Bencher;
 use divan::counter::BytesCount;
 use pivco::ByteOptions;
+use pivco::EncodedBytes;
 use pivco::JointEffort;
+use pivco::ShallowDepth;
 use pivco_bench::Input;
 use pivco_bench::byte_inputs;
 
@@ -78,6 +80,13 @@ fn cases<T>(inputs: &'static [Input<T>], modes: &[Mode]) -> Vec<Case<T>> {
         .collect()
 }
 
+fn ci_input(name: &str) -> &'static Input<u8> {
+    byte_inputs()
+        .iter()
+        .find(|i| i.name == name)
+        .unwrap_or_else(|| panic!("missing CI input {name}; run scripts/fetch-bench-data.sh"))
+}
+
 fn byte_cases(encode: bool) -> Vec<Case<u8>> {
     let inputs = byte_inputs();
     if option_env!("PIVCO_BENCH_CI").is_none() {
@@ -92,10 +101,7 @@ fn byte_cases(encode: bool) -> Vec<Case<u8>> {
         ("hits.AdvEngineID.u8", Mode::Pha),
         ("hits.CounterID.u8", Mode::Pha),
     ] {
-        let input = inputs
-            .iter()
-            .find(|i| i.name == name)
-            .unwrap_or_else(|| panic!("missing CI input {name}; run scripts/fetch-bench-data.sh"));
+        let input = ci_input(name);
         selected.push(Case { input, mode });
         if encode && name == "silesia.mozilla" {
             selected.push(Case {
@@ -151,6 +157,34 @@ fn bytes_decode(bencher: Bencher, case: Case<u8>) {
         .counter(BytesCount::new(input.len()))
         .bench_local(|| {
             pivco::decompress_bytes_into(divan::black_box(&encoded), &mut out).unwrap();
+            divan::black_box(&out);
+        });
+}
+
+// Exercise the already-parsed view used by array readers. AdvEngineID combines
+// sparse constant merges and a flat subtree in PH D3.
+fn d3_inputs() -> Vec<&'static Input<u8>> {
+    if option_env!("PIVCO_BENCH_CI").is_some() {
+        vec![ci_input("hits.AdvEngineID.u8")]
+    } else {
+        byte_inputs().iter().collect()
+    }
+}
+
+#[divan::bench(args = d3_inputs(), name = concat!("ph_d3_decode_into", env!("PIVCO_BENCH_SUFFIX")))]
+fn ph_d3_decode_into(bencher: Bencher, input: &Input<u8>) {
+    let opts = ByteOptions::ph()
+        .with_block_size(32_768)
+        .with_segment_blocks(0)
+        .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
+    let encoded = EncodedBytes::encode(&input.data, opts).unwrap();
+    let mut out = vec![0u8; input.data.len()];
+    encoded.decode_into(&mut out).unwrap();
+    assert!(out == input.data, "{input}: round trip mismatch");
+    bencher
+        .counter(BytesCount::new(input.data.len()))
+        .bench_local(|| {
+            divan::black_box(&encoded).decode_into(&mut out).unwrap();
             divan::black_box(&out);
         });
 }
