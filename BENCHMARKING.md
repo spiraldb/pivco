@@ -76,6 +76,10 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 The `bench/all` report includes the matching `bytes-32k/ph-d3` container size and encode
 and decode throughput. To run just that suite locally, use
 `PIVCO_BENCH_ALL_SUITES=bytes-32k cargo run --release -p pivco-bench --example bench_all`.
+The `view-32k` and `view-256k` rows measure `EncodedBytes::encode` and
+`decode_into` on the first 32 KiB and 256 KiB of each input, respectively, with parsing
+outside the timed loop. The PR comment shows the aggregates. The linked Actions run
+includes the per-input breakdown for each architecture.
 CodSpeed measures pre-parsed D3 decode on `hits.AdvEngineID.u8` separately from container parsing.
 
 Local walltime builds include the C twins when the reference is present. Both CodSpeed CI

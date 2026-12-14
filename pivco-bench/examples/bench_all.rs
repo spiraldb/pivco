@@ -14,7 +14,7 @@
 //! Environment knobs:
 //! - `PIVCO_BENCH_ALL_SAMPLES`: median over this many batches (default `11`).
 //! - `PIVCO_BENCH_ALL_BATCH_MS`: target duration of one batch in ms (default `2`).
-//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-1024,bytes-16k,bytes-32k,bytes-bool`).
+//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-1024,bytes-16k,bytes-32k,view-32k,view-256k,bytes-bool`).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -27,6 +27,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use pivco::ByteOptions;
+use pivco::EncodedBytes;
 use pivco::JointEffort;
 use pivco::ShallowDepth;
 use pivco_bench::byte_inputs;
@@ -78,12 +79,39 @@ fn main() {
             batch_ns,
         );
     }
+    let ph_d3 = ByteOptions::ph()
+        .with_block_size(32_768)
+        .with_segment_blocks(0)
+        .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
     if run_suite("bytes-32k") {
-        let ph_d3 = ByteOptions::ph()
-            .with_block_size(32_768)
-            .with_segment_blocks(0)
-            .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
         bench_byte_suite("bytes-32k", &inputs, &[("ph-d3", ph_d3)], samples, batch_ns);
+    }
+    // Array readers already have a parsed tree and offsets. Measure one and eight
+    // blocks separately so the cost per array stays visible on long input files.
+    for (suite, limit) in [("view-32k", 32_768), ("view-256k", 262_144)] {
+        if run_suite(suite) {
+            assert!(!inputs.is_empty(), "run scripts/fetch-bench-data.sh");
+            for &(name, data) in &inputs {
+                let chunk = &data[..data.len().min(limit)];
+                let encoded = EncodedBytes::encode(chunk, ph_d3).unwrap();
+                let mut out = vec![0; chunk.len()];
+                encoded.decode_into(&mut out).unwrap();
+                assert!(out == chunk, "{suite}/{name}: byte roundtrip mismatch");
+                let encode_ns = time_one(samples, batch_ns, || {
+                    black_box(EncodedBytes::encode(black_box(chunk), ph_d3).unwrap());
+                });
+                let decode_ns = time_one(samples, batch_ns, || {
+                    black_box(&encoded).decode_into(&mut out).unwrap();
+                    black_box(&out);
+                });
+                println!(
+                    "{suite}\t{name}\tph-d3\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}",
+                    chunk.len(),
+                    encoded.serialized_len(),
+                    encoded.compressed_bytes(),
+                );
+            }
+        }
     }
     if run_suite("bytes-bool") {
         let synth = synthetic_bool_inputs();
