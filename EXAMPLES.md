@@ -5,10 +5,8 @@ SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributor
 
 # PIVCO wire format examples
 
-This document walks through the bytes that `pivco` writes. [Part 1](#part-1-byte-encoding) covers
-byte encoding: the tree, the block payload, the bitmaps and the byte container. [Part
-2](#part-2-integer-encoding) adds what integers need on top of that: Pow2-Bin symbols, raw bits and
-the integer codec buffers. Every byte shown is real encoder output.
+This document walks through the bytes that `pivco` writes: the tree, the block payload, the bitmaps
+and the byte container. Every byte shown is real encoder output.
 
 [`FORMAT.md`](FORMAT.md) is the specification. This document illustrates it; where the two
 disagree, `FORMAT.md` governs.
@@ -19,10 +17,10 @@ Conventions:
   value 503 (`0x01f7`) appears as `f7 01`.
 - Bit-packed streams are **LSB-first**. Bit `i` of a bitmap is bit `i % 8` of byte `i / 8`, where
   bit `0` is the least significant bit: the byte `0a` (`0b0000_1010`) has bits `1` and `3` set, so
-  its first four positions are `0, 1, 0, 1`. Multi-bit fields (flat-subtree codes and `raw_bits`)
-  likewise place item `0` in the lowest bits and pack later items immediately above it.
+  its first four positions are `0, 1, 0, 1`. Multi-bit fields (flat-subtree codes) likewise place
+  item `0` in the lowest bits and pack later items immediately above it.
 
-## Part 1: Byte encoding
+## Byte encoding
 
 Byte encoding compresses a byte slice into one self-contained blob. Every byte value (`0..=255`) is
 already a symbol, so the input goes straight into the tree without pre-mapping. The encoder:
@@ -366,178 +364,19 @@ Two other cases show how the container scales down and up:
 
 See [Byte container](FORMAT.md#byte-container) in the spec.
 
-## Part 2: Integer encoding
-
-Integer encoding compresses non-negative 64-bit integer columns for a host format such as Vortex. It
-reuses everything from Part 1 — the exact same serialized tree, block payloads and bitmap markers —
-with two changes:
-
-1. **Values split into Pow2-Bin symbols plus extra bits.** Because a `u64` column can contain far
-   more than 256 distinct values, each integer is split into a bucket symbol in `0..=149` (coded by
-   the wavelet tree) and verbatim low bits (packed into `raw_bits`; see
-   [Values to symbols](#values-to-symbols)).
-2. **The host owns the outer framing.** Instead of one self-contained blob, the codec returns small
-   metadata fields plus three aligned buffers (`block_headers`, `tree_payload`, `raw_bits`) for the
-   host to store ([Integer codec buffers with raw bits](#integer-codec-buffers-with-raw-bits)).
-
-### Values to symbols
-
-Pow2-Bin maps every `u64` bijectively to one of 150 symbols (`0..=149`):
-
-- **Exact (`u < 32`)**: `symbol = u`, `extra_bits = 0`.
-- **Bucketed (`u >= 32`)**: let `k = floor(log2(u))` (`5..=63`). The symbol captures `k` and the bit
-  immediately below the leading `1` (`b = (u >> (k - 1)) & 1`), leaving the low `e = k - 1` bits as
-  verbatim `raw` bits: `symbol = 32 + 2 * (k - 5) + b`.
-
-Splitting `100` (`k = 6`, `e = 5`) and `1000` (`k = 9`, `e = 8`) in binary:
-
-```text
-  100 = 0b11_00100        top two bits 11 (k = 6, upper half [96, 128))   -> sym 35, raw = 00100 (4)
- 1000 = 0b11_11101000     top two bits 11 (k = 9, upper half [768, 1024)) -> sym 41, raw = 11101000 (232)
-```
-
-Each power-of-two octave `[2^k, 2^(k+1))` thus splits into two equal halves:
-
-| Values | Symbol | Base | Extra bits (`e`) |
-| --- | --- | --- | --- |
-| `0..=31` | `0..=31` (`u` itself) | `u` | `0` |
-| `32..=47` | `32` (`0x20`) | `32` | `4` |
-| `48..=63` | `33` (`0x21`) | `48` | `4` |
-| `64..=95` | `34` (`0x22`) | `64` | `5` |
-| `96..=127` | `35` (`0x23`) | `96` | `5` |
-| … | … | … | … |
-| `768..=1023` | `41` (`0x29`) | `768` | `8` |
-| `1024..=1535` | `42` (`0x2a`) | `1024` | `9` |
-| `1536..=2047` | `43` (`0x2b`) | `1536` | `9` |
-| `2048..=3071` | `44` (`0x2c`) | `2048` | `10` |
-| `3072..=4095` | `45` (`0x2d`) | `3072` | `10` |
-| … | … | … | … |
-| `2^63 ..= 2^63 + 2^62 - 1` | `148` (`0x94`) | `2^63` | `62` |
-| `2^63 + 2^62 ..= 2^64 - 1` | `149` (`0x95`) | `2^63 + 2^62` | `62` |
-
-A reader recovers `(base, e)` from `symbol` alone: for `s >= 32`, `e = (s - 24) >> 1` and
-`base = (2 + ((s - 32) & 1)) << e`, reconstructing `u = base | raw`. Because `e` is determined by
-`symbol`, `raw_bits` stores no bit-width headers.
-
-See [Pow2-Bin symbols and extra bits](FORMAT.md#pow2-bin-symbols-and-extra-bits) in the spec.
-
-### Integer codec buffers with raw bits
-
-The integer codec produces:
-
-- `tree_payload`: the concatenated block payloads, identical in format to Part 1.
-- `raw_bits`: `u64` words carrying the concatenated `e`-bit `raw` tails of each block's symbols,
-  packed LSB-first in element order. Every block starts at bit `0` of a fresh `u64` word. When every
-  symbol in the tree is `< 32`, `raw_bits` is empty.
-- `block_headers`: `B + 1` entries (`B` blocks plus a final sentinel). When all tree symbols are
-  `< 32`, each entry is one `u32` (`[tree_byte_offset]`, 4 bytes). When any tree symbol is `>= 32`,
-  each entry is two `u32`s (`[tree_byte_offset, raw_word_offset]`, 8 bytes).
-
-The host stores `tree`, `features`, `block_shift` (`10..=13`) and `last_block_len` (`2^block_shift`
-values per full block, and `last_block_len` in the final block).
-
-#### One block
-
-The four `u64` values `[3, 100, 3, 1000]` map to symbols `[3, 35, 3, 41]`, matching the frequency
-pattern of `abac` (`3` for `'a'`, `35` for `'b'`, `41` for `'c'`). With `PivcoOptions::ph()`, the
-encoder produces:
-
-```text
- host metadata  block_shift = 12 (4096/block), last_block_len = 4, features = 0
- tree           01 00 03 01 00 23 00 29                      same shape as abac (3, 35, 41)
- tree_payload   04 00 00 02 00 00 00 00 0a 02 00 00          identical 12 bytes to abac
- block_headers  00 00 00 00  00 00 00 00                     block 0: payload 0, raw word 0
-                0c 00 00 00  01 00 00 00                     sentinel: 12 B payload, 1 u64 word
- raw_bits       04 1d 00 00 00 00 00 00                      [0x0000_0000_0000_1d04]
-```
-
-After decoding `[3, 35, 3, 41]` from `tree_payload`, the reader consumes `0 + 5 + 0 + 8 = 13` bits
-LSB-first from `raw_bits[0] = 0x1d04` (`0b0001_1101_0000_0100`):
-
-```text
- bits 63..13 (unused)      bits 12..5 (8 bits, pos 3)      bits 4..0 (5 bits, pos 1)
-       0...0                  1110_1000 = 232                 00100 = 4
-                           768 | 232 = 1000                96 | 4 = 100
-```
-
-| Position | Symbol | Base | Extra bits | Bits of `0x1d04` | Raw | Reconstructed `u` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `0` | `3` (`0x03`) | `3` | `0` | — | — | `3` |
-| `1` | `35` (`0x23`) | `96` | `5` | `4..=0` | `4` | `96 \| 4 = 100` |
-| `2` | `3` (`0x03`) | `3` | `0` | — | — | `3` |
-| `3` | `41` (`0x29`) | `768` | `8` | `12..=5` | `232` | `768 \| 232 = 1000` |
-
-#### Several blocks
-
-Encoding 2,500 values where `v[i] = 1000 + i` when `i % 100 == 99` and `7` otherwise, using
-`PivcoOptions::pha().with_block_shift(10)` (`1,024` values per full block), produces `B = 3` blocks
-of lengths `1,024`, `1,024` and `452`:
-
-- **Host metadata**: `block_shift = 10`, `last_block_len = 452`, `features = 0`, and tree
-  `01 00 07 02 2a 2b 2c 2d` — root splitting left leaf `7` (`0` extra bits) from a depth-2 flat
-  subtree over symbols `42, 43` (`9` extra bits each) and `44, 45` (`10` extra bits each).
-- **`block_headers`** (four 8-byte entries):
-
-```text
- offset  bytes                        tree_payload offset   raw_bits word offset
- 0       00 00 00 00  00 00 00 00     0                     0      block 0 (1,024 values)
- 8       20 00 00 00  02 00 00 00     32                    2      block 1 (1,024 values)
- 16      40 00 00 00  04 00 00 00     64                    4      block 2 (452 values)
- 24      54 00 00 00  05 00 00 00     84                    5      sentinel (buffer ends)
-```
-
-- **`tree_payload`** (84 bytes): blocks 0 and 1 each hold 10 non-`7` values (8-byte header section
-  `03 00 03 0a 00 00 00 00` + 20 bytes of ten `u16` positions + 3 bytes of ten 2-bit flat codes +
-  1 pad byte = 32 bytes each); block 2 holds 5 non-`7` values (20 bytes, at `tree_payload[64..84]`):
-
-```text
- offset  bytes                           field (within block 2, n = 452)
- 0..2    03 00                           hdr_len = 3 (b0 = (2 + 3 + 3) & !3 = 8)
- 2..5    03 05 00                        root header (!both_leaves): sparse ones, n_right = 5 (= count)
- 5..8    00 00 00                        3 zero pad bytes to b0 = 8
- 8..18   33 00 97 00 fb 00 5f 01 c3 01   body (b = 0..10): positions 51, 151, 251, 351, 451
- 18..20  ff 03                           body (b = 10..12): five 2-bit flat codes (all 11 = sym 45)
-```
-
-- **`raw_bits`** (5 `u64` words):
-  - **Block 0** (`words 0..2`): ten 9-bit fields (`90` bits total; the 8th field straddles bit `63`
-    of word `0` and bits `0..8` of word `1`, with bits `26..64` of word `1` zero-padded).
-  - **Block 1** (`words 2..4`): ten 10-bit fields (`100` bits total, starting fresh at bit `0` of
-    word `2`).
-  - **Block 2** (`words 4..5`): five 10-bit fields (`50` bits in word `4` = `0x0001_ab51_ce31_fc1b`).
-
-**Random access to a single index (`i = 2299`) without touching blocks 0 or 1:**
-
-1. **Locate the block**: `b = 2299 >> 10 = 2`, in-block offset `p = 2299 & 1023 = 251`.
-2. **Slice block 2's buffers** from `block_headers` entries `2` and `3`: `tree_payload[64..84]` and
-   `raw_bits[4..5]`. Since `b == B - 1`, the block length is `last_block_len = 452`.
-3. **Decode symbol at `p = 251`**: `hdr_len = 3` places `body` at offset `8`, and the root header
-   `03 05 00` gives sparse ones with `n_right = count = 5`. In the sparse-ones list `[51, 151, 251,
-   351, 451]` at `8..18`, `251` is found at index `2`, so bit `251` is `1` and `rank1(251) = 2`.
-   Past the `5 * 2 = 10`-byte list sit the right child's flat codes `ff 03` (`0x03ff`) at `18..20`,
-   where code `2` occupies bits `4..=5`, which is `0b11 = 3` → symbol `45` (`base = 3072`, `e = 10`).
-4. **Sum preceding extra bits in block 2**: only positions `51` and `151` precede `251` among
-   symbols `>= 32` (all other prior positions are leaf `7` with `0` extra bits), and both decode to
-   symbol `45` (`10` bits each), giving bit offset `10 + 10 = 20` within `raw_bits[4]`.
-5. **Reconstruct**: `(0x0001_ab51_ce31_fc1b >> 20) & 0x3ff = 227`, so `3072 | 227 = 3299`
-   (`= 1000 + 2299`).
-
-See [Buffers and host metadata](FORMAT.md#buffers-and-host-metadata) in the spec.
-
 ## Feature bits
 
 Tree opcodes and bitmap markers cover extensions that a reader encounters while parsing nodes. Some
-future changes — such as a new `block_headers` entry layout or an extra buffer section — would cause
-an old reader to misinterpret bytes before reaching any opcode or marker. [`FormatFeatures`](src/format.rs)
+future changes — such as a new container header field or an extra section — would cause an old
+reader to misinterpret bytes before reaching any opcode or marker. [`FormatFeatures`](src/format.rs)
 guards those changes: readers check the feature mask once at load time, and writers set a bit only
 when the encoded stream actually uses that feature.
 
-Bit `0`, `SEGMENT_TREES`, is the only one defined, and it applies only to the byte container. A byte
-container sets it only when blocks switch trees, so a short input carries `0`: bytes `16..20`
-(`00 00 00 00`) of the byte container header, or `0u64` in the host metadata of the integer codec. Byte containers
-validate with `FormatFeatures::from_bits_for_bytes`, while integer hosts validate with
-`FormatFeatures::from_bits_for_int` (which rejects bit `0`). Calling `FormatFeatures::from_bits(0)`
-succeeds; calling `FormatFeatures::from_bits(0x2)` fails immediately with:
+Bit `0`, `SEGMENT_TREES`, is the only one defined. A byte container sets it only when blocks switch
+trees, so a short input carries `0`: bytes `16..20` (`00 00 00 00`) of the byte container header.
+Byte containers validate with `FormatFeatures::from_bits_for_bytes`. Calling
+`FormatFeatures::from_bits(0)` succeeds; calling `FormatFeatures::from_bits(0x2)` fails immediately
+with:
 
 ```text
 Unsupported PIVCO format features 0x2; a newer pivco version wrote this data

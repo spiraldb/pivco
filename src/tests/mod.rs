@@ -16,7 +16,6 @@
 mod bytes;
 mod bytes_view;
 mod format;
-mod int;
 mod rans;
 mod simd;
 mod tree;

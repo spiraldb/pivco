@@ -295,23 +295,6 @@ fn lut_avx2<const K: usize>(rows: &[__m256i; K], idx: __m256i) -> __m256i {
     v[0]
 }
 
-/// Writes `map_out(src[i])` to `dst[i]`, compiled with `AVX2` so the widening and narrowing
-/// loops vectorize. `dst` and `src` have equal lengths.
-///
-/// # Safety
-///
-/// The CPU supports `AVX2`.
-#[target_feature(enable = "avx2")]
-pub(super) unsafe fn map_into<In: Copy + Into<u64>, Out, F: Fn(u64) -> Out>(
-    dst: &mut [core::mem::MaybeUninit<Out>],
-    src: &[In],
-    map_out: F,
-) {
-    for (d, &s) in dst.iter_mut().zip(src) {
-        d.write(map_out(s.into()));
-    }
-}
-
 /// Moves an overlapping PH body toward the start of its allocation.
 ///
 /// # Safety

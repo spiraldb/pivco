@@ -203,7 +203,7 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     use crate::JointEffort;
     use crate::MAX_CODE_LEN;
     use crate::MAX_SYMBOLS;
-    const MAX_POW2_SYMS: usize = 150;
+    const BOUNDED_SYMS: usize = 150;
 
     // 1. Realistic English-like ASCII prose distribution (~66 active symbols).
     let mut prose = [0u64; MAX_SYMBOLS];
@@ -289,9 +289,9 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     assert_eq!(shaped_256.flat_leaf_count(), 256);
     assert_eq!(shaped_256.internal_node_count(), 0);
 
-    // 3. Pow2-Bin boundary test: 149 and 150 active symbols (< MAX_POW2_SYMS = 150) under grouped
+    // 3. Bounded-alphabet test: 149 and 150 active symbols (< BOUNDED_SYMS = 150) under grouped
     //    efforts must never emit ghost symbols >= 150.
-    for active_n in [149usize, MAX_POW2_SYMS] {
+    for active_n in [149usize, BOUNDED_SYMS] {
         let mut full = [0u64; MAX_SYMBOLS];
         for (i, slot) in full[..active_n].iter_mut().enumerate() {
             *slot = (50_000u64 / ((i as u64) + 1)).max(1);
@@ -305,9 +305,9 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
                 effort,
                 false,
                 4_096,
-                MAX_POW2_SYMS,
+                BOUNDED_SYMS,
             )?;
-            verify_kraft_and_depth(&tree, &full, MAX_POW2_SYMS, MAX_CODE_LEN)?;
+            verify_kraft_and_depth(&tree, &full, BOUNDED_SYMS, MAX_CODE_LEN)?;
         }
     }
 

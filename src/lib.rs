@@ -30,22 +30,18 @@
 //! </div>
 //!
 //! Every multi-byte integer is little-endian on every target. Every bit-packed stream (node
-//! bitmaps, flat-subtree codes and Pow2-Bin extra bits) is LSB-first: bit `b` of a byte slice is
+//! bitmaps and flat-subtree codes) is LSB-first: bit `b` of a byte slice is
 //! `(bytes[b / 8] >> (b % 8)) & 1`.
 //!
-//! The format has two containers. They share one tree, one block payload layout and one set of
-//! bitmap encodings:
-//!
 //! ```text
-//!  Byte container, self-contained                   Integer codec, embedded in a host such as Vortex
-//!  ┌──────────────────────────────────┐             ┌──────────────────────────────────────────────┐
-//!  │ header (24 B, 8B aligned)        │             │ host metadata: tree bytes, features (u64),   │
-//!  │ tree (+ optional segment trees)  │             │   block_shift, last_block_len                │
-//!  │ pad 0..3 (to 4B alignment)       │             ├──────────────────────────────────────────────┤
-//!  │ block offsets (u32 × (B + 1))    │             │ block_headers  (u32 words, B + 1 entries)    │
-//!  │ block payloads (4B aligned)      │             │ tree_payload   (block payloads, back to back)│
-//!  └──────────────────────────────────┘             │ raw_bits       (u64 words, Pow2-Bin low bits)│
-//!                                                   └──────────────────────────────────────────────┘
+//!  Byte container, self-contained
+//!  ┌──────────────────────────────────┐
+//!  │ header (24 B, 8B aligned)        │
+//!  │ tree (+ optional segment trees)  │
+//!  │ pad 0..3 (to 4B alignment)       │
+//!  │ block offsets (u32 × (B + 1))    │
+//!  │ block payloads (4B aligned)      │
+//!  └──────────────────────────────────┘
 //! ```
 //!
 //! - **Tree.** A tree serializes in pre-order, and every node starts with a [`TreeOpcode`]: a leaf
@@ -63,9 +59,6 @@
 //! - **Byte container.** A [`ContainerHeader`] holds the magic, version, feature bits, block size,
 //!   decoded length and tree length. The tree, the `u32` offsets of the `B` blocks and the block
 //!   payloads follow it.
-//! - **Integer codec.** The host stores the tree, the feature word and the block geometry. The
-//!   codec writes three buffers: per-block offsets into the other two, the block payloads of the
-//!   Pow2-Bin symbols, and the raw low bits of each value.
 //!
 //! ## Extending the format
 //!
@@ -112,7 +105,6 @@ mod codec;
 mod error;
 mod format;
 pub mod inspect;
-mod int;
 mod joint;
 mod simd;
 mod tree;
@@ -135,32 +127,10 @@ pub use bytes::decompress_bytes_into;
 pub use bytes::decompressed_len;
 pub use bytes::estimate_byte_compressed_bits;
 pub use codec::DecodeWorkspace;
-pub use codec::MAX_BLOCK_SHIFT;
-pub use codec::MAX_BLOCK_VALUES;
 pub use codec::RankPredicate;
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
-pub use int::BlockReader;
-pub use int::DEFAULT_BLOCK_SHIFT;
-pub use int::EncodedPivcoBuffers;
-pub use int::IntTree;
-pub use int::MIN_BLOCK_SHIFT;
-pub use int::PivcoBlockOffset;
-pub use int::PivcoOptions;
-pub use int::Validity;
-pub use int::block_header_stride;
-pub use int::compute_tree_max_ebits;
-pub use int::encode_primitive_slice;
-pub use int::encode_primitive_slice_with_cached_tree;
-pub use int::estimate_compressed_bits;
-pub use int::pow2_bin::EBITS_TABLE;
-pub use int::pow2_bin::MAX_SYMS;
-pub use int::pow2_bin::encode_pow2_bin;
-pub use int::pow2_bin::max_nonneg_u64;
-pub use int::pow2_bin::pow2_sym_and_ebits;
-pub use int::pow2_bin::sym_max_value;
-pub use int::validate_block_headers;
 pub use joint::JointEffort;
 pub use joint::ShallowDepth;
 pub use joint::joint_optimize_lengths;

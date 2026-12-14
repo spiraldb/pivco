@@ -31,34 +31,6 @@ mod x86_dp;
 #[cfg(target_arch = "x86_64")]
 mod x86_encode_spine;
 
-/// Writes `map_out(src[i])` into `dst[i]` for every `i`, using a loop compiled for the widest
-/// vector unit available so widening (`u8` to `u64`) and narrowing conversions vectorize.
-#[inline]
-pub(crate) fn map_into<In, Out, F>(dst: &mut [MaybeUninit<Out>], src: &[In], map_out: F)
-where
-    In: Copy + Into<u64>,
-    F: Fn(u64) -> Out,
-{
-    debug_assert_eq!(dst.len(), src.len());
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set.
-            unsafe { x86_512::map_into(dst, src, map_out) };
-            return;
-        }
-        if feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`.
-            unsafe { x86::map_into(dst, src, map_out) };
-            return;
-        }
-    }
-    for (d, &s) in dst.iter_mut().zip(src) {
-        d.write(map_out(s.into()));
-    }
-}
-
 /// Trailing readable slack bytes required behind child merge buffers so full-width vector loads
 /// (64 bytes with AVX-512) never read out of bounds or drop out of the fast loop.
 pub(crate) const MERGE_OVERREAD: usize = 64;
@@ -341,6 +313,20 @@ const fn build_popcnt8() -> [u8; 256] {
         mask += 1;
     }
     tab
+}
+
+/// Rank of the bit at `pos` in a dense bitmap, excluding the bit itself.
+#[inline]
+pub(crate) fn rank_before(bm: &[u8], pos: usize) -> usize {
+    // On NEON, mask the last vector to avoid counting up to 15 trailing bytes
+    // individually. A short final vector still needs the bounded tail.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if let Some(&chunk) = bm.as_chunks::<16>().0.get(pos / 128) {
+        let mask = (1u128 << (pos % 128)) - 1;
+        let tail = (u128::from_le_bytes(chunk) & mask).count_ones();
+        return popcount_bits(bm, pos & !127) + tail as usize;
+    }
+    popcount_bits(bm, pos)
 }
 
 /// Counts set bits in the first `bit_len` bits of `bm`.

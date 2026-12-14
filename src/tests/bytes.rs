@@ -14,9 +14,6 @@ use crate::EncodedBytes;
 use crate::PivcoTree;
 use crate::PivcoTreeMode;
 use crate::Result;
-use crate::codec::MAX_BM_BYTES;
-use crate::codec::prefix_weight_sum;
-use crate::tree::NodeWeights;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -374,82 +371,6 @@ fn test_reusable_encoder_decoder_and_estimator() -> Result<()> {
     assert!(is_op && is_op_pha);
     assert!(est_pha_bits <= est_ph_bits);
     assert!(est_ph_bits > 0 && est_ph_bits < prose.len() * 8);
-    Ok(())
-}
-
-#[test]
-fn test_prefix_weight_sum_matches_exact_across_tree_shapes() -> Result<()> {
-    let mut rng = StdRng::seed_from_u64(0x5052_4546_4958);
-    let mut per_sym = [0u8; 256];
-    for (i, slot) in per_sym.iter_mut().enumerate() {
-        // Mix groups of uniform weights (0, 4, 5) with varied weights so both uniform-subtree
-        // shortcuts and full subtree traversals + skips run.
-        *slot = match i {
-            0..=31 => 0,
-            32..=63 => 4,
-            64..=127 => 5,
-            _ => ((i * 7 + 3) % 61) as u8,
-        };
-    }
-
-    let uniform_data: Vec<u8> = (0..513).map(|_| rng.random::<u8>()).collect();
-    let skewed_data: Vec<u8> = (0..513)
-        .map(|i| match i % 16 {
-            0..=9 => 10,
-            10..=13 => 40 + (i % 8) as u8,
-            _ => 130 + (i % 50) as u8,
-        })
-        .collect();
-    let single_data = vec![42u8; 128];
-
-    let mut scratch = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-    for sample in [&uniform_data, &skewed_data, &single_data] {
-        for mode in [PivcoTreeMode::Huffman, PivcoTreeMode::OrderPreserving] {
-            for allow_flat in [false, true] {
-                for pha in [false, true] {
-                    let tree =
-                        PivcoTree::from_histogram(&crate::histogram(sample), mode, allow_flat);
-                    let weights = NodeWeights::new(&tree, &per_sym);
-                    let mut wire = Vec::new();
-                    ByteEncoder::new().encode_block(&tree, sample, pha, &mut wire)?;
-
-                    let mut running = 0usize;
-                    assert_eq!(
-                        prefix_weight_sum(
-                            &tree,
-                            &weights,
-                            sample.len(),
-                            0,
-                            None,
-                            &wire,
-                            &mut scratch
-                        )?,
-                        0
-                    );
-                    for (i, &sym) in sample.iter().enumerate() {
-                        running += usize::from(per_sym[usize::from(sym)]);
-                        if i < 16 || i % 19 == 0 || i + 1 == sample.len() {
-                            let got = prefix_weight_sum(
-                                &tree,
-                                &weights,
-                                sample.len(),
-                                i + 1,
-                                None,
-                                &wire,
-                                &mut scratch,
-                            )?;
-                            assert_eq!(
-                                got,
-                                running,
-                                "mode={mode:?} flat={allow_flat} pha={pha} p={}",
-                                i + 1
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
     Ok(())
 }
 

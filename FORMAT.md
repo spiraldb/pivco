@@ -25,33 +25,28 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
 ## Byte and bit order
 
 - **Integers** are little-endian.
-- **Bit-packed streams** (bitmaps, flat-subtree codes and Pow2-Bin extra bits) are **LSB-first**:
+- **Bit-packed streams** (bitmaps and flat-subtree codes) are **LSB-first**:
   bit `b` of a byte slice is `(bytes[b / 8] >> (b % 8)) & 1`. Multi-bit fields pack their first
-  field into the lowest bits of byte or word `0`; a field that crosses a byte or `u64` boundary
-  places its low bits in the remaining high bits of the current unit and continues at bit `0` of
-  the next. Writers zero unused high bits in the final unit of raw bitmaps, flat-subtree codes,
-  rANS bitmap padding, and integer `raw_bits`; readers ignore those unused high bits.
+  field into the lowest bits of byte `0`; a field that crosses a byte boundary places its low bits
+  in the remaining high bits of the current byte and continues at bit `0` of the next. Writers zero
+  unused high bits in the final byte of raw bitmaps, flat-subtree codes, and rANS bitmap padding;
+  readers ignore those unused high bits.
 
 ## Overview
 
-The format has two containers that share one tree, one block payload layout and one set of bitmap
-encodings:
-
 ```text
- Byte container, self-contained                   Integer codec, embedded in a host such as Vortex
- ┌──────────────────────────────────┐             ┌──────────────────────────────────────────────┐
- │ header (24 B, 8B aligned)        │             │ host metadata: tree bytes, features (u64),   │
- │ tree (+ optional segment trees)  │             │   block_shift, last_block_len                │
- │ pad 0..3 (to 4B alignment)       │             ├──────────────────────────────────────────────┤
- │ block offsets (u32 × (B + 1))    │             │ block_headers  (u32 words, B + 1 entries)    │
- │ block payloads (4B aligned)      │             │ tree_payload   (block payloads, back to back)│
- └──────────────────────────────────┘             │ raw_bits       (u64 words, Pow2-Bin low bits)│
-                                                  └──────────────────────────────────────────────┘
+ Byte container, self-contained
+ ┌──────────────────────────────────┐
+ │ header (24 B, 8B aligned)        │
+ │ tree (+ optional segment trees)  │
+ │ pad 0..3 (to 4B alignment)       │
+ │ block offsets (u32 × (B + 1))    │
+ │ block payloads (4B aligned)      │
+ └──────────────────────────────────┘
 ```
 
-[`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output: byte encoding
-first, then what integer encoding adds on top. This document is the specification, and the
-examples illustrate it.
+[`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output. This document is
+the specification, and the examples illustrate it.
 
 ## Extension rules
 
@@ -94,7 +89,6 @@ depends on it.
 | Container | Where the bits live |
 | --- | --- |
 | Byte container | Header bytes `16`–`19` (`u32`), which holds bits `0`–`31`; writers reject any feature above bit `31`, and readers validate with `FormatFeatures::from_bits_for_bytes`. |
-| Integer codec | A `u64` field next to the tree bytes, owned by the host. Hosts must store the features the encoder reports and check them with `FormatFeatures::from_bits_for_int` before reading any buffer (rejecting byte-container-only bits such as `SEGMENT_TREES` bit `0`). |
 
 See [Feature bits](EXAMPLES.md#feature-bits) in the examples.
 
@@ -114,8 +108,7 @@ Validity rules:
 - **Maximum depth is `11`.** The root has depth `0`. An internal node at depth `t` must satisfy
   `t < 11` and places its children at depth `t + 1`. A flat subtree of depth `d` at depth `t` must
   satisfy `t + d <= 11`.
-- **Unique, bounded symbols.** Every symbol appears at most once in the tree. The byte container
-  accepts symbols `0..=255`; the integer codec accepts only `0..=149` (the Pow2-Bin alphabet).
+- **Unique symbols.** Every symbol in `0..=255` appears at most once in the tree.
 - **No trailing bytes.** The serialized root must consume the entire tree byte slice.
 - **Single-symbol and empty streams.** A single-leaf tree (`00 <sym>`) describes a stream with at
   most one distinct symbol, and its blocks have empty payloads. An empty stream uses the tree
@@ -346,65 +339,3 @@ goes back to the first tree, or gets a tree of its own, whichever codes it in th
 counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
 lengths. Inputs of one segment or less never set the bit, so their bytes are the same as before
 the feature existed.
-
-## Integer codec
-
-The integer codec compresses non-negative 64-bit integer values for a host format such as Vortex
-(signed columns with negative values must be mapped to unsigned integers, e.g. with ZigZag, by the
-host before encoding).
-
-### Pow2-Bin symbols and extra bits
-
-Each unsigned value `u: u64` maps bijectively to `(symbol: u8, extra_bits: u8, raw: u64)` over a
-150-symbol alphabet (`0..=149`):
-
-- **Exact symbols (`u < 32`)**: `symbol = u`, `extra_bits = 0`, `raw = 0`.
-- **Bucketed symbols (`u >= 32`)**: let `k = floor(log2(u))` (`5..=63`) and `e = k - 1` (`4..=62`).
-  The top two bits `msb2 = u >> e` (`2` or `3`) select the lower or upper half of `[2^k, 2^(k+1))`:
-  `symbol = 32 + 2 * (k - 5) + (msb2 - 2)` (`32..=149`), `extra_bits = e`, and
-  `raw = u & ((1 << e) - 1)`.
-
-A reader reconstructs `u` from `symbol` and the next `extra_bits` bits of `raw_bits`:
-
-- For `symbol < 32`: `u = u64::from(symbol)` (`0` bits read from `raw_bits`).
-- For `32 <= symbol < 150`: `extra_bits = (symbol - 24) >> 1`,
-  `base = u64::from(2 + ((symbol - 32) & 1)) << extra_bits`, and `u = base | raw`.
-
-For nullable columns, invalid (null) positions still occupy their element slot in the block's
-symbol stream, encoded as an exact symbol in `0..32` (`extra_bits = 0`) so they consume `0` bits in
-`raw_bits`.
-
-See [Values to symbols](EXAMPLES.md#values-to-symbols) in the examples.
-
-### Buffers and host metadata
-
-The host stores:
-
-- `tree`: serialized [tree](#tree) bytes with symbols `< 150`.
-- `features`: `u64` [`FormatFeatures`](src/format.rs) word.
-- `block_shift`: `u8` in `10..=13` (`2^block_shift` = `1,024..=8,192` values per full block).
-- `last_block_len`: `u16`, `0` when the stream is empty and in `1..=2^block_shift` otherwise.
-
-The codec produces three buffers:
-
-- **When `last_block_len == 0` (empty stream)**: `tree` is `00 00`, and `block_headers`,
-  `tree_payload` and `raw_bits` are all empty.
-- **When `last_block_len > 0`**: let `B >= 1` be the block count; the stream holds
-  `(B - 1) * 2^block_shift + last_block_len` values. Let `has_extra_bits` be true if and only if
-  any symbol in `tree` is `>= 32`.
-  - `block_headers`: `u32` words with `B + 1` entries (`B` blocks plus a final sentinel).
-    - Without extra bits (`!has_extra_bits`): 1 word (`4` bytes) per entry,
-      `[tree_byte_offset]`.
-    - With extra bits (`has_extra_bits`): 2 words (`8` bytes) per entry,
-      `[tree_byte_offset, raw_word_offset]`.
-    - `tree_byte_offset` starts at `0`, is non-decreasing and a multiple of `4`, and ends at
-      `tree_payload.len()`. `raw_word_offset` starts at `0`, is non-decreasing, and ends at
-      `raw_bits.len()` (measured in `u64` words).
-  - `tree_payload`: the `B` [block payloads](#block-payload), back to back.
-  - `raw_bits`: `u64` words, empty when `!has_extra_bits`. Within block `b`, the `extra_bits`-wide
-    `raw` tails of the block's symbols are packed in value order as a contiguous LSB-first
-    bitstream into `raw_bits[raw_word_offset[b]..raw_word_offset[b + 1]]`. Unused high bits of the
-    block's final `u64` word are `0`, so every block begins at bit `0` of a `u64` word.
-
-See [Integer codec buffers with raw bits](EXAMPLES.md#integer-codec-buffers-with-raw-bits) in the
-examples for one block and several blocks.

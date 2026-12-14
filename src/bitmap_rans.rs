@@ -925,6 +925,7 @@ pub(crate) fn encode_static_byte_rans_scalar_into(
 
 /// Decodes a canonical 32-lane interleaved static Bernoulli byte-rANS stream into `out[..nbytes]`,
 /// verifying stream exhaustion (`word_pos == words.len()`) and terminal lane states (`== BM_RANS_L`).
+#[cfg(test)]
 pub(crate) fn decode_static_byte_rans<'o>(
     payload: &[u8],
     len: usize,
@@ -935,8 +936,8 @@ pub(crate) fn decode_static_byte_rans<'o>(
     decode_static_byte_rans_traced(payload, len, xor_flip, table_idx, out, &mut ())
 }
 
-/// [`decode_static_byte_rans`], reporting each lane step to `trace` when it asks for them, in
-/// which case the scalar decoder runs.
+/// Decodes a canonical 32-lane interleaved static Bernoulli byte-rANS stream into `out[..nbytes]`,
+/// reporting each lane step to `trace` when it asks for them, in which case the scalar decoder runs.
 pub(crate) fn decode_static_byte_rans_traced<'o>(
     payload: &[u8],
     len: usize,
@@ -1240,27 +1241,4 @@ pub(crate) fn scan_sparse_at(
     } else {
         Ok((is_minor, minor_before))
     }
-}
-
-/// Validates all `u16` indices in `idx_bytes` (`< len` and strictly increasing) and returns
-/// `rank1(prefix_len)` (`1`-bits in `0..prefix_len`) without materializing a dense bitmap.
-pub(crate) fn scan_sparse_prefix(
-    idx_bytes: &[u8],
-    len: usize,
-    prefix_len: usize,
-    invert: bool,
-) -> Result<usize> {
-    Ok(scan_sparse_at(idx_bytes, len, prefix_len, invert)?.1)
-}
-
-/// Returns `&scratch[..nbytes]` as an initialized byte slice once a bitmap was decoded into it.
-///
-/// # Safety
-///
-/// `scratch.len() >= nbytes` and every byte in `scratch[..nbytes]` must be initialized.
-#[inline]
-pub(crate) unsafe fn scratch_as_init(scratch: &[MaybeUninit<u8>], nbytes: usize) -> &[u8] {
-    debug_assert!(scratch.len() >= nbytes);
-    // SAFETY: Caller guarantees `scratch[..nbytes]` is in-bounds and initialized.
-    unsafe { core::slice::from_raw_parts(scratch.as_ptr().cast::<u8>(), nbytes) }
 }

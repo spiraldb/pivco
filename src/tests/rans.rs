@@ -26,10 +26,6 @@ use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::encode_static_byte_rans_into;
 use crate::bitmap_rans::encode_static_byte_rans_scalar_into;
 use crate::bitmap_rans::write_split_node_bitmap;
-use crate::codec::MAX_BM_BYTES;
-use crate::codec::decode_symbol_at_inner;
-use crate::codec::prefix_weight_sum;
-use crate::tree::NodeWeights;
 
 /// Encodes `bm` (`len` bits) as a byte-rANS payload: initial states, then words in read order.
 fn byte_rans_payload(bm: &[u8], len: usize, xor_flip: bool, table_idx: usize) -> Vec<u8> {
@@ -242,7 +238,7 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
 
 /// Exercises Inside-Block Split `SparseOnes`, `SparseZeros`, and `Rans` (`flip = false` and
 /// `flip = true`) across `both_leaves` and `!both_leaves`, body alignment pads (`1`..`3` bytes),
-/// `skip_subtree`, `RootBmCache` + `prefix_weight_sum`, `evaluate_predicate`, and strict corrupt
+/// `skip_subtree`, `decode_symbol_at`, `evaluate_predicate`, and strict corrupt
 /// pad/count/index/state rejections.
 #[test]
 fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> {
@@ -251,13 +247,6 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
     let tree = PivcoTree::from_bytes(&[
         0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x01, 0x00, b'c', 0x00, b'd',
     ])?;
-
-    let mut per_sym = [0u8; 256];
-    per_sym[usize::from(b'a')] = 1;
-    per_sym[usize::from(b'b')] = 3;
-    per_sym[usize::from(b'c')] = 7;
-    per_sym[usize::from(b'd')] = 11;
-    let weights = NodeWeights::new(&tree, &per_sym);
 
     // 1. Construct a block where:
     //    - Root (`n = 2_056`, `!both_leaves`): `10` values go right (`SparseOnes` at `!both_leaves`!
@@ -357,10 +346,8 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
     assert_eq!(wire_c[rans_pad_off0], 0x00);
     assert_eq!(wire_c[rans_pad_off1], 0x00);
 
-    // Verify all 3 blocks across decode_block, decode_block_slice, decode_symbol_at (+ RootBmCache
-    // + prefix_weight_sum), and EncodedBytes::evaluate_predicate!
-    let mut bm_scratch = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-    let mut root_cache = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
+    // Verify all 3 blocks across decode_block, decode_block_slice, decode_symbol_at, and
+    // EncodedBytes::evaluate_predicate!
     for (block, wire) in [
         (&block_a, &wire_a),
         (&block_b, &wire_b),
@@ -374,56 +361,10 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
             &block[..]
         );
 
-        // Test `decode_symbol_at_inner` with `RootBmCache` + `prefix_weight_sum`!
-        let mut running = 0usize;
         for (pos, &expected_sym) in block.iter().enumerate() {
-            running += usize::from(per_sym[usize::from(expected_sym)]);
             if pos < 8 || pos % 131 == 0 || pos + 1 == block.len() {
-                let mut after_hcur = 0usize;
-                let mut after_bcur = 0usize;
-                let mut cached_nr = 0usize;
-                let (sym, did_cache) = decode_symbol_at_inner(
-                    &tree,
-                    wire,
-                    block.len(),
-                    pos,
-                    &mut bm_scratch,
-                    Some((
-                        &mut root_cache,
-                        &mut after_hcur,
-                        &mut after_bcur,
-                        &mut cached_nr,
-                    )),
-                )?;
+                let sym = crate::decode_symbol_at(&tree, wire, block.len(), pos)?;
                 assert_eq!(sym, expected_sym, "pos={pos}");
-                let cached_arg = did_cache.then(|| {
-                    let nbytes = block.len().div_ceil(8);
-                    // SAFETY: `did_cache == true` guarantees `root_cache[..nbytes]` was initialized.
-                    let slice = unsafe {
-                        core::slice::from_raw_parts(root_cache.as_ptr().cast::<u8>(), nbytes)
-                    };
-                    (slice, after_hcur, after_bcur, cached_nr)
-                });
-                let sum_cached = prefix_weight_sum(
-                    &tree,
-                    &weights,
-                    block.len(),
-                    pos + 1,
-                    cached_arg,
-                    wire,
-                    &mut bm_scratch,
-                )?;
-                let sum_fresh = prefix_weight_sum(
-                    &tree,
-                    &weights,
-                    block.len(),
-                    pos + 1,
-                    None,
-                    wire,
-                    &mut bm_scratch,
-                )?;
-                assert_eq!(sum_cached, running, "cached prefix sum at {}", pos + 1);
-                assert_eq!(sum_fresh, running, "fresh prefix sum at {}", pos + 1);
             }
         }
 
@@ -451,26 +392,14 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
     }
 
     // 2. Non-zero alignment pad bytes in `body` (`Sparse*` 1-byte pad AND `Rans` 2-byte pad)
-    //    MUST be rejected by `decode_block`, `decode_symbol_at` (including when skipping the left
-    //    `SparseOnes` subtree to reach a right `'c'`/`'d'`!), `prefix_weight_sum`, and spine eval!
+    //    MUST be rejected by `decode_block` and `decode_symbol_at` (including when skipping the
+    //    left `SparseOnes` subtree to reach a right `'c'`/`'d'`!).
     let right_pos_in_c = block_c.iter().position(|&b| b >= b'c').unwrap();
     for bad_pad_off in [sparse_pad_off, rans_pad_off0, rans_pad_off1] {
         let mut bad = wire_c.clone();
         bad[bad_pad_off] = 0x80;
         assert!(dec.decode_block_slice(&tree, &bad, block_c.len()).is_err());
         assert!(crate::decode_symbol_at(&tree, &bad, block_c.len(), right_pos_in_c).is_err());
-        assert!(
-            prefix_weight_sum(
-                &tree,
-                &weights,
-                block_c.len(),
-                block_c.len(),
-                None,
-                &bad,
-                &mut bm_scratch
-            )
-            .is_err()
-        );
     }
 
     // 3. Corrupt `!both_leaves` `n_right` on a `Rans` root (`wire_b[3..5]`) must be rejected!
