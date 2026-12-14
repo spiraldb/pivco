@@ -122,7 +122,7 @@ jobs:
           python3 scripts/bench_all_report.py head.tsv "${base_args[@]}" \
             --marker "<!-- pivco-bench-all-${FEATURES} -->" \
             --title "pivco bench/all — ${LABEL}" \
-            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, median of 11 samples. [Run]($RUN_URL)" \
+            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, median of 11 samples. [Per-input results]($RUN_URL)" \
             > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report
@@ -156,7 +156,9 @@ jobs:
           for f in reports/bench-all-report-x86_v4/report.md reports/bench-all-report-x86_v3/report.md reports/bench-all-report-neon/report.md; do
             [[ -s "$f" ]] || continue
             if [[ $found == 1 ]]; then printf '\n---\n\n' >> comment.md; fi
-            cat "$f" >> comment.md
+            # Three full reports exceed the PR comment limit. Keep the tables and
+            # links here and the per-input breakdowns in the job summaries.
+            sed '/^<details>$/,/^<\/details>$/d' "$f" >> comment.md
             found=1
           done
           echo "found=$found" >> "$GITHUB_OUTPUT"

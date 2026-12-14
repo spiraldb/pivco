@@ -63,6 +63,11 @@ fn main() {
             &[
                 ("ph", ByteOptions::ph().with_block_size(1024)),
                 ("pha", ByteOptions::pha().with_block_size(1024)),
+                ("fast-ph", ByteOptions::fast().with_block_size(1024)),
+                (
+                    "fast-pha",
+                    ByteOptions::fast().with_pha(true).with_block_size(1024),
+                ),
             ],
             samples,
             batch_ns,
@@ -74,6 +79,8 @@ fn main() {
             &[
                 ("ph", ByteOptions::ph()),
                 ("pha", ByteOptions::pha()),
+                ("fast-ph", ByteOptions::fast()),
+                ("fast-pha", ByteOptions::fast().with_pha(true)),
                 ("op-pha", ByteOptions::op_pha()),
                 (
                     "pha-auto",
