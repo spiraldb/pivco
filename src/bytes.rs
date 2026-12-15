@@ -1341,7 +1341,7 @@ impl ByteEncoder {
                 ..
             } if trusted_symbols => {
                 let needed_bm = n.div_ceil(8);
-                if self.bm_scratch.len() < needed_bm {
+                if pha_enabled && self.bm_scratch.len() < needed_bm {
                     self.bm_scratch.resize(needed_bm, 0);
                 }
                 return encode_two_leaf_block_trusted(
