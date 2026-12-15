@@ -93,8 +93,6 @@ pub(crate) fn encode_two_leaf_block_trusted(
         return Ok(());
     }
     let nbytes = n.div_ceil(8);
-    hdr_buf.clear();
-    body_buf.clear();
     if !pha_enabled {
         // A nonconstant PH leaf pair is the raw-marker header followed by the packed bitmap, so
         // pack straight into the frame instead of copying the bitmap through scratch buffers.
@@ -108,14 +106,17 @@ pub(crate) fn encode_two_leaf_block_trusted(
             return Ok(());
         }
         // Constant block: drop the bitmap and emit the all-zero or all-one marker instead.
-        dst.truncate(start);
+        dst.truncate(bm_start);
         let marker = if k_right == 0 {
             BitmapMarker::AllZero
         } else {
             BitmapMarker::AllOne
         };
-        return finish_buffered_frame(&[marker.to_byte()], &[], dst);
+        dst[start..bm_start].copy_from_slice(&[1, 0, marker.to_byte(), 0]);
+        return Ok(());
     }
+    hdr_buf.clear();
+    body_buf.clear();
     let k_right = pack_eq_bytes(symbols, right_sym, &mut bm_scratch[..nbytes]);
     write_split_node_bitmap(
         &bm_scratch[..nbytes],

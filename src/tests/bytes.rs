@@ -1312,7 +1312,6 @@ fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
     let tree = PivcoTree::from_bytes(&[1, 0, 7, 0, 241])?;
     for n in [1usize, 7, 8, 9, 31, 32, 33, 255, 1024, 32767, 32768] {
         let mut input = vec![7; n];
-        let mut bitmap = vec![0xff; n.div_ceil(8)];
         for step in [0, 1, 3] {
             if step > 0 {
                 for (i, sym) in input.iter_mut().enumerate() {
@@ -1326,7 +1325,7 @@ fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
                 &input,
                 241,
                 false,
-                &mut bitmap,
+                &mut [],
                 &mut Vec::new(),
                 &mut Vec::new(),
                 &mut Vec::new(),
