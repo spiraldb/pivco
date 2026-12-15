@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-unstable.5](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.4...pivco-v0.1.0-unstable.5) - 2026-12-15
+
+### Added
+
+- *(bytes,joint)* add opt-in ByteOptions::fast() and JointEffort::Fast ([#160](https://github.com/spiraldb/pivco/pull/160))
+
+### Fixed
+
+- *(simd)* use the byte-rANS fallback label on scalar targets ([#175](https://github.com/spiraldb/pivco/pull/175))
+- *(bench)* report Rust speedups directly against base ([#170](https://github.com/spiraldb/pivco/pull/170))
+- *(simd)* avoid unreachable-code warning in decode_byte_rans on wasm32 ([#172](https://github.com/spiraldb/pivco/pull/172))
+
+### Other
+
+- allocate decode scratch on demand and skip single-node tail copies ([#185](https://github.com/spiraldb/pivco/pull/185))
+- track shallow D3 array decoding in CodSpeed and Actions ([#184](https://github.com/spiraldb/pivco/pull/184))
+- *(neon)* speed up byte lookups and simplify subtree skipping ([#182](https://github.com/spiraldb/pivco/pull/182))
+- [**breaking**] remove integer Pow2-Bin codec ([#181](https://github.com/spiraldb/pivco/pull/181))
+- *(bench)* add bytes-bool suite (sparse/skewed) and geomean summary to bench/all ([#179](https://github.com/spiraldb/pivco/pull/179))
+- use OIDC trusted publishing for crates.io ([#178](https://github.com/spiraldb/pivco/pull/178))
+- *(x86)* encode three-symbol bitmaps directly from source bytes ([#152](https://github.com/spiraldb/pivco/pull/152))
+- split SIMD backends into domain submodules, simplify core codecs, and migrate randomized tests to Hegel ([#167](https://github.com/spiraldb/pivco/pull/167))
+
 ## [0.1.0-unstable.4](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.3...pivco-v0.1.0-unstable.4) - 2026-12-09
 
 ### Added
