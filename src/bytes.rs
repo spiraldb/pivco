@@ -2760,7 +2760,12 @@ fn plan_trees(
     };
     let mut trees = vec![first_tree];
     let first_tree_bits = 8 * trees[0].serialized_len() as u64;
-    if max_seg_bits <= first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS {
+    // Even a single-symbol tree is priced at one bit per byte. With at most
+    // two leaves the global tree already hits that floor on every segment,
+    // so neither switching trees nor forcing raw blocks can pay.
+    if trees[0].rank_to_sym.len() <= 2
+        || max_seg_bits <= first_tree_bits + SEGMENT_TREE_MIN_GAIN_BITS
+    {
         return Ok(TreePlan {
             trees,
             block_trees: Vec::new(),
