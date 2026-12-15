@@ -23,7 +23,12 @@ def load(path: str) -> dict[tuple[str, str, str], dict]:
         rows = list(csv.DictReader(f, delimiter="\t"))
     out = {}
     for r in rows:
-        out[(r["suite"], r["input"], r["mode"])] = {
+        # Older drivers called the platform default "bytes-16k", even on
+        # Linux where it was 32 KiB. Keep these separate from fixed sizes.
+        suite = r["suite"]
+        if suite == "bytes-16k" and "block_size" not in r:
+            suite = "bytes-default"
+        out[(suite, r["input"], r["mode"])] = {
             "bytes": int(r["bytes"]),
             "size": int(r["size"]),
             "tree_payload": int(r["tree_payload"]),
@@ -31,6 +36,36 @@ def load(path: str) -> dict[tuple[str, str, str], dict]:
             "decode_ns": float(r["decode_ns"]),
         }
     return out
+
+
+def print_fast_comparison(head: dict[tuple[str, str, str], dict]) -> None:
+    """Compare presets within one build, even when the base lacks Fast."""
+    pairs = {}
+    for (suite, name, mode), fast in head.items():
+        if mode not in ("fast-ph", "fast-pha"):
+            continue
+        regular = head[suite, name, mode.removeprefix("fast-")]
+        pairs.setdefault((suite, mode), []).append((fast, regular))
+
+    if not pairs:
+        return
+    print("**Fast vs matching PH or PHA on the same commit**")
+    print()
+    print("| suite | preset | inputs | size Δ | enc Δ | dec Δ |")
+    print("|---|---|---:|---:|---:|---:|")
+    for (suite, mode), rows in pairs.items():
+        fast, regular = zip(*rows)
+        size = fmt_size_delta(
+            sum(r["size"] for r in fast), sum(r["size"] for r in regular)
+        )
+        enc = fmt_speedup(
+            sum(r["encode_ns"] for r in fast), sum(r["encode_ns"] for r in regular)
+        )
+        dec = fmt_speedup(
+            sum(r["decode_ns"] for r in fast), sum(r["decode_ns"] for r in regular)
+        )
+        print(f"| `{suite}` | `{mode}` | {len(rows)} | {size} | {enc} | {dec} |")
+    print()
 
 
 def fmt_gbps(total_bytes: int, total_ns: float) -> str:
@@ -224,6 +259,7 @@ def main() -> None:
             )
 
     print()
+    print_fast_comparison(head)
     print("<details>")
     print("<summary>Per-input breakdown</summary>")
     print()

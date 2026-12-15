@@ -2592,6 +2592,29 @@ pub(crate) fn encode_spine_bits(
     }
 }
 
+/// Update the dense part of a shallow-tree cost row. Work on contiguous slices
+/// of equal length so LLVM can vectorize across candidate symbol counts.
+#[inline]
+pub(crate) fn shallow_cost_row(
+    source: &[u32],
+    prefix: &[u32],
+    count: usize,
+    unit: u32,
+    destination: &mut [u32],
+) -> usize {
+    let n = source.len() & !7;
+    let low = &prefix[..n];
+    let high = &prefix[count..][..n];
+    let dst = &mut destination[..n];
+    for k in 0..n {
+        // The scaled histogram bounds the product. Saturating addition keeps
+        // unreachable states (u32::MAX) from wrapping into winning costs.
+        let cost = source[k].saturating_add((high[k] - low[k]) * unit);
+        dst[k] = dst[k].min(cost);
+    }
+    n
+}
+
 #[cfg(test)]
 pub(crate) mod test_only {
     use alloc::vec::Vec;

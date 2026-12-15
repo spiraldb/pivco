@@ -44,40 +44,40 @@ fn main() {
             .is_none_or(|list| list.iter().any(|x| x == name))
     };
 
-    println!("suite\tinput\tmode\tbytes\tsize\ttree_payload\tencode_ns\tdecode_ns");
+    println!("suite\tinput\tmode\tbytes\tsize\ttree_payload\tencode_ns\tdecode_ns\tblock_size");
 
     let inputs: Vec<(&str, &[u8])> = byte_inputs()
         .iter()
         .map(|i| (i.name.as_str(), i.data.as_slice()))
         .collect();
-    if run_suite("bytes-1024") {
-        bench_byte_suite(
-            "bytes-1024",
-            &inputs,
-            &[
-                ("ph", ByteOptions::ph().with_block_size(1024)),
-                ("pha", ByteOptions::pha().with_block_size(1024)),
-            ],
-            samples,
-            batch_ns,
-        );
-    }
-    if run_suite("bytes-16k") {
-        bench_byte_suite(
-            "bytes-16k",
-            &inputs,
-            &[
-                ("ph", ByteOptions::ph()),
-                ("pha", ByteOptions::pha()),
-                ("op-pha", ByteOptions::op_pha()),
-                (
-                    "pha-auto",
-                    ByteOptions::pha().with_joint_effort(JointEffort::Auto),
-                ),
-            ],
-            samples,
-            batch_ns,
-        );
+    // Keep 128 KiB tree segments at both large block sizes. The 1 KiB
+    // benchmark retains its original four-block segments on CI.
+    for (suite, block_size, segment_blocks) in [
+        ("bytes-1024", 1024, 4),
+        ("bytes-16k", 16_384, 8),
+        ("bytes-32k", 32_768, 4),
+    ] {
+        if !run_suite(suite) {
+            continue;
+        }
+        let configure = |opts: ByteOptions| {
+            opts.with_block_size(block_size)
+                .with_segment_blocks(segment_blocks)
+        };
+        let mut modes = vec![
+            ("ph", configure(ByteOptions::ph())),
+            ("pha", configure(ByteOptions::pha())),
+            ("fast-ph", configure(ByteOptions::fast())),
+            ("fast-pha", configure(ByteOptions::fast().with_pha(true))),
+        ];
+        if block_size > 1024 {
+            modes.push(("op-pha", configure(ByteOptions::op_pha())));
+            modes.push((
+                "pha-auto",
+                configure(ByteOptions::pha().with_joint_effort(JointEffort::Auto)),
+            ));
+        }
+        bench_byte_suite(suite, &inputs, &modes, samples, batch_ns);
     }
     let ph_d3 = ByteOptions::ph()
         .with_block_size(32_768)
@@ -105,10 +105,11 @@ fn main() {
                     black_box(&out);
                 });
                 println!(
-                    "{suite}\t{name}\tph-d3\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}",
+                    "{suite}\t{name}\tph-d3\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}\t{}",
                     chunk.len(),
                     encoded.serialized_len(),
                     encoded.compressed_bytes(),
+                    encoded.block_size(),
                 );
             }
         }
@@ -179,6 +180,10 @@ fn bench_byte_suite(
     for &(name, data) in inputs {
         for &(mode, opts) in modes {
             let encoded = pivco::compress_bytes(data, opts).unwrap();
+            let block_size = pivco::BytesView::parse(&encoded, &mut Vec::new())
+                .unwrap()
+                .block_size();
+            assert_eq!(block_size, opts.block_size);
             let mut dec = vec![0u8; data.len()];
             assert_eq!(
                 pivco::decompress_bytes_into(&encoded, &mut dec).unwrap(),
@@ -201,7 +206,7 @@ fn bench_byte_suite(
             });
 
             println!(
-                "{suite}\t{name}\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}",
+                "{suite}\t{name}\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}\t{block_size}",
                 data.len(),
                 encoded.len(),
                 encoded.len(),
