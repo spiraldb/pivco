@@ -10,6 +10,7 @@ mod encode;
 mod flat;
 mod merge;
 mod rans;
+mod spine;
 
 use core::arch::aarch64::uint8x16_t;
 use core::arch::aarch64::uint8x16x4_t;
@@ -52,6 +53,8 @@ pub(super) use rans::decode_byte_rans_neon;
 pub(super) use rans::encode_byte_rans_neon;
 #[cfg(target_endian = "little")]
 pub(super) use rans::reverse_copy_u16_le_neon;
+pub(super) use spine::encode_spine_available;
+pub(super) use spine::encode_spine_bits_sve2;
 
 static P16_COMPACT_A: AlignedU8Table16 = build_p16_compact_a();
 

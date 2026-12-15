@@ -1309,7 +1309,11 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
 }
 #[test]
 fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
-    let alphabet = [7u8, 79, 240];
+    check_direct_three_symbol_spine_wire_parity([7, 79, 240])?;
+    check_direct_three_symbol_spine_wire_parity([0, 1, 255])
+}
+
+fn check_direct_three_symbol_spine_wire_parity(alphabet: [u8; 3]) -> Result<()> {
     let mut cases = Vec::new();
     for dominant in 0..3 {
         let mut hist = [0u64; 256];
