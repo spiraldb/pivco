@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - allocate decode scratch on demand and skip single-node tail copies ([#185](https://github.com/spiraldb/pivco/pull/185))
 - track shallow D3 array decoding in CodSpeed and Actions ([#184](https://github.com/spiraldb/pivco/pull/184))
 - *(neon)* speed up byte lookups and simplify subtree skipping ([#182](https://github.com/spiraldb/pivco/pull/182))
-- [**breaking**] remove integer Pow2-Bin codec ([#181](https://github.com/spiraldb/pivco/pull/181))
+- [**breaking**] remove the legacy numeric codec and its public API ([#181](https://github.com/spiraldb/pivco/pull/181))
 - *(bench)* add bytes-bool suite (sparse/skewed) and geomean summary to bench/all ([#179](https://github.com/spiraldb/pivco/pull/179))
 - use OIDC trusted publishing for crates.io ([#178](https://github.com/spiraldb/pivco/pull/178))
 - *(x86)* encode three-symbol bitmaps directly from source bytes ([#152](https://github.com/spiraldb/pivco/pull/152))
@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
-- *(simd)* speed up NEON and AVX2 Pow2-Bin value decode ([#142](https://github.com/spiraldb/pivco/pull/142))
+- *(simd)* speed up legacy numeric decoding on NEON and AVX2 ([#142](https://github.com/spiraldb/pivco/pull/142))
 - *(x86)* reduce verified Boolean histograms with AVX2 SAD ([#162](https://github.com/spiraldb/pivco/pull/162))
 - *(avx512)* peel constant histogram tails before allocating scratch ([#153](https://github.com/spiraldb/pivco/pull/153))
 - *(neon)* shorten byte-rANS decode dependencies with 16-state halves ([#156](https://github.com/spiraldb/pivco/pull/156))
@@ -58,10 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(agents)* add PR hygiene guidelines and document bench/all label ([#149](https://github.com/spiraldb/pivco/pull/149))
 - *(neon)* pipeline four 64B vector-vector merge groups in decode ([#146](https://github.com/spiraldb/pivco/pull/146))
 - *(x86)* fused mapped root partition and SIMD direct PH body compaction ([#141](https://github.com/spiraldb/pivco/pull/141))
-- *(int)* add zero-extra-bits SIMD fast paths across NEON, AVX2, and AVX-512 ([#138](https://github.com/spiraldb/pivco/pull/138))
+- *(simd)* add zero-extra-bits fast paths across NEON, AVX2, and AVX-512 ([#138](https://github.com/spiraldb/pivco/pull/138))
 - *(aarch64,joint)* NEON cmtst merge, 4-stripe ARM64 histogram, bool decode_node, hoisted DP coeff ([#136](https://github.com/spiraldb/pivco/pull/136))
 - *(x86_512)* reusable-scratch AVX-512 CSA histogram ([#129](https://github.com/spiraldb/pivco/pull/129))
-- *(bench)* add bench/all e2e workflow (ints-1024, ints-4096, bytes-1024, bytes-16k) ([#132](https://github.com/spiraldb/pivco/pull/132))
+- *(bench)* add the bench/all end-to-end workflow ([#132](https://github.com/spiraldb/pivco/pull/132))
 - *(x86_512)* 64-wide AVX-512 flat packers (D=2..8), unmasked LUT loop, and mask_compress ([#125](https://github.com/spiraldb/pivco/pull/125))
 - *(bench)* omit vs-C and w10% columns for Rust-only shallow-* modes ([#130](https://github.com/spiraldb/pivco/pull/130))
 - *(encode)* radix-sort Huffman builder, uninit inline vecs, and O(1) Flat(8)/slot-DP shortcuts ([#116](https://github.com/spiraldb/pivco/pull/116))
@@ -69,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(tree,bytes)* iterative decode-only tree parser and fast unvisited-tree validation ([#126](https://github.com/spiraldb/pivco/pull/126))
 - *(bench)* add worst-10% (w10%) vs C columns to vs-c report ([#122](https://github.com/spiraldb/pivco/pull/122))
 - *(bench,bytes)* make vs-c report honest and match 128 KiB macOS segments ([#121](https://github.com/spiraldb/pivco/pull/121))
-- *(int,joint)* 3x faster Pow2-Bin encode, int fast modes/cache, and faster D3 DP ([#112](https://github.com/spiraldb/pivco/pull/112))
+- *(joint)* speed up legacy numeric encoding and D3 tree planning ([#112](https://github.com/spiraldb/pivco/pull/112))
 - *(x86)* optimize AVX2 text decode (rANS, 4x32B merges, flat d3..d7, popcnt) ([#115](https://github.com/spiraldb/pivco/pull/115))
 
 ## [0.1.0-unstable.2](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.1...pivco-v0.1.0-unstable.2) - 2026-12-07
@@ -85,7 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(simd)* add AVX2 dp_sweep/dp_double and general NEON dp_sweep for jcap >= 36 ([#95](https://github.com/spiraldb/pivco/pull/95))
 - Keep decode plan stack and bitmap scratch on the stack ([#85](https://github.com/spiraldb/pivco/pull/85))
 - Speed up AVX2 flat unpacking and constant-side merges ([#104](https://github.com/spiraldb/pivco/pull/104))
-- Speed up wide Pow2-Bin integer decoding on AVX2 ([#99](https://github.com/spiraldb/pivco/pull/99))
+- Speed up legacy wide-value decoding on AVX2 ([#99](https://github.com/spiraldb/pivco/pull/99))
 - Write root-only spine predicate bitmaps directly into PackedBits ([#89](https://github.com/spiraldb/pivco/pull/89))
 - Skip unused tree tables and scratch buffer on decode ([#84](https://github.com/spiraldb/pivco/pull/84))
 - Speed up AVX2 rank partitioning with 32-byte compare and p16rev ([#105](https://github.com/spiraldb/pivco/pull/105))
