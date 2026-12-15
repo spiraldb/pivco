@@ -1268,17 +1268,25 @@ const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= 1024 && bytes[0] <= 1 && x86::features().avx2 {
+        if bytes.len() < 1024 {
+            return false;
+        }
+        let features = x86::features();
+        if features.avx2 {
             // SAFETY: Runtime dispatch verifies AVX2. The kernel checks the entire
             // alphabet and commits saturating counts only after successful validation.
-            if unsafe { x86::accumulate_boolean(bytes, counts) } {
+            if bytes[0] <= 1 && unsafe { x86::accumulate_boolean(bytes, counts) } {
+                return true;
+            }
+            // SAFETY: Both required features have been checked.
+            if features.popcnt && unsafe { x86::accumulate_dominant(bytes, counts) } {
                 return true;
             }
         }
         // The vector fold uses ordinary additions. Preserve the public accumulator's
         // saturating semantics by using its scalar path when any bin could overflow.
         if bytes.len() >= HIST_SIMD_MIN_BYTES
-            && x86::features().avx512_hist
+            && features.avx512_hist
             && counts
                 .iter()
                 .all(|&count| count <= u64::MAX - bytes.len() as u64)

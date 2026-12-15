@@ -34,6 +34,7 @@ pub(super) use dp::dp_double_row_avx2;
 pub(super) use dp::dp_double_row_triangular_avx2;
 pub(super) use dp::dp_sweep_row_avx2;
 pub(super) use encode::accumulate_boolean;
+pub(super) use encode::accumulate_dominant;
 pub(super) use encode::all_bytes_eq_avx2;
 pub(super) use encode::find_first_unseen_avx2;
 pub(super) use encode::map_bytes_lut_avx2;
