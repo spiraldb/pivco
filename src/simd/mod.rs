@@ -2539,12 +2539,19 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
 
 /// Returns `true` when direct 3-symbol spine bitmap encoding is supported on this CPU.
 pub(crate) fn encode_spine_available() -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        !neon_disabled_for_tests() && neon::encode_spine_available()
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let f = x86::features();
         f.avx2 && f.popcnt && x86_encode_spine::fast_pext_available()
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     false
 }
 
@@ -2560,6 +2567,18 @@ pub(crate) fn encode_spine_bits(
 ) -> (usize, usize) {
     let stride = src.len().div_ceil(8);
     assert!(out.len() >= 2 * stride);
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        assert!(neon::encode_spine_available());
+        // SAFETY: SVE2 bit permutation was checked and both bitmap planes fit.
+        unsafe {
+            if root_right {
+                neon::encode_spine_bits_sve2::<true>(src, leaves, out, stride)
+            } else {
+                neon::encode_spine_bits_sve2::<false>(src, leaves, out, stride)
+            }
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let f = x86::features();
@@ -2585,10 +2604,13 @@ pub(crate) fn encode_spine_bits(
             }
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     {
         let _ = (src, leaves, root_right, out);
-        unreachable!("feature-gated x86 kernel");
+        unreachable!("feature-gated SIMD kernel");
     }
 }
 
