@@ -1408,3 +1408,27 @@ fn test_fast_sampled_segments_and_rare_symbols() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn binary_segments_match_a_single_global_tree() -> Result<()> {
+    for pair in [[0, 1], [57, 57], [13, 253]] {
+        let input: Vec<_> = (0..35_017).map(|i| pair[(i / 9_000) % 2]).collect();
+        for opts in [
+            ByteOptions::ph(),
+            ByteOptions::pha(),
+            ByteOptions::op_pha(),
+            ByteOptions::fast(),
+        ] {
+            for sampled in [false, true] {
+                let opts = opts.with_block_size(1024).with_sampled_histograms(sampled);
+                let global = crate::compress_bytes(&input, opts.with_segment_blocks(0))?;
+                for blocks in [2, 4, 9] {
+                    let bytes = crate::compress_bytes(&input, opts.with_segment_blocks(blocks))?;
+                    assert_eq!(bytes, global);
+                    assert_eq!(crate::decompress_bytes(&bytes)?, input);
+                }
+            }
+        }
+    }
+    Ok(())
+}
