@@ -95,7 +95,7 @@ order-preserving trees). All inputs are real data:
 | `ref.*` (10) | The C repository's `extras/datasets/`: web HTML, a JPEG, JSON, C source, Apache logs, FASTA, CSV, Chinese text, Calgary `pic`, and gzip output as a near-uniform case |
 | `silesia.*` (8) | The [Silesia corpus](https://sun.aei.polsl.pl/~sdeor/index.php?page=silesia): prose, executables, images, a chemical database, a star catalog, source and XML |
 | `hits.<column>` (4) | ClickBench `hits_0.parquet` string columns, one value per line |
-| `hits.<column>.u8` (6) | ClickBench integer columns whose range after frame-of-reference fits a byte: a skewed flag, a binary column, two skewed enums, a near-constant sorted column and a near-full byte alphabet |
+| `hits.<column>.u8` (6) | ClickBench columns stored as `u8` after subtracting each column’s minimum, including a skewed flag, a binary column, two skewed enums, a near-constant sorted column and a near-full byte alphabet |
 
 Each input covers a distribution shape the others do not; `scripts/fetch_bench_data.py` says
 why each one is there and which near-duplicates were left out. Add an input only when it brings a
@@ -125,9 +125,9 @@ Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-
 `pivco` and C on every input, whole, on AVX-512 and NEON hosts, and updates the reports on each
 later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
 better), encode time and decode time (below 1 is faster). The comment opens with geometric means
-per mode, for integer columns and for text and binary inputs apart, and the cases furthest behind
-C. It keeps every case in a collapsed table. The base branch is measured on the same host in the
-same job, in its own columns. Remove the label to stop the runs.
+per mode and highlights the cases furthest behind C. The breakdown separates byte columns
+from text and binary inputs. Expand the table to see every case. The same job measures the
+base branch on the same host and reports it in separate columns. Remove the label to stop the runs.
 
 The same table locally:
 

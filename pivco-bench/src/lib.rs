@@ -96,7 +96,7 @@ pub const DEFAULT_BYTE_INPUTS: &[&str] = &[
 ];
 
 /// Byte streams: the C repository's datasets (`ref.*`), Silesia (`silesia.*`), ClickBench
-/// strings, and ClickBench integer columns that fit a byte (`hits.*`, `hits.*.u8`). Only
+/// strings (`hits.*`), and ClickBench byte columns (`hits.*.u8`). Only
 /// [`DEFAULT_BYTE_INPUTS`] unless `PIVCO_BENCH_INPUTS=all`.
 pub fn byte_inputs() -> &'static [Input<u8>] {
     static INPUTS: OnceLock<Vec<Input<u8>>> = OnceLock::new();

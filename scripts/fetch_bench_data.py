@@ -70,7 +70,7 @@ HITS_STRINGS = ["URL", "Title", "SearchPhrase", "MobilePhoneModel"]
 # C reference can both decode them: a skewed flag, a binary column, a near-constant sorted column
 # (`CounterID`), two mid-size skewed enums and a near-full byte alphabet (`Robotness`). More small
 # enums (`Age`, `UserAgent`, ...) would repeat the shape of `OS`.
-HITS_BYTE_INTS = [
+HITS_U8_COLUMNS = [
     "AdvEngineID",
     "CounterID",
     "IsRefresh",
@@ -155,7 +155,7 @@ def frame_of_reference(column) -> np.ndarray:
 def expected_files() -> set[str]:
     byte_files = {f"silesia.{n}" for n in SILESIA}
     byte_files |= {f"hits.{n}" for n in HITS_STRINGS}
-    byte_files |= {f"hits.{n}.u8" for n in HITS_BYTE_INTS}
+    byte_files |= {f"hits.{n}.u8" for n in HITS_U8_COLUMNS}
     return byte_files
 
 
@@ -184,7 +184,7 @@ def fetch_hits(root: Path, bytes_out: Path) -> None:
             for v in table.column(name).to_pylist()
         ]
         write(bytes_out / f"hits.{name}", b"\n".join(values)[:MAX_FILE_BYTES])
-    for name in HITS_BYTE_INTS:
+    for name in HITS_U8_COLUMNS:
         values = frame_of_reference(table.column(name))
         if values.max() > 255:
             raise SystemExit(

@@ -101,10 +101,10 @@ def main():
     known = set(std_mode_order) | set(extra_mode_order)
     extra_modes += sorted({k[1] for k in head if k[1] not in known})
 
-    # Integer columns (`*.u8`) include near-constant ones where per-segment trees win by several
+    # Byte columns (`*.u8`) include near-constant ones where per-segment trees win by several
     # times over C's single table, so they would swamp the text and binary inputs in one mean.
     kinds = [
-        ("integer columns", lambda name: name.endswith(".u8")),
+        ("byte columns", lambda name: name.endswith(".u8")),
         ("text and binary", lambda name: not name.endswith(".u8")),
     ]
 
@@ -339,7 +339,7 @@ def main():
             )
             lines.append(f"Largest size increase vs base: {top}.  ")
 
-    # Detailed category breakdown (integer columns vs text & binary) collapsed.
+    # Detailed category breakdown (byte columns vs text & binary) collapsed.
     if base is not None:
         summary_cols = [
             "inputs",
@@ -369,7 +369,7 @@ def main():
     if all_cat_groups:
         lines += [
             "",
-            "<details><summary>Breakdown: integer columns vs text & binary</summary>",
+            "<details><summary>Breakdown: byte columns vs text & binary</summary>",
             "",
             *summary_header,
             *render_summary_rows(all_cat_groups),
