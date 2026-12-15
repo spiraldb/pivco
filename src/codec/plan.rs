@@ -13,6 +13,7 @@
 
 use core::mem::MaybeUninit;
 
+use crate::bitmap_rans::for_each_sparse_index;
 use crate::bytes::MAX_BYTE_BLOCK_SIZE;
 use crate::error::Result;
 use crate::error::pivco_ensure;
@@ -39,6 +40,7 @@ use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
 use super::ROOT_SYM_OFFSET;
 use super::SCRATCH_SYM_OFFSET;
+use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
 use super::split_internal_block;
@@ -258,14 +260,14 @@ fn try_decode_trivial_root(
 /// A leaf pair needs only the bitmap scratch, and never needs symbol overread slack.
 /// Keep its coded-bitmap stack frame out of the flat/single-symbol root paths.
 #[inline(never)]
-fn decode_leaf_pair_root(
+fn decode_leaf_pair_root<T: Trace>(
     tree: &PivcoTree,
     len: usize,
     wire: &[u8],
     out: &mut [u8],
     left: u8,
     right: u8,
-    trace: &mut impl Trace,
+    trace: &mut T,
 ) -> Result<()> {
     let (hdr, body) = split_internal_block(wire)?;
     let b0 = wire.len() - body.len();
@@ -288,6 +290,16 @@ fn decode_leaf_pair_root(
     )? {
         ParsedNode::AllZero => out[..len].fill(left),
         ParsedNode::AllOne => out[..len].fill(right),
+        ParsedNode::Coded {
+            bm: EncodedBitmap::Sparse { idx_bytes, invert },
+            ..
+        } if !T::WANTS_BITMAP => {
+            // Each index selects the minority symbol directly. Inspection
+            // still takes the dense path so it sees the original bitmap.
+            let (common, rare) = if invert { (right, left) } else { (left, right) };
+            out[..len].fill(common);
+            for_each_sparse_index(idx_bytes, len, |i| out[i] = rare)?;
+        }
         ParsedNode::Coded { bm, .. } => {
             let dense = bm.materialize(len, dec.bm_buf, dec.trace)?;
             dec.trace.bitmap(0, dense);
