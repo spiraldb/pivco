@@ -19,6 +19,7 @@ use crate::tree::ChildSpec;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::wire::BitmapMarker;
 
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
 pub(crate) const MAX_STACK_DEPTH: usize = MAX_TREE_DEPTH as usize;
@@ -68,9 +69,14 @@ fn finish_buffered_frame(hdr_buf: &[u8], body_buf: &[u8], dst: &mut Vec<u8>) -> 
     Ok(())
 }
 
+/// Frame prefix of a nonconstant PH leaf pair: `hdr_len = 1` (`u16` LE), the raw bitmap marker,
+/// and one pad byte that aligns the body to 4 bytes.
+const RAW_LEAF_PAIR_HDR: [u8; 4] = [1, 0, BitmapMarker::Raw.to_byte(), 0];
+
 /// Fast path for a 2-leaf root internal node when every byte in `symbols` is already known to be
-/// one of the tree's two leaves: packs `symbols[i] == right_sym` directly into `bm_scratch` and
-/// emits the 4-byte-padded block payload into `dst` without touching `ranks_root` or `part_arena`.
+/// one of the tree's two leaves: packs `symbols[i] == right_sym` into `bm_scratch` (straight into
+/// `dst` in PH mode) and emits the 4-byte-padded block payload into `dst` without touching
+/// `ranks_root` or `part_arena`.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn encode_two_leaf_block_trusted(
     symbols: &[u8],
@@ -89,6 +95,27 @@ pub(crate) fn encode_two_leaf_block_trusted(
     let nbytes = n.div_ceil(8);
     hdr_buf.clear();
     body_buf.clear();
+    if !pha_enabled {
+        // A nonconstant PH leaf pair is the raw-marker header followed by the packed bitmap, so
+        // pack straight into the frame instead of copying the bitmap through scratch buffers.
+        let start = dst.len();
+        let body_pad = (4 - (nbytes & 3)) & 3;
+        dst.resize(start + RAW_LEAF_PAIR_HDR.len() + nbytes + body_pad, 0);
+        let bm_start = start + RAW_LEAF_PAIR_HDR.len();
+        let k_right = pack_eq_bytes(symbols, right_sym, &mut dst[bm_start..bm_start + nbytes]);
+        if k_right != 0 && k_right != n {
+            dst[start..bm_start].copy_from_slice(&RAW_LEAF_PAIR_HDR);
+            return Ok(());
+        }
+        // Constant block: drop the bitmap and emit the all-zero or all-one marker instead.
+        dst.truncate(start);
+        let marker = if k_right == 0 {
+            BitmapMarker::AllZero
+        } else {
+            BitmapMarker::AllOne
+        };
+        return finish_buffered_frame(&[marker.to_byte()], &[], dst);
+    }
     let k_right = pack_eq_bytes(symbols, right_sym, &mut bm_scratch[..nbytes]);
     write_split_node_bitmap(
         &bm_scratch[..nbytes],
