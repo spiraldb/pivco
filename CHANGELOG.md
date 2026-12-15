@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-unstable.6](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.5...pivco-v0.1.0-unstable.6) - 2026-12-15
+
+### Other
+
+- *(encode)* write raw two-leaf bitmaps directly into PH frames ([#188](https://github.com/spiraldb/pivco/pull/188))
+- *(bytes)* skip segment planning for one or two symbols ([#187](https://github.com/spiraldb/pivco/pull/187))
+- *(neon)* reduce verified Boolean histograms in registers ([#164](https://github.com/spiraldb/pivco/pull/164))
+- *(decode)* expand sparse leaf pairs directly into the output ([#189](https://github.com/spiraldb/pivco/pull/189))
+- Use byte-column terminology in Pivco benchmarks and release history ([#190](https://github.com/spiraldb/pivco/pull/190))
+
 ## [0.1.0-unstable.5](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.4...pivco-v0.1.0-unstable.5) - 2026-12-15
 
 ### Added
