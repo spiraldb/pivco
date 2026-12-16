@@ -35,6 +35,13 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
 
 ## Overview
 
+A host can store three independent byte buffers alongside the decoded length, block size,
+trees and optional block tree indices. The buffers are the [directory](#block-directory),
+node headers and block bodies. The host chooses their addresses, alignment and physical
+order. A reader can borrow them directly with `BytesView::try_new`.
+
+The standalone container serializes those same buffers in the following order.
+
 ```text
  Byte container, version 1
  ┌──────────────────────────────────┐
@@ -325,27 +332,27 @@ align the block directory to a multiple of four from the start of the container.
 
 ### Block directory
 
-The directory holds `B + 1` pairs of little-endian `u32` words. **Both offsets count bytes from
-the start of the payload**, immediately after the `8 * (B + 1)` directory bytes.
+The directory holds `B + 1` pairs of little-endian `u32` words. Each offset counts bytes
+from the start of **its own buffer**. The first pair of a complete stream is `(0, 0)`.
 
 ```text
-directory                    payload
-(h_0, e_0) ... (h_B, e_B) |  body_0 ... body_(B-1) | headers_0 ... headers_(B-1)
-                             ^ off_0 = 0           ^ off_B = h_0              ^ h_B
+directory    (h_0, e_0)   (h_1, e_1)   ...   (h_B, e_B)
+headers      [headers_0][headers_1]    ...   [headers_(B-1)]
+bodies       [body_0   ][body_1   ]    ...   [body_(B-1)   ]
 ```
 
-Each directory entry lists the header offset first. Placing the bodies first in the payload
-lets the writer stream them directly to their final positions and append the headers once.
-
-- The body offset is `off_i = e_i & 0x7FFF_FFFF`. The first pair must have `e_0 = 0`.
-  Bit 31 of `e_(b+1)` flags **block `b`** as raw.
-- Body offsets are nondecreasing multiples of four. Block `b` takes
-  `payload[off_b..off_(b+1)]` as its body, including any trailing padding. Empty bodies can
-  share an offset.
-- The first header starts exactly where the last body ends, so `h_0 = off_B`. Header offsets
-  are nondecreasing. Block `b` takes `payload[h_b..h_(b+1)]` as its exact node headers.
+- The header offset is `h_i`. Block `b` uses `headers[h_b..h_(b+1)]` without padding.
   Raw blocks, leaf roots and flat roots have empty header spans.
-- `h_B = payload.len() < 2 GiB`. There is no padding between header spans or after the final header.
+- The body offset is `off_i = e_i & 0x7FFF_FFFF`. Bit 31 of `e_(b+1)` flags block `b` as raw.
+  Block `b` uses `bodies[off_b..off_(b+1)]`, including trailing padding. Body offsets are
+  multiples of four, independent of the alignment of the buffer address.
+- Both offset sequences are nondecreasing. The sentinel gives both lengths, with
+  `h_B + off_B < 2 GiB`. A borrowed slice can keep the original buffers and just slice
+  the directory and any block tree indices, retaining nonzero initial offsets.
+
+In a standalone container, the `8 * (B + 1)` directory bytes are followed by `off_B`
+bytes of bodies and `h_B` bytes of headers. The encoder writes bodies directly to their
+final positions and appends the headers once. The directory needs no offset adjustment.
 
 A compressed block uses the [block payload](#block-payload) rules. A **raw block** stores
 the `n_b` original bytes followed by zero padding to exactly `(n_b + 3) & !3` bytes.
