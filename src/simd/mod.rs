@@ -887,8 +887,11 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
             unsafe {
                 match d {
                     4 => x86_512::unpack_flat_d4_avx512(n, packed, c2s_64, out.as_mut_ptr()),
-                    6 => x86_512::unpack_flat_d6_avx512(n, packed, c2s_64, out.as_mut_ptr()),
-                    _ => x86_512::unpack_flat_avx512(d, n, packed, c2s_64, out.as_mut_ptr()),
+                    2 => x86_512::unpack_flat_avx512::<2>(n, packed, c2s, out.as_mut_ptr()),
+                    3 => x86_512::unpack_flat_avx512::<3>(n, packed, c2s, out.as_mut_ptr()),
+                    5 => x86_512::unpack_flat_avx512::<5>(n, packed, c2s, out.as_mut_ptr()),
+                    6 => x86_512::unpack_flat_avx512::<6>(n, packed, c2s, out.as_mut_ptr()),
+                    _ => unreachable!(),
                 }
             }
             return;
@@ -954,7 +957,7 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
         if feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
             // `out.len() == n`.
-            unsafe { x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr()) };
+            unsafe { x86_512::unpack_flat_avx512::<7>(n, packed, c2s, out.as_mut_ptr()) };
             return;
         }
         if packed.len() >= (n * usize::from(d)).div_ceil(8) && feats.avx2 {
