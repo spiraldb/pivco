@@ -130,13 +130,18 @@ See [Tree](EXAMPLES.md#tree) in the examples.
 
 ### Flat code layouts
 
+Vertical packing gives all 64 consecutive codes in a row the same bit offset within their
+lanes. A SIMD decoder can use uniform shifts even when the row spans two bytes per lane.
+See the [worked comparison](EXAMPLES.md#vertical-flat-subtree).
+
 The opcode of each flat node chooses the layout of its codes in every compressed block using
 that tree. Horizontal and vertical nodes can coexist. Both layouts use exactly `ceil(n * d / 8)`
 bytes for the `n` values reaching the node, in addition to any block padding. Neither adds a node
-header. The symbol table and code assignments are identical. Older readers reject the vertical
-opcode when loading the tree, so writers must opt in only for readers that support it.
+header. The symbol table and code assignments are identical. Pivco chooses the layout when
+fitting a tree. Reusing a serialized tree preserves each node’s layout. Older readers reject
+vertical opcodes when loading the tree.
 
-- **Horizontal** (`0x02`–`0x08`, default). Code `i` starts at bit `i * d`, LSB-first.
+- **Horizontal** (`0x02`–`0x08`). Code `i` starts at bit `i * d`, LSB-first.
 - **Vertical** (`0x12`–`0x17`). Starting at the first value of this node in each block, divide
   the codes into complete tiles of `64 * R` values, where `R = 8 / gcd(8, d)`. Pack the remaining
   values horizontally starting at the next byte. Tiles never cross nodes or blocks.

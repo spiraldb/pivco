@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-unstable.7](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.6...pivco-v0.1.0-unstable.7) - 2026-12-16
+
+### Added
+
+- *(bytes)* support vertical flat packing on split byte streams ([#200](https://github.com/spiraldb/pivco/pull/200))
+- *(bytes)* [**breaking**] separate the block directory, node headers and bodies ([#194](https://github.com/spiraldb/pivco/pull/194))
+
+### Other
+
+- *(bytes)* keep flat packing decisions inside tree fitting ([#203](https://github.com/spiraldb/pivco/pull/203))
+- explain the SIMD tradeoff in vertical flat packing ([#202](https://github.com/spiraldb/pivco/pull/202))
+
 ## [0.1.0-unstable.6](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.5...pivco-v0.1.0-unstable.6) - 2026-12-15
 
 ### Other

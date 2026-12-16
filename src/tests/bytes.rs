@@ -1455,8 +1455,8 @@ fn vertical_flat_tiles_and_tails() -> Result<()> {
             let mut meta = vec![d];
             meta.extend(0..1u8 << d);
             let horizontal = PivcoTree::from_bytes(&meta)?;
-            let tree = horizontal.clone().with_vertical_packing();
             meta[0] |= 0x10;
+            let tree = PivcoTree::from_bytes(&meta)?;
             assert_eq!(tree.to_bytes(), meta);
             for n in [tile - 1, tile, tile + 1, 2 * tile - 1, 1024 + tile + 3] {
                 let x: Vec<u8> = (0..n)
@@ -1536,12 +1536,12 @@ fn mixed_horizontal_and_vertical_children() -> Result<()> {
 
 #[test]
 fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
-    let mut wire = vec![1, 4];
-    wire.extend(0..16);
-    wire.push(3);
-    wire.extend(16..24);
-    let tree = PivcoTree::from_bytes(&wire)?;
-    for tree in [tree.clone(), tree.with_vertical_packing()] {
+    for (flat4, flat3) in [(4, 3), (0x14, 0x13)] {
+        let mut wire = vec![1, flat4];
+        wire.extend(0..16);
+        wire.push(flat3);
+        wire.extend(16..24);
+        let tree = PivcoTree::from_bytes(&wire)?;
         // The first word consumes 51 left codes. The next starts at a high nibble.
         let input: Vec<_> = (0..16_384)
             .map(|i| (if i % 5 == 0 { 16 + i % 8 } else { i % 16 }) as u8)
