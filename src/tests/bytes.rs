@@ -1674,6 +1674,63 @@ fn mixed_horizontal_and_vertical_children() -> Result<()> {
     Ok(())
 }
 
+fn check_root_merge(
+    tree: &PivcoTree,
+    input: &[u8],
+    headers: &[u8],
+    body: &[u8],
+    masks: &[usize],
+    can_fuse: bool,
+) -> Result<()> {
+    with_each_simd_level(|| {
+        let mut decoder = ByteDecoder::new();
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        crate::simd::x86_512::fused::USED_FUSION.set(false);
+        let check_dispatch = || {
+            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+            let _ = can_fuse;
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            assert_eq!(
+                crate::simd::x86_512::fused::USED_FUSION.take(),
+                crate::simd::test_only::has_avx512() && can_fuse
+            );
+        };
+        assert_eq!(
+            decoder.decode_block_slice(tree, block(headers, body), input.len())?,
+            input
+        );
+        check_dispatch();
+
+        // Force an unaligned caller buffer with a full guard vector on either side.
+        let mut storage = vec![0xa5; input.len() + 192];
+        let start = 65 + storage.as_ptr().align_offset(64);
+        let end = start + input.len();
+        let mut check_exact = |decoder: &mut ByteDecoder, payload: &[u8]| {
+            let out = &mut storage[start..end];
+            let result = decoder.decode_block(tree, block(headers, payload), input.len(), out);
+            if result.is_ok() {
+                assert_eq!(out, input);
+            }
+            assert!(storage[..start].iter().all(|&b| b == 0xa5));
+            assert!(storage[end..].iter().all(|&b| b == 0xa5));
+            result
+        };
+        check_exact(&mut decoder, body)?;
+        check_dispatch();
+        for &offset in masks {
+            let mut corrupt = body.to_vec();
+            corrupt[offset] ^= 1;
+            assert!(
+                decoder
+                    .decode_block_slice(tree, block(headers, &corrupt), input.len())
+                    .is_err()
+            );
+            assert!(check_exact(&mut decoder, &corrupt).is_err());
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
     for (flat4, flat3) in [(4, 3), (0x14, 0x13)] {
@@ -1690,26 +1747,7 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
         let mut body = Vec::new();
         ByteEncoder::new().encode_block(&tree, &input, false, &mut headers, &mut body)?;
         assert_eq!(headers[0], 0);
-        with_each_simd_level(|| {
-            let mut decoder = ByteDecoder::new();
-            assert_eq!(
-                decoder.decode_block_slice(&tree, block(&headers, &body), input.len())?,
-                input
-            );
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            assert_eq!(
-                crate::simd::x86_512::fused::USED_FUSION.take(),
-                crate::simd::test_only::has_avx512() && flat4 == 4
-            );
-            let mut corrupt = body.clone();
-            corrupt[0] ^= 1;
-            assert!(
-                decoder
-                    .decode_block_slice(&tree, block(&headers, &corrupt), input.len())
-                    .is_err()
-            );
-            Ok(())
-        })?;
+        check_root_merge(&tree, &input, &headers, &body, &[0], flat4 == 4)?;
     }
     Ok(())
 }
@@ -1767,28 +1805,7 @@ fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
         assert_eq!((headers[0], headers[3]), (0, 0));
         let n_right = usize::from(u16::from_le_bytes([headers[1], headers[2]]));
         let child = input.len() / 8 + ((input.len() - n_right) * 3).div_ceil(8);
-        with_each_simd_level(|| {
-            let mut decoder = ByteDecoder::new();
-            assert_eq!(
-                decoder.decode_block_slice(&tree, block(&headers, &body), input.len())?,
-                input
-            );
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            assert_eq!(
-                crate::simd::x86_512::fused::USED_FUSION.take(),
-                crate::simd::test_only::has_avx512()
-            );
-            for i in [0, child] {
-                let mut corrupt = body.clone();
-                corrupt[i] ^= 1;
-                assert!(
-                    decoder
-                        .decode_block_slice(&tree, block(&headers, &corrupt), input.len())
-                        .is_err()
-                );
-            }
-            Ok(())
-        })?;
+        check_root_merge(&tree, &input, &headers, &body, &[0, child], true)?;
     }
     Ok(())
 }
