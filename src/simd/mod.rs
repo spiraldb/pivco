@@ -846,11 +846,16 @@ pub(crate) fn try_unpack_vertical(depth: u8, src: &[u8], lut: &[u8; 256], out: &
         }
         #[cfg(target_arch = "x86_64")]
         {
-            if !x86::features().avx512 {
+            let features = x86::features();
+            if features.avx512 {
+                // SAFETY: Runtime CPUID verified AVX-512F, BW and VBMI.
+                unsafe { x86_512::unpack_vertical::<D>(src, lut, out) };
+            } else if D == 3 && features.avx2 {
+                // SAFETY: Runtime CPUID verified AVX2.
+                unsafe { x86::unpack_vertical_d3(src, lut, out) };
+            } else {
                 return false;
             }
-            // SAFETY: Runtime CPUID verified AVX-512F, BW and VBMI.
-            unsafe { x86_512::unpack_vertical::<D>(src, lut, out) };
         }
         true
     }
