@@ -11,7 +11,8 @@
 //!   (`PH` raw bitmaps + equal-depth flat-subtree unpack) and optional `OrderPreserving` trees for direct `<` / `<=` / `>` / `>=` bitmap predicate
 //!   pushdown and `O(depth)` point random access ([`decode_symbol_at`]).
 //! - **Zero-copy borrowed view** ([`BytesView`]): every [`EncodedBytes`] read, served from trees,
-//!   block offsets and a payload that a host such as a columnar array stores in buffers of its own.
+//!   block offsets, headers and bodies. [`EncodedBytes::into_parts`] transfers the buffers to a
+//!   host that chooses their alignment and physical placement.
 //!
 //! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
 //! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
@@ -110,6 +111,7 @@ mod wire;
 pub use bytes::ByteDecoder;
 pub use bytes::ByteEncoder;
 pub use bytes::ByteOptions;
+pub use bytes::ByteParts;
 pub use bytes::BytePredicate;
 pub use bytes::BytesView;
 pub use bytes::DEFAULT_BYTE_BLOCK_SIZE;

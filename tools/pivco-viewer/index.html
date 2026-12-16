@@ -240,7 +240,7 @@ function why(r) {
     case "extra_tree_len": return "u16 byte length of the extra tree that follows.";
     case "block_tree": return "u16 index of the tree that codes this block: 0 is the first tree and 1..=k the extra trees. A reader rejects an index above k.";
     case "offsets_pad": return "Up to three zero bytes after the trees align the directory to four bytes.";
-    case "header_offset": return "Byte offset into the payload, which starts immediately after the directory. Node headers begin after the last body. Adjacent offsets delimit each block’s headers, with no padding.";
+    case "header_offset": return "Byte offset from the first node header. In this container the headers begin after the last body. Adjacent offsets delimit each block’s headers, with no padding.";
     case "block_offset": return "The low 31 bits give a four-byte-aligned body offset from payload byte zero, where the first body begins. The high bit marks the preceding block as raw. The last entry ends the final body.";
     case "raw_block": return "Original bytes, with no node headers. The writer chooses raw when the compressed headers and padded body together would take at least as many bytes as the padded raw body.";
     case "marker": return MARKERS[i.type] || "Unknown marker.";
@@ -459,7 +459,7 @@ function detail(r, a) {
     case "block_tree": kv.push(["Block", i.block], ["Tree", i.tree]); break;
     case "header_offset": case "block_offset": {
       const blk = S.layout.blocks[i.entry], body = r.kind === "block_offset";
-      kv.push(["Entry", !S.layout.error && i.entry === S.layout.blocks.length ? `${i.entry} (sentinel)` : i.entry], ["Payload offset", i.value]);
+      kv.push(["Entry", !S.layout.error && i.entry === S.layout.blocks.length ? `${i.entry} (sentinel)` : i.entry], [body ? "Body offset" : "Header offset", i.value]);
       if (body && i.entry > 0) kv.push([`Block ${i.entry - 1}`, i.raw ? "Raw" : "Compressed"]);
       if (blk) {
         const span = body ? blk.body : blk.headers;

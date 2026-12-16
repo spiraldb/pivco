@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! (header, body) offsets | bodies 0..B | headers 0..B
-//!                        ^ payload origin
+//!                        ^ body origin  ^ header origin
 //! ```
 
 use crate::Result;

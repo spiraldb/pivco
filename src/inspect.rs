@@ -141,7 +141,7 @@ pub enum Field {
     },
     /// Zero bytes padding the byte container to 4-byte alignment before `block_offsets`.
     OffsetsPad,
-    /// Byte container: offset of block `entry` into the payload (`entry == blocks` is the end).
+    /// Byte container: offset of block `entry` into the body buffer (`entry == blocks` is the end).
     BlockOffset {
         /// Entry index.
         entry: usize,
@@ -154,7 +154,7 @@ pub enum Field {
     HeaderOffset {
         /// Directory entry, including the final sentinel.
         entry: usize,
-        /// Byte offset from the start of the payload.
+        /// Byte offset from the start of the node header buffer.
         offset: u32,
     },
     /// Marker byte of a node bitmap.

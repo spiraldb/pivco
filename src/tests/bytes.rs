@@ -46,8 +46,8 @@ fn golden_containers() -> Result<()> {
     let raw = EncodedBytes::encode(b"abac", opts)?;
     assert_eq!(raw.tree().to_bytes(), [1, 0, b'a', 1, 0, b'b', 0, b'c']);
     assert_ph_block(raw.tree(), b"abac", block(&[0, 2, 0, 0], &[0x0a, 2, 0, 0]))?;
-    assert_eq!(raw.payload(), b"abac");
-    assert!(raw.block_offsets().eq([(4, 0), (4, 0x8000_0004)]));
+    assert_eq!(raw.bodies(), b"abac");
+    assert!(raw.block_offsets().eq([(0, 0), (0, 0x8000_0004)]));
 
     let repeated = b"abac".repeat(8);
     let cases: &[(&[u8], &[u8])] = &[
@@ -58,8 +58,8 @@ fn golden_containers() -> Result<()> {
                 4, 0, 0, 0, 0, 0, 0, 0, // input length
                 0, 0, 0, 0, 8, 0, 0, 0, // features, tree length, reserved
                 1, 0, b'a', 1, 0, b'b', 0, b'c', // tree
-                4, 0, 0, 0, 0, 0, 0, 0, // start
-                4, 0, 0, 0, 4, 0, 0, 128, // end, raw flag
+                0, 0, 0, 0, 0, 0, 0, 0, // start
+                0, 0, 0, 0, 4, 0, 0, 128, // end, raw flag
                 b'a', b'b', b'a', b'c',
             ],
         ),
@@ -70,8 +70,8 @@ fn golden_containers() -> Result<()> {
                 32, 0, 0, 0, 0, 0, 0, 0, // input length
                 0, 0, 0, 0, 8, 0, 0, 0, // features, tree length, reserved
                 1, 0, b'a', 1, 0, b'b', 0, b'c', // tree
-                8, 0, 0, 0, 0, 0, 0, 0, // start
-                12, 0, 0, 0, 8, 0, 0, 0, // end
+                0, 0, 0, 0, 0, 0, 0, 0, // start
+                4, 0, 0, 0, 8, 0, 0, 0, // end
                 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0, 0, // two bitmaps and padding
                 0, 16, 0, 0, // node headers
             ],
@@ -117,7 +117,7 @@ fn golden_balanced_and_flat_blocks() -> Result<()> {
     assert_eq!(flat.tree().to_bytes(), [2, b'a', b'b', b'c', b'd']);
     assert_ph_block(flat.tree(), b"abcd", block(&[], &[0xe4, 0, 0, 0]))?;
     for encoded in [balanced, flat] {
-        assert_eq!(encoded.payload(), b"abcd");
+        assert_eq!(encoded.bodies(), b"abcd");
         assert_eq!(encoded.decode()?, b"abcd");
         for (i, &b) in b"abcd".iter().enumerate() {
             assert_eq!(encoded.get(i)?, b);
@@ -139,9 +139,10 @@ fn golden_raw_and_header_only_blocks() -> Result<()> {
     assert!(
         encoded
             .block_offsets()
-            .eq([(8, 0), (8, 0x8000_0004), (8, 0x8000_0008), (9, 8)])
+            .eq([(0, 0), (0, 0x8000_0004), (0, 0x8000_0008), (1, 8)])
     );
-    assert_eq!(encoded.payload(), b"abacbcbc\x01");
+    assert_eq!(encoded.bodies(), b"abacbcbc");
+    assert_eq!(encoded.headers(), &[1]);
     let wire = crate::compress_bytes(input, opts)?;
     assert_eq!(wire.len(), 73);
     assert_eq!(encoded.serialized_len(), wire.len());
@@ -158,8 +159,8 @@ fn raw_selection_compares_padded_bodies_plus_exact_headers() -> Result<()> {
     // A five-byte block needs eight bytes when stored raw. The compressed form
     // costs four body bytes plus one unpadded header byte.
     let encoded = EncodedBytes::encode(b"ababa", ByteOptions::ph())?;
-    assert_eq!(encoded.payload().len(), 5);
-    assert!(encoded.block_offsets().eq([(4, 0), (5, 4)]));
+    assert_eq!(encoded.compressed_bytes(), 5);
+    assert!(encoded.block_offsets().eq([(0, 0), (1, 4)]));
     assert_eq!(encoded.decode()?, b"ababa");
     Ok(())
 }
@@ -175,16 +176,17 @@ fn golden_sparse_and_rans_blocks() -> Result<()> {
         let encoded = EncodedBytes::encode(&input, ByteOptions::pha())?;
         assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 0, b'b']);
         let ph = EncodedBytes::encode(&input, ByteOptions::ph())?;
-        assert_eq!(ph.payload().len(), ph_bytes);
+        assert_eq!(ph.compressed_bytes(), ph_bytes);
         let data = encoded.as_view().block(0);
         if input.len() == 128 {
             assert_eq!(data.headers, [3, 1, 0]);
             assert_eq!(data.body, [64, 0, 0, 0]);
-            assert_eq!(encoded.payload(), [64, 0, 0, 0, 3, 1, 0]);
+            assert_eq!(encoded.headers(), data.headers);
+            assert_eq!(encoded.bodies(), data.body);
         } else {
             assert_eq!(data.headers, [0x83, 180, 0]);
             assert_eq!(data.body.len(), 180);
-            assert_eq!(encoded.payload().len(), 183);
+            assert_eq!(encoded.compressed_bytes(), 183);
             assert_eq!(&data.body[..8], &[0x3c, 0x37, 2, 0, 0xae, 0x4c, 0x26, 0]);
             assert_eq!(&data.body[124..128], &[0xae, 0x4c, 0x26, 0]);
             assert_eq!(&data.body[128..132], &[0x85, 0x54, 0x85, 0x54]);
@@ -678,7 +680,7 @@ fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
         pos += 2 + extra_len;
     }
     let idx_end = pos + 2 * num_blocks;
-    let offsets_start = wire.len() - enc.payload().len() - 8 * (num_blocks + 1);
+    let offsets_start = wire.len() - enc.compressed_bytes() - 8 * (num_blocks + 1);
     assert_eq!((idx_end + 3) & !3, offsets_start);
 
     let last_index = idx_end - 2;
