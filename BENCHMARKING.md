@@ -70,6 +70,7 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | Benchmark | What it runs |
 |---|---|
 | `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
+| `dickens_flat_decode_into` | Pre-parsed Dickens PHA decode on the same tree with horizontal or vertical flat codes and 32 KiB blocks |
 | `ph_d3_decode_into` | `EncodedBytes::decode_into` on a pre-parsed PH Shallow D3 array, one tree with 32 KiB blocks |
 | `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
 
@@ -81,6 +82,11 @@ The `view-32k` and `view-256k` rows measure `EncodedBytes::encode` and
 outside the timed loop. The PR comment shows the aggregates. The linked Actions run
 includes the per-input breakdown for each architecture.
 CodSpeed measures pre-parsed D3 decode on `hits.AdvEngineID.u8` separately from container parsing.
+
+The Dickens pair exercises the flat readers even when the automatic writer favors one layout.
+Setup encodes both trees, checks equal sizes and different payloads, and verifies each round trip.
+Only decode is timed. Compare the two walltime cases on the same runner for layout cost.
+The ordinary Dickens workload continues to measure the automatic writer and reader.
 
 Local walltime builds include the C twins when the reference is present. Both CodSpeed CI
 builds set `PIVCO_BENCH_CI` to select the Rust cases and skip building the C reference.
@@ -236,7 +242,7 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 23 Rust
+Simulation excludes system-call time and measures one cold iteration. CI measures the 25 Rust
 workloads listed in [AGENTS.md](AGENTS.md). Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.
