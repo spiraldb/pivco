@@ -243,7 +243,7 @@ impl BitmapMarker {
 /// | Offset | Size | Field |
 /// | --- | --- | --- |
 /// | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
-/// | `4` | `1` | Version (`2`) |
+/// | `4` | `1` | Version (`1`) |
 /// | `5` | `1` | Reserved (`0`) |
 /// | `6` | `2` | `block_size`: `u16` in `1..=32,768` |
 /// | `8` | `8` | `len`: `u64`, decoded byte length |
@@ -270,7 +270,7 @@ impl BitmapMarker {
 ///     tree_len: 2,
 /// };
 /// let bytes = header.to_bytes()?;
-/// assert_eq!(&bytes[..6], b"PVCO\x02\x00");
+/// assert_eq!(&bytes[..6], b"PVCO\x01\x00");
 /// assert_eq!(ContainerHeader::parse(&bytes)?, header);
 /// # Ok::<(), pivco::Error>(())
 /// ```
@@ -290,7 +290,7 @@ impl ContainerHeader {
     /// Magic bytes at offset 0.
     pub const MAGIC: [u8; 4] = *b"PVCO";
     /// Container version at offset 4.
-    pub const VERSION: u8 = 2;
+    pub const VERSION: u8 = 1;
     /// Header size in bytes.
     pub const BYTES: usize = 24;
 
@@ -437,13 +437,13 @@ mod tests {
             tree_len: 42,
         };
         let bytes = header.to_bytes()?;
-        assert_eq!(&bytes[..6], b"PVCO\x02\x00");
+        assert_eq!(&bytes[..6], b"PVCO\x01\x00");
         assert_eq!(ContainerHeader::parse(&bytes)?, header);
 
         assert!(ContainerHeader::parse(&bytes[..ContainerHeader::BYTES - 1]).is_err());
         for (offset, value) in [
             (0, b'X'),
-            (4, 1),
+            (4, 2),
             (5, 1),
             (16, 0x02),
             (16, 0x80),

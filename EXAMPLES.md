@@ -30,7 +30,7 @@ stores the tree, an offset directory, all padded bodies and then all node header
 For `abac`, `ByteEncoder::encode_block` appends four header bytes and four body bytes.
 The container writer compares those eight bytes with four uncompressed bytes and chooses
 raw storage. Repeating `abac` eight times gives the same tree and a compressed block
-that fits in 12 bytes. The complete version 2 containers occupy 52 and 60 bytes respectively.
+that fits in 12 bytes. The complete version 1 containers occupy 52 and 60 bytes respectively.
 
 ### The idea
 
@@ -301,7 +301,7 @@ See [Bitmaps](FORMAT.md#bitmaps) in the spec.
 
 ### Byte container
 
-A nonempty version 2 container places `B + 1` offset pairs after the trees and alignment
+A nonempty version 1 container places `B + 1` offset pairs after the trees and alignment
 padding. Both words are little-endian `u32` offsets from payload byte zero. The first points
 into the node headers and the second into the aligned bodies. Bit 31 of the second word
 flags the **preceding** block as raw. The final pair ends both spans of the last block.
@@ -314,7 +314,7 @@ header bytes plus four body bytes. The **52-byte** container has an empty header
 
 ```text
  offset  bytes                     meaning
-  0      50 56 43 4f 02 00 00 80   PVCO, version 2, reserved, block_size = 32768
+  0      50 56 43 4f 01 00 00 80   PVCO, version 1, reserved, block_size = 32768
   8      04 00 00 00 00 00 00 00   len = 4
  16      00 00 00 00 08 00 00 00   features = 0, tree_len = 8, reserved
  24      01 00 61 01 00 62 00 63   tree
@@ -330,7 +330,7 @@ and eight padded body bytes beat the 32 raw bytes.
 
 ```text
  offset  bytes                     meaning
-  0      50 56 43 4f 02 00 00 80   PVCO, version 2, reserved, block_size = 32768
+  0      50 56 43 4f 01 00 00 80   PVCO, version 1, reserved, block_size = 32768
   8      20 00 00 00 00 00 00 00   len = 32
  16      00 00 00 00 08 00 00 00   features = 0, tree_len = 8, reserved
  24      01 00 61 01 00 62 00 63   tree
