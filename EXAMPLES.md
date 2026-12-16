@@ -186,7 +186,7 @@ the reader skips `ceil(2 / 8) = 1` body byte. Bit `1` of body byte `2` is `1`, y
 
 #### Flat subtree
 
-A flat subtree of depth `d` writes no marker and no bitmaps — only `n` consecutive `d`-bit codes,
+A horizontal flat subtree of depth `d` writes no marker and no bitmaps — only `n` consecutive `d`-bit codes,
 packed LSB-first into `ceil(n * d / 8)` bytes. When the flat subtree is the **root** of the tree,
 the block carries `0` header bytes and consists solely of those packed code bytes padded to `4`
 bytes; when it is a **child** inside an internal-root tree, it writes nothing to `node_headers` and
@@ -204,6 +204,21 @@ With the flat tree `02 61 62 63 64`, `abcd` writes the 4-byte payload `e4 00 00 
 ```
 
 See [Block payload](FORMAT.md#block-payload) in the spec.
+
+#### Vertical flat subtree
+
+Take the tree `13 00 01 02 03 04 05 06 07`. Its root stores three-bit codes with a
+[vertical layout](FORMAT.md#flat-code-layouts). For 515 values there is one tile of 512
+values followed by three horizontal codes. Set all codes to zero except for the following.
+
+| Positions | Codes | Byte offsets in the block | Hex bytes |
+| --- | --- | --- | --- |
+| 0, 64, 128, 192, 256, 320, 384, 448 | 1, 2, 3, 4, 5, 6, 7, 0 | 0, 64, 128 | `d1 58 1f` |
+| 63 | 7 | 63 | `07` |
+| 512, 513, 514 | 1, 2, 7 | 192, 193 | `d1 01` |
+
+The last two bytes at offsets 194 and 195 are zero alignment padding. The block occupies
+196 bytes, exactly the same length as with horizontal opcode `03`.
 
 ### Bitmaps
 
