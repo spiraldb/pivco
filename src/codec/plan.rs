@@ -87,11 +87,8 @@ impl DecodeWorkspace {
             &mut []
         };
         let root_buf = &mut self.root_syms[ROOT_SYM_OFFSET..];
-        let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, trace);
-        if !dec.decode_node(0, block_len, root_buf, scratch) {
-            return Err(dec.take_err());
-        }
-        dec.finish()?;
+        DirectDec::new(tree, hdr, body, &mut bm_buf, trace)
+            .decode_padded_root(block_len, root_buf, scratch)?;
         Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len])
     }
 
@@ -129,11 +126,8 @@ impl DecodeWorkspace {
             &mut []
         };
         let mut no_trace = ();
-        let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace);
-        if !dec.decode_node(0, block_len, out, scratch) {
-            return Err(dec.take_err());
-        }
-        dec.finish()
+        DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace)
+            .decode_padded_root(block_len, out, scratch)
     }
 
     /// Decodes a single block directly into an exact-length `out` (`out.len() == block_len`)
@@ -364,6 +358,77 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         );
         trace_tail_pad(self.trace, self.body, self.bcur);
         verify_zero_tail_pad(self.body, self.bcur)
+    }
+
+    #[inline]
+    fn decode_padded_root(mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<()> {
+        // Keep the large-block dispatch out of the recursive decoder.
+        #[cfg(target_arch = "x86_64")]
+        if !T::WANTS_BITMAP
+            && len >= 16 * 1024
+            && len.is_multiple_of(64)
+            && self.try_flat4_root(len, out, scratch)?
+        {
+            return self.finish();
+        }
+        if !self.decode_node(0, len, out, scratch) {
+            return Err(self.take_err());
+        }
+        self.finish()
+    }
+
+    /// Leave the larger child's nibbles packed until the merge. Probe with
+    /// local cursors so the general decoder can still start at the root.
+    #[cfg(target_arch = "x86_64")]
+    fn try_flat4_root(&mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<bool> {
+        let PivcoNode::Internal {
+            left_child: ChildSpec::Node(left),
+            right_child: ChildSpec::Node(right),
+            ..
+        } = self.tree.nodes[0]
+        else {
+            return Ok(false);
+        };
+        let PivcoNode::Flat {
+            depth: 4,
+            base_rank,
+        } = self.tree.nodes[usize::from(left)]
+        else {
+            return Ok(false);
+        };
+        if !crate::simd::x86::features().avx512 {
+            return Ok(false);
+        }
+        let (mut h, mut b) = (0, 0);
+        let ParsedNode::Coded {
+            n_right,
+            bm: EncodedBitmap::Raw(mask),
+        } = parse_internal_node_traced(false, len, self.hdr, &mut h, self.body, &mut b, &mut ())?
+        else {
+            return Ok(false);
+        };
+        let n = usize::from(n_right);
+        let packed = &self.body[b..];
+        let bytes = (len - n).div_ceil(2);
+        if n == 0 || n > len / 2 || packed.len() < bytes + MERGE_OVERREAD {
+            return Ok(false);
+        }
+        self.hcur = h;
+        self.bcur = b + bytes;
+        if !self.decode_node(right, n, scratch, out) {
+            return Err(self.take_err());
+        }
+        let count = crate::simd::x86_512::fused::merge_flat4(
+            mask,
+            packed,
+            self.tree.flat_c2s(base_rank),
+            &scratch[..n],
+            &mut out[..len],
+        );
+        if count != n {
+            return Err(err_popcount_mismatch(count, n));
+        }
+        Ok(true)
     }
 
     /// Decodes the root internal node directly into exact-length `caller_out` while executing

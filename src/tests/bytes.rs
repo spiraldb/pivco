@@ -1444,3 +1444,35 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
+    let mut wire = vec![1, 4];
+    wire.extend(0..16);
+    wire.push(3);
+    wire.extend(16..24);
+    let tree = PivcoTree::from_bytes(&wire)?;
+    // The first word consumes 51 left codes. The next starts at a high nibble.
+    let input: Vec<_> = (0..16_384)
+        .map(|i| (if i % 5 == 0 { 16 + i % 8 } else { i % 16 }) as u8)
+        .collect();
+    let mut headers = Vec::new();
+    let mut body = Vec::new();
+    ByteEncoder::new().encode_block(&tree, &input, false, &mut headers, &mut body)?;
+    assert_eq!(headers[0], 0);
+    with_each_simd_level(|| {
+        let mut decoder = ByteDecoder::new();
+        assert_eq!(
+            decoder.decode_block_slice(&tree, block(&headers, &body), input.len())?,
+            input
+        );
+        let mut corrupt = body.clone();
+        corrupt[0] ^= 1;
+        assert!(
+            decoder
+                .decode_block_slice(&tree, block(&headers, &corrupt), input.len())
+                .is_err()
+        );
+        Ok(())
+    })
+}
