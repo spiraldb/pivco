@@ -31,6 +31,26 @@ pub(crate) fn pack_flat_codes(
     if !vertical || ranks.len() < tile {
         return simd::pack_flat_codes(depth, ranks, base, dst);
     }
+    if depth == 3 {
+        let (tiles, tail) = ranks.as_chunks::<512>();
+        let start = dst.len();
+        dst.resize(start + tiles.len() * 192, 0);
+        for (values, packed) in tiles.iter().zip(dst[start..].as_chunks_mut::<192>().0) {
+            // Eight rows of three bits make three bytes per lane. Each output
+            // byte is written once, including the two codes that straddle rows.
+            for lane in 0..LANES {
+                let code = |row: usize| values[row * LANES + lane].wrapping_sub(base);
+                packed[lane] = code(0) | (code(1) << 3) | (code(2) << 6);
+                packed[LANES + lane] =
+                    (code(2) >> 2) | (code(3) << 1) | (code(4) << 4) | (code(5) << 7);
+                packed[2 * LANES + lane] = (code(5) >> 1) | (code(6) << 2) | (code(7) << 5);
+            }
+        }
+        if !tail.is_empty() {
+            simd::pack_flat_codes(depth, tail, base, dst);
+        }
+        return;
+    }
     let mut tiles = ranks.chunks_exact(tile);
     let size = tile * d / 8;
     let start = dst.len();
