@@ -28,6 +28,7 @@ use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
 use super::PackedBits;
 use super::ROOT_SYM_OFFSET;
+use super::aligned_symbols;
 use super::decode::skip_subtree;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
@@ -129,6 +130,7 @@ impl DecodeWorkspace {
         if self.root_syms.len() < sym_cap {
             self.root_syms.resize(sym_cap, 0);
         }
+        let root = aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET);
         let num_leaves = tree.rank_to_sym.len() as u16;
         if let PivcoNode::Flat {
             depth,
@@ -143,8 +145,8 @@ impl DecodeWorkspace {
             );
             verify_zero_tail_pad(block.body, nbytes)?;
             if let Some(cst) = rank_outcome(0, num_leaves, pred) {
-                self.root_syms[..block_len].fill(cst);
-                return Ok(&self.root_syms[..block_len]);
+                root[..block_len].fill(cst);
+                return Ok(&root[..block_len]);
             }
             eval_flat(
                 *vertical,
@@ -153,9 +155,9 @@ impl DecodeWorkspace {
                 block_len,
                 pred,
                 &block.body[..nbytes],
-                &mut self.root_syms[..block_len],
+                &mut root[..block_len],
             );
-            return Ok(&self.root_syms[..block_len]);
+            return Ok(&root[..block_len]);
         }
 
         let (hdr, body) = (block.headers, block.body);
@@ -173,10 +175,10 @@ impl DecodeWorkspace {
             &mut hcur,
             body,
             &mut bcur,
-            &mut self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD],
+            &mut root[..block_len + MERGE_OVERREAD],
             &mut bm_buf,
         )?;
-        Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len])
+        Ok(&root[..block_len])
     }
 }
 

@@ -263,11 +263,18 @@ pub struct DecodeWorkspace {
     pub(super) scratch: Vec<u8>,
 }
 
-/// Odd 64-byte-multiple base offsets (`pivco_huffman_common.h:139-150`) so `base + 16,384` sits
-/// mid-page on 16 KiB-page hosts (avoiding ~25-cycle page-split SIMD tail over-reads on Apple
-/// Silicon) and `root_syms`, `scratch`, and `caller_out` never 4K/16K-alias in L1D.
+// Stagger the two work areas to reduce cache conflicts.
 pub(super) const ROOT_SYM_OFFSET: usize = 64 * 19;
 pub(super) const SCRATCH_SYM_OFFSET: usize = 64 * 39;
+
+/// Round the working address down within the reserved prefix. Recompute
+/// after growth because Vec<u8> does not guarantee cache-line alignment.
+#[inline]
+pub(super) fn aligned_symbols(buf: &mut [u8], prefix: usize) -> &mut [u8] {
+    debug_assert!(prefix >= 64 && prefix.is_multiple_of(64));
+    let start = prefix - (buf.as_ptr().addr() & 63);
+    &mut buf[start..]
+}
 
 #[inline]
 const fn workspace_sym_cap(block_len: usize) -> usize {
