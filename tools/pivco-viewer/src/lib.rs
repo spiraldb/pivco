@@ -205,6 +205,9 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::ExtraTreeLen { tree } => ("extra_tree_len", json!({ "tree": tree })),
         Field::BlockTree { block, tree } => ("block_tree", json!({ "block": block, "tree": tree })),
         Field::OffsetsPad => ("offsets_pad", json!({})),
+        Field::HeaderOffset { entry, offset } => {
+            ("header_offset", json!({ "entry": entry, "value": offset }))
+        }
         Field::BlockOffset {
             entry,
             offset,
@@ -338,6 +341,29 @@ mod tests {
         assert_eq!(v["error"], Value::Null);
         assert_eq!(v["blocks"][0]["raw"], false);
         assert!(v["blocks"][0]["split"].is_array());
-        assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "aaaaaaaa");
+        // The decoder can report children before the root.
+        assert!(v["blocks"][0]["bitmaps"].as_array().is_some_and(|bitmaps| {
+            bitmaps
+                .iter()
+                .any(|b| b["node"] == 0 && b["bits"] == "aaaaaaaa")
+        }));
+
+        let column = pivco::EncodedBytes::from_bytes(&enc)
+            .unwrap()
+            .into_column_wide()
+            .unwrap();
+        let json = inspect_bytes_json(&column.to_bytes().unwrap());
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["error"], Value::Null);
+        assert!(
+            v["regions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r[2] == "header_offset")
+        );
+        let split = &v["blocks"][0]["split"];
+        assert!(split[0].as_u64().unwrap() < split[2].as_u64().unwrap());
+        assert_eq!(split[2], v["blocks"][0]["payload"][0]);
     }
 }

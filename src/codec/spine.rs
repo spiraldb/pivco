@@ -24,6 +24,7 @@ use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 use crate::wire::BitmapMarker;
 
+use super::Block;
 use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
 use super::PackedBits;
@@ -32,7 +33,6 @@ use super::decode::skip_subtree;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
-use super::split_internal_block;
 use super::verify_zero_tail_pad;
 
 /// Spine predicate target in DFS rank space (`0..num_leaves`).
@@ -54,21 +54,21 @@ impl DecodeWorkspace {
         block_len: usize,
         pred: RankPredicate,
         negate: bool,
-        block_tree_bytes: &[u8],
+        block: Block<'_>,
         bits: &mut PackedBits<'_>,
     ) -> Result<()> {
         if block_len == 0 {
-            return verify_zero_tail_pad(block_tree_bytes, 0);
+            return verify_zero_tail_pad(block.bytes, 0);
         }
         let num_leaves = tree.rank_to_sym.len() as u16;
         if let PivcoNode::SingleLeaf { .. } = &tree.nodes[0] {
-            verify_zero_tail_pad(block_tree_bytes, 0)?;
+            verify_zero_tail_pad(block.bytes, 0)?;
             let v = (rank_outcome(0, num_leaves, pred).unwrap_or(0) != 0) ^ negate;
             bits.push_const(block_len, v);
             return Ok(());
         }
         if let Some(root_invert) = root_only_decision(tree, pred) {
-            let (hdr, body) = split_internal_block(block_tree_bytes)?;
+            let (hdr, body) = block.split()?;
             let PivcoNode::Internal {
                 left_child,
                 right_child,
@@ -115,7 +115,7 @@ impl DecodeWorkspace {
                 }
             }
         }
-        let block01 = self.eval_spine_block(tree, block_len, pred, block_tree_bytes)?;
+        let block01 = self.eval_spine_block(tree, block_len, pred, block)?;
         bits.push_bytes01(block01, negate);
         Ok(())
     }
@@ -125,7 +125,7 @@ impl DecodeWorkspace {
         tree: &PivcoTree,
         block_len: usize,
         pred: RankPredicate,
-        block_tree_bytes: &[u8],
+        block: Block<'_>,
     ) -> Result<&[u8]> {
         let sym_cap = ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD;
         if self.root_syms.len() < sym_cap {
@@ -133,13 +133,13 @@ impl DecodeWorkspace {
         }
         let num_leaves = tree.rank_to_sym.len() as u16;
         if block_len == 0 {
-            verify_zero_tail_pad(block_tree_bytes, 0)?;
+            verify_zero_tail_pad(block.bytes, 0)?;
             return Ok(&self.root_syms[..0]);
         }
 
         match &tree.nodes[0] {
             PivcoNode::SingleLeaf { .. } => {
-                verify_zero_tail_pad(block_tree_bytes, 0)?;
+                verify_zero_tail_pad(block.bytes, 0)?;
                 let v = rank_outcome(0, num_leaves, pred).unwrap_or(0);
                 self.root_syms[..block_len].fill(v);
                 return Ok(&self.root_syms[..block_len]);
@@ -149,10 +149,10 @@ impl DecodeWorkspace {
             } => {
                 let nbytes = (block_len * usize::from(*depth)).div_ceil(8);
                 pivco_ensure!(
-                    nbytes <= block_tree_bytes.len(),
+                    nbytes <= block.bytes.len(),
                     "Truncated PIVCO flat root eval ({nbytes} bytes)"
                 );
-                verify_zero_tail_pad(block_tree_bytes, nbytes)?;
+                verify_zero_tail_pad(block.bytes, nbytes)?;
                 if let Some(cst) = rank_outcome(0, num_leaves, pred) {
                     self.root_syms[..block_len].fill(cst);
                     return Ok(&self.root_syms[..block_len]);
@@ -162,7 +162,7 @@ impl DecodeWorkspace {
                     *base_rank,
                     block_len,
                     pred,
-                    &block_tree_bytes[..nbytes],
+                    &block.bytes[..nbytes],
                     &mut self.root_syms[..block_len],
                 );
                 return Ok(&self.root_syms[..block_len]);
@@ -170,7 +170,7 @@ impl DecodeWorkspace {
             PivcoNode::Internal { .. } => {}
         }
 
-        let (hdr, body) = split_internal_block(block_tree_bytes)?;
+        let (hdr, body) = block.split()?;
         if let Some(invert) = root_only_decision(tree, pred)
             && let Some(&first_marker) = hdr.first()
         {

@@ -26,6 +26,7 @@ use core::mem::MaybeUninit;
 
 use num_traits::float::FloatCore;
 
+use crate::codec::Block;
 use crate::codec::DecodeWorkspace;
 use crate::codec::MAX_BM_BYTES;
 use crate::codec::MAX_STACK_DEPTH;
@@ -36,6 +37,7 @@ use crate::codec::encode_block_ranks;
 use crate::codec::encode_block_symbols_spine;
 use crate::codec::encode_two_leaf_block_trusted;
 use crate::codec::estimate_subtree_bits;
+use crate::codec::split_internal_block;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -1515,7 +1517,7 @@ impl ByteDecoder {
                     b,
                     view.block_size,
                     view.len,
-                    view.block_wire(b),
+                    view.block(b, &self.tree)?,
                     out,
                 )?;
             }
@@ -1551,7 +1553,7 @@ impl ByteDecoder {
             "Pivco byte block length {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
         self.ws
-            .decode_block_symbols_exact(tree, block_len, wire, out)
+            .decode_block_symbols_exact(tree, block_len, Block::local(wire), out)
     }
 
     /// Decodes a single encoded block of `block_len` bytes and returns a borrowed slice into the
@@ -1566,7 +1568,8 @@ impl ByteDecoder {
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
             "Pivco byte block length {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
-        self.ws.decode_block_symbols(tree, block_len, wire)
+        self.ws
+            .decode_block_symbols(tree, block_len, Block::local(wire))
     }
 }
 
@@ -1578,7 +1581,7 @@ pub fn decode_symbol_at(tree: &PivcoTree, wire: &[u8], block_len: usize, pos: us
         "Pivco byte block length {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
     );
     let mut bm_scratch = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-    decode_symbol_at_block(tree, wire, block_len, pos, &mut bm_scratch)
+    decode_symbol_at_block(tree, Block::local(wire), block_len, pos, &mut bm_scratch)
 }
 
 /// Byte comparison predicate for direct spine-walking pushdown on [`EncodedBytes`].
@@ -1669,20 +1672,85 @@ fn split_to_lt(split: usize, num_leaves: usize, negate: bool) -> ResolvedBytePre
     }
 }
 
+/// Location of the node headers in a byte container. Selected once per column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MetadataLayout {
+    /// Each internal-root block contains its own length, headers and aligned body.
+    #[default]
+    BlockLocal,
+    /// A directory of (header, body) offsets precedes all headers and then all bodies.
+    /// Requires a reader supporting [`crate::FormatFeatures::COLUMN_METADATA`].
+    ColumnWide,
+}
+
+impl MetadataLayout {
+    const fn stride(self) -> usize {
+        match self {
+            Self::BlockLocal => 4,
+            Self::ColumnWide => 8,
+        }
+    }
+
+    /// The body offset is always the final word of the entry.
+    #[inline]
+    fn entry(self, offsets: &[u8], i: usize) -> u32 {
+        le_u32_at(offsets, (i + 1) * (self.stride() / 4) - 1)
+    }
+
+    #[inline]
+    fn body<'a>(self, offsets: &[u8], payload: &'a [u8], i: usize) -> &'a [u8] {
+        let lo = (self.entry(offsets, i) & BLOCK_OFFSET_MASK) as usize;
+        let hi = (self.entry(offsets, i + 1) & BLOCK_OFFSET_MASK) as usize;
+        &payload[lo..hi]
+    }
+
+    #[inline]
+    fn headers<'a>(self, offsets: &[u8], payload: &'a [u8], i: usize) -> Option<&'a [u8]> {
+        if self == Self::BlockLocal {
+            return None;
+        }
+        let lo = le_u32_at(offsets, 2 * i) as usize;
+        let hi = le_u32_at(offsets, 2 * i + 2) as usize;
+        Some(&payload[lo..hi])
+    }
+
+    #[inline]
+    fn block<'a>(
+        self,
+        offsets: &[u8],
+        payload: &'a [u8],
+        i: usize,
+        tree: &PivcoTree,
+    ) -> Result<Block<'a>> {
+        let headers = self.headers(offsets, payload, i);
+        if let Some(h) = headers {
+            pivco_ensure!(
+                h.is_empty() != matches!(tree.nodes[0], PivcoNode::Internal { .. }),
+                "Pivco block {i} header span disagrees with root"
+            );
+        }
+        Ok(Block {
+            headers,
+            bytes: self.body(offsets, payload, i),
+        })
+    }
+}
+
 /// Multi-block PIVCO-Huffman encoded byte buffer supporting fast full decode, sliced range decode,
 /// `O(depth)` point access, direct bitmap predicate pushdown, and compact binary serialization.
 ///
 /// Every read goes through [`Self::as_view`], the borrowed [`BytesView`] a host that stores the
-/// trees, block offsets and payload in buffers of its own builds with [`BytesView::try_new`].
+/// trees, block offsets and payload in buffers of its own builds with [`BytesView::try_new_with_layout`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodedBytes {
+    layout: MetadataLayout,
     len: usize,
     block_size: usize,
     /// The trees blocks are coded with; `trees[0]` is the stream's first tree.
     trees: Vec<PivcoTree>,
     /// One little-endian `u16` index into `trees` per block, or empty when there is one tree.
     block_trees: Vec<u8>,
-    /// `num_blocks + 1` little-endian `u32` offsets into `payload` (empty when `len == 0`).
+    /// Serialized directory, empty when `len == 0`.
     block_offsets: Vec<u8>,
     payload: Vec<u8>,
 }
@@ -1695,6 +1763,88 @@ impl EncodedBytes {
         let max_depth = opts.resolved_max_depth()?;
         let plan = plan_trees(input, opts, block_size, max_depth, &mut Vec::new())?;
         Self::encode_with_plan(input, plan, opts, true)
+    }
+
+    /// Encode a column with an explicit metadata layout. [`Self::encode`] remains block-local.
+    /// Column-wide encoding rearranges the completed blocks in a separate pass. Empty inputs
+    /// have no directory and keep the baseline layout.
+    ///
+    /// ```
+    /// use pivco::{ByteOptions, EncodedBytes, MetadataLayout};
+    /// let input = b"abac".repeat(4096);
+    /// let encoded = EncodedBytes::encode_with_layout(
+    ///     &input, ByteOptions::pha(), MetadataLayout::ColumnWide,
+    /// )?;
+    /// assert_eq!(encoded.get(3)?, b'c');
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
+    pub fn encode_with_layout(
+        input: &[u8],
+        opts: ByteOptions,
+        layout: MetadataLayout,
+    ) -> Result<Self> {
+        let encoded = Self::encode(input, opts)?;
+        match layout {
+            MetadataLayout::BlockLocal => Ok(encoded),
+            MetadataLayout::ColumnWide => encoded.into_column_wide(),
+        }
+    }
+
+    /// Move node headers to the front of the payload without re-encoding symbols.
+    /// This also works with caller-supplied trees. Empty streams keep the baseline layout.
+    pub fn into_column_wide(mut self) -> Result<Self> {
+        if self.layout == MetadataLayout::ColumnWide || self.is_empty() {
+            return Ok(self);
+        }
+        let count = self.num_blocks();
+        let mut offsets = Vec::with_capacity((count + 1) * 8);
+        let mut headers = Vec::new();
+        let mut written = 0usize;
+        let mut last = 0u32;
+        // Compact bodies in place. A body's destination never follows its source.
+        for i in 0..count {
+            // All offsets fit in the original 31-bit payload. Reframing only removes bytes.
+            offsets.extend_from_slice(&(headers.len() as u32).to_le_bytes());
+            offsets.extend_from_slice(&last.to_le_bytes());
+            let start = (le_u32_at(&self.block_offsets, i) & BLOCK_OFFSET_MASK) as usize;
+            let entry = le_u32_at(&self.block_offsets, i + 1);
+            let end = (entry & BLOCK_OFFSET_MASK) as usize;
+            let tree = self.block_tree(i);
+            let body_start = if entry & RAW_BLOCK_BIT == 0
+                && matches!(tree.nodes[0], PivcoNode::Internal { .. })
+            {
+                let (hdr, body) = split_internal_block(&self.payload[start..end])?;
+                pivco_ensure!(!hdr.is_empty(), "Missing Pivco node headers in block {i}");
+                headers.extend_from_slice(hdr);
+                end - body.len()
+            } else {
+                start
+            };
+            self.payload.copy_within(body_start..end, written);
+            written += end - body_start;
+            last = (entry & RAW_BLOCK_BIT) | written as u32;
+        }
+        offsets.extend_from_slice(&(headers.len() as u32).to_le_bytes());
+        offsets.extend_from_slice(&last.to_le_bytes());
+        let base = headers.len().next_multiple_of(4);
+        // Relative to the start of the combined payload so a sliced directory is self-contained.
+        for pair in offsets.as_chunks_mut::<8>().0 {
+            let body = le_u32_at(pair, 1);
+            pair[4..].copy_from_slice(&(body + base as u32).to_le_bytes());
+        }
+        self.payload.truncate(written + base);
+        self.payload.copy_within(..written, base);
+        self.payload[..headers.len()].copy_from_slice(&headers);
+        self.payload[headers.len()..base].fill(0);
+        self.block_offsets = offsets;
+        self.layout = MetadataLayout::ColumnWide;
+        Ok(self)
+    }
+
+    /// Placement of this container's node headers.
+    #[must_use]
+    pub const fn metadata_layout(&self) -> MetadataLayout {
+        self.layout
     }
 
     /// Encodes `input` using a caller-supplied [`PivcoTree`] (for example, built from a sample
@@ -1726,6 +1876,7 @@ impl EncodedBytes {
             return Ok(Self {
                 len: 0,
                 block_size,
+                layout: MetadataLayout::BlockLocal,
                 trees: plan.trees,
                 block_trees: Vec::new(),
                 block_offsets: Vec::new(),
@@ -1752,6 +1903,7 @@ impl EncodedBytes {
             len,
             block_size,
             trees: plan.trees,
+            layout: MetadataLayout::BlockLocal,
             block_trees: plan.block_trees,
             block_offsets,
             payload,
@@ -1763,6 +1915,7 @@ impl EncodedBytes {
     #[must_use]
     pub fn as_view(&self) -> BytesView<'_> {
         BytesView {
+            layout: self.layout,
             len: self.len,
             block_size: self.block_size,
             trees: &self.trees,
@@ -1837,19 +1990,18 @@ impl EncodedBytes {
     }
 
     /// Sentinel block byte offsets (`num_blocks + 1` entries, or none when the stream is empty)
-    /// into [`Self::payload`].
+    /// into [`Self::payload`]. In column-wide mode these are the body entries only. In both
+    /// layouts the high bit of each end offset marks a raw block.
     #[inline]
     #[allow(clippy::must_use_candidate)]
     pub fn block_offsets(&self) -> impl ExactSizeIterator<Item = u32> + Clone + '_ {
         self.block_offsets
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| u32::from_le_bytes(*c))
+            .chunks_exact(self.layout.stride())
+            .map(|entry| self.layout.entry(entry, 0))
     }
 
-    /// [`Self::block_offsets`] as the little-endian `u32` words a host stores and passes back to
-    /// [`BytesView::try_new`].
+    /// Serialized directory for [`BytesView::try_new_with_layout`]. Each entry is a little-endian
+    /// body offset, preceded in column-wide mode by a little-endian header offset (both `u32`).
     #[inline]
     #[must_use]
     pub fn block_offsets_le(&self) -> &[u8] {
@@ -1954,7 +2106,9 @@ impl EncodedBytes {
             .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
         plan.write_section_to(&mut out)?;
         let header = ContainerHeader {
-            features: plan.features(),
+            features: plan
+                .features()
+                .with_column_metadata(self.layout == MetadataLayout::ColumnWide),
             block_size: block_size_u16,
             len: self.len as u64,
             tree_len,
@@ -1978,6 +2132,7 @@ impl EncodedBytes {
             trees.push(PivcoTree::from_bytes(&bytes[lo..hi])?);
         }
         Ok(Self {
+            layout: view.layout,
             len: view.len,
             block_size: view.block_size,
             trees,
@@ -1996,17 +2151,18 @@ impl EncodedBytes {
 /// [`compress_bytes`] container with [`Self::parse`].
 ///
 /// Block `b` covers bytes `b * block_size..min((b + 1) * block_size, len)` and its encoded
-/// payload is `payload[offsets[b]..offsets[b + 1]]`. The offsets need not start at `0` nor end at
-/// `payload.len()`, so [`Self::slice_blocks`], or a host, can keep a run of blocks by slicing the
+/// data and optional headers are located through the directory. Offsets may span only part of
+/// the payload, so [`Self::slice_blocks`], or a host, can keep a run of blocks by slicing the
 /// offsets (and block tree indices) alone, without copying or rewriting the payload.
 #[derive(Clone, Copy, Debug)]
 pub struct BytesView<'a> {
+    layout: MetadataLayout,
     len: usize,
     block_size: usize,
     trees: &'a [PivcoTree],
     /// One little-endian `u16` index into `trees` per block, or empty when there is one tree.
     block_trees: &'a [u8],
-    /// `num_blocks + 1` little-endian `u32` offsets into `payload` (or none when `len == 0`).
+    /// Serialized directory, possibly a subrange of a larger column.
     offsets: &'a [u8],
     payload: &'a [u8],
 }
@@ -2034,6 +2190,29 @@ impl<'a> BytesView<'a> {
         block_offsets: &'a [u8],
         payload: &'a [u8],
     ) -> Result<Self> {
+        Self::try_new_with_layout(
+            len,
+            block_size,
+            trees,
+            block_trees,
+            block_offsets,
+            payload,
+            MetadataLayout::BlockLocal,
+        )
+    }
+
+    /// Borrows host-owned parts in either layout. Pass the layout returned by
+    /// [`EncodedBytes::metadata_layout`] with the original directory and payload.
+    /// A sliced directory may refer to a subrange of the payload.
+    pub fn try_new_with_layout(
+        len: usize,
+        block_size: usize,
+        trees: &'a [PivcoTree],
+        block_trees: &'a [u8],
+        block_offsets: &'a [u8],
+        payload: &'a [u8],
+        layout: MetadataLayout,
+    ) -> Result<Self> {
         pivco_ensure!(
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_size),
             "Invalid Pivco byte block_size {block_size}"
@@ -2043,7 +2222,7 @@ impl<'a> BytesView<'a> {
         if !(len == 0 && block_offsets.is_empty()) {
             let expected = num_blocks
                 .checked_add(1)
-                .and_then(|n| n.checked_mul(4))
+                .and_then(|n| n.checked_mul(layout.stride()))
                 .ok_or_else(|| pivco_err!("Pivco block_offsets byte length overflow"))?;
             pivco_ensure_eq!(
                 block_offsets.len(),
@@ -2051,7 +2230,7 @@ impl<'a> BytesView<'a> {
                 "Pivco block_offsets has {} bytes, expected {expected} for {num_blocks} blocks",
                 block_offsets.len()
             );
-            validate_block_offsets(block_offsets, payload, len, block_size, false)?;
+            validate_block_offsets(layout, block_offsets, payload, len, block_size, false)?;
         }
         if !block_trees.is_empty() {
             pivco_ensure_eq!(
@@ -2075,6 +2254,7 @@ impl<'a> BytesView<'a> {
             block_size,
             trees,
             block_trees,
+            layout,
             offsets: block_offsets,
             payload,
         })
@@ -2092,6 +2272,7 @@ impl<'a> BytesView<'a> {
         }
         let trees: &'a [PivcoTree] = trees;
         Ok(Self {
+            layout: view.layout,
             len: view.len,
             block_size: view.block_size,
             trees,
@@ -2126,7 +2307,7 @@ impl<'a> BytesView<'a> {
     #[inline]
     #[must_use]
     pub const fn num_blocks(&self) -> usize {
-        (self.offsets.len() / 4).saturating_sub(1)
+        (self.offsets.len() / self.layout.stride()).saturating_sub(1)
     }
 
     /// The first tree, which codes every block unless the stream is segmented.
@@ -2157,7 +2338,13 @@ impl<'a> BytesView<'a> {
         self.block_trees
     }
 
-    /// The `num_blocks + 1` little-endian `u32` block offsets into [`Self::payload`].
+    /// Placement of the node headers in this view.
+    #[must_use]
+    pub const fn metadata_layout(&self) -> MetadataLayout {
+        self.layout
+    }
+
+    /// The serialized directory. See [`EncodedBytes::block_offsets_le`].
     #[inline]
     #[must_use]
     pub const fn block_offsets_le(&self) -> &'a [u8] {
@@ -2182,16 +2369,28 @@ impl<'a> BytesView<'a> {
     #[inline]
     #[must_use]
     pub fn block_is_raw(&self, block_idx: usize) -> bool {
-        (le_u32_at(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
+        (self.layout.entry(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
     }
 
-    /// Encoded payload of block `block_idx` (`< num_blocks`).
+    /// Block-local frame or, in column-wide mode, the body without the separate node headers.
+    /// Use [`Self::block_headers`] to access the latter.
     #[inline]
     #[must_use]
     pub fn block_payload(&self, block_idx: usize) -> &'a [u8] {
-        let lo = (le_u32_at(self.offsets, block_idx) & BLOCK_OFFSET_MASK) as usize;
-        let hi = (le_u32_at(self.offsets, block_idx + 1) & BLOCK_OFFSET_MASK) as usize;
-        &self.payload[lo..hi]
+        self.layout.body(self.offsets, self.payload, block_idx)
+    }
+
+    /// Separate node headers, or `None` for a block-local frame. Raw, flat and leaf blocks
+    /// have an empty header slice in column-wide mode.
+    #[must_use]
+    pub fn block_headers(&self, block_idx: usize) -> Option<&'a [u8]> {
+        self.layout.headers(self.offsets, self.payload, block_idx)
+    }
+
+    #[inline]
+    fn block(&self, i: usize) -> Result<Block<'a>> {
+        self.layout
+            .block(self.offsets, self.payload, i, self.block_tree(i))
     }
 
     /// The view of blocks `blocks` alone, borrowing the same payload: byte `i` of the result is
@@ -2222,7 +2421,7 @@ impl<'a> BytesView<'a> {
         };
         Ok(Self {
             len,
-            offsets: &self.offsets[4 * start..4 * (end + 1)],
+            offsets: &self.offsets[self.layout.stride() * start..self.layout.stride() * (end + 1)],
             block_trees,
             ..*self
         })
@@ -2262,7 +2461,7 @@ impl<'a> BytesView<'a> {
                     b,
                     self.block_size,
                     self.len,
-                    self.block_payload(b),
+                    self.block(b)?,
                     out,
                 )?;
             }
@@ -2320,12 +2519,14 @@ impl<'a> BytesView<'a> {
             let block_len = self.block_len(block_idx);
             let lo = start.saturating_sub(block_start);
             let hi = (end - block_start).min(block_len);
-            let wire = self.block_payload(block_idx);
             let slice = if self.block_is_raw(block_idx) {
-                &wire[lo..hi]
+                &self.block_payload(block_idx)[lo..hi]
             } else {
-                let block_bytes =
-                    decoder.decode_block_slice(self.block_tree(block_idx), wire, block_len)?;
+                let block_bytes = decoder.ws.decode_block_symbols(
+                    self.block_tree(block_idx),
+                    block_len,
+                    self.block(block_idx)?,
+                )?;
                 &block_bytes[lo..hi]
             };
             out[w..w + slice.len()].copy_from_slice(slice);
@@ -2343,15 +2544,15 @@ impl<'a> BytesView<'a> {
         );
         let block_idx = index / self.block_size;
         let pos_in_block = index % self.block_size;
-        let wire = self.block_payload(block_idx);
         if self.block_is_raw(block_idx) {
-            return Ok(wire[pos_in_block]);
+            return Ok(self.block_payload(block_idx)[pos_in_block]);
         }
-        decode_symbol_at(
+        decode_symbol_at_block(
             self.block_tree(block_idx),
-            wire,
+            self.block(block_idx)?,
             self.block_len(block_idx),
             pos_in_block,
+            &mut [MaybeUninit::uninit(); MAX_BM_BYTES],
         )
     }
 
@@ -2448,7 +2649,7 @@ impl<'a> BytesView<'a> {
                         block_len,
                         pred,
                         negate,
-                        self.block_payload(block_idx),
+                        self.block(block_idx)?,
                         &mut bits,
                     )?;
                 }
@@ -2458,31 +2659,44 @@ impl<'a> BytesView<'a> {
     }
 }
 
-/// Checks that `offsets` holds 4-byte-aligned, non-decreasing little-endian `u32` offsets (with
-/// optional [`RAW_BLOCK_BIT`] on `offsets[b + 1]`) at most `payload.len()`, validates raw-block
-/// spans and zero padding, and when `exact`, checks that `offsets[0] == 0` and the final offset
-/// equals `payload.len()`.
+/// Validate both streams, allowing sliced directories to retain absolute offsets.
 fn validate_block_offsets(
+    layout: MetadataLayout,
     offsets: &[u8],
     payload: &[u8],
     len: usize,
     block_size: usize,
     exact: bool,
 ) -> Result<()> {
-    pivco_ensure!(
-        offsets.len().is_multiple_of(4),
-        "Pivco block_offsets length {} is not a multiple of 4",
-        offsets.len()
-    );
     let mut prev = 0u32;
-    for (i, c) in offsets.as_chunks::<4>().0.iter().enumerate() {
-        let raw_entry = u32::from_le_bytes(*c);
+    let mut hdr = 0u32;
+    let first_body = (layout.entry(offsets, 0) & BLOCK_OFFSET_MASK) as usize;
+    for (i, entry) in offsets.chunks_exact(layout.stride()).enumerate() {
+        let raw_entry = layout.entry(entry, 0);
         let is_raw = (raw_entry & RAW_BLOCK_BIT) != 0;
         let off = raw_entry & BLOCK_OFFSET_MASK;
-        if i == 0 {
-            if exact {
-                pivco_ensure_eq!(raw_entry, 0, "First Pivco block offset must be 0");
+        if layout == MetadataLayout::ColumnWide {
+            let next = le_u32_at(entry, 0);
+            pivco_ensure!(
+                next >= hdr && next as usize <= first_body,
+                "Invalid Pivco header offset at {i}"
+            );
+            if i == 0 {
+                pivco_ensure!(
+                    !exact || next == 0,
+                    "First Pivco header offset must be zero"
+                );
+            } else {
+                pivco_ensure!(
+                    u16::try_from(next - hdr).is_ok(),
+                    "Pivco block headers exceed u16"
+                );
+                pivco_ensure!(!is_raw || next == hdr, "Pivco raw block has node headers");
             }
+            hdr = next;
+        }
+        if i == 0 {
+            pivco_ensure!(!exact || !is_raw, "First Pivco block offset has raw flag");
         } else {
             pivco_ensure!(
                 off >= prev,
@@ -2518,6 +2732,12 @@ fn validate_block_offsets(
         prev = off;
     }
     if exact {
+        let end = hdr as usize;
+        pivco_ensure!(
+            end.next_multiple_of(4) == first_body
+                && payload[end..first_body].iter().all(|&b| b == 0),
+            "Invalid Pivco header alignment or padding"
+        );
         pivco_ensure_eq!(
             prev as usize,
             payload.len(),
@@ -3042,12 +3262,12 @@ fn entropy_bits(counts: &[u64; MAX_SYMBOLS]) -> u64 {
 
 /// A validated [`compress_bytes`] container that borrows its block offsets and payload.
 pub(crate) struct ContainerView<'a> {
+    layout: MetadataLayout,
     pub(crate) len: usize,
     pub(crate) block_size: usize,
     /// One little-endian `u16` tree index per block, or empty when the stream has one tree.
     block_trees: &'a [u8],
-    /// `num_blocks + 1` little-endian `u32` offsets into `payload`, validated monotonic,
-    /// 4-byte aligned, starting at `0` and ending at `payload.len()`.
+    /// Validated directory of body offsets and optional node header offsets.
     offsets: &'a [u8],
     pub(crate) payload: &'a [u8],
 }
@@ -3076,6 +3296,11 @@ impl<'a> ContainerView<'a> {
             s.clear();
         }
         let header = ContainerHeader::parse_traced(bytes, trace)?;
+        let layout = if header.features.contains(FormatFeatures::COLUMN_METADATA) {
+            MetadataLayout::ColumnWide
+        } else {
+            MetadataLayout::BlockLocal
+        };
         let block_size = usize::from(header.block_size);
         let len = usize::try_from(header.len)
             .map_err(|_| pivco_err!("Pivco byte length {} exceeds usize", header.len))?;
@@ -3098,8 +3323,8 @@ impl<'a> ContainerView<'a> {
         let mut pos = tree_end;
         if len == 0 {
             pivco_ensure!(
-                !header.features.contains(FormatFeatures::SEGMENT_TREES),
-                "Empty Pivco byte container must not set SEGMENT_TREES"
+                header.features.is_empty(),
+                "Empty Pivco byte container must not set feature bits"
             );
             pivco_ensure_eq!(
                 pos,
@@ -3109,6 +3334,7 @@ impl<'a> ContainerView<'a> {
             return Ok(Self {
                 len: 0,
                 block_size,
+                layout,
                 block_trees: &[],
                 offsets: &[],
                 payload: &[],
@@ -3182,7 +3408,7 @@ impl<'a> ContainerView<'a> {
 
         let offsets_bytes = num_blocks
             .checked_add(1)
-            .and_then(|n| n.checked_mul(4))
+            .and_then(|n| n.checked_mul(layout.stride()))
             .ok_or_else(|| pivco_err!("Pivco block_offsets byte length overflow"))?;
         let payload_start = pos
             .checked_add(offsets_bytes)
@@ -3194,11 +3420,22 @@ impl<'a> ContainerView<'a> {
 
         let offsets = &bytes[pos..payload_start];
         let payload = &bytes[payload_start..];
-        for (i, c) in offsets.as_chunks::<4>().0.iter().enumerate() {
-            let raw_entry = u32::from_le_bytes(*c);
+        for (i, entry) in offsets.chunks_exact(layout.stride()).enumerate() {
+            let raw_entry = layout.entry(entry, 0);
+            let end = pos + (i + 1) * layout.stride();
+            if layout == MetadataLayout::ColumnWide {
+                trace.field(
+                    end - 8,
+                    end - 4,
+                    Field::HeaderOffset {
+                        entry: i,
+                        offset: le_u32_at(entry, 0),
+                    },
+                );
+            }
             trace.field(
-                pos + 4 * i,
-                pos + 4 * i + 4,
+                end - 4,
+                end,
                 Field::BlockOffset {
                     entry: i,
                     offset: raw_entry & BLOCK_OFFSET_MASK,
@@ -3206,9 +3443,21 @@ impl<'a> ContainerView<'a> {
                 },
             );
         }
-        validate_block_offsets(offsets, payload, len, block_size, true)?;
+        validate_block_offsets(layout, offsets, payload, len, block_size, true)?;
+        if layout == MetadataLayout::ColumnWide {
+            let end = le_u32_at(offsets, 2 * num_blocks) as usize;
+            let aligned = end.next_multiple_of(4);
+            if aligned > end {
+                trace.field(
+                    payload_start + end,
+                    payload_start + aligned,
+                    Field::HeaderPad,
+                );
+            }
+        }
 
         Ok(Self {
+            layout,
             len,
             block_size,
             block_trees,
@@ -3219,7 +3468,7 @@ impl<'a> ContainerView<'a> {
 
     #[inline]
     pub(crate) fn num_blocks(&self) -> usize {
-        (self.offsets.len() / 4).saturating_sub(1)
+        (self.offsets.len() / self.layout.stride()).saturating_sub(1)
     }
 
     /// Index of the tree that codes block `block_idx`.
@@ -3229,8 +3478,8 @@ impl<'a> ContainerView<'a> {
     }
 
     #[inline]
-    fn offset(&self, i: usize) -> usize {
-        (le_u32_at(self.offsets, i) & BLOCK_OFFSET_MASK) as usize
+    pub(crate) fn block(&self, i: usize, tree: &PivcoTree) -> Result<Block<'a>> {
+        self.layout.block(self.offsets, self.payload, i, tree)
     }
 
     #[inline]
@@ -3240,12 +3489,12 @@ impl<'a> ContainerView<'a> {
 
     #[inline]
     pub(crate) fn block_is_raw(&self, block_idx: usize) -> bool {
-        (le_u32_at(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
+        (self.layout.entry(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
     }
 
     #[inline]
     pub(crate) fn block_wire(&self, block_idx: usize) -> &'a [u8] {
-        &self.payload[self.offset(block_idx)..self.offset(block_idx + 1)]
+        self.layout.body(self.offsets, self.payload, block_idx)
     }
 }
 
@@ -3287,7 +3536,7 @@ fn decode_block_at(
     block_idx: usize,
     block_size: usize,
     stream_len: usize,
-    wire: &[u8],
+    wire: Block<'_>,
     out: &mut [u8],
 ) -> Result<()> {
     let start = block_idx * block_size;

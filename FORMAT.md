@@ -85,6 +85,7 @@ depends on it.
 | Bit | Name | Applies to | Meaning |
 | --- | --- | --- | --- |
 | `0` | `SEGMENT_TREES` | Byte container | Blocks switch between several trees. See [Segment trees](#segment-trees). |
+| `1` | `COLUMN_METADATA` | Byte container | All node headers precede all bodies. See [Column-wide metadata](#column-wide-metadata). |
 
 | Container | Where the bits live |
 | --- | --- |
@@ -117,6 +118,10 @@ Validity rules:
 See [Tree](EXAMPLES.md#tree) in the examples.
 
 ## Block payload
+
+The default block-local layout stores each compressed block as shown below. With
+[column-wide metadata](#column-wide-metadata), the same node headers and body occupy separate
+spans. The tree and bitmap encodings are identical in both layouts.
 
 A block of `n > 0` values dispatches on the root of the tree:
 
@@ -297,16 +302,15 @@ With `SEGMENT_TREES` set, the [segment-tree section](#segment-trees) follows the
 
 What follows the tree depends on `len`:
 
-- **When `len == 0`**: `SEGMENT_TREES` must not be set (readers reject `len == 0` with
-  `SEGMENT_TREES`), and nothing follows the tree; the container always ends at byte `24 + tree_len`
+- **When `len == 0`**: all feature bits must be clear and nothing follows the tree.
+  The container ends at byte `24 + tree_len`
   (writers emit tree `00 00`, producing a 26-byte container).
 - **When `len > 0`**: let `B = ceil(len / block_size)` be the block count, and let
   `n_b = min(block_size, len - b * block_size)` be block `b`'s decoded byte length (`0 <= b < B`).
   - **Offsets alignment pad** (`0`–`3` zero bytes): pads the end of the tree / segment-tree section
     to a multiple of `4` bytes from offset `0` of the container (readers reject non-zero pad bytes).
-    Because `block_offsets` is `4 * (B + 1)` bytes and every block payload is a multiple of `4`
-    bytes, `block_offsets`, `payload`, every block start, and every 4-byte-aligned rANS state table
-    inside `body` are aligned to a multiple of `4` bytes relative to the start of the container.
+  - With `COLUMN_METADATA`, use the [paired directory and payload](#column-wide-metadata)
+    below. Otherwise use the following block-local offsets and payloads.
   - **Block offsets** (`4 * (B + 1)` bytes): `B + 1` `u32` entries `e_0, e_1, ..., e_B`. Entry `e_0`
     must be `0`. For `i >= 1`, bits `0`–`30` (`off_i = e_i & 0x7FFF_FFFF`) hold a non-decreasing
     byte offset into `payload` (`< 2 GiB`, a multiple of `4`, with `off_B == payload.len()`), and
@@ -320,6 +324,31 @@ What follows the tree depends on `len`:
 
 See [Byte container](EXAMPLES.md#byte-container) in the examples for complete containers (including
 raw block bypass and compressed wavelet blocks).
+
+### Column-wide metadata
+
+`COLUMN_METADATA` applies to the entire nonempty container and can combine with `SEGMENT_TREES`.
+After the same trees and offsets alignment pad, the wire order is
+
+```text
+(h_0, e_0) ... (h_B, e_B) | headers_0 ... headers_(B-1) | zero pad | body_0 ... body_(B-1)
+                           ^ payload byte 0
+```
+
+Each directory entry is a pair of little-endian `u32` words. Both offsets count bytes from the
+start of the payload, immediately after the `8 * (B + 1)` directory bytes. Adjacent entries give
+both spans for block `b`. Slicing a directory keeps these offsets unchanged.
+
+- `h_0 = 0`. Header offsets are nondecreasing. The span `payload[h_b..h_(b+1)]` holds exactly
+  the block's `node_headers` (at most 65,535 bytes), with no `hdr_len` or per-block header padding.
+  Raw blocks, leaf roots and flat roots have empty header spans.
+- `off_i = e_i & 0x7FFF_FFFF`. The high bit of `e_0` is clear. The high bit of `e_(b+1)`
+  signals raw block `b` as in the default layout. `off_0 = (h_B + 3) & !3` and the bytes
+  between `h_B` and `off_0` must be zero.
+- Body offsets are nondecreasing multiples of four and `off_B = payload.len() < 2 GiB`.
+  Each span `payload[off_b..off_(b+1)]` contains the original padded body for an internal root,
+  or the entire original block payload for a leaf, flat root or raw block. Raw length and padding
+  rules are unchanged. Empty bodies can share an offset.
 
 ### Segment trees
 

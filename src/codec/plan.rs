@@ -9,8 +9,6 @@
 //! stack L1 buffer (`<= 4,096` B) immediately before its merge, and verifying that each
 //! `!both_leaves` merge consumed the exact `n_right` count recorded in `node_headers`.
 
-#![expect(clippy::cast_possible_truncation)]
-
 use core::mem::MaybeUninit;
 
 use crate::bitmap_rans::for_each_sparse_index;
@@ -36,6 +34,7 @@ use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 
+use super::Block;
 use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
 use super::ROOT_SYM_OFFSET;
@@ -43,7 +42,6 @@ use super::SCRATCH_SYM_OFFSET;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
-use super::split_internal_block;
 use super::verify_zero_tail_pad;
 
 impl DecodeWorkspace {
@@ -52,9 +50,9 @@ impl DecodeWorkspace {
         &mut self,
         tree: &PivcoTree,
         block_len: usize,
-        block_tree_bytes: &[u8],
+        block: Block<'_>,
     ) -> Result<&[u8]> {
-        self.decode_block_symbols_traced(tree, block_len, block_tree_bytes, &mut ())
+        self.decode_block_symbols_traced(tree, block_len, block, &mut ())
     }
 
     /// [`Self::decode_block_symbols`], reporting each node, field and dense node bitmap of the
@@ -63,12 +61,12 @@ impl DecodeWorkspace {
         &mut self,
         tree: &PivcoTree,
         block_len: usize,
-        block_tree_bytes: &[u8],
+        block: Block<'_>,
         trace: &mut impl Trace,
     ) -> Result<&[u8]> {
         if block_len == 0 {
-            trace_tail_pad(trace, block_tree_bytes, 0, 0);
-            verify_zero_tail_pad(block_tree_bytes, 0)?;
+            trace_tail_pad(trace, block.bytes, 0, 0);
+            verify_zero_tail_pad(block.bytes, 0)?;
             return Ok(&[]);
         }
         pivco_ensure!(
@@ -79,19 +77,14 @@ impl DecodeWorkspace {
         if let Some(res) = try_decode_trivial_root(
             tree,
             block_len,
-            block_tree_bytes,
+            block,
             &mut self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len],
             trace,
         ) {
             res?;
             return Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len]);
         }
-        let (hdr, body) = split_internal_block(block_tree_bytes)?;
-        let b0 = block_tree_bytes.len() - body.len();
-        trace.field(0, 2, Field::HdrLen(hdr.len() as u16));
-        if b0 > 2 + hdr.len() {
-            trace.field(2 + hdr.len(), b0, Field::HeaderPad);
-        }
+        let (hdr, body, b0) = block.split_traced(trace)?;
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let scratch = if tree.has_vec_vec {
             &mut self.scratch[SCRATCH_SYM_OFFSET..]
@@ -116,7 +109,7 @@ impl DecodeWorkspace {
         &mut self,
         tree: &PivcoTree,
         block_len: usize,
-        block_tree_bytes: &[u8],
+        block: Block<'_>,
         out: &mut [u8],
     ) -> Result<()> {
         pivco_ensure!(
@@ -124,23 +117,19 @@ impl DecodeWorkspace {
             "Pivco block output needs {MERGE_OVERREAD} bytes of overread slack"
         );
         if block_len == 0 {
-            return verify_zero_tail_pad(block_tree_bytes, 0);
+            return verify_zero_tail_pad(block.bytes, 0);
         }
         pivco_ensure!(
             block_len <= MAX_BYTE_BLOCK_SIZE,
             "Pivco block length {block_len} exceeds maximum {MAX_BYTE_BLOCK_SIZE}"
         );
-        if let Some(res) = try_decode_trivial_root(
-            tree,
-            block_len,
-            block_tree_bytes,
-            &mut out[..block_len],
-            &mut (),
-        ) {
+        if let Some(res) =
+            try_decode_trivial_root(tree, block_len, block, &mut out[..block_len], &mut ())
+        {
             return res;
         }
         self.ensure_for_tree(tree, block_len, false);
-        let (hdr, body) = split_internal_block(block_tree_bytes)?;
+        let (hdr, body) = block.split()?;
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let scratch = if tree.has_vec_vec {
             &mut self.scratch[SCRATCH_SYM_OFFSET..]
@@ -163,23 +152,22 @@ impl DecodeWorkspace {
         &mut self,
         tree: &PivcoTree,
         block_len: usize,
-        block_tree_bytes: &[u8],
+        block: Block<'_>,
         out: &mut [u8],
     ) -> Result<()> {
         debug_assert_eq!(out.len(), block_len);
         if block_len == 0 {
-            return verify_zero_tail_pad(block_tree_bytes, 0);
+            return verify_zero_tail_pad(block.bytes, 0);
         }
         pivco_ensure!(
             block_len <= MAX_BYTE_BLOCK_SIZE,
             "Pivco block length {block_len} exceeds maximum {MAX_BYTE_BLOCK_SIZE}"
         );
-        if let Some(res) = try_decode_trivial_root(tree, block_len, block_tree_bytes, out, &mut ())
-        {
+        if let Some(res) = try_decode_trivial_root(tree, block_len, block, out, &mut ()) {
             return res;
         }
         self.ensure_for_tree(tree, block_len, true);
-        let (hdr, body) = split_internal_block(block_tree_bytes)?;
+        let (hdr, body) = block.split()?;
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let scratch = if tree.has_vec_vec {
             &mut self.scratch[SCRATCH_SYM_OFFSET..]
@@ -201,10 +189,11 @@ impl DecodeWorkspace {
 fn try_decode_trivial_root(
     tree: &PivcoTree,
     block_len: usize,
-    wire: &[u8],
+    block: Block<'_>,
     out: &mut [u8],
     trace: &mut impl Trace,
 ) -> Option<Result<()>> {
+    let wire = block.bytes;
     match &tree.nodes[0] {
         PivcoNode::SingleLeaf { sym } => {
             trace.node(0, block_len);
@@ -251,7 +240,7 @@ fn try_decode_trivial_root(
             right_child: ChildSpec::Leaf(right),
             ..
         } => Some(decode_leaf_pair_root(
-            tree, block_len, wire, out, *left, *right, trace,
+            tree, block_len, block, out, *left, *right, trace,
         )),
         PivcoNode::Internal { .. } => None,
     }
@@ -263,19 +252,14 @@ fn try_decode_trivial_root(
 fn decode_leaf_pair_root<T: Trace>(
     tree: &PivcoTree,
     len: usize,
-    wire: &[u8],
+    block: Block<'_>,
     out: &mut [u8],
     left: u8,
     right: u8,
     trace: &mut T,
 ) -> Result<()> {
-    let (hdr, body) = split_internal_block(wire)?;
-    let b0 = wire.len() - body.len();
     trace.node(0, len);
-    trace.field(0, 2, Field::HdrLen(hdr.len() as u16));
-    if b0 > 2 + hdr.len() {
-        trace.field(2 + hdr.len(), b0, Field::HeaderPad);
-    }
+    let (hdr, body, b0) = block.split_traced(trace)?;
     let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
     let mut dec = DirectDec::new(tree, hdr, body, b0, &mut bm_buf, trace);
     match parse_internal_node_traced(

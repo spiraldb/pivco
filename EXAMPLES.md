@@ -364,6 +364,21 @@ Two other cases show how the container scales down and up:
 
 See [Byte container](FORMAT.md#byte-container) in the spec.
 
+### Column-wide metadata
+
+Encode `ab` repeated 32 times in two 32-byte blocks with tree `01 00 61 00 62` and
+`COLUMN_METADATA`. The 24-byte header, five tree bytes and three zero pad bytes put the
+directory at byte 32. The directory pairs are `(0, 4)`, `(1, 8)`, `(2, 12)`. Each number is a
+little-endian `u32`. At byte 56 the payload begins.
+
+```text
+00 00 | 00 00 | aa aa aa aa | aa aa aa aa
+headers  pad    block 0       block 1
+```
+
+Block 1 reads its raw bitmap marker from payload byte 1 and its bitmap from bytes 8 through 11.
+The last directory pair ends both spans. The complete container is 68 bytes.
+
 ## Feature bits
 
 Tree opcodes and bitmap markers cover extensions that a reader encounters while parsing nodes. Some
@@ -372,14 +387,13 @@ reader to misinterpret bytes before reaching any opcode or marker. [`FormatFeatu
 guards those changes: readers check the feature mask once at load time, and writers set a bit only
 when the encoded stream actually uses that feature.
 
-Bit `0`, `SEGMENT_TREES`, is the only one defined. A byte container sets it only when blocks switch
-trees, so a short input carries `0`: bytes `16..20` (`00 00 00 00`) of the byte container header.
-Byte containers validate with `FormatFeatures::from_bits_for_bytes`. Calling
-`FormatFeatures::from_bits(0)` succeeds; calling `FormatFeatures::from_bits(0x2)` fails immediately
-with:
+Bit `0` selects `SEGMENT_TREES` and bit `1` selects `COLUMN_METADATA`. A single-tree block-local
+container writes `00 00 00 00` at bytes `16..20`. A container using both features writes
+`03 00 00 00`. Readers reject unknown bits. For example, `FormatFeatures::from_bits(0x4)` fails
+with this error.
 
 ```text
-Unsupported PIVCO format features 0x2; a newer pivco version wrote this data
+Unsupported PIVCO format features 0x4; a newer pivco version wrote this data
 ```
 
 See [Feature bits](FORMAT.md#feature-bits) in the spec.

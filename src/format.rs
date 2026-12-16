@@ -25,7 +25,8 @@ use crate::error::pivco_ensure;
 /// | Bit | Name | Applies to | Meaning |
 /// | --- | --- | --- | --- |
 /// | `0` | [`SEGMENT_TREES`](Self::SEGMENT_TREES) | Byte container | Blocks switch between several trees |
-/// | `1..=63` | Reserved | — | Readers reject them |
+/// | `1` | [`COLUMN_METADATA`](Self::COLUMN_METADATA) | Byte container | Node headers precede all block bodies |
+/// | `2..=63` | Reserved | — | Readers reject them |
 ///
 /// In the byte container, bytes `16..20` (`u32`) of [`ContainerHeader`](crate::ContainerHeader)
 /// hold bits `0..=31`. Readers validate it with [`from_bits_for_bytes`](Self::from_bits_for_bytes).
@@ -38,8 +39,8 @@ use crate::error::pivco_ensure;
 /// let features = FormatFeatures::from_bits_for_bytes(0b1)?;
 /// assert!(features.contains(FormatFeatures::SEGMENT_TREES));
 ///
-/// // Bit 1 is reserved, so data that sets it came from a newer writer.
-/// assert!(FormatFeatures::from_bits(0b10).is_err());
+/// // Bit 2 is reserved, so data that sets it came from a newer writer.
+/// assert!(FormatFeatures::from_bits(0b100).is_err());
 /// # Ok::<(), pivco::Error>(())
 /// ```
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -53,8 +54,19 @@ impl FormatFeatures {
     /// extra trees and a tree index per block after its first tree. See `FORMAT.md`.
     pub const SEGMENT_TREES: Self = Self(1);
 
+    /// Paired offsets locate a column of node headers followed by aligned block bodies.
+    pub const COLUMN_METADATA: Self = Self(2);
+
+    pub(crate) const fn with_column_metadata(self, enabled: bool) -> Self {
+        if enabled {
+            Self(self.0 | Self::COLUMN_METADATA.0)
+        } else {
+            self
+        }
+    }
+
     /// Every feature this version of the crate can decode in a byte container.
-    pub const SUPPORTED_BYTES: Self = Self::SEGMENT_TREES;
+    pub const SUPPORTED_BYTES: Self = Self(Self::SEGMENT_TREES.0 | Self::COLUMN_METADATA.0);
 
     /// Every feature this version of the crate can decode.
     pub const SUPPORTED: Self = Self::SUPPORTED_BYTES;

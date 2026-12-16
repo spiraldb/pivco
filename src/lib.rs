@@ -118,6 +118,7 @@ pub use bytes::BytesView;
 pub use bytes::DEFAULT_BYTE_BLOCK_SIZE;
 pub use bytes::EncodedBytes;
 pub use bytes::MAX_BYTE_BLOCK_SIZE;
+pub use bytes::MetadataLayout;
 pub use bytes::TreeCache;
 pub use bytes::compress_bytes;
 pub use bytes::compress_bytes_into;

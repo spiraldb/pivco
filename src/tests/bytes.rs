@@ -759,8 +759,8 @@ fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
 fn test_byte_container_rejects_reserved_features() -> Result<()> {
     let mut container = crate::compress_bytes(b"coconut papaya", ByteOptions::ph())?;
     assert_eq!(crate::decompress_bytes(&container)?, b"coconut papaya");
-    // Bit 0 is `SEGMENT_TREES`; every other bit in `features: u32` (bytes 16..20) is reserved.
-    for flags in [0x02u32, 0x40, 0x80, 1 << 8, 1 << 31] {
+    // Bits 0 and 1 are assigned. Every other bit in `features: u32` (bytes 16..20) is reserved.
+    for flags in [0x04u32, 0x40, 0x80, 1 << 8, 1 << 31] {
         container[16..20].copy_from_slice(&flags.to_le_bytes());
         assert!(
             crate::decompress_bytes(&container).is_err(),

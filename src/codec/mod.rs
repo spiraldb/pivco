@@ -173,6 +173,47 @@ fn estimate_subtree_bits_scaled(
     }
 }
 
+/// A borrowed block. A separate header slice replaces the inline length and padding.
+#[derive(Clone, Copy)]
+pub(crate) struct Block<'a> {
+    pub(crate) headers: Option<&'a [u8]>,
+    pub(crate) bytes: &'a [u8],
+}
+
+impl<'a> Block<'a> {
+    pub(crate) fn local(bytes: &'a [u8]) -> Self {
+        Self {
+            headers: None,
+            bytes,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn split(self) -> Result<(&'a [u8], &'a [u8])> {
+        match self.headers {
+            Some(h) => Ok((h, self.bytes)),
+            None => split_internal_block(self.bytes),
+        }
+    }
+
+    #[inline]
+    fn split_traced(
+        self,
+        trace: &mut impl crate::inspect::Trace,
+    ) -> Result<(&'a [u8], &'a [u8], usize)> {
+        use crate::inspect::Field;
+        let (hdr, body) = self.split()?;
+        let b0 = self.bytes.len() - body.len();
+        if self.headers.is_none() {
+            trace.field(0, 2, Field::HdrLen(hdr.len() as u16));
+            if b0 > 2 + hdr.len() {
+                trace.field(2 + hdr.len(), b0, Field::HeaderPad);
+            }
+        }
+        Ok((hdr, body, b0))
+    }
+}
+
 /// Splits an internal-root block payload into `(node_headers, body)`, validating `hdr_len`,
 /// `b0 = (2 + hdr_len + 3) & !3 <= wire.len()`, and zero header pad bytes `wire[2 + hdr_len..b0]`.
 #[inline]

@@ -259,7 +259,9 @@ impl BitmapMarker {
 /// The serialized tree starts at byte `24` and runs for `tree_len` bytes. With
 /// [`SEGMENT_TREES`](FormatFeatures::SEGMENT_TREES) set, the extra trees and a tree index per block
 /// follow it. When `len > 0`, `0`–`3` zero pad bytes align to a multiple of `4`, followed by `B + 1`
-/// `u32` block offsets (where `B = ceil(len / block_size)`) and the `B` block payloads back to back.
+/// directory entries (where `B = ceil(len / block_size)`). By default each entry is a `u32` offset
+/// into consecutive block payloads. With [`FormatFeatures::COLUMN_METADATA`], each entry is a pair
+/// of offsets into the node headers and the aligned bodies that follow them.
 ///
 /// # Examples
 ///
@@ -449,7 +451,7 @@ mod tests {
             (0, b'X'),
             (4, 2),
             (5, 1),
-            (16, 0x02),
+            (16, 0x04),
             (16, 0x80),
             (19, 0x80),
             (22, 1),
@@ -481,7 +483,7 @@ mod tests {
             FormatFeatures::from_bits_for_bytes(1)?,
             FormatFeatures::SEGMENT_TREES
         );
-        for bits in [2u64, 1 << 7, 1 << 63, u64::MAX] {
+        for bits in [4u64, 1 << 7, 1 << 63, u64::MAX] {
             assert!(
                 FormatFeatures::from_bits(bits).is_err(),
                 "feature bits {bits:#x}"

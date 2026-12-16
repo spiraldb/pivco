@@ -19,6 +19,7 @@ use crate::DecodeWorkspace;
 use crate::EncodedBytes;
 use crate::JointEffort;
 use crate::MAX_BYTE_BLOCK_SIZE;
+use crate::MetadataLayout;
 use crate::PivcoTree;
 use crate::Result;
 use crate::ShallowDepth;
@@ -462,5 +463,95 @@ fn test_view_rejects_malformed_parts() -> Result<()> {
     let _ = view.decode();
     let _ = view.get(0);
     let _ = view.evaluate_predicate(BytePredicate::Eq(b'a'));
+    Ok(())
+}
+
+#[test]
+fn column_wide_reads_and_slices() -> Result<()> {
+    let opts = ByteOptions::op_pha()
+        .with_block_size(1024)
+        .with_segment_blocks(4);
+    for input in [vec![], vec![7; 2049], b"abcd".repeat(520), segmented(1024)] {
+        let local = EncodedBytes::encode(&input, opts)?;
+        let column = EncodedBytes::encode_with_layout(&input, opts, MetadataLayout::ColumnWide)?;
+        assert_eq!(local.clone().into_column_wide()?, column);
+        let wire = column.to_bytes()?;
+        assert_eq!(EncodedBytes::from_bytes(&wire)?, column);
+        assert_eq!(crate::decompress_bytes(&wire)?, input);
+        if input.is_empty() {
+            assert_eq!(wire, local.to_bytes()?);
+            continue;
+        }
+        assert_eq!(column.metadata_layout(), MetadataLayout::ColumnWide);
+        if local.trees().len() > 1 {
+            assert_eq!(wire[16], 3);
+        }
+        let parts = HostParts::of(&column);
+        let view = BytesView::try_new_with_layout(
+            parts.len,
+            parts.block_size,
+            &parts.trees,
+            &parts.block_trees,
+            &parts.offsets,
+            &parts.payload,
+            column.metadata_layout(),
+        )?;
+        assert_view_matches(&view, &local, &input)?;
+        let mut trees = Vec::new();
+        let parsed = BytesView::parse(&wire, &mut trees)?;
+        let tail = parsed.slice_blocks(1..parsed.num_blocks())?;
+        assert_eq!(tail.decode()?, input[1024..]);
+        assert_eq!(tail.get(0)?, input[1024]);
+        assert_eq!(
+            tail.evaluate_predicate(BytePredicate::Eq(7))?,
+            naive_predicate(&input[1024..], BytePredicate::Eq(7))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn column_wide_directory() -> Result<()> {
+    let opts = ByteOptions::ph().with_block_size(32).with_segment_blocks(0);
+    let tree = PivcoTree::from_bytes(&[1, 0, b'a', 0, b'b'])?;
+    let column = EncodedBytes::encode_with_tree(&b"ab".repeat(32), tree.clone(), opts)?
+        .into_column_wide()?;
+    let wire = column.to_bytes()?;
+    assert_eq!(wire[16], 2);
+    assert_eq!(
+        &wire[32..56],
+        [0u32, 4, 1, 8, 2, 12].map(u32::to_le_bytes).as_flattened()
+    );
+    assert_eq!(&wire[56..60], &[0; 4]);
+    assert_eq!(&wire[60..], &[0xaa; 8]);
+    assert_eq!(column.as_view().block_headers(1), Some(&[0][..]));
+    assert_eq!(column.as_view().block_payload(1), &[0xaa; 4]);
+    for n in 0..wire.len() {
+        assert!(EncodedBytes::from_bytes(&wire[..n]).is_err());
+    }
+    // Bad initial offset, header/body overlap, descending offsets, unaligned body,
+    // wrong sentinel, nonzero header alignment padding.
+    for (i, value) in [
+        (32, 1),
+        (36, 0),
+        (40, 3),
+        (44, 7),
+        (48, 5),
+        (52, 8),
+        (58, 1),
+    ] {
+        let mut bad = wire.clone();
+        bad[i] = value;
+        assert!(EncodedBytes::from_bytes(&bad).is_err(), "byte {i}");
+    }
+    // The last two bytes bypass compression. The raw flag lives on the ending body offset.
+    let input = b"ab".repeat(17);
+    let mixed = EncodedBytes::encode_with_tree(&input, tree, opts)?.into_column_wide()?;
+    assert_eq!(mixed.as_view().block_headers(1), Some(&[][..]));
+    assert_eq!(mixed.block_offsets().last(), Some(0x8000_000c));
+    assert_eq!(mixed.decode()?, input);
+    let mut bad = mixed.to_bytes()?;
+    bad[48] = 2;
+    assert!(EncodedBytes::from_bytes(&bad).is_err());
     Ok(())
 }

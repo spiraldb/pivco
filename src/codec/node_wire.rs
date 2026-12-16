@@ -165,7 +165,7 @@ pub(super) fn parse_internal_node_traced<'a>(
         return Err(err_truncated_hdr());
     }
     let marker = BitmapMarker::from_byte(hdr[*hcur])?;
-    trace.field(2 + *hcur, 3 + *hcur, Field::BitmapMarker(marker));
+    trace.header_field(*hcur, *hcur + 1, Field::BitmapMarker(marker));
     *hcur += 1;
 
     match marker {
@@ -187,7 +187,7 @@ pub(super) fn parse_internal_node_traced<'a>(
         0u16
     } else {
         let nr = read_hdr_u16(hdr, hcur)?;
-        trace.field(*hcur, 2 + *hcur, Field::NRight(nr));
+        trace.header_field(*hcur - 2, *hcur, Field::NRight(nr));
         trace.routed(usize::from(nr));
         if usize::from(nr) > n {
             return Err(err_n_right_exceeds(nr, n));
@@ -211,7 +211,7 @@ pub(super) fn parse_internal_node_traced<'a>(
             let invert = sparse == BitmapMarker::SparseZeros;
             let count = if both_leaves {
                 let c = read_hdr_u16(hdr, hcur)?;
-                trace.field(*hcur, 2 + *hcur, Field::SparseCount(c));
+                trace.header_field(*hcur - 2, *hcur, Field::SparseCount(c));
                 usize::from(c)
             } else if invert {
                 n - n_right_usize
@@ -228,7 +228,7 @@ pub(super) fn parse_internal_node_traced<'a>(
         }
         BitmapMarker::Rans { flip, table } => {
             let coded_len_u16 = read_hdr_u16(hdr, hcur)?;
-            trace.field(*hcur, 2 + *hcur, Field::RansCodedLen(coded_len_u16));
+            trace.header_field(*hcur - 2, *hcur, Field::RansCodedLen(coded_len_u16));
             let pad_start = *bcur;
             let (states_start, payload) = parse_rans_body(body, bcur, usize::from(coded_len_u16))?;
             if states_start > pad_start {

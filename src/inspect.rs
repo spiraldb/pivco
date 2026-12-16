@@ -16,7 +16,6 @@ use crate::PivcoTree;
 use crate::Result;
 use crate::bytes::ContainerView;
 use crate::codec::DecodeWorkspace;
-use crate::codec::split_internal_block;
 use crate::error::pivco_ensure;
 use crate::tree::ChildSpec;
 use crate::tree::MAX_SYMBOLS;
@@ -32,6 +31,10 @@ pub(crate) trait Trace {
     /// The parser read `field` from `start..end`.
     #[inline]
     fn field(&mut self, _start: usize, _end: usize, _field: Field) {}
+
+    /// A field relative to the start of the block's node headers.
+    #[inline]
+    fn header_field(&mut self, _start: usize, _end: usize, _field: Field) {}
 
     /// The block decoder reached tree node `node` (an index into the tree's nodes), which holds
     /// `n > 0` of the block's values. The node's own fields follow.
@@ -147,6 +150,13 @@ pub enum Field {
         /// Whether bit `31` (`RAW_BLOCK_BIT`) is set, flagging block `entry - 1` as raw.
         is_raw: bool,
     },
+    /// A column-wide node header offset.
+    HeaderOffset {
+        /// Directory entry, including the final sentinel.
+        entry: usize,
+        /// Byte offset from the start of the payload.
+        offset: u32,
+    },
     /// Byte length of an internal-root block's `node_headers`.
     HdrLen(u16),
     /// Zero bytes aligning a block's `body` to 4 bytes.
@@ -257,7 +267,7 @@ pub struct BlockLayout {
     pub tree: u16,
     /// Whether the block is stored as raw uncompressed bytes (`RAW_BLOCK_BIT`).
     pub is_raw: bool,
-    /// Byte range of its payload in the container.
+    /// Byte range of the block-local frame or the column-wide body, including trailing pad.
     pub payload: (usize, usize),
     /// For an internal root, the byte ranges of `node_headers` and `body`.
     pub split: Option<((usize, usize), (usize, usize))>,
@@ -338,6 +348,7 @@ pub fn tree_nodes(tree: &PivcoTree) -> Vec<TreeNode> {
 struct Recorder {
     /// Offset of the slice being parsed within the container.
     base: usize,
+    header_base: usize,
     tree: Option<u16>,
     block: Option<usize>,
     node: Option<u16>,
@@ -355,20 +366,28 @@ impl Recorder {
         self.block = block;
         self.node = None;
     }
+
+    fn record(&mut self, base: usize, start: usize, end: usize, field: Field) {
+        self.regions.push(Region {
+            start: base + start,
+            end: base + end,
+            field,
+            tree: self.tree,
+            block: self.block,
+            node: self.node.filter(|_| field.is_node_field()),
+        });
+    }
 }
 
 impl Trace for Recorder {
     const WANTS_BITMAP: bool = true;
 
     fn field(&mut self, start: usize, end: usize, field: Field) {
-        self.regions.push(Region {
-            start: self.base + start,
-            end: self.base + end,
-            field,
-            tree: self.tree,
-            block: self.block,
-            node: self.node.filter(|_| field.is_node_field()),
-        });
+        self.record(self.base, start, end, field);
+    }
+
+    fn header_field(&mut self, start: usize, end: usize, field: Field) {
+        self.record(self.header_base, start, end, field);
     }
 
     fn node(&mut self, node: u16, n: usize) {
@@ -496,11 +515,13 @@ fn inspect_bytes_into(
             });
             continue;
         }
+        let block = view.block(b, tree)?;
+        rec.header_base = block.headers.map_or(start + 2, |hdr| offset_in(bytes, hdr));
         let decoded = ws
-            .decode_block_symbols_traced(tree, block_len, wire, rec)
+            .decode_block_symbols_traced(tree, block_len, block, rec)
             .map(<[u8]>::to_vec);
         let split = (block_len > 0 && matches!(tree.nodes[0], PivcoNode::Internal { .. }))
-            .then(|| split_internal_block(wire).ok())
+            .then(|| block.split().ok())
             .flatten()
             .map(|(hdr, body)| {
                 let hdr_start = offset_in(bytes, hdr);
@@ -571,6 +592,12 @@ mod tests {
         let mut rans_bitmaps = 0;
         for opts in [ByteOptions::ph(), ByteOptions::pha(), ByteOptions::op_pha()] {
             let encoded = compress_bytes(&input, opts.with_block_size(4096))?;
+            let column = crate::EncodedBytes::from_bytes(&encoded)?
+                .into_column_wide()?
+                .to_bytes()?;
+            let separated = inspect_bytes(&column);
+            assert_eq!(separated.error, None);
+            assert_tiles(&separated, column.len());
             let layout = inspect_bytes(&encoded);
             assert_eq!(layout.error, None);
             assert_tiles(&layout, encoded.len());

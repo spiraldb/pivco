@@ -12,7 +12,15 @@ use crate::Result;
 fn test_feature_bits_reject_reserved_values() -> Result<()> {
     assert_eq!(FormatFeatures::from_bits(0)?, FormatFeatures::NONE);
     assert_eq!(FormatFeatures::from_bits(1)?, FormatFeatures::SEGMENT_TREES);
-    for bits in [2u64, 1 << 7, 1 << 63, u64::MAX] {
+    assert_eq!(
+        FormatFeatures::from_bits(2)?,
+        FormatFeatures::COLUMN_METADATA
+    );
+    assert_eq!(
+        FormatFeatures::from_bits(3)?,
+        FormatFeatures::SUPPORTED_BYTES
+    );
+    for bits in [4u64, 1 << 7, 1 << 63, u64::MAX] {
         assert!(
             FormatFeatures::from_bits(bits).is_err(),
             "feature bits {bits:#x}"
