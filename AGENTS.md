@@ -11,7 +11,7 @@ short `## Summary` describing only what the PR changes:
 
 # Benchmark changes
 
-CodSpeed tracks 23 Rust cases per runner. Before adding one, identify the regression it
+CodSpeed tracks 25 Rust cases per runner. Before adding one, identify the regression it
 would catch and which existing case comes closest. For decode, point access, and predicates,
 compare the actual encoded streams. Two encoder options can produce the same reader workload.
 Keep separate encode measurements when the cost of building those streams matters.
@@ -25,6 +25,7 @@ Keep separate encode measurements when the cost of building those streams matter
 | Mozilla, encode and decode | ph | Executable with a broad alphabet |
 | Mozilla, encode only | pha-auto | Automatic tree selection |
 | Dickens, encode and decode | pha | Prose |
+| Dickens, pre-parsed decode | horizontal, vertical | Same PHA tree and 32 KiB blocks, isolates flat tile decoding from automatic layout selection |
 | IsRefresh, encode and decode | ph | Two-symbol flag |
 | AdvEngineID, encode and decode | pha | Skewed enum |
 | AdvEngineID, pre-parsed decode | ph-d3 | 32 KiB blocks, sparse constant merges and a flat subtree |
