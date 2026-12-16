@@ -8,6 +8,20 @@ A Rust implementation of the [PIVCO-Huffman](https://github.com/MarcinZukowski/p
 
 PIVCO-Huffman applies PIVoted COding to Huffman coding: instead of decoding symbols one at a time via table lookup, it processes an entire block of symbols simultaneously using bottom-up SIMD wavelet-tree merges (`PH`), optional skewed-bitmap compression (`PHA`), and equal-depth flat-subtree SIMD unpacking.
 
+## Independent buffers
+
+`EncodedBytes::encode` produces an owned stream. Use `as_view()` to read it, or
+`into_parts()` to take its trees, directory, node headers and bodies without copying.
+A columnar host can align each buffer independently and construct a `BytesView` from
+borrowed slices. Reuse that view for decoding, lookups, ranges and predicates.
+
+## Standalone byte containers
+
+This crate reads and writes [version 1](FORMAT.md#byte-container). Each nonempty container
+stores the aligned block bodies first, followed by all node headers without padding. A pair of
+offsets locates each block’s headers and body. See the [worked examples](EXAMPLES.md#byte-container)
+for the exact bytes.
+
 ## Stability & Versioning
 
 > [!WARNING]

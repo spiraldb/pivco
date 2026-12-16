@@ -22,24 +22,15 @@ Conventions:
 
 ## Byte encoding
 
-Byte encoding compresses a byte slice into one self-contained blob. Every byte value (`0..=255`) is
-already a symbol, so the input goes straight into the tree without pre-mapping. The encoder:
+The running example is `abac` (`61 62 61 63`). The encoder counts the symbols and builds a
+[tree](#tree). For each [block](#block-payload) it writes markers and counts to one
+buffer and [bitmaps](#bitmaps) and packed codes to another. The [container](#byte-container)
+stores the tree, an offset directory, all padded bodies and then all node headers.
 
-1. counts how often each byte occurs and builds a tree over the bytes that appear
-   ([Tree](#tree));
-2. cuts the input into blocks and splits each internal-root block into compact pre-order node
-   headers followed by a 4-byte-aligned body of bitmaps and flat codes
-   ([Block payload](#block-payload));
-3. stores each bitmap in whichever form suits it: raw, constant, a sparse position list or rANS
-   ([Bitmaps](#bitmaps));
-4. packs a fixed header, the tree, a block offset table and the block payloads into one blob
-   ([Byte container](#byte-container)).
-
-The running example is the four-byte slice `abac` (`61 62 61 63`). `ByteEncoder::encode_block`
-writes its 12-byte wavelet block payload, while `compress_bytes` packs blocks into a container
-(automatically bypassing tiny blocks to raw uncompressed bytes via bit `31` of `block_offsets`
-whenever the wavelet block is not strictly smaller — 44 bytes for `abac`, and 56 bytes for `abac`
-repeated 8 times). Each section below explains one piece of those bytes.
+For `abac`, `ByteEncoder::encode_block` appends four header bytes and four body bytes.
+The container writer compares those eight bytes with four uncompressed bytes and chooses
+raw storage. Repeating `abac` eight times gives the same tree and a compressed block
+that fits in 12 bytes. The complete version 1 containers occupy 52 and 60 bytes respectively.
 
 ### The idea
 
@@ -67,7 +58,7 @@ Grouping bits by tree node has four payoffs:
 - **Whole blocks decode in parallel.** Each internal node reconstructs its output by merging its
   left and right children under the control of one bitmap, with SIMD shuffles and no serial code
   boundary dependencies.
-- **Any single position reads in `O(depth)`.** Read bit `p` at the root, count the `1`s before `p`
+- **A point lookup follows one path.** Read bit `p` at the root, count the `1`s before `p`
   to find the value's index in the child, and step down one path.
 - **Predicates run without decoding.** Equality walks one root-to-leaf path, and range predicates on
   an order-preserving tree combine bitmaps along a single root-to-leaf spine.
@@ -77,7 +68,7 @@ Grouping bits by tree node has four payoffs:
 
 ### Tree
 
-The tree is stored once and shared across every block. It serializes in pre-order, with a one-byte
+These examples share one tree across all blocks. It serializes in pre-order, with a one-byte
 opcode starting each node: `01` for an internal node (followed by its left subtree, then its right
 subtree) and `00` for a leaf (followed by its symbol byte).
 
@@ -106,36 +97,44 @@ See [Tree](FORMAT.md#tree) in the spec.
 
 ### Block payload
 
-A block of `n > 0` values dispatches on the root of the tree. A leaf root writes `0` bytes; a
-flat-subtree root writes packed codes padded to `4` bytes. When the root is an internal node, the
-pre-order walk splits into two sections:
+A leaf root writes nothing. A flat root writes packed codes to the body only. With an
+internal root, the encoder walks the tree in pre-order and writes to two buffers.
 
-1. `hdr_len: u16`, `node_headers` (`hdr_len` bytes of per-node metadata), and `0`–`3` zero pad
-   bytes up to 4-byte block offset `b0 = (2 + hdr_len + 3) & !3`;
-2. `body` (the node bitmaps and any child flat-subtree codes in the same pre-order), followed by
-   `0`–`3` zero pad bytes to a 4-byte multiple.
+- `headers` contains a marker for each active internal node, plus any counts and lengths.
+  The marker `00` denotes a raw bitmap. A nonconstant bitmap needs a `u16` right-child
+  count (`n_right`) if either child is an internal node or a flat subtree.
+- `body` contains the bitmap bytes and any packed codes in the same order. Zero bytes pad
+  the end of the body to a multiple of four.
 
-Each internal node receiving `n > 0` values writes a marker byte (`00` = raw) in `node_headers` and
-its `n`-bit bitmap in `body`. Let `both_leaves` be true when both of the node's tree children are
-leaves (`00`). For non-constant markers, if `!both_leaves` (at least one child is an internal node
-or flat subtree), `n_right: u16` follows immediately in `node_headers` so a reader knows both child
-counts (`n_left = n - n_right` and `n_right`) before reading any bitmap; when `both_leaves` is true,
-`n_right` is omitted. Leaves and nodes receiving `0` values write nothing to either section.
-
-For `abac` (`n = 4`), `ByteEncoder::encode_block` writes the 12-byte wavelet block payload
-`04 00 00 02 00 00 00 00 0a 02 00 00`:
+Leaves and nodes receiving no values contribute nothing. For `abac`, the headers are
+`00 02 00 00` and the body is `0a 02 00 00`. Each offset below starts at zero in its own span.
 
 ```text
- offset  bytes     section        node (n)   meaning
- 0..2    04 00     hdr_len                   4 bytes of node_headers follow; b0 = (2 + 4 + 3) & !3 = 8
- 2       00        node_headers   root (4)   raw bitmap marker
- 3..5    02 00     node_headers   root (4)   n_right = 2 (right child is internal, so !both_leaves)
- -                 -              leaf 'a'   receives n_left = 2 values; leaf writes nothing
- 5       00        node_headers   right (2)  raw bitmap marker (both children are leaves: no n_right)
- 6..8    00 00     header pad                2 zero pad bytes to 4-byte offset b0 = 8
- 8       0a        body (b = 0)   root (4)   0b0000_1010 -> bits 0..3 are 0, 1, 0, 1 (upper 4 bits 0)
- 9       02        body (b = 1)   right (2)  0b0000_0010 -> bits 0..1 are 0, 1 (upper 6 bits 0)
- 10..12  00 00     body pad                  2 zero pad bytes to 4-byte block boundary
+ span     offset   bytes    meaning
+ headers  0        00       root raw bitmap
+          1..3     02 00    n_right = 2
+          3        00       right raw bitmap (both children are leaves, so no count)
+ body     0        0a       root bits 0, 1, 0, 1
+          1        02       right bits 0, 1
+          2..4     00 00    body padding
+```
+
+To encode a block directly, pass both output buffers to `encode_block`. The encoder appends
+to them, so record both starting lengths if the buffers already contain earlier blocks.
+
+```rust
+use pivco::{ByteBlock, ByteEncoder, ByteOptions, decode_symbol_at};
+
+fn main() -> pivco::Result<()> {
+    let tree = ByteEncoder::fit_tree(b"abac", ByteOptions::ph(), false)?;
+    let (mut headers, mut body) = (Vec::new(), Vec::new());
+    ByteEncoder::new().encode_block(&tree, b"abac", false, &mut headers, &mut body)?;
+    let block = ByteBlock { headers: &headers, body: &body };
+    assert_eq!(block.headers, &[0, 2, 0, 0]);
+    assert_eq!(block.body, &[0x0a, 2, 0, 0]);
+    assert_eq!(decode_symbol_at(&tree, block, 4, 3)?, b'c');
+    Ok(())
+}
 ```
 
 **Decoding the whole block (bottom-up).** Each leaf of `k` values yields `k` copies of its symbol,
@@ -162,33 +161,28 @@ In `abac`, the root's left child is leaf `'a'`, which writes `0` bytes, so the r
 starts immediately after the root bitmap in `body`. When an internal node's left child is **not** a
 leaf (i.e. it is another internal node or a flat subtree), a reader visiting only the right child
 still needs to find where the right child's `node_headers` and `body` start. Because `node_headers`
-records `n_right` at every `!both_leaves` branch and every marker's `body` byte size is determined
+records or implies each child count and every marker's `body` byte size is determined
 by `(n, marker)` and its header fields alone, the reader walks the left subtree's compact
 `node_headers` entries and advances its `body` cursor arithmetically — without reading the skipped
 bitmaps.
 
-With flat subtrees disabled (`ByteOptions { allow_flat: false, ..ByteOptions::ph() }`), `abcd`
-builds the balanced tree `01 01 00 61 00 62 01 00 63 00 64` (root with two internal children) and
-writes the 12-byte payload `05 00 00 02 00 00 00 00 0c 02 02 00`:
+With flat subtrees disabled (`ByteOptions::ph().with_allow_flat(false)`), `abcd` builds
+the balanced tree `01 01 00 61 00 62 01 00 63 00 64`. The root has two internal children.
 
 ```text
- offset  bytes     field
- 0..2    05 00     hdr_len = 5 (b0 = (2 + 5 + 3) & !3 = 8)
- 2..5    00 02 00  root header (n = 4, !both_leaves): raw marker, n_right = 2 (n_left = 2)
- 5       00        left subtree header (n = 2, both_leaves): raw marker
- 6       00        right subtree header (n = 2, both_leaves): raw marker
- 7       00        1 zero pad byte to b0 = 8
- 8       0c        root body (b = 0): 0b0000_1100 -> bits 0, 0, 1, 1 ('c', 'd' go right)
- 9       02        left subtree body  (b = 1, values a, b): raw bitmap, bits 0, 1
- 10      02        right subtree body (b = 2, values c, d): raw bitmap, bits 0, 1
- 11      00        1 zero pad byte to 4-byte block boundary
+ span     offset   bytes      meaning
+ headers  0..3     00 02 00   root raw bitmap, n_right = 2
+          3        00         left raw bitmap (a, b)
+          4        00         right raw bitmap (c, d)
+ body     0        0c         root bits 0, 0, 1, 1
+          1        02         left bits 0, 1
+          2        02         right bits 0, 1
+          3        00         body padding
 ```
 
-To read position `3`: at the root (`n = 4`), `n_right = 2` (`n_left = 2`), body byte `8` (`0c`) has
-bit `3 = 1` and `rank1(3) = 1`, moving to index `1` of the right child. To skip the left subtree
-(`n_left = 2`), the reader inspects header byte `5` (`00` = raw) and advances its `body` cursor from
-offset `9` by `ceil(2 / 8) = 1` byte to offset `10`, leaving byte `9` untouched; bit `1` of `02` at
-offset `10` is `1`, yielding `'d'`.
+At position `3`, the root bit is `1` and `rank1(3) = 1`. The reader needs position `1` in the
+right child. Header byte `3` says the left child has a raw bitmap. It receives two values, so
+the reader skips `ceil(2 / 8) = 1` body byte. Bit `1` of body byte `2` is `1`, yielding `'d'`.
 
 #### Flat subtree
 
@@ -213,10 +207,9 @@ See [Block payload](FORMAT.md#block-payload) in the spec.
 
 ### Bitmaps
 
-Every internal node with `n > 0` values writes a marker byte in `node_headers` (followed by
-`n_right: u16` for non-constant markers when `!both_leaves`) and any bitmap bytes in `body`. Because
-`body` starts at 4-byte-aligned block offset `b0 = (2 + hdr_len + 3) & !3`, body offset `b` has the
-same alignment modulo `4` as block offset `b0 + b`:
+Each active internal node writes a marker to `node_headers`. Let `both_leaves` mean both
+children are leaves. A nonconstant marker is followed by `n_right: u16` when `!both_leaves`.
+All bitmap alignment is relative to the start of that block’s body.
 
 | Marker | Encoding | In `node_headers` (after `marker` and optional `n_right`) | In `body` (at offset `b`) |
 | --- | --- | --- | --- |
@@ -232,42 +225,34 @@ In every representation, `node_headers` alone determines how many bytes the bitm
 
 #### All zero and all one
 
-Because every block shares one stream-wide tree, an individual block can miss symbols that appear
-elsewhere. Encoding the three 4-byte blocks of `abacbcbcaaaa` with `ByteEncoder::encode_block`
-under the shared `abac` tree `01 00 61 01 00 62 00 63` produces:
+Three calls to `ByteEncoder::encode_block` under the shared `abac` tree produce these spans.
 
 ```text
- block 0  "abac" (12 B)  04 00  00 02 00 00  00 00  0a 02  00 00
-                         hdr_len = 4: root raw (n_right = 2) + right raw; body: 0a, 02
- block 1  "bcbc"  (8 B)  02 00     hdr_len = 2 (b0 = 4, 0 header pad bytes)
-                         02        root header: all one (all 4 go right; left leaf 'a' skipped)
-                         00        right header: raw (both_leaves)
-                         0a        body: right raw bitmap, bits 0 1 0 1 -> b c b c
-                         00 00 00  3 zero pad bytes to 4-byte boundary
- block 2  "aaaa"  (4 B)  01 00     hdr_len = 1 (b0 = 4)
-                         01        root header: all zero (all 4 go to leaf 'a')
-                         00        1 header pad byte to b0 = 4; body is empty (right gets 0 values)
+ block   input   headers       body           meaning
+ 0       abac    00 02 00 00   0a 02 00 00    root and right bitmaps
+ 1       bcbc    02 00         0a 00 00 00    all go right, right bitmap only
+ 2       aaaa    01            (empty)        all go left to leaf 'a'
 ```
+
+The [mixed container](#several-blocks) shows how raw bypass changes these spans.
 
 #### Sparse ones
 
-Sparse bitmaps (`03` and `04`) list minority bit positions as strictly increasing `u16` indices
-whenever `count * 64 <= n`. Encoding 128 `'a'`s with a single `'b'` at index `64` under
-`ByteOptions::pha()` builds the tree `01 00 61 00 62` (`both_leaves = true`) and writes the 12-byte
-block payload `03 00 03 01 00 00 00 00 40 00 00 00` (versus 20 bytes raw):
+Sparse bitmaps (`03` and `04`) list minority positions as strictly increasing `u16` indices.
+Take 128 bytes containing `'a'` everywhere except for a single `'b'` at index `64`.
+`ByteOptions::pha()` builds the tree `01 00 61 00 62` and writes seven bytes across the two
+spans. A raw bitmap would use one marker and 16 body bytes.
 
 ```text
- offset  bytes     field
- 0..2    03 00     hdr_len = 3 (b0 = (2 + 3 + 3) & !3 = 8)
- 2       03        root header: sparse ones marker
- 3..5    01 00     root header: count = 1 (both_leaves, so count follows; 1 * 64 <= 128)
- 5..8    00 00 00  3 zero pad bytes to b0 = 8
- 8..10   40 00     body (b = 0, already 2-byte aligned): position 64 (0x0040)
- 10..12  00 00     2 zero pad bytes to 4-byte block boundary
+ span     offset   bytes    meaning
+ headers  0        03       sparse ones
+          1..3     01 00    count = 1 (both children are leaves, 1 * 64 <= 128)
+ body     0..2     40 00    position 64
+          2..4     00 00    body padding
 ```
 
-When `!both_leaves` is true (as in [Several blocks](#several-blocks) below), `n_right: u16` is
-already written after the marker, so `count` is not repeated (`count = n_right` for `03`,
+When `!both_leaves` is true, `n_right: u16` is already written after the marker,
+so `count` is not repeated (`count = n_right` for `03`,
 `count = n - n_right` for `04`). If an earlier node left `body` at an odd offset `b`, `1` zero pad
 byte (`b & 1`) precedes the `u16` position list so every `u16` is 2-byte aligned. Marker `04` uses
 the identical layout for rare `0` bits.
@@ -277,18 +262,17 @@ the identical layout for rare `0` bits.
 When a bitmap is skewed (`<= 34%` minority bits) yet too dense for a sparse position list, `pha()`
 can entropy-code its bytes with 32-lane static Bernoulli byte-rANS. Encoding 2,048 bytes where index
 `i` is `'b'` when `i % 20 == 7` and `'a'` otherwise (`103` ones out of `2,048` bits) builds the tree
-`01 00 61 00 62` (`both_leaves = true`) and shrinks the block payload from 260 raw bytes to 188
-bytes (`180` coded body bytes versus `256` raw bitmap bytes):
+`01 00 61 00 62` (`both_leaves = true`). The encoder uses three header bytes and 180 body
+bytes, compared with one marker and 256 body bytes for a raw bitmap. The table shows the
+first few bytes of each body field.
 
 ```text
- offset    bytes          field
- 0..2      03 00          hdr_len = 3 (b0 = (2 + 3 + 3) & !3 = 8)
- 2         83             root header: marker 0b1000_0011 (rANS, flip = 0, variant = 0, table = 3)
- 3..5      b4 00          root header: coded_len = 180 = 128 (states) + 2 * 26 (renorm words)
- 5..8      00 00 00       3 zero pad bytes to b0 = 8
- 8..136    3c 37 02 00    body (b = 0, already 4-byte aligned): 32 initial u32 lane states:
-           ae 4c 26 00      lane 0 = 0x0002373c, lane 1 = 0x00264cae, ..., lane 31 = 0x00264cae
- 136..188  85 54 85 54    26 u16 renormalization words, ending ... 78 17 5a 5a
+ span     offset     bytes          meaning
+ headers  0          83             rANS, flip = 0, variant = 0, table = 3
+          1..3       b4 00          coded_len = 180 = 128 + 2 * 26
+ body     0..128     3c 37 02 00    32 initial u32 states, lane 0 = 0x0002373c
+                     ae 4c 26 00    lane 1 = 0x00264cae
+          128..180   85 54 85 54    26 u16 renormalization words, ending in 78 17 5a 5a
 ```
 
 Had `!both_leaves` been true, `n_right: u16` (`67 00`) would appear between `83` and `b4 00` in
@@ -317,69 +301,92 @@ See [Bitmaps](FORMAT.md#bitmaps) in the spec.
 
 ### Byte container
 
-The byte container wraps a fixed 24-byte header (`8`-byte aligned), the serialized tree, `0`–`3`
-zero pad bytes to 4-byte alignment, `B + 1` `u32` block offsets (relative to the start of the
-payloads), and the `B` block payloads into a single byte slice. When a 4-byte-aligned wavelet block
-would not be strictly smaller than the 4-byte-aligned raw block, the container stores the block
-uncompressed (**raw block bypass**) and sets bit `31` (`0x8000_0000`) on that block's end offset
-`offsets[b + 1]`.
+A nonempty version 1 container places `B + 1` offset pairs after the trees and alignment
+padding. Each little-endian `u32` counts from its own buffer origin. The first points
+into the node headers and the second into the aligned bodies. Bit 31 of the second word
+flags the **preceding** block as raw. The final pair ends both spans of the last block.
 
-For the 4-byte input `abac`, the wavelet block is 12 bytes while raw is 4 bytes, so
-`compress_bytes(b"abac", ByteOptions::ph())` writes a **44-byte** container with raw block bypass:
+#### One raw block
 
-```text
- offset 0    50 56 43 4f  01 00  00 80  04 00 00 00 00 00 00 00  00 00 00 00  08 00  00 00   header (24 B)
-             └─ PVCO ──┘  v1 00  32768  └─────── len: 4 ──────┘  └─ feat: 0┘  t_len  res=0
- offset 24   01 00 61 01 00 62 00 63                                                         tree (8 B, 4B aligned)
- offset 32   00 00 00 00  04 00 00 80                                                        offsets: [0, 4 | RAW]
- offset 40   61 62 61 63                                                                     block 0 raw (4 B)
-```
-
-Repeating `abac` 8 times (32 bytes) shrinks the wavelet block to 16 bytes (`< 32` bytes raw), so
-`compress_bytes(&b"abac".repeat(8), ByteOptions::ph())` writes a **56-byte** compressed container:
+Set `opts = ByteOptions::ph().with_block_size(32768)` explicitly to get identical bytes on
+all platforms. For `compress_bytes(b"abac", opts)` the four padded raw bytes beat four
+header bytes plus four body bytes. The **52-byte** container has an empty header span.
 
 ```text
- offset 0    50 56 43 4f  01 00  00 80  20 00 00 00 00 00 00 00  00 00 00 00  08 00  00 00   header (24 B)
-             └─ PVCO ──┘  v1 00  32768  └────── len: 32 ──────┘  └─ feat: 0┘  t_len  res=0
- offset 24   01 00 61 01 00 62 00 63                                                         tree (8 B, 4B aligned)
- offset 32   00 00 00 00  10 00 00 00                                                        offsets: [0, 16]
- offset 40   04 00 00 10 00 00 00 00  aa aa aa aa  aa aa 00 00                               block 0 payload (16 B)
-             └─ hdr_len=4, raw, n_right=16, raw, pad ─┘  └─ root ─┘  └─ right + pad ─┘
+ offset  bytes                     meaning
+  0      50 56 43 4f 01 00 00 80   PVCO, version 1, reserved, block_size = 32768
+  8      04 00 00 00 00 00 00 00   len = 4
+ 16      00 00 00 00 08 00 00 00   features = 0, tree_len = 8, reserved
+ 24      01 00 61 01 00 62 00 63   tree
+ 32      00 00 00 00 00 00 00 00   (0, 0)
+ 40      00 00 00 00 04 00 00 80   (0, 4 | RAW)
+ 48      61 62 61 63               raw body
 ```
 
-Header bytes `6..8` store `block_size = 32,768` (`00 80`), the default on x86\_64 and Linux
-(Apple Silicon defaults to `16,384`, writing `00 40`). Input is split into
-`B = ceil(len / block_size)` blocks, and the offset table holds `B + 1` entries so
-`(offsets[b] & 0x7fff_ffff) .. (offsets[b + 1] & 0x7fff_ffff)` slices block `b`'s payload directly.
+#### One compressed block
 
-Two other cases show how the container scales down and up:
+`compress_bytes(&b"abac".repeat(8), opts)` writes **60 bytes**. The four header bytes
+and eight padded body bytes beat the 32 raw bytes.
 
-- **Multi-block**: `abacbcbcaaaa` (`len = 12`) with `block_size = 4` is **60 bytes** — 24-byte
-  header (`block_size = 04 00`, `len = 0c 00 ...`), 8-byte tree, four `u32` offsets
-  `[0, 0x8000_0004, 0x8000_0008, 0x8000_000c]` (16 bytes, all three 4-byte blocks bypassing to raw
-  since `4 <= 12, 8, 4`), and 12 bytes of raw payloads (`61 62 61 63 62 63 62 63 61 61 61 61`)
-  starting at offset `48`.
-- **Empty slice (`b""`)**: 26 bytes total — 24-byte header with `len = 0` and `tree_len = 2`,
-  followed by the dummy tree `00 00`, with **no** block offsets and **no** payload bytes.
+```text
+ offset  bytes                     meaning
+  0      50 56 43 4f 01 00 00 80   PVCO, version 1, reserved, block_size = 32768
+  8      20 00 00 00 00 00 00 00   len = 32
+ 16      00 00 00 00 08 00 00 00   features = 0, tree_len = 8, reserved
+ 24      01 00 61 01 00 62 00 63   tree
+ 32      00 00 00 00 00 00 00 00   (0, 0)
+ 40      04 00 00 00 08 00 00 00   (4, 8)
+ 48      aa aa aa aa aa aa 00 00   root bitmap, right bitmap, two pad bytes
+ 56      00 10 00 00               raw root marker, n_right = 16, raw right marker
+```
+
+`EncodedBytes::block_offsets()` iterates the pairs, keeping the raw flag in the body word.
+`BytesView::block(0)` gives a `ByteBlock` borrowing bytes `56..60` for its headers and
+`48..56` for its body.
+Check `block_is_raw(0)` before interpreting a block’s body as compressed data.
+
+#### Several blocks
+
+Encode `abacbcbcaaaa` with `ByteOptions::ph().with_block_size(4)`. The first two blocks
+would take eight and six bytes. Both go raw. The last takes just one marker and an empty
+body. The 24-byte header and eight-byte tree precede this directory and payload.
+
+```text
+ offset  bytes                     meaning
+ 32      00 00 00 00 00 00 00 00   (0, 0)
+ 40      00 00 00 00 04 00 00 80   (0, 4 | RAW)
+ 48      00 00 00 00 08 00 00 80   (0, 8 | RAW)
+ 56      01 00 00 00 08 00 00 00   (1, 8)
+ 64      61 62 61 63               block 0 raw body
+ 68      62 63 62 63               block 1 raw body
+ 72      01                        block 2 all-zero marker
+```
+
+The complete container is 73 bytes. The repeated body offset `8` gives block 2 an empty
+body. The two raw blocks have empty header spans at header offset `0`.
+
+For two nonempty header spans, encode `ab` repeated 32 times in two 32-byte blocks.
+The 24-byte header, five-byte tree `01 00 61 00 62` and three zero pad bytes put the
+directory at byte 32. Its pairs are `(0, 0)`, `(1, 4)` and `(2, 8)`. The payload starts at
+byte 56 and ends at byte 66.
+
+```text
+aa aa aa aa | aa aa aa aa | 00 00
+block 0       block 1       headers
+```
+
+Block 1 reads `bodies[4..8]` and `headers[1..2]`. These are file bytes `60..64` and `65..66`.
+The file ends immediately after that marker.
+
+#### Empty input
+
+An empty slice produces a 26-byte container. The 24-byte header has `len = 0` and
+`tree_len = 2`. The dummy tree `00 00` ends the file.
 
 See [Byte container](FORMAT.md#byte-container) in the spec.
 
 ## Feature bits
 
-Tree opcodes and bitmap markers cover extensions that a reader encounters while parsing nodes. Some
-future changes — such as a new container header field or an extra section — would cause an old
-reader to misinterpret bytes before reaching any opcode or marker. [`FormatFeatures`](src/format.rs)
-guards those changes: readers check the feature mask once at load time, and writers set a bit only
-when the encoded stream actually uses that feature.
-
-Bit `0`, `SEGMENT_TREES`, is the only one defined. A byte container sets it only when blocks switch
-trees, so a short input carries `0`: bytes `16..20` (`00 00 00 00`) of the byte container header.
-Byte containers validate with `FormatFeatures::from_bits_for_bytes`. Calling
-`FormatFeatures::from_bits(0)` succeeds; calling `FormatFeatures::from_bits(0x2)` fails immediately
-with:
-
-```text
-Unsupported PIVCO format features 0x2; a newer pivco version wrote this data
-```
-
-See [Feature bits](FORMAT.md#feature-bits) in the spec.
+The single-tree examples write `00 00 00 00` at bytes `16..20`. A container using
+[segment trees](FORMAT.md#segment-trees) writes `01 00 00 00` for bit `0`
+(`SEGMENT_TREES`). Readers reject all other bits.

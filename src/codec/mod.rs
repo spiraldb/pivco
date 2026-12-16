@@ -39,6 +39,7 @@ use crate::simd::MERGE_OVERREAD;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::wire::BitmapMarker;
 
 const _: () = assert!(crate::bytes::MAX_BYTE_BLOCK_SIZE <= u16::MAX as usize);
 
@@ -112,7 +113,6 @@ fn estimate_subtree_bits_scaled(
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
             let depth = usize::from(*tree_depth);
-            let root_hdr_bits = if node_idx == 0 { 16usize } else { 0usize };
 
             let num_blocks = if total_rows > block_len {
                 (total_rows as f64) / (block_len as f64)
@@ -130,15 +130,10 @@ fn estimate_subtree_bits_scaled(
                 FloatCore::round(((k_right_sample as f64) / (n_sample as f64)) * (n_block as f64))
                     .clamp(1.0, n_block.saturating_sub(1).max(1) as f64) as usize
             };
-            let bm_bits = ((root_hdr_bits
-                + estimate_node_bitmap_bits(
-                    n_block,
-                    k_right_block,
-                    depth,
-                    both_leaves,
-                    pha_enabled,
-                )) as f64)
-                * num_blocks;
+            let bm_bits =
+                estimate_node_bitmap_bits(n_block, k_right_block, depth, both_leaves, pha_enabled)
+                    as f64
+                    * num_blocks;
 
             let l_bits = match left_child {
                 ChildSpec::Leaf(_) => 0.0,
@@ -173,27 +168,54 @@ fn estimate_subtree_bits_scaled(
     }
 }
 
-/// Splits an internal-root block payload into `(node_headers, body)`, validating `hdr_len`,
-/// `b0 = (2 + hdr_len + 3) & !3 <= wire.len()`, and zero header pad bytes `wire[2 + hdr_len..b0]`.
-#[inline]
-pub(crate) fn split_internal_block(wire: &[u8]) -> Result<(&[u8], &[u8])> {
-    pivco_ensure!(
-        wire.len() >= 2,
-        "Truncated PIVCO internal block header ({} bytes)",
-        wire.len()
-    );
-    let hdr_len = usize::from(u16::from_le_bytes([wire[0], wire[1]]));
-    let hdr_end = 2 + hdr_len;
-    let b0 = (hdr_end + 3) & !3;
-    pivco_ensure!(
-        b0 <= wire.len(),
-        "Truncated PIVCO block node_headers (b0={b0} > wire_len={})",
-        wire.len()
-    );
-    for &pad in &wire[hdr_end..b0] {
-        pivco_ensure_eq!(pad, 0, "Non-zero PIVCO block header pad byte {pad:#04x}");
+/// The two borrowed spans of a byte block. A compressed block's headers describe its
+/// bitmaps and counts. Its body contains the bitmap data and flat codes, padded to four
+/// bytes. Raw blocks have empty headers and hold the original bytes in the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteBlock<'a> {
+    /// Node metadata in preorder, with no padding.
+    pub headers: &'a [u8],
+    /// Data for this block, including its zero tail padding.
+    pub body: &'a [u8],
+}
+
+impl ByteBlock<'_> {
+    /// A bodyless block is constant when the root or the only visited child is a leaf.
+    #[inline]
+    pub(crate) fn constant_symbol(self, tree: &PivcoTree) -> Option<u8> {
+        if !self.body.is_empty() {
+            return None;
+        }
+        match (&tree.nodes[0], self.headers) {
+            (PivcoNode::SingleLeaf { sym }, []) => Some(*sym),
+            (
+                PivcoNode::Internal {
+                    left_child,
+                    right_child,
+                    ..
+                },
+                [tag],
+            ) => match (BitmapMarker::from_byte(*tag).ok()?, left_child, right_child) {
+                (BitmapMarker::AllZero, ChildSpec::Leaf(sym), _)
+                | (BitmapMarker::AllOne, _, ChildSpec::Leaf(sym)) => Some(*sym),
+                _ => None,
+            },
+            _ => None,
+        }
     }
-    Ok((&wire[2..hdr_end], &wire[b0..]))
+
+    #[inline]
+    fn check_root(self, tree: &PivcoTree) -> Result<()> {
+        pivco_ensure!(
+            self.body.len().is_multiple_of(4),
+            "Pivco block body must be 4-byte aligned"
+        );
+        pivco_ensure!(
+            self.headers.is_empty() != matches!(tree.nodes[0], PivcoNode::Internal { .. }),
+            "Pivco block headers disagree with root"
+        );
+        Ok(())
+    }
 }
 
 /// Validates that `wire[used..]` has `< 4` trailing pad bytes and that every pad byte is `0`.

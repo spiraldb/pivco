@@ -8,17 +8,12 @@
 //! value it does not list instead of guessing. The enums are `#[non_exhaustive]` because later
 //! versions add variants.
 //!
-//! A tree opcode starts each node of a serialized tree. Inside a block whose root is an internal
-//! node, the active pre-order walk splits into compact `node_headers` (starting each active
-//! internal node with a [`BitmapMarker`]) followed by 4-byte-aligned `body` data:
+//! After the trees, a paired directory points into the payload. Each active internal node
+//! writes a [`BitmapMarker`] into its block's headers. Bodies start at four-byte boundaries.
 //!
 //! ```text
-//!  block payload (root is an internal node, n > 0 values)
-//!  ┌───────────────┬──────────────────────┬─────────────┬──────────────────────────────┬─────────────┐
-//!  │ hdr_len: u16  │ node_headers         │ pad 0..3    │ body (bitmaps & flat codes)  │ pad 0..3    │
-//!  │ (2 bytes)     │ (hdr_len bytes,      │ (zeros to   │ (starts at block offset      │ (zeros to   │
-//!  │               │  pre-order metadata) │  4B align)  │  b0 = (2 + hdr_len + 3) & !3)│  4B align)  │
-//!  └───────────────┴──────────────────────┴─────────────┴──────────────────────────────┴─────────────┘
+//! (header, body) offsets | bodies 0..B | headers 0..B
+//!                        ^ body origin  ^ header origin
 //! ```
 
 use crate::Result;
@@ -30,11 +25,11 @@ use crate::format::FormatFeatures;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 
-/// Flag in `block_offsets[b + 1]` indicating block `b` is stored as raw uncompressed bytes
+/// Flag in the ending body offset indicating block `b` is stored as raw uncompressed bytes
 /// (`block_len` bytes followed by `0..3` zero pad bytes to 4-byte alignment).
 pub(crate) const RAW_BLOCK_BIT: u32 = 1 << 31;
 
-/// Mask extracting the 4-byte-aligned payload byte offset (`< 2 GiB`) from `block_offsets[i]`.
+/// Mask extracting the 4-byte-aligned payload byte offset (`< 2 GiB`) from a directory entry.
 pub(crate) const BLOCK_OFFSET_MASK: u32 = !RAW_BLOCK_BIT;
 
 /// Opcode byte that starts each node of a serialized tree.
@@ -259,7 +254,8 @@ impl BitmapMarker {
 /// The serialized tree starts at byte `24` and runs for `tree_len` bytes. With
 /// [`SEGMENT_TREES`](FormatFeatures::SEGMENT_TREES) set, the extra trees and a tree index per block
 /// follow it. When `len > 0`, `0`–`3` zero pad bytes align to a multiple of `4`, followed by `B + 1`
-/// `u32` block offsets (where `B = ceil(len / block_size)`) and the `B` block payloads back to back.
+/// directory entries (where `B = ceil(len / block_size)`). Each entry is a pair
+/// of offsets into the node headers and the aligned bodies that precede them.
 ///
 /// # Examples
 ///

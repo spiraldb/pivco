@@ -125,8 +125,8 @@ main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;bor
 .k-symbol,.k-flat_symbols{background:light-dark(#f4ecff,#2b2240)}
 .k-extra_trees,.k-extra_tree_len,.k-block_tree{background:light-dark(#d4f1ee,#163a37)}
 .k-block_offset{background:light-dark(#d7ebff,#18324a)}
-.k-hdr_len{background:light-dark(#c9f0ff,#123d4d)}
-.k-header_pad,.k-sparse_pad,.k-rans_pad,.k-header_reserved,.k-offsets_pad{background:light-dark(#f1f1ee,#232624);color:var(--mute)}
+.k-header_offset{background:light-dark(#c9f0ff,#123d4d)}
+.k-sparse_pad,.k-rans_pad,.k-header_reserved,.k-offsets_pad{background:light-dark(#f1f1ee,#232624);color:var(--mute)}
 .k-marker{background:light-dark(#ffd8b5,#5a3417)}
 .k-n_right{background:light-dark(#ffe9a8,#4d3c10)}
 .k-raw_bitmap{background:light-dark(#fff4cf,#3f3613)}
@@ -134,6 +134,7 @@ main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;bor
 .k-rans_coded_len{background:light-dark(#ffd6e3,#55203a)}
 .k-rans_states{background:light-dark(#ffe1ea,#47192f)}
 .k-rans_words{background:light-dark(#fff0f4,#341522)}
+.k-raw_block{background:light-dark(#f7e2d5,#4d3628)}
 .k-flat_codes{background:light-dark(#d3f8df,#173d26)}
 .k-block_pad{background:light-dark(#eceeed,#222625);color:var(--mute)}
 </style>
@@ -171,7 +172,7 @@ main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;bor
 <main>
   <div class="dump" id="dump" tabindex="0" aria-label="Hex dump, split into the container's parts"><div class="sp" id="sp"><div class="rows" id="rows"></div></div></div>
   <div class="side">
-    <div class="card" id="card"><p class="empty">Point at a byte in the dump. Click to pin it; arrow keys move the pinned byte.</p></div>
+    <div class="card" id="card"><p class="empty">Click a byte to pin it. Use the arrow keys to move the pin.</p></div>
     <div class="ptabs" role="tablist">
       <button class="ptab" role="tab" data-q="bm" aria-selected="true">Bitmap<span class="dot"></span></button>
       <button class="ptab" role="tab" data-q="rans" aria-selected="false">rANS<span class="dot"></span></button>
@@ -205,43 +206,43 @@ function compress(b, o) { const r = call(b, p => W.pv_compress_bytes(p, b.length
 /* ---- Field descriptions, from FORMAT.md and EXAMPLES.md ---- */
 const NAMES = {magic:"Magic", version:"Version", header_reserved:"Reserved header", features:"Feature bits", block_size:"Block size", len:"Decoded length", tree_len:"Tree length",
   opcode:"Tree opcode", symbol:"Leaf symbol", flat_symbols:"Flat subtree symbols", extra_trees:"Extra tree count", extra_tree_len:"Extra tree length",
-  block_tree:"Block tree index", offsets_pad:"Offsets pad", block_offset:"Block offset", hdr_len:"hdr_len", header_pad:"Header pad", marker:"Bitmap marker", n_right:"n_right",
+  block_tree:"Block tree index", offsets_pad:"Offsets pad", header_offset:"Node header offset", block_offset:"Body offset", raw_block:"Raw block", marker:"Bitmap marker", n_right:"n_right",
   raw_bitmap:"Raw bitmap", sparse_pad:"Sparse pad", sparse_count:"Sparse count", sparse_positions:"Sparse positions", rans_pad:"rANS pad",
   rans_coded_len:"rANS coded_len", rans_states:"rANS lane states", rans_words:"rANS renorm words", flat_codes:"Flat codes", block_pad:"Block padding"};
 const SECTION = {magic:"byte-container", version:"byte-container", header_reserved:"byte-container", features:"feature-bits", block_size:"byte-container", len:"byte-container", tree_len:"byte-container",
   opcode:"tree", symbol:"tree", flat_symbols:"tree", extra_trees:"segment-trees", extra_tree_len:"segment-trees", block_tree:"segment-trees",
-  offsets_pad:"byte-container", block_offset:"byte-container", hdr_len:"block-payload", header_pad:"block-payload", marker:"bitmaps", n_right:"block-payload", raw_bitmap:"bitmaps",
+  offsets_pad:"byte-container", header_offset:"block-directory", block_offset:"block-directory", raw_block:"block-directory", marker:"bitmaps", n_right:"block-payload", raw_bitmap:"bitmaps",
   sparse_pad:"bitmaps", sparse_count:"bitmaps", sparse_positions:"bitmaps", rans_pad:"rans-bitmaps", rans_coded_len:"rans-bitmaps", rans_states:"rans-bitmaps",
   rans_words:"rans-bitmaps", flat_codes:"block-payload", block_pad:"block-payload"};
 const MARKERS = {
-  raw: "Raw: ceil(n / 8) bitmap bytes in body, LSB-first. The writer picks raw when no other form is smaller; it is also the fastest to decode, since the merge kernels read it in place.",
-  all_zero: "All zero: every value goes left, and nothing else is written to node_headers or body. Every block shares one tree, so a block that lacks every symbol on the right costs one byte here.",
+  raw: "Raw: ceil(n / 8) bitmap bytes in body, LSB-first. The merge kernels read these bits in place.",
+  all_zero: "All zero: every value goes left, and nothing else is written to node_headers or body. A node with no values on the right needs only this marker.",
   all_one: "All one: every value goes right, and nothing else is written.",
-  sparse_ones: "Sparse ones: body lists the positions of the 1 bits as ascending u16 values. The writer uses this when count × 64 ≤ n, where a list beats n / 8 raw bytes.",
+  sparse_ones: "Sparse ones: body lists the positions of the 1 bits as ascending u16 values. This requires count × 64 ≤ n.",
   sparse_zeros: "Sparse zeros: as sparse ones, listing the 0 bits, for a node where almost everything goes right.",
   rans: "rANS: 0x80 | flip << 6 | variant << 4 | table. 32 interleaved byte-rANS lanes code the bitmap bytes with a static Bernoulli table, p = (table + 1) / 64. The writer uses it for skewed bitmaps (minority ≤ 34%) that are too dense for a position list, getting below 1 bit per value."};
 function why(r) {
   const i = r.info;
   switch (r.kind) {
     case "magic": return "Identifies a self-contained byte container. A reader rejects anything else before it reads further.";
-    case "version": return "Container version 1. A reader rejects any other version instead of guessing at a layout it does not know.";
+    case "version": return "The viewer reads version 1 containers. Other versions are rejected.";
     case "header_reserved": return "Reserved header bytes, must be zero. Keep every integer field in the 24-byte header naturally aligned; a reader rejects non-zero values.";
-    case "features": return "Feature bits 0–31 (u32 little-endian). A writer sets a bit only when the stream depends on it, so streams without segment trees stay readable by older readers. Bit 0 is SEGMENT_TREES. Unknown bits are rejected once, at load time, so the decoding loops never test them.";
+    case "features": return "Feature bits 0–31 (u32 little-endian). Bit 0 enables SEGMENT_TREES. All other bits are reserved and must be zero.";
     case "block_size": return "Bytes per block, u16 little-endian. Blocks decode independently, and a block's working set stays in L1/L2: the default is 32,768 (16,384 on Apple Silicon).";
     case "len": return "Total decoded length, u64 little-endian. The block count is ceil(len / block_size); the last block holds the remainder. No per-block length is stored.";
     case "tree_len": return "Byte length of the first tree, so the reader knows where the next section starts.";
     case "opcode": return i.op === "internal" ? "01: internal node. Its left subtree follows, then its right. In every block that sends it values it writes a marker in node_headers and a bitmap in body: bit 0 routes a value left, bit 1 right."
-      : i.op === "leaf" ? "00: leaf, followed by its symbol. Leaves write nothing in a block payload: every value that reaches a leaf is its symbol. A single-leaf root means one distinct symbol and empty payloads."
+      : i.op === "leaf" ? "00: leaf, followed by its symbol. Leaves write nothing in a block payload: every value that reaches a leaf is its symbol. A single-leaf root has empty header and body spans."
       : `0${i.flat_depth}: flat subtree of depth ${i.flat_depth}. All ${1 << i.flat_depth} leaves sit at the same depth, so instead of ${i.flat_depth} levels of bitmaps each value stores one ${i.flat_depth}-bit code in body, decoded with one table lookup. Its symbols follow in code order.`;
     case "symbol": return "The leaf's symbol. Ranks number leaves in code order (pre-order). A tree whose symbols increase with rank is order-preserving, so < and > predicates run directly on its bitmaps.";
     case "flat_symbols": return "The flat subtree's symbols in code order: code c decodes to the c-th byte here.";
     case "extra_trees": return "SEGMENT_TREES section: the number of extra trees, at least 1. The encoder cuts the input into segments (4 blocks by default) and gives a segment a tree of its own only when that saves more than the tree costs plus a 128-byte margin.";
     case "extra_tree_len": return "u16 byte length of the extra tree that follows.";
     case "block_tree": return "u16 index of the tree that codes this block: 0 is the first tree and 1..=k the extra trees. A reader rejects an index above k.";
-    case "offsets_pad": return "0–3 zero bytes padding the end of the tree / segment-tree section to a multiple of 4 bytes, so block_offsets and every block payload start 4-byte aligned. A reader rejects non-zero pad bytes.";
-    case "block_offset": return "u32 offset of a block's payload from the start of the payloads. B + 1 entries end in a sentinel, so offsets[b]..offsets[b + 1] slices any block without touching the others. Payloads are padded to 4 bytes, so offsets are multiples of 4.";
-    case "hdr_len": return "Byte length of node_headers. An internal-root block splits its pre-order walk in two: the small per-node metadata first, then the bitmaps in body, which starts at the 4-byte aligned offset b0 = (2 + hdr_len + 3) & !3. A reader learns every node's child counts and body lengths from node_headers alone, so it can skip a subtree without reading its bitmaps.";
-    case "header_pad": return "0–3 zero bytes from 2 + hdr_len up to b0, so body, and every rANS state array in it, starts 4-byte aligned. A reader rejects non-zero pad bytes.";
+    case "offsets_pad": return "Up to three zero bytes after the trees align the directory to four bytes.";
+    case "header_offset": return "Byte offset from the first node header. In this container the headers begin after the last body. Adjacent offsets delimit each block’s headers, with no padding.";
+    case "block_offset": return "The low 31 bits give a four-byte-aligned body offset from payload byte zero, where the first body begins. The high bit marks the preceding block as raw. The last entry ends the final body.";
+    case "raw_block": return "Original bytes, with no node headers. The writer chooses raw when the compressed headers and padded body together would take at least as many bytes as the padded raw body.";
     case "marker": return MARKERS[i.type] || "Unknown marker.";
     case "n_right": return "How many of the node's n values go right. It is written only for a non-constant bitmap when a child is not a leaf, so a reader knows both child counts, and where each child's values land, before it materializes any bitmap. A full decode checks it against the bitmap's popcount.";
     case "raw_bitmap": return "n bits, LSB-first: bit i is (byte[i / 8] >> (i % 8)) & 1. Bit 0 sends value i of this node left, 1 sends it right, keeping their order. The right child gets the 1s, the left the 0s.";
@@ -253,7 +254,7 @@ function why(r) {
     case "rans_states": return "32 initial u32 lane states, one per lane. Lane l decodes byte 32s + l of each 32-byte stripe, so all lanes run side by side in SIMD. Every lane must end at 0x8000, which validates the stream. The rANS pane shows every lane step.";
     case "rans_words": return "u16 renormalization words. After each stripe, lanes in order 0..32 whose state fell below 0x8000 pull the next word. All words must be consumed. The rANS pane shows which lane read each word.";
     case "flat_codes": return "One d-bit code per value, LSB-first, in ceil(n·d / 8) bytes. No marker and no bitmaps: an equal-depth subtree is a lookup table, unpacked with SIMD shuffles. At d = 8 with symbols in byte order the payload is the block itself.";
-    case "block_pad": return "Zero bytes padding the block payload to a multiple of 4, so every block, and every rANS state array, starts 4-byte aligned. A reader rejects 4 or more trailing bytes.";
+    case "block_pad": return "Zero bytes pad each body to a multiple of four. A reader rejects 4 or more trailing bytes.";
   }
   return "";
 }
@@ -273,27 +274,30 @@ function partKey(r, blk) {
   if (r.block == null && ["opcode", "symbol", "flat_symbols"].includes(r.kind)) return ["tree", r.tree];
   if (r.kind === "extra_trees") return ["seg"];
   if (r.kind === "block_tree") return ["segmap"];
-  if (r.kind === "offsets_pad" || r.kind === "block_offset") return ["offsets"];
+  if (r.kind === "offsets_pad") return ["offsets_pad"];
+  if (["block_offset", "header_offset"].includes(r.kind)) return ["offsets"];
   if (r.block != null) {
-    const sp = blk && blk.split;
-    if (!sp) return ["blk", r.block, "flat"];
-    return ["blk", r.block, r.s < sp[2] ? "hdr" : "body"];
+    if (blk.raw) return ["blk", r.block, "raw"];
+    if (blk.headers[0] === blk.headers[1]) return ["blk", r.block, "flat"];
+    const inHeaders = blk.headers[0] <= r.s && r.s < blk.headers[1];
+    return ["blk", r.block, inHeaders ? "hdr" : "body"];
   }
   return ["other"];
 }
 function partLabel(k, s, e) {
-  const L = S.layout, nb = `${(e - s).toLocaleString()} byte${e - s === 1 ? "" : "s"}`;
+  const nb = `${(e - s).toLocaleString()} byte${e - s === 1 ? "" : "s"}`;
   switch (k[0]) {
     case "hdr": return `<b>Container header</b> · magic, version, block_size, len, features, tree_len · ${nb}`;
     case "tree": return `<b>Tree ${k[1]}</b>${k[1] ? " · segment tree, with its u16 length" : " · the first tree, shared by every block that names no other"} · ${nb}`;
     case "seg": return `<b>Segment trees</b> · extra tree count · ${nb}`;
     case "segmap": return `<b>Segment trees</b> · tree index of each block · ${nb}`;
-    case "offsets": return `<b>Block offsets</b> · ${L.blocks.length} + 1 u32 entries · ${nb}`;
+    case "offsets_pad": return `<b>Directory padding</b> · ${nb}`;
+    case "offsets": return `<b>Block directory</b> · ${(e - s) / 8} pairs of header and body offsets · ${nb}`;
     case "blk": {
-      const blk = L.blocks[k[1]];
-      if (k[2] === "hdr") return `<i class="sw k-hdr_len"></i><b>hdr_len + node_headers + pad</b> · markers and counts, read before any bitmap · ${nb}`;
-      if (k[2] === "body") return `<i class="sw k-raw_bitmap"></i><b>body</b> · bitmaps and flat codes, from b0 = 0x${hx(blk.split[2], 4)} · ${nb}`;
-      return `<i class="sw k-flat_codes"></i><b>flat root</b> · packed codes, no headers · ${nb}`;
+      if (k[2] === "hdr") return `<i class="sw k-marker"></i><b>Node headers</b> · markers, counts and lengths · ${nb}`;
+      if (k[2] === "raw") return `<i class="sw k-raw_block"></i><b>Raw body</b> · original bytes and padding · ${nb}`;
+      if (k[2] === "body") return `<i class="sw k-raw_bitmap"></i><b>Body</b> · bitmaps, flat codes and padding · ${nb}`;
+      return `<i class="sw k-flat_codes"></i><b>Flat root</b> · packed codes and padding · ${nb}`;
     }
   }
   return `<b>Other</b> · ${nb}`;
@@ -302,6 +306,8 @@ function buildRows() {
   const L = S.layout, regs = [...S.regs].sort((a, b) => a.s - b.s), parts = [];
   for (const r of regs) {
     const k = partKey(r, r.block != null ? L.blocks[r.block] : null), key = k.join(":"), last = parts[parts.length - 1];
+    const prev = last?.e ?? 0;
+    if (prev < r.s) parts.push({key: "gap", k: ["gap"], s: prev, e: r.s});
     if (last && last.key === key && last.e === r.s) last.e = r.e; else parts.push({key, k, s: r.s, e: r.e});
   }
   const end = parts.length ? parts[parts.length - 1].e : 0;
@@ -310,8 +316,8 @@ function buildRows() {
   for (const p of parts) {
     if (p.k[0] === "blk" && p.k[1] !== lastBlock) {
       const b = p.k[1], blk = L.blocks[b], n = blk.syms.length;
-      const root = L.trees[blk.tree]?.nodes[0]?.k;
-      rows.push({h: 1, html: `Block ${b} · ${L.trees.length > 1 ? `tree ${blk.tree} · ` : ""}${n.toLocaleString()} values · payload ${(blk.payload[1] - blk.payload[0]).toLocaleString()} bytes at 0x${hx(blk.payload[0], 4)}${root === "single" ? " · single-leaf root: empty payload" : ""}`, at: blk.payload[0]});
+      const headers = blk.headers[1] - blk.headers[0];
+      rows.push({h: 1, html: `Block ${b} · ${L.trees.length > 1 ? `tree ${blk.tree} · ` : ""}${n.toLocaleString()} values · headers ${headers} B · body ${blk.body[1] - blk.body[0]} B`, at: p.s});
       lastBlock = b;
     } else if (p.k[0] !== "blk") {
       lastBlock = null;
@@ -321,7 +327,6 @@ function buildRows() {
     else rows.push({h: 1, html: partLabel(p.k, p.s, p.e).replace(/<\/?b>/g, ""), at: p.s});
     for (let o = p.s; o < p.e; o += 16) rows.push({o, e: Math.min(p.e, o + 16)});
   }
-  // Blocks with empty payloads (single-leaf roots) still get a header row.
   return rows;
 }
 
@@ -361,7 +366,7 @@ function summary() {
 // its 0s to the left child and its 1s to the right, keeping their order.
 function blockInfo(b) {
   const blk = S.layout.blocks[b];
-  if (!blk) return null;
+  if (!blk || blk.raw) return null;
   if (blk.info) return blk.info;
   const nodes = S.layout.trees[blk.tree].nodes, coded = new Map(blk.bitmaps.map(m => [m.node, m]));
   const markers = new Map(S.regs.filter(r => r.block === b && r.kind === "marker").map(r => [r.node, r.info]));
@@ -445,7 +450,6 @@ function detail(r, a) {
   switch (r.kind) {
     case "magic": kv.push(["Reads", `"${String.fromCharCode(...b.slice(r.s, r.e))}"`]); break;
     case "version": case "block_size": case "tree_len": case "extra_trees": case "rans_coded_len": case "sparse_count": case "n_right": kv.push(["Value", Number(i.value).toLocaleString()]); break;
-    case "hdr_len": { const b0 = (2 + i.value + 3) & ~3; kv.push(["Value", `${i.value} bytes of node_headers`], ["b0", `(2 + ${i.value} + 3) & !3 = ${b0}: body starts at 0x${hx(r.s + b0, 4)}`]); break; }
     case "len": kv.push(["Value", BigInt(i.value).toLocaleString()]); break;
     case "features": kv.push(["Bits", `0x${Number(i.value).toString(16).padStart(8, "0")} (0b${Number(i.value).toString(2).padStart(8, "0")})`], ["Set", i.value & 1 ? "SEGMENT_TREES" : "none"]); break;
     case "opcode": kv.push(["Node", i.ref.startsWith("n") ? `node ${i.ref}` : `leaf ${symLabel(+i.ref.slice(1))}`], ["Depth", i.depth]); break;
@@ -453,8 +457,18 @@ function detail(r, a) {
     case "flat_symbols": { const k = off; kv.push(["Hovered code", `${k} (0b${k.toString(2).padStart(Math.log2(r.e - r.s), "0")}) → ${symLabel(b[a])}`], ["First rank", i.base_rank]); break; }
     case "extra_tree_len": kv.push(["Tree", i.tree], ["Length", Number(le(b, r.s, 2)) + " bytes"]); break;
     case "block_tree": kv.push(["Block", i.block], ["Tree", i.tree]); break;
-    case "block_offset": { const blk = S.layout.blocks[i.entry]; kv.push(["Entry", i.entry === S.layout.blocks.length ? `${i.entry} (sentinel)` : i.entry], ["Offset", i.value]);
-      if (blk) kv.push(["Block payload", `0x${hx(blk.payload[0], 4)}–0x${hx(blk.payload[1], 4)} (${blk.payload[1] - blk.payload[0]} bytes)`]); break; }
+    case "header_offset": case "block_offset": {
+      const blk = S.layout.blocks[i.entry], body = r.kind === "block_offset";
+      kv.push(["Entry", !S.layout.error && i.entry === S.layout.blocks.length ? `${i.entry} (sentinel)` : i.entry], [body ? "Body offset" : "Header offset", i.value]);
+      if (body && i.entry > 0) kv.push([`Block ${i.entry - 1}`, i.raw ? "Raw" : "Compressed"]);
+      if (blk) {
+        const span = body ? blk.body : blk.headers;
+        const range = span[0] === span[1] ? "Empty" : `0x${hx(span[0], 4)}–0x${hx(span[1] - 1, 4)} (${span[1] - span[0]} bytes)`;
+        kv.push([`Block ${i.entry} ${body ? "body" : "headers"}`, range]);
+      }
+      break;
+    }
+    case "raw_block": kv.push(["Block position", off], ["Value", symLabel(b[a])]); break;
     case "marker": kv.push(["Byte", `0x${hx(b[r.s])} = 0b${b[r.s].toString(2).padStart(8, "0")}`], ["Encoding", i.type.replace("_", " ")]);
       if (i.type === "rans") kv.push(["flip", i.flip ? 1 : 0], ["table", `${i.table} (p = ${i.table + 1}/64)`]); break;
     case "raw_bitmap": {
@@ -478,7 +492,7 @@ function detail(r, a) {
 
 function card(a) {
   const c = $("card");
-  if (!S || a == null) { c.innerHTML = `<p class="empty">Point at a byte in the dump. Click to pin it; arrow keys move the pinned byte. The dump is split into the container's parts: the header, the trees, the block offsets, and for each block its node_headers and its body.</p>`; return; }
+  if (!S || a == null) { c.innerHTML = `<p class="empty">Click a byte to pin it. Use the arrow keys to move the pin. The directory pairs each block’s node header offset with its body offset. The padded bodies come first, followed by all node headers.</p>`; return; }
   const ri = S.map[a];
   if (ri < 0) { c.innerHTML = `<h2>Not reached</h2><p class="where">0x${hx(a, 4)}</p><p class="why">The decoder stopped before this byte${S.layout.error ? ": " + esc(S.layout.error) : ""}.</p>`; return; }
   const r = S.regs[ri], {kv, extra} = detail(r, a);
@@ -714,7 +728,7 @@ $("tree").addEventListener("click", e => {
   focusNode = focusNode === g.dataset.k ? null : g.dataset.k; pin = null; hover = null;
   const ref = g.dataset.k.split(":")[1];
   if (ref[0] === "n") {
-    const id = +ref.slice(1), b = cur && S.layout.blocks[cur.block]?.tree === treeIdx ? cur.block : S.layout.blocks.findIndex(x => x.tree === treeIdx);
+    const id = +ref.slice(1), b = cur && S.layout.blocks[cur.block]?.tree === treeIdx ? cur.block : S.layout.blocks.findIndex(x => !x.raw && x.tree === treeIdx);
     if (b >= 0) cur = {block: b, node: id};
   }
   const r = S.regs.find(r => nodeKey(r) === focusNode && r.node != null && (!cur || r.block === cur.block)) || S.regs.find(r => nodeKey(r) === focusNode);
@@ -755,10 +769,11 @@ const enc = s => new TextEncoder().encode(s);
 function setBytes(text, o) { $("b-mode").value = o.mode; $("b-bs").value = o.bs; $("b-seg").value = o.seg ?? 4; $("b-flat").checked = o.flat !== false; if (text != null) $("t-bytes").value = text; }
 function runPreset(text, bytes, o, pane) { setBytes(text, o); runBytes(bytes); if (pane) showPane(pane); }
 const PRESETS = [
-  ["abac", () => runPreset("abac", enc("abac"), {mode: 0, bs: 32768}, "bm")],
-  ["All zero and all one", () => runPreset("abacbcbcaaaa", enc("abacbcbcaaaa"), {mode: 0, bs: 4}, "bm")],
+  ["abac × 8", () => { const s = "abac".repeat(8); runPreset(s, enc(s), {mode: 0, bs: 32768}, "bm"); }],
+  ["Raw abac", () => runPreset("abac", enc("abac"), {mode: 0, bs: 32768}, "tree")],
+  ["All zero and all one", () => { const s = "abac".repeat(4) + "bc".repeat(8) + "a".repeat(16); runPreset(s, enc(s), {mode: 0, bs: 16}, "bm"); }],
   ["n_right", () => runPreset("abcdabcaba", enc("abcdabcaba"), {mode: 0, bs: 32768, flat: false}, "bm")],
-  ["Flat subtree", () => runPreset("abcd", enc("abcd"), {mode: 0, bs: 32768}, "tree")],
+  ["Flat subtree", () => runPreset("abcdabcd", enc("abcdabcd"), {mode: 0, bs: 32768}, "tree")],
   ["Sparse ones", () => { const s = "a".repeat(64) + "b" + "a".repeat(63); runPreset(s, enc(s), {mode: 1, bs: 32768}, "bm"); }],
   ["rANS", () => { const b = rep(2048, i => i % 20 === 7 ? 98 : 97); runPreset(new TextDecoder().decode(b), b, {mode: 1, bs: 32768}, "rans"); }],
   ["Every bitmap kind", () => {
@@ -771,8 +786,8 @@ const PRESETS = [
 ];
 $("presets").innerHTML = PRESETS.map((p, i) => `<button class="chip" data-i="${i}">${esc(p[0])}</button>`).join(" ");
 $("presets").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) PRESETS[+b.dataset.i][1](); });
-const LEGEND = [["magic", "Container header"], ["opcode", "Tree opcode"], ["symbol", "Leaf and flat symbols"], ["extra_trees", "Segment-tree section"], ["block_offset", "Block offset"],
-  ["hdr_len", "hdr_len"], ["marker", "Bitmap marker"], ["n_right", "n_right"], ["header_pad", "Pad (header, sparse, rANS)"], ["raw_bitmap", "Raw bitmap"], ["sparse_positions", "Sparse count and positions"],
+const LEGEND = [["magic", "Container header"], ["opcode", "Tree opcode"], ["symbol", "Leaf and flat symbols"], ["extra_trees", "Segment-tree section"], ["header_offset", "Node header offset"], ["block_offset", "Body offset"],
+  ["raw_block", "Raw block"], ["marker", "Bitmap marker"], ["n_right", "n_right"], ["offsets_pad", "Pad (directory, sparse, rANS)"], ["raw_bitmap", "Raw bitmap"], ["sparse_positions", "Sparse count and positions"],
   ["rans_coded_len", "rANS coded_len"], ["rans_states", "rANS lane states"], ["rans_words", "rANS renorm words"], ["flat_codes", "Flat codes"], ["block_pad", "Block padding"]];
 $("legend").innerHTML = LEGEND.map(([k, n]) => `<span><i class="k-${k}"></i>${esc(n)}</span>`).join("") + `<span><i class="gap" style="background:repeating-linear-gradient(135deg,transparent 0 3px,var(--line) 3px 5px)"></i>Not reached</span>`;
 new ResizeObserver(() => render()).observe($("dump"));
