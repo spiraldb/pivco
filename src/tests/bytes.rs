@@ -1471,6 +1471,31 @@ fn exact_output_preserves_guards_and_handles_short_final_blocks() -> Result<()> 
 }
 
 #[test]
+fn exact_output_shares_scratch_between_children() -> Result<()> {
+    let tree = PivcoTree::from_bytes(&[1, 1, 0, 0, 0, 1, 1, 0, 2, 0, 3])?;
+    with_each_simd_level(|| {
+        // A block one past a cache-line boundary needs the most rounding.
+        for len in [1025, 16_385, 32_768] {
+            let input: Vec<_> = (0..len).map(|i| (i % 4) as u8).collect();
+            let encoded = EncodedBytes::encode_with_tree(
+                &input,
+                tree.clone(),
+                ByteOptions::ph().with_block_size(len),
+            )?;
+            let mut ws = crate::DecodeWorkspace::empty();
+            let mut out = vec![0; len];
+            encoded
+                .as_view()
+                .decode_into_with_workspace(&mut ws, &mut out)?;
+            assert_eq!(out, input);
+            assert!(ws.scratch.len() >= 2 * len);
+            assert_eq!(ws.allocated_bytes(), ws.scratch.len());
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn workspace_alignment_uses_existing_prefix() {
     let mut storage = [0u8; 64 + 64 + 512];
     for offset in 0..64 {

@@ -114,21 +114,34 @@ impl DecodeWorkspace {
         let tight = out.len() - block_len < MERGE_OVERREAD;
         #[cfg(target_arch = "x86_64")]
         let tight = tight && !crate::simd::x86::features().avx512;
-        self.ensure_for_tree(tree, block_len, tight);
+        self.ensure_for_tree(tree, block_len, tight && !tree.has_vec_vec);
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-        let scratch = if tree.has_vec_vec {
-            aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
-        } else {
-            &mut []
-        };
         let mut no_trace = ();
         let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace);
         if tight {
-            let root_buf = aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET);
+            let (root_buf, scratch) = if tree.has_vec_vec {
+                // Scratch already holds two blocks and one padded tail. Use two
+                // cache lines of its prefix for a second tail and up to 63 bytes
+                // of rounding so both children start on a cache line.
+                let both = aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET - 2 * 64);
+                let split = block_len.next_multiple_of(64) + MERGE_OVERREAD;
+                debug_assert!(both.len() >= split + block_len + MERGE_OVERREAD);
+                both.split_at_mut(split)
+            } else {
+                (
+                    aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET),
+                    &mut [][..],
+                )
+            };
             dec.decode_root_exact(block_len, root_buf, scratch, &mut out[..block_len])?;
             dec.finish()
         } else {
+            let scratch = if tree.has_vec_vec {
+                aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
+            } else {
+                &mut []
+            };
             dec.decode_root(block_len, out, scratch)
         }
     }
