@@ -26,6 +26,10 @@ use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_ternarylogic_epi64;
 
+use core::arch::x86_64::_mm512_sllv_epi16;
+use core::arch::x86_64::_mm512_srlv_epi16;
+use core::arch::x86_64::_mm512_ternarylogic_epi32;
+
 use super::low_mask;
 use core::arch::x86_64::_mm512_maskz_loadu_epi64;
 
@@ -46,6 +50,60 @@ const fn flat_lookup_indices() -> [[u8; 64]; 7] {
 }
 
 static FLAT_LOOKUP_INDICES: [[u8; 64]; 7] = flat_lookup_indices();
+
+/// Decode each 64-lane vertical row directly into symbols.
+///
+/// # Safety
+/// The caller must check AVX-512F, BW and VBMI support.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+pub(in crate::simd) unsafe fn unpack_vertical<const D: usize>(
+    packed: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
+    const { assert!(D >= 2 && D <= 7) };
+    let rows = crate::vertical::rows(D);
+    let tile = 64 * rows;
+    assert!(out.len().is_multiple_of(tile));
+    assert_eq!(packed.len(), out.len() / 8 * D);
+    // SAFETY: Both table halves are in lut. Each input tile contains
+    // rows * D / 8 complete vectors and each output tile has room for rows.
+    unsafe {
+        let mut low = _mm512_loadu_si512(lut.as_ptr().cast());
+        if D < 6 {
+            let idx = _mm512_loadu_si512(FLAT_LOOKUP_INDICES[D].as_ptr().cast());
+            low = _mm512_permutexvar_epi8(idx, low);
+        }
+        let high = _mm512_loadu_si512(lut.as_ptr().add(64).cast());
+        for (src, dst) in packed
+            .chunks_exact(tile / 8 * D)
+            .zip(out.chunks_exact_mut(tile))
+        {
+            for row in 0..rows {
+                let bit = row * D;
+                let offset = bit / 8 * 64;
+                let shift = (bit % 8) as i16;
+                let first = _mm512_loadu_si512(src.as_ptr().add(offset).cast());
+                let mut idx = _mm512_srlv_epi16(first, _mm512_set1_epi16(shift));
+                if bit % 8 + D > 8 {
+                    // A crossing code ends in the next vector of this tile.
+                    // Select only the low bits from the first byte of each lane.
+                    let next = _mm512_loadu_si512(src.as_ptr().add(offset + 64).cast());
+                    let upper = _mm512_sllv_epi16(next, _mm512_set1_epi16(8 - shift));
+                    let mask = _mm512_set1_epi8(((1u16 << (8 - shift)) - 1) as i8);
+                    idx = _mm512_ternarylogic_epi32::<0xca>(mask, idx, upper);
+                }
+                // The wrapping lookup discards bits from neighboring codes.
+                let symbols = if D == 7 {
+                    _mm512_permutex2var_epi8(low, idx, high)
+                } else {
+                    _mm512_permutexvar_epi8(idx, low)
+                };
+                _mm512_storeu_si512(dst.as_mut_ptr().add(row * 64).cast(), symbols);
+            }
+        }
+    }
+}
 
 /// Per code width `d`: the `VPERMB` index that gives qword `q` bytes `d * q..d * q + 8` of a
 /// 64-code chunk, and the `VPMULTISHIFTQB` bit offset `d * (j % 8)` of code `j` in its qword.
