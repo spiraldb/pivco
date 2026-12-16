@@ -870,7 +870,16 @@ pub(in crate::simd) fn unpack_vertical<const D: usize>(
     // the first 128 bytes of lut. Unused tables fold away at each depth.
     unsafe {
         let mask = vdupq_n_u8((1 << D) - 1);
-        let small = vld1q_u8(lut.as_ptr());
+        // The middle byte of a Flat3 tile holds codes 3 and 4 in bits
+        // 1..=3 and 4..=6. Index by nibble and let the tables ignore
+        // the extra low and high bit, respectively.
+        let small = if D == 3 {
+            let eight = vld1_u8(lut.as_ptr());
+            vcombine_u8(eight, eight)
+        } else {
+            vld1q_u8(lut.as_ptr())
+        };
+        let doubled = core::arch::aarch64::vzip1q_u8(small, small);
         let pair = vld1q_u8_x2(lut.as_ptr());
         let low = vld1q_u8_x4(lut.as_ptr());
         let high = vld1q_u8_x4(lut.as_ptr().add(64));
@@ -893,6 +902,8 @@ pub(in crate::simd) fn unpack_vertical<const D: usize>(
                     }
                     let idx = vandq_u8(codes, mask);
                     let symbols = match D {
+                        3 if row == 3 => vqtbl1q_u8(doubled, vandq_u8(first, vdupq_n_u8(15))),
+                        3 if row == 4 => vqtbl1q_u8(small, codes),
                         2..=4 => vqtbl1q_u8(small, idx),
                         5 => vqtbl2q_u8(pair, idx),
                         6 => vqtbl4q_u8(low, idx),
