@@ -2481,31 +2481,6 @@ pub(crate) fn partition_mapped_root(
     }
 }
 
-/// Compacts an initialized PH body without an intermediate buffer. The forward SIMD
-/// copies avoid the short-distance overlapping memmove path used by libc on x86.
-pub(crate) fn shift_ph_body_left(buf: &mut [u8], src: usize, dst: usize) {
-    assert!(dst <= src && src <= buf.len());
-    #[cfg(target_arch = "x86_64")]
-    {
-        let n = buf.len() - src;
-        let f = x86::features();
-        let p = buf.as_mut_ptr();
-        // SAFETY: The pointers share the unique slice's provenance; dst <= src and
-        // src + n == buf.len() bound reads/writes. Dispatch checks target features.
-        unsafe {
-            if f.avx512 {
-                x86_512::shift_ph_body_left(p.add(src), p.add(dst), n);
-                return;
-            }
-            if f.avx2 {
-                x86::shift_ph_body_left(p.add(src), p.add(dst), n);
-                return;
-            }
-        }
-    }
-    buf.copy_within(src.., dst);
-}
-
 /// SIMD doubling for a triangular slot table. Sources must satisfy the same live-state
 /// invariant as the rectangular transition; every row t has t/2+1 entries.
 /// # Safety

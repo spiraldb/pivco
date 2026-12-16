@@ -35,20 +35,30 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
 ## Overview
 
 ```text
- Byte container, self-contained
+ Byte container, version 2
  ┌──────────────────────────────────┐
- │ header (24 B, 8B aligned)        │
+ │ container header (24 bytes)      │
  │ tree (+ optional segment trees)  │
- │ pad 0..3 (to 4B alignment)       │
- │ block offsets (u32 × (B + 1))    │
- │ block payloads (4B aligned)      │
+ ├──────────────────────────────────┤
+ │ for nonempty input only          │
+ │   zero pad to 4-byte alignment   │
+ │   B + 1 pairs of u32 offsets     │
+ │   node headers for all blocks    │ ← payload starts here
+ │   zero pad to 4-byte alignment   │
+ │   bodies, each 4-byte aligned    │
  └──────────────────────────────────┘
 ```
 
 [`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output. This document is
 the specification, and the examples illustrate it.
 
+Version 2 is the only supported container version. Readers reject other versions.
+Every nonempty container uses the [block directory](#block-directory) to locate
+each block’s two spans.
+
 ## Extension rules
+
+Once the format is frozen, extensions follow these rules.
 
 1. **Every value not listed here is reserved, and readers reject it.** This covers tree opcodes,
    bitmap markers, rANS variants and feature bits. A reader fails with an error instead of
@@ -79,16 +89,9 @@ encoding is specified.
 
 ## Feature bits
 
-[`FormatFeatures`](src/format.rs) is a `u64` bit set. A writer sets a bit only when the stream
-depends on it.
-
-| Bit | Name | Applies to | Meaning |
-| --- | --- | --- | --- |
-| `0` | `SEGMENT_TREES` | Byte container | Blocks switch between several trees. See [Segment trees](#segment-trees). |
-
-| Container | Where the bits live |
-| --- | --- |
-| Byte container | Header bytes `16`–`19` (`u32`), which holds bits `0`–`31`; writers reject any feature above bit `31`, and readers validate with `FormatFeatures::from_bits_for_bytes`. |
+The container stores [`FormatFeatures`](src/format.rs) as a little-endian `u32` in bytes
+`16..20`. Bit `0` is `SEGMENT_TREES`. Set it when the [segment-tree section](#segment-trees)
+is present. All other bits are reserved. Readers reject unknown bits.
 
 See [Feature bits](EXAMPLES.md#feature-bits) in the examples.
 
@@ -118,24 +121,18 @@ See [Tree](EXAMPLES.md#tree) in the examples.
 
 ## Block payload
 
-A block of `n > 0` values dispatches on the root of the tree:
+Each block has two byte spans. The [directory](#block-directory) gives their boundaries.
+The encoder appends active nodes’ metadata to `node_headers` without padding and appends
+bitmap data and flat codes to `body`. Each body ends with the minimum number of zero
+bytes needed to make its length a multiple of four. Header spans can start at any byte.
 
-- **Leaf root (`0x00`)**: the block payload is **empty** (`0` bytes).
-- **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: one `d`-bit code per value, packed LSB-first
-  into `ceil(n * d / 8)` bytes (unused high bits of the last byte `0`), followed by `0`–`3` zero pad
-  bytes to a multiple of `4` bytes (`0` header overhead; at `d = 8` with symbols in byte order
-  `0..=255`, the payload is the block itself padded to `4` bytes).
-- **Internal-node root (`0x01`)**: splits the active pre-order walk into **node headers**
-  (`node_headers`) followed by 4-byte-aligned **body data** (`body`):
+For a compressed block of `n > 0` values, the root determines both spans.
 
-```text
- block payload (root is an internal node, n > 0 values)
- ┌───────────────┬──────────────────────┬─────────────┬──────────────────────────────┬─────────────┐
- │ hdr_len: u16  │ node_headers         │ pad 0..3    │ body (bitmaps & flat codes)  │ pad 0..3    │
- │ (2 bytes)     │ (hdr_len bytes,      │ (zeros to   │ (starts at block offset      │ (zeros to   │
- │               │  pre-order metadata) │  4B align)  │  b0 = (2 + hdr_len + 3) & !3)│  4B align)  │
- └───────────────┴──────────────────────┴─────────────┴──────────────────────────────┴─────────────┘
-```
+| Root | Node headers | Body before trailing padding |
+| --- | --- | --- |
+| Leaf (`0x00`) | Empty | Empty |
+| Flat subtree (`0x02`–`0x08`) | Empty | `ceil(n * d / 8)` bytes of LSB-first codes at depth `d` |
+| Internal node (`0x01`) | Markers, counts and lengths in pre-order | Bitmaps and flat codes in the same order |
 
 Inside an internal-root block, the tree is walked in pre-order. Any node receiving `0` values writes
 nothing to `node_headers` and nothing to `body`:
@@ -168,20 +165,16 @@ nothing to `node_headers` and nothing to `body`:
 Framing and validation:
 
 - **Full-block decode checks** (performed when decoding an entire block):
-  - The `0`–`3` pad bytes between `node_headers` and `body` (`2 + hdr_len .. b0`) must be `0`, and
-    the walk must consume `node_headers` completely (`0` trailing header bytes).
-  - After `body` (or after a flat root's packed codes), `0`–`3` zero bytes pad the block payload to
-    a multiple of `4` bytes. Readers reject blocks with `4` or more trailing bytes.
+  - The walk must consume all of `node_headers`.
+  - Only `0`–`3` zero bytes may remain at the end of the body after decoding its contents.
   - Every visited node's marker, alignment padding, sparse index bounds/strict ordering, and rANS
     framing/terminal states are checked.
   - For every `!both_leaves` node whose bitmap is materialized, readers verify that its `1`-bit
     count in `0..n` equals `n_right`.
 - **Path-local partial-walk checks** (`decode_symbol_at`, `prefix_weight_sum`,
   `evaluate_predicate`):
-  - Partial walks validate `hdr_len`, header alignment pad (`2 + hdr_len .. b0`), and every node
-    along the traversed path(s) (markers, `n_right`, alignment pads, sparse index bounds/strict
-    ordering, and rANS framing/terminal states, plus `1`-bit count matching `n_right` when a
-    `!both_leaves` bitmap is decoded).
+  - Partial walks validate the nodes along the traversed paths, including markers, counts,
+    alignment pads and the framing of decoded bitmaps.
   - Because each node's `body` byte length is determined by `(n, marker)` and its `node_headers`
     fields, a reader skipping a left subtree walks only that subtree's `node_headers` entries and
     advances its `body` cursor arithmetically without reading the skipped bitmaps (and therefore
@@ -192,11 +185,9 @@ and a flat subtree.
 
 ## Bitmaps
 
-Inside an internal-root block, `body` starts at block offset `b0 = (2 + hdr_len + 3) & !3`, a
-multiple of `4` bytes. Every alignment pad inside `body` is measured from body offset `b`
-(equivalently from block offset `b0 + b`, or from the start of `payload` or `tree_payload`, since
-every block is a multiple of `4` bytes). Writers choose the cheapest valid encoding; readers accept
-any valid one.
+The offset `b` of a bitmap is measured from the start of its block’s body. Each body starts
+on a four-byte boundary, so alignment relative to the body also aligns the bitmap within
+the container. Readers accept any valid bitmap encoding.
 
 Each internal node of `n > 0` bits writes `marker: u8` in `node_headers` (with `both_leaves` true
 iff both tree children are `0x00`):
@@ -241,7 +232,7 @@ Wire framing across `node_headers` and `body` (at body offset `b`):
 ```
 
 `(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes advance `body` from `b` to `s = (b + 3) & !3` (a
-multiple of `4` in both `body` and the block, since `b0` is a multiple of `4`). `coded_len` is the
+multiple of `4`). `coded_len` is the
 byte length of `lane states` (`128` bytes) plus `renorm words` (`2w` bytes), so `coded_len = 128 +
 2w` must be at least `128` and even.
 
@@ -284,7 +275,7 @@ integer field naturally aligned):
 | Offset | Size | Field |
 | --- | --- | --- |
 | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
-| `4` | `1` | Version (`1`) |
+| `4` | `1` | Version (`2`) |
 | `5` | `1` | Reserved (`0`; readers reject non-zero) |
 | `6` | `2` | `block_size: u16`, in `1..=32,768` |
 | `8` | `8` | `len: u64`, total decoded byte length |
@@ -293,33 +284,42 @@ integer field naturally aligned):
 | `22` | `2` | Reserved (`0`; readers reject non-zero) |
 | `24` | `tree_len` | Serialized [tree](#tree) |
 
-With `SEGMENT_TREES` set, the [segment-tree section](#segment-trees) follows the tree.
+An empty stream has `len = 0`, no feature bits and nothing after the tree. The default encoder
+emits the tree `00 00`, producing a 26-byte container. An explicit tree is preserved.
 
-What follows the tree depends on `len`:
+For nonempty input, let `B = ceil(len / block_size)`. Block `b` decodes to
+`n_b = min(block_size, len - b * block_size)` bytes for `0 <= b < B`. With `SEGMENT_TREES`
+set, the [segment-tree section](#segment-trees) follows the first tree. Then `0`–`3` zero bytes
+align the block directory to a multiple of four from the start of the container.
 
-- **When `len == 0`**: `SEGMENT_TREES` must not be set (readers reject `len == 0` with
-  `SEGMENT_TREES`), and nothing follows the tree; the container always ends at byte `24 + tree_len`
-  (writers emit tree `00 00`, producing a 26-byte container).
-- **When `len > 0`**: let `B = ceil(len / block_size)` be the block count, and let
-  `n_b = min(block_size, len - b * block_size)` be block `b`'s decoded byte length (`0 <= b < B`).
-  - **Offsets alignment pad** (`0`–`3` zero bytes): pads the end of the tree / segment-tree section
-    to a multiple of `4` bytes from offset `0` of the container (readers reject non-zero pad bytes).
-    Because `block_offsets` is `4 * (B + 1)` bytes and every block payload is a multiple of `4`
-    bytes, `block_offsets`, `payload`, every block start, and every 4-byte-aligned rANS state table
-    inside `body` are aligned to a multiple of `4` bytes relative to the start of the container.
-  - **Block offsets** (`4 * (B + 1)` bytes): `B + 1` `u32` entries `e_0, e_1, ..., e_B`. Entry `e_0`
-    must be `0`. For `i >= 1`, bits `0`–`30` (`off_i = e_i & 0x7FFF_FFFF`) hold a non-decreasing
-    byte offset into `payload` (`< 2 GiB`, a multiple of `4`, with `off_B == payload.len()`), and
-    bit `31` (`raw_b = (e_{b + 1} & 0x8000_0000) != 0`) flags whether block `b` is stored raw.
-  - **Payloads**: `B` back-to-back block slices `payload[off_b..off_{b + 1}]`:
-    - When `raw_b` is `false`: a compressed [block payload](#block-payload) decoding `n_b` bytes.
-    - When `raw_b` is `true` (**raw block bypass**): `off_{b + 1} - off_b` must equal
-      `(n_b + 3) & !3`, holding the `n_b` uncompressed bytes verbatim followed by `(4 - (n_b & 3)) & 3`
-      zero pad bytes (`0` per-block header bytes; writers emit a raw block whenever the 4-byte-aligned
-      compressed block would not be strictly smaller than the 4-byte-aligned raw block).
+### Block directory
 
-See [Byte container](EXAMPLES.md#byte-container) in the examples for complete containers (including
-raw block bypass and compressed wavelet blocks).
+The directory holds `B + 1` pairs of little-endian `u32` words. **Both offsets count bytes from
+the start of the payload**, immediately after the `8 * (B + 1)` directory bytes.
+
+```text
+directory                     payload
+(h_0, e_0) ... (h_B, e_B)  |  headers_0 ... headers_(B-1) | zero pad | body_0 ... body_(B-1)
+                              ^ h_0 = 0                  ^ h_B      ^ off_0              ^ off_B
+```
+
+- The header offsets `h_i` are nondecreasing, starting at `h_0 = 0`. Block `b` takes
+  `payload[h_b..h_(b+1)]` as its exact node headers. Headers of consecutive blocks touch.
+  Raw blocks, leaf roots and flat roots have empty header spans.
+- The body offset is `off_i = e_i & 0x7FFF_FFFF`. Bit 31 of `e_0` must be clear.
+  Bit 31 of `e_(b+1)` flags **block `b`** as raw.
+- `off_0 = (h_B + 3) & !3`. All bytes in `payload[h_B..off_0]` must be zero.
+- Body offsets are nondecreasing multiples of four. Block `b` takes
+  `payload[off_b..off_(b+1)]` as its body, including any trailing padding. Empty bodies can
+  share an offset. The final offset is `off_B = payload.len() < 2 GiB`.
+
+A compressed block uses the [block payload](#block-payload) rules. A **raw block** stores
+the `n_b` original bytes followed by zero padding to exactly `(n_b + 3) & !3` bytes.
+The writer chooses raw whenever the padded compressed body length plus the actual number
+of node header bytes is at least the padded raw length. This comparison excludes the shared
+padding after the last header.
+
+See [Byte container](EXAMPLES.md#byte-container) for complete examples.
 
 ### Segment trees
 
@@ -333,9 +333,7 @@ With `SEGMENT_TREES` set, the first tree is followed by:
 
 A reader rejects an index above `k`. Without the bit, every block uses the first tree.
 
-The encoder splits the input into segments of `segment_blocks` blocks (default `4`, which is
-128 KiB at the default block size, as in `pivco-huffman`). Each segment keeps the tree in force,
-goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
+The encoder groups `segment_blocks` blocks per segment (default `4`). Each segment keeps the
+current tree, goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
 counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
-lengths. Inputs of one segment or less never set the bit, so their bytes are the same as before
-the feature existed.
+lengths. Inputs of one segment or less never set the bit.

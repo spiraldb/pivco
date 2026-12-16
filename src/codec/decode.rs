@@ -20,10 +20,10 @@ use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 
+use super::ByteBlock;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
-use super::split_internal_block;
 use super::verify_zero_tail_pad;
 
 /// Advances `hcur` and `bcur` past `root_idx` receiving `root_n` values without reading any
@@ -73,7 +73,6 @@ pub(super) fn skip_subtree(
                     hcur,
                     body,
                     bcur,
-                    0,
                     &mut (),
                 )? {
                     ParsedNode::AllZero => 0,
@@ -113,7 +112,7 @@ fn decode_flat_at(packed: &[u8], depth_usize: usize, pos: usize, c2s: &[u8; 256]
 /// top-down `O(depth)` traversal with zero heap allocation.
 pub(crate) fn decode_symbol_at_block(
     tree: &PivcoTree,
-    payload_bytes: &[u8],
+    block: ByteBlock<'_>,
     block_len: usize,
     pos_in_block: usize,
     bm_scratch: &mut [MaybeUninit<u8>],
@@ -123,22 +122,23 @@ pub(crate) fn decode_symbol_at_block(
         "Pivco point access pos_in_block {pos_in_block} >= block_len {block_len}"
     );
 
+    block.check_root(tree)?;
     match &tree.nodes[0] {
         PivcoNode::SingleLeaf { sym } => {
-            verify_zero_tail_pad(payload_bytes, 0)?;
+            verify_zero_tail_pad(block.body, 0)?;
             return Ok(*sym);
         }
         PivcoNode::Flat { depth, base_rank } => {
             let depth_usize = usize::from(*depth);
             let nbytes = (block_len * depth_usize).div_ceil(8);
             pivco_ensure!(
-                nbytes <= payload_bytes.len(),
+                nbytes <= block.body.len(),
                 "Truncated PIVCO flat root ({nbytes} bytes)"
             );
-            verify_zero_tail_pad(payload_bytes, nbytes)?;
+            verify_zero_tail_pad(block.body, nbytes)?;
             let c2s = tree.flat_c2s(*base_rank);
             return Ok(decode_flat_at(
-                &payload_bytes[..nbytes],
+                &block.body[..nbytes],
                 depth_usize,
                 pos_in_block,
                 c2s,
@@ -147,7 +147,7 @@ pub(crate) fn decode_symbol_at_block(
         PivcoNode::Internal { .. } => {}
     }
 
-    let (hdr, body) = split_internal_block(payload_bytes)?;
+    let (hdr, body) = (block.headers, block.body);
     let mut node_idx = 0u16;
     let mut len = block_len;
     let mut pos = pos_in_block;
@@ -185,7 +185,6 @@ pub(crate) fn decode_symbol_at_block(
                     &mut hcur,
                     body,
                     &mut bcur,
-                    0,
                     &mut (),
                 )? {
                     ParsedNode::AllZero => {

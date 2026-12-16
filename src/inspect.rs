@@ -16,7 +16,6 @@ use crate::PivcoTree;
 use crate::Result;
 use crate::bytes::ContainerView;
 use crate::codec::DecodeWorkspace;
-use crate::codec::split_internal_block;
 use crate::error::pivco_ensure;
 use crate::tree::ChildSpec;
 use crate::tree::MAX_SYMBOLS;
@@ -32,6 +31,10 @@ pub(crate) trait Trace {
     /// The parser read `field` from `start..end`.
     #[inline]
     fn field(&mut self, _start: usize, _end: usize, _field: Field) {}
+
+    /// A field relative to the start of the block's node headers.
+    #[inline]
+    fn header_field(&mut self, _start: usize, _end: usize, _field: Field) {}
 
     /// The block decoder reached tree node `node` (an index into the tree's nodes), which holds
     /// `n > 0` of the block's values. The node's own fields follow.
@@ -147,9 +150,14 @@ pub enum Field {
         /// Whether bit `31` (`RAW_BLOCK_BIT`) is set, flagging block `entry - 1` as raw.
         is_raw: bool,
     },
-    /// Byte length of an internal-root block's `node_headers`.
-    HdrLen(u16),
-    /// Zero bytes aligning a block's `body` to 4 bytes.
+    /// A column-wide node header offset.
+    HeaderOffset {
+        /// Directory entry, including the final sentinel.
+        entry: usize,
+        /// Byte offset from the start of the payload.
+        offset: u32,
+    },
+    /// Zero bytes aligning the body stream to four bytes.
     HeaderPad,
     /// Marker byte of a node bitmap.
     BitmapMarker(BitmapMarker),
@@ -257,10 +265,10 @@ pub struct BlockLayout {
     pub tree: u16,
     /// Whether the block is stored as raw uncompressed bytes (`RAW_BLOCK_BIT`).
     pub is_raw: bool,
-    /// Byte range of its payload in the container.
-    pub payload: (usize, usize),
-    /// For an internal root, the byte ranges of `node_headers` and `body`.
-    pub split: Option<((usize, usize), (usize, usize))>,
+    /// Byte range of the node headers, empty for raw, flat and single-symbol blocks.
+    pub headers: (usize, usize),
+    /// Byte range of the body, including trailing pad.
+    pub body: (usize, usize),
     /// Nodes that received values, in wire order.
     pub visits: Vec<NodeVisit>,
     /// Dense bitmaps of the nodes whose bitmaps the payload codes, in plan order.
@@ -338,6 +346,7 @@ pub fn tree_nodes(tree: &PivcoTree) -> Vec<TreeNode> {
 struct Recorder {
     /// Offset of the slice being parsed within the container.
     base: usize,
+    header_base: usize,
     tree: Option<u16>,
     block: Option<usize>,
     node: Option<u16>,
@@ -355,20 +364,28 @@ impl Recorder {
         self.block = block;
         self.node = None;
     }
+
+    fn record(&mut self, base: usize, start: usize, end: usize, field: Field) {
+        self.regions.push(Region {
+            start: base + start,
+            end: base + end,
+            field,
+            tree: self.tree,
+            block: self.block,
+            node: self.node.filter(|_| field.is_node_field()),
+        });
+    }
 }
 
 impl Trace for Recorder {
     const WANTS_BITMAP: bool = true;
 
     fn field(&mut self, start: usize, end: usize, field: Field) {
-        self.regions.push(Region {
-            start: self.base + start,
-            end: self.base + end,
-            field,
-            tree: self.tree,
-            block: self.block,
-            node: self.node.filter(|_| field.is_node_field()),
-        });
+        self.record(self.base, start, end, field);
+    }
+
+    fn header_field(&mut self, start: usize, end: usize, field: Field) {
+        self.record(self.header_base, start, end, field);
     }
 
     fn node(&mut self, node: u16, n: usize) {
@@ -474,9 +491,13 @@ fn inspect_bytes_into(
     for b in 0..view.num_blocks() {
         let t = view.block_tree(b);
         let tree = &layout.trees[t];
-        let wire = view.block_wire(b);
+        let block = view.block(b);
+        let wire = block.body;
         let start = offset_in(bytes, wire);
         let block_len = (view.len - b * view.block_size).min(view.block_size);
+        let header_start = offset_in(bytes, block.headers);
+        let headers = (header_start, header_start + block.headers.len());
+        let body = (start, start + wire.len());
         rec.at(start, Some(t as u16), Some(b));
         if view.block_is_raw(b) {
             if block_len > 0 {
@@ -488,39 +509,24 @@ fn inspect_bytes_into(
             layout.blocks.push(BlockLayout {
                 tree: t as u16,
                 is_raw: true,
-                payload: (start, start + wire.len()),
-                split: None,
+                headers,
+                body,
                 visits: alloc::vec::Vec::new(),
                 bitmaps: alloc::vec::Vec::new(),
                 symbols: wire[..block_len].to_vec(),
             });
             continue;
         }
+        rec.header_base = header_start;
         let decoded = ws
-            .decode_block_symbols_traced(tree, block_len, wire, rec)
+            .decode_block_symbols_traced(tree, block_len, block, rec)
             .map(<[u8]>::to_vec);
-        let split = (block_len > 0 && matches!(tree.nodes[0], PivcoNode::Internal { .. }))
-            .then(|| split_internal_block(wire).ok())
-            .flatten()
-            .map(|(hdr, body)| {
-                let hdr_start = offset_in(bytes, hdr);
-                let body_start = offset_in(bytes, body);
-                // FORMAT.md draws the trailing block pad outside body.
-                let body_end = rec
-                    .regions
-                    .iter()
-                    .rev()
-                    .take_while(|r| r.block == Some(b))
-                    .find(|r| r.field == Field::BlockPad && r.start >= body_start)
-                    .map_or(body_start + body.len(), |r| r.start);
-                ((hdr_start, hdr_start + hdr.len()), (body_start, body_end))
-            });
         rec.rans_steps.clear();
         layout.blocks.push(BlockLayout {
             tree: t as u16,
             is_raw: false,
-            payload: (start, start + wire.len()),
-            split,
+            headers,
+            body,
             visits: core::mem::take(&mut rec.visits),
             bitmaps: core::mem::take(&mut rec.bitmaps),
             symbols: decoded.clone().unwrap_or_default(),
@@ -606,7 +612,10 @@ mod tests {
             Field::ExtraTrees(0),
             Field::SparsePositions,
             Field::RansStates,
-            Field::HdrLen(0),
+            Field::HeaderOffset {
+                entry: 0,
+                offset: 0,
+            },
             Field::NRight(0),
             Field::FlatCodes,
             Field::BlockPad,
@@ -621,12 +630,12 @@ mod tests {
 
     #[test]
     fn test_abac_matches_the_format_examples() -> Result<()> {
-        // A 4-byte block bypasses to raw (`4 B <= 12 B`), tiling cleanly as `Field::RawBlock`.
+        // A 4-byte block bypasses to raw, tiling cleanly as `Field::RawBlock`.
         let encoded_raw = compress_bytes(b"abac", ByteOptions::ph().with_block_size(4))?;
         let raw_layout = inspect_bytes(&encoded_raw);
         assert_eq!(raw_layout.error, None);
         assert_tiles(&raw_layout, encoded_raw.len());
-        assert_eq!(encoded_raw.len(), 44);
+        assert_eq!(encoded_raw.len(), 52);
         assert!(raw_layout.blocks[0].is_raw);
         assert_eq!(raw_layout.blocks[0].symbols, b"abac");
         assert!(raw_layout.regions.iter().any(|r| {
@@ -649,10 +658,10 @@ mod tests {
             raw_layout
                 .regions
                 .iter()
-                .any(|r| r.field == Field::RawBlock && (r.start, r.end) == (40, 44))
+                .any(|r| r.field == Field::RawBlock && (r.start, r.end) == (48, 52))
         );
 
-        // Repeating `"abac"` 8 times (32 bytes) compresses smaller than raw (`16 B < 32 B`),
+        // Repeating `"abac"` 8 times (32 bytes) compresses smaller than raw (`12 B < 32 B`),
         // exercising the split `node_headers` / `body` layout and dense node bitmaps.
         let input = b"abac".repeat(8);
         let encoded = compress_bytes(&input, ByteOptions::ph().with_block_size(32))?;
@@ -667,16 +676,17 @@ mod tests {
         assert!(fields.contains(&(8, 16, Field::Len(32))));
         assert!(fields.contains(&(20, 22, Field::TreeLen(8))));
         assert!(fields.contains(&(
-            36,
-            40,
+            44,
+            48,
             Field::BlockOffset {
                 entry: 1,
-                offset: 16,
+                offset: 12,
                 is_raw: false,
             }
         )));
         assert!(!layout.blocks[0].is_raw);
-        assert!(layout.blocks[0].split.is_some());
+        assert_eq!(layout.blocks[0].headers, (48, 52));
+        assert_eq!(layout.blocks[0].body, (52, 60));
         assert_eq!(layout.blocks[0].bitmaps.len(), 2);
         assert_eq!(layout.blocks[0].symbols, input);
         Ok(())

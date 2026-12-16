@@ -22,8 +22,8 @@ use crate::simd::unpack_flat_codes;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
-use crate::wire::BitmapMarker;
 
+use super::ByteBlock;
 use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
 use super::PackedBits;
@@ -32,7 +32,6 @@ use super::decode::skip_subtree;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
-use super::split_internal_block;
 use super::verify_zero_tail_pad;
 
 /// Spine predicate target in DFS rank space (`0..num_leaves`).
@@ -54,21 +53,22 @@ impl DecodeWorkspace {
         block_len: usize,
         pred: RankPredicate,
         negate: bool,
-        block_tree_bytes: &[u8],
+        block: ByteBlock<'_>,
         bits: &mut PackedBits<'_>,
     ) -> Result<()> {
+        block.check_root(tree)?;
         if block_len == 0 {
-            return verify_zero_tail_pad(block_tree_bytes, 0);
+            return verify_zero_tail_pad(block.body, 0);
         }
         let num_leaves = tree.rank_to_sym.len() as u16;
         if let PivcoNode::SingleLeaf { .. } = &tree.nodes[0] {
-            verify_zero_tail_pad(block_tree_bytes, 0)?;
+            verify_zero_tail_pad(block.body, 0)?;
             let v = (rank_outcome(0, num_leaves, pred).unwrap_or(0) != 0) ^ negate;
             bits.push_const(block_len, v);
             return Ok(());
         }
         if let Some(root_invert) = root_only_decision(tree, pred) {
-            let (hdr, body) = split_internal_block(block_tree_bytes)?;
+            let (hdr, body) = (block.headers, block.body);
             let PivcoNode::Internal {
                 left_child,
                 right_child,
@@ -89,7 +89,6 @@ impl DecodeWorkspace {
                 &mut hcur,
                 body,
                 &mut bcur,
-                0,
                 &mut (),
             )? {
                 ParsedNode::AllZero => {
@@ -115,81 +114,47 @@ impl DecodeWorkspace {
                 }
             }
         }
-        let block01 = self.eval_spine_block(tree, block_len, pred, block_tree_bytes)?;
+        let block01 = self.eval_spine_block(tree, block_len, pred, block)?;
         bits.push_bytes01(block01, negate);
         Ok(())
     }
 
-    pub(crate) fn eval_spine_block(
+    // The caller has checked the root and handled empty blocks and leaf roots.
+    fn eval_spine_block(
         &mut self,
         tree: &PivcoTree,
         block_len: usize,
         pred: RankPredicate,
-        block_tree_bytes: &[u8],
+        block: ByteBlock<'_>,
     ) -> Result<&[u8]> {
         let sym_cap = ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD;
         if self.root_syms.len() < sym_cap {
             self.root_syms.resize(sym_cap, 0);
         }
         let num_leaves = tree.rank_to_sym.len() as u16;
-        if block_len == 0 {
-            verify_zero_tail_pad(block_tree_bytes, 0)?;
-            return Ok(&self.root_syms[..0]);
-        }
-
-        match &tree.nodes[0] {
-            PivcoNode::SingleLeaf { .. } => {
-                verify_zero_tail_pad(block_tree_bytes, 0)?;
-                let v = rank_outcome(0, num_leaves, pred).unwrap_or(0);
-                self.root_syms[..block_len].fill(v);
+        if let PivcoNode::Flat { depth, base_rank } = &tree.nodes[0] {
+            let nbytes = (block_len * usize::from(*depth)).div_ceil(8);
+            pivco_ensure!(
+                nbytes <= block.body.len(),
+                "Truncated PIVCO flat root eval ({nbytes} bytes)"
+            );
+            verify_zero_tail_pad(block.body, nbytes)?;
+            if let Some(cst) = rank_outcome(0, num_leaves, pred) {
+                self.root_syms[..block_len].fill(cst);
                 return Ok(&self.root_syms[..block_len]);
             }
-            PivcoNode::Flat {
-                depth, base_rank, ..
-            } => {
-                let nbytes = (block_len * usize::from(*depth)).div_ceil(8);
-                pivco_ensure!(
-                    nbytes <= block_tree_bytes.len(),
-                    "Truncated PIVCO flat root eval ({nbytes} bytes)"
-                );
-                verify_zero_tail_pad(block_tree_bytes, nbytes)?;
-                if let Some(cst) = rank_outcome(0, num_leaves, pred) {
-                    self.root_syms[..block_len].fill(cst);
-                    return Ok(&self.root_syms[..block_len]);
-                }
-                eval_flat(
-                    *depth,
-                    *base_rank,
-                    block_len,
-                    pred,
-                    &block_tree_bytes[..nbytes],
-                    &mut self.root_syms[..block_len],
-                );
-                return Ok(&self.root_syms[..block_len]);
-            }
-            PivcoNode::Internal { .. } => {}
+            eval_flat(
+                *depth,
+                *base_rank,
+                block_len,
+                pred,
+                &block.body[..nbytes],
+                &mut self.root_syms[..block_len],
+            );
+            return Ok(&self.root_syms[..block_len]);
         }
 
-        let (hdr, body) = split_internal_block(block_tree_bytes)?;
-        if let Some(invert) = root_only_decision(tree, pred)
-            && let Some(&first_marker) = hdr.first()
-        {
-            match BitmapMarker::from_byte(first_marker)? {
-                BitmapMarker::AllZero => {
-                    self.root_syms[..block_len].fill(u8::from(invert));
-                    return Ok(&self.root_syms[..block_len]);
-                }
-                BitmapMarker::AllOne => {
-                    self.root_syms[..block_len].fill(u8::from(!invert));
-                    return Ok(&self.root_syms[..block_len]);
-                }
-                BitmapMarker::Raw
-                | BitmapMarker::SparseOnes
-                | BitmapMarker::SparseZeros
-                | BitmapMarker::Rans { .. } => {}
-            }
-        }
-
+        let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut hcur = 0usize;
         let mut bcur = 0usize;
@@ -340,48 +305,40 @@ fn eval_spine_node(
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
 
-            let (k_right, bm_src) = match parse_internal_node_traced(
-                both_leaves,
-                n,
-                hdr,
-                hcur,
-                body,
-                bcur,
-                0,
-                &mut (),
-            )? {
-                ParsedNode::AllZero => {
-                    if let Some(lc) = left_const {
-                        out01[..n].fill(lc);
-                        return Ok(());
-                    }
-                    return match *left_child {
-                        ChildSpec::Leaf(_) => {
-                            unreachable!("single-rank leaf has Some(left_const)")
+            let (k_right, bm_src) =
+                match parse_internal_node_traced(both_leaves, n, hdr, hcur, body, bcur, &mut ())? {
+                    ParsedNode::AllZero => {
+                        if let Some(lc) = left_const {
+                            out01[..n].fill(lc);
+                            return Ok(());
                         }
-                        ChildSpec::Node(l_idx) => eval_spine_node(
-                            tree, l_idx, lo_rank, pivot, n, pred, hdr, hcur, body, bcur, out01,
-                            bm_scratch,
-                        ),
-                    };
-                }
-                ParsedNode::AllOne => {
-                    if let Some(rc) = right_const {
-                        out01[..n].fill(rc);
-                        return Ok(());
+                        return match *left_child {
+                            ChildSpec::Leaf(_) => {
+                                unreachable!("single-rank leaf has Some(left_const)")
+                            }
+                            ChildSpec::Node(l_idx) => eval_spine_node(
+                                tree, l_idx, lo_rank, pivot, n, pred, hdr, hcur, body, bcur, out01,
+                                bm_scratch,
+                            ),
+                        };
                     }
-                    return match *right_child {
-                        ChildSpec::Leaf(_) => {
-                            unreachable!("single-rank leaf has Some(right_const)")
+                    ParsedNode::AllOne => {
+                        if let Some(rc) = right_const {
+                            out01[..n].fill(rc);
+                            return Ok(());
                         }
-                        ChildSpec::Node(r_idx) => eval_spine_node(
-                            tree, r_idx, pivot, hi_rank, n, pred, hdr, hcur, body, bcur, out01,
-                            bm_scratch,
-                        ),
-                    };
-                }
-                ParsedNode::Coded { n_right, bm, .. } => (usize::from(n_right), bm),
-            };
+                        return match *right_child {
+                            ChildSpec::Leaf(_) => {
+                                unreachable!("single-rank leaf has Some(right_const)")
+                            }
+                            ChildSpec::Node(r_idx) => eval_spine_node(
+                                tree, r_idx, pivot, hi_rank, n, pred, hdr, hcur, body, bcur, out01,
+                                bm_scratch,
+                            ),
+                        };
+                    }
+                    ParsedNode::Coded { n_right, bm, .. } => (usize::from(n_right), bm),
+                };
             let k_left = n - k_right;
 
             if both_leaves {

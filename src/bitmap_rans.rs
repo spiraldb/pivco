@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Per-node skewed-bitmap coder (`PHA` layer) for the Inside-Block Split layout.
+//! Per-node skewed-bitmap coder (`PHA` layer) for separate header and body streams.
 //!
 //! Each internal wavelet-tree node of `n > 0` elements produces a `ceil(n / 8)`-byte partition
 //! bitmap, splitting metadata into `node_headers` and bitmap bytes into 4-byte-aligned `body`:
@@ -393,7 +393,7 @@ fn rans_passes_commit_gate(
 }
 
 /// Estimates the bit cost of one internal wavelet-tree node (`len` values, `k_right` ones) under
-/// the Inside-Block Split layout (`node_headers` + `body`), using the shared `PHA` gating rules.
+/// the header and body streams, using the shared `PHA` gating rules.
 pub(crate) fn estimate_node_bitmap_bits(
     len: usize,
     k_right: usize,
@@ -498,11 +498,8 @@ fn write_sparse_indices(bm: &[u8], len: usize, n_minor: usize, xor_flip: bool, d
     }
 }
 
-/// Encodes one internal node's `len`-bit bitmap (`0 < k_right < len` or constant) into Inside-Block
-/// Split `(hdr_out, body_out)` matching `FORMAT.md`.
-///
-/// `body_out` starts at offset `0` at the beginning of the block's `body` (which sits at 4-byte
-/// aligned block offset `b0`), so `body_out.len()` is the exact body offset `b`.
+/// Append the node's bitmap to the header and body streams. Sparse and rANS padding
+/// depends on the offset from `body_start`, even if the caller supplied an unaligned prefix.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn write_split_node_bitmap(
     bm: &[u8],
@@ -514,6 +511,7 @@ pub(crate) fn write_split_node_bitmap(
     rans_words: &mut Vec<u16>,
     hdr_out: &mut Vec<u8>,
     body_out: &mut Vec<u8>,
+    body_start: usize,
 ) -> Result<()> {
     if k_right == 0 {
         hdr_out.push(BitmapMarker::AllZero.to_byte());
@@ -534,7 +532,7 @@ pub(crate) fn write_split_node_bitmap(
         } else {
             (k_left, true)
         };
-        let body_pos = body_out.len();
+        let body_pos = body_out.len() - body_start;
 
         // 1. Sparse minority bit list (`count * 64 <= len`): in `node_headers`, `count: u16` is written
         //    only when `both_leaves` (when `!both_leaves`, `n_right` already determines `count`). In
@@ -557,7 +555,7 @@ pub(crate) fn write_split_node_bitmap(
             if sparse_pad != 0 {
                 body_out.push(0);
             }
-            debug_assert!(body_out.len().is_multiple_of(2));
+            debug_assert!((body_out.len() - body_start).is_multiple_of(2));
             write_sparse_indices(bm, len, n_minor, xor_flip, body_out);
             return Ok(());
         }
@@ -616,7 +614,7 @@ pub(crate) fn write_split_node_bitmap(
                         if rans_pad > 0 {
                             body_out.extend_from_slice(&[0u8; 3][..rans_pad]);
                         }
-                        debug_assert!(body_out.len().is_multiple_of(4));
+                        debug_assert!((body_out.len() - body_start).is_multiple_of(4));
                         let out_start = body_out.len();
                         body_out.reserve(coded_len);
                         // SAFETY: `body_out` reserved `coded_len == BM_RANS_STATE_BYTES + rans_words.len() * 2`

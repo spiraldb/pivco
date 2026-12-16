@@ -6,6 +6,7 @@
 use core::mem::MaybeUninit;
 
 use super::with_each_simd_level;
+use crate::ByteBlock;
 use crate::ByteDecoder;
 use crate::ByteEncoder;
 use crate::ByteOptions;
@@ -21,197 +22,178 @@ use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
+fn block<'a>(headers: &'a [u8], body: &'a [u8]) -> ByteBlock<'a> {
+    ByteBlock { headers, body }
+}
+
+fn assert_ph_block(tree: &PivcoTree, input: &[u8], expected: ByteBlock<'_>) -> Result<()> {
+    let mut headers = Vec::new();
+    let mut body = Vec::new();
+    ByteEncoder::new().encode_block(tree, input, false, &mut headers, &mut body)?;
+    assert_eq!(headers, expected.headers);
+    assert_eq!(body, expected.body);
+    assert_eq!(
+        ByteDecoder::new().decode_block_slice(tree, expected, input.len())?,
+        input
+    );
+    Ok(())
+}
+
+/// Exact container bytes for the examples in EXAMPLES.md.
 #[test]
-fn test_examples_md_golden_hex_vectors() -> Result<()> {
-    // 1. EXAMPLES.md: `b"abac"` wavelet block payload (12 B) via `ByteEncoder::encode_block`,
-    //    and container with `RAW_BLOCK_BIT` bypass (`4 B < 12 B` -> 44-byte container).
-    let opts_32k = ByteOptions::ph().with_block_size(32_768);
-    let enc_abac = EncodedBytes::encode(b"abac", opts_32k)?;
-    assert_eq!(
-        enc_abac.tree().to_bytes(),
-        [0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00, 0x63]
-    );
-    let expected_abac_block: [u8; 12] = [
-        0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x02, 0x00, 0x00,
+fn golden_containers() -> Result<()> {
+    let opts = ByteOptions::ph().with_block_size(32_768);
+    let raw = EncodedBytes::encode(b"abac", opts)?;
+    assert_eq!(raw.tree().to_bytes(), [1, 0, b'a', 1, 0, b'b', 0, b'c']);
+    assert_ph_block(raw.tree(), b"abac", block(&[0, 2, 0, 0], &[0x0a, 2, 0, 0]))?;
+    assert_eq!(raw.payload(), b"abac");
+    assert!(raw.block_offsets().eq([(0, 0), (0, 0x8000_0004)]));
+
+    let repeated = b"abac".repeat(8);
+    let cases: &[(&[u8], &[u8])] = &[
+        (
+            b"abac",
+            &[
+                b'P', b'V', b'C', b'O', 2, 0, 0, 128, // version 2, 32 KiB blocks
+                4, 0, 0, 0, 0, 0, 0, 0, // input length
+                0, 0, 0, 0, 8, 0, 0, 0, // features, tree length, reserved
+                1, 0, b'a', 1, 0, b'b', 0, b'c', // tree
+                0, 0, 0, 0, 0, 0, 0, 0, // start
+                0, 0, 0, 0, 4, 0, 0, 128, // end, raw flag
+                b'a', b'b', b'a', b'c',
+            ],
+        ),
+        (
+            &repeated,
+            &[
+                b'P', b'V', b'C', b'O', 2, 0, 0, 128, // version 2, 32 KiB blocks
+                32, 0, 0, 0, 0, 0, 0, 0, // input length
+                0, 0, 0, 0, 8, 0, 0, 0, // features, tree length, reserved
+                1, 0, b'a', 1, 0, b'b', 0, b'c', // tree
+                0, 0, 0, 0, 4, 0, 0, 0, // start
+                4, 0, 0, 0, 12, 0, 0, 0, // end
+                0, 16, 0, 0, // node headers
+                0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0, 0, // two bitmaps and padding
+            ],
+        ),
+        (
+            b"",
+            &[
+                b'P', b'V', b'C', b'O', 2, 0, 0, 128, // version 2, 32 KiB blocks
+                0, 0, 0, 0, 0, 0, 0, 0, // input length
+                0, 0, 0, 0, 2, 0, 0, 0, // features, tree length, reserved
+                0, 0, // single leaf, no directory
+            ],
+        ),
     ];
-    let mut enc = ByteEncoder::new();
-    let mut abac_block = Vec::new();
-    enc.encode_block(enc_abac.tree(), b"abac", false, &mut abac_block)?;
-    assert_eq!(abac_block, expected_abac_block);
-    assert_eq!(enc_abac.payload(), b"abac");
-    assert!(enc_abac.block_offsets().eq([0, 4 | (1u32 << 31)]));
-
-    let container_abac = crate::compress_bytes(b"abac", opts_32k)?;
-    let expected_abac_container: [u8; 44] = [
-        // header (24 B): PVCO v1, reserved = 0, block_size = 32768, len = 4, features = 0, tree_len = 8, reserved = 0
-        0x50, 0x56, 0x43, 0x4f, 0x01, 0x00, 0x00, 0x80, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00,
-        0x00, // tree (8 B, already 4B aligned)
-        0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00,
-        0x63, // block offsets [0, 4 | RAW_BLOCK_BIT] (8 B, at offset 32)
-        0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00,
-        0x80, // block 0 raw payload (4 B, at offset 40)
-        0x61, 0x62, 0x61, 0x63,
-    ];
-    assert_eq!(container_abac, expected_abac_container);
-    assert_eq!(crate::decompress_bytes(&container_abac)?, b"abac");
-    for (i, &b) in b"abac".iter().enumerate() {
-        assert_eq!(enc_abac.get(i)?, b);
+    for &(input, wire) in cases {
+        assert_eq!(crate::compress_bytes(input, opts)?, wire);
+        let encoded = EncodedBytes::from_bytes(wire)?;
+        assert_eq!(encoded.serialized_len(), wire.len());
+        assert_eq!(encoded.to_bytes()?, wire);
+        assert_eq!(crate::decompress_bytes(wire)?, input);
+        for (i, &b) in input.iter().enumerate() {
+            assert_eq!(encoded.get(i)?, b);
+        }
     }
-
-    // 1b. EXAMPLES.md: `b"abac".repeat(8)` (32 B) compressed container (56 B: 16 B wavelet block).
-    let abac8 = b"abac".repeat(8);
-    let container_abac8 = crate::compress_bytes(&abac8, opts_32k)?;
-    let expected_abac8_container: [u8; 56] = [
-        // header (24 B): PVCO v1, reserved = 0, block_size = 32768, len = 32, features = 0, tree_len = 8, reserved = 0
-        0x50, 0x56, 0x43, 0x4f, 0x01, 0x00, 0x00, 0x80, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, // tree (8 B)
-        0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00,
-        0x63, // block offsets [0, 16] (8 B, at offset 32)
-        0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
-        0x00, // block 0 wavelet payload (16 B, at offset 40)
-        0x04, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0x00,
-        0x00,
-    ];
-    assert_eq!(container_abac8, expected_abac8_container);
-    assert_eq!(crate::decompress_bytes(&container_abac8)?, abac8);
-
-    // 2. EXAMPLES.md: `b"abcd"` balanced tree (`allow_flat = false`) vs flat tree (`allow_flat = true`).
-    let opts_no_flat = ByteOptions {
-        allow_flat: false,
-        ..ByteOptions::ph()
-    };
-    let enc_abcd_bal = EncodedBytes::encode(b"abcd", opts_no_flat)?;
-    assert_eq!(
-        enc_abcd_bal.tree().to_bytes(),
-        [
-            0x01, 0x01, 0x00, 0x61, 0x00, 0x62, 0x01, 0x00, 0x63, 0x00, 0x64
-        ]
-    );
-    let mut abcd_bal_block = Vec::new();
-    enc.encode_block(enc_abcd_bal.tree(), b"abcd", false, &mut abcd_bal_block)?;
-    assert_eq!(
-        abcd_bal_block,
-        &[
-            0x05, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x02, 0x02, 0x00
-        ]
-    );
-    for (i, &b) in b"abcd".iter().enumerate() {
-        assert_eq!(enc_abcd_bal.get(i)?, b);
-    }
-    assert_eq!(enc_abcd_bal.decode()?, b"abcd");
-
-    let enc_abcd_flat = EncodedBytes::encode(b"abcd", ByteOptions::ph())?;
-    assert_eq!(
-        enc_abcd_flat.tree().to_bytes(),
-        [0x02, 0x61, 0x62, 0x63, 0x64]
-    );
-    let mut abcd_flat_block = Vec::new();
-    enc.encode_block(enc_abcd_flat.tree(), b"abcd", false, &mut abcd_flat_block)?;
-    assert_eq!(abcd_flat_block, &[0xe4, 0x00, 0x00, 0x00]);
-    assert_eq!(enc_abcd_flat.payload(), b"abcd");
-    for (i, &b) in b"abcd".iter().enumerate() {
-        assert_eq!(enc_abcd_flat.get(i)?, b);
-    }
-    assert_eq!(enc_abcd_flat.decode()?, b"abcd");
-
-    // 3. EXAMPLES.md: `b"abacbcbcaaaa"` with `block_size = 4`: all three 4-byte blocks bypass to
-    //    raw (`4 B <= 12 B / 8 B / 4 B`), while `encode_block` produces the exact wavelet payloads.
-    let opts_b4 = ByteOptions::ph().with_block_size(4);
-    let enc_multi = EncodedBytes::encode(b"abacbcbcaaaa", opts_b4)?;
-    assert_eq!(
-        enc_multi.tree().to_bytes(),
-        [0x01, 0x00, 0x61, 0x01, 0x00, 0x62, 0x00, 0x63]
-    );
-    assert!(enc_multi.block_offsets().eq([
-        0,
-        0x04 | (1u32 << 31),
-        0x08 | (1u32 << 31),
-        0x0c | (1u32 << 31),
-    ]));
-    assert_eq!(enc_multi.payload(), b"abacbcbcaaaa");
-
-    let mut b1_block = Vec::new();
-    enc.encode_block(enc_multi.tree(), b"bcbc", false, &mut b1_block)?;
-    assert_eq!(b1_block, &[0x02, 0x00, 0x02, 0x00, 0x0a, 0x00, 0x00, 0x00]);
-    let mut b2_block = Vec::new();
-    enc.encode_block(enc_multi.tree(), b"aaaa", false, &mut b2_block)?;
-    assert_eq!(b2_block, &[0x01, 0x00, 0x01, 0x00]);
-
-    let wire_multi = crate::compress_bytes(b"abacbcbcaaaa", opts_b4)?;
-    assert_eq!(wire_multi.len(), 60);
-    assert_eq!(enc_multi.serialized_len(), wire_multi.len());
-    assert_eq!(wire_multi, enc_multi.to_bytes()?);
-    assert_eq!(crate::decompress_bytes(&wire_multi)?, b"abacbcbcaaaa");
-    for (i, &b) in b"abacbcbcaaaa".iter().enumerate() {
-        assert_eq!(enc_multi.get(i)?, b);
-    }
-
-    // 4. EXAMPLES.md: `b""` empty container = exact 26 bytes.
-    let empty_wire = crate::compress_bytes(b"", opts_32k)?;
-    assert_eq!(empty_wire.len(), 26);
-    assert_eq!(EncodedBytes::encode(b"", opts_32k)?.serialized_len(), 26);
-    assert_eq!(
-        empty_wire,
-        [
-            0x50, 0x56, 0x43, 0x4f, 0x01, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
-        ]
-    );
-    assert_eq!(crate::decompress_bytes(&empty_wire)?, b"");
     assert_eq!(crate::compress_bytes(b"", ByteOptions::ph())?.len(), 26);
+    Ok(())
+}
 
-    // 5. EXAMPLES.md: Sparse ones (`0x03`) — 128 `'a'`s with a single `'b'` at index 64 under
-    //    `ByteOptions::pha()` builds tree `01 00 61 00 62` and writes exact 12-byte payload
-    //    `03 00 03 01 00 00 00 00 40 00 00 00` (vs 20 bytes raw).
-    let mut sparse_input = vec![b'a'; 128];
-    sparse_input[64] = b'b';
-    let enc_sparse = EncodedBytes::encode(&sparse_input, ByteOptions::pha())?;
-    assert_eq!(enc_sparse.tree().to_bytes(), [0x01, 0x00, 0x61, 0x00, 0x62]);
+#[test]
+fn golden_balanced_and_flat_blocks() -> Result<()> {
+    let balanced = EncodedBytes::encode(b"abcd", ByteOptions::ph().with_allow_flat(false))?;
     assert_eq!(
-        enc_sparse.payload(),
-        &[
-            0x03, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00
-        ]
+        balanced.tree().to_bytes(),
+        [1, 1, 0, b'a', 0, b'b', 1, 0, b'c', 0, b'd']
     );
-    assert_eq!(
-        EncodedBytes::encode(&sparse_input, ByteOptions::ph())?
-            .payload()
-            .len(),
-        20
-    );
-    assert_eq!(enc_sparse.decode()?, sparse_input);
-    for (i, &b) in sparse_input.iter().enumerate() {
-        assert_eq!(enc_sparse.get(i)?, b);
+    assert_ph_block(
+        balanced.tree(),
+        b"abcd",
+        block(&[0, 2, 0, 0, 0], &[0x0c, 2, 2, 0]),
+    )?;
+
+    let flat = EncodedBytes::encode(b"abcd", ByteOptions::ph())?;
+    assert_eq!(flat.tree().to_bytes(), [2, b'a', b'b', b'c', b'd']);
+    assert_ph_block(flat.tree(), b"abcd", block(&[], &[0xe4, 0, 0, 0]))?;
+    for encoded in [balanced, flat] {
+        assert_eq!(encoded.payload(), b"abcd");
+        assert_eq!(encoded.decode()?, b"abcd");
+        for (i, &b) in b"abcd".iter().enumerate() {
+            assert_eq!(encoded.get(i)?, b);
+        }
     }
+    Ok(())
+}
 
-    // 6. EXAMPLES.md: rANS (`0x83`) — 2,048 bytes where `i % 20 == 7` is `'b'` and `'a'` otherwise
-    //    (`103` ones out of `2,048` bits) under `ByteOptions::pha()` builds tree `01 00 61 00 62`
-    //    and writes exact 188-byte payload (`hdr_len = 3`, marker `0x83`, `coded_len = 180`).
-    let rans_input: Vec<u8> = (0..2_048)
+#[test]
+fn golden_raw_and_header_only_blocks() -> Result<()> {
+    let opts = ByteOptions::ph().with_block_size(4);
+    let input = b"abacbcbcaaaa";
+    let encoded = EncodedBytes::encode(input, opts)?;
+    assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 1, 0, b'b', 0, b'c']);
+    assert_ph_block(encoded.tree(), b"bcbc", block(&[2, 0], &[0x0a, 0, 0, 0]))?;
+    assert_ph_block(encoded.tree(), b"aaaa", block(&[1], &[]))?;
+
+    // Only the final block beats four raw bytes. Its one header byte precedes both raw bodies.
+    assert!(
+        encoded
+            .block_offsets()
+            .eq([(0, 4), (0, 0x8000_0008), (0, 0x8000_000c), (1, 12)])
+    );
+    assert_eq!(encoded.payload(), b"\x01\0\0\0abacbcbc");
+    let wire = crate::compress_bytes(input, opts)?;
+    assert_eq!(wire.len(), 76);
+    assert_eq!(encoded.serialized_len(), wire.len());
+    assert_eq!(wire, encoded.to_bytes()?);
+    assert_eq!(crate::decompress_bytes(&wire)?, input);
+    for (i, &b) in input.iter().enumerate() {
+        assert_eq!(encoded.get(i)?, b);
+    }
+    Ok(())
+}
+
+#[test]
+fn raw_selection_excludes_shared_header_padding() -> Result<()> {
+    // A five-byte block needs eight bytes when stored raw. The compressed form
+    // costs four body bytes plus one header, even though the payload also spans eight.
+    let encoded = EncodedBytes::encode(b"ababa", ByteOptions::ph())?;
+    assert_eq!(encoded.payload().len(), 8);
+    assert!(encoded.block_offsets().eq([(0, 4), (1, 8)]));
+    assert_eq!(encoded.decode()?, b"ababa");
+    Ok(())
+}
+
+#[test]
+fn golden_sparse_and_rans_blocks() -> Result<()> {
+    let mut sparse = vec![b'a'; 128];
+    sparse[64] = b'b';
+    let rans: Vec<u8> = (0..2048)
         .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
         .collect();
-    let enc_rans = EncodedBytes::encode(&rans_input, ByteOptions::pha())?;
-    assert_eq!(enc_rans.tree().to_bytes(), [0x01, 0x00, 0x61, 0x00, 0x62]);
-    assert_eq!(
-        EncodedBytes::encode(&rans_input, ByteOptions::ph())?
-            .payload()
-            .len(),
-        260
-    );
-    let rp = enc_rans.payload();
-    assert_eq!(rp.len(), 188);
-    assert_eq!(&rp[0..8], &[0x03, 0x00, 0x83, 0xb4, 0x00, 0x00, 0x00, 0x00]);
-    assert_eq!(
-        &rp[8..16],
-        &[0x3c, 0x37, 0x02, 0x00, 0xae, 0x4c, 0x26, 0x00]
-    );
-    assert_eq!(&rp[132..136], &[0xae, 0x4c, 0x26, 0x00]);
-    assert_eq!(&rp[136..140], &[0x85, 0x54, 0x85, 0x54]);
-    assert_eq!(&rp[184..188], &[0x78, 0x17, 0x5a, 0x5a]);
-    assert_eq!(enc_rans.decode()?, rans_input);
-    for (i, &b) in rans_input.iter().enumerate() {
-        assert_eq!(enc_rans.get(i)?, b);
+    for (input, ph_bytes) in [(sparse, 20), (rans, 260)] {
+        let encoded = EncodedBytes::encode(&input, ByteOptions::pha())?;
+        assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 0, b'b']);
+        let ph = EncodedBytes::encode(&input, ByteOptions::ph())?;
+        assert_eq!(ph.payload().len(), ph_bytes);
+        let data = encoded.as_view().block(0);
+        if input.len() == 128 {
+            assert_eq!(data.headers, [3, 1, 0]);
+            assert_eq!(data.body, [64, 0, 0, 0]);
+            assert_eq!(encoded.payload(), [3, 1, 0, 0, 64, 0, 0, 0]);
+        } else {
+            assert_eq!(data.headers, [0x83, 180, 0]);
+            assert_eq!(data.body.len(), 180);
+            assert_eq!(encoded.payload().len(), 184);
+            assert_eq!(&data.body[..8], &[0x3c, 0x37, 2, 0, 0xae, 0x4c, 0x26, 0]);
+            assert_eq!(&data.body[124..128], &[0xae, 0x4c, 0x26, 0]);
+            assert_eq!(&data.body[128..132], &[0x85, 0x54, 0x85, 0x54]);
+            assert_eq!(&data.body[176..], &[0x78, 0x17, 0x5a, 0x5a]);
+        }
+        assert_eq!(encoded.decode()?, input);
+        for (i, &b) in input.iter().enumerate() {
+            assert_eq!(encoded.get(i)?, b);
+        }
     }
     Ok(())
 }
@@ -335,34 +317,34 @@ fn test_reusable_encoder_decoder_and_estimator() -> Result<()> {
     let tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::Huffman, true);
     let mut encoder = ByteEncoder::new();
     let mut decoder = ByteDecoder::for_tree(&tree, 4_096);
-    let mut wire = Vec::new();
+    let mut headers = Vec::new();
+    let mut body = Vec::new();
     let mut out = vec![0u8; 4_096];
     for chunk in prose.chunks(4_096) {
         for pha in [false, true] {
-            wire.clear();
-            encoder.encode_block(&tree, chunk, pha, &mut wire)?;
-            assert_eq!(wire.len() % 4, 0);
-            decoder.decode_block(&tree, &wire, chunk.len(), &mut out[..chunk.len()])?;
+            let (h, b) = (headers.len(), body.len());
+            encoder.encode_block(&tree, chunk, pha, &mut headers, &mut body)?;
+            let data = block(&headers[h..], &body[b..]);
+            assert_eq!(data.body.len() % 4, 0);
+            decoder.decode_block(&tree, data, chunk.len(), &mut out[..chunk.len()])?;
             assert_eq!(&out[..chunk.len()], chunk);
-            assert_eq!(
-                crate::decode_symbol_at(&tree, &wire, chunk.len(), 0)?,
-                chunk[0]
-            );
-            assert_eq!(
-                crate::decode_symbol_at(&tree, &wire, chunk.len(), chunk.len() - 1)?,
-                chunk[chunk.len() - 1]
-            );
+            for pos in [0, chunk.len() - 1] {
+                assert_eq!(
+                    crate::decode_symbol_at(&tree, data, chunk.len(), pos)?,
+                    chunk[pos]
+                );
+            }
         }
     }
 
-    // 3. Error handling: missing symbol in tree, invalid container bytes, estimator sanity.
     let small_tree = PivcoTree::single_symbol(b'x');
-    wire.clear();
+    let before = (headers.len(), body.len());
     assert!(
         encoder
-            .encode_block(&small_tree, b"xy", true, &mut wire)
+            .encode_block(&small_tree, b"xy", true, &mut headers, &mut body)
             .is_err()
     );
+    assert_eq!((headers.len(), body.len()), before);
     assert!(crate::decompress_bytes(b"BAD!").is_err());
     let (est_ph_bits, is_op) =
         crate::estimate_byte_compressed_bits(&counts, prose.len(), 4_096, ByteOptions::op_ph())?;
@@ -376,124 +358,87 @@ fn test_reusable_encoder_decoder_and_estimator() -> Result<()> {
 
 #[test]
 fn test_noncanonical_raw_constant_bitmaps_and_strict_rejections() -> Result<()> {
-    // Tree for `abac`: 01 00 61 01 00 62 00 63 (`!both_leaves` at root, `both_leaves` at right).
-    let tree = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x01, 0x00, b'b', 0x00, b'c'])?;
+    let tree = PivcoTree::from_bytes(&[1, 0, b'a', 1, 0, b'b', 0, b'c'])?;
     let mut decoder = ByteDecoder::for_tree(&tree, 4);
 
-    // 1. FORMAT.md:165: `Raw` root with `n_right = 0` and all-zero bitmap `0x00` is accepted.
-    // hdr_len = 3 (`00 00 00` = Raw, n_right = 0), 3 zero header pad bytes to b0 = 8,
-    // body = `00` + 3 zero pad bytes = 12 bytes.
-    let raw_all_zero = [
-        0x03u8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ];
-    assert_eq!(
-        decoder.decode_block_slice(&tree, &raw_all_zero, 4)?,
-        b"aaaa"
-    );
-    for pos in 0..4 {
-        assert_eq!(crate::decode_symbol_at(&tree, &raw_all_zero, 4, pos)?, b'a');
-    }
-    // Mutate bitmap to `0x02` (1 one bit != `n_right = 0`) -> must reject!
-    let mut bad_zero = raw_all_zero;
-    bad_zero[8] = 0x02;
-    assert!(decoder.decode_block_slice(&tree, &bad_zero, 4).is_err());
-    assert!(crate::decode_symbol_at(&tree, &bad_zero, 4, 1).is_err());
-
-    // 2. FORMAT.md:165: `Raw` root with `n_right = 4` and all-one bitmap `0x0f`, plus right Raw `0x0a`.
-    // hdr_len = 4 (`00 04 00 00`), 2 zero header pad bytes to b0 = 8, body `0f 0a` + 2 zero pad bytes.
-    let raw_all_one = [
-        0x04u8, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x0a, 0x00, 0x00,
-    ];
-    assert_eq!(decoder.decode_block_slice(&tree, &raw_all_one, 4)?, b"bcbc");
-    for (pos, &b) in b"bcbc".iter().enumerate() {
-        assert_eq!(crate::decode_symbol_at(&tree, &raw_all_one, 4, pos)?, b);
-    }
-    let mut bad_one = raw_all_one;
-    bad_one[8] = 0x07; // 3 ones != n_right = 4
-    assert!(decoder.decode_block_slice(&tree, &bad_one, 4).is_err());
-
-    // 3. Non-zero header pad bytes, non-zero body pad bytes, and >= 4 trailing pad bytes must fail.
-    let valid_abac: [u8; 12] = [
-        0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x02, 0x00, 0x00,
-    ];
-    for pad_idx in [6usize, 7, 10, 11] {
-        let mut bad = valid_abac;
-        bad[pad_idx] = 0x01;
-        assert!(
-            decoder.decode_block_slice(&tree, &bad, 4).is_err(),
-            "pad_idx={pad_idx}"
-        );
-        if pad_idx < 8 {
-            assert!(crate::decode_symbol_at(&tree, &bad, 4, 0).is_err());
+    // A constant root may still use a raw bitmap, provided its popcount matches n_right.
+    let zero = block(&[0, 0, 0], &[0; 4]);
+    let one = block(&[0, 4, 0, 0], &[0x0f, 0x0a, 0, 0]);
+    for (data, expected) in [(zero, b"aaaa"), (one, b"bcbc")] {
+        assert_eq!(decoder.decode_block_slice(&tree, data, 4)?, expected);
+        for (pos, &b) in expected.iter().enumerate() {
+            assert_eq!(crate::decode_symbol_at(&tree, data, 4, pos)?, b);
         }
     }
-    let mut extra_tail = valid_abac.to_vec();
-    extra_tail.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
-    assert!(decoder.decode_block_slice(&tree, &extra_tail, 4).is_err());
+    let bad_zero = block(zero.headers, &[2, 0, 0, 0]);
+    let bad_one = block(one.headers, &[7, 0x0a, 0, 0]);
+    assert!(decoder.decode_block_slice(&tree, bad_zero, 4).is_err());
+    assert!(crate::decode_symbol_at(&tree, bad_zero, 4, 1).is_err());
+    assert!(decoder.decode_block_slice(&tree, bad_one, 4).is_err());
 
-    // Flat root non-zero trailing pad byte and >= 4 trailing bytes must fail.
-    let flat_tree = PivcoTree::from_bytes(&[0x02, b'a', b'b', b'c', b'd'])?;
-    assert!(
-        decoder
-            .decode_block_slice(&flat_tree, &[0xe4, 0x01, 0x00, 0x00], 4)
-            .is_err()
-    );
-    assert!(crate::decode_symbol_at(&flat_tree, &[0xe4, 0x00, 0x80, 0x00], 4, 0).is_err());
-    assert!(
-        decoder
-            .decode_block_slice(&flat_tree, &[0xe4, 0x00, 0x00, 0x00, 0x00], 4)
-            .is_err()
-    );
+    let abac = block(&[0, 2, 0, 0], &[0x0a, 2, 0, 0]);
+    for bad in [
+        block(&abac.headers[..3], abac.body),
+        block(&[0, 2, 0, 0, 0], abac.body),
+        block(abac.headers, &[0x0a, 2, 1, 0]),
+        block(abac.headers, &[0x0a, 2, 0, 1]),
+        block(abac.headers, &[0x0a, 2, 0, 0, 0, 0, 0, 0]),
+        block(abac.headers, &[0x0e, 2, 0, 0]),
+    ] {
+        assert!(decoder.decode_block_slice(&tree, bad, 4).is_err());
+    }
 
-    // SingleLeaf root non-zero pad byte and >= 4 trailing bytes must fail.
-    let leaf_tree = PivcoTree::single_symbol(b'z');
-    assert_eq!(decoder.decode_block_slice(&leaf_tree, &[], 4)?, b"zzzz");
-    assert!(decoder.decode_block_slice(&leaf_tree, &[0x01], 4).is_err());
-    assert!(crate::decode_symbol_at(&leaf_tree, &[0x01], 4, 0).is_err());
-    assert!(
-        decoder
-            .decode_block_slice(&leaf_tree, &[0x00, 0x00, 0x00, 0x00], 4)
-            .is_err()
-    );
+    let balanced = PivcoTree::from_bytes(&[1, 1, 0, b'a', 0, b'b', 1, 0, b'c', 0, b'd'])?;
+    // Exercise both merge directions with a root popcount inconsistent with n_right.
+    for bad in [
+        block(&[0, 2, 0, 0, 0], &[0x0e, 2, 2, 0]),
+        block(&[0, 3, 0, 0, 0], &[1, 2, 2, 0]),
+    ] {
+        assert!(decoder.decode_block_slice(&balanced, bad, 4).is_err());
+    }
 
-    // 4. Popcount vs `n_right` mismatch across CstVec, VecCst, VecVecLeft, and VecVecRight!
-    let mut bad_pop = valid_abac;
-    bad_pop[8] = 0x0e; // 3 ones != n_right = 2 (CstVec)
-    assert!(decoder.decode_block_slice(&tree, &bad_pop, 4).is_err());
-
-    let bal_tree = PivcoTree::from_bytes(&[
-        0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x01, 0x00, b'c', 0x00, b'd',
-    ])?;
-    let mut bad_vv_left = [
-        0x05u8, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x02, 0x02, 0x00,
-    ];
-    assert!(
-        decoder
-            .decode_block_slice(&bal_tree, &bad_vv_left, 4)
-            .is_err()
-    );
-    // VecVecRight (`k_left = 1 < k_right = 3`): claim n_right = 3, put 1 one bit in bitmap.
-    bad_vv_left[3] = 0x03;
-    bad_vv_left[8] = 0x01;
-    assert!(
-        decoder
-            .decode_block_slice(&bal_tree, &bad_vv_left, 4)
-            .is_err()
-    );
-
-    // 5. Reserved markers (`0x05`, `0x7f`, `0x96`) and invalid `Sparse*` / `Rans` headers on a
-    //    4-item raw frame (`count * 64 > 4` or truncated `coded_len`) must reject!
-    for marker in [0x03u8, 0x04, 0x05, 0x7f, 0x83, 0x96] {
-        let mut bad_marker = valid_abac;
-        bad_marker[2] = marker;
+    // Reserved markers and malformed sparse or rANS headers.
+    for marker in [3, 4, 5, 0x7f, 0x83, 0x96] {
+        let headers = [marker, 2, 0, 0];
+        let bad = block(&headers, abac.body);
         assert!(
-            decoder.decode_block_slice(&tree, &bad_marker, 4).is_err(),
+            decoder.decode_block_slice(&tree, bad, 4).is_err(),
             "marker {marker:#04x}"
         );
         assert!(
-            crate::decode_symbol_at(&tree, &bad_marker, 4, 0).is_err(),
+            crate::decode_symbol_at(&tree, bad, 4, 0).is_err(),
             "marker {marker:#04x}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn flat_and_leaf_blocks_reject_headers_and_bad_padding() -> Result<()> {
+    let mut decoder = ByteDecoder::new();
+    let flat = PivcoTree::from_bytes(&[2, b'a', b'b', b'c', b'd'])?;
+    let leaf = PivcoTree::single_symbol(b'z');
+    assert_eq!(
+        decoder.decode_block_slice(&leaf, block(&[], &[]), 4)?,
+        b"zzzz"
+    );
+    assert!(
+        decoder
+            .decode_block(&leaf, block(&[1], &[]), 0, &mut [])
+            .is_err()
+    );
+    for (tree, bad) in [
+        (&flat, block(&[], &[0xe4])),
+        (&flat, block(&[0], &[0xe4, 0, 0, 0])),
+        (&flat, block(&[], &[0xe4, 1, 0, 0])),
+        (&flat, block(&[], &[0xe4, 0, 0x80, 0])),
+        (&flat, block(&[], &[0xe4, 0, 0, 0, 0])),
+        (&leaf, block(&[0], &[])),
+        (&leaf, block(&[], &[1])),
+        (&leaf, block(&[], &[0; 4])),
+    ] {
+        assert!(decoder.decode_block_slice(tree, bad, 4).is_err());
+        assert!(crate::decode_symbol_at(tree, bad, 4, 0).is_err());
     }
     Ok(())
 }
@@ -537,36 +482,33 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
             let enc = EncodedBytes::from_bytes(&container)?;
             assert_eq!(enc.decode()?, input);
 
-            let block_tree = enc.block_tree(0).clone();
-            let block_wire = enc.as_view().block_payload(0).to_vec();
-            let mut decoder = ByteDecoder::for_tree(&block_tree, block_len);
+            let block_tree = enc.block_tree(0);
+            let data = enc.as_view().block(0);
+            let mut decoder = ByteDecoder::for_tree(block_tree, block_len);
 
-            // 1. Every single prefix truncation of the container and of block 0 must fail cleanly
-            // without panicking (strided under Miri to stay within CI time budgets).
-            let container_step = if cfg!(miri) {
-                (container.len() / 16).max(1)
-            } else {
-                1
-            };
-            for cut in (0..container.len()).step_by(container_step) {
+            // Limit the number of cuts under Miri.
+            let step = |n: usize| if cfg!(miri) { (n / 16).max(1) } else { 1 };
+            for cut in (0..container.len()).step_by(step(container.len())) {
                 assert!(
                     crate::decompress_bytes(&container[..cut]).is_err(),
                     "truncated container at {cut}/{} unexpectedly succeeded",
                     container.len()
                 );
             }
-            let block_cut_end = block_wire.len().saturating_sub(3);
-            let block_step = if cfg!(miri) {
-                (block_cut_end / 16).max(1)
-            } else {
-                1
-            };
-            for cut in (0..block_cut_end).step_by(block_step) {
-                let _ = decoder.decode_block_slice(&block_tree, &block_wire[..cut], block_len);
-                let _ = crate::decode_symbol_at(&block_tree, &block_wire[..cut], block_len, 0);
+            // Truncate each stream independently, including cuts within the body padding.
+            let headers = (0..data.headers.len())
+                .step_by(step(data.headers.len()))
+                .map(|cut| block(&data.headers[..cut], data.body));
+            let bodies = (0..data.body.len())
+                .step_by(step(data.body.len()))
+                .map(|cut| block(data.headers, &data.body[..cut]));
+            for truncated in headers.chain(bodies) {
+                let _ = decoder.decode_block_slice(block_tree, truncated, block_len);
+                let _ = crate::decode_symbol_at(block_tree, truncated, block_len, 0);
             }
 
-            // 2. 2,000 random mutations across container + block APIs: never panic!
+            let mut bytes = [data.headers, data.body].concat();
+            // Alternate header and body mutations so short headers get equal coverage.
             let fuzz_iters = if cfg!(miri) { 20usize } else { 2_000usize };
             for iter in 0..fuzz_iters {
                 let mut bad_container = container.clone();
@@ -589,17 +531,23 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
                     }
                 }
 
-                let mut bad_block = block_wire.clone();
-                let at = rng.random_range(0..bad_block.len());
-                bad_block[at] ^= 1u8 << rng.random_range(0..8u32);
-                let _ = decoder.decode_block_slice(&block_tree, &bad_block, block_len);
-                let _ =
-                    crate::decode_symbol_at(&block_tree, &bad_block, block_len, iter % block_len);
+                let at = if iter % 2 == 0 {
+                    rng.random_range(0..data.headers.len())
+                } else {
+                    rng.random_range(data.headers.len()..bytes.len())
+                };
+                let bit = 1u8 << rng.random_range(0..8u32);
+                bytes[at] ^= bit;
+                let (headers, body) = bytes.split_at(data.headers.len());
+                let bad = block(headers, body);
+                let _ = decoder.decode_block_slice(block_tree, bad, block_len);
+                let _ = crate::decode_symbol_at(block_tree, bad, block_len, iter % block_len);
+                bytes[at] ^= bit;
             }
 
             // Decoder remains completely usable after rejecting corrupt inputs.
             assert_eq!(
-                decoder.decode_block_slice(&block_tree, &block_wire, block_len)?,
+                decoder.decode_block_slice(block_tree, data, block_len)?,
                 &input[..block_len]
             );
         }
@@ -726,7 +674,7 @@ fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
         pos += 2 + extra_len;
     }
     let idx_end = pos + 2 * num_blocks;
-    let offsets_start = wire.len() - enc.payload().len() - 4 * (num_blocks + 1);
+    let offsets_start = wire.len() - enc.payload().len() - 8 * (num_blocks + 1);
     assert_eq!((idx_end + 3) & !3, offsets_start);
 
     let last_index = idx_end - 2;
@@ -754,13 +702,24 @@ fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
     Ok(())
 }
 
-/// The byte container rejects feature bits it does not support.
 #[test]
-fn test_byte_container_rejects_reserved_features() -> Result<()> {
+fn byte_container_rejects_unknown_versions_and_reserved_features() -> Result<()> {
     let mut container = crate::compress_bytes(b"coconut papaya", ByteOptions::ph())?;
     assert_eq!(crate::decompress_bytes(&container)?, b"coconut papaya");
-    // Bit 0 is `SEGMENT_TREES`; every other bit in `features: u32` (bytes 16..20) is reserved.
-    for flags in [0x02u32, 0x40, 0x80, 1 << 8, 1 << 31] {
+    for version in 0..=u8::MAX {
+        if version != 2 {
+            container[4] = version;
+            assert!(
+                crate::decompress_bytes(&container).is_err(),
+                "version {version}"
+            );
+        }
+    }
+    container[4] = 2;
+
+    // Only bit 0 (segment trees) is assigned.
+    for bit in 1..32 {
+        let flags = 1u32 << bit;
         container[16..20].copy_from_slice(&flags.to_le_bytes());
         assert!(
             crate::decompress_bytes(&container).is_err(),
@@ -814,28 +773,29 @@ fn test_decompress_rejects_lengths_the_container_cannot_hold() -> Result<()> {
         );
     }
 
-    // With 1-byte blocks, `len = u64::MAX` has `usize::MAX` blocks on 64-bit, one more offset
-    // than `usize` counts: `num_blocks + 1` must not wrap to 0.
+    // With one-byte blocks, both the sentinel count and the byte size of the
+    // paired directory can overflow independently.
     let mut wrap = bytes.clone();
     wrap[6..8].copy_from_slice(&1u16.to_le_bytes());
-    wrap[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
-    for err in [
-        crate::decompressed_len(&wrap).unwrap_err(),
-        crate::decompress_bytes(&wrap).unwrap_err(),
-        EncodedBytes::from_bytes(&wrap).unwrap_err(),
-    ] {
-        assert!(
-            err.to_string().contains("block_offsets"),
-            "expected block_offsets overflow error, got: {err}"
-        );
+    for len in [usize::MAX, usize::MAX / 8] {
+        wrap[8..16].copy_from_slice(&(len as u64).to_le_bytes());
+        for err in [
+            crate::decompressed_len(&wrap).unwrap_err(),
+            crate::decompress_bytes(&wrap).unwrap_err(),
+            EncodedBytes::from_bytes(&wrap).unwrap_err(),
+        ] {
+            assert!(
+                err.to_string().contains("directory length overflow"),
+                "{err}"
+            );
+        }
     }
 
     // A claim backed by valid monotonic 4-byte-aligned block offsets and a single-leaf tree decodes.
     // `24 + 2 = 26`, so 2 zero pad bytes align `block_offsets` to offset 28.
-    let mut ok = bytes[..crate::ContainerHeader::BYTES].to_vec();
+    let mut ok = bytes;
     ok[8..16].copy_from_slice(&(2 * 32_768u64 + 5).to_le_bytes());
-    ok.extend_from_slice(&[0x00, 0x07, 0x00, 0x00]);
-    ok.extend_from_slice(&[0u8; 4 * 4]);
+    ok.extend_from_slice(&[0u8; 4 * 8]);
     assert_eq!(crate::decompressed_len(&ok)?, 2 * 32_768 + 5);
     assert_eq!(crate::decompress_bytes(&ok)?, vec![7u8; 2 * 32_768 + 5]);
     Ok(())
@@ -859,7 +819,7 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     bad_seg.push(0xFF); // reserved opcode in unreferenced extra tree!
     bad_seg.extend_from_slice(&0u16.to_le_bytes()); // block 0 -> tree 0 (offset 33)
     bad_seg.extend_from_slice(&[0u8; 3]); // 3 zero pad bytes to 4-byte-align `block_offsets` (36)
-    bad_seg.extend_from_slice(&[0u8; 8]); // offsets [0, 0] for single-leaf block
+    bad_seg.extend_from_slice(&[0u8; 16]); // Two (0, 0) entries for a single-leaf block.
     let mut out = [0u8; 4];
     for err in [
         EncodedBytes::from_bytes(&bad_seg).unwrap_err(),
@@ -1050,103 +1010,76 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
     let mut enc = ByteEncoder::new();
     let mut dec = ByteDecoder::new();
     for len in [1usize, 17, 64, 257, 4_096, 16_384] {
-        let pad = (4 - (len & 3)) & 3;
+        let pad = len.next_multiple_of(4) - len;
         let input: Vec<u8> = (0..len)
             .map(|i| (i.wrapping_mul(131).wrapping_add(7) & 0xFF) as u8)
             .collect();
 
-        // Identity Flat(8): encoded block bytes are verbatim `input` + 0..3 zero pad bytes.
-        let mut id_wire = Vec::new();
-        enc.encode_block(&id_tree, &input, false, &mut id_wire)?;
-        assert_eq!(id_wire.len(), len + pad);
-        assert_eq!(&id_wire[..len], &input[..]);
-        assert!(id_wire[len..].iter().all(|&b| b == 0));
-        let mut id_out = vec![0xAAu8; len];
-        dec.decode_block(&id_tree, &id_wire, len, &mut id_out)?;
-        assert_eq!(id_out, input);
-
-        // Permuted Flat(8): encoded block bytes are `255 - b` + 0..3 zero pad bytes.
-        let mut perm_wire = Vec::new();
-        enc.encode_block(&perm_tree, &input, false, &mut perm_wire)?;
-        let expected_perm: Vec<u8> = input.iter().map(|&b| 255 - b).collect();
-        assert_eq!(perm_wire.len(), len + pad);
-        assert_eq!(&perm_wire[..len], &expected_perm[..]);
-        assert!(perm_wire[len..].iter().all(|&b| b == 0));
-        let mut perm_out = vec![0x55u8; len];
-        dec.decode_block(&perm_tree, &perm_wire, len, &mut perm_out)?;
-        assert_eq!(perm_out, input);
-
-        // Verify zero-pad enforcement on Flat(8) fast paths (`decode_block` and `decode_block_slice`).
-        if pad > 0 {
-            let mut bad_id = id_wire.clone();
-            bad_id[len] = 1;
+        let permuted: Vec<u8> = input.iter().map(|&b| 255 - b).collect();
+        for (tree, expected) in [(&id_tree, &input), (&perm_tree, &permuted)] {
+            let mut headers = Vec::new();
+            let mut body = Vec::new();
+            enc.encode_block(tree, &input, false, &mut headers, &mut body)?;
+            assert_eq!(headers.as_slice(), b"");
+            assert_eq!(body.len(), len + pad);
+            assert_eq!(&body[..len], expected);
+            assert!(body[len..].iter().all(|&b| b == 0));
+            let mut out = vec![0xaa; len];
+            dec.decode_block(tree, block(&headers, &body), len, &mut out)?;
+            assert_eq!(out, input);
+            for i in len..body.len() {
+                body[i] = 0x80;
+                let bad = block(&[], &body);
+                assert!(dec.decode_block(tree, bad, len, &mut out).is_err());
+                assert!(dec.decode_block_slice(tree, bad, len).is_err());
+                body[i] = 0;
+            }
+            body.extend_from_slice(&[0; 4]);
             assert!(
-                dec.decode_block(&id_tree, &bad_id, len, &mut id_out)
+                dec.decode_block(tree, block(&[], &body), len, &mut out)
                     .is_err()
             );
-            assert!(dec.decode_block_slice(&id_tree, &bad_id, len).is_err());
-
-            let mut bad_perm = perm_wire.clone();
-            bad_perm[len + pad - 1] = 0x80;
-            assert!(
-                dec.decode_block(&perm_tree, &bad_perm, len, &mut perm_out)
-                    .is_err()
-            );
-            assert!(dec.decode_block_slice(&perm_tree, &bad_perm, len).is_err());
         }
-        let mut extra_id = id_wire;
-        extra_id.extend_from_slice(&[0, 0, 0, 0]);
-        assert!(
-            dec.decode_block(&id_tree, &extra_id, len, &mut id_out)
-                .is_err()
-        );
     }
+    Ok(())
+}
 
-    // 3. Direct single-block exact decode across CstCst, CstVec, VecCst, VecVecLeft, VecVecRight,
-    //    and corrupt root `n_right` popcount rejection in `ByteDecoder::decode_block`.
-    let tree_abac = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x01, 0x00, b'b', 0x00, b'c'])?;
-    let mut bad_abac: [u8; 12] = [
-        0x04, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x02, 0x00, 0x00,
-    ];
+#[test]
+fn exact_decode_checks_root_popcount() -> Result<()> {
+    let mut enc = ByteEncoder::new();
+    let mut dec = ByteDecoder::new();
+    let tree_abac = PivcoTree::from_bytes(&[1, 0, b'a', 1, 0, b'b', 0, b'c'])?;
+    let headers = &[0, 2, 0, 0];
     let mut exact4 = [0u8; 4];
-    assert!(
-        dec.decode_block(&tree_abac, &bad_abac, 4, &mut exact4)
-            .is_err()
-    );
-    bad_abac[8] = 0x0a;
-    dec.decode_block(&tree_abac, &bad_abac, 4, &mut exact4)?;
+    let bad = block(headers, &[0x0e, 2, 0, 0]);
+    assert!(dec.decode_block(&tree_abac, bad, 4, &mut exact4).is_err());
+    let good = block(headers, &[0x0a, 2, 0, 0]);
+    dec.decode_block(&tree_abac, good, 4, &mut exact4)?;
     assert_eq!(&exact4, b"abac");
 
     let bal_tree = PivcoTree::from_bytes(&[
         0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x01, 0x00, b'c', 0x00, b'd',
     ])?;
     for skew_right in [false, true] {
-        let block: Vec<u8> = (0..137usize)
+        let input: Vec<u8> = (0..137usize)
             .map(|i| {
-                if skew_right {
-                    if i % 5 == 0 {
-                        b"ab"[i % 2]
-                    } else {
-                        b"cd"[i % 2]
-                    }
-                } else if i % 5 == 0 {
-                    b"cd"[i % 2]
-                } else {
+                if skew_right == (i % 5 == 0) {
                     b"ab"[i % 2]
+                } else {
+                    b"cd"[i % 2]
                 }
             })
             .collect();
-        let mut wire = Vec::new();
-        enc.encode_block(&bal_tree, &block, false, &mut wire)?;
-        let mut out_exact = vec![0xEEu8; block.len()];
-        dec.decode_block(&bal_tree, &wire, block.len(), &mut out_exact)?;
-        assert_eq!(out_exact, block);
+        let mut headers = Vec::new();
+        let mut body = Vec::new();
+        enc.encode_block(&bal_tree, &input, false, &mut headers, &mut body)?;
+        let mut out = vec![0xee; input.len()];
+        dec.decode_block(&bal_tree, block(&headers, &body), input.len(), &mut out)?;
+        assert_eq!(out, input);
 
-        // Corrupt root `n_right` byte in `wire[3..5]` -> `run_plan_exact` must reject!
-        let mut bad_wire = wire.clone();
-        bad_wire[3] ^= 1;
+        headers[1] ^= 1; // Low byte of the root's n_right.
         assert!(
-            dec.decode_block(&bal_tree, &bad_wire, block.len(), &mut out_exact)
+            dec.decode_block(&bal_tree, block(&headers, &body), input.len(), &mut out)
                 .is_err()
         );
     }
@@ -1318,20 +1251,27 @@ fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
                     *sym = if i % step == 0 { 241 } else { 7 };
                 }
             }
-            let mut expected = vec![0xa7; 3];
-            ByteEncoder::new().encode_block(&tree, &input, false, &mut expected)?;
-            let mut actual = vec![0xa7; 3];
+            let mut headers = vec![0x53; 1];
+            let mut body = vec![0xa7; 3];
+            let (mut expected_headers, mut expected_body) = (headers.clone(), body.clone());
+            ByteEncoder::new().encode_block(
+                &tree,
+                &input,
+                false,
+                &mut expected_headers,
+                &mut expected_body,
+            )?;
             crate::codec::encode_two_leaf_block_trusted(
                 &input,
                 241,
                 false,
                 &mut [],
                 &mut Vec::new(),
-                &mut Vec::new(),
-                &mut Vec::new(),
-                &mut actual,
+                &mut headers,
+                &mut body,
             )?;
-            assert_eq!(actual, expected);
+            assert_eq!(headers, expected_headers);
+            assert_eq!(body, expected_body);
         }
     }
     Ok(())
@@ -1379,27 +1319,33 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
                         }
                         let input = &backing[alignment..];
                         for pha in [false, true] {
-                            let mut expected = vec![0xA7u8; 15];
-                            ByteEncoder::new().encode_block(tree, input, pha, &mut expected)?;
-                            let mut actual = vec![0xA7u8; 15];
+                            let mut headers = vec![0x53; 3];
+                            let mut body = vec![0xa7; 15];
+                            let (mut expected_headers, mut expected_body) =
+                                (headers.clone(), body.clone());
+                            ByteEncoder::new().encode_block(
+                                tree,
+                                input,
+                                pha,
+                                &mut expected_headers,
+                                &mut expected_body,
+                            )?;
                             let plane_bytes = 2 * n.div_ceil(8);
                             let mut bm = vec![0xA7u8; plane_bytes + 31];
                             let mut rans = Vec::new();
-                            let mut hdr = Vec::new();
-                            let mut body = Vec::new();
                             assert!(crate::codec::encode_block_symbols_spine(
                                 tree,
                                 input,
                                 pha,
                                 &mut bm,
                                 &mut rans,
-                                &mut hdr,
+                                &mut headers,
                                 &mut body,
-                                &mut actual,
                             )?);
                             assert_eq!(&bm[plane_bytes..], &[0xA7u8; 31]);
                             assert_eq!(
-                                actual, expected,
+                                (headers, body),
+                                (expected_headers, expected_body),
                                 "n={n} pattern={pattern} alignment={alignment} pha={pha}"
                             );
                         }
@@ -1458,6 +1404,36 @@ fn binary_segments_match_a_single_global_tree() -> Result<()> {
                     assert_eq!(crate::decompress_bytes(&bytes)?, input);
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
+    let opts = ByteOptions::ph().with_block_size(64).with_segment_blocks(0);
+    // The one-byte marker is sufficient only if the selected child is a leaf.
+    for (tree, sym, wrong) in [
+        ([1, 0, b'a', 1, 0, b'b', 0, b'c'], b'a', 2),
+        ([1, 1, 0, b'a', 0, b'b', 0, b'c'], b'c', 1),
+    ] {
+        let input = [sym; 64];
+        let enc = EncodedBytes::encode_with_tree(&input, PivcoTree::from_bytes(&tree)?, opts)?;
+        let wire = enc.to_bytes()?;
+        assert_eq!(enc.decode()?, input);
+        assert_eq!(crate::decompress_bytes(&wire)?, input);
+        let start = wire.len() - enc.payload().len();
+        let (length, marker) = (start - 8, start);
+        // An extra header, a route to a missing subtree, or a nonzero pad must still fail.
+        for (at, byte) in [
+            (length, 2),
+            (marker, wrong),
+            (marker, 0xff),
+            (marker + 1, 1),
+        ] {
+            let mut bad = wire.clone();
+            bad[at] = byte;
+            assert!(crate::decompress_bytes(&bad).is_err());
         }
     }
     Ok(())
