@@ -1669,6 +1669,11 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
                 decoder.decode_block_slice(&tree, block(&headers, &body), input.len())?,
                 input
             );
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            assert_eq!(
+                crate::simd::x86_512::fused::USED_FUSION.take(),
+                crate::simd::test_only::has_avx512() && flat4 == 4
+            );
             let mut corrupt = body.clone();
             corrupt[0] ^= 1;
             assert!(
@@ -1676,6 +1681,65 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
                     .decode_block_slice(&tree, block(&headers, &corrupt), input.len())
                     .is_err()
             );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
+    // Flat3 + (Flat3 + (Flat2 + Flat2)).
+    for (flat3, flat2, right_fifths) in [(3, 2, 2), (3, 2, 3), (0x13, 0x12, 3)] {
+        let mut wire = vec![1, flat3];
+        wire.extend(0..8);
+        wire.extend([1, flat3]);
+        wire.extend(16..24);
+        wire.extend([1, flat2]);
+        wire.extend(24..28);
+        wire.push(flat2);
+        wire.extend(28..32);
+        let tree = PivcoTree::from_bytes(&wire)?;
+        let mut rng = StdRng::seed_from_u64(142);
+        let mut input: Vec<u8> = (0..32_768)
+            .map(|_| {
+                if rng.random_ratio(right_fifths, 5) {
+                    rng.random_range(16..32)
+                } else {
+                    rng.random_range(0..8)
+                }
+            })
+            .collect();
+        // Include complete words from one side and an unaligned final child word.
+        input[..64].fill(0);
+        input[64..128].fill(16);
+        input[128..192].fill(31);
+        let mut headers = Vec::new();
+        let mut body = Vec::new();
+        ByteEncoder::new().encode_block(&tree, &input, false, &mut headers, &mut body)?;
+        assert_eq!((headers[0], headers[3]), (0, 0));
+        let n_right = usize::from(u16::from_le_bytes([headers[1], headers[2]]));
+        let child = input.len() / 8 + ((input.len() - n_right) * 3).div_ceil(8);
+        with_each_simd_level(|| {
+            let mut decoder = ByteDecoder::new();
+            assert_eq!(
+                decoder.decode_block_slice(&tree, block(&headers, &body), input.len())?,
+                input
+            );
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            assert_eq!(
+                crate::simd::x86_512::fused::USED_FUSION.take(),
+                crate::simd::test_only::has_avx512()
+            );
+            for i in [0, child] {
+                let mut corrupt = body.clone();
+                corrupt[i] ^= 1;
+                assert!(
+                    decoder
+                        .decode_block_slice(&tree, block(&headers, &corrupt), input.len())
+                        .is_err()
+                );
+            }
             Ok(())
         })?;
     }

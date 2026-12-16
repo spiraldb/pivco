@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Merge a packed four-bit left child directly into its parent's output.
+//! Fused AVX-512 root merges.
 
 use core::arch::x86_64::{
     __m512i, _mm_loadu_si128, _mm512_add_epi8, _mm512_broadcast_i32x4, _mm512_loadu_si512,
-    _mm512_mask_expandloadu_epi8, _mm512_maskz_expand_epi8, _mm512_multishift_epi64_epi8,
-    _mm512_permutexvar_epi8, _mm512_set1_epi8, _mm512_storeu_si512,
+    _mm512_mask_expandloadu_epi8, _mm512_maskz_expand_epi8, _mm512_maskz_expandloadu_epi8,
+    _mm512_multishift_epi64_epi8, _mm512_permutexvar_epi8, _mm512_set1_epi8, _mm512_storeu_si512,
+    _pdep_u64,
 };
 
 use super::flat::FLAT_TABLES;
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    pub(crate) static USED_FUSION: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
 
 /// The left stream starts at the next nibble after the previous group, which
 /// may be the high nibble of a byte. The same byte permutation works for both.
@@ -76,6 +82,8 @@ unsafe fn merge_flat4_avx512(
     right: &[u8],
     out: &mut [u8],
 ) {
+    #[cfg(all(test, feature = "std"))]
+    USED_FUSION.set(true);
     let left = Flat4::new(symbols);
     let mut consumed = 0;
     for (i, word) in bitmap.as_chunks::<8>().0.iter().enumerate() {
@@ -90,5 +98,69 @@ unsafe fn merge_flat4_avx512(
             _mm512_storeu_si512(out.as_mut_ptr().add(pos).cast(), result);
         }
         consumed += mask.count_ones() as usize;
+    }
+}
+
+/// Merge C + (D + E) without writing the inner result. The child slice
+/// includes the rest of the body to allow a word crossing a byte boundary.
+pub(crate) fn merge_stacked(
+    root: &[u8],
+    child: &[u8],
+    left: &[u8],
+    middle: &[u8],
+    last: &[u8],
+    out: &mut [u8],
+) -> Result<(), (usize, usize)> {
+    assert!(crate::simd::x86::features().avx512);
+    assert!(out.len().is_multiple_of(64) && root.len() == out.len() / 8);
+    assert_eq!(out.len(), left.len() + middle.len() + last.len());
+    let n = middle.len() + last.len();
+    assert!(child.len() >= n.div_ceil(8) + 16);
+    for (bitmap, len, expected) in [(root, out.len(), n), (child, n, last.len())] {
+        let actual = crate::simd::popcount_bits(bitmap, len);
+        if actual != expected {
+            return Err((actual, expected));
+        }
+    }
+    // SAFETY: Feature check covers all intrinsics. Both counts match, all
+    // output groups are complete, and the last child window is readable.
+    unsafe { merge_stacked_avx512(root, child, left, middle, last, out) }
+    Ok(())
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi2,bmi2,popcnt")]
+unsafe fn merge_stacked_avx512(
+    root: &[u8],
+    child: &[u8],
+    left: &[u8],
+    middle: &[u8],
+    last: &[u8],
+    out: &mut [u8],
+) {
+    #[cfg(all(test, feature = "std"))]
+    USED_FUSION.set(true);
+    let mut used = 0;
+    let mut last_used = 0;
+    for (i, word) in root.as_chunks::<8>().0.iter().enumerate() {
+        let mask = u64::from_le_bytes(*word);
+        // SAFETY: Each set root bit consumes one child bit. PDEP maps
+        // exactly those bits to output lanes. Popcounts bound every cursor
+        // by the corresponding slice length, including zero-mask loads.
+        unsafe {
+            let bits = child.as_ptr().add(used / 8).cast::<u128>().read_unaligned();
+            let slots = _pdep_u64((bits >> (used % 8)) as u64, mask);
+            let first =
+                _mm512_maskz_expandloadu_epi8(!mask, left.as_ptr().add(i * 64 - used).cast());
+            let both = _mm512_mask_expandloadu_epi8(
+                first,
+                mask ^ slots,
+                middle.as_ptr().add(used - last_used).cast(),
+            );
+            let merged =
+                _mm512_mask_expandloadu_epi8(both, slots, last.as_ptr().add(last_used).cast());
+            _mm512_storeu_si512(out.as_mut_ptr().add(i * 64).cast(), merged);
+            last_used += slots.count_ones() as usize;
+        }
+        used += mask.count_ones() as usize;
     }
 }
