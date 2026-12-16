@@ -2040,8 +2040,9 @@ impl<'a> BytesView<'a> {
     /// # Errors
     /// Returns an error unless `block_size` is in `1..=MAX_BYTE_BLOCK_SIZE`, `trees` is not
     /// empty, there is one directory entry per block plus a sentinel, body offsets are aligned,
-    /// non-decreasing and at most `payload.len()`, and `block_trees` names an existing tree for
-    /// every block. Malformed block payloads are reported by the reads that decode them.
+    /// both offset sequences are non-decreasing, below 2 GiB and within `payload`, and
+    /// `block_trees` names an existing tree for every block. Reads check the encoded
+    /// contents of each block as they decode it.
     pub fn try_new(
         len: usize,
         block_size: usize,
@@ -2530,6 +2531,10 @@ fn validate_block_offsets(
         hdr = next;
         prev = off;
     }
+    pivco_ensure!(
+        hdr <= BLOCK_OFFSET_MASK,
+        "Pivco byte payload exceeds 2 GiB offset limit"
+    );
     if exact {
         pivco_ensure_eq!(
             prev,
@@ -2540,10 +2545,6 @@ fn validate_block_offsets(
             hdr as usize,
             payload.len(),
             "Pivco final header offset must equal payload length"
-        );
-        pivco_ensure!(
-            hdr <= BLOCK_OFFSET_MASK,
-            "Pivco byte payload exceeds 2 GiB offset limit"
         );
     }
     Ok(())
