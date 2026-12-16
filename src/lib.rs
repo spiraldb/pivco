@@ -48,7 +48,8 @@
 //! - **Tree.** A tree serializes in pre-order, and every node starts with a [`TreeOpcode`]: a leaf
 //!   and its symbol, an internal node and its two children, or a flat subtree of depth `2..=8`
 //!   and its `2^depth` symbols. The tree is at most `11` levels deep, and each symbol appears at
-//!   most once.
+//!   most once. [`PivcoTree::with_vertical_packing`] opts into 64-lane vertical flat codes.
+//!   The default layout is horizontal.
 //! - **Byte container.** A [`ContainerHeader`], the trees and a directory of paired byte offsets
 //!   precede two contiguous streams. The first holds the four-byte-aligned bodies. The second
 //!   holds all blocks’ node headers. Two adjacent directory entries locate both
@@ -105,6 +106,7 @@ pub mod inspect;
 mod joint;
 mod simd;
 mod tree;
+mod vertical;
 mod wire;
 
 pub use bytes::ByteDecoder;
