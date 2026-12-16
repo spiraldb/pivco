@@ -387,6 +387,19 @@ pub(crate) enum PivcoNode {
     },
 }
 
+impl PivcoNode {
+    /// Choose the layout once per fitted node. The horizontal kernels currently
+    /// unpack directly into the output, while vertical decoding stages a tile of codes.
+    /// Parsed trees instead retain the layout specified by each opcode.
+    fn fitted_flat(depth: u8, base_rank: u8) -> Self {
+        Self::Flat {
+            depth,
+            base_rank,
+            vertical: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChildSpec {
     /// Child is a single leaf symbol.
@@ -923,36 +936,6 @@ impl PivcoTree {
             .count()
     }
 
-    /// Opt into 64-lane vertical packing for flat nodes of depth 2 through 7.
-    ///
-    /// This preserves the tree shape and symbol order. Each affected node uses a new
-    /// opcode, so only use this with readers that support [`TreeOpcode::VerticalFlat`].
-    /// Horizontal packing remains the default for newly built trees.
-    ///
-    /// ```
-    /// use pivco::{ByteEncoder, ByteOptions, EncodedBytes};
-    /// let data = [0, 1, 2, 3].repeat(256);
-    /// let opts = ByteOptions::pha();
-    /// let tree = ByteEncoder::fit_tree(&data, opts, false)?.with_vertical_packing();
-    /// let encoded = EncodedBytes::encode_with_tree(&data, tree, opts)?;
-    /// assert_eq!(encoded.decode()?, data);
-    /// # Ok::<(), pivco::Error>(())
-    /// ```
-    #[must_use]
-    pub fn with_vertical_packing(mut self) -> Self {
-        for node in self.nodes.iter_mut() {
-            if let PivcoNode::Flat {
-                depth: 2..=7,
-                vertical,
-                ..
-            } = node
-            {
-                *vertical = true;
-            }
-        }
-        self
-    }
-
     /// Returns the number of equal-depth `Flat` (`2^d`, `d in 2..=8`) nodes in the compiled tree.
     #[must_use]
     pub fn flat_node_count(&self) -> usize {
@@ -1435,11 +1418,7 @@ fn compile_arena_subtree(
                 let idx = nodes.len() as u16;
                 let base_rank = rank_to_sym.len() as u8;
                 record_leaf_slice(syms, rank_to_sym, sym_to_rank);
-                nodes.push(PivcoNode::Flat {
-                    depth,
-                    base_rank,
-                    vertical: false,
-                });
+                nodes.push(PivcoNode::fitted_flat(depth, base_rank));
                 idx
             } else {
                 compile_complete_unflat(syms, tree_depth, rank_to_sym, sym_to_rank, nodes)
@@ -1455,11 +1434,7 @@ fn compile_arena_subtree(
                 let idx = nodes.len() as u16;
                 let base_rank = rank_to_sym.len() as u8;
                 emit_arena_leaves(arena, node_id, rank_to_sym, sym_to_rank);
-                nodes.push(PivcoNode::Flat {
-                    depth: min_d,
-                    base_rank,
-                    vertical: false,
-                });
+                nodes.push(PivcoNode::fitted_flat(min_d, base_rank));
                 return idx;
             }
 
