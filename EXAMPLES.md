@@ -317,7 +317,7 @@ See [Bitmaps](FORMAT.md#bitmaps) in the spec.
 ### Byte container
 
 A nonempty version 1 container places `B + 1` offset pairs after the trees and alignment
-padding. Both words are little-endian `u32` offsets from payload byte zero. The first points
+padding. Each little-endian `u32` counts from its own buffer origin. The first points
 into the node headers and the second into the aligned bodies. Bit 31 of the second word
 flags the **preceding** block as raw. The final pair ends both spans of the last block.
 
@@ -333,8 +333,8 @@ header bytes plus four body bytes. The **52-byte** container has an empty header
   8      04 00 00 00 00 00 00 00   len = 4
  16      00 00 00 00 08 00 00 00   features = 0, tree_len = 8, reserved
  24      01 00 61 01 00 62 00 63   tree
- 32      04 00 00 00 00 00 00 00   (4, 0)
- 40      04 00 00 00 04 00 00 80   (4, 4 | RAW)
+ 32      00 00 00 00 00 00 00 00   (0, 0)
+ 40      00 00 00 00 04 00 00 80   (0, 4 | RAW)
  48      61 62 61 63               raw body
 ```
 
@@ -349,8 +349,8 @@ and eight padded body bytes beat the 32 raw bytes.
   8      20 00 00 00 00 00 00 00   len = 32
  16      00 00 00 00 08 00 00 00   features = 0, tree_len = 8, reserved
  24      01 00 61 01 00 62 00 63   tree
- 32      08 00 00 00 00 00 00 00   (8, 0)
- 40      0c 00 00 00 08 00 00 00   (12, 8)
+ 32      00 00 00 00 00 00 00 00   (0, 0)
+ 40      04 00 00 00 08 00 00 00   (4, 8)
  48      aa aa aa aa aa aa 00 00   root bitmap, right bitmap, two pad bytes
  56      00 10 00 00               raw root marker, n_right = 16, raw right marker
 ```
@@ -368,21 +368,21 @@ body. The 24-byte header and eight-byte tree precede this directory and payload.
 
 ```text
  offset  bytes                     meaning
- 32      08 00 00 00 00 00 00 00   (8, 0)
- 40      08 00 00 00 04 00 00 80   (8, 4 | RAW)
- 48      08 00 00 00 08 00 00 80   (8, 8 | RAW)
- 56      09 00 00 00 08 00 00 00   (9, 8)
+ 32      00 00 00 00 00 00 00 00   (0, 0)
+ 40      00 00 00 00 04 00 00 80   (0, 4 | RAW)
+ 48      00 00 00 00 08 00 00 80   (0, 8 | RAW)
+ 56      01 00 00 00 08 00 00 00   (1, 8)
  64      61 62 61 63               block 0 raw body
  68      62 63 62 63               block 1 raw body
  72      01                        block 2 all-zero marker
 ```
 
 The complete container is 73 bytes. The repeated body offset `8` gives block 2 an empty
-body. The two raw blocks have empty header spans at payload offset `8`.
+body. The two raw blocks have empty header spans at header offset `0`.
 
 For two nonempty header spans, encode `ab` repeated 32 times in two 32-byte blocks.
 The 24-byte header, five-byte tree `01 00 61 00 62` and three zero pad bytes put the
-directory at byte 32. Its pairs are `(8, 0)`, `(9, 4)` and `(10, 8)`. The payload starts at
+directory at byte 32. Its pairs are `(0, 0)`, `(1, 4)` and `(2, 8)`. The payload starts at
 byte 56 and ends at byte 66.
 
 ```text
@@ -390,7 +390,7 @@ aa aa aa aa | aa aa aa aa | 00 00
 block 0       block 1       headers
 ```
 
-Block 1 reads its bitmap from payload bytes 4 through 7 and its marker from payload byte 9.
+Block 1 reads `bodies[4..8]` and `headers[1..2]`. These are file bytes `60..64` and `65..66`.
 The file ends immediately after that marker.
 
 #### Empty input
