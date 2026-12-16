@@ -1455,8 +1455,8 @@ fn vertical_flat_tiles_and_tails() -> Result<()> {
             let mut meta = vec![d];
             meta.extend(0..1u8 << d);
             let horizontal = PivcoTree::from_bytes(&meta)?;
-            let tree = horizontal.clone().with_vertical_packing();
             meta[0] |= 0x10;
+            let tree = PivcoTree::from_bytes(&meta)?;
             assert_eq!(tree.to_bytes(), meta);
             for n in [tile - 1, tile, tile + 1, 2 * tile - 1, 1024 + tile + 3] {
                 let x: Vec<u8> = (0..n)
