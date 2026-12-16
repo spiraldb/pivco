@@ -432,19 +432,28 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             }
             self.hcur = header_pos;
             self.bcur = body_pos;
-            // C and D are flat. Only E needs the padded suffix and the
-            // output as scratch. Keep all three in the existing workspace.
-            let (first_buf, rest) = scratch.split_at_mut(len - right_len);
-            let (middle_buf, last_buf) = rest.split_at_mut(right_len - last_len);
+            // Start each child on a cache line. The workspace holds twice
+            // the block length, so the two gaps (at most 126 bytes) fit
+            // even for the smallest eligible block (16 KiB).
+            let first_len = len - right_len;
+            let middle_len = right_len - last_len;
+            let (first, rest) = scratch.split_at_mut(first_len.next_multiple_of(64));
+            let (middle_region, last_buf) = rest.split_at_mut(middle_len.next_multiple_of(64));
+            let first_buf = &mut first[..first_len];
+            let middle_buf = &mut middle_region[..middle_len];
+            debug_assert_eq!(first_buf.as_ptr().align_offset(64), 0);
+            debug_assert_eq!(middle_buf.as_ptr().align_offset(64), 0);
+            debug_assert_eq!(last_buf.as_ptr().align_offset(64), 0);
+
             unpack_flat_codes(
                 vertical,
                 depth,
-                len - right_len,
+                first_len,
                 &packed[..bytes],
                 self.tree.flat_c2s(base_rank),
                 first_buf,
             );
-            if !self.decode_node(middle, right_len - last_len, middle_buf, out)
+            if !self.decode_node(middle, middle_len, middle_buf, out)
                 || !self.decode_node(last, last_len, last_buf, out)
             {
                 return Err(self.take_err());
