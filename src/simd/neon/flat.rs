@@ -13,6 +13,7 @@ use core::arch::aarch64::vandq_u8;
 use core::arch::aarch64::vandq_u16;
 use core::arch::aarch64::vceqq_u8;
 use core::arch::aarch64::vcombine_u8;
+use core::arch::aarch64::vdupq_n_s8;
 use core::arch::aarch64::vdupq_n_u8;
 use core::arch::aarch64::vdupq_n_u16;
 use core::arch::aarch64::vdupq_n_u32;
@@ -24,6 +25,8 @@ use core::arch::aarch64::vld1q_s8;
 use core::arch::aarch64::vld1q_s16;
 use core::arch::aarch64::vld1q_s32;
 use core::arch::aarch64::vld1q_u8;
+use core::arch::aarch64::vld1q_u8_x2;
+use core::arch::aarch64::vld1q_u8_x4;
 use core::arch::aarch64::vmaxvq_u8;
 use core::arch::aarch64::vmovn_u16;
 use core::arch::aarch64::vorrq_u8;
@@ -33,6 +36,7 @@ use core::arch::aarch64::vqtbl2_u8;
 use core::arch::aarch64::vqtbl2q_u8;
 use core::arch::aarch64::vqtbl4_u8;
 use core::arch::aarch64::vqtbl4q_u8;
+use core::arch::aarch64::vqtbx4q_u8;
 use core::arch::aarch64::vreinterpretq_u8_u16;
 use core::arch::aarch64::vreinterpretq_u8_u32;
 use core::arch::aarch64::vreinterpretq_u8_u64;
@@ -848,4 +852,55 @@ pub(in crate::simd) unsafe fn encode_flat_root_neon<const CHECK_FF: bool>(
         return Err(());
     }
     Ok(idx)
+}
+
+/// Each row of a vertical tile holds 64 consecutive codes at one bit offset.
+/// Decode 16 lanes at a time, keeping the codes in registers until the table lookup.
+pub(in crate::simd) fn unpack_vertical<const D: usize>(
+    packed: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
+    const { assert!(D >= 2 && D <= 7) };
+    let rows = crate::vertical::rows(D);
+    let tile = 64 * rows;
+    assert!(out.len().is_multiple_of(tile));
+    assert_eq!(packed.len(), out.len() / 8 * D);
+    // SAFETY: NEON is enabled for this module. All table loads lie within
+    // the first 128 bytes of lut. Unused tables fold away at each depth.
+    unsafe {
+        let mask = vdupq_n_u8((1 << D) - 1);
+        let small = vld1q_u8(lut.as_ptr());
+        let pair = vld1q_u8_x2(lut.as_ptr());
+        let low = vld1q_u8_x4(lut.as_ptr());
+        let high = vld1q_u8_x4(lut.as_ptr().add(64));
+        for (src, dst) in packed
+            .chunks_exact(tile / 8 * D)
+            .zip(out.chunks_exact_mut(tile))
+        {
+            for lane in [0, 16, 32, 48] {
+                for row in 0..rows {
+                    let bit = row * D;
+                    let offset = bit / 8 * 64 + lane;
+                    let shift = (bit % 8) as i8;
+                    // A crossing code always has another 64-byte row in this
+                    // tile. Each load and store stays within its lane group.
+                    let first = vld1q_u8(src.as_ptr().add(offset));
+                    let mut codes = vshlq_u8(first, vdupq_n_s8(-shift));
+                    if bit % 8 + D > 8 {
+                        let next = vld1q_u8(src.as_ptr().add(offset + 64));
+                        codes = vorrq_u8(codes, vshlq_u8(next, vdupq_n_s8(8 - shift)));
+                    }
+                    let idx = vandq_u8(codes, mask);
+                    let symbols = match D {
+                        2..=4 => vqtbl1q_u8(small, idx),
+                        5 => vqtbl2q_u8(pair, idx),
+                        6 => vqtbl4q_u8(low, idx),
+                        _ => vqtbx4q_u8(vqtbl4q_u8(low, idx), high, vsubq_u8(idx, vdupq_n_u8(64))),
+                    };
+                    vst1q_u8(dst.as_mut_ptr().add(row * 64 + lane), symbols);
+                }
+            }
+        }
+    }
 }
