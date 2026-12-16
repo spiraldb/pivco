@@ -29,10 +29,10 @@ use crate::simd::merge_vec_cst_in_place;
 use crate::simd::merge_vec_vec;
 use crate::simd::merge_vec_vec_in_place_left;
 use crate::simd::merge_vec_vec_in_place_right;
-use crate::simd::unpack_flat_codes;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::vertical::unpack_flat_codes;
 
 use super::ByteBlock;
 use super::DecodeWorkspace;
@@ -190,7 +190,11 @@ fn try_decode_trivial_root(
             out[..block_len].fill(*sym);
             Some(Ok(()))
         }
-        PivcoNode::Flat { depth, base_rank } => {
+        PivcoNode::Flat {
+            depth,
+            base_rank,
+            vertical,
+        } => {
             let nbytes = (block_len * usize::from(*depth)).div_ceil(8);
             if nbytes > wire.len() {
                 return Some(Err(pivco_err!(
@@ -212,6 +216,7 @@ fn try_decode_trivial_root(
             } else {
                 let c2s = tree.flat_c2s(*base_rank);
                 unpack_flat_codes(
+                    *vertical,
                     *depth,
                     block_len,
                     &wire[..nbytes],
@@ -392,6 +397,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         let PivcoNode::Flat {
             depth: 4,
             base_rank,
+            vertical: false,
         } = self.tree.nodes[usize::from(left)]
         else {
             return Ok(false);
@@ -582,7 +588,11 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 out[..len].fill(sym);
                 true
             }
-            PivcoNode::Flat { depth, base_rank } => {
+            PivcoNode::Flat {
+                depth,
+                base_rank,
+                vertical,
+            } => {
                 let nbytes = (len * usize::from(depth)).div_ceil(8);
                 let Some(next_bcur) = self
                     .bcur
@@ -594,6 +604,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 self.trace.field(self.bcur, next_bcur, Field::FlatCodes);
                 let c2s = self.tree.flat_c2s(base_rank);
                 unpack_flat_codes(
+                    vertical,
                     depth,
                     len,
                     &self.body[self.bcur..next_bcur],

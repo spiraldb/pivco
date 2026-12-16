@@ -1275,6 +1275,7 @@ impl ByteEncoder {
             PivcoNode::Flat {
                 depth: 8,
                 base_rank: 0,
+                ..
             } => {
                 let start = out.len();
                 let pad = (4 - (n & 3)) & 3;
@@ -1285,6 +1286,7 @@ impl ByteEncoder {
             PivcoNode::Flat {
                 depth: d @ 2..=7,
                 base_rank: 0,
+                vertical: false,
             } => {
                 let start = out.len();
                 if let Some(missing) = try_encode_flat_root(
