@@ -12,6 +12,7 @@
 mod dp;
 mod encode;
 mod flat;
+pub(crate) mod fused;
 mod merge;
 mod rans;
 

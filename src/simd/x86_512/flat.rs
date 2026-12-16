@@ -65,7 +65,7 @@ const fn flat_tables() -> [([u8; 64], [u8; 64]); 8] {
     tables
 }
 
-static FLAT_TABLES: [([u8; 64], [u8; 64]); 8] = flat_tables();
+pub(super) static FLAT_TABLES: [([u8; 64], [u8; 64]); 8] = flat_tables();
 
 /// Unpacks two nibbles per source byte with one widening load per 64 symbols.
 ///
