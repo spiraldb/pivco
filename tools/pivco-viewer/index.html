@@ -232,6 +232,7 @@ function why(r) {
     case "tree_len": return "Byte length of the first tree, so the reader knows where the next section starts.";
     case "opcode": return i.op === "internal" ? "01: internal node. Its left subtree follows, then its right. In every block that sends it values it writes a marker in node_headers and a bitmap in body: bit 0 routes a value left, bit 1 right."
       : i.op === "leaf" ? "00: leaf, followed by its symbol. Leaves write nothing in a block payload: every value that reaches a leaf is its symbol. A single-leaf root means one distinct symbol and empty payloads."
+      : i.op === "vertical" ? `1${i.flat_depth}: vertical flat subtree of depth ${i.flat_depth}. Full tiles store 64 interleaved lanes. The tail uses horizontal codes.`
       : `0${i.flat_depth}: flat subtree of depth ${i.flat_depth}. All ${1 << i.flat_depth} leaves sit at the same depth, so instead of ${i.flat_depth} levels of bitmaps each value stores one ${i.flat_depth}-bit code in body, decoded with one table lookup. Its symbols follow in code order.`;
     case "symbol": return "The leaf's symbol. Ranks number leaves in code order (pre-order). A tree whose symbols increase with rank is order-preserving, so < and > predicates run directly on its bitmaps.";
     case "flat_symbols": return "The flat subtree's symbols in code order: code c decodes to the c-th byte here.";
@@ -330,6 +331,11 @@ function load(bytes, layout) {
   const map = new Int32Array(bytes.length).fill(-1);
   for (const r of regs) for (let k = r.s; k < r.e && k < map.length; k++) map[k] = r.idx;
   for (const blk of layout.blocks) { blk.syms = unhex(blk.symbols); blk.info = null; }
+  for (const r of regs) {
+    if (r.kind !== "opcode" || r.info.op !== "vertical") continue;
+    const node = layout.trees[r.tree]?.nodes[+r.info.ref.slice(1)];
+    if (node) node.vertical = true;
+  }
   S = {bytes, map, regs, layout};
   S.rows = buildRows();
   hover = pin = focusNode = ext = null; treeIdx = 0; cur = null;
@@ -434,7 +440,24 @@ function scrollTo(o) {
 
 /* ---- Inspector ---- */
 const le = (b, o, n) => { let v = 0n; for (let i = n - 1; i >= 0; i--) v = (v << 8n) | BigInt(b[o + i] ?? 0); return v; };
-function bitsAt(b, base, bit, w) { let v = 0; for (let i = 0; i < w; i++) { const p = bit + i; if ((b[base + (p >> 3)] >> (p & 7)) & 1) v |= 1 << i; } return v; }
+function bitsAt(b, base, bit, w, stride) { let v = 0; for (let i = 0; i < w; i++) { const p = bit + i; if ((b[base + (p >> 3) * stride] >> (p & 7)) & 1) v |= 1 << i; } return v; }
+// Find the codes touching a byte in a flat region, including codes crossing byte boundaries.
+function flatCodesAt(b, base, off, d, n, vertical) {
+  const rows = d === 4 ? 2 : d % 2 === 0 ? 4 : 8;
+  const tileBytes = rows * d * 8;
+  const tile = Math.floor(off / tileBytes);
+  const tiled = vertical && (tile + 1) * rows * 64 <= n;
+  const stride = tiled ? 64 : 1;
+  const start = tiled ? tile * tileBytes + off % 64 : 0;
+  const first = tiled ? tile * rows * 64 + off % 64 : 0;
+  const bit = (off - start) / stride * 8;
+  const codes = [];
+  for (let row = Math.floor(bit / d); row * d < bit + 8; row++) {
+    const i = first + row * stride;
+    if (i < n) codes.push([i, bitsAt(b, base + start, row * d, d, stride)]);
+  }
+  return codes;
+}
 function treeNodes(t) { return S.layout.trees[t]?.nodes || []; }
 
 function detail(r, a) {
@@ -467,11 +490,11 @@ function detail(r, a) {
     case "rans_words": { const k = off >> 1, st = e?.rans?.find(s => s[2] === k); kv.push(["Word", `${k} of ${(r.e - r.s) / 2}`], ["Value", "0x" + le(b, r.s + 2 * k, 2).toString(16).padStart(4, "0")]);
       if (st) kv.push(["Read by", `lane ${st[0] & 31} after stripe ${st[0] >> 5} (bitmap byte ${st[0]})`]); break; }
     case "flat_codes": {
-      const t = treeNodes(r.tree)[r.node], d = t?.depth || 1, n = e ? e.n : 0, lo = Math.floor(off * 8 / d), hi = Math.min(n - 1, Math.floor((off * 8 + 7) / d));
-      const cells = [];
-      for (let c = lo; c <= hi; c++) { const code = bitsAt(b, r.s, c * d, d); cells.push(`<span class="one">${esc(symShort(t.syms[code]))}<small>#${c}=${code}</small></span>`); }
+      const t = treeNodes(r.tree)[r.node], d = t?.depth || 1;
+      const codes = flatCodesAt(b, r.s, off, d, e?.n || 0, t?.vertical);
+      const cells = codes.map(([c, code]) => `<span class="one">${esc(symShort(t.syms[code]))}<small>#${c}=${code}</small></span>`);
       extra = `<div class="bits">${cells.join("")}</div>`;
-      kv.push(["Depth", d], ["Hovered byte", `codes ${lo}–${hi}; #index = code → symbol`]); break; }
+      kv.push(["Depth", d], ["Hovered byte", "Each cell shows #index = code and the decoded symbol."]); break; }
   }
   return {kv, extra};
 }

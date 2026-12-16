@@ -315,7 +315,9 @@ pub fn tree_nodes(tree: &PivcoTree) -> Vec<TreeNode> {
         .iter()
         .map(|node| match *node {
             PivcoNode::SingleLeaf { sym } => TreeNode::SingleLeaf { sym },
-            PivcoNode::Flat { depth, base_rank } => TreeNode::Flat {
+            PivcoNode::Flat {
+                depth, base_rank, ..
+            } => TreeNode::Flat {
                 depth,
                 symbols: tree.flat_c2s(base_rank)[..1usize << depth].to_vec(),
             },

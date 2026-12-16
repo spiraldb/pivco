@@ -30,7 +30,8 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
   field into the lowest bits of byte `0`; a field that crosses a byte boundary places its low bits
   in the remaining high bits of the current byte and continues at bit `0` of the next. Writers zero
   unused high bits in the final byte of raw bitmaps, flat-subtree codes, and rANS bitmap padding;
-  readers ignore those unused high bits.
+  readers ignore those unused high bits. Within a [vertical tile](#flat-code-layouts) this bit
+  order applies independently to each lane.
 
 ## Overview
 
@@ -71,7 +72,7 @@ the specification, and the examples illustrate it.
 | New tree node kind | New tree opcode | Rejects: unknown opcode |
 | New bitmap codec | New bitmap marker | Rejects: unknown marker |
 | Different rANS lanes or tables | New rANS variant | Rejects: unknown variant |
-| Anything an old reader would misread, such as a header stride, a new payload section or a flat layout | New feature bit | Rejects: unsupported feature |
+| Anything an old reader would misread, such as a header stride, a new payload section or a changed layout under an existing opcode | New feature bit | Rejects: unsupported feature |
 | New tree construction strategy (`PivcoTreeMode`) | None; the writer chooses it | Reads it |
 
 Do not assign ranges to features that are not designed yet. Reserve the next value only when its
@@ -101,6 +102,7 @@ A tree serializes in pre-order. Each node starts with a one-byte opcode:
 | `0x00` | Leaf | Symbol (1 byte) |
 | `0x01` | Internal node | Left child, then right child |
 | `0x02`–`0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order (`0..2^d`) |
+| `0x12`–`0x17` | Vertical flat subtree of depth `d = opcode - 0x10` | Same symbol table as the horizontal flat subtree |
 | Others | Reserved | — |
 
 Validity rules:
@@ -116,12 +118,41 @@ Validity rules:
 
 See [Tree](EXAMPLES.md#tree) in the examples.
 
+### Flat code layouts
+
+The opcode of each flat node chooses the layout of its codes in every compressed block using
+that tree. Horizontal and vertical nodes can coexist. Both layouts use exactly `ceil(n * d / 8)`
+bytes for the `n` values reaching the node, in addition to any block padding. Neither adds a node
+header. The symbol table and code assignments are identical. Older readers reject the vertical
+opcode when loading the tree, so writers must opt in only for readers that support it.
+
+- **Horizontal** (`0x02`–`0x08`, default). Code `i` starts at bit `i * d`, LSB-first.
+- **Vertical** (`0x12`–`0x17`). Starting at the first value of this node in each block, divide
+  the codes into complete tiles of `64 * R` values, where `R = 8 / gcd(8, d)`. Pack the remaining
+  values horizontally starting at the next byte. Tiles never cross nodes or blocks.
+
+| Depth | Rows per tile | Values per tile | Bytes per tile |
+| --- | ---: | ---: | ---: |
+| 2 | 4 | 256 | 64 |
+| 3 | 8 | 512 | 192 |
+| 4 | 2 | 128 | 64 |
+| 5 | 8 | 512 | 320 |
+| 6 | 4 | 256 | 192 |
+| 7 | 8 | 512 | 448 |
+
+Each tile has 64 lanes regardless of CPU. Lane `l` packs codes `l, l + 64, l + 128, ...`
+LSB-first. Store byte 0 of every lane in order, then byte 1 of every lane, and so on.
+Precisely, for bit `j` of code `i` within the tile (both zero-based), let
+`p = floor(i / 64) * d + j`. Store it in bit `p mod 8` of byte
+`64 * floor(p / 8) + (i mod 64)` relative to the tile start. See the
+[three-bit example](EXAMPLES.md#vertical-flat-subtree).
+
 ## Block payload
 
 A block of `n > 0` values dispatches on the root of the tree:
 
 - **Leaf root (`0x00`)**: the block payload is **empty** (`0` bytes).
-- **Flat-subtree root of depth `d` (`0x02`–`0x08`)**: one `d`-bit code per value, packed LSB-first
+- **Flat-subtree root of depth `d`**: one `d`-bit code per value in the [node’s layout](#flat-code-layouts), packed
   into `ceil(n * d / 8)` bytes (unused high bits of the last byte `0`), followed by `0`–`3` zero pad
   bytes to a multiple of `4` bytes (`0` header overhead; at `d = 8` with symbols in byte order
   `0..=255`, the payload is the block itself padded to `4` bytes).
@@ -141,8 +172,8 @@ Inside an internal-root block, the tree is walked in pre-order. Any node receivi
 nothing to `node_headers` and nothing to `body`:
 
 - **Leaf (`0x00`)**: writes nothing to `node_headers` and nothing to `body`.
-- **Flat subtree of depth `d` (`0x02`–`0x08`) with `n > 0` values**: writes nothing to
-  `node_headers`, and writes `ceil(n * d / 8)` LSB-first packed code bytes to `body` (unused high
+- **Flat subtree of depth `d` with `n > 0` values**: writes nothing to
+  `node_headers`, and writes `ceil(n * d / 8)` code bytes in the [node’s layout](#flat-code-layouts) to `body` (unused high
   bits of the last byte `0`).
 - **Internal node (`0x01`) with `n > 0` values**: represents an `n`-bit [bitmap](#bitmaps) where `0`
   routes a value to the left child and `1` routes it to the right child, preserving relative order

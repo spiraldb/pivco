@@ -97,7 +97,17 @@ pub(super) fn skip_subtree(
 }
 
 #[inline]
-fn decode_flat_at(packed: &[u8], depth_usize: usize, pos: usize, c2s: &[u8; 256]) -> u8 {
+fn decode_flat_at(
+    vertical: bool,
+    n: usize,
+    packed: &[u8],
+    depth_usize: usize,
+    pos: usize,
+    c2s: &[u8; 256],
+) -> u8 {
+    if vertical && let Some(code) = crate::vertical::code_at(packed, n, depth_usize, pos) {
+        return c2s[usize::from(code)];
+    }
     let bit_pos = pos * depth_usize;
     let byte_idx = bit_pos >> 3;
     let bit_off = bit_pos & 7;
@@ -128,7 +138,11 @@ pub(crate) fn decode_symbol_at_block(
             verify_zero_tail_pad(payload_bytes, 0)?;
             return Ok(*sym);
         }
-        PivcoNode::Flat { depth, base_rank } => {
+        PivcoNode::Flat {
+            depth,
+            base_rank,
+            vertical,
+        } => {
             let depth_usize = usize::from(*depth);
             let nbytes = (block_len * depth_usize).div_ceil(8);
             pivco_ensure!(
@@ -138,6 +152,8 @@ pub(crate) fn decode_symbol_at_block(
             verify_zero_tail_pad(payload_bytes, nbytes)?;
             let c2s = tree.flat_c2s(*base_rank);
             return Ok(decode_flat_at(
+                *vertical,
+                block_len,
                 &payload_bytes[..nbytes],
                 depth_usize,
                 pos_in_block,
@@ -161,7 +177,11 @@ pub(crate) fn decode_symbol_at_block(
         );
         match &tree.nodes[usize::from(node_idx)] {
             PivcoNode::SingleLeaf { sym } => return Ok(*sym),
-            PivcoNode::Flat { depth, base_rank } => {
+            PivcoNode::Flat {
+                depth,
+                base_rank,
+                vertical,
+            } => {
                 let depth_usize = usize::from(*depth);
                 let nbytes = (len * depth_usize).div_ceil(8);
                 let end = bcur
@@ -169,7 +189,14 @@ pub(crate) fn decode_symbol_at_block(
                     .filter(|&e| e <= body.len())
                     .ok_or_else(|| pivco_err!("Truncated PIVCO flat subtree ({nbytes} bytes)"))?;
                 let c2s = tree.flat_c2s(*base_rank);
-                return Ok(decode_flat_at(&body[bcur..end], depth_usize, pos, c2s));
+                return Ok(decode_flat_at(
+                    *vertical,
+                    len,
+                    &body[bcur..end],
+                    depth_usize,
+                    pos,
+                    c2s,
+                ));
             }
             PivcoNode::Internal {
                 left_child,

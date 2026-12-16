@@ -46,7 +46,8 @@ pub(crate) const BLOCK_OFFSET_MASK: u32 = !RAW_BLOCK_BIT;
 /// | `0x00` | Leaf | Its symbol (1 byte) |
 /// | `0x01` | Internal node | Left child, then right child |
 /// | `0x02..=0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order |
-/// | `0x09..=0xFF` | Reserved | — |
+/// | `0x12..=0x17` | Vertical flat subtree of depth `d = opcode - 0x10` | Same symbols as a flat subtree |
+/// | Others | Reserved | — |
 ///
 /// A valid tree is at most `11` levels deep, counting the root as depth `0` and a flat subtree of
 /// depth `d` as `d` levels. Each symbol appears at most once, and the root consumes every byte of
@@ -82,6 +83,12 @@ pub enum TreeOpcode {
         /// Depth in `MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH`.
         depth: u8,
     },
+    /// `0x12..=0x17` stores the same symbol table as [`Self::Flat`]. Full tiles of
+    /// codes in the block payload use 64 vertical lanes.
+    VerticalFlat {
+        /// Depth in `2..=7`.
+        depth: u8,
+    },
 }
 
 impl TreeOpcode {
@@ -94,26 +101,32 @@ impl TreeOpcode {
     ///
     /// # Errors
     ///
-    /// Returns an error for any byte above `0x08`, all of which are reserved.
+    /// Returns an error for any reserved opcode.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
         match byte {
             0x00 => Ok(Self::Leaf),
             0x01 => Ok(Self::Internal),
             Self::MIN_FLAT_DEPTH..=Self::MAX_FLAT_DEPTH => Ok(Self::Flat { depth: byte }),
+            0x12..=0x17 => Ok(Self::VerticalFlat { depth: byte - 0x10 }),
             _ => pivco_bail!("Invalid PivcoTree opcode {byte:#x}"),
         }
     }
 
-    /// Returns the opcode byte. A `Flat` depth outside `MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH` writes
-    /// a byte that [`Self::from_byte`] rejects.
+    /// Returns the opcode byte. Invalid flat depths produce the reserved byte `0xff`.
     #[inline]
     #[must_use]
     pub const fn to_byte(self) -> u8 {
         match self {
             Self::Leaf => 0x00,
             Self::Internal => 0x01,
-            Self::Flat { depth } => depth,
+            Self::Flat {
+                depth: depth @ 2..=8,
+            } => depth,
+            Self::VerticalFlat {
+                depth: depth @ 2..=7,
+            } => 0x10 + depth,
+            Self::Flat { .. } | Self::VerticalFlat { .. } => 0xff,
         }
     }
 }
@@ -403,7 +416,11 @@ mod tests {
     fn test_tree_opcodes_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
             let parsed = TreeOpcode::from_byte(byte);
-            assert_eq!(parsed.is_ok(), byte <= 0x08, "opcode {byte:#x}");
+            assert_eq!(
+                parsed.is_ok(),
+                matches!(byte, 0..=8 | 0x12..=0x17),
+                "opcode {byte:#x}"
+            );
             if let Ok(opcode) = parsed {
                 assert_eq!(opcode.to_byte(), byte);
             }

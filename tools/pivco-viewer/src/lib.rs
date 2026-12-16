@@ -189,6 +189,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
                 TreeOpcode::Leaf => ("leaf", None),
                 TreeOpcode::Internal => ("internal", None),
                 TreeOpcode::Flat { depth } => ("flat", Some(depth)),
+                TreeOpcode::VerticalFlat { depth } => ("vertical", Some(depth)),
                 _ => ("unknown", None),
             };
             (
@@ -338,6 +339,31 @@ mod tests {
         assert_eq!(v["error"], Value::Null);
         assert_eq!(v["blocks"][0]["raw"], false);
         assert!(v["blocks"][0]["split"].is_array());
-        assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "aaaaaaaa");
+        // The decoder can report children before the root.
+        assert!(v["blocks"][0]["bitmaps"].as_array().is_some_and(|bitmaps| {
+            bitmaps
+                .iter()
+                .any(|b| b["node"] == 0 && b["bits"] == "aaaaaaaa")
+        }));
+    }
+
+    #[test]
+    fn vertical_opcode_identifies_the_flat_node() {
+        let tree = pivco::PivcoTree::from_bytes(&[0x12, 0, 1, 2, 3]).unwrap();
+        let input = [0, 1, 2, 3].repeat(64);
+        let enc =
+            pivco::EncodedBytes::encode_with_tree(&input, tree, pivco::ByteOptions::ph()).unwrap();
+        let v: Value = serde_json::from_str(&inspect_bytes_json(&enc.to_bytes().unwrap())).unwrap();
+        assert_eq!(v["error"], Value::Null);
+        assert_eq!(v["blocks"][0]["symbols"], super::hex(&input));
+        assert!(v["regions"].as_array().is_some_and(|regs| {
+            regs.iter().any(|r| {
+                r[2] == "opcode"
+                    && r[3]["op"] == "vertical"
+                    && r[3]["ref"] == "n0"
+                    && r[3]["flat_depth"] == 2
+                    && r[4] == 0
+            })
+        }));
     }
 }
