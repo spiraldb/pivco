@@ -85,15 +85,13 @@ impl DecodeWorkspace {
             &mut []
         };
         DirectDec::new(tree, hdr, body, &mut bm_buf, trace)
-            .decode_padded_root(block_len, root_buf, scratch)?;
+            .decode_root(block_len, root_buf, scratch)?;
         Ok(&root_buf[..block_len])
     }
 
-    /// Decodes a block straight into `out[..block_len]`, so the caller's buffer receives the
-    /// final merge without a copy through the workspace.
-    ///
-    /// `out` must hold at least `block_len + MERGE_OVERREAD` bytes: SIMD merges may read (but
-    /// never write) up to `MERGE_OVERREAD` bytes past `block_len`.
+    /// Place the final merge at the caller's output address. When the
+    /// destination ends at the block boundary, keep the children in
+    /// workspace storage for kernels that need padded vector loads.
     pub(crate) fn decode_block_symbols_into(
         &mut self,
         tree: &PivcoTree,
@@ -101,10 +99,7 @@ impl DecodeWorkspace {
         block: ByteBlock<'_>,
         out: &mut [u8],
     ) -> Result<()> {
-        pivco_ensure!(
-            out.len() >= block_len + MERGE_OVERREAD,
-            "Pivco block output needs {MERGE_OVERREAD} bytes of overread slack"
-        );
+        pivco_ensure!(out.len() >= block_len, "Pivco block output too short");
         pivco_ensure!(
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
             "Invalid Pivco block length {block_len}"
@@ -114,40 +109,12 @@ impl DecodeWorkspace {
         {
             return res;
         }
-        self.ensure_for_tree(tree, block_len, false);
-        let (hdr, body) = (block.headers, block.body);
-        let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-        let scratch = if tree.has_vec_vec {
-            aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
-        } else {
-            &mut []
-        };
-        let mut no_trace = ();
-        DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace)
-            .decode_padded_root(block_len, out, scratch)
-    }
-
-    /// Decodes a single block directly into an exact-length `out` (`out.len() == block_len`)
-    /// without requiring `MERGE_OVERREAD` slack on `out` and without copying `root_syms -> out`:
-    /// subtree merges execute inside `(self.root_syms, self.scratch)` (both padded with
-    /// `MERGE_OVERREAD`) while the final root op writes straight into `out`.
-    pub(crate) fn decode_block_symbols_exact(
-        &mut self,
-        tree: &PivcoTree,
-        block_len: usize,
-        block: ByteBlock<'_>,
-        out: &mut [u8],
-    ) -> Result<()> {
-        debug_assert_eq!(out.len(), block_len);
-        pivco_ensure!(
-            (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
-            "Invalid Pivco block length {block_len}"
-        );
-        if let Some(res) = try_decode_trivial_root(tree, block_len, block, out, &mut ()) {
-            return res;
-        }
-        self.ensure_for_tree(tree, block_len, true);
-        let root_buf = aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET);
+        // AVX-512 masks its tail loads. Other kernels can fall back to
+        // scalar work for most of a skewed merge without padded inputs.
+        let tight = out.len() - block_len < MERGE_OVERREAD;
+        #[cfg(target_arch = "x86_64")]
+        let tight = tight && !crate::simd::x86::features().avx512;
+        self.ensure_for_tree(tree, block_len, tight);
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let scratch = if tree.has_vec_vec {
@@ -157,8 +124,13 @@ impl DecodeWorkspace {
         };
         let mut no_trace = ();
         let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace);
-        dec.decode_root_exact(block_len, root_buf, scratch, out)?;
-        dec.finish()
+        if tight {
+            let root_buf = aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET);
+            dec.decode_root_exact(block_len, root_buf, scratch, &mut out[..block_len])?;
+            dec.finish()
+        } else {
+            dec.decode_root(block_len, out, scratch)
+        }
     }
 }
 
@@ -363,9 +335,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
     }
 
     #[inline]
-    fn decode_padded_root(mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<()> {
-        // Fused merges reuse the padded output as scratch for a child.
-        // An exact-length destination cannot provide that overread space.
+    fn decode_root(mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<()> {
         #[cfg(target_arch = "x86_64")]
         if !T::WANTS_BITMAP
             && len >= 16 * 1024
@@ -400,7 +370,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         }
     }
 
-    /// Only the padded root can supply both the destination and full scratch.
+    /// The root can use the full workspace to stage child streams.
     #[cfg(target_arch = "x86_64")]
     fn try_fused_root(&mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<bool> {
         let PivcoNode::Internal {
@@ -540,10 +510,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 match left_child {
                     ChildSpec::Leaf(sym) => caller_out.fill(sym),
                     ChildSpec::Node(l_idx) => {
-                        if !self.decode_node(l_idx, block_len, root_buf, scratch) {
+                        if !self.decode_node(l_idx, block_len, caller_out, scratch) {
                             return Err(self.take_err());
                         }
-                        caller_out.copy_from_slice(&root_buf[..block_len]);
                     }
                 }
                 return Ok(());
@@ -552,10 +521,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 match right_child {
                     ChildSpec::Leaf(sym) => caller_out.fill(sym),
                     ChildSpec::Node(r_idx) => {
-                        if !self.decode_node(r_idx, block_len, root_buf, scratch) {
+                        if !self.decode_node(r_idx, block_len, caller_out, scratch) {
                             return Err(self.take_err());
                         }
-                        caller_out.copy_from_slice(&root_buf[..block_len]);
                     }
                 }
                 return Ok(());

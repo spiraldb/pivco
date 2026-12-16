@@ -1448,6 +1448,29 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
 }
 
 #[test]
+fn exact_output_preserves_guards_and_handles_short_final_blocks() -> Result<()> {
+    let tree = PivcoTree::from_bytes(&[1, 1, 0, 0, 0, 1, 1, 0, 2, 0, 3])?;
+    with_each_simd_level(|| {
+        for tail in [1, 7, 31, 63, 64, 65, 1024] {
+            let data: Vec<_> = (0..1024 + tail)
+                .map(|i| ((i * 3 + i / 5) % 4) as u8)
+                .collect();
+            let encoded = EncodedBytes::encode_with_tree(
+                &data,
+                tree.clone(),
+                ByteOptions::ph().with_block_size(1024),
+            )?;
+            let wire = encoded.to_bytes()?;
+            let mut out = vec![0xa5; data.len() + 2];
+            crate::decompress_bytes_into(&wire, &mut out[1..=data.len()])?;
+            assert_eq!(&out[1..=data.len()], &data);
+            assert_eq!((out[0], out[data.len() + 1]), (0xa5, 0xa5));
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn workspace_alignment_uses_existing_prefix() {
     let mut storage = [0u8; 64 + 64 + 512];
     for offset in 0..64 {

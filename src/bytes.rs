@@ -45,7 +45,6 @@ use crate::format::FormatFeatures;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 use crate::joint::JointEffort;
-use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::all_bytes_covered;
 use crate::simd::all_bytes_eq;
@@ -1530,7 +1529,7 @@ impl ByteDecoder {
             "Pivco byte block length {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
         self.ws
-            .decode_block_symbols_exact(tree, block_len, block, out)
+            .decode_block_symbols_into(tree, block_len, block, out)
     }
 
     /// Decodes a single encoded block of `block_len` bytes and returns a borrowed slice into the
@@ -3380,11 +3379,7 @@ fn decompress_raw_container(
 /// Decodes block `block_idx` of a stream of length `stream_len` into `out` (`out.len() >=
 /// stream_len`).
 ///
-/// Decode in place when the output has room for SIMD overreads. A single-node tree
-/// (leaf, flat, or two leaves) needs no slack and can always use the exact output slice.
-/// For larger trees near the end, borrow slack from the previous block, then move the
-/// result forward and restore the borrowed bytes. If neither side has room, use the
-/// exact-length decoder with a separate root buffer.
+/// Decode directly at the final offset, including the last block.
 #[inline]
 fn decode_block_at(
     ws: &mut DecodeWorkspace,
@@ -3401,22 +3396,7 @@ fn decode_block_at(
         out[start..start + block_len].fill(sym);
         return Ok(());
     }
-    let shift = (start + block_len + MERGE_OVERREAD).saturating_sub(out.len());
-    if shift == 0 {
-        ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
-    } else if shift <= start && tree.nodes.len() > 1 {
-        let lo = start - shift;
-        let mut saved = [0u8; MERGE_OVERREAD];
-        saved[..shift].copy_from_slice(&out[lo..start]);
-        let res = ws.decode_block_symbols_into(tree, block_len, wire, &mut out[lo..]);
-        if res.is_ok() {
-            out.copy_within(lo..lo + block_len, start);
-        }
-        out[lo..start].copy_from_slice(&saved[..shift]);
-        res
-    } else {
-        ws.decode_block_symbols_exact(tree, block_len, wire, &mut out[start..start + block_len])
-    }
+    ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
 }
 
 /// Returns the decompressed length of a [`compress_bytes`] container.
