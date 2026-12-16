@@ -367,11 +367,11 @@ mod tests {
         assert_eq!(
             fields,
             [
-                ("header_offset", 8),
+                ("header_offset", 0),
                 ("block_offset", 0),
-                ("header_offset", 9),
+                ("header_offset", 1),
                 ("block_offset", 4),
-                ("header_offset", 10),
+                ("header_offset", 2),
                 ("block_offset", 8),
             ]
         );
