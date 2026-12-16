@@ -70,6 +70,7 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | Benchmark | What it runs |
 |---|---|
 | `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
+| `fast_root_decode_into` | Fast PHA on fixed 512 KiB prefixes of URL and Dickens at 16 and 32 KiB per block, with automatic layout selection |
 | `dickens_flat_decode_into` | Pre-parsed Dickens PHA decode on the same tree with horizontal or vertical flat codes and 32 KiB blocks |
 | `ph_d3_decode_into` | `EncodedBytes::decode_into` on a pre-parsed PH Shallow D3 array, one tree with 32 KiB blocks |
 | `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
@@ -242,7 +243,7 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 25 Rust
+Simulation excludes system-call time and measures one cold iteration. CI measures the 29 Rust
 workloads listed in [AGENTS.md](AGENTS.md). Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.
