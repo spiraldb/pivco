@@ -218,8 +218,11 @@ fn prop_bytes_roundtrip_view_predicates_and_inspect(tc: TestCase) {
         let (first_header, first_body) = eb.block_offsets().next().expect("first block");
         let (end_header, end_body) = eb.block_offsets().last().expect("sentinel");
         assert_eq!(first_body, 0);
-        assert_eq!(end_body & 0x7fff_ffff, first_header);
-        assert_eq!(end_header as usize, eb.payload().len());
+        assert_eq!(first_header, 0);
+        assert_eq!((end_body & 0x7fff_ffff) as usize, eb.bodies().len());
+        assert_eq!(end_header as usize, eb.headers().len());
+        assert_eq!(view.headers(), eb.headers());
+        assert_eq!(view.bodies(), eb.bodies());
     }
 
     let mut full = vec![0u8; input.len()];
