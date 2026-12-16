@@ -291,7 +291,7 @@ pub struct TreeCache {
     entries: Vec<CachedTreeEntry>,
     active: usize,
     tick: u64,
-    config: Option<(PivcoTreeMode, bool, u8)>,
+    config: Option<(PivcoTreeMode, bool, u8, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -781,7 +781,8 @@ impl ByteEncoder {
 
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
-        let cfg = (opts.tree_mode, opts.allow_flat, max_depth);
+        // The block size sets the number of complete tiles available to a flat node.
+        let cfg = (opts.tree_mode, opts.allow_flat, max_depth, block_size);
         if cache.config != Some(cfg) {
             cache.clear();
             cache.config = Some(cfg);

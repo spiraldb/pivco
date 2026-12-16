@@ -1472,6 +1472,18 @@ fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
     assert_eq!(forced.tree(), small.tree());
     assert_eq!(large.serialized_len(), forced.serialized_len());
     assert!(large.bodies() != forced.bodies());
+
+    // Equal encoded lengths cannot tell the cache that the tile budget changed.
+    let mut encoder = ByteEncoder::new();
+    let mut cache = crate::TreeCache::new();
+    for (size, expected) in [(4096, &large), (2048, &small), (4096, &large)] {
+        let mut wire = Vec::new();
+        let opts = opts.with_block_size(size);
+        assert!(!encoder.compress_with_tree_cache_into(&input, &mut cache, opts, &mut wire)?);
+        assert_eq!(EncodedBytes::from_bytes(&wire)?.tree(), expected.tree());
+        wire.clear();
+        assert!(encoder.compress_with_tree_cache_into(&input, &mut cache, opts, &mut wire)?);
+    }
     Ok(())
 }
 
