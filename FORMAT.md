@@ -130,6 +130,10 @@ See [Tree](EXAMPLES.md#tree) in the examples.
 
 ### Flat code layouts
 
+Vertical packing gives all 64 consecutive codes in a row the same bit offset within their
+lanes. A SIMD decoder can use uniform shifts even when the row spans two bytes per lane.
+See the [worked comparison](EXAMPLES.md#vertical-flat-subtree).
+
 The opcode of each flat node chooses the layout of its codes in every compressed block using
 that tree. Horizontal and vertical nodes can coexist. Both layouts use exactly `ceil(n * d / 8)`
 bytes for the `n` values reaching the node, in addition to any block padding. Neither adds a node

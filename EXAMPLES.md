@@ -207,6 +207,32 @@ See [Block payload](FORMAT.md#block-payload) in the spec.
 
 #### Vertical flat subtree
 
+Vertical packing lets a SIMD decoder extract a row of consecutive codes using the same
+shift and mask in every lane. With horizontal three-bit packing, the first eight codes
+begin at bit offsets `0, 3, 6, 1, 4, 7, 2, 5` within their starting bytes. A vector decoder
+has to account for those different shifts and for the two codes that cross a byte boundary.
+
+In a vertical tile, call the first 64 bytes `A`, the next 64 `B` and the last 64 `C`.
+Each column below is one lane. Every row produces 64 consecutive codes in output order.
+
+```text
+                    lane 0   lane 1   ...   lane 63
+A bits 0..2         code 0   code 1          code 63
+A bits 3..5         code 64  code 65         code 127
+A bits 6..7
+  plus B bit 0      code 128 code 129        code 191
+```
+
+For example, code `64 + i` is `(A[i] >> 3) & 7`. Code `128 + i` is
+`(A[i] >> 6) | ((B[i] & 1) << 2)`. Even the crossing row combines bytes from
+the same lane, so it needs no cross-lane shuffle. Narrower vectors can process a row
+in pieces. The symbol lookup is the same for either layout.
+
+Both layouts use 192 bytes for 512 three-bit codes. Vertical packing can help when
+rearranging packed bytes dominates decode time. A CPU with fast variable shifts and
+byte permutations can already unpack horizontal codes efficiently. Short tails use
+horizontal packing in either case. This is why vertical packing is opt-in.
+
 Take the tree `13 00 01 02 03 04 05 06 07`. Its root stores three-bit codes with a
 [vertical layout](FORMAT.md#flat-code-layouts). For 515 values there is one tile of 512
 values followed by three horizontal codes. Set all codes to zero except for the following.
