@@ -18,10 +18,10 @@ use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec_in_place;
 use crate::simd::merge_vec_cst_in_place;
 use crate::simd::popcount_bits;
-use crate::simd::unpack_flat_codes;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::vertical::unpack_flat_codes;
 
 use super::ByteBlock;
 use super::DecodeWorkspace;
@@ -130,7 +130,12 @@ impl DecodeWorkspace {
             self.root_syms.resize(sym_cap, 0);
         }
         let num_leaves = tree.rank_to_sym.len() as u16;
-        if let PivcoNode::Flat { depth, base_rank } = &tree.nodes[0] {
+        if let PivcoNode::Flat {
+            depth,
+            base_rank,
+            vertical,
+        } = &tree.nodes[0]
+        {
             let nbytes = (block_len * usize::from(*depth)).div_ceil(8);
             pivco_ensure!(
                 nbytes <= block.body.len(),
@@ -142,6 +147,7 @@ impl DecodeWorkspace {
                 return Ok(&self.root_syms[..block_len]);
             }
             eval_flat(
+                *vertical,
                 *depth,
                 *base_rank,
                 block_len,
@@ -231,6 +237,7 @@ fn rank_outcome(lo_rank: u16, hi_rank: u16, pred: RankPredicate) -> Option<u8> {
 }
 
 fn eval_flat(
+    vertical: bool,
     depth: u8,
     base_rank: u8,
     n: usize,
@@ -246,7 +253,7 @@ fn eval_flat(
             RankPredicate::Lt(split) => u8::from(rank < split),
         };
     }
-    unpack_flat_codes(depth, n, packed, &c2s_mask, &mut out01[..n]);
+    unpack_flat_codes(vertical, depth, n, packed, &c2s_mask, &mut out01[..n]);
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -279,7 +286,9 @@ fn eval_spine_node(
             Ok(())
         }
         PivcoNode::Flat {
-            depth, base_rank, ..
+            depth,
+            base_rank,
+            vertical,
         } => {
             let nbytes = (n * usize::from(*depth)).div_ceil(8);
             let end = bcur
@@ -288,7 +297,15 @@ fn eval_spine_node(
                 .ok_or_else(|| pivco_err!("Truncated PIVCO flat eval ({nbytes} bytes)"))?;
             let packed = &body[*bcur..end];
             *bcur = end;
-            eval_flat(*depth, *base_rank, n, pred, packed, &mut out01[..n]);
+            eval_flat(
+                *vertical,
+                *depth,
+                *base_rank,
+                n,
+                pred,
+                packed,
+                &mut out01[..n],
+            );
             Ok(())
         }
         PivcoNode::Internal {
