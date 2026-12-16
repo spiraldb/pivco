@@ -12,12 +12,12 @@ use crate::error::Result;
 use crate::error::pivco_err;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::pack_eq_bytes;
-use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_for_children;
 use crate::tree::ChildSpec;
 use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::vertical::pack_flat_codes;
 use crate::wire::BitmapMarker;
 
 /// Maximum internal-node recursion stack depth (`MAX_TREE_DEPTH = 11`).
@@ -136,9 +136,11 @@ fn encode_node(
     match &tree.nodes[usize::from(node_idx)] {
         PivcoNode::SingleLeaf { .. } => Ok(()),
         PivcoNode::Flat {
-            depth, base_rank, ..
+            depth,
+            base_rank,
+            vertical,
         } => {
-            pack_flat_codes(*depth, ranks, *base_rank, body);
+            pack_flat_codes(*vertical, *depth, ranks, *base_rank, body);
             Ok(())
         }
         PivcoNode::Internal {

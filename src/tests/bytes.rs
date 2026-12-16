@@ -1444,3 +1444,88 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn vertical_flat_tiles_and_tails() -> Result<()> {
+    with_each_simd_level(|| {
+        let opts = ByteOptions::pha().with_block_size(1024);
+        for (d, tile) in [(2u8, 256), (3, 512), (4, 128), (5, 512), (6, 256), (7, 512)] {
+            let mut meta = vec![d];
+            meta.extend(0..1u8 << d);
+            let horizontal = PivcoTree::from_bytes(&meta)?;
+            let tree = horizontal.clone().with_vertical_packing();
+            meta[0] |= 0x10;
+            assert_eq!(tree.to_bytes(), meta);
+            for n in [tile - 1, tile, tile + 1, 2 * tile - 1, 1024 + tile + 3] {
+                let x: Vec<u8> = (0..n)
+                    .map(|i| ((i * 71 + i / 17) % (1 << d)) as u8)
+                    .collect();
+                let h = EncodedBytes::encode_with_tree(&x, horizontal.clone(), opts)?;
+                let v = EncodedBytes::encode_with_tree(&x, tree.clone(), opts)?;
+                assert_eq!(h.block_offsets_le(), v.block_offsets_le());
+                if n < tile {
+                    assert_eq!(h.payload(), v.payload());
+                }
+                let wire = v.to_bytes()?;
+                let parsed = EncodedBytes::from_bytes(&wire)?;
+                assert_eq!(parsed.tree().to_bytes(), meta);
+                assert_eq!(parsed.decode()?, x);
+                assert_eq!(crate::decompress_bytes(&wire)?, x);
+                for (i, &symbol) in x.iter().enumerate() {
+                    assert_eq!(parsed.get(i)?, symbol);
+                }
+                for pred in [BytePredicate::Eq(1), BytePredicate::Lt(3)] {
+                    assert_eq!(
+                        parsed.evaluate_predicate(pred)?,
+                        h.evaluate_predicate(pred)?
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn vertical_three_bit_wire_order() -> Result<()> {
+    // Lane 0 stores 1,2,3,4,5,6,7,0 in three bytes. Lane 63 stores only a 7.
+    let tree = PivcoTree::from_bytes(&[0x13, 0, 1, 2, 3, 4, 5, 6, 7])?;
+    let mut input = [0u8; 515];
+    for row in 0..7 {
+        input[row * 64] = (row + 1) as u8;
+    }
+    input[63] = 7;
+    input[512..].copy_from_slice(&[1, 2, 7]);
+    let mut expected = [0u8; 196];
+    expected[0] = 0xd1;
+    expected[63] = 7;
+    expected[64] = 0x58;
+    expected[128] = 0x1f;
+    expected[192..194].copy_from_slice(&[0xd1, 1]);
+    let encoded = EncodedBytes::encode_with_tree(&input, tree, ByteOptions::ph())?;
+    assert_eq!(encoded.payload(), expected);
+    assert_eq!(encoded.decode()?, input);
+    Ok(())
+}
+
+#[test]
+fn mixed_horizontal_and_vertical_children() -> Result<()> {
+    // The two children have equal depth and different packing. The right child
+    // starts at a nonzero rank and receives a partial tile after a full one.
+    let meta = [1, 2, 0, 1, 2, 3, 0x12, 4, 5, 6, 7];
+    let tree = PivcoTree::from_bytes(&meta)?;
+    assert_eq!(tree.to_bytes(), meta);
+    let x: Vec<u8> = (0..1031).map(|i| (i % 8) as u8).collect();
+    let v = EncodedBytes::encode_with_tree(&x, tree, ByteOptions::ph())?;
+    let wire = v.to_bytes()?;
+    assert_eq!(crate::decompress_bytes(&wire)?, x);
+    assert!(crate::inspect::inspect_bytes(&wire).error.is_none());
+    let pred = v.evaluate_predicate(BytePredicate::Eq(5))?;
+    for (i, &symbol) in x.iter().enumerate() {
+        assert_eq!(v.get(i)?, symbol);
+        assert_eq!(pred[i / 8] >> (i % 8) & 1, u8::from(symbol == 5));
+    }
+    assert!(PivcoTree::from_bytes(&meta[..meta.len() - 1]).is_err());
+    assert!(PivcoTree::from_bytes(&[0x12, 1, 2, 3, 1]).is_err());
+    Ok(())
+}
