@@ -31,7 +31,7 @@ header p{margin:6px 0 0;color:var(--mute);max-width:70ch}
 .tabs{display:flex;flex-wrap:wrap;gap:6px}
 button,select,input,textarea{font:inherit;color:inherit}
 .tab,.chip,.btn{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px 14px;min-height:40px;cursor:pointer}
-.tab[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tab[aria-selected=true],.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .chip{min-height:34px;padding:5px 11px;font-size:14px}
 .btn{background:var(--mint);color:#08130d;border-color:transparent;font-weight:600}
 button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--mintd);outline-offset:2px}
@@ -53,6 +53,18 @@ main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;bor
 #err{display:none;margin:0;padding:10px max(3vw,14px);color:var(--err);border-bottom:1px solid var(--line);font-size:14px}
 /* Every pane has a fixed height and scrolls inside, so pointing at bytes never moves the page. */
 .dump{position:relative;height:min(80vh,920px);overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;border-right:1px solid var(--line);font:13px/22px "JetBrains Mono",monospace}
+.views{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px max(3vw,14px);color:var(--mute);font-size:14px}
+#buffers,.split #dump{display:none}
+main.split{grid-template-columns:minmax(0,2fr) minmax(320px,1fr)}
+.split #buffers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+#buffers h2{display:flex;align-items:center;justify-content:space-between;padding:0 10px;height:36px;font-size:15px;border-right:1px solid var(--line)}
+#buffers small{font-weight:400;color:var(--mute)}
+#buffers .dump{height:calc(min(80vh,920px) - 36px);font-size:12px}
+#buffers .r,#buffers .h{padding-left:8px}
+#buffers .c{width:2.7ch}
+#buffers .selected{box-shadow:inset 4px 0 var(--mintd);background:var(--card);color:var(--ink)}
+@media(max-width:1160px){main.split{grid-template-columns:minmax(0,1fr)}#buffers .dump{height:40vh}}
+@media(max-width:780px){.split #buffers{grid-template-columns:minmax(0,1fr)}#buffers .dump{height:22vh}}
 .dump .sp{position:relative}
 .dump .rows{position:absolute;left:0;right:0;top:0}
 .r{display:flex;white-space:pre;height:22px;padding-left:max(1.5vw,8px)}
@@ -143,7 +155,7 @@ main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;bor
 <header class="band">
   <div>
     <h1>PIVCO format viewer</h1>
-    <p>Every colour in the dump is a field that pivco's own decoder read, compiled to WebAssembly. The dump is split into the container's parts. Point at a byte to see what it is, what it decodes to and why it sits there; the panes show the node's bitmap and its rANS lanes.</p>
+    <p>Pivco’s decoder colours each field as it reads it. Point at a byte to inspect its value. Click to pin it and follow its block across the buffers.</p>
   </div>
   <div class="tabs" role="tablist">
     <button class="tab" role="tab" data-p="bytes" aria-selected="true">Encode bytes</button>
@@ -169,8 +181,16 @@ main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;bor
 </section>
 <div id="summary"><span id="loading">Loading the decoder…</span></div>
 <p id="err" role="alert"></p>
+<div class="views">
+  <button class="chip" id="show-buffers" disabled>Buffers</button>
+  <button class="chip" id="show-file" disabled>Whole file</button>
+  <span id="offset-note"></span>
+</div>
 <main>
-  <div class="dump" id="dump" tabindex="0" aria-label="Hex dump, split into the container's parts"><div class="sp" id="sp"><div class="rows" id="rows"></div></div></div>
+  <div id="dumps">
+    <div class="dump" id="dump" tabindex="0" aria-label="Whole file"><div class="sp"><div class="rows"></div></div></div>
+    <div id="buffers"></div>
+  </div>
   <div class="side">
     <div class="card" id="card"><p class="empty">Click a byte to pin it. Use the arrow keys to move the pin.</p></div>
     <div class="ptabs" role="tablist">
@@ -254,14 +274,14 @@ function why(r) {
     case "rans_coded_len": return "Byte length of the lane states plus the renorm words (128 + 2w), in node_headers, so a reader can step over the bitmap in body without decoding it.";
     case "rans_states": return "32 initial u32 lane states, one per lane. Lane l decodes byte 32s + l of each 32-byte stripe, so all lanes run side by side in SIMD. Every lane must end at 0x8000, which validates the stream. The rANS pane shows every lane step.";
     case "rans_words": return "u16 renormalization words. After each stripe, lanes in order 0..32 whose state fell below 0x8000 pull the next word. All words must be consumed. The rANS pane shows which lane read each word.";
-    case "flat_codes": return "One d-bit code per value, LSB-first, in ceil(n·d / 8) bytes. No marker and no bitmaps: an equal-depth subtree is a lookup table, unpacked with SIMD shuffles. At d = 8 with symbols in byte order the payload is the block itself.";
+    case "flat_codes": return "One d-bit code per value in ceil(n·d / 8) bytes. The tree opcode selects horizontal packing or 64 vertical lanes. In a vertical tile, a SIMD decoder can use the same shift in every lane. Partial tiles are packed horizontally.";
     case "block_pad": return "Zero bytes pad each body to a multiple of four. A reader rejects 4 or more trailing bytes.";
   }
   return "";
 }
 
 /* ---- State ---- */
-let S = null;            // {bytes, map, regs, layout, rows, sections}
+let S = null;            // {bytes, map, regs, layout, file, buffers, panes}
 let hover = null, pin = null, focusNode = null, treeIdx = 0, ext = null;
 let cur = null;          // {block, node}: the node the bitmap and rANS panes show
 const RH = 22;
@@ -331,6 +351,51 @@ function buildRows() {
   return rows;
 }
 
+// Keep absolute byte positions for the inspector. Only the row labels are buffer-relative.
+const buffers = {directory: "Directory", headers: "Node headers", body: "Bodies"};
+$("buffers").innerHTML = Object.entries(buffers).map(([id, name]) => `<section>
+  <h2>${name}<small id="${id}-size"></small></h2>
+  <div class="dump" id="${id}" tabindex="0" aria-label="${name}"><div class="sp"><div class="rows"></div></div></div>
+</section>`).join("");
+
+function buildBuffers() {
+  const {blocks, error} = S.layout;
+  const directory = S.regs.find(r => r.kind === "header_offset" && r.info.entry === 0);
+  if (error || !blocks.length || !directory) return [];
+  return Object.keys(buffers).map(id => {
+    const pairs = id === "directory", rows = [], starts = [];
+    const base = pairs ? directory.s : blocks[0][id][0];
+    const end = pairs ? base + 8 * (blocks.length + 1) : blocks.at(-1)[id][1];
+    $(id + "-size").textContent = (end - base).toLocaleString() + " B";
+    for (let b = 0; b < blocks.length + Number(pairs); b++) {
+      const entry = directory.s + 8 * b;
+      const [start, stop] = pairs ? [entry, entry + 8] : blocks[b][id];
+      const label = b === blocks.length ? "End offsets" : `Block ${b}`;
+      starts.push(rows.length);
+      rows.push({h: 1, block: b, at: start === stop ? entry : start,
+        html: pairs ? label : `${label} · ${stop - start} B`});
+      for (let o = start; o < stop; o += 8) rows.push({o, e: Math.min(stop, o + 8), block: b});
+    }
+    return {el: $(id), base, end, rows, starts, width: 8};
+  });
+}
+
+function showView(split) {
+  if (!split) S.file.rows ??= buildRows();
+  S.panes = split ? S.buffers : [S.file];
+  document.querySelector("main").classList.toggle("split", split);
+  $("show-buffers").setAttribute("aria-pressed", split);
+  $("show-file").setAttribute("aria-pressed", !split);
+  $("offset-note").textContent = split ? "Offsets start at zero in each buffer." : "File offsets include the container header and trees.";
+  for (const pane of S.panes) pane.el.querySelector(".sp").style.height = pane.rows.length * RH + "px";
+  const a = active();
+  if (a != null && !paneAt(a)) { pin = hover = null; card(null); }
+  else if (a != null) { scrollTo(a); card(a); }
+  render();
+}
+$("show-buffers").onclick = () => showView(true);
+$("show-file").onclick = () => showView(false);
+
 function load(bytes, layout) {
   const regs = layout.regions.map((a, idx) => ({idx, s: a[0], e: a[1], kind: a[2], info: a[3], tree: a[4], block: a[5], node: a[6]}));
   const map = new Int32Array(bytes.length).fill(-1);
@@ -342,15 +407,18 @@ function load(bytes, layout) {
     if (node) node.vertical = true;
   }
   S = {bytes, map, regs, layout};
-  S.rows = buildRows();
+  S.file = {el: $("dump"), base: 0, end: bytes.length, width: 16};
+  S.buffers = buildBuffers();
   hover = pin = focusNode = ext = null; treeIdx = 0; cur = null;
   // Start on the first node that has a coded bitmap, preferring rANS.
   const firstRans = regs.find(r => r.kind === "rans_states"), firstBm = regs.find(r => r.kind === "raw_bitmap" || r.kind === "sparse_positions");
   const start = firstRans || firstBm || regs.find(r => r.node != null);
   if (start) cur = {block: start.block, node: start.node};
-  $("sp").style.height = S.rows.length * RH + "px";
-  $("dump").scrollTop = 0;
-  summary(); render(); drawTree(); card(null); drawPanes();
+  for (const pane of [S.file, ...S.buffers]) pane.el.scrollTop = 0;
+  $("show-buffers").disabled = !S.buffers.length;
+  $("show-file").disabled = false;
+  showView(S.buffers.length > 0);
+  summary(); drawTree(); card(null); drawPanes();
   $("err").style.display = layout.error ? "block" : "none";
   $("err").textContent = layout.error ? "Decoding stopped: " + layout.error + ". Striped bytes were not reached." : "";
 }
@@ -405,20 +473,28 @@ function symsUnder(t, ref) {
 const regOf = (b, node, kind) => S.regs.find(r => r.block === b && r.node === node && r.kind === kind);
 
 /* ---- Hex dump ---- */
-function active() { return pin || hover; }
-function render() {
-  if (!S) return;
-  const d = $("dump"), first = Math.max(0, Math.floor(d.scrollTop / RH) - 4), last = Math.min(S.rows.length, first + Math.ceil(d.clientHeight / RH) + 8);
+function active() { return pin ?? hover; }
+function paneAt(o) { return S.panes.find(p => p.base <= o && o < p.end); }
+function blockAt(o) {
+  const r = S.regs[S.map[o]];
+  if (r?.kind === "header_offset" || r?.kind === "block_offset") return Math.min(r.info.entry, S.layout.blocks.length - 1);
+  return r?.block;
+}
+function render() { if (S) S.panes.forEach(renderDump); }
+function renderDump({el: d, rows, base, width}) {
+  const first = Math.max(0, Math.floor(d.scrollTop / RH) - 4), last = Math.min(rows.length, first + Math.ceil(d.clientHeight / RH) + 8);
+  const block = blockAt(active());
   const a = active(), ar = a != null ? S.regs[S.map[a]] : null;
   // Same node in the same block; for a tree byte, everything that node wrote in any block.
   const ak = ar && ar.node == null ? nodeKey(ar) : null;
   const rel = r => r && ((ar && r.node != null && r.node === ar.node && r.block === ar.block) || (ak && nodeKey(r) === ak) || (focusNode != null && nodeKey(r) === focusNode));
   let h = "";
   for (let i = first; i < last; i++) {
-    const row = S.rows[i];
-    if (row.h) { h += `<div class="h h${row.h}" data-at="${row.at}">${row.html}</div>`; continue; }
+    const row = rows[i];
+    const selected = block != null && (row.block === block || (d.id === "directory" && row.block === block + 1)) ? " selected" : "";
+    if (row.h) { h += `<div class="h h${row.h}${selected}" data-at="${row.at}">${row.html}</div>`; continue; }
     let hxs = "", as = "";
-    for (let k = row.o; k < row.o + 16; k++) {
+    for (let k = row.o; k < row.o + width; k++) {
       if (k >= row.e) { hxs += `<i class="c"> </i>`; as += `<i class="a"> </i>`; continue; }
       const ri = S.map[k], r = ri >= 0 ? S.regs[ri] : null, v = S.bytes[k];
       let cls = r ? "k-" + r.kind : "gap";
@@ -427,20 +503,32 @@ function render() {
       else if (r && ar && r === ar) cls += " hv"; else if (rel(r)) cls += " rel";
       if (a === k) cls += " cur";
       hxs += `<i class="c ${cls}" data-o="${k}">${hx(v)}</i>`;
-      as += `<i class="a ${cls.replace(" st", "")}" data-o="${k}">${v >= 0x20 && v < 0x7f ? esc(String.fromCharCode(v)) : "·"}</i>`;
+      if (width === 16) as += `<i class="a ${cls.replace(" st", "")}" data-o="${k}">${v >= 0x20 && v < 0x7f ? esc(String.fromCharCode(v)) : "·"}</i>`;
     }
-    h += `<div class="r"><span class="o">${hx(row.o, 6)}</span><span class="hx">${hxs}</span><span class="as">${as}</span></div>`;
+    h += `<div class="r${selected}"><span class="o">${hx(row.o - base, 6)}</span><span class="hx">${hxs}</span>${width === 16 ? `<span class="as">${as}</span>` : ""}</div>`;
   }
-  const rows = $("rows"); rows.style.top = first * RH + "px"; rows.innerHTML = h;
+  const host = d.querySelector(".rows"); host.style.top = first * RH + "px"; host.innerHTML = h;
 }
 const nodeKey = r => r.node != null ? `${r.tree}:n${r.node}` : r.kind === "opcode" || r.kind === "flat_symbols" ? `${r.tree}:${r.info.ref}` : r.kind === "symbol" ? `${r.tree}:l${r.info.sym}` : null;
 
-// Scrolls only the dump, and only when the byte is out of view.
+// Follow a pin across buffers. A tree opcode lives only in the whole file.
 function scrollTo(o) {
-  const idx = S.rows.findIndex(r => !r.h && r.o <= o && o < r.e);
-  if (idx < 0) return;
-  const d = $("dump"), y = idx * RH;
-  if (y < d.scrollTop || y > d.scrollTop + d.clientHeight - 2 * RH) d.scrollTop = Math.max(0, y - d.clientHeight / 3);
+  if (!paneAt(o)) showView(false);
+  const block = blockAt(o), source = paneAt(o);
+  for (const pane of S.panes) {
+    const d = pane.el;
+    let idx = pane.starts?.[block];
+    if (pane === S.file) idx = pane.rows.findIndex(r => r.o <= o && o < r.e);
+    else if (pane === source) {
+      // Directory entries include a final sentinel. Other buffers start a fresh row per block.
+      if (d.id === "directory") idx = pane.starts[Math.floor((o - pane.base) / 8)] + 1;
+      else idx += 1 + Math.floor((o - pane.rows[idx].at) / pane.width);
+    }
+    if (idx == null || idx < 0) continue;
+    const y = idx * RH;
+    const lines = pane !== source && d.id === "directory" ? 4 : 2;
+    if (y < d.scrollTop || y > d.scrollTop + d.clientHeight - lines * RH) d.scrollTop = Math.max(0, y - d.clientHeight / 3);
+  }
 }
 
 /* ---- Inspector ---- */
@@ -508,7 +596,7 @@ function detail(r, a) {
       const codes = flatCodesAt(b, r.s, off, d, e?.n || 0, t?.vertical);
       const cells = codes.map(([c, code]) => `<span class="one">${esc(symShort(t.syms[code]))}<small>#${c}=${code}</small></span>`);
       extra = `<div class="bits">${cells.join("")}</div>`;
-      kv.push(["Depth", d], ["Hovered byte", "Each cell shows #index = code and the decoded symbol."]); break; }
+      kv.push(["Depth", d], ["Node layout", t?.vertical ? "Vertical · 64 lanes" : "Horizontal"], ["Hovered byte", "Each cell shows #index = code and the decoded symbol."]); break; }
   }
   return {kv, extra};
 }
@@ -519,10 +607,12 @@ function card(a) {
   const ri = S.map[a];
   if (ri < 0) { c.innerHTML = `<h2>Not reached</h2><p class="where">0x${hx(a, 4)}</p><p class="why">The decoder stopped before this byte${S.layout.error ? ": " + esc(S.layout.error) : ""}.</p>`; return; }
   const r = S.regs[ri], {kv, extra} = detail(r, a);
+  const pane = paneAt(a);
+  if (pane?.starts) kv.unshift([buffers[pane.el.id], `+0x${hx(a - pane.base, 4)} · file 0x${hx(a, 4)}`]);
   const loc = [r.tree != null && S.layout.trees.length > 1 ? `tree ${r.tree}` : null, r.block != null ? `block ${r.block}` : null].filter(Boolean).join(" · ");
   const bytes = Array.from(S.bytes.slice(r.s, Math.min(r.e, r.s + 24)), x => hx(x)).join(" ") + (r.e - r.s > 24 ? " …" : "");
   c.innerHTML = `<h2><i class="sw k-${r.kind}"></i>${esc(NAMES[r.kind] || r.kind)}</h2>
-    <p class="where">0x${hx(r.s, 4)}–0x${hx(r.e - 1, 4)} · ${r.e - r.s} byte${r.e - r.s === 1 ? "" : "s"}${loc ? " · " + loc : ""}${pin != null ? " · pinned" : ""}</p>
+    <p class="where">File 0x${hx(r.s, 4)}–0x${hx(r.e - 1, 4)} · ${r.e - r.s} byte${r.e - r.s === 1 ? "" : "s"}${loc ? " · " + loc : ""}${pin != null ? " · pinned" : ""}</p>
     <dl class="kv"><dt>Bytes</dt><dd>${bytes}</dd>${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>${extra}
     <p class="why">${esc(why(r))}</p>
     <p class="spec"><a href="${SPEC}FORMAT.md#${SECTION[r.kind] || ""}">FORMAT.md, ${esc((SECTION[r.kind] || "").replace(/-/g, " "))}</a> · <a href="${SPEC}EXAMPLES.md">EXAMPLES.md</a></p>`;
@@ -730,18 +820,35 @@ function at(e) { const t = e.target.closest("[data-o]"); return t ? +t.dataset.o
 function point(a) {
   hover = a; ext = null;
   const r = a != null && S.map[a] >= 0 ? S.regs[S.map[a]] : null;
-  if (r && r.node != null && r.block != null && (!cur || cur.block !== r.block || cur.node !== r.node)) { cur = {block: r.block, node: r.node}; markTabs(); }
+  const block = blockAt(a);
+  if (block != null && S.layout.blocks[block] && (cur?.block !== block || (r.node != null && cur?.node !== r.node))) {
+    const node = r.node ?? S.regs.find(x => x.block === block && x.node != null)?.node;
+    cur = node == null ? null : {block, node};
+    treeIdx = S.layout.blocks[block].tree;
+    markTabs();
+  }
   syncTree(); render(); card(a); drawTree(); syncPanes(r, a);
 }
-$("dump").addEventListener("scroll", () => render());
-$("dump").addEventListener("mousemove", e => { if (!S || pin != null) return; const a = at(e); if (a == null || a === hover) return; point(a); });
-$("dump").addEventListener("click", e => {
-  const h = e.target.closest("[data-at]"); if (h) return;
-  const a = at(e); if (a == null) return; pin = pin === a ? null : a; point(a); $("dump").focus({preventScroll: true});
+$("dumps").addEventListener("scroll", e => {
+  const pane = S?.panes.find(p => p.el === e.target);
+  if (pane) renderDump(pane);
+}, true);
+$("dumps").addEventListener("mousemove", e => { if (!S || pin != null) return; const a = at(e); if (a == null || a === hover) return; point(a); });
+$("dumps").addEventListener("click", e => {
+  const h = e.target.closest("[data-at]");
+  const a = h ? +h.dataset.at : at(e);
+  if (a == null) return;
+  pin = pin === a ? null : a;
+  if (pin != null) scrollTo(pin);
+  point(a);
+  paneAt(a)?.el.focus({preventScroll: true});
 });
-$("dump").addEventListener("keydown", e => {
-  if (!S || pin == null) return; const step = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -16, ArrowDown: 16}[e.key]; if (!step) return;
-  e.preventDefault(); pin = Math.max(0, Math.min(S.bytes.length - 1, pin + step));
+$("dumps").addEventListener("keydown", e => {
+  if (!S || pin == null) return;
+  const pane = paneAt(pin);
+  const step = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -pane.width, ArrowDown: pane.width}[e.key];
+  if (!step) return;
+  e.preventDefault(); pin = Math.max(pane.base, Math.min(pane.end - 1, pin + step));
   scrollTo(pin); point(pin);
 });
 function syncTree() { const a = active(); if (a == null) return; const r = S.regs[S.map[a]]; if (r && r.tree != null && r.tree !== treeIdx) treeIdx = r.tree; }
@@ -792,6 +899,7 @@ const enc = s => new TextEncoder().encode(s);
 function setBytes(text, o) { $("b-mode").value = o.mode; $("b-bs").value = o.bs; $("b-seg").value = o.seg ?? 4; $("b-flat").checked = o.flat !== false; if (text != null) $("t-bytes").value = text; }
 function runPreset(text, bytes, o, pane) { setBytes(text, o); runBytes(bytes); if (pane) showPane(pane); }
 const PRESETS = [
+  ["Two blocks", () => { const s = "ab".repeat(32); runPreset(s, enc(s), {mode: 0, bs: 32}, "bm"); }],
   ["abac × 8", () => { const s = "abac".repeat(8); runPreset(s, enc(s), {mode: 0, bs: 32768}, "bm"); }],
   ["Raw abac", () => runPreset("abac", enc("abac"), {mode: 0, bs: 32768}, "tree")],
   ["All zero and all one", () => { const s = "abac".repeat(4) + "bc".repeat(8) + "a".repeat(16); runPreset(s, enc(s), {mode: 0, bs: 16}, "bm"); }],
@@ -813,7 +921,7 @@ const LEGEND = [["magic", "Container header"], ["opcode", "Tree opcode"], ["symb
   ["raw_block", "Raw block"], ["marker", "Bitmap marker"], ["n_right", "n_right"], ["offsets_pad", "Pad (directory, sparse, rANS)"], ["raw_bitmap", "Raw bitmap"], ["sparse_positions", "Sparse count and positions"],
   ["rans_coded_len", "rANS coded_len"], ["rans_states", "rANS lane states"], ["rans_words", "rANS renorm words"], ["flat_codes", "Flat codes"], ["block_pad", "Block padding"]];
 $("legend").innerHTML = LEGEND.map(([k, n]) => `<span><i class="k-${k}"></i>${esc(n)}</span>`).join("") + `<span><i class="gap" style="background:repeating-linear-gradient(135deg,transparent 0 3px,var(--line) 3px 5px)"></i>Not reached</span>`;
-new ResizeObserver(() => render()).observe($("dump"));
+new ResizeObserver(() => render()).observe($("dumps"));
 let rz = 0; new ResizeObserver(() => { clearTimeout(rz); rz = setTimeout(() => S && drawPanes(), 80); }).observe($("bm-cv"));
 
 (async () => {
