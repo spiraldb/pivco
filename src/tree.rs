@@ -1031,26 +1031,16 @@ impl PivcoTree {
         }
     }
 
-    /// Price Flat3 tiles using the expected number of rows reaching the node
-    /// in a block. Leave the root and its left child available to fused kernels.
+    /// The two-level merge unpacks Flat3 through the regular reader. It
+    /// accepts either layout. The one-level Flat4 merge needs horizontal codes.
     pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
         const MIN_ROWS: usize = 4 * 512;
         if block_size < MIN_ROWS || self.nodes.len() < 2 {
             return;
         }
-        let left = match self.nodes[0] {
-            PivcoNode::Internal {
-                left_child: ChildSpec::Node(i),
-                ..
-            } => usize::from(i),
-            _ => 0,
-        };
         let total = counts.iter().sum::<u64>();
         let rows = (block_size as u64).min(total);
-        for (i, node) in self.nodes.iter_mut().enumerate().skip(1) {
-            if i == left {
-                continue;
-            }
+        for node in &mut self.nodes[1..] {
             if let PivcoNode::Flat {
                 depth: 3,
                 base_rank,

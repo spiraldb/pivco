@@ -146,8 +146,9 @@ It considers vertical packing for three-bit nodes with at least four projected c
 (2,048 values). This leaves at most one horizontal tail of 511 values per block and gives
 the SIMD loop several full tiles to amortize setup. The threshold is an estimate because
 the distribution can vary across blocks.
-It keeps the root and its left child horizontal for specialized kernels. These choices are
-encoder heuristics. Readers always follow the opcode.
+The two-level root merge accepts either three-bit layout. The one-level merge reads
+horizontal four-bit codes directly. Flat roots stay horizontal for fused mapping and packing.
+These choices are encoder heuristics. Readers always follow the opcode.
 
 - **Horizontal** (`0x02`–`0x08`). Code `i` starts at bit `i * d`, LSB-first.
 - **Vertical** (`0x12`–`0x17`). Starting at the first value of this node in each block, divide

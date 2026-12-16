@@ -1542,20 +1542,13 @@ fn tree_cache_uses_resolved_fitting_options() -> Result<()> {
 }
 
 #[test]
-fn flat_root_and_left_child_stay_horizontal() -> Result<()> {
-    for wire in [
-        vec![3, 0, 1, 2, 3, 4, 5, 6, 7],
-        vec![1, 3, 0, 1, 2, 3, 4, 5, 6, 7, 0, 8],
-    ] {
-        let mut tree = PivcoTree::from_bytes(&wire)?;
-        let mut counts = [0; 256];
-        counts[..8].fill(512);
-        if wire[0] == 1 {
-            counts[8] = 4096;
-        }
-        tree.choose_layouts(&counts, 8192);
-        assert_eq!(tree.to_bytes(), wire);
-    }
+fn flat_root_stays_horizontal() -> Result<()> {
+    let wire = [3, 0, 1, 2, 3, 4, 5, 6, 7];
+    let mut tree = PivcoTree::from_bytes(&wire)?;
+    let mut counts = [0; 256];
+    counts[..8].fill(512);
+    tree.choose_layouts(&counts, 8192);
+    assert_eq!(tree.to_bytes(), wire);
     Ok(())
 }
 
@@ -1683,6 +1676,26 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
             );
             Ok(())
         })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn fitted_layout_preserves_fused_root_shapes() -> Result<()> {
+    for depth in [3u8, 4] {
+        let mut wire = vec![1, depth];
+        wire.extend(0..1u8 << depth);
+        wire.extend([1, 2, 16, 17, 18, 19, 2, 20, 21, 22, 23]);
+        let mut tree = PivcoTree::from_bytes(&wire)?;
+        let mut counts = [0; 256];
+        counts[..1 << depth].fill(1024);
+        counts[16..24].fill(1024);
+        tree.choose_layouts(&counts, 16_384);
+        let mut expected = wire;
+        if depth == 3 {
+            expected[1] = 0x13;
+        }
+        assert_eq!(tree.to_bytes(), expected);
     }
     Ok(())
 }
