@@ -153,7 +153,8 @@ fn simd_decode_merges_and_popcount_match_scalar() {
         };
         // The generous padding makes both vector inputs at least k + 16 bytes long,
         // exercising the unchecked pipeline for disjoint and both in-place directions.
-        for slack in [MERGE_OVERREAD, 0, 2_049 + MERGE_OVERREAD] {
+        // Seven and eight bytes straddle the NEON partial-byte load threshold.
+        for slack in [0, 7, 8, MERGE_OVERREAD, 2_049 + MERGE_OVERREAD] {
             for &k in &lengths {
                 let bm = make_bm(k, pat, 0xD00D_0000 + (pat_i as u64) * 997 + k as u64);
                 let pop_ref = naive_popcount(&bm, k);
@@ -188,18 +189,20 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 );
                 assert_eq!(actual_vv, ref_vv);
 
-                let mut ip_left = vec![0u8; k + slack];
+                let mut ip_left = vec![0xA7u8; k + slack];
                 ip_left[k_right..k].copy_from_slice(&left[..k_left]);
                 let rc_ip_left = merge_vec_vec_in_place_left(&bm, k, k_right, &right, &mut ip_left);
                 assert_eq!(rc_ip_left, k_right);
                 assert_eq!(&ip_left[..k], &ref_vv[..]);
+                assert!(ip_left[k..].iter().all(|&v| v == 0xA7));
 
-                let mut ip_right = vec![0u8; k + slack];
+                let mut ip_right = vec![0xA7u8; k + slack];
                 ip_right[k_left..k].copy_from_slice(&right[..k_right]);
                 let rc_ip_right =
                     merge_vec_vec_in_place_right(&bm, k, &left, k_left, &mut ip_right);
                 assert_eq!(rc_ip_right, k_right);
                 assert_eq!(&ip_right[..k], &ref_vv[..]);
+                assert!(ip_right[k..].iter().all(|&v| v == 0xA7));
 
                 // 2. cst_vec disjoint + in-place
                 let cst_left = vec![42u8; k_left];
@@ -214,11 +217,12 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 assert_eq!(merge_cst_vec(&bm, k, 42, &right, &mut actual_cv), k_right);
                 assert_eq!(actual_cv, ref_cv);
 
-                let mut ip_cv = vec![0u8; k + slack];
+                let mut ip_cv = vec![0xA7u8; k + slack];
                 ip_cv[k_left..k].copy_from_slice(&right[..k_right]);
                 let vc_ip_cv = merge_cst_vec_in_place(&bm, k, 42, k_left, &mut ip_cv);
                 assert_eq!(vc_ip_cv, k_right);
                 assert_eq!(&ip_cv[..k], &ref_cv[..]);
+                assert!(ip_cv[k..].iter().all(|&v| v == 0xA7));
 
                 // 3. vec_cst disjoint + in-place
                 let cst_right = vec![99u8; k_right];
@@ -233,11 +237,12 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 assert_eq!(merge_vec_cst(&bm, k, &left, 99, &mut actual_vc), k_left);
                 assert_eq!(actual_vc, ref_vc);
 
-                let mut ip_vc = vec![0u8; k + slack];
+                let mut ip_vc = vec![0xA7u8; k + slack];
                 ip_vc[k_right..k].copy_from_slice(&left[..k_left]);
                 let vc_ip_vc = merge_vec_cst_in_place(&bm, k, k_right, 99, &mut ip_vc);
                 assert_eq!(vc_ip_vc, k_left);
                 assert_eq!(&ip_vc[..k], &ref_vc[..]);
+                assert!(ip_vc[k..].iter().all(|&v| v == 0xA7));
 
                 // 4. cst_cst (depth-1 flat decode)
                 let (ref_cc, _) = naive_merge(&bm, k, &vec![17u8; k_left], &vec![131u8; k_right]);
