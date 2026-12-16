@@ -36,7 +36,7 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
 ## Overview
 
 ```text
- Byte container, version 2
+ Byte container, version 1
  ┌──────────────────────────────────┐
  │ container header (24 bytes)      │
  │ tree (+ optional segment trees)  │
@@ -52,7 +52,8 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
 [`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output. This document is
 the specification, and the examples illustrate it.
 
-Version 2 is the only supported container version. Readers reject other versions.
+Readers accept only version 1. While the format is unstable, the layout can change
+without a change to the version byte.
 Every nonempty container uses the [block directory](#block-directory) to locate
 each block’s two spans.
 
@@ -305,7 +306,7 @@ integer field naturally aligned):
 | Offset | Size | Field |
 | --- | --- | --- |
 | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
-| `4` | `1` | Version (`2`) |
+| `4` | `1` | Version (`1`) |
 | `5` | `1` | Reserved (`0`; readers reject non-zero) |
 | `6` | `2` | `block_size: u16`, in `1..=32,768` |
 | `8` | `8` | `len: u64`, total decoded byte length |

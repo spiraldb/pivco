@@ -54,7 +54,7 @@ fn golden_containers() -> Result<()> {
         (
             b"abac",
             &[
-                b'P', b'V', b'C', b'O', 2, 0, 0, 128, // version 2, 32 KiB blocks
+                b'P', b'V', b'C', b'O', 1, 0, 0, 128, // version 1, 32 KiB blocks
                 4, 0, 0, 0, 0, 0, 0, 0, // input length
                 0, 0, 0, 0, 8, 0, 0, 0, // features, tree length, reserved
                 1, 0, b'a', 1, 0, b'b', 0, b'c', // tree
@@ -66,7 +66,7 @@ fn golden_containers() -> Result<()> {
         (
             &repeated,
             &[
-                b'P', b'V', b'C', b'O', 2, 0, 0, 128, // version 2, 32 KiB blocks
+                b'P', b'V', b'C', b'O', 1, 0, 0, 128, // version 1, 32 KiB blocks
                 32, 0, 0, 0, 0, 0, 0, 0, // input length
                 0, 0, 0, 0, 8, 0, 0, 0, // features, tree length, reserved
                 1, 0, b'a', 1, 0, b'b', 0, b'c', // tree
@@ -79,7 +79,7 @@ fn golden_containers() -> Result<()> {
         (
             b"",
             &[
-                b'P', b'V', b'C', b'O', 2, 0, 0, 128, // version 2, 32 KiB blocks
+                b'P', b'V', b'C', b'O', 1, 0, 0, 128, // version 1, 32 KiB blocks
                 0, 0, 0, 0, 0, 0, 0, 0, // input length
                 0, 0, 0, 0, 2, 0, 0, 0, // features, tree length, reserved
                 0, 0, // single leaf, no directory
@@ -711,7 +711,7 @@ fn byte_container_rejects_unknown_versions_and_reserved_features() -> Result<()>
     let mut container = crate::compress_bytes(b"coconut papaya", ByteOptions::ph())?;
     assert_eq!(crate::decompress_bytes(&container)?, b"coconut papaya");
     for version in 0..=u8::MAX {
-        if version != 2 {
+        if version != crate::ContainerHeader::VERSION {
             container[4] = version;
             assert!(
                 crate::decompress_bytes(&container).is_err(),
@@ -719,7 +719,7 @@ fn byte_container_rejects_unknown_versions_and_reserved_features() -> Result<()>
             );
         }
     }
-    container[4] = 2;
+    container[4] = crate::ContainerHeader::VERSION;
 
     // Only bit 0 (segment trees) is assigned.
     for bit in 1..32 {
