@@ -1453,14 +1453,15 @@ fn vertical_flat_tiles_and_tails() -> Result<()> {
         let opts = ByteOptions::pha().with_block_size(1024);
         for (d, tile) in [(2u8, 256), (3, 512), (4, 128), (5, 512), (6, 256), (7, 512)] {
             let mut meta = vec![d];
-            meta.extend(0..1u8 << d);
+            // Distinct odd symbols exercise the lookup, including ranks above 63.
+            meta.extend((0..1u8 << d).map(|rank| rank * 2 + 1));
             let horizontal = PivcoTree::from_bytes(&meta)?;
             meta[0] |= 0x10;
             let tree = PivcoTree::from_bytes(&meta)?;
             assert_eq!(tree.to_bytes(), meta);
             for n in [tile - 1, tile, tile + 1, 2 * tile - 1, 1024 + tile + 3] {
                 let x: Vec<u8> = (0..n)
-                    .map(|i| ((i * 71 + i / 17) % (1 << d)) as u8)
+                    .map(|i| meta[1 + (i * 71 + i / 17) % (1 << d)])
                     .collect();
                 let h = EncodedBytes::encode_with_tree(&x, horizontal.clone(), opts)?;
                 let v = EncodedBytes::encode_with_tree(&x, tree.clone(), opts)?;

@@ -11,7 +11,7 @@ use crate::simd;
 const LANES: usize = 64;
 
 /// Smallest number of rows that ends each lane on a byte boundary.
-const fn rows(depth: usize) -> usize {
+pub(crate) const fn rows(depth: usize) -> usize {
     match depth {
         4 => 2,
         2 | 6 => 4,
@@ -108,11 +108,24 @@ pub(crate) fn unpack_flat_codes(
     if !vertical || n < tile {
         return simd::unpack_flat_codes(depth, n, packed, lut, out);
     }
+    let (full, tail) = out[..n].split_at_mut(n / tile * tile);
+    let (src, rest) = packed.split_at(full.len() * d / 8);
+    unpack_tiles(depth, src, lut, full);
+    if !tail.is_empty() {
+        simd::unpack_flat_codes(depth, tail.len(), rest, lut, tail);
+    }
+}
+
+fn unpack_tiles(depth: u8, src: &[u8], lut: &[u8; 256], full: &mut [u8]) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if simd::try_unpack_vertical(depth, src, lut, full) {
+        return;
+    }
+    let d = usize::from(depth);
+    let tile = LANES * rows(d);
     let size = tile * d / 8;
     let mask = (1 << d) - 1;
     let mut codes = [0u8; LANES * 8];
-    let (full, tail) = out[..n].split_at_mut(n / tile * tile);
-    let (src, rest) = packed.split_at(full.len() * d / 8);
     for (bytes, dst) in src.chunks_exact(size).zip(full.chunks_exact_mut(tile)) {
         let codes = &mut codes[..tile];
         for (row, values) in codes.as_chunks_mut::<LANES>().0.iter_mut().enumerate() {
@@ -124,8 +137,5 @@ pub(crate) fn unpack_flat_codes(
             }
         }
         simd::map_bytes_lut_bounded(codes, lut, mask, dst);
-    }
-    if !tail.is_empty() {
-        simd::unpack_flat_codes(depth, tail.len(), rest, lut, tail);
     }
 }
