@@ -222,8 +222,18 @@ unsafe fn merge_vec_vec_neon_checked(
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn load_mask_counts_pair(bm: *const u8) -> (uint64x2_t, uint64x2_t) {
+    // Keep the explicit load. Replacing it with vld1q_u8 slowed the generic
+    // AArch64 build on Dickens even when native builds were faster.
+    let raw: uint8x16_t;
     // SAFETY: The caller provides 16 readable bitmap bytes.
-    let raw = unsafe { vld1q_u8(bm) };
+    unsafe {
+        core::arch::asm!(
+            "ldr {raw:q}, [{ptr}]",
+            raw = out(vreg) raw,
+            ptr = in(reg) bm,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
     let counts = vreinterpretq_u64_u8(vcntq_u8(raw));
     (vreinterpretq_u64_u8(raw), counts)
 }
