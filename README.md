@@ -11,7 +11,7 @@ PIVCO-Huffman applies PIVoted COding to Huffman coding: instead of decoding symb
 ## Byte containers
 
 This crate reads and writes [version 2](FORMAT.md#byte-container). Each nonempty container
-stores the node headers of all blocks together, followed by their aligned bodies. A pair of
+stores the aligned block bodies first, followed by all node headers without padding. A pair of
 offsets locates each block’s headers and body. See the [worked examples](EXAMPLES.md#byte-container)
 for the exact bytes.
 

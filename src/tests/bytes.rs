@@ -47,7 +47,7 @@ fn golden_containers() -> Result<()> {
     assert_eq!(raw.tree().to_bytes(), [1, 0, b'a', 1, 0, b'b', 0, b'c']);
     assert_ph_block(raw.tree(), b"abac", block(&[0, 2, 0, 0], &[0x0a, 2, 0, 0]))?;
     assert_eq!(raw.payload(), b"abac");
-    assert!(raw.block_offsets().eq([(0, 0), (0, 0x8000_0004)]));
+    assert!(raw.block_offsets().eq([(4, 0), (4, 0x8000_0004)]));
 
     let repeated = b"abac".repeat(8);
     let cases: &[(&[u8], &[u8])] = &[
@@ -58,8 +58,8 @@ fn golden_containers() -> Result<()> {
                 4, 0, 0, 0, 0, 0, 0, 0, // input length
                 0, 0, 0, 0, 8, 0, 0, 0, // features, tree length, reserved
                 1, 0, b'a', 1, 0, b'b', 0, b'c', // tree
-                0, 0, 0, 0, 0, 0, 0, 0, // start
-                0, 0, 0, 0, 4, 0, 0, 128, // end, raw flag
+                4, 0, 0, 0, 0, 0, 0, 0, // start
+                4, 0, 0, 0, 4, 0, 0, 128, // end, raw flag
                 b'a', b'b', b'a', b'c',
             ],
         ),
@@ -70,10 +70,10 @@ fn golden_containers() -> Result<()> {
                 32, 0, 0, 0, 0, 0, 0, 0, // input length
                 0, 0, 0, 0, 8, 0, 0, 0, // features, tree length, reserved
                 1, 0, b'a', 1, 0, b'b', 0, b'c', // tree
-                0, 0, 0, 0, 4, 0, 0, 0, // start
-                4, 0, 0, 0, 12, 0, 0, 0, // end
-                0, 16, 0, 0, // node headers
+                8, 0, 0, 0, 0, 0, 0, 0, // start
+                12, 0, 0, 0, 8, 0, 0, 0, // end
                 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0, 0, // two bitmaps and padding
+                0, 16, 0, 0, // node headers
             ],
         ),
         (
@@ -135,15 +135,15 @@ fn golden_raw_and_header_only_blocks() -> Result<()> {
     assert_ph_block(encoded.tree(), b"bcbc", block(&[2, 0], &[0x0a, 0, 0, 0]))?;
     assert_ph_block(encoded.tree(), b"aaaa", block(&[1], &[]))?;
 
-    // Only the final block beats four raw bytes. Its one header byte precedes both raw bodies.
+    // Only the final block beats four raw bytes. Its one header byte follows both raw bodies.
     assert!(
         encoded
             .block_offsets()
-            .eq([(0, 4), (0, 0x8000_0008), (0, 0x8000_000c), (1, 12)])
+            .eq([(8, 0), (8, 0x8000_0004), (8, 0x8000_0008), (9, 8)])
     );
-    assert_eq!(encoded.payload(), b"\x01\0\0\0abacbcbc");
+    assert_eq!(encoded.payload(), b"abacbcbc\x01");
     let wire = crate::compress_bytes(input, opts)?;
-    assert_eq!(wire.len(), 76);
+    assert_eq!(wire.len(), 73);
     assert_eq!(encoded.serialized_len(), wire.len());
     assert_eq!(wire, encoded.to_bytes()?);
     assert_eq!(crate::decompress_bytes(&wire)?, input);
@@ -154,12 +154,12 @@ fn golden_raw_and_header_only_blocks() -> Result<()> {
 }
 
 #[test]
-fn raw_selection_excludes_shared_header_padding() -> Result<()> {
+fn raw_selection_compares_padded_bodies_plus_exact_headers() -> Result<()> {
     // A five-byte block needs eight bytes when stored raw. The compressed form
-    // costs four body bytes plus one header, even though the payload also spans eight.
+    // costs four body bytes plus one unpadded header byte.
     let encoded = EncodedBytes::encode(b"ababa", ByteOptions::ph())?;
-    assert_eq!(encoded.payload().len(), 8);
-    assert!(encoded.block_offsets().eq([(0, 4), (1, 8)]));
+    assert_eq!(encoded.payload().len(), 5);
+    assert!(encoded.block_offsets().eq([(4, 0), (5, 4)]));
     assert_eq!(encoded.decode()?, b"ababa");
     Ok(())
 }
@@ -171,7 +171,7 @@ fn golden_sparse_and_rans_blocks() -> Result<()> {
     let rans: Vec<u8> = (0..2048)
         .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
         .collect();
-    for (input, ph_bytes) in [(sparse, 20), (rans, 260)] {
+    for (input, ph_bytes) in [(sparse, 17), (rans, 257)] {
         let encoded = EncodedBytes::encode(&input, ByteOptions::pha())?;
         assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 0, b'b']);
         let ph = EncodedBytes::encode(&input, ByteOptions::ph())?;
@@ -180,11 +180,11 @@ fn golden_sparse_and_rans_blocks() -> Result<()> {
         if input.len() == 128 {
             assert_eq!(data.headers, [3, 1, 0]);
             assert_eq!(data.body, [64, 0, 0, 0]);
-            assert_eq!(encoded.payload(), [3, 1, 0, 0, 64, 0, 0, 0]);
+            assert_eq!(encoded.payload(), [64, 0, 0, 0, 3, 1, 0]);
         } else {
             assert_eq!(data.headers, [0x83, 180, 0]);
             assert_eq!(data.body.len(), 180);
-            assert_eq!(encoded.payload().len(), 184);
+            assert_eq!(encoded.payload().len(), 183);
             assert_eq!(&data.body[..8], &[0x3c, 0x37, 2, 0, 0xae, 0x4c, 0x26, 0]);
             assert_eq!(&data.body[124..128], &[0xae, 0x4c, 0x26, 0]);
             assert_eq!(&data.body[128..132], &[0x85, 0x54, 0x85, 0x54]);
@@ -507,7 +507,7 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
                 let _ = crate::decode_symbol_at(block_tree, truncated, block_len, 0);
             }
 
-            let mut bytes = [data.headers, data.body].concat();
+            let mut bytes = [data.body, data.headers].concat();
             // Alternate header and body mutations so short headers get equal coverage.
             let fuzz_iters = if cfg!(miri) { 20usize } else { 2_000usize };
             for iter in 0..fuzz_iters {
@@ -531,14 +531,18 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
                     }
                 }
 
-                let at = if iter % 2 == 0 {
-                    rng.random_range(0..data.headers.len())
+                let span = if iter % 2 == 0 {
+                    data.body.len()..bytes.len()
                 } else {
-                    rng.random_range(data.headers.len()..bytes.len())
+                    0..data.body.len()
                 };
+                if span.is_empty() {
+                    continue;
+                }
+                let at = rng.random_range(span);
                 let bit = 1u8 << rng.random_range(0..8u32);
                 bytes[at] ^= bit;
-                let (headers, body) = bytes.split_at(data.headers.len());
+                let (body, headers) = bytes.split_at(data.body.len());
                 let bad = block(headers, body);
                 let _ = decoder.decode_block_slice(block_tree, bad, block_len);
                 let _ = crate::decode_symbol_at(block_tree, bad, block_len, iter % block_len);
@@ -1422,19 +1426,21 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
         let wire = enc.to_bytes()?;
         assert_eq!(enc.decode()?, input);
         assert_eq!(crate::decompress_bytes(&wire)?, input);
-        let start = wire.len() - enc.payload().len();
-        let (length, marker) = (start - 8, start);
-        // An extra header, a route to a missing subtree, or a nonzero pad must still fail.
-        for (at, byte) in [
-            (length, 2),
-            (marker, wrong),
-            (marker, 0xff),
-            (marker + 1, 1),
-        ] {
+        assert!(enc.block_offsets().eq([(0, 0), (1, 0)]));
+        let marker = wire.len() - 1;
+        for byte in [wrong, 0xff] {
             let mut bad = wire.clone();
-            bad[at] = byte;
+            bad[marker] = byte;
             assert!(crate::decompress_bytes(&bad).is_err());
         }
+
+        // Keep the directory valid so the decoder sees the extra header.
+        let mut extra = wire;
+        extra[marker - 8] = 2;
+        extra.push(1);
+        let malformed = EncodedBytes::from_bytes(&extra)?;
+        assert!(malformed.decode().is_err());
+        assert!(crate::decompress_bytes(&extra).is_err());
     }
     Ok(())
 }

@@ -40,9 +40,8 @@
 //!  │ tree (+ optional segment trees)  │
 //!  │ pad 0..3 (to 4B alignment)       │
 //!  │ (header, body) offsets × (B + 1) │
-//!  │ node headers for all blocks      │
-//!  │ pad 0..3 (to 4B alignment)       │
 //!  │ block bodies (4B aligned)        │
+//!  │ node headers for all blocks      │
 //!  └──────────────────────────────────┘
 //! ```
 //!
@@ -51,8 +50,8 @@
 //!   and its `2^depth` symbols. The tree is at most `11` levels deep, and each symbol appears at
 //!   most once.
 //! - **Byte container.** A [`ContainerHeader`], the trees and a directory of paired byte offsets
-//!   precede two contiguous streams. The first holds all blocks’ node headers. The second
-//!   holds their four-byte-aligned bodies. Two adjacent directory entries locate both
+//!   precede two contiguous streams. The first holds the four-byte-aligned bodies. The second
+//!   holds all blocks’ node headers. Two adjacent directory entries locate both
 //!   spans of a [`ByteBlock`] without reading another block.
 //! - **Block data.** Each active internal node writes a [`BitmapMarker`] and any counts or rANS
 //!   length to the headers in preorder. Bitmap bytes and flat codes go into the body. A leaf

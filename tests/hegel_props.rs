@@ -213,6 +213,14 @@ fn prop_bytes_roundtrip_view_predicates_and_inspect(tc: TestCase) {
     let mut trees = Vec::new();
     let view = BytesView::parse(&wire, &mut trees).expect("BytesView::parse should succeed");
     assert_eq!(view.len(), input.len());
+    // Bodies tile the prefix, and headers occupy the exact remaining suffix.
+    if !input.is_empty() {
+        let (first_header, first_body) = eb.block_offsets().next().expect("first block");
+        let (end_header, end_body) = eb.block_offsets().last().expect("sentinel");
+        assert_eq!(first_body, 0);
+        assert_eq!(end_body & 0x7fff_ffff, first_header);
+        assert_eq!(end_header as usize, eb.payload().len());
+    }
 
     let mut full = vec![0u8; input.len()];
     view.decode_into(&mut full)

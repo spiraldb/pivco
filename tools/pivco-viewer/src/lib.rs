@@ -230,7 +230,6 @@ fn field_json(f: Field) -> (&'static str, Value) {
             };
             ("marker", info)
         }
-        Field::HeaderPad => ("header_pad", json!({})),
         Field::NRight(v) => ("n_right", json!({ "value": v })),
         Field::RawBitmap => ("raw_bitmap", json!({})),
         Field::SparsePad => ("sparse_pad", json!({})),
@@ -324,7 +323,7 @@ mod tests {
         assert_eq!(v_raw["error"], Value::Null);
         assert_eq!(v_raw["blocks"][0]["raw"], true);
         assert_eq!(v_raw["blocks"][0]["symbols"], "61626163");
-        assert_eq!(v_raw["blocks"][0]["headers"], serde_json::json!([48, 48]));
+        assert_eq!(v_raw["blocks"][0]["headers"], serde_json::json!([52, 52]));
         assert_eq!(v_raw["blocks"][0]["body"], serde_json::json!([48, 52]));
         assert!(v_raw["regions"].as_array().is_some_and(|regs| {
             regs.iter().any(|r| {
@@ -347,12 +346,12 @@ mod tests {
                 .any(|b| b["node"] == 0 && b["bits"] == "aaaaaaaa")
         }));
 
-        assert_eq!(v["blocks"][0]["body"], serde_json::json!([52, 60]));
-        assert_eq!(v["blocks"][0]["headers"], serde_json::json!([48, 52]));
+        assert_eq!(v["blocks"][0]["body"], serde_json::json!([48, 56]));
+        assert_eq!(v["blocks"][0]["headers"], serde_json::json!([56, 60]));
     }
 
     #[test]
-    fn two_blocks_share_one_header_pad() {
+    fn two_padded_bodies_precede_unpadded_headers() {
         let opts = pivco::ByteOptions::ph().with_block_size(32);
         let enc = pivco::compress_bytes(&b"ab".repeat(32), opts).unwrap();
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap();
@@ -367,24 +366,18 @@ mod tests {
         assert_eq!(
             fields,
             [
-                ("header_offset", 0),
+                ("header_offset", 8),
+                ("block_offset", 0),
+                ("header_offset", 9),
                 ("block_offset", 4),
-                ("header_offset", 1),
+                ("header_offset", 10),
                 ("block_offset", 8),
-                ("header_offset", 2),
-                ("block_offset", 12),
             ]
         );
-        assert!(
-            v["regions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| { r[2] == "header_pad" && r[0] == 58 && r[1] == 60 && r[5].is_null() })
-        );
-        assert_eq!(v["blocks"][0]["headers"], serde_json::json!([56, 57]));
-        assert_eq!(v["blocks"][0]["body"], serde_json::json!([60, 64]));
-        assert_eq!(v["blocks"][1]["headers"], serde_json::json!([57, 58]));
-        assert_eq!(v["blocks"][1]["body"], serde_json::json!([64, 68]));
+        assert_eq!(v["blocks"][0]["body"], serde_json::json!([56, 60]));
+        assert_eq!(v["blocks"][1]["body"], serde_json::json!([60, 64]));
+        assert_eq!(v["blocks"][0]["headers"], serde_json::json!([64, 65]));
+        assert_eq!(v["blocks"][1]["headers"], serde_json::json!([65, 66]));
+        assert_eq!(enc.len(), 66);
     }
 }

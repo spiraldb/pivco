@@ -43,9 +43,8 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
  │ for nonempty input only          │
  │   zero pad to 4-byte alignment   │
  │   B + 1 pairs of u32 offsets     │
- │   node headers for all blocks    │ ← payload starts here
- │   zero pad to 4-byte alignment   │
- │   bodies, each 4-byte aligned    │
+ │   bodies, each 4-byte aligned    │ ← payload starts here
+ │   node headers for all blocks    │
  └──────────────────────────────────┘
 ```
 
@@ -298,26 +297,28 @@ The directory holds `B + 1` pairs of little-endian `u32` words. **Both offsets c
 the start of the payload**, immediately after the `8 * (B + 1)` directory bytes.
 
 ```text
-directory                     payload
-(h_0, e_0) ... (h_B, e_B)  |  headers_0 ... headers_(B-1) | zero pad | body_0 ... body_(B-1)
-                              ^ h_0 = 0                  ^ h_B      ^ off_0              ^ off_B
+directory                    payload
+(h_0, e_0) ... (h_B, e_B) |  body_0 ... body_(B-1) | headers_0 ... headers_(B-1)
+                             ^ off_0 = 0           ^ off_B = h_0              ^ h_B
 ```
 
-- The header offsets `h_i` are nondecreasing, starting at `h_0 = 0`. Block `b` takes
-  `payload[h_b..h_(b+1)]` as its exact node headers. Headers of consecutive blocks touch.
-  Raw blocks, leaf roots and flat roots have empty header spans.
-- The body offset is `off_i = e_i & 0x7FFF_FFFF`. Bit 31 of `e_0` must be clear.
+Each directory entry lists the header offset first. Placing the bodies first in the payload
+lets the writer stream them directly to their final positions and append the headers once.
+
+- The body offset is `off_i = e_i & 0x7FFF_FFFF`. The first pair must have `e_0 = 0`.
   Bit 31 of `e_(b+1)` flags **block `b`** as raw.
-- `off_0 = (h_B + 3) & !3`. All bytes in `payload[h_B..off_0]` must be zero.
 - Body offsets are nondecreasing multiples of four. Block `b` takes
   `payload[off_b..off_(b+1)]` as its body, including any trailing padding. Empty bodies can
-  share an offset. The final offset is `off_B = payload.len() < 2 GiB`.
+  share an offset.
+- The first header starts exactly where the last body ends, so `h_0 = off_B`. Header offsets
+  are nondecreasing. Block `b` takes `payload[h_b..h_(b+1)]` as its exact node headers.
+  Raw blocks, leaf roots and flat roots have empty header spans.
+- `h_B = payload.len() < 2 GiB`. There is no padding between header spans or after the final header.
 
 A compressed block uses the [block payload](#block-payload) rules. A **raw block** stores
 the `n_b` original bytes followed by zero padding to exactly `(n_b + 3) & !3` bytes.
 The writer chooses raw whenever the padded compressed body length plus the actual number
-of node header bytes is at least the padded raw length. This comparison excludes the shared
-padding after the last header.
+of node header bytes is at least the padded raw length.
 
 See [Byte container](EXAMPLES.md#byte-container) for complete examples.
 

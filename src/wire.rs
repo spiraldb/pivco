@@ -12,7 +12,7 @@
 //! writes a [`BitmapMarker`] into its block's headers. Bodies start at four-byte boundaries.
 //!
 //! ```text
-//! (header, body) offsets | headers 0..B | zero pad | bodies 0..B
+//! (header, body) offsets | bodies 0..B | headers 0..B
 //!                        ^ payload origin
 //! ```
 
@@ -255,7 +255,7 @@ impl BitmapMarker {
 /// [`SEGMENT_TREES`](FormatFeatures::SEGMENT_TREES) set, the extra trees and a tree index per block
 /// follow it. When `len > 0`, `0`–`3` zero pad bytes align to a multiple of `4`, followed by `B + 1`
 /// directory entries (where `B = ceil(len / block_size)`). Each entry is a pair
-/// of offsets into the node headers and the aligned bodies that follow them.
+/// of offsets into the node headers and the aligned bodies that precede them.
 ///
 /// # Examples
 ///

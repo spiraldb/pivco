@@ -126,7 +126,7 @@ main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;bor
 .k-extra_trees,.k-extra_tree_len,.k-block_tree{background:light-dark(#d4f1ee,#163a37)}
 .k-block_offset{background:light-dark(#d7ebff,#18324a)}
 .k-header_offset{background:light-dark(#c9f0ff,#123d4d)}
-.k-header_pad,.k-sparse_pad,.k-rans_pad,.k-header_reserved,.k-offsets_pad{background:light-dark(#f1f1ee,#232624);color:var(--mute)}
+.k-sparse_pad,.k-rans_pad,.k-header_reserved,.k-offsets_pad{background:light-dark(#f1f1ee,#232624);color:var(--mute)}
 .k-marker{background:light-dark(#ffd8b5,#5a3417)}
 .k-n_right{background:light-dark(#ffe9a8,#4d3c10)}
 .k-raw_bitmap{background:light-dark(#fff4cf,#3f3613)}
@@ -206,12 +206,12 @@ function compress(b, o) { const r = call(b, p => W.pv_compress_bytes(p, b.length
 /* ---- Field descriptions, from FORMAT.md and EXAMPLES.md ---- */
 const NAMES = {magic:"Magic", version:"Version", header_reserved:"Reserved header", features:"Feature bits", block_size:"Block size", len:"Decoded length", tree_len:"Tree length",
   opcode:"Tree opcode", symbol:"Leaf symbol", flat_symbols:"Flat subtree symbols", extra_trees:"Extra tree count", extra_tree_len:"Extra tree length",
-  block_tree:"Block tree index", offsets_pad:"Offsets pad", header_offset:"Node header offset", block_offset:"Body offset", raw_block:"Raw block", header_pad:"Header column padding", marker:"Bitmap marker", n_right:"n_right",
+  block_tree:"Block tree index", offsets_pad:"Offsets pad", header_offset:"Node header offset", block_offset:"Body offset", raw_block:"Raw block", marker:"Bitmap marker", n_right:"n_right",
   raw_bitmap:"Raw bitmap", sparse_pad:"Sparse pad", sparse_count:"Sparse count", sparse_positions:"Sparse positions", rans_pad:"rANS pad",
   rans_coded_len:"rANS coded_len", rans_states:"rANS lane states", rans_words:"rANS renorm words", flat_codes:"Flat codes", block_pad:"Block padding"};
 const SECTION = {magic:"byte-container", version:"byte-container", header_reserved:"byte-container", features:"feature-bits", block_size:"byte-container", len:"byte-container", tree_len:"byte-container",
   opcode:"tree", symbol:"tree", flat_symbols:"tree", extra_trees:"segment-trees", extra_tree_len:"segment-trees", block_tree:"segment-trees",
-  offsets_pad:"byte-container", header_offset:"block-directory", block_offset:"block-directory", raw_block:"block-directory", header_pad:"block-directory", marker:"bitmaps", n_right:"block-payload", raw_bitmap:"bitmaps",
+  offsets_pad:"byte-container", header_offset:"block-directory", block_offset:"block-directory", raw_block:"block-directory", marker:"bitmaps", n_right:"block-payload", raw_bitmap:"bitmaps",
   sparse_pad:"bitmaps", sparse_count:"bitmaps", sparse_positions:"bitmaps", rans_pad:"rans-bitmaps", rans_coded_len:"rans-bitmaps", rans_states:"rans-bitmaps",
   rans_words:"rans-bitmaps", flat_codes:"block-payload", block_pad:"block-payload"};
 const MARKERS = {
@@ -240,9 +240,8 @@ function why(r) {
     case "extra_tree_len": return "u16 byte length of the extra tree that follows.";
     case "block_tree": return "u16 index of the tree that codes this block: 0 is the first tree and 1..=k the extra trees. A reader rejects an index above k.";
     case "offsets_pad": return "Up to three zero bytes after the trees align the directory to four bytes.";
-    case "header_offset": return "Byte offset into the payload, which starts immediately after the directory. Adjacent offsets delimit one block’s node headers. There is no padding between them.";
-    case "block_offset": return "The low 31 bits give a four-byte-aligned body offset from payload byte zero, where the node headers begin. The high bit marks the preceding block as raw. The last entry ends the final body.";
-    case "header_pad": return "Up to three zero bytes after the last node header align the first body to four bytes.";
+    case "header_offset": return "Byte offset into the payload, which starts immediately after the directory. Node headers begin after the last body. Adjacent offsets delimit each block’s headers, with no padding.";
+    case "block_offset": return "The low 31 bits give a four-byte-aligned body offset from payload byte zero, where the first body begins. The high bit marks the preceding block as raw. The last entry ends the final body.";
     case "raw_block": return "Original bytes, with no node headers. The writer chooses raw when the compressed headers and padded body together would take at least as many bytes as the padded raw body.";
     case "marker": return MARKERS[i.type] || "Unknown marker.";
     case "n_right": return "How many of the node's n values go right. It is written only for a non-constant bitmap when a child is not a leaf, so a reader knows both child counts, and where each child's values land, before it materializes any bitmap. A full decode checks it against the bitmap's popcount.";
@@ -277,11 +276,11 @@ function partKey(r, blk) {
   if (r.kind === "block_tree") return ["segmap"];
   if (r.kind === "offsets_pad") return ["offsets_pad"];
   if (["block_offset", "header_offset"].includes(r.kind)) return ["offsets"];
-  if (r.kind === "header_pad") return ["pad"];
   if (r.block != null) {
     if (blk.raw) return ["blk", r.block, "raw"];
     if (blk.headers[0] === blk.headers[1]) return ["blk", r.block, "flat"];
-    return ["blk", r.block, r.s < blk.headers[1] ? "hdr" : "body"];
+    const inHeaders = blk.headers[0] <= r.s && r.s < blk.headers[1];
+    return ["blk", r.block, inHeaders ? "hdr" : "body"];
   }
   return ["other"];
 }
@@ -293,7 +292,6 @@ function partLabel(k, s, e) {
     case "seg": return `<b>Segment trees</b> · extra tree count · ${nb}`;
     case "segmap": return `<b>Segment trees</b> · tree index of each block · ${nb}`;
     case "offsets_pad": return `<b>Directory padding</b> · ${nb}`;
-    case "pad": return `<b>Header column padding</b> · ${nb}`;
     case "offsets": return `<b>Block directory</b> · ${(e - s) / 8} pairs of header and body offsets · ${nb}`;
     case "blk": {
       if (k[2] === "hdr") return `<i class="sw k-marker"></i><b>Node headers</b> · markers, counts and lengths · ${nb}`;
@@ -494,7 +492,7 @@ function detail(r, a) {
 
 function card(a) {
   const c = $("card");
-  if (!S || a == null) { c.innerHTML = `<p class="empty">Click a byte to pin it. Use the arrow keys to move the pin. The directory pairs each block’s node header offset with its body offset. All node headers precede all bodies.</p>`; return; }
+  if (!S || a == null) { c.innerHTML = `<p class="empty">Click a byte to pin it. Use the arrow keys to move the pin. The directory pairs each block’s node header offset with its body offset. The padded bodies come first, followed by all node headers.</p>`; return; }
   const ri = S.map[a];
   if (ri < 0) { c.innerHTML = `<h2>Not reached</h2><p class="where">0x${hx(a, 4)}</p><p class="why">The decoder stopped before this byte${S.layout.error ? ": " + esc(S.layout.error) : ""}.</p>`; return; }
   const r = S.regs[ri], {kv, extra} = detail(r, a);
@@ -789,7 +787,7 @@ const PRESETS = [
 $("presets").innerHTML = PRESETS.map((p, i) => `<button class="chip" data-i="${i}">${esc(p[0])}</button>`).join(" ");
 $("presets").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) PRESETS[+b.dataset.i][1](); });
 const LEGEND = [["magic", "Container header"], ["opcode", "Tree opcode"], ["symbol", "Leaf and flat symbols"], ["extra_trees", "Segment-tree section"], ["header_offset", "Node header offset"], ["block_offset", "Body offset"],
-  ["raw_block", "Raw block"], ["marker", "Bitmap marker"], ["n_right", "n_right"], ["header_pad", "Pad (header, sparse, rANS)"], ["raw_bitmap", "Raw bitmap"], ["sparse_positions", "Sparse count and positions"],
+  ["raw_block", "Raw block"], ["marker", "Bitmap marker"], ["n_right", "n_right"], ["offsets_pad", "Pad (directory, sparse, rANS)"], ["raw_bitmap", "Raw bitmap"], ["sparse_positions", "Sparse count and positions"],
   ["rans_coded_len", "rANS coded_len"], ["rans_states", "rANS lane states"], ["rans_words", "rANS renorm words"], ["flat_codes", "Flat codes"], ["block_pad", "Block padding"]];
 $("legend").innerHTML = LEGEND.map(([k, n]) => `<span><i class="k-${k}"></i>${esc(n)}</span>`).join("") + `<span><i class="gap" style="background:repeating-linear-gradient(135deg,transparent 0 3px,var(--line) 3px 5px)"></i>Not reached</span>`;
 new ResizeObserver(() => render()).observe($("dump"));

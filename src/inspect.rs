@@ -157,8 +157,6 @@ pub enum Field {
         /// Byte offset from the start of the payload.
         offset: u32,
     },
-    /// Zero bytes aligning the body stream to four bytes.
-    HeaderPad,
     /// Marker byte of a node bitmap.
     BitmapMarker(BitmapMarker),
     /// Values the node sends to its right child, for a node that is not both leaves.
@@ -680,13 +678,13 @@ mod tests {
             48,
             Field::BlockOffset {
                 entry: 1,
-                offset: 12,
+                offset: 8,
                 is_raw: false,
             }
         )));
         assert!(!layout.blocks[0].is_raw);
-        assert_eq!(layout.blocks[0].headers, (48, 52));
-        assert_eq!(layout.blocks[0].body, (52, 60));
+        assert_eq!(layout.blocks[0].headers, (56, 60));
+        assert_eq!(layout.blocks[0].body, (48, 56));
         assert_eq!(layout.blocks[0].bitmaps.len(), 2);
         assert_eq!(layout.blocks[0].symbols, input);
         Ok(())

@@ -56,10 +56,8 @@ impl DecodeWorkspace {
         block: ByteBlock<'_>,
         bits: &mut PackedBits<'_>,
     ) -> Result<()> {
+        pivco_ensure!(block_len > 0, "Empty Pivco block");
         block.check_root(tree)?;
-        if block_len == 0 {
-            return verify_zero_tail_pad(block.body, 0);
-        }
         let num_leaves = tree.rank_to_sym.len() as u16;
         if let PivcoNode::SingleLeaf { .. } = &tree.nodes[0] {
             verify_zero_tail_pad(block.body, 0)?;

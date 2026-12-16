@@ -360,13 +360,15 @@ fn test_view_rejects_malformed_parts() -> Result<()> {
 
     // Corrupt one side of the directory at a time.
     let offsets: Vec<_> = enc.block_offsets().collect();
-    assert_eq!(&offsets[..3], &[(0, 8), (1, 12), (2, 16)]);
+    assert_eq!(&offsets[..3], &[(32, 0), (33, 4), (34, 8)]);
     for (i, header, body) in [
-        (1, 3, 12),  // descending headers
-        (1, 1, 13),  // unaligned body
-        (1, 1, 20),  // descending bodies
-        (nb, 9, 40), // header/body overlap
-        (nb, 8, 44), // past end
+        (0, 32, 1),   // misaligned first body in a borrowed directory
+        (0, 41, 0),   // first header past end
+        (1, 35, 4),   // descending headers
+        (1, 33, 5),   // unaligned body
+        (1, 33, 12),  // descending bodies
+        (nb, 40, 36), // body/header overlap
+        (nb, 41, 32), // header past end
     ] {
         let mut bad = offsets.clone();
         bad[i] = (header, body);
@@ -393,6 +395,17 @@ fn test_view_rejects_malformed_parts() -> Result<()> {
     assert!(valid(0, 13, &p.trees, &[], &[0; 8], &[]));
     assert!(!valid(0, 13, &p.trees, &[], &[0; 4], &[]));
     assert!(!valid(0, 13, &p.trees, &[], &[0; 16], &[]));
+    for pair in [[4u32, 1], [5, 0], [4, 8]] {
+        let sentinel = pair.map(u32::to_le_bytes);
+        assert!(!valid(
+            0,
+            13,
+            &p.trees,
+            &[],
+            sentinel.as_flattened(),
+            &[0; 4]
+        ));
+    }
     let empty = BytesView::try_new(0, 13, &p.trees, &[], &[], &[])?;
     assert_eq!(empty.decode()?, Vec::<u8>::new());
     assert_eq!(
@@ -402,7 +415,7 @@ fn test_view_rejects_malformed_parts() -> Result<()> {
 
     // Corrupt payload bytes pass construction but fail the reads that decode them, cleanly.
     let mut bad_payload = p.payload.clone();
-    bad_payload[0] = 0xff; // Reserved bitmap marker.
+    bad_payload[offsets[0].0 as usize] = 0xff; // Reserved bitmap marker.
     let view = BytesView::try_new(p.len, 13, &p.trees, &[], &p.offsets, &bad_payload)?;
     assert!(view.decode().is_err());
     assert!(view.get(0).is_err());
@@ -445,27 +458,29 @@ fn paired_directory_and_raw_flag() -> Result<()> {
     assert_eq!(wire[16], 0);
     assert_eq!(
         &wire[32..56],
-        [0u32, 4, 1, 8, 2, 12].map(u32::to_le_bytes).as_flattened()
+        [8u32, 0, 9, 4, 10, 8].map(u32::to_le_bytes).as_flattened()
     );
-    assert_eq!(&wire[56..60], &[0; 4]);
-    assert_eq!(&wire[60..], &[0xaa; 8]);
+    assert_eq!(&wire[56..64], &[0xaa; 8]);
+    assert_eq!(&wire[64..], &[0; 2]);
     let second = encoded.as_view().block(1);
     assert_eq!(second.headers, [0]);
     assert_eq!(second.body, [0xaa; 4]);
     for n in 0..wire.len() {
         assert!(EncodedBytes::from_bytes(&wire[..n]).is_err());
     }
-    // Bad initial offset, header/body overlap, descending offsets, unaligned body,
-    // wrong sentinel, nonzero header alignment padding.
+    let mut trailing = wire.clone();
+    trailing.push(0);
+    assert!(EncodedBytes::from_bytes(&trailing).is_err());
     for (i, value) in [
-        (32, 1),
-        (36, 0),
-        (39, 0x80), // A complete directory cannot start with a raw flag.
-        (40, 3),
-        (44, 7),
-        (48, 5),
-        (52, 8),
-        (58, 1),
+        (32, 7),    // headers overlap the bodies
+        (32, 9),    // gap before the headers
+        (36, 4),    // first body starts past zero
+        (39, 0x80), // first body offset carries a raw flag
+        (40, 11),   // descending headers
+        (44, 7),    // unaligned body
+        (48, 9),    // final header ends early
+        (48, 11),   // sentinel extends past the payload
+        (52, 4),    // final body ends early
     ] {
         let mut bad = wire.clone();
         bad[i] = value;
@@ -479,10 +494,10 @@ fn paired_directory_and_raw_flag() -> Result<()> {
     assert!(view.block_is_raw(1));
     assert_eq!(view.block(1).headers, b"");
     assert_eq!(view.block(1).body, b"ab\0\0");
-    assert_eq!(mixed.block_offsets().last(), Some((1, 0x8000_000c)));
+    assert_eq!(mixed.block_offsets().last(), Some((9, 0x8000_0008)));
     assert_eq!(mixed.decode()?, input);
     let wire = mixed.to_bytes()?;
-    for (i, value) in [(48, 2), (52, 8), (wire.len() - 1, 1)] {
+    for (i, value) in [(40, 8), (44, 8), (wire.len() - 2, 1)] {
         let mut bad = wire.clone();
         bad[i] = value;
         assert!(

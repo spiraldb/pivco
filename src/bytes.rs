@@ -540,8 +540,8 @@ impl ByteEncoder {
         }
     }
 
-    /// Grow the directory and headers separately from the bodies. Header offsets are
-    /// final as we write. Body offsets become absolute once the header size is known.
+    /// Write bodies in place, then append their node headers. Stage only the
+    /// directory and headers until the final body length is known.
     #[expect(clippy::too_many_arguments)]
     fn encode_payload(
         &mut self,
@@ -581,7 +581,7 @@ impl ByteEncoder {
             let header_end = self.metadata.len() - directory_len;
             let body_end = bodies.len() - base;
             pivco_ensure!(
-                header_end.next_multiple_of(4) + body_end <= BLOCK_OFFSET_MASK as usize,
+                header_end + body_end <= BLOCK_OFFSET_MASK as usize,
                 "Pivco byte payload exceeds 2 GiB offset limit"
             );
             if i == 0
@@ -596,20 +596,13 @@ impl ByteEncoder {
             self.metadata[at..at + 4].copy_from_slice(&(header_end as u32).to_le_bytes());
             self.metadata[at + 4..at + ENTRY_SIZE].copy_from_slice(&entry.to_le_bytes());
         }
-        if self.metadata.len() == directory_len {
-            return Ok(true);
+        let (directory, headers) = self.metadata.split_at_mut(directory_len);
+        let header_base = (bodies.len() - base) as u32;
+        for pair in directory.as_chunks_mut::<ENTRY_SIZE>().0 {
+            let offset = header_base + le_u32_at(pair, 0);
+            pair[..4].copy_from_slice(&offset.to_le_bytes());
         }
-        self.metadata
-            .resize(self.metadata.len().next_multiple_of(4), 0);
-        let body_base = (self.metadata.len() - directory_len) as u32;
-        for pair in self.metadata[..directory_len]
-            .as_chunks_mut::<ENTRY_SIZE>()
-            .0
-        {
-            let entry = le_u32_at(pair, 1);
-            let absolute = (entry & RAW_BLOCK_BIT) | ((entry & BLOCK_OFFSET_MASK) + body_base);
-            pair[4..].copy_from_slice(&absolute.to_le_bytes());
-        }
+        bodies.extend_from_slice(headers);
         Ok(true)
     }
 
@@ -1205,7 +1198,7 @@ impl ByteEncoder {
             let offsets_pad = (4 - ((out.len() - header_start) & 3)) & 3;
             out.resize(out.len() + offsets_pad, 0);
 
-            // Reserve the directory now so headerless streams never move their bodies.
+            // Leave room to backfill the directory without moving the payload.
             let directory_start = out.len();
             let body_start = directory_start + directory_len;
             out.resize(body_start, 0);
@@ -1221,9 +1214,7 @@ impl ByteEncoder {
             )? {
                 return Ok(false);
             }
-            let (directory, headers) = self.metadata.split_at(directory_len);
-            out[directory_start..body_start].copy_from_slice(directory);
-            insert_headers(out, body_start, headers);
+            out[directory_start..body_start].copy_from_slice(&self.metadata[..directory_len]);
             Ok(true)
         })();
         if !matches!(res, Ok(true)) {
@@ -1672,13 +1663,6 @@ fn directory_size(blocks: usize) -> Result<usize> {
         .ok_or_else(|| pivco_err!("Pivco block directory length overflow"))
 }
 
-/// Insert the aligned node header stream before the encoded bodies.
-fn insert_headers(out: &mut Vec<u8>, start: usize, headers: &[u8]) {
-    if !headers.is_empty() {
-        out.splice(start..start, headers.iter().copied());
-    }
-}
-
 fn directory_entries(offsets: &[u8]) -> impl ExactSizeIterator<Item = (u32, u32)> + Clone + '_ {
     offsets
         .as_chunks::<ENTRY_SIZE>()
@@ -1782,9 +1766,7 @@ impl EncodedBytes {
             None,
             &mut payload,
         )?;
-        let (directory, headers) = encoder.metadata.split_at(directory_len);
-        insert_headers(&mut payload, 0, headers);
-        let block_offsets = directory.to_vec();
+        let block_offsets = encoder.metadata[..directory_len].to_vec();
 
         Ok(Self {
             len,
@@ -1867,7 +1849,7 @@ impl EncodedBytes {
         &self.block_trees
     }
 
-    /// All node headers, alignment padding and all block bodies.
+    /// All aligned block bodies followed by the contiguous node headers.
     #[inline]
     #[must_use]
     pub fn payload(&self) -> &[u8] {
@@ -2029,7 +2011,7 @@ impl EncodedBytes {
 /// [`compress_bytes`] container with [`Self::parse`].
 ///
 /// Block `b` covers bytes `b * block_size..min((b + 1) * block_size, len)` and its encoded
-/// data and optional headers are located through the directory. Offsets may span only part of
+/// body and node headers are located through the directory. Offsets may span only part of
 /// the payload, so [`Self::slice_blocks`], or a host, can keep a run of blocks by slicing the
 /// offsets (and block tree indices) alone, without copying or rewriting the payload.
 #[derive(Clone, Copy, Debug)]
@@ -2053,7 +2035,7 @@ impl<'a> BytesView<'a> {
     ///   block uses `trees[0]` ([`EncodedBytes::block_trees_le`]).
     /// - `block_offsets`: `ceil(len / block_size) + 1` pairs of little-endian `u32` offsets into `payload`
     ///   ([`EncodedBytes::block_offsets_le`]); may be empty when `len == 0`.
-    /// - `payload`: contiguous node headers, alignment padding and block bodies ([`EncodedBytes::payload`]).
+    /// - `payload`: aligned block bodies followed by contiguous node headers ([`EncodedBytes::payload`]).
     ///
     /// # Errors
     /// Returns an error unless `block_size` is in `1..=MAX_BYTE_BLOCK_SIZE`, `trees` is not
@@ -2502,19 +2484,16 @@ fn validate_block_offsets(
     let mut prev = 0u32;
     let mut hdr = 0u32;
     pivco_ensure!(offsets.len() >= ENTRY_SIZE, "Missing Pivco block directory");
-    let first_body = (body_entry(offsets, 0) & BLOCK_OFFSET_MASK) as usize;
+    let first_header = le_u32_at(offsets, 0);
     for (i, (next, raw_entry)) in directory_entries(offsets).enumerate() {
         let is_raw = (raw_entry & RAW_BLOCK_BIT) != 0;
         let off = raw_entry & BLOCK_OFFSET_MASK;
         pivco_ensure!(
-            next >= hdr && next as usize <= first_body,
+            next >= hdr && next as usize <= payload.len(),
             "Invalid Pivco header offset at {i}"
         );
         if i == 0 {
-            pivco_ensure!(
-                !exact || next == 0,
-                "First Pivco header offset must be zero"
-            );
+            pivco_ensure!(!exact || off == 0, "First Pivco body offset must be zero");
             pivco_ensure!(!exact || !is_raw, "First Pivco block offset has raw flag");
         } else {
             pivco_ensure!(!is_raw || next == hdr, "Pivco raw block has node headers");
@@ -2528,9 +2507,8 @@ fn validate_block_offsets(
             "Pivco block offset {off} at {i} must be 4-byte aligned"
         );
         pivco_ensure!(
-            (off as usize) <= payload.len(),
-            "Pivco block offset {off} at {i} exceeds payload length ({})",
-            payload.len()
+            off <= first_header,
+            "Pivco body offset {off} at {i} overlaps node headers"
         );
         if i > 0 && is_raw {
             let b = i - 1;
@@ -2553,17 +2531,19 @@ fn validate_block_offsets(
         prev = off;
     }
     if exact {
-        let end = hdr as usize;
-        pivco_ensure!(
-            end.next_multiple_of(4) == first_body
-                && payload[end..first_body].iter().all(|&b| b == 0),
-            "Invalid Pivco header alignment or padding"
+        pivco_ensure_eq!(
+            prev,
+            first_header,
+            "Pivco bodies must end at the first node header"
         );
         pivco_ensure_eq!(
-            prev as usize,
+            hdr as usize,
             payload.len(),
-            "Pivco final block offset ({prev}) != payload length ({})",
-            payload.len()
+            "Pivco final header offset must equal payload length"
+        );
+        pivco_ensure!(
+            hdr <= BLOCK_OFFSET_MASK,
+            "Pivco byte payload exceeds 2 GiB offset limit"
         );
     }
     Ok(())
@@ -3083,7 +3063,7 @@ pub(crate) struct ContainerView<'a> {
     pub(crate) block_size: usize,
     /// One little-endian `u16` tree index per block, or empty when the stream has one tree.
     block_trees: &'a [u8],
-    /// Validated directory of body offsets and optional node header offsets.
+    /// Validated pairs of node header and body offsets.
     offsets: &'a [u8],
     pub(crate) payload: &'a [u8],
 }
@@ -3245,16 +3225,6 @@ impl<'a> ContainerView<'a> {
             );
         }
         validate_block_offsets(offsets, payload, len, block_size, true)?;
-        let end = le_u32_at(offsets, 2 * num_blocks) as usize;
-        let aligned = end.next_multiple_of(4);
-        if aligned > end {
-            trace.field(
-                payload_start + end,
-                payload_start + aligned,
-                Field::HeaderPad,
-            );
-        }
-
         Ok(Self {
             len,
             block_size,

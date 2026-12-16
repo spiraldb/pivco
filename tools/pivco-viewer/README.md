@@ -6,7 +6,7 @@ SPDX-FileCopyrightText: Copyright the Vortex contributors
 # PIVCO format viewer
 
 A single-page tool that shows a PIVCO version 2 byte container as an annotated hex dump.
-The dump shows the container header, trees, paired offsets, node headers and block bodies. Each
+The dump shows the container header, trees, paired offsets, block bodies and node headers. Each
 byte is tinted by the field `pivco`'s own decoder read there, and pointing at it explains the
 field, its decoded value and why `FORMAT.md` lays it out that way. Side panes show the node's
 decoded bitmap with the value behind every bit, each rANS lane step and renorm word, and the tree.
