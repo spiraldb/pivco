@@ -388,9 +388,8 @@ pub(crate) enum PivcoNode {
 }
 
 impl PivcoNode {
-    /// Choose the layout once per fitted node. The horizontal kernels currently
-    /// unpack directly into the output, while vertical decoding stages a tile of codes.
-    /// Parsed trees instead retain the layout specified by each opcode.
+    /// Code lengths alone don't determine the number of complete vertical tiles.
+    /// The byte writer chooses a layout after fitting the tree.
     fn fitted_flat(depth: u8, base_rank: u8) -> Self {
         Self::Flat {
             depth,
@@ -1029,6 +1028,42 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth: 0,
             max_sym: sym,
+        }
+    }
+
+    /// Price Flat3 tiles using the expected number of rows reaching the node
+    /// in a block. Leave the root and its left child available to fused kernels.
+    pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
+        const MIN_ROWS: usize = 4 * 512;
+        if block_size < MIN_ROWS || self.nodes.len() < 2 {
+            return;
+        }
+        let left = match self.nodes[0] {
+            PivcoNode::Internal {
+                left_child: ChildSpec::Node(i),
+                ..
+            } => usize::from(i),
+            _ => 0,
+        };
+        let total = counts.iter().sum::<u64>();
+        let rows = (block_size as u64).min(total);
+        for (i, node) in self.nodes.iter_mut().enumerate().skip(1) {
+            if i == left {
+                continue;
+            }
+            if let PivcoNode::Flat {
+                depth: 3,
+                base_rank,
+                vertical,
+            } = node
+            {
+                let start = usize::from(*base_rank);
+                let mass = self.rank_to_sym[start..start + 8]
+                    .iter()
+                    .map(|&s| counts[usize::from(s)])
+                    .sum::<u64>();
+                *vertical = mass * rows >= total * MIN_ROWS as u64;
+            }
         }
     }
 

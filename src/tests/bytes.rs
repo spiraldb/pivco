@@ -1448,6 +1448,34 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
 }
 
 #[test]
+fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
+    // The right subtree receives half the rows. Its eight equally frequent
+    // symbols form a three-bit flat node.
+    let input: Vec<u8> = (0..8192)
+        .map(|i| {
+            if i % 2 == 0 {
+                0
+            } else {
+                1 + ((i / 2) % 8) as u8
+            }
+        })
+        .collect();
+    let opts = ByteOptions::pha().with_segment_blocks(0);
+    let large = EncodedBytes::encode(&input, opts.with_block_size(4096))?;
+    let small = EncodedBytes::encode(&input, opts.with_block_size(2048))?;
+    assert_eq!(large.tree().code_lens(), small.tree().code_lens());
+    assert_eq!(large.tree().to_bytes()[3], 0x13);
+    assert_eq!(small.tree().to_bytes()[3], 3);
+    assert_eq!(crate::decompress_bytes(&large.to_bytes()?)?, input);
+    let fixed = PivcoTree::from_bytes(&small.tree().to_bytes())?;
+    let forced = EncodedBytes::encode_with_tree(&input, fixed, opts.with_block_size(4096))?;
+    assert_eq!(forced.tree(), small.tree());
+    assert_eq!(large.serialized_len(), forced.serialized_len());
+    assert!(large.bodies() != forced.bodies());
+    Ok(())
+}
+
+#[test]
 fn vertical_flat_tiles_and_tails() -> Result<()> {
     with_each_simd_level(|| {
         let opts = ByteOptions::pha().with_block_size(1024);

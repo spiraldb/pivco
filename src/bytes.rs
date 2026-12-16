@@ -121,6 +121,25 @@ impl Default for ByteOptions {
 }
 
 impl ByteOptions {
+    fn fit_byte_tree(
+        self,
+        counts: &[u64; MAX_SYMBOLS],
+        max_depth: u8,
+        block_size: usize,
+    ) -> Result<PivcoTree> {
+        let mut tree = PivcoTree::from_histogram_with_options(
+            counts,
+            self.tree_mode,
+            self.allow_flat,
+            max_depth,
+            self.joint_effort,
+            self.pha_enabled,
+            block_size,
+        )?;
+        tree.choose_layouts(counts, block_size);
+        Ok(tree)
+    }
+
     /// Raw wavelet-tree bitmaps + flat subtrees (`PH` mode: peak decode bandwidth, zero rANS).
     #[must_use]
     pub const fn ph() -> Self {
@@ -641,15 +660,7 @@ impl ByteEncoder {
                 }
             }
         }
-        PivcoTree::from_histogram_with_options(
-            &counts,
-            opts.tree_mode,
-            opts.allow_flat,
-            max_depth,
-            opts.joint_effort,
-            opts.pha_enabled,
-            block_size,
-        )
+        opts.fit_byte_tree(&counts, max_depth, block_size)
     }
 
     /// Compresses `input` into a [`compress_bytes`] container appended to `out` using a
@@ -733,15 +744,7 @@ impl ByteEncoder {
                         counts[sym] = 1;
                     }
                 }
-                let expanded = PivcoTree::from_histogram_with_options(
-                    &counts,
-                    opts.tree_mode,
-                    opts.allow_flat,
-                    max_depth,
-                    opts.joint_effort,
-                    opts.pha_enabled,
-                    block_size,
-                )?;
+                let expanded = opts.fit_byte_tree(&counts, max_depth, block_size)?;
                 if let Err(e) = self.write_container_with_tree(input, &expanded, opts, out) {
                     out.truncate(start);
                     return Err(e);
@@ -783,17 +786,7 @@ impl ByteEncoder {
             cache.clear();
             cache.config = Some(cfg);
         }
-        let build = |counts: &[u64; MAX_SYMBOLS]| {
-            PivcoTree::from_histogram_with_options(
-                counts,
-                opts.tree_mode,
-                opts.allow_flat,
-                max_depth,
-                opts.joint_effort,
-                opts.pha_enabled,
-                block_size,
-            )
-        };
+        let build = |counts: &[u64; MAX_SYMBOLS]| opts.fit_byte_tree(counts, max_depth, block_size);
 
         // Cold start: fit initial tree and record its baseline bits/byte.
         if cache.entries.is_empty() {
@@ -2777,8 +2770,10 @@ fn plan_trees(
         } else {
             accumulate_histogram(input, &mut counts);
         }
+        let mut tree = build(&counts)?;
+        tree.choose_layouts(&counts, block_size);
         return Ok(TreePlan {
-            trees: vec![build(&counts)?],
+            trees: vec![tree],
             block_trees: Vec::new(),
             raw_segs: Vec::new(),
             segment_blocks: 0,
@@ -2854,6 +2849,7 @@ fn plan_trees(
         (t0, base)
     };
     let mut trees = vec![first_tree];
+    trees[0].choose_layouts(&total, block_size);
     let first_tree_bits = 8 * trees[0].serialized_len() as u64;
     // Even a single-symbol tree is priced at one bit per byte. With at most
     // two leaves the global tree already hits that floor on every segment,
@@ -2996,10 +2992,11 @@ fn plan_trees(
                     if let Some(own_lens) = candidate_lens {
                         let own_bits = coded_bits(own_counts, &own_lens);
                         if own_bits.saturating_add(switch_margin) < best_bits {
-                            let own = match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
-                                Ok(tree) => tree,
-                                Err(_) => build(own_counts)?,
-                            };
+                            let mut own =
+                                match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
+                                    Ok(tree) => tree,
+                                    Err(_) => build(own_counts)?,
+                                };
                             debug_assert_eq!(own.to_bytes(), build(own_counts)?.to_bytes());
                             let total_own = own_bits.saturating_add(
                                 8 * own.serialized_len() as u64
@@ -3007,6 +3004,7 @@ fn plan_trees(
                                     + mm_bias_bits,
                             );
                             if total_own < best_bits {
+                                own.choose_layouts(own_counts, block_size);
                                 trees.push(own);
                                 lens.push(own_lens);
                                 best = trees.len() - 1;
@@ -3015,12 +3013,13 @@ fn plan_trees(
                     }
                 }
                 PivcoTreeMode::OrderPreserving => {
-                    let own = build(own_counts)?;
+                    let mut own = build(own_counts)?;
                     let own_lens = own.code_lens();
                     let total_own = coded_bits(own_counts, &own_lens).saturating_add(
                         8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS + mm_bias_bits,
                     );
                     if total_own < best_bits {
+                        own.choose_layouts(own_counts, block_size);
                         trees.push(own);
                         lens.push(own_lens);
                         best = trees.len() - 1;
