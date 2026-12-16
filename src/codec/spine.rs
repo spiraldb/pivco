@@ -33,6 +33,7 @@ use super::decode::skip_subtree;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
+use super::root_capacity;
 use super::verify_zero_tail_pad;
 
 /// Spine predicate target in DFS rank space (`0..num_leaves`).
@@ -126,7 +127,7 @@ impl DecodeWorkspace {
         pred: RankPredicate,
         block: ByteBlock<'_>,
     ) -> Result<&[u8]> {
-        let sym_cap = ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD;
+        let sym_cap = root_capacity(block_len);
         if self.root_syms.len() < sym_cap {
             self.root_syms.resize(sym_cap, 0);
         }
