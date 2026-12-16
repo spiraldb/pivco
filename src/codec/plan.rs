@@ -559,80 +559,44 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 merge_cst_cst(bm_slice, block_len, l_sym, r_sym, caller_out);
             }
             (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
-                if k_right > 0
-                    && !self.decode_node(r_idx, k_right, &mut root_buf[k_left..], scratch)
-                {
+                if k_right > 0 && !self.decode_node(r_idx, k_right, root_buf, scratch) {
                     return Err(self.take_err());
                 }
                 let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                let vc = merge_cst_vec(bm_slice, block_len, l_sym, &root_buf[k_left..], caller_out);
+                let vc = merge_cst_vec(bm_slice, block_len, l_sym, root_buf, caller_out);
                 if vc != k_right {
                     caller_out.fill(0);
                     return Err(err_popcount_mismatch(vc, k_right));
                 }
             }
             (ChildSpec::Node(l_idx), ChildSpec::Leaf(r_sym)) => {
-                if k_left > 0 && !self.decode_node(l_idx, k_left, &mut root_buf[k_right..], scratch)
-                {
+                if k_left > 0 && !self.decode_node(l_idx, k_left, root_buf, scratch) {
                     return Err(self.take_err());
                 }
                 let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                let vc =
-                    merge_vec_cst(bm_slice, block_len, &root_buf[k_right..], r_sym, caller_out);
+                let vc = merge_vec_cst(bm_slice, block_len, root_buf, r_sym, caller_out);
                 if vc != k_left {
                     caller_out.fill(0);
                     return Err(err_popcount_mismatch(vc, k_left));
                 }
             }
             (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) => {
-                if k_left >= k_right {
-                    if !self.decode_node(
-                        l_idx,
-                        k_left,
-                        &mut root_buf[k_right..],
-                        &mut scratch[k_right..],
-                    ) {
-                        return Err(self.take_err());
-                    }
-                    if k_right > 0 && !self.decode_node(r_idx, k_right, scratch, root_buf) {
-                        return Err(self.take_err());
-                    }
-                    let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                    let rc = merge_vec_vec(
-                        bm_slice,
-                        block_len,
-                        &root_buf[k_right..],
-                        scratch,
-                        caller_out,
-                    );
-                    if rc != k_right {
-                        caller_out.fill(0);
-                        return Err(err_popcount_mismatch(rc, k_right));
-                    }
-                } else {
-                    if k_left > 0 && !self.decode_node(l_idx, k_left, scratch, root_buf) {
-                        return Err(self.take_err());
-                    }
-                    if !self.decode_node(
-                        r_idx,
-                        k_right,
-                        &mut root_buf[k_left..],
-                        &mut scratch[k_left..],
-                    ) {
-                        return Err(self.take_err());
-                    }
-                    let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                    let rc = merge_vec_vec(
-                        bm_slice,
-                        block_len,
-                        scratch,
-                        &root_buf[k_left..],
-                        caller_out,
-                    );
-                    if rc != k_right {
-                        caller_out.fill(0);
-                        return Err(err_popcount_mismatch(rc, k_right));
-                    }
+                // Output is separate, so both children can start at the front of
+                // their buffers. Keep the left result intact while the right
+                // subtree uses the remaining k_right symbols as scratch.
+                if k_left > 0 && !self.decode_node(l_idx, k_left, root_buf, scratch) {
+                    return Err(self.take_err());
+                }
+                if k_right > 0
+                    && !self.decode_node(r_idx, k_right, scratch, &mut root_buf[k_left..])
+                {
+                    return Err(self.take_err());
+                }
+                let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
+                let rc = merge_vec_vec(bm_slice, block_len, root_buf, scratch, caller_out);
+                if rc != k_right {
+                    caller_out.fill(0);
+                    return Err(err_popcount_mismatch(rc, k_right));
                 }
             }
         }
