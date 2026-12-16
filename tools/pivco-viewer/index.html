@@ -225,7 +225,7 @@ function why(r) {
   const i = r.info;
   switch (r.kind) {
     case "magic": return "Identifies a self-contained byte container. A reader rejects anything else before it reads further.";
-    case "version": return "The viewer reads version 2 containers. Other versions are rejected.";
+    case "version": return "The viewer reads version 1 containers. Other versions are rejected.";
     case "header_reserved": return "Reserved header bytes, must be zero. Keep every integer field in the 24-byte header naturally aligned; a reader rejects non-zero values.";
     case "features": return "Feature bits 0–31 (u32 little-endian). Bit 0 enables SEGMENT_TREES. All other bits are reserved and must be zero.";
     case "block_size": return "Bytes per block, u16 little-endian. Blocks decode independently, and a block's working set stays in L1/L2: the default is 32,768 (16,384 on Apple Silicon).";
