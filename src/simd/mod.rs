@@ -830,21 +830,39 @@ fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8])
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 pub(crate) fn try_unpack_vertical(depth: u8, src: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
-    if neon_disabled_for_tests() {
-        return false;
+    #[inline]
+    fn unpack<const D: usize>(src: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            if neon_disabled_for_tests() {
+                return false;
+            }
+            neon::unpack_vertical::<D>(src, lut, out);
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            if !x86::features().avx512 {
+                return false;
+            }
+            // SAFETY: Runtime CPUID verified AVX-512F, BW and VBMI.
+            unsafe { x86_512::unpack_vertical::<D>(src, lut, out) };
+        }
+        true
     }
     match depth {
-        2 => neon::unpack_vertical::<2>(src, lut, out),
-        3 => neon::unpack_vertical::<3>(src, lut, out),
-        4 => neon::unpack_vertical::<4>(src, lut, out),
-        5 => neon::unpack_vertical::<5>(src, lut, out),
-        6 => neon::unpack_vertical::<6>(src, lut, out),
-        7 => neon::unpack_vertical::<7>(src, lut, out),
-        _ => return false,
+        2 => unpack::<2>(src, lut, out),
+        3 => unpack::<3>(src, lut, out),
+        4 => unpack::<4>(src, lut, out),
+        5 => unpack::<5>(src, lut, out),
+        6 => unpack::<6>(src, lut, out),
+        7 => unpack::<7>(src, lut, out),
+        _ => false,
     }
-    true
 }
 
 /// Unpacks `n` packed `d`-bit codes (`d in 2..=8`) from `packed` through `c2s[0..(1 << d)]` into

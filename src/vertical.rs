@@ -115,7 +115,10 @@ pub(crate) fn unpack_flat_codes(
 }
 
 fn unpack_tiles(depth: u8, src: &[u8], lut: &[u8; 256], full: &mut [u8]) {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
     if simd::try_unpack_vertical(depth, src, lut, full) {
         return;
     }
