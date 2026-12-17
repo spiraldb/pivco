@@ -87,7 +87,10 @@ measurement. Each decode still processes every block.
 The `bench/all` PR comment compares each row with its PR base on the same runner.
 CI builds each revision once, then starts five pairs of fresh processes pinned to
 the same CPU. The PR runs first in odd pairs and the base runs first in even pairs.
-Each process takes the median of seven batches targeting 2 ms per input and operation.
+Each process calibrates and times one batch per input and operation. The 2 ms target
+allows many iterations of fast operations and at least one iteration of longer ones.
+For a longer local comparison, set `PIVCO_BENCH_ALL_SAMPLES=7` when collecting
+each TSV to take the median of seven batches inside each process.
 
 Within a process, throughput is total input bytes divided by total elapsed time.
 The report shows median PR throughput and the median of the five paired speedups.

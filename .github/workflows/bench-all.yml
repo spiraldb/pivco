@@ -112,7 +112,8 @@ jobs:
           fi
 
           # Reverse the order every pair so neither revision always runs first.
-          export PIVCO_BENCH_ALL_SAMPLES=7
+          # Take the median across processes. Each batch still repeats fast operations.
+          export PIVCO_BENCH_ALL_SAMPLES=1
           for i in {1..5}; do
             order=(head base)
             if (( i % 2 == 0 )); then order=(base head); fi
@@ -134,7 +135,7 @@ jobs:
           base_args=()
           samples="11 samples"
           if [[ -f results/base-1.tsv ]]; then
-            samples="5 alternating pairs of 7 samples"
+            samples="5 alternating pairs, one calibrated batch per case per process"
             base_args=(--base results/base-*.tsv)
             base_note=" against base \`${BASE_SHA:0:7}\`"
           fi
