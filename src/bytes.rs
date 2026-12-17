@@ -1941,6 +1941,9 @@ impl EncodedBytes {
     }
 
     /// Decodes the full byte stream into `out` (`out.len()` must equal [`Self::len`]).
+    ///
+    /// To reuse scratch across calls, use [`Self::as_view`] followed by
+    /// [`BytesView::decode_into_with_workspace`].
     pub fn decode_into(&self, out: &mut [u8]) -> Result<()> {
         self.as_view().decode_into(out)
     }
@@ -2320,12 +2323,34 @@ impl<'a> BytesView<'a> {
     }
 
     /// Decodes the full byte stream into `out` (`out.len()` must equal [`Self::len`]).
+    ///
+    /// This creates one workspace per call and reuses it across all blocks.
+    /// Use [`Self::decode_into_with_workspace`] to reuse it across calls.
     pub fn decode_into(&self, out: &mut [u8]) -> Result<()> {
         self.decode_into_with_workspace(&mut DecodeWorkspace::empty(), out)
     }
 
-    /// Decodes into caller storage using reusable scratch. The directory is
-    /// already validated and the trees and compressed buffers stay borrowed.
+    /// Decodes the full byte stream into `out` (`out.len()` must equal [`Self::len`]).
+    ///
+    /// Reuse one [`DecodeWorkspace`] across sequential calls, even for views with
+    /// different trees or block sizes. It retains scratch buffers and grows them
+    /// as needed. The view borrows the trees and compressed buffers. Each
+    /// concurrent decode needs its own workspace.
+    ///
+    /// ```
+    /// use pivco::{ByteOptions, DecodeWorkspace, EncodedBytes};
+    ///
+    /// let mut workspace = DecodeWorkspace::empty();
+    /// let mut out = Vec::new();
+    /// for input in [b"abc".repeat(1024), b"xyzzy".repeat(1024)] {
+    ///     let encoded = EncodedBytes::encode(&input, ByteOptions::ph())?;
+    ///     let view = encoded.as_view();
+    ///     out.resize(view.len(), 0);
+    ///     view.decode_into_with_workspace(&mut workspace, &mut out)?;
+    ///     assert_eq!(out, input);
+    /// }
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
     pub fn decode_into_with_workspace(
         &self,
         ws: &mut DecodeWorkspace,
