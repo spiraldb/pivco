@@ -1604,6 +1604,34 @@ fn vertical_three_bit_wire_order() -> Result<()> {
 }
 
 #[test]
+fn vertical_three_bit_pack_appends_tiles_at_a_nonzero_rank() {
+    // Simulate a subtree after earlier nodes. Each lane is an independent
+    // little-endian 24-bit word, followed by a horizontal tail for the block.
+    let mut rng = StdRng::seed_from_u64(3);
+    let ranks: Vec<u8> = (0..1037).map(|_| rng.random_range(248..=255)).collect();
+    let mut actual = vec![0xa5; 3];
+    let mut expected = actual.clone();
+    let (tiles, tail) = ranks.as_chunks::<512>();
+    for tile in tiles {
+        let mut bytes = [0; 192];
+        for lane in 0..64 {
+            let word = tile[lane..]
+                .iter()
+                .step_by(64)
+                .rev()
+                .fold(0_u32, |word, &rank| word << 3 | u32::from(rank - 248));
+            for (row, &byte) in word.to_le_bytes()[..3].iter().enumerate() {
+                bytes[row * 64 + lane] = byte;
+            }
+        }
+        expected.extend_from_slice(&bytes);
+    }
+    crate::simd::test_only::pack_flat_codes_scalar(3, tail, 248, &mut expected);
+    crate::vertical::pack_flat_codes(true, 3, &ranks, 248, &mut actual);
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn mixed_horizontal_and_vertical_children() -> Result<()> {
     // The two children have equal depth and different packing. The right child
     // starts at a nonzero rank and receives a partial tile after a full one.
