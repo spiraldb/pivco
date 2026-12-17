@@ -1,0 +1,17 @@
+[package]
+name = "jxl-recorder"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# standalone, not part of the pivco workspace
+[workspace]
+
+[dependencies]
+jxl-oxide = { path = "/home/user/lab-data/jxl/src/jxl-oxide/crates/jxl-oxide", default-features = false }
+jxl-coding = { path = "/home/user/lab-data/jxl/src/jxl-oxide/crates/jxl-coding", features = ["record"] }
+jxl-modular = { path = "/home/user/lab-data/jxl/src/jxl-oxide/crates/jxl-modular", features = ["record"] }
+jxl-vardct = { path = "/home/user/lab-data/jxl/src/jxl-oxide/crates/jxl-vardct", features = ["record"] }
+
+[profile.release]
+debug = 1

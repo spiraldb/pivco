@@ -1,0 +1,283 @@
+diff --git a/src/decode.c b/src/decode.c
+index c5f06a85..374f2c54 100644
+--- a/src/decode.c
++++ b/src/decode.c
+@@ -2500,6 +2500,10 @@ static void setup_tile(Dav1dTileState *const ts,
+     ts->last_delta_lf.u32 = 0;
+ 
+     dav1d_msac_init(&ts->msac, data, sz, f->frame_hdr->disable_cdf_update);
++#ifdef MSAC_TRACE
++    dav1d_msac_trace_tile_begin(&ts->msac, &ts->cdf, sizeof(ts->cdf), data, sz,
++                                f->frame_hdr->disable_cdf_update, tile_row, tile_col);
++#endif
+ 
+     ts->tiling.row = tile_row;
+     ts->tiling.col = tile_col;
+diff --git a/src/msac.c b/src/msac.c
+index 971ba85e..0fcca9be 100644
+--- a/src/msac.c
++++ b/src/msac.c
+@@ -27,6 +27,8 @@
+ 
+ #include "config.h"
+ 
++#define MSAC_TRACE_NO_WRAP
++
+ #include <limits.h>
+ 
+ #include "common/intops.h"
+@@ -218,3 +220,7 @@ void dav1d_msac_init(MsacContext *const s, const uint8_t *const data,
+     msac_init_x86(s);
+ #endif
+ }
++
++#ifdef MSAC_TRACE
++#include "src/msac_trace_impl.h"
++#endif
+diff --git a/src/msac.h b/src/msac.h
+index eb97650f..4f1f2736 100644
+--- a/src/msac.h
++++ b/src/msac.h
+@@ -107,4 +107,8 @@ static inline int dav1d_msac_decode_uniform(MsacContext *const s, const unsigned
+     return v < m ? v : (v << 1) - m + dav1d_msac_decode_bool_equi(s);
+ }
+ 
++#if defined(MSAC_TRACE) && !defined(MSAC_TRACE_NO_WRAP)
++#include "src/msac_trace.h"
++#endif
++
+ #endif /* DAV1D_SRC_MSAC_H */
+diff --git a/src/msac_trace.h b/src/msac_trace.h
+new file mode 100644
+index 00000000..b39f617a
+--- /dev/null
++++ b/src/msac_trace.h
+@@ -0,0 +1,94 @@
++/* msac op tracer for the entropy-swap experiment.
++ * Included at the end of src/msac.h when MSAC_TRACE is defined (and the including file did
++ * not define MSAC_TRACE_NO_WRAP, i.e. everywhere except src/msac.c).  Every msac call site in
++ * decode.c / recon_tmpl.c is redirected through a shim that calls the real (asm) entry point
++ * and appends one op record to the current tile's trace.  Composite helpers (bools, uniform,
++ * subexp) are re-expressed as their primitive equi-bool calls, tagged with the call site.
++ * Recording happens only when env DAV1D_MSAC_TRACE=<path> is set. */
++#ifndef DAV1D_SRC_MSAC_TRACE_H
++#define DAV1D_SRC_MSAC_TRACE_H
++
++enum {
++    MSAC_OP_ADAPT4 = 1, MSAC_OP_ADAPT8 = 2, MSAC_OP_ADAPT16 = 3,
++    MSAC_OP_BOOL_ADAPT = 4, MSAC_OP_BOOL_EQUI = 5, MSAC_OP_BOOL = 6, MSAC_OP_HI_TOK = 7,
++};
++
++extern int dav1d_msac_trace_on;
++void dav1d_msac_trace_op(const MsacContext *s, int kind, const uint16_t *cdf, unsigned arg,
++                         unsigned val, const char *file, int line);
++void dav1d_msac_trace_tile_begin(const MsacContext *s, const void *cdf_base, size_t cdf_size,
++                                 const uint8_t *data, size_t sz, int disable_cdf_update,
++                                 int tile_row, int tile_col);
++
++static inline unsigned msac_tr_(const MsacContext *s, int kind, const uint16_t *cdf,
++                                unsigned arg, unsigned val, const char *file, int line)
++{
++    if (dav1d_msac_trace_on) dav1d_msac_trace_op(s, kind, cdf, arg, val, file, line);
++    return val;
++}
++
++/* real entry points, captured before the macros are redirected */
++static inline unsigned msac_real_adapt4(MsacContext *s, uint16_t *c, size_t n) { return dav1d_msac_decode_symbol_adapt4(s, c, n); }
++static inline unsigned msac_real_adapt8(MsacContext *s, uint16_t *c, size_t n) { return dav1d_msac_decode_symbol_adapt8(s, c, n); }
++static inline unsigned msac_real_adapt16(MsacContext *s, uint16_t *c, size_t n) { return dav1d_msac_decode_symbol_adapt16(s, c, n); }
++static inline unsigned msac_real_bool_adapt(MsacContext *s, uint16_t *c) { return dav1d_msac_decode_bool_adapt(s, c); }
++static inline unsigned msac_real_bool_equi(MsacContext *s) { return dav1d_msac_decode_bool_equi(s); }
++static inline unsigned msac_real_bool(MsacContext *s, unsigned f) { return dav1d_msac_decode_bool(s, f); }
++static inline unsigned msac_real_hi_tok(MsacContext *s, uint16_t *c) { return dav1d_msac_decode_hi_tok(s, c); }
++
++static inline unsigned msac_tr_bools(MsacContext *s, unsigned n, const char *f, int l) {
++    unsigned v = 0;
++    while (n--) v = (v << 1) | msac_tr_(s, MSAC_OP_BOOL_EQUI, NULL, 0, msac_real_bool_equi(s), f, l);
++    return v;
++}
++static inline int msac_tr_uniform(MsacContext *s, unsigned n, const char *f, int l) {
++    const int bl = ulog2(n) + 1;
++    const unsigned m = (1 << bl) - n;
++    const unsigned v = msac_tr_bools(s, bl - 1, f, l);
++    return v < m ? v : (v << 1) - m + msac_tr_(s, MSAC_OP_BOOL_EQUI, NULL, 0, msac_real_bool_equi(s), f, l);
++}
++static inline int msac_tr_subexp(MsacContext *s, int ref, int n, unsigned k, const char *f, int l) {
++    unsigned a = 0;
++    if (msac_tr_(s, MSAC_OP_BOOL_EQUI, NULL, 0, msac_real_bool_equi(s), f, l)) {
++        if (msac_tr_(s, MSAC_OP_BOOL_EQUI, NULL, 0, msac_real_bool_equi(s), f, l))
++            k += msac_tr_(s, MSAC_OP_BOOL_EQUI, NULL, 0, msac_real_bool_equi(s), f, l) + 1;
++        a = 1 << k;
++    }
++    const unsigned v = msac_tr_bools(s, k, f, l) + a;
++    return ref * 2 <= n ? inv_recenter(ref, v) : n - 1 - inv_recenter(n - 1 - ref, v);
++}
++
++#undef dav1d_msac_decode_symbol_adapt4
++#undef dav1d_msac_decode_symbol_adapt8
++#undef dav1d_msac_decode_symbol_adapt16
++#undef dav1d_msac_decode_bool_adapt
++#undef dav1d_msac_decode_bool_equi
++#undef dav1d_msac_decode_bool
++#undef dav1d_msac_decode_hi_tok
++#define dav1d_msac_decode_symbol_adapt4(s, c, n) \
++    msac_tr_(s, MSAC_OP_ADAPT4, c, n, msac_real_adapt4(s, c, n), __FILE__, __LINE__)
++#define dav1d_msac_decode_symbol_adapt8(s, c, n) \
++    msac_tr_(s, MSAC_OP_ADAPT8, c, n, msac_real_adapt8(s, c, n), __FILE__, __LINE__)
++#define dav1d_msac_decode_symbol_adapt16(s, c, n) \
++    msac_tr_(s, MSAC_OP_ADAPT16, c, n, msac_real_adapt16(s, c, n), __FILE__, __LINE__)
++#define dav1d_msac_decode_bool_adapt(s, c) \
++    msac_tr_(s, MSAC_OP_BOOL_ADAPT, c, 1, msac_real_bool_adapt(s, c), __FILE__, __LINE__)
++#define dav1d_msac_decode_bool_equi(s) \
++    msac_tr_(s, MSAC_OP_BOOL_EQUI, NULL, 0, msac_real_bool_equi(s), __FILE__, __LINE__)
++#define dav1d_msac_decode_bool(s, f) \
++    msac_tr_(s, MSAC_OP_BOOL, NULL, f, msac_real_bool(s, f), __FILE__, __LINE__)
++#define dav1d_msac_decode_hi_tok(s, c) \
++    msac_tr_(s, MSAC_OP_HI_TOK, c, 3, msac_real_hi_tok(s, c), __FILE__, __LINE__)
++#define dav1d_msac_decode_bools(s, n) msac_tr_bools(s, n, __FILE__, __LINE__)
++#define dav1d_msac_decode_uniform(s, n) msac_tr_uniform(s, n, __FILE__, __LINE__)
++#define dav1d_msac_decode_subexp(s, r, n, k) msac_tr_subexp(s, r, n, k, __FILE__, __LINE__)
++
++/* non-call uses (function pointers, e.g. palette color_map in decode.c) */
++static inline unsigned (dav1d_msac_decode_symbol_adapt4)(MsacContext *s, uint16_t *c, size_t n) {
++    return msac_tr_(s, MSAC_OP_ADAPT4, c, n, msac_real_adapt4(s, c, n), __FILE__, __LINE__);
++}
++static inline unsigned (dav1d_msac_decode_symbol_adapt8)(MsacContext *s, uint16_t *c, size_t n) {
++    return msac_tr_(s, MSAC_OP_ADAPT8, c, n, msac_real_adapt8(s, c, n), __FILE__, __LINE__);
++}
++
++#endif
+diff --git a/src/msac_trace_impl.h b/src/msac_trace_impl.h
+new file mode 100644
+index 00000000..3d3dc7d8
+--- /dev/null
++++ b/src/msac_trace_impl.h
+@@ -0,0 +1,128 @@
++/* Implementation of the msac tracer; #included at the end of src/msac.c under MSAC_TRACE.
++ * Output file (env DAV1D_MSAC_TRACE): "MSTR0001", then per tile, in tile-close order:
++ *   u32 'TILE', u32 seq, u32 frame, i32 tile_row, i32 tile_col, u32 disable_cdf_update,
++ *   u32 cdf_bytes, u64 data_sz, data[data_sz], cdf_snapshot[cdf_bytes], u64 n_ops,
++ *   ops[n_ops] of 12 bytes: u8 kind, u8 n_symbols (or 0), u8 value, u8 site_file,
++ *   u16 site_line, u16 pad, u32 cdf_offset_in_u16 (or f for MSAC_OP_BOOL, 0 for equi).
++ * site_file: 0 = src/decode.c, 1 = src/recon_tmpl.c, 2 = other. */
++#include <stdio.h>
++#include <string.h>
++
++void dav1d_msac_trace_op(const MsacContext *s, int kind, const uint16_t *cdf, unsigned arg,
++                         unsigned val, const char *file, int line);
++void dav1d_msac_trace_tile_begin(const MsacContext *s, const void *cdf_base, size_t cdf_size,
++                                 const uint8_t *data, size_t sz, int disable_cdf_update,
++                                 int tile_row, int tile_col);
++
++int dav1d_msac_trace_on = -1;
++
++typedef struct __attribute__((packed)) MsacTraceOp {
++    uint8_t kind, n, val, file;
++    uint16_t line, pad;
++    uint32_t off;
++} MsacTraceOp;
++
++typedef struct MsacTraceTile {
++    const MsacContext *s;
++    const uint8_t *cdf_base;
++    size_t cdf_size;
++    uint32_t seq, frame;
++    int row, col, disable;
++    uint8_t *data; size_t sz;
++    uint8_t *snap;
++    MsacTraceOp *ops; size_t nops, cap;
++} MsacTraceTile;
++
++#define MSAC_TRACE_MAX_ACTIVE 1024
++static MsacTraceTile msac_trace_active[MSAC_TRACE_MAX_ACTIVE];
++static int msac_trace_nactive;
++static FILE *msac_trace_fp;
++static uint32_t msac_trace_seq, msac_trace_frame = (uint32_t)-1;
++static unsigned long msac_trace_bad;
++
++static void msac_trace_flush(MsacTraceTile *t) {
++    FILE *fp = msac_trace_fp;
++    const uint32_t hdr[7] = { 0x454c4954, t->seq, t->frame, (uint32_t)t->row, (uint32_t)t->col,
++                              (uint32_t)t->disable, (uint32_t)t->cdf_size };
++    const uint64_t sz = t->sz, n = t->nops;
++    fwrite(hdr, 4, 7, fp);
++    fwrite(&sz, 8, 1, fp);
++    fwrite(t->data, 1, t->sz, fp);
++    fwrite(t->snap, 1, t->cdf_size, fp);
++    fwrite(&n, 8, 1, fp);
++    fwrite(t->ops, sizeof(MsacTraceOp), t->nops, fp);
++    free(t->data); free(t->snap); free(t->ops);
++    memset(t, 0, sizeof(*t));
++}
++
++static void msac_trace_atexit(void) {
++    for (int i = 0; i < msac_trace_nactive; i++)
++        if (msac_trace_active[i].s) msac_trace_flush(&msac_trace_active[i]);
++    if (msac_trace_fp) fclose(msac_trace_fp);
++    if (msac_trace_bad) fprintf(stderr, "msac_trace: %lu ops with cdf outside CdfContext\n", msac_trace_bad);
++}
++
++static int msac_trace_init(void) {
++    const char *p = getenv("DAV1D_MSAC_TRACE");
++    if (!p || !*p) return dav1d_msac_trace_on = 0;
++    msac_trace_fp = fopen(p, "wb");
++    if (!msac_trace_fp) { perror(p); return dav1d_msac_trace_on = 0; }
++    fwrite("MSTR0001", 1, 8, msac_trace_fp);
++    atexit(msac_trace_atexit);
++    return dav1d_msac_trace_on = 1;
++}
++
++void dav1d_msac_trace_tile_begin(const MsacContext *s, const void *cdf_base, size_t cdf_size,
++                                 const uint8_t *data, size_t sz, int disable, int row, int col)
++{
++    if (dav1d_msac_trace_on < 0) msac_trace_init();
++    if (!dav1d_msac_trace_on) return;
++    MsacTraceTile *t = NULL, *fr = NULL;
++    for (int i = 0; i < msac_trace_nactive; i++) {
++        if (msac_trace_active[i].s == s) { t = &msac_trace_active[i]; break; }
++        if (!fr && !msac_trace_active[i].s) fr = &msac_trace_active[i];
++    }
++    if (t) msac_trace_flush(t);
++    else if (fr) t = fr;
++    else {
++        if (msac_trace_nactive == MSAC_TRACE_MAX_ACTIVE) abort();
++        t = &msac_trace_active[msac_trace_nactive++];
++    }
++    if (row == 0 && col == 0) msac_trace_frame++;
++    t->s = s; t->cdf_base = cdf_base; t->cdf_size = cdf_size;
++    t->seq = msac_trace_seq++; t->frame = msac_trace_frame;
++    t->row = row; t->col = col; t->disable = disable;
++    t->data = malloc(sz ? sz : 1); memcpy(t->data, data, sz); t->sz = sz;
++    t->snap = malloc(cdf_size); memcpy(t->snap, cdf_base, cdf_size);
++    t->cap = 1 << 16; t->nops = 0; t->ops = malloc(t->cap * sizeof(MsacTraceOp));
++}
++
++void dav1d_msac_trace_op(const MsacContext *s, int kind, const uint16_t *cdf, unsigned arg,
++                         unsigned val, const char *file, int line)
++{
++    static MsacTraceTile *last;
++    static const char *last_file; static int last_fid;
++    MsacTraceTile *t = last;
++    if (!t || t->s != s) {
++        t = NULL;
++        for (int i = 0; i < msac_trace_nactive; i++)
++            if (msac_trace_active[i].s == s) { t = &msac_trace_active[i]; break; }
++        if (!t) { msac_trace_bad++; return; }
++        last = t;
++    }
++    if (file != last_file) {
++        last_file = file;
++        last_fid = strstr(file, "decode.c") ? 0 : strstr(file, "recon_tmpl.c") ? 1 : 2;
++    }
++    if (t->nops == t->cap) { t->cap *= 2; t->ops = realloc(t->ops, t->cap * sizeof(MsacTraceOp)); }
++    MsacTraceOp *o = &t->ops[t->nops++];
++    o->kind = kind; o->val = val; o->file = last_fid; o->line = line; o->pad = 0;
++    if (cdf) {
++        const ptrdiff_t d = (const uint8_t *)cdf - t->cdf_base;
++        if (d < 0 || (size_t)d >= t->cdf_size) { msac_trace_bad++; o->off = 0xffffffff; }
++        else o->off = (uint32_t)(d / 2);
++        o->n = arg;
++    } else {
++        o->off = arg; o->n = 0;
++    }
++}

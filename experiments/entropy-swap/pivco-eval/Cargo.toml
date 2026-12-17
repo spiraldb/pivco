@@ -1,0 +1,16 @@
+[package]
+name = "pivco-eval"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: not a member of the pivco workspace.
+[workspace]
+
+[dependencies]
+pivco = { path = "../../.." }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+debug = 1

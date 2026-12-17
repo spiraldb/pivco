@@ -1,0 +1,538 @@
+diff --git a/libavcodec/Makefile b/libavcodec/Makefile
+index a4fcce3..b40a6f7 100644
+--- a/libavcodec/Makefile
++++ b/libavcodec/Makefile
+@@ -26,7 +26,7 @@ HEADERS = ac3_parser.h                                                  \
+           videotoolbox.h                                                \
+           vorbis_parser.h                                               \
+ 
+-OBJS = ac3_parser.o                                                     \
++OBJS = pvst_rec.o ac3_parser.o                                                     \
+        adts_parser.o                                                    \
+        allcodecs.o                                                      \
+        avcodec.o                                                        \
+diff --git a/libavcodec/aac/aacdec.c b/libavcodec/aac/aacdec.c
+index 4110bc4..f72123f 100644
+--- a/libavcodec/aac/aacdec.c
++++ b/libavcodec/aac/aacdec.c
+@@ -39,6 +39,7 @@
+ #include <stddef.h>
+ 
+ #include "aacdec.h"
++#include "libavcodec/pvst_rec.h"
+ #include "aacdec_tab.h"
+ #include "aacdec_usac.h"
+ 
+@@ -1482,7 +1483,7 @@ static int decode_scalefactors(AACDecContext *ac, SingleChannelElement *sce,
+                 break;
+             case INTENSITY_BT: /* fallthrough */
+             case INTENSITY_BT2:
+-                offset[2] += get_vlc2(gb, ff_vlc_scalefactors, 7, 3) - SCALE_DIFF_ZERO;
++                { int pvst_v = get_vlc2(gb, ff_vlc_scalefactors, 7, 3); ff_pvst_aac_rec(PVST_AAC_SF, 0, pvst_v); offset[2] += pvst_v - SCALE_DIFF_ZERO; }
+                 clipped_offset = av_clip(offset[2], -155, 100);
+                 if (offset[2] != clipped_offset) {
+                     avpriv_request_sample(ac->avctx,
+@@ -1494,9 +1495,9 @@ static int decode_scalefactors(AACDecContext *ac, SingleChannelElement *sce,
+                 break;
+             case NOISE_BT:
+                 if (noise_flag-- > 0)
+-                    offset[1] += get_bits(gb, NOISE_PRE_BITS) - NOISE_PRE;
++                    { int pvst_v = get_bits(gb, NOISE_PRE_BITS); ff_pvst_aac_rec(PVST_AAC_SFRAW, NOISE_PRE_BITS, pvst_v); offset[1] += pvst_v - NOISE_PRE; }
+                 else
+-                    offset[1] += get_vlc2(gb, ff_vlc_scalefactors, 7, 3) - SCALE_DIFF_ZERO;
++                    { int pvst_v = get_vlc2(gb, ff_vlc_scalefactors, 7, 3); ff_pvst_aac_rec(PVST_AAC_SF, 0, pvst_v); offset[1] += pvst_v - SCALE_DIFF_ZERO; }
+                 clipped_offset = av_clip(offset[1], -100, 155);
+                 if (offset[1] != clipped_offset) {
+                     avpriv_request_sample(ac->avctx,
+@@ -1507,7 +1508,7 @@ static int decode_scalefactors(AACDecContext *ac, SingleChannelElement *sce,
+                 sce->sfo[g*ics->max_sfb + sfb] = clipped_offset;
+                 break;
+             default:
+-                offset[0] += get_vlc2(gb, ff_vlc_scalefactors, 7, 3) - SCALE_DIFF_ZERO;
++                { int pvst_v = get_vlc2(gb, ff_vlc_scalefactors, 7, 3); ff_pvst_aac_rec(PVST_AAC_SF, 0, pvst_v); offset[0] += pvst_v - SCALE_DIFF_ZERO; }
+                 if (offset[0] > 255U) {
+                     av_log(ac->avctx, AV_LOG_ERROR,
+                            "Scalefactor (%d) out of range.\n", offset[0]);
+@@ -1689,8 +1690,13 @@ int ff_aac_decode_ics(AACDecContext *ac, SingleChannelElement *sce,
+ 
+     if ((ret = decode_band_types(ac, sce, gb)) < 0)
+         goto fail;
++    {
++        int pvst_b0 = get_bits_count(gb);
++        ff_pvst_aac_rec(PVST_AAC_SFSTART, 0, pvst_b0);
+     if ((ret = decode_scalefactors(ac, sce, gb, global_gain)) < 0)
+         goto fail;
++        ff_pvst_aac_bits(0, get_bits_count(gb) - pvst_b0);
++    }
+ 
+     ac->dsp.dequant_scalefactors(sce);
+ 
+@@ -1732,11 +1738,15 @@ int ff_aac_decode_ics(AACDecContext *ac, SingleChannelElement *sce,
+         }
+     }
+ 
++    {
++        int pvst_b0 = get_bits_count(gb);
+     ret = ac->proc.decode_spectrum_and_dequant(ac, gb,
+                                                pulse_present ? &pulse : NULL,
+                                                sce);
+     if (ret < 0)
+         goto fail;
++        ff_pvst_aac_bits(1, get_bits_count(gb) - pvst_b0);
++    }
+ 
+     if (ac->oc[1].m4ac.object_type == AOT_AAC_MAIN && !common_window)
+         ac->dsp.apply_prediction(ac, sce);
+@@ -2470,6 +2480,7 @@ static int aac_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+ 
+     if ((err = init_get_bits8(&gb, buf, buf_size)) < 0)
+         return err;
++    ff_pvst_aac_frame_begin(buf, buf_size);
+ 
+     switch (ac->oc[1].m4ac.object_type) {
+     case AOT_ER_AAC_LC:
+diff --git a/libavcodec/aac/aacdec_fixed.c b/libavcodec/aac/aacdec_fixed.c
+index 89f1ea0..932e665 100644
+--- a/libavcodec/aac/aacdec_fixed.c
++++ b/libavcodec/aac/aacdec_fixed.c
+@@ -38,6 +38,7 @@
+ #include "libavcodec/avcodec.h"
+ #include "aacdec.h"
+ #include "libavcodec/aactab.h"
++#include "libavcodec/pvst_rec.h"
+ #include "libavcodec/sinewin_fixed_tablegen.h"
+ #include "libavcodec/kbdwin.h"
+ #include "libavcodec/cbrt_data.h"
+diff --git a/libavcodec/aac/aacdec_float.c b/libavcodec/aac/aacdec_float.c
+index 14169e9..ff100d3 100644
+--- a/libavcodec/aac/aacdec_float.c
++++ b/libavcodec/aac/aacdec_float.c
+@@ -38,6 +38,7 @@
+ #include "libavcodec/avcodec.h"
+ #include "aacdec.h"
+ #include "libavcodec/aactab.h"
++#include "libavcodec/pvst_rec.h"
+ #include "libavcodec/sinewin.h"
+ #include "libavcodec/kbdwin.h"
+ #include "libavcodec/cbrt_data.h"
+diff --git a/libavcodec/aac/aacdec_proc_template.c b/libavcodec/aac/aacdec_proc_template.c
+index 327f311..df7dbc0 100644
+--- a/libavcodec/aac/aacdec_proc_template.c
++++ b/libavcodec/aac/aacdec_proc_template.c
+@@ -115,6 +115,7 @@ static int AAC_RENAME(decode_spectrum_and_dequant)(AACDecContext *ac,
+                 const float *vq = ff_aac_codebook_vector_vals[cbt_m1];
+ #endif /* !USE_FIXED */
+                 const VLCElem *vlc_tab = ff_vlc_spectral[cbt_m1];
++                ff_pvst_aac_rec(PVST_AAC_BAND, cbt_m1 + 1, get_bits_count(gb));
+                 OPEN_READER(re, gb);
+ 
+                 switch (cbt_m1 >> 1) {
+@@ -130,6 +131,7 @@ static int AAC_RENAME(decode_spectrum_and_dequant)(AACDecContext *ac,
+                             UPDATE_CACHE(re, gb);
+                             GET_VLC(code, re, gb, vlc_tab, 8, 2);
+                             cb_idx = code;
++                            ff_pvst_aac_spec_code(cbt_m1, code);
+ #if USE_FIXED
+                             cf = DEC_SQUAD(cf, cb_idx);
+ #else
+@@ -153,8 +155,10 @@ static int AAC_RENAME(decode_spectrum_and_dequant)(AACDecContext *ac,
+                             UPDATE_CACHE(re, gb);
+                             GET_VLC(code, re, gb, vlc_tab, 8, 2);
+                             cb_idx = code;
++                            ff_pvst_aac_spec_code(cbt_m1, code);
+                             nnz = cb_idx >> 8 & 15;
+                             bits = nnz ? GET_CACHE(re, gb) : 0;
++                            if (nnz) ff_pvst_aac_rec(PVST_AAC_SIGN, nnz, bits >> (32 - nnz));
+                             LAST_SKIP_BITS(re, gb, nnz);
+ #if USE_FIXED
+                             cf = DEC_UQUAD(cf, cb_idx, bits);
+@@ -177,6 +181,7 @@ static int AAC_RENAME(decode_spectrum_and_dequant)(AACDecContext *ac,
+                             UPDATE_CACHE(re, gb);
+                             GET_VLC(code, re, gb, vlc_tab, 8, 2);
+                             cb_idx = code;
++                            ff_pvst_aac_spec_code(cbt_m1, code);
+ #if USE_FIXED
+                             cf = DEC_SPAIR(cf, cb_idx);
+ #else
+@@ -201,8 +206,10 @@ static int AAC_RENAME(decode_spectrum_and_dequant)(AACDecContext *ac,
+                             UPDATE_CACHE(re, gb);
+                             GET_VLC(code, re, gb, vlc_tab, 8, 2);
+                             cb_idx = code;
++                            ff_pvst_aac_spec_code(cbt_m1, code);
+                             nnz = cb_idx >> 8 & 15;
+                             sign = nnz ? SHOW_UBITS(re, gb, nnz) << (cb_idx >> 12) : 0;
++                            if (nnz) ff_pvst_aac_rec(PVST_AAC_SIGN, nnz, SHOW_UBITS(re, gb, nnz));
+                             LAST_SKIP_BITS(re, gb, nnz);
+ #if USE_FIXED
+                             cf = DEC_UPAIR(cf, cb_idx, sign);
+@@ -234,6 +241,7 @@ static int AAC_RENAME(decode_spectrum_and_dequant)(AACDecContext *ac,
+                             UPDATE_CACHE(re, gb);
+                             GET_VLC(code, re, gb, vlc_tab, 8, 2);
+                             cb_idx = code;
++                            ff_pvst_aac_spec_code(cbt_m1, code);
+ 
+                             if (cb_idx == 0x0000) {
+                                 *icf++ = 0;
+@@ -244,6 +252,7 @@ static int AAC_RENAME(decode_spectrum_and_dequant)(AACDecContext *ac,
+                             nnz = cb_idx >> 12;
+                             nzt = cb_idx >> 8;
+                             bits = SHOW_UBITS(re, gb, nnz) << (32-nnz);
++                            if (nnz) ff_pvst_aac_rec(PVST_AAC_SIGN, nnz, SHOW_UBITS(re, gb, nnz));
+                             LAST_SKIP_BITS(re, gb, nnz);
+ 
+                             for (j = 0; j < 2; j++) {
+@@ -261,9 +270,11 @@ static int AAC_RENAME(decode_spectrum_and_dequant)(AACDecContext *ac,
+                                         return AVERROR_INVALIDDATA;
+                                     }
+ 
++                                    ff_pvst_aac_rec(PVST_AAC_ESC, b + 1, ((1u << (b + 1)) - 2));
+                                     SKIP_BITS(re, gb, b + 1);
+                                     b += 4;
+                                     n = (1 << b) + SHOW_UBITS(re, gb, b);
++                                    ff_pvst_aac_rec(PVST_AAC_ESC, b, SHOW_UBITS(re, gb, b));
+                                     LAST_SKIP_BITS(re, gb, b);
+ #if USE_FIXED
+                                     v = n;
+diff --git a/libavcodec/cabac_functions.h b/libavcodec/cabac_functions.h
+index c3f08d3..08b3b71 100644
+--- a/libavcodec/cabac_functions.h
++++ b/libavcodec/cabac_functions.h
+@@ -34,6 +34,7 @@
+ #include "libavutil/intmath.h"
+ #include "cabac.h"
+ #include "config.h"
++#include "pvst_rec.h"
+ 
+ #ifndef UNCHECKED_BITSTREAM_READER
+ #define UNCHECKED_BITSTREAM_READER !CONFIG_SAFE_BITSTREAM_READER
+@@ -133,6 +134,7 @@ static av_always_inline int get_cabac_inline(CABACContext *c, uint8_t * const st
+     c->low  <<= lps_mask;
+     if(!(c->low & CABAC_MASK))
+         refill2(c);
++    ff_pvst_h264_ctx(state, bit);
+     return bit;
+ }
+ #endif
+@@ -155,9 +157,11 @@ static int av_unused get_cabac_bypass(CABACContext *c){
+ 
+     range= c->range<<(CABAC_BITS+1);
+     if(c->low < range){
++        ff_pvst_h264_op(PVST_OP_BYPASS, 0);
+         return 0;
+     }else{
+         c->low -= range;
++        ff_pvst_h264_op(PVST_OP_BYPASS, 1);
+         return 1;
+     }
+ }
+@@ -176,6 +180,7 @@ static av_always_inline int get_cabac_bypass_sign(CABACContext *c, int val){
+     mask= c->low >> 31;
+     range &= mask;
+     c->low += range;
++    ff_pvst_h264_op(PVST_OP_BYPASS_SIGN, mask == 0);
+     return (val^mask)-mask;
+ }
+ #endif
+@@ -188,8 +193,10 @@ static int av_unused get_cabac_terminate(CABACContext *c){
+     c->range -= 2;
+     if(c->low < c->range<<(CABAC_BITS+1)){
+         renorm_cabac_decoder_once(c);
++        ff_pvst_h264_op(PVST_OP_TERM, 0);
+         return 0;
+     }else{
++        ff_pvst_h264_op(PVST_OP_TERM, 1);
+         return c->bytestream - c->bytestream_start;
+     }
+ }
+diff --git a/libavcodec/h264_cabac.c b/libavcodec/h264_cabac.c
+index 703b27a..d36b934 100644
+--- a/libavcodec/h264_cabac.c
++++ b/libavcodec/h264_cabac.c
+@@ -2056,6 +2056,7 @@ decode_intra_mb:
+         ret = ff_init_cabac_decoder(&sl->cabac, ptr, sl->cabac.bytestream_end - ptr);
+         if (ret < 0)
+             return ret;
++        ff_pvst_h264_reinit(ptr);
+ 
+         // All blocks are present
+         h->cbp_table[mb_xy] = 0xf7ef;
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index a66b75c..9b94025 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -34,6 +34,7 @@
+ #include "decode.h"
+ #include "cabac.h"
+ #include "cabac_functions.h"
++#include "pvst_rec.h"
+ #include "error_resilience.h"
+ #include "avcodec.h"
+ #include "h264.h"
+@@ -2591,6 +2592,9 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+             return ret;
+ 
+         ff_h264_init_cabac_states(h, sl);
++        ff_pvst_h264_slice_begin(sl->cabac_state, sl->cabac.bytestream_start,
++                                 sl->cabac.bytestream_end - sl->cabac.bytestream_start,
++                                 sl->slice_type, sl->frame_num, h->cur_pic_ptr ? h->cur_pic_ptr->poc : 0);
+ 
+         for (;;) {
+             int ret, eos;
+diff --git a/libavcodec/pvst_rec.c b/libavcodec/pvst_rec.c
+new file mode 100644
+index 0000000..fe75832
+--- /dev/null
++++ b/libavcodec/pvst_rec.c
+@@ -0,0 +1,203 @@
++/* pvst_rec.c: recorder for the entropy-swap experiment.
++ *
++ * H.264 log (PVST_H264_LOG), little endian, sequence of slices:
++ *   u32 'SLC1', i32 slice_type, i32 frame_num, i32 poc, u32 payload_len, u8 states[1024],
++ *   u8 payload[payload_len + PVST_TAIL], u64 nops, u16 ops[nops]
++ *   (PVST_TAIL = 16 bytes past bytestream_end are stored too: the CABAC reader looks ahead past
++ *   the end, and if the rbsp_stop_one_bit sits alone in the next byte, that byte (0x80) is not
++ *   included in payload_len by ffmpeg's size_bits computation; the rest is zero padding.)
++ *   op = ctx(10 bits) | bin << 10 | kind << 11 ; kind 5 (reinit) is followed by 2 u16 (lo, hi)
++ *   holding the byte offset (into payload) where the CABAC decoder was re-initialised (I_PCM).
++ *
++ * AAC log (PVST_AAC_LOG): per raw_data_block:
++ *   u32 'AAC1', u32 frame_size, u8 frame[frame_size], u32 sf_bits, u32 spec_bits, u64 nrec,
++ *   nrec x { u8 type, u8 nbits, u32 value }
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "pvst_rec.h"
++#include "aactab.h"
++
++int ff_pvst_h264_on;
++int ff_pvst_aac_on;
++const uint8_t *ff_pvst_state_base;
++
++static FILE *h264_f, *aac_f;
++
++/* ---------------- H.264 ---------------- */
++static uint16_t *ops;
++static uint64_t nops, cap_ops;
++static int have_slice;
++static uint8_t hdr_states[1024];
++static int32_t hdr[4];
++static uint8_t *payload_copy;
++static uint32_t payload_len;
++static const uint8_t *payload_start;
++#define PVST_TAIL 16
++
++static void push_op(uint16_t v)
++{
++    if (nops == cap_ops) {
++        cap_ops = cap_ops ? cap_ops * 2 : (1 << 20);
++        ops = realloc(ops, cap_ops * sizeof(*ops));
++        if (!ops) abort();
++    }
++    ops[nops++] = v;
++}
++
++static void h264_flush(void)
++{
++    uint32_t tag = 0x31434c53; /* "SLC1" */
++    if (!have_slice)
++        return;
++    fwrite(&tag, 4, 1, h264_f);
++    fwrite(hdr, 4, 3, h264_f);
++    fwrite(&payload_len, 4, 1, h264_f);
++    fwrite(hdr_states, 1, 1024, h264_f);
++    fwrite(payload_copy, 1, payload_len + PVST_TAIL, h264_f);
++    fwrite(&nops, 8, 1, h264_f);
++    fwrite(ops, 2, nops, h264_f);
++    nops = 0;
++    have_slice = 0;
++}
++
++void ff_pvst_h264_slice_begin(const uint8_t *states, const uint8_t *payload, int len,
++                              int slice_type, int frame_num, int poc)
++{
++    if (!ff_pvst_h264_on)
++        return;
++    h264_flush();
++    have_slice = 1;
++    ff_pvst_state_base = states;
++    memcpy(hdr_states, states, 1024);
++    hdr[0] = slice_type; hdr[1] = frame_num; hdr[2] = poc;
++    payload_copy = realloc(payload_copy, len + PVST_TAIL);
++    memcpy(payload_copy, payload, len + PVST_TAIL); /* ffmpeg buffers have >= 64 bytes padding */
++    payload_len = len;
++    payload_start = payload;
++}
++
++void ff_pvst_h264_op_slow(int kind, int ctx, int bin)
++{
++    if (!have_slice)
++        return;
++    if ((unsigned)ctx >= 1024) {
++        fprintf(stderr, "pvst: ctx out of range %d\n", ctx);
++        abort();
++    }
++    push_op((uint16_t)(ctx | (bin & 1) << 10 | kind << 11));
++}
++
++void ff_pvst_h264_reinit(const uint8_t *ptr)
++{
++    uint32_t off;
++    if (!ff_pvst_h264_on || !have_slice)
++        return;
++    off = (uint32_t)(ptr - payload_start);
++    push_op(PVST_OP_REINIT << 11);
++    push_op(off & 0xffff);
++    push_op(off >> 16);
++}
++
++/* ---------------- AAC ---------------- */
++typedef struct { uint8_t type, nbits; uint32_t value; } __attribute__((packed)) AacRec;
++static AacRec *recs;
++static uint64_t nrecs, cap_recs;
++static int have_frame;
++static uint8_t *frame_copy;
++static uint32_t frame_size, sf_bits, spec_bits;
++static int16_t *rev[11];
++
++void ff_pvst_aac_rec_slow(int type, int nbits, uint32_t value)
++{
++    if (!have_frame)
++        return;
++    if (nrecs == cap_recs) {
++        cap_recs = cap_recs ? cap_recs * 2 : (1 << 16);
++        recs = realloc(recs, cap_recs * sizeof(*recs));
++        if (!recs) abort();
++    }
++    recs[nrecs].type = type;
++    recs[nrecs].nbits = nbits;
++    recs[nrecs].value = value;
++    nrecs++;
++}
++
++void ff_pvst_aac_spec_code(int cbm1, int code)
++{
++    if (!ff_pvst_aac_on)
++        return;
++    if (!rev[cbm1]) {
++        rev[cbm1] = malloc(65536 * sizeof(int16_t));
++        for (int i = 0; i < 65536; i++) rev[cbm1][i] = -1;
++        for (int j = 0; j < ff_aac_spectral_sizes[cbm1]; j++) {
++            uint16_t v = ff_aac_codebook_vector_idx[cbm1][j];
++            if (rev[cbm1][v] >= 0) {
++                fprintf(stderr, "pvst: non-unique vector idx cb%d\n", cbm1 + 1);
++                abort();
++            }
++            rev[cbm1][v] = j;
++        }
++    }
++    if (rev[cbm1][code & 0xffff] < 0) {
++        fprintf(stderr, "pvst: unknown code cb%d %x\n", cbm1 + 1, code);
++        abort();
++    }
++    ff_pvst_aac_rec_slow(cbm1, 0, rev[cbm1][code & 0xffff]);
++}
++
++void ff_pvst_aac_bits(int which, int bits)
++{
++    if (!ff_pvst_aac_on || !have_frame)
++        return;
++    if (which) spec_bits += bits; else sf_bits += bits;
++}
++
++static void aac_flush(void)
++{
++    uint32_t tag = 0x31434141; /* "AAC1" */
++    if (!have_frame)
++        return;
++    fwrite(&tag, 4, 1, aac_f);
++    fwrite(&frame_size, 4, 1, aac_f);
++    fwrite(frame_copy, 1, frame_size, aac_f);
++    fwrite(&sf_bits, 4, 1, aac_f);
++    fwrite(&spec_bits, 4, 1, aac_f);
++    fwrite(&nrecs, 8, 1, aac_f);
++    fwrite(recs, sizeof(AacRec), nrecs, aac_f);
++    nrecs = 0;
++    have_frame = 0;
++}
++
++void ff_pvst_aac_frame_begin(const uint8_t *buf, int size)
++{
++    if (!ff_pvst_aac_on)
++        return;
++    aac_flush();
++    have_frame = 1;
++    frame_copy = realloc(frame_copy, size + 1);
++    memcpy(frame_copy, buf, size);
++    frame_size = size;
++    sf_bits = spec_bits = 0;
++}
++
++static void __attribute__((destructor)) pvst_fini(void)
++{
++    if (h264_f) { h264_flush(); fclose(h264_f); h264_f = NULL; ff_pvst_h264_on = 0; }
++    if (aac_f)  { aac_flush();  fclose(aac_f);  aac_f = NULL;  ff_pvst_aac_on = 0; }
++}
++
++static void __attribute__((constructor)) pvst_init(void)
++{
++    const char *p = getenv("PVST_H264_LOG");
++    if (p && *p) {
++        h264_f = fopen(p, "wb");
++        ff_pvst_h264_on = h264_f != NULL;
++    }
++    p = getenv("PVST_AAC_LOG");
++    if (p && *p) {
++        aac_f = fopen(p, "wb");
++        ff_pvst_aac_on = aac_f != NULL;
++    }
++}
+diff --git a/libavcodec/pvst_rec.h b/libavcodec/pvst_rec.h
+new file mode 100644
+index 0000000..79b6cd2
+--- /dev/null
++++ b/libavcodec/pvst_rec.h
+@@ -0,0 +1,43 @@
++/* pvst_rec.h: symbol recorder for the entropy-swap experiment (recording build only).
++ * Recording is enabled only when env PVST_H264_LOG / PVST_AAC_LOG is set. */
++#ifndef AVCODEC_PVST_REC_H
++#define AVCODEC_PVST_REC_H
++#include <stdint.h>
++
++extern int ff_pvst_h264_on;
++extern int ff_pvst_aac_on;
++extern const uint8_t *ff_pvst_state_base;
++
++/* H.264 CABAC op kinds */
++enum { PVST_OP_CTX = 0, PVST_OP_BYPASS = 1, PVST_OP_TERM = 2, PVST_OP_BYPASS_SIGN = 3, PVST_OP_REINIT = 5 };
++
++void ff_pvst_h264_slice_begin(const uint8_t *states, const uint8_t *payload, int payload_len,
++                              int slice_type, int frame_num, int poc);
++void ff_pvst_h264_op_slow(int kind, int ctx, int bin);
++void ff_pvst_h264_reinit(const uint8_t *ptr);
++
++static inline void ff_pvst_h264_ctx(const uint8_t *state, int bin)
++{
++    if (ff_pvst_h264_on)
++        ff_pvst_h264_op_slow(PVST_OP_CTX, (int)(state - ff_pvst_state_base), bin);
++}
++static inline void ff_pvst_h264_op(int kind, int bin)
++{
++    if (ff_pvst_h264_on)
++        ff_pvst_h264_op_slow(kind, 0, bin);
++}
++
++/* AAC record types */
++enum { PVST_AAC_SPEC0 = 0 /* ..10 = codebook-1 */, PVST_AAC_SF = 11, PVST_AAC_SIGN = 12,
++       PVST_AAC_ESC = 13, PVST_AAC_SFRAW = 14, PVST_AAC_BAND = 15,
++       PVST_AAC_SFSTART = 16 /* value = bit position where decode_scalefactors starts */ };
++void ff_pvst_aac_frame_begin(const uint8_t *buf, int size);
++void ff_pvst_aac_rec_slow(int type, int nbits, uint32_t value);
++void ff_pvst_aac_spec_code(int cbm1, int code);   /* code = VLC symbol (vector idx) */
++void ff_pvst_aac_bits(int which, int bits);       /* which 0 = sf, 1 = spectral */
++static inline void ff_pvst_aac_rec(int type, int nbits, uint32_t value)
++{
++    if (ff_pvst_aac_on)
++        ff_pvst_aac_rec_slow(type, nbits, value);
++}
++#endif

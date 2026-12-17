@@ -1,0 +1,1023 @@
+diff --git a/crates/jxl-bitstream/src/bitstream.rs b/crates/jxl-bitstream/src/bitstream.rs
+index d0cd111..57172d4 100644
+--- a/crates/jxl-bitstream/src/bitstream.rs
++++ b/crates/jxl-bitstream/src/bitstream.rs
+@@ -48,6 +48,14 @@ impl<'buf> Bitstream<'buf> {
+     pub fn num_read_bits(&self) -> usize {
+         self.num_read_bits
+     }
++
++    /// [entropy-swap] Absolute bit address (`byte_address * 8 + bit`) of the read cursor, and the
++    /// byte address one past the end of the underlying buffer.
++    #[inline]
++    pub fn rec_cursor(&self) -> (usize, usize) {
++        let ptr = self.bytes.as_ptr() as usize;
++        (ptr * 8 - self.remaining_buf_bits, ptr + self.bytes.len())
++    }
+ }
+ 
+ impl Bitstream<'_> {
+diff --git a/crates/jxl-coding/Cargo.toml b/crates/jxl-coding/Cargo.toml
+index 692a5ef..a3347e0 100644
+--- a/crates/jxl-coding/Cargo.toml
++++ b/crates/jxl-coding/Cargo.toml
+@@ -17,3 +17,7 @@ tracing.workspace = true
+ [dependencies.jxl-bitstream]
+ version = "1.0.0"
+ path = "../jxl-bitstream"
++
++[features]
++# [entropy-swap] symbol recorder (see src/rec.rs)
++record = []
+diff --git a/crates/jxl-coding/src/ans.rs b/crates/jxl-coding/src/ans.rs
+index 663d0cf..cf1c57e 100644
+--- a/crates/jxl-coding/src/ans.rs
++++ b/crates/jxl-coding/src/ans.rs
+@@ -333,6 +333,12 @@ impl Histogram {
+     pub fn single_symbol(&self) -> Option<u32> {
+         self.single_symbol
+     }
++
++    /// [entropy-swap] Normalized 12-bit frequencies per symbol.
++    #[cfg(feature = "record")]
++    pub fn dists(&self) -> Vec<u16> {
++        self.buckets.iter().map(|b| b.dist).collect()
++    }
+ }
+ 
+ fn read_prefix(bitstream: &mut Bitstream) -> CodingResult<u16> {
+diff --git a/crates/jxl-coding/src/lib.rs b/crates/jxl-coding/src/lib.rs
+index e79240c..ef8a6f1 100644
+--- a/crates/jxl-coding/src/lib.rs
++++ b/crates/jxl-coding/src/lib.rs
+@@ -12,6 +12,7 @@ mod ans;
+ mod error;
+ mod permutation;
+ mod prefix;
++pub mod rec;
+ 
+ pub use error::Error;
+ 
+@@ -31,6 +32,67 @@ impl Decoder {
+     /// Create a decoder by reading symbol distribution, integer configurations and LZ77
+     /// configuration from the bitstream.
+     pub fn parse(bitstream: &mut Bitstream, num_dist: u32) -> CodingResult<Self> {
++        #[cfg(feature = "record")]
++        let rec_start = rec::active().then(|| (rec::enter_parse(), bitstream.rec_cursor()));
++        #[allow(unused_mut)]
++        let mut res = Self::parse_impl(bitstream, num_dist);
++        #[cfg(feature = "record")]
++        if let Some((depth, cursor)) = rec_start {
++            rec::leave_parse();
++            if depth == 0
++                && let Ok(dec) = &mut res
++            {
++                let spec = dec.rec_spec_info(num_dist);
++                dec.inner.rec_spec = rec::add_spec(spec, cursor, bitstream.rec_cursor().0);
++            }
++        }
++        res
++    }
++
++    #[cfg(feature = "record")]
++    fn rec_spec_info(&self, num_dist: u32) -> rec::Spec {
++        let conf = |c: &IntegerConfig| (c.split_exponent, c.msb_in_token, c.lsb_in_token);
++        let (use_prefix, log_alpha, ans_dists, prefix_lens) = match &self.inner.code {
++            Coder::PrefixCode(d) => (true, 15, Vec::new(), d.iter().map(|h| h.code_lengths.clone()).collect()),
++            Coder::Ans { dist, .. } => (
++                false,
++                self.inner.log_alpha,
++                dist.iter().map(|h| h.dists()).collect(),
++                Vec::new(),
++            ),
++        };
++        rec::Spec {
++            num_dist,
++            use_prefix,
++            log_alpha,
++            num_clusters: self.inner.configs.len() as u32,
++            clusters: self.inner.clusters.clone(),
++            configs: self.inner.configs.iter().map(conf).collect(),
++            lz77: match &self.lz77 {
++                Lz77::Disabled => None,
++                Lz77::Enabled { min_symbol, min_length, state } => {
++                    Some((*min_symbol, *min_length, conf(&state.lz_len_conf)))
++                }
++            },
++            ans_dists,
++            prefix_lens,
++            ..Default::default()
++        }
++    }
++
++    /// [entropy-swap] Record `count` tokens of a single-token cluster that the caller produces
++    /// without reading the bitstream.
++    #[inline]
++    pub fn rec_implicit(&mut self, _bitstream: &Bitstream, _cluster: u8, _token: u32, _count: usize) {
++        #[cfg(feature = "record")]
++        if rec::active() && self.inner.rec_enter(_bitstream, false) {
++            for _ in 0.._count {
++                rec::rec_tok(_cluster, 3, _token);
++            }
++        }
++    }
++
++    fn parse_impl(bitstream: &mut Bitstream, num_dist: u32) -> CodingResult<Self> {
+         let lz77 = Lz77::parse(bitstream)?;
+         let num_dist = if let Lz77::Disabled = &lz77 {
+             num_dist
+@@ -67,6 +129,8 @@ impl Decoder {
+         ctx: u32,
+         dist_multiplier: u32,
+     ) -> CodingResult<u32> {
++        #[cfg(feature = "record")]
++        rec::set_ctx(ctx);
+         let cluster = self.inner.clusters[ctx as usize];
+         self.read_varint_with_multiplier_clustered(bitstream, cluster, dist_multiplier)
+     }
+@@ -80,6 +144,37 @@ impl Decoder {
+         bitstream: &mut Bitstream,
+         cluster: u8,
+         dist_multiplier: u32,
++    ) -> CodingResult<u32> {
++        #[cfg(feature = "record")]
++        if rec::active() {
++            return self.rec_read(bitstream, cluster, dist_multiplier);
++        }
++        self.read_impl(bitstream, cluster, dist_multiplier)
++    }
++
++    #[cfg(feature = "record")]
++    #[inline(never)]
++    fn rec_read(
++        &mut self,
++        bitstream: &mut Bitstream,
++        cluster: u8,
++        dist_multiplier: u32,
++    ) -> CodingResult<u32> {
++        let on = self.inner.rec_enter(bitstream, false);
++        let res = self.read_impl(bitstream, cluster, dist_multiplier);
++        if on {
++            let value = *res.as_ref().unwrap_or(&0);
++            rec::after_call(bitstream, rec::Call { kind: 0, cluster, mult: dist_multiplier, value });
++        }
++        res
++    }
++
++    #[inline(always)]
++    fn read_impl(
++        &mut self,
++        bitstream: &mut Bitstream,
++        cluster: u8,
++        dist_multiplier: u32,
+     ) -> CodingResult<u32> {
+         if let Lz77::Enabled {
+             ref mut state,
+@@ -165,6 +260,12 @@ impl Decoder {
+     /// as the state will be initialized on the first read.
+     #[inline]
+     pub fn begin(&mut self, bitstream: &mut Bitstream) -> CodingResult<()> {
++        #[cfg(feature = "record")]
++        if rec::active() && self.inner.rec_enter(bitstream, true) {
++            let r = self.inner.code.begin(bitstream);
++            rec::with_stream(rec::cur(), |s| s.end_bit = bitstream.rec_cursor().0);
++            return r;
++        }
+         self.inner.code.begin(bitstream)
+     }
+ 
+@@ -174,6 +275,10 @@ impl Decoder {
+     /// checks if the final state matches expected state, which is specified in the specification.
+     #[inline]
+     pub fn finalize(&self) -> CodingResult<()> {
++        #[cfg(feature = "record")]
++        if rec::active() && self.inner.rec_stream != rec::NONE {
++            rec::finish_stream(self.inner.rec_stream);
++        }
+         self.inner.code.finalize()
+     }
+ 
+@@ -212,10 +317,36 @@ impl DecoderRleMode<'_> {
+         bitstream: &mut Bitstream,
+         cluster: u8,
+     ) -> CodingResult<RleToken> {
++        #[cfg(feature = "record")]
++        if rec::active() {
++            let on = self.inner.rec_enter(bitstream, false);
++            let res = self.read_rle_impl(bitstream, cluster);
++            if on {
++                let (kind, value) = match res {
++                    Ok(RleToken::Value(v)) => (1, v),
++                    Ok(RleToken::Repeat(v)) => (2, v),
++                    Err(_) => (1, 0),
++                };
++                rec::after_call(bitstream, rec::Call { kind, cluster, mult: 0, value });
++            }
++            return res;
++        }
++        self.read_rle_impl(bitstream, cluster)
++    }
++
++    #[inline(always)]
++    fn read_rle_impl(&mut self, bitstream: &mut Bitstream, cluster: u8) -> CodingResult<RleToken> {
+         self.inner
+             .code
+             .read_symbol(bitstream, cluster)
+             .map(|token| {
++                #[cfg(feature = "record")]
++                if rec::active() {
++                    match token.checked_sub(self.min_symbol) {
++                        Some(t) => rec::rec_tok(cluster, 1, t),
++                        None => rec::rec_tok(cluster, 0, token),
++                    }
++                }
+                 if let Some(token) = token.checked_sub(self.min_symbol) {
+                     RleToken::Repeat(
+                         self.inner
+@@ -411,14 +542,52 @@ impl IntegerConfig {
+     }
+ }
+ 
+-#[derive(Debug, Clone)]
++#[derive(Debug)]
+ struct DecoderInner {
+     clusters: Vec<u8>,           // num_dist, [0, num_clusters)
+     configs: Vec<IntegerConfig>, // num_clusters
+     code: Coder,
++    #[cfg(feature = "record")]
++    log_alpha: u32,
++    #[cfg(feature = "record")]
++    rec_spec: u32,
++    #[cfg(feature = "record")]
++    rec_stream: u32,
++}
++
++impl Clone for DecoderInner {
++    fn clone(&self) -> Self {
++        Self {
++            clusters: self.clusters.clone(),
++            configs: self.configs.clone(),
++            code: self.code.clone(),
++            #[cfg(feature = "record")]
++            log_alpha: self.log_alpha,
++            #[cfg(feature = "record")]
++            rec_spec: self.rec_spec,
++            // a clone starts a new entropy-coded stream
++            #[cfg(feature = "record")]
++            rec_stream: rec::NONE,
++        }
++    }
+ }
+ 
+ impl DecoderInner {
++    /// [entropy-swap] Start (if needed) and select this decoder's recorded stream.
++    #[cfg(feature = "record")]
++    #[inline(never)]
++    fn rec_enter(&mut self, bitstream: &Bitstream, began: bool) -> bool {
++        if self.rec_spec == rec::NONE || rec::depth() > 0 {
++            rec::set_cur(rec::NONE);
++            return false;
++        }
++        if self.rec_stream == rec::NONE {
++            self.rec_stream = rec::new_stream(self.rec_spec, began, bitstream.rec_cursor());
++        }
++        rec::set_cur(self.rec_stream);
++        self.rec_stream != rec::NONE
++    }
++
+     fn parse(bitstream: &mut Bitstream, num_dist: u32) -> CodingResult<Self> {
+         let (num_clusters, clusters) = read_clusters(bitstream, num_dist)?;
+         let use_prefix_code = bitstream.read_bool()?;
+@@ -464,6 +633,12 @@ impl DecoderInner {
+             clusters,
+             configs,
+             code,
++            #[cfg(feature = "record")]
++            log_alpha: log_alphabet_size,
++            #[cfg(feature = "record")]
++            rec_spec: rec::NONE,
++            #[cfg(feature = "record")]
++            rec_stream: rec::NONE,
+         })
+     }
+ 
+@@ -481,6 +656,10 @@ impl DecoderInner {
+         cluster: u8,
+     ) -> CodingResult<u32> {
+         let token = self.code.read_symbol(bitstream, cluster)?;
++        #[cfg(feature = "record")]
++        if rec::active() {
++            rec::rec_tok(cluster, 0, token);
++        }
+         Ok(self.read_uint_prefilled(bitstream, &self.configs[cluster as usize], token))
+     }
+ 
+@@ -516,6 +695,14 @@ impl DecoderInner {
+             state.num_to_copy -= 1;
+         } else {
+             let token = self.code.read_symbol(bitstream, cluster)?;
++            #[cfg(feature = "record")]
++            if rec::active() {
++                if token >= min_symbol {
++                    rec::rec_tok(cluster, 1, token - min_symbol);
++                } else {
++                    rec::rec_tok(cluster, 0, token);
++                }
++            }
+             if token >= min_symbol {
+                 if state.num_decoded == 0 {
+                     tracing::error!("LZ77 repeat symbol encountered without decoding any symbols");
+@@ -533,6 +720,10 @@ impl DecoderInner {
+                 state.num_to_copy = num_to_copy;
+ 
+                 let token = self.code.read_symbol(bitstream, lz_dist_cluster)?;
++                #[cfg(feature = "record")]
++                if rec::active() {
++                    rec::rec_tok(lz_dist_cluster, 2, token);
++                }
+                 let distance = self.read_uint_prefilled(
+                     bitstream,
+                     &self.configs[lz_dist_cluster as usize],
+@@ -592,6 +783,10 @@ impl DecoderInner {
+         let n = n & 31;
+         let rest_bits = bitstream.peek_bits_prefilled(n as usize) as u64;
+         bitstream.consume_bits(n as usize).ok();
++        #[cfg(feature = "record")]
++        if rec::active() {
++            rec::push_extra(n, rest_bits);
++        }
+ 
+         let low_bits = token & ((1 << lsb_in_token) - 1);
+         let low_bits = low_bits as u64;
+@@ -690,6 +885,11 @@ pub fn read_clusters(bitstream: &mut Bitstream, num_dist: u32) -> CodingResult<(
+         return Ok((1, vec![0u8]));
+     }
+ 
++    // [entropy-swap] a top-level context map (e.g. the VarDCT block context map) gets its own role
++    #[cfg(feature = "record")]
++    if rec::active() && rec::depth() == 0 {
++        rec::set_role("ctxmap");
++    }
+     let cluster = if bitstream.read_bool()? {
+         // simple dist
+         let nbits = bitstream.read_bits(2)? as usize;
+diff --git a/crates/jxl-coding/src/prefix.rs b/crates/jxl-coding/src/prefix.rs
+index deab54b..84bb661 100644
+--- a/crates/jxl-coding/src/prefix.rs
++++ b/crates/jxl-coding/src/prefix.rs
+@@ -12,6 +12,8 @@ pub struct Histogram {
+     toplevel_mask: u32,
+     toplevel_entries: Vec<Entry>,
+     second_level_entries: Vec<Entry>,
++    #[cfg(feature = "record")]
++    pub(crate) code_lengths: Vec<u8>,
+ }
+ 
+ #[derive(Debug, Copy, Clone, Default)]
+@@ -27,6 +29,8 @@ const _: () = {
+ 
+ impl Histogram {
+     fn with_code_lengths(code_lengths: Vec<u8>) -> CodingResult<Self> {
++        #[cfg(feature = "record")]
++        let saved_lengths = code_lengths.clone();
+         let mut syms_for_length = Vec::with_capacity(MAX_PREFIX_BITS);
+         for (sym, len) in code_lengths.into_iter().enumerate() {
+             let sym = sym as u16;
+@@ -109,6 +113,8 @@ impl Histogram {
+                 toplevel_mask: (1 << toplevel_bits) - 1,
+                 toplevel_entries,
+                 second_level_entries,
++                #[cfg(feature = "record")]
++                code_lengths: saved_lengths,
+             })
+         } else {
+             Err(Error::InvalidPrefixHistogram)
+@@ -126,6 +132,12 @@ impl Histogram {
+             toplevel_mask: 0,
+             toplevel_entries: vec![entry],
+             second_level_entries: Vec::new(),
++            #[cfg(feature = "record")]
++            code_lengths: {
++                let mut v = vec![0u8; symbol as usize + 1];
++                v[symbol as usize] = 0;
++                v
++            },
+         }
+     }
+ 
+@@ -340,6 +352,7 @@ impl Histogram {
+             toplevel_mask,
+             ref toplevel_entries,
+             ref second_level_entries,
++            ..
+         } = *self;
+         let peeked = bitstream.peek_bits_const::<MAX_PREFIX_BITS>();
+         let toplevel_offset = peeked & toplevel_mask;
+diff --git a/crates/jxl-coding/src/rec.rs b/crates/jxl-coding/src/rec.rs
+new file mode 100644
+index 0000000..d0acb3b
+--- /dev/null
++++ b/crates/jxl-coding/src/rec.rs
+@@ -0,0 +1,284 @@
++//! [entropy-swap] Symbol recorder. Compiled to no-ops unless the `record` feature is enabled; when
++//! enabled, recording is still off until [`start`] is called (the recorder binary calls it when
++//! `JXL_REC=1`).
++//!
++//! Model: a *spec* is one `Decoder::parse` (context map + histograms + hybrid-uint configs + LZ77
++//! params). A *stream* is one run of reads by one decoder instance (decoders are cloned per group,
++//! clones start a fresh stream).
++
++#[cfg(feature = "record")]
++pub use imp::*;
++
++#[cfg(not(feature = "record"))]
++mod noop {
++    #[inline(always)]
++    pub fn set_ctx(_ctx: u32) {}
++    #[inline(always)]
++    pub fn set_role(_role: &'static str) {}
++}
++#[cfg(not(feature = "record"))]
++pub use noop::*;
++
++#[cfg(feature = "record")]
++mod imp {
++    use std::cell::{Cell, RefCell};
++
++    pub const NONE: u32 = u32::MAX;
++
++    #[derive(Debug, Clone, Default)]
++    pub struct Spec {
++        pub role: &'static str,
++        pub role_idx: u32,
++        pub num_dist: u32,
++        pub start_bit: usize,
++        pub end_bit: usize,
++        /// Bytes from `floor(start_bit/8)` covering the header.
++        pub bytes: Vec<u8>,
++        pub use_prefix: bool,
++        pub log_alpha: u32,
++        pub num_clusters: u32,
++        pub clusters: Vec<u8>,
++        /// (split_exponent, msb_in_token, lsb_in_token) per cluster
++        pub configs: Vec<(u32, u32, u32)>,
++        /// (min_symbol, min_length, len config)
++        pub lz77: Option<(u32, u32, (u32, u32, u32))>,
++        /// For ANS: normalized 12-bit distributions per cluster (for the encode replay).
++        pub ans_dists: Vec<Vec<u16>>,
++        /// For prefix codes: code lengths per cluster.
++        pub prefix_lens: Vec<Vec<u8>>,
++    }
++
++    #[derive(Debug, Clone, Copy)]
++    pub struct Call {
++        /// 0 = Decoder::read_varint_with_multiplier_clustered, 1 = RLE value, 2 = RLE repeat
++        pub kind: u8,
++        pub cluster: u8,
++        pub mult: u32,
++        pub value: u32,
++    }
++
++    #[derive(Debug, Clone, Copy)]
++    pub struct Tok {
++        pub ctx: u32,
++        pub cluster: u8,
++        /// 0 = literal token, 1 = LZ77 length token (token - min_symbol), 2 = LZ77 distance token,
++        /// 3 = implicit (single-token cluster, no bits read by the native decoder)
++        pub class: u8,
++        pub token: u32,
++        /// number of raw extra bits that follow this token
++        pub nbits: u8,
++    }
++
++    #[derive(Debug, Default)]
++    pub struct Stream {
++        pub spec: u32,
++        pub began: bool,
++        pub start_bit: usize,
++        pub end_bit: usize,
++        pub buf_end: usize,
++        pub bytes: Vec<u8>,
++        pub calls: Vec<Call>,
++        pub toks: Vec<Tok>,
++        pub extra: Vec<u8>,
++        pub extra_bits: u64,
++        pub materialized: bool,
++        pub finalized: bool,
++    }
++
++    #[derive(Debug, Default)]
++    pub struct Recording {
++        pub specs: Vec<Spec>,
++        pub streams: Vec<Stream>,
++        pub unknown_ctx_tokens: u64,
++    }
++
++    thread_local! {
++        static REC: RefCell<Option<Recording>> = const { RefCell::new(None) };
++        static ACTIVE: Cell<bool> = const { Cell::new(false) };
++        static DEPTH: Cell<u32> = const { Cell::new(0) };
++        static CTX: Cell<u32> = const { Cell::new(NONE) };
++        static ROLE: Cell<&'static str> = const { Cell::new("unknown") };
++        static CUR: Cell<u32> = const { Cell::new(NONE) };
++    }
++
++    pub fn start() {
++        REC.with(|r| *r.borrow_mut() = Some(Recording::default()));
++        ACTIVE.with(|a| a.set(true));
++    }
++
++    pub fn take() -> Option<Recording> {
++        ACTIVE.with(|a| a.set(false));
++        let mut rec = REC.with(|r| r.borrow_mut().take())?;
++        for s in &mut rec.streams {
++            materialize(s);
++        }
++        Some(rec)
++    }
++
++    #[inline]
++    pub fn active() -> bool {
++        ACTIVE.with(|a| a.get())
++    }
++
++    #[inline]
++    pub fn set_ctx(ctx: u32) {
++        CTX.with(|c| c.set(ctx));
++    }
++    #[inline]
++    #[allow(dead_code)]
++    pub(crate) fn take_ctx() -> u32 {
++        CTX.with(|c| c.replace(NONE))
++    }
++    #[inline]
++    pub(crate) fn peek_ctx() -> u32 {
++        CTX.with(|c| c.get())
++    }
++    pub fn set_role(role: &'static str) {
++        ROLE.with(|c| c.set(role));
++    }
++
++    pub(crate) fn depth() -> u32 {
++        DEPTH.with(|d| d.get())
++    }
++    pub(crate) fn enter_parse() -> u32 {
++        DEPTH.with(|d| {
++            let v = d.get();
++            d.set(v + 1);
++            v
++        })
++    }
++    pub(crate) fn leave_parse() {
++        DEPTH.with(|d| d.set(d.get() - 1));
++    }
++
++    fn copy_bytes(start_bit: usize, end_bit: usize, buf_end: usize, pad: usize) -> Vec<u8> {
++        let s = start_bit / 8;
++        let e = (end_bit.div_ceil(8) + pad).min(buf_end).max(s);
++        // SAFETY: [s, buf_end) lies within the buffer the bitstream was reading from, which is
++        // still alive (recorded during decoding / before the image is dropped).
++        unsafe { std::slice::from_raw_parts(s as *const u8, e - s).to_vec() }
++    }
++
++    fn materialize(s: &mut Stream) {
++        if !s.materialized {
++            s.bytes = copy_bytes(s.start_bit, s.end_bit, s.buf_end, 16);
++            s.materialized = true;
++        }
++    }
++
++    /// Register a spec; returns its id (or NONE if nested/inactive).
++    pub(crate) fn add_spec(mut spec: Spec, start: (usize, usize), end_bit: usize) -> u32 {
++        REC.with(|r| {
++            let mut r = r.borrow_mut();
++            let Some(rec) = r.as_mut() else { return NONE };
++            spec.role = ROLE.with(|c| c.replace("unknown"));
++            spec.role_idx = rec.specs.iter().filter(|s| s.role == spec.role).count() as u32;
++            spec.start_bit = start.0;
++            spec.end_bit = end_bit;
++            spec.bytes = copy_bytes(start.0, end_bit, start.1, 16);
++            rec.specs.push(spec);
++            (rec.specs.len() - 1) as u32
++        })
++    }
++
++    pub(crate) fn finish_stream(id: u32) {
++        with_stream(id, |s| {
++            s.finalized = true;
++            materialize(s)
++        });
++    }
++
++    pub(crate) fn new_stream(spec: u32, began: bool, cursor: (usize, usize)) -> u32 {
++        REC.with(|r| {
++            let mut r = r.borrow_mut();
++            let Some(rec) = r.as_mut() else { return NONE };
++            // Previous streams will not be read any more once a new one starts (single-threaded
++            // decoding); copy their bytes now while the buffer is surely alive.
++            if let Some(prev) = rec.streams.last_mut() {
++                materialize(prev);
++            }
++            rec.streams.push(Stream {
++                spec,
++                began,
++                start_bit: cursor.0,
++                end_bit: cursor.0,
++                buf_end: cursor.1,
++                ..Default::default()
++            });
++            (rec.streams.len() - 1) as u32
++        })
++    }
++
++    #[inline]
++    pub(crate) fn with_stream<R>(id: u32, f: impl FnOnce(&mut Stream) -> R) -> Option<R> {
++        REC.with(|r| {
++            let mut r = r.borrow_mut();
++            let rec = r.as_mut()?;
++            rec.streams.get_mut(id as usize).map(f)
++        })
++    }
++
++    pub(crate) fn note_unknown_ctx(n: u64) {
++        REC.with(|r| {
++            if let Some(rec) = r.borrow_mut().as_mut() {
++                rec.unknown_ctx_tokens += n;
++            }
++        })
++    }
++
++    /// Current stream for extra-bit recording (set at each read entry).
++    pub(crate) fn set_cur(id: u32) {
++        CUR.with(|c| c.set(id));
++    }
++    pub(crate) fn cur() -> u32 {
++        CUR.with(|c| c.get())
++    }
++
++    #[inline]
++    pub(crate) fn rec_tok(cluster: u8, class: u8, token: u32) {
++        let id = cur();
++        if id == NONE {
++            return;
++        }
++        let ctx = if class == 2 { NONE - 1 } else { peek_ctx() };
++        if ctx == NONE {
++            note_unknown_ctx(1);
++        }
++        with_stream(id, |s| {
++            s.toks.push(Tok { ctx, cluster, class, token, nbits: 0 })
++        });
++    }
++
++    pub(crate) fn after_call(bs: &jxl_bitstream::Bitstream, call: Call) {
++        let id = cur();
++        if id == NONE {
++            return;
++        }
++        let pos = bs.rec_cursor().0;
++        with_stream(id, |s| {
++            s.calls.push(call);
++            s.end_bit = pos;
++        });
++    }
++
++    pub(crate) fn push_extra(nbits: u32, bits: u64) {
++        let id = cur();
++        if id == NONE {
++            return;
++        }
++        with_stream(id, |s| {
++            for i in 0..nbits as u64 {
++                let bit = ((bits >> i) & 1) as u8;
++                let pos = s.extra_bits + i;
++                if pos % 8 == 0 {
++                    s.extra.push(0);
++                }
++                *s.extra.last_mut().unwrap() |= bit << (pos % 8);
++            }
++            s.extra_bits += nbits as u64;
++            if let Some(t) = s.toks.last_mut() {
++                t.nbits = nbits as u8;
++            }
++        });
++    }
++}
+diff --git a/crates/jxl-color/src/icc/decode.rs b/crates/jxl-color/src/icc/decode.rs
+index e15d423..ce9fe6f 100644
+--- a/crates/jxl-color/src/icc/decode.rs
++++ b/crates/jxl-color/src/icc/decode.rs
+@@ -18,6 +18,7 @@ pub fn read_icc(bitstream: &mut Bitstream) -> Result<Vec<u8>> {
+         );
+     }
+ 
++    jxl_coding::rec::set_role("icc");
+     let mut decoder = jxl_coding::Decoder::parse(bitstream, 41)?;
+ 
+     let max_size_header_len = enc_size.min(18) as usize;
+diff --git a/crates/jxl-frame/src/data/patch.rs b/crates/jxl-frame/src/data/patch.rs
+index 005bac6..c2fc3bb 100644
+--- a/crates/jxl-frame/src/data/patch.rs
++++ b/crates/jxl-frame/src/data/patch.rs
+@@ -97,6 +97,7 @@ impl Bundle<(&ImageHeader, &FrameHeader)> for Patches {
+             .filter_map(|(idx, info)| info.is_alpha().then_some(idx as u32))
+             .collect::<Vec<_>>();
+ 
++        jxl_coding::rec::set_role("patch");
+         let mut decoder = jxl_coding::Decoder::parse(bitstream, 10)?;
+         decoder.begin(bitstream)?;
+ 
+diff --git a/crates/jxl-frame/src/data/spline.rs b/crates/jxl-frame/src/data/spline.rs
+index 1cf3ac0..7dd33d6 100644
+--- a/crates/jxl-frame/src/data/spline.rs
++++ b/crates/jxl-frame/src/data/spline.rs
+@@ -18,6 +18,7 @@ impl Bundle<&FrameHeader> for Splines {
+     type Error = crate::Error;
+ 
+     fn parse(bitstream: &mut Bitstream, header: &FrameHeader) -> Result<Self> {
++        jxl_coding::rec::set_role("spline");
+         let mut decoder = jxl_coding::Decoder::parse(bitstream, 6)?;
+         decoder.begin(bitstream)?;
+ 
+diff --git a/crates/jxl-frame/src/data/toc.rs b/crates/jxl-frame/src/data/toc.rs
+index 7aa67b6..0791dcb 100644
+--- a/crates/jxl-frame/src/data/toc.rs
++++ b/crates/jxl-frame/src/data/toc.rs
+@@ -193,6 +193,7 @@ impl Bundle<&crate::FrameHeader> for Toc {
+ 
+         let permutated_toc = bitstream.read_bool()?;
+         let permutation = if permutated_toc {
++            jxl_coding::rec::set_role("toc");
+             let mut decoder = jxl_coding::Decoder::parse(bitstream, 8)?;
+             decoder.begin(bitstream)?;
+             let permutation =
+diff --git a/crates/jxl-modular/Cargo.toml b/crates/jxl-modular/Cargo.toml
+index 06c5b79..2bc5dec 100644
+--- a/crates/jxl-modular/Cargo.toml
++++ b/crates/jxl-modular/Cargo.toml
+@@ -33,3 +33,6 @@ path = "../jxl-oxide-common"
+ [dependencies.jxl-threadpool]
+ version = "1.0.0"
+ path = "../jxl-threadpool"
++
++[features]
++record = ["jxl-coding/record"]
+diff --git a/crates/jxl-modular/src/image.rs b/crates/jxl-modular/src/image.rs
+index 1fb22af..c689eaf 100644
+--- a/crates/jxl-modular/src/image.rs
++++ b/crates/jxl-modular/src/image.rs
+@@ -519,6 +519,8 @@ impl<S: Sample> TransformedModularSubimage<'_, S> {
+ 
+                     let node = ma_tree.single_node().unwrap();
+                     let cluster = node.cluster;
++                    #[cfg(feature = "record")]
++                    jxl_coding::rec::set_ctx(node.ctx);
+                     decode_fast_lossless(
+                         bitstream,
+                         &mut rle_decoder,
+@@ -727,8 +729,11 @@ fn decode_single_node<S: Sample>(
+         predictor,
+         offset,
+         multiplier,
++        ..
+     } = node;
+     tracing::trace!(cluster, ?predictor, "Single MA tree node");
++    #[cfg(feature = "record")]
++    jxl_coding::rec::set_ctx(node.ctx);
+ 
+     let height = grid.height();
+     let single_token = decoder.single_token(cluster);
+@@ -736,6 +741,7 @@ fn decode_single_node<S: Sample>(
+         (Predictor::Zero, Some(token)) => {
+             tracing::trace!("Single token in cluster, Zero predictor: hyper fast path");
+             let value = S::unpack_signed_u32(token).wrapping_muladd_i32(multiplier as i32, offset);
++            decoder.rec_implicit(bitstream, cluster, token, grid.width() * height);
+             for y in 0..height {
+                 grid.get_row_mut(y).fill(value);
+             }
+@@ -879,6 +885,8 @@ fn decode_one<S: Sample, const EDGE: bool>(
+     leaf: &MaTreeLeafClustered,
+     properties: &Properties<S>,
+ ) -> Result<S> {
++    #[cfg(feature = "record")]
++    jxl_coding::rec::set_ctx(leaf.ctx);
+     let diff = S::unpack_signed_u32(decoder.read_varint_with_multiplier_clustered(
+         bitstream,
+         leaf.cluster,
+@@ -964,6 +972,7 @@ fn decode_simple_table<S: Sample>(
+         offset,
+         multiplier,
+         ref cluster_table,
++        ..
+     } = table;
+ 
+     if offset == 0 && multiplier == 1 && decision_prop == 9 && predictor == Predictor::Gradient {
+@@ -974,6 +983,8 @@ fn decode_simple_table<S: Sample>(
+             grid,
+             value_base,
+             cluster_table,
++            #[cfg(feature = "record")]
++            &table.ctx_table,
+         );
+     }
+ 
+@@ -988,6 +999,14 @@ fn decode_simple_table<S: Sample>(
+     )
+ }
+ 
++#[cfg(feature = "record")]
++fn rec_ctx_from_table(sample: i32, value_base: i32, ctx_table: &[u32]) {
++    let index = sample
++        .saturating_sub(value_base)
++        .clamp(0, ctx_table.len() as i32 - 1);
++    jxl_coding::rec::set_ctx(ctx_table[index as usize]);
++}
++
+ #[inline(always)]
+ fn cluster_from_table(sample: i32, value_base: i32, cluster_table: &[u8]) -> u8 {
+     let index = sample
+@@ -1003,6 +1022,7 @@ fn decode_gradient_table<S: Sample>(
+     grid: &mut MutableSubgrid<S>,
+     value_base: i32,
+     cluster_table: &[u8],
++    #[cfg(feature = "record")] _ctx_table: &[u32],
+ ) -> Result<()> {
+     tracing::trace!("Gradient-only lookup table");
+ 
+@@ -1014,6 +1034,8 @@ fn decode_gradient_table<S: Sample>(
+         let out_row = grid.get_row_mut(0);
+         for out in out_row[..width].iter_mut() {
+             let cluster = cluster_from_table(w.to_i32(), value_base, cluster_table);
++            #[cfg(feature = "record")]
++            rec_ctx_from_table(w.to_i32(), value_base, _ctx_table);
+             let token = decoder.read_varint_with_multiplier_clustered(
+                 bitstream,
+                 cluster,
+@@ -1030,6 +1052,8 @@ fn decode_gradient_table<S: Sample>(
+         let out_row = d.get_row_mut(0);
+ 
+         let cluster = cluster_from_table(prev_row[0].to_i32(), value_base, cluster_table);
++        #[cfg(feature = "record")]
++        rec_ctx_from_table(prev_row[0].to_i32(), value_base, _ctx_table);
+         let token =
+             decoder.read_varint_with_multiplier_clustered(bitstream, cluster, dist_multiplier)?;
+         let mut w = S::unpack_signed_u32(token).add(prev_row[0]);
+@@ -1045,6 +1069,8 @@ fn decode_gradient_table<S: Sample>(
+             let pred = S::grad_clamped(n, w, nw);
+ 
+             let cluster = cluster_from_table(prop, value_base, cluster_table);
++            #[cfg(feature = "record")]
++            rec_ctx_from_table(prop, value_base, _ctx_table);
+             let token = decoder.read_varint_with_multiplier_clustered(
+                 bitstream,
+                 cluster,
+@@ -1070,6 +1096,8 @@ fn decode_table_one<S: Sample, const EDGE: bool>(
+     let prop_value = properties.get(table.decision_prop as usize);
+ 
+     let cluster = cluster_from_table(prop_value, table.value_base, &table.cluster_table);
++    #[cfg(feature = "record")]
++    rec_ctx_from_table(prop_value, table.value_base, &table.ctx_table);
+ 
+     let diff = S::unpack_signed_u32(decoder.read_varint_with_multiplier_clustered(
+         bitstream,
+diff --git a/crates/jxl-modular/src/ma.rs b/crates/jxl-modular/src/ma.rs
+index d76e09e..8ec7e27 100644
+--- a/crates/jxl-modular/src/ma.rs
++++ b/crates/jxl-modular/src/ma.rs
+@@ -87,6 +87,7 @@ impl Bundle<MaConfigParams<'_>> for MaConfig {
+             depth_limit,
+         } = params;
+ 
++        jxl_coding::rec::set_role("matree");
+         let mut tree_decoder = Decoder::parse(bitstream, 6)?;
+         if is_infinite_tree_dist(&tree_decoder) {
+             tracing::error!("Infinite MA tree");
+@@ -165,6 +166,7 @@ impl Bundle<MaConfigParams<'_>> for MaConfig {
+         }
+         tree_decoder.finalize()?;
+         let num_tree_nodes = nodes.len();
++        jxl_coding::rec::set_role("modular");
+         let decoder = Decoder::parse(bitstream, ctx)?;
+         let cluster_map = decoder.cluster_map();
+ 
+@@ -203,6 +205,8 @@ impl Bundle<MaConfigParams<'_>> for MaConfig {
+                     let cluster = cluster_map[ctx as usize];
+                     let leaf = MaTreeLeafClustered {
+                         cluster,
++                        #[cfg(feature = "record")]
++                        ctx,
+                         predictor,
+                         offset,
+                         multiplier,
+@@ -265,6 +269,9 @@ enum FlatMaTreeNode {
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub(crate) struct MaTreeLeafClustered {
+     pub(crate) cluster: u8,
++    /// [entropy-swap] raw context (leaf index) before clustering
++    #[cfg(feature = "record")]
++    pub(crate) ctx: u32,
+     pub(crate) predictor: super::predictor::Predictor,
+     pub(crate) offset: i32,
+     pub(crate) multiplier: u32,
+@@ -378,6 +385,8 @@ impl FlatMaTree {
+         dist_multiplier: u32,
+     ) -> Result<(i32, super::predictor::Predictor)> {
+         let leaf = self.get_leaf(properties);
++        #[cfg(feature = "record")]
++        jxl_coding::rec::set_ctx(leaf.ctx);
+         let diff = decoder.read_varint_with_multiplier_clustered(
+             bitstream,
+             leaf.cluster,
+@@ -407,6 +416,8 @@ impl FlatMaTree {
+ 
+         let mut state: Option<(Predictor, i32, u32)> = None;
+         let mut cluster_table = Vec::with_capacity(indices.len());
++        #[cfg(feature = "record")]
++        let mut ctx_table = Vec::with_capacity(indices.len());
+         for &index in &**indices {
+             let node = &self.nodes[index as usize];
+             let FlatMaTreeNode::Leaf(leaf) = node else {
+@@ -420,6 +431,8 @@ impl FlatMaTree {
+             }
+ 
+             cluster_table.push(leaf.cluster);
++            #[cfg(feature = "record")]
++            ctx_table.push(leaf.ctx);
+         }
+ 
+         let (predictor, offset, multiplier) = state.unwrap();
+@@ -430,6 +443,8 @@ impl FlatMaTree {
+             offset,
+             multiplier,
+             cluster_table: cluster_table.into_boxed_slice(),
++            #[cfg(feature = "record")]
++            ctx_table: ctx_table.into_boxed_slice(),
+         })
+     }
+ }
+@@ -442,6 +457,8 @@ pub(crate) struct SimpleMaTable {
+     pub(crate) offset: i32,
+     pub(crate) multiplier: u32,
+     pub(crate) cluster_table: Box<[u8]>,
++    #[cfg(feature = "record")]
++    pub(crate) ctx_table: Box<[u32]>,
+ }
+ 
+ #[derive(Debug)]
+diff --git a/crates/jxl-vardct/Cargo.toml b/crates/jxl-vardct/Cargo.toml
+index 170e2be..a56e1fb 100644
+--- a/crates/jxl-vardct/Cargo.toml
++++ b/crates/jxl-vardct/Cargo.toml
+@@ -37,3 +37,6 @@ path = "../jxl-oxide-common"
+ [dependencies.jxl-threadpool]
+ version = "1.0.0"
+ path = "../jxl-threadpool"
++
++[features]
++record = ["jxl-coding/record"]
+diff --git a/crates/jxl-vardct/src/hf_coeff.rs b/crates/jxl-vardct/src/hf_coeff.rs
+index 94366be..822d914 100644
+--- a/crates/jxl-vardct/src/hf_coeff.rs
++++ b/crates/jxl-vardct/src/hf_coeff.rs
+@@ -178,6 +178,8 @@ pub fn write_hf_coeff<S: Sample>(
+                     block_ctx + idx * num_block_clusters
+                 };
+ 
++                #[cfg(feature = "record")]
++                jxl_coding::rec::set_ctx(ctx_size * hfp + non_zeros_ctx);
+                 let mut non_zeros = dist.read_varint_with_multiplier_clustered(
+                     bitstream,
+                     cluster_map[non_zeros_ctx as usize],
+@@ -218,6 +220,8 @@ pub fn write_hf_coeff<S: Sample>(
+                             "too many zeros in varblock HF coefficient",
+                         )
+                     })?;
++                    #[cfg(feature = "record")]
++                    jxl_coding::rec::set_ctx(ctx_size * hfp + coeff_ctx_base + coeff_ctx);
+                     let ucoeff =
+                         dist.read_varint_with_multiplier_clustered(bitstream, cluster, 0)?;
+                     if ucoeff == 0 {
+diff --git a/crates/jxl-vardct/src/hf_pass.rs b/crates/jxl-vardct/src/hf_pass.rs
+index 0eb4848..2f33d35 100644
+--- a/crates/jxl-vardct/src/hf_pass.rs
++++ b/crates/jxl-vardct/src/hf_pass.rs
+@@ -38,7 +38,10 @@ impl Bundle<HfPassParams<'_>> for HfPass {
+         } = params;
+         let mut used_orders = bitstream.read_u32(0x5F, 0x13, 0x00, U(13))?;
+         let mut decoder = (used_orders != 0)
+-            .then(|| Decoder::parse(bitstream, 8))
++            .then(|| {
++                jxl_coding::rec::set_role("hforder");
++                Decoder::parse(bitstream, 8)
++            })
+             .transpose()?;
+ 
+         let mut permutation: [_; 13] =
+@@ -63,6 +66,7 @@ impl Bundle<HfPassParams<'_>> for HfPass {
+             decoder.finalize()?;
+         }
+ 
++        jxl_coding::rec::set_role("hf");
+         let hf_dist = Decoder::parse(
+             bitstream,
+             495 * num_hf_presets * hf_block_ctx.num_block_clusters,

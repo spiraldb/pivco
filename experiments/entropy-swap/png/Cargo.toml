@@ -1,0 +1,17 @@
+[package]
+name = "png-lab"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+pivco = { path = "../../.." }
+libdeflater = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+debug = 1

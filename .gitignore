@@ -21,3 +21,4 @@ target/
 
 # Real-data benchmark inputs from scripts/fetch-bench-data.sh
 /.bench-data
+/experiments/entropy-swap/**/target/
