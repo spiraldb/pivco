@@ -85,12 +85,29 @@ outside the timed loop. Compare `ph-d3` (fresh workspace per call) with `ph-d3-r
 measurement. Each decode still processes every block.
 
 The `bench/all` PR comment compares each row with its PR base on the same runner.
-Throughput is total input bytes divided by total elapsed time. A change of +10% means
-1.10 times the base throughput. Size compares total encoded bytes, so −10% means
+CI builds both revisions in parallel with separate target directories. After both
+builds finish, six pairs of fresh processes run sequentially on the same CPU. The PR runs first in odd pairs and the base runs first in even pairs.
+Each process calibrates and times one batch per input and operation. The 2 ms target
+allows many iterations of fast operations and at least one iteration of longer ones.
+For a longer local comparison, set `PIVCO_BENCH_ALL_SAMPLES=7` when collecting
+each TSV to take the median of seven batches inside each process.
+
+Within a process, throughput is total input bytes divided by total elapsed time.
+The report shows median PR throughput and the median of the six paired speedups.
+For each pair, +10% means 1.10 times the base throughput. The Actions summary shows
+the median and the 25th and 75th percentiles of the paired changes.
+Each architecture's report artifact includes the numbered TSVs. To reproduce the
+report, run `python3 scripts/bench_all_report.py results/head-*.tsv --base results/base-*.tsv`.
+An unpaired run uses one process with 11 samples.
+
+Size compares total encoded bytes, so −10% means
 10% fewer bytes. The report uses unrounded measurements and skips the comparison
 if any input in the row is missing from the base or has a different byte count.
 Green marks faster or smaller results and red marks slower or larger results.
-The 2% speed threshold reduces visual noise and has no statistical meaning.
+Only color a speed change when at least 75% of pairs (five of six in CI) show
+a change of at least 2% in the same direction. This is a repeatability check.
+An uncolored median can still be large if the measurements disagree. Size changes
+are deterministic and displayed independently of this rule.
 Expand the linked Actions summary for payload sizes, geometric means, preset
 comparisons and per-input results.
 
