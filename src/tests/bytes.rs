@@ -1604,6 +1604,45 @@ fn vertical_three_bit_wire_order() -> Result<()> {
 }
 
 #[test]
+fn vertical_pack_appends_tiles_at_a_nonzero_rank() {
+    let mut rng = StdRng::seed_from_u64(3);
+    for (depth, rows) in [(2, 4), (3, 8), (4, 2), (5, 8), (6, 4), (7, 8)] {
+        let base = u8::MAX - ((1 << depth) - 1);
+        let tile = rows * 64;
+        let ranks: Vec<u8> = (0..2 * tile + 13)
+            .map(|_| rng.random_range(base..=255))
+            .collect();
+        let mut actual = vec![0xa5; 3];
+        let mut expected = actual.clone();
+        let mut tiles = ranks.chunks_exact(tile);
+        for values in tiles.by_ref() {
+            // Build each lane as one little-endian word, then interleave its bytes.
+            let start = expected.len();
+            let size = rows * usize::from(depth) / 8;
+            expected.resize(start + size * 64, 0);
+            for lane in 0..64 {
+                let word = values[lane..]
+                    .iter()
+                    .step_by(64)
+                    .rev()
+                    .fold(0_u64, |word, &rank| word << depth | u64::from(rank - base));
+                for (row, &byte) in word.to_le_bytes()[..size].iter().enumerate() {
+                    expected[start + row * 64 + lane] = byte;
+                }
+            }
+        }
+        crate::simd::test_only::pack_flat_codes_scalar(
+            depth,
+            tiles.remainder(),
+            base,
+            &mut expected,
+        );
+        crate::vertical::pack_flat_codes(true, depth, &ranks, base, &mut actual);
+        assert_eq!(actual, expected, "depth {depth}");
+    }
+}
+
+#[test]
 fn mixed_horizontal_and_vertical_children() -> Result<()> {
     // The two children have equal depth and different packing. The right child
     // starts at a nonzero rank and receives a partial tile after a full one.
