@@ -431,9 +431,6 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             else {
                 return Ok(false);
             };
-            if !matches!(self.tree.nodes[usize::from(middle)], PivcoNode::Flat { .. }) {
-                return Ok(false);
-            }
             body_pos += bytes;
             let child = &self.body[body_pos..];
             let Some((last_len, _)) =
