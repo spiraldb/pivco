@@ -1644,6 +1644,45 @@ fn vertical_pack_appends_tiles_at_a_nonzero_rank() {
 }
 
 #[test]
+fn tree_cache_uses_resolved_fitting_options() -> Result<()> {
+    let input = b"abracadabra".repeat(1024);
+    let mut encoder = ByteEncoder::new();
+    let mut cache = crate::TreeCache::new();
+    let mut wire = Vec::new();
+    let opts = ByteOptions::ph().with_block_size(0).with_max_depth(0);
+    let resolved = opts
+        .with_block_size(crate::DEFAULT_BYTE_BLOCK_SIZE)
+        .with_max_depth(crate::tree::MAX_TREE_DEPTH);
+    for (options, hit) in [
+        (opts, false),
+        (resolved, true),
+        (
+            resolved
+                .with_segment_blocks(1)
+                .with_sampled_histograms(true),
+            true,
+        ),
+        (resolved.with_block_size(4096), false),
+        (resolved, false),
+        (resolved.with_pha(true), false),
+        (
+            resolved
+                .with_pha(true)
+                .with_joint_effort(crate::JointEffort::Fast),
+            false,
+        ),
+    ] {
+        wire.clear();
+        assert_eq!(
+            encoder.compress_with_tree_cache_into(&input, &mut cache, options, &mut wire)?,
+            hit
+        );
+        assert_eq!(crate::decompress_bytes(&wire)?, input);
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_horizontal_and_vertical_children() -> Result<()> {
     // The two children have equal depth and different packing. The right child
     // starts at a nonzero rank and receives a partial tile after a full one.

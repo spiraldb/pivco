@@ -271,7 +271,7 @@ pub struct TreeCache {
     entries: Vec<CachedTreeEntry>,
     active: usize,
     tick: u64,
-    config: Option<(PivcoTreeMode, bool, u8)>,
+    config: Option<ByteOptions>,
 }
 
 #[derive(Clone, Debug)]
@@ -777,7 +777,15 @@ impl ByteEncoder {
 
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
-        let cfg = (opts.tree_mode, opts.allow_flat, max_depth);
+        // This path fits a single sampled tree. Only the resolved fitting
+        // options affect whether the cached tree can be reused.
+        let cfg = ByteOptions {
+            block_size,
+            max_depth,
+            segment_blocks: 0,
+            sampled_histograms: true,
+            ..opts
+        };
         if cache.config != Some(cfg) {
             cache.clear();
             cache.config = Some(cfg);
