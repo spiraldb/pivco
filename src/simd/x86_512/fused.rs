@@ -101,20 +101,30 @@ unsafe fn merge_flat4_avx512(
     }
 }
 
+/// Inner left child of a fused two-level merge. A leaf needs only its symbol and count.
+#[derive(Clone, Copy)]
+pub(crate) enum Middle<'a> {
+    Symbols(&'a [u8]),
+    Constant(u8, usize),
+}
+
 /// Merge C + (D + E) without writing the inner result. The child slice
 /// includes the rest of the body to allow a word crossing a byte boundary.
 pub(crate) fn merge_stacked(
     root: &[u8],
     child: &[u8],
     left: &[u8],
-    middle: &[u8],
+    middle: Middle<'_>,
     last: &[u8],
     out: &mut [u8],
 ) -> Result<(), (usize, usize)> {
     assert!(crate::simd::x86::features().avx512);
     assert!(out.len().is_multiple_of(64) && root.len() == out.len() / 8);
-    assert_eq!(out.len(), left.len() + middle.len() + last.len());
-    let n = middle.len() + last.len();
+    let n = match middle {
+        Middle::Symbols(bytes) => bytes.len(),
+        Middle::Constant(_, len) => len,
+    } + last.len();
+    assert_eq!(out.len(), left.len() + n);
     assert!(child.len() >= n.div_ceil(8) + 16);
     for (bitmap, len, expected) in [(root, out.len(), n), (child, n, last.len())] {
         let actual = crate::simd::popcount_bits(bitmap, len);
@@ -124,18 +134,28 @@ pub(crate) fn merge_stacked(
     }
     // SAFETY: Feature check covers all intrinsics. Both counts match, all
     // output groups are complete, and the last child window is readable.
-    unsafe { merge_stacked_avx512(root, child, left, middle, last, out) }
+    unsafe {
+        match middle {
+            Middle::Symbols(bytes) => {
+                merge_stacked_avx512::<false>(root, child, left, bytes, last, out, 0);
+            }
+            Middle::Constant(symbol, _) => {
+                merge_stacked_avx512::<true>(root, child, left, &[], last, out, symbol);
+            }
+        }
+    }
     Ok(())
 }
 
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi2,bmi2,popcnt")]
-unsafe fn merge_stacked_avx512(
+unsafe fn merge_stacked_avx512<const CONSTANT: bool>(
     root: &[u8],
     child: &[u8],
     left: &[u8],
     middle: &[u8],
     last: &[u8],
     out: &mut [u8],
+    symbol: u8,
 ) {
     #[cfg(all(test, feature = "std"))]
     USED_FUSION.set(true);
@@ -149,13 +169,19 @@ unsafe fn merge_stacked_avx512(
         unsafe {
             let bits = child.as_ptr().add(used / 8).cast::<u128>().read_unaligned();
             let slots = _pdep_u64((bits >> (used % 8)) as u64, mask);
-            let first =
-                _mm512_maskz_expandloadu_epi8(!mask, left.as_ptr().add(i * 64 - used).cast());
-            let both = _mm512_mask_expandloadu_epi8(
-                first,
-                mask ^ slots,
-                middle.as_ptr().add(used - last_used).cast(),
-            );
+            let left_ptr = left.as_ptr().add(i * 64 - used).cast();
+            // Leave the middle lanes prefilled when the subtree is a single
+            // symbol. The last expand replaces exactly the selected lanes.
+            let both = if CONSTANT {
+                _mm512_mask_expandloadu_epi8(_mm512_set1_epi8(symbol as i8), !mask, left_ptr)
+            } else {
+                let first = _mm512_maskz_expandloadu_epi8(!mask, left_ptr);
+                _mm512_mask_expandloadu_epi8(
+                    first,
+                    mask ^ slots,
+                    middle.as_ptr().add(used - last_used).cast(),
+                )
+            };
             let merged =
                 _mm512_mask_expandloadu_epi8(both, slots, last.as_ptr().add(last_used).cast());
             _mm512_storeu_si512(out.as_mut_ptr().add(i * 64).cast(), merged);
