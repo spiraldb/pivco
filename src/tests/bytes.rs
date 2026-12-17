@@ -1604,31 +1604,42 @@ fn vertical_three_bit_wire_order() -> Result<()> {
 }
 
 #[test]
-fn vertical_three_bit_pack_appends_tiles_at_a_nonzero_rank() {
-    // Simulate a subtree after earlier nodes. Each lane is an independent
-    // little-endian 24-bit word, followed by a horizontal tail for the block.
+fn vertical_pack_appends_tiles_at_a_nonzero_rank() {
     let mut rng = StdRng::seed_from_u64(3);
-    let ranks: Vec<u8> = (0..1037).map(|_| rng.random_range(248..=255)).collect();
-    let mut actual = vec![0xa5; 3];
-    let mut expected = actual.clone();
-    let (tiles, tail) = ranks.as_chunks::<512>();
-    for tile in tiles {
-        let mut bytes = [0; 192];
-        for lane in 0..64 {
-            let word = tile[lane..]
-                .iter()
-                .step_by(64)
-                .rev()
-                .fold(0_u32, |word, &rank| word << 3 | u32::from(rank - 248));
-            for (row, &byte) in word.to_le_bytes()[..3].iter().enumerate() {
-                bytes[row * 64 + lane] = byte;
+    for (depth, rows) in [(2, 4), (3, 8), (4, 2), (5, 8), (6, 4), (7, 8)] {
+        let base = u8::MAX - ((1 << depth) - 1);
+        let tile = rows * 64;
+        let ranks: Vec<u8> = (0..2 * tile + 13)
+            .map(|_| rng.random_range(base..=255))
+            .collect();
+        let mut actual = vec![0xa5; 3];
+        let mut expected = actual.clone();
+        let mut tiles = ranks.chunks_exact(tile);
+        for values in tiles.by_ref() {
+            // Build each lane as one little-endian word, then interleave its bytes.
+            let start = expected.len();
+            let size = rows * usize::from(depth) / 8;
+            expected.resize(start + size * 64, 0);
+            for lane in 0..64 {
+                let word = values[lane..]
+                    .iter()
+                    .step_by(64)
+                    .rev()
+                    .fold(0_u64, |word, &rank| word << depth | u64::from(rank - base));
+                for (row, &byte) in word.to_le_bytes()[..size].iter().enumerate() {
+                    expected[start + row * 64 + lane] = byte;
+                }
             }
         }
-        expected.extend_from_slice(&bytes);
+        crate::simd::test_only::pack_flat_codes_scalar(
+            depth,
+            tiles.remainder(),
+            base,
+            &mut expected,
+        );
+        crate::vertical::pack_flat_codes(true, depth, &ranks, base, &mut actual);
+        assert_eq!(actual, expected, "depth {depth}");
     }
-    crate::simd::test_only::pack_flat_codes_scalar(3, tail, 248, &mut expected);
-    crate::vertical::pack_flat_codes(true, 3, &ranks, 248, &mut actual);
-    assert_eq!(actual, expected);
 }
 
 #[test]

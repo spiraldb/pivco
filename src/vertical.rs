@@ -26,51 +26,49 @@ pub(crate) fn pack_flat_codes(
     base: u8,
     dst: &mut Vec<u8>,
 ) {
-    let d = usize::from(depth);
-    let tile = LANES * rows(d);
-    if !vertical || ranks.len() < tile {
+    if !vertical || ranks.len() < LANES * rows(usize::from(depth)) {
         return simd::pack_flat_codes(depth, ranks, base, dst);
     }
-    if depth == 3 {
-        let (tiles, tail) = ranks.as_chunks::<512>();
-        let start = dst.len();
-        dst.resize(start + tiles.len() * 192, 0);
-        for (values, packed) in tiles.iter().zip(dst[start..].as_chunks_mut::<192>().0) {
-            // Eight rows of three bits make three bytes per lane. Each output
-            // byte is written once, including the two codes that straddle rows.
-            for lane in 0..LANES {
-                let code = |row: usize| values[row * LANES + lane].wrapping_sub(base);
-                packed[lane] = code(0) | (code(1) << 3) | (code(2) << 6);
-                packed[LANES + lane] =
-                    (code(2) >> 2) | (code(3) << 1) | (code(4) << 4) | (code(5) << 7);
-                packed[2 * LANES + lane] = (code(5) >> 1) | (code(6) << 2) | (code(7) << 5);
-            }
-        }
-        if !tail.is_empty() {
-            simd::pack_flat_codes(depth, tail, base, dst);
-        }
-        return;
+    match depth {
+        2 => pack_tiles::<2>(ranks, base, dst),
+        3 => pack_tiles::<3>(ranks, base, dst),
+        4 => pack_tiles::<4>(ranks, base, dst),
+        5 => pack_tiles::<5>(ranks, base, dst),
+        6 => pack_tiles::<6>(ranks, base, dst),
+        7 => pack_tiles::<7>(ranks, base, dst),
+        _ => unreachable!(),
     }
+}
+
+// Specialize the row shifts at compile time so the compiler can vectorize across lanes.
+fn pack_tiles<const D: usize>(ranks: &[u8], base: u8, dst: &mut Vec<u8>) {
+    let tile = LANES * rows(D);
+    let size = tile * D / 8;
     let mut tiles = ranks.chunks_exact(tile);
-    let size = tile * d / 8;
     let start = dst.len();
     dst.resize(start + tiles.len() * size, 0);
     for (values, packed) in tiles.by_ref().zip(dst[start..].chunks_exact_mut(size)) {
-        for (row, codes) in values.as_chunks::<LANES>().0.iter().enumerate() {
-            let bit = row * d;
-            let offset = bit / 8 * LANES;
-            let shift = bit % 8;
-            for lane in 0..LANES {
-                let code = codes[lane].wrapping_sub(base);
-                packed[offset + lane] |= code << shift;
-                if shift + d > 8 {
-                    packed[offset + LANES + lane] = code >> (8 - shift);
+        for lane in 0..LANES {
+            let mut byte = 0;
+            for row in 0..rows(D) {
+                let bit = row * D;
+                let shift = bit % 8;
+                let code = values[row * LANES + lane].wrapping_sub(base);
+                byte |= code << shift;
+                if shift + D >= 8 {
+                    packed[bit / 8 * LANES + lane] = byte;
+                    // Carry only the high bits of a code that straddles two bytes.
+                    byte = if shift + D > 8 {
+                        code >> (8 - shift)
+                    } else {
+                        0
+                    };
                 }
             }
         }
     }
     if !tiles.remainder().is_empty() {
-        simd::pack_flat_codes(depth, tiles.remainder(), base, dst);
+        simd::pack_flat_codes(D as u8, tiles.remainder(), base, dst);
     }
 }
 
