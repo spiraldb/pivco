@@ -15,6 +15,16 @@ class PairedReport(unittest.TestCase):
         self.assertEqual(fmt_speedup(head, base), "+30.0% [+20.0%, +40.0%]")
         self.assertEqual(fmt_speedup(head, base, value="3.00"), "3.00 (🟢 +30.0%)")
 
+    def test_color_requires_five_of_six_changes_in_the_same_direction(self):
+        def show(base):
+            return fmt_speedup([100] * 6, base, value="3.00")
+
+        self.assertEqual(show([102] * 5 + [80]), "3.00 (🟢 +2.0%)")
+        self.assertEqual(show([98] * 5 + [120]), "3.00 (🔴 -2.0%)")
+        self.assertEqual(show([105] * 4 + [101, 95]), "3.00 (+5.0%)")
+        self.assertEqual(show([95] * 4 + [99, 105]), "3.00 (-5.0%)")
+        self.assertEqual(show([101] * 6), "3.00 (+1.0%)")
+
     def test_sum_inputs_within_each_process(self):
         rows = [{"ns": [1, 9, 1]}, {"ns": [9, 1, 9]}]
         self.assertEqual(totals(rows, "ns"), [10, 10, 10])

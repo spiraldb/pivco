@@ -62,6 +62,7 @@ jobs:
       pull-requests: write
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
+      CARGO_BUILD_JOBS: "4"
       PIVCO_BENCH_DATA: ${{ github.workspace }}/.bench-data
       PIVCO_BENCH_INPUTS: all
       PIVCO_BENCH_MAX_BYTES: "0"
@@ -80,22 +81,24 @@ jobs:
           key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
       - name: Fetch benchmark data
         run: scripts/fetch-bench-data.sh
-      - name: Build
-        run: cargo build --locked --release -p pivco-bench --example bench_all
-      - name: Build base
-        id: base
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        run: |
-          BASE_SHA=$(git rev-parse HEAD^1)
-          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-          cp pivco-bench/examples/bench_all.rs "$RUNNER_TEMP/base/pivco-bench/examples/bench_all.rs"
-          cd "$RUNNER_TEMP/base"
-          if ! cargo build --locked --release -p pivco-bench --example bench_all --target-dir "$GITHUB_WORKSPACE/target/base"; then
-            git checkout -- pivco-bench/examples/bench_all.rs
-            cargo build --locked --release -p pivco-bench --example bench_all --target-dir "$GITHUB_WORKSPACE/target/base"
-          fi
+      # Split each eight-vCPU runner between builds. Timing starts after both finish.
+      - parallel:
+          - name: Build
+            run: cargo build --locked --release -p pivco-bench --example bench_all
+          - name: Build base
+            id: base
+            if: github.event_name == 'pull_request'
+            continue-on-error: true
+            run: |
+              BASE_SHA=$(git rev-parse HEAD^1)
+              echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
+              git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+              cp pivco-bench/examples/bench_all.rs "$RUNNER_TEMP/base/pivco-bench/examples/bench_all.rs"
+              cd "$RUNNER_TEMP/base"
+              if ! cargo build --locked --release -p pivco-bench --example bench_all --target-dir "$GITHUB_WORKSPACE/target/base"; then
+                git checkout -- pivco-bench/examples/bench_all.rs
+                cargo build --locked --release -p pivco-bench --example bench_all --target-dir "$GITHUB_WORKSPACE/target/base"
+              fi
       - name: Setup benchmark environment
         run: sudo bash scripts/setup-benchmark.sh
       - name: Run
@@ -111,10 +114,10 @@ jobs:
             exit 0
           fi
 
-          # Reverse the order every pair so neither revision always runs first.
+          # Balance order effects by running each revision first three times.
           # Take the median across processes. Each batch still repeats fast operations.
           export PIVCO_BENCH_ALL_SAMPLES=1
-          for i in {1..5}; do
+          for i in {1..6}; do
             order=(head base)
             if (( i % 2 == 0 )); then order=(base head); fi
             for side in "${order[@]}"; do
@@ -135,7 +138,7 @@ jobs:
           base_args=()
           samples="11 samples"
           if [[ -f results/base-1.tsv ]]; then
-            samples="5 alternating pairs, one calibrated batch per case per process"
+            samples="6 alternating pairs, one calibrated batch per case per process"
             base_args=(--base results/base-*.tsv)
             base_note=" against base \`${BASE_SHA:0:7}\`"
           fi

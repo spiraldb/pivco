@@ -112,13 +112,24 @@ def fmt_size_delta(head: int, base: int | None, *, value: str = "") -> str:
     return fmt_ratio_delta(ratio, size=True, value=value)
 
 
+def required_pairs(count: int) -> int:
+    return math.ceil(0.75 * count)
+
+
 def fmt_speedup(
     head_ns: list[float], base_ns: list[float] | None, *, value: str = ""
 ) -> str:
     if not base_ns:
         return fmt_ratio_delta(None, value=value)
     ratios = speedups(head_ns, base_ns)
-    result = fmt_ratio_delta(median(ratios), value=value)
+    # A large median can hide disagreement between processes. Keep the number
+    # visible, but color it only if at least three quarters clear the same cutoff.
+    required = required_pairs(len(ratios))
+    consistent = (
+        sum(r >= 1.02 for r in ratios) >= required
+        or sum(r <= 0.98 for r in ratios) >= required
+    )
+    result = fmt_ratio_delta(median(ratios), value=value, highlight=consistent)
     if value or len(ratios) == 1:
         return result
     q1, _, q3 = quantiles(ratios, method="inclusive")
@@ -132,7 +143,9 @@ def geomean(ratios: list[float]) -> float | None:
     return math.exp(sum(math.log(r) for r in valid) / len(valid))
 
 
-def fmt_ratio_delta(ratio: float | None, *, size: bool = False, value: str = "") -> str:
+def fmt_ratio_delta(
+    ratio: float | None, *, size: bool = False, value: str = "", highlight: bool = True
+) -> str:
     """Return a detailed delta, or annotate a summary value when provided."""
     if ratio is None or not math.isfinite(ratio) or ratio < 0:
         return f"{value} (–)" if value else "–"
@@ -144,7 +157,7 @@ def fmt_ratio_delta(ratio: float | None, *, size: bool = False, value: str = "")
     if not value:
         return delta
     marker = ""
-    if size or abs(pct) >= 2:
+    if highlight:
         better = pct < 0 if size else pct > 0
         marker = "🟢 " if better else "🔴 "
     return f"{value} ({marker}{delta})"
@@ -182,16 +195,14 @@ def main() -> None:
     print(f"## {args.title}")
     print()
     if base is not None:
-        print(
-            "Changes vs base. 🟢 faster or smaller · 🔴 slower or larger · "
-            "speed changes below 2% are unmarked · – means no comparison."
-        )
-        print()
-    if base is not None and len(args.head) > 1:
-        print(
-            f"Median of {len(args.head)} paired changes. "
-            "The Actions summary includes the interquartile range."
-        )
+        print("Changes vs base. 🟢 faster or smaller · 🔴 slower or larger · – no comparison.")
+        if len(args.head) > 1:
+            print(
+                f"Median of {len(args.head)} pairs. Speed changes need ≥2% in the same "
+                f"direction in at least {required_pairs(len(args.head))} pairs for color."
+            )
+        else:
+            print("Speed changes below 2% are unmarked.")
         print()
     print("| Suite | Mode | Size (B) | Encode GB/s | Decode GB/s |")
     print("|---|---|---:|---:|---:|")
