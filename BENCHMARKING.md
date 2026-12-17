@@ -84,7 +84,13 @@ outside the timed loop. The PR comment shows the aggregates. The linked Actions 
 includes the per-input breakdown for each architecture.
 CodSpeed measures pre-parsed D3 decode on `hits.AdvEngineID.u8` separately from container parsing.
 
-The Dickens pair exercises the flat readers even when the automatic writer favors one layout.
+Run `PIVCO_BENCH_ALL_SUITES=flat3-32k cargo run --release -p pivco-bench --example bench_all`
+to compare both layouts on the left child of the same Fast PHA tree. This uses the first
+512 KiB of Dickens and 32 KiB blocks. Encode includes cloning the tree and building
+the container. Fitting is outside the timing loop. Each layout must round-trip and
+produce a distinct payload of the same size.
+
+The CodSpeed Dickens pair exercises the flat readers even when the automatic writer favors one layout.
 Setup encodes both trees, checks equal sizes and different payloads, and verifies each round trip.
 Only decode is timed. Compare the two walltime cases on the same runner for layout cost.
 The ordinary Dickens workload continues to measure the automatic writer and reader.
