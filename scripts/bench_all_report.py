@@ -75,28 +75,15 @@ def fmt_gbps(total_bytes: int, total_ns: float) -> str:
     return f"{total_bytes / total_ns:.2f}"
 
 
-def fmt_size_delta(head: int | None, base: int | None) -> str:
-    if head is None or base is None or base <= 0:
-        return "–"
-    if head == base:
-        return "0.00%"
-    pct = (head / base - 1.0) * 100.0
-    return f"{pct:+.2f}%"
+def fmt_size_delta(head: int, base: int | None, *, value: str = "") -> str:
+    ratio = head / base if base and base > 0 else None
+    return fmt_ratio_delta(ratio, size=True, value=value)
 
 
-def fmt_speedup(head_ns: float | None, base_ns: float | None) -> str:
-    if (
-        head_ns is None
-        or base_ns is None
-        or math.isnan(head_ns)
-        or math.isnan(base_ns)
-        or head_ns <= 0
-    ):
-        return "–"
-    pct = (base_ns / head_ns - 1.0) * 100.0
-    if abs(pct) < 0.05:
-        return "0.0%"
-    return f"{pct:+.1f}%"
+def fmt_speedup(head_ns: float, base_ns: float | None, *, value: str = "") -> str:
+    # For the same byte count, throughput varies inversely with elapsed time.
+    ratio = base_ns / head_ns if base_ns and 0 < head_ns < math.inf else None
+    return fmt_ratio_delta(ratio, value=value)
 
 
 def geomean(ratios: list[float]) -> float | None:
@@ -106,17 +93,24 @@ def geomean(ratios: list[float]) -> float | None:
     return math.exp(sum(math.log(r) for r in valid) / len(valid))
 
 
-def fmt_ratio_delta(ratio: float | None, *, size: bool = False) -> str:
-    if ratio is None or math.isnan(ratio) or ratio <= 0:
-        return "–"
-    pct = (ratio - 1.0) * 100.0
-    if size:
-        if abs(pct) < 0.005:
-            return "0.00%"
-        return f"{pct:+.2f}%"
-    if abs(pct) < 0.05:
-        return "0.0%"
-    return f"{pct:+.1f}%"
+def fmt_ratio_delta(
+    ratio: float | None, *, size: bool = False, value: str = ""
+) -> str:
+    """Return a detailed delta, or annotate a summary value when provided."""
+    if ratio is None or not math.isfinite(ratio) or ratio < 0:
+        return f"{value} (–)" if value else "–"
+    digits = 2 if size else 1
+    pct = (ratio - 1) * 100
+    if round(pct, digits) == 0:
+        return value or f"{0:.{digits}f}%"
+    delta = f"{pct:+.{digits}f}%"
+    if not value:
+        return delta
+    marker = ""
+    if size or abs(pct) >= 2:
+        better = pct < 0 if size else pct > 0
+        marker = "🟢 " if better else "🔴 "
+    return f"{value} ({marker}{delta})"
 
 
 def fmt_gbps_val(val: float | None) -> str:
@@ -148,21 +142,16 @@ def main() -> None:
     print(args.marker)
     print(f"## {args.title}")
     print()
-    print(
-        "**Δ**: direct aggregate vs base (`size`/`payload`: `-` smaller; `enc`/`dec`: `+` faster). "
-        "**gmΔ**: geometric mean of per-input speedups vs base (`+` faster)."
-    )
-    print()
-
     if base is not None:
         print(
-            "| suite | mode | size (B) | size Δ | payload (B) | payload Δ | enc GB/s | enc Δ | enc gmΔ | dec GB/s | dec Δ | dec gmΔ |"
+            "Changes vs base. 🟢 faster or smaller · 🔴 slower or larger · "
+            "speed changes below 2% are unmarked · – means no comparison."
         )
-        print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-    else:
-        print("| suite | mode | size (B) | payload (B) | enc GB/s | enc gm | dec GB/s | dec gm |")
-        print("|---|---|---:|---:|---:|---:|---:|---:|")
+        print()
+    print("| Suite | Mode | Size (B) | Encode GB/s | Decode GB/s |")
+    print("|---|---|---:|---:|---:|")
 
+    details = []
     all_enc_gbps: list[float] = []
     all_dec_gbps: list[float] = []
     all_size_ratios: list[float] = []
@@ -193,7 +182,9 @@ def main() -> None:
         all_dec_gbps.extend(per_dec_gbps)
 
         if base is not None:
-            common = [k for k in keys if k in base]
+            common = [
+                k for k in keys if k in base and head[k]["bytes"] == base[k]["bytes"]
+            ]
             if common:
                 bh_size = sum(head[k]["size"] for k in common)
                 bb_size = sum(base[k]["size"] for k in common)
@@ -233,17 +224,47 @@ def main() -> None:
                 all_dec_speedups.extend(dec_ratios)
             else:
                 size_d = payload_d = enc_d = dec_d = enc_gm_d = dec_gm_d = "–"
-            print(
+            details.append(
                 f"| `{suite}` | `{mode}` | {h_size:,} | {size_d} | {h_payload:,} | {payload_d} "
                 f"| {enc_s} | {enc_d} | {enc_gm_d} | {dec_s} | {dec_d} | {dec_gm_d} |"
             )
+            # A percentage beside a full-suite total must cover the whole row.
+            if common and len(common) == len(keys):
+                size_s = fmt_size_delta(h_size, bb_size, value=f"{h_size:,}")
+                enc_s = fmt_speedup(h_enc, bb_enc, value=enc_s)
+                dec_s = fmt_speedup(h_dec, bb_dec, value=dec_s)
+            else:
+                size_s, enc_s, dec_s = f"{h_size:,} (–)", f"{enc_s} (–)", f"{dec_s} (–)"
         else:
+            size_s = f"{h_size:,}"
             enc_gm_s = fmt_gbps_val(geomean(per_enc_gbps))
             dec_gm_s = fmt_gbps_val(geomean(per_dec_gbps))
-            print(
+            details.append(
                 f"| `{suite}` | `{mode}` | {h_size:,} | {h_payload:,} | {enc_s} | {enc_gm_s} | {dec_s} | {dec_gm_s} |"
             )
 
+        print(f"| `{suite}` | `{mode}` | {size_s} | {enc_s} | {dec_s} |")
+
+    print()
+    print("<details>")
+    print("<summary>Full aggregates, geometric means and preset comparisons</summary>")
+    print()
+    if base is not None:
+        print(
+            "Δ compares totals on matched inputs. "
+            "gmΔ is the geometric mean of per-input speedups."
+        )
+        print()
+        print(
+            "| suite | mode | size (B) | size Δ | payload (B) | payload Δ | enc GB/s | enc Δ | enc gmΔ | dec GB/s | dec Δ | dec gmΔ |"
+        )
+        print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    else:
+        print("| suite | mode | size (B) | payload (B) | enc GB/s | enc gm | dec GB/s | dec gm |")
+        print("|---|---|---:|---:|---:|---:|---:|---:|")
+
+    for row in details:
+        print(row)
     if suite_modes:
         if base is not None:
             print(
@@ -260,6 +281,8 @@ def main() -> None:
 
     print()
     print_fast_comparison(head)
+    print("</details>")
+    print()
     print("<details>")
     print("<summary>Per-input breakdown</summary>")
     print()
@@ -281,6 +304,8 @@ def main() -> None:
             dec_s = fmt_gbps(h["bytes"], h["decode_ns"])
             if base is not None:
                 b = base.get(k)
+                if b and b["bytes"] != h["bytes"]:
+                    b = None
                 size_d = fmt_size_delta(h["size"], b["size"] if b else None)
                 payload_d = fmt_size_delta(
                     h["tree_payload"], b["tree_payload"] if b else None

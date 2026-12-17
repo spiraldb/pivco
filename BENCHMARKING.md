@@ -82,8 +82,18 @@ The `view-32k` and `view-256k` rows measure `EncodedBytes::encode` and
 `decode_into` on the first 32 KiB and 256 KiB of each input, respectively, with parsing
 outside the timed loop. Compare `ph-d3` (fresh workspace per call) with `ph-d3-reuse`
 (one warmed workspace per input). Both rows share the same encoded array and encode
-measurement. Each decode still processes every block. The PR comment shows the aggregates. The linked Actions run
-includes the per-input breakdown for each architecture.
+measurement. Each decode still processes every block.
+
+The `bench/all` PR comment compares each row with its PR base on the same runner.
+Throughput is total input bytes divided by total elapsed time. A change of +10% means
+1.10 times the base throughput. Size compares total encoded bytes, so −10% means
+10% fewer bytes. The report uses unrounded measurements and skips the comparison
+if any input in the row is missing from the base or has a different byte count.
+Green marks faster or smaller results and red marks slower or larger results.
+The 2% speed threshold reduces visual noise and has no statistical meaning.
+Expand the linked Actions summary for payload sizes, geometric means, preset
+comparisons and per-input results.
+
 CodSpeed measures pre-parsed D3 decode on `hits.AdvEngineID.u8` separately from container parsing.
 
 Run `PIVCO_BENCH_ALL_SUITES=flat3-32k cargo run --release -p pivco-bench --example bench_all`
