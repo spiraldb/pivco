@@ -105,6 +105,7 @@ mod error;
 mod format;
 pub mod inspect;
 mod joint;
+mod merge_cost;
 mod simd;
 mod tree;
 mod vertical;

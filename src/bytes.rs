@@ -2755,13 +2755,13 @@ fn plan_trees(
             opts.joint_effort = JointEffort::Plain;
         }
     }
-    let build = |counts: &[u64; MAX_SYMBOLS]| {
+    let build = |counts: &[u64; MAX_SYMBOLS], effort| {
         PivcoTree::from_histogram_with_options(
             counts,
             opts.tree_mode,
             opts.allow_flat,
             max_depth,
-            opts.joint_effort,
+            effort,
             opts.pha_enabled,
             block_size,
         )
@@ -2778,7 +2778,7 @@ fn plan_trees(
             accumulate_histogram(input, &mut counts);
         }
         return Ok(TreePlan {
-            trees: vec![build(&counts)?],
+            trees: vec![build(&counts, opts.joint_effort)?],
             block_trees: Vec::new(),
             raw_segs: Vec::new(),
             segment_blocks: 0,
@@ -2818,7 +2818,7 @@ fn plan_trees(
         (false, total)
     };
     let total_sum: u64 = total.iter().sum();
-    let effective_effort = if opts.allow_flat && opts.tree_mode == PivcoTreeMode::Huffman {
+    let mut effective_effort = if opts.allow_flat && opts.tree_mode == PivcoTreeMode::Huffman {
         opts.joint_effort
     } else {
         JointEffort::Plain
@@ -2827,7 +2827,22 @@ fn plan_trees(
         || effective_effort == JointEffort::Fast
         || effective_effort.is_shallow_flat()
     {
-        let t0 = build(&total)?;
+        let mut t0 = build(&total, effective_effort)?;
+        if effective_effort == JointEffort::Fast
+            && opts.pha_enabled
+            && !opts.sampled_histograms
+            && use_seg_hists
+            && block_size >= 4096
+        {
+            effective_effort = crate::merge_cost::choose(
+                &mut t0,
+                &total,
+                total_sum,
+                block_size,
+                &seg_hists_scratch[..num_segs],
+                |effort| build(&total, effort),
+            )?;
+        }
         let l0 = t0.code_lens();
         (t0, l0)
     } else {
@@ -2848,9 +2863,9 @@ fn plan_trees(
         );
         let t0 = match PivcoTree::from_code_lens(&joint, opts.allow_flat) {
             Ok(tree) => tree,
-            Err(_) => build(&total)?,
+            Err(_) => build(&total, effective_effort)?,
         };
-        debug_assert_eq!(t0.to_bytes(), build(&total)?.to_bytes());
+        debug_assert_eq!(t0.to_bytes(), build(&total, effective_effort)?.to_bytes());
         (t0, base)
     };
     let mut trees = vec![first_tree];
@@ -2998,9 +3013,12 @@ fn plan_trees(
                         if own_bits.saturating_add(switch_margin) < best_bits {
                             let own = match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
                                 Ok(tree) => tree,
-                                Err(_) => build(own_counts)?,
+                                Err(_) => build(own_counts, effective_effort)?,
                             };
-                            debug_assert_eq!(own.to_bytes(), build(own_counts)?.to_bytes());
+                            debug_assert_eq!(
+                                own.to_bytes(),
+                                build(own_counts, effective_effort)?.to_bytes()
+                            );
                             let total_own = own_bits.saturating_add(
                                 8 * own.serialized_len() as u64
                                     + SEGMENT_TREE_MIN_GAIN_BITS
@@ -3015,7 +3033,7 @@ fn plan_trees(
                     }
                 }
                 PivcoTreeMode::OrderPreserving => {
-                    let own = build(own_counts)?;
+                    let own = build(own_counts, effective_effort)?;
                     let own_lens = own.code_lens();
                     let total_own = coded_bits(own_counts, &own_lens).saturating_add(
                         8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS + mm_bias_bits,
