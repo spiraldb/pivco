@@ -1480,6 +1480,17 @@ fn exact_constant_merges_need_no_workspace() -> Result<()> {
 }
 
 #[test]
+fn workspace_alignment_uses_existing_prefix() {
+    let mut storage = [0u8; 64 + 64 + 512];
+    for offset in 0..64 {
+        let buf = &mut storage[offset..offset + 64 + 512];
+        let symbols = crate::codec::aligned_symbols(buf, 64);
+        assert_eq!(symbols.as_ptr().align_offset(64), 0);
+        assert!(symbols.len() >= 512);
+    }
+}
+
+#[test]
 fn vertical_flat_tiles_and_tails() -> Result<()> {
     with_each_simd_level(|| {
         let opts = ByteOptions::pha().with_block_size(1024);

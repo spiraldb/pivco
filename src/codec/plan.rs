@@ -39,6 +39,7 @@ use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
 use super::ROOT_SYM_OFFSET;
 use super::SCRATCH_SYM_OFFSET;
+use super::aligned_symbols;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
@@ -69,27 +70,23 @@ impl DecodeWorkspace {
             "Invalid Pivco block length {block_len}"
         );
         self.ensure_for_tree(tree, block_len, true);
-        if let Some(res) = try_decode_trivial_root(
-            tree,
-            block_len,
-            block,
-            &mut self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len],
-            trace,
-        ) {
+        let root_buf = aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET);
+        if let Some(res) =
+            try_decode_trivial_root(tree, block_len, block, &mut root_buf[..block_len], trace)
+        {
             res?;
-            return Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len]);
+            return Ok(&root_buf[..block_len]);
         }
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let scratch = if tree.has_vec_vec {
-            &mut self.scratch[SCRATCH_SYM_OFFSET..]
+            aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
         } else {
             &mut []
         };
-        let root_buf = &mut self.root_syms[ROOT_SYM_OFFSET..];
         DirectDec::new(tree, hdr, body, &mut bm_buf, trace)
             .decode_root(block_len, root_buf, scratch)?;
-        Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len])
+        Ok(&root_buf[..block_len])
     }
 
     /// Decodes a block straight into `out[..block_len]`, so the caller's buffer receives the
@@ -121,7 +118,7 @@ impl DecodeWorkspace {
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let scratch = if tree.has_vec_vec {
-            &mut self.scratch[SCRATCH_SYM_OFFSET..]
+            aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
         } else {
             &mut []
         };
@@ -162,12 +159,12 @@ impl DecodeWorkspace {
             );
         }
         self.ensure_for_tree(tree, block_len, true);
+        let root_buf = aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET);
         let scratch = if tree.has_vec_vec {
-            &mut self.scratch[SCRATCH_SYM_OFFSET..]
+            aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
         } else {
             &mut []
         };
-        let root_buf = &mut self.root_syms[ROOT_SYM_OFFSET..];
         let mut no_trace = ();
         let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace);
         dec.decode_root_exact(block_len, root_buf, scratch, out)?;
