@@ -126,7 +126,9 @@ impl ByteOptions {
         max_depth: u8,
         block_size: usize,
     ) -> Result<PivcoTree> {
-        let mut tree = PivcoTree::from_histogram_with_options(
+        // Keep the tree in its result slot. Moving it out and back copies
+        // the inline node and rank tables on the fitting path.
+        let mut fitted = PivcoTree::from_histogram_with_options(
             counts,
             self.tree_mode,
             self.allow_flat,
@@ -134,9 +136,11 @@ impl ByteOptions {
             self.joint_effort,
             self.pha_enabled,
             block_size,
-        )?;
-        tree.choose_layouts(counts, block_size);
-        Ok(tree)
+        );
+        if let Ok(tree) = &mut fitted {
+            tree.choose_layouts(counts, block_size);
+        }
+        fitted
     }
 
     /// Raw wavelet-tree bitmaps + flat subtrees (`PH` mode: peak decode bandwidth, zero rANS).
@@ -2772,12 +2776,13 @@ fn plan_trees(
     // Joint fitting can supply the lengths directly. Use the same layout policy
     // as the histogram path, including for trees local to one segment.
     let from_lens = |lens: &[u8; MAX_SYMBOLS], counts: &[u64; MAX_SYMBOLS]| -> Result<PivcoTree> {
-        let Ok(mut tree) = PivcoTree::from_code_lens(lens, opts.allow_flat) else {
+        let mut fitted = PivcoTree::from_code_lens(lens, opts.allow_flat);
+        let Ok(tree) = &mut fitted else {
             return build(counts);
         };
         tree.choose_layouts(counts, block_size);
         debug_assert_eq!(tree.to_bytes(), build(counts)?.to_bytes());
-        Ok(tree)
+        fitted
     };
     let seg_len = opts.segment_blocks.saturating_mul(block_size);
     // A segment codes at most `max_depth` bits per byte, so when even that cannot clear the
