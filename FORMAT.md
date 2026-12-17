@@ -146,8 +146,9 @@ It considers vertical packing for three-bit nodes with at least four projected c
 (2,048 values). This leaves at most one horizontal tail of 511 values per block and gives
 the SIMD loop several full tiles to amortize setup. The threshold is an estimate because
 the distribution can vary across blocks.
-Flat roots stay horizontal for fused mapping and packing. The root's left child
-can use vertical three-bit codes. Four-bit nodes keep their horizontal layout.
+Flat roots stay horizontal for fused mapping and packing. Either child and deeper
+descendants can use vertical three-bit codes. Four-bit nodes stay horizontal so the
+AVX-512 decoder can merge packed nibbles directly.
 These choices are encoder heuristics. Readers always follow the opcode.
 
 - **Horizontal** (`0x02`–`0x08`). Code `i` starts at bit `i * d`, LSB-first.

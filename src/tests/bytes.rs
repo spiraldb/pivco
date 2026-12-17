@@ -1782,6 +1782,30 @@ fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
 }
 
 #[test]
+fn vertical_layout_requires_both_full_tiles_and_projected_traffic() -> Result<()> {
+    // Two Flat3 children, one nested. A short final block must not be
+    // extrapolated to the configured block size.
+    let mut wire = vec![1, 3];
+    wire.extend(0..8);
+    wire.extend([1, 3]);
+    wire.extend(8..16);
+    wire.extend([0, 16]);
+    for (block_size, expected) in [(8192, 0x13), (4096, 3)] {
+        let mut tree = PivcoTree::from_bytes(&wire)?;
+        let mut counts = [0; 256];
+        counts[..16].fill(256);
+        counts[0] -= 1;
+        counts[16] = 2;
+        // 2,047 values on the left and 2,048 of 4,097 on the right.
+        tree.choose_layouts(&counts, block_size);
+        let mut wanted = wire.clone();
+        wanted[11] = expected;
+        assert_eq!(tree.to_bytes(), wanted);
+    }
+    Ok(())
+}
+
+#[test]
 fn flat_root_stays_horizontal() -> Result<()> {
     let wire = [3, 0, 1, 2, 3, 4, 5, 6, 7];
     let mut tree = PivcoTree::from_bytes(&wire)?;

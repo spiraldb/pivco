@@ -2768,16 +2768,16 @@ fn plan_trees(
             opts.joint_effort = JointEffort::Plain;
         }
     }
-    let build = |counts: &[u64; MAX_SYMBOLS]| {
-        PivcoTree::from_histogram_with_options(
-            counts,
-            opts.tree_mode,
-            opts.allow_flat,
-            max_depth,
-            opts.joint_effort,
-            opts.pha_enabled,
-            block_size,
-        )
+    let build = |counts: &[u64; MAX_SYMBOLS]| opts.fit_byte_tree(counts, max_depth, block_size);
+    // Joint fitting can supply the lengths directly. Use the same layout policy
+    // as the histogram path, including for trees local to one segment.
+    let from_lens = |lens: &[u8; MAX_SYMBOLS], counts: &[u64; MAX_SYMBOLS]| -> Result<PivcoTree> {
+        let Ok(mut tree) = PivcoTree::from_code_lens(lens, opts.allow_flat) else {
+            return build(counts);
+        };
+        tree.choose_layouts(counts, block_size);
+        debug_assert_eq!(tree.to_bytes(), build(counts)?.to_bytes());
+        Ok(tree)
     };
     let seg_len = opts.segment_blocks.saturating_mul(block_size);
     // A segment codes at most `max_depth` bits per byte, so when even that cannot clear the
@@ -2790,10 +2790,8 @@ fn plan_trees(
         } else {
             accumulate_histogram(input, &mut counts);
         }
-        let mut tree = build(&counts)?;
-        tree.choose_layouts(&counts, block_size);
         return Ok(TreePlan {
-            trees: vec![tree],
+            trees: vec![build(&counts)?],
             block_trees: Vec::new(),
             raw_segs: Vec::new(),
             segment_blocks: 0,
@@ -2857,15 +2855,9 @@ fn plan_trees(
             opts.pha_enabled,
             block_size,
         );
-        let t0 = match PivcoTree::from_code_lens(&joint, opts.allow_flat) {
-            Ok(tree) => tree,
-            Err(_) => build(&total)?,
-        };
-        debug_assert_eq!(t0.to_bytes(), build(&total)?.to_bytes());
-        (t0, base)
+        (from_lens(&joint, &total)?, base)
     };
     let mut trees = vec![first_tree];
-    trees[0].choose_layouts(&total, block_size);
     let first_tree_bits = 8 * trees[0].serialized_len() as u64;
     // Even a single-symbol tree is priced at one bit per byte. With at most
     // two leaves the global tree already hits that floor on every segment,
@@ -3008,19 +3000,13 @@ fn plan_trees(
                     if let Some(own_lens) = candidate_lens {
                         let own_bits = coded_bits(own_counts, &own_lens);
                         if own_bits.saturating_add(switch_margin) < best_bits {
-                            let mut own =
-                                match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
-                                    Ok(tree) => tree,
-                                    Err(_) => build(own_counts)?,
-                                };
-                            debug_assert_eq!(own.to_bytes(), build(own_counts)?.to_bytes());
+                            let own = from_lens(&own_lens, own_counts)?;
                             let total_own = own_bits.saturating_add(
                                 8 * own.serialized_len() as u64
                                     + SEGMENT_TREE_MIN_GAIN_BITS
                                     + mm_bias_bits,
                             );
                             if total_own < best_bits {
-                                own.choose_layouts(own_counts, block_size);
                                 trees.push(own);
                                 lens.push(own_lens);
                                 best = trees.len() - 1;
@@ -3029,13 +3015,12 @@ fn plan_trees(
                     }
                 }
                 PivcoTreeMode::OrderPreserving => {
-                    let mut own = build(own_counts)?;
+                    let own = build(own_counts)?;
                     let own_lens = own.code_lens();
                     let total_own = coded_bits(own_counts, &own_lens).saturating_add(
                         8 * own.serialized_len() as u64 + SEGMENT_TREE_MIN_GAIN_BITS + mm_bias_bits,
                     );
                     if total_own < best_bits {
-                        own.choose_layouts(own_counts, block_size);
                         trees.push(own);
                         lens.push(own_lens);
                         best = trees.len() - 1;

@@ -1035,11 +1035,12 @@ impl PivcoTree {
     /// so it can map symbols and pack codes in the same pass.
     pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
         const MIN_ROWS: usize = 4 * 512;
-        if block_size < MIN_ROWS || self.nodes.len() < 2 {
+        if block_size < MIN_ROWS || self.rank_to_sym.len() <= 8 || self.nodes.len() < 2 {
             return;
         }
-        let total = counts.iter().sum::<u64>();
-        let rows = (block_size as u64).min(total);
+        // Most trees have no eligible child. Only scan the full histogram
+        // when a child has enough values to fill four tiles in the first place.
+        let mut total = None;
         for node in &mut self.nodes[1..] {
             if let PivcoNode::Flat {
                 depth: 3,
@@ -1052,7 +1053,11 @@ impl PivcoTree {
                     .iter()
                     .map(|&s| counts[usize::from(s)])
                     .sum::<u64>();
-                *vertical = mass * rows >= total * MIN_ROWS as u64;
+                if mass >= MIN_ROWS as u64 {
+                    let total = *total.get_or_insert_with(|| counts.iter().sum::<u64>());
+                    // Compare the projected count without rounding up a partial tile.
+                    *vertical = mass * block_size as u64 >= total * MIN_ROWS as u64;
+                }
             }
         }
     }
