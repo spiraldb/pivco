@@ -231,6 +231,15 @@ impl ByteOptions {
         self
     }
 
+    /// Joint length and shape fitting only applies to Huffman trees with flat nodes.
+    fn effective_effort(self) -> JointEffort {
+        if self.allow_flat && self.tree_mode == PivcoTreeMode::Huffman {
+            self.joint_effort
+        } else {
+            JointEffort::Plain
+        }
+    }
+
     fn resolved_block_size(self) -> Result<usize> {
         let bs = if self.block_size == 0 {
             DEFAULT_BYTE_BLOCK_SIZE
@@ -760,8 +769,11 @@ impl ByteEncoder {
     ///   either switches to a better cached tree, expands the active tree in place (for rare new
     ///   symbols in the same regime), or inserts a fresh regime tree into the LRU cache.
     ///
-    /// Returns `Ok(true)` if an existing cached tree was used without building a new tree, or
-    /// `Ok(false)` if a new/expanded tree was built.
+    /// The cache fits one sampled tree at a time, ignoring `segment_blocks` and
+    /// `sampled_histograms`. A change in effective fitting options clears all entries.
+    ///
+    /// Returns `Ok(false)` when a tree was built or expanded, and `Ok(true)` otherwise.
+    /// Empty input leaves the cache untouched and returns `Ok(true)`.
     pub fn compress_with_tree_cache_into(
         &mut self,
         input: &[u8],
@@ -782,6 +794,7 @@ impl ByteEncoder {
         let cfg = ByteOptions {
             block_size,
             max_depth,
+            joint_effort: opts.effective_effort(),
             segment_blocks: 0,
             sampled_histograms: true,
             ..opts
@@ -796,7 +809,7 @@ impl ByteEncoder {
                 opts.tree_mode,
                 opts.allow_flat,
                 max_depth,
-                opts.joint_effort,
+                cfg.joint_effort,
                 opts.pha_enabled,
                 block_size,
             )
@@ -827,11 +840,11 @@ impl ByteEncoder {
         );
 
         let est_fresh_bits = |counts: &[u64; MAX_SYMBOLS], raw_bits: u64| -> u64 {
-            if opts.joint_effort.is_shallow_flat() {
+            if cfg.joint_effort.is_shallow_flat() {
                 let cand_lens = huffman_code_lens(
                     counts,
                     max_depth,
-                    opts.joint_effort,
+                    cfg.joint_effort,
                     opts.pha_enabled,
                     block_size,
                 );
@@ -2825,11 +2838,7 @@ fn plan_trees(
         (false, total)
     };
     let total_sum: u64 = total.iter().sum();
-    let effective_effort = if opts.allow_flat && opts.tree_mode == PivcoTreeMode::Huffman {
-        opts.joint_effort
-    } else {
-        JointEffort::Plain
-    };
+    let effective_effort = opts.effective_effort();
     let (first_tree, baseline_lens) = if effective_effort == JointEffort::Plain
         || effective_effort == JointEffort::Fast
         || effective_effort.is_shallow_flat()

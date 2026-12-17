@@ -1683,6 +1683,48 @@ fn tree_cache_uses_resolved_fitting_options() -> Result<()> {
 }
 
 #[test]
+fn tree_cache_ignores_effort_when_joint_fitting_is_disabled() -> Result<()> {
+    let input = b"abracadabra".repeat(1024);
+    let mut encoder = ByteEncoder::new();
+    for opts in [
+        ByteOptions::op_ph(),
+        ByteOptions::ph().with_allow_flat(false),
+    ] {
+        let mut cache = crate::TreeCache::new();
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        assert!(!encoder.compress_with_tree_cache_into(&input, &mut cache, opts, &mut first)?);
+        let fast = opts.with_joint_effort(crate::JointEffort::Fast);
+        assert!(encoder.compress_with_tree_cache_into(&input, &mut cache, fast, &mut second)?);
+        assert_eq!(second, first);
+    }
+    Ok(())
+}
+
+#[test]
+fn tree_cache_refits_like_a_cold_cache_when_effort_matters() -> Result<()> {
+    // Plain and Fast fit different trees to this histogram.
+    let input: Vec<_> = [1, 10, 4, 14, 8, 2, 12, 6, 16]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(sym, count)| core::iter::repeat_n(sym as u8, count * 16))
+        .collect();
+    let mut encoder = ByteEncoder::new();
+    let mut cache = crate::TreeCache::new();
+    let mut plain = Vec::new();
+    let mut warm = Vec::new();
+    let mut cold = Vec::new();
+    let opts = ByteOptions::ph();
+    let fast = opts.with_joint_effort(crate::JointEffort::Fast);
+    encoder.compress_with_tree_cache_into(&input, &mut cache, opts, &mut plain)?;
+    assert!(!encoder.compress_with_tree_cache_into(&input, &mut cache, fast, &mut warm)?);
+    encoder.compress_with_tree_cache_into(&input, &mut crate::TreeCache::new(), fast, &mut cold)?;
+    assert_eq!(warm, cold);
+    assert_ne!(plain, cold);
+    Ok(())
+}
+
+#[test]
 fn mixed_horizontal_and_vertical_children() -> Result<()> {
     // The two children have equal depth and different packing. The right child
     // starts at a nonzero rank and receives a partial tile after a full one.
