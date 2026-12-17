@@ -1705,19 +1705,30 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
 
 #[test]
 fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
-    // Flat3 + (Flat3 + (Flat2 + Flat2)).
-    for (flat3, flat2, right_fifths) in [(3, 2, 2), (3, 2, 3), (0x13, 0x12, 3)] {
+    // Flat3 + (middle + (Flat2 + Flat2)). The middle can itself be a split.
+    for (flat3, flat2, right_fifths, nested, len) in [
+        (3, 2, 2, false, 32_768),
+        (3, 2, 3, false, 32_768),
+        (0x13, 0x12, 3, false, 32_768),
+        (0x13, 2, 3, true, 16_384),
+        (0x13, 2, 3, true, 32_768),
+    ] {
         let mut wire = vec![1, flat3];
         wire.extend(0..8);
-        wire.extend([1, flat3]);
-        wire.extend(16..24);
+        wire.push(1);
+        if nested {
+            wire.extend([1, 2, 16, 17, 18, 19, 2, 20, 21, 22, 23]);
+        } else {
+            wire.push(flat3);
+            wire.extend(16..24);
+        }
         wire.extend([1, flat2]);
         wire.extend(24..28);
         wire.push(flat2);
         wire.extend(28..32);
         let tree = PivcoTree::from_bytes(&wire)?;
         let mut rng = StdRng::seed_from_u64(142);
-        let mut input: Vec<u8> = (0..32_768)
+        let mut input: Vec<u8> = (0..len)
             .map(|_| {
                 if rng.random_ratio(right_fifths, 5) {
                     rng.random_range(16..32)
@@ -1736,7 +1747,12 @@ fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
         assert_eq!((headers[0], headers[3]), (0, 0));
         let n_right = usize::from(u16::from_le_bytes([headers[1], headers[2]]));
         let child = input.len() / 8 + ((input.len() - n_right) * 3).div_ceil(8);
-        check_root_merge(&tree, &input, &headers, &body, &[0, child], true)?;
+        let mut masks = vec![0, child];
+        if nested {
+            assert_eq!(headers[6], 0);
+            masks.push(child + n_right.div_ceil(8));
+        }
+        check_root_merge(&tree, &input, &headers, &body, &masks, true)?;
     }
     Ok(())
 }
