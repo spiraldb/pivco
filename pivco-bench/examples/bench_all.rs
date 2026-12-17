@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! End-to-end benchmark across all `pivco` byte block sizes (`bytes-1024`, `bytes-16k`,
-//! `bytes-32k`, `bytes-bool`), printing one TSV row per `(suite, input, mode)`.
+//! `bytes-32k`, `bytes-phone`, `bytes-bool`), printing one TSV row per `(suite, input, mode)`.
 //! `scripts/bench_all_report.py` turns head and base TSVs into the Markdown comment posted by the
 //! `bench/all` pull request label.
 //!
@@ -10,6 +10,8 @@
 //! PIVCO_BENCH_INPUTS=all PIVCO_BENCH_MAX_BYTES=0 \
 //!   cargo run --release -p pivco-bench --example bench_all > head.tsv
 //! ```
+//!
+//! The optional synthetic phone column runs under the `bytes-phone` suite.
 //!
 //! Environment knobs:
 //! - `PIVCO_BENCH_ALL_SAMPLES`: median over this many batches (default `11`).
@@ -80,6 +82,21 @@ fn main() {
         }
         bench_byte_suite(suite, &inputs, &modes, samples, batch_ns);
     }
+    if run_suite("bytes-phone") {
+        let data = phone_numbers();
+        let configure = |opts: ByteOptions| opts.with_block_size(32_768).with_segment_blocks(4);
+        let modes = [
+            ("pha", configure(ByteOptions::pha())),
+            ("fast-pha", configure(ByteOptions::fast().with_pha(true))),
+        ];
+        bench_byte_suite(
+            "bytes-phone",
+            &[("synthetic.phone", &data)],
+            &modes,
+            samples,
+            batch_ns,
+        );
+    }
     let ph_d3 = ByteOptions::ph()
         .with_block_size(32_768)
         .with_segment_blocks(0)
@@ -149,17 +166,41 @@ fn main() {
     }
 }
 
+// Model a phone column with a frequent separator and ten digits. Fast PHA
+// fits a Flat3 + (constant + stream) tree to this distribution.
+fn phone_numbers() -> Vec<u8> {
+    use std::io::Write;
+
+    let mut next = random_words();
+    let mut data = Vec::with_capacity(131_072 * 15);
+    for _ in 0..131_072 {
+        write!(
+            data,
+            "{}-{}-{}-{}",
+            10 + next() % 25,
+            100 + next() % 900,
+            100 + next() % 900,
+            1000 + next() % 9000
+        )
+        .unwrap();
+    }
+    data
+}
+
+fn random_words() -> impl FnMut() -> u64 {
+    let mut s = 0x1234_5678_9abc_def0u64;
+    move || {
+        s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        s >> 32
+    }
+}
+
 fn lcg_bools(n: usize, density: f64) -> Vec<u8> {
     let thresh = (density * f64::from(u32::MAX)) as u64;
-    let mut s = 0x1234_5678_9abc_def0u64;
-    (0..n)
-        .map(|_| {
-            s = s
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            u8::from((s >> 32) < thresh)
-        })
-        .collect()
+    let mut next = random_words();
+    (0..n).map(|_| u8::from(next() < thresh)).collect()
 }
 
 /// Sparse and skewed `{0, 1}` byte streams modeled on `vortex-btrblocks`'s `BoolSparseScheme`
