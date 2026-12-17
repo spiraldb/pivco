@@ -639,7 +639,22 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                         }
                     }
                     (ChildSpec::Node(l_idx), ChildSpec::Node(r_idx)) => {
-                        if k_left >= k_right {
+                        // Vertical Flat3 expands in 64-byte rows. Keep its writes
+                        // aligned in scratch and merge the right side in the output tail.
+                        let flat_left_root =
+                            cfg!(all(target_arch = "aarch64", target_feature = "neon"))
+                                && node_idx == 0
+                                && len == MAX_BYTE_BLOCK_SIZE
+                                && k_right != 0
+                                && matches!(
+                                    self.tree.nodes[l_idx as usize],
+                                    PivcoNode::Flat {
+                                        depth: 3,
+                                        vertical: true,
+                                        ..
+                                    }
+                                );
+                        if k_left >= k_right && !flat_left_root {
                             if !self.decode_node(
                                 l_idx,
                                 k_left,
