@@ -354,7 +354,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         if !T::WANTS_BITMAP
             && len >= 16 * 1024
             && len.is_multiple_of(64)
-            && self.try_flat4_root(len, out, scratch)?
+            && self.try_fused_root(len, out, scratch)?
         {
             return self.finish();
         }
@@ -364,10 +364,29 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         self.finish()
     }
 
-    /// Leave the larger child's nibbles packed until the merge. Probe with
-    /// local cursors so the general decoder can still start at the root.
+    /// Both fused levels require a raw bitmap with a right-child count.
+    /// Use trial cursors until we know the whole pattern matches.
     #[cfg(target_arch = "x86_64")]
-    fn try_flat4_root(&mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<bool> {
+    fn probe_raw_split(
+        &self,
+        len: usize,
+        h: &mut usize,
+        b: &mut usize,
+    ) -> Result<Option<(usize, &'a [u8])>> {
+        match parse_internal_node_traced(false, len, self.hdr, h, self.body, b, &mut ())? {
+            ParsedNode::Coded {
+                n_right,
+                bm: EncodedBitmap::Raw(mask),
+            } if n_right > 0 && usize::from(n_right) < len => {
+                Ok(Some((usize::from(n_right), mask)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The root can use the full workspace to stage child streams.
+    #[cfg(target_arch = "x86_64")]
+    fn try_fused_root(&mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<bool> {
         let PivcoNode::Internal {
             left_child: ChildSpec::Node(left),
             right_child: ChildSpec::Node(right),
@@ -377,44 +396,98 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             return Ok(false);
         };
         let PivcoNode::Flat {
-            depth: 4,
+            depth: depth @ (3 | 4),
             base_rank,
-            vertical: false,
+            vertical,
         } = self.tree.nodes[usize::from(left)]
         else {
             return Ok(false);
         };
-        if !crate::simd::x86::features().avx512 {
+        if (depth == 4 && vertical) || !crate::simd::x86::features().avx512 {
             return Ok(false);
         }
-        let (mut h, mut b) = (0, 0);
-        let ParsedNode::Coded {
-            n_right,
-            bm: EncodedBitmap::Raw(mask),
-        } = parse_internal_node_traced(false, len, self.hdr, &mut h, self.body, &mut b, &mut ())?
+        let (mut header_pos, mut body_pos) = (0, 0);
+        let Some((right_len, mask)) = self.probe_raw_split(len, &mut header_pos, &mut body_pos)?
         else {
             return Ok(false);
         };
-        let n = usize::from(n_right);
-        let packed = &self.body[b..];
-        let bytes = (len - n).div_ceil(2);
-        if n == 0 || n > len / 2 || packed.len() < bytes + MERGE_OVERREAD {
+        let packed = &self.body[body_pos..];
+        // Flat4 saves the left unpack buffer, so keep it on the larger side.
+        // A stacked merge saves the right intermediate even when it holds a majority.
+        let max_right = if depth == 4 { len / 2 } else { 3 * len / 4 };
+        if right_len > max_right {
             return Ok(false);
         }
-        self.hcur = h;
-        self.bcur = b + bytes;
-        if !self.decode_node(right, n, scratch, out) {
+        let bytes = ((len - right_len) * usize::from(depth)).div_ceil(8);
+        if packed.len() < bytes + MERGE_OVERREAD {
+            return Ok(false);
+        }
+        if depth == 3 {
+            let PivcoNode::Internal {
+                left_child: ChildSpec::Node(middle),
+                right_child: ChildSpec::Node(last),
+                ..
+            } = self.tree.nodes[usize::from(right)]
+            else {
+                return Ok(false);
+            };
+            if !matches!(self.tree.nodes[usize::from(middle)], PivcoNode::Flat { .. }) {
+                return Ok(false);
+            }
+            body_pos += bytes;
+            let child = &self.body[body_pos..];
+            let Some((last_len, _)) =
+                self.probe_raw_split(right_len, &mut header_pos, &mut body_pos)?
+            else {
+                return Ok(false);
+            };
+            if self.body.len() - body_pos < 16 {
+                return Ok(false);
+            }
+            self.hcur = header_pos;
+            self.bcur = body_pos;
+            // C and D are flat. Only E needs the padded suffix and the
+            // output as scratch. Keep all three in the existing workspace.
+            let (first_buf, rest) = scratch.split_at_mut(len - right_len);
+            let (middle_buf, last_buf) = rest.split_at_mut(right_len - last_len);
+            unpack_flat_codes(
+                vertical,
+                depth,
+                len - right_len,
+                &packed[..bytes],
+                self.tree.flat_c2s(base_rank),
+                first_buf,
+            );
+            if !self.decode_node(middle, right_len - last_len, middle_buf, out)
+                || !self.decode_node(last, last_len, last_buf, out)
+            {
+                return Err(self.take_err());
+            }
+            crate::simd::x86_512::fused::merge_stacked(
+                mask,
+                child,
+                first_buf,
+                middle_buf,
+                &last_buf[..last_len],
+                &mut out[..len],
+            )
+            .map_err(|(actual, expected)| err_popcount_mismatch(actual, expected))?;
+            return Ok(true);
+        }
+        self.hcur = header_pos;
+        self.bcur = body_pos + bytes;
+        if !self.decode_node(right, right_len, scratch, out) {
             return Err(self.take_err());
         }
         let count = crate::simd::x86_512::fused::merge_flat4(
             mask,
             packed,
             self.tree.flat_c2s(base_rank),
-            &scratch[..n],
+            &scratch[..right_len],
             &mut out[..len],
         );
-        if count != n {
-            return Err(err_popcount_mismatch(count, n));
+        if count != right_len {
+            return Err(err_popcount_mismatch(count, right_len));
         }
         Ok(true)
     }
