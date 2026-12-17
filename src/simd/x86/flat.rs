@@ -607,3 +607,53 @@ pub(in crate::simd) unsafe fn pack_flat_codes_avx2(
     }
     idx
 }
+
+/// Decode the eight rows of a three-bit tile in two groups of 32 lanes.
+///
+/// # Safety
+/// The caller must verify AVX2 support.
+#[target_feature(enable = "avx2")]
+pub(in crate::simd) unsafe fn unpack_vertical_d3(packed: &[u8], lut: &[u8; 256], out: &mut [u8]) {
+    assert!(out.len().is_multiple_of(512));
+    assert_eq!(packed.len(), out.len() / 8 * 3);
+    // SAFETY: The lookup reads 16 bytes from lut. Every tile has three
+    // 64-byte input rows and eight output rows, each accessed 32 bytes at a time.
+    unsafe {
+        let table = _mm256_broadcastsi128_si256(_mm_loadu_si128(lut.as_ptr().cast()));
+        let low3 = |v| _mm256_and_si256(v, _mm256_set1_epi8(7));
+        for (src, dst) in packed
+            .as_chunks::<192>()
+            .0
+            .iter()
+            .zip(out.as_chunks_mut::<512>().0)
+        {
+            for lane in [0, 32] {
+                let a = _mm256_loadu_si256(src.as_ptr().add(lane).cast());
+                let b = _mm256_loadu_si256(src.as_ptr().add(64 + lane).cast());
+                let c = _mm256_loadu_si256(src.as_ptr().add(128 + lane).cast());
+                // Codes 2 and 5 span bytes. Mask each half independently
+                // because the word shifts also move bits between byte lanes.
+                let join = |lo, hi, lo_mask| {
+                    _mm256_or_si256(
+                        _mm256_and_si256(lo, _mm256_set1_epi8(lo_mask)),
+                        _mm256_and_si256(hi, _mm256_set1_epi8(7 ^ lo_mask)),
+                    )
+                };
+                let codes = [
+                    low3(a),
+                    low3(_mm256_srli_epi16::<3>(a)),
+                    join(_mm256_srli_epi16::<6>(a), _mm256_slli_epi16::<2>(b), 3),
+                    low3(_mm256_srli_epi16::<1>(b)),
+                    low3(_mm256_srli_epi16::<4>(b)),
+                    join(_mm256_srli_epi16::<7>(b), _mm256_slli_epi16::<1>(c), 1),
+                    low3(_mm256_srli_epi16::<2>(c)),
+                    low3(_mm256_srli_epi16::<5>(c)),
+                ];
+                for (row, code) in codes.into_iter().enumerate() {
+                    let symbols = _mm256_shuffle_epi8(table, code);
+                    _mm256_storeu_si256(dst.as_mut_ptr().add(row * 64 + lane).cast(), symbols);
+                }
+            }
+        }
+    }
+}
