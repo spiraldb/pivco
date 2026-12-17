@@ -387,6 +387,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
     /// The root can use the full workspace to stage child streams.
     #[cfg(target_arch = "x86_64")]
     fn try_fused_root(&mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<bool> {
+        use crate::simd::x86_512::fused::Middle;
+
         let PivcoNode::Internal {
             left_child: ChildSpec::Node(left),
             right_child: ChildSpec::Node(right),
@@ -424,7 +426,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         }
         if depth == 3 {
             let PivcoNode::Internal {
-                left_child: ChildSpec::Node(middle),
+                left_child: middle,
                 right_child: ChildSpec::Node(last),
                 ..
             } = self.tree.nodes[usize::from(right)]
@@ -449,11 +451,14 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             let first_len = len - right_len;
             let middle_len = right_len - last_len;
             let (first, rest) = scratch.split_at_mut(first_len.next_multiple_of(64));
-            let (middle_region, last_buf) = rest.split_at_mut(middle_len.next_multiple_of(64));
+            let middle_space = match middle {
+                ChildSpec::Leaf(_) => 0,
+                ChildSpec::Node(_) => middle_len.next_multiple_of(64),
+            };
+            let (middle_region, last_buf) = rest.split_at_mut(middle_space);
             let first_buf = &mut first[..first_len];
-            let middle_buf = &mut middle_region[..middle_len];
             debug_assert_eq!(first_buf.as_ptr().align_offset(64), 0);
-            debug_assert_eq!(middle_buf.as_ptr().align_offset(64), 0);
+            debug_assert_eq!(middle_region.as_ptr().align_offset(64), 0);
             debug_assert_eq!(last_buf.as_ptr().align_offset(64), 0);
 
             unpack_flat_codes(
@@ -464,16 +469,26 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 self.tree.flat_c2s(base_rank),
                 first_buf,
             );
-            if !self.decode_node(middle, middle_len, middle_buf, out)
-                || !self.decode_node(last, last_len, last_buf, out)
-            {
+            // Both subtrees can borrow the whole destination as temporary space.
+            // Their results stay in disjoint scratch regions until the final merge.
+            let middle = match middle {
+                ChildSpec::Leaf(symbol) => Middle::Constant(symbol, middle_len),
+                ChildSpec::Node(index) => {
+                    let middle_buf = &mut middle_region[..middle_len];
+                    if !self.decode_node(index, middle_len, middle_buf, out) {
+                        return Err(self.take_err());
+                    }
+                    Middle::Symbols(middle_buf)
+                }
+            };
+            if !self.decode_node(last, last_len, last_buf, out) {
                 return Err(self.take_err());
             }
             crate::simd::x86_512::fused::merge_stacked(
                 mask,
                 child,
                 first_buf,
-                middle_buf,
+                middle,
                 &last_buf[..last_len],
                 &mut out[..len],
             )

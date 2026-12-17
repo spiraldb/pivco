@@ -1705,22 +1705,32 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
 
 #[test]
 fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
-    // Flat3 + (middle + (Flat2 + Flat2)). The middle can itself be a split.
-    for (flat3, flat2, right_fifths, nested, len) in [
-        (3, 2, 2, false, 32_768),
-        (3, 2, 3, false, 32_768),
-        (0x13, 0x12, 3, false, 32_768),
-        (0x13, 2, 3, true, 16_384),
-        (0x13, 2, 3, true, 32_768),
+    // Flat3 + (middle + (Flat2 + Flat2)).
+    #[derive(Clone, Copy)]
+    enum Middle {
+        Flat,
+        Nested,
+        Constant,
+    }
+    for (flat3, flat2, right_fifths, middle, len) in [
+        (3, 2, 2, Middle::Flat, 32_768),
+        (3, 2, 3, Middle::Flat, 32_768),
+        (0x13, 0x12, 3, Middle::Flat, 32_768),
+        (0x13, 2, 3, Middle::Nested, 16_384),
+        (0x13, 2, 3, Middle::Nested, 32_768),
+        (0x13, 2, 3, Middle::Constant, 16_384),
+        (0x13, 2, 3, Middle::Constant, 32_768),
     ] {
         let mut wire = vec![1, flat3];
         wire.extend(0..8);
         wire.push(1);
-        if nested {
-            wire.extend([1, 2, 16, 17, 18, 19, 2, 20, 21, 22, 23]);
-        } else {
-            wire.push(flat3);
-            wire.extend(16..24);
+        match middle {
+            Middle::Flat => {
+                wire.push(flat3);
+                wire.extend(16..24);
+            }
+            Middle::Nested => wire.extend([1, 2, 16, 17, 18, 19, 2, 20, 21, 22, 23]),
+            Middle::Constant => wire.extend([0, 16]),
         }
         wire.extend([1, flat2]);
         wire.extend(24..28);
@@ -1731,7 +1741,12 @@ fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
         let mut input: Vec<u8> = (0..len)
             .map(|_| {
                 if rng.random_ratio(right_fifths, 5) {
-                    rng.random_range(16..32)
+                    let symbol = rng.random_range(16..32);
+                    if matches!(middle, Middle::Constant) && symbol < 24 {
+                        16
+                    } else {
+                        symbol
+                    }
                 } else {
                     rng.random_range(0..8)
                 }
@@ -1748,7 +1763,7 @@ fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
         let n_right = usize::from(u16::from_le_bytes([headers[1], headers[2]]));
         let child = input.len() / 8 + ((input.len() - n_right) * 3).div_ceil(8);
         let mut masks = vec![0, child];
-        if nested {
+        if matches!(middle, Middle::Nested) {
             assert_eq!(headers[6], 0);
             masks.push(child + n_right.div_ceil(8));
         }
