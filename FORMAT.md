@@ -141,6 +141,14 @@ header. The symbol table and code assignments are identical. Pivco chooses the l
 fitting a tree. Reusing a serialized tree preserves each node’s layout. Older readers reject
 vertical opcodes when loading the tree.
 
+The writer estimates how many values reach each flat node per block from the symbol histogram.
+It considers vertical packing for three-bit nodes with at least four projected complete tiles
+(2,048 values). This leaves at most one horizontal tail of 511 values per block and gives
+the SIMD loop several full tiles to amortize setup. The threshold is an estimate because
+the distribution can vary across blocks.
+It keeps the root and its left child horizontal for specialized kernels. These choices are
+encoder heuristics. Readers always follow the opcode.
+
 - **Horizontal** (`0x02`–`0x08`). Code `i` starts at bit `i * d`, LSB-first.
 - **Vertical** (`0x12`–`0x17`). Starting at the first value of this node in each block, divide
   the codes into complete tiles of `64 * R` values, where `R = 8 / gcd(8, d)`. Pack the remaining
