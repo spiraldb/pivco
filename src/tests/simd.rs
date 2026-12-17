@@ -474,11 +474,15 @@ fn simd_merge_corrupted_counts_bounds_safe() {
 
     for &k in &lengths {
         let nbytes = k.div_ceil(8);
+        // Resume consuming vector symbols after two all-constant bitmap words.
+        let sparse: Vec<u8> = (0..nbytes).map(|i| u8::from(i % 24 == 0)).collect();
         let bitmaps = [
             vec![0x00u8; nbytes],
             vec![0xFFu8; nbytes],
             vec![0xAAu8; nbytes],
             vec![0x55u8; nbytes],
+            sparse.iter().map(|b| !b).collect(),
+            sparse,
             (0..nbytes).map(|_| rng.random::<u8>()).collect(),
         ];
 
