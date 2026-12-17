@@ -27,6 +27,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use pivco::ByteOptions;
+use pivco::DecodeWorkspace;
 use pivco::EncodedBytes;
 use pivco::JointEffort;
 use pivco::ShallowDepth;
@@ -100,17 +101,34 @@ fn main() {
                 let encode_ns = time_one(samples, batch_ns, || {
                     black_box(EncodedBytes::encode(black_box(chunk), ph_d3).unwrap());
                 });
-                let decode_ns = time_one(samples, batch_ns, || {
+                let fresh_ns = time_one(samples, batch_ns, || {
                     black_box(&encoded).decode_into(&mut out).unwrap();
                     black_box(&out);
                 });
-                println!(
-                    "{suite}\t{name}\tph-d3\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}\t{}",
-                    chunk.len(),
-                    encoded.serialized_len(),
-                    encoded.compressed_bytes(),
-                    encoded.block_size(),
-                );
+
+                // Warm only the workspace. Both paths decode the same parsed array.
+                let view = encoded.as_view();
+                let mut workspace = DecodeWorkspace::empty();
+                out.fill(0);
+                view.decode_into_with_workspace(&mut workspace, &mut out)
+                    .unwrap();
+                assert!(out == chunk, "{suite}/{name}: reused workspace mismatch");
+                let reused_ns = time_one(samples, batch_ns, || {
+                    black_box(&view)
+                        .decode_into_with_workspace(&mut workspace, &mut out)
+                        .unwrap();
+                    black_box(&out);
+                });
+
+                for (mode, decode_ns) in [("ph-d3", fresh_ns), ("ph-d3-reuse", reused_ns)] {
+                    println!(
+                        "{suite}\t{name}\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}\t{}",
+                        chunk.len(),
+                        encoded.serialized_len(),
+                        encoded.compressed_bytes(),
+                        encoded.block_size(),
+                    );
+                }
             }
         }
     }
