@@ -85,8 +85,19 @@ outside the timed loop. Compare `ph-d3` (fresh workspace per call) with `ph-d3-r
 measurement. Each decode still processes every block.
 
 The `bench/all` PR comment compares each row with its PR base on the same runner.
-Throughput is total input bytes divided by total elapsed time. A change of +10% means
-1.10 times the base throughput. Size compares total encoded bytes, so −10% means
+CI builds each revision once, then starts five pairs of fresh processes pinned to
+the same CPU. The PR runs first in odd pairs and the base runs first in even pairs.
+Each process takes the median of seven batches targeting 2 ms per input and operation.
+
+Within a process, throughput is total input bytes divided by total elapsed time.
+The report shows median PR throughput and the median of the five paired speedups.
+For each pair, +10% means 1.10 times the base throughput. The Actions summary shows
+the middle three results as the 25th percentile, median and 75th percentile.
+Each architecture's report artifact includes the numbered TSVs. To reproduce the
+report, run `python3 scripts/bench_all_report.py results/head-*.tsv --base results/base-*.tsv`.
+An unpaired run uses one process with 11 samples.
+
+Size compares total encoded bytes, so −10% means
 10% fewer bytes. The report uses unrounded measurements and skips the comparison
 if any input in the row is missing from the base or has a different byte count.
 Green marks faster or smaller results and red marks slower or larger results.

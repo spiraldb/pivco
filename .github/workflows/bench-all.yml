@@ -101,13 +101,28 @@ jobs:
       - name: Run
         env:
           BENCH_MAX_CPUS: "1"
-        run: bash scripts/bench-taskset.sh target/release/examples/bench_all | tee head.tsv
-      - name: Run base
-        if: steps.base.outcome == 'success'
-        continue-on-error: true
-        env:
-          BENCH_MAX_CPUS: "1"
-        run: bash scripts/bench-taskset.sh target/base/release/examples/bench_all | tee base.tsv
+          HAVE_BASE: ${{ steps.base.outcome == 'success' }}
+        run: |
+          mkdir results
+          head_bin=target/release/examples/bench_all
+          base_bin=target/base/release/examples/bench_all
+          if [[ "$HAVE_BASE" != true ]]; then
+            bash scripts/bench-taskset.sh "$head_bin" | tee results/head-1.tsv
+            exit 0
+          fi
+
+          # Reverse the order every pair so neither revision always runs first.
+          export PIVCO_BENCH_ALL_SAMPLES=7
+          for i in {1..5}; do
+            order=(head base)
+            if (( i % 2 == 0 )); then order=(base head); fi
+            for side in "${order[@]}"; do
+              bin=$head_bin
+              if [[ "$side" == base ]]; then bin=$base_bin; fi
+              echo "Pair $i, $side"
+              bash scripts/bench-taskset.sh "$bin" > "results/$side-$i.tsv"
+            done
+          done
       - name: Report
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -117,14 +132,16 @@ jobs:
           FAMILY: ${{ matrix.family }}
         run: |
           base_args=()
-          if [[ -s base.tsv ]]; then
-            base_args=(--base base.tsv)
+          samples="11 samples"
+          if [[ -f results/base-1.tsv ]]; then
+            samples="5 alternating pairs of 7 samples"
+            base_args=(--base results/base-*.tsv)
             base_note=" against base \`${BASE_SHA:0:7}\`"
           fi
-          python3 scripts/bench_all_report.py head.tsv "${base_args[@]}" \
+          python3 scripts/bench_all_report.py results/head-*.tsv "${base_args[@]}" \
             --marker "<!-- pivco-bench-all-${FEATURES} -->" \
             --title "pivco bench/all — ${LABEL}" \
-            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, median of 11 samples. [Per-input results]($RUN_URL)" \
+            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, $samples. [Per-input results]($RUN_URL)" \
             > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report
@@ -132,7 +149,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-all-report-${{ matrix.features }}
-          path: report.md
+          path: |
+            report.md
+            results/*.tsv
           retention-days: 7
 
   comment:
