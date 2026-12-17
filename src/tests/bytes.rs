@@ -1447,6 +1447,29 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn exact_output_preserves_guards_and_handles_short_final_blocks() -> Result<()> {
+    let tree = PivcoTree::from_bytes(&[1, 1, 0, 0, 0, 1, 1, 0, 2, 0, 3])?;
+    with_each_simd_level(|| {
+        for tail in [1, 7, 31, 63, 64, 65, 1024] {
+            let data: Vec<_> = (0..1024 + tail)
+                .map(|i| ((i * 3 + i / 5) % 4) as u8)
+                .collect();
+            let encoded = EncodedBytes::encode_with_tree(
+                &data,
+                tree.clone(),
+                ByteOptions::ph().with_block_size(1024),
+            )?;
+            let wire = encoded.to_bytes()?;
+            let mut out = vec![0xa5; data.len() + 2];
+            crate::decompress_bytes_into(&wire, &mut out[1..=data.len()])?;
+            assert_eq!(&out[1..=data.len()], &data);
+            assert_eq!((out[0], out[data.len() + 1]), (0xa5, 0xa5));
+        }
+        Ok(())
+    })
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn exact_constant_merges_need_no_workspace() -> Result<()> {
@@ -1474,6 +1497,31 @@ fn exact_constant_merges_need_no_workspace() -> Result<()> {
                 assert_eq!((out[0], out[data.len() + 1]), (0xa5, 0xa5));
                 assert_eq!(ws.allocated_bytes(), 0);
             }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn exact_output_shares_scratch_between_children() -> Result<()> {
+    let tree = PivcoTree::from_bytes(&[1, 1, 0, 0, 0, 1, 1, 0, 2, 0, 3])?;
+    with_each_simd_level(|| {
+        // A block one past a cache-line boundary needs the most rounding.
+        for len in [1025, 16_385, 32_768] {
+            let input: Vec<_> = (0..len).map(|i| (i % 4) as u8).collect();
+            let encoded = EncodedBytes::encode_with_tree(
+                &input,
+                tree.clone(),
+                ByteOptions::ph().with_block_size(len),
+            )?;
+            let mut ws = crate::DecodeWorkspace::empty();
+            let mut out = vec![0; len];
+            encoded
+                .as_view()
+                .decode_into_with_workspace(&mut ws, &mut out)?;
+            assert_eq!(out, input);
+            assert!(ws.scratch.len() >= 2 * len);
+            assert_eq!(ws.allocated_bytes(), ws.scratch.len());
         }
         Ok(())
     })
@@ -1599,6 +1647,22 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
                 decoder.decode_block_slice(&tree, block(&headers, &body), input.len())?,
                 input
             );
+            // Exercise the final merge with an unaligned, exact-length destination.
+            let mut storage = vec![0xa5; input.len() + 192];
+            let start = 65 + storage.as_ptr().align_offset(64);
+            let end = start + input.len();
+            let mut check_exact = |decoder: &mut ByteDecoder, payload: &[u8]| {
+                let out = &mut storage[start..end];
+                let result =
+                    decoder.decode_block(&tree, block(&headers, payload), input.len(), out);
+                if result.is_ok() {
+                    assert_eq!(out, input);
+                }
+                assert!(storage[..start].iter().all(|&b| b == 0xa5));
+                assert!(storage[end..].iter().all(|&b| b == 0xa5));
+                result
+            };
+            check_exact(&mut decoder, &body)?;
             let mut corrupt = body.clone();
             corrupt[0] ^= 1;
             assert!(
@@ -1606,6 +1670,7 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
                     .decode_block_slice(&tree, block(&headers, &corrupt), input.len())
                     .is_err()
             );
+            assert!(check_exact(&mut decoder, &corrupt).is_err());
             Ok(())
         })?;
     }
