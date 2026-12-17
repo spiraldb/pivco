@@ -88,7 +88,7 @@ impl DecodeWorkspace {
         };
         let root_buf = &mut self.root_syms[ROOT_SYM_OFFSET..];
         DirectDec::new(tree, hdr, body, &mut bm_buf, trace)
-            .decode_padded_root(block_len, root_buf, scratch)?;
+            .decode_root(block_len, root_buf, scratch)?;
         Ok(&self.root_syms[ROOT_SYM_OFFSET..ROOT_SYM_OFFSET + block_len])
     }
 
@@ -127,7 +127,7 @@ impl DecodeWorkspace {
         };
         let mut no_trace = ();
         DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace)
-            .decode_padded_root(block_len, out, scratch)
+            .decode_root(block_len, out, scratch)
     }
 
     /// Decodes a single block directly into an exact-length `out` (`out.len() == block_len`)
@@ -149,9 +149,19 @@ impl DecodeWorkspace {
         if let Some(res) = try_decode_trivial_root(tree, block_len, block, out, &mut ()) {
             return res;
         }
-        self.ensure_for_tree(tree, block_len, true);
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
+        // A constant plus a vector can finish in place on x86 even when the
+        // last vector load would extend past the caller's output.
+        #[cfg(target_arch = "x86_64")]
+        if !tree.has_vec_vec {
+            return DirectDec::new(tree, hdr, body, &mut bm_buf, &mut ()).decode_root(
+                block_len,
+                out,
+                &mut [],
+            );
+        }
+        self.ensure_for_tree(tree, block_len, true);
         let scratch = if tree.has_vec_vec {
             &mut self.scratch[SCRATCH_SYM_OFFSET..]
         } else {
@@ -366,7 +376,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
     }
 
     #[inline]
-    fn decode_padded_root(mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<()> {
+    fn decode_root(mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<()> {
         // Keep the large-block dispatch out of the recursive decoder.
         #[cfg(target_arch = "x86_64")]
         if !T::WANTS_BITMAP
