@@ -1447,6 +1447,38 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn exact_constant_merges_need_no_workspace() -> Result<()> {
+    with_each_simd_level(|| {
+        // Put the constant on each side and make the last vector load run
+        // out of input long before the end of the bitmap.
+        for wire in [[1, 0, 0, 1, 0, 1, 0, 2], [1, 1, 0, 1, 0, 2, 0, 0]] {
+            let tree = PivcoTree::from_bytes(&wire)?;
+            for count in [1, 7, 8, 15, 16, 17, 63, 64, 65] {
+                let mut data = vec![0; 32_767];
+                for i in 0..count {
+                    data[i * 37] = 1 + (i % 2) as u8;
+                }
+                let encoded = EncodedBytes::encode_with_tree(
+                    &data,
+                    tree.clone(),
+                    ByteOptions::ph().with_block_size(data.len()),
+                )?;
+                let mut ws = crate::DecodeWorkspace::empty();
+                let mut out = vec![0xa5; data.len() + 2];
+                encoded
+                    .as_view()
+                    .decode_into_with_workspace(&mut ws, &mut out[1..=data.len()])?;
+                assert_eq!(&out[1..=data.len()], &data);
+                assert_eq!((out[0], out[data.len() + 1]), (0xa5, 0xa5));
+                assert_eq!(ws.allocated_bytes(), 0);
+            }
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn vertical_flat_tiles_and_tails() -> Result<()> {
     with_each_simd_level(|| {
