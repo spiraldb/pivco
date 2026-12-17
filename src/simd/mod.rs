@@ -1434,11 +1434,20 @@ fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
     }
     #[cfg(target_arch = "x86_64")]
     {
+        if bytes.len() >= 64 && x86::features().avx512 {
+            // SAFETY: The runtime feature check includes AVX-512 VBMI and BW.
+            return unsafe { x86_512::find_first_unseen_avx512(bytes, seen_bits) };
+        }
         if bytes.len() >= 64 && x86::features().avx2 {
             // SAFETY: Runtime CPUID verified `avx2`.
             return unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) };
         }
     }
+    find_first_unseen_scalar(bytes, seen_bits)
+}
+
+#[inline]
+fn find_first_unseen_scalar(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
     bytes
         .iter()
         .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
@@ -2604,6 +2613,10 @@ pub(crate) fn shallow_cost_row(
 #[cfg(test)]
 pub(crate) mod test_only {
     use alloc::vec::Vec;
+
+    pub(crate) fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
+        super::find_first_unseen(bytes, seen_bits)
+    }
 
     pub(crate) fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {
         super::popcount_bits_scalar(bm, bit_len)

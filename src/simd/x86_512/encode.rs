@@ -7,10 +7,12 @@ use core::arch::x86_64::__m512i;
 use core::arch::x86_64::_mm_cvtsi64_si128;
 use core::arch::x86_64::_mm_loadu_si64;
 use core::arch::x86_64::_mm_mask_storeu_epi8;
+use core::arch::x86_64::_mm256_loadu_si256;
 use core::arch::x86_64::_mm512_add_epi8;
 use core::arch::x86_64::_mm512_add_epi16;
 use core::arch::x86_64::_mm512_add_epi64;
 use core::arch::x86_64::_mm512_and_si512;
+use core::arch::x86_64::_mm512_broadcast_i64x4;
 use core::arch::x86_64::_mm512_cmpeq_epi8_mask;
 use core::arch::x86_64::_mm512_cmpge_epu8_mask;
 use core::arch::x86_64::_mm512_cmpneq_epi8_mask;
@@ -37,6 +39,7 @@ use core::arch::x86_64::_mm512_sllv_epi64;
 use core::arch::x86_64::_mm512_srli_epi16;
 use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_ternarylogic_epi32;
+use core::arch::x86_64::_mm512_testn_epi8_mask;
 use core::mem::MaybeUninit;
 
 use super::low_mask;
@@ -796,4 +799,29 @@ pub(in crate::simd) unsafe fn histogram_tail_avx512(bytes: &[u8], counts: &mut [
     }
     // SAFETY: The original histogram accepts every remaining prefix.
     unsafe { histogram_stack_avx512(bytes, counts) };
+}
+
+/// Scan 64 symbols at a time for a missing bit in the 256-bit presence map.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+pub(in crate::simd) unsafe fn find_first_unseen_avx512(
+    bytes: &[u8],
+    seen: &[u8; 32],
+) -> Option<usize> {
+    // SAFETY: The input bitmap contains exactly 32 readable bytes.
+    let lut = unsafe { _mm512_broadcast_i64x4(_mm256_loadu_si256(seen.as_ptr().cast())) };
+    let bits = _mm512_set1_epi64(0x8040_2010_0804_0201_u64 as i64);
+    let (words, rest) = bytes.as_chunks::<64>();
+    for (i, x) in words.iter().enumerate() {
+        // SAFETY: as_chunks guarantees a full 64-byte input.
+        let v = unsafe { _mm512_loadu_si512(x.as_ptr().cast()) };
+        // The 16-bit shift can bring in bits from the next byte. Duplicating
+        // the 32-byte map makes only the low five index bits significant.
+        let have = _mm512_permutexvar_epi8(_mm512_srli_epi16::<3>(v), lut);
+        let want = _mm512_permutexvar_epi8(v, bits);
+        let absent = _mm512_testn_epi8_mask(have, want);
+        if absent != 0 {
+            return Some(64 * i + absent.trailing_zeros() as usize);
+        }
+    }
+    crate::simd::find_first_unseen_scalar(rest, seen).map(|i| words.len() * 64 + i)
 }
