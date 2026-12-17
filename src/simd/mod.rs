@@ -614,7 +614,7 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
                 x86_512::merge_cst_side_avx512::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
             };
         }
-        if v_len >= 16 && feats.avx2 && feats.popcnt {
+        if (v_len >= 16 || k >= 64) && feats.avx2 && feats.popcnt {
             // SAFETY: Runtime CPUID verified `avx2+popcnt`; preconditions as above.
             return unsafe {
                 // The branch per bitmap word pays off only at very low density
