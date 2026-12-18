@@ -113,10 +113,30 @@ fn each_case(check: impl Fn(FormatVersion, &Case) -> Result<()>) {
 
 #[cfg(not(pivco_bless))]
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow under Miri; `golden_files_decode_under_miri` runs instead"
+)]
 fn golden_files_decode_through_every_read_path() {
     each_case(|version, case| {
         let input = (case.input)();
         with_each_simd_level(|| check_reads(version, case.bytes, &input))
+    });
+}
+
+/// Miri decodes the short files once each, which still runs the decoders over every flat
+/// layout, constant, sparse and raw bitmaps, segment trees and raw blocks.
+#[cfg(all(not(pivco_bless), miri))]
+#[test]
+fn golden_files_decode_under_miri() {
+    /// Longest input decoded.
+    const MIRI_MAX_LEN: usize = 4096;
+    each_case(|_, case| {
+        let input = (case.input)();
+        if input.len() <= MIRI_MAX_LEN {
+            assert_eq!(decompress_bytes(case.bytes)?, input);
+        }
+        Ok(())
     });
 }
 
