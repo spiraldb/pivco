@@ -221,3 +221,70 @@ input and worker identities. Five symbols give 2,160 trees and six give
 38,880. The guarantee applies to size for the observed alphabet with one
 tree and the specified block size and bitmap mode. It excludes padding
 with absent symbols, segmentation and decode speed.
+
+## Search beyond single edits
+
+Use `wide.py` to compare a larger search to the guided arm of `refine.py`.
+Both start from the same saved trees and remeasure them on the current build.
+The following commands use a new output directory on each invocation.
+
+```sh
+input=.bench-data/bytes/hits.Robotness.u8
+run=$(mktemp -d)
+python3 -B tools/oracle/oracle.py search "$input" --block 16384 --pin "$run/start"
+python3 -B tools/oracle/wide.py "$input" --against "$run/start" --out "$run/result" \
+    --steps 96 --width 12 --factor 32 --rounds 24 --audit
+python3 -B tools/oracle/compare.py "$run/result" --csv "$run/result/results.csv"
+```
+
+At each step, both arms time up to `width` new trees on the whole column.
+The wide arm spends extra time screening up to `width × factor` proposals
+on two randomly sampled blocks (one if the column has only one). Increasing
+`factor` makes pruning more selective. Increasing `steps` gives the search
+more chances to build on its own discoveries. The default is 24 steps of
+12 trials with a factor of 24. Change `--seed` to check sensitivity to the
+starting random choices. Timing feedback can change a run even with a fixed seed.
+
+* **Propose.** Keep the byte and decode leaders, plus up to four random
+  parents from the full history. Interleave single edits with new trees
+  built from scratch, symbol reassignment across branches and rebuilds of
+  up to four connected parts. A rebuild can replace `((A,B),(C,D))` with
+  `(C,(A,(D,B)))` in one trial. All intermediate edits can be worse.
+* **Screen.** The binary accepts `SAMPLE --screen --trees input.tsv -o scores.tsv`.
+  The input uses the same label and hex tree columns as replay. Output is
+  tree hex, encoded sample bytes and modeled decode nanoseconds, separated
+  by tabs. The worker discards each encoded stream before scoring the next.
+  The driver uses both raw scores and changes relative to a measured parent.
+  Independent restarts use the smallest measured tree as their reference.
+* **Prune.** Cycle through estimated column size, estimated latency under
+  Fast's byte limit, sample size, estimated latency under Exact's limit,
+  sample latency and a shuffled choice favoring multi-node jumps. That sixth
+  slot can rescue a tree the model ranks last. A rejected tree may return
+  on a different sample. A measured tree never consumes a second trial in
+  the same arm. This pruning can miss winners.
+* **Confirm.** Full trials share a randomized schedule and check each
+  round trip. Each arm sees only its own results. Remeasure seeds and
+  budget nominees from steps 3, 12 and the final step together. Freeze
+  winners before a fresh replay with twice as many rounds. The size floor
+  is exact among measured trees. Timing winners are estimates. The CSV
+  compares wide to guided at each arm's minimum size and at the same Fast
+  and Exact byte limits. Speedup above 1 means faster decode.
+
+The `trials/` JSON files include parent trees, sample indices, admission
+criteria, actual sizes, timing feedback, planning times, shared measurement
+time and finalist replay. `seed/`, `guided/` and `wide/` store the shortlisted
+trees as reusable pins. Remeasure these after changing kernels.
+
+Two optional diagnostics run after winners are frozen.
+
+* `--audit` repeatedly encodes every one-edit neighbor of each size winner
+  on the full column and takes the largest strict byte reduction. The last
+  entry in `audit/` records the number of neighbors and equal-size ties.
+  Equal or temporarily larger moves could still lead to a smaller stream.
+* `--exhaustive` enumerates every permutation, legal split tree and flat
+  layout over up to six distinct active symbols. For example, use
+  `hits.AdvEngineID.u8` for 2,160 trees. The six-symbol case has 38,880.
+  `exhaustive/` contains the encoded size of every tree. The worker verifies
+  one minimum by decoding it. This certifies minimum bytes only for that
+  alphabet, block size, single segment and codec. It excludes padding with
+  absent symbols and makes no claim about the fastest decoder.

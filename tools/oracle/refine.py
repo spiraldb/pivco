@@ -181,8 +181,8 @@ def refine(args, worker, system, source, block, dest):
     )
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def parser_for(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("inputs", type=Path, nargs="+")
     parser.add_argument(
         "--against", type=Path, required=True, help="directory of seed pins"
@@ -200,6 +200,10 @@ def main():
     parser.add_argument(
         "--backend", choices=["neon", "avx2", "avx512"], default=default
     )
+    return parser
+
+
+def run(parser, experiment):
     args = parser.parse_args()
     if min(args.width, args.steps) < 1 or args.rounds < 4 or args.rounds % 4:
         parser.error("positive steps and width, rounds a positive multiple of four")
@@ -225,8 +229,8 @@ def main():
             source = Path(tmp) / file.name
             source.write_bytes(file.read_bytes())
             for block in blocks:
-                refine(args, worker, system, source, block, args.out)
+                experiment(args, worker, system, source, block, args.out)
 
 
 if __name__ == "__main__":
-    main()
+    run(parser_for(__doc__), refine)
