@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
-"""Compare guided edits and random edits against the same seed trees."""
+"""Compare refinement to its seeds, or wide search to single edits."""
 
 import argparse
 import csv
@@ -19,11 +19,13 @@ def compare(trial):
     arms = trial["targets"]
     case = trial["case"]
     added = sum(len(h["guided"]) for h in trial["history"])
-    if any(len(h["random"]) != len(h["guided"]) for h in trial["history"]):
+    other = "wide" if "wide" in arms else "random"
+    if any(len(h[other]) != len(h["guided"]) for h in trial["history"]):
         raise ValueError("unequal search budgets")
     for objective in ("plus_0bp", "fast", "exact"):
-        base = arms["seed"][objective]
-        for arm in ("guided", "random"):
+        baseline = "guided" if other == "wide" else "seed"
+        base = arms[baseline][objective]
+        for arm in (["wide"] if other == "wide" else ["guided", "random"]):
             chosen = arms[arm][objective]
             if objective != "plus_0bp" and chosen["cap"] != base["cap"]:
                 raise ValueError("different preset budgets")
@@ -37,7 +39,9 @@ def compare(trial):
                 objective=objective,
                 arm=arm,
                 added=added,
-                seed_bytes=replay[a]["bytes"],
+                baseline=baseline,
+                seed_bytes=replay[arms["seed"][objective]["tree"]]["bytes"],
+                baseline_bytes=replay[a]["bytes"],
                 bytes=replay[b]["bytes"],
                 confirmation=paired(screen[a], screen[b]),
                 speedup=paired(replay[a], replay[b]),
@@ -72,11 +76,11 @@ def main():
             writer.writeheader()
             writer.writerows(rows)
     for objective in ("plus_0bp", "fast", "exact"):
-        for arm in ("guided", "random"):
+        for arm in sorted({r["arm"] for r in rows}):
             group = [r for r in rows if r["objective"] == objective and r["arm"] == arm]
-            ratio = sum(r["bytes"] for r in group) / sum(r["seed_bytes"] for r in group)
+            ratio = sum(r["bytes"] for r in group) / sum(r["baseline_bytes"] for r in group)
             speeds = [r["speedup"] for r in group]
-            smaller = sum(r["bytes"] < r["seed_bytes"] for r in group)
+            smaller = sum(r["bytes"] < r["baseline_bytes"] for r in group)
             print(
                 f"{objective:10} {arm:7}  {smaller}/{len(group)} smaller  bytes {ratio - 1:+.3%}  "
                 f"decode geomean {geometric_mean(speeds) - 1:+.2%}  median {median(speeds) - 1:+.2%}"
