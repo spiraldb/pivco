@@ -212,6 +212,15 @@ def describe(rows, targets):
             "size_ratio": goal["bytes"] / base["bytes"],
             "fits": goal["bytes"] <= base["bytes"],
         }
+    for name, target in targets.items():
+        goal = by_tree[target["tree"]]
+        if name not in summary:
+            summary[name] = dict(
+                target_bytes=goal["bytes"],
+                target_ns=goal["confirm_ns"],
+                fits=goal["bytes"] <= target["cap"],
+            )
+        summary[name]["cap"] = target["cap"]
     return summary
 
 
@@ -220,7 +229,7 @@ def inputs(args):
         files = sorted(path.iterdir()) if path.is_dir() else [path]
         for source in files:
             if source.is_file() and not source.name.startswith("."):
-                yield source.resolve()
+                yield source.absolute()
             elif not path.is_dir():
                 raise ValueError(f"missing file {source}")
 
@@ -308,7 +317,11 @@ def evaluate(args, worker, system, source, block, run):
         f"{s} {100 * (v['target_speedup'] - 1):+.2f}% ({v['target_bytes']}/{v['bytes']} B)"
         + ("" if v["fits"] else " OVER BUDGET")
         for s, v in summary.items()
+        if s in ("fast", "exact")
     )
+    for key, entry in summary.items():
+        if entry["target_bytes"] > entry["cap"]:
+            gains += f" {key} OVER SAVED CAP ({entry['target_bytes']}/{entry['cap']} B)"
     print(f"{name} {state} {len(models)} points {len(rows)} timed | {gains}", flush=True)
     return report
 
@@ -328,7 +341,7 @@ def main():
     )
     parser.add_argument("--variants", default="full", help="comma-separated full,horizontal")
     parser.add_argument("--limit", type=int, default=32, help="new trees to time, 0 measures all")
-    parser.add_argument("--rounds", type=int, default=16, help="even number, half for confirmation")
+    parser.add_argument("--rounds", type=int, default=16, help="multiple of four, half for confirmation")
     parser.add_argument("--store", type=Path, default=ROOT / ".bench-data" / "oracle")
     parser.add_argument("--against", type=Path, help="directory of pinned targets to remeasure")
     parser.add_argument(
@@ -344,7 +357,7 @@ def main():
     if (
         any(b < 1 or b > 32768 for b in args.block)
         or args.rounds < 4
-        or args.rounds % 2
+        or args.rounds % 4
         or args.limit < 0
     ):
         parser.error("invalid block size, rounds, or limit")
