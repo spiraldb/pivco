@@ -240,6 +240,32 @@ fn check_reads(version: FormatVersion, bytes: &[u8], input: &[u8]) -> Result<()>
     assert!(view.version() <= version);
     check_view(&view, input)?;
 
+    // A host such as Vortex stores the trees and buffers apart, at addresses and alignments of
+    // its own, and builds the view from them.
+    let trees = owned
+        .trees()
+        .iter()
+        .map(|tree| PivcoTree::from_bytes(&tree.to_bytes()))
+        .collect::<Result<Vec<_>>>()?;
+    let [block_trees, offsets, headers, bodies] = [
+        owned.block_trees_le(),
+        owned.block_offsets_le(),
+        owned.headers(),
+        owned.bodies(),
+    ]
+    .map(misaligned);
+    let parts = BytesView::try_new(
+        len,
+        owned.as_view().block_size(),
+        &trees,
+        &block_trees[1..],
+        &offsets[1..],
+        &headers[1..],
+        &bodies[1..],
+    )?;
+    assert!(parts.version() <= version);
+    check_view(&parts, input)?;
+
     // A view of later blocks starts its directory at a non-zero offset.
     let blocks = view.num_blocks();
     let block_size = view.block_size();
@@ -253,6 +279,14 @@ fn check_reads(version: FormatVersion, bytes: &[u8], input: &[u8]) -> Result<()>
 
 /// Whether a byte satisfies a predicate against a value.
 type Holds = fn(u8, u8) -> bool;
+
+/// A copy of `bytes` from index 1, so that `&copy[1..]` starts one byte past an allocation.
+fn misaligned(bytes: &[u8]) -> Vec<u8> {
+    let mut copy = Vec::with_capacity(bytes.len() + 1);
+    copy.push(0xA5);
+    copy.extend_from_slice(bytes);
+    copy
+}
 
 fn check_view(view: &BytesView<'_>, input: &[u8]) -> Result<()> {
     let len = input.len();

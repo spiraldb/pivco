@@ -15,7 +15,9 @@ The cases, with the input each file decodes to and the recipe that wrote it, are
 [`src/tests/golden/`](../../src/tests/golden/). The tests there check that:
 
 - every file decodes through every read path (whole stream, `ByteDecoder`, owned and borrowed
-  views, ranges, `get`, every predicate, and views of later blocks), on every SIMD level;
+  views, views built with `BytesView::try_new` from separate misaligned buffers as a host such
+  as Vortex stores them, ranges, `get`, every predicate, and views of later blocks), on every
+  SIMD level;
 - re-serializing a parsed file gives back the same bytes;
 - the files of a version cover every tree opcode and bitmap marker that `FormatVersion` lists for
   it, with values reaching each opcode's node, and every feature, pad length, optional `n_right`
