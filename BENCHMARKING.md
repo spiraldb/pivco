@@ -14,6 +14,9 @@ request](#comparing-with-c-in-a-pull-request)).
 
 ## Limited tree oracle
 
+Use the [Python driver](tools/oracle/README.md) for cached searches, batch
+comparisons and immutable targets. Single-column runs need only the binary.
+
 Build the standalone binary and pass a raw byte column. It prints the
 smallest projected block and the fastest estimated decode time for each
 symbol order. Those two estimates can come from different trees.
