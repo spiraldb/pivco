@@ -146,7 +146,11 @@ flat child at depth 2–7, it uses the histogram to estimate how many values rea
 child per block. It chooses vertical packing when both the total count and the projected
 count per block cover at least four complete tiles. This gives the SIMD loop several
 tiles to amortize setup. Four tiles require 512 values at depth 4, 1,024 at depths 2
-and 6, and 2,048 at depths 3, 5 and 7. Readers always follow the opcode.
+and 6, and 2,048 at depths 3, 5 and 7.
+
+For blocks of at least 16 KiB where both root children are non-leaves, a four-bit left
+child stays horizontal. This lets the AVX-512 decoder merge its packed nibbles directly
+at the root. Readers always follow the opcode.
 
 - **Horizontal** (`0x02`–`0x08`). Code `i` starts at bit `i * d`, LSB-first.
 - **Vertical** (`0x12`–`0x17`). Starting at the first value of this node in each block, divide

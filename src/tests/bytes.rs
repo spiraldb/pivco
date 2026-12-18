@@ -1845,6 +1845,25 @@ fn vertical_layout_uses_four_tiles_at_each_width() -> Result<()> {
 }
 
 #[test]
+fn preserve_packed_nibbles_for_fused_root_merge() -> Result<()> {
+    let mut wire = vec![1, 4];
+    wire.extend(0..16);
+    wire.push(4);
+    wire.extend(16..32);
+    let mut counts = [0; 256];
+    counts[..32].fill(512);
+    for (block_size, left) in [(8192, 0x14), (16_384, 4)] {
+        let mut tree = PivcoTree::from_bytes(&wire)?;
+        tree.choose_layouts(&counts, block_size);
+        let mut expected = wire.clone();
+        expected[1] = left;
+        expected[18] = 0x14;
+        assert_eq!(tree.to_bytes(), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_horizontal_and_vertical_children() -> Result<()> {
     // The two children have equal depth and different packing. The right child
     // starts at a nonzero rank and receives a partial tile after a full one.

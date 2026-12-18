@@ -1035,11 +1035,23 @@ impl PivcoTree {
     /// For children, require four full tiles both in the input and per projected block.
     pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
         const MIN_TILES: usize = 4;
-        if self.nodes.len() < 2 {
-            return;
-        }
+        // The AVX-512 root merge can consume the left child's packed nibbles
+        // directly. In DFS order the left child immediately follows the root.
+        let children = match &mut self.nodes[..] {
+            [
+                PivcoNode::Internal {
+                    left_child: ChildSpec::Node(_),
+                    right_child: ChildSpec::Node(_),
+                    ..
+                },
+                PivcoNode::Flat { depth: 4, .. },
+                rest @ ..,
+            ] if block_size >= 16 * 1024 => rest,
+            [_, rest @ ..] => rest,
+            [] => return,
+        };
         let mut total = None;
-        for node in &mut self.nodes[1..] {
+        for node in children {
             let PivcoNode::Flat {
                 depth: depth @ 2..=7,
                 base_rank,
