@@ -16,6 +16,7 @@ use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::format::FormatVersion;
 use crate::inspect::Field;
 use crate::inspect::NodeRef;
 use crate::inspect::Trace;
@@ -551,6 +552,27 @@ type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
 
 const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
 
+/// The newest format version among the opcodes of `nodes`.
+fn nodes_version(nodes: &[PivcoNode]) -> FormatVersion {
+    nodes
+        .iter()
+        .map(|node| {
+            match *node {
+                PivcoNode::SingleLeaf { .. } => TreeOpcode::Leaf,
+                PivcoNode::Internal { .. } => TreeOpcode::Internal,
+                PivcoNode::Flat {
+                    depth,
+                    vertical: true,
+                    ..
+                } => TreeOpcode::VerticalFlat { depth },
+                PivcoNode::Flat { depth, .. } => TreeOpcode::Flat { depth },
+            }
+            .since()
+        })
+        .max()
+        .unwrap_or(FormatVersion::OLDEST)
+}
+
 /// Compiled chunk-level wavelet tree shared across blocks in an encoded byte stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "cached tree metadata flags")]
@@ -577,6 +599,9 @@ pub struct PivcoTree {
     /// Largest symbol byte present as a leaf in this tree (`0` for an empty/single-zero tree),
     /// allowing bounded SIMD LUT gathers (`< 64`, `< 128`, `< 192`).
     pub(crate) max_sym: u8,
+    /// The newest format version among the nodes' opcodes, kept current by every constructor
+    /// and by [`Self::choose_layouts`] so that [`Self::version`] is a field read.
+    pub(crate) version: FormatVersion,
 }
 
 /// Most raw nodes an uncompiled binary tree over at most [`MAX_SYMBOLS`] leaves can hold
@@ -964,6 +989,20 @@ impl PivcoTree {
         self.is_order_preserving
     }
 
+    /// The oldest format version whose opcodes include every opcode in this tree.
+    ///
+    /// ```
+    /// use pivco::{FormatVersion, PivcoTree};
+    ///
+    /// let tree = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x00, b'b'])?;
+    /// assert_eq!(tree.version(), FormatVersion::V1);
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn version(&self) -> FormatVersion {
+        self.version
+    }
+
     /// Returns the lookup table mapping symbol `0..256` to its DFS rank.
     ///
     /// Use [`Self::rank_of`] to check whether a symbol is present in the tree.
@@ -1028,6 +1067,7 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth: 0,
             max_sym: sym,
+            version: TreeOpcode::Leaf.since(),
         }
     }
 
@@ -1060,6 +1100,7 @@ impl PivcoTree {
                 }
             }
         }
+        self.version = nodes_version(&self.nodes);
     }
 
     fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
@@ -1110,6 +1151,7 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth,
             max_sym,
+            version: nodes_version(&nodes),
         }
     }
 
@@ -1241,6 +1283,7 @@ impl PivcoTree {
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
         self.has_all_256 = self.rank_to_sym.len() == MAX_SYMBOLS;
+        self.version = nodes_version(&self.nodes);
         self.max_internal_depth = max_internal_depth;
         self.has_vec_vec = has_vec_vec;
         if FULL {
@@ -1594,8 +1637,11 @@ fn mark_seen(seen: &mut [u64; 4], sym: u8) -> bool {
 
 /// Validates byte-alphabet tree metadata without constructing decode nodes or rank tables.
 /// Raw blocks still require valid trees, including trees no block references.
-pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<()> {
+///
+/// Returns the oldest format version whose opcodes include every opcode in the tree.
+pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<FormatVersion> {
     pivco_ensure!(!bytes.is_empty(), "Empty PivcoTree metadata");
+    let mut version = FormatVersion::OLDEST;
     let mut pos = 0usize;
     let mut seen = [0u64; 4];
     let mut pending = [0u8; MAX_TREE_DEPTH as usize];
@@ -1605,6 +1651,7 @@ pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<()> {
     loop {
         pivco_ensure!(pos < bytes.len(), "Unexpected EOF in PivcoTree");
         let opcode = TreeOpcode::from_byte(bytes[pos])?;
+        version = version.max(opcode.since());
         pos += 1;
         match opcode {
             TreeOpcode::Leaf => {
@@ -1663,7 +1710,7 @@ pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<()> {
         depth = pending[pending_len];
     }
     pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
-    Ok(())
+    Ok(version)
 }
 
 /// The error for a flat run with a symbol out of range or repeated, worded as

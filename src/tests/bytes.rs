@@ -713,7 +713,7 @@ fn byte_container_rejects_unknown_versions_and_reserved_features() -> Result<()>
     let mut container = crate::compress_bytes(b"coconut papaya", ByteOptions::ph())?;
     assert_eq!(crate::decompress_bytes(&container)?, b"coconut papaya");
     for version in 0..=u8::MAX {
-        if version != crate::ContainerHeader::VERSION {
+        if version != crate::FormatVersion::V1.to_byte() {
             container[4] = version;
             assert!(
                 crate::decompress_bytes(&container).is_err(),
@@ -721,7 +721,7 @@ fn byte_container_rejects_unknown_versions_and_reserved_features() -> Result<()>
             );
         }
     }
-    container[4] = crate::ContainerHeader::VERSION;
+    container[4] = crate::FormatVersion::V1.to_byte();
 
     // Only bit 0 (segment trees) is assigned.
     for bit in 1..32 {
@@ -760,6 +760,7 @@ fn test_decompress_rejects_lengths_the_container_cannot_hold() -> Result<()> {
     // Header claiming 2^62 bytes with a single-leaf tree and no block offsets: must fail before
     // allocating anything that size.
     let header = crate::ContainerHeader {
+        version: crate::FormatVersion::V1,
         features: crate::FormatFeatures::NONE,
         block_size: 32_768,
         len: 1 << 62,
@@ -813,6 +814,7 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     //    `decompress_bytes` and `decompress_bytes_into`, matching `EncodedBytes::from_bytes`,
     //    both when `len > 0` (block 0 uses tree 0) and when `len == 0`.
     let header_nonempty = crate::ContainerHeader {
+        version: crate::FormatVersion::V1,
         features: crate::FormatFeatures::SEGMENT_TREES,
         block_size: 32_768,
         len: 4,
@@ -839,6 +841,7 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     }
 
     let header_empty = crate::ContainerHeader {
+        version: crate::FormatVersion::V1,
         features: crate::FormatFeatures::SEGMENT_TREES,
         block_size: 32_768,
         len: 0,
@@ -1907,5 +1910,36 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
             Ok(())
         })?;
     }
+    Ok(())
+}
+
+/// Writers targeting version 1 record it, and every read path accepts it: containers through
+/// the header, independent buffers through `BytesView::version`.
+#[test]
+fn format_version_round_trips_through_every_writer() -> Result<()> {
+    let v1 = crate::FormatVersion::V1;
+    let input: Vec<u8> = (0..40_000u32).map(|i| (i * 7 % 13) as u8).collect();
+    let vertical = PivcoTree::from_bytes(&[
+        0x01, 0x00, 0xF0, 0x14, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    ])?;
+    let opts = ByteOptions::pha()
+        .with_block_size(4_096)
+        .with_segment_blocks(2)
+        .with_version(v1);
+    for encoded in [
+        EncodedBytes::encode(&input, opts)?,
+        EncodedBytes::encode(&[], opts)?,
+        EncodedBytes::encode_with_tree(&input, vertical, opts)?,
+    ] {
+        assert_eq!(encoded.version(), v1);
+        assert!(encoded.as_view().version() <= v1);
+        let container = encoded.to_bytes()?;
+        assert_eq!(container[4], v1.to_byte());
+        assert_eq!(crate::ContainerHeader::parse(&container)?.version, v1);
+        assert_eq!(EncodedBytes::from_bytes(&container)?, encoded);
+    }
+    let container = crate::compress_bytes(&input, opts)?;
+    assert_eq!(container[4], v1.to_byte());
+    assert_eq!(crate::decompress_bytes(&container)?, input);
     Ok(())
 }
