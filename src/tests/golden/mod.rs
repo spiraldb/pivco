@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Golden files: byte containers that were written once, checked into `tests/golden/`, and
-//! never change. Every read path must decode them for as long as the crate reads their format
-//! version, so a change that breaks old streams fails here rather than in a reader's data.
+//! Golden files: byte containers checked into `tests/golden/`. Every read path must decode them
+//! for as long as the crate reads their format version, so a change that breaks old streams
+//! fails here rather than in a reader's data. Once a version is frozen its files never change.
 //!
 //! Each [`Case`] pairs a file with the input it decodes to and the recipe that wrote it. Natural
 //! cases come from the encoder; forced cases from the [reference writer](refwriter), for
@@ -11,7 +11,7 @@
 //! feature of the version, which [`golden_files_cover_the_format`] checks.
 //!
 //! To add a case, append it to its version's `CASES` and write its file with the ignored
-//! `bless` test (see `tests/golden/README.md`). Never rewrite an existing file.
+//! `bless` test (see `tests/golden/README.md`).
 
 // Blessing compiles the cases without their files, and so without the tests that read them.
 #![cfg_attr(pivco_bless, allow(dead_code, unused_imports))]
@@ -93,8 +93,31 @@ pub(super) struct Case {
     pub build: fn(&[u8]) -> Result<Vec<u8>>,
 }
 
-/// The golden files of each format version, and the directory under `tests/golden/` they live in.
-const VERSIONS: [(FormatVersion, &str, &[Case]); 1] = [(FormatVersion::V1, "v1", v1::CASES)];
+/// The golden files of one format version.
+struct Corpus {
+    version: FormatVersion,
+    /// Directory under `tests/golden/`.
+    dir: &'static str,
+    cases: &'static [Case],
+    /// `None` while the format is unstable, when `PIVCO_BLESS=force` may rewrite the files.
+    /// Freezing a version records each file's [`checksum`] here: from then on its files never
+    /// change, and the bless test refuses to write them.
+    frozen: Option<&'static [(&'static str, u64)]>,
+}
+
+const VERSIONS: [Corpus; 1] = [Corpus {
+    version: FormatVersion::V1,
+    dir: "v1",
+    cases: v1::CASES,
+    frozen: None,
+}];
+
+/// FNV-1a over `bytes`, the checksum a frozen version records for each file.
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3)
+    })
+}
 
 /// Most bytes one golden file may take, and all of them together: they are in every checkout.
 const FILE_BUDGET: usize = 16 * 1024;
@@ -102,9 +125,9 @@ const TOTAL_BUDGET: usize = 64 * 1024;
 
 /// Runs `check` on every case, naming the case that failed.
 fn each_case(check: impl Fn(FormatVersion, &Case) -> Result<()>) {
-    for (version, _, cases) in VERSIONS {
-        for case in cases {
-            if let Err(error) = check(version, case) {
+    for v in &VERSIONS {
+        for case in v.cases {
+            if let Err(error) = check(v.version, case) {
                 panic!("golden file {} ({}): {error:?}", case.name, case.about);
             }
         }
@@ -124,20 +147,66 @@ fn golden_files_decode_through_every_read_path() {
     });
 }
 
-/// Miri decodes the short files once each, which still runs the decoders over every flat
-/// layout, constant, sparse and raw bitmaps, segment trees and raw blocks.
+/// The cases Miri decodes, in about a minute: every bitmap marker kind, a flipped rANS table,
+/// vertical tiles of every depth, segment trees and raw blocks.
+/// [`miri_cases_cover_every_kind_of_payload`] checks that they still do.
+const MIRI_CASES: [&str; 7] = [
+    "block_size_1",
+    "raw_mixed",
+    "segment_trees_forced",
+    "mixed_h_v",
+    "flat_roots_vertical",
+    "bitmap_markers",
+    "rans_edges",
+];
+
 #[cfg(all(not(pivco_bless), miri))]
 #[test]
 fn golden_files_decode_under_miri() {
-    /// Longest input decoded.
-    const MIRI_MAX_LEN: usize = 4096;
     each_case(|_, case| {
-        let input = (case.input)();
-        if input.len() <= MIRI_MAX_LEN {
-            assert_eq!(decompress_bytes(case.bytes)?, input);
+        if MIRI_CASES.contains(&case.name) {
+            let input = (case.input)();
+            with_each_simd_level(|| {
+                assert_eq!(decompress_bytes(case.bytes)?, input);
+                Ok(())
+            })?;
         }
         Ok(())
     });
+}
+
+#[cfg(not(pivco_bless))]
+#[test]
+#[cfg_attr(miri, ignore = "checks the case list, not memory safety")]
+fn miri_cases_cover_every_kind_of_payload() {
+    let mut seen = Seen::default();
+    for case in v1::CASES.iter().filter(|c| MIRI_CASES.contains(&c.name)) {
+        seen.record(case);
+    }
+    for marker in [
+        BitmapMarker::Raw,
+        BitmapMarker::AllZero,
+        BitmapMarker::AllOne,
+        BitmapMarker::SparseOnes,
+        BitmapMarker::SparseZeros,
+    ] {
+        assert!(seen.markers.contains(&marker.to_byte()), "{marker:?}");
+    }
+    assert!(seen.markers.iter().any(|&m| m & 0xC0 == 0x80), "rANS");
+    assert!(
+        seen.markers.iter().any(|&m| m & 0xC0 == 0xC0),
+        "flipped rANS"
+    );
+    for depth in 2..=7 {
+        assert_eq!(
+            seen.vertical.get(&depth),
+            Some(&(true, true)),
+            "vertical depth {depth}"
+        );
+    }
+    for field in ["raw block", "block tree"] {
+        assert!(seen.fields.contains(field), "{field}");
+    }
 }
 
 /// Reads `bytes` every way the crate offers and compares each answer with `input`.
@@ -246,6 +315,7 @@ fn check_view(view: &BytesView<'_>, input: &[u8]) -> Result<()> {
 /// Natural files are allowed to differ from what today's encoder writes.
 #[cfg(not(pivco_bless))]
 #[test]
+#[cfg_attr(miri, ignore = "runs the reference writer, which Miri need not check")]
 fn forced_golden_files_regenerate() {
     each_case(|_, case| {
         if case.kind == Kind::Forced {
@@ -268,12 +338,12 @@ fn forced_golden_files_regenerate() {
     ignore = "decodes every file once more; the decode test covers miri"
 )]
 fn golden_files_cover_the_format() {
-    for (version, _, cases) in VERSIONS {
+    for v in &VERSIONS {
         let mut seen = Seen::default();
-        for case in cases {
+        for case in v.cases {
             seen.record(case);
         }
-        seen.check(version);
+        seen.check(v.version);
     }
 }
 
@@ -298,16 +368,21 @@ impl Seen {
         assert!(layout.error.is_none(), "{}: {:?}", case.name, layout.error);
         // The opcode of each (tree, node).
         let mut nodes: BTreeMap<(u16, u16), TreeOpcode> = BTreeMap::new();
+        // Trees with a leaf under an internal node.
+        let mut leaf_trees = BTreeSet::new();
         let mut rans_body = BTreeMap::new();
         for region in &layout.regions {
             let len = region.end - region.start;
             match region.field {
-                Field::TreeOpcode { node, opcode, .. } => {
-                    self.opcodes.insert(opcode.to_byte());
-                    if let (NodeRef::Node(i), Some(t)) = (node, region.tree) {
+                Field::TreeOpcode { node, opcode, .. } => match (node, region.tree) {
+                    (NodeRef::Node(i), Some(t)) => {
                         nodes.insert((t, i), opcode);
                     }
-                }
+                    (NodeRef::Leaf(_), Some(t)) => {
+                        leaf_trees.insert(t);
+                    }
+                    _ => {}
+                },
                 Field::BitmapMarker(marker) => {
                     self.markers.insert(marker.to_byte());
                 }
@@ -362,8 +437,16 @@ impl Seen {
         if rans_body.keys().any(|k| !padded.contains(k)) {
             self.rans_pads.insert(0);
         }
+        // An opcode counts only if its node holds values in some block. A leaf under an
+        // internal node is never visited itself, so it counts when its tree's root is.
         for block in &layout.blocks {
+            if leaf_trees.contains(&block.tree) && !block.visits.is_empty() {
+                self.opcodes.insert(TreeOpcode::Leaf.to_byte());
+            }
             for visit in &block.visits {
+                if let Some(opcode) = nodes.get(&(block.tree, visit.node)) {
+                    self.opcodes.insert(opcode.to_byte());
+                }
                 if let Some(TreeOpcode::VerticalFlat { depth }) =
                     nodes.get(&(block.tree, visit.node))
                 {
@@ -376,18 +459,13 @@ impl Seen {
         }
     }
 
+    /// Checks that the files of `version` hold every value it and earlier versions list.
     fn check(&self, version: FormatVersion) {
-        let opcodes: BTreeSet<u8> = (0..=255u8)
-            .filter(|&b| TreeOpcode::from_byte(b).is_ok_and(|op| op.since() <= version))
-            .collect();
-        assert_eq!(
-            opcodes.difference(&self.opcodes).count(),
-            0,
-            "opcodes missing"
-        );
-        let markers: BTreeSet<u8> = (0..=255u8)
-            .filter(|&b| BitmapMarker::from_byte(b).is_ok_and(|m| m.since() <= version))
-            .collect();
+        let upto = || FormatVersion::ALL.iter().filter(move |&&v| v <= version);
+        let opcodes: BTreeSet<u8> = upto().flat_map(|v| v.tree_opcodes()).copied().collect();
+        let missing: Vec<_> = opcodes.difference(&self.opcodes).collect();
+        assert!(missing.is_empty(), "opcodes missing: {missing:02x?}");
+        let markers: BTreeSet<u8> = upto().flat_map(|v| v.bitmap_markers()).copied().collect();
         let missing: Vec<_> = markers.difference(&self.markers).collect();
         assert!(missing.is_empty(), "markers missing: {missing:02x?}");
         let features = version.features();
@@ -454,7 +532,7 @@ fn golden_files_stay_small() {
     });
     let total: usize = VERSIONS
         .iter()
-        .flat_map(|v| v.2)
+        .flat_map(|v| v.cases)
         .map(|c| c.bytes.len())
         .sum();
     assert!(total <= TOTAL_BUDGET, "{total} bytes of golden files");
@@ -466,7 +544,10 @@ fn golden_files_stay_small() {
 fn golden_files_are_listed() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
-    for (_, name, cases) in VERSIONS {
+    for Corpus {
+        dir: name, cases, ..
+    } in VERSIONS
+    {
         let mut files: Vec<_> = std::fs::read_dir(dir.join(name))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -488,6 +569,7 @@ fn golden_files_are_listed() {
 /// With `Choice::Canonical` everywhere, the reference writer writes what the encoder writes
 /// without adaptive bitmaps, so the two agree on the layout of every node and flat code.
 #[test]
+#[cfg_attr(miri, ignore = "runs the reference writer, which Miri need not check")]
 fn reference_writer_matches_the_encoder() -> Result<()> {
     let inputs: [(&[u8], Vec<u8>, usize); 4] = [
         (v1::MIXED_TREE, v1::mixed_input(), v1::MIXED_BLOCK),
@@ -548,10 +630,39 @@ fn fit(tree: &[u8], input: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
     }
 }
 
-/// Writes the golden files that do not exist yet. Run it with
-/// `RUSTFLAGS="--cfg pivco_bless" cargo test --lib --features std bless -- --ignored`. Set
-/// `PIVCO_BLESS=force` to overwrite existing files, which is only ever right for a case that
-/// has not been merged.
+/// A frozen version's files still have the checksums it recorded, so neither a forced bless
+/// nor a hand edit can change them unnoticed.
+#[cfg(not(pivco_bless))]
+#[test]
+fn frozen_golden_files_are_unchanged() {
+    for v in &VERSIONS {
+        let Some(frozen) = v.frozen else { continue };
+        let mut names: Vec<_> = frozen.iter().map(|&(name, _)| name).collect();
+        let mut expected: Vec<_> = v.cases.iter().map(|c| c.name).collect();
+        names.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(names, expected, "checksums of {}", v.dir);
+        for case in v.cases {
+            let recorded = frozen
+                .iter()
+                .find(|&&(name, _)| name == case.name)
+                .map(|f| f.1);
+            assert_eq!(
+                Some(checksum(case.bytes)),
+                recorded,
+                "{} changed",
+                case.name
+            );
+        }
+    }
+}
+
+/// Writes the golden files that do not exist yet, and prints each version's checksums for
+/// freezing it. Run it with
+/// `RUSTFLAGS="--cfg pivco_bless" cargo test --lib --features std bless -- --ignored --nocapture`.
+///
+/// While a version is unstable, `PIVCO_BLESS=force` rewrites every one of its files. A frozen
+/// version's files are never written.
 #[cfg(all(pivco_bless, feature = "std"))]
 #[test]
 #[ignore = "writes tests/golden; run with --cfg pivco_bless"]
@@ -559,12 +670,23 @@ fn bless() -> Result<()> {
     use std::io::Write;
 
     let force = std::env::var("PIVCO_BLESS").is_ok_and(|v| v == "force");
-    for (_, name, cases) in VERSIONS {
+    for v in &VERSIONS {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/golden")
-            .join(name);
+            .join(v.dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for case in cases {
+        std::println!("checksums of {}:", v.dir);
+        for case in v.cases {
+            let path = dir.join(alloc::format!("{}.pvco", case.name));
+            if v.frozen.is_some() {
+                assert!(
+                    path.exists(),
+                    "{} is frozen; add the case to a new version",
+                    v.dir
+                );
+                std::println!("    (\"{}\", {:#018x}),", case.name, checksum(case.bytes));
+                continue;
+            }
             let input = (case.input)();
             let bytes = (case.build)(&input)?;
             assert_eq!(
@@ -573,7 +695,6 @@ fn bless() -> Result<()> {
                 "{} does not round-trip",
                 case.name
             );
-            let path = dir.join(alloc::format!("{}.pvco", case.name));
             let file = if force {
                 std::fs::File::create(&path)
             } else {
@@ -587,6 +708,8 @@ fn bless() -> Result<()> {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => panic!("{}: {e}", path.display()),
             }
+            let written = std::fs::read(&path).unwrap();
+            std::println!("    (\"{}\", {:#018x}),", case.name, checksum(&written));
         }
     }
     Ok(())

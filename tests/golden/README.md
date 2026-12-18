@@ -13,14 +13,24 @@ The cases, with the input each file decodes to and the recipe that wrote it, are
 - every file decodes through every read path (whole stream, `ByteDecoder`, owned and borrowed
   views, ranges, `get`, every predicate, and views of later blocks), on every SIMD level;
 - re-serializing a parsed file gives back the same bytes;
-- the files of a version cover every tree opcode, bitmap marker and feature of it, every pad
-  length, optional `n_right` and sparse counts, and vertical tiles with and without tails;
+- the files of a version cover every tree opcode and bitmap marker that `FormatVersion` lists for
+  it, with values reaching each opcode's node, and every feature, pad length, optional `n_right`
+  and sparse count, and vertical tiles with and without tails;
 - the reference writer still writes each forced file byte for byte;
-- the files stay within a size budget of 16 KiB each and 64 KiB together.
+- the files stay within a size budget of 16 KiB each and 64 KiB together;
+- the files of a frozen version still have the checksums it recorded.
+
+Miri decodes only the cases in `MIRI_CASES`, which a test checks still cover every kind of
+bitmap and every vertical depth.
 
 ## Rules
 
-- **Never change or delete a file** once it has been merged. If a file stops decoding, the change
+- **Unstable versions may be re-blessed.** While `FORMAT.md` says the format is unstable, a
+  version's `frozen` entry in `src/tests/golden/mod.rs` is `None`, and `PIVCO_BLESS=force`
+  rewrites all of its files after a deliberate format change.
+- **Frozen versions never change.** Freezing a version records each file's checksum in its
+  `frozen` entry; the bless test prints them. From then on the bless test refuses to write the
+  version's files and a test fails if one changes. If a frozen file stops decoding, the change
   that broke it is wrong, or it needs a new format version.
 - **Add a case** for each new opcode, marker or feature, in the files of the version that
   introduces it. A new version gets a new directory (`v2/`) and its own `CASES`.
@@ -38,7 +48,7 @@ The cases, with the input each file decodes to and the recipe that wrote it, are
    RUSTFLAGS="--cfg pivco_bless" cargo test --lib --features std golden::bless -- --ignored
    ```
 
-   `PIVCO_BLESS=force` overwrites existing files. Use it only for cases that are not merged.
+   `PIVCO_BLESS=force` overwrites the existing files of versions that are not frozen.
 3. Add a row to the table below and run `cargo test --lib --features std golden`.
 
 ## Format version 1 (`v1/`)
