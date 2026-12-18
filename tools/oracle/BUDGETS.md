@@ -27,7 +27,7 @@ Each policy minimizes screening latency within its own byte limit.
   the percentage limit. This keeps the default eligible even when the
   strict limit would force a slower decode. It can exceed the strict limit.
 
-Screen in batches of at most 96 candidates with six rounds normalized
+Screen in batches of at most 96 candidates with eight rounds normalized
 to Fast. Retime up to ten nominees per limit together and select from the
 measured frontier using the first half of that schedule. Freeze all picks
 before a fresh replay with twice as many rounds. Speedup is the median

@@ -33,6 +33,10 @@ class Edits(unittest.TestCase):
                 self.assertEqual(n.encode(changed).hex(), other)
                 self.assertNotEqual(other, wire)
 
+    def test_truncated_wire(self):
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            list(n.neighbors("0100"))
+
     def test_recover_exhaustive_adv_engine_minimum(self):
         # The fixed-order model discarded this size winner, one rotation away.
         seed = "0101010000010002000d00340032"

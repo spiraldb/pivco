@@ -51,6 +51,24 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(result["limits"]["keep_3pct"], 110)
         self.assertTrue(all(len(r["times"]) == 16 for r in result["replay"]))
 
+    def test_size_drift_stops_before_replay(self):
+        calls = []
+
+        def measure(wires, rounds, schedule):
+            calls.append(schedule)
+            return [
+                dict(
+                    tree="same",
+                    names=["fast", "exact", "default"],
+                    bytes=len(calls),
+                    times=[1] * rounds,
+                )
+            ]
+
+        with self.assertRaisesRegex(ValueError, "size changed"):
+            budgets.experiment(["same"], measure, 1, 8)
+        self.assertEqual(calls, [1000, 21000])
+
     def test_segmented_default_can_determine_the_floor(self):
         rows = [
             dict(names=["default"], bytes=101),
