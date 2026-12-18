@@ -1,0 +1,573 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+//! Golden files: byte containers that were written once, checked into `tests/golden/`, and
+//! never change. Every read path must decode them for as long as the crate reads their format
+//! version, so a change that breaks old streams fails here rather than in a reader's data.
+//!
+//! Each [`Case`] pairs a file with the input it decodes to and the recipe that wrote it. Natural
+//! cases come from the encoder; forced cases from the [reference writer](refwriter), for
+//! encodings the encoder never chooses. Together they cover every opcode, bitmap marker and
+//! feature of the version, which [`golden_files_cover_the_format`] checks.
+//!
+//! To add a case, append it to its version's `CASES` and write its file with the ignored
+//! `bless` test (see `tests/golden/README.md`). Never rewrite an existing file.
+
+// Blessing compiles the cases without their files, and so without the tests that read them.
+#![cfg_attr(pivco_bless, allow(dead_code, unused_imports))]
+
+mod refwriter;
+
+/// A [`Case`] whose file is `tests/golden/v1/<name>.pvco`. With `--cfg pivco_bless` the file is
+/// not read, so that a new case compiles before its file exists.
+macro_rules! case {
+    ($kind:ident, $name:literal, $about:literal, $input:ident, $build:ident) => {
+        $crate::tests::golden::Case {
+            kind: $crate::tests::golden::Kind::$kind,
+            name: $name,
+            about: $about,
+            #[cfg(not(pivco_bless))]
+            bytes: include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/golden/v1/",
+                $name,
+                ".pvco"
+            )),
+            #[cfg(pivco_bless)]
+            bytes: &[],
+            input: $input,
+            build: $build,
+        }
+    };
+}
+
+mod v1;
+
+use alloc::collections::BTreeMap;
+use alloc::collections::BTreeSet;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use self::refwriter::Block;
+use self::refwriter::Choice;
+use self::refwriter::Node;
+use super::with_each_simd_level;
+use crate::BitmapMarker;
+use crate::ByteDecoder;
+use crate::ByteEncoder;
+use crate::BytePredicate;
+use crate::BytesView;
+use crate::ContainerHeader;
+use crate::EncodedBytes;
+use crate::FormatVersion;
+use crate::PivcoTree;
+use crate::Result;
+use crate::TreeOpcode;
+use crate::decompress_bytes;
+use crate::decompressed_len;
+use crate::inspect::Field;
+use crate::inspect::NodeRef;
+use crate::inspect::inspect_bytes;
+
+/// How a golden file was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// By the encoder. Its output may change, so the file is never compared with a rerun.
+    Natural,
+    /// By the reference writer, which must reproduce the file exactly.
+    Forced,
+}
+
+/// One golden file.
+pub(super) struct Case {
+    pub kind: Kind,
+    /// File stem.
+    pub name: &'static str,
+    /// What the file is for.
+    pub about: &'static str,
+    /// The file.
+    pub bytes: &'static [u8],
+    /// The bytes it decodes to.
+    pub input: fn() -> Vec<u8>,
+    /// Writes the file from its input.
+    pub build: fn(&[u8]) -> Result<Vec<u8>>,
+}
+
+/// The golden files of each format version, and the directory under `tests/golden/` they live in.
+const VERSIONS: [(FormatVersion, &str, &[Case]); 1] = [(FormatVersion::V1, "v1", v1::CASES)];
+
+/// Most bytes one golden file may take, and all of them together: they are in every checkout.
+const FILE_BUDGET: usize = 16 * 1024;
+const TOTAL_BUDGET: usize = 64 * 1024;
+
+/// Runs `check` on every case, naming the case that failed.
+fn each_case(check: impl Fn(FormatVersion, &Case) -> Result<()>) {
+    for (version, _, cases) in VERSIONS {
+        for case in cases {
+            if let Err(error) = check(version, case) {
+                panic!("golden file {} ({}): {error:?}", case.name, case.about);
+            }
+        }
+    }
+}
+
+#[cfg(not(pivco_bless))]
+#[test]
+fn golden_files_decode_through_every_read_path() {
+    each_case(|version, case| {
+        let input = (case.input)();
+        with_each_simd_level(|| check_reads(version, case.bytes, &input))
+    });
+}
+
+/// Reads `bytes` every way the crate offers and compares each answer with `input`.
+fn check_reads(version: FormatVersion, bytes: &[u8], input: &[u8]) -> Result<()> {
+    let len = input.len();
+    assert_eq!(ContainerHeader::parse(bytes)?.version, version);
+    assert_eq!(decompressed_len(bytes)?, len);
+    assert_eq!(decompress_bytes(bytes)?, input);
+    let mut out = vec![0; len];
+    assert_eq!(ByteDecoder::new().decompress_into(bytes, &mut out)?, len);
+    assert_eq!(out, input);
+
+    let owned = EncodedBytes::from_bytes(bytes)?;
+    assert_eq!(owned.decode()?, input);
+    assert_eq!(
+        owned.to_bytes()?,
+        bytes,
+        "re-serializing changed the container"
+    );
+
+    let mut trees = Vec::new();
+    let view = BytesView::parse(bytes, &mut trees)?;
+    assert!(view.version() <= version);
+    check_view(&view, input)?;
+
+    // A view of later blocks starts its directory at a non-zero offset.
+    let blocks = view.num_blocks();
+    let block_size = view.block_size();
+    if blocks >= 2 {
+        check_view(&view.slice_blocks(1..blocks)?, &input[block_size..])?;
+        let end = (2 * block_size).min(len);
+        check_view(&view.slice_blocks(1..2)?, &input[block_size..end])?;
+    }
+    Ok(())
+}
+
+/// Whether a byte satisfies a predicate against a value.
+type Holds = fn(u8, u8) -> bool;
+
+fn check_view(view: &BytesView<'_>, input: &[u8]) -> Result<()> {
+    let len = input.len();
+    assert_eq!(view.len(), len);
+    assert_eq!(view.decode()?, input);
+
+    let block_size = view.block_size();
+    let mut ranges = vec![(0, len), (len / 3, len - len / 3), (len, len)];
+    if len > block_size {
+        ranges.push((block_size - 1, block_size + 1));
+    }
+    for (start, end) in ranges {
+        assert_eq!(
+            view.decode_range(start, end)?,
+            &input[start..end],
+            "range {start}..{end}"
+        );
+    }
+
+    let step = if cfg!(miri) { len / 7 } else { len / 211 }.max(1);
+    let positions = (0..len)
+        .step_by(step)
+        .chain((block_size..len).step_by(block_size))
+        .chain(len.checked_sub(1));
+    for i in positions {
+        assert_eq!(view.get(i)?, input[i], "get({i})");
+    }
+
+    // Symbols at both ends, the most common one, and a byte the stream never holds.
+    let mut counts = [0usize; 256];
+    for &b in input {
+        counts[usize::from(b)] += 1;
+    }
+    let mut probes: Vec<u8> = input
+        .first()
+        .into_iter()
+        .chain(input.last())
+        .copied()
+        .collect();
+    probes.extend((0..=255u8).max_by_key(|&b| counts[usize::from(b)]));
+    probes.extend((0..=255u8).find(|&b| counts[usize::from(b)] == 0));
+    let ordered = view.trees().iter().all(PivcoTree::is_order_preserving);
+    for &v in &probes {
+        let mut preds: Vec<(BytePredicate, Holds)> = vec![
+            (BytePredicate::Eq(v), |b, v| b == v),
+            (BytePredicate::NotEq(v), |b, v| b != v),
+        ];
+        if ordered {
+            preds.extend([
+                (BytePredicate::Lt(v), (|b, v| b < v) as Holds),
+                (BytePredicate::Lte(v), |b, v| b <= v),
+                (BytePredicate::Gt(v), |b, v| b > v),
+                (BytePredicate::Gte(v), |b, v| b >= v),
+            ]);
+        }
+        for (pred, holds) in preds {
+            let mut expected = vec![0u8; len.div_ceil(8)];
+            for (i, &b) in input.iter().enumerate() {
+                expected[i / 8] |= u8::from(holds(b, v)) << (i % 8);
+            }
+            assert_eq!(view.evaluate_predicate(pred)?, expected, "{pred:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Forced files come from the reference writer, which must still write them byte for byte.
+/// Natural files are allowed to differ from what today's encoder writes.
+#[cfg(not(pivco_bless))]
+#[test]
+fn forced_golden_files_regenerate() {
+    each_case(|_, case| {
+        if case.kind == Kind::Forced {
+            let rebuilt = (case.build)(&(case.input)())?;
+            assert!(
+                rebuilt == case.bytes,
+                "the reference writer no longer writes this file"
+            );
+        }
+        Ok(())
+    });
+}
+
+/// Every opcode, marker and feature of each version is in one of its golden files, along with
+/// the optional fields and pads, and vertical flat nodes with whole tiles and with tails.
+#[cfg(not(pivco_bless))]
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "decodes every file once more; the decode test covers miri"
+)]
+fn golden_files_cover_the_format() {
+    for (version, _, cases) in VERSIONS {
+        let mut seen = Seen::default();
+        for case in cases {
+            seen.record(case);
+        }
+        seen.check(version);
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    opcodes: BTreeSet<u8>,
+    markers: BTreeSet<u8>,
+    features: BTreeSet<u64>,
+    fields: BTreeSet<&'static str>,
+    sparse_pads: BTreeSet<usize>,
+    rans_pads: BTreeSet<usize>,
+    block_pads: BTreeSet<usize>,
+    /// For each vertical depth, whether a node held whole tiles, and whether it held a tail.
+    vertical: BTreeMap<u8, (bool, bool)>,
+    empty: bool,
+    block_sizes: BTreeSet<usize>,
+}
+
+impl Seen {
+    fn record(&mut self, case: &Case) {
+        let layout = inspect_bytes(case.bytes);
+        assert!(layout.error.is_none(), "{}: {:?}", case.name, layout.error);
+        // The opcode of each (tree, node).
+        let mut nodes: BTreeMap<(u16, u16), TreeOpcode> = BTreeMap::new();
+        let mut rans_body = BTreeMap::new();
+        for region in &layout.regions {
+            let len = region.end - region.start;
+            match region.field {
+                Field::TreeOpcode { node, opcode, .. } => {
+                    self.opcodes.insert(opcode.to_byte());
+                    if let (NodeRef::Node(i), Some(t)) = (node, region.tree) {
+                        nodes.insert((t, i), opcode);
+                    }
+                }
+                Field::BitmapMarker(marker) => {
+                    self.markers.insert(marker.to_byte());
+                }
+                Field::Features(features) => {
+                    for bit in 0..64 {
+                        if features.bits() & 1 << bit != 0 {
+                            self.features.insert(1 << bit);
+                        }
+                    }
+                }
+                Field::BlockSize(size) => {
+                    self.block_sizes.insert(usize::from(size));
+                }
+                Field::Len(0) => self.empty = true,
+                Field::NRight(_) => {
+                    self.fields.insert("n_right");
+                }
+                Field::SparseCount(_) => {
+                    self.fields.insert("sparse count");
+                }
+                Field::SparsePad => {
+                    self.sparse_pads.insert(len);
+                }
+                Field::RansPad => {
+                    self.rans_pads.insert(len);
+                }
+                // A rANS bitmap without a pad region has a pad of 0.
+                Field::RansCodedLen(_) => {
+                    rans_body.insert((region.block, region.node), 0);
+                }
+                Field::BlockPad => {
+                    self.block_pads.insert(len);
+                }
+                Field::OffsetsPad => {
+                    self.fields.insert("offsets pad");
+                }
+                Field::RawBlock => {
+                    self.fields.insert("raw block");
+                }
+                Field::BlockTree { .. } => {
+                    self.fields.insert("block tree");
+                }
+                _ => {}
+            }
+        }
+        let padded = layout
+            .regions
+            .iter()
+            .filter(|r| r.field == Field::RansPad)
+            .map(|r| (r.block, r.node))
+            .collect::<BTreeSet<_>>();
+        if rans_body.keys().any(|k| !padded.contains(k)) {
+            self.rans_pads.insert(0);
+        }
+        for block in &layout.blocks {
+            for visit in &block.visits {
+                if let Some(TreeOpcode::VerticalFlat { depth }) =
+                    nodes.get(&(block.tree, visit.node))
+                {
+                    let tile = 64 * 8 / gcd(8, usize::from(*depth));
+                    let entry = self.vertical.entry(*depth).or_default();
+                    entry.0 |= visit.n >= tile;
+                    entry.1 |= visit.n % tile != 0;
+                }
+            }
+        }
+    }
+
+    fn check(&self, version: FormatVersion) {
+        let opcodes: BTreeSet<u8> = (0..=255u8)
+            .filter(|&b| TreeOpcode::from_byte(b).is_ok_and(|op| op.since() <= version))
+            .collect();
+        assert_eq!(
+            opcodes.difference(&self.opcodes).count(),
+            0,
+            "opcodes missing"
+        );
+        let markers: BTreeSet<u8> = (0..=255u8)
+            .filter(|&b| BitmapMarker::from_byte(b).is_ok_and(|m| m.since() <= version))
+            .collect();
+        let missing: Vec<_> = markers.difference(&self.markers).collect();
+        assert!(missing.is_empty(), "markers missing: {missing:02x?}");
+        let features = version.features();
+        for bit in 0..64 {
+            let feature = 1u64 << bit;
+            if features.bits() & feature != 0 {
+                assert!(
+                    self.features.contains(&feature),
+                    "feature {feature:#x} missing"
+                );
+            }
+        }
+        for field in [
+            "n_right",
+            "sparse count",
+            "offsets pad",
+            "raw block",
+            "block tree",
+        ] {
+            assert!(self.fields.contains(field), "{field} missing");
+        }
+        assert_eq!(self.sparse_pads, BTreeSet::from([1]), "sparse pads");
+        assert_eq!(self.rans_pads, BTreeSet::from([0, 1, 2, 3]), "rANS pads");
+        assert_eq!(self.block_pads, BTreeSet::from([1, 2, 3]), "block pads");
+        for depth in 2..=7 {
+            assert_eq!(
+                self.vertical.get(&depth),
+                Some(&(true, true)),
+                "vertical depth {depth}"
+            );
+        }
+        assert!(self.empty, "empty stream missing");
+        for size in [
+            1,
+            crate::DEFAULT_BYTE_BLOCK_SIZE,
+            crate::MAX_BYTE_BLOCK_SIZE,
+        ] {
+            assert!(
+                self.block_sizes.contains(&size),
+                "block size {size} missing"
+            );
+        }
+    }
+}
+
+const fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+#[cfg(not(pivco_bless))]
+#[test]
+fn golden_files_stay_small() {
+    each_case(|_, case| {
+        assert!(
+            case.bytes.len() >= ContainerHeader::BYTES,
+            "not a container"
+        );
+        assert!(
+            case.bytes.len() <= FILE_BUDGET,
+            "{} bytes",
+            case.bytes.len()
+        );
+        Ok(())
+    });
+    let total: usize = VERSIONS
+        .iter()
+        .flat_map(|v| v.2)
+        .map(|c| c.bytes.len())
+        .sum();
+    assert!(total <= TOTAL_BUDGET, "{total} bytes of golden files");
+}
+
+/// The README lists every case, and every file in a version's directory is a case.
+#[cfg(all(not(pivco_bless), feature = "std", not(miri)))]
+#[test]
+fn golden_files_are_listed() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
+    for (_, name, cases) in VERSIONS {
+        let mut files: Vec<_> = std::fs::read_dir(dir.join(name))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        let mut expected: Vec<_> = cases
+            .iter()
+            .map(|c| alloc::format!("{}.pvco", c.name))
+            .collect();
+        expected.sort();
+        assert_eq!(files, expected, "files in tests/golden/{name}");
+        for case in cases {
+            let row = alloc::format!("| `{}` | {} |", case.name, case.about);
+            assert!(readme.contains(&row), "README row missing: {row}");
+        }
+    }
+}
+
+/// With `Choice::Canonical` everywhere, the reference writer writes what the encoder writes
+/// without adaptive bitmaps, so the two agree on the layout of every node and flat code.
+#[test]
+fn reference_writer_matches_the_encoder() -> Result<()> {
+    let inputs: [(&[u8], Vec<u8>, usize); 4] = [
+        (v1::MIXED_TREE, v1::mixed_input(), v1::MIXED_BLOCK),
+        (v1::MARKERS_TREE, v1::markers_input(), v1::MARKERS_BLOCK),
+        (&[0x01, 0x17], v1::depth11_input(), 2048),
+        (&[0x15], v1::flat_v_input(), v1::FLAT_V_BLOCK),
+    ];
+    let mut encoder = ByteEncoder::new();
+    for (tree_bytes, input, block_size) in inputs {
+        let (tree_bytes, input) = fit(tree_bytes, input);
+        let tree = PivcoTree::from_bytes(&tree_bytes)?;
+        let node = Node::parse(&tree_bytes);
+        for (b, values) in input.chunks(block_size).enumerate() {
+            let (mut headers, mut body) = (Vec::new(), Vec::new());
+            encoder.encode_block(&tree, values, false, &mut headers, &mut body)?;
+            let reference = Block::coded(&node, values, b, &|_| Choice::Canonical);
+            assert_eq!(reference.headers, headers, "headers of block {b}");
+            assert_eq!(reference.body, body, "body of block {b}");
+        }
+    }
+    Ok(())
+}
+
+/// Turns a shorthand tree into one that codes `input`: `[0x01, 0x17]` is a vertical depth-7
+/// node beside a leaf, and `[0x15]` a vertical depth-5 root, over the input's own symbols.
+fn fit(tree: &[u8], input: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+    let mut symbols: Vec<u8> = input
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    match *tree {
+        [0x01, op] => {
+            let depth = op & 0x0F;
+            let flat = &symbols[..1 << depth];
+            let leaf = symbols[1 << depth];
+            let mut bytes = vec![0x01, op];
+            bytes.extend_from_slice(flat);
+            bytes.extend_from_slice(&[0x00, leaf]);
+            let keep: BTreeSet<u8> = flat.iter().copied().chain([leaf]).collect();
+            (
+                bytes,
+                input.into_iter().filter(|b| keep.contains(b)).collect(),
+            )
+        }
+        [op] => {
+            symbols.truncate(1 << (op & 0x0F));
+            let mut bytes = vec![op];
+            bytes.extend_from_slice(&symbols);
+            let keep: BTreeSet<u8> = symbols.into_iter().collect();
+            (
+                bytes,
+                input.into_iter().filter(|b| keep.contains(b)).collect(),
+            )
+        }
+        _ => (tree.to_vec(), input),
+    }
+}
+
+/// Writes the golden files that do not exist yet. Run it with
+/// `RUSTFLAGS="--cfg pivco_bless" cargo test --lib --features std bless -- --ignored`. Set
+/// `PIVCO_BLESS=force` to overwrite existing files, which is only ever right for a case that
+/// has not been merged.
+#[cfg(all(pivco_bless, feature = "std"))]
+#[test]
+#[ignore = "writes tests/golden; run with --cfg pivco_bless"]
+fn bless() -> Result<()> {
+    use std::io::Write;
+
+    let force = std::env::var("PIVCO_BLESS").is_ok_and(|v| v == "force");
+    for (_, name, cases) in VERSIONS {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden")
+            .join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for case in cases {
+            let input = (case.input)();
+            let bytes = (case.build)(&input)?;
+            assert_eq!(
+                decompress_bytes(&bytes)?,
+                input,
+                "{} does not round-trip",
+                case.name
+            );
+            let path = dir.join(alloc::format!("{}.pvco", case.name));
+            let file = if force {
+                std::fs::File::create(&path)
+            } else {
+                std::fs::File::create_new(&path)
+            };
+            match file {
+                Ok(mut file) => {
+                    file.write_all(&bytes).unwrap();
+                    std::println!("wrote {} ({} bytes)", path.display(), bytes.len());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", path.display()),
+            }
+        }
+    }
+    Ok(())
+}

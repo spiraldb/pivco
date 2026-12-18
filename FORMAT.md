@@ -127,6 +127,10 @@ assigns a marker must also make decoders check it against the stream's version.
 | --- | --- |
 | `1` | Every tree opcode, bitmap marker and feature bit in this document |
 
+[Golden files](tests/golden/README.md) pin each version: containers written once, which every
+reader must decode for as long as it reads their version. Their cases cover every value the
+version assigns.
+
 ## Feature bits
 
 The container stores [`FormatFeatures`](src/format.rs) as a little-endian `u32` in bytes
