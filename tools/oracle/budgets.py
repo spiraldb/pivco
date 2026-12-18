@@ -39,7 +39,7 @@ def experiment(trees, measure, width, rounds):
     random.Random(210).shuffle(order)
     feedback = {}
     for start in range(0, len(order), width):
-        rows = measure(order[start : start + width], 6, 1000 + start)
+        rows = measure(order[start : start + width], 8, 1000 + start)
         ref = next(r for r in rows if "fast" in r["names"])
         for row in rows:
             relative = median(t / u for t, u in zip(row["times"], ref["times"]))
@@ -60,13 +60,18 @@ def experiment(trees, measure, width, rounds):
     for cap in set(caps.values()):
         eligible = [r["tree"] for r in ranked if r["bytes"] <= cap]
         nominees.update(eligible[:10])
-    selection = measure(sorted(nominees), rounds, 21000)
+
+    def checked(wires, count, schedule):
+        rows = measure(sorted(wires), count, schedule)
+        for row in rows:
+            if row["bytes"] != feedback[row["tree"]]["bytes"]:
+                raise ValueError("encoded size changed between passes")
+        return rows
+
+    selection = checked(nominees, rounds, 21000)
     frontier = oracle.pareto(selection)
     targets = {name: oracle.winner(frontier, cap)["tree"] for name, cap in caps.items()}
-    replay = measure(sorted(set(targets.values())), 2 * rounds, 21001)
-    for row in selection + replay:
-        if row["bytes"] != feedback[row["tree"]]["bytes"]:
-            raise ValueError("encoded size changed between passes")
+    replay = checked(set(targets.values()), 2 * rounds, 21001)
     return dict(
         screened=list(feedback.values()),
         measurements=selection,
@@ -156,6 +161,7 @@ def main():
         parser.error("require rounds divisible by four and a valid block size")
     if args.out.exists():
         parser.error("choose a new output directory")
+    oracle.check_pins(args, sources, [args.block])
     worker = oracle.build()
     system = oracle.identity(worker)
     args.out.mkdir(parents=True)

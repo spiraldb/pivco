@@ -31,7 +31,10 @@ def shape(tree):
             next(data)
         return ("H" if tag < 16 else "V") + str(depth)
 
-    result = visit(0)
+    try:
+        result = visit(0)
+    except StopIteration as exc:
+        raise ValueError("truncated tree") from exc
     if next(data, None) is not None:
         raise ValueError("trailing tree bytes")
     return digest(wire)[:10] + " " + result
@@ -140,11 +143,14 @@ def main():
                 report["case"]["mode"],
             )
         )
-        if args.replay:
-            replay = json.loads((args.replay / path.name).read_text())
-            rows.extend(with_replay(report, replay, args.budget))
-        else:
-            rows.extend(comparisons(report, args.budget))
+        try:
+            if args.replay:
+                replay = json.loads((args.replay / path.name).read_text())
+                rows.extend(with_replay(report, replay, args.budget))
+            else:
+                rows.extend(comparisons(report, args.budget))
+        except (OSError, ValueError) as exc:
+            parser.error(f"{path.name}: {exc}")
     if len(systems) != 1:
         parser.error("expected reports for one build, backend and mode")
     if args.csv:
