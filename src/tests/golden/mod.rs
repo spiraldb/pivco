@@ -462,10 +462,16 @@ impl Seen {
     /// Checks that the files of `version` hold every value it and earlier versions list.
     fn check(&self, version: FormatVersion) {
         let upto = || FormatVersion::ALL.iter().filter(move |&&v| v <= version);
-        let opcodes: BTreeSet<u8> = upto().flat_map(|v| v.tree_opcodes()).copied().collect();
+        let opcodes: BTreeSet<u8> = upto()
+            .flat_map(|v| v.tree_opcodes())
+            .map(|op| op.to_byte())
+            .collect();
         let missing: Vec<_> = opcodes.difference(&self.opcodes).collect();
         assert!(missing.is_empty(), "opcodes missing: {missing:02x?}");
-        let markers: BTreeSet<u8> = upto().flat_map(|v| v.bitmap_markers()).copied().collect();
+        let markers: BTreeSet<u8> = upto()
+            .flat_map(|v| v.bitmap_markers())
+            .map(|m| m.to_byte())
+            .collect();
         let missing: Vec<_> = markers.difference(&self.markers).collect();
         assert!(missing.is_empty(), "markers missing: {missing:02x?}");
         let features = version.features();
