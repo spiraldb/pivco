@@ -22,6 +22,14 @@ def row(name, size, screen, confirm):
 
 
 class OracleTests(unittest.TestCase):
+    def test_symlinks_preserve_column_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "column"
+            blob = Path(tmp) / "blob"
+            blob.write_bytes(b"abc")
+            link.symlink_to(blob)
+            self.assertEqual(list(oracle.inputs(argparse.Namespace(inputs=[link]))), [link])
+
     def test_holdout_never_selects_winner(self):
         rows = [
             row("fast", 110, 11, 10),
@@ -101,7 +109,7 @@ class OracleTests(unittest.TestCase):
             second = [
                 row("fast", 100, 10, 10),
                 row("exact", 100, 9, 9),
-                row("old", 100, 20, 20),
+                row("old", 101, 20, 20),
             ]
             new = dict(order="natural", policy="full", tree="new")
             with (
@@ -129,6 +137,8 @@ class OracleTests(unittest.TestCase):
                 self.assertEqual(time.call_args.args[2], {"old": "pinned"})
                 self.assertEqual(check["state"], "replay+historical")
                 self.assertEqual(check["summary"]["fast"]["target_speedup"], 0.5)
+                self.assertFalse(check["summary"]["plus_0bp"]["fits"])
+                self.assertEqual(check["summary"]["plus_0bp"]["cap"], 100)
                 args.action = "refresh"
                 update = evaluate("v2", "refreshed")
                 self.assertEqual(set(time.call_args.args[2]), {"old", "new"})
