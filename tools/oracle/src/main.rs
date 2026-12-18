@@ -20,6 +20,7 @@ fn cli() -> Command {
         "avx2"
     };
     Command::new("pivco-oracle")
+        .group(clap::ArgGroup::new("action").args(["measure", "screen"]))
         .about("Search size and decode tradeoffs for a raw byte column")
         .arg(
             Arg::new("input")
@@ -67,9 +68,17 @@ fn cli() -> Command {
                 .help("Time checked whole-column decode against Fast and Exact"),
         )
         .arg(
+            Arg::new("screen")
+                .long("screen")
+                .action(clap::ArgAction::SetTrue)
+                .requires_all(["trees", "output"])
+                .conflicts_with("measure")
+                .help("Score supplied trees by encoded bytes and modeled decode on the supplied sample"),
+        )
+        .arg(
             Arg::new("trees")
                 .long("trees")
-                .requires("measure")
+                .requires("action")
                 .value_parser(value_parser!(PathBuf))
                 .help("Replay a search TSV or two-column label/tree TSV instead of searching"),
         )
@@ -119,11 +128,14 @@ fn main() -> Result<()> {
             return Err("--rounds must be even".into());
         }
     }
-    let column = Column::new(input, model, block, pha)?;
     let mut out = match args.get_one::<PathBuf>("output") {
         Some(path) => Some(BufWriter::new(fs::File::create_new(path)?)),
         None => None,
     };
+    if args.get_flag("screen") {
+        return measure::screen(&input, model, block, pha, &args, out.unwrap());
+    }
+    let column = Column::new(input, model, block, pha)?;
     if measure {
         column.measure(&args, &mut out)?;
     } else {
