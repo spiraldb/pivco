@@ -107,6 +107,10 @@ reader of version `N` decodes every stream of versions `1` to `N`. Version `1` i
 version, and it contains every value in this document. The crate's major version is intended
 to track the newest version it writes.
 
+The crate defines each version by the values it adds, in `FormatVersion::tree_opcodes`,
+`FormatVersion::bitmap_markers` and the feature bits' versions ([`src/format.rs`](src/format.rs)).
+A test fails if a parser accepts a value that no version lists.
+
 A stream needs the newest version among the values it uses. Writers take a target version
 ([`ByteOptions::with_version`](src/bytes.rs), default the newest) and fail rather than
 write a value newer than the target.
