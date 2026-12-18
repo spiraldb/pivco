@@ -108,7 +108,8 @@ replaying each preset reproduces its original bytes.
 
 The clock covers checked whole-column `decompress_bytes_into` with an existing
 output buffer. It excludes tree search and compression. Each pair of rounds
-shuffles then reverses the candidate order. By default the first eight rounds
+shuffles then reverses the candidate order. Use a multiple of four rounds
+so both halves contain complete pairs. By default the first eight rounds
 select the lowest median latency under each cap. The remaining eight report
 the median paired ratio of preset time to target time. Positive percentages
 mean the target decoded faster. Negative results are retained. Use
@@ -119,7 +120,8 @@ mean the target decoded faster. Negative results are retained. Use
 * `plus_0bp`, `plus_25bp`, `plus_50bp`, `plus_100bp`, `plus_200bp` and
   `plus_500bp` allow 0%, 0.25%, 0.5%, 1%, 2% and 5% over the smallest
   measured stream. `speed` admits every measured size. Check replays the
-  saved trees at the original fixed caps. Refresh computes new caps.
+  saved trees and flags any that exceed their original caps. The Fast and
+  Exact comparisons also check against current preset sizes. Refresh computes new caps.
 * The report includes raw whole-column nanoseconds, tree hex, serialized
   lengths, search identity and both preset comparisons. The CSV links each
   comparison to its target tree. Summaries exclude over-budget replays.
@@ -187,7 +189,7 @@ layout. Every move preserves the symbol set and depth limit. The search
 can revisit trees discarded by the cost model. It cannot introduce missing
 symbols or change the block size, segmentation or kernel implementation.
 
-Six timing rounds per batch give feedback relative to Fast. A separate
+Eight timing rounds per batch give feedback relative to Fast. A separate
 randomized pass over the union of candidates selects the winners for each
 pool. With the default 16 rounds, the first eight choose winners and the
 last eight confirm them. A fresh 32-round pass replays only the finalists
