@@ -30,11 +30,12 @@ use crate::error::pivco_ensure;
 /// ([`FormatFeatures::since`]) records the version that introduced it. A stream's version is
 /// the newest version among the values it uses.
 ///
-/// - **Writers** target a version with [`ByteOptions::with_format_version`](crate::ByteOptions::with_format_version)
+/// - **Writers** target a version with [`ByteOptions::with_version`](crate::ByteOptions::with_version)
 ///   (default [`Self::LATEST`]) and fail rather than write a value newer than it.
 /// - **Byte containers** store the stream's version in header byte `4`.
-/// - **Hosts of independent buffers**, which store no version, check what a stream needs with
-///   [`BytesView::check_format_version`](crate::BytesView::check_format_version).
+/// - **Hosts of independent buffers**, which store no version, compare
+///   [`BytesView::version`](crate::BytesView::version) with the version they promise their
+///   readers. Versions are ordered, oldest first.
 ///
 /// The crate's major version is intended to track [`Self::LATEST`].
 ///
@@ -43,12 +44,11 @@ use crate::error::pivco_ensure;
 /// ```
 /// use pivco::{ByteOptions, EncodedBytes, FormatVersion};
 ///
-/// let opts = ByteOptions::pha().with_format_version(FormatVersion::V1);
+/// let opts = ByteOptions::pha().with_version(FormatVersion::V1);
 /// let encoded = EncodedBytes::encode(b"banana bandana", opts)?;
-/// assert_eq!(encoded.format_version(), FormatVersion::V1);
 ///
 /// // A host whose readers support only version 1 checks the stream before accepting it.
-/// encoded.as_view().check_format_version(FormatVersion::V1)?;
+/// assert!(encoded.as_view().version() <= FormatVersion::V1);
 ///
 /// // The container records the version in byte 4.
 /// assert_eq!(encoded.to_bytes()?[4], FormatVersion::V1.to_byte());
@@ -108,13 +108,9 @@ impl FormatVersion {
         )
     }
 
-    /// Checks that a stream needing version `needed` is readable at version `self`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `needed` is newer than `self`.
+    /// Fails if a stream needing version `needed` is not readable at version `self`.
     #[inline]
-    pub fn ensure_supports(self, needed: Self) -> Result<()> {
+    pub(crate) fn ensure_supports(self, needed: Self) -> Result<()> {
         pivco_ensure!(
             needed <= self,
             "PIVCO stream needs format version {}, but only version {} is allowed",

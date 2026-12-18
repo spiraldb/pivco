@@ -108,15 +108,16 @@ version, and it contains every value in this document. The crate's major version
 to track the newest version it writes.
 
 A stream needs the newest version among the values it uses. Writers take a target version
-([`ByteOptions::with_format_version`](src/bytes.rs), default the newest) and fail rather than
+([`ByteOptions::with_version`](src/bytes.rs), default the newest) and fail rather than
 write a value newer than the target.
 
 - A byte container stores the version its contents need in header byte `4`. Readers reject a
   version they do not know, a feature bit newer than the stored version, and a tree whose
   opcodes are newer than the stored version.
 - A host that stores independent buffers, such as a columnar array, records the version
-  itself, for example in its encoding’s identifier. It checks that a stream needs no newer
-  version with [`BytesView::check_format_version`](src/bytes.rs).
+  itself, for example in its encoding’s identifier. It accepts a stream only if
+  [`BytesView::version`](src/bytes.rs) is at most that version. Versions are ordered, oldest
+  first.
 
 Readers check tree opcodes and feature bits against the version once per stream. Version `1`
 assigns every bitmap marker, so decoders do not check marker versions. A later version that

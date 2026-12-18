@@ -114,7 +114,7 @@ pub struct ByteOptions {
     pub sampled_histograms: bool,
     /// Newest wire format version the output may need. Encoding fails rather than write a
     /// value newer than this, which only a caller-supplied tree can require.
-    pub format_version: FormatVersion,
+    pub version: FormatVersion,
 }
 
 impl Default for ByteOptions {
@@ -136,7 +136,7 @@ impl ByteOptions {
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
             sampled_histograms: false,
-            format_version: FormatVersion::LATEST,
+            version: FormatVersion::LATEST,
         }
     }
 
@@ -170,7 +170,7 @@ impl ByteOptions {
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
             sampled_histograms: false,
-            format_version: FormatVersion::LATEST,
+            version: FormatVersion::LATEST,
         }
     }
 
@@ -237,19 +237,19 @@ impl ByteOptions {
         self
     }
 
-    /// Overrides `format_version`, the newest wire format version the output may need.
+    /// Overrides `version`, the newest wire format version the output may need.
     ///
     /// Choose the version that the stream's readers support. Every stream this crate writes
     /// records its own version, the oldest that can read it, which may be older than this.
     #[must_use]
-    pub const fn with_format_version(mut self, format_version: FormatVersion) -> Self {
-        self.format_version = format_version;
+    pub const fn with_version(mut self, version: FormatVersion) -> Self {
+        self.version = version;
         self
     }
 
     /// Fails if `plan` needs a newer format version than these options allow.
     fn ensure_writable(self, plan: TreePlanRef<'_>) -> Result<()> {
-        self.format_version.ensure_supports(plan.format_version())
+        self.version.ensure_supports(plan.version())
     }
 
     fn resolved_block_size(self) -> Result<usize> {
@@ -1204,7 +1204,7 @@ impl ByteEncoder {
                 .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
             plan.write_section_to(out)?;
             let header = ContainerHeader {
-                version: plan.format_version(),
+                version: plan.version(),
                 features: plan.features(),
                 block_size: block_size_u16,
                 len: len as u64,
@@ -1851,11 +1851,10 @@ impl EncodedBytes {
         self.parts
     }
 
-    /// The oldest format version that can read this stream. See
-    /// [`BytesView::format_version`].
+    /// The oldest format version that can read this stream. See [`BytesView::version`].
     #[must_use]
-    pub fn format_version(&self) -> FormatVersion {
-        self.as_view().format_version()
+    pub fn version(&self) -> FormatVersion {
+        self.as_view().version()
     }
 
     /// Borrows this stream without allocating or revalidating the directory.
@@ -2057,7 +2056,7 @@ impl EncodedBytes {
             .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
         plan.write_section_to(&mut out)?;
         let header = ContainerHeader {
-            version: plan.format_version(),
+            version: plan.version(),
             features: plan.features(),
             block_size: block_size_u16,
             len: self.parts.len as u64,
@@ -2278,26 +2277,25 @@ impl<'a> BytesView<'a> {
 
     /// The oldest format version that can read this stream: the newest version among the
     /// opcodes of its trees and the features it uses.
+    ///
+    /// [`Self::try_new`] accepts every version this crate reads. A host that stores the
+    /// independent buffers records no version of its own, so it compares this with the version
+    /// it promises its readers:
+    ///
+    /// ```
+    /// use pivco::{ByteOptions, EncodedBytes, FormatVersion};
+    ///
+    /// let encoded = EncodedBytes::encode(b"banana", ByteOptions::pha())?;
+    /// assert!(encoded.as_view().version() <= FormatVersion::V1);
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
     #[must_use]
-    pub fn format_version(&self) -> FormatVersion {
+    pub fn version(&self) -> FormatVersion {
         TreePlanRef {
             trees: self.trees,
             block_trees: self.block_trees,
         }
-        .format_version()
-    }
-
-    /// Checks that readers of format version `version` can read this stream.
-    ///
-    /// A host that stores the independent buffers records no version of its own, so it calls
-    /// this to accept only the version it promises its readers. [`Self::try_new`] alone accepts
-    /// every version this crate reads.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the stream needs a format version newer than `version`.
-    pub fn check_format_version(&self, version: FormatVersion) -> Result<()> {
-        version.ensure_supports(self.format_version())
+        .version()
     }
 
     /// The borrowed node header buffer.
@@ -2750,10 +2748,10 @@ impl<'a> TreePlanRef<'a> {
     }
 
     /// The oldest format version that can read every tree and feature of the stream.
-    fn format_version(self) -> FormatVersion {
+    fn version(self) -> FormatVersion {
         self.trees
             .iter()
-            .map(PivcoTree::format_version)
+            .map(PivcoTree::version)
             .fold(self.features().since(), FormatVersion::max)
     }
 

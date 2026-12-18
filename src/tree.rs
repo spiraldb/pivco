@@ -972,11 +972,11 @@ impl PivcoTree {
     /// use pivco::{FormatVersion, PivcoTree};
     ///
     /// let tree = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x00, b'b'])?;
-    /// assert_eq!(tree.format_version(), FormatVersion::V1);
+    /// assert_eq!(tree.version(), FormatVersion::V1);
     /// # Ok::<(), pivco::Error>(())
     /// ```
     #[must_use]
-    pub fn format_version(&self) -> FormatVersion {
+    pub fn version(&self) -> FormatVersion {
         self.nodes
             .iter()
             .map(|node| {

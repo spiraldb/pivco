@@ -1721,7 +1721,7 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
 }
 
 /// Writers targeting version 1 record it, and every read path accepts it: containers through
-/// the header, independent buffers through `check_format_version`.
+/// the header, independent buffers through `BytesView::version`.
 #[test]
 fn format_version_round_trips_through_every_writer() -> Result<()> {
     let v1 = crate::FormatVersion::V1;
@@ -1732,14 +1732,14 @@ fn format_version_round_trips_through_every_writer() -> Result<()> {
     let opts = ByteOptions::pha()
         .with_block_size(4_096)
         .with_segment_blocks(2)
-        .with_format_version(v1);
+        .with_version(v1);
     for encoded in [
         EncodedBytes::encode(&input, opts)?,
         EncodedBytes::encode(&[], opts)?,
         EncodedBytes::encode_with_tree(&input, vertical, opts)?,
     ] {
-        assert_eq!(encoded.format_version(), v1);
-        encoded.as_view().check_format_version(v1)?;
+        assert_eq!(encoded.version(), v1);
+        assert!(encoded.as_view().version() <= v1);
         let container = encoded.to_bytes()?;
         assert_eq!(container[4], v1.to_byte());
         assert_eq!(crate::ContainerHeader::parse(&container)?.version, v1);
