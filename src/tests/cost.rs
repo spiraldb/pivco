@@ -130,7 +130,7 @@ fn projected_counts_preserve_odd_splits_and_skip_empty_children() -> Result<()> 
 }
 
 #[test]
-fn vertical_decode_accounts_for_intermediate_codes() -> Result<()> {
+fn vertical_decode_reads_packed_bytes_and_writes_symbols_once() -> Result<()> {
     for d in 2..=7 {
         let mut wire = vec![0x10 + d];
         wire.extend(0..1u8 << d);
@@ -138,12 +138,7 @@ fn vertical_decode_accounts_for_intermediate_codes() -> Result<()> {
         for target in TARGETS {
             let cost = Model::new(target).estimate(&tree, &histogram(&[0]), 512, false)?;
             let tile = cost.steps.iter().find(|s| s.op == Op::Vertical(d)).unwrap();
-            let scratch = if target == Target::Avx2 && d != 3 {
-                2 * 512
-            } else {
-                0
-            };
-            assert_eq!(tile.decode.bytes, cost.body_bytes + 512 + scratch);
+            assert_eq!(tile.decode.bytes, cost.body_bytes + 512);
         }
     }
     Ok(())
