@@ -80,5 +80,5 @@ for mode in "${modes[@]}"; do
   # Match the generated cases and actual wire sizes across instruction sets.
   cut -d, -f2-9 "results/$mode/head-1.csv" >"results/$mode/blocks.txt"
   cmp "results/${modes[0]}/blocks.txt" "results/$mode/blocks.txt"
-  python3 scripts/byte_cost_report.py "results/$mode" | tee -a "$GITHUB_STEP_SUMMARY"
+  python3 scripts/byte_cost_report.py "results/$mode" results | tee -a "$GITHUB_STEP_SUMMARY"
 done

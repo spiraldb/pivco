@@ -14,6 +14,12 @@ request](#comparing-with-c-in-a-pull-request)).
 
 ## Byte cost model
 
+Add the `bench/byte-cost` label to a same-repository PR to run the Intel and
+Graviton benchmarks. Pushes and reopens refresh one PR comment while the label
+is present. Remove it to stop future automatic runs. The comment links to the
+full tables and includes speedups when the base has the benchmark. Manual
+workflow runs publish only to Actions.
+
 Run the same 90 synthetic blocks with both horizontal and vertical layouts.
 Choose `avx2`, `avx512` or `neon` on a compatible host. The test
 checks SIMD dispatch, verifies round trips and compares raw block lengths

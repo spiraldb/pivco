@@ -64,7 +64,7 @@ def load(directory, side):
     return result
 
 
-def report(directory):
+def report(directory, summary=None):
     head, base = load(directory, "head"), load(directory, "base")
     if not head or (base and head.keys() != base.keys()):
         raise ValueError("Missing or unmatched measurements")
@@ -79,8 +79,9 @@ def report(directory):
         chosen = min(pair, key=lambda row: row["estimated_decode_ns"])
         fastest = min(row["decode_ns"] for row in pair)
         regrets.append(chosen["decode_ns"] / fastest - 1)
+    picks = f"{sum(r <= 0.05 for r in regrets)}/{len(regrets)}"
     print(
-        f"The predicted decode winner was within 5% of the faster layout on {sum(r <= 0.05 for r in regrets)}/{len(regrets)} blocks.\n"
+        f"The predicted decode winner was within 5% of the faster layout on {picks} blocks.\n"
     )
     for field in ("encode_ns", "decode_ns"):
         noise = [row[field + "_mad"] for row in head.values()]
@@ -103,6 +104,7 @@ def report(directory):
             groups[f"{layout.capitalize()} {d}"] = [
                 k for k in head if k[-2:] == (str(d), layout)
             ]
+    table = {}
     for label, keys in groups.items():
         cells = [label, str(len(keys))]
         for field in ("bytes", "encode_ns", "decode_ns"):
@@ -127,8 +129,19 @@ def report(directory):
                 else None
             )
             cells.append(f"{speedup:.2f}×" if base else "—")
+        table[label] = cells
         print("| " + " | ".join(cells) + " |")
+
+    if summary:
+        def append(name, values):
+            with (summary / name).open("a") as stream:
+                print("| " + " | ".join([target, *values]) + " |", file=stream)
+
+        append("accuracy.md", [picks, *table["All"][2:5]])
+        if base:
+            layouts = ["Horizontal", *(f"Vertical {d}" for d in range(2, 8))]
+            append("speedups.md", [table[label][-1] for label in layouts])
 
 
 if __name__ == "__main__":
-    report(Path(sys.argv[1]))
+    report(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None)
