@@ -6,6 +6,7 @@
 use core::arch::x86_64::_mm_and_si128;
 use core::arch::x86_64::_mm_blend_epi16;
 use core::arch::x86_64::_mm_blendv_epi8;
+use core::arch::x86_64::_mm_cvtsi32_si128;
 use core::arch::x86_64::_mm_insert_epi32;
 use core::arch::x86_64::_mm_loadl_epi64;
 use core::arch::x86_64::_mm_loadu_si128;
@@ -52,7 +53,9 @@ use core::arch::x86_64::_mm256_set1_epi64x;
 use core::arch::x86_64::_mm256_setr_epi8;
 use core::arch::x86_64::_mm256_setr_epi32;
 use core::arch::x86_64::_mm256_shuffle_epi8;
+use core::arch::x86_64::_mm256_sll_epi16;
 use core::arch::x86_64::_mm256_slli_epi16;
+use core::arch::x86_64::_mm256_srl_epi16;
 use core::arch::x86_64::_mm256_srli_epi16;
 use core::arch::x86_64::_mm256_srli_epi32;
 use core::arch::x86_64::_mm256_srli_epi64;
@@ -608,50 +611,54 @@ pub(in crate::simd) unsafe fn pack_flat_codes_avx2(
     idx
 }
 
-/// Decode the eight rows of a three-bit tile in two groups of 32 lanes.
+/// Decode complete tiles directly through K 16-byte lookup rows. Keep the two
+/// halves of each interleaved 64-byte row in independent AVX2 vectors.
 ///
 /// # Safety
-/// The caller must verify AVX2 support.
+/// The CPU must support AVX2.
 #[target_feature(enable = "avx2")]
-pub(in crate::simd) unsafe fn unpack_vertical_d3(packed: &[u8], lut: &[u8; 256], out: &mut [u8]) {
-    assert!(out.len().is_multiple_of(512));
-    assert_eq!(packed.len(), out.len() / 8 * 3);
-    // SAFETY: The lookup reads 16 bytes from lut. Every tile has three
-    // 64-byte input rows and eight output rows, each accessed 32 bytes at a time.
-    unsafe {
-        let table = _mm256_broadcastsi128_si256(_mm_loadu_si128(lut.as_ptr().cast()));
-        let low3 = |v| _mm256_and_si256(v, _mm256_set1_epi8(7));
-        for (src, dst) in packed
-            .as_chunks::<192>()
-            .0
-            .iter()
-            .zip(out.as_chunks_mut::<512>().0)
-        {
-            for lane in [0, 32] {
-                let a = _mm256_loadu_si256(src.as_ptr().add(lane).cast());
-                let b = _mm256_loadu_si256(src.as_ptr().add(64 + lane).cast());
-                let c = _mm256_loadu_si256(src.as_ptr().add(128 + lane).cast());
-                // Codes 2 and 5 span bytes. Mask each half independently
-                // because the word shifts also move bits between byte lanes.
-                let join = |lo, hi, lo_mask| {
-                    _mm256_or_si256(
-                        _mm256_and_si256(lo, _mm256_set1_epi8(lo_mask)),
-                        _mm256_and_si256(hi, _mm256_set1_epi8(7 ^ lo_mask)),
-                    )
-                };
-                let codes = [
-                    low3(a),
-                    low3(_mm256_srli_epi16::<3>(a)),
-                    join(_mm256_srli_epi16::<6>(a), _mm256_slli_epi16::<2>(b), 3),
-                    low3(_mm256_srli_epi16::<1>(b)),
-                    low3(_mm256_srli_epi16::<4>(b)),
-                    join(_mm256_srli_epi16::<7>(b), _mm256_slli_epi16::<1>(c), 1),
-                    low3(_mm256_srli_epi16::<2>(c)),
-                    low3(_mm256_srli_epi16::<5>(c)),
-                ];
-                for (row, code) in codes.into_iter().enumerate() {
-                    let symbols = _mm256_shuffle_epi8(table, code);
-                    _mm256_storeu_si256(dst.as_mut_ptr().add(row * 64 + lane).cast(), symbols);
+pub(in crate::simd) unsafe fn unpack_vertical<const D: usize, const K: usize>(
+    packed: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
+    const {
+        assert!(D >= 2 && D <= 7 && K == (1usize << D).div_ceil(16));
+    }
+    let rows = crate::vertical::rows(D);
+    let tile = 64 * rows;
+    assert!(out.len().is_multiple_of(tile));
+    assert_eq!(packed.len(), out.len() / 8 * D);
+    let tables = lut_rows_avx2::<K>(lut);
+    let mask = _mm256_set1_epi8(((1u16 << D) - 1) as i8);
+    for (src, dst) in packed
+        .chunks_exact(tile * D / 8)
+        .zip(out.chunks_exact_mut(tile))
+    {
+        for lane in [0, 32] {
+            for row in 0..rows {
+                let bit = row * D;
+                let shift = bit % 8;
+                let offset = bit / 8 * 64 + lane;
+                // SAFETY: Whole tiles have rows(D)*D/8 input rows. A crossing
+                // code always has another input row. Each load and store
+                // touches exactly one 32-byte half of the respective row.
+                unsafe {
+                    let v = _mm256_loadu_si256(src.as_ptr().add(offset).cast());
+                    let mut idx = _mm256_srl_epi16(v, _mm_cvtsi32_si128(shift as i32));
+                    if shift + D > 8 {
+                        let next = _mm256_loadu_si256(src.as_ptr().add(offset + 64).cast());
+                        let hi = _mm256_sll_epi16(next, _mm_cvtsi32_si128((8 - shift) as i32));
+                        // Word shifts can carry bits between byte lanes. Keep
+                        // exactly the low 8 - shift bits from the first row.
+                        let keep = _mm256_set1_epi8(((1u16 << (8 - shift)) - 1) as i8);
+                        idx = _mm256_or_si256(
+                            _mm256_and_si256(idx, keep),
+                            _mm256_andnot_si256(keep, hi),
+                        );
+                    }
+                    let values = lut_avx2(&tables, _mm256_and_si256(idx, mask));
+                    _mm256_storeu_si256(dst.as_mut_ptr().add(row * 64 + lane).cast(), values);
                 }
             }
         }

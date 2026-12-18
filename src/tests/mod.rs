@@ -15,6 +15,9 @@
 
 mod bytes;
 mod bytes_view;
+mod cost;
+#[cfg(feature = "std")]
+mod cost_runs;
 mod format;
 mod rans;
 mod simd;

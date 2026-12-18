@@ -101,6 +101,7 @@ extern crate alloc;
 mod bitmap_rans;
 mod bytes;
 mod codec;
+pub mod cost;
 mod error;
 mod format;
 pub mod inspect;
