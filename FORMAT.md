@@ -131,9 +131,9 @@ assigns a marker must also make decoders check it against the stream's version.
 | --- | --- |
 | `1` | Every tree opcode, bitmap marker and feature bit in this document |
 
-[Golden files](tests/golden/README.md) pin each version: containers written once, which every
-reader must decode for as long as it reads their version. Their cases cover every value the
-version assigns.
+[Golden files](tests/golden/README.md) cover every value each version assigns. While the format
+is unstable they are regenerated with deliberate format changes. Once a version is frozen they
+never change, and every reader must decode them for as long as it reads that version.
 
 ## Feature bits
 

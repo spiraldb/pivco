@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Golden files: byte containers checked into `tests/golden/`. Every read path must decode them
-//! for as long as the crate reads their format version, so a change that breaks old streams
-//! fails here rather than in a reader's data. Once a version is frozen its files never change.
+//! Golden files: byte containers checked into `tests/golden/`, which every read path must decode
+//! to their inputs.
+//!
+//! While a version is unstable (`frozen: None`) its files are snapshots: a failure here means a
+//! change altered the wire format, which is a bug unless the change meant to, in which case the
+//! same pull request regenerates the files with `PIVCO_BLESS=force`. Once a version is frozen its
+//! files never change. See `tests/golden/README.md`.
 //!
 //! Each [`Case`] pairs a file with the input it decodes to and the recipe that wrote it. Natural
 //! cases come from the encoder; forced cases from the [reference writer](refwriter), for
@@ -128,7 +132,11 @@ fn each_case(check: impl Fn(FormatVersion, &Case) -> Result<()>) {
     for v in &VERSIONS {
         for case in v.cases {
             if let Err(error) = check(v.version, case) {
-                panic!("golden file {} ({}): {error:?}", case.name, case.about);
+                panic!(
+                    "golden file {} ({}): {error:?}. If the wire format change is deliberate and \
+                     the version is not frozen, regenerate the files: see tests/golden/README.md",
+                    case.name, case.about
+                );
             }
         }
     }
