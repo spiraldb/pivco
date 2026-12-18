@@ -75,7 +75,10 @@ def main():
     parser.add_argument("--csv", type=Path, required=True)
     args = parser.parse_args()
     runs = [json.loads(f.read_text()) for f in sorted(args.directory.glob("*.json"))]
-    if not runs or any(args.policy not in run["limits"] for run in runs):
+    if not runs or any(
+        run.get("schema") != oracle.SCHEMA or args.policy not in run.get("limits", {})
+        for run in runs
+    ):
         parser.error("expected budget reports containing the selected policy")
     if (
         len(
@@ -94,7 +97,7 @@ def main():
     ):
         parser.error("compare one build, driver and configuration at a time")
     rows = [assess(run, args.policy) for run in runs]
-    with args.csv.open("w", newline="") as out:
+    with args.csv.open("x", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
