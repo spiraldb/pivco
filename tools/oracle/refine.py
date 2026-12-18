@@ -67,12 +67,14 @@ def normalized(rows):
 
 
 def explore(measure, seed, steps, width, rng):
-    initial = normalized(measure(seed, 6))
+    # Timing-dependent parent choices must not consume the control's draws.
+    control = random.Random(rng.getrandbits(128))
+    initial = normalized(measure(seed, 8))
     pools = {"seed": initial, "guided": initial.copy(), "random": initial.copy()}
     history = []
     for _ in range(steps):
         g = propose(pools["guided"], width, rng, True)
-        r = propose(pools["random"], width, rng, False)
+        r = propose(pools["random"], width, control, False)
         count = min(len(g), len(r))
         if not count:
             break
@@ -81,7 +83,7 @@ def explore(measure, seed, steps, width, rng):
             "random": dict(list(r.items())[:count]),
         }
         batch = normalized(
-            measure(dict.fromkeys([*draws["guided"], *draws["random"]], "trial"), 6)
+            measure(dict.fromkeys([*draws["guided"], *draws["random"]], "trial"), 8)
         )
         for arm, moves in draws.items():
             for wire, move in moves.items():
@@ -210,11 +212,13 @@ def run(parser, experiment):
     if (
         not files
         or len({p.name for p in files}) != len(files)
+        or any(not 1 <= block <= 32768 for block in blocks)
         or len(set(blocks)) != len(blocks)
     ):
-        parser.error("require distinct filenames and block sizes")
+        parser.error("require distinct filenames and distinct block sizes in 1..32768")
     if args.out.exists():
         parser.error("choose a new output directory")
+    oracle.check_pins(args, files, blocks)
     worker = oracle.build()
     system = oracle.identity(worker)
 
