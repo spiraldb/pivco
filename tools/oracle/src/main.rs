@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
+mod measure;
+
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
@@ -59,11 +61,41 @@ fn cli() -> Command {
                 .value_parser(["full", "horizontal"]),
         )
         .arg(
+            Arg::new("measure")
+                .long("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Time checked whole-column decode against Fast and Exact"),
+        )
+        .arg(
+            Arg::new("trees")
+                .long("trees")
+                .requires("measure")
+                .value_parser(value_parser!(PathBuf))
+                .help("Replay a search TSV or two-column label/tree TSV instead of searching"),
+        )
+        .arg(
+            Arg::new("limit")
+                .long("limit")
+                .default_value("32")
+                .value_parser(value_parser!(usize))
+                .requires("measure")
+                .conflicts_with("trees")
+                .help("Maximum new candidates to time (0 for all)"),
+        )
+        .arg(
+            Arg::new("rounds")
+                .long("rounds")
+                .requires("measure")
+                .default_value("16")
+                .value_parser(value_parser!(u32).range(4..))
+                .help("Even number of timing rounds"),
+        )
+        .arg(
             Arg::new("output")
                 .long("output")
                 .short('o')
                 .value_parser(value_parser!(PathBuf))
-                .help("Write the full frontier to a new TSV file"),
+                .help("Save candidate trees or timings in a new TSV file"),
         )
 }
 
@@ -80,12 +112,23 @@ fn main() -> Result<()> {
     });
     let block = *args.get_one::<u32>("block").unwrap() as usize;
     let pha = args.get_one::<String>("mode").unwrap() == "pha";
+    let measure = args.get_flag("measure");
+    if measure {
+        oracle::select_backend(model.target)?;
+        if !args.get_one::<u32>("rounds").unwrap().is_multiple_of(2) {
+            return Err("--rounds must be even".into());
+        }
+    }
     let column = Column::new(input, model, block, pha)?;
     let mut out = match args.get_one::<PathBuf>("output") {
         Some(path) => Some(BufWriter::new(fs::File::create_new(path)?)),
         None => None,
     };
-    column.search(&args, &mut out)?;
+    if measure {
+        column.measure(&args, &mut out)?;
+    } else {
+        column.search(&args, &mut out)?;
+    }
     if let Some(mut file) = out {
         file.flush()?;
     }
@@ -137,7 +180,12 @@ impl Column {
         })
     }
 
-    fn search(&self, args: &ArgMatches, out: &mut Option<impl Write>) -> Result<()> {
+    fn search(
+        &self,
+        args: &ArgMatches,
+        out: &mut Option<BufWriter<fs::File>>,
+    ) -> Result<Vec<Vec<String>>> {
+        let mut groups = Vec::new();
         let counts = histogram(&self.input);
         let rows = self.input.len().min(self.block);
         let mut seen = std::collections::HashSet::new();
@@ -182,7 +230,9 @@ impl Column {
                     smallest.bytes,
                     fastest.decode_ns
                 )?;
-                if let Some(file) = out {
+                if args.get_flag("measure") {
+                    groups.push(frontier.iter().map(|c| hex(&c.tree.to_bytes())).collect());
+                } else if let Some(file) = out {
                     for c in frontier {
                         let estimate = self.model.estimate(&c.tree, &counts, rows, self.pha)?;
                         writeln!(
@@ -198,6 +248,6 @@ impl Column {
                 }
             }
         }
-        Ok(())
+        Ok(groups)
     }
 }

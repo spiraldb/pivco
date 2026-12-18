@@ -51,3 +51,51 @@ fn reject_invalid_block_size() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("--block"));
 }
+
+#[test]
+fn measure_and_replay() {
+    #[cfg(target_arch = "x86_64")]
+    if !std::is_x86_feature_detected!("avx2") {
+        return;
+    }
+    if !cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pivco-replay-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    let trees = dir.join("trees.tsv");
+    let times = dir.join("times.tsv");
+    std::fs::write(&input, b"abbcccccdddddddd".repeat(1024)).unwrap();
+    let search = oracle().arg(&input).arg("-o").arg(&trees).output().unwrap();
+    assert!(search.status.success());
+    let run = oracle()
+        .arg(&input)
+        .args(["--measure", "--rounds", "4", "--trees"])
+        .arg(&trees)
+        .arg("-o")
+        .arg(&times)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let raw = std::fs::read_to_string(&times).unwrap();
+    assert!(raw.contains("fast") && raw.contains("exact"));
+    for line in raw.lines() {
+        assert_eq!(line.split('\t').count(), 8);
+    }
+    let run = oracle()
+        .arg(&input)
+        .args(["--measure", "--limit", "1", "--rounds", "4"])
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    assert!(String::from_utf8_lossy(&run.stdout).contains("Decode GB/s"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

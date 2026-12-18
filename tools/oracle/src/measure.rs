@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::hint::black_box;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::time::Instant;
+
+use clap::ArgMatches;
+use pivco::{ByteEncoder, PivcoTree, compress_bytes, decompress_bytes_into, histogram};
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+use rand::seq::SliceRandom;
+
+use super::{Column, Result, hex, options};
+
+type Candidates = BTreeMap<String, Vec<String>>;
+
+fn unhex(s: &str) -> Result<Vec<u8>> {
+    if s.is_empty() || !s.is_ascii() || !s.len().is_multiple_of(2) {
+        return Err("expected a hexadecimal tree".into());
+    }
+    Ok((0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16))
+        .collect::<std::result::Result<_, _>>()?)
+}
+
+// Visit endpoints, then bisect gaps. Rotate between orders and policies.
+fn sample(groups: Vec<Vec<String>>, limit: usize, candidates: &mut Candidates) {
+    let mut queues = VecDeque::new();
+    for group in groups {
+        let mut order = VecDeque::from([0, group.len() - 1]);
+        let mut gaps = VecDeque::from([(0, group.len() - 1)]);
+        while let Some((lo, hi)) = gaps.pop_front() {
+            if hi - lo > 1 {
+                let mid = (lo + hi) / 2;
+                order.push_back(mid);
+                gaps.extend([(lo, mid), (mid, hi)]);
+            }
+        }
+        queues.push_back((group, order));
+    }
+    let start = candidates.len();
+    while let Some((group, mut order)) = queues.pop_front() {
+        if let Some(i) = order.pop_front() {
+            candidates
+                .entry(group[i].clone())
+                .or_insert_with(|| vec!["candidate".into()]);
+            if limit > 0 && candidates.len() - start >= limit {
+                break;
+            }
+            queues.push_back((group, order));
+        }
+    }
+}
+
+fn median(times: &[f64]) -> f64 {
+    let mut v = times.to_vec();
+    v.sort_unstable_by(f64::total_cmp);
+    (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.
+}
+
+impl Column {
+    pub(super) fn measure(
+        &self,
+        args: &ArgMatches,
+        out: &mut Option<BufWriter<fs::File>>,
+    ) -> Result<()> {
+        let mut candidates = Candidates::new();
+        for (label, tree) in [("fast", &self.fast), ("exact", &self.exact)] {
+            candidates
+                .entry(hex(&tree.to_bytes()))
+                .or_default()
+                .push(label.into());
+        }
+        if let Some(path) = args.get_one::<PathBuf>("trees") {
+            for line in fs::read_to_string(path)?.lines() {
+                let fields: Vec<_> = line.split('\t').collect();
+                let (label, wire) = match fields.as_slice() {
+                    [name, wire]
+                        if !name.is_empty()
+                            && !name.contains(',')
+                            && !matches!(*name, "fast" | "exact") =>
+                    {
+                        (*name, *wire)
+                    }
+                    [_, _, _, _, _, _, wire] => ("candidate", *wire),
+                    _ => return Err("expected label and hex tree or a search TSV row".into()),
+                };
+                candidates
+                    .entry(wire.to_ascii_lowercase())
+                    .or_default()
+                    .push(label.into());
+            }
+        } else {
+            sample(
+                self.search(args, &mut None)?,
+                *args.get_one::<usize>("limit").unwrap(),
+                &mut candidates,
+            );
+        }
+        let mut inputs = Vec::new();
+        let mut decoded = vec![0; self.input.len()];
+        let mut encoder = ByteEncoder::new();
+        for (wire, labels) in &candidates {
+            let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
+            let mut buf = Vec::new();
+            encoder.compress_with_tree_into(
+                &self.input,
+                &tree,
+                options(false, self.block, self.pha),
+                &mut buf,
+            )?;
+            if decompress_bytes_into(&buf, &mut decoded)? != self.input.len()
+                || decoded != self.input
+            {
+                return Err("candidate failed round trip".into());
+            }
+            for label in labels {
+                if matches!(label.as_str(), "fast" | "exact")
+                    && buf
+                        != compress_bytes(
+                            &self.input,
+                            options(label == "fast", self.block, self.pha),
+                        )?
+                {
+                    return Err("replaying the preset changed the encoded stream".into());
+                }
+            }
+            inputs.push(buf);
+        }
+        let rounds = *args.get_one::<u32>("rounds").unwrap() as usize;
+        let batch = 512_000usize.div_ceil(self.input.len());
+        let mut times = vec![Vec::with_capacity(rounds); inputs.len()];
+        let mut schedule: Vec<_> = (0..inputs.len()).collect();
+        let mut rng = StdRng::seed_from_u64(0x0050_4956_434f);
+        for r in 0..rounds {
+            if r % 2 == 0 {
+                schedule.shuffle(&mut rng);
+            } else {
+                schedule.reverse();
+            }
+            for &i in &schedule {
+                let now = Instant::now();
+                for _ in 0..batch {
+                    black_box(decompress_bytes_into(black_box(&inputs[i]), &mut decoded)?);
+                    black_box(&decoded);
+                }
+                times[i].push(now.elapsed().as_nanos() as f64 / batch as f64);
+            }
+        }
+        if let Some(file) = out {
+            let counts = histogram(&self.input);
+            for (i, (wire, labels)) in candidates.iter().enumerate() {
+                let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
+                let model = self.model.estimate(
+                    &tree,
+                    &counts,
+                    self.input.len().min(self.block),
+                    self.pha,
+                )?;
+                write!(
+                    file,
+                    "{}\t{wire}\t{}\t{:.9}",
+                    labels.join(","),
+                    inputs[i].len(),
+                    model.decode_ns()
+                )?;
+                for t in &times[i] {
+                    write!(file, "\t{t:.2}")?;
+                }
+                writeln!(file)?;
+            }
+        }
+        let half = rounds / 2;
+        let latency: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
+        let winner = |cap: usize| {
+            (0..inputs.len())
+                .filter(|&i| inputs[i].len() <= cap)
+                .min_by(|&a, &b| latency[a].total_cmp(&latency[b]))
+                .unwrap()
+        };
+        let min_size = inputs.iter().map(Vec::len).min().unwrap();
+        println!(
+            "\n{} distinct trees, {} input bytes, {} confirmation rounds",
+            inputs.len(),
+            self.input.len(),
+            half
+        );
+        println!("{:<19} {:>12} {:>12}", "Tree", "Bytes", "Decode GB/s");
+        let show = |name: &str, i: usize| {
+            println!(
+                "{name:<19} {:>12} {:>12.3}",
+                inputs[i].len(),
+                self.input.len() as f64 / median(&times[i][half..])
+            )
+        };
+        for label in ["fast", "exact"] {
+            let i = candidates
+                .values()
+                .position(|names| names.iter().any(|x| x == label))
+                .unwrap();
+            show(label, i);
+            show(&format!("pick at {label} size"), winner(inputs[i].len()));
+        }
+        show("smallest", winner(min_size));
+        show("speed pick", winner(usize::MAX));
+        Ok(())
+    }
+}
