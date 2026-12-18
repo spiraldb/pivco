@@ -19,6 +19,7 @@ mod cost;
 #[cfg(feature = "std")]
 mod cost_runs;
 mod format;
+mod golden;
 mod rans;
 mod simd;
 mod tree;
