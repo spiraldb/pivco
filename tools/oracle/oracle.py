@@ -176,11 +176,25 @@ def measure(worker, settings, candidates, rounds):
                     confirm_ns=median(times[split:]),
                 )
             )
+    if {w.lower() for w in candidates} - {r["tree"] for r in rows}:
+        raise ValueError("worker omitted a requested tree")
     return rows
 
 
+def pareto(rows):
+    """Retain one tree per nondominated (encoded bytes, screening time) point."""
+    frontier = []
+    for row in sorted(rows, key=lambda r: (r["bytes"], r["screen_ns"], r["tree"])):
+        if not frontier or row["screen_ns"] < frontier[-1]["screen_ns"]:
+            frontier.append(row)
+    return frontier
+
+
 def winner(rows, cap):
-    return min((r for r in rows if r["bytes"] <= cap), key=lambda r: (r["screen_ns"], r["bytes"]))
+    return min(
+        (r for r in rows if r["bytes"] <= cap),
+        key=lambda r: (r["screen_ns"], r["bytes"], r["tree"]),
+    )
 
 
 def select_targets(rows):
@@ -295,6 +309,8 @@ def evaluate(args, worker, system, source, block, run):
     models = [] if args.action == "check" else frontier(worker, settings, cache)
     candidates = sample(models, args.limit)
     if prior:
+        for tree in prior.get("frontier", []):
+            candidates[tree] = "prior"
         for pinned in prior["targets"].values():
             candidates[pinned["tree"]] = "pinned"
     rows = measure(worker, settings, candidates, args.rounds)
@@ -309,6 +325,7 @@ def evaluate(args, worker, system, source, block, run):
         search_key=key if models else None,
         model_points=len(models),
         measurements=rows,
+        frontier=[r["tree"] for r in pareto(rows)],
         targets=targets,
         summary=summary,
         created=run.name,
@@ -318,6 +335,7 @@ def evaluate(args, worker, system, source, block, run):
             created=prior["created"],
             historical=historical,
             changed=drift,
+            frontier=prior.get("frontier", []),
             summary=describe(rows, prior["targets"]),
         )
     write_new(run / name, report)
