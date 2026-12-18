@@ -544,3 +544,8 @@ impl Walk<'_> {
         }
     }
 }
+
+// Internal interface to the unpublished pivco-oracle workspace binary.
+#[cfg(feature = "oracle")]
+#[doc(hidden)]
+pub mod oracle;
