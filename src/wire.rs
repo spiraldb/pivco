@@ -22,6 +22,7 @@ use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::format::FormatFeatures;
+use crate::format::FormatVersion;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 
@@ -122,6 +123,18 @@ impl TreeOpcode {
                 depth: depth @ 2..=7,
             } => 0x10 + depth,
             Self::Flat { .. } | Self::VerticalFlat { .. } => 0xff,
+        }
+    }
+
+    /// The format version that introduced this opcode. A tree needs the newest version among
+    /// its opcodes.
+    #[inline]
+    #[must_use]
+    pub const fn since(self) -> FormatVersion {
+        match self {
+            Self::Leaf | Self::Internal | Self::Flat { .. } | Self::VerticalFlat { .. } => {
+                FormatVersion::V1
+            }
         }
     }
 }
@@ -248,6 +261,24 @@ impl BitmapMarker {
             }
         }
     }
+
+    /// The format version that introduced this marker.
+    ///
+    /// Every marker is in version 1, so decoders do not yet check marker versions. A marker
+    /// introduced by a later version must be checked against the stream's version wherever
+    /// markers are parsed.
+    #[inline]
+    #[must_use]
+    pub const fn since(self) -> FormatVersion {
+        match self {
+            Self::Raw
+            | Self::AllZero
+            | Self::AllOne
+            | Self::SparseOnes
+            | Self::SparseZeros
+            | Self::Rans { .. } => FormatVersion::V1,
+        }
+    }
 }
 
 /// The fixed 24-byte header at the start of a byte container (`8`-byte aligned; every field
@@ -256,7 +287,7 @@ impl BitmapMarker {
 /// | Offset | Size | Field |
 /// | --- | --- | --- |
 /// | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
-/// | `4` | `1` | Version (`1`) |
+/// | `4` | `1` | [`FormatVersion`] the stream needs (`1`) |
 /// | `5` | `1` | Reserved (`0`) |
 /// | `6` | `2` | `block_size`: `u16` in `1..=32,768` |
 /// | `8` | `8` | `len`: `u64`, decoded byte length |
@@ -275,8 +306,10 @@ impl BitmapMarker {
 /// ```
 /// use pivco::ContainerHeader;
 /// use pivco::FormatFeatures;
+/// use pivco::FormatVersion;
 ///
 /// let header = ContainerHeader {
+///     version: FormatVersion::V1,
 ///     features: FormatFeatures::NONE,
 ///     block_size: 32_768,
 ///     len: 5,
@@ -289,6 +322,10 @@ impl BitmapMarker {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ContainerHeader {
+    /// Oldest format version that can read the container. Readers reject versions newer than
+    /// [`FormatVersion::LATEST`], features newer than this version and trees that use a newer
+    /// opcode.
+    pub version: FormatVersion,
     /// Features the container uses. Only the low 32 bits fit in the header.
     pub features: FormatFeatures,
     /// Block size in bytes.
@@ -302,8 +339,6 @@ pub struct ContainerHeader {
 impl ContainerHeader {
     /// Magic bytes at offset 0.
     pub const MAGIC: [u8; 4] = *b"PVCO";
-    /// Container version at offset 4.
-    pub const VERSION: u8 = 1;
     /// Header size in bytes.
     pub const BYTES: usize = 24;
 
@@ -311,9 +346,10 @@ impl ContainerHeader {
     ///
     /// # Errors
     ///
-    /// Returns an error if `bytes` is shorter than the header, the magic or version differ,
-    /// any reserved header byte is non-zero, `block_size` is outside `1..=MAX_BYTE_BLOCK_SIZE`,
-    /// or the header sets a feature bit the byte container does not support.
+    /// Returns an error if `bytes` is shorter than the header, the magic differs, the version is
+    /// not one this crate reads, any reserved header byte is non-zero, `block_size` is outside
+    /// `1..=MAX_BYTE_BLOCK_SIZE`, or the header sets a feature bit the byte container does not
+    /// support or that is newer than its version.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Self::parse_traced(bytes, &mut ())
     }
@@ -331,12 +367,7 @@ impl ContainerHeader {
         );
         trace.field(0, 4, Field::Magic);
         trace.field(4, 5, Field::Version(bytes[4]));
-        pivco_ensure_eq!(
-            bytes[4],
-            Self::VERSION,
-            "Unsupported Pivco byte container version {}",
-            bytes[4]
-        );
+        let version = FormatVersion::from_byte(bytes[4])?;
         trace.field(5, 6, Field::HeaderReserved);
         pivco_ensure_eq!(
             bytes[5],
@@ -356,6 +387,10 @@ impl ContainerHeader {
         trace.field(8, 16, Field::Len(len));
         let features_raw = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
         let features = FormatFeatures::from_bits_for_bytes(u64::from(features_raw))?;
+        pivco_ensure!(
+            features.since() <= version,
+            "Pivco byte container features {features:?} need a format version newer than {version}"
+        );
         let tree_len = u16::from_le_bytes([bytes[20], bytes[21]]);
         let reserved_hi = u16::from_le_bytes([bytes[22], bytes[23]]);
         trace.field(16, 20, Field::Features(features));
@@ -367,6 +402,7 @@ impl ContainerHeader {
             "Non-zero reserved bytes 22..24 ({reserved_hi:#x}) in Pivco byte container header"
         );
         let header = Self {
+            version,
             features,
             block_size,
             len,
@@ -389,7 +425,7 @@ impl ContainerHeader {
         })?;
         let mut out = [0u8; Self::BYTES];
         out[0..4].copy_from_slice(&Self::MAGIC);
-        out[4] = Self::VERSION;
+        out[4] = self.version.to_byte();
         out[5] = 0;
         out[6..8].copy_from_slice(&self.block_size.to_le_bytes());
         out[8..16].copy_from_slice(&self.len.to_le_bytes());
@@ -406,6 +442,7 @@ mod tests {
     use super::ContainerHeader;
     use super::TreeOpcode;
     use crate::FormatFeatures;
+    use crate::FormatVersion;
     use crate::Result;
 
     #[test]
@@ -448,6 +485,7 @@ mod tests {
     #[test]
     fn test_container_header_roundtrip_and_rejections() -> Result<()> {
         let header = ContainerHeader {
+            version: FormatVersion::V1,
             features: FormatFeatures::NONE,
             block_size: 16_384,
             len: 1_000_003,

@@ -133,6 +133,7 @@ pub use codec::RankPredicate;
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
+pub use format::FormatVersion;
 pub use joint::JointEffort;
 pub use joint::ShallowDepth;
 pub use joint::joint_optimize_lengths;

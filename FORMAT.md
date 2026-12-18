@@ -43,7 +43,7 @@ order. A reader can borrow them directly with `BytesView::try_new`.
 The standalone container serializes those same buffers in the following order.
 
 ```text
- Byte container, version 1
+ Byte container, format version 1
  ┌──────────────────────────────────┐
  │ container header (24 bytes)      │
  │ tree (+ optional segment trees)  │
@@ -59,8 +59,8 @@ The standalone container serializes those same buffers in the following order.
 [`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output. This document is
 the specification, and the examples illustrate it.
 
-Readers accept only version 1. While the format is unstable, the layout can change
-without a change to the version byte.
+Every value in this document belongs to [format version](#format-versions) 1. While the format
+is unstable, the layout can change without a change to the version.
 Every nonempty container uses the [block directory](#block-directory) to locate
 each block’s two spans.
 
@@ -78,7 +78,8 @@ Once the format is frozen, extensions follow these rules.
    stream. Markers are checked once per node per block. The per-value loops never branch on
    format options, so reserving space costs nothing per value.
 4. **Writers emit the oldest encoding that represents the data.** A stream that uses no new
-   feature stays readable by every older reader.
+   feature stays readable by every older reader, and records the oldest
+   [format version](#format-versions) that reads it.
 5. **New data can need a new reader. Old data never does.** Every reader decodes everything that
    older writers produced.
 
@@ -92,8 +93,38 @@ Once the format is frozen, extensions follow these rules.
 | Anything an old reader would misread, such as a header stride, a new payload section or a changed layout under an existing opcode | New feature bit | Rejects: unsupported feature |
 | New tree construction strategy (`PivcoTreeMode`) | None; the writer chooses it | Reads it |
 
+Every new opcode, marker, rANS variant or feature bit belongs to the next
+[format version](#format-versions), together with the other values assigned in the same release.
+
 Do not assign ranges to features that are not designed yet. Reserve the next value only when its
 encoding is specified.
+
+## Format versions
+
+A format version names the set of values a stream may use. Each version adds tree opcodes,
+bitmap markers or feature bits to the one before it and never changes an existing value, so a
+reader of version `N` decodes every stream of versions `1` to `N`. Version `1` is the only
+version, and it contains every value in this document. The crate's major version is intended
+to track the newest version it writes.
+
+A stream needs the newest version among the values it uses. Writers take a target version
+([`ByteOptions::with_format_version`](src/bytes.rs), default the newest) and fail rather than
+write a value newer than the target.
+
+- A byte container stores the version its contents need in header byte `4`. Readers reject a
+  version they do not know, a feature bit newer than the stored version, and a tree whose
+  opcodes are newer than the stored version.
+- A host that stores independent buffers, such as a columnar array, records the version
+  itself, for example in its encoding’s identifier. It checks that a stream needs no newer
+  version with [`BytesView::check_format_version`](src/bytes.rs).
+
+Readers check tree opcodes and feature bits against the version once per stream. Version `1`
+assigns every bitmap marker, so decoders do not check marker versions. A later version that
+assigns a marker must also make decoders check it against the stream's version.
+
+| Version | Adds |
+| --- | --- |
+| `1` | Every tree opcode, bitmap marker and feature bit in this document |
 
 ## Feature bits
 
@@ -318,7 +349,7 @@ integer field naturally aligned):
 | Offset | Size | Field |
 | --- | --- | --- |
 | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
-| `4` | `1` | Version (`1`) |
+| `4` | `1` | [Format version](#format-versions) the stream needs (`1`) |
 | `5` | `1` | Reserved (`0`; readers reject non-zero) |
 | `6` | `2` | `block_size: u16`, in `1..=32,768` |
 | `8` | `8` | `len: u64`, total decoded byte length |

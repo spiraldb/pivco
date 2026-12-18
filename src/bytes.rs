@@ -42,6 +42,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::format::FormatFeatures;
+use crate::format::FormatVersion;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 use crate::joint::JointEffort;
@@ -111,6 +112,9 @@ pub struct ByteOptions {
     /// Use `256 × 16 B` stratified segment sampling with SIMD unseen-byte patching instead of
     /// exact full-input histograms (`+29–60%` faster encode for `~0.38%` average size overhead).
     pub sampled_histograms: bool,
+    /// Newest wire format version the output may need. Encoding fails rather than write a
+    /// value newer than this, which only a caller-supplied tree can require.
+    pub format_version: FormatVersion,
 }
 
 impl Default for ByteOptions {
@@ -132,6 +136,7 @@ impl ByteOptions {
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
             sampled_histograms: false,
+            format_version: FormatVersion::LATEST,
         }
     }
 
@@ -165,6 +170,7 @@ impl ByteOptions {
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
             sampled_histograms: false,
+            format_version: FormatVersion::LATEST,
         }
     }
 
@@ -229,6 +235,21 @@ impl ByteOptions {
     pub const fn with_sampled_histograms(mut self, sampled_histograms: bool) -> Self {
         self.sampled_histograms = sampled_histograms;
         self
+    }
+
+    /// Overrides `format_version`, the newest wire format version the output may need.
+    ///
+    /// Choose the version that the stream's readers support. Every stream this crate writes
+    /// records its own version, the oldest that can read it, which may be older than this.
+    #[must_use]
+    pub const fn with_format_version(mut self, format_version: FormatVersion) -> Self {
+        self.format_version = format_version;
+        self
+    }
+
+    /// Fails if `plan` needs a newer format version than these options allow.
+    fn ensure_writable(self, plan: TreePlanRef<'_>) -> Result<()> {
+        self.format_version.ensure_supports(plan.format_version())
     }
 
     fn resolved_block_size(self) -> Result<usize> {
@@ -1103,6 +1124,7 @@ impl ByteEncoder {
             trees: core::slice::from_ref(tree),
             block_trees: &[],
         };
+        opts.ensure_writable(plan)?;
         self.write_container_framed(
             input,
             plan,
@@ -1128,6 +1150,7 @@ impl ByteEncoder {
             return Ok(());
         }
         let plan = plan_trees(input, opts, block_size, max_depth, &mut self.seg_hists)?;
+        opts.ensure_writable(plan.as_ref())?;
         self.write_container_framed(
             input,
             plan.as_ref(),
@@ -1181,6 +1204,7 @@ impl ByteEncoder {
                 .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
             plan.write_section_to(out)?;
             let header = ContainerHeader {
+                version: plan.format_version(),
                 features: plan.features(),
                 block_size: block_size_u16,
                 len: len as u64,
@@ -1783,6 +1807,7 @@ impl EncodedBytes {
     ) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
         let _ = opts.resolved_max_depth()?;
+        opts.ensure_writable(plan.as_ref())?;
         let len = input.len();
         let mut bodies = parts.bodies;
         bodies.clear();
@@ -1824,6 +1849,13 @@ impl EncodedBytes {
     #[must_use]
     pub fn into_parts(self) -> ByteParts {
         self.parts
+    }
+
+    /// The oldest format version that can read this stream. See
+    /// [`BytesView::format_version`].
+    #[must_use]
+    pub fn format_version(&self) -> FormatVersion {
+        self.as_view().format_version()
     }
 
     /// Borrows this stream without allocating or revalidating the directory.
@@ -2025,6 +2057,7 @@ impl EncodedBytes {
             .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
         plan.write_section_to(&mut out)?;
         let header = ContainerHeader {
+            version: plan.format_version(),
             features: plan.features(),
             block_size: block_size_u16,
             len: self.parts.len as u64,
@@ -2241,6 +2274,30 @@ impl<'a> BytesView<'a> {
     #[must_use]
     pub const fn block_offsets_le(&self) -> &'a [u8] {
         self.offsets
+    }
+
+    /// The oldest format version that can read this stream: the newest version among the
+    /// opcodes of its trees and the features it uses.
+    #[must_use]
+    pub fn format_version(&self) -> FormatVersion {
+        TreePlanRef {
+            trees: self.trees,
+            block_trees: self.block_trees,
+        }
+        .format_version()
+    }
+
+    /// Checks that readers of format version `version` can read this stream.
+    ///
+    /// A host that stores the independent buffers records no version of its own, so it calls
+    /// this to accept only the version it promises its readers. [`Self::try_new`] alone accepts
+    /// every version this crate reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the stream needs a format version newer than `version`.
+    pub fn check_format_version(&self, version: FormatVersion) -> Result<()> {
+        version.ensure_supports(self.format_version())
     }
 
     /// The borrowed node header buffer.
@@ -2690,6 +2747,14 @@ impl<'a> TreePlanRef<'a> {
         } else {
             FormatFeatures::NONE
         }
+    }
+
+    /// The oldest format version that can read every tree and feature of the stream.
+    fn format_version(self) -> FormatVersion {
+        self.trees
+            .iter()
+            .map(PivcoTree::format_version)
+            .fold(self.features().since(), FormatVersion::max)
     }
 
     /// Exact byte length that [`Self::write_section_to`] appends, without allocating.
@@ -3186,6 +3251,17 @@ impl<'a> ContainerView<'a> {
         if let Some(s) = spans.as_deref_mut() {
             s.push((tree_start, tree_end));
         }
+        // Every opcode this crate parses is in the latest version, so only a container that
+        // declares an older version needs its trees checked against it.
+        let check_tree = |tree: &[u8]| -> Result<()> {
+            if header.version < FormatVersion::LATEST {
+                header
+                    .version
+                    .ensure_supports(crate::tree::validate_tree_bytes(tree)?)?;
+            }
+            Ok(())
+        };
+        check_tree(&bytes[tree_start..tree_end])?;
         let mut num_trees = 1usize;
         let num_blocks = len.div_ceil(block_size);
 
@@ -3234,6 +3310,7 @@ impl<'a> ContainerView<'a> {
                 if let Some(s) = spans.as_deref_mut() {
                     s.push((pos, end));
                 }
+                check_tree(&bytes[pos..end])?;
                 num_trees += 1;
                 pos = end;
             }
