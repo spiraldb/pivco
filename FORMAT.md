@@ -57,7 +57,8 @@ The standalone container serializes those same buffers in the following order.
 ```
 
 [`EXAMPLES.md`](EXAMPLES.md) walks through the format with real encoder output. This document is
-the specification, and the examples illustrate it.
+the specification, and the examples illustrate it. [`FORMAT-OVERVIEW.md`](FORMAT-OVERVIEW.md) draws
+how the parts nest on one page.
 
 Every value in this document belongs to [format version](#format-versions) 1. While the format
 is unstable, the layout can change without a change to the version.

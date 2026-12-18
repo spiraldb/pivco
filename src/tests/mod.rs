@@ -20,6 +20,7 @@ mod cost;
 mod cost_runs;
 mod format;
 mod golden;
+mod guide;
 mod rans;
 mod simd;
 mod tree;
