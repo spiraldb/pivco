@@ -229,7 +229,7 @@ def compare(args, worker, system, source, block, dest):
     pin = oracle.load_pin(args.against / name, case)
     settings = dict(file=source, mode=args.mode, block=block, backend=args.backend)
 
-    def measure(wires, rounds=6):
+    def measure(wires, rounds=8):
         return oracle.measure(
             worker, settings, dict.fromkeys(sorted(wires), "trial"), rounds
         )
@@ -244,7 +244,6 @@ def compare(args, worker, system, source, block, dest):
     pools, history, distinct, rows, targets, replay = race(
         args, case, data, counts, initial, score, measure
     )
-    calibrate(args, dest, name, case, system, counts, targets, sizes, measure)
     recipe = dict(
         steps=args.steps,
         width=args.width,
@@ -313,6 +312,8 @@ def compare(args, worker, system, source, block, dest):
         {k: t["plus_0bp"]["cap"] for k, t in targets.items()},
         flush=True,
     )
+    # Preserve the completed race if an optional diagnostic fails.
+    calibrate(args, dest, name, case, system, counts, targets, sizes, measure)
 
 
 def positive(value):

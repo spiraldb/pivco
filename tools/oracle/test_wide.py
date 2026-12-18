@@ -27,6 +27,7 @@ class Regions(unittest.TestCase):
             deep = (n.packed(bytes([i])), deep)
         for tree in (
             deep,
+            (deep[1], n.packed(b"abcd")),
             n.packed(bytes(range(256))),
             (n.packed(b"abcd", True), n.packed(b"ef")),
         ):
@@ -80,7 +81,7 @@ class Pruning(unittest.TestCase):
         args = SimpleNamespace(width=6, factor=10, steps=5, seed=0, rounds=16)
         calls = []
 
-        def measure(wires, rounds=6):
+        def measure(wires, rounds=8):
             calls.append((set(wires), rounds))
             return [
                 dict(
