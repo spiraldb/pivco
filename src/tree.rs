@@ -1031,33 +1031,37 @@ impl PivcoTree {
         }
     }
 
-    /// Estimate complete Flat3 tiles per block. Keep the flat root horizontal
-    /// so it can map symbols and pack codes in the same pass.
+    /// Keep flat roots horizontal so the writer can map and pack in one pass.
+    /// For children, require four full tiles both in the input and per projected block.
     pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
-        const MIN_ROWS: usize = 4 * 512;
-        if block_size < MIN_ROWS || self.rank_to_sym.len() <= 8 || self.nodes.len() < 2 {
+        const MIN_TILES: usize = 4;
+        if self.nodes.len() < 2 {
             return;
         }
-        // Most trees have no eligible child. Only scan the full histogram
-        // when a child has enough values to fill four tiles in the first place.
         let mut total = None;
         for node in &mut self.nodes[1..] {
-            if let PivcoNode::Flat {
-                depth: 3,
+            let PivcoNode::Flat {
+                depth: depth @ 2..=7,
                 base_rank,
                 vertical,
             } = node
-            {
-                let start = usize::from(*base_rank);
-                let mass = self.rank_to_sym[start..start + 8]
-                    .iter()
-                    .map(|&s| counts[usize::from(s)])
-                    .sum::<u64>();
-                if mass >= MIN_ROWS as u64 {
-                    let total = *total.get_or_insert_with(|| counts.iter().sum::<u64>());
-                    // Compare the projected count without rounding up a partial tile.
-                    *vertical = mass * block_size as u64 >= total * MIN_ROWS as u64;
-                }
+            else {
+                continue;
+            };
+            let depth = usize::from(*depth);
+            let min_rows = MIN_TILES * crate::vertical::tile_len(depth);
+            if block_size < min_rows {
+                continue;
+            }
+            let start = usize::from(*base_rank);
+            let mass: u64 = self.rank_to_sym[start..start + (1 << depth)]
+                .iter()
+                .map(|&s| counts[usize::from(s)])
+                .sum();
+            if mass >= min_rows as u64 {
+                let total = *total.get_or_insert_with(|| counts.iter().sum::<u64>());
+                // Compare the projected count without rounding up a partial tile.
+                *vertical = mass * block_size as u64 >= total * min_rows as u64;
             }
         }
     }

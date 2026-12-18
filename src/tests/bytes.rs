@@ -1817,21 +1817,29 @@ fn flat_root_stays_horizontal() -> Result<()> {
 }
 
 #[test]
-fn layout_only_changes_three_bit_children() -> Result<()> {
-    for depth in [3u8, 4] {
-        let mut wire = vec![1, depth];
-        wire.extend(0..1u8 << depth);
-        wire.extend([1, 2, 16, 17, 18, 19, 2, 20, 21, 22, 23]);
-        let mut tree = PivcoTree::from_bytes(&wire)?;
+fn vertical_layout_uses_four_tiles_at_each_width() -> Result<()> {
+    for (depth, threshold) in [
+        (2u8, 1024),
+        (3, 2048),
+        (4, 512),
+        (5, 2048),
+        (6, 1024),
+        (7, 2048),
+    ] {
+        // A single leaf takes half the block. The other half reaches a flat
+        // child with a nonzero base rank.
+        let mut wire = vec![1, 0, 0, depth];
+        wire.extend(1..=1u8 << depth);
         let mut counts = [0; 256];
-        counts[..1 << depth].fill(1024);
-        counts[16..24].fill(1024);
-        tree.choose_layouts(&counts, 16_384);
-        let mut expected = wire;
-        if depth == 3 {
-            expected[1] = 0x13;
+        counts[0] = threshold as u64;
+        counts[1..=1 << depth].fill((threshold >> depth) as u64);
+        for (block_size, opcode) in [(2 * threshold - 1, depth), (2 * threshold, 0x10 | depth)] {
+            let mut tree = PivcoTree::from_bytes(&wire)?;
+            tree.choose_layouts(&counts, block_size);
+            let mut expected = wire.clone();
+            expected[3] = opcode;
+            assert_eq!(tree.to_bytes(), expected);
         }
-        assert_eq!(tree.to_bytes(), expected);
     }
     Ok(())
 }

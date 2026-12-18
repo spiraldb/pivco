@@ -141,15 +141,12 @@ header. The symbol table and code assignments are identical. Pivco chooses the l
 fitting a tree. Reusing a serialized tree preserves each node’s layout. Older readers reject
 vertical opcodes when loading the tree.
 
-The writer estimates how many values reach each flat node per block from the symbol histogram.
-It considers vertical packing for three-bit nodes with at least four projected complete tiles
-(2,048 values). This leaves at most one horizontal tail of 511 values per block and gives
-the SIMD loop several full tiles to amortize setup. The threshold is an estimate because
-the distribution can vary across blocks.
-Flat roots stay horizontal for fused mapping and packing. Either child and deeper
-descendants can use vertical three-bit codes. Four-bit nodes stay horizontal so the
-AVX-512 decoder can merge packed nibbles directly.
-These choices are encoder heuristics. Readers always follow the opcode.
+The writer keeps flat roots horizontal to map and pack symbols in one pass. For each
+flat child at depth 2–7, it uses the histogram to estimate how many values reach that
+child per block. It chooses vertical packing when both the total count and the projected
+count per block cover at least four complete tiles. This gives the SIMD loop several
+tiles to amortize setup. Four tiles require 512 values at depth 4, 1,024 at depths 2
+and 6, and 2,048 at depths 3, 5 and 7. Readers always follow the opcode.
 
 - **Horizontal** (`0x02`–`0x08`). Code `i` starts at bit `i * d`, LSB-first.
 - **Vertical** (`0x12`–`0x17`). Starting at the first value of this node in each block, divide
