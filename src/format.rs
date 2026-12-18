@@ -97,47 +97,6 @@ impl FormatVersion {
         self as u8
     }
 
-    /// The tree opcode bytes this version adds to the versions before it.
-    ///
-    /// These lists define the versions: [`TreeOpcode::since`](crate::TreeOpcode::since) reads
-    /// them, and a test fails if a parser accepts a byte that no version lists. Once a version is
-    /// released its list never changes, so a new opcode goes in the list of a new version.
-    #[must_use]
-    pub const fn tree_opcodes(self) -> &'static [u8] {
-        match self {
-            Self::V1 => &[
-                0x00, 0x01, // leaf, internal
-                0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, // horizontal flat, depths 2-8
-                0x12, 0x13, 0x14, 0x15, 0x16, 0x17, // vertical flat, depths 2-7
-            ],
-        }
-    }
-
-    /// The bitmap marker bytes this version adds to the versions before it, under the same
-    /// rules as [`Self::tree_opcodes`].
-    #[must_use]
-    pub const fn bitmap_markers(self) -> &'static [u8] {
-        match self {
-            Self::V1 => &[
-                0x00, 0x01, 0x02, 0x03, 0x04, // raw, all zero, all one, sparse ones and zeros
-                0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, // rANS tables 0-15
-                0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, //
-                0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, // flipped rANS tables 0-15
-                0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF, //
-            ],
-        }
-    }
-
-    /// The version whose list in `lists` holds `byte`. Bytes no version lists are rejected by
-    /// the parsers, which a test checks, so the fallback is never reached.
-    pub(crate) fn introducing(byte: u8, lists: fn(Self) -> &'static [u8]) -> Self {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|&version| lists(version).contains(&byte))
-            .unwrap_or(Self::LATEST)
-    }
-
     /// Every feature that a stream of this version can use.
     #[must_use]
     pub fn features(self) -> FormatFeatures {
