@@ -121,3 +121,51 @@ fn measure_and_replay() {
     assert!(String::from_utf8_lossy(&run.stdout).contains("Decode GB/s"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn screen_streams_match_real_sizes() {
+    let dir = std::env::temp_dir().join(format!("pivco-screen-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    let trees = dir.join("trees.tsv");
+    let output = dir.join("screen.tsv");
+    let data = b"abbcccccdddddddd".repeat(1500);
+    std::fs::write(&input, &data).unwrap();
+    std::fs::write(&trees, "h\t0261626364\nv\t1261626364\n").unwrap();
+    let result = oracle()
+        .arg(&input)
+        .args(["--screen", "--trees"])
+        .arg(&trees)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let scores = std::fs::read_to_string(&output).unwrap();
+    assert_eq!(scores.lines().count(), 2);
+    for (line, tag) in scores.lines().zip([2, 18]) {
+        let fields: Vec<_> = line.split('\t').collect();
+        assert_eq!(fields[0], format!("{tag:02x}61626364"));
+        let tree = pivco::PivcoTree::from_bytes(&[tag, 97, 98, 99, 100]).unwrap();
+        let mut buf = Vec::new();
+        pivco::ByteEncoder::new()
+            .compress_with_tree_into(
+                &data,
+                &tree,
+                pivco::ByteOptions::ph()
+                    .with_joint_effort(pivco::JointEffort::Exact)
+                    .with_pha(true)
+                    .with_block_size(16384)
+                    .with_segment_blocks(0),
+                &mut buf,
+            )
+            .unwrap();
+        assert_eq!(fields[1].parse::<usize>().unwrap(), buf.len());
+        assert!(fields[2].parse::<f64>().unwrap() > 0.);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

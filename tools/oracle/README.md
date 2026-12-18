@@ -195,3 +195,15 @@ and presets. The comparison uses the last 16 replay rounds.
 
 Peak memory includes one compressed stream for each distinct tree in the
 combined pool. Start with the default budget for large columns.
+
+## Screen candidates on a sample
+
+```sh
+target/release/pivco-oracle sample.raw --screen --trees trees.tsv -o scores.tsv
+```
+
+Use the same input TSV as `--measure`. Each output row contains the tree
+hex, actual encoded bytes on the supplied sample, and the sum of modeled
+decode nanoseconds across its blocks. Each encoded stream is discarded
+after scoring. Use `--measure` on the full column for round-trip checks and
+decode timings. Sampling can miss rare symbols or changes in distribution.

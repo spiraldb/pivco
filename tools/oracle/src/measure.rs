@@ -57,6 +57,60 @@ fn sample(groups: Vec<Vec<String>>, limit: usize, candidates: &mut Candidates) {
     }
 }
 
+fn read_trees(path: &std::path::Path, candidates: &mut Candidates) -> Result<()> {
+    for line in fs::read_to_string(path)?.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        let (label, wire) = match fields.as_slice() {
+            [name, wire]
+                if !name.is_empty()
+                    && !name.contains(',')
+                    && !matches!(*name, "fast" | "exact") =>
+            {
+                (*name, *wire)
+            }
+            [_, _, _, _, _, _, wire] => ("candidate", *wire),
+            _ => return Err("expected label and hex tree or a search TSV row".into()),
+        };
+        let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
+        let labels = candidates.entry(hex(&tree.to_bytes())).or_default();
+        if !labels.iter().any(|name| name == label) {
+            labels.push(label.into());
+        }
+    }
+    Ok(())
+}
+
+// Discard each stream immediately. Only survivors enter the timed, checked replay.
+pub(super) fn screen(
+    input: &[u8],
+    model: pivco::cost::Model,
+    block: usize,
+    pha: bool,
+    args: &ArgMatches,
+) -> Result<()> {
+    let mut candidates = Candidates::new();
+    read_trees(args.get_one::<PathBuf>("trees").unwrap(), &mut candidates)?;
+    let mut out = super::output(args)?.expect("--screen requires --output");
+    let blocks: Vec<_> = input
+        .chunks(block)
+        .map(|b| (histogram(b), b.len()))
+        .collect();
+    let mut encoder = ByteEncoder::new();
+    let mut buf = Vec::new();
+    for wire in candidates.keys() {
+        let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
+        buf.clear();
+        encoder.compress_with_tree_into(input, &tree, options(false, block, pha), &mut buf)?;
+        let mut ns = 0.;
+        for (counts, rows) in &blocks {
+            ns += model.estimate(&tree, counts, *rows, pha)?.decode_ns();
+        }
+        writeln!(out, "{wire}\t{}\t{ns:.9}", buf.len())?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
 fn median(times: &[f64]) -> f64 {
     let mut v = times.to_vec();
     v.sort_unstable_by(f64::total_cmp);
@@ -94,25 +148,7 @@ impl Column {
                 .push(label.into());
         }
         if let Some(path) = args.get_one::<PathBuf>("trees") {
-            for line in fs::read_to_string(path)?.lines() {
-                let fields: Vec<_> = line.split('\t').collect();
-                let (label, wire) = match fields.as_slice() {
-                    [name, wire]
-                        if !name.is_empty()
-                            && !name.contains(',')
-                            && !matches!(*name, "fast" | "exact") =>
-                    {
-                        (*name, *wire)
-                    }
-                    [_, _, _, _, _, _, wire] => ("candidate", *wire),
-                    _ => return Err("expected label and hex tree or a search TSV row".into()),
-                };
-                let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
-                let labels = candidates.entry(hex(&tree.to_bytes())).or_default();
-                if !labels.iter().any(|name| name == label) {
-                    labels.push(label.into());
-                }
-            }
+            read_trees(path, &mut candidates)?;
         } else {
             sample(
                 self.search(args, &mut None)?,

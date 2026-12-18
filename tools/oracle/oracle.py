@@ -87,8 +87,8 @@ def identity(worker):
 def invoke(worker, settings, phase, output, **extra):
     options = dict(settings, **extra)
     command = [worker, options.pop("file"), "--output", output]
-    if phase == "measure":
-        command.append("--measure")
+    if phase in ("measure", "screen"):
+        command.append("--" + phase)
     for key, value in options.items():
         command.extend([f"--{key}", str(value)])
     subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
@@ -150,6 +150,22 @@ def sample(rows, limit):
                 if len(chosen) == limit:
                     return chosen
     return chosen
+
+
+def screen(worker, settings, sample, wires):
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "sample"
+        source.write_bytes(sample)
+        wires = list(wires)
+        trees = Path(tmp) / "trees.tsv"
+        trees.write_text("".join(f"trial\t{w}\n" for w in wires))
+        out = Path(tmp) / "scores.tsv"
+        invoke(worker, dict(settings, file=source), "screen", out, trees=trees)
+        results = {}
+        for row in out.read_text().splitlines():
+            wire, size, ns = row.split("\t")
+            results[wire] = int(size), float(ns)
+        return {wire: results[wire.lower()] for wire in wires}
 
 
 def measure(worker, settings, candidates, rounds):
