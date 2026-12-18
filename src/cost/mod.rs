@@ -500,13 +500,8 @@ impl Walk<'_> {
             let mut pack = model.kernel(full, [21, 12, 7], bytes, 0);
             // AVX2 budgets per 64 rows, estimated from instruction counts
             // on matched splits with a single vertical child of width 2..=7.
-            let avx2 = [440, 14, 470, 560, 590, 730][d - 2];
-            let mut unpack = if model.target == Target::Avx2 && d != 3 {
-                // Staged codes followed by a separate bounded LUT pass.
-                model.kernel(full, [0, avx2, 0], bytes + 2 * full, 512 + (1 << d))
-            } else {
-                model.kernel(full, [22, avx2, 7], bytes, 1 << d)
-            };
+            let avx2 = [9, 14, 8, 20, 32, 90][d - 2];
+            let mut unpack = model.kernel(full, [22, avx2, 7], bytes, 1 << d);
             pack.instructions += 40;
             unpack.instructions += 50;
             self.add(id, op, full, pack, unpack);
