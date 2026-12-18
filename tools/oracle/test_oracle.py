@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import oracle
+import report
 
 
 def row(name, size, screen, confirm):
@@ -22,6 +23,37 @@ def row(name, size, screen, confirm):
 
 
 class OracleTests(unittest.TestCase):
+    def test_repeated_gain_requires_same_cpu_and_build(self):
+        pin = dict(
+            case=dict(name="a", block=1024, backend="neon", mode="ph"),
+            schema=1,
+            system=dict(worker="v1"),
+            created="A",
+            state="searched",
+            targets=dict(fast=dict(tree="0001"), exact=dict(tree="0001")),
+        )
+        base = dict(row("fast", 100, 12, 12), tree="0000", names=["fast", "exact"])
+        pin["measurements"] = [base, dict(row("other", 99, 9, 9), tree="0001")]
+        replay = dict(
+            pin,
+            state="replay",
+            prior=dict(created="A"),
+            created="B",
+            measurements=[base, dict(row("other", 99, 10, 10), tree="0001")],
+        )
+        result = list(report.with_replay(pin, replay, None))
+        self.assertAlmostEqual(result[0]["repeated_gain"], 0.2)
+        replay["system"] = dict(worker="v2")
+        with self.assertRaises(ValueError):
+            list(report.with_replay(pin, replay, None))
+
+    def test_shape_includes_layout_and_distinguishes_permutations(self):
+        tree = report.shape("0102000102031204050607")
+        self.assertTrue(tree.endswith("(H2,V2)"))
+        self.assertNotEqual(tree, report.shape("0102010002031204050607"))
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            report.shape("01")
+
     def test_symlinks_preserve_column_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             link = Path(tmp) / "column"
