@@ -12,6 +12,46 @@ with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). C
 benchmarks on CodSpeed, and compares with C only on request (see [Comparing with C in a pull
 request](#comparing-with-c-in-a-pull-request)).
 
+## Byte cost model
+
+Run the same 90 synthetic blocks with both horizontal and vertical layouts.
+Choose `avx2`, `avx512` or `neon` on a compatible host. The test
+checks SIMD dispatch, verifies round trips and compares raw block lengths
+with the model. It times checked block calls with reusable buffers.
+
+```bash
+mkdir -p target/cost
+export PIVCO_COST_TARGET=neon PIVCO_COST_SEED=210 PIVCO_COST_START=0
+for i in {1..8}; do
+  PIVCO_COST_OUTPUT="target/cost/head-$i.csv" cargo test --locked -p pivco \
+    --release --features std --lib tests::cost_runs::sweep -- --ignored --exact
+  sleep 2
+done
+python3 scripts/byte_cost_report.py target/cost
+```
+
+Each sweep crosses widths 2–7 and 8, 16 and 32 KiB blocks with five input
+patterns. Flat roots and raw splits use PH. Sparse, skewed and clustered
+splits use adaptive bitmaps. The CSV records the actual root marker, estimated
+and measured bytes, and nanoseconds per block. Keep the seed and add 90 to
+the start position for the next batch. A seed and position reproduce the
+same input independently of the machine.
+
+The Byte cost model workflow uses one Intel runner for AVX2 and AVX-512
+and one Graviton3 runner for NEON with SVE disabled and enabled. Both Arm
+builds use the NEON kernels and estimates. The `neon-sve` build also permits
+SVE autovectorization. It does not measure a hand-written SVE backend.
+
+All builds finish before timing. Each host pins the sweeps to one logical
+CPU and alternates instruction sets, revisions and layout order over eight
+rounds with two seconds between processes. Each operation gets a warmup and
+at least 1 ms of timed work. The report shows relative median absolute
+deviation (MAD) across runs. It pairs base and head by round number and
+reports both layouts at each width so kernel changes have a matched control.
+Compare speedups with this noise level.
+The workflow saves per-run CSVs, CPU identity, cache and build information
+for 14 days. The model needs no profiling on the reader.
+
 ## Microbenchmarks
 
 Run the benchmarks:

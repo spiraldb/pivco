@@ -1,0 +1,62 @@
+name: Byte cost model
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/byte-cost.yml"
+      - "src/cost/**"
+      - "src/tests/cost_runs.rs"
+      - "scripts/byte_cost_report.py"
+      - "scripts/byte_cost_runs.sh"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed for the generated blocks
+        default: "210"
+        type: string
+      start:
+        description: First of 90 consecutive positions
+        default: "0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: byte-cost-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    if: >-
+      github.repository == 'spiraldb/pivco' &&
+      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    name: Byte cost (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: intel
+            family: c7i.2xlarge
+            image: ubuntu24-full-x64
+          - host: graviton
+            family: c7g.2xlarge
+            image: ubuntu24-full-arm64
+    runs-on: >-
+      runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=${{ matrix.image }}/spot=false/tag=byte-cost-${{ matrix.host }}
+    timeout-minutes: 20
+    env:
+      PIVCO_COST_SEED: ${{ inputs.seed || '210' }}
+      PIVCO_COST_START: ${{ inputs.start || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/setup-rust
+      - name: Build and measure matched blocks
+        run: bash scripts/byte_cost_runs.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: byte-cost-${{ matrix.host }}
+          path: results/
+          retention-days: 14
