@@ -60,6 +60,8 @@ requires a fresh search.
 
 ## Measured Pareto frontier
 
+[Compare size policies with the default encoder](BUDGETS.md).
+
 Each new search, check and refresh report stores a `frontier` of tree hex
 strings in increasing size order. Look them up in `measurements` for encoded
 bytes, raw timings and the held-out decode result. A point survives only if

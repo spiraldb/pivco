@@ -90,6 +90,10 @@ def invoke(worker, settings, phase, output, **extra):
     if phase == "measure":
         command.append("--measure")
     for key, value in options.items():
+        if key == "include_default":
+            if value:
+                command.append("--include-default")
+            continue
         command.extend([f"--{key}", str(value)])
     subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
 
@@ -170,7 +174,7 @@ def measure(worker, settings, candidates, rounds):
                     names=labels.split(","),
                     tree=wire,
                     bytes=int(size),
-                    projected_ns=float(predicted),
+                    projected_ns=None if predicted == "-" else float(predicted),
                     times=times,
                     screen_ns=median(times[:split]),
                     confirm_ns=median(times[split:]),

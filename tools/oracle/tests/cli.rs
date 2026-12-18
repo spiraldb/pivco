@@ -74,7 +74,15 @@ fn measure_and_replay() {
     assert!(search.status.success());
     let run = oracle()
         .arg(&input)
-        .args(["--measure", "--rounds", "4", "--trees"])
+        .args([
+            "--measure",
+            "--include-default",
+            "--schedule",
+            "3",
+            "--rounds",
+            "4",
+            "--trees",
+        ])
         .arg(&trees)
         .arg("-o")
         .arg(&times)
@@ -87,6 +95,12 @@ fn measure_and_replay() {
     );
     let raw = std::fs::read_to_string(&times).unwrap();
     assert!(raw.contains("fast") && raw.contains("exact"));
+    let default = pivco::compress_bytes(
+        &std::fs::read(&input).unwrap(),
+        pivco::ByteOptions::default().with_block_size(16384),
+    )
+    .unwrap();
+    assert!(raw.contains(&format!("default\t@default\t{}\t-\t", default.len())));
     for line in raw.lines() {
         assert_eq!(line.split('\t').count(), 8);
     }
