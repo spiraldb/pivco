@@ -1382,9 +1382,9 @@ impl ByteEncoder {
             PivcoNode::Flat { .. } | PivcoNode::Internal { .. } => {}
         }
 
-        if cfg!(target_arch = "x86_64")
-            && trusted_symbols
+        if trusted_symbols
             && tree.rank_to_sym.len() == 3
+            && (cfg!(target_arch = "x86_64") || crate::simd::encode_spine_available())
             && encode_block_symbols_spine(
                 tree,
                 symbols,

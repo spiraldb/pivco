@@ -11,7 +11,7 @@ use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 
 /// Writes the two binary bitmaps of a trusted three-symbol tree directly from source
-/// bytes. The child bitmap is PEXT-packed from the original source positions, so neither
+/// bytes. The child bitmap is compacted from the original source positions, so neither
 /// a mapped-rank buffer nor a compacted child-byte buffer is needed.
 #[inline(never)]
 pub(crate) fn encode_block_symbols_spine(
