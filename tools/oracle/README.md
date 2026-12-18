@@ -175,7 +175,7 @@ layout. Every move preserves the symbol set and depth limit. The search
 can revisit trees discarded by the cost model. It cannot introduce missing
 symbols or change the block size, segmentation or kernel implementation.
 
-Six timing rounds per batch give feedback relative to Fast. A separate
+Eight timing rounds per batch give feedback relative to Fast. A separate
 randomized pass over the union of candidates selects the winners for each
 pool. With the default 16 rounds, the first eight choose winners and the
 last eight confirm them. A fresh 32-round pass replays only the finalists
