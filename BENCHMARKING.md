@@ -12,6 +12,34 @@ with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). C
 benchmarks on CodSpeed, and compares with C only on request (see [Comparing with C in a pull
 request](#comparing-with-c-in-a-pull-request)).
 
+## Limited tree oracle
+
+Build the standalone binary and pass a raw byte column. It prints the
+smallest projected block and the fastest estimated decode time for each
+symbol order. Those two estimates can come from different trees.
+
+```sh
+cargo build --release -p pivco-oracle
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --output target/trees.tsv
+```
+
+The defaults are PHA and 16 KiB blocks. Choose the model with `--backend`
+(`neon`, `avx2` or `avx512`), bitmap policy with `--mode` (`ph` or `pha`),
+and block size in bytes with `--block`. Use `--orders frequency,exact,fast,natural`
+to include Fast, or `--variants full,horizontal` to compare both layout policies.
+Duplicate orders are skipped.
+
+The optional TSV contains the order, layout policy, unpadded block bytes,
+estimated decode nanoseconds, bytes and nanoseconds after rescoring with
+`Model::estimate`, and the candidate tree in hex. Choose a new output path.
+
+The dynamic program retains the size and decode tradeoffs for each fixed
+order under an additive cost model. It projects a histogram onto one block
+and excludes cross-node fusion during pruning. Container overhead, actual
+bitmap costs and CPU timings can change the winner. A model frontier is
+a starting set of candidates, with no guarantee of hardware optimality.
+
 ## Byte cost model
 
 Add the `bench/byte-cost` label to a same-repository PR to run the Intel and

@@ -1,0 +1,12 @@
+[package]
+name = "pivco-oracle"
+version = "0.0.0"
+description = "Offline Pivco byte tree search"
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
+pivco = { path = "../..", features = ["oracle"] }
