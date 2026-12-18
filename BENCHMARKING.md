@@ -70,6 +70,36 @@ Add `RUSTFLAGS='-C target-cpu=native'` so the build uses the host CPU's instruct
 
 Pass a filter after `--` to run only the matching cases, such as `-- decode`.
 
+## Profile one microbenchmark on Linux
+
+Use `scripts/profile-bench.sh` with an exact Divan path and a new output directory.
+Install Linux perf, GNU objdump, Python 3 and Perl, and put
+[FlameGraph](https://github.com/brendangregg/FlameGraph)'s `stackcollapse-perf.pl` and
+`flamegraph.pl` on `PATH`. The host needs to allow user-space perf events.
+Fetch the real inputs once with `scripts/fetch-bench-data.sh`.
+
+```bash
+export PIVCO_BENCH_CI=1
+scripts/profile-bench.sh real::dickens_flat_decode_into::horizontal target/horizontal
+scripts/profile-bench.sh real::dickens_flat_decode_into::vertical target/vertical
+scripts/profile-bench.sh bytes::bytes_decode::op-pha target/ordered
+```
+
+Use `cargo bench -p pivco-bench --bench real -- --test` or
+`cargo bench -p pivco --bench bytes -- --test` to find a case. Join the displayed levels
+with `::`, including the top-level suite. Unset `PIVCO_BENCH_CI` to include local cases.
+
+The script enables frame pointers and defaults to the native CPU. It checks the case once,
+then runs the same binary separately for timing, hardware counters and sampled stacks.
+Each pass uses 1,000 samples of 32 iterations. Set `DIVAN_SAMPLE_SIZE` to adjust the latter.
+Keep the input, flags, iteration count and CPU affinity fixed across revisions.
+Divan times the benchmark loop. Perf includes startup and input preparation, so increase
+the iterations if setup dominates the profile.
+
+Start with `timing.txt`, `counters.txt` and `flamegraph.svg`. Use `hotspots.txt` to find
+symbols in `assembly.txt`. The directory also contains the benchmark command and toolchain
+details in `build.txt`, raw `perf.data` and `stacks.folded`. Keep profiles under `target/`.
+
 ## Local CodSpeed CLI
 
 Install the CLI version pinned by the `codspeed` package in `Cargo.lock` (currently 6.1.0).
