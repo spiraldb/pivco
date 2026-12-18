@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::ArgMatches;
-use pivco::{ByteEncoder, PivcoTree, compress_bytes, decompress_bytes_into, histogram};
+use pivco::{
+    ByteEncoder, ByteOptions, PivcoTree, compress_bytes, decompress_bytes_into, histogram,
+};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -148,11 +150,37 @@ impl Column {
             }
             inputs.push(buf);
         }
+        // The segmented default cannot be represented by a single tree.
+        // If its bytes already occur in the schedule, share that timing.
+        let default = if args.get_flag("include-default") {
+            let opts = ByteOptions::default()
+                .with_block_size(self.block)
+                .with_pha(self.pha);
+            let buf = compress_bytes(&self.input, opts)?;
+            verify_decode(&self.input, &mut decoded, |out| {
+                decompress_bytes_into(&buf, out)
+            })?;
+            Some(
+                inputs
+                    .iter()
+                    .position(|other| *other == buf)
+                    .unwrap_or_else(|| {
+                        inputs.push(buf);
+                        inputs.len() - 1
+                    }),
+            )
+        } else {
+            None
+        };
         let rounds = *args.get_one::<u32>("rounds").unwrap() as usize;
         let batch = 512_000usize.div_ceil(self.input.len());
         let mut times = vec![Vec::with_capacity(rounds); inputs.len()];
         let mut schedule: Vec<_> = (0..inputs.len()).collect();
-        let mut rng = StdRng::seed_from_u64(0x0050_4956_434f);
+        let mut rng = StdRng::seed_from_u64(
+            args.get_one::<u64>("schedule")
+                .copied()
+                .unwrap_or(0x0050_4956_434f),
+        );
         for r in 0..rounds {
             if r % 2 == 0 {
                 schedule.shuffle(&mut rng);
@@ -190,20 +218,31 @@ impl Column {
                 }
                 writeln!(file)?;
             }
+            if let Some(i) = default {
+                write!(file, "default\t@default\t{}\t-", inputs[i].len())?;
+                for t in &times[i] {
+                    write!(file, "\t{t:.2}")?;
+                }
+                writeln!(file)?;
+            }
             file.flush()?;
         }
         let half = rounds / 2;
         let latency: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
         let winner = |cap: usize| {
-            (0..inputs.len())
+            (0..candidates.len())
                 .filter(|&i| inputs[i].len() <= cap)
                 .min_by(|&a, &b| latency[a].total_cmp(&latency[b]))
                 .unwrap()
         };
-        let min_size = inputs.iter().map(Vec::len).min().unwrap();
+        let min_size = inputs[..candidates.len()]
+            .iter()
+            .map(Vec::len)
+            .min()
+            .unwrap();
         println!(
             "\n{} distinct trees, {} input bytes, {} confirmation rounds",
-            inputs.len(),
+            candidates.len(),
             self.input.len(),
             half
         );
@@ -222,6 +261,9 @@ impl Column {
                 .unwrap();
             show(label, i);
             show(&format!("pick at {label} size"), winner(inputs[i].len()));
+        }
+        if let Some(i) = default {
+            show("default", i);
         }
         show("smallest", winner(min_size));
         show("speed pick", winner(usize::MAX));

@@ -83,6 +83,20 @@ fn cli() -> Command {
                 .help("Maximum new candidates to time (0 for all)"),
         )
         .arg(
+            Arg::new("include-default")
+                .long("include-default")
+                .requires("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Also time the default encoder with segment selection enabled"),
+        )
+        .arg(
+            Arg::new("schedule")
+                .long("schedule")
+                .requires("measure")
+                .value_parser(value_parser!(u64))
+                .help("Seed for shuffling the timed decode order"),
+        )
+        .arg(
             Arg::new("rounds")
                 .long("rounds")
                 .requires("measure")
