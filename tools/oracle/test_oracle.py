@@ -23,6 +23,22 @@ def row(name, size, screen, confirm):
 
 
 class OracleTests(unittest.TestCase):
+    def test_frontier_uses_screening_only_and_breaks_ties_stably(self):
+        points = [
+            row("slow", 10, 30, 1),
+            row("small", 10, 20, 100),
+            row("equal_time", 11, 20, 2),
+            row("duplicate", 14, 10, 1),
+            row("best", 14, 10, 500),
+            row("bigger", 16, 12, 1),
+        ]
+        for order in (points, list(reversed(points))):
+            frontier = oracle.pareto(order)
+            self.assertEqual([r["tree"] for r in frontier], ["small", "best"])
+            for cap in range(10, 17):
+                self.assertEqual(oracle.winner(points, cap)["screen_ns"],
+                                 oracle.winner(frontier, cap)["screen_ns"])
+
     def test_repeated_gain_requires_same_cpu_and_build(self):
         pin = dict(
             case=dict(name="a", block=1024, backend="neon", mode="ph"),
