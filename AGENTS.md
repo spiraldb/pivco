@@ -18,7 +18,7 @@ Keep separate encode measurements when the cost of building those streams matter
 
 | CI workload | Modes | What it covers |
 | --- | --- | --- |
-| Mixed bytes, encode | pha, op-ph, op-pha, pha-exact | Segment transitions, ordered trees, and exact tree construction |
+| Mixed bytes, encode | pha, op-ph, op-pha, pha-plain | Segment transitions, ordered trees, and plain (non-joint) tree construction |
 | Mixed bytes, decode | op-pha | Full ordered adaptive decode across a segment transition |
 | Mixed bytes, equality and scattered get | ph, op-pha for each | Querying raw and adaptive tree layouts |
 | Mixed bytes, range | op-ph, op-pha | Ordered range predicates with both bitmap policies |

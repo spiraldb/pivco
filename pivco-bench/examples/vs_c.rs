@@ -60,8 +60,8 @@ fn main() {
             ByteOptions::pha().with_joint_effort(JointEffort::Auto),
         ),
         (
-            "pha-exact",
-            ByteOptions::pha().with_joint_effort(JointEffort::Exact),
+            "pha-plain",
+            ByteOptions::pha().with_joint_effort(JointEffort::Plain),
         ),
         (
             "ph-sampled",
