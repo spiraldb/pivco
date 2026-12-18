@@ -143,3 +143,63 @@ fn vertical_decode_reads_packed_bytes_and_writes_symbols_once() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn portable_cost_averages_backend_paths_and_counts_bytes_once() -> Result<()> {
+    // Only AVX-512 fuses this four-bit left child into the root merge.
+    let mut wire = vec![1, 4];
+    wire.extend(0..16);
+    wire.push(3);
+    wire.extend(16..24);
+    let tree = PivcoTree::from_bytes(&wire)?;
+    let counts = histogram(&[0, 1, 2, 16]);
+    for pha in [false, true] {
+        let cost = crate::cost::estimate_portable(&tree, &counts, 32768, pha)?;
+        let (mut enc, mut dec) = (0.0, 0.0);
+        for target in TARGETS {
+            let single = Model::new(target).estimate(&tree, &counts, 32768, pha)?;
+            assert_eq!(single.bytes(), cost.bytes);
+            enc += single.encode_ns();
+            dec += single.decode_ns();
+        }
+        assert!((cost.encode_ns - enc / 3.0).abs() < 1e-9);
+        assert!((cost.decode_ns - dec / 3.0).abs() < 1e-9);
+    }
+    assert!(crate::cost::estimate_portable(&tree, &counts, 0, false).is_err());
+    Ok(())
+}
+
+#[test]
+fn calibration_only_changes_selected_times_on_its_target() -> Result<()> {
+    use crate::cost::{Calibration, OpScale};
+    let tree = PivcoTree::from_bytes(&[2, 0, 1, 2, 3])?;
+    let counts = histogram(&[0, 1, 2, 3]);
+    let model = Model::new(Target::Neon);
+    let standard = model.estimate(&tree, &counts, 8192, false)?;
+    let calibrated = |target, decode| {
+        model.estimate_with(
+            &tree,
+            &counts,
+            8192,
+            false,
+            &Calibration {
+                target,
+                scales: &[OpScale {
+                    op: Op::Flat(2),
+                    encode: 1.0,
+                    decode,
+                }],
+            },
+        )
+    };
+    let custom = calibrated(Target::Neon, 0.5)?;
+    assert_eq!(custom.bytes(), standard.bytes());
+    assert!((custom.encode_ns() - standard.encode_ns()).abs() < 1e-9);
+    let flat = standard.steps.iter().find(|s| s.op == Op::Flat(2)).unwrap();
+    assert!((standard.decode_ns() - custom.decode_ns() - flat.decode.ns / 2.0).abs() < 1e-9);
+    assert!(calibrated(Target::Avx2, 0.5).is_err());
+    for invalid in [0.0, -1.0, f64::INFINITY, f64::NAN, f64::MAX] {
+        assert!(calibrated(Target::Neon, invalid).is_err());
+    }
+    Ok(())
+}
