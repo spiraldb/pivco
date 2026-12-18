@@ -248,7 +248,7 @@ th{font-weight:600;color:var(--mute);font-size:13px}
       <tr><td><code>0x02</code></td><td>All one</td><td>nothing; every value goes right</td></tr>
       <tr><td><code>0x03</code></td><td><i class="sw k-sparse"></i>Sparse ones</td><td><code>b &amp; 1</code> pad, then <code>count</code> ascending <code>u16</code> positions of the 1 bits; needs <code>1 ≤ count</code> and <code>64·count ≤ n</code></td></tr>
       <tr><td><code>0x04</code></td><td><i class="sw k-sparse"></i>Sparse zeros</td><td>the same, listing the 0 bits</td></tr>
-      <tr><td><code>0x80</code>–<code>0xCF</code></td><td><i class="sw k-rans_states"></i>rANS</td><td>pad to 4, 32 <code>u32</code> lane states (128 B), then <code>u16</code> renormalization words, so <code>coded_len = 128 + 2w</code></td></tr>
+      <tr><td><code>0x80</code>–<code>0x8F</code>, <code>0xC0</code>–<code>0xCF</code></td><td><i class="sw k-rans_states"></i>rANS</td><td>pad to 4, 32 <code>u32</code> lane states (128 B), then <code>u16</code> renormalization words, so <code>coded_len = 128 + 2w</code></td></tr>
     </tbody></table></div>
   <h3>The rANS marker byte</h3>
   <div class="bits">
