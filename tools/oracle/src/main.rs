@@ -97,7 +97,7 @@ fn cli() -> Command {
                 .requires("measure")
                 .default_value("16")
                 .value_parser(value_parser!(u32).range(4..))
-                .help("Even number of timing rounds"),
+                .help("Timing rounds (multiple of four)"),
         )
         .arg(
             Arg::new("output")
@@ -124,27 +124,30 @@ fn main() -> Result<()> {
     let measure = args.get_flag("measure");
     if measure {
         oracle::select_backend(model.target)?;
-        if !args.get_one::<u32>("rounds").unwrap().is_multiple_of(2) {
-            return Err("--rounds must be even".into());
+        if !args.get_one::<u32>("rounds").unwrap().is_multiple_of(4) {
+            return Err("--rounds must be a multiple of four".into());
         }
     }
-    let mut out = match args.get_one::<PathBuf>("output") {
-        Some(path) => Some(BufWriter::new(fs::File::create_new(path)?)),
-        None => None,
-    };
     if args.get_flag("screen") {
-        return measure::screen(&input, model, block, pha, &args, out.unwrap());
+        return measure::screen(&input, model, block, pha, &args);
     }
     let column = Column::new(input, model, block, pha)?;
     if measure {
-        column.measure(&args, &mut out)?;
-    } else {
-        column.search(&args, &mut out)?;
+        return column.measure(&args);
     }
+    let mut out = output(&args)?;
+    column.search(&args, &mut out)?;
     if let Some(mut file) = out {
         file.flush()?;
     }
     Ok(())
+}
+
+fn output(args: &ArgMatches) -> Result<Option<BufWriter<fs::File>>> {
+    Ok(match args.get_one::<PathBuf>("output") {
+        Some(path) => Some(BufWriter::new(fs::File::create_new(path)?)),
+        None => None,
+    })
 }
 
 struct Column {
