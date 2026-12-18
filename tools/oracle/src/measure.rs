@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::hint::black_box;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -21,7 +21,7 @@ use super::{Column, Result, hex, options};
 type Candidates = BTreeMap<String, Vec<String>>;
 
 fn unhex(s: &str) -> Result<Vec<u8>> {
-    if s.is_empty() || !s.is_ascii() || !s.len().is_multiple_of(2) {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_hexdigit()) || !s.len().is_multiple_of(2) {
         return Err("expected a hexadecimal tree".into());
     }
     Ok((0..s.len())
@@ -65,12 +65,29 @@ fn median(times: &[f64]) -> f64 {
     (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.
 }
 
+fn verify_decode(
+    input: &[u8],
+    decoded: &mut [u8],
+    decode: impl FnOnce(&mut [u8]) -> pivco::Result<usize>,
+) -> Result<()> {
+    // A partial write must fail even if the previous tree decoded correctly.
+    for (slot, &byte) in decoded.iter_mut().zip(input) {
+        *slot = !byte;
+    }
+    if decode(decoded)? != input.len() || decoded != input {
+        return Err("candidate failed round trip".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_output_cannot_pass_validation() {
+    let mut decoded = *b"abc";
+    assert!(verify_decode(b"abc", &mut decoded, |_| Ok(3)).is_err());
+}
+
 impl Column {
-    pub(super) fn measure(
-        &self,
-        args: &ArgMatches,
-        out: &mut Option<BufWriter<fs::File>>,
-    ) -> Result<()> {
+    pub(super) fn measure(&self, args: &ArgMatches) -> Result<()> {
         let mut candidates = Candidates::new();
         for (label, tree) in [("fast", &self.fast), ("exact", &self.exact)] {
             candidates
@@ -92,10 +109,11 @@ impl Column {
                     [_, _, _, _, _, _, wire] => ("candidate", *wire),
                     _ => return Err("expected label and hex tree or a search TSV row".into()),
                 };
-                candidates
-                    .entry(wire.to_ascii_lowercase())
-                    .or_default()
-                    .push(label.into());
+                let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
+                let labels = candidates.entry(hex(&tree.to_bytes())).or_default();
+                if !labels.iter().any(|name| name == label) {
+                    labels.push(label.into());
+                }
             }
         } else {
             sample(
@@ -116,11 +134,9 @@ impl Column {
                 options(false, self.block, self.pha),
                 &mut buf,
             )?;
-            if decompress_bytes_into(&buf, &mut decoded)? != self.input.len()
-                || decoded != self.input
-            {
-                return Err("candidate failed round trip".into());
-            }
+            verify_decode(&self.input, &mut decoded, |out| {
+                decompress_bytes_into(&buf, out)
+            })?;
             for label in labels {
                 if matches!(label.as_str(), "fast" | "exact")
                     && buf
@@ -141,11 +157,9 @@ impl Column {
                 .with_block_size(self.block)
                 .with_pha(self.pha);
             let buf = compress_bytes(&self.input, opts)?;
-            if decompress_bytes_into(&buf, &mut decoded)? != self.input.len()
-                || decoded != self.input
-            {
-                return Err("default failed round trip".into());
-            }
+            verify_decode(&self.input, &mut decoded, |out| {
+                decompress_bytes_into(&buf, out)
+            })?;
             Some(
                 inputs
                     .iter()
@@ -182,7 +196,7 @@ impl Column {
                 times[i].push(now.elapsed().as_nanos() as f64 / batch as f64);
             }
         }
-        if let Some(file) = out {
+        if let Some(mut file) = super::output(args)? {
             let counts = histogram(&self.input);
             for (i, (wire, labels)) in candidates.iter().enumerate() {
                 let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
@@ -211,19 +225,24 @@ impl Column {
                 }
                 writeln!(file)?;
             }
+            file.flush()?;
         }
         let half = rounds / 2;
         let latency: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
         let winner = |cap: usize| {
-            (0..inputs.len())
+            (0..candidates.len())
                 .filter(|&i| inputs[i].len() <= cap)
                 .min_by(|&a, &b| latency[a].total_cmp(&latency[b]))
                 .unwrap()
         };
-        let min_size = inputs.iter().map(Vec::len).min().unwrap();
+        let min_size = inputs[..candidates.len()]
+            .iter()
+            .map(Vec::len)
+            .min()
+            .unwrap();
         println!(
             "\n{} distinct trees, {} input bytes, {} confirmation rounds",
-            inputs.len(),
+            candidates.len(),
             self.input.len(),
             half
         );
