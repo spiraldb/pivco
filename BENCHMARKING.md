@@ -40,6 +40,24 @@ and excludes cross-node fusion during pruning. Container overhead, actual
 bitmap costs and CPU timings can change the winner. A model frontier is
 a starting set of candidates, with no guarantee of hardware optimality.
 
+Add `--measure` to compress the column, check round trips and time full
+decode. The backend must be available on the host. The first half of the
+rounds selects a tree at each size budget and the second half reports
+throughput. The speed pick has no size constraint.
+
+```sh
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure \
+    --trees target/trees.tsv --rounds 32 --output target/times.tsv
+```
+
+Automatic search samples up to `--limit 32` new trees alongside Fast and
+Exact. Use `--limit 0` for every model candidate. `--trees` replays every
+row of a saved search or a two-column label and tree hex TSV. All encoded
+streams must fit in memory. Measurement TSV rows contain labels, tree hex,
+container bytes, projected block decode nanoseconds, and one whole-column
+latency in nanoseconds per round.
+
 ## Byte cost model
 
 Add the `bench/byte-cost` label to a same-repository PR to run the Intel and
