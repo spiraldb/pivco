@@ -45,6 +45,8 @@ jobs:
       BACKEND: ${{ matrix.backend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/setup-rust
       - name: Cache benchmark data
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -71,7 +73,9 @@ jobs:
 
   comment:
     needs: measure
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request' && !cancelled() &&
+      (needs.measure.result == 'success' || needs.measure.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -93,9 +97,15 @@ jobs:
             echo
             echo "Both encodings use the tested build. Deltas compare frozen search picks with its default encoder."
             echo
-            echo '| Backend | Byte limit | Total bytes Δ | Decode geomean Δ | Worst decode Δ |'
-            echo '|---|---|---:|---:|---:|'
-            cat reports/oracle-{intel,graviton}/table.md
+            for host in intel graviton; do
+              file="reports/oracle-$host/table.md"
+              if [[ -s "$file" ]]; then
+                cat "$file"
+              else
+                echo "**$host** failed to report. [Check the workflow run]($RUN_URL)."
+              fi
+              echo
+            done
             echo
             echo 'Strict +3% uses the smallest observed stream. The last policy keeps the default eligible when it exceeds that limit. Decode timing excludes planning and encoding.'
           } > comment.md

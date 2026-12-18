@@ -57,6 +57,8 @@ def main():
         writer = csv.DictWriter(out, fieldnames=data[0])
         writer.writeheader()
         writer.writerows(data)
+    print("| Backend | Byte limit | Total bytes Δ | Decode geomean Δ | Worst decode Δ |")
+    print("|---|---|---:|---:|---:|")
     for policy, title in [
         ("default", "Default size"),
         ("plus_3pct", "Strict +3%"),
