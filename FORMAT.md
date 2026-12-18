@@ -142,12 +142,13 @@ fitting a tree. Reusing a serialized tree preserves each node’s layout. Older 
 vertical opcodes when loading the tree.
 
 The writer keeps flat roots horizontal to map and pack symbols in one pass. For each
-flat child at depth 2–7, it uses the histogram to estimate how many values reach that
+flat child at depth 3–7, it uses the histogram to estimate how many values reach that
 child per block. It chooses vertical packing when both the total count and the projected
 count per block cover at least four complete tiles. This gives the SIMD loop several
-tiles to amortize setup. Four tiles require 512 values at depth 4, 1,024 at depths 2
-and 6, and 2,048 at depths 3, 5 and 7.
+tiles to amortize setup. Four tiles require 512 values at depth 4, 1,024 at depth 6,
+and 2,048 at depths 3, 5 and 7.
 
+Two-bit children stay horizontal to preserve the NEON decoder's paired symbol lookup.
 For blocks of at least 16 KiB where both root children are non-leaves, a four-bit left
 child stays horizontal. This lets the AVX-512 decoder merge its packed nibbles directly
 at the root. Readers always follow the opcode.

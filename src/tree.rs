@@ -1052,8 +1052,10 @@ impl PivcoTree {
         };
         let mut total = None;
         for node in children {
+            // Two-bit codes already have a fast horizontal NEON path that
+            // looks up two symbols per nibble and writes them interleaved.
             let PivcoNode::Flat {
-                depth: depth @ 2..=7,
+                depth: depth @ 3..=7,
                 base_rank,
                 vertical,
             } = node

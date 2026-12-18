@@ -1817,15 +1817,8 @@ fn flat_root_stays_horizontal() -> Result<()> {
 }
 
 #[test]
-fn vertical_layout_uses_four_tiles_at_each_width() -> Result<()> {
-    for (depth, threshold) in [
-        (2u8, 1024),
-        (3, 2048),
-        (4, 512),
-        (5, 2048),
-        (6, 1024),
-        (7, 2048),
-    ] {
+fn vertical_layout_uses_four_tiles_at_each_eligible_width() -> Result<()> {
+    for (depth, threshold) in [(3u8, 2048), (4, 512), (5, 2048), (6, 1024), (7, 2048)] {
         // A single leaf takes half the block. The other half reaches a flat
         // child with a nonzero base rank.
         let mut wire = vec![1, 0, 0, depth];
@@ -1841,6 +1834,17 @@ fn vertical_layout_uses_four_tiles_at_each_width() -> Result<()> {
             assert_eq!(tree.to_bytes(), expected);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn two_bit_child_stays_horizontal_even_with_full_tiles() -> Result<()> {
+    let wire = [1, 0, 0, 2, 1, 2, 3, 4];
+    let mut tree = PivcoTree::from_bytes(&wire)?;
+    let mut counts = [0; 256];
+    counts[..5].fill(2048);
+    tree.choose_layouts(&counts, 8192);
+    assert_eq!(tree.to_bytes(), wire);
     Ok(())
 }
 
