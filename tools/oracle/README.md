@@ -205,3 +205,17 @@ hex, actual encoded bytes on the supplied sample, and the sum of modeled
 decode nanoseconds across its blocks. Each encoded stream is discarded
 after scoring. Use `--measure` on the full column for round-trip checks and
 decode timings. Sampling can miss rare symbols or changes in distribution.
+
+## Check the size floor on small alphabets
+
+```sh
+python3 -B tools/oracle/exhaustive.py .bench-data/bytes/hits.AdvEngineID.u8 --out sizes.json
+```
+
+For one to six observed symbols this visits every ordering, binary tree
+shape and legal flat layout. It encodes the full input for each tree and
+round-trips one minimum. The output records the size of each tree and the
+input and worker identities. Five symbols give 2,160 trees and six give
+38,880. The guarantee applies to size for the observed alphabet with one
+tree and the specified block size and bitmap mode. It excludes padding
+with absent symbols, segmentation and decode speed.
