@@ -36,8 +36,15 @@ class OracleTests(unittest.TestCase):
             frontier = oracle.pareto(order)
             self.assertEqual([r["tree"] for r in frontier], ["small", "best"])
             for cap in range(10, 17):
-                self.assertEqual(oracle.winner(points, cap)["screen_ns"],
-                                 oracle.winner(frontier, cap)["screen_ns"])
+                self.assertEqual(oracle.winner(order, cap), oracle.winner(frontier, cap))
+
+    def test_missing_replay_row(self):
+        def empty(worker, settings, phase, output, **kwargs):
+            output.write_text("")
+
+        with patch.object(oracle, "invoke", side_effect=empty):
+            with self.assertRaisesRegex(ValueError, "omitted"):
+                oracle.measure(None, {}, {"0001": "prior"}, 4)
 
     def test_repeated_gain_requires_same_cpu_and_build(self):
         pin = dict(

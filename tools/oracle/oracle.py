@@ -176,6 +176,8 @@ def measure(worker, settings, candidates, rounds):
                     confirm_ns=median(times[split:]),
                 )
             )
+    if {w.lower() for w in candidates} - {r["tree"] for r in rows}:
+        raise ValueError("worker omitted a requested tree")
     return rows
 
 
@@ -189,7 +191,10 @@ def pareto(rows):
 
 
 def winner(rows, cap):
-    return min((r for r in rows if r["bytes"] <= cap), key=lambda r: (r["screen_ns"], r["bytes"]))
+    return min(
+        (r for r in rows if r["bytes"] <= cap),
+        key=lambda r: (r["screen_ns"], r["bytes"], r["tree"]),
+    )
 
 
 def select_targets(rows):
@@ -330,6 +335,7 @@ def evaluate(args, worker, system, source, block, run):
             created=prior["created"],
             historical=historical,
             changed=drift,
+            frontier=prior.get("frontier", []),
             summary=describe(rows, prior["targets"]),
         )
     write_new(run / name, report)
