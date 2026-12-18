@@ -70,8 +70,29 @@ fn measure_and_replay() {
     let trees = dir.join("trees.tsv");
     let times = dir.join("times.tsv");
     std::fs::write(&input, b"abbcccccdddddddd".repeat(1024)).unwrap();
+    let invalid = oracle()
+        .arg(&input)
+        .args(["--measure", "--rounds", "6"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("multiple of four"));
+    std::fs::write(&trees, "invalid\t+f\n").unwrap();
+    let invalid = oracle()
+        .arg(&input)
+        .args(["--measure", "--trees"])
+        .arg(&trees)
+        .arg("-o")
+        .arg(&times)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("hexadecimal"));
+    assert!(!times.exists());
+    std::fs::remove_file(&trees).unwrap();
     let search = oracle().arg(&input).arg("-o").arg(&trees).output().unwrap();
     assert!(search.status.success());
+    let original = std::fs::read_to_string(&trees).unwrap();
+    std::fs::write(&trees, format!("{original}{}", original.to_uppercase())).unwrap();
     let run = oracle()
         .arg(&input)
         .args(["--measure", "--rounds", "4", "--trees"])
@@ -87,6 +108,7 @@ fn measure_and_replay() {
     );
     let raw = std::fs::read_to_string(&times).unwrap();
     assert!(raw.contains("fast") && raw.contains("exact"));
+    assert!(!raw.contains("candidate,candidate"));
     for line in raw.lines() {
         assert_eq!(line.split('\t').count(), 8);
     }
@@ -135,6 +157,7 @@ fn screen_streams_match_real_sizes() {
                 &data,
                 &tree,
                 pivco::ByteOptions::ph()
+                    .with_joint_effort(pivco::JointEffort::Exact)
                     .with_pha(true)
                     .with_block_size(16384)
                     .with_segment_blocks(0),

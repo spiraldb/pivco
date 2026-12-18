@@ -20,7 +20,10 @@ def parse(wire):
         symbols = bytes([next(data) for _ in range(1 << width)])
         return bytes([tag]) + symbols
 
-    tree = read(0)
+    try:
+        tree = read(0)
+    except StopIteration as exc:
+        raise ValueError("truncated tree") from exc
     if next(data, None) is not None:
         raise ValueError("trailing tree data")
     return tree
