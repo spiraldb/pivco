@@ -17,7 +17,9 @@
 
 use core::fmt;
 
+use crate::BitmapMarker;
 use crate::Result;
+use crate::TreeOpcode;
 use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 
@@ -63,6 +65,39 @@ pub enum FormatVersion {
     V1 = 1,
 }
 
+/// Version 1's opcodes: leaves, internal nodes, and flat subtrees of depths 2-8 horizontally
+/// and 2-7 vertically.
+const V1_OPCODES: [TreeOpcode; 15] = {
+    let mut all = [TreeOpcode::Leaf; 15];
+    all[1] = TreeOpcode::Internal;
+    let mut depth = 2;
+    while depth <= 8 {
+        all[depth as usize] = TreeOpcode::Flat { depth };
+        if depth <= 7 {
+            all[7 + depth as usize] = TreeOpcode::VerticalFlat { depth };
+        }
+        depth += 1;
+    }
+    all
+};
+
+/// Version 1's markers: raw, constant and sparse bitmaps, and rANS with each of the 16 tables,
+/// with and without flip.
+const V1_MARKERS: [BitmapMarker; 37] = {
+    let mut all = [BitmapMarker::Raw; 37];
+    all[1] = BitmapMarker::AllZero;
+    all[2] = BitmapMarker::AllOne;
+    all[3] = BitmapMarker::SparseOnes;
+    all[4] = BitmapMarker::SparseZeros;
+    let mut table = 0;
+    while table < BitmapMarker::RANS_TABLES {
+        all[5 + table as usize] = BitmapMarker::Rans { flip: false, table };
+        all[21 + table as usize] = BitmapMarker::Rans { flip: true, table };
+        table += 1;
+    }
+    all
+};
+
 impl FormatVersion {
     /// The oldest version, which every reader decodes.
     pub const OLDEST: Self = Self::V1;
@@ -95,6 +130,37 @@ impl FormatVersion {
     #[must_use]
     pub const fn to_byte(self) -> u8 {
         self as u8
+    }
+
+    /// The tree opcodes this version adds to the versions before it.
+    ///
+    /// These lists define the versions, and [`TreeOpcode::since`] reads them. Once a version is
+    /// released its list never changes: a new opcode, or a new depth of a flat opcode, goes in the
+    /// list of a new version. A test fails if a parser accepts a value that no version lists.
+    #[must_use]
+    pub const fn tree_opcodes(self) -> &'static [TreeOpcode] {
+        match self {
+            Self::V1 => &V1_OPCODES,
+        }
+    }
+
+    /// The bitmap markers this version adds to the versions before it, under the same rules as
+    /// [`Self::tree_opcodes`].
+    #[must_use]
+    pub const fn bitmap_markers(self) -> &'static [BitmapMarker] {
+        match self {
+            Self::V1 => &V1_MARKERS,
+        }
+    }
+
+    /// The oldest version for which `lists` holds. Every value a parser accepts is listed, which a
+    /// test checks, so the fallback is never reached.
+    pub(crate) fn introducing(lists: impl Fn(Self) -> bool) -> Self {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|&version| lists(version))
+            .unwrap_or(Self::LATEST)
     }
 
     /// Every feature that a stream of this version can use.

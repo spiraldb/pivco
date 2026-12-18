@@ -552,6 +552,27 @@ type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
 
 const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
 
+/// The newest format version among the opcodes of `nodes`.
+fn nodes_version(nodes: &[PivcoNode]) -> FormatVersion {
+    nodes
+        .iter()
+        .map(|node| {
+            match *node {
+                PivcoNode::SingleLeaf { .. } => TreeOpcode::Leaf,
+                PivcoNode::Internal { .. } => TreeOpcode::Internal,
+                PivcoNode::Flat {
+                    depth,
+                    vertical: true,
+                    ..
+                } => TreeOpcode::VerticalFlat { depth },
+                PivcoNode::Flat { depth, .. } => TreeOpcode::Flat { depth },
+            }
+            .since()
+        })
+        .max()
+        .unwrap_or(FormatVersion::OLDEST)
+}
+
 /// Compiled chunk-level wavelet tree shared across blocks in an encoded byte stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "cached tree metadata flags")]
@@ -578,6 +599,9 @@ pub struct PivcoTree {
     /// Largest symbol byte present as a leaf in this tree (`0` for an empty/single-zero tree),
     /// allowing bounded SIMD LUT gathers (`< 64`, `< 128`, `< 192`).
     pub(crate) max_sym: u8,
+    /// The newest format version among the nodes' opcodes, kept current by every constructor
+    /// and by [`Self::choose_layouts`] so that [`Self::version`] is a field read.
+    pub(crate) version: FormatVersion,
 }
 
 /// Most raw nodes an uncompiled binary tree over at most [`MAX_SYMBOLS`] leaves can hold
@@ -975,24 +999,8 @@ impl PivcoTree {
     /// # Ok::<(), pivco::Error>(())
     /// ```
     #[must_use]
-    pub fn version(&self) -> FormatVersion {
-        self.nodes
-            .iter()
-            .map(|node| {
-                match *node {
-                    PivcoNode::SingleLeaf { .. } => TreeOpcode::Leaf,
-                    PivcoNode::Internal { .. } => TreeOpcode::Internal,
-                    PivcoNode::Flat {
-                        depth,
-                        vertical: true,
-                        ..
-                    } => TreeOpcode::VerticalFlat { depth },
-                    PivcoNode::Flat { depth, .. } => TreeOpcode::Flat { depth },
-                }
-                .since()
-            })
-            .max()
-            .unwrap_or(FormatVersion::OLDEST)
+    pub const fn version(&self) -> FormatVersion {
+        self.version
     }
 
     /// Returns the lookup table mapping symbol `0..256` to its DFS rank.
@@ -1059,6 +1067,7 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth: 0,
             max_sym: sym,
+            version: TreeOpcode::Leaf.since(),
         }
     }
 
@@ -1091,6 +1100,7 @@ impl PivcoTree {
                 }
             }
         }
+        self.version = nodes_version(&self.nodes);
     }
 
     fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
@@ -1141,6 +1151,7 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth,
             max_sym,
+            version: nodes_version(&nodes),
         }
     }
 
@@ -1272,6 +1283,7 @@ impl PivcoTree {
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
         self.has_all_256 = self.rank_to_sym.len() == MAX_SYMBOLS;
+        self.version = nodes_version(&self.nodes);
         self.max_internal_depth = max_internal_depth;
         self.has_vec_vec = has_vec_vec;
         if FULL {

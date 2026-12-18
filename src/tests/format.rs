@@ -3,6 +3,8 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
+use alloc::vec::Vec;
+
 use crate::BitmapMarker;
 use crate::FormatFeatures;
 use crate::FormatVersion;
@@ -49,35 +51,45 @@ fn test_format_versions_parse_only_known_versions() {
     assert_eq!(FormatFeatures::SEGMENT_TREES.since(), FormatVersion::V1);
 }
 
-/// Every value a parser accepts round-trips and belongs to a version this crate reads.
+/// The versions' lists hold exactly the values the parsers accept, each in one version.
 ///
 /// Decoders check tree opcodes against a stream's version but not bitmap markers, which are
 /// parsed per block. Before assigning a marker to a later version, make the decoders check it.
 #[test]
-fn test_wire_values_belong_to_known_versions() {
+fn test_version_lists_match_the_parsers() {
+    let versions = FormatVersion::ALL.iter().copied();
+    let opcodes: Vec<TreeOpcode> = versions
+        .clone()
+        .flat_map(FormatVersion::tree_opcodes)
+        .copied()
+        .collect();
+    let markers: Vec<BitmapMarker> = versions
+        .flat_map(FormatVersion::bitmap_markers)
+        .copied()
+        .collect();
     for byte in 0..=u8::MAX {
-        if let Ok(opcode) = TreeOpcode::from_byte(byte) {
-            assert_eq!(opcode.to_byte(), byte);
-            assert!(opcode.since() <= FormatVersion::LATEST, "opcode {byte:#x}");
-        }
-        if let Ok(marker) = BitmapMarker::from_byte(byte) {
-            assert_eq!(marker.to_byte(), byte);
+        let opcode = TreeOpcode::from_byte(byte);
+        let listed = opcodes.iter().filter(|op| op.to_byte() == byte).count();
+        assert_eq!(listed, usize::from(opcode.is_ok()), "opcode {byte:#x}");
+        let marker = BitmapMarker::from_byte(byte);
+        let listed = markers.iter().filter(|m| m.to_byte() == byte).count();
+        assert_eq!(listed, usize::from(marker.is_ok()), "marker {byte:#x}");
+        if let Ok(marker) = marker {
             assert_eq!(marker.since(), FormatVersion::OLDEST, "marker {byte:#x}");
         }
     }
+    for opcode in opcodes {
+        assert_eq!(TreeOpcode::from_byte(opcode.to_byte()).ok(), Some(opcode));
+    }
+    for marker in markers {
+        assert_eq!(BitmapMarker::from_byte(marker.to_byte()).ok(), Some(marker));
+    }
 }
 
-/// Version 1's values, counted so that widening a variant inside version 1, such as a new flat
-/// depth or rANS table, fails here. A new variant already fails to compile until `since` names
-/// its version.
+/// Version 1's values, counted a second time so that a change to its lists is deliberate.
 #[test]
 fn test_version_1_values_are_frozen() {
-    let count = |in_v1: fn(u8) -> bool| (0..=u8::MAX).filter(|&b| in_v1(b)).count();
-    let opcodes =
-        count(|b| TreeOpcode::from_byte(b).is_ok_and(|op| op.since() == FormatVersion::V1));
-    let markers =
-        count(|b| BitmapMarker::from_byte(b).is_ok_and(|m| m.since() == FormatVersion::V1));
-    assert_eq!(opcodes, 15);
-    assert_eq!(markers, 37);
+    assert_eq!(FormatVersion::V1.tree_opcodes().len(), 15);
+    assert_eq!(FormatVersion::V1.bitmap_markers().len(), 37);
     assert_eq!(FormatVersion::V1.features(), FormatFeatures::SEGMENT_TREES);
 }
