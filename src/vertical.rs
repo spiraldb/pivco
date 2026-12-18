@@ -93,6 +93,7 @@ fn read_code(bytes: &[u8], byte: usize, shift: usize, d: usize) -> u8 {
     code & ((1 << d) - 1)
 }
 
+#[inline]
 pub(crate) fn unpack_flat_codes(
     vertical: bool,
     depth: u8,
@@ -101,9 +102,19 @@ pub(crate) fn unpack_flat_codes(
     lut: &[u8; 256],
     out: &mut [u8],
 ) {
+    if vertical {
+        unpack_vertical(depth, n, packed, lut, out);
+    } else {
+        simd::unpack_flat_codes(depth, n, packed, lut, out);
+    }
+}
+
+// Keep the width-specialized kernels and scalar scratch off the horizontal path.
+#[inline(never)]
+fn unpack_vertical(depth: u8, n: usize, packed: &[u8], lut: &[u8; 256], out: &mut [u8]) {
     let d = usize::from(depth);
     let tile = LANES * rows(d);
-    if !vertical || n < tile {
+    if n < tile {
         return simd::unpack_flat_codes(depth, n, packed, lut, out);
     }
     let (full, tail) = out[..n].split_at_mut(n / tile * tile);
