@@ -107,9 +107,9 @@ reader of version `N` decodes every stream of versions `1` to `N`. Version `1` i
 version, and it contains every value in this document. The crate's major version is intended
 to track the newest version it writes.
 
-In the crate, `TreeOpcode::since`, `BitmapMarker::since` and `FormatFeatures::since` name the
-version of each value ([`src/wire.rs`](src/wire.rs), [`src/format.rs`](src/format.rs)). A new
-value does not compile until it names its version, and a test counts version `1`'s values.
+The crate lists the values each version adds in `FormatVersion::tree_opcodes`,
+`FormatVersion::bitmap_markers` and the feature bits' versions ([`src/format.rs`](src/format.rs)).
+A test fails if a parser accepts a value that no version lists.
 
 A stream needs the newest version among the values it uses. Writers take a target version
 ([`ByteOptions::with_version`](src/bytes.rs), default the newest) and fail rather than

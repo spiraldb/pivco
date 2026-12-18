@@ -126,20 +126,11 @@ impl TreeOpcode {
         }
     }
 
-    /// The format version that introduced this opcode. A tree needs the newest version among
-    /// its opcodes.
-    ///
-    /// The match names every variant and has no wildcard, so a new opcode does not compile until
-    /// it names its version. Widening a variant, such as a new flat depth, must match on the field
-    /// and give the new values a new version.
-    #[inline]
+    /// The format version whose [`FormatVersion::tree_opcodes`] lists this opcode. A tree needs
+    /// the newest version among its opcodes.
     #[must_use]
-    pub const fn since(self) -> FormatVersion {
-        match self {
-            Self::Leaf | Self::Internal | Self::Flat { .. } | Self::VerticalFlat { .. } => {
-                FormatVersion::V1
-            }
-        }
+    pub fn since(self) -> FormatVersion {
+        FormatVersion::introducing(|v| v.tree_opcodes().contains(&self))
     }
 }
 
@@ -266,23 +257,15 @@ impl BitmapMarker {
         }
     }
 
-    /// The format version that introduced this marker, under the same rules as
-    /// [`TreeOpcode::since`].
+    /// The format version whose [`FormatVersion::bitmap_markers`] lists this marker.
     ///
     /// Every marker is in version 1, so decoders do not yet check marker versions. A marker
     /// introduced by a later version must be checked against the stream's version wherever
     /// markers are parsed.
     #[inline]
     #[must_use]
-    pub const fn since(self) -> FormatVersion {
-        match self {
-            Self::Raw
-            | Self::AllZero
-            | Self::AllOne
-            | Self::SparseOnes
-            | Self::SparseZeros
-            | Self::Rans { .. } => FormatVersion::V1,
-        }
+    pub fn since(self) -> FormatVersion {
+        FormatVersion::introducing(|v| v.bitmap_markers().contains(&self))
     }
 }
 
