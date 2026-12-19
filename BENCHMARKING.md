@@ -12,6 +12,52 @@ with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). C
 benchmarks on CodSpeed, and compares with C only on request (see [Comparing with C in a pull
 request](#comparing-with-c-in-a-pull-request)).
 
+## Byte cost model
+
+Add the `bench/byte-cost` label to a same-repository PR to run the Intel and
+Graviton benchmarks. Pushes and reopens refresh one PR comment while the label
+is present. Remove it to stop future automatic runs. The comment links to the
+full tables and includes speedups when the base has the benchmark. Manual
+workflow runs publish only to Actions.
+
+Run the same 90 synthetic blocks with both horizontal and vertical layouts.
+Choose `avx2`, `avx512` or `neon` on a compatible host. The test
+checks SIMD dispatch, verifies round trips and compares raw block lengths
+with the model. It times checked block calls with reusable buffers.
+
+```bash
+mkdir -p target/cost
+export PIVCO_COST_TARGET=neon PIVCO_COST_SEED=210 PIVCO_COST_START=0
+for i in {1..8}; do
+  PIVCO_COST_OUTPUT="target/cost/head-$i.csv" cargo test --locked -p pivco \
+    --release --features std --lib tests::cost_runs::sweep -- --ignored --exact
+  sleep 2
+done
+python3 scripts/byte_cost_report.py target/cost
+```
+
+Each sweep crosses widths 2–7 and 8, 16 and 32 KiB blocks with five input
+patterns. Flat roots and raw splits use PH. Sparse, skewed and clustered
+splits use adaptive bitmaps. The CSV records the actual root marker, estimated
+and measured bytes, and nanoseconds per block. Keep the seed and add 90 to
+the start position for the next batch. A seed and position reproduce the
+same input independently of the machine.
+
+The Byte cost model workflow uses one Intel runner for AVX2 and AVX-512
+and one Graviton3 runner for NEON with SVE disabled and enabled. Both Arm
+builds use the NEON kernels and estimates. The `neon-sve` build also permits
+SVE autovectorization. It does not measure a hand-written SVE backend.
+
+All builds finish before timing. Each host pins the sweeps to one logical
+CPU and alternates instruction sets, revisions and layout order over eight
+rounds with two seconds between processes. Each operation gets a warmup and
+at least 1 ms of timed work. The report shows relative median absolute
+deviation (MAD) across runs. It pairs base and head by round number and
+reports both layouts at each width so kernel changes have a matched control.
+Compare speedups with this noise level.
+The workflow saves per-run CSVs, CPU identity, cache and build information
+for 14 days. The model needs no profiling on the reader.
+
 ## Microbenchmarks
 
 Run the benchmarks:
@@ -70,6 +116,8 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | Benchmark | What it runs |
 |---|---|
 | `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
+| `fast_root_decode_into` | Fast PHA on fixed 512 KiB prefixes of URL and Dickens at 16 and 32 KiB per block, with automatic layout selection |
+| `dickens_flat_decode_into` | Pre-parsed Dickens PHA decode on the same tree with horizontal or vertical flat codes and 32 KiB blocks |
 | `ph_d3_decode_into` | `EncodedBytes::decode_into` on a pre-parsed PH Shallow D3 array, one tree with 32 KiB blocks |
 | `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
 
@@ -78,9 +126,49 @@ and decode throughput. To run just that suite locally, use
 `PIVCO_BENCH_ALL_SUITES=bytes-32k cargo run --release -p pivco-bench --example bench_all`.
 The `view-32k` and `view-256k` rows measure `EncodedBytes::encode` and
 `decode_into` on the first 32 KiB and 256 KiB of each input, respectively, with parsing
-outside the timed loop. The PR comment shows the aggregates. The linked Actions run
-includes the per-input breakdown for each architecture.
+outside the timed loop. Compare `ph-d3` (fresh workspace per call) with `ph-d3-reuse`
+(one warmed workspace per input). Both rows share the same encoded array and encode
+measurement. Each decode still processes every block.
+
+The `bench/all` PR comment compares each row with its PR base on the same runner.
+CI builds both revisions in parallel with separate target directories. After both
+builds finish, six pairs of fresh processes run sequentially on the same CPU. The PR runs first in odd pairs and the base runs first in even pairs.
+Each process calibrates and times one batch per input and operation. The 2 ms target
+allows many iterations of fast operations and at least one iteration of longer ones.
+For a longer local comparison, set `PIVCO_BENCH_ALL_SAMPLES=7` when collecting
+each TSV to take the median of seven batches inside each process.
+
+Within a process, throughput is total input bytes divided by total elapsed time.
+The report shows median PR throughput and the median of the six paired speedups.
+For each pair, +10% means 1.10 times the base throughput. The Actions summary shows
+the median and the 25th and 75th percentiles of the paired changes.
+Each architecture's report artifact includes the numbered TSVs. To reproduce the
+report, run `python3 scripts/bench_all_report.py results/head-*.tsv --base results/base-*.tsv`.
+An unpaired run uses one process with 11 samples.
+
+Size compares total encoded bytes, so −10% means
+10% fewer bytes. The report uses unrounded measurements and skips the comparison
+if any input in the row is missing from the base or has a different byte count.
+Green marks faster or smaller results and red marks slower or larger results.
+Only color a speed change when at least 75% of pairs (five of six in CI) show
+a change of at least 2% in the same direction. This is a repeatability check.
+An uncolored median can still be large if the measurements disagree. Size changes
+are deterministic and displayed independently of this rule.
+Expand the linked Actions summary for payload sizes, geometric means, preset
+comparisons and per-input results.
+
 CodSpeed measures pre-parsed D3 decode on `hits.AdvEngineID.u8` separately from container parsing.
+
+Run `PIVCO_BENCH_ALL_SUITES=flat3-32k cargo run --release -p pivco-bench --example bench_all`
+to compare both layouts on the left child of the same Fast PHA tree. This uses the first
+512 KiB of Dickens and 32 KiB blocks. Encode includes cloning the tree and building
+the container. Fitting is outside the timing loop. Each layout must round-trip and
+produce a distinct payload of the same size.
+
+The CodSpeed Dickens pair exercises the flat readers even when the automatic writer favors one layout.
+Setup encodes both trees, checks equal sizes and different payloads, and verifies each round trip.
+Only decode is timed. Compare the two walltime cases on the same runner for layout cost.
+The ordinary Dickens workload continues to measure the automatic writer and reader.
 
 Local walltime builds include the C twins when the reference is present. Both CodSpeed CI
 builds set `PIVCO_BENCH_CI` to select the Rust cases and skip building the C reference.
@@ -271,7 +359,7 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 23 Rust
+Simulation excludes system-call time and measures one cold iteration. CI measures the 29 Rust
 workloads listed in [AGENTS.md](AGENTS.md). Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.

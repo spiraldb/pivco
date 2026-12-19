@@ -474,11 +474,15 @@ fn simd_merge_corrupted_counts_bounds_safe() {
 
     for &k in &lengths {
         let nbytes = k.div_ceil(8);
+        // Resume consuming vector symbols after two all-constant bitmap words.
+        let sparse: Vec<u8> = (0..nbytes).map(|i| u8::from(i % 24 == 0)).collect();
         let bitmaps = [
             vec![0x00u8; nbytes],
             vec![0xFFu8; nbytes],
             vec![0xAAu8; nbytes],
             vec![0x55u8; nbytes],
+            sparse.iter().map(|b| !b).collect(),
+            sparse,
             (0..nbytes).map(|_| rng.random::<u8>()).collect(),
         ];
 
@@ -679,7 +683,15 @@ fn test_simd_map_bytes_lut_matches_scalar() -> Result<()> {
             *slot = ((i * 5 + 3) % 250) as u8;
         }
 
-        for n in 0..=550usize {
+        // Natively, every length up to 550. Miri interprets each lane, so there it runs every
+        // length through two 32-byte vectors and a tail, plus lengths around 128 and 256: the
+        // same full-vector, partial-vector and tail paths at about 2% of the cost.
+        let lengths: Vec<usize> = if cfg!(miri) {
+            (0..=66).chain([127, 128, 129, 255, 256, 257]).collect()
+        } else {
+            (0..=550).collect()
+        };
+        for n in lengths {
             let mut input: Vec<u8> = (0..n).map(|_| rng.random_range(0..=254u8)).collect();
             let mut exp = vec![0u8; n];
             let mut act = vec![0u8; n];

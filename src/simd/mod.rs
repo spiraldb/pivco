@@ -614,7 +614,7 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
                 x86_512::merge_cst_side_avx512::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
             };
         }
-        if v_len >= 16 && feats.avx2 && feats.popcnt {
+        if (v_len >= 16 || k >= 64) && feats.avx2 && feats.popcnt {
             // SAFETY: Runtime CPUID verified `avx2+popcnt`; preconditions as above.
             return unsafe {
                 // The branch per bitmap word pays off only at very low density
@@ -827,6 +827,47 @@ fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8])
         let mb = (bm[pos >> 3] >> (pos & 7)) & 1;
         out[pos] = if mb != 0 { cst1 } else { cst0 };
         pos += 1;
+    }
+}
+
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+pub(crate) fn try_unpack_vertical(depth: u8, src: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
+    #[inline]
+    fn unpack<const D: usize, const K: usize>(src: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            if neon_disabled_for_tests() {
+                return false;
+            }
+            neon::unpack_vertical::<D>(src, lut, out);
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            let features = x86::features();
+            if features.avx512 {
+                // SAFETY: Runtime CPUID verified AVX-512F, BW and VBMI.
+                unsafe { x86_512::unpack_vertical::<D>(src, lut, out) };
+            } else if features.avx2 {
+                // SAFETY: Runtime CPUID verified AVX2.
+                unsafe { x86::unpack_vertical::<D, K>(src, lut, out) };
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+    // The AVX2 lookup broadcasts K rows of 16 symbols for D-bit codes.
+    match depth {
+        2 => unpack::<2, 1>(src, lut, out),
+        3 => unpack::<3, 1>(src, lut, out),
+        4 => unpack::<4, 1>(src, lut, out),
+        5 => unpack::<5, 2>(src, lut, out),
+        6 => unpack::<6, 4>(src, lut, out),
+        7 => unpack::<7, 8>(src, lut, out),
+        _ => false,
     }
 }
 

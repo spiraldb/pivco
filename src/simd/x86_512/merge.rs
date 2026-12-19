@@ -142,6 +142,13 @@ pub(in crate::simd) unsafe fn merge_cst_side_avx512<const INVERT: bool>(
         while idx < k {
             let (raw, valid) = bm_step(bmp, idx, k);
             let m = if INVERT { !raw & valid } else { raw };
+            // A short input can still leave many full words of constant output.
+            // These words consume no input, even for an in-place merge.
+            if m == 0 && idx + 64 <= k {
+                _mm512_storeu_si512(out.add(idx).cast(), cst);
+                idx += 64;
+                continue;
+            }
             let pop = m.count_ones() as usize;
             let avail_v = v_len.saturating_sub(vc).min(pop);
             let ptr_v = v_base.wrapping_add(vc.min(v_len));
