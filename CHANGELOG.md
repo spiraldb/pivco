@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-unstable.9](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.8...pivco-v0.1.0-unstable.9) - 2026-12-19
+
+### Other
+
+- show how to reuse decode scratch across byte arrays ([#233](https://github.com/spiraldb/pivco/pull/233))
+
 ## [0.1.0-unstable.8](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.7...pivco-v0.1.0-unstable.8) - 2026-12-19
 
 ### Added
