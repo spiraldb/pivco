@@ -20,8 +20,9 @@ use core::arch::x86_64::_bzhi_u64;
 
 pub(super) use dp::{dp_double_row_avx512, dp_sweep_row_avx512};
 pub(super) use encode::{
-    all_bytes_eq_avx512, histogram_tail_avx512, map_bytes_lut_avx512, map_bytes_lut_bounded_avx512,
-    mapped_partition, pack_eq_bytes_avx512, partition_ranks_sides_avx512, popcount_bits_avx512,
+    all_bytes_eq_avx512, find_first_unseen_avx512, histogram_tail_avx512, map_bytes_lut_avx512,
+    map_bytes_lut_bounded_avx512, mapped_partition, pack_eq_bytes_avx512,
+    partition_ranks_sides_avx512, popcount_bits_avx512,
 };
 pub(super) use flat::{
     pack_flat_codes_avx512, unpack_flat_avx512, unpack_flat_d4_avx512, unpack_vertical,

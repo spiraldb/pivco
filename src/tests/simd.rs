@@ -1422,3 +1422,26 @@ fn test_shallow_cost_rows_match_scalar_min_plus() {
         }
     }
 }
+
+#[test]
+fn first_unseen_matches_scalar() -> Result<()> {
+    // An odd stride visits every symbol and mixes the high bits of adjacent bytes.
+    let data = core::array::from_fn::<_, 257, _>(|i| (i as u8).wrapping_mul(117));
+    with_each_simd_level(|| {
+        for missing in 0..=256 {
+            let mut seen = [0xff; 32];
+            if missing < 256 {
+                seen[missing / 8] ^= 1 << (missing % 8);
+            }
+            for len in [0, 1, 63, 64, 65, 127, 128, 129, 191, 192, 193, 255, 256] {
+                let input = &data[1..=len];
+                let expected = input.iter().position(|&sym| usize::from(sym) == missing);
+                assert_eq!(
+                    crate::simd::test_only::find_first_unseen(input, &seen),
+                    expected
+                );
+            }
+        }
+        Ok(())
+    })
+}
