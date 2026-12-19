@@ -59,23 +59,33 @@ fn drawn() -> Vec<(&'static str, &'static str)> {
 
 #[test]
 fn format_guide_shows_real_bytes() -> Result<()> {
-    let ph = ByteOptions::ph().with_block_size(32_768);
-    let abac_tree = ByteEncoder::fit_tree(b"abac", ByteOptions::ph(), false)?;
-    let flat_tree = ByteEncoder::fit_tree(b"abcd", ByteOptions::ph(), false)?;
+    // The running example: 16 values whose tree has a leaf, non-leaf nodes and a flat node.
+    let run = b"abacabadabaeabaf";
+    let tree = ByteEncoder::fit_tree(run, ByteOptions::ph(), false)?;
+    let mut three_blocks = run.to_vec();
+    three_blocks.extend_from_slice(&[b'a'; 16]);
+    three_blocks.extend_from_slice(b"fedc");
     let mut sparse = alloc::vec![b'a'; 128];
     sparse[64] = b'b';
     let rans: Vec<u8> = (0..2048)
         .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
         .collect();
-    let expected: [(&str, Vec<u8>); 7] = [
-        ("abac8", crate::compress_bytes(&b"abac".repeat(8), ph)?),
+    let expected: [(&str, Vec<u8>); 6] = [
         (
-            "multi",
-            crate::compress_bytes(b"abacbcbcaaaa", ByteOptions::ph().with_block_size(4))?,
+            "run",
+            crate::compress_bytes(run, ByteOptions::ph().with_block_size(32_768))?,
         ),
-        ("abac-block", spans(&abac_tree, b"abac")?),
-        ("bcbc-block", spans(&abac_tree, b"bcbc")?),
-        ("abcd-flat-block", spans(&flat_tree, b"abcd")?),
+        (
+            "run3",
+            EncodedBytes::encode_with_tree(
+                &three_blocks,
+                tree.clone(),
+                ByteOptions::ph().with_block_size(16),
+            )?
+            .to_bytes()?,
+        ),
+        ("run-block", spans(&tree, run)?),
+        ("zero-block", spans(&tree, &[b'a'; 16])?),
         ("sparse", stream_spans(&sparse, ByteOptions::pha())?),
         ("rans", stream_spans(&rans, ByteOptions::pha())?),
     ];
