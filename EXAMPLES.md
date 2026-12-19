@@ -231,8 +231,8 @@ in pieces. The symbol lookup is the same for either layout.
 Both layouts use 192 bytes for 512 three-bit codes. Vertical packing can help when
 rearranging packed bytes dominates decode time. A CPU with fast variable shifts and
 byte permutations can already unpack horizontal codes efficiently. Short tails use
-horizontal packing in either case. Pivco currently fits horizontal nodes because
-its vertical decoder still unpacks each tile into a temporary array before looking up symbols.
+horizontal packing in either case. The writer keeps flat roots horizontal and
+[chooses the layout of each flat child](FORMAT.md#flat-code-layouts) by its expected tile count.
 
 Take the tree `13 00 01 02 03 04 05 06 07`. Its root stores three-bit codes with a
 [vertical layout](FORMAT.md#flat-code-layouts). For 515 values there is one tile of 512
