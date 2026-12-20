@@ -12,8 +12,42 @@ cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --m
 target/release/pivco-oracle --help
 ```
 
-The [binary guide](../../BENCHMARKING.md#limited-tree-oracle) explains what the
-oracle is for and covers search, timing and JSON Lines output. The optional Python driver builds this same binary.
+[BENCHMARKING.md](../../BENCHMARKING.md#limited-tree-oracle) explains what the oracle is
+for. The optional Python driver below builds this same binary.
+
+## Binary
+
+Pass a raw byte column. The binary prints the smallest projected block and the fastest
+estimated decode time for each symbol order; those two estimates can come from different
+trees. The defaults are PHA and 16 KiB blocks. `--backend` (`neon`, `avx2` or `avx512`)
+defaults to the kernels the decoder dispatches to on this host. Choose the bitmap policy with
+`--mode` (`ph` or `pha`) and the block size in bytes with `--block`. Use
+`--orders frequency,exact,fast,natural` to include Fast, or `--variants full,horizontal` to
+compare both layout policies. Duplicate orders are skipped.
+
+`--output` writes JSON Lines with one object per candidate: `order`, `layout`, unpadded block
+`bytes`, estimated `decode_ns`, `model_bytes` and `model_decode_ns` after rescoring with
+`Model::estimate`, and the candidate `tree` in hex. It refuses to overwrite a file.
+
+Add `--measure` to compress the column, check round trips and time full
+decode. The backend must be available on the host. The first half of the
+rounds selects a tree at each size budget and the second half reports
+throughput. The speed pick has no size constraint.
+
+```sh
+cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --measure
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure \
+    --trees target/trees.jsonl --rounds 32 --output target/times.jsonl
+```
+
+Automatic search samples up to `--limit 32` new trees alongside Fast and
+Exact. Use `--limit 0` for every model candidate. `--trees` replays every
+row of a saved search, or JSON Lines objects with a hex `tree` and an optional
+`label`. All encoded streams must fit in memory. Each measurement row holds
+`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
+and `times_ns`, one whole-column latency in nanoseconds per round.
+
+## Python driver
 
 How much faster could a column decode with a different tree and the same byte
 budget? Use `search` to nominate trees, `check` to test a planner against those
@@ -22,8 +56,9 @@ serialized tree for a named input, block size, mode, backend and budget. The
 winning tree can change with the build and machine.
 
 The driver uses Python 3.9+ and Cargo. Run from the repository root with a
-nonempty raw byte column or a directory of columns. Use `--backend neon` on
-ARM, or `--backend avx512` or `--backend avx2` on a compatible x86 machine.
+nonempty raw byte column or a directory of columns. `--backend` defaults to the
+worker's choice for this host; pass `--backend avx2` to time the AVX2 kernels on an
+AVX-512 machine.
 Choose a separate target directory for each configuration. Keep benchmark
 artifacts outside the source tree or in the ignored `.bench-data/oracle`.
 
@@ -31,15 +66,15 @@ artifacts outside the source tree or in the ignored `.bench-data/oracle`.
 tool=tools/oracle/oracle.py
 input=.bench-data/bytes/silesia.dickens
 pins=.bench-data/oracle/pins
-python3 "$tool" search "$input" --backend neon --block 16384 --block 32768 --pin "$pins/a"
-python3 -B tools/oracle/report.py "$pins/a" --csv .bench-data/oracle/gaps.csv
+python3 "$tool" search "$input" --block 16384 --block 32768 --pin "$pins/a"
+python3 -B tools/oracle/report.py "$pins/a" --jsonl .bench-data/oracle/gaps.jsonl
 python3 -B tools/oracle/report.py "$pins/a" --column silesia.dickens
 
 # After a planner or decoder change, remeasure the old trees on the new build.
-python3 "$tool" check "$input" --backend neon --block 16384 --block 32768 --against "$pins/a"
+python3 "$tool" check "$input" --block 16384 --block 32768 --against "$pins/a"
 
 # Challenge the old trees, keeping the originals for comparison.
-python3 "$tool" refresh "$input" --backend neon --block 16384 --block 32768 \
+python3 "$tool" refresh "$input" --block 16384 --block 32768 \
     --against "$pins/a" --pin "$pins/b"
 python3 -B tools/oracle/report.py "$pins/b" --budget plus_100bp
 ```
@@ -124,8 +159,9 @@ mean the target decoded faster. Negative results are retained. Use
   saved trees and flags any that exceed their original caps. The Fast and
   Exact comparisons also check against current preset sizes. Refresh computes new caps.
 * The report includes raw whole-column nanoseconds, tree hex, serialized
-  lengths, search identity and both preset comparisons. The CSV links each
-  comparison to its target tree. Summaries exclude over-budget replays.
+  lengths, search identity and both preset comparisons. `--jsonl` writes one
+  object per comparison, with named fields that link it to its target tree.
+  Summaries exclude over-budget replays.
   The column view prints a hash of the entire tree followed by its top three
   levels. Parentheses show splits, H and V show flat widths, and hexadecimal
   bytes show leaves. Two shapes can have different symbol orders.
@@ -167,10 +203,10 @@ The following commands use the pins from the Dickens example above.
 
 ```sh
 run=.bench-data/oracle/dickens-refined
-python3 -B tools/oracle/refine.py "$input" --backend neon --block 16384 --block 32768 \
+python3 -B tools/oracle/refine.py "$input" --block 16384 --block 32768 \
     --against "$pins/a" --out "$run"
-python3 -B tools/oracle/compare.py "$run" --csv "$run/gaps.csv"
-python3 -B tools/oracle/oracle.py check "$input" --backend neon --block 16384 --block 32768 \
+python3 -B tools/oracle/compare.py "$run" --jsonl "$run/gaps.jsonl"
+python3 -B tools/oracle/oracle.py check "$input" --block 16384 --block 32768 \
     --against "$run/guided"
 ```
 
@@ -207,6 +243,14 @@ and presets. The comparison uses the last 16 replay rounds.
   parent and edit used for every candidate, feedback, selection timings
   and independent replay. Changing CPU or binary marks the input historical.
   All timings come from the current worker.
+
+Measured result: on the six CI columns at 16 KiB, one run per host, guided
+edits beat the seed pool's nominee at the Fast and Exact budgets by a geomean
+of +1.5% and +1.3% on Intel AVX-512 and +1.9% and +3.6% on Graviton NEON;
+random edits scored +0.5% and 0.0% on Intel and 0.0% on Graviton. Most of
+that is inside the 2-3% A/A spread of a single run, so guidance has not been
+shown to beat the random control. The guided smallest streams were 0.2%
+smaller and decoded about 19% slower.
 
 Peak memory includes one compressed stream for each distinct tree in the
 combined pool. Start with the default budget for large columns.

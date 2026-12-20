@@ -19,6 +19,11 @@ pub(crate) const fn rows(depth: usize) -> usize {
     }
 }
 
+/// Number of codes in a complete vertical tile.
+pub(crate) const fn tile_len(depth: usize) -> usize {
+    LANES * rows(depth)
+}
+
 pub(crate) fn pack_flat_codes(
     vertical: bool,
     depth: u8,
@@ -26,7 +31,7 @@ pub(crate) fn pack_flat_codes(
     base: u8,
     dst: &mut Vec<u8>,
 ) {
-    if !vertical || ranks.len() < LANES * rows(usize::from(depth)) {
+    if !vertical || ranks.len() < tile_len(usize::from(depth)) {
         return simd::pack_flat_codes(depth, ranks, base, dst);
     }
     match depth {
@@ -42,7 +47,7 @@ pub(crate) fn pack_flat_codes(
 
 // Specialize the row shifts at compile time so the compiler can vectorize across lanes.
 fn pack_tiles<const D: usize>(ranks: &[u8], base: u8, dst: &mut Vec<u8>) {
-    let tile = LANES * rows(D);
+    let tile = tile_len(D);
     let size = tile * D / 8;
     let mut tiles = ranks.chunks_exact(tile);
     let start = dst.len();
@@ -74,7 +79,7 @@ fn pack_tiles<const D: usize>(ranks: &[u8], base: u8, dst: &mut Vec<u8>) {
 
 /// Returns None for the horizontal tail.
 pub(crate) fn code_at(packed: &[u8], n: usize, d: usize, pos: usize) -> Option<u8> {
-    let tile = LANES * rows(d);
+    let tile = tile_len(d);
     let start = pos / tile * tile;
     if start + tile > n {
         return None;
@@ -113,7 +118,7 @@ pub(crate) fn unpack_flat_codes(
 #[inline(never)]
 fn unpack_vertical(depth: u8, n: usize, packed: &[u8], lut: &[u8; 256], out: &mut [u8]) {
     let d = usize::from(depth);
-    let tile = LANES * rows(d);
+    let tile = tile_len(d);
     if n < tile {
         return simd::unpack_flat_codes(depth, n, packed, lut, out);
     }
@@ -134,7 +139,7 @@ fn unpack_tiles(depth: u8, src: &[u8], lut: &[u8; 256], full: &mut [u8]) {
         return;
     }
     let d = usize::from(depth);
-    let tile = LANES * rows(d);
+    let tile = tile_len(d);
     let size = tile * d / 8;
     let mask = (1 << d) - 1;
     let mut codes = [0u8; LANES * 8];

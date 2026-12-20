@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import tempfile
 from collections import defaultdict
@@ -66,6 +67,14 @@ def build():
         if obj.get("executable") and obj["target"]["name"] == "pivco-oracle":
             return Path(obj["executable"])
     raise RuntimeError("cargo did not produce the oracle worker")
+
+
+def default_backend(help_text):
+    """Read the worker's run-time default backend from its `--help` text."""
+    found = re.search(r"--backend <backend>.*\[default: (neon|avx2|avx512)\]", help_text)
+    if not found:
+        raise RuntimeError("the oracle worker did not report a default backend")
+    return found.group(1)
 
 
 def identity(worker):
@@ -365,8 +374,11 @@ def main():
     parser.add_argument("inputs", nargs="+", type=Path, help="raw byte column files or directories")
     parser.add_argument("--block", type=int, action="append", help="repeat for multiple sizes")
     parser.add_argument("--mode", choices=["ph", "pha"], default="pha")
-    default = "neon" if platform.machine().lower() in ("arm64", "aarch64") else "avx2"
-    parser.add_argument("--backend", choices=["neon", "avx2", "avx512"], default=default)
+    parser.add_argument(
+        "--backend",
+        choices=["neon", "avx2", "avx512"],
+        help="defaults to the worker's choice for this host",
+    )
     parser.add_argument(
         "--orders",
         default="frequency,exact,natural",
@@ -406,6 +418,9 @@ def main():
     ):
         parser.error("require distinct input filenames and block sizes")
     worker = build()
+    args.backend = args.backend or default_backend(
+        subprocess.run([worker, "--help"], check=True, capture_output=True, text=True).stdout
+    )
     system = identity(worker)
     run = args.store / "runs" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     print(f"Reports {run}", flush=True)

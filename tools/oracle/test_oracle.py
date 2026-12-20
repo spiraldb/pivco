@@ -71,6 +71,17 @@ class OracleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(report.with_replay(pin, replay, None))
 
+    def test_jsonl_export_names_every_field_and_keeps_old_files(self):
+        rows = [dict(column="a", block=1024, preset="fast", speedup=1.25, fits=True)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gaps.jsonl"
+            report.write_jsonl(path, rows)
+            self.assertEqual(
+                [json.loads(line) for line in path.read_text().splitlines()], rows
+            )
+            with self.assertRaises(FileExistsError):
+                report.write_jsonl(path, rows)
+
     def test_shape_includes_layout_and_distinguishes_permutations(self):
         tree = report.shape("0102000102031204050607")
         self.assertTrue(tree.endswith("(H2,V2)"))
@@ -85,6 +96,15 @@ class OracleTests(unittest.TestCase):
             blob.write_bytes(b"abc")
             link.symlink_to(blob)
             self.assertEqual(list(oracle.inputs(argparse.Namespace(inputs=[link]))), [link])
+
+    def test_default_backend_follows_the_worker(self):
+        help_text = (
+            "      --backend <backend>    SIMD cost profile [default: avx512] "
+            "[possible values: neon, avx2, avx512]\n"
+        )
+        self.assertEqual(oracle.default_backend(help_text), "avx512")
+        with self.assertRaises(RuntimeError):
+            oracle.default_backend("      --mode <mode>    [default: pha]\n")
 
     def test_holdout_never_selects_winner(self):
         rows = [
