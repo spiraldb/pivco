@@ -11,6 +11,10 @@ use super::{Op, Target};
 // the median of eight runs, subtract setup and memory costs, then divide
 // by the instruction budget. Validate on split trees separately.
 // A zero pair marks a kernel unavailable on that backend.
+// Entries of exactly 0.10000, and vertical widths that repeat another width's
+// pair, look like placeholders rather than fits. Refit after changing a kernel,
+// from measured decode times such as the tree oracle's, and check that held-out
+// rankings improve.
 #[rustfmt::skip]
 pub(super) fn kernel(target: Target, op: Op) -> [f64; 2] {
     //                     NEON                 AVX2                  AVX-512

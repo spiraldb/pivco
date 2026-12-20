@@ -14,6 +14,13 @@
 //! - `x86_64` runtime-dispatched: `AVX-512` (`VPEXPANDB`, `VPCOMPRESSB`, `VPMULTISHIFTQB`,
 //!   `VPERMI2B`, `VPOPCNTQ`, gather rANS, and `GFNI`+`BITALG` histogram) and `AVX2` (`+ POPCNT`).
 //! - Portable bounded scalar fallbacks on all other targets.
+//!
+//! Kernels change speed only. Encode kernels write the same bytes as the scalar
+//! path, and decode kernels return the same values. Kernels that speed up every
+//! tree, such as histograms, rANS and partitions, are judged on throughput. A
+//! fast path for one tree shape helps only if encoders choose that shape for real
+//! data. Before adding one, use the tree oracle (`tools/oracle`) to show that the
+//! fastest trees for real columns contain the shape.
 
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;

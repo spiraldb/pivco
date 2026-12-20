@@ -87,6 +87,12 @@ pub(crate) const DEFAULT_SEGMENT_BLOCKS: usize = (128 * 1024) / DEFAULT_BYTE_BLO
 pub const MAX_BYTE_BLOCK_SIZE: usize = 32_768;
 
 /// Configuration for the 256-symbol PIVCO-Huffman byte codec (`PH` / `PHA` / `OP-PH` / `OP-PHA`).
+///
+/// A preset fixes how the encoder picks a tree for each segment: code lengths
+/// from [`JointEffort`] and flat layouts from fixed rules. Judge a preset by the
+/// decode gap between its tree and the fastest measured tree at the same encoded
+/// size, which the offline tree oracle (`tools/oracle`) reports, and by its
+/// encode time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ByteOptions {
     /// Tree construction strategy (`Huffman` or `OrderPreserving`).

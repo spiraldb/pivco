@@ -5,6 +5,12 @@
 //! The target is independent of the host. Compare trees by weighting the number
 //! of writes, reads and the transfer time per compressed byte.
 //!
+//! The model ranks candidate trees without decoding them. Measured decode times
+//! are the reference: the offline tree oracle (`tools/oracle`) times the real
+//! decoder on many trees per column, and a good model orders trees the way those
+//! measurements do. The rates are fitted to such timings, so a kernel change
+//! makes them stale until they are refitted.
+//!
 //! ```
 //! use pivco::{ByteEncoder, ByteOptions, histogram, cost::{Model, Target}};
 //! let data = b"abbcabbcabbc";
