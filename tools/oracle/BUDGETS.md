@@ -39,3 +39,26 @@ Each JSON file includes input, build and host identities, screening results,
 nominee timings, policy limits, choices and replay. Use a fresh output
 directory after changing kernels. Memory scales with the number of
 compressed streams in a batch or the joint nominee schedule.
+
+## Judge the size-budgeted encoder
+
+`SizeBudget` (`XSmall`, `Small`, `Regular`, `Fast`) admits 1%, 5%, 20% or 50% over the
+smallest container its own candidates reach, within the base options' bitmap family, and picks
+the candidate the cost model expects to decode fastest. Judge each mode within its family:
+its decode time relative to the fastest measured stream of the same family at the same byte
+limit, its size relative to the smallest stream the oracle observes and to the smallest stream
+the family's presets build, and its encode time relative to the family's base preset.
+
+```sh
+target/release/pivco-oracle "$input" --measure --mode ph --presets --size-budgets --aa -o "$runs/col-ph.jsonl"
+python3 -B tools/oracle/census.py "$runs"
+```
+
+`--size-budgets` encodes each mode with `compress_bytes_budgeted_into` from `ByteOptions::ph()`
+or `ByteOptions::pha()`, following `--mode`, and models the measured backend. A mode row
+carries `tier_pct` and every preset and mode row carries `encode_ns`, the faster of two
+whole-column encodes. Modes get their own timing slots and never enter the pool, so the floor
+and the picks are the same as without them. The mode table's "x vs pool best" is the median
+per-round speed of the mode over the fastest pool stream within its tier of the pool floor;
+"encoder limit" checks the tier against the smallest preset stream instead. `census.py`
+groups the modes by family and tier.

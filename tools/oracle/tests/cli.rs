@@ -303,3 +303,103 @@ fn measure_presets() {
     assert!(!pha_rows.iter().any(|r| r["tree"] == "@fast-pha"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn measure_size_budgets_per_family() {
+    if !cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pivco-modes-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    let data: Vec<u8> = (0..24_000u32)
+        .map(|i| {
+            if (i / 512) % 2 == 0 {
+                (i / 2048) as u8
+            } else {
+                (i.wrapping_mul(2_654_435_761) >> 26) as u8
+            }
+        })
+        .collect();
+    std::fs::write(&input, &data).unwrap();
+    let target = pivco::cost::oracle::host_target();
+    for (mode, base) in [
+        ("ph", pivco::ByteOptions::ph()),
+        ("pha", pivco::ByteOptions::pha()),
+    ] {
+        let out = dir.join(format!("{mode}.jsonl"));
+        let run = oracle()
+            .arg(&input)
+            .args(["--measure", "--mode", mode, "--limit", "2", "--rounds", "4"])
+            .args([
+                "--min-sample-ms",
+                "0",
+                "--block",
+                "4096",
+                "--presets",
+                "--size-budgets",
+            ])
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stdout.contains("x vs pool best"), "{stdout}");
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        for (budget, name, pct) in [
+            (pivco::SizeBudget::XSmall, "@xsmall", 1),
+            (pivco::SizeBudget::Small, "@small", 5),
+            (pivco::SizeBudget::Regular, "@regular", 20),
+            (pivco::SizeBudget::Fast, "@budget-fast", 50),
+        ] {
+            let row = rows.iter().find(|r| r["tree"] == name).unwrap();
+            assert_eq!(row["tier_pct"], pct);
+            assert_eq!(row["mode"], mode);
+            assert!(row["encode_ns"].as_f64().unwrap() > 0.);
+            let mut buf = Vec::new();
+            let choice = pivco::compress_bytes_budgeted_into(
+                &data,
+                base.with_block_size(4096),
+                budget,
+                target,
+                &mut buf,
+            )
+            .unwrap();
+            assert_eq!(choice.options.pha_enabled, mode == "pha");
+            assert_eq!(row["bytes"].as_u64(), Some(buf.len() as u64));
+            assert_eq!(pivco::decompress_bytes(&buf).unwrap(), data);
+        }
+        // Only the run's own family appears among the presets.
+        let presets: Vec<_> = rows
+            .iter()
+            .filter(|r| r.get("tier_pct").is_none() && r["tree"].as_str().unwrap().starts_with('@'))
+            .map(|r| r["tree"].as_str().unwrap().to_string())
+            .collect();
+        let want: &[&str] = if mode == "ph" {
+            &["@ph", "@fast"]
+        } else {
+            &["@pha", "@fast-pha", "@pha-exact"]
+        };
+        assert_eq!(presets, want);
+    }
+    // Without presets there is no encoder floor to compare against.
+    let run = oracle()
+        .arg(&input)
+        .args(["--measure", "--size-budgets"])
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+}

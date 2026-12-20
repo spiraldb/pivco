@@ -12,8 +12,8 @@ use clap::ArgMatches;
 use pivco::cost::{Op, Target};
 use pivco::inspect::{NodeRef, TreeNode, tree_nodes};
 use pivco::{
-    ByteEncoder, ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes,
-    decompress_bytes_into, histogram,
+    ByteEncoder, ByteOptions, BytesView, JointEffort, PivcoTree, SizeBudget, compress_bytes,
+    compress_bytes_budgeted_into, decompress_bytes_into, histogram,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -51,6 +51,33 @@ fn preset(name: &str) -> Option<ByteOptions> {
 struct Policy {
     name: String,
     index: usize,
+    /// The size-budget tolerance in percent, for a [`SizeBudget`] mode.
+    tier: Option<u32>,
+    /// Fastest of two encodes of the whole column.
+    encode_ns: f64,
+}
+
+/// The [`SizeBudget`] modes `--size-budgets` can time, by CLI value and row name. Row names
+/// start with `budget-` where a preset already uses the word.
+pub(super) const SIZE_BUDGETS: [(&str, &str, SizeBudget); 4] = [
+    ("xsmall", "xsmall", SizeBudget::XSmall),
+    ("small", "small", SizeBudget::Small),
+    ("regular", "regular", SizeBudget::Regular),
+    ("fast", "budget-fast", SizeBudget::Fast),
+];
+
+/// Run `encode` twice and keep the output of the faster run with its time in nanoseconds.
+fn timed<T>(mut encode: impl FnMut() -> Result<T>) -> Result<(T, f64)> {
+    let mut best: Option<(T, f64)> = None;
+    for _ in 0..2 {
+        let now = Instant::now();
+        let out = encode()?;
+        let ns = now.elapsed().as_nanos() as f64;
+        if best.as_ref().is_none_or(|(_, b)| ns < *b) {
+            best = Some((out, ns));
+        }
+    }
+    Ok(best.unwrap())
 }
 
 /// Median over rounds of `reference[r] / stream[r]`: a speedup that cancels drift shared by both
@@ -432,7 +459,8 @@ impl Column {
         }
         let mut policies: Vec<Policy> = Vec::new();
         for (name, opts) in requested {
-            let buf = compress_bytes(&self.input, opts.with_block_size(self.block))?;
+            let opts = opts.with_block_size(self.block);
+            let (buf, encode_ns) = timed(|| Ok(compress_bytes(&self.input, opts)?))?;
             verify_decode(&self.input, decoded, |out| decompress_bytes_into(&buf, out))?;
             let index = inputs
                 .iter()
@@ -444,9 +472,72 @@ impl Column {
             policies.push(Policy {
                 name: name.into(),
                 index,
+                tier: None,
+                encode_ns,
             });
         }
+        if args.contains_id("size-budgets") {
+            self.size_budget_modes(args, inputs, decoded, &mut policies)?;
+        }
         Ok(policies)
+    }
+
+    /// Encode each requested [`SizeBudget`] mode from the family's base preset, modelled for the
+    /// measured backend, and give it its own slot so it never stands in for a pool stream.
+    fn size_budget_modes(
+        &self,
+        args: &ArgMatches,
+        inputs: &mut Vec<Vec<u8>>,
+        decoded: &mut [u8],
+        policies: &mut Vec<Policy>,
+    ) -> Result<()> {
+        if !policies.iter().any(|p| p.name != "default") {
+            return Err(
+                "--size-budgets needs the family's presets: the encoder floor is \
+                 the smallest of them"
+                    .into(),
+            );
+        }
+        let named: Vec<&str> = args
+            .get_many::<String>("size-budgets")
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let base = if self.pha {
+            ByteOptions::pha()
+        } else {
+            ByteOptions::ph()
+        }
+        .with_block_size(self.block);
+        for &(value, name, budget) in &SIZE_BUDGETS {
+            if !named.is_empty() && !named.contains(&value) {
+                continue;
+            }
+            let ((buf, choice), encode_ns) = timed(|| {
+                let mut buf = Vec::new();
+                let choice = compress_bytes_budgeted_into(
+                    &self.input,
+                    base,
+                    budget,
+                    self.model.target,
+                    &mut buf,
+                )?;
+                Ok((buf, choice))
+            })?;
+            if choice.options.pha_enabled != self.pha {
+                return Err(format!("size-budget mode {name} left the base family").into());
+            }
+            verify_decode(&self.input, decoded, |out| decompress_bytes_into(&buf, out))?;
+            inputs.push(buf);
+            policies.push(Policy {
+                name: name.into(),
+                index: inputs.len() - 1,
+                tier: Some(budget.percent()),
+                encode_ns,
+            });
+        }
+        Ok(())
     }
 
     fn breakdown(&self, buf: &[u8], pha: bool) -> Result<Breakdown> {
@@ -550,17 +641,19 @@ impl Column {
             )?;
         }
         for p in policies {
-            write(
-                serde_json::json!({
-                    "labels": [p.name],
-                    "tree": format!("@{}", p.name),
-                    "bytes": inputs[p.index].len(),
-                    "model_decode_ns": null,
-                    "times_ns": times[p.index],
-                    "batch": batch[p.index],
-                }),
-                self.breakdown(&inputs[p.index], self.pha)?,
-            )?;
+            let mut row = serde_json::json!({
+                "labels": [p.name],
+                "tree": format!("@{}", p.name),
+                "bytes": inputs[p.index].len(),
+                "model_decode_ns": null,
+                "times_ns": times[p.index],
+                "batch": batch[p.index],
+                "encode_ns": p.encode_ns,
+            });
+            if let Some(t) = p.tier {
+                row["tier_pct"] = t.into();
+            }
+            write(row, self.breakdown(&inputs[p.index], self.pha)?)?;
         }
         file.flush()?;
         Ok(())
@@ -578,10 +671,16 @@ impl Column {
         (name, reference): (&str, usize),
         half: usize,
     ) {
-        let floor = inputs.iter().map(Vec::len).min().unwrap();
+        // Size-budget modes are judged against the pool; they are never in it.
+        let modes: Vec<&Policy> = policies.iter().filter(|p| p.tier.is_some()).collect();
+        let pool: Vec<_> = (0..inputs.len())
+            .filter(|&i| !modes.iter().any(|p| p.index == i))
+            .collect();
+        let floor = pool.iter().map(|&i| inputs[i].len()).min().unwrap();
         let screen: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
         let pick = |cap: usize| {
-            (0..inputs.len())
+            pool.iter()
+                .copied()
                 .filter(|&i| inputs[i].len() <= cap)
                 .min_by(|&a, &b| screen[a].total_cmp(&screen[b]))
                 .unwrap()
@@ -614,9 +713,45 @@ impl Column {
             "{:<12} {:>11} {:>12} {:>9} {:>6}",
             "Policy", "Bytes/floor", "Decode GB/s", "x vs ref", "gap"
         );
-        for p in policies {
+        for p in policies.iter().filter(|p| p.tier.is_none()) {
             let gap = paired(report(p.index), report(pick(inputs[p.index].len())));
             line(&p.name, p.index, format!("{gap:.3}"));
+        }
+        if modes.is_empty() {
+            return;
+        }
+        // The smallest stream the family's presets build, never a mode or the default.
+        let encoder_floor = policies
+            .iter()
+            .filter(|p| p.tier.is_none() && p.name != "default")
+            .map(|p| inputs[p.index].len())
+            .min()
+            .unwrap();
+        println!(
+            "{:<12} {:>5} {:>11} {:>12} {:>16} {:>10} {:>13}",
+            "Mode",
+            "Tier",
+            "Bytes/floor",
+            "Decode GB/s",
+            "x vs pool best",
+            "Pool limit",
+            "Encoder limit"
+        );
+        let yes = |ok: bool| if ok { "yes" } else { "no" };
+        for p in modes {
+            let t = p.tier.unwrap() as usize;
+            let cap = floor * (100 + t) / 100;
+            let bytes = inputs[p.index].len();
+            println!(
+                "{:<12} {:>5} {:>11.4} {:>12.3} {:>16.3} {:>10} {:>13}",
+                p.name,
+                format!("+{t}%"),
+                bytes as f64 / floor as f64,
+                self.input.len() as f64 / median(report(p.index)),
+                paired(report(pick(cap)), report(p.index)),
+                yes(bytes <= cap),
+                yes(bytes <= encoder_floor * (100 + t) / 100),
+            );
         }
     }
 }

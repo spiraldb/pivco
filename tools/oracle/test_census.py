@@ -117,5 +117,31 @@ class CensusTests(unittest.TestCase):
         self.assertNotIn("| aa |", text)
 
 
+    def test_modes_are_judged_per_family_and_tier(self):
+        for family, presets in (("ph", ("@ph", "@fast")), ("pha", ("@pha", "@pha-exact"))):
+            rows = [
+                row(presets[0], 102, 4, 4, mode=family, encode_ns=10),
+                row(presets[1], 104, 2, 2, mode=family, encode_ns=20),
+                row("t", 100, 8, 8, mode=family),
+                row("u", 101, 1, 1, mode=family),
+                row("@xsmall", 102, 2, 2, mode=family, tier_pct=1, encode_ns=40),
+                row("@regular", 103, 1, 1, mode=family, tier_pct=20, encode_ns=50),
+            ]
+            # The modes never enter a pick or the pool floor.
+            self.assertEqual(census.budget_pick(rows, 50)["tree"], "u")
+            table = census.modes({"c": rows}, family)
+            self.assertEqual(list(table), [("xsmall", 1), ("regular", 20)])
+            xsmall = table[("xsmall", 1)][0]
+            # Fastest within +1% of the pool floor (100) is u at 1 ns; the mode takes 2 ns.
+            self.assertAlmostEqual(xsmall["speed"], 0.5)
+            self.assertFalse(xsmall["pool_ok"])
+            # The encoder floor is the smallest preset (102), so +1% admits 103.
+            self.assertTrue(xsmall["encoder_ok"])
+            self.assertAlmostEqual(xsmall["encode"], 4.0)
+            self.assertAlmostEqual(table[("regular", 20)][0]["speed"], 1.0)
+            with self.assertRaises(ValueError):
+                census.modes({"c": [r for r in rows if r["tree"] not in presets]}, family)
+
+
 if __name__ == "__main__":
     unittest.main()
