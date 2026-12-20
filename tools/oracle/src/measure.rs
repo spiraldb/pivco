@@ -59,6 +59,18 @@ fn sample(groups: Vec<Vec<String>>, limit: usize, candidates: &mut Candidates) {
     }
 }
 
+/// Most decodes per timed sample. It bounds a round on tiny inputs and guards `warm_ns` near 0.
+const MAX_BATCH: usize = 1 << 16;
+
+/// Decodes per timed sample for a stream of `len` input bytes that took `warm_ns` per decode:
+/// at least about 512 KB of output, and at least `min_ns` of decoding. A sample of one or two
+/// short decodes right after a different stream mostly times cold, order-dependent state.
+fn batch_for(len: usize, warm_ns: f64, min_ns: f64) -> usize {
+    let base = 512_000usize.div_ceil(len);
+    let extra = (min_ns / warm_ns.max(1.0)).ceil() as usize;
+    base.max(extra.min(MAX_BATCH))
+}
+
 fn median(times: &[f64]) -> f64 {
     let mut v = times.to_vec();
     v.sort_unstable_by(f64::total_cmp);
@@ -78,12 +90,6 @@ fn verify_decode(
         return Err("candidate failed round trip".into());
     }
     Ok(())
-}
-
-#[test]
-fn stale_output_cannot_pass_validation() {
-    let mut decoded = *b"abc";
-    assert!(verify_decode(b"abc", &mut decoded, |_| Ok(3)).is_err());
 }
 
 impl Column {
@@ -177,7 +183,8 @@ impl Column {
             None
         };
         let rounds = *args.get_one::<u32>("rounds").unwrap() as usize;
-        let batch = 512_000usize.div_ceil(self.input.len());
+        let min_ns = *args.get_one::<f64>("min-sample-ms").unwrap() * 1e6;
+        let base = 512_000usize.div_ceil(self.input.len());
         let mut times = vec![Vec::with_capacity(rounds); inputs.len()];
         let mut schedule: Vec<_> = (0..inputs.len()).collect();
         let mut rng = StdRng::seed_from_u64(
@@ -185,6 +192,22 @@ impl Column {
                 .copied()
                 .unwrap_or(0x0050_4956_434f),
         );
+        // An unrecorded pass, so the first stream of round 0 does not pay for first touch.
+        for input in &inputs {
+            black_box(decompress_bytes_into(black_box(input), &mut decoded)?);
+        }
+        // Size each stream's sample from one more warm pass of the fixed batch.
+        let mut batch = vec![base; inputs.len()];
+        if min_ns > 0. {
+            for (input, batch) in inputs.iter().zip(&mut batch) {
+                let now = Instant::now();
+                for _ in 0..base {
+                    black_box(decompress_bytes_into(black_box(input), &mut decoded)?);
+                }
+                let warm = now.elapsed().as_nanos() as f64 / base as f64;
+                *batch = batch_for(self.input.len(), warm, min_ns);
+            }
+        }
         for r in 0..rounds {
             if r % 2 == 0 {
                 schedule.shuffle(&mut rng);
@@ -193,11 +216,11 @@ impl Column {
             }
             for &i in &schedule {
                 let now = Instant::now();
-                for _ in 0..batch {
+                for _ in 0..batch[i] {
                     black_box(decompress_bytes_into(black_box(&inputs[i]), &mut decoded)?);
                     black_box(&decoded);
                 }
-                times[i].push(now.elapsed().as_nanos() as f64 / batch as f64);
+                times[i].push(now.elapsed().as_nanos() as f64 / batch[i] as f64);
             }
         }
         if let Some(mut file) = super::output(args)? {
@@ -216,6 +239,7 @@ impl Column {
                     "bytes": inputs[i].len(),
                     "model_decode_ns": model.decode_ns(),
                     "times_ns": times[i],
+                    "batch": batch[i],
                 });
                 writeln!(file, "{row}")?;
             }
@@ -226,6 +250,7 @@ impl Column {
                     "bytes": inputs[i].len(),
                     "model_decode_ns": null,
                     "times_ns": times[i],
+                    "batch": batch[i],
                 });
                 writeln!(file, "{row}")?;
             }
@@ -272,5 +297,31 @@ impl Column {
         show("smallest", winner(min_size));
         show("speed pick", winner(usize::MAX));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_BATCH, batch_for, verify_decode};
+
+    #[test]
+    fn batch_for_meets_minimum() {
+        assert_eq!(batch_for(262_144, 20_000.0, 2e6), 100);
+        assert_eq!(batch_for(262_144, 20_000.0, 0.0), 2);
+        assert_eq!(batch_for(8 << 20, 1.5e6, 2e6), 2);
+        assert_eq!(batch_for(64, 0.0, 2e6), MAX_BATCH);
+        // Never below the fixed output batch, even past the cap.
+        assert_eq!(batch_for(1, 0.0, 2e6), 512_000);
+        for len in [1, 7, 4096, 1 << 20, 1 << 24] {
+            for warm in [0.0, 1.0, 1e3, 1e6, 1e9] {
+                assert!(batch_for(len, warm, 2e6) >= 512_000usize.div_ceil(len));
+            }
+        }
+    }
+
+    #[test]
+    fn stale_output_cannot_pass_validation() {
+        let mut decoded = *b"abc";
+        assert!(verify_decode(b"abc", &mut decoded, |_| Ok(3)).is_err());
     }
 }

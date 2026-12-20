@@ -10,7 +10,7 @@ class BudgetTests(unittest.TestCase):
     def test_trial_union_never_imports_old_timings(self):
         trial = dict(
             measurements=[dict(tree="a"), dict(tree="@default")],
-            history=[dict(guided={"a": {}, "b": {}}, wide={"c": {}}, blocks=[0])],
+            history=[dict(guided={"a": {}, "b": {}}, random={"c": {}}, blocks=[0])],
         )
         self.assertEqual(budgets.candidates(trial), ["a", "b", "c"])
 

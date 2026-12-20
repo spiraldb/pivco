@@ -166,6 +166,7 @@ fn measure_and_replay() {
     for row in &rows {
         assert_eq!(row["times_ns"].as_array().unwrap().len(), 4);
         assert!(row["bytes"].as_u64().is_some() && row["tree"].as_str().is_some());
+        assert!(row["batch"].as_u64().is_some_and(|batch| batch >= 1));
     }
     let run = oracle()
         .arg(&input)

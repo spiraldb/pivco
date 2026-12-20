@@ -14,10 +14,10 @@ use pivco::{ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes, hist
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn cli() -> Command {
-    let default_backend = if cfg!(target_arch = "aarch64") {
-        "neon"
-    } else {
-        "avx2"
+    let default_backend = match oracle::host_target() {
+        Target::Avx512 => "avx512",
+        Target::Avx2 => "avx2",
+        Target::Neon => "neon",
     };
     Command::new("pivco-oracle")
         .about("Search size and decode tradeoffs for a raw byte column")
@@ -105,6 +105,14 @@ fn cli() -> Command {
                 .help("Timing rounds (multiple of four)"),
         )
         .arg(
+            Arg::new("min-sample-ms")
+                .long("min-sample-ms")
+                .requires("measure")
+                .default_value("2")
+                .value_parser(value_parser!(f64))
+                .help("Shortest timed sample per stream in milliseconds (0 for a fixed batch)"),
+        )
+        .arg(
             Arg::new("output")
                 .long("output")
                 .short('o')
@@ -131,6 +139,10 @@ fn main() -> Result<()> {
         oracle::select_backend(model.target)?;
         if !args.get_one::<u32>("rounds").unwrap().is_multiple_of(4) {
             return Err("--rounds must be a multiple of four".into());
+        }
+        let min = *args.get_one::<f64>("min-sample-ms").unwrap();
+        if !(min.is_finite() && min >= 0.) {
+            return Err("--min-sample-ms must be finite and at least 0".into());
         }
     }
     let column = Column::new(input, model, block, pha)?;
