@@ -71,7 +71,7 @@ fn cli() -> Command {
                 .long("trees")
                 .requires("measure")
                 .value_parser(value_parser!(PathBuf))
-                .help("Replay a search TSV or two-column label/tree TSV instead of searching"),
+                .help("Replay search output or {label, tree} JSON Lines instead of searching"),
         )
         .arg(
             Arg::new("limit")

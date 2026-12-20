@@ -49,15 +49,15 @@ throughput. The speed pick has no size constraint.
 ```sh
 target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure
 target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure \
-    --trees target/trees.tsv --rounds 32 --output target/times.tsv
+    --trees target/trees.jsonl --rounds 32 --output target/times.jsonl
 ```
 
 Automatic search samples up to `--limit 32` new trees alongside Fast and
 Exact. Use `--limit 0` for every model candidate. `--trees` replays every
-row of a saved search or a two-column label and tree hex TSV. All encoded
-streams must fit in memory. Measurement TSV rows contain labels, tree hex,
-container bytes, projected block decode nanoseconds, and one whole-column
-latency in nanoseconds per round.
+row of a saved search, or JSON Lines objects with a hex `tree` and an optional
+`label`. All encoded streams must fit in memory. Each measurement row holds
+`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
+and `times_ns`, one whole-column latency in nanoseconds per round.
 
 ## Byte cost model
 
