@@ -24,7 +24,7 @@ symbol order. Those two estimates can come from different trees.
 ```sh
 cargo build --release -p pivco-oracle
 target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8
-target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --output target/trees.tsv
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --output target/trees.jsonl
 ```
 
 The defaults are PHA and 16 KiB blocks. Choose the model with `--backend`
@@ -33,9 +33,10 @@ and block size in bytes with `--block`. Use `--orders frequency,exact,fast,natur
 to include Fast, or `--variants full,horizontal` to compare both layout policies.
 Duplicate orders are skipped.
 
-The optional TSV contains the order, layout policy, unpadded block bytes,
-estimated decode nanoseconds, bytes and nanoseconds after rescoring with
-`Model::estimate`, and the candidate tree in hex. Choose a new output path.
+The optional output is JSON Lines with one object per candidate: `order`, `layout`,
+unpadded block `bytes`, estimated `decode_ns`, `model_bytes` and `model_decode_ns`
+after rescoring with `Model::estimate`, and the candidate `tree` in hex. Choose a new
+output path.
 
 The dynamic program retains the size and decode tradeoffs for each fixed
 order under an additive cost model. It projects a histogram onto one block
@@ -51,15 +52,15 @@ throughput. The speed pick has no size constraint.
 ```sh
 target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure
 target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure \
-    --trees target/trees.tsv --rounds 32 --output target/times.tsv
+    --trees target/trees.jsonl --rounds 32 --output target/times.jsonl
 ```
 
 Automatic search samples up to `--limit 32` new trees alongside Fast and
 Exact. Use `--limit 0` for every model candidate. `--trees` replays every
-row of a saved search or a two-column label and tree hex TSV. All encoded
-streams must fit in memory. Measurement TSV rows contain labels, tree hex,
-container bytes, projected block decode nanoseconds, and one whole-column
-latency in nanoseconds per round.
+row of a saved search, or JSON Lines objects with a hex `tree` and an optional
+`label`. All encoded streams must fit in memory. Each measurement row holds
+`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
+and `times_ns`, one whole-column latency in nanoseconds per round.
 
 ## Byte cost model
 
