@@ -9,10 +9,11 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::ArgMatches;
-use pivco::cost::Target;
+use pivco::cost::{Op, Target};
+use pivco::inspect::{NodeRef, TreeNode, tree_nodes};
 use pivco::{
-    ByteEncoder, ByteOptions, JointEffort, PivcoTree, compress_bytes, decompress_bytes_into,
-    histogram,
+    ByteEncoder, ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes,
+    decompress_bytes_into, histogram,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -57,6 +58,85 @@ struct Policy {
 fn paired(reference: &[f64], stream: &[f64]) -> f64 {
     let ratios: Vec<_> = reference.iter().zip(stream).map(|(r, s)| r / s).collect();
     median(&ratios)
+}
+
+fn op_name(op: Op) -> String {
+    match op {
+        Op::Flat(d) => format!("H{d}"),
+        Op::Vertical(d) => format!("V{d}"),
+        op => format!("{op:?}"),
+    }
+}
+
+/// Label each node by depth, side and split kind, followed by its parent's label:
+/// `root[twovec]`, `d1L[flat4]<root[twovec]`. A split's kind counts its child vectors.
+fn contexts(tree: &PivcoTree) -> Vec<String> {
+    let nodes = tree_nodes(tree);
+    let kind = |node: &TreeNode| match node {
+        TreeNode::Internal { left, right, .. } => {
+            let vectors = [left, right]
+                .iter()
+                .filter(|c| matches!(c, NodeRef::Node(_)))
+                .count();
+            ["pair", "onevec", "twovec"][vectors].to_string()
+        }
+        TreeNode::Flat { depth, .. } => format!("flat{depth}"),
+        TreeNode::SingleLeaf { .. } => "leaf".into(),
+    };
+    let mut labels = vec![String::new(); nodes.len()];
+    labels[0] = format!("root[{}]", kind(&nodes[0]));
+    for (i, node) in nodes.iter().enumerate() {
+        if let TreeNode::Internal { depth, left, right } = node {
+            let parent = if i == 0 {
+                labels[0].clone()
+            } else {
+                format!("d{depth}[{}]", kind(node))
+            };
+            for (side, child) in [("L", left), ("R", right)] {
+                if let NodeRef::Node(c) = *child {
+                    let c = usize::from(c);
+                    labels[c] = format!("d{}{side}[{}]<{parent}", depth + 1, kind(&nodes[c]));
+                }
+            }
+        }
+    }
+    labels
+}
+
+/// Model decode cost of one encoded stream, summed over blocks with each block's own tree
+/// and histogram. Shares follow the unrefit cost model; they are not profiled.
+#[derive(Default)]
+struct Breakdown {
+    model_ns: f64,
+    /// `<op>@<context>` to decode `[ns, instructions, bytes]`.
+    steps: BTreeMap<String, [f64; 3]>,
+    ops: BTreeMap<String, f64>,
+    trees_used: usize,
+    raw_blocks: usize,
+    root: Option<String>,
+}
+
+impl Breakdown {
+    fn json(&self) -> serde_json::Value {
+        let steps: serde_json::Map<_, _> = self
+            .steps
+            .iter()
+            .map(|(key, [ns, inst, bytes])| {
+                (
+                    key.clone(),
+                    serde_json::json!({"ns": ns, "inst": inst, "bytes": bytes}),
+                )
+            })
+            .collect();
+        serde_json::json!({
+            "model_ns": self.model_ns,
+            "steps": steps,
+            "ops": self.ops,
+            "trees_used": self.trees_used,
+            "raw_blocks": self.raw_blocks,
+            "root": self.root,
+        })
+    }
 }
 
 /// FNV-1a over the running binary, so rows from different builds cannot be mixed by accident.
@@ -369,6 +449,56 @@ impl Column {
         Ok(policies)
     }
 
+    fn breakdown(&self, buf: &[u8], pha: bool) -> Result<Breakdown> {
+        let mut trees = Vec::new();
+        let view = BytesView::parse(buf, &mut trees)?;
+        let mut cache: BTreeMap<Vec<u8>, Vec<String>> = BTreeMap::new();
+        let mut out = Breakdown::default();
+        for b in 0..view.num_blocks() {
+            if view.block_is_raw(b) {
+                out.raw_blocks += 1;
+                continue;
+            }
+            let tree = view.block_tree(b);
+            let labels = cache
+                .entry(tree.to_bytes())
+                .or_insert_with(|| contexts(tree));
+            out.root.get_or_insert_with(|| labels[0].clone());
+            let start = b * view.block_size();
+            let data = &self.input[start..start + view.block_len(b)];
+            let estimate = self
+                .model
+                .estimate(tree, &histogram(data), data.len(), pha)?;
+            for step in &estimate.steps {
+                let work = step.decode;
+                if work.ns == 0. {
+                    continue;
+                }
+                let mut op = op_name(step.op);
+                // A vertical Flat also charges its horizontal tail to the same node.
+                if matches!(step.op, Op::Flat(_))
+                    && estimate
+                        .steps
+                        .iter()
+                        .any(|s| s.node == step.node && matches!(s.op, Op::Vertical(_)))
+                {
+                    op.push_str("tail");
+                }
+                let entry = out
+                    .steps
+                    .entry(format!("{op}@{}", labels[step.node]))
+                    .or_default();
+                entry[0] += work.ns;
+                entry[1] += work.instructions as f64;
+                entry[2] += work.bytes as f64;
+                *out.ops.entry(op).or_default() += work.ns;
+                out.model_ns += work.ns;
+            }
+        }
+        out.trees_used = cache.len();
+        Ok(out)
+    }
+
     /// One JSON object per timed stream. Every row names the family, backend, block size and
     /// build it was measured with.
     fn write_rows(
@@ -391,9 +521,12 @@ impl Column {
             "input_bytes": self.input.len(),
             "build": build_id()?,
         });
-        let mut write = |mut row: serde_json::Value| -> Result<()> {
-            if let (Some(row), Some(identity)) = (row.as_object_mut(), identity.as_object()) {
+        let mut write = |mut row: serde_json::Value, breakdown: Breakdown| -> Result<()> {
+            if let (Some(row), Some(identity), serde_json::Value::Object(extra)) =
+                (row.as_object_mut(), identity.as_object(), breakdown.json())
+            {
                 row.extend(identity.clone());
+                row.extend(extra);
             }
             writeln!(file, "{row}")?;
             Ok(())
@@ -404,24 +537,30 @@ impl Column {
             let model =
                 self.model
                     .estimate(&tree, &counts, self.input.len().min(self.block), self.pha)?;
-            write(serde_json::json!({
-                "labels": labels,
-                "tree": wire,
-                "bytes": inputs[i].len(),
-                "model_decode_ns": model.decode_ns(),
-                "times_ns": times[i],
-                "batch": batch[i],
-            }))?;
+            write(
+                serde_json::json!({
+                    "labels": labels,
+                    "tree": wire,
+                    "bytes": inputs[i].len(),
+                    "model_decode_ns": model.decode_ns(),
+                    "times_ns": times[i],
+                    "batch": batch[i],
+                }),
+                self.breakdown(&inputs[i], self.pha)?,
+            )?;
         }
         for p in policies {
-            write(serde_json::json!({
-                "labels": [p.name],
-                "tree": format!("@{}", p.name),
-                "bytes": inputs[p.index].len(),
-                "model_decode_ns": null,
-                "times_ns": times[p.index],
-                "batch": batch[p.index],
-            }))?;
+            write(
+                serde_json::json!({
+                    "labels": [p.name],
+                    "tree": format!("@{}", p.name),
+                    "bytes": inputs[p.index].len(),
+                    "model_decode_ns": null,
+                    "times_ns": times[p.index],
+                    "batch": batch[p.index],
+                }),
+                self.breakdown(&inputs[p.index], self.pha)?,
+            )?;
         }
         file.flush()?;
         Ok(())
@@ -484,8 +623,59 @@ impl Column {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_BATCH, PRESETS, batch_for, preset, verify_decode};
-    use pivco::{ByteOptions, JointEffort};
+    use super::{Column, MAX_BATCH, PRESETS, batch_for, contexts, preset, verify_decode};
+    use pivco::{ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes, histogram};
+
+    #[test]
+    fn contexts_name_position_and_parent() {
+        // Sixteen symbols under the root's left child form a Flat4; the right child has one vector.
+        let mut lens = [0; pivco::MAX_SYMBOLS];
+        lens[..16].fill(5);
+        lens[16] = 2;
+        lens[17] = 3;
+        lens[18] = 3;
+        let tree = PivcoTree::from_code_lens(&lens, true).unwrap();
+        let labels = contexts(&tree);
+        assert_eq!(labels[0], "root[twovec]");
+        for want in [
+            "d1L[flat4]<root[twovec]",
+            "d1R[onevec]<root[twovec]",
+            "d2R[pair]<d1[onevec]",
+        ] {
+            assert!(labels.iter().any(|l| l == want), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn breakdown_skips_raw_blocks() {
+        let mut input: Vec<u8> = (0..4096u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        input.extend(b"aaab".repeat(1024));
+        let column = Column::new(
+            input.clone(),
+            pivco::cost::Model::new(pivco::cost::Target::Avx2),
+            4096,
+            true,
+        )
+        .unwrap();
+        let buf = compress_bytes(&input, ByteOptions::pha().with_block_size(4096)).unwrap();
+        let mut trees = Vec::new();
+        let view = BytesView::parse(&buf, &mut trees).unwrap();
+        assert!(view.block_is_raw(0) && !view.block_is_raw(1));
+        let breakdown = column.breakdown(&buf, true).unwrap();
+        assert_eq!(breakdown.raw_blocks, 1);
+        assert_eq!(breakdown.trees_used, 1);
+        let tree = view.block_tree(1);
+        let expected = column
+            .model
+            .estimate(tree, &histogram(&input[4096..]), 4096, true)
+            .unwrap()
+            .decode_ns();
+        assert!((breakdown.model_ns - expected).abs() <= 1e-9 * expected);
+        let ops: f64 = breakdown.ops.values().sum();
+        assert!((ops - expected).abs() <= 1e-9 * expected);
+    }
 
     #[test]
     fn presets_are_the_library_presets_in_their_family() {

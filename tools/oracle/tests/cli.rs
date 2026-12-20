@@ -167,6 +167,15 @@ fn measure_and_replay() {
         assert_eq!(row["times_ns"].as_array().unwrap().len(), 4);
         assert!(row["bytes"].as_u64().is_some() && row["tree"].as_str().is_some());
         assert!(row["batch"].as_u64().is_some_and(|batch| batch >= 1));
+        let ops: f64 = row["ops"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_f64().unwrap())
+            .sum();
+        let model_ns = row["model_ns"].as_f64().unwrap();
+        assert!((ops - model_ns).abs() <= 1e-9 * model_ns.max(1.0), "{row}");
+        assert!(row["steps"].is_object() && row["trees_used"].as_u64().is_some());
     }
     let run = oracle()
         .arg(&input)

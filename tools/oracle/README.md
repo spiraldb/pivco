@@ -58,6 +58,14 @@ each preset's gap to the fastest stream no larger than itself. Picks use the scr
 the remaining rounds. Preset rows use `@<name>` as the tree. Every row also records `mode`,
 `backend`, `block`, `input_bytes` and `build`, a hash of the binary that measured it.
 
+Every measurement row also carries the cost model's view of its stream, summed over coded
+blocks with each block's own tree and histogram; raw blocks are skipped and counted. `model_ns`
+is the modelled decode time, `ops` splits it by operation (`H4`, `V3`, `TwoVectors`, ...),
+`steps` by `<op>@<node context>` (for example `TwoVectors@root[twovec]`) with `ns`, `inst` and
+`bytes`, and `trees_used`, `raw_blocks` and `root` describe the stream. These shares are
+model-attributed from the unrefit rates, not profiled; treat them as where the model thinks
+the time goes.
+
 Every stream is decoded once untimed before round 0. Each sample then repeats the decode
 until it covers about 512 KB of output and at least `--min-sample-ms` (default 2 ms), sized
 per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB batch. On small
