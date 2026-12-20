@@ -40,6 +40,37 @@ pub enum Target {
 }
 
 impl Target {
+    /// The target the byte decoder dispatches to on this host.
+    ///
+    /// On `x86_64` this is [`Self::Avx512`] when the CPU has every feature the AVX-512 kernels
+    /// use, and [`Self::Avx2`] otherwise. It reads the same feature check as the decoder, with or
+    /// without `std`, so it also follows any switch that makes the decoder run the AVX2 kernels on
+    /// an AVX-512 CPU. On `aarch64` it is [`Self::Neon`]. Hosts whose decoder runs scalar
+    /// kernels, which have no calibration of their own, get [`Self::Avx2`] on `x86_64` and
+    /// [`Self::Neon`] on `aarch64`; every other architecture gets [`Self::Avx2`].
+    ///
+    /// Anything chosen with a model built from it can differ between hosts. Pass an explicit
+    /// target where the result must not depend on the host.
+    #[must_use]
+    pub fn detect() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if crate::simd::x86::features().avx512 {
+                Self::Avx512
+            } else {
+                Self::Avx2
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            Self::Neon
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            Self::Avx2
+        }
+    }
+
     const fn width(self) -> usize {
         match self {
             Self::Neon => 16,
@@ -173,6 +204,14 @@ impl Model {
         walk.visit(0, 0, rows);
         walk.cost.body_bytes = walk.cost.body_bytes.next_multiple_of(4);
         Ok(walk.cost)
+    }
+
+    /// Modeled decode time of a block of `rows` bytes stored raw: the block overhead and the
+    /// copy an identity `Flat8` root would do.
+    pub(crate) fn raw_decode_ns(&self, rows: usize) -> f64 {
+        let copy = self.kernel(rows, [10, 6, 4], 2 * rows, 0);
+        self.step(0, Op::Block, rows, NONE, fixed(95)).decode.ns
+            + self.step(0, Op::Copy, rows, NONE, copy).decode.ns
     }
 
     fn step(self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {
