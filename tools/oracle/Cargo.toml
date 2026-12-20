@@ -10,3 +10,4 @@ publish = false
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
 pivco = { path = "../..", features = ["oracle"] }
+serde_json = "1"
