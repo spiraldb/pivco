@@ -209,7 +209,7 @@ See [Bitmaps](FORMAT.md#bitmaps).
 | `0x02` | All one | Nothing; every value goes right |
 | `0x03` | Sparse ones | `b & 1` pad, then `count` ascending `u16` positions of the 1 bits. Needs `1 ≤ count` and `64 * count ≤ n` |
 | `0x04` | Sparse zeros | As `0x03`, listing the 0 bits |
-| `0x80`–`0xCF` | rANS | Pad to 4, 32 `u32` lane states (128 B), then `u16` renormalization words, so `coded_len = 128 + 2w` |
+| `0x80`–`0x8F`, `0xC0`–`0xCF` | rANS | Pad to 4, 32 `u32` lane states (128 B), then `u16` renormalization words, so `coded_len = 128 + 2w` |
 
 The [rANS marker byte](FORMAT.md#rans-bitmaps) is laid out as follows:
 
