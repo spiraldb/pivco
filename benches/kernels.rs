@@ -98,6 +98,8 @@ fn balanced(lo: u8, n: u8) -> Vec<u8> {
 enum Root {
     Raw,
     Rans,
+    /// Every bit zero: the block is one fill of the left leaf.
+    AllZero,
     /// A flat root has no bitmap header.
     Flat,
 }
@@ -137,7 +139,7 @@ fn is_two_vector(op: Op) -> bool {
     op == Op::TwoVectors
 }
 
-fn rans_tree() -> Vec<u8> {
+fn pair_tree() -> Vec<u8> {
     node(leaf(0), leaf(1))
 }
 
@@ -163,7 +165,7 @@ const fn rans(variant: &'static str, data: fn(&mut Rng) -> u8) -> Cell {
     Cell {
         op: "rans",
         variant,
-        tree: rans_tree,
+        tree: pair_tree,
         data,
         block: 32 * KIB,
         blocks: 8,
@@ -237,8 +239,60 @@ const CELLS: &[Cell] = &[
         root: Root::Raw,
         measures: |op| op == Op::Fused4,
     },
+    // Zero constant beside a 2.9% vector (AdvEngineID): AVX2 ZERO and NEON sparse-band merges.
+    // Forced-tree twin of ph_d3_decode_into[hits.AdvEngineID.u8].
+    Cell {
+        op: "one-vector",
+        variant: "zero",
+        tree: || node(leaf(0), fill(1, 2)),
+        data: |r| u8::from(r.chance(30)),
+        block: 32 * KIB,
+        blocks: 8,
+        pha: false,
+        root: Root::Raw,
+        measures: |op| matches!(op, Op::OneVector | Op::SparseMerge),
+    },
+    // Leaf-pair merge of a raw bitmap at IsRefresh's 49% minority. Forced-tree twin of
+    // bytes_decode[hits.IsRefresh.u8/ph].
+    Cell {
+        op: "pair",
+        variant: "raw",
+        tree: pair_tree,
+        data: |r| u8::from(r.chance(500)),
+        block: 32 * KIB,
+        blocks: 8,
+        pha: false,
+        root: Root::Raw,
+        measures: |op| op == Op::Pair,
+    },
     // rANS root bitmap at AdvEngineID's density, under the cheapest consumer (a leaf pair).
     rans("p03", |r| u8::from(r.chance(31))),
+    // rANS root bitmap under a zero-constant one-vector merge, AdvEngineID's root. Forced-tree
+    // twin of bytes_decode[hits.AdvEngineID.u8/pha].
+    Cell {
+        op: "rans",
+        variant: "one-vector",
+        tree: || node(leaf(0), fill(1, 2)),
+        data: |r| u8::from(r.chance(30)),
+        block: 32 * KIB,
+        blocks: 8,
+        pha: true,
+        root: Root::Rans,
+        measures: |op| matches!(op, Op::Rans | Op::OneVector | Op::SparseMerge),
+    },
+    // All-zero root bitmap on CounterID's tree: each block is one 32 KiB fill. Forced-tree twin
+    // of bytes_decode[hits.CounterID.u8/pha], whose constant blocks decode this way.
+    Cell {
+        op: "fill",
+        variant: "32k",
+        tree: || node(leaf(21), node(leaf(0), leaf(3))),
+        data: |_| 21,
+        block: 32 * KIB,
+        blocks: 8,
+        pha: true,
+        root: Root::AllZero,
+        measures: |op| op == Op::Fill,
+    },
     flat_root::<2, false>("h2"),
     flat_root::<3, false>("h3"),
     flat_root::<4, false>("h4"),
@@ -288,6 +342,7 @@ fn encode(cell: &Cell, tree: &PivcoTree, data: &[u8]) -> EncodedBytes {
             None => Some(Root::Flat),
             Some(BitmapMarker::Raw) => Some(Root::Raw),
             Some(BitmapMarker::Rans { .. }) => Some(Root::Rans),
+            Some(BitmapMarker::AllZero) => Some(Root::AllZero),
             Some(_) => None,
         };
         assert!(

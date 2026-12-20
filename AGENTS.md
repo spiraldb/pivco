@@ -24,7 +24,7 @@ version, they are snapshots, not a freeze:
 
 # Benchmark changes
 
-CodSpeed tracks 47 Rust cases per runner: 29 end-to-end cases and 18 kernel cells
+CodSpeed tracks 51 Rust cases per runner: 29 end-to-end cases and 22 kernel cells
 (`benches/kernels.rs`), listed below. Before adding one, identify the regression it
 would catch and which existing case comes closest. For decode, point access, and predicates,
 compare the actual encoded streams. Two encoder options can produce the same reader workload.
@@ -45,10 +45,12 @@ Keep separate encode measurements when the cost of building those streams matter
 | AdvEngineID, encode and decode | pha | Skewed enum |
 | AdvEngineID, pre-parsed decode | ph-d3 | 32 KiB blocks, sparse constant merges and a flat subtree |
 | CounterID, encode and decode | pha | Near-constant sorted column |
-| Kernel matrix, pre-parsed decode | 18 forced-tree cells, `kernels[<op>/<variant>]` | One decode op per cell (two-vector, one-vector, Fused4, rANS, flat and vertical tiles, small nodes) on synthetic streams |
+| Kernel matrix, pre-parsed decode | 22 forced-tree cells, `kernels[<op>/<variant>]` | One decode op per cell (two-vector, one-vector, leaf pair, Fused4, rANS, fill, flat and vertical tiles, small nodes) on synthetic streams |
 
 A kernel cell forces its tree, so the encoder cannot move it, and one op carries most of its
 decode time. Add one only for a decode kernel that no cell or end-to-end case runs on some target.
+An op that an end-to-end case covers may also get a forced-tree cell, so encoder changes cannot
+remove its coverage.
 Another density or block size of a kernel that already has a cell is a local run;
 [BENCHMARKING.md](BENCHMARKING.md#kernel-matrix) lists each cell's reason and the patterns left out.
 
