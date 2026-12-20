@@ -12,7 +12,7 @@ fn standalone_search() {
     let dir = std::env::temp_dir().join(format!("pivco-oracle-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let input = dir.join("input");
-    let file = dir.join("frontier.tsv");
+    let file = dir.join("frontier.jsonl");
     std::fs::write(&input, b"abbcccccdddddddd").unwrap();
     let result = oracle()
         .arg(&input)
@@ -27,9 +27,14 @@ fn standalone_search() {
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains("natural"));
     let rows = std::fs::read_to_string(&file).unwrap();
-    assert!(rows.starts_with("natural\tfull\t"));
     for row in rows.lines() {
-        let wire = row.split('\t').nth(6).unwrap();
+        let row: serde_json::Value = serde_json::from_str(row).unwrap();
+        assert_eq!(
+            (row["order"].as_str(), row["layout"].as_str()),
+            (Some("natural"), Some("full"))
+        );
+        assert!(row["bytes"].as_u64().is_some() && row["model_decode_ns"].as_f64().is_some());
+        let wire = row["tree"].as_str().unwrap();
         let bytes: Vec<_> = (0..wire.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&wire[i..i + 2], 16).unwrap())
