@@ -95,17 +95,21 @@ impl Column {
         }
         if let Some(path) = args.get_one::<PathBuf>("trees") {
             for line in fs::read_to_string(path)?.lines() {
-                let fields: Vec<_> = line.split('\t').collect();
-                let (label, wire) = match fields.as_slice() {
-                    [name, wire]
-                        if !name.is_empty()
-                            && !name.contains(',')
-                            && !matches!(*name, "fast" | "exact") =>
-                    {
-                        (*name, *wire)
-                    }
-                    [_, _, _, _, _, _, wire] => ("candidate", *wire),
-                    _ => return Err("expected label and hex tree or a search TSV row".into()),
+                let row: serde_json::Value = serde_json::from_str(line)?;
+                let wire = row["tree"]
+                    .as_str()
+                    .ok_or("expected a JSON object with a hex `tree`")?;
+                // Search rows carry no label; a label must not claim a preset's name.
+                let label = match row.get("label") {
+                    None => "candidate",
+                    Some(name) => match name.as_str() {
+                        Some(name) if !name.is_empty() && !matches!(name, "fast" | "exact") => name,
+                        _ => {
+                            return Err(
+                                "expected a non-empty `label` other than fast or exact".into()
+                            );
+                        }
+                    },
                 };
                 let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
                 let labels = candidates.entry(hex(&tree.to_bytes())).or_default();
@@ -178,17 +182,14 @@ impl Column {
                     self.input.len().min(self.block),
                     self.pha,
                 )?;
-                write!(
-                    file,
-                    "{}\t{wire}\t{}\t{:.9}",
-                    labels.join(","),
-                    inputs[i].len(),
-                    model.decode_ns()
-                )?;
-                for t in &times[i] {
-                    write!(file, "\t{t:.2}")?;
-                }
-                writeln!(file)?;
+                let row = serde_json::json!({
+                    "labels": labels,
+                    "tree": wire,
+                    "bytes": inputs[i].len(),
+                    "model_decode_ns": model.decode_ns(),
+                    "times_ns": times[i],
+                });
+                writeln!(file, "{row}")?;
             }
             file.flush()?;
         }
