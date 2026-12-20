@@ -11,12 +11,19 @@ and direct Rust throughput changes against the base branch.
 
     python3 scripts/vs_c_report.py head.tsv [--base base.tsv] [--title TEXT] [--footer TEXT]
         [--summary-only]
+
+Several head and base TSVs, from processes that alternated between the two builds, pair up in
+order: each change against the base is the median of the per-pair changes, and each time is the
+median across processes.
+
+    python3 scripts/vs_c_report.py head-*.tsv --base base-*.tsv
 """
 
 import argparse
 import csv
 import math
 import sys
+from statistics import median
 
 MARKER = "<!-- pivco-bench-vs-c -->"
 ENTROPY_GROUPS = {
@@ -24,6 +31,7 @@ ENTROPY_GROUPS = {
     "png.": "PNG residuals",
     "zstd.": "Zstd internal symbols",
 }
+TIMES = ("ours_encode_ns", "c_encode_ns", "ours_decode_ns", "c_decode_ns")
 
 
 def load(path):
@@ -45,6 +53,29 @@ def load(path):
             "ours_decode_ns": float(r["ours_decode_ns"]),
             "c_decode_ns": float(r["c_decode_ns"]),
         }
+    return out
+
+
+def load_runs(paths):
+    """Merge runs of one build: times become medians, and each run's times stay in `runs`."""
+    runs = [load(path) for path in paths]
+    first = runs[0]
+    for run in runs[1:]:
+        if run.keys() != first.keys():
+            raise ValueError("benchmark rows changed between runs of the same build")
+    out = {}
+    for key, row in first.items():
+        for field in ("bytes", "ours_size", "c_size"):
+            if any(run[key][field] != row[field] for run in runs[1:]):
+                raise ValueError(f"{key}: {field} changed between runs of the same build")
+        merged = dict(row)
+        merged["runs"] = {field: [run[key][field] for run in runs] for field in TIMES}
+        for field in TIMES:
+            merged[field] = median(merged["runs"][field])
+        # Pivco and C alternate inside each process, so compare them within a process first.
+        for metric in ("encode", "decode"):
+            merged[metric] = median(run[key][metric] for run in runs)
+        out[key] = merged
     return out
 
 
@@ -87,18 +118,40 @@ def fmt_speedup(head_time, base_time):
     return f"{pct:+.1f}%"
 
 
+def paired_speedup(t_head, head_keys, t_ref, ref_keys, ns_field, combine=sum):
+    """Throughput change of head over a reference, as the median of per-process changes.
+
+    Head and reference runs pair up by position; with one run each this is `fmt_speedup` of
+    the combined times.
+    """
+    head_keys, ref_keys = list(head_keys), list(ref_keys)
+    if not head_keys or not ref_keys:
+        return "–"
+    head_runs = [t_head[k]["runs"][ns_field] for k in head_keys]
+    ref_runs = [t_ref[k]["runs"][ns_field] for k in ref_keys]
+    ratios = []
+    for h, r in zip(zip(*head_runs), zip(*ref_runs), strict=True):
+        h_ns, r_ns = combine(h), combine(r)
+        if not h_ns > 0 or not r_ns > 0:
+            return "–"
+        ratios.append(r_ns / h_ns)
+    return fmt_speedup(1.0, median(ratios))
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("head")
-    ap.add_argument("--base")
+    ap.add_argument("head", nargs="+")
+    ap.add_argument("--base", nargs="+")
     ap.add_argument("--title", default="pivco vs C")
     ap.add_argument("--footer", default="")
     ap.add_argument("--marker", default=MARKER)
     ap.add_argument("--summary-only", action="store_true", help="omit per-case tables")
     args = ap.parse_args()
 
-    head = load(args.head)
-    base = load(args.base) if args.base else None
+    if args.base and len(args.base) != len(args.head):
+        ap.error("each head run needs a matching base run")
+    head = load_runs(args.head)
+    base = load_runs(args.base) if args.base else None
 
     metrics = ("ratio", "encode", "decode")
     std_mode_order = ("ph", "pha", "pha-auto", "pha-exact")
@@ -145,8 +198,6 @@ def main():
             row_label = f"**{label}**" if label == "all" else f"{label} ({n})"
             if base is not None:
                 common = [k for k in keys if k in base]
-                hc = means(head, common, ("ours_encode_ns", "ours_decode_ns"))
-                b = means(base, common, ("ours_encode_ns", "ours_decode_ns"))
                 h_common_size = sum(head[k]["ours_size"] for k in common) if common else None
                 b_common_size = sum(base[k]["ours_size"] for k in common) if common else None
                 cells = [
@@ -156,9 +207,9 @@ def main():
                     fmt_size_delta(h_common_size, b_common_size),
                     fmt(h["ratio"]),
                     fmt(h["encode"]),
-                    fmt_speedup(hc["ours_encode_ns"], b["ours_encode_ns"]),
+                    paired_speedup(head, common, base, common, "ours_encode_ns", geomean),
                     fmt(h["decode"]),
-                    fmt_speedup(hc["ours_decode_ns"], b["ours_decode_ns"]),
+                    paired_speedup(head, common, base, common, "ours_decode_ns", geomean),
                 ]
             else:
                 cells = [row_label, mode, fmt_bytes(h_size)] + [fmt(h[m]) for m in metrics]
@@ -179,11 +230,6 @@ def main():
         ours_ns = sum(table[k][ours_field] for k in keys)
         c_ns = sum(table[k][c_field] for k in keys)
         return ours_ns / c_ns if c_ns > 0 else float("nan")
-
-    def agg_speedup(t_head, head_keys, t_ref, ref_keys, ns_field):
-        h_ns = sum(t_head[k][ns_field] for k in head_keys)
-        r_ns = sum(t_ref[k][ns_field] for k in ref_keys)
-        return fmt_speedup(h_ns, r_ns) if h_ns > 0 and r_ns > 0 else "–"
 
     def worst_decile_ratio(table, keys, key_fn):
         vals = [key_fn(table[k]) for k in keys]
@@ -233,8 +279,8 @@ def main():
             h_common_size = sum(head[k]["ours_size"] for k in common_base)
             b_common_size = sum(base[k]["ours_size"] for k in common_base)
             s_delta = fmt_size_delta(h_common_size, b_common_size)
-            e_delta = agg_speedup(head, common_base, base, common_base, "ours_encode_ns")
-            d_delta = agg_speedup(head, common_base, base, common_base, "ours_decode_ns")
+            e_delta = paired_speedup(head, common_base, base, common_base, "ours_encode_ns")
+            d_delta = paired_speedup(head, common_base, base, common_base, "ours_decode_ns")
             tag = ""
         else:
             ref_mode = "pha" if m.startswith("pha") else "ph"
@@ -244,8 +290,8 @@ def main():
                 r_size = sum(head[k]["ours_size"] for k in ref_keys)
                 h_ref_size = sum(head[k]["ours_size"] for k in head_ref_keys)
                 s_delta = fmt_size_delta(h_ref_size, r_size)
-                e_delta = agg_speedup(head, head_ref_keys, head, ref_keys, "ours_encode_ns")
-                d_delta = agg_speedup(head, head_ref_keys, head, ref_keys, "ours_decode_ns")
+                e_delta = paired_speedup(head, head_ref_keys, head, ref_keys, "ours_encode_ns")
+                d_delta = paired_speedup(head, head_ref_keys, head, ref_keys, "ours_decode_ns")
                 tag = "†"
                 has_ref_fallback = True
             else:
@@ -301,6 +347,8 @@ def main():
         if base is not None
         else "**Δ**: direct Rust aggregate vs `ph`/`pha` (`size`: `-` smaller; `enc`/`dec`: `+` faster)."
     )
+    if base is not None and len(args.head) > 1:
+        delta_note += f" Changes vs base are the median of {len(args.head)} alternating pairs."
     if base is not None and has_ref_fallback:
         delta_note += " `†` = new mode (Δ vs `ph`/`pha`)."
     mode_counts = {len([k for k in head if k[1] == m]) for m in all_modes}
@@ -451,6 +499,7 @@ def main():
             gbs = h["bytes"] / h["ours_decode_ns"]  # bytes per nanosecond is GB/s
             if base is not None:
                 b = base.get((name, mode))
+                one = [(name, mode)] if b else []
                 cells = [
                     f"`{name}`",
                     mode,
@@ -458,9 +507,9 @@ def main():
                     fmt_size_delta(h["ours_size"], b["ours_size"] if b else None),
                     fmt(h["ratio"]),
                     fmt(h["encode"]),
-                    fmt_speedup(h["ours_encode_ns"], b["ours_encode_ns"] if b else None),
+                    paired_speedup(head, one, base, one, "ours_encode_ns"),
                     fmt(h["decode"]),
-                    fmt_speedup(h["ours_decode_ns"], b["ours_decode_ns"] if b else None),
+                    paired_speedup(head, one, base, one, "ours_decode_ns"),
                     fmt(gbs),
                 ]
             else:
