@@ -6,10 +6,11 @@
 """Render the TSV from `pivco-bench/examples/vs_c.rs` as the Markdown comment that the
 `bench/vs-c` label posts: pivco ÷ C for compression ratio, encode time and decode time. The
 comment opens with the geometric means per mode and the cases furthest behind C, and keeps every
-case in a collapsed table. With `--base`, it adds size deltas and direct Rust throughput changes
-against the base branch.
+case in a collapsed table unless `--summary-only` is given. With `--base`, it adds size deltas
+and direct Rust throughput changes against the base branch.
 
     python3 scripts/vs_c_report.py head.tsv [--base base.tsv] [--title TEXT] [--footer TEXT]
+        [--summary-only]
 """
 
 import argparse

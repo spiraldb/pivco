@@ -245,11 +245,12 @@ samples per case (`PIVCO_VS_C_SAMPLES=11`). The table shows that run in MB/s.
 ## Comparing with C in a pull request
 
 Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
-`pivco` and C on every input, whole, on AVX-512, AVX2 and NEON hosts, and updates the reports on each
-later push while the label stays. The comment shows aggregate throughput by mode, PHA entropy
-results and the cases furthest behind C. The breakdown separates byte columns, text and binary
-inputs, and entropy streams. Follow the **All cases** link for the per-input tables.
-The same job measures the
+`pivco` and C on every input, whole, on AVX-512, AVX2 and NEON hosts, and updates the reports on
+each later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
+better), encode time and decode time (below 1 is faster). The comment opens with geometric means
+per mode and highlights the cases furthest behind C. The breakdown separates byte columns from
+text and binary inputs. Follow the **All cases** link for the per-input tables, which are in the
+run's step summaries. The same job measures the
 base branch on the same host and reports it in separate columns. Remove the label to stop the runs.
 
 The same table locally:
