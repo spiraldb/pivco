@@ -151,6 +151,72 @@ rANS decoders are branch-free on every target), vertical depth 2 (never written)
 (container decode stores those blocks raw), sparse bitmaps (under 0.5% of decode), and zero-work
 steps (block setup, raw bitmaps, tails).
 
+## Encode matrix
+
+`benches/encode_kernels.rs` times one encode stage per cell, so a change to an encode kernel shows
+in its own cell on every CodSpeed leg. Each cell calls one public entry point:
+`pivco::accumulate_histogram`, `ByteEncoder::fit_tree`, `pivco::compress_bytes_into`,
+`PivcoTree::from_histogram_with_options` on a fixed histogram, or `ByteEncoder::encode_block` under
+a tree forced with `PivcoTree::from_bytes`. Inputs are generated in process with the same
+`SplitMix64` as the kernel matrix, shaped after the real column each cell names. The fit cells use
+real histograms instead (the first 512 KiB of `silesia.dickens` and `silesia.mozilla`, and all of
+`hits.Robotness`), because a synthetic histogram reaches a different mix of fit functions. Setup
+checks the histogram against a scalar count, that every block decodes back with its expected root
+marker and that the container keeps the forced tree, that a fitted tree is a complete code within
+`MAX_CODE_LEN` (a joint fit must differ from the plain fit, an alphabetic one must keep byte
+order), and that each input takes the path the cell is named for. CodSpeed names the cells
+`encode_kernels[<stage>/<variant>]` (`encode_kernels_avx512[...]` and `encode_kernels_neon[...]` on
+the walltime legs).
+
+```bash
+cargo bench --bench encode_kernels -- 'hist/'
+cargo bench --bench encode_kernels -- --test
+cargo codspeed run -m walltime --bench encode_kernels 'split/'
+```
+
+The real shares below come from per-function profiles of every end-to-end encode case and of 28
+real inputs under seven presets at 32 KiB and four at 1 KiB blocks, on AVX-512 and on AVX2. Each
+cell is sized to stay under about 2.6 million instructions in simulation. Several cells are
+composites: the `encode_block` cells also run the checked symbol map (and zero the body buffer),
+so a change to the kernel they target shows diluted, and a change to the checked map shows in all
+of them. NEON was not profiled; the cells that claim a NEON kernel of their own do so from the
+source.
+
+| Cell | Input | Reason |
+|---|---|---|
+| `hist/dense` | 256 KiB Dickens-shaped text | Exact histogram above 8 KiB, the largest encode stage (19% of real encode time on average, up to 77%); about half of Dickens/pha encode, mixed with fit and split there |
+| `hist/skewed` | 256 KiB AdvEngineID-shaped bursts, half the 64-byte blocks constant | The scalar histogram of AVX2 and NEON coalesces repeated words, so its speed depends on the data (0.03 to 0.30 ns/B on real columns); same code as `hist/dense` on AVX-512 |
+| `hist/short` | 64 pieces of 4 KiB text | The separate path for inputs of 256 B to 8 KiB, which dominates 1 KiB-block encode (up to 75%); no end-to-end case encodes 1 KiB blocks |
+| `hist/bool` | 1 MiB IsRefresh-shaped 0/1 | Boolean path, a kernel of its own on AVX2 and NEON; IsRefresh/ph mixes it with the leaf-pair partition |
+| `hist/runs` | 1 MiB CounterID-shaped constant | AVX-512 constant-suffix shortcut and the coalescer's best case; small and may be noisy |
+| `hist/sampled` | 256 KiB text, `fit_tree` with ph options | Sampled histogram and unseen-symbol search (`find_first_unseen`), used by fast presets (up to 71%); text has bytes rare enough for the sample to miss. The plain Huffman fit is the rest |
+| `plan/segments` | 128 KiB uniform bytes, ph, 1 KiB blocks, 4-block segments | Per-block and per-segment entropy estimates (up to 66%, 24% on average at 1 KiB); about half the cell, the short histogram most of the rest |
+| `fit/huffman` | mozilla histogram, plain | The fit of ph and pha, and the only cell for it (up to 17%) |
+| `fit/joint-fast` | Dickens histogram, Fast | Joint length and shape fit, the largest stage of fast presets (25% on average, up to 58%); no end-to-end case encodes with a fast preset |
+| `fit/joint-fast-wide` | Robotness histogram, Fast | A wide alphabet with one majority symbol runs other joint functions (shallow cost rows, majority skeleton) than text |
+| `fit/joint-exact` | Dickens histogram, Exact | Joint slot DP; 30% of mixed bytes pha-exact encode, mixed with histogram and split there |
+| `fit/joint-exact-wide` | mozilla histogram, Exact | 256 symbols reach the packed SIMD slot DP, which the text histogram does not |
+| `fit/alphabetic` | Dickens histogram, order-preserving | Alphabetic DP, the largest stage of every op preset (36% on average at 32 KiB, up to 90%) |
+| `split/root` | All-256 tree, 37.5% of rows right | Fused symbol map and root partition (`mapped_partition`, `partition_mapped_avx2`; the map and partition kernels on NEON). On x86 the symbol map never runs alone, so this is its cell |
+| `split/two-vector` | Four balanced levels, uniform rows, 4 x 32 KiB | Inner partition that keeps both sides, the largest per-block encode kernel on AVX2 (16% on average) |
+| `split/one-vector` | Spine keeping 80% per level, 4 x 32 KiB | Inner partition that keeps one side: 7 to 8% on average on AVX2, and a NEON kernel of its own |
+| `node/small` | 128 leaves under one leaf, 16 x 4 KiB | Per-node setup, short partitions, bitmap policy and emit; encode twin of `kernels[node/small]` |
+| `pack/v6` | Vertical depth-6 root, uniform codes | Vertical tile packing; one generic source serves every depth, so one depth stands for all |
+| `pack/h4` | Horizontal depth-4 root, uniform codes | AVX-512 depth-4 packer, and the fused flat-root encoder on NEON; under 5% of encode on AVX2 |
+| `rans/p03` | Leaf pair, AdvEngineID bursts, pha | rANS bitmap coding and static table choice (7% of every 32 KiB pha preset, up to 49%); AdvEngineID/pha mixes it with the histogram |
+
+Streams are 8 blocks of 32 KiB unless the table says otherwise. `hist/runs`, `fit/joint-exact-wide`
+and `pack/h4` cover the least real time and are the first to drop if the matrix must shrink.
+
+Left out: layout choice (never above 0.6% of encode); the three-symbol spine, the two-leaf
+partition, the narrower fused-root variants and short flat tails, which only the trusted path of a
+full encode reaches (CounterID/pha and IsRefresh/ph already spend a third or more there); the
+partition that keeps neither side, static table selection alone, sparse bitmaps and container
+serialization (each under 1% on average); rANS at other densities (same kernel, same time); the
+other flat depths (horizontals other than h4 are under 7% combined, verticals share one source);
+the joint `Auto` effort (the Fast and Exact kernels); and planning on text (the histogram dominates
+it).
+
 ## Real data against C
 
 `pivco-bench/` is a separate, unpublished crate in the workspace, so the C toolchain it needs never
@@ -382,8 +448,9 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 51 Rust
-workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases and 22 kernel cells. Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
+Simulation excludes system-call time and measures one cold iteration. CI measures the 71 Rust
+workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases, 22 decode kernel cells and 20
+encode kernel cells. Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.
 
