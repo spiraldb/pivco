@@ -82,11 +82,18 @@ Keep this table in step with `mod.rs`: a change to a ladder updates its row in t
 
 | Op | NEON | AVX-512 | AVX2 | Default |
 |---|---|---|---|---|
-| `dp_sweep_row_simd` | `dp_sweep_row_neon` [jcap < 36, stride ≥ 36; **uses FMA**], else `dp_sweep_row_neon_general` | `dp_sweep_row_avx512` | `dp_sweep_row_avx2` | caller: `joint.rs` scalar sweep |
+| `dp_sweep_row_simd` | `dp_sweep_row_neon` [jcap < 36, stride ≥ 36; **uses FMA**], else `dp_sweep_row_neon_general` | `x86_dp::sweep_avx512` [jcap < 128, bmax ≤ 8], else `dp_sweep_row_avx512` | `x86_dp::sweep_avx2` [jcap < 32, bmax ≤ 8], else `dp_sweep_row_avx2` | caller: `joint.rs` scalar sweep |
 | packed sweep (`PackedDpSweep`) | — | — (not used when AVX-512 is present) | `x86_dp::sweep_packed_avx2` [`packed_dp_available()`] | caller: unpacked sweep |
 | `dp_double_row_simd` (rectangular) | `dp_double_row_neon` (no intrinsics) | `dp_double_row_avx512::<false>` [cost.len < i32::MAX] | `dp_double_row_avx2` [cost.len < i32::MAX] | caller: `joint.rs` |
 | `dp_double_row_triangular_simd` | — (aarch64 uses the rectangular layout) | `dp_double_row_avx512::<true>` | `dp_double_row_triangular_avx2` (no intrinsics) | caller: `joint.rs` |
 | `dp_trace_packed`, `shallow_cost_row` | — | — | — | scalar only |
+
+## Backend choices made outside `mod.rs`
+
+| Where | Decision |
+|---|---|
+| `codec/plan.rs:117` | The tight (unpadded) merge plan is used only when the CPU lacks AVX-512, which masks its loads. |
+| `codec/plan.rs:387-409` | The fused root merge plus d4 unpack, `x86_512::fused::merge_flat4`, runs only with AVX-512. |
 
 ## What the table shows
 
