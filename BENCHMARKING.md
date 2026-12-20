@@ -30,53 +30,12 @@ Its results serve three purposes:
 
 Kernel and CPU changes move the answer, so repeat the search after either.
 
-Use the [Python driver](tools/oracle/README.md) for cached searches, batch
-comparisons and immutable targets. Single-column runs need only the binary.
-
-Build the standalone binary and pass a raw byte column. It prints the
-smallest projected block and the fastest estimated decode time for each
-symbol order. Those two estimates can come from different trees.
-
 ```sh
-cargo build --release -p pivco-oracle
-target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8
-target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --output target/trees.jsonl
+cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --measure
 ```
 
-The defaults are PHA and 16 KiB blocks. Choose the model with `--backend`
-(`neon`, `avx2` or `avx512`), bitmap policy with `--mode` (`ph` or `pha`),
-and block size in bytes with `--block`. Use `--orders frequency,exact,fast,natural`
-to include Fast, or `--variants full,horizontal` to compare both layout policies.
-Duplicate orders are skipped.
-
-The optional output is JSON Lines with one object per candidate: `order`, `layout`,
-unpadded block `bytes`, estimated `decode_ns`, `model_bytes` and `model_decode_ns`
-after rescoring with `Model::estimate`, and the candidate `tree` in hex. Choose a new
-output path.
-
-The dynamic program retains the size and decode tradeoffs for each fixed
-order under an additive cost model. It projects a histogram onto one block
-and excludes cross-node fusion during pruning. Container overhead, actual
-bitmap costs and CPU timings can change the winner. A model frontier is
-a starting set of candidates, with no guarantee of hardware optimality.
-
-Add `--measure` to compress the column, check round trips and time full
-decode. The backend must be available on the host. The first half of the
-rounds selects a tree at each size budget and the second half reports
-throughput. The speed pick has no size constraint.
-
-```sh
-target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure
-target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure \
-    --trees target/trees.jsonl --rounds 32 --output target/times.jsonl
-```
-
-Automatic search samples up to `--limit 32` new trees alongside Fast and
-Exact. Use `--limit 0` for every model candidate. `--trees` replays every
-row of a saved search, or JSON Lines objects with a hex `tree` and an optional
-`label`. All encoded streams must fit in memory. Each measurement row holds
-`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
-and `times_ns`, one whole-column latency in nanoseconds per round.
+[`tools/oracle/README.md`](tools/oracle/README.md) covers the binary's options, its JSON Lines
+output, and the Python driver for cached searches, batch comparisons and replayable targets.
 
 ## Byte cost model
 

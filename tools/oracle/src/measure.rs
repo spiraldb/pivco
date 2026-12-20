@@ -80,12 +80,6 @@ fn verify_decode(
     Ok(())
 }
 
-#[test]
-fn stale_output_cannot_pass_validation() {
-    let mut decoded = *b"abc";
-    assert!(verify_decode(b"abc", &mut decoded, |_| Ok(3)).is_err());
-}
-
 impl Column {
     pub(super) fn measure(&self, args: &ArgMatches) -> Result<()> {
         let mut candidates = Candidates::new();
@@ -272,5 +266,16 @@ impl Column {
         show("smallest", winner(min_size));
         show("speed pick", winner(usize::MAX));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_decode;
+
+    #[test]
+    fn stale_output_cannot_pass_validation() {
+        let mut decoded = *b"abc";
+        assert!(verify_decode(b"abc", &mut decoded, |_| Ok(3)).is_err());
     }
 }
