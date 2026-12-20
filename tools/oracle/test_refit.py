@@ -128,7 +128,7 @@ class RefitTests(unittest.TestCase):
         self.assertRaises(ValueError, refit.configs, builds)
 
     def test_scales_name_model_ops_and_clamp(self):
-        coef = dict.fromkeys(refit.TERMS, 1.5) | {"Node": 0.0, "Pair": 5000.0, "stored": 0.03}
+        coef = dict.fromkeys(refit.TERMS, 1.5) | {"Node": 0.0, "Map": 1e-6, "Pair": 5000.0, "stored": 0.03}
         out = refit.scales(coef)
         by_op = {s["op"]: s for s in out["scales"]}
         self.assertEqual(len(by_op), len(out["scales"]))
@@ -136,9 +136,12 @@ class RefitTests(unittest.TestCase):
         self.assertEqual(by_op["Vertical(7)"]["decode"], 1.5)
         self.assertEqual(by_op["Tail"]["decode"], 1.5)
         self.assertNotIn("Flat(8)", by_op)
-        self.assertEqual(by_op["Node"]["decode"], 1 / refit.MAX_SCALE)
+        # A zero coefficient is no evidence, so the op keeps its unscaled time.
+        self.assertEqual(by_op["Node"]["decode"], 1.0)
+        self.assertEqual(out["unfitted"], ["Node"])
+        self.assertEqual(by_op["Map"]["decode"], 1 / refit.MAX_SCALE)
         self.assertEqual(by_op["Pair"]["decode"], refit.MAX_SCALE)
-        self.assertEqual(sorted(out["clamped"]), ["Node", "Pair"])
+        self.assertEqual(sorted(out["clamped"]), ["Map", "Pair"])
         self.assertTrue(all(s["encode"] == 1.0 for s in out["scales"]))
         self.assertEqual(sorted(out["unmapped"]), ["Htail", "output", "stored"])
         # Every operation the model emits gets exactly one multiplier.

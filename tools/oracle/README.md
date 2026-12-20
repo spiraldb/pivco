@@ -135,7 +135,8 @@ that dominates the fastest stream and the pick: test cases for the encoder.
 `--json` writes the same numbers per group, plus `scales`: one decode multiplier per
 `cost::Op` (`{"op": "Flat(2)", "encode": 1.0, "decode": 2.95}`), the shape
 `Model::with_scales` takes. Each op gets its group's coefficient, clamped to the accepted
-range `1/1024..=1024` (`clamped` names those groups). `Htail`, `stored` and `output` have no
+range `1/1024..=1024` (`clamped` names those groups). A group with a zero coefficient had no
+evidence in the runs, so its ops keep `1.0` and `unfitted` names it. `Htail`, `stored` and `output` have no
 op of their own and are listed under `unmapped`, so the scaled model charges flat tails at
 the `H` rate and has no traffic terms.
 

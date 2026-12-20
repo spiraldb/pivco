@@ -164,16 +164,22 @@ def configs(runs):
 def scales(coef):
     """Decode multipliers per `cost::Op` in the shape `Model::with_scales` reads.
 
-    Coefficients outside the accepted range are clamped and listed; the traffic terms and the
-    vertical tail term have no `Op` of their own and are returned separately."""
-    out, clamped = [], []
+    A zero coefficient means the fit had no evidence for the term (no stream used it, or NNLS
+    dropped it), so its ops keep 1.0 and the term is listed as unfitted rather than made nearly
+    free. Other coefficients outside the accepted range are clamped and listed; the traffic terms
+    and the vertical tail term have no `Op` of their own and are returned separately."""
+    out, clamped, unfitted = [], [], []
     for term, ops in OPS.items():
-        value = min(max(coef[term], 1 / MAX_SCALE), MAX_SCALE)
-        if value != coef[term]:
-            clamped.append(term)
+        if coef[term] <= 0:
+            value = 1.0
+            unfitted.append(term)
+        else:
+            value = min(max(coef[term], 1 / MAX_SCALE), MAX_SCALE)
+            if value != coef[term]:
+                clamped.append(term)
         out += [{"op": op, "encode": 1.0, "decode": value} for op in ops]
     unmapped = {t: coef[t] for t in TERMS if t not in OPS}
-    return {"scales": out, "clamped": clamped, "unmapped": unmapped}
+    return {"scales": out, "clamped": clamped, "unfitted": unfitted, "unmapped": unmapped}
 
 
 def fit(columns, within=False):
