@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-import csv
 import json
 import tempfile
 import unittest
@@ -28,9 +27,9 @@ class Ranking(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / "first.json"
-            out = root / "ranking.csv"
+            out = root / "ranking.jsonl"
             run = dict(schema=oracle.SCHEMA, system={}, script="one")
-            argv = ["ranking.py", tmp, "--csv", str(out)]
+            argv = ["ranking.py", tmp, "--jsonl", str(out)]
             with patch("sys.argv", argv), patch("sys.stderr"), patch("builtins.print"):
                 path.write_text(json.dumps(run))
                 with self.assertRaises(SystemExit):
@@ -49,8 +48,9 @@ class Ranking(unittest.TestCase):
                 self.assertFalse(out.exists())
                 other.unlink()
                 ranking.main()
-                with out.open() as file:
-                    self.assertEqual(next(csv.DictReader(file))["speedup"], "")
+                first = json.loads(out.read_text().splitlines()[0])
+                self.assertIsNone(first["speedup"])
+                self.assertEqual(first["mode"], "pha")
                 with self.assertRaises(FileExistsError):
                     ranking.main()
 
@@ -71,8 +71,12 @@ class Ranking(unittest.TestCase):
         self.assertEqual(result["median_error"], 0)
         self.assertEqual(result["correct"], 1)
         self.assertEqual(result["speedup"], 0.5)
+        table = ranking.summary([result], "cap")
+        self.assertIn("| neon | cap | 1 | 1/1 | 0.0% | -50.0% | -50.0% |", table)
         run["limits"]["cap"] = 38
-        self.assertIsNone(ranking.assess(run, "cap")["speedup"])
+        empty = ranking.assess(run, "cap")
+        self.assertIsNone(empty["speedup"])
+        self.assertIn("| neon | cap | 0 |", ranking.summary([empty], "cap"))
 
     def test_ties_and_small_differences(self):
         a = row("a", 1, 1, 100, 100)

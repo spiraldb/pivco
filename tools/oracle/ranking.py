@@ -4,13 +4,13 @@
 """Check model choices against held-out decode timings in budget reports."""
 
 import argparse
-import csv
 import json
 from itertools import combinations
 from pathlib import Path
-from statistics import median
+from statistics import geometric_mean, median
 
 import oracle
+from report import write_jsonl
 
 
 def agreement(rows):
@@ -38,6 +38,7 @@ def assess(run, policy):
     result = dict(
         column=case["name"],
         backend=case["backend"],
+        mode=case.get("mode"),
         block=case["block"],
         policy=policy,
         candidates=len(rows),
@@ -68,11 +69,36 @@ def assess(run, policy):
     )
 
 
+def summary(rows, policy):
+    """One Markdown table: timed pick against model pick, pooled over columns."""
+    scored = [r for r in rows if r["speedup"] is not None]
+    lines = [
+        "| Backend | Model pick at | Columns | Ranked pairs | Median error | Timed vs modeled geomean | Largest column |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
+    if not scored:
+        lines.append(f"| {rows[0]['backend']} | {policy} | 0 | | | | |")
+        return "\n".join(lines)
+    speeds = [r["speedup"] for r in scored]
+    lines.append(
+        f"| {rows[0]['backend']} | {policy} | {len(scored)} "
+        f"| {sum(r['correct'] for r in scored)}/{sum(r['pairs'] for r in scored)} "
+        f"| {median(r['median_error'] for r in scored):.1%} "
+        f"| {geometric_mean(speeds) - 1:+.1%} | {max(speeds) - 1:+.1%} |"
+    )
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--policy", default="keep_3pct")
-    parser.add_argument("--csv", type=Path, required=True)
+    parser.add_argument(
+        "--jsonl", type=Path, required=True, help="new file for one JSON object per column"
+    )
+    parser.add_argument(
+        "--summary", action="store_true", help="print one Markdown table row group instead"
+    )
     args = parser.parse_args()
     runs = [json.loads(f.read_text()) for f in sorted(args.directory.glob("*.json"))]
     if not runs or any(
@@ -97,10 +123,10 @@ def main():
     ):
         parser.error("compare one build, driver and configuration at a time")
     rows = [assess(run, args.policy) for run in runs]
-    with args.csv.open("x", newline="") as out:
-        writer = csv.DictWriter(out, fieldnames=rows[0])
-        writer.writeheader()
-        writer.writerows(rows)
+    write_jsonl(args.jsonl, rows)
+    if args.summary:
+        print(summary(rows, args.policy))
+        return
     for r in rows:
         if r["speedup"] is None:
             print(r["column"], "no eligible single tree")

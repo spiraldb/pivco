@@ -38,8 +38,12 @@ encoding and search. The result estimates headroom within the search pool.
 ## Check the model's ranking
 
 ```sh
-python3 -B tools/oracle/ranking.py "$run/budgets" --policy keep_3pct --csv "$run/ranking.csv"
+python3 -B tools/oracle/ranking.py "$run/budgets" --policy keep_3pct --jsonl "$run/ranking.jsonl"
 ```
+
+It scores the single-tree nominees in budget reports, such as the ones the CI job writes, not
+`--measure` rows. `--summary` prints one Markdown table pooled over columns, which `ci.sh`
+adds to the PR comment.
 
 Use a single backend and build. For each column the report filters the
 jointly timed nominees to the actual byte limit, excluding the segmented
