@@ -562,7 +562,7 @@ const CELLS: &[Cell] = &[
         "two-vector",
         keep_both_tree,
         |n| iid(n, 0x51C0_2012, |r| 2 * r.below(16)),
-        (1, 32 * KIB),
+        (2, 32 * KIB),
         false,
         Root::Raw,
         false,
@@ -581,7 +581,7 @@ const CELLS: &[Cell] = &[
                 i
             })
         },
-        (1, 32 * KIB),
+        (2, 32 * KIB),
         false,
         Root::Raw,
         false,
@@ -830,17 +830,21 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
             check_blocks(cell, &tree, &input, block, pha, root);
             let mut enc = ByteEncoder::with_capacity(block);
             let (mut headers, mut body) = (Vec::new(), Vec::new());
+            let mut encode_all = || {
+                headers.clear();
+                body.clear();
+                for chunk in divan::black_box(&input).chunks(block) {
+                    enc.encode_block(&tree, chunk, pha, &mut headers, &mut body)
+                        .unwrap();
+                }
+                divan::black_box((&headers, &body));
+            };
+            // Simulation measures one iteration: grow the buffers first, so it is not charged
+            // for their first growth.
+            encode_all();
             bencher
                 .counter(BytesCount::new(input.len()))
-                .bench_local(|| {
-                    headers.clear();
-                    body.clear();
-                    for chunk in divan::black_box(&input).chunks(block) {
-                        enc.encode_block(&tree, chunk, pha, &mut headers, &mut body)
-                            .unwrap();
-                    }
-                    divan::black_box((&headers, &body));
-                });
+                .bench_local(encode_all);
         }
     }
 }

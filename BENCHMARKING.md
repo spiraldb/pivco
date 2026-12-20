@@ -164,7 +164,9 @@ and `hits.URL`, and all of `hits.Robotness`), because a synthetic histogram reac
 checks the histogram against a scalar count, that every block decodes back with its expected root
 marker and that the container keeps the forced tree, that a fitted tree is a complete code within
 `MAX_CODE_LEN` (a joint fit must differ from the plain fit, an alphabetic one must keep byte
-order), and that each input takes the path the cell is named for. CodSpeed names the cells
+order), and that each input takes the path the cell is named for. The `encode_block` cells run
+their timed body once during setup, so simulation's single measured iteration does not pay for the
+first growth of the output buffers. CodSpeed names the cells
 `encode_kernels[<stage>/<variant>]` (`encode_kernels_avx512[...]` and `encode_kernels_neon[...]` on
 the walltime legs).
 
@@ -198,8 +200,8 @@ source.
 | `fit/joint-exact-wide` | URL histogram, Exact | 145 symbols reach the packed SIMD slot DP (128 or more), which the text histogram does not |
 | `fit/alphabetic` | NCI histogram, order-preserving | Length-limited alphabetic DP, the largest stage of every op preset (36% on average at 32 KiB, up to 90%); Dickens runs the same functions but takes 2.5 ms in simulation |
 | `split/root` | All-256 tree, 37.5% of rows right, 4 x 32 KiB | Fused symbol map and root partition (`mapped_partition`, `partition_mapped_avx2`; the map and partition kernels on NEON). On x86 the symbol map never runs alone, so this is its cell |
-| `split/two-vector` | Four balanced levels, uniform rows, one 32 KiB block | Inner partition that keeps both sides, the largest per-block encode kernel on AVX2 (16% on average) |
-| `split/one-vector` | Spine keeping 80% per level, one 32 KiB block | Inner partition that keeps one side: 7 to 8% on average on AVX2, and a NEON kernel of its own |
+| `split/two-vector` | Four balanced levels, uniform rows, 2 x 32 KiB | Inner partition that keeps both sides, the largest per-block encode kernel on AVX2 (16% on average) |
+| `split/one-vector` | Spine keeping 80% per level, 2 x 32 KiB | Inner partition that keeps one side: 7 to 8% on average on AVX2, and a NEON kernel of its own |
 | `node/small` | 128 leaves under one leaf, 8 x 4 KiB | Per-node setup, short partitions, bitmap policy and emit; encode twin of `kernels[node/small]` |
 | `pack/v6` | Vertical depth-6 root, uniform codes, 4 x 32 KiB | Vertical tile packing; one generic source serves every depth, so one depth stands for all |
 | `pack/h4` | Horizontal depth-4 root, uniform codes | AVX-512 depth-4 packer, and the fused flat-root encoder on NEON; under 5% of encode on AVX2 |
