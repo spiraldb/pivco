@@ -143,3 +143,26 @@ fn vertical_decode_reads_packed_bytes_and_writes_symbols_once() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn detect_names_the_dispatched_backend() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let dispatched = if crate::simd::x86::features().avx512 {
+            Target::Avx512
+        } else {
+            Target::Avx2
+        };
+        assert_eq!(Target::detect(), dispatched);
+        #[cfg(feature = "std")]
+        {
+            crate::simd::test_only::set_avx512_disabled(true);
+            let forced = Target::detect();
+            crate::simd::test_only::set_avx512_disabled(false);
+            assert_eq!(forced, Target::Avx2);
+            assert_eq!(Target::detect(), dispatched);
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    assert_eq!(Target::detect(), Target::Neon);
+}
