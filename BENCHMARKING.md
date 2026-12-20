@@ -21,8 +21,9 @@ Its results serve three purposes:
 
 - Measure the encoder. The gap between a preset's tree and the best tree at the
   same size shows how much the preset's choice leaves behind, and why.
-- Check the cost model. The encoder ranks trees with `pivco::cost`. Measured
-  times show where those rankings are wrong and provide the data to refit them.
+- Check the cost model. `pivco::cost` predicts decode time from a tree's shape,
+  and the oracle uses it to propose candidates. Measured times show where its
+  rankings are wrong and provide the data to refit it.
 - Steer kernel work. The operations and shapes that dominate the best trees are
   the ones worth optimizing. A kernel for a shape that no best tree uses cannot
   help real data.
