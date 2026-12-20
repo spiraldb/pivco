@@ -1670,13 +1670,17 @@ mod slot_layout_tests {
     #[test]
     fn triangular_matches_rectangular_cost_and_traceback() {
         let mut rng = rand::rngs::StdRng::seed_from_u64(0x51_07_7A);
-        for disable_avx512 in [false, true] {
+        // Miri detects no AVX-512, so both settings take the same path there, and it runs fewer
+        // trials because it interprets every step of the solver.
+        let avx512_settings: &[bool] = if cfg!(miri) { &[true] } else { &[false, true] };
+        let trials = if cfg!(miri) { 2 } else { 8 };
+        for &disable_avx512 in avx512_settings {
             crate::simd::test_only::set_avx512_disabled(disable_avx512);
             let mut solved = 0;
             for sigma in [
                 2usize, 3, 7, 8, 15, 16, 31, 32, 63, 64, 65, 79, 80, 81, 127, 128, 129, 255, 256,
             ] {
-                for trial in 0..8 {
+                for trial in 0..trials {
                     let mut weights: Vec<f64> = (0..sigma)
                         .map(|_| f64::from(rng.random_range(1..10000)))
                         .collect();
