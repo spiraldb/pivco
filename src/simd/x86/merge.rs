@@ -410,6 +410,34 @@ unsafe fn merge_cst_side_dense_avx2<const INVERT: bool, const ZERO: bool>(
         vc += _popcnt64(m16 as i64) as usize;
         idx += 16;
     }
+    // Fewer than 16 vector bytes remain, but a sparse bitmap can still
+    // describe thousands of outputs. Visit only the set bits in each word.
+    while idx + 64 <= k {
+        // SAFETY: idx is byte-aligned and the next 64 bitmap bits are in bounds.
+        let raw = unsafe { bm_ptr.add(idx >> 3).cast::<u64>().read_unaligned() };
+        let mut mask = if INVERT { !raw } else { raw };
+        if mask == 0 {
+            // SAFETY: This word has 64 outputs and consumes no vector input.
+            unsafe { out_ptr.add(idx).write_bytes(cst_sym, 64) };
+            idx += 64;
+            continue;
+        }
+        let mut values = [cst_sym; 64];
+        while mask != 0 {
+            values[mask.trailing_zeros() as usize] = if vc < v_len {
+                // SAFETY: vc is within the readable part of the vector.
+                unsafe { *v_base.add(vc) }
+            } else {
+                0
+            };
+            vc += 1;
+            mask &= mask - 1;
+        }
+        // SAFETY: 64 output positions remain. Read all their inputs before
+        // storing the result because the vector can overlap the output.
+        unsafe { out_ptr.add(idx).cast::<[u8; 64]>().write(values) };
+        idx += 64;
+    }
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
 }
 

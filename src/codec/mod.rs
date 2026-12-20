@@ -39,6 +39,7 @@ use crate::simd::MERGE_OVERREAD;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
+use crate::wire::BitmapMarker;
 
 const _: () = assert!(crate::bytes::MAX_BYTE_BLOCK_SIZE <= u16::MAX as usize);
 
@@ -112,7 +113,6 @@ fn estimate_subtree_bits_scaled(
             let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
                 && matches!(right_child, ChildSpec::Leaf(_));
             let depth = usize::from(*tree_depth);
-            let root_hdr_bits = if node_idx == 0 { 16usize } else { 0usize };
 
             let num_blocks = if total_rows > block_len {
                 (total_rows as f64) / (block_len as f64)
@@ -130,15 +130,10 @@ fn estimate_subtree_bits_scaled(
                 FloatCore::round(((k_right_sample as f64) / (n_sample as f64)) * (n_block as f64))
                     .clamp(1.0, n_block.saturating_sub(1).max(1) as f64) as usize
             };
-            let bm_bits = ((root_hdr_bits
-                + estimate_node_bitmap_bits(
-                    n_block,
-                    k_right_block,
-                    depth,
-                    both_leaves,
-                    pha_enabled,
-                )) as f64)
-                * num_blocks;
+            let bm_bits =
+                estimate_node_bitmap_bits(n_block, k_right_block, depth, both_leaves, pha_enabled)
+                    as f64
+                    * num_blocks;
 
             let l_bits = match left_child {
                 ChildSpec::Leaf(_) => 0.0,
@@ -173,27 +168,54 @@ fn estimate_subtree_bits_scaled(
     }
 }
 
-/// Splits an internal-root block payload into `(node_headers, body)`, validating `hdr_len`,
-/// `b0 = (2 + hdr_len + 3) & !3 <= wire.len()`, and zero header pad bytes `wire[2 + hdr_len..b0]`.
-#[inline]
-pub(crate) fn split_internal_block(wire: &[u8]) -> Result<(&[u8], &[u8])> {
-    pivco_ensure!(
-        wire.len() >= 2,
-        "Truncated PIVCO internal block header ({} bytes)",
-        wire.len()
-    );
-    let hdr_len = usize::from(u16::from_le_bytes([wire[0], wire[1]]));
-    let hdr_end = 2 + hdr_len;
-    let b0 = (hdr_end + 3) & !3;
-    pivco_ensure!(
-        b0 <= wire.len(),
-        "Truncated PIVCO block node_headers (b0={b0} > wire_len={})",
-        wire.len()
-    );
-    for &pad in &wire[hdr_end..b0] {
-        pivco_ensure_eq!(pad, 0, "Non-zero PIVCO block header pad byte {pad:#04x}");
+/// The two borrowed spans of a byte block. A compressed block's headers describe its
+/// bitmaps and counts. Its body contains the bitmap data and flat codes, padded to four
+/// bytes. Raw blocks have empty headers and hold the original bytes in the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteBlock<'a> {
+    /// Node metadata in preorder, with no padding.
+    pub headers: &'a [u8],
+    /// Data for this block, including its zero tail padding.
+    pub body: &'a [u8],
+}
+
+impl ByteBlock<'_> {
+    /// A bodyless block is constant when the root or the only visited child is a leaf.
+    #[inline]
+    pub(crate) fn constant_symbol(self, tree: &PivcoTree) -> Option<u8> {
+        if !self.body.is_empty() {
+            return None;
+        }
+        match (&tree.nodes[0], self.headers) {
+            (PivcoNode::SingleLeaf { sym }, []) => Some(*sym),
+            (
+                PivcoNode::Internal {
+                    left_child,
+                    right_child,
+                    ..
+                },
+                [tag],
+            ) => match (BitmapMarker::from_byte(*tag).ok()?, left_child, right_child) {
+                (BitmapMarker::AllZero, ChildSpec::Leaf(sym), _)
+                | (BitmapMarker::AllOne, _, ChildSpec::Leaf(sym)) => Some(*sym),
+                _ => None,
+            },
+            _ => None,
+        }
     }
-    Ok((&wire[2..hdr_end], &wire[b0..]))
+
+    #[inline]
+    fn check_root(self, tree: &PivcoTree) -> Result<()> {
+        pivco_ensure!(
+            self.body.len().is_multiple_of(4),
+            "Pivco block body must be 4-byte aligned"
+        );
+        pivco_ensure!(
+            self.headers.is_empty() != matches!(tree.nodes[0], PivcoNode::Internal { .. }),
+            "Pivco block headers disagree with root"
+        );
+        Ok(())
+    }
 }
 
 /// Validates that `wire[used..]` has `< 4` trailing pad bytes and that every pad byte is `0`.
@@ -227,29 +249,38 @@ pub(super) fn read_hdr_u16(hdr: &[u8], hcur: &mut usize) -> Result<u16> {
     Ok(val)
 }
 
-/// L1-resident reusable in-place ping-pong scratch buffers for multi-block `pivco` decoding and
-/// spine predicate pushdown.
+/// Reusable symbol buffers for block decoding and spine predicate pushdown.
 ///
-/// Larger children decode in-place into `out`'s tail while smaller children ping-pong through
-/// `scratch`, bounding both symbol buffers to `2 * block_values + MERGE_OVERREAD` regardless of
-/// tree alphabet width (bytes past `block_values` are never touched on valid streams, while the
-/// extra slack lets SIMD merges take their unchecked fast path).
+/// When an exact-length destination cannot supply SIMD read padding, two vector
+/// children can share the scratch allocation and merge into the destination.
 pub struct DecodeWorkspace {
-    /// Decoded root symbol buffer (`2 * block_values + MERGE_OVERREAD`).
+    /// One output block with a staggered prefix and SIMD read padding.
     pub(super) root_syms: Vec<u8>,
-    /// Ping-pong partner symbol scratch buffer (`2 * block_values + MERGE_OVERREAD`).
+    /// Two blocks with a staggered prefix and SIMD read padding.
     pub(super) scratch: Vec<u8>,
 }
 
-/// Odd 64-byte-multiple base offsets (`pivco_huffman_common.h:139-150`) so `base + 16,384` sits
-/// mid-page on 16 KiB-page hosts (avoiding ~25-cycle page-split SIMD tail over-reads on Apple
-/// Silicon) and `root_syms`, `scratch`, and `caller_out` never 4K/16K-alias in L1D.
+// Stagger the two work areas to reduce cache conflicts.
 pub(super) const ROOT_SYM_OFFSET: usize = 64 * 19;
 pub(super) const SCRATCH_SYM_OFFSET: usize = 64 * 39;
 
+/// Round the working address down within the reserved prefix. Recompute
+/// after growth because Vec<u8> does not guarantee cache-line alignment.
 #[inline]
-const fn workspace_sym_cap(block_len: usize) -> usize {
-    block_len * 2 + MERGE_OVERREAD
+pub(super) fn aligned_symbols(buf: &mut [u8], prefix: usize) -> &mut [u8] {
+    debug_assert!(prefix >= 64 && prefix.is_multiple_of(64));
+    let start = prefix - (buf.as_ptr().addr() & 63);
+    &mut buf[start..]
+}
+
+#[inline]
+const fn root_capacity(block_len: usize) -> usize {
+    ROOT_SYM_OFFSET + block_len + MERGE_OVERREAD
+}
+
+#[inline]
+const fn scratch_capacity(block_len: usize) -> usize {
+    SCRATCH_SYM_OFFSET + block_len * 2 + MERGE_OVERREAD
 }
 
 impl DecodeWorkspace {
@@ -262,14 +293,13 @@ impl DecodeWorkspace {
         }
     }
 
-    /// Allocates an L1-resident workspace sized tightly to `tree` and `block_values`.
+    /// Allocates a workspace sized to `tree` and `block_values`.
     #[must_use]
     pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {
-        let sym_cap = workspace_sym_cap(block_values);
         Self {
-            root_syms: vec![0u8; ROOT_SYM_OFFSET + sym_cap],
+            root_syms: vec![0u8; root_capacity(block_values)],
             scratch: if tree.has_vec_vec {
-                vec![0u8; SCRATCH_SYM_OFFSET + sym_cap]
+                vec![0u8; scratch_capacity(block_values)]
             } else {
                 Vec::new()
             },
@@ -287,12 +317,13 @@ impl DecodeWorkspace {
     /// internal node.
     #[inline]
     pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
-        let sym_cap = workspace_sym_cap(block_len);
-        if into_root && self.root_syms.len() < ROOT_SYM_OFFSET + sym_cap {
-            self.root_syms.resize(ROOT_SYM_OFFSET + sym_cap, 0);
+        let root_cap = root_capacity(block_len);
+        if into_root && self.root_syms.len() < root_cap {
+            self.root_syms.resize(root_cap, 0);
         }
-        if tree.has_vec_vec && self.scratch.len() < SCRATCH_SYM_OFFSET + sym_cap {
-            self.scratch.resize(SCRATCH_SYM_OFFSET + sym_cap, 0);
+        let scratch_cap = scratch_capacity(block_len);
+        if tree.has_vec_vec && self.scratch.len() < scratch_cap {
+            self.scratch.resize(scratch_cap, 0);
         }
     }
 }

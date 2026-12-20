@@ -9,9 +9,22 @@ short `## Summary` describing only what the PR changes:
 - Do not reference draft or source PRs (`Extracted from #...`, `Split out of #...`).
 - Do not list excluded changes, LOC counts, or `## Verification` command/test-count checklists.
 
+# Golden files
+
+`tests/golden/` holds encoded containers that every reader must decode (see
+`tests/golden/README.md`). Until the crate leaves `-unstable` and the owner freezes a format
+version, they are snapshots, not a freeze:
+
+- If a golden test fails, decide first whether your change is meant to change the wire format.
+  If not, fix the change, never the files.
+- If it is, regenerate the files in the same pull request with
+  `RUSTFLAGS="--cfg pivco_bless" PIVCO_BLESS=force cargo test --lib --features std golden::bless -- --ignored`,
+  and say in the description that the wire format changed.
+- Never set a version's `frozen` entry or edit its checksums; freezing is the owner's call.
+
 # Benchmark changes
 
-CodSpeed tracks 23 Rust cases per runner. Before adding one, identify the regression it
+CodSpeed tracks 29 Rust cases per runner. Before adding one, identify the regression it
 would catch and which existing case comes closest. For decode, point access, and predicates,
 compare the actual encoded streams. Two encoder options can produce the same reader workload.
 Keep separate encode measurements when the cost of building those streams matters.
@@ -25,6 +38,8 @@ Keep separate encode measurements when the cost of building those streams matter
 | Mozilla, encode and decode | ph | Executable with a broad alphabet |
 | Mozilla, encode only | pha-auto | Automatic tree selection |
 | Dickens, encode and decode | pha | Prose |
+| Dickens, pre-parsed decode | horizontal, vertical | Same PHA tree and 32 KiB blocks, isolates flat tile decoding from automatic layout selection |
+| URL and Dickens, pre-parsed decode | pha-fast, 16 and 32 KiB | Single and two-level root merges on automatically selected flat layouts |
 | IsRefresh, encode and decode | ph | Two-symbol flag |
 | AdvEngineID, encode and decode | pha | Skewed enum |
 | AdvEngineID, pre-parsed decode | ph-d3 | 32 KiB blocks, sparse constant merges and a flat subtree |

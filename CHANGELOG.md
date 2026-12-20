@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-unstable.8](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.7...pivco-v0.1.0-unstable.8) - 2026-12-19
+
+### Added
+
+- *(format)* [**breaking**] add FormatVersion to target and check wire format versions ([#242](https://github.com/spiraldb/pivco/pull/242))
+- *(bytes)* estimate block size and SIMD encode and decode costs ([#248](https://github.com/spiraldb/pivco/pull/248))
+- *(viewer)* link the directory, node headers and block bodies ([#204](https://github.com/spiraldb/pivco/pull/204))
+
+### Fixed
+
+- *(bytes)* refit cached trees when layout inputs change ([#214](https://github.com/spiraldb/pivco/pull/214))
+
+### Other
+
+- *(format)* reorder the format guide from the tree down to the bytes ([#268](https://github.com/spiraldb/pivco/pull/268))
+- *(format)* add a golden-file corpus for format version 1 ([#267](https://github.com/spiraldb/pivco/pull/267))
+- *(miri)* run Miri tests in parallel shards and shrink the three slowest ([#257](https://github.com/spiraldb/pivco/pull/257))
+- *(format)* add an illustrated format v1 guide for GitHub Pages ([#265](https://github.com/spiraldb/pivco/pull/265))
+- *(viewer)* add a format overview page to the viewer site ([#258](https://github.com/spiraldb/pivco/pull/258))
+- *(format)* add a one-page overview of how the format's parts nest ([#251](https://github.com/spiraldb/pivco/pull/251))
+- *(bytes)* decode AVX2 vertical tiles directly into symbols ([#244](https://github.com/spiraldb/pivco/pull/244))
+- *(bytes)* compare paired SIMD builds on Intel and Graviton ([#245](https://github.com/spiraldb/pivco/pull/245))
+- *(bytes)* pack large three-bit subtrees vertically ([#210](https://github.com/spiraldb/pivco/pull/210))
+- *(avx2)* decode vertical Flat3 tiles without staging codes ([#215](https://github.com/spiraldb/pivco/pull/215))
+- *(avx512)* decode vertical rows with wrapping byte lookups ([#208](https://github.com/spiraldb/pivco/pull/208))
+- *(neon)* decode vertical flat tiles directly to symbols ([#206](https://github.com/spiraldb/pivco/pull/206))
+- *(bytes)* pack vertical tiles in one pass at depths 2 through 7 ([#211](https://github.com/spiraldb/pivco/pull/211))
+- build both revisions in parallel and check for repeatable speedups ([#241](https://github.com/spiraldb/pivco/pull/241))
+- shorten the bench/all PR comment to five columns ([#240](https://github.com/spiraldb/pivco/pull/240))
+- compare fixed Flat3 layouts and automatic root decode ([#213](https://github.com/spiraldb/pivco/pull/213))
+- *(decode)* write the last block directly into caller output ([#218](https://github.com/spiraldb/pivco/pull/218))
+- *(x86)* finish sparse constant merges without padded scratch ([#237](https://github.com/spiraldb/pivco/pull/237))
+- separate workspace allocation from byte decode throughput ([#236](https://github.com/spiraldb/pivco/pull/236))
+- compare horizontal and vertical decode on the same Dickens tree ([#209](https://github.com/spiraldb/pivco/pull/209))
+- *(avx512)* unpack four-bit codes during the root merge ([#198](https://github.com/spiraldb/pivco/pull/198))
+- *(avx512)* load exact packed windows for flat subtrees ([#197](https://github.com/spiraldb/pivco/pull/197))
+- *(avx512)* expand the last merge mask directly from padded inputs ([#196](https://github.com/spiraldb/pivco/pull/196))
+- *(neon)* shuffle partial bytes at the end of symbol merges ([#195](https://github.com/spiraldb/pivco/pull/195))
+
+## [0.1.0-unstable.7](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.6...pivco-v0.1.0-unstable.7) - 2026-12-16
+
+### Added
+
+- *(bytes)* support vertical flat packing on split byte streams ([#200](https://github.com/spiraldb/pivco/pull/200))
+- *(bytes)* [**breaking**] separate the block directory, node headers and bodies ([#194](https://github.com/spiraldb/pivco/pull/194))
+
+### Other
+
+- *(bytes)* keep flat packing decisions inside tree fitting ([#203](https://github.com/spiraldb/pivco/pull/203))
+- explain the SIMD tradeoff in vertical flat packing ([#202](https://github.com/spiraldb/pivco/pull/202))
+
+## [0.1.0-unstable.6](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.5...pivco-v0.1.0-unstable.6) - 2026-12-15
+
+### Other
+
+- *(encode)* write raw two-leaf bitmaps directly into PH frames ([#188](https://github.com/spiraldb/pivco/pull/188))
+- *(bytes)* skip segment planning for one or two symbols ([#187](https://github.com/spiraldb/pivco/pull/187))
+- *(neon)* reduce verified Boolean histograms in registers ([#164](https://github.com/spiraldb/pivco/pull/164))
+- *(decode)* expand sparse leaf pairs directly into the output ([#189](https://github.com/spiraldb/pivco/pull/189))
+- Use byte-column terminology in Pivco benchmarks and release history ([#190](https://github.com/spiraldb/pivco/pull/190))
+
 ## [0.1.0-unstable.5](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.4...pivco-v0.1.0-unstable.5) - 2026-12-15
 
 ### Added

@@ -11,7 +11,8 @@
 //!   (`PH` raw bitmaps + equal-depth flat-subtree unpack) and optional `OrderPreserving` trees for direct `<` / `<=` / `>` / `>=` bitmap predicate
 //!   pushdown and `O(depth)` point random access ([`decode_symbol_at`]).
 //! - **Zero-copy borrowed view** ([`BytesView`]): every [`EncodedBytes`] read, served from trees,
-//!   block offsets and a payload that a host such as a columnar array stores in buffers of its own.
+//!   block offsets, headers and bodies. [`EncodedBytes::into_parts`] transfers the buffers to a
+//!   host that chooses their alignment and physical placement.
 //!
 //! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
 //! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
@@ -39,26 +40,24 @@
 //!  │ header (24 B, 8B aligned)        │
 //!  │ tree (+ optional segment trees)  │
 //!  │ pad 0..3 (to 4B alignment)       │
-//!  │ block offsets (u32 × (B + 1))    │
-//!  │ block payloads (4B aligned)      │
+//!  │ (header, body) offsets × (B + 1) │
+//!  │ block bodies (4B aligned)        │
+//!  │ node headers for all blocks      │
 //!  └──────────────────────────────────┘
 //! ```
 //!
 //! - **Tree.** A tree serializes in pre-order, and every node starts with a [`TreeOpcode`]: a leaf
 //!   and its symbol, an internal node and its two children, or a flat subtree of depth `2..=8`
 //!   and its `2^depth` symbols. The tree is at most `11` levels deep, and each symbol appears at
-//!   most once.
-//! - **Block payload.** A leaf root writes an empty block, and a flat-subtree root writes one
-//!   `depth`-bit code per value padded to `4` bytes. When the root is an internal node, the active
-//!   pre-order walk splits into a `u16` header length (`hdr_len`), compact `node_headers` padded to
-//!   `4` bytes, and a `body` of bitmaps and flat-subtree codes padded to `4` bytes. Each internal
-//!   node with `n > 0` values writes a [`BitmapMarker`] in `node_headers` — plus `n_right: u16` for
-//!   non-constant markers when at least one child is not a leaf, and any sparse count or rANS
-//!   length — and writes its bitmap bytes in `body`. To skip a left subtree, a reader walks only
-//!   its `node_headers` entries and advances its `body` cursor arithmetically.
-//! - **Byte container.** A [`ContainerHeader`] holds the magic, version, feature bits, block size,
-//!   decoded length and tree length. The tree, the `u32` offsets of the `B` blocks and the block
-//!   payloads follow it.
+//!   most once. Pivco chooses the packing layout when fitting a tree. The opcode tells readers
+//!   whether to unpack each flat subtree horizontally or in 64 vertical lanes.
+//! - **Byte container.** A [`ContainerHeader`], the trees and a directory of paired byte offsets
+//!   precede two contiguous streams. The first holds the four-byte-aligned bodies. The second
+//!   holds all blocks’ node headers. Two adjacent directory entries locate both
+//!   spans of a [`ByteBlock`] without reading another block.
+//! - **Block data.** Each active internal node writes a [`BitmapMarker`] and any counts or rANS
+//!   length to the headers in preorder. Bitmap bytes and flat codes go into the body. A leaf
+//!   root needs no data. Raw blocks store their bytes directly in the body.
 //!
 //! ## Extending the format
 //!
@@ -102,17 +101,20 @@ extern crate alloc;
 mod bitmap_rans;
 mod bytes;
 mod codec;
+pub mod cost;
 mod error;
 mod format;
 pub mod inspect;
 mod joint;
 mod simd;
 mod tree;
+mod vertical;
 mod wire;
 
 pub use bytes::ByteDecoder;
 pub use bytes::ByteEncoder;
 pub use bytes::ByteOptions;
+pub use bytes::ByteParts;
 pub use bytes::BytePredicate;
 pub use bytes::BytesView;
 pub use bytes::DEFAULT_BYTE_BLOCK_SIZE;
@@ -126,11 +128,13 @@ pub use bytes::decompress_bytes;
 pub use bytes::decompress_bytes_into;
 pub use bytes::decompressed_len;
 pub use bytes::estimate_byte_compressed_bits;
+pub use codec::ByteBlock;
 pub use codec::DecodeWorkspace;
 pub use codec::RankPredicate;
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
+pub use format::FormatVersion;
 pub use joint::JointEffort;
 pub use joint::ShallowDepth;
 pub use joint::joint_optimize_lengths;

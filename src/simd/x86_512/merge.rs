@@ -130,9 +130,25 @@ pub(in crate::simd) unsafe fn merge_cst_side_avx512<const INVERT: bool>(
             vc += m.count_ones() as usize;
             idx += 64;
         }
+        // The full-width loop stopped on the output bound if the inputs
+        // still have a complete vector. Clip the store to the remaining lanes.
+        if idx < k && vc + 64 <= v_len {
+            let (raw, valid) = bm_step(bmp, idx, k);
+            let m = if INVERT { !raw & valid } else { raw };
+            let merged = _mm512_mask_expandloadu_epi8(cst, m, v_base.add(vc).cast());
+            _mm512_mask_storeu_epi8(out.add(idx).cast(), valid, merged);
+            return vc + m.count_ones() as usize;
+        }
         while idx < k {
             let (raw, valid) = bm_step(bmp, idx, k);
             let m = if INVERT { !raw & valid } else { raw };
+            // A short input can still leave many full words of constant output.
+            // These words consume no input, even for an in-place merge.
+            if m == 0 && idx + 64 <= k {
+                _mm512_storeu_si512(out.add(idx).cast(), cst);
+                idx += 64;
+                continue;
+            }
             let pop = m.count_ones() as usize;
             let avail_v = v_len.saturating_sub(vc).min(pop);
             let ptr_v = v_base.wrapping_add(vc.min(v_len));
@@ -230,6 +246,19 @@ pub(in crate::simd) unsafe fn merge_vec_vec_avx512(
             _mm512_storeu_si512(out.add(idx).cast(), v);
             rc += m.count_ones() as usize;
             idx += 64;
+        }
+        // The full-width loop stopped on the output bound if the inputs
+        // still have a complete vector. Clip the store to the remaining lanes.
+        if idx < k && idx - rc + 64 <= l_len && rc + 64 <= r_len {
+            let (m, valid) = bm_step(bmp, idx, k);
+            let left = _mm512_mask_expandloadu_epi8(
+                _mm512_setzero_si512(),
+                !m & valid,
+                l_base.add(idx - rc).cast(),
+            );
+            let merged = _mm512_mask_expandloadu_epi8(left, m, r_base.add(rc).cast());
+            _mm512_mask_storeu_epi8(out.add(idx).cast(), valid, merged);
+            return rc + m.count_ones() as usize;
         }
         while idx < k {
             let lc = idx - rc;

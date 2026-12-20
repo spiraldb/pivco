@@ -5,7 +5,8 @@
 //! files.
 //!
 //! CI measures one mode per input plus Auto encode on Mozilla and PH D3 view decode on
-//! AdvEngineID. Local runs include every mode and the C reference when available.
+//! AdvEngineID. A matched pair compares flat layouts on Dickens. Local runs include every
+//! mode and the C reference when available.
 
 #![allow(clippy::unwrap_used)]
 
@@ -17,7 +18,9 @@ use divan::counter::BytesCount;
 use pivco::ByteOptions;
 use pivco::EncodedBytes;
 use pivco::JointEffort;
+use pivco::PivcoTree;
 use pivco::ShallowDepth;
+use pivco::TreeOpcode;
 use pivco_bench::Input;
 use pivco_bench::byte_inputs;
 
@@ -157,6 +160,119 @@ fn bytes_decode(bencher: Bencher, case: Case<u8>) {
         .counter(BytesCount::new(input.len()))
         .bench_local(|| {
             pivco::decompress_bytes_into(divan::black_box(&encoded), &mut out).unwrap();
+            divan::black_box(&out);
+        });
+}
+
+// Keep both controls independent of the writer's layout policy. Only opcode
+// bytes change. In particular, symbol bytes can themselves look like opcodes.
+fn flat_layout(tree: &PivcoTree, vertical: bool) -> PivcoTree {
+    let mut bytes = tree.to_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        pos += match TreeOpcode::from_byte(bytes[pos]).unwrap() {
+            TreeOpcode::Leaf => 2,
+            TreeOpcode::Internal => 1,
+            TreeOpcode::Flat { depth } | TreeOpcode::VerticalFlat { depth } => {
+                bytes[pos] = if vertical && depth < 8 {
+                    TreeOpcode::VerticalFlat { depth }
+                } else {
+                    TreeOpcode::Flat { depth }
+                }
+                .to_byte();
+                1 + (1 << depth)
+            }
+            op => panic!("unsupported tree opcode {op:?}"),
+        };
+    }
+    PivcoTree::from_bytes(&bytes).unwrap()
+}
+
+fn dickens_layouts() -> &'static [&'static str] {
+    if option_env!("PIVCO_BENCH_CI").is_some()
+        || byte_inputs()
+            .iter()
+            .any(|i| i.name == "silesia.dickens" && i.data.len() >= 32_768)
+    {
+        &["horizontal", "vertical"]
+    } else {
+        &[]
+    }
+}
+
+#[divan::bench(args = dickens_layouts(), name = concat!("dickens_flat_decode_into", env!("PIVCO_BENCH_SUFFIX")))]
+fn dickens_flat_decode_into(bencher: Bencher, layout: &str) {
+    let data = &ci_input("silesia.dickens").data;
+    let opts = ByteOptions::pha()
+        .with_block_size(32_768)
+        .with_segment_blocks(0);
+    let fitted = EncodedBytes::encode(data, opts).unwrap();
+    let encode = |vertical| {
+        EncodedBytes::encode_with_tree(data, flat_layout(fitted.tree(), vertical), opts).unwrap()
+    };
+    let horizontal = encode(false);
+    let vertical = encode(true);
+    assert_eq!(horizontal.serialized_len(), vertical.serialized_len());
+    assert!(
+        horizontal.bodies() != vertical.bodies(),
+        "no complete vertical tile"
+    );
+    let encoded = match layout {
+        "horizontal" => horizontal,
+        "vertical" => vertical,
+        _ => unreachable!(),
+    };
+    let mut out = vec![0u8; data.len()];
+    encoded.decode_into(&mut out).unwrap();
+    assert!(&out == data, "{layout} round trip mismatch");
+    bencher
+        .counter(BytesCount::new(data.len()))
+        .bench_local(|| {
+            divan::black_box(&encoded).decode_into(&mut out).unwrap();
+            divan::black_box(&out);
+        });
+}
+
+// These prefixes exercise the Flat4 single merge and Flat3 two-level
+// merge with automatically fitted trees. Keep them out of the mode sweep.
+fn root_inputs() -> Vec<&'static str> {
+    ["hits.URL", "silesia.dickens"]
+        .into_iter()
+        .filter(|name| {
+            option_env!("PIVCO_BENCH_CI").is_some()
+                || pivco_bench::data_dir().join("bytes").join(name).is_file()
+        })
+        .collect()
+}
+
+#[divan::bench(args = root_inputs(), consts = [16384, 32768], name = concat!("fast_root_decode_into", env!("PIVCO_BENCH_SUFFIX")))]
+fn fast_root_decode_into<const BLOCK: usize>(bencher: Bencher, name: &str) {
+    let path = pivco_bench::data_dir().join("bytes").join(name);
+    let mut data = std::fs::read(path).unwrap();
+    data.truncate(pivco_bench::DEFAULT_MAX_BYTES);
+    let opts = ByteOptions::pha()
+        .with_joint_effort(JointEffort::Fast)
+        .with_segment_blocks(0)
+        .with_block_size(BLOCK);
+    let encoded = EncodedBytes::encode(&data, opts).unwrap();
+    let tree = encoded.tree().to_bytes();
+    assert_eq!(tree[0], TreeOpcode::Internal.to_byte());
+    if name == "hits.URL" {
+        assert_eq!(tree[1], TreeOpcode::Flat { depth: 4 }.to_byte());
+    } else {
+        assert!(matches!(
+            TreeOpcode::from_byte(tree[1]).unwrap(),
+            TreeOpcode::Flat { depth: 3 } | TreeOpcode::VerticalFlat { depth: 3 }
+        ));
+        assert_eq!(tree[10], TreeOpcode::Internal.to_byte());
+    }
+    let mut out = vec![0; data.len()];
+    encoded.decode_into(&mut out).unwrap();
+    assert!(out == data);
+    bencher
+        .counter(BytesCount::new(data.len()))
+        .bench_local(|| {
+            divan::black_box(&encoded).decode_into(&mut out).unwrap();
             divan::black_box(&out);
         });
 }
