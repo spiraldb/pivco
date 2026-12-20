@@ -4,12 +4,12 @@
 """Summarize measured headroom against the current encoder."""
 
 import argparse
-import csv
 import json
 from statistics import geometric_mean
 from pathlib import Path
 
 import oracle
+from report import write_jsonl
 
 
 def comparison(run, policy):
@@ -21,6 +21,8 @@ def comparison(run, policy):
     return dict(
         column=run["case"]["name"],
         backend=run["case"]["backend"],
+        mode=run["case"]["mode"],
+        block=run["case"]["block"],
         policy=policy,
         default_bytes=base["bytes"],
         candidate_bytes=picked["bytes"],
@@ -33,7 +35,9 @@ def comparison(run, policy):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--csv", type=Path, required=True)
+    parser.add_argument(
+        "--jsonl", type=Path, required=True, help="new file for one JSON object per pick"
+    )
     args = parser.parse_args()
     runs = [json.loads(f.read_text()) for f in sorted(args.directory.glob("*.json"))]
     if (
@@ -52,11 +56,8 @@ def main():
         != 1
     ):
         parser.error("expected one build, driver and configuration")
-    with args.csv.open("w", newline="") as out:
-        data = [comparison(r, p) for r in runs for p in r["winners"]]
-        writer = csv.DictWriter(out, fieldnames=data[0])
-        writer.writeheader()
-        writer.writerows(data)
+    data = [comparison(r, p) for r in runs for p in r["winners"]]
+    write_jsonl(args.jsonl, data)
     print("| Backend | Byte limit | Total bytes Δ | Decode geomean Δ | Worst decode Δ |")
     print("|---|---|---:|---:|---:|")
     for policy, title in [

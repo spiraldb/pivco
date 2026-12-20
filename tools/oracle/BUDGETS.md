@@ -43,10 +43,11 @@ compressed streams in a batch or the joint nominee schedule.
 ## On-demand CI report
 
 Add the `bench/oracle` label to a same-repository PR. Intel AVX-512 and
-Graviton NEON each search six real columns using 16 KiB PHA blocks. The
-jobs combine ordered search candidates with both arms of the short
-refinement experiment. The workflow publishes per-column CSVs, trial
-histories and budget replays, then updates one PR comment.
+Graviton NEON each search six real columns for ph and pha at 16 and 32 KiB
+blocks, one job per family and block size. The jobs combine ordered search
+candidates with both arms of the short refinement experiment. The workflow
+publishes per-column JSON Lines, trial histories and budget replays, then
+updates one PR comment with a table per family, block size and host.
 
 The comparison is between trees on the same build. It measures the
 remaining opportunity for tree selection. A larger gap can mean the
@@ -55,5 +56,6 @@ production change. The percentage for total bytes weights by encoded
 bytes, while decode geomean and worst case treat each column equally.
 
 To reproduce after fetching benchmark data, run
-`bash tools/oracle/ci.sh neon /tmp/new-oracle-results` on ARM, or substitute
-`avx512` or `avx2` on a compatible x86 host. Choose a new directory.
+`bash tools/oracle/ci.sh neon /tmp/new-oracle-results 16384 pha` on ARM, or
+substitute `avx512` or `avx2` on a compatible x86 host, `32768` for the block
+size and `ph` for the family. Choose a new directory.

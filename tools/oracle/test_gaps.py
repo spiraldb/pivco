@@ -9,7 +9,7 @@ import gaps
 class GapTests(unittest.TestCase):
     def test_uses_default_and_preserves_a_slow_replay(self):
         result = dict(
-            case=dict(name="data", backend="neon"),
+            case=dict(name="data", backend="neon", mode="ph", block=32768),
             input_bytes=1200,
             limits=dict(keep_3pct=90),
             winners=dict(keep_3pct="pick"),
@@ -25,6 +25,7 @@ class GapTests(unittest.TestCase):
         )
         row = gaps.comparison(result, "keep_3pct")
         self.assertEqual(row["speedup"], 0.8)
+        self.assertEqual((row["mode"], row["block"]), ("ph", 32768))
         self.assertEqual(row["default_gbs"], 12)
         self.assertEqual(row["candidate_gbs"], 9.6)
         result["limits"]["keep_3pct"] = 86
