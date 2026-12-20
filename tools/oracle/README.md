@@ -48,6 +48,16 @@ row of a saved search, or JSON Lines objects with a hex `tree` and an optional
 `times_ns`, one whole-column latency in nanoseconds per round, and `batch`, the decodes
 averaged into each of those times.
 
+`--presets` also times the existing encoder presets of the `--mode` family in the same
+schedule, each with its own segmentation: `ph` and `fast` for ph, `pha`, `fast-pha` and
+`pha-exact` for pha. With no value it times all of them; naming a preset of the other family is
+an error, so the pool, the floor and the reference never mix families. It prints a second table:
+the fastest stream within +1%, +5%, +20% and +50% of the family's smallest timed stream, and
+each preset's gap to the fastest stream no larger than itself. Picks use the screening rounds;
+"x vs ref" is the median per-round speed ratio to the family's base preset (`ph` or `pha`) on
+the remaining rounds. Preset rows use `@<name>` as the tree. Every row also records `mode`,
+`backend`, `block`, `input_bytes` and `build`, a hash of the binary that measured it.
+
 Every stream is decoded once untimed before round 0. Each sample then repeats the decode
 until it covers about 512 KB of output and at least `--min-sample-ms` (default 2 ms), sized
 per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB batch. On small

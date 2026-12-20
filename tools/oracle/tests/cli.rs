@@ -177,3 +177,120 @@ fn measure_and_replay() {
     assert!(String::from_utf8_lossy(&run.stdout).contains("Decode GB/s"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Measure `input` with `--presets` and return the JSON Lines rows and stdout.
+fn measure_presets_run(
+    input: &std::path::Path,
+    out: &std::path::Path,
+    mode: &str,
+    presets: &[&str],
+) -> std::process::Output {
+    let mut cmd = oracle();
+    cmd.arg(input)
+        .args(["--measure", "--mode", mode, "--limit", "2", "--rounds", "4"])
+        .args(["--min-sample-ms", "0", "--block", "4096", "--output"])
+        .arg(out)
+        .arg("--presets");
+    cmd.args(presets);
+    cmd.output().unwrap()
+}
+
+#[test]
+fn measure_presets() {
+    if !cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pivco-oracle-presets-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    // Runs of one byte between noisy stretches, so adaptive bitmaps change the size.
+    let data: Vec<u8> = (0..20_000u32)
+        .map(|i| {
+            if (i / 512) % 2 == 0 {
+                (i / 2048) as u8
+            } else {
+                (i.wrapping_mul(2_654_435_761) >> 26) as u8
+            }
+        })
+        .collect();
+    std::fs::write(&input, &data).unwrap();
+    let rows = |path: &std::path::Path| -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let size = |opts: pivco::ByteOptions| {
+        pivco::compress_bytes(&data, opts.with_block_size(4096))
+            .unwrap()
+            .len() as u64
+    };
+
+    // A ph run times only ph-family streams, and never takes a pha preset as floor or reference.
+    let ph = dir.join("ph.jsonl");
+    let run = measure_presets_run(&input, &ph, "ph", &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("ph family") && stdout.contains("ref ph"),
+        "{stdout}"
+    );
+    let ph_rows = rows(&ph);
+    let trees: Vec<_> = ph_rows
+        .iter()
+        .map(|r| r["tree"].as_str().unwrap())
+        .collect();
+    assert!(
+        trees.contains(&"@ph") && trees.contains(&"@fast"),
+        "{trees:?}"
+    );
+    for row in &ph_rows {
+        assert_eq!(row["mode"], "ph");
+        assert_eq!(row["block"], 4096);
+        assert_eq!(row["input_bytes"], data.len());
+        assert!(row["backend"].as_str().is_some() && row["build"].as_str().is_some());
+        assert!(!matches!(
+            row["tree"].as_str(),
+            Some("@pha" | "@fast-pha" | "@pha-exact")
+        ));
+    }
+    let bytes = |rows: &[serde_json::Value], tree: &str| {
+        rows.iter().find(|r| r["tree"] == tree).unwrap()["bytes"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(bytes(&ph_rows, "@ph"), size(pivco::ByteOptions::ph()));
+    assert_eq!(bytes(&ph_rows, "@fast"), size(pivco::ByteOptions::fast()));
+    let pha_size = size(pivco::ByteOptions::pha());
+    assert_ne!(pha_size, size(pivco::ByteOptions::ph()));
+
+    // Naming a preset from the other family is an error, not a silent mix.
+    let run = measure_presets_run(&input, &dir.join("mixed.jsonl"), "ph", &["pha"]);
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("outside the --mode ph family"));
+
+    let pha = dir.join("pha.jsonl");
+    let run = measure_presets_run(&input, &pha, "pha", &["pha,pha-exact"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let pha_rows = rows(&pha);
+    assert!(pha_rows.iter().all(|r| r["mode"] == "pha"));
+    assert_eq!(bytes(&pha_rows, "@pha"), pha_size);
+    assert_eq!(
+        bytes(&pha_rows, "@pha-exact"),
+        size(pivco::ByteOptions::pha().with_joint_effort(pivco::JointEffort::Exact))
+    );
+    assert!(!pha_rows.iter().any(|r| r["tree"] == "@fast-pha"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

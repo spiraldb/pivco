@@ -90,6 +90,18 @@ fn cli() -> Command {
                 .help("Also time the default encoder with segment selection enabled"),
         )
         .arg(
+            Arg::new("presets")
+                .long("presets")
+                .requires("measure")
+                .num_args(0..)
+                .value_delimiter(',')
+                .value_parser(measure::PRESETS.map(|(name, _)| name))
+                .help(
+                    "Also time encoder presets of the --mode family \
+                     (ph: ph,fast; pha: pha,fast-pha,pha-exact); no value times all of them",
+                ),
+        )
+        .arg(
             Arg::new("schedule")
                 .long("schedule")
                 .requires("measure")
