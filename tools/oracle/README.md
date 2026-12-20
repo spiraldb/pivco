@@ -60,9 +60,9 @@ the remaining rounds. Preset rows use `@<name>` as the tree. Every row also reco
 
 Every stream is decoded once untimed before round 0. Each sample then repeats the decode
 until it covers about 512 KB of output and at least `--min-sample-ms` (default 2 ms), sized
-per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB batch. On small
-columns this halves how far a stream's paired speedup moves between schedule seeds. It does
-not remove layout effects between two copies of the same stream.
+per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB batch. The
+longer sample has not been shown to narrow how far a stream's paired speedup moves between
+schedule seeds, and it does not remove layout effects between two copies of the same stream.
 
 ## Python driver
 
