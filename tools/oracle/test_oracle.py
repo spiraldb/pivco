@@ -63,6 +63,15 @@ class OracleTests(unittest.TestCase):
             link.symlink_to(blob)
             self.assertEqual(list(oracle.inputs(argparse.Namespace(inputs=[link]))), [link])
 
+    def test_default_backend_follows_the_worker(self):
+        help_text = (
+            "      --backend <backend>    SIMD cost profile [default: avx512] "
+            "[possible values: neon, avx2, avx512]\n"
+        )
+        self.assertEqual(oracle.default_backend(help_text), "avx512")
+        with self.assertRaises(RuntimeError):
+            oracle.default_backend("      --mode <mode>    [default: pha]\n")
+
     def test_holdout_never_selects_winner(self):
         rows = [
             row("fast", 110, 11, 10),
