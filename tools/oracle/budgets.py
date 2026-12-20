@@ -4,8 +4,8 @@
 """Compare decode throughput at explicit size limits against the current encoder."""
 
 import argparse
-import platform
 import random
+import subprocess
 import tempfile
 from pathlib import Path
 from statistics import median
@@ -17,7 +17,7 @@ def candidates(pin):
     """Use only identities from old runs, including both refinement arms."""
     trees = {r["tree"] for r in pin["measurements"]}
     for step in pin.get("history", []):
-        for arm in ("guided", "random", "wide"):
+        for arm in ("guided", "random"):
             trees.update(step.get(arm, {}))
     trees.discard("@default")
     return sorted(trees)
@@ -144,9 +144,10 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--block", type=int, default=16384)
     parser.add_argument("--mode", choices=["ph", "pha"], default="pha")
-    default = "neon" if platform.machine().lower() in ("arm64", "aarch64") else "avx2"
     parser.add_argument(
-        "--backend", choices=["neon", "avx2", "avx512"], default=default
+        "--backend",
+        choices=["neon", "avx2", "avx512"],
+        help="defaults to the worker's choice for this host",
     )
     parser.add_argument("--rounds", type=int, default=24)
     args = parser.parse_args()
@@ -161,8 +162,11 @@ def main():
         parser.error("require rounds divisible by four and a valid block size")
     if args.out.exists():
         parser.error("choose a new output directory")
-    oracle.check_pins(args, sources, [args.block])
     worker = oracle.build()
+    args.backend = args.backend or oracle.default_backend(
+        subprocess.run([worker, "--help"], check=True, capture_output=True, text=True).stdout
+    )
+    oracle.check_pins(args, sources, [args.block])
     system = oracle.identity(worker)
     args.out.mkdir(parents=True)
     for path in sources:
