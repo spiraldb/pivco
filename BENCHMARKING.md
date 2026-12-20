@@ -248,7 +248,7 @@ cell so far, so they are provisional; a dash means not measured.
 | Cell | Instructions in simulation | AVX-512 band | NEON band |
 |---|---|---|---|
 | `hist/dense` | 76% | under 1% | - |
-| `hist/skewed` | 64% | under 1% | - |
+| `hist/skewed` | 34% | - | - |
 | `hist/short` | 82% | - | - |
 | `hist/bool` | 14% | 2% | 5% |
 | `hist/runs` | 14% | - | - |
@@ -270,13 +270,13 @@ cell so far, so they are provisional; a dash means not measured.
 
 `hist/bool` was bimodal on walltime (medians 22% apart across runs of one binary) while its input
 sat wherever the allocator put it; with the page-aligned input, six local runs agree within 0.3%.
-`fit/joint-fast` and `fit/joint-fast-wide` changed histogram in this revision, so their bands
-predate it.
+`fit/joint-fast` and `fit/joint-fast-wide` changed histogram in this revision, and `hist/skewed`
+now runs the dominant-byte kernel on x86, so their bands predate the change.
 
 | Cell | Input | Reason |
 |---|---|---|
 | `hist/dense` | 256 KiB Dickens-shaped text | Exact histogram above 8 KiB, the largest encode stage (19% of real encode time on average, up to 77%); about half of Dickens/pha encode, mixed with fit and split there |
-| `hist/skewed` | 256 KiB AdvEngineID-shaped bursts, half the 64-byte blocks constant | The scalar histogram of AVX2 and NEON coalesces repeated words, so its speed depends on the data (0.03 to 0.30 ns/B on real columns); same code as `hist/dense` on AVX-512. Graviton coalesces 256-byte blocks, and only 7% of those are constant here (9% in real AdvEngineID), so on NEON the cell mostly runs the plain count; `hist/runs` is the NEON coalescer cell |
+| `hist/skewed` | 256 KiB AdvEngineID-shaped bursts, 3% exceptions to one byte | The histogram of skewed columns is data dependent (0.03 to 0.30 ns/B on real columns before the dominant-byte kernel). x86, AVX2 and AVX-512 alike, counts only the exceptions to a dominant byte when they are under 1/16 (`accumulate_dominant`), and this is that kernel's cell. NEON's scalar histogram coalesces constant 256-byte blocks, and only 7% of those are constant here (9% in real AdvEngineID), so on NEON the cell mostly runs the plain count; `hist/runs` is the coalescer's cell |
 | `hist/short` | 32 pieces of 4 KiB text | The separate path for inputs of 256 B to 8 KiB, which dominates 1 KiB-block encode (up to 75%); no end-to-end case encodes 1 KiB blocks |
 | `hist/bool` | 512 KiB IsRefresh-shaped 0/1 | Boolean path, a kernel of its own on AVX2 and NEON; IsRefresh/ph mixes it with the leaf-pair partition |
 | `hist/runs` | 512 KiB CounterID-shaped constant | AVX-512 constant-suffix shortcut and the coalescer's best case on every target; small and may be noisy |

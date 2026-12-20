@@ -378,15 +378,21 @@ const CELLS: &[Cell] = &[
         usize::MAX,
         |d| d.len() > 16 * KIB,
     ),
-    // The repeated-word coalescer of the scalar (AVX2, NEON) histogram is data dependent. Half
-    // the 64-byte blocks that the x86 coalescer tests are constant, but only 7% of the 256-byte
-    // blocks that the Graviton coalescer tests (real AdvEngineID: 52% and 9%). Same code as
-    // `hist/dense` on AVX-512.
+    // A dominant byte with 3% exceptions in bursts. x86 (AVX2 and AVX-512) counts only the
+    // exceptions (`accumulate_dominant`, taken under 1/16 exceptions). NEON's scalar histogram
+    // coalesces constant 256-byte blocks, only 7% of them here (real AdvEngineID: 9%), so it
+    // mostly runs the plain count.
     histogram(
         "skewed",
         || bursty(256 * KIB, 2),
         usize::MAX,
-        |d| d.len() > 16 * KIB && coalesced_share(d) > COALESCED_SHARE,
+        |d| {
+            let exceptions = d.iter().filter(|&&b| b != d[d.len() / 2]).count();
+            d.len() > 16 * KIB
+                && exceptions > 0
+                && 16 * exceptions < d.len()
+                && coalesced_share(d) > COALESCED_SHARE
+        },
     ),
     // 4 KiB pieces: the separate path for inputs of 256 B to 8 KiB, which dominates 1 KiB-block
     // encode.
