@@ -167,17 +167,15 @@ fn budget_keeps_order_preserving_trees() -> Result<()> {
 }
 
 #[test]
-fn budget_appends_and_matches_build_target() -> Result<()> {
+fn budget_appends_and_matches_runtime_target() -> Result<()> {
     let input = text(20 << 10);
     let base = ByteOptions::pha().with_block_size(4096);
     let mut out = vec![1, 2, 3];
-    let choice = compress_bytes_budgeted_into(
-        &input,
-        base,
-        SizeBudget::Small,
-        Target::for_build(),
-        &mut out,
-    )?;
+    #[cfg(feature = "std")]
+    let target = Target::detect();
+    #[cfg(not(feature = "std"))]
+    let target = Target::for_build();
+    let choice = compress_bytes_budgeted_into(&input, base, SizeBudget::Small, target, &mut out)?;
     assert_eq!(&out[..3], [1, 2, 3]);
     assert_eq!(out.len(), 3 + choice.bytes);
     assert_eq!(

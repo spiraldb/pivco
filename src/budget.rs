@@ -229,14 +229,21 @@ pub fn compress_bytes_budgeted_into(
     })
 }
 
-/// Compresses `input` within `budget`, modeling decode on the SIMD target this crate was built
-/// for. See [`compress_bytes_budgeted_into`].
+/// Compresses `input` within `budget`, modeling decode on the SIMD target readers on this host
+/// dispatch to ([`Target::detect`]) with `std`, or the target this crate was built for
+/// ([`Target::for_build`]) without it. With `std` the output therefore depends on the host CPU:
+/// callers that need the same bytes on every host pass an explicit [`Target`] to
+/// [`compress_bytes_budgeted_into`]. See [`compress_bytes_budgeted_into`].
 pub fn compress_bytes_budgeted(
     input: &[u8],
     base: ByteOptions,
     budget: SizeBudget,
 ) -> Result<Vec<u8>> {
+    #[cfg(feature = "std")]
+    let target = Target::detect();
+    #[cfg(not(feature = "std"))]
+    let target = Target::for_build();
     let mut out = Vec::new();
-    compress_bytes_budgeted_into(input, base, budget, Target::for_build(), &mut out)?;
+    compress_bytes_budgeted_into(input, base, budget, target, &mut out)?;
     Ok(out)
 }

@@ -60,6 +60,30 @@ impl Target {
         }
     }
 
+    /// The target the runtime decoder dispatches to on this host: AVX-512 when the CPU has every
+    /// feature the AVX-512 kernels use, else AVX2 on `x86_64`; NEON on `aarch64`; otherwise
+    /// [`Self::for_build`]. An encoder that models with it writes output that depends on the host.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn detect() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if crate::simd::x86::features().avx512 {
+                Self::Avx512
+            } else {
+                Self::Avx2
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            Self::Neon
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            Self::for_build()
+        }
+    }
+
     const fn width(self) -> usize {
         match self {
             Self::Neon => 16,
