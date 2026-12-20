@@ -217,8 +217,9 @@ each later push while the label stays. Each column is `pivco` ÷ C: compression 
 better), encode time and decode time (below 1 is faster). The comment opens with geometric means
 per mode and highlights the cases furthest behind C. The breakdown separates byte columns from
 text and binary inputs. Follow the **All cases** link for the per-input tables, which are in the
-run's step summaries. The same job measures the
-base branch on the same host and reports it in separate columns. Remove the label to stop the runs.
+run's step summaries. The same job measures the base branch on the same host, in six pairs of
+processes that alternate with the PR's as in `bench/all`, and reports the median paired change in
+separate columns. Remove the label to stop the runs.
 
 The same table locally:
 
