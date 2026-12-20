@@ -100,25 +100,25 @@ def search_key(case, system, orders, variants):
 
 def frontier(worker, settings, cache):
     """Cache model decisions only. Every throughput number comes from a new run."""
-    path = cache / "frontier.tsv"
+    path = cache / "frontier.jsonl"
     cache.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         with tempfile.TemporaryDirectory(dir=cache) as tmp:
-            result = Path(tmp) / "frontier.tsv"
+            result = Path(tmp) / "frontier.jsonl"
             invoke(worker, settings, "search", result)
             result.replace(path)
     rows = []
     for line in path.read_text().splitlines():
-        order, policy, size, ns, priced_size, priced_ns, wire = line.split("\t")
+        row = json.loads(line)
         rows.append(
             dict(
-                order=order,
-                policy=policy,
-                bytes=int(size),
-                ns=float(ns),
-                priced_bytes=int(priced_size),
-                priced_ns=float(priced_ns),
-                tree=wire,
+                order=row["order"],
+                policy=row["layout"],
+                bytes=int(row["bytes"]),
+                ns=float(row["decode_ns"]),
+                priced_bytes=int(row["model_bytes"]),
+                priced_ns=float(row["model_decode_ns"]),
+                tree=row["tree"],
             )
         )
     if not rows:
@@ -154,23 +154,28 @@ def sample(rows, limit):
 
 def measure(worker, settings, candidates, rounds):
     with tempfile.TemporaryDirectory() as tmp:
-        trees = Path(tmp) / "candidates.tsv"
-        result = Path(tmp) / "times.tsv"
-        trees.write_text("".join(f"{name}\t{wire}\n" for wire, name in candidates.items()))
+        trees = Path(tmp) / "candidates.jsonl"
+        result = Path(tmp) / "times.jsonl"
+        trees.write_text(
+            "".join(
+                json.dumps(dict(label=name, tree=wire)) + "\n"
+                for wire, name in candidates.items()
+            )
+        )
         invoke(worker, settings, "measure", result, trees=trees, rounds=rounds)
         rows = []
         for line in result.read_text().splitlines():
-            labels, wire, size, predicted, *times = line.split("\t")
-            times = list(map(float, times))
+            row = json.loads(line)
+            times = list(map(float, row["times_ns"]))
             if len(times) != rounds or min(times) <= 0:
                 raise ValueError("invalid worker measurements")
             split = rounds // 2
             rows.append(
                 dict(
-                    names=labels.split(","),
-                    tree=wire,
-                    bytes=int(size),
-                    projected_ns=float(predicted),
+                    names=row["labels"],
+                    tree=row["tree"],
+                    bytes=int(row["bytes"]),
+                    projected_ns=float(row["model_decode_ns"]),
                     times=times,
                     screen_ns=median(times[:split]),
                     confirm_ns=median(times[split:]),
@@ -286,7 +291,7 @@ def evaluate(args, worker, system, source, block, run):
     state = (
         "replay"
         if args.action == "check"
-        else ("cached" if (cache / "frontier.tsv").is_file() else "searched")
+        else ("cached" if (cache / "frontier.jsonl").is_file() else "searched")
     )
     drift = [k for k, v in system.items() if prior and prior["system"].get(k) != v]
     historical = bool(drift)
