@@ -116,6 +116,44 @@ the mean and time-weighted `ops` and `steps` shares of each budget's pick.
 * The fastest stream is the best of the timed pool, so it is a lower bound
   on what a better search could reach.
 
+## Refit the cost model
+
+`refit.py` reads the same directory and answers whether a change to
+`src/cost/rates.rs` would make the model pick faster streams:
+
+```sh
+python3 -B tools/oracle/refit.py runs-a --validate runs-b --json /tmp/refit.json
+```
+
+For each block size and backend it fits one non-negative scale per op group
+(measured ns per modelled ns: `TwoVectors`, `OneVector`, `Fused4`, `Rans`,
+`Node`, `Copy`, `Map`, `Pair`, `H2-6`, `H7+`, `Htail`, `V`, `other`) and two
+traffic terms for inputs over 1 MiB, ns per stored byte and per output byte,
+minimizing the relative error on the screening rounds. The traffic terms have
+no counterpart in `rates.rs` yet, which only charges L1 spills. `refit` scores
+each column with coefficients fitted on the other columns. `within` fits the
+same terms with a free level per column, so it fits only the order of one
+column's streams, which is all a pick uses. `--validate` also scores the fit on
+another run, ideally with a different `--schedule` seed.
+
+It prints the relative error on the report rounds, the coefficients with
+their range over the leave-one-column-out fits, and the regret per tier: the
+paired speed of each model's pick within the tier's limit over the fastest
+screened stream in it (1.000 when it picks the same stream). `largest`, the
+largest stream in the tier, is the control: a model that does no better than
+it adds nothing beyond size. Then the five worst `unrefit` picks, with the op
+group that dominates the fastest stream and the pick: test cases for the
+encoder.
+
+* Only coefficients marked `stable` (leave-one-column-out range within 25%)
+  are candidates for `rates.rs`.
+* A lower error does not mean better picks: most of the error is the level of
+  a column, which no pick depends on. Change `rates.rs` only if `refit` or
+  `within` regret beats `unrefit` by more than the difference between two runs
+  of `unrefit` itself, on several tiers and in both runs.
+* The pool comes from the model's own frontier search, so regret is a lower
+  bound on the model's ranking loss.
+
 ## Measured Pareto frontier
 
 [Compare size policies with the default encoder](BUDGETS.md).
