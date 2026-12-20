@@ -92,7 +92,7 @@ cargo codspeed run -m walltime --bench bytes -- --test 'bytes_decode.*pha-exact'
 cargo codspeed run -m walltime --bench bytes 'bytes_decode.*pha-exact'
 ```
 
-Set `PIVCO_BENCH_INPUTS=all` on the **run** command to include all 28 real inputs.
+Set `PIVCO_BENCH_INPUTS=all` on the **run** command to include all 44 real inputs.
 To reproduce the CI selection, set `PIVCO_BENCH_CI=1` on the **build** command and list
 again. Rebuild with the variable unset to restore the full local suite.
 
@@ -288,6 +288,9 @@ order-preserving trees). All inputs are real data:
 | `silesia.*` (8) | The [Silesia corpus](https://sun.aei.polsl.pl/~sdeor/index.php?page=silesia): prose, executables, images, a chemical database, a star catalog, source and XML |
 | `hits.<column>` (4) | ClickBench `hits_0.parquet` string columns, one value per line |
 | `hits.<column>.u8` (6) | ClickBench columns stored as `u8` after subtracting each column’s minimum, including a skewed flag, a binary column, two skewed enums, a near-constant sorted column and a near-full byte alphabet |
+| `jpeg.*` (2) | AC run/size symbols and DC categories from the Huffman scan of `ref.cat-image.jpg`, excluding amplitude bits |
+| `png.*` (2) | Filtered RGBA bytes from the Logos and console_error_panic_hook images after inflating IDAT and removing row filter selectors |
+| `zstd.*` (12) | Literal bytes and literal length, match length and offset codes from a level 3 parse of Silesia Dickens, Mozilla and XML, excluding extra bits |
 
 Each input covers a distribution shape the others do not; `scripts/fetch_bench_data.py` says
 why each one is there and which near-duplicates were left out. Add an input only when it brings a
@@ -311,16 +314,39 @@ The C library is built as it ships, with an SSE4.1 floor and its AVX2, AVX-512 o
 chosen at run time, whatever `RUSTFLAGS` says. Force a C tier with `PIVCO_PRIMS`, for example
 `PIVCO_PRIMS=x86_avx2_intel`.
 
+## Entropy streams
+
+To compare Rust and C on just the 16 extracted streams, run
+
+```bash
+scripts/fetch-bench-data.sh
+PIVCO_BENCH_INPUTS=entropy PIVCO_BENCH_MAX_BYTES=0 \
+  cargo run --release -p pivco-bench --example vs_c > entropy.tsv
+python3 scripts/vs_c_report.py entropy.tsv
+```
+
+The fetch step needs Python 3.11 or newer and a C compiler. It builds Zstd 1.6.0 in a
+temporary directory and verifies each extracted stream against a pinned SHA-256 digest.
+Subsequent runs reuse the verified inputs. All format-specific work happens before timing.
+Each symbol occupies one input byte. Sizes cover the Pivco containers for these streams
+and exclude the side information needed to reconstruct the original files.
+
+The report groups PHA results by format. Throughput in decimal MB/s uses total input bytes
+divided by the sum of the per-stream median times. Size change compares total Rust bytes
+with total C bytes. Negative values mean Rust used less space.
+
 ## Comparing with C in a pull request
 
 Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
 `pivco` and C on every input, whole, on AVX-512, AVX2 and NEON hosts, and updates the reports on
 each later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
 better), encode time and decode time (below 1 is faster). The comment opens with geometric means
-per mode and highlights the cases furthest behind C. The breakdown separates byte columns from
-text and binary inputs. Follow the **All cases** link for the per-input tables, which are in the
-run's step summaries. The same job measures the
-base branch on the same host and reports it in separate columns. Remove the label to stop the runs.
+per mode, then a table of PHA entropy streams by format, and highlights the cases furthest behind
+C. The breakdown separates byte columns, entropy streams, and text and binary inputs. Follow the
+**All cases** link for the per-input tables, which are in the run's step summaries. The same job
+measures the base branch on the same host, in six pairs of processes that alternate with the PR's
+as in `bench/all`, and reports the median paired change in separate columns. Remove the label to
+stop the runs.
 
 The same table locally:
 
