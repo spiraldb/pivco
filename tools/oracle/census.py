@@ -38,8 +38,14 @@ def paired(reference, row):
     return median(r / s for r, s in pairs)
 
 
+def pool(rows):
+    """Streams eligible for a pick: every row except the A/A copy of the reference."""
+    return [r for r in rows if r["tree"] != "@aa"]
+
+
 def budget_pick(rows, pct):
     """Fastest screened stream within `pct` percent of the smallest stream."""
+    rows = pool(rows)
     cap = min(r["bytes"] for r in rows) * (100 + pct) // 100
     return min((r for r in rows if r["bytes"] <= cap), key=screen)
 
@@ -70,6 +76,7 @@ def summarize(columns):
     """Per policy: geomean bytes over floor, decode GB/s and speedup over pha."""
     table = {}
     for rows, size in columns.values():
+        rows = pool(rows)
         floor = min(r["bytes"] for r in rows)
         ref = reference(rows)
         picks = [(f"+{pct}%", budget_pick(rows, pct)) for pct in BUDGETS]
@@ -79,6 +86,23 @@ def summarize(columns):
                 (row["bytes"] / floor, size / report(row), paired(ref, row))
             )
     return {k: tuple(geomean(c) for c in zip(*v)) for k, v in table.items()}
+
+
+def noise(columns):
+    """Median and max of |ln paired(reference, A/A copy)| over runs that have an `@aa` row."""
+    devs = []
+    for rows, _ in columns.values():
+        copy = next((r for r in rows if r["tree"] == "@aa"), None)
+        if copy is not None:
+            name = copy["aa_of"]
+            # A policy reference has its own row; `exact` is a labelled tree row.
+            ref = next(
+                r
+                for r in pool(rows)
+                if r["tree"] == "@" + name or (r["tree"][0] != "@" and name in r["labels"])
+            )
+            devs.append(abs(math.log(paired(ref, copy))))
+    return (median(devs), max(devs), len(devs)) if devs else None
 
 
 def mix(columns, pct, key, weighted):
@@ -103,7 +127,12 @@ def main():
     for path in sorted(args.runs.glob("*.jsonl")):
         name = path.stem.rsplit("-", 2)[0]
         columns[path.stem] = (load(path), (args.columns / name).stat().st_size)
-    print(f"{len(columns)} runs; shares are model-attributed with unrefit rates\n")
+    print(f"{len(columns)} runs; shares are model-attributed with unrefit rates")
+    floor = noise(columns)
+    if floor:
+        mid, top, n = floor
+        print(f"A/A paired ratio: median {100 * mid:.1f}%, max {100 * top:.1f}% over {n} runs")
+    print()
     print("| policy | size / floor | GB/s | x vs pha |\n|---|---|---|---|")
     for name, (size, gbps, speed) in summarize(columns).items():
         print(f"| {name} | {size:.4f} | {gbps:.2f} | {speed:.3f} |")

@@ -44,6 +44,28 @@ class CensusTests(unittest.TestCase):
             for got, expected in zip(table[name], want):
                 self.assertAlmostEqual(got, expected)
 
+    def test_aa_row_is_never_picked(self):
+        rows = [row("@pha", 100, 5, 5), row("@aa", 100, 1, 1), row("x", 101, 3, 3)]
+        rows[1]["aa_of"] = "pha"
+        self.assertEqual(census.budget_pick(rows, 1)["tree"], "x")
+        table = census.summarize({"c-32768-avx512": (rows, 500)})
+        self.assertNotIn("aa", table)
+        self.assertEqual(set(table), {"+1%", "+5%", "+20%", "+50%", "pha"})
+
+    def test_noise_reads_aa_rows(self):
+        columns = {}
+        for name, ratio in [("a", 1.02), ("b", 0.95)]:
+            ref = dict(tree="@pha", labels=["pha"], times_ns=[1, 1, 10, 10])
+            copy = dict(tree="@aa", aa_of="pha", times_ns=[1, 1, 10 / ratio, 10 / ratio])
+            columns[name] = ([ref, copy], 1)
+        columns["none"] = ([dict(tree="@pha", labels=["pha"], times_ns=[1, 1, 1, 1])], 1)
+        mid, top, n = census.noise(columns)
+        logs = sorted([abs(census.math.log(1.02)), abs(census.math.log(0.95))])
+        self.assertAlmostEqual(mid, sum(logs) / 2)
+        self.assertAlmostEqual(top, logs[1])
+        self.assertEqual(n, 2)
+        self.assertIsNone(census.noise({"none": columns["none"]}))
+
 
 if __name__ == "__main__":
     unittest.main()

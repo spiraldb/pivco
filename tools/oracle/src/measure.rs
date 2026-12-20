@@ -23,6 +23,13 @@ use super::{Column, Result, hex, options};
 
 type Candidates = BTreeMap<String, Vec<String>>;
 
+/// A segmented encoder policy and the slot of its stream in the timed schedule.
+struct Policy {
+    name: String,
+    index: usize,
+    pha: bool,
+}
+
 /// Segmented encoder policies that `--presets` times next to the single-tree candidates.
 /// Add one entry here per new encoder mode; the CLI accepts exactly these names.
 pub(super) const PRESETS: [&str; 5] = ["ph", "pha", "fast", "fast-pha", "pha-exact"];
@@ -168,6 +175,42 @@ fn sample(groups: Vec<Vec<String>>, limit: usize, candidates: &mut Candidates) {
     }
 }
 
+/// Most decodes per timed sample. It bounds a round on tiny inputs and guards `warm_ns` near 0.
+const MAX_BATCH: usize = 1 << 16;
+
+/// Decodes per timed sample for a stream of `len` input bytes that took `warm_ns` per decode:
+/// at least about 512 KB of output, and at least `min_ns` of decoding. A sample of one or two
+/// short decodes right after a different stream mostly times cold, order-dependent state.
+fn batch_for(len: usize, warm_ns: f64, min_ns: f64) -> usize {
+    let base = 512_000usize.div_ceil(len);
+    let extra = (min_ns / warm_ns.max(1.0)).ceil() as usize;
+    base.max(extra.min(MAX_BATCH))
+}
+
+#[test]
+fn batch_for_meets_minimum() {
+    assert_eq!(batch_for(262_144, 20_000.0, 2e6), 100);
+    assert_eq!(batch_for(262_144, 20_000.0, 0.0), 2);
+    assert_eq!(batch_for(8 << 20, 1.5e6, 2e6), 2);
+    assert_eq!(batch_for(64, 0.0, 2e6), MAX_BATCH);
+    // Never below the fixed output batch, even past the cap.
+    assert_eq!(batch_for(1, 0.0, 2e6), 512_000);
+    for len in [1, 7, 4096, 1 << 20, 1 << 24] {
+        for warm in [0.0, 1.0, 1e3, 1e6, 1e9] {
+            assert!(batch_for(len, warm, 2e6) >= 512_000usize.div_ceil(len));
+        }
+    }
+}
+
+/// The `p`-th quantile (0 to 1) by linear interpolation.
+fn quantile(times: &[f64], p: f64) -> f64 {
+    let mut v = times.to_vec();
+    v.sort_unstable_by(f64::total_cmp);
+    let x = p * (v.len() - 1) as f64;
+    let (lo, hi) = (x.floor() as usize, x.ceil() as usize);
+    v[lo] + (v[hi] - v[lo]) * (x - lo as f64)
+}
+
 fn median(times: &[f64]) -> f64 {
     let mut v = times.to_vec();
     v.sort_unstable_by(f64::total_cmp);
@@ -304,28 +347,23 @@ impl Column {
         &self,
         inputs: &[Vec<u8>],
         times: &[Vec<f64>],
-        policies: &[(String, usize, bool)],
-        exact: usize,
+        policies: &[Policy],
+        (name, reference): (&str, usize),
+        aa: Option<usize>,
         half: usize,
     ) {
-        let floor = inputs.iter().map(Vec::len).min().unwrap();
+        // The A/A copy is timed but never picked, and does not set the floor.
+        let pool: Vec<_> = (0..inputs.len()).filter(|&i| Some(i) != aa).collect();
+        let floor = pool.iter().map(|&i| inputs[i].len()).min().unwrap();
         let screen: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
         let pick = |cap: usize| {
-            (0..inputs.len())
+            pool.iter()
+                .copied()
                 .filter(|&i| inputs[i].len() <= cap)
                 .min_by(|&a, &b| screen[a].total_cmp(&screen[b]))
                 .unwrap()
         };
         let report = |i: usize| &times[i][half..];
-        let (name, reference) = ["pha", "default"]
-            .iter()
-            .find_map(|want| {
-                policies
-                    .iter()
-                    .find(|(name, ..)| name == want)
-                    .map(|(name, i, _)| (name.as_str(), *i))
-            })
-            .unwrap_or(("exact", exact));
         println!("\nfloor {floor} bytes, ref {name}, shares are model-attributed");
         let line = |name: &str, i: usize, gap: String| {
             println!(
@@ -350,9 +388,9 @@ impl Column {
             "{:<12} {:>11} {:>12} {:>9} {:>6}",
             "Policy", "Bytes/floor", "Decode GB/s", "x vs ref", "gap"
         );
-        for (name, i, _) in policies {
-            let gap = paired(report(*i), report(pick(inputs[*i].len())));
-            line(name, *i, format!("{gap:.3}"));
+        for p in policies {
+            let gap = paired(report(p.index), report(pick(inputs[p.index].len())));
+            line(&p.name, p.index, format!("{gap:.3}"));
         }
     }
 
@@ -432,7 +470,7 @@ impl Column {
         }
         // Segmented policies cannot be represented by a single tree. Each gets its own row;
         // when its bytes already occur in the schedule, it shares that timing.
-        let mut policies: Vec<(String, usize, bool)> = Vec::new();
+        let mut policies: Vec<Policy> = Vec::new();
         let mut requested = Vec::new();
         if args.get_flag("include-default") {
             requested.push((
@@ -457,12 +495,37 @@ impl Column {
                     inputs.push(buf);
                     inputs.len() - 1
                 });
-            if !policies.iter().any(|(other, ..)| *other == name) {
-                policies.push((name, i, pha));
+            if !policies.iter().any(|p| p.name == name) {
+                policies.push(Policy {
+                    name,
+                    index: i,
+                    pha,
+                });
             }
         }
+        // The reference the policy tables pair with: pha, else default, else exact.
+        let exact = candidates
+            .values()
+            .position(|names| names.iter().any(|x| x == "exact"))
+            .unwrap();
+        let (ref_name, reference) = ["pha", "default"]
+            .iter()
+            .find_map(|want| {
+                policies
+                    .iter()
+                    .find(|p| p.name == *want)
+                    .map(|p| (p.name.clone(), p.index))
+            })
+            .unwrap_or(("exact".into(), exact));
+        // An A/A slot: a separately allocated copy of the reference, timed like any stream and
+        // never picked. Its paired ratio to the reference is this run's noise floor.
+        let aa = args.get_flag("aa").then(|| {
+            inputs.push(inputs[reference].clone());
+            inputs.len() - 1
+        });
         let rounds = *args.get_one::<u32>("rounds").unwrap() as usize;
-        let batch = 512_000usize.div_ceil(self.input.len());
+        let min_ns = *args.get_one::<f64>("min-sample-ms").unwrap() * 1e6;
+        let base = 512_000usize.div_ceil(self.input.len());
         let mut times = vec![Vec::with_capacity(rounds); inputs.len()];
         let mut schedule: Vec<_> = (0..inputs.len()).collect();
         let mut rng = StdRng::seed_from_u64(
@@ -474,6 +537,18 @@ impl Column {
         for input in &inputs {
             black_box(decompress_bytes_into(black_box(input), &mut decoded)?);
         }
+        // Size each stream's sample from one more warm pass of the fixed batch.
+        let mut batch = vec![base; inputs.len()];
+        if min_ns > 0. {
+            for (input, batch) in inputs.iter().zip(&mut batch) {
+                let now = Instant::now();
+                for _ in 0..base {
+                    black_box(decompress_bytes_into(black_box(input), &mut decoded)?);
+                }
+                let warm = now.elapsed().as_nanos() as f64 / base as f64;
+                *batch = batch_for(self.input.len(), warm, min_ns);
+            }
+        }
         for r in 0..rounds {
             if r % 2 == 0 {
                 schedule.shuffle(&mut rng);
@@ -482,11 +557,11 @@ impl Column {
             }
             for &i in &schedule {
                 let now = Instant::now();
-                for _ in 0..batch {
+                for _ in 0..batch[i] {
                     black_box(decompress_bytes_into(black_box(&inputs[i]), &mut decoded)?);
                     black_box(&decoded);
                 }
-                times[i].push(now.elapsed().as_nanos() as f64 / batch as f64);
+                times[i].push(now.elapsed().as_nanos() as f64 / batch[i] as f64);
             }
         }
         if let Some(mut file) = super::output(args)? {
@@ -514,18 +589,36 @@ impl Column {
                     "bytes": inputs[i].len(),
                     "model_decode_ns": model.decode_ns(),
                     "times_ns": times[i],
+                    "batch": batch[i],
                 });
                 write(row, self.breakdown(&inputs[i], self.pha)?)?;
             }
-            for (name, i, pha) in &policies {
+            for p in &policies {
                 let row = serde_json::json!({
-                    "labels": [name],
-                    "tree": format!("@{name}"),
-                    "bytes": inputs[*i].len(),
+                    "labels": [p.name],
+                    "tree": format!("@{}", p.name),
+                    "bytes": inputs[p.index].len(),
                     "model_decode_ns": null,
-                    "times_ns": times[*i],
+                    "times_ns": times[p.index],
+                    "batch": batch[p.index],
                 });
-                write(row, self.breakdown(&inputs[*i], *pha)?)?;
+                write(row, self.breakdown(&inputs[p.index], p.pha)?)?;
+            }
+            if let Some(i) = aa {
+                let pha = policies
+                    .iter()
+                    .find(|p| p.index == reference)
+                    .map_or(self.pha, |p| p.pha);
+                let row = serde_json::json!({
+                    "labels": ["@aa"],
+                    "tree": "@aa",
+                    "aa_of": ref_name,
+                    "bytes": inputs[i].len(),
+                    "model_decode_ns": null,
+                    "times_ns": times[i],
+                    "batch": batch[i],
+                });
+                write(row, self.breakdown(&inputs[i], pha)?)?;
             }
             file.flush()?;
         }
@@ -564,17 +657,28 @@ impl Column {
             show(label, i);
             show(&format!("pick at {label} size"), winner(inputs[i].len()));
         }
-        if let Some((_, i, _)) = policies.iter().find(|(name, ..)| name == "default") {
-            show("default", *i);
+        if let Some(p) = policies.iter().find(|p| p.name == "default") {
+            show("default", p.index);
         }
         show("smallest", winner(min_size));
         show("speed pick", winner(usize::MAX));
         if args.contains_id("presets") {
-            let exact = candidates
-                .values()
-                .position(|names| names.iter().any(|x| x == "exact"))
-                .unwrap();
-            self.budgets(&inputs, &times, &policies, exact, half);
+            self.budgets(&inputs, &times, &policies, (&ref_name, reference), aa, half);
+        }
+        if let Some(aa) = aa {
+            let rounds: Vec<_> = times[reference]
+                .iter()
+                .zip(&times[aa])
+                .map(|(r, s)| r / s)
+                .collect();
+            println!(
+                "\nA/A {ref_name} vs copy {:.3} rounds {:.3}..{:.3} batch {}..{}",
+                paired(&times[reference][half..], &times[aa][half..]),
+                quantile(&rounds, 0.25),
+                quantile(&rounds, 0.75),
+                batch.iter().min().unwrap(),
+                batch.iter().max().unwrap(),
+            );
         }
         Ok(())
     }

@@ -305,3 +305,119 @@ fn measure_presets() {
     assert!(!String::from_utf8_lossy(&run.stdout).contains("+1%"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn has_simd() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if !std::is_x86_feature_detected!("avx2") {
+        return false;
+    }
+    cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))
+}
+
+fn measure_rows(
+    input: &std::path::Path,
+    out: &std::path::Path,
+    args: &[&str],
+) -> (String, Vec<serde_json::Value>) {
+    let run = oracle()
+        .arg(input)
+        .args([
+            "--measure",
+            "--limit",
+            "2",
+            "--rounds",
+            "4",
+            "--schedule",
+            "5",
+        ])
+        .args(args)
+        .arg("-o")
+        .arg(out)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let rows = std::fs::read_to_string(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    std::fs::remove_file(out).unwrap();
+    (String::from_utf8_lossy(&run.stdout).into_owned(), rows)
+}
+
+fn budget_line(stdout: &str, prefix: &str) -> String {
+    let line = stdout.lines().find(|l| l.starts_with(prefix)).unwrap();
+    line.split_whitespace().nth(1).unwrap().to_string()
+}
+
+#[test]
+fn measure_aa_and_batches() {
+    if !has_simd() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pivco-aa-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    let times = dir.join("times.jsonl");
+    let data = b"abbcccccdddddddd".repeat(1024);
+    std::fs::write(&input, &data).unwrap();
+    let base = 512_000u64.div_ceil(data.len() as u64);
+    let presets = ["--presets", "ph,pha"];
+    let (stdout, rows) = measure_rows(
+        &input,
+        &times,
+        &[presets[0], presets[1], "--aa", "--min-sample-ms", "0.2"],
+    );
+    for row in &rows {
+        assert!(row["batch"].as_u64().unwrap() >= base, "{row}");
+    }
+    let copies: Vec<_> = rows.iter().filter(|r| r["tree"] == "@aa").collect();
+    assert_eq!(copies.len(), 1);
+    let pha = rows.iter().find(|r| r["tree"] == "@pha").unwrap();
+    assert_eq!(copies[0]["bytes"], pha["bytes"]);
+    assert_eq!(copies[0]["aa_of"], "pha");
+    assert_eq!(copies[0]["labels"], serde_json::json!(["@aa"]));
+    let lines: Vec<_> = stdout
+        .lines()
+        .filter(|l| l.starts_with("A/A pha vs copy "))
+        .collect();
+    assert_eq!(lines.len(), 1, "{stdout}");
+    let words: Vec<_> = lines[0].split_whitespace().collect();
+    let rounds: Vec<_> = words[6].split("..").collect();
+    for x in [words[4], rounds[0], rounds[1]] {
+        let x: f64 = x.parse().unwrap();
+        assert!(x.is_finite() && x > 0., "{}", lines[0]);
+    }
+    // The copy never enters a pick: budgets match a run without it.
+    let (plain, rows) = measure_rows(&input, &times, &presets);
+    assert!(!plain.contains("A/A"));
+    assert!(
+        rows.iter()
+            .all(|r| r["tree"] != "@aa" && r.get("aa_of").is_none())
+    );
+    assert!(plain.contains("floor "));
+    for t in ["+1%", "+5%", "+20%", "+50%"] {
+        assert_eq!(budget_line(&stdout, t), budget_line(&plain, t), "{t}");
+    }
+    let (_, rows) = measure_rows(&input, &times, &["--min-sample-ms", "0", "--aa"]);
+    assert!(rows.iter().any(|r| r["aa_of"] == "exact"));
+    for row in &rows {
+        assert_eq!(row["batch"].as_u64(), Some(base));
+    }
+    for bad in ["-1", "inf", "NaN"] {
+        let run = oracle()
+            .arg(&input)
+            .args(["--measure", "--min-sample-ms", bad])
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "{bad}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

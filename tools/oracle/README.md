@@ -66,7 +66,7 @@ single-tree candidates and adds per-operation model shares to every row:
 ```sh
 cargo build --release -p pivco-oracle
 taskset -c 2,3 target/release/pivco-oracle "$col" --backend avx512 --block 32768 \
-    --measure --presets ph,pha,fast,fast-pha,pha-exact --trees trees.jsonl \
+    --measure --presets ph,pha,fast,fast-pha,pha-exact --aa --trees trees.jsonl \
     --rounds 24 -o out.jsonl
 ```
 
@@ -78,9 +78,25 @@ are noise, since the pick uses the screening rounds. Speeds are paired with
 `pha` within each round, which cancels drift that a whole round shares. To
 time a new encoder mode, add it to `PRESETS` in `src/measure.rs`.
 
+Each timed sample decodes a stream at least `--min-sample-ms` long (default
+2 ms) and at least about 512 KB of output; the batch is sized per stream from
+one warm pass and saved as `batch` in every row. A sample of one or two short
+decodes right after a different stream times cold, order-dependent state, so
+small fast columns gave different answers under different `--schedule` seeds.
+`--min-sample-ms 0` restores the fixed output batch.
+
+`--aa` also times a separately allocated copy of the reference stream (`pha`,
+else `default`, else `exact`) as an `@aa` row with `aa_of` naming the
+reference. It is never picked and does not set the floor. The last stdout
+line, `A/A pha vs copy R rounds Q1..Q3 batch MIN..MAX`, gives its paired
+ratio on the report rounds and the quartiles of the per-round ratios: the
+run's own noise floor. A single-column difference smaller than about twice
+that run's A/A deviation is unproven.
+
 Name each output `<column>-<block>-<backend>.jsonl` and summarize a directory
-of them with `python3 -B tools/oracle/census.py <dir>`. It prints geometric
-means of size, throughput and speedup over `pha` per budget and policy, and
+of them with `python3 -B tools/oracle/census.py <dir>`. It prints the A/A
+noise over the runs that have one, geometric means of size, throughput and
+speedup over `pha` per budget and policy, and
 the mean and time-weighted `ops` and `steps` shares of each budget's pick.
 
 * The `ops` and `steps` shares come from the cost model with its current,
