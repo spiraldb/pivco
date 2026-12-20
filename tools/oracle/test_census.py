@@ -66,6 +66,19 @@ class CensusTests(unittest.TestCase):
         self.assertEqual(n, 2)
         self.assertIsNone(census.noise({"none": columns["none"]}))
 
+    def test_mode_gap_uses_tier_limit(self):
+        mode = row("@small", 103, 4, 4)
+        mode["tier_pct"] = 5
+        rows = [row("floor", 100, 9, 9), row("a", 104, 2, 2), row("b", 106, 1, 1), mode]
+        pct, size, _, gap, worst, n, total = census.modes({"c": (rows, 400)})["small"]
+        self.assertEqual((pct, n, total), (5, 1, 1))
+        self.assertAlmostEqual(size, 1.03)
+        self.assertAlmostEqual(gap, 0.5)
+        self.assertAlmostEqual(worst, 0.5)
+        mode["bytes"] = 106
+        self.assertEqual(census.modes({"c": (rows, 400)})["small"][5], 0)
+        self.assertEqual(census.modes({"c": (rows[:3], 400)}), {})
+
 
 if __name__ == "__main__":
     unittest.main()

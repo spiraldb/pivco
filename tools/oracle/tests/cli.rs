@@ -421,3 +421,82 @@ fn measure_aa_and_batches() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn measure_size_budget_modes() {
+    if !has_simd() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pivco-modes-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    let times = dir.join("times.jsonl");
+    let mut data = b"abbcccccdddddddd".repeat(1024);
+    data.extend((0..16384u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 27) as u8));
+    std::fs::write(&input, &data).unwrap();
+    let (stdout, rows) = measure_rows(
+        &input,
+        &times,
+        &[
+            "--presets",
+            "pha,xsmall,small,regular,budget-fast",
+            "--aa",
+            "--min-sample-ms",
+            "0.2",
+        ],
+    );
+    let target = if cfg!(target_arch = "aarch64") {
+        pivco::cost::Target::Neon
+    } else {
+        pivco::cost::Target::Avx2
+    };
+    let floor: usize = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("floor "))
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let table: Vec<_> = stdout
+        .lines()
+        .skip_while(|l| !l.starts_with("Mode "))
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .collect();
+    assert_eq!(table.len(), 4, "{stdout}");
+    for (name, budget) in ["xsmall", "small", "regular", "budget-fast"]
+        .into_iter()
+        .zip(pivco::SizeBudget::ALL)
+    {
+        let row = rows
+            .iter()
+            .find(|r| r["tree"] == format!("@{name}"))
+            .unwrap();
+        let mut stream = Vec::new();
+        pivco::compress_bytes_budgeted_into(
+            &data,
+            pivco::ByteOptions::pha().with_block_size(16384),
+            budget,
+            target,
+            &mut stream,
+        )
+        .unwrap();
+        assert_eq!(row["bytes"].as_u64(), Some(stream.len() as u64), "{name}");
+        assert_eq!(row["tier_pct"].as_u64(), Some(u64::from(budget.percent())));
+        let line = table.iter().find(|l| l.starts_with(name)).unwrap();
+        let words: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(words[1], format!("+{}%", budget.percent()));
+        let gap: f64 = words[4].parse().unwrap();
+        assert!(gap.is_finite() && gap > 0.);
+        let within = stream.len() <= floor * (100 + budget.percent() as usize) / 100;
+        assert_eq!(words[5], if within { "yes" } else { "no" }, "{line}");
+    }
+    assert!(
+        rows.iter()
+            .all(|r| r.get("tier_pct").is_none() || r["tree"].as_str().unwrap().starts_with('@'))
+    );
+    // Presets without a mode print no Mode table.
+    let (plain, _) = measure_rows(&input, &times, &["--presets", "pha"]);
+    assert!(!plain.contains("x vs oracle"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

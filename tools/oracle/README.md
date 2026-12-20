@@ -66,7 +66,8 @@ single-tree candidates and adds per-operation model shares to every row:
 ```sh
 cargo build --release -p pivco-oracle
 taskset -c 2,3 target/release/pivco-oracle "$col" --backend avx512 --block 32768 \
-    --measure --presets ph,pha,fast,fast-pha,pha-exact --aa --trees trees.jsonl \
+    --measure --presets ph,pha,fast,fast-pha,pha-exact,xsmall,small,regular,budget-fast \
+    --aa --trees trees.jsonl \
     --rounds 24 -o out.jsonl
 ```
 
@@ -77,6 +78,15 @@ policy already matches the oracle at its own size; values just below 1.00
 are noise, since the pick uses the screening rounds. Speeds are paired with
 `pha` within each round, which cancels drift that a whole round shares. To
 time a new encoder mode, add it to `PRESETS` in `src/measure.rs`.
+
+`xsmall`, `small`, `regular` and `budget-fast` are the `SizeBudget` modes
+(+1%, +5%, +20%, +50%; `fast` stays `ByteOptions::fast()`), encoded with
+`compress_bytes_budgeted_into` from `pha` at the measured block size, modeled
+for the `--backend` being timed. Their rows carry `tier_pct`, and a third
+table gives each mode's `x vs oracle`: its paired speed over the fastest timed
+stream within its own tier of the floor (below 1 means slower), and whether
+the mode itself is within that limit. The oracle floor can be smaller than
+the encoder's own smallest container, so a mode can be out of limit.
 
 Each timed sample decodes a stream at least `--min-sample-ms` long (default
 2 ms) and at least about 512 KB of output; the batch is sized per stream from
@@ -96,7 +106,8 @@ that run's A/A deviation is unproven.
 Name each output `<column>-<block>-<backend>.jsonl` and summarize a directory
 of them with `python3 -B tools/oracle/census.py <dir>`. It prints the A/A
 noise over the runs that have one, geometric means of size, throughput and
-speedup over `pha` per budget and policy, and
+speedup over `pha` per budget and policy, each mode's geomean and worst
+`x vs oracle` with the count of columns in limit, and
 the mean and time-weighted `ops` and `steps` shares of each budget's pick.
 
 * The `ops` and `steps` shares come from the cost model with its current,

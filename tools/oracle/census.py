@@ -88,6 +88,28 @@ def summarize(columns):
     return {k: tuple(geomean(c) for c in zip(*v)) for k, v in table.items()}
 
 
+def modes(columns):
+    """Per size-budget mode row (`tier_pct`): its tier, geomean size over floor, geomean GB/s,
+    geomean and min of its paired speed over the fastest stream within its tier, and the number
+    of columns in which it stays within that tier."""
+    table = {}
+    for rows, size in columns.values():
+        rows = pool(rows)
+        floor = min(r["bytes"] for r in rows)
+        for row in rows:
+            if "tier_pct" in row:
+                pct = row["tier_pct"]
+                best = budget_pick(rows, pct)
+                within = row["bytes"] <= floor * (100 + pct) // 100
+                entry = table.setdefault(row["tree"][1:], (pct, []))
+                entry[1].append((row["bytes"] / floor, size / report(row), paired(best, row), within))
+    out = {}
+    for name, (pct, cols) in table.items():
+        sizes, speeds, gaps, within = zip(*cols)
+        out[name] = (pct, geomean(sizes), geomean(speeds), geomean(gaps), min(gaps), sum(within), len(cols))
+    return out
+
+
 def noise(columns):
     """Median and max of |ln paired(reference, A/A copy)| over runs that have an `@aa` row."""
     devs = []
@@ -136,6 +158,12 @@ def main():
     print("| policy | size / floor | GB/s | x vs pha |\n|---|---|---|---|")
     for name, (size, gbps, speed) in summarize(columns).items():
         print(f"| {name} | {size:.4f} | {gbps:.2f} | {speed:.3f} |")
+    table = modes(columns)
+    if table:
+        print("\n| mode | tier | size / floor | GB/s | x vs oracle (min) | in limit n/N |")
+        print("|---|---|---|---|---|---|")
+        for name, (pct, size, gbps, gap, worst, n, total) in table.items():
+            print(f"| {name} | +{pct}% | {size:.4f} | {gbps:.2f} | {gap:.3f} ({worst:.3f}) | {n}/{total} |")
     for key in ("ops", "steps"):
         for pct in BUDGETS:
             mean = mix(columns, pct, key, False)

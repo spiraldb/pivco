@@ -12,8 +12,8 @@ use clap::ArgMatches;
 use pivco::cost::Op;
 use pivco::inspect::{NodeRef, TreeNode, tree_nodes};
 use pivco::{
-    ByteEncoder, ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes,
-    decompress_bytes_into, histogram,
+    ByteEncoder, ByteOptions, BytesView, JointEffort, PivcoTree, SizeBudget, compress_bytes,
+    compress_bytes_budgeted_into, decompress_bytes_into, histogram,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -28,11 +28,35 @@ struct Policy {
     name: String,
     index: usize,
     pha: bool,
+    /// The size-budget tolerance in percent, for a [`SizeBudget`] mode.
+    tier: Option<u32>,
 }
 
 /// Segmented encoder policies that `--presets` times next to the single-tree candidates.
 /// Add one entry here per new encoder mode; the CLI accepts exactly these names.
-pub(super) const PRESETS: [&str; 5] = ["ph", "pha", "fast", "fast-pha", "pha-exact"];
+/// `xsmall` to `budget-fast` are the [`SizeBudget`] modes; `fast` stays `ByteOptions::fast()`.
+pub(super) const PRESETS: [&str; 9] = [
+    "ph",
+    "pha",
+    "fast",
+    "fast-pha",
+    "pha-exact",
+    "xsmall",
+    "small",
+    "regular",
+    "budget-fast",
+];
+
+/// The size-budget mode a [`PRESETS`] name selects.
+fn budget(name: &str) -> Option<SizeBudget> {
+    Some(match name {
+        "xsmall" => SizeBudget::XSmall,
+        "small" => SizeBudget::Small,
+        "regular" => SizeBudget::Regular,
+        "budget-fast" => SizeBudget::Fast,
+        _ => return None,
+    })
+}
 
 /// Options for a [`PRESETS`] name and whether it codes adaptive bitmaps. Each keeps its own
 /// segmentation and bitmap mode; only the block size comes from the command line.
@@ -392,6 +416,26 @@ impl Column {
             let gap = paired(report(p.index), report(pick(inputs[p.index].len())));
             line(&p.name, p.index, format!("{gap:.3}"));
         }
+        let modes: Vec<_> = policies.iter().filter(|p| p.tier.is_some()).collect();
+        if modes.is_empty() {
+            return;
+        }
+        // Each mode against the fastest timed stream within its own tier of the floor.
+        println!("Mode         Tier  Bytes/floor  Decode GB/s  x vs oracle  In limit");
+        for p in modes {
+            let t = p.tier.unwrap() as usize;
+            let cap = floor * (100 + t) / 100;
+            let bytes = inputs[p.index].len();
+            println!(
+                "{:<12} {:>4} {:>12.4} {:>12.3} {:>12.3}  {}",
+                p.name,
+                format!("+{t}%"),
+                bytes as f64 / floor as f64,
+                self.input.len() as f64 / median(report(p.index)),
+                paired(report(pick(cap)), report(p.index)),
+                if bytes <= cap { "yes" } else { "no" },
+            );
+        }
     }
 
     pub(super) fn measure(&self, args: &ArgMatches) -> Result<()> {
@@ -416,7 +460,7 @@ impl Column {
                             if !name.is_empty()
                                 && !name.starts_with('@')
                                 && !matches!(name, "fast" | "exact" | "default")
-                                && preset(name).is_none() =>
+                                && !PRESETS.contains(&name) =>
                         {
                             name
                         }
@@ -473,18 +517,32 @@ impl Column {
         let mut policies: Vec<Policy> = Vec::new();
         let mut requested = Vec::new();
         if args.get_flag("include-default") {
-            requested.push((
-                "default".to_string(),
-                ByteOptions::default().with_pha(self.pha),
-                self.pha,
-            ));
+            let opts = ByteOptions::default()
+                .with_pha(self.pha)
+                .with_block_size(self.block);
+            let buf = compress_bytes(&self.input, opts)?;
+            requested.push(("default".to_string(), buf, self.pha, None));
         }
         for name in args.get_many::<String>("presets").into_iter().flatten() {
-            let (opts, pha) = preset(name).ok_or("unknown preset")?;
-            requested.push((name.clone(), opts, pha));
+            if let Some(budget) = budget(name) {
+                // A mode models decode on the backend being measured.
+                let mut buf = Vec::new();
+                let choice = compress_bytes_budgeted_into(
+                    &self.input,
+                    ByteOptions::pha().with_block_size(self.block),
+                    budget,
+                    self.model.target,
+                    &mut buf,
+                )?;
+                let tier = Some(budget.percent());
+                requested.push((name.clone(), buf, choice.options.pha_enabled, tier));
+            } else {
+                let (opts, pha) = preset(name).ok_or("unknown preset")?;
+                let buf = compress_bytes(&self.input, opts.with_block_size(self.block))?;
+                requested.push((name.clone(), buf, pha, None));
+            }
         }
-        for (name, opts, pha) in requested {
-            let buf = compress_bytes(&self.input, opts.with_block_size(self.block))?;
+        for (name, buf, pha, tier) in requested {
             verify_decode(&self.input, &mut decoded, |out| {
                 decompress_bytes_into(&buf, out)
             })?;
@@ -500,6 +558,7 @@ impl Column {
                     name,
                     index: i,
                     pha,
+                    tier,
                 });
             }
         }
@@ -594,7 +653,7 @@ impl Column {
                 write(row, self.breakdown(&inputs[i], self.pha)?)?;
             }
             for p in &policies {
-                let row = serde_json::json!({
+                let mut row = serde_json::json!({
                     "labels": [p.name],
                     "tree": format!("@{}", p.name),
                     "bytes": inputs[p.index].len(),
@@ -602,6 +661,9 @@ impl Column {
                     "times_ns": times[p.index],
                     "batch": batch[p.index],
                 });
+                if let Some(t) = p.tier {
+                    row["tier_pct"] = t.into();
+                }
                 write(row, self.breakdown(&inputs[p.index], p.pha)?)?;
             }
             if let Some(i) = aa {
