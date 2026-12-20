@@ -52,6 +52,13 @@ decode time. Add one only for a decode kernel that no cell or end-to-end case ru
 Another density or block size of a kernel that already has a cell is a local run;
 [BENCHMARKING.md](BENCHMARKING.md#kernel-matrix) lists each cell's reason and the patterns left out.
 
+Use micro benchmarks for kernels and macro benchmarks for common workloads. A change to a decode
+or encode kernel is judged by its `kernels[...]` cells: the cell for the op it changes must move,
+and the others must not. The end-to-end cases, `bench/all` and `bench/vs-c` guard common real
+workloads: use them for encoder, format and preset changes, and to check that a kernel gain
+survives on real data. Do not add an end-to-end case to show a kernel change; add or adjust a
+kernel cell and name the regression it catches.
+
 Keep existing benchmark names when the workload stays the same so CodSpeed can compare its
 history. Put full mode and corpus sweeps in local runs. Use the `bench/vs-c` PR label for
 comparisons with the C reference, and the `bench/all` PR label for end-to-end Rust sweeps
