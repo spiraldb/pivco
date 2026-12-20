@@ -70,14 +70,25 @@ class CensusTests(unittest.TestCase):
         mode = row("@small", 103, 4, 4)
         mode["tier_pct"] = 5
         rows = [row("floor", 100, 9, 9), row("a", 104, 2, 2), row("b", 106, 1, 1), mode]
-        pct, size, _, gap, worst, n, total = census.modes({"c": (rows, 400)})["small"]
-        self.assertEqual((pct, n, total), (5, 1, 1))
+        pct, size, _, gap, worst, n, own, total = census.modes({"c": (rows, 400)})["small"]
+        self.assertEqual((pct, n, own, total), (5, 1, 1, 1))
         self.assertAlmostEqual(size, 1.03)
         self.assertAlmostEqual(gap, 0.5)
         self.assertAlmostEqual(worst, 0.5)
         mode["bytes"] = 106
         self.assertEqual(census.modes({"c": (rows, 400)})["small"][5], 0)
         self.assertEqual(census.modes({"c": (rows[:3], 400)}), {})
+
+    def test_mode_limit_against_encoder_floor(self):
+        # The pool floor (a candidate tree) is below every encoder row; `@pha` sets the encoder
+        # floor, and the `@aa` copy never does.
+        mode = row("@xsmall", 104, 4, 4)
+        mode["tier_pct"] = 1
+        rows = [row("floor", 100, 9, 9), row("@pha", 103, 5, 5), row("@aa", 90, 5, 5), mode]
+        table = census.modes({"c": (rows, 400)})["xsmall"]
+        self.assertEqual(table[5:], (0, 1, 1))
+        mode["bytes"] = 105
+        self.assertEqual(census.modes({"c": (rows, 400)})["xsmall"][5:], (0, 0, 1))
 
 
 if __name__ == "__main__":

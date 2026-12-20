@@ -107,7 +107,8 @@ Name each output `<column>-<block>-<backend>.jsonl` and summarize a directory
 of them with `python3 -B tools/oracle/census.py <dir>`. It prints the A/A
 noise over the runs that have one, geometric means of size, throughput and
 speedup over `pha` per budget and policy, each mode's geomean and worst
-`x vs oracle` with the count of columns in limit, and
+`x vs oracle` with the count of columns in limit, both of the pool floor and
+of the encoder floor (the smallest policy row, which a mode can reach), and
 the mean and time-weighted `ops` and `steps` shares of each budget's pick.
 
 * The `ops` and `steps` shares come from the cost model with its current,
