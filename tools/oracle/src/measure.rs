@@ -226,6 +226,15 @@ fn batch_for(len: usize, warm_ns: f64, min_ns: f64) -> usize {
     base.max(extra.min(MAX_BATCH))
 }
 
+/// The `p`-th quantile (0 to 1) by linear interpolation.
+fn quantile(times: &[f64], p: f64) -> f64 {
+    let mut v = times.to_vec();
+    v.sort_unstable_by(f64::total_cmp);
+    let x = p * (v.len() - 1) as f64;
+    let (lo, hi) = (x.floor() as usize, x.ceil() as usize);
+    v[lo] + (v[hi] - v[lo]) * (x - lo as f64)
+}
+
 fn median(times: &[f64]) -> f64 {
     let mut v = times.to_vec();
     v.sort_unstable_by(f64::total_cmp);
@@ -334,6 +343,12 @@ impl Column {
             .iter()
             .find_map(|want| policies.iter().find(|p| p.name == *want))
             .map_or(("exact", exact), |p| (p.name.as_str(), p.index));
+        // An A/A slot: a separately allocated copy of the reference, timed like any stream and
+        // never picked. Its paired ratio to the reference is this run's noise floor.
+        let aa = args.get_flag("aa").then(|| {
+            inputs.push(inputs[reference.1].clone());
+            inputs.len() - 1
+        });
         let rounds = *args.get_one::<u32>("rounds").unwrap() as usize;
         let min_ns = *args.get_one::<f64>("min-sample-ms").unwrap() * 1e6;
         let base = 512_000usize.div_ceil(self.input.len());
@@ -376,7 +391,8 @@ impl Column {
             }
         }
         if let Some(file) = super::output(args)? {
-            self.write_rows(file, &candidates, &policies, &inputs, &times, &batch)?;
+            let aa = aa.map(|i| (i, reference.0));
+            self.write_rows(file, &candidates, &policies, aa, &inputs, &times, &batch)?;
         }
         let half = rounds / 2;
         let latency: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
@@ -419,7 +435,23 @@ impl Column {
         show("smallest", winner(min_size));
         show("speed pick", winner(usize::MAX));
         if args.contains_id("presets") {
-            self.tiers(&inputs, &times, &policies, reference, half);
+            self.tiers(&inputs, &times, &policies, reference, aa, half);
+        }
+        if let Some(aa) = aa {
+            let (name, reference) = reference;
+            let rounds: Vec<_> = times[reference]
+                .iter()
+                .zip(&times[aa])
+                .map(|(r, s)| r / s)
+                .collect();
+            println!(
+                "\nA/A {name} vs copy {:.3} rounds {:.3}..{:.3} batch {}..{}",
+                paired(&times[reference][half..], &times[aa][half..]),
+                quantile(&rounds, 0.25),
+                quantile(&rounds, 0.75),
+                batch.iter().min().unwrap(),
+                batch.iter().max().unwrap(),
+            );
         }
         Ok(())
     }
@@ -592,11 +624,16 @@ impl Column {
 
     /// One JSON object per timed stream. Every row names the family, backend, block size and
     /// build it was measured with.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each schedule slice is indexed by the same stream slot"
+    )]
     fn write_rows(
         &self,
         mut file: impl Write,
         candidates: &Candidates,
         policies: &[Policy],
+        aa: Option<(usize, &str)>,
         inputs: &[Vec<u8>],
         times: &[Vec<f64>],
         batch: &[usize],
@@ -655,6 +692,20 @@ impl Column {
             }
             write(row, self.breakdown(&inputs[p.index], self.pha)?)?;
         }
+        if let Some((i, of)) = aa {
+            write(
+                serde_json::json!({
+                    "labels": ["@aa"],
+                    "tree": "@aa",
+                    "aa_of": of,
+                    "bytes": inputs[i].len(),
+                    "model_decode_ns": null,
+                    "times_ns": times[i],
+                    "batch": batch[i],
+                }),
+                self.breakdown(&inputs[i], self.pha)?,
+            )?;
+        }
         file.flush()?;
         Ok(())
     }
@@ -669,12 +720,14 @@ impl Column {
         times: &[Vec<f64>],
         policies: &[Policy],
         (name, reference): (&str, usize),
+        aa: Option<usize>,
         half: usize,
     ) {
-        // Size-budget modes are judged against the pool; they are never in it.
+        // Size-budget modes are judged against the pool and the A/A copy is only timed: neither
+        // is picked or sets the floor.
         let modes: Vec<&Policy> = policies.iter().filter(|p| p.tier.is_some()).collect();
         let pool: Vec<_> = (0..inputs.len())
-            .filter(|&i| !modes.iter().any(|p| p.index == i))
+            .filter(|&i| Some(i) != aa && !modes.iter().any(|p| p.index == i))
             .collect();
         let floor = pool.iter().map(|&i| inputs[i].len()).min().unwrap();
         let screen: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();

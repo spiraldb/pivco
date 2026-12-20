@@ -102,6 +102,13 @@ fn cli() -> Command {
                 ),
         )
         .arg(
+            Arg::new("aa")
+                .long("aa")
+                .requires("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Also time a copy of the reference stream and print the A/A ratio"),
+        )
+        .arg(
             Arg::new("size-budgets")
                 .long("size-budgets")
                 .requires("presets")
