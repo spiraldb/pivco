@@ -48,6 +48,17 @@ class OracleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(report.with_replay(pin, replay, None))
 
+    def test_jsonl_export_names_every_field_and_keeps_old_files(self):
+        rows = [dict(column="a", block=1024, preset="fast", speedup=1.25, fits=True)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gaps.jsonl"
+            report.write_jsonl(path, rows)
+            self.assertEqual(
+                [json.loads(line) for line in path.read_text().splitlines()], rows
+            )
+            with self.assertRaises(FileExistsError):
+                report.write_jsonl(path, rows)
+
     def test_shape_includes_layout_and_distinguishes_permutations(self):
         tree = report.shape("0102000102031204050607")
         self.assertTrue(tree.endswith("(H2,V2)"))

@@ -145,8 +145,9 @@ mean the target decoded faster. Negative results are retained. Use
   saved trees and flags any that exceed their original caps. The Fast and
   Exact comparisons also check against current preset sizes. Refresh computes new caps.
 * The report includes raw whole-column nanoseconds, tree hex, serialized
-  lengths, search identity and both preset comparisons. The CSV links each
-  comparison to its target tree. Summaries exclude over-budget replays.
+  lengths, search identity and both preset comparisons. `--jsonl` writes one
+  object per comparison, with named fields that link it to its target tree.
+  Summaries exclude over-budget replays.
   The column view prints a hash of the entire tree followed by its top three
   levels. Parentheses show splits, H and V show flat widths, and hexadecimal
   bytes show leaves. Two shapes can have different symbol orders.
