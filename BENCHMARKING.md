@@ -78,6 +78,21 @@ row of a saved search, or JSON Lines objects with a hex `tree` and an optional
 `labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
 and `times_ns`, one whole-column latency in nanoseconds per round.
 
+Add `--include-default` or `--presets ph,pha,fast,fast-pha,pha-exact` to time
+segmented encoder policies in the same schedule. Each keeps its own segmentation
+and bitmap mode and gets one row with `tree` `@<name>` and a null
+`model_decode_ns`. With `--presets`, a second table reports the fastest stream
+within +1%, +5%, +20% and +50% of the smallest timed stream and each policy's
+`gap`, the speedup of the fastest stream no larger than the policy. Its speeds
+are medians of per-round ratios to `pha`, so drift shared by a round cancels.
+
+Every row also sums the model over the stream's blocks, each with its own tree
+and histogram: `model_ns`, decode `ops` in nanoseconds, `steps` with `ns`, `inst`
+and `bytes` per operation and node context (such as `TwoVectors@root[twovec]`
+or `H4@d1L[flat4]<root[twovec]`), `trees_used`, skipped `raw_blocks`, and the
+`root` context of the first coded block. These shares use the unrefit rates,
+not a profile.
+
 ## Byte cost model
 
 Add the `bench/byte-cost` label to a same-repository PR to run the Intel and

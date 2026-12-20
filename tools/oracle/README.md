@@ -58,6 +58,32 @@ and block size. The driver matches the filename, input SHA-256, block size,
 mode and backend. A wire-format change that makes a saved tree unreadable
 requires a fresh search.
 
+## Compare encoder policies
+
+`--presets` times segmented encoder policies in the same schedule as the
+single-tree candidates and adds per-operation model shares to every row:
+
+```sh
+cargo build --release -p pivco-oracle
+taskset -c 2,3 target/release/pivco-oracle "$col" --backend avx512 --block 32768 \
+    --measure --presets ph,pha,fast,fast-pha,pha-exact --trees trees.jsonl \
+    --rounds 24 -o out.jsonl
+```
+
+The second table gives the fastest stream within +1%, +5%, +20% and +50% of
+the smallest timed stream, and each policy's `gap`: how much faster the
+fastest stream no larger than the policy decodes. A gap of 1.00 means the
+policy already matches the oracle at its own size; values just below 1.00
+are noise, since the pick uses the screening rounds. Speeds are paired with
+`pha` within each round, which cancels drift that a whole round shares. To
+time a new encoder mode, add it to `PRESETS` in `src/measure.rs`.
+
+* The `ops` and `steps` shares come from the cost model with its current,
+  unrefit rates, not from a profile. Use them to rank layouts, and refit the
+  rates against `times_ns` before trusting absolute numbers.
+* The fastest stream is the best of the timed pool, so it is a lower bound
+  on what a better search could reach.
+
 ## Measured Pareto frontier
 
 [Compare size policies with the default encoder](BUDGETS.md).

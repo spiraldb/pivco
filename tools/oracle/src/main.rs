@@ -90,6 +90,14 @@ fn cli() -> Command {
                 .help("Also time the default encoder with segment selection enabled"),
         )
         .arg(
+            Arg::new("presets")
+                .long("presets")
+                .requires("measure")
+                .value_delimiter(',')
+                .value_parser(measure::PRESETS)
+                .help("Also time these segmented encoder policies and print size budgets"),
+        )
+        .arg(
             Arg::new("schedule")
                 .long("schedule")
                 .requires("measure")

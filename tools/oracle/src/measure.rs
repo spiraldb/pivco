@@ -9,8 +9,11 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::ArgMatches;
+use pivco::cost::Op;
+use pivco::inspect::{NodeRef, TreeNode, tree_nodes};
 use pivco::{
-    ByteEncoder, ByteOptions, PivcoTree, compress_bytes, decompress_bytes_into, histogram,
+    ByteEncoder, ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes,
+    decompress_bytes_into, histogram,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -19,6 +22,112 @@ use rand::seq::SliceRandom;
 use super::{Column, Result, hex, options};
 
 type Candidates = BTreeMap<String, Vec<String>>;
+
+/// Segmented encoder policies that `--presets` times next to the single-tree candidates.
+/// Add one entry here per new encoder mode; the CLI accepts exactly these names.
+pub(super) const PRESETS: [&str; 5] = ["ph", "pha", "fast", "fast-pha", "pha-exact"];
+
+/// Options for a [`PRESETS`] name and whether it codes adaptive bitmaps. Each keeps its own
+/// segmentation and bitmap mode; only the block size comes from the command line.
+fn preset(name: &str) -> Option<(ByteOptions, bool)> {
+    Some(match name {
+        "ph" => (ByteOptions::ph(), false),
+        "pha" => (ByteOptions::pha(), true),
+        "fast" => (ByteOptions::fast(), false),
+        "fast-pha" => (ByteOptions::fast().with_pha(true), true),
+        "pha-exact" => (
+            ByteOptions::pha().with_joint_effort(JointEffort::Exact),
+            true,
+        ),
+        _ => return None,
+    })
+}
+
+fn op_name(op: Op) -> String {
+    match op {
+        Op::Flat(d) => format!("H{d}"),
+        Op::Vertical(d) => format!("V{d}"),
+        op => format!("{op:?}"),
+    }
+}
+
+/// Label each node by depth, side and split kind, followed by its parent's label:
+/// `root[twovec]`, `d1L[flat4]<root[twovec]`. A split's kind counts its child vectors.
+fn contexts(tree: &PivcoTree) -> Vec<String> {
+    let nodes = tree_nodes(tree);
+    let kind = |node: &TreeNode| match node {
+        TreeNode::Internal { left, right, .. } => {
+            let vectors = [left, right]
+                .iter()
+                .filter(|c| matches!(c, NodeRef::Node(_)))
+                .count();
+            ["pair", "onevec", "twovec"][vectors].to_string()
+        }
+        TreeNode::Flat { depth, .. } => format!("flat{depth}"),
+        TreeNode::SingleLeaf { .. } => "leaf".into(),
+    };
+    let mut labels = vec![String::new(); nodes.len()];
+    labels[0] = format!("root[{}]", kind(&nodes[0]));
+    for (i, node) in nodes.iter().enumerate() {
+        if let TreeNode::Internal { depth, left, right } = node {
+            let parent = if i == 0 {
+                labels[0].clone()
+            } else {
+                format!("d{depth}[{}]", kind(node))
+            };
+            for (side, child) in [("L", left), ("R", right)] {
+                if let NodeRef::Node(c) = *child {
+                    let c = usize::from(c);
+                    labels[c] = format!("d{}{side}[{}]<{parent}", depth + 1, kind(&nodes[c]));
+                }
+            }
+        }
+    }
+    labels
+}
+
+/// Model decode cost of one encoded stream, summed over blocks with each block's own tree
+/// and histogram. Shares follow the unrefit cost model; they are not profiled.
+#[derive(Default)]
+struct Breakdown {
+    model_ns: f64,
+    /// `<op>@<context>` to decode `[ns, instructions, bytes]`.
+    steps: BTreeMap<String, [f64; 3]>,
+    ops: BTreeMap<String, f64>,
+    trees_used: usize,
+    raw_blocks: usize,
+    root: Option<String>,
+}
+
+impl Breakdown {
+    fn json(&self) -> serde_json::Value {
+        let steps: serde_json::Map<_, _> = self
+            .steps
+            .iter()
+            .map(|(key, [ns, inst, bytes])| {
+                (
+                    key.clone(),
+                    serde_json::json!({"ns": ns, "inst": inst, "bytes": bytes}),
+                )
+            })
+            .collect();
+        serde_json::json!({
+            "model_ns": self.model_ns,
+            "steps": steps,
+            "ops": self.ops,
+            "trees_used": self.trees_used,
+            "raw_blocks": self.raw_blocks,
+            "root": self.root,
+        })
+    }
+}
+
+/// Median over rounds of `times[reference] / times[stream]`: a speedup that cancels drift
+/// shared by both streams within a round.
+fn paired(reference: &[f64], stream: &[f64]) -> f64 {
+    let ratios: Vec<_> = reference.iter().zip(stream).map(|(r, s)| r / s).collect();
+    median(&ratios)
+}
 
 fn unhex(s: &str) -> Result<Vec<u8>> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_hexdigit()) || !s.len().is_multiple_of(2) {
@@ -86,7 +195,167 @@ fn stale_output_cannot_pass_validation() {
     assert!(verify_decode(b"abc", &mut decoded, |_| Ok(3)).is_err());
 }
 
+#[test]
+fn contexts_name_position_and_parent() {
+    // Sixteen symbols under the root's left child form a Flat4; the right child has one vector.
+    let mut lens = [0; pivco::MAX_SYMBOLS];
+    lens[..16].fill(5);
+    lens[16] = 2;
+    lens[17] = 3;
+    lens[18] = 3;
+    let tree = PivcoTree::from_code_lens(&lens, true).unwrap();
+    let labels = contexts(&tree);
+    assert_eq!(labels[0], "root[twovec]");
+    for want in [
+        "d1L[flat4]<root[twovec]",
+        "d1R[onevec]<root[twovec]",
+        "d2R[pair]<d1[onevec]",
+    ] {
+        assert!(labels.iter().any(|l| l == want), "{labels:?}");
+    }
+}
+
+#[test]
+fn breakdown_skips_raw_blocks() {
+    let mut input: Vec<u8> = (0..4096u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    input.extend(b"aaab".repeat(1024));
+    let column = Column::new(
+        input.clone(),
+        pivco::cost::Model::new(pivco::cost::Target::Avx2),
+        4096,
+        true,
+    )
+    .unwrap();
+    let buf = compress_bytes(&input, ByteOptions::pha().with_block_size(4096)).unwrap();
+    let mut trees = Vec::new();
+    let view = BytesView::parse(&buf, &mut trees).unwrap();
+    assert!(view.block_is_raw(0) && !view.block_is_raw(1));
+    let breakdown = column.breakdown(&buf, true).unwrap();
+    assert_eq!(breakdown.raw_blocks, 1);
+    assert_eq!(breakdown.trees_used, 1);
+    let tree = view.block_tree(1);
+    let expected = column
+        .model
+        .estimate(tree, &histogram(&input[4096..]), 4096, true)
+        .unwrap()
+        .decode_ns();
+    assert!((breakdown.model_ns - expected).abs() <= 1e-9 * expected);
+    let ops: f64 = breakdown.ops.values().sum();
+    assert!((ops - expected).abs() <= 1e-9 * expected);
+}
+
 impl Column {
+    fn breakdown(&self, buf: &[u8], pha: bool) -> Result<Breakdown> {
+        let mut trees = Vec::new();
+        let view = BytesView::parse(buf, &mut trees)?;
+        let mut cache: BTreeMap<Vec<u8>, Vec<String>> = BTreeMap::new();
+        let mut out = Breakdown::default();
+        for b in 0..view.num_blocks() {
+            if view.block_is_raw(b) {
+                out.raw_blocks += 1;
+                continue;
+            }
+            let tree = view.block_tree(b);
+            let labels = cache
+                .entry(tree.to_bytes())
+                .or_insert_with(|| contexts(tree));
+            out.root.get_or_insert_with(|| labels[0].clone());
+            let start = b * view.block_size();
+            let data = &self.input[start..start + view.block_len(b)];
+            let estimate = self
+                .model
+                .estimate(tree, &histogram(data), data.len(), pha)?;
+            for step in &estimate.steps {
+                let work = step.decode;
+                if work.ns == 0. {
+                    continue;
+                }
+                let mut op = op_name(step.op);
+                // A vertical Flat also charges its horizontal tail to the same node.
+                if matches!(step.op, Op::Flat(_))
+                    && estimate
+                        .steps
+                        .iter()
+                        .any(|s| s.node == step.node && matches!(s.op, Op::Vertical(_)))
+                {
+                    op.push_str("tail");
+                }
+                let entry = out
+                    .steps
+                    .entry(format!("{op}@{}", labels[step.node]))
+                    .or_default();
+                entry[0] += work.ns;
+                entry[1] += work.instructions as f64;
+                entry[2] += work.bytes as f64;
+                *out.ops.entry(op).or_default() += work.ns;
+                out.model_ns += work.ns;
+            }
+        }
+        out.trees_used = cache.len();
+        Ok(out)
+    }
+
+    /// Print the fastest stream within each size budget over the smallest timed stream, and
+    /// how far each policy is from the fastest stream at its own size. Streams are picked on
+    /// the screening rounds and reported on the rest, as speedups paired within each round.
+    fn budgets(
+        &self,
+        inputs: &[Vec<u8>],
+        times: &[Vec<f64>],
+        policies: &[(String, usize, bool)],
+        exact: usize,
+        half: usize,
+    ) {
+        let floor = inputs.iter().map(Vec::len).min().unwrap();
+        let screen: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
+        let pick = |cap: usize| {
+            (0..inputs.len())
+                .filter(|&i| inputs[i].len() <= cap)
+                .min_by(|&a, &b| screen[a].total_cmp(&screen[b]))
+                .unwrap()
+        };
+        let report = |i: usize| &times[i][half..];
+        let (name, reference) = ["pha", "default"]
+            .iter()
+            .find_map(|want| {
+                policies
+                    .iter()
+                    .find(|(name, ..)| name == want)
+                    .map(|(name, i, _)| (name.as_str(), *i))
+            })
+            .unwrap_or(("exact", exact));
+        println!("\nfloor {floor} bytes, ref {name}, shares are model-attributed");
+        let line = |name: &str, i: usize, gap: String| {
+            println!(
+                "{name:<12} {:>11.4} {:>12.3} {:>9.3} {gap:>6}",
+                inputs[i].len() as f64 / floor as f64,
+                self.input.len() as f64 / median(report(i)),
+                paired(report(reference), report(i)),
+            );
+        };
+        println!(
+            "{:<12} {:>11} {:>12} {:>9}",
+            "Budget", "Bytes/floor", "Decode GB/s", "x vs ref"
+        );
+        for t in [1, 5, 20, 50] {
+            line(
+                &format!("+{t}%"),
+                pick(floor * (100 + t) / 100),
+                String::new(),
+            );
+        }
+        println!(
+            "{:<12} {:>11} {:>12} {:>9} {:>6}",
+            "Policy", "Bytes/floor", "Decode GB/s", "x vs ref", "gap"
+        );
+        for (name, i, _) in policies {
+            let gap = paired(report(*i), report(pick(inputs[*i].len())));
+            line(name, *i, format!("{gap:.3}"));
+        }
+    }
+
     pub(super) fn measure(&self, args: &ArgMatches) -> Result<()> {
         let mut candidates = Candidates::new();
         for (label, tree) in [("fast", &self.fast), ("exact", &self.exact)] {
@@ -105,11 +374,18 @@ impl Column {
                 let label = match row.get("label") {
                     None => "candidate",
                     Some(name) => match name.as_str() {
-                        Some(name) if !name.is_empty() && !matches!(name, "fast" | "exact") => name,
+                        Some(name)
+                            if !name.is_empty()
+                                && !name.starts_with('@')
+                                && !matches!(name, "fast" | "exact" | "default")
+                                && preset(name).is_none() =>
+                        {
+                            name
+                        }
                         _ => {
-                            return Err(
-                                "expected a non-empty `label` other than fast or exact".into()
-                            );
+                            return Err("expected a non-empty `label` that does not start \
+                                 with @ or name fast, exact, default or a preset"
+                                .into());
                         }
                     },
                 };
@@ -154,28 +430,37 @@ impl Column {
             }
             inputs.push(buf);
         }
-        // The segmented default cannot be represented by a single tree.
-        // If its bytes already occur in the schedule, share that timing.
-        let default = if args.get_flag("include-default") {
-            let opts = ByteOptions::default()
-                .with_block_size(self.block)
-                .with_pha(self.pha);
-            let buf = compress_bytes(&self.input, opts)?;
+        // Segmented policies cannot be represented by a single tree. Each gets its own row;
+        // when its bytes already occur in the schedule, it shares that timing.
+        let mut policies: Vec<(String, usize, bool)> = Vec::new();
+        let mut requested = Vec::new();
+        if args.get_flag("include-default") {
+            requested.push((
+                "default".to_string(),
+                ByteOptions::default().with_pha(self.pha),
+                self.pha,
+            ));
+        }
+        for name in args.get_many::<String>("presets").into_iter().flatten() {
+            let (opts, pha) = preset(name).ok_or("unknown preset")?;
+            requested.push((name.clone(), opts, pha));
+        }
+        for (name, opts, pha) in requested {
+            let buf = compress_bytes(&self.input, opts.with_block_size(self.block))?;
             verify_decode(&self.input, &mut decoded, |out| {
                 decompress_bytes_into(&buf, out)
             })?;
-            Some(
-                inputs
-                    .iter()
-                    .position(|other| *other == buf)
-                    .unwrap_or_else(|| {
-                        inputs.push(buf);
-                        inputs.len() - 1
-                    }),
-            )
-        } else {
-            None
-        };
+            let i = inputs
+                .iter()
+                .position(|other| *other == buf)
+                .unwrap_or_else(|| {
+                    inputs.push(buf);
+                    inputs.len() - 1
+                });
+            if !policies.iter().any(|(other, ..)| *other == name) {
+                policies.push((name, i, pha));
+            }
+        }
         let rounds = *args.get_one::<u32>("rounds").unwrap() as usize;
         let batch = 512_000usize.div_ceil(self.input.len());
         let mut times = vec![Vec::with_capacity(rounds); inputs.len()];
@@ -185,6 +470,10 @@ impl Column {
                 .copied()
                 .unwrap_or(0x0050_4956_434f),
         );
+        // An unrecorded pass, so the first stream of round 0 does not pay for first touch.
+        for input in &inputs {
+            black_box(decompress_bytes_into(black_box(input), &mut decoded)?);
+        }
         for r in 0..rounds {
             if r % 2 == 0 {
                 schedule.shuffle(&mut rng);
@@ -202,6 +491,15 @@ impl Column {
         }
         if let Some(mut file) = super::output(args)? {
             let counts = histogram(&self.input);
+            let mut write = |mut row: serde_json::Value, breakdown: Breakdown| -> Result<()> {
+                if let (Some(row), serde_json::Value::Object(extra)) =
+                    (row.as_object_mut(), breakdown.json())
+                {
+                    row.extend(extra);
+                }
+                writeln!(file, "{row}")?;
+                Ok(())
+            };
             for (i, (wire, labels)) in candidates.iter().enumerate() {
                 let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
                 let model = self.model.estimate(
@@ -217,17 +515,17 @@ impl Column {
                     "model_decode_ns": model.decode_ns(),
                     "times_ns": times[i],
                 });
-                writeln!(file, "{row}")?;
+                write(row, self.breakdown(&inputs[i], self.pha)?)?;
             }
-            if let Some(i) = default {
+            for (name, i, pha) in &policies {
                 let row = serde_json::json!({
-                    "labels": ["default"],
-                    "tree": "@default",
-                    "bytes": inputs[i].len(),
+                    "labels": [name],
+                    "tree": format!("@{name}"),
+                    "bytes": inputs[*i].len(),
                     "model_decode_ns": null,
-                    "times_ns": times[i],
+                    "times_ns": times[*i],
                 });
-                writeln!(file, "{row}")?;
+                write(row, self.breakdown(&inputs[*i], *pha)?)?;
             }
             file.flush()?;
         }
@@ -266,11 +564,18 @@ impl Column {
             show(label, i);
             show(&format!("pick at {label} size"), winner(inputs[i].len()));
         }
-        if let Some(i) = default {
-            show("default", i);
+        if let Some((_, i, _)) = policies.iter().find(|(name, ..)| name == "default") {
+            show("default", *i);
         }
         show("smallest", winner(min_size));
         show("speed pick", winner(usize::MAX));
+        if args.contains_id("presets") {
+            let exact = candidates
+                .values()
+                .position(|names| names.iter().any(|x| x == "exact"))
+                .unwrap();
+            self.budgets(&inputs, &times, &policies, exact, half);
+        }
         Ok(())
     }
 }
