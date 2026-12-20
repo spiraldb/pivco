@@ -22,7 +22,11 @@ permissions:
 
 jobs:
   miri:
-    name: Miri (UB & Stacked Borrows)
+    name: Miri (UB & Stacked Borrows, ${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: >-
       ${{ github.repository == 'spiraldb/pivco'
           && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -38,8 +42,16 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           shared-key: "nightly-miri"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf # v2
+        with:
+          tool: cargo-nextest
+      # Nextest runs each test in its own Miri process, using every core of the runner, and each
+      # shard runs a quarter of the tests.
       - name: Run unit tests under Miri
-        run: cargo +nightly miri test -p pivco --lib --features std
+        run: >-
+          cargo +nightly miri nextest run -p pivco --lib --features std --no-fail-fast
+          --partition hash:${{ matrix.shard }}/4
 
   asan:
     name: ASan + Hegel (${{ matrix.name }})
