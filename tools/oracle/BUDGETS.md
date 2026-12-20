@@ -35,6 +35,35 @@ paired throughput ratio relative to the default over the second half of
 replay. An observed slowdown is possible. All candidate timings exclude
 encoding and search. The result estimates headroom within the search pool.
 
+## Check the model's ranking
+
+```sh
+python3 -B tools/oracle/ranking.py "$run/budgets" --policy keep_3pct --csv "$run/ranking.csv"
+```
+
+Use a single backend and build. For each column the report filters the
+jointly timed nominees to the actual byte limit, excluding the segmented
+default because it has no single-tree cost. It compares two ways to pick
+a tree from that same pool.
+
+* Pick the lowest model estimate for a representative block.
+* Pick the lowest measured screening time.
+
+Evaluate both on the untouched second half of the selection schedule.
+A positive throughput difference favors the timing-based pick. A negative
+one means it lost on confirmation. The later winner-only replay cannot
+score every model pick, so it is excluded from this comparison.
+
+Pairwise accuracy counts correctly ordered pairs after removing prediction
+ties and measured differences below 2%. Median absolute relative error
+scales the representative block estimate by the number of blocks, including
+a fractional tail. This approximates column time. Pairwise accuracy and
+the penalty for picking the wrong winner can differ substantially. Only
+shortlisted trees were timed together. This does not quantify the effect
+of pruning or generalization to new columns.
+
+## Stored results
+
 Each JSON file includes input, build and host identities, screening results,
 nominee timings, policy limits, choices and replay. Use a fresh output
 directory after changing kernels. Memory scales with the number of
