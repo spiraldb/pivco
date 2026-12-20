@@ -9,9 +9,9 @@
 //! dominates the measured time. A kernel change then shows in its own cell on every benchmark leg
 //! instead of spread across end-to-end encode cases.
 //!
-//! Inputs are generated in process. The fit cells take real histograms instead: the first
-//! 512 KiB of `silesia.dickens` and `silesia.mozilla`, and all of `hits.Robotness`, because a
-//! synthetic histogram reaches a different mix of fit functions.
+//! Inputs are generated in process. The fit cells take real histograms instead (the first 512 KiB
+//! of `silesia.dickens`, `silesia.mozilla`, `silesia.nci` and `hits.URL`, and all of
+//! `hits.Robotness`), because a synthetic histogram reaches a different mix of fit functions.
 //!
 //! Setup checks, outside the timed region, that every encoded output round-trips, and that each
 //! cell takes the path it is named for (see `BENCHMARKING.md`, "Encode matrix").
@@ -193,6 +193,36 @@ const MOZILLA_COUNTS: [u32; 256] = [
     1374, 2005, 1351, 1321, 1387, 1407, 1342, 1432, 1303, 1386, 1315, 1355, 1383, 1382, 1391, 1327,
     1303, 1641, 1389, 1275, 1428, 1443, 1271, 1329, 1677, 1392, 1351, 1272, 1293, 1356, 1331, 1606,
     2189,
+];
+
+/// `hits.URL`, first 512 KiB: 145 symbols.
+const URL_COUNTS: [u32; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6816, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 2815, 8, 0, 578, 0, 7966, 7365, 7, 153, 105, 6, 12, 665, 6681, 9183, 26992, 7004, 7955,
+    13127, 6232, 3274, 4574, 5069, 4512, 3735, 4621, 6958, 189, 0, 8987, 0, 1444, 0, 300, 146, 359,
+    973, 338, 6661, 220, 131, 732, 61, 186, 218, 348, 254, 130, 373, 84, 300, 403, 433, 353, 256,
+    186, 193, 90, 56, 295, 0, 325, 0, 6507, 0, 20177, 3483, 8390, 16869, 21973, 2868, 4077, 11794,
+    13762, 1273, 10994, 13271, 7668, 9016, 26285, 24841, 210, 29166, 16434, 37981, 21444, 5903,
+    2506, 1992, 10300, 713, 0, 6, 6, 90, 0, 1215, 519, 1111, 596, 56, 52, 38, 128, 132, 52, 0, 382,
+    435, 2, 28, 254, 4, 148, 4, 6, 100, 12, 4, 2, 0, 0, 258, 0, 51, 2, 4, 204, 12, 100, 14, 0, 14,
+    4, 6, 0, 64, 0, 0, 10, 0, 2, 2, 0, 1191, 241, 455, 120, 239, 1304, 88, 273, 1092, 246, 1046,
+    906, 487, 919, 1385, 408, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11407, 5002, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// `silesia.nci`, first 512 KiB: 53 symbols.
+const NCI_COUNTS: [u32; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13415, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 273_056, 0, 0, 30, 640, 0, 0, 0, 415, 415, 0, 24, 0, 2783, 16132, 0, 129_089, 18594,
+    10971, 7645, 5998, 7047, 6322, 4932, 4661, 4436, 0, 0, 581, 804, 1162, 0, 0, 263, 40, 4725,
+    321, 320, 0, 18, 2964, 170, 0, 0, 160, 338, 906, 753, 2, 0, 262, 773, 0, 0, 161, 0, 0, 0, 0,
+    232, 0, 232, 0, 101, 0, 163, 149, 347, 150, 480, 161, 4, 0, 0, 0, 0, 257, 0, 0, 0, 0, 0, 201,
+    161, 161, 0, 161, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 /// `hits.Robotness` (256 KiB): 244 symbols, one of them 59%.
@@ -434,14 +464,14 @@ const CELLS: &[Cell] = &[
     // encode.
     histogram(
         "short",
-        || text(256 * KIB),
+        || text(128 * KIB),
         4 * KIB,
         |d| d.len() % (4 * KIB) == 0,
     ),
     // 0/1 input: the boolean path, taken when the first byte is 0 or 1.
     histogram(
         "bool",
-        || boolean(KIB * KIB),
+        || boolean(512 * KIB),
         usize::MAX,
         |d| d.iter().all(|&b| b <= 1),
     ),
@@ -449,7 +479,7 @@ const CELLS: &[Cell] = &[
     // best case.
     histogram(
         "runs",
-        || constant(KIB * KIB),
+        || constant(512 * KIB),
         usize::MAX,
         |d| d[16..].iter().all(|&b| b == d[16]),
     ),
@@ -468,7 +498,7 @@ const CELLS: &[Cell] = &[
         stage: "plan",
         variant: "segments",
         work: Work::Plan {
-            data: || uniform(128 * KIB),
+            data: || uniform(64 * KIB),
         },
     },
     // Plain Huffman fit, the fit of ph and pha.
@@ -500,17 +530,18 @@ const CELLS: &[Cell] = &[
         PivcoTreeMode::Huffman,
         JointEffort::Exact,
     ),
-    // Exact effort over 256 symbols: the only cell that reaches the packed slot DP.
+    // Exact effort over 128 symbols or more: the only cell that reaches the packed slot DP.
     fit(
         "joint-exact-wide",
-        &MOZILLA_COUNTS,
+        &URL_COUNTS,
         PivcoTreeMode::Huffman,
         JointEffort::Exact,
     ),
-    // Order-preserving alphabetic DP, the largest stage of every op preset.
+    // Order-preserving alphabetic DP, the largest stage of every op preset. Skewed text takes the
+    // length-limited DP; Dickens' 93 symbols cost 2.5 ms in simulation, NCI's 53 under 1 ms.
     fit(
         "alphabetic",
-        &DICKENS_COUNTS,
+        &NCI_COUNTS,
         PivcoTreeMode::OrderPreserving,
         JointEffort::Plain,
     ),
@@ -520,7 +551,7 @@ const CELLS: &[Cell] = &[
         "root",
         all_bytes_tree,
         |n| iid(n, 0x51C0_2011, |r| if r.chance(384) { 2 } else { 0 }),
-        (8, 32 * KIB),
+        (4, 32 * KIB),
         false,
         Root::Raw,
         true,
@@ -531,7 +562,7 @@ const CELLS: &[Cell] = &[
         "two-vector",
         keep_both_tree,
         |n| iid(n, 0x51C0_2012, |r| 2 * r.below(16)),
-        (4, 32 * KIB),
+        (1, 32 * KIB),
         false,
         Root::Raw,
         false,
@@ -550,7 +581,7 @@ const CELLS: &[Cell] = &[
                 i
             })
         },
-        (4, 32 * KIB),
+        (1, 32 * KIB),
         false,
         Root::Raw,
         false,
@@ -570,7 +601,7 @@ const CELLS: &[Cell] = &[
                 }
             })
         },
-        (16, 4 * KIB),
+        (8, 4 * KIB),
         false,
         Root::Raw,
         false,
@@ -581,7 +612,7 @@ const CELLS: &[Cell] = &[
         "v6",
         || flat(6, true, 0..=255),
         |n| iid(n, 0x51C0_2015, |r| r.below(64)),
-        (8, 32 * KIB),
+        (4, 32 * KIB),
         false,
         Root::Flat,
         false,
@@ -762,6 +793,13 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
             let counts: [u64; MAX_SYMBOLS] = counts.map(u64::from);
             let tree = fit_tree(&counts, mode, effort);
             check_fit(cell, &tree, &counts);
+            if cell.variant == "joint-exact-wide" {
+                let symbols = counts.iter().filter(|&&c| c > 0).count();
+                assert!(
+                    symbols >= 128,
+                    "{cell}: the packed slot DP needs 128 symbols"
+                );
+            }
             if mode == PivcoTreeMode::OrderPreserving {
                 assert!(
                     tree.rank_to_sym().is_sorted(),
