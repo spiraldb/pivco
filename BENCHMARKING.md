@@ -153,7 +153,7 @@ Green marks faster or smaller results and red marks slower or larger results.
 Only color a speed change when at least 75% of pairs (five of six in CI) show
 a change of at least 5% in the same direction. This is a repeatability check.
 The cutoff comes from runs whose head and base had the same codec code: a different
-code layout alone moved whole rows by up to 3.5% in five of six pairs on the CI hosts.
+code layout alone moved whole rows by up to 3.7% in five of six pairs on the CI hosts.
 An uncolored median can still be large if the measurements disagree. Size changes
 are deterministic and displayed independently of this rule.
 Expand the linked Actions summary for payload sizes, geometric means, preset

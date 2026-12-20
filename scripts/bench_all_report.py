@@ -19,7 +19,7 @@ from statistics import median, quantiles
 MARKER = "<!-- pivco-bench-all -->"
 
 # Smallest paired speed change that gets a color. Identical codec code built twice on the CI
-# hosts moved whole rows by up to 3.5% in at least five of six pairs, mostly AVX2 encode, so a
+# hosts moved whole rows by up to 3.7% in at least five of six pairs, mostly AVX2 encode, so a
 # 2% cutoff colored builds that only differ in code layout.
 NOISE = 0.05
 
