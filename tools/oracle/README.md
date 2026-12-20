@@ -91,10 +91,11 @@ Older pins without a frontier still replay their targets.
   `--variants full,horizontal` to add searches excluding vertical
   flats. These affect candidate generation only. All
   trees run through the same real decoder.
-* The model cache records each frontier in `cache/<search_key>/frontier.tsv`
-  under `--store` (default `.bench-data/oracle`). Fields are order, variant,
-  additive bytes, additive ns, normal model bytes, normal model ns and tree
-  hex. Times in this file are projections per block.
+* The model cache records each frontier in `cache/<search_key>/frontier.jsonl`
+  under `--store` (default `.bench-data/oracle`), one JSON object per tree:
+  `order`, `layout`, additive `bytes` and `decode_ns`, normal `model_bytes`
+  and `model_decode_ns`, and `tree` hex. Times in this file are projections
+  per block.
 
 ## Measuring and pinning
 
