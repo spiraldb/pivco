@@ -9,9 +9,11 @@
 //! dominates the measured time. A kernel change then shows in its own cell on every benchmark leg
 //! instead of spread across end-to-end encode cases.
 //!
-//! Inputs are generated in process. The fit cells take real histograms instead (the first 512 KiB
-//! of `silesia.dickens`, `silesia.mozilla`, `silesia.nci` and `hits.URL`, and all of
-//! `hits.Robotness`), because a synthetic histogram reaches a different mix of fit functions.
+//! Inputs are generated in process with the shared generators in `common` and copied to a
+//! page-aligned buffer. The fit cells take real histograms instead (the first 512 KiB of
+//! `silesia.dickens`, `silesia.mozilla`, `silesia.nci` and `hits.URL`, and the sampled histograms a
+//! fast preset fits on that Dickens prefix and on `ref.calgary_pic`), because a synthetic histogram
+//! reaches a different mix of fit functions.
 //!
 //! Setup checks, outside the timed region, that every encoded output round-trips, and that each
 //! cell takes the path it is named for (see `BENCHMARKING.md`, "Encode matrix").
@@ -23,7 +25,6 @@ use std::fmt::Formatter;
 
 use divan::Bencher;
 use divan::counter::BytesCount;
-use pivco::BitmapMarker;
 use pivco::ByteBlock;
 use pivco::ByteDecoder;
 use pivco::ByteEncoder;
@@ -36,32 +37,21 @@ use pivco::MAX_SYMBOLS;
 use pivco::PivcoTree;
 use pivco::PivcoTreeMode;
 
+mod common;
+
+use common::ADV_ENGINE;
+use common::KIB;
+use common::Rng;
+use common::Root;
+use common::fill;
+use common::flat;
+use common::leaf;
+use common::node;
+use common::pair_tree;
+use common::root_of;
+
 fn main() {
     divan::main();
-}
-
-const KIB: usize = 1024;
-
-/// `SplitMix64`, inline so a `rand` update cannot change the streams.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// True with probability `num / 1024`.
-    fn chance(&mut self, num: u64) -> bool {
-        (self.next() >> 32) % 1024 < num
-    }
-
-    fn below(&mut self, n: u64) -> u8 {
-        ((self.next() >> 32) % n) as u8
-    }
 }
 
 // Inputs.
@@ -108,54 +98,18 @@ fn uniform(n: usize) -> Vec<u8> {
     (0..n).map(|_| r.next() as u8).collect()
 }
 
-/// `hits.IsRefresh` shape: 0/1, the previous value repeats with probability 0.28, 48.8% ones.
 fn boolean(n: usize) -> Vec<u8> {
-    let mut r = Rng(0x51C0_2004);
-    let mut b = 0u8;
-    (0..n)
-        .map(|_| {
-            if !r.chance(287) {
-                b ^= 1;
-            }
-            b
-        })
-        .collect()
+    common::boolean(&mut Rng(0x51C0_2004), n)
 }
 
-/// `hits.CounterID` shape: one value, with 15 other bytes at the start.
-fn constant(n: usize) -> Vec<u8> {
-    let mut v = vec![21u8; n];
-    for (i, b) in v.iter_mut().take(15).enumerate() {
-        *b = if i < 9 { 0 } else { 3 };
-    }
-    v
-}
-
-/// `hits.AdvEngineID` shape: about 3% `one` in bursts (mean length 2.15), else 0. After a burst
-/// 27% of gaps are short (mean 3) and the rest long (mean 93), which matches the real gap
-/// quartiles and the share of constant 64-byte blocks (0.50 against 0.52).
+/// `hits.AdvEngineID` shape (`common::ADV_ENGINE`) with `one` in the bursts.
 fn bursty(n: usize, one: u8) -> Vec<u8> {
-    let mut r = Rng(0x51C0_2005);
-    let (mut on, mut enter) = (false, 11);
-    (0..n)
-        .map(|_| {
-            if on {
-                if r.chance(476) {
-                    on = false;
-                    enter = if r.chance(276) { 341 } else { 11 };
-                }
-            } else {
-                on = r.chance(enter);
-            }
-            if on { one } else { 0 }
-        })
-        .collect()
+    common::bursty(&mut Rng(0x51C0_2005), n, one, ADV_ENGINE)
 }
 
 /// `n` draws of `f`, seeded by `seed`.
-fn iid(n: usize, seed: u64, f: impl Fn(&mut Rng) -> u8) -> Vec<u8> {
-    let mut r = Rng(seed);
-    (0..n).map(|_| f(&mut r)).collect()
+fn iid(n: usize, seed: u64, f: impl FnMut(&mut Rng) -> u8) -> Vec<u8> {
+    common::iid(&mut Rng(seed), n, f)
 }
 
 // Real byte histograms for the fit cells, indexed by byte value.
@@ -225,60 +179,40 @@ const NCI_COUNTS: [u32; 256] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-/// `hits.Robotness` (256 KiB): 244 symbols, one of them 59%.
-const ROBOTNESS_COUNTS: [u32; 256] = [
-    154_723, 3869, 4582, 4383, 4277, 3626, 3831, 3750, 1974, 2383, 3973, 2936, 2610, 3104, 2837,
-    3045, 2067, 1531, 1925, 911, 1503, 1109, 902, 2021, 2193, 1060, 1585, 1353, 702, 1576, 1501,
-    2599, 643, 503, 347, 130, 360, 255, 486, 582, 810, 674, 331, 1089, 475, 542, 131, 337, 222,
-    530, 527, 285, 941, 386, 413, 1353, 287, 581, 676, 268, 503, 222, 670, 503, 106, 71, 85, 152,
-    38, 87, 167, 28, 228, 125, 26, 68, 486, 329, 160, 94, 90, 168, 260, 30, 128, 79, 332, 40, 48,
-    31, 273, 47, 38, 321, 248, 132, 213, 183, 256, 256, 57, 248, 193, 141, 120, 66, 255, 32, 8, 57,
-    106, 155, 230, 67, 114, 189, 414, 25, 108, 36, 191, 18, 337, 103, 74, 111, 103, 77, 74, 0, 14,
-    102, 52, 24, 25, 0, 10, 66, 0, 1642, 41, 72, 182, 0, 133, 107, 6, 17, 53, 34, 104, 85, 2, 70,
-    0, 8, 30, 26, 75, 55, 34, 190, 29, 38, 95, 85, 0, 28, 14, 10, 69, 44, 0, 1, 22, 26, 10, 64, 2,
-    49, 20, 1, 111, 0, 2, 42, 40, 72, 60, 40, 96, 6, 34, 8, 46, 10, 69, 40, 7, 0, 44, 22, 16, 32,
-    93, 27, 4, 16, 23, 47, 23, 48, 2, 47, 13, 13, 69, 38, 27, 20, 15, 20, 33, 31, 50, 0, 24, 27,
-    48, 8, 0, 14, 4, 53, 10, 4, 21, 82, 39, 193, 10, 203, 6, 86, 22, 50, 2, 10, 22, 54, 28, 0, 61,
-    25, 61, 20,
+/// The histogram that `ByteOptions::fast()` with pha fits on the first 512 KiB of
+/// `silesia.dickens`: four 128 KiB segments of 256 sampled 16-byte slices, scaled, plus a count of
+/// one for each byte the samples missed. 93 symbols, as in the exact histogram.
+const DICKENS_SAMPLED_COUNTS: [u32; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8896, 0, 0, 8800, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 92512, 128, 1, 1, 1, 1, 0, 896, 224, 192, 64, 0, 9504, 544, 2976, 1, 1, 1, 1, 32, 1, 1,
+    1, 1, 1, 1, 32, 576, 1, 1, 1, 32, 1, 1152, 1024, 1088, 1024, 1600, 608, 512, 1120, 1088, 224,
+    1344, 896, 288, 1024, 576, 896, 96, 960, 1248, 1536, 384, 160, 672, 32, 224, 1, 32, 0, 32, 0,
+    1, 0, 31232, 5408, 8192, 18400, 47936, 7712, 8672, 28128, 24800, 128, 2592, 14016, 8832, 29472,
+    28128, 6528, 256, 23552, 23904, 33152, 9280, 3136, 8224, 480, 6752, 96, 0, 0, 0, 1, 0, 0, 0, 0,
+    32, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-// Forced trees (`PivcoTree::from_bytes` opcodes).
+/// The histogram that `ByteOptions::fast()` with pha fits on `ref.calgary_pic` (501 KiB), sampled
+/// and patched the same way: 159 symbols, one of them 87%. Its sample holds 56 symbols, so the
+/// preset keeps the joint Fast fit; a wide input of 512 KiB or less whose sample holds more than 64
+/// symbols and a majority symbol (`hits.Robotness`) gets a plain fit on an exact histogram instead.
+const CALGARY_PIC_SAMPLED_COUNTS: [u32; 256] = [
+    444_840, 1872, 64, 2200, 32, 1, 32, 2861, 32, 1, 0, 1, 126, 1, 798, 4103, 94, 1, 0, 1, 1, 0, 0,
+    1, 64, 32, 0, 1, 288, 1, 1454, 3546, 94, 30, 1, 32, 0, 0, 0, 32, 1, 0, 0, 0, 0, 0, 0, 1, 128,
+    1, 1, 32, 0, 0, 1, 1, 219, 1, 0, 1, 939, 1, 1557, 2696, 1, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+    0, 0, 32, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 96, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0,
+    1, 0, 0, 1, 32, 1, 1, 1, 0, 0, 0, 1, 976, 96, 1, 1, 939, 64, 670, 1923, 2264, 123, 1, 190, 1,
+    1, 1, 464, 1, 0, 0, 1, 1, 0, 62, 470, 1, 1, 0, 1, 0, 0, 0, 0, 30, 1, 0, 1, 1, 0, 64, 566, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 96, 256,
+    2659, 288, 30, 566, 1, 0, 64, 750, 1, 1, 0, 1, 32, 0, 1, 894, 1, 32, 0, 0, 0, 0, 0, 0, 1, 1, 0,
+    64, 1, 1, 91, 256, 2474, 622, 1, 1043, 1, 1, 1, 755, 1, 1, 0, 0, 1, 1, 1, 438, 2941, 832, 1,
+    632, 1, 0, 1, 443, 2416, 1080, 1, 446, 2192, 310, 1720, 11566,
+];
 
-/// Distinct symbols for each subtree: a bijection on bytes, offset by `base`.
-const fn sym(base: u8, i: u8) -> u8 {
-    base.wrapping_add(i).wrapping_mul(37).wrapping_add(11)
-}
-
-fn leaf(s: u8) -> Vec<u8> {
-    vec![0, s]
-}
-
-fn node(left: Vec<u8>, right: Vec<u8>) -> Vec<u8> {
-    let mut v = vec![1];
-    v.extend(left);
-    v.extend(right);
-    v
-}
-
-/// Flat subtree of depth `d` over the next `2^d` of `syms` (`0x10` marks a vertical layout).
-fn flat(d: u8, vertical: bool, syms: impl Iterator<Item = u8>) -> Vec<u8> {
-    let mut v = vec![d | if vertical { 0x10 } else { 0 }];
-    v.extend(syms.take(1 << d));
-    v
-}
-
-/// A child whose second symbol never occurs.
-fn fill(s: u8, unused: u8) -> Vec<u8> {
-    node(leaf(s), leaf(unused))
-}
-
-fn balanced(lo: u8, n: u8) -> Vec<u8> {
-    if n == 1 {
-        leaf(sym(0, lo))
-    } else {
-        node(balanced(lo, n / 2), balanced(lo + n / 2, n / 2))
-    }
-}
+// Forced trees (`PivcoTree::from_bytes` opcodes); the shared builders are in `common`.
 
 /// A tree over all 256 bytes, so the root takes the fused map-and-partition kernel. Only 0 and 2
 /// occur: bytes 4..=255 fill a chain of flats that never receives a row.
@@ -314,20 +248,7 @@ fn keep_one_tree() -> Vec<u8> {
     spine(0)
 }
 
-fn pair_tree() -> Vec<u8> {
-    node(leaf(0), leaf(1))
-}
-
 // Cells.
-
-/// Expected root of every encoded block.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Root {
-    Raw,
-    Rans,
-    /// A flat root has no bitmap header.
-    Flat,
-}
 
 #[derive(Clone, Copy)]
 enum Work {
@@ -432,15 +353,20 @@ const fn block(
     }
 }
 
-/// Share of 64-byte blocks that hold one repeated byte.
-fn constant_share(data: &[u8]) -> f64 {
-    let (blocks, _) = data.as_chunks::<64>();
-    let n = blocks.len();
-    let constant = blocks
-        .iter()
-        .filter(|b| b.iter().all(|&x| x == b[0]))
-        .count();
-    constant as f64 / n as f64
+/// Share of the blocks that this target's scalar histogram coalesces when constant, and the share
+/// above which `hist/skewed` counts as coalescing: 256-byte blocks on non-Apple `aarch64`
+/// (Graviton), 64-byte blocks elsewhere.
+#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+const COALESCED_SHARE: f64 = 0.04;
+#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+fn coalesced_share(data: &[u8]) -> f64 {
+    common::constant_share::<256>(data)
+}
+#[cfg(not(all(target_arch = "aarch64", not(target_vendor = "apple"))))]
+const COALESCED_SHARE: f64 = 0.4;
+#[cfg(not(all(target_arch = "aarch64", not(target_vendor = "apple"))))]
+fn coalesced_share(data: &[u8]) -> f64 {
+    common::constant_share::<64>(data)
 }
 
 // BENCHMARKING.md gives each cell's reason and the patterns left out.
@@ -452,13 +378,15 @@ const CELLS: &[Cell] = &[
         usize::MAX,
         |d| d.len() > 16 * KIB,
     ),
-    // Half the 64-byte blocks constant: the repeated-word coalescer of the scalar (AVX2, NEON)
-    // histogram is data dependent. Same code as `hist/dense` on AVX-512.
+    // The repeated-word coalescer of the scalar (AVX2, NEON) histogram is data dependent. Half
+    // the 64-byte blocks that the x86 coalescer tests are constant, but only 7% of the 256-byte
+    // blocks that the Graviton coalescer tests (real AdvEngineID: 52% and 9%). Same code as
+    // `hist/dense` on AVX-512.
     histogram(
         "skewed",
         || bursty(256 * KIB, 2),
         usize::MAX,
-        |d| d.len() > 16 * KIB && constant_share(d) > 0.4,
+        |d| d.len() > 16 * KIB && coalesced_share(d) > COALESCED_SHARE,
     ),
     // 4 KiB pieces: the separate path for inputs of 256 B to 8 KiB, which dominates 1 KiB-block
     // encode.
@@ -479,7 +407,7 @@ const CELLS: &[Cell] = &[
     // best case.
     histogram(
         "runs",
-        || constant(512 * KIB),
+        || common::constant(512 * KIB),
         usize::MAX,
         |d| d[16..].iter().all(|&b| b == d[16]),
     ),
@@ -508,18 +436,18 @@ const CELLS: &[Cell] = &[
         PivcoTreeMode::Huffman,
         JointEffort::Plain,
     ),
-    // Joint length and shape fit, Fast effort, on text.
+    // Joint length and shape fit, Fast effort, on the sampled text histogram a fast preset fits.
     fit(
         "joint-fast",
-        &DICKENS_COUNTS,
+        &DICKENS_SAMPLED_COUNTS,
         PivcoTreeMode::Huffman,
         JointEffort::Fast,
     ),
-    // Same on a wide alphabet with one majority symbol: shallow cost rows and the majority
-    // skeleton, which `fit/joint-fast` does not reach.
+    // Same on a wide alphabet with one majority symbol: the majority skeleton and its cost rows,
+    // which `fit/joint-fast` does not reach.
     fit(
         "joint-fast-wide",
-        &ROBOTNESS_COUNTS,
+        &CALGARY_PIC_SAMPLED_COUNTS,
         PivcoTreeMode::Huffman,
         JointEffort::Fast,
     ),
@@ -591,16 +519,8 @@ const CELLS: &[Cell] = &[
     block(
         "node",
         "small",
-        || node(leaf(200), balanced(0, 128)),
-        |n| {
-            iid(n, 0x51C0_2014, |r| {
-                if r.chance(128) {
-                    sym(0, r.below(128))
-                } else {
-                    200
-                }
-            })
-        },
+        common::small_nodes_tree,
+        common::small_nodes,
         (8, 4 * KIB),
         false,
         Root::Raw,
@@ -617,16 +537,17 @@ const CELLS: &[Cell] = &[
         Root::Flat,
         false,
     ),
-    // Horizontal depth-4 tile packing: an AVX-512 kernel of its own, and the fused flat-root
-    // encoder on NEON.
+    // 1 KiB blocks, 16 flat children of depth 2 to 4 with about 32 rows each: the scalar packer
+    // and the scalar tails of the SIMD packers, which only short tiles reach. Encode twin of the
+    // `kernels[flat/tails]` decode cell.
     block(
         "pack",
-        "h4",
-        || flat(4, false, 0..=255),
-        |n| iid(n, 0x51C0_2016, |r| r.below(16)),
-        (8, 32 * KIB),
+        "tails",
+        common::short_tiles_tree,
+        common::short_tiles,
+        (32, KIB),
         false,
-        Root::Flat,
+        Root::Raw,
         false,
     ),
     // rANS coding of a 3% root bitmap (AdvEngineID bursts) under pha.
@@ -674,18 +595,6 @@ fn fit_tree(counts: &[u64; MAX_SYMBOLS], mode: PivcoTreeMode, effort: JointEffor
         .unwrap()
 }
 
-fn root_of(headers: &[u8]) -> Option<Root> {
-    match headers
-        .first()
-        .map(|&m| BitmapMarker::from_byte(m).unwrap())
-    {
-        None => Some(Root::Flat),
-        Some(BitmapMarker::Raw) => Some(Root::Raw),
-        Some(BitmapMarker::Rans { .. }) => Some(Root::Rans),
-        Some(_) => None,
-    }
-}
-
 /// Encodes every block once, decodes it back and checks its root, and checks that the container
 /// keeps the forced tree for every block.
 fn check_blocks(cell: &Cell, tree: &PivcoTree, input: &[u8], block: usize, pha: bool, root: Root) {
@@ -726,7 +635,7 @@ fn check_blocks(cell: &Cell, tree: &PivcoTree, input: &[u8], block: usize, pha: 
 fn encode_kernels(bencher: Bencher, cell: &Cell) {
     match cell.work {
         Work::Histogram { data, chunk, claim } => {
-            let input = data();
+            let input = common::page_aligned(&data());
             assert!(claim(&input), "{cell}: input does not take the named path");
             let mut counts = [0u64; MAX_SYMBOLS];
             for piece in input.chunks(chunk) {
@@ -737,14 +646,14 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
                 .counter(BytesCount::new(input.len()))
                 .bench_local(|| {
                     let mut counts = [0u64; MAX_SYMBOLS];
-                    for piece in divan::black_box(&input).chunks(chunk) {
+                    for piece in divan::black_box(&*input).chunks(chunk) {
                         pivco::accumulate_histogram(piece, &mut counts);
                     }
                     counts
                 });
         }
         Work::Sampled { data } => {
-            let input = data();
+            let input = common::page_aligned(&data());
             let tree = ByteEncoder::fit_tree(&input, ByteOptions::ph(), false).unwrap();
             // The patch gives every byte of the input a code, including bytes the sample missed.
             let lens = tree.code_lens();
@@ -760,29 +669,36 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
             bencher
                 .counter(BytesCount::new(input.len()))
                 .bench_local(|| {
-                    ByteEncoder::fit_tree(divan::black_box(&input), ByteOptions::ph(), false)
+                    ByteEncoder::fit_tree(divan::black_box(&*input), ByteOptions::ph(), false)
                         .unwrap()
                 });
         }
         Work::Plan { data } => {
-            let input = data();
+            let input = common::page_aligned(&data());
             let opts = ByteOptions::ph()
                 .with_block_size(KIB)
                 .with_segment_blocks(4);
             let mut out = Vec::new();
             pivco::compress_bytes_into(&input, opts, &mut out).unwrap();
             assert!(
-                pivco::decompress_bytes(&out).unwrap() == input,
+                pivco::decompress_bytes(&out).unwrap() == *input,
                 "{cell}: round trip"
             );
             let mut trees = Vec::new();
             let view = BytesView::parse(&out, &mut trees).unwrap();
             assert_eq!(view.num_blocks(), input.len() / KIB, "{cell}");
+            // Uniform bytes cannot clear the coding gate, so every block is a raw copy under one
+            // tree: the cell times the per-segment estimates, not block encoding or tree switching.
+            assert!(
+                (0..view.num_blocks()).all(|b| view.block_is_raw(b)),
+                "{cell}: a block was encoded"
+            );
+            assert_eq!(trees.len(), 1, "{cell}: planning switched trees");
             bencher
                 .counter(BytesCount::new(input.len()))
                 .bench_local(|| {
                     out.clear();
-                    pivco::compress_bytes_into(divan::black_box(&input), opts, &mut out).unwrap();
+                    pivco::compress_bytes_into(divan::black_box(&*input), opts, &mut out).unwrap();
                 });
         }
         Work::Fit {
@@ -793,6 +709,14 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
             let counts: [u64; MAX_SYMBOLS] = counts.map(u64::from);
             let tree = fit_tree(&counts, mode, effort);
             check_fit(cell, &tree, &counts);
+            // The Fast fit takes the majority skeleton only when one symbol holds half the weight.
+            let total: u64 = counts.iter().sum();
+            let majority = counts.iter().any(|&c| 2 * c >= total);
+            match cell.variant {
+                "joint-fast" => assert!(!majority, "{cell}: majority symbol"),
+                "joint-fast-wide" => assert!(majority, "{cell}: no majority symbol"),
+                _ => {}
+            }
             if cell.variant == "joint-exact-wide" {
                 let symbols = counts.iter().filter(|&&c| c > 0).count();
                 assert!(
@@ -826,14 +750,14 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
         } => {
             let tree = PivcoTree::from_bytes(&tree()).unwrap();
             assert_eq!(tree.rank_to_sym().len() == 256, all_bytes, "{cell}");
-            let input = data(block * blocks);
+            let input = common::page_aligned(&data(block * blocks));
             check_blocks(cell, &tree, &input, block, pha, root);
             let mut enc = ByteEncoder::with_capacity(block);
             let (mut headers, mut body) = (Vec::new(), Vec::new());
             let mut encode_all = || {
                 headers.clear();
                 body.clear();
-                for chunk in divan::black_box(&input).chunks(block) {
+                for chunk in divan::black_box(&*input).chunks(block) {
                     enc.encode_block(&tree, chunk, pha, &mut headers, &mut body)
                         .unwrap();
                 }

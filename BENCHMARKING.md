@@ -204,14 +204,18 @@ rANS decoders are branch-free on every target), vertical depth 2 (never written)
 in its own cell on every CodSpeed leg. Each cell calls one public entry point:
 `pivco::accumulate_histogram`, `ByteEncoder::fit_tree`, `pivco::compress_bytes_into`,
 `PivcoTree::from_histogram_with_options` on a fixed histogram, or `ByteEncoder::encode_block` under
-a tree forced with `PivcoTree::from_bytes`. Inputs are generated in process with the same
-`SplitMix64` as the kernel matrix, shaped after the real column each cell names. The fit cells use
-real histograms instead (the first 512 KiB of `silesia.dickens`, `silesia.mozilla`, `silesia.nci`
-and `hits.URL`, and all of `hits.Robotness`), because a synthetic histogram reaches a different mix of fit functions. Setup
-checks the histogram against a scalar count, that every block decodes back with its expected root
+a tree forced with `PivcoTree::from_bytes`. Inputs are generated in process with the generators
+and tree builders of the kernel matrix (`benches/common/mod.rs`), shaped after the real column
+each cell names, and copied to a page-aligned buffer so their placement cannot move the timing. The
+fit cells use real histograms instead (the first 512 KiB of `silesia.dickens`, `silesia.mozilla`,
+`silesia.nci` and `hits.URL`, exact; and the sampled histograms that `ByteOptions::fast()` with pha
+fits on that Dickens prefix and on `ref.calgary_pic`), because a synthetic histogram reaches a
+different mix of fit functions. Setup checks the histogram against a scalar count, that every block decodes back with its expected root
 marker and that the container keeps the forced tree, that a fitted tree is a complete code within
 `MAX_CODE_LEN` (a joint fit must differ from the plain fit, an alphabetic one must keep byte
-order), and that each input takes the path the cell is named for. The `encode_block` cells run
+order, a Fast fit on a majority symbol must be `fit/joint-fast-wide`), that `plan/segments` stores
+every block raw under one tree, and that each input takes the path the cell is named for. The
+`encode_block` cells run
 their timed body once during setup, so simulation's single measured iteration does not pay for the
 first growth of the output buffers. CodSpeed names the cells
 `encode_kernels[<stage>/<variant>]` (`encode_kernels_avx512[...]` and `encode_kernels_neon[...]` on
@@ -231,40 +235,82 @@ so a change to the kernel they target shows diluted, and a change to the checked
 of them. NEON was not profiled; the cells that claim a NEON kernel of their own do so from the
 source.
 
+### Reading the encode cells
+
+The simulation charge per L1 miss (see [Reading the kernel cells](#reading-the-kernel-cells))
+dilutes the streaming encode cells as it does the decode cells, and it is per byte, so a smaller
+input does not help. Judge histogram, partition and packing changes on the walltime legs. The tree
+fits touch little memory and are mostly instructions, so read them in simulation, which is steady
+on unchanged code; on AVX-512 walltime `fit/joint-fast` has moved 10% with no change. Instruction shares are from callgrind on the AVX2 build (cold iteration).
+The bands are the range of the median over CI runs of unchanged cell code, only two or three per
+cell so far, so they are provisional; a dash means not measured.
+
+| Cell | Instructions in simulation | AVX-512 band | NEON band |
+|---|---|---|---|
+| `hist/dense` | 76% | under 1% | - |
+| `hist/skewed` | 64% | under 1% | - |
+| `hist/short` | 82% | - | - |
+| `hist/bool` | 14% | 2% | 5% |
+| `hist/runs` | 14% | - | - |
+| `hist/sampled` | 44% | 7.7% | - |
+| `plan/segments` | 68% | - | - |
+| `fit/huffman` | 68% | under 1% | - |
+| `fit/joint-fast` | 82% | 10.5% | 0.1% |
+| `fit/joint-fast-wide` | 90% | 5.1% | - |
+| `fit/joint-exact` | 87% | under 1% | - |
+| `fit/joint-exact-wide` | 88% | - | - |
+| `fit/alphabetic` | 92% | - | - |
+| `split/root` | 54% | - | - |
+| `split/two-vector` | 47% | - | - |
+| `split/one-vector` | 37% | - | - |
+| `node/small` | 89% | - | - |
+| `pack/v6` | 29% | - | - |
+| `pack/tails` | 91% | - | - |
+| `rans/p03` | 34% (rANS and table choice 20%) | 5.8% | - |
+
+`hist/bool` was bimodal on walltime (medians 22% apart across runs of one binary) while its input
+sat wherever the allocator put it; with the page-aligned input, six local runs agree within 0.3%.
+`fit/joint-fast` and `fit/joint-fast-wide` changed histogram in this revision, so their bands
+predate it.
+
 | Cell | Input | Reason |
 |---|---|---|
 | `hist/dense` | 256 KiB Dickens-shaped text | Exact histogram above 8 KiB, the largest encode stage (19% of real encode time on average, up to 77%); about half of Dickens/pha encode, mixed with fit and split there |
-| `hist/skewed` | 256 KiB AdvEngineID-shaped bursts, half the 64-byte blocks constant | The scalar histogram of AVX2 and NEON coalesces repeated words, so its speed depends on the data (0.03 to 0.30 ns/B on real columns); same code as `hist/dense` on AVX-512 |
+| `hist/skewed` | 256 KiB AdvEngineID-shaped bursts, half the 64-byte blocks constant | The scalar histogram of AVX2 and NEON coalesces repeated words, so its speed depends on the data (0.03 to 0.30 ns/B on real columns); same code as `hist/dense` on AVX-512. Graviton coalesces 256-byte blocks, and only 7% of those are constant here (9% in real AdvEngineID), so on NEON the cell mostly runs the plain count; `hist/runs` is the NEON coalescer cell |
 | `hist/short` | 32 pieces of 4 KiB text | The separate path for inputs of 256 B to 8 KiB, which dominates 1 KiB-block encode (up to 75%); no end-to-end case encodes 1 KiB blocks |
 | `hist/bool` | 512 KiB IsRefresh-shaped 0/1 | Boolean path, a kernel of its own on AVX2 and NEON; IsRefresh/ph mixes it with the leaf-pair partition |
-| `hist/runs` | 512 KiB CounterID-shaped constant | AVX-512 constant-suffix shortcut and the coalescer's best case; small and may be noisy |
+| `hist/runs` | 512 KiB CounterID-shaped constant | AVX-512 constant-suffix shortcut and the coalescer's best case on every target; small and may be noisy |
 | `hist/sampled` | 256 KiB text, `fit_tree` with ph options | Sampled histogram and unseen-symbol search (`find_first_unseen`), used by fast presets (up to 71%); text has bytes rare enough for the sample to miss. The plain Huffman fit is the rest |
-| `plan/segments` | 64 KiB uniform bytes, ph, 1 KiB blocks, 4-block segments | Per-block and per-segment entropy estimates (up to 66%, 24% on average at 1 KiB); about half the cell, the short histogram most of the rest |
+| `plan/segments` | 64 KiB uniform bytes, ph, 1 KiB blocks, 4-block segments | Per-segment coded and entropy bit estimates on a 256-symbol histogram, the worst case of the entropy loop (text has 60 to 90 symbols), plus the short histogram (up to 66%, 24% on average at 1 KiB). Every block is stored raw under one tree, so the cell neither encodes a block nor fits or switches a segment tree |
 | `fit/huffman` | mozilla histogram, plain | The fit of ph and pha, and the only cell for it (up to 17%) |
-| `fit/joint-fast` | Dickens histogram, Fast | Joint length and shape fit, the largest stage of fast presets (25% on average, up to 58%); no end-to-end case encodes with a fast preset |
-| `fit/joint-fast-wide` | Robotness histogram, Fast | A wide alphabet with one majority symbol runs other joint functions (shallow cost rows, majority skeleton) than text |
+| `fit/joint-fast` | Dickens histogram as a fast preset samples it, Fast | Joint length and shape fit, the largest stage of fast presets (25% on average, up to 58%); no end-to-end case encodes with a fast preset. The sampled histogram takes the 8-slot skeleton, as `fast()` does on the 512 KiB prefix; the exact one also runs the 16-slot fallback, three times the cost |
+| `fit/joint-fast-wide` | `ref.calgary_pic` histogram as a fast preset samples it (159 symbols, one 87%), Fast | A majority symbol runs the majority skeleton and its cost rows instead of the text skeletons. Inputs of 512 KiB or less whose sample holds more than 64 symbols and a majority (`hits.Robotness`) get a plain fit instead, so this shape reaches the joint fit through a sparse sample or above 512 KiB |
 | `fit/joint-exact` | Dickens histogram, Exact | Joint slot DP; 30% of mixed bytes pha-exact encode, mixed with histogram and split there |
 | `fit/joint-exact-wide` | URL histogram, Exact | 145 symbols reach the packed SIMD slot DP (128 or more), which the text histogram does not |
 | `fit/alphabetic` | NCI histogram, order-preserving | Length-limited alphabetic DP, the largest stage of every op preset (36% on average at 32 KiB, up to 90%); Dickens runs the same functions but takes 2.5 ms in simulation |
 | `split/root` | All-256 tree, 37.5% of rows right, 4 x 32 KiB | Fused symbol map and root partition (`mapped_partition`, `partition_mapped_avx2`; the map and partition kernels on NEON). On x86 the symbol map never runs alone, so this is its cell |
 | `split/two-vector` | Four balanced levels, uniform rows, 2 x 32 KiB | Inner partition that keeps both sides, the largest per-block encode kernel on AVX2 (16% on average) |
 | `split/one-vector` | Spine keeping 80% per level, 2 x 32 KiB | Inner partition that keeps one side: 7 to 8% on average on AVX2, and a NEON kernel of its own |
-| `node/small` | 128 leaves under one leaf, 8 x 4 KiB | Per-node setup, short partitions, bitmap policy and emit; encode twin of `kernels[node/small]` |
+| `node/small` | 128 leaves under one leaf, 8 x 4 KiB | Per-node setup, short partitions, bitmap policy and emit; encode twin of `kernels[node/small]`, on the first half of its input |
 | `pack/v6` | Vertical depth-6 root, uniform codes, 4 x 32 KiB | Vertical tile packing; one generic source serves every depth, so one depth stands for all |
-| `pack/h4` | Horizontal depth-4 root, uniform codes | AVX-512 depth-4 packer, and the fused flat-root encoder on NEON; under 5% of encode on AVX2 |
+| `pack/tails` | 16 horizontal flats of depth 2 to 4 beside one leaf, about 32 rows each, 32 x 1 KiB | Scalar flat packer and the scalar tails of the SIMD packers, which only short tiles reach (12% of real log_apache ph encode at 1 KiB, `pack_flat_tail_raw` up to 10%); 30% of the cell's instructions, the small partitions most of the rest. Encode twin of `kernels[flat/tails]`, same input |
 | `rans/p03` | Leaf pair, AdvEngineID bursts, pha | rANS bitmap coding and static table choice (7% of every 32 KiB pha preset, up to 49%); AdvEngineID/pha mixes it with the histogram |
 
-Streams are 8 blocks of 32 KiB unless the table says otherwise. `hist/runs`, `fit/joint-exact-wide`
-and `pack/h4` cover the least real time and are the first to drop if the matrix must shrink.
+Streams are 8 blocks of 32 KiB unless the table says otherwise. `hist/runs` and
+`fit/joint-exact-wide` cover the least real time and are the first to drop if the matrix must
+shrink.
 
 Left out: layout choice (never above 0.6% of encode); the three-symbol spine, the two-leaf
-partition, the narrower fused-root variants and short flat tails, which only the trusted path of a
-full encode reaches (CounterID/pha and IsRefresh/ph already spend a third or more there); the
+partition and the fused flat-root encoders in the form production runs, which only the trusted
+path of a full encode reaches (CounterID/pha and IsRefresh/ph already spend a third or more there;
+`encode_block` runs the checked instantiation); the
 partition that keeps neither side, static table selection alone, sparse bitmaps and container
 serialization (each under 1% on average); rANS at other densities (same kernel, same time); the
-other flat depths (horizontals other than h4 are under 7% combined, verticals share one source);
-the joint `Auto` effort (the Fast and Exact kernels); and planning on text (the histogram dominates
-it).
+horizontal flat packers at full tiles (all under 7% combined; the AVX-512 depth-4 packer averages
+0.3%, at most 7.2%), and other vertical depths (one source serves them all); the 16-slot Fast
+skeleton fallback (8.6% of fast-pha encode of Dickens at 8 MiB, 3.9% of xml at 512 KiB); the joint
+`Auto` effort (the Fast and Exact kernels); planning on text (the histogram dominates it); and
+segment tree switching (no cell plans an input with two regimes).
 
 ## Real data against C
 

@@ -65,13 +65,13 @@ Use micro benchmarks for kernels and macro benchmarks for common workloads. A ch
 encode kernel is judged by its `kernels[...]` or `encode_kernels[...]` cells on the walltime legs,
 so give its pull request the `bench/codspeed` label: the cell for the op or stage it changes must
 move by more than its noise band, and the others must not move beyond theirs. Simulation shows a
-kernel change diluted by each cell's memory traffic, except in the tree-fit cells, which are almost
-all instructions and are best read there; BENCHMARKING.md lists the bands and the dilution per cell
-for [decode](BENCHMARKING.md#reading-the-kernel-cells) and [encode](BENCHMARKING.md#reading-the-encode-cells).
-The end-to-end cases, `bench/all` and `bench/vs-c` guard common real workloads: use them for
-encoder, format and preset changes, and to check that a kernel gain survives on real data. Do not
-add an end-to-end case to show a kernel change; add or adjust a kernel cell and name the regression
-it catches.
+kernel change diluted by each cell's memory traffic, except in the tree-fit cells, which are mostly
+instructions and are best read there; BENCHMARKING.md lists the bands and the dilution per cell for
+[decode](BENCHMARKING.md#reading-the-kernel-cells) and
+[encode](BENCHMARKING.md#reading-the-encode-cells). The end-to-end cases, `bench/all` and
+`bench/vs-c` guard common real workloads: use them for encoder, format and preset changes, and to
+check that a kernel gain survives on real data. Do not add an end-to-end case to show a kernel
+change; add or adjust a kernel cell and name the regression it catches.
 
 Keep existing benchmark names when the workload stays the same so CodSpeed can compare its
 history. Put full mode and corpus sweeps in local runs. Use the `bench/vs-c` PR label for
