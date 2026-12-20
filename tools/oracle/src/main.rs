@@ -71,7 +71,7 @@ fn cli() -> Command {
                 .long("trees")
                 .requires("measure")
                 .value_parser(value_parser!(PathBuf))
-                .help("Replay a search TSV or two-column label/tree TSV instead of searching"),
+                .help("Replay search output or {label, tree} JSON Lines instead of searching"),
         )
         .arg(
             Arg::new("limit")
@@ -95,7 +95,7 @@ fn cli() -> Command {
                 .long("output")
                 .short('o')
                 .value_parser(value_parser!(PathBuf))
-                .help("Save candidate trees or timings in a new TSV file"),
+                .help("Save candidate trees or timings in a new JSON Lines file"),
         )
 }
 
@@ -238,15 +238,16 @@ impl Column {
                 } else if let Some(file) = out {
                     for c in frontier {
                         let estimate = self.model.estimate(&c.tree, &counts, rows, self.pha)?;
-                        writeln!(
-                            file,
-                            "{name}\t{variant}\t{}\t{:.9}\t{}\t{:.9}\t{}",
-                            c.bytes,
-                            c.decode_ns,
-                            estimate.bytes(),
-                            estimate.decode_ns(),
-                            hex(&c.tree.to_bytes())
-                        )?;
+                        let row = serde_json::json!({
+                            "order": name,
+                            "layout": variant,
+                            "bytes": c.bytes,
+                            "decode_ns": c.decode_ns,
+                            "model_bytes": estimate.bytes(),
+                            "model_decode_ns": estimate.decode_ns(),
+                            "tree": hex(&c.tree.to_bytes()),
+                        });
+                        writeln!(file, "{row}")?;
                     }
                 }
             }
