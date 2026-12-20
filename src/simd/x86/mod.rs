@@ -100,11 +100,12 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
     }
 });
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(any(test, feature = "oracle"), feature = "std"))]
 std::thread_local! {
-    /// Lets tests run the `AVX2` kernels on a machine that also has `AVX-512`.
-    pub(super) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Lets tests and the offline oracle run the `AVX2` kernels on a machine that also has `AVX-512`.
+    pub(crate) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     /// Lets tests fall back past `AVX2` to scalar paths.
+    #[cfg(test)]
     pub(super) static DISABLE_AVX2: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
@@ -112,7 +113,7 @@ std::thread_local! {
 pub(crate) fn features() -> X86Features {
     #[cfg(feature = "std")]
     {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "oracle"))]
         {
             let mut feats = *X86_FEATURES;
             if DISABLE_AVX512.with(core::cell::Cell::get) {
@@ -120,12 +121,13 @@ pub(crate) fn features() -> X86Features {
                 feats.avx512_vpopcnt = false;
                 feats.avx512_hist = false;
             }
+            #[cfg(test)]
             if DISABLE_AVX2.with(core::cell::Cell::get) {
                 feats.avx2 = false;
             }
             feats
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "oracle")))]
         *X86_FEATURES
     }
     #[cfg(not(feature = "std"))]

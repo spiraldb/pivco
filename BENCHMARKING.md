@@ -12,6 +12,72 @@ with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). C
 benchmarks on CodSpeed, and compares with C only on request (see [Comparing with C in a pull
 request](#comparing-with-c-in-a-pull-request)).
 
+## Limited tree oracle
+
+The oracle answers one question: with today's wire format and decode kernels,
+which tree decodes a column fastest within a byte limit? Both stay fixed, so any
+faster tree it finds is speed the encoder could reach by choosing differently.
+Its results serve three purposes:
+
+- Measure the encoder. The gap between a preset's tree and the best tree at the
+  same size shows how much the preset's choice leaves behind, and why.
+- Check the cost model. `pivco::cost` predicts decode time from a tree's shape,
+  and the oracle uses it to propose candidates. Measured times show where its
+  rankings are wrong and provide the data to refit it.
+- Steer kernel work. The operations and shapes that dominate the best trees are
+  the ones worth optimizing. A kernel for a shape that no best tree uses cannot
+  help real data.
+
+Kernel and CPU changes move the answer, so repeat the search after either.
+
+Use the [Python driver](tools/oracle/README.md) for cached searches, batch
+comparisons and immutable targets. Single-column runs need only the binary.
+
+Build the standalone binary and pass a raw byte column. It prints the
+smallest projected block and the fastest estimated decode time for each
+symbol order. Those two estimates can come from different trees.
+
+```sh
+cargo build --release -p pivco-oracle
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --output target/trees.jsonl
+```
+
+The defaults are PHA and 16 KiB blocks. Choose the model with `--backend`
+(`neon`, `avx2` or `avx512`), bitmap policy with `--mode` (`ph` or `pha`),
+and block size in bytes with `--block`. Use `--orders frequency,exact,fast,natural`
+to include Fast, or `--variants full,horizontal` to compare both layout policies.
+Duplicate orders are skipped.
+
+The optional output is JSON Lines with one object per candidate: `order`, `layout`,
+unpadded block `bytes`, estimated `decode_ns`, `model_bytes` and `model_decode_ns`
+after rescoring with `Model::estimate`, and the candidate `tree` in hex. Choose a new
+output path.
+
+The dynamic program retains the size and decode tradeoffs for each fixed
+order under an additive cost model. It projects a histogram onto one block
+and excludes cross-node fusion during pruning. Container overhead, actual
+bitmap costs and CPU timings can change the winner. A model frontier is
+a starting set of candidates, with no guarantee of hardware optimality.
+
+Add `--measure` to compress the column, check round trips and time full
+decode. The backend must be available on the host. The first half of the
+rounds selects a tree at each size budget and the second half reports
+throughput. The speed pick has no size constraint.
+
+```sh
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure \
+    --trees target/trees.jsonl --rounds 32 --output target/times.jsonl
+```
+
+Automatic search samples up to `--limit 32` new trees alongside Fast and
+Exact. Use `--limit 0` for every model candidate. `--trees` replays every
+row of a saved search, or JSON Lines objects with a hex `tree` and an optional
+`label`. All encoded streams must fit in memory. Each measurement row holds
+`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
+and `times_ns`, one whole-column latency in nanoseconds per round.
+
 ## Byte cost model
 
 Add the `bench/byte-cost` label to a same-repository PR to run the Intel and
