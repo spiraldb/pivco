@@ -45,7 +45,14 @@ Exact. Use `--limit 0` for every model candidate. `--trees` replays every
 row of a saved search, or JSON Lines objects with a hex `tree` and an optional
 `label`. All encoded streams must fit in memory. Each measurement row holds
 `labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
-and `times_ns`, one whole-column latency in nanoseconds per round.
+`times_ns`, one whole-column latency in nanoseconds per round, and `batch`, the decodes
+averaged into each of those times.
+
+Every stream is decoded once untimed before round 0. Each sample then repeats the decode
+until it covers about 512 KB of output and at least `--min-sample-ms` (default 2 ms), sized
+per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB batch. On small
+columns this halves how far a stream's paired speedup moves between schedule seeds. It does
+not remove layout effects between two copies of the same stream.
 
 ## Python driver
 
