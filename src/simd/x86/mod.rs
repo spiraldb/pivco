@@ -25,8 +25,6 @@ use core::arch::x86_64::_mm256_broadcastsi128_si256;
 use core::arch::x86_64::_mm256_set1_epi8;
 use core::arch::x86_64::_mm256_shuffle_epi8;
 use core::arch::x86_64::_mm256_slli_epi16;
-#[cfg(feature = "std")]
-use std::sync::LazyLock;
 
 pub(super) use dp::dp_double_row_avx2;
 pub(super) use dp::dp_double_row_triangular_avx2;
@@ -77,28 +75,37 @@ pub(crate) struct X86Features {
     pub(crate) avx512_hist: bool,
 }
 
-#[cfg(feature = "std")]
-static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
-    let popcnt = std::arch::is_x86_feature_detected!("popcnt");
-    let avx2 = std::arch::is_x86_feature_detected!("avx2");
-    let avx512 = std::arch::is_x86_feature_detected!("avx512f")
-        && std::arch::is_x86_feature_detected!("avx512bw")
-        && std::arch::is_x86_feature_detected!("avx512vl")
-        && std::arch::is_x86_feature_detected!("avx512vbmi")
-        && std::arch::is_x86_feature_detected!("avx512vbmi2")
-        && std::arch::is_x86_feature_detected!("avx512dq")
-        && std::arch::is_x86_feature_detected!("bmi2")
-        && popcnt;
+cpufeatures::new!(cpu_popcnt, "popcnt");
+cpufeatures::new!(cpu_avx2, "avx2");
+cpufeatures::new!(
+    cpu_avx512,
+    "avx512f",
+    "avx512bw",
+    "avx512vl",
+    "avx512vbmi",
+    "avx512vbmi2",
+    "avx512dq",
+    "bmi2",
+    "popcnt"
+);
+cpufeatures::new!(cpu_avx512_vpopcnt, "avx512vpopcntdq");
+cpufeatures::new!(cpu_avx512_hist, "gfni", "avx512bitalg");
+
+/// Detects the kernels' feature sets. `cpufeatures` reads `CPUID` and, for vector extensions,
+/// checks that the OS saves their registers (`XGETBV`), so this works without `std`. Each set is
+/// cached after its first check, and sets the build already enables need no runtime check.
+#[inline]
+fn detect() -> X86Features {
+    let popcnt = cpu_popcnt::get();
+    let avx512 = cpu_avx512::get();
     X86Features {
         popcnt,
-        avx2,
+        avx2: cpu_avx2::get(),
         avx512,
-        avx512_vpopcnt: avx512 && std::arch::is_x86_feature_detected!("avx512vpopcntdq"),
-        avx512_hist: avx512
-            && std::arch::is_x86_feature_detected!("gfni")
-            && std::arch::is_x86_feature_detected!("avx512bitalg"),
+        avx512_vpopcnt: avx512 && cpu_avx512_vpopcnt::get(),
+        avx512_hist: avx512 && cpu_avx512_hist::get(),
     }
-});
+}
 
 #[cfg(all(test, feature = "std"))]
 std::thread_local! {
@@ -110,139 +117,21 @@ std::thread_local! {
 
 #[inline]
 pub(crate) fn features() -> X86Features {
-    #[cfg(feature = "std")]
+    #[cfg(all(test, feature = "std"))]
     {
-        #[cfg(test)]
-        {
-            let mut feats = *X86_FEATURES;
-            if DISABLE_AVX512.with(core::cell::Cell::get) {
-                feats.avx512 = false;
-                feats.avx512_vpopcnt = false;
-                feats.avx512_hist = false;
-            }
-            if DISABLE_AVX2.with(core::cell::Cell::get) {
-                feats.avx2 = false;
-            }
-            feats
+        let mut feats = detect();
+        if DISABLE_AVX512.with(core::cell::Cell::get) {
+            feats.avx512 = false;
+            feats.avx512_vpopcnt = false;
+            feats.avx512_hist = false;
         }
-        #[cfg(not(test))]
-        *X86_FEATURES
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        cpuid_features()
-    }
-}
-
-/// Detects the kernels' feature sets with `CPUID` and `XGETBV`, for `no_std` builds where
-/// `is_x86_feature_detected!` is unavailable. The result is cached after the first call.
-#[cfg(not(feature = "std"))]
-#[inline]
-fn cpuid_features() -> X86Features {
-    use core::sync::atomic::AtomicUsize;
-    use core::sync::atomic::Ordering;
-
-    static BITS: AtomicUsize = AtomicUsize::new(0);
-    let mut bits = BITS.load(Ordering::Relaxed);
-    if bits == 0 {
-        bits = detect_bits() | 1;
-        BITS.store(bits, Ordering::Relaxed);
-    }
-    let has = |b: usize| bits & b != 0;
-    X86Features {
-        popcnt: has(POPCNT),
-        avx2: has(AVX2),
-        avx512: has(AVX512),
-        avx512_vpopcnt: has(AVX512) && has(VPOPCNT),
-        avx512_hist: has(AVX512) && has(HIST),
-    }
-}
-
-#[cfg(not(feature = "std"))]
-const POPCNT: usize = 1 << 1;
-#[cfg(not(feature = "std"))]
-const AVX2: usize = 1 << 2;
-#[cfg(not(feature = "std"))]
-const AVX512: usize = 1 << 3;
-#[cfg(not(feature = "std"))]
-const VPOPCNT: usize = 1 << 4;
-#[cfg(not(feature = "std"))]
-const HIST: usize = 1 << 5;
-
-/// Reads `CPUID` leaves 1 and 7 and, when the OS enables `XSAVE`, the register state it saves
-/// (`XCR0`): a vector extension is usable only if the OS saves its registers.
-#[cfg(not(feature = "std"))]
-#[cold]
-#[inline(never)]
-fn detect_bits() -> usize {
-    use core::arch::x86_64::__cpuid_count;
-    use core::arch::x86_64::CpuidResult;
-
-    // `__cpuid_count` is safe from Rust 1.94 on, but unsafe at the crate's MSRV.
-    #[allow(unused_unsafe, reason = "`__cpuid_count` is unsafe before Rust 1.94")]
-    // SAFETY: every x86_64 CPU implements `CPUID`.
-    let cpuid = |leaf: u32, sub_leaf: u32| unsafe { __cpuid_count(leaf, sub_leaf) };
-    let bit = |reg: u32, n: u32| reg >> n & 1 != 0;
-    let max_leaf = cpuid(0, 0).eax;
-    let leaf1 = cpuid(1, 0);
-    let leaf7 = if max_leaf >= 7 {
-        cpuid(7, 0)
-    } else {
-        CpuidResult {
-            eax: 0,
-            ebx: 0,
-            ecx: 0,
-            edx: 0,
+        if DISABLE_AVX2.with(core::cell::Cell::get) {
+            feats.avx2 = false;
         }
-    };
-    let xcr0 = if bit(leaf1.ecx, 27) {
-        // SAFETY: CPUID.1:ECX.OSXSAVE[bit 27] says the OS enabled `XGETBV`.
-        unsafe { xgetbv0() }
-    } else {
-        0
-    };
-    let os_avx = xcr0 & 0b110 == 0b110;
-    let os_avx512 = os_avx && xcr0 & 0b1110_0000 == 0b1110_0000;
-
-    let popcnt = bit(leaf1.ecx, 23);
-    let avx2 = os_avx && bit(leaf1.ecx, 28) && bit(leaf7.ebx, 5);
-    let bmi2 = bit(leaf7.ebx, 8);
-    let avx512 = os_avx512
-        && avx2
-        && popcnt
-        && bmi2
-        && bit(leaf7.ebx, 16) // avx512f
-        && bit(leaf7.ebx, 17) // avx512dq
-        && bit(leaf7.ebx, 30) // avx512bw
-        && bit(leaf7.ebx, 31) // avx512vl
-        && bit(leaf7.ecx, 1) // avx512vbmi
-        && bit(leaf7.ecx, 6); // avx512vbmi2
-    let mut bits = 0;
-    if popcnt {
-        bits |= POPCNT;
+        feats
     }
-    if avx2 {
-        bits |= AVX2;
-    }
-    if avx512 {
-        bits |= AVX512;
-    }
-    if bit(leaf7.ecx, 14) {
-        bits |= VPOPCNT;
-    }
-    if bit(leaf7.ecx, 8) && bit(leaf7.ecx, 12) {
-        bits |= HIST; // gfni and avx512bitalg
-    }
-    bits
-}
-
-/// # Safety
-/// The OS must have enabled `XGETBV` (`CPUID.1:ECX.OSXSAVE`).
-#[cfg(not(feature = "std"))]
-#[target_feature(enable = "xsave")]
-unsafe fn xgetbv0() -> u64 {
-    // SAFETY: the caller checked OSXSAVE.
-    unsafe { core::arch::x86_64::_xgetbv(0) }
+    #[cfg(not(all(test, feature = "std")))]
+    detect()
 }
 
 /// Broadcasts the 16-byte rows of a `K * 16`-entry table to both 128-bit lanes, for

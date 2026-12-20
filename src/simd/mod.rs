@@ -18,6 +18,10 @@
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
+use level::Level;
+use level::level;
+
+mod level;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
 #[cfg(target_arch = "x86_64")]
@@ -336,32 +340,35 @@ pub(crate) fn popcount_bits(bm: &[u8], bit_len: usize) -> usize {
         bm.len() >= bit_len.div_ceil(8),
         "bitmap too short for bit_len={bit_len}"
     );
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        // `popcount_bits_neon` accumulates into 8 `u16` lanes (each <= 65,535 -> safe up to
-        // 524,280 bits) and widens horizontally via `vaddlvq_u16` (`u32`).
-        if (128..=524_280).contains(&bit_len) {
-            // SAFETY: `cfg` guarantees NEON; `bm` has at least `ceil(bit_len / 8)` bytes.
-            return unsafe { neon::popcount_bits_neon(bm, bit_len) };
+    match level() {
+        Level::Scalar => popcount_bits_scalar(bm, bit_len),
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        Level::Neon => {
+            // `popcount_bits_neon` accumulates into 8 `u16` lanes (each <= 65,535 -> safe up to
+            // 524,280 bits) and widens horizontally via `vaddlvq_u16` (`u32`).
+            if (128..=524_280).contains(&bit_len) {
+                // SAFETY: NEON is enabled; `bm` has at least `ceil(bit_len / 8)` bytes.
+                unsafe { neon::popcount_bits_neon(bm, bit_len) }
+            } else {
+                popcount_bits_scalar(bm, bit_len)
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 | Level::Avx512 => {
+            if bit_len >= 512 {
+                // SAFETY: the level includes `avx2+popcnt`; `bm` covers `bit_len` bits.
+                unsafe { x86::popcount_bits_avx2(bm, bit_len) }
+            } else {
+                // SAFETY: the level includes `popcnt`; `bm` covers `bit_len` bits.
+                unsafe { x86::popcount_bits_popcnt(bm, bit_len) }
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx512Ice => {
+            // SAFETY: the level includes `avx512f+bw+vpopcntdq+bmi2`; `bm` covers `bit_len` bits.
+            unsafe { x86_512::popcount_bits_avx512(bm, bit_len) }
         }
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512_vpopcnt {
-            // SAFETY: Runtime CPUID verified `avx512f+bw+vpopcntdq`; `bm` covers `bit_len` bits.
-            return unsafe { x86_512::popcount_bits_avx512(bm, bit_len) };
-        }
-        if bit_len >= 512 && feats.avx2 && feats.popcnt {
-            // SAFETY: Runtime CPUID verified `avx2+popcnt`; `bm` covers `bit_len` bits.
-            return unsafe { x86::popcount_bits_avx2(bm, bit_len) };
-        }
-        if feats.popcnt {
-            // SAFETY: Runtime CPUID verified `popcnt`; `bm` covers `bit_len` bits.
-            return unsafe { x86::popcount_bits_popcnt(bm, bit_len) };
-        }
-    }
-    popcount_bits_scalar(bm, bit_len)
 }
 
 /// Portable scalar implementation of [`popcount_bits`].
@@ -1434,25 +1441,42 @@ pub(crate) fn map_bytes_lut_checked(
 /// Returns `true` iff every byte in `bytes` equals `expected`.
 #[inline]
 pub(crate) fn all_bytes_eq(bytes: &[u8], expected: u8) -> bool {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if !neon_disabled_for_tests() && bytes.len() >= 16 {
-            // SAFETY: `cfg` guarantees NEON.
-            return unsafe { neon::all_bytes_eq_neon(bytes, expected) };
+    match level() {
+        Level::Scalar => all_bytes_eq_scalar(bytes, expected),
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        Level::Neon => {
+            if bytes.len() >= 16 {
+                // SAFETY: NEON is enabled.
+                unsafe { neon::all_bytes_eq_neon(bytes, expected) }
+            } else {
+                all_bytes_eq_scalar(bytes, expected)
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 => {
+            if bytes.len() >= 32 {
+                // SAFETY: the level includes `avx2`.
+                unsafe { x86::all_bytes_eq_avx2(bytes, expected) }
+            } else {
+                all_bytes_eq_scalar(bytes, expected)
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx512 | Level::Avx512Ice => {
+            if bytes.len() >= 64 {
+                // SAFETY: the level includes `avx512f+bw+bmi2`.
+                unsafe { x86_512::all_bytes_eq_avx512(bytes, expected) }
+            } else if bytes.len() >= 32 {
+                // SAFETY: the level includes `avx2`.
+                unsafe { x86::all_bytes_eq_avx2(bytes, expected) }
+            } else {
+                all_bytes_eq_scalar(bytes, expected)
+            }
         }
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if bytes.len() >= 64 && feats.avx512 {
-            // SAFETY: Runtime CPUID verified `avx512f+bw+bmi2`.
-            return unsafe { x86_512::all_bytes_eq_avx512(bytes, expected) };
-        }
-        if bytes.len() >= 32 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`.
-            return unsafe { x86::all_bytes_eq_avx2(bytes, expected) };
-        }
-    }
+}
+
+fn all_bytes_eq_scalar(bytes: &[u8], expected: u8) -> bool {
     let rep = u64::from(expected) * 0x0101_0101_0101_0101;
     let (words, tail) = bytes.as_chunks::<8>();
     for chunk in words {
@@ -1548,32 +1572,41 @@ pub(crate) fn pack_eq_bytes(src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> us
     let len = src.len();
     let nbytes = len.div_ceil(8);
     assert!(bm_out.len() >= nbytes);
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if !neon_disabled_for_tests() && len >= 8 {
-            // SAFETY: `cfg` guarantees NEON and `bm_out` holds `nbytes` writable bytes.
-            return unsafe { neon::pack_eq_bytes_neon(src, target_sym, &mut bm_out[..nbytes]) };
+    let bm = &mut bm_out[..nbytes];
+    match level() {
+        Level::Scalar => pack_eq_bytes_scalar(src, target_sym, bm),
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        Level::Neon => {
+            if len >= 8 {
+                // SAFETY: NEON is enabled and `bm` holds `nbytes` writable bytes.
+                unsafe { neon::pack_eq_bytes_neon(src, target_sym, bm) }
+            } else {
+                pack_eq_bytes_scalar(src, target_sym, bm)
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 => {
+            if len >= 32 {
+                // SAFETY: the level includes `avx2` and `bm` holds `nbytes` bytes.
+                unsafe { x86::pack_eq_bytes_avx2(src, target_sym, bm) }
+            } else {
+                pack_eq_bytes_scalar(src, target_sym, bm)
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx512 | Level::Avx512Ice => {
+            // SAFETY: the level includes `avx512f+bw+bmi2+popcnt` and `bm` holds `nbytes` bytes.
+            unsafe { x86_512::pack_eq_bytes_avx512(src, target_sym, bm) }
         }
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set and `bm_out` holds `nbytes` bytes.
-            return unsafe {
-                x86_512::pack_eq_bytes_avx512(src, target_sym, &mut bm_out[..nbytes])
-            };
-        }
-        if len >= 32 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `bm_out` holds `nbytes` bytes.
-            return unsafe { x86::pack_eq_bytes_avx2(src, target_sym, &mut bm_out[..nbytes]) };
-        }
-    }
-    bm_out[..nbytes].fill(0);
+}
+
+fn pack_eq_bytes_scalar(src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
+    bm.fill(0);
     let mut rc = 0usize;
     for (idx, &b) in src.iter().enumerate() {
         if b == target_sym {
-            bm_out[idx >> 3] |= 1u8 << (idx & 7);
+            bm[idx >> 3] |= 1u8 << (idx & 7);
             rc += 1;
         }
     }

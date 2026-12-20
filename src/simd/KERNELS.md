@@ -15,14 +15,20 @@ column's own. Other notation:
 
 Keep this table in step with `mod.rs`: a change to a ladder updates its row in the same PR.
 
+Ops converted to `level::Level` (`popcount_bits`, `all_bytes_eq`, `pack_eq_bytes`) read the level
+once and `match` on it with no wildcard arm. Their `match` is the authoritative version of their
+row. Levels: `Scalar`, `Neon` (compile time), `Avx2` (AVX2 + POPCNT), `Avx512` (the `x86_512`
+set) and `Avx512Ice` (`Avx512` plus VPOPCNTDQ, GFNI and BITALG). Detection uses `cpufeatures`,
+which works without `std`.
+
 ## bits
 
 | Op | NEON | AVX-512 | AVX2 | Default |
 |---|---|---|---|---|
-| `popcount_bits` | `popcount_bits_neon` [128 ≤ bits ≤ 524,280] | `popcount_bits_avx512` [VPOPCNTDQ], else → AVX2 | `popcount_bits_avx2` [bits ≥ 512, popcnt]; then `popcount_bits_popcnt` [popcnt only] | `popcount_bits_scalar` |
+| `popcount_bits` | `popcount_bits_neon` [128 ≤ bits ≤ 524,280] | `Avx512Ice`: `popcount_bits_avx512`; `Avx512`: the AVX2 arm | `popcount_bits_avx2` [bits ≥ 512], else `popcount_bits_popcnt` | `popcount_bits_scalar` |
 | `rank_before` | — | — | — | inline word popcount |
-| `all_bytes_eq` | `all_bytes_eq_neon` [len ≥ 16] | `all_bytes_eq_avx512` [len ≥ 64] | `all_bytes_eq_avx2` [len ≥ 32] | inline `u64` compare |
-| `pack_eq_bytes` | `pack_eq_bytes_neon` [len ≥ 8] | `pack_eq_bytes_avx512` [any len] | `pack_eq_bytes_avx2` [len ≥ 32] | inline loop |
+| `all_bytes_eq` | `all_bytes_eq_neon` [len ≥ 16] | `all_bytes_eq_avx512` [len ≥ 64], else `all_bytes_eq_avx2` [len ≥ 32] | `all_bytes_eq_avx2` [len ≥ 32] | `all_bytes_eq_scalar` |
+| `pack_eq_bytes` | `pack_eq_bytes_neon` [len ≥ 8] | `pack_eq_bytes_avx512` [any len] | `pack_eq_bytes_avx2` [len ≥ 32] | `pack_eq_bytes_scalar` |
 | `pack_64_bytes01` | `pack_64_bytes01_neon` [always; no scalar compiled] | → AVX2 | `pack_64_bytes01_avx2` | `pack_64_bytes01_scalar` (SWAR) |
 | `pack_bytes01_words` | — (per chunk `pack_64_bytes01` → NEON) | → AVX2 | `pack_bytes01_words_avx2` | per-chunk `pack_64_bytes01` |
 | `count_pop01238_bytes` | `count_pop01238_bytes_neon` [len ≥ 16] | `count_pop01238_bytes_avx512` [GFNI + BITALG], else → AVX2 | `count_pop01238_bytes_avx2` [len ≥ 32] | `count_pop01238_bytes_scalar` |
