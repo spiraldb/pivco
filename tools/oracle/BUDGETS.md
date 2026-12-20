@@ -14,7 +14,7 @@ The driver checks the input digest and configuration, then remeasures the
 trees on the current build. It includes Fast and Exact with one tree and
 the default encoder with segment selection enabled. All three use the
 requested block size and bitmap mode. The binary's `--include-default`
-row uses `@default` in place of a single tree and `-` in place of a model
+row uses `@default` in place of a single tree and `null` in place of a model
 estimate. If the default produces identical bytes to a trial it shares
 that trial's timings.
 
