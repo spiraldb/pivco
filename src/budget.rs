@@ -91,8 +91,9 @@ const UNKNOWN_NS_PER_BYTE: f64 = 1.0;
 /// The candidate option sets for `base`, deduplicated. The first is `base` with flat subtrees,
 /// plain joint effort and exact histograms.
 ///
-/// Each keeps `base`'s bitmap family, block size, segmentation, depth limit, version and tree
-/// mode. Order-preserving trees have no joint effort, so they have the first candidate only.
+/// Each keeps `base`'s bitmap family, block size, depth limit, version and tree mode, and all but
+/// the last keep its segmentation; the last builds one tree for the whole input. Order-preserving
+/// trees have no joint effort, so they have the first candidate only.
 pub(crate) fn candidates(base: ByteOptions) -> Vec<ByteOptions> {
     let anchor = base
         .with_allow_flat(true)
@@ -148,7 +149,11 @@ fn model_ns(
 /// Compresses `input` within `budget` for readers on `target`, appending the container to `out`.
 ///
 /// `base` supplies the bitmap family (PH or PHA), block size, segmentation, depth limit, version
-/// and tree mode. The output equals [`compress_bytes`](crate::compress_bytes) with the returned
+/// and tree mode. Its `allow_flat`, `joint_effort` and `sampled_histograms` are not used: every
+/// candidate allows flat subtrees and sets the other two itself, and one candidate builds a single
+/// tree whatever `segment_blocks` is.
+///
+/// The output equals [`compress_bytes`](crate::compress_bytes) with the returned
 /// [`BudgetChoice::options`], and its length is at most `budget.limit(choice.smallest_bytes)`.
 /// The same arguments give the same bytes on every host. On error, `out` is truncated back to its
 /// original length.
