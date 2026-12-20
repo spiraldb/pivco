@@ -210,11 +210,12 @@ chosen at run time, whatever `RUSTFLAGS` says. Force a C tier with `PIVCO_PRIMS`
 ## Comparing with C in a pull request
 
 Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
-`pivco` and C on every input, whole, on AVX-512 and NEON hosts, and updates the reports on each
-later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
+`pivco` and C on every input, whole, on AVX-512, AVX2 and NEON hosts, and updates the reports on
+each later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
 better), encode time and decode time (below 1 is faster). The comment opens with geometric means
-per mode and highlights the cases furthest behind C. The breakdown separates byte columns
-from text and binary inputs. Expand the table to see every case. The same job measures the
+per mode and highlights the cases furthest behind C. The breakdown separates byte columns from
+text and binary inputs. Follow the **All cases** link for the per-input tables, which are in the
+run's step summaries. The same job measures the
 base branch on the same host and reports it in separate columns. Remove the label to stop the runs.
 
 The same table locally:
