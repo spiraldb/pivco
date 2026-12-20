@@ -14,10 +14,6 @@ request](#comparing-with-c-in-a-pull-request)).
 
 ## Limited tree oracle
 
-<<<<<<< HEAD
-Use the [Python driver](tools/oracle/README.md) for cached searches, batch
-comparisons and immutable targets. Single-column runs need only the binary.
-=======
 The oracle answers one question: with today's wire format and decode kernels,
 which tree decodes a column fastest within a byte limit? Both stay fixed, so any
 faster tree it finds is speed the encoder could reach by choosing differently.
@@ -32,7 +28,9 @@ Its results serve three purposes:
   help real data.
 
 Kernel and CPU changes move the answer, so repeat the search after either.
->>>>>>> origin/joe/oracle-replay
+
+Use the [Python driver](tools/oracle/README.md) for cached searches, batch
+comparisons and immutable targets. Single-column runs need only the binary.
 
 Build the standalone binary and pass a raw byte column. It prints the
 smallest projected block and the fastest estimated decode time for each
