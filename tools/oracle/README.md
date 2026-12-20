@@ -13,7 +13,7 @@ target/release/pivco-oracle --help
 ```
 
 The [binary guide](../../BENCHMARKING.md#limited-tree-oracle) covers search,
-timing and TSV output. The optional Python driver builds this same binary.
+timing and JSON Lines output. The optional Python driver builds this same binary.
 
 How much faster could a column decode with a different tree and the same byte
 budget? Use `search` to nominate trees, `check` to test a planner against those
