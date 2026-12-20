@@ -5,11 +5,6 @@
 //! The target is independent of the host. Compare trees by weighting the number
 //! of writes, reads and the transfer time per compressed byte.
 //!
-//! For data shared across machines, use [`estimate_portable`]. If the writer
-//! is known, combine its [`Estimate::encode_ns`] with the portable decode time.
-//! For a known reader, [`Model::new`] selects the shared rates for its backend.
-//! Use [`Model::estimate_with`] for measured exceptions on that backend.
-//!
 //! ```
 //! use pivco::{ByteEncoder, ByteOptions, histogram, cost::{Model, Target}};
 //! let data = b"abbcabbcabbc";
@@ -20,6 +15,9 @@
 //! assert!(score_ns > 0.0);
 //! # Ok::<(), pivco::Error>(())
 //! ```
+//!
+//! [`Model::with_scales`] multiplies the time of selected operations, for example by
+//! ratios measured on the reader. The oracle search prices trees with the same model.
 //!
 //! Size covers the two streams of [`crate::ByteEncoder::encode_block`]. Tree fitting,
 //! serialization and container fallback are outside this estimate. Adaptive bitmap
@@ -77,6 +75,59 @@ pub enum Op {
     Tail,
 }
 
+impl Op {
+    // Dense index into `Scales`. Flat and vertical widths are 2..=7.
+    fn slot(self) -> usize {
+        let width = |d: u8| usize::from(d.clamp(2, 7)) - 2;
+        match self {
+            Self::Block => 0,
+            Self::Node => 1,
+            Self::Copy => 2,
+            Self::Fill => 3,
+            Self::Map => 4,
+            Self::Pair => 5,
+            Self::OneVector => 6,
+            Self::TwoVectors => 7,
+            Self::SparseMerge => 8,
+            Self::RawBitmap => 9,
+            Self::Sparse => 10,
+            Self::Rans => 11,
+            Self::Fused4 => 12,
+            Self::Tail => 13,
+            Self::Flat(d) => 14 + width(d),
+            Self::Vertical(d) => 20 + width(d),
+        }
+    }
+}
+
+/// Timing multipliers for one operation. A value of 1.0 keeps the default.
+///
+/// A multiplier scales the whole time of each step of this operation in its direction:
+/// the kernel, memory traffic and cache spill terms alike. Sizes and work counts are
+/// unchanged. Apply scales only to the target and kernel version they were measured on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpScale {
+    pub op: Op,
+    pub encode: f64,
+    pub decode: f64,
+}
+
+impl OpScale {
+    /// Largest accepted multiplier. Its inverse is the smallest.
+    pub const MAX: f64 = 1024.0;
+}
+
+const SCALE_SLOTS: usize = 26;
+
+/// Encode and decode multipliers per operation slot. Single precision keeps the
+/// model small enough to pass by value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scales([[f32; 2]; SCALE_SLOTS]);
+
+impl Scales {
+    const IDENTITY: Self = Self([[1.0; 2]; SCALE_SLOTS]);
+}
+
 /// Cost of one part of a node, in one direction. Instruction counts are static
 /// loop-work proxies. Traffic includes scratch, excluding table loads and overreads.
 #[derive(Default, Debug, Clone, Copy)]
@@ -125,73 +176,13 @@ impl Estimate {
     }
 }
 
-/// Expected cost per block for an equal mix of NEON, AVX2 and AVX-512.
-/// The serialized block is shared by all three readers.
-#[derive(Clone, Copy, Debug)]
-pub struct PortableEstimate {
-    pub bytes: usize,
-    pub encode_ns: f64,
-    pub decode_ns: f64,
-}
-
-/// Price a tree before the reader's architecture is known. Each backend
-/// walks the same tree with its own cache budget and kernel dispatch rules.
-/// The result is independent of the host running the estimator.
-///
-/// ```
-/// use pivco::{ByteEncoder, ByteOptions, cost::estimate_portable, histogram};
-/// let data = b"abbcabbcabbc";
-/// let tree = ByteEncoder::fit_tree(data, ByteOptions::pha(), false)?;
-/// let cost = estimate_portable(&tree, &histogram(data), data.len(), true)?;
-/// let score_ns = cost.encode_ns + 4.0 * cost.decode_ns + cost.bytes as f64;
-/// assert!(score_ns > 0.0);
-/// # Ok::<(), pivco::Error>(())
-/// ```
-pub fn estimate_portable(
-    tree: &PivcoTree,
-    counts: &[u64; MAX_SYMBOLS],
-    rows: usize,
-    pha: bool,
-) -> Result<PortableEstimate> {
-    let targets = [Target::Neon, Target::Avx2, Target::Avx512];
-    let prefix = project(tree, counts, rows)?;
-    let mut cost = Estimate::default();
-    let (mut encode_ns, mut decode_ns) = (0.0, 0.0);
-    for target in targets {
-        // Share the projected counts and the allocation for the step breakdown.
-        cost = Model::new(target).walk(tree, &prefix, rows, pha, cost.steps);
-        encode_ns += cost.encode_ns();
-        decode_ns += cost.decode_ns();
-    }
-    Ok(PortableEstimate {
-        bytes: cost.bytes(),
-        encode_ns: encode_ns / targets.len() as f64,
-        decode_ns: decode_ns / targets.len() as f64,
-    })
-}
-
-/// Multipliers for a measured operation. A value of 1.0 keeps the default.
-/// Apply these only to the backend and kernel version used for calibration.
-#[derive(Clone, Copy, Debug)]
-pub struct OpScale {
-    pub op: Op,
-    pub encode: f64,
-    pub decode: f64,
-}
-
-/// Optional, caller-selected calibration for a specific machine.
-#[derive(Clone, Copy, Debug)]
-pub struct Calibration<'a> {
-    pub target: Target,
-    pub scales: &'a [OpScale],
-}
-
 /// Target assumptions for a warm block with reusable buffers.
 #[derive(Clone, Copy, Debug)]
 pub struct Model {
     pub target: Target,
     /// Effective per-core data cache capacity available to the kernel.
     pub l1_bytes: usize,
+    scales: Scales,
 }
 
 impl Model {
@@ -202,7 +193,54 @@ impl Model {
             Target::Avx2 => 32 * 1024,
             Target::Avx512 => 48 * 1024,
         };
-        Self { target, l1_bytes }
+        Self {
+            target,
+            l1_bytes,
+            scales: Scales::IDENTITY,
+        }
+    }
+
+    /// Multiply the time of the listed operations, replacing any earlier scales.
+    /// Unlisted operations keep the target's defaults, so an empty list restores them.
+    /// [`Self::estimate`] and the oracle search both price steps with these scales.
+    ///
+    /// Each multiplier must be within `1 / OpScale::MAX ..= OpScale::MAX` and is kept to
+    /// single precision. Flat and vertical operations take widths 2 to 7, and an
+    /// operation may be listed once.
+    ///
+    /// ```
+    /// use pivco::cost::{Model, Op, OpScale, Target};
+    /// use pivco::{PivcoTree, histogram};
+    /// let tree = PivcoTree::from_bytes(&[2, 0, 1, 2, 3])?;
+    /// let counts = histogram(&[0, 1, 2, 3]);
+    /// let model = Model::new(Target::Neon);
+    /// let faster = model.with_scales(&[OpScale { op: Op::Flat(2), encode: 1.0, decode: 0.8 }])?;
+    /// let base = model.estimate(&tree, &counts, 8192, false)?;
+    /// let scaled = faster.estimate(&tree, &counts, 8192, false)?;
+    /// assert!(scaled.decode_ns() < base.decode_ns());
+    /// assert_eq!(scaled.bytes(), base.bytes());
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
+    pub fn with_scales(mut self, scales: &[OpScale]) -> Result<Self> {
+        let valid = |m: f64| (1.0 / OpScale::MAX..=OpScale::MAX).contains(&m);
+        self.scales = Scales::IDENTITY;
+        let mut seen = [false; SCALE_SLOTS];
+        for scale in scales {
+            pivco_ensure!(
+                valid(scale.encode) && valid(scale.decode),
+                "Timing multipliers for {:?} must be within 1/{max}..={max}",
+                scale.op,
+                max = OpScale::MAX
+            );
+            if let Op::Flat(d) | Op::Vertical(d) = scale.op {
+                pivco_ensure!((2..=7).contains(&d), "No {:?} operation", scale.op);
+            }
+            let slot = scale.op.slot();
+            pivco_ensure!(!seen[slot], "{:?} is scaled twice", scale.op);
+            seen[slot] = true;
+            self.scales.0[slot] = [scale.encode as f32, scale.decode as f32];
+        }
+        Ok(self)
     }
 
     /// Project a sample histogram onto a single block. Supply the block's own
@@ -214,97 +252,46 @@ impl Model {
         rows: usize,
         pha: bool,
     ) -> Result<Estimate> {
-        let prefix = project(tree, counts, rows)?;
-        Ok(self.walk(tree, &prefix, rows, pha, Vec::new()))
-    }
-
-    fn walk(
-        self,
-        tree: &PivcoTree,
-        prefix: &[usize; MAX_SYMBOLS + 1],
-        rows: usize,
-        pha: bool,
-        mut steps: Vec<Step>,
-    ) -> Estimate {
-        steps.clear();
+        pivco_ensure!(
+            (1..=MAX_BYTE_BLOCK_SIZE).contains(&rows),
+            "Invalid block length {rows}"
+        );
+        let total: u128 = counts.iter().map(|&v| u128::from(v)).sum();
+        pivco_ensure!(total > 0, "Empty sample histogram");
+        // Round cumulative mass so sibling counts always sum to the parent.
+        let mut prefix = [0; MAX_SYMBOLS + 1];
+        let mut mass = 0;
+        for (i, &sym) in tree.rank_to_sym().iter().enumerate() {
+            mass += u128::from(counts[usize::from(sym)]);
+            prefix[i + 1] = ((mass * rows as u128 + total / 2) / total) as usize;
+        }
+        pivco_ensure!(mass == total, "Sample contains symbols missing from tree");
         let mut walk = Walk {
-            model: self,
+            model: *self,
             tree,
             prefix,
             pha,
-            cost: Estimate {
-                steps,
-                ..Estimate::default()
-            },
+            cost: Estimate::default(),
         };
         walk.add(0, Op::Block, rows, fixed(120), fixed(95));
         walk.visit(0, 0, rows);
         walk.cost.body_bytes = walk.cost.body_bytes.next_multiple_of(4);
-        walk.cost
+        Ok(walk.cost)
     }
 
-    /// Apply a machine's measured timing ratios to the matching operations.
-    /// Unlisted operations use the backend defaults. In case of duplicates
-    /// the first match wins. Sizes and work counts are unchanged.
-    ///
-    /// ```
-    /// use pivco::cost::{Calibration, Model, Op, OpScale, Target};
-    /// use pivco::{PivcoTree, histogram};
-    /// let tree = PivcoTree::from_bytes(&[2, 0, 1, 2, 3])?;
-    /// let custom = Calibration {
-    ///     target: Target::Neon,
-    ///     scales: &[OpScale { op: Op::Flat(2), encode: 1.0, decode: 0.8 }],
-    /// };
-    /// let model = Model::new(Target::Neon);
-    /// let cost = model.estimate_with(&tree, &histogram(&[0, 1, 2, 3]), 8192, false, &custom)?;
-    /// # Ok::<(), pivco::Error>(())
-    /// ```
-    pub fn estimate_with(
-        &self,
-        tree: &PivcoTree,
-        counts: &[u64; MAX_SYMBOLS],
-        rows: usize,
-        pha: bool,
-        calibration: &Calibration<'_>,
-    ) -> Result<Estimate> {
-        pivco_ensure!(
-            self.target == calibration.target,
-            "Calibration backend mismatch"
-        );
-        for scale in calibration.scales {
-            pivco_ensure!(
-                scale.encode.is_finite()
-                    && scale.encode > 0.0
-                    && scale.decode.is_finite()
-                    && scale.decode > 0.0,
-                "Timing multipliers must be positive and finite"
-            );
-        }
-        let mut cost = self.estimate(tree, counts, rows, pha)?;
-        for step in &mut cost.steps {
-            if let Some(scale) = calibration.scales.iter().find(|s| s.op == step.op) {
-                step.encode.ns *= scale.encode;
-                step.decode.ns *= scale.decode;
-            }
-        }
-        pivco_ensure!(
-            cost.encode_ns().is_finite() && cost.decode_ns().is_finite(),
-            "Calibrated time overflow"
-        );
-        Ok(cost)
-    }
-
-    fn step(self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {
+    fn step(&self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {
         let rates = rates::kernel(self.target, op);
         let (traffic, spill) = rates::memory(self.target);
+        let scale = self.scales.0[op.slot()];
         for (i, work) in [&mut encode, &mut decode].into_iter().enumerate() {
             work.outside_l1 = work
                 .working_set
                 .saturating_sub(self.l1_bytes)
                 .min(work.bytes);
-            work.ns = work.instructions as f64 * rates[i]
+            work.ns = (work.instructions as f64 * rates[i]
                 + work.bytes as f64 * traffic[i]
-                + work.outside_l1 as f64 * spill[i];
+                + work.outside_l1 as f64 * spill[i])
+                * f64::from(scale[i]);
         }
         Step {
             node,
@@ -317,7 +304,7 @@ impl Model {
 
     // Approximate steady-state instruction budgets per 64 input rows, in
     // NEON / AVX2 / AVX-512 order. Round short loops up to a vector.
-    fn kernel(self, rows: usize, per64: [usize; 3], bytes: usize, table: usize) -> Work {
+    fn kernel(&self, rows: usize, per64: [usize; 3], bytes: usize, table: usize) -> Work {
         let width = self.target.width();
         let index = match self.target {
             Target::Neon => 0,
@@ -344,32 +331,10 @@ const fn fixed(instructions: usize) -> Work {
     }
 }
 
-fn project(
-    tree: &PivcoTree,
-    counts: &[u64; MAX_SYMBOLS],
-    rows: usize,
-) -> Result<[usize; MAX_SYMBOLS + 1]> {
-    pivco_ensure!(
-        (1..=MAX_BYTE_BLOCK_SIZE).contains(&rows),
-        "Invalid block length {rows}"
-    );
-    let total: u128 = counts.iter().map(|&v| u128::from(v)).sum();
-    pivco_ensure!(total > 0, "Empty sample histogram");
-    // Round cumulative mass so sibling counts always sum to the parent.
-    let mut prefix = [0; MAX_SYMBOLS + 1];
-    let mut mass = 0;
-    for (i, &sym) in tree.rank_to_sym().iter().enumerate() {
-        mass += u128::from(counts[usize::from(sym)]);
-        prefix[i + 1] = ((mass * rows as u128 + total / 2) / total) as usize;
-    }
-    pivco_ensure!(mass == total, "Sample contains symbols missing from tree");
-    Ok(prefix)
-}
-
 struct Walk<'a> {
     model: Model,
     tree: &'a PivcoTree,
-    prefix: &'a [usize; MAX_SYMBOLS + 1],
+    prefix: [usize; MAX_SYMBOLS + 1],
     pha: bool,
     cost: Estimate,
 }
