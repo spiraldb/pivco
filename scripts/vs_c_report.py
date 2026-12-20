@@ -19,11 +19,6 @@ import math
 import sys
 
 MARKER = "<!-- pivco-bench-vs-c -->"
-ENTROPY_GROUPS = {
-    "jpeg.": "JPEG internal symbols",
-    "png.": "PNG residuals",
-    "zstd.": "Zstd internal symbols",
-}
 
 
 def load(path):
@@ -110,14 +105,9 @@ def main():
 
     # Byte columns (`*.u8`) include near-constant ones where per-segment trees win by several
     # times over C's single table, so they would swamp the text and binary inputs in one mean.
-    entropy_prefixes = tuple(ENTROPY_GROUPS)
     kinds = [
         ("byte columns", lambda name: name.endswith(".u8")),
-        ("entropy streams", lambda name: name.startswith(entropy_prefixes)),
-        (
-            "text and binary",
-            lambda name: not name.endswith(".u8") and not name.startswith(entropy_prefixes),
-        ),
+        ("text and binary", lambda name: not name.endswith(".u8")),
     ]
 
     def build_groups(mode_list):
@@ -321,30 +311,6 @@ def main():
         *top_rows,
     ]
 
-    entropy_rows = []
-    for prefix, label in ENTROPY_GROUPS.items():
-        keys = [k for k in head if k[1] == "pha" and k[0].startswith(prefix)]
-        if not keys:
-            continue
-        rates = [
-            f"{1000 * agg_gbs(head, keys, field):,.0f}"
-            for field in ("ours_encode_ns", "c_encode_ns", "ours_decode_ns", "c_decode_ns")
-        ]
-        delta = fmt_size_delta(
-            sum(head[k]["ours_size"] for k in keys),
-            sum(head[k]["c_size"] for k in keys),
-        )
-        entropy_rows.append("| " + " | ".join([label, *rates, delta]) + " |")
-    if entropy_rows:
-        lines += [
-            "",
-            "### PHA entropy streams (MB/s)",
-            "",
-            "| Input | Rust encode | C encode | Rust decode | C decode | Rust size vs C |",
-            "|---|---:|---:|---:|---:|---:|",
-            *entropy_rows,
-        ]
-
     # The cases furthest behind C (standard modes), which are where the work is.
     def worst(m, n=3):
         ks = sorted(std_keys or list(head), key=lambda k: head[k][m], reverse=True)[:n]
@@ -375,7 +341,7 @@ def main():
             )
             lines.append(f"Largest size increase vs base: {top}.  ")
 
-    # Detailed category breakdown, collapsed.
+    # Detailed category breakdown (byte columns vs text & binary) collapsed.
     if base is not None:
         summary_cols = [
             "inputs",
@@ -405,7 +371,7 @@ def main():
     if all_cat_groups:
         lines += [
             "",
-            "<details><summary>Breakdown by input type</summary>",
+            "<details><summary>Breakdown: byte columns vs text & binary</summary>",
             "",
             *summary_header,
             *render_summary_rows(all_cat_groups),

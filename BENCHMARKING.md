@@ -227,21 +227,6 @@ Subsequent runs reuse the verified inputs. All format-specific work happens befo
 Each symbol occupies one input byte. Sizes cover the Pivco containers for these streams
 and exclude the side information needed to reconstruct the original files.
 
-The report groups PHA results by format. Throughput in decimal MB/s uses total input bytes
-divided by the sum of the per-stream median times. Size change compares total Rust bytes
-with total C bytes. Negative values mean Rust used less space.
-
-### Reference run on Apple M3 Max
-
-Rust `2f604eb` and C `16b48fc` used 16 KiB blocks, whole streams and 11 alternating
-samples per case (`PIVCO_VS_C_SAMPLES=11`). The table shows that run in MB/s.
-
-| Input | Rust encode | C encode | Rust decode | C decode | Rust size vs C |
-|---|---:|---:|---:|---:|---:|
-| JPEG internal symbols | 2,084 | 1,418 | 10,963 | 7,443 | +0.84% |
-| PNG residuals | 2,053 | 1,120 | 7,949 | 4,024 | −0.52% |
-| Zstd internal symbols | 2,504 | 1,719 | 12,178 | 8,741 | +0.43% |
-
 ## Comparing with C in a pull request
 
 Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
