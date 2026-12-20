@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 import argparse
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -74,7 +75,16 @@ class OracleTests(unittest.TestCase):
 
     def test_cached_search_avoids_only_the_solver(self):
         def run(worker, settings, phase, output):
-            output.write_text("natural\tfull\t512\t10\t512\t10\t0001\n")
+            row = dict(
+                order="natural",
+                layout="full",
+                bytes=512,
+                decode_ns=10,
+                model_bytes=512,
+                model_decode_ns=10,
+                tree="0001",
+            )
+            output.write_text(json.dumps(row) + "\n")
 
         with (
             tempfile.TemporaryDirectory() as tmp,
