@@ -1201,16 +1201,25 @@ fn test_dominant_histogram_saturation_and_dense_fallback() -> Result<()> {
                             }
                         }
                     }
-                    let mut got = [13u64; 256];
-                    got[usize::from(dominant)] = u64::MAX - 15;
-                    got[0] = u64::MAX;
-                    let mut expected = got;
-                    for &b in &bytes {
-                        let c = &mut expected[usize::from(b)];
-                        *c = c.saturating_add(1);
+                    // Near-full bins check saturation. Small ones check the exact counts,
+                    // including the dominant byte's, which saturates in the first pass.
+                    for saturated in [true, false] {
+                        let mut got = [13u64; 256];
+                        if saturated {
+                            got[usize::from(dominant)] = u64::MAX - 15;
+                            got[0] = u64::MAX;
+                        }
+                        let mut expected = got;
+                        for &b in &bytes {
+                            let c = &mut expected[usize::from(b)];
+                            *c = c.saturating_add(1);
+                        }
+                        crate::tree::accumulate_histogram(&bytes, &mut got);
+                        assert_eq!(
+                            got, expected,
+                            "len={len} dominant={dominant} dense={dense} saturated={saturated}"
+                        );
                     }
-                    crate::tree::accumulate_histogram(&bytes, &mut got);
-                    assert_eq!(got, expected, "len={len} dominant={dominant} dense={dense}");
                 }
             }
         }
