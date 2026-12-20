@@ -12,10 +12,10 @@ use pivco::{ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes, hist
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn cli() -> Command {
-    let default_backend = if cfg!(target_arch = "aarch64") {
-        "neon"
-    } else {
-        "avx2"
+    let default_backend = match oracle::host_target() {
+        Target::Avx512 => "avx512",
+        Target::Avx2 => "avx2",
+        Target::Neon => "neon",
     };
     Command::new("pivco-oracle")
         .about("Search size and decode tradeoffs for a raw byte column")
