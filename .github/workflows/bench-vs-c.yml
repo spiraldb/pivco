@@ -141,12 +141,15 @@ jobs:
             base_args=(--base base.tsv)
             base_note=" against base \`${BASE_SHA:0:7}\`"
           fi
-          python3 scripts/vs_c_report.py head.tsv "${base_args[@]}" \
-            --marker "<!-- pivco-bench-vs-c-${FEATURES} -->" \
-            --title "pivco vs C on all inputs — ${LABEL}" \
-            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, median of 21 alternating samples. [Run]($RUN_URL)" \
-            > report.md
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          report_args=(
+            head.tsv "${base_args[@]}"
+            --marker "<!-- pivco-bench-vs-c-${FEATURES} -->"
+            --title "pivco vs C on all inputs — ${LABEL}"
+            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, median of 21 alternating samples. [All cases]($RUN_URL)"
+          )
+          # Three full per-case tables exceed the combined PR comment limit.
+          python3 scripts/vs_c_report.py "${report_args[@]}" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/vs_c_report.py "${report_args[@]}" --summary-only > report.md
       - name: Upload report
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

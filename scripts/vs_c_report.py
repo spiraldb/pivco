@@ -6,10 +6,11 @@
 """Render the TSV from `pivco-bench/examples/vs_c.rs` as the Markdown comment that the
 `bench/vs-c` label posts: pivco ÷ C for compression ratio, encode time and decode time. The
 comment opens with the geometric means per mode and the cases furthest behind C, and keeps every
-case in a collapsed table. With `--base`, it adds size deltas and direct Rust throughput changes
-against the base branch.
+case in a collapsed table unless `--summary-only` is given. With `--base`, it adds size deltas
+and direct Rust throughput changes against the base branch.
 
     python3 scripts/vs_c_report.py head.tsv [--base base.tsv] [--title TEXT] [--footer TEXT]
+        [--summary-only]
 """
 
 import argparse
@@ -88,6 +89,7 @@ def main():
     ap.add_argument("--title", default="pivco vs C")
     ap.add_argument("--footer", default="")
     ap.add_argument("--marker", default=MARKER)
+    ap.add_argument("--summary-only", action="store_true", help="omit per-case tables")
     args = ap.parse_args()
 
     head = load(args.head)
@@ -437,14 +439,14 @@ def main():
         out_lines += ["", "</details>"]
         return out_lines
 
-    if std_keys:
+    if std_keys and not args.summary_only:
         std_title = (
             f"All {len(std_keys)} standard cases"
             if extra_keys
             else f"All {len(std_keys)} cases"
         )
         lines += render_cases_collapse(std_title, std_keys)
-    if extra_keys:
+    if extra_keys and not args.summary_only:
         lines += render_cases_collapse(
             f"All {len(extra_keys)} fast / sampled cases ({', '.join(extra_modes)})",
             extra_keys,
