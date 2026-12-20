@@ -20,6 +20,8 @@ use core::arch::aarch64::vdupq_n_u8;
 use core::arch::aarch64::vdupq_n_u16;
 use core::arch::aarch64::vget_lane_u64;
 use core::arch::aarch64::vget_low_u8;
+#[cfg(target_endian = "little")]
+use core::arch::aarch64::vgetq_lane_u64;
 use core::arch::aarch64::vld1_u8;
 use core::arch::aarch64::vld1q_s8;
 use core::arch::aarch64::vld1q_u8;
@@ -220,6 +222,8 @@ unsafe fn merge_vec_vec_neon_checked(
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn load_mask_counts_pair(bm: *const u8) -> (uint64x2_t, uint64x2_t) {
+    // Keep the explicit load. Replacing it with vld1q_u8 slowed the generic
+    // AArch64 build on Dickens even when native builds were faster.
     let raw: uint8x16_t;
     // SAFETY: The caller provides 16 readable bitmap bytes.
     unsafe {
@@ -237,29 +241,10 @@ unsafe fn load_mask_counts_pair(bm: *const u8) -> (uint64x2_t, uint64x2_t) {
 #[cfg(target_endian = "little")]
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn mask_prefix_from_pair<const LANE: usize>(
-    masks: uint64x2_t,
-    counts: uint64x2_t,
-) -> (u64, u64) {
-    let mask: u64;
-    let pfx: u64;
-    // SAFETY: Callers select lane 0 or 1 from a pair returned by load_mask_counts_pair.
-    // Its byte counts sum to at most 64, so multiplication forms byte prefixes without
-    // carries. Early outputs must not alias the still-live multiplier input.
-    unsafe {
-        core::arch::asm!(
-            "umov {mask}, {masks:v}.d[{lane}]",
-            "umov {pfx}, {counts:v}.d[{lane}]",
-            "mul {pfx}, {pfx}, {ones}",
-            mask = out(reg) mask,
-            pfx = out(reg) pfx,
-            masks = in(vreg) masks,
-            counts = in(vreg) counts,
-            lane = const LANE,
-            ones = in(reg) 0x0101_0101_0101_0101u64,
-            options(pure, nomem, nostack, preserves_flags),
-        );
-    }
+fn mask_prefix_from_pair<const LANE: i32>(masks: uint64x2_t, counts: uint64x2_t) -> (u64, u64) {
+    // Each eight-byte lane sums to at most 64, so the prefix sums never carry.
+    let mask = vgetq_lane_u64::<LANE>(masks);
+    let pfx = vgetq_lane_u64::<LANE>(counts).wrapping_mul(0x0101_0101_0101_0101);
     (mask.to_le(), pfx)
 }
 
@@ -291,13 +276,13 @@ pub(in crate::simd) unsafe fn merge_vec_vec_neon(
     #[cfg(target_endian = "little")]
     macro_rules! consume_pair {
         ($masks:expr, $counts:expr) => {{
-            let (mask, pfx) = unsafe { mask_prefix_from_pair::<0>($masks, $counts) };
+            let (mask, pfx) = mask_prefix_from_pair::<0>($masks, $counts);
             unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
             let pop = (pfx >> 56) as usize;
             r_ptr = unsafe { r_ptr.add(pop) };
             l_ptr = unsafe { l_ptr.add(64 - pop) };
             o_ptr = unsafe { o_ptr.add(64) };
-            let (mask, pfx) = unsafe { mask_prefix_from_pair::<1>($masks, $counts) };
+            let (mask, pfx) = mask_prefix_from_pair::<1>($masks, $counts);
             unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
             let pop = (pfx >> 56) as usize;
             r_ptr = unsafe { r_ptr.add(pop) };
