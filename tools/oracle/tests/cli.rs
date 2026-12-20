@@ -12,7 +12,7 @@ fn standalone_search() {
     let dir = std::env::temp_dir().join(format!("pivco-oracle-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let input = dir.join("input");
-    let file = dir.join("frontier.tsv");
+    let file = dir.join("frontier.jsonl");
     std::fs::write(&input, b"abbcccccdddddddd").unwrap();
     let result = oracle()
         .arg(&input)
@@ -27,9 +27,14 @@ fn standalone_search() {
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains("natural"));
     let rows = std::fs::read_to_string(&file).unwrap();
-    assert!(rows.starts_with("natural\tfull\t"));
     for row in rows.lines() {
-        let wire = row.split('\t').nth(6).unwrap();
+        let row: serde_json::Value = serde_json::from_str(row).unwrap();
+        assert_eq!(
+            (row["order"].as_str(), row["layout"].as_str()),
+            (Some("natural"), Some("full"))
+        );
+        assert!(row["bytes"].as_u64().is_some() && row["model_decode_ns"].as_f64().is_some());
+        let wire = row["tree"].as_str().unwrap();
         let bytes: Vec<_> = (0..wire.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&wire[i..i + 2], 16).unwrap())
@@ -67,8 +72,8 @@ fn measure_and_replay() {
     let dir = std::env::temp_dir().join(format!("pivco-replay-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let input = dir.join("input");
-    let trees = dir.join("trees.tsv");
-    let times = dir.join("times.tsv");
+    let trees = dir.join("trees.jsonl");
+    let times = dir.join("times.jsonl");
     std::fs::write(&input, b"abbcccccdddddddd".repeat(1024)).unwrap();
     let invalid = oracle()
         .arg(&input)
@@ -77,7 +82,7 @@ fn measure_and_replay() {
         .unwrap();
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("multiple of four"));
-    std::fs::write(&trees, "invalid\t+f\n").unwrap();
+    std::fs::write(&trees, "{\"label\": \"invalid\", \"tree\": \"+f\"}\n").unwrap();
     let invalid = oracle()
         .arg(&input)
         .args(["--measure", "--trees"])
@@ -91,8 +96,14 @@ fn measure_and_replay() {
     std::fs::remove_file(&trees).unwrap();
     let search = oracle().arg(&input).arg("-o").arg(&trees).output().unwrap();
     assert!(search.status.success());
-    let original = std::fs::read_to_string(&trees).unwrap();
-    std::fs::write(&trees, format!("{original}{}", original.to_uppercase())).unwrap();
+    // Replaying the same trees in upper-case hex must not add candidates.
+    let mut rows = std::fs::read_to_string(&trees).unwrap();
+    for line in rows.clone().lines() {
+        let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+        row["tree"] = row["tree"].as_str().unwrap().to_uppercase().into();
+        rows.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(&trees, rows).unwrap();
     let run = oracle()
         .arg(&input)
         .args(["--measure", "--rounds", "4", "--trees"])
@@ -107,10 +118,31 @@ fn measure_and_replay() {
         String::from_utf8_lossy(&run.stderr)
     );
     let raw = std::fs::read_to_string(&times).unwrap();
-    assert!(raw.contains("fast") && raw.contains("exact"));
-    assert!(!raw.contains("candidate,candidate"));
-    for line in raw.lines() {
-        assert_eq!(line.split('\t').count(), 8);
+    let rows: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let labels: Vec<Vec<&str>> = rows
+        .iter()
+        .map(|r| {
+            r["labels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l.as_str().unwrap())
+                .collect()
+        })
+        .collect();
+    assert!(labels.iter().flatten().any(|&l| l == "fast"));
+    assert!(labels.iter().flatten().any(|&l| l == "exact"));
+    assert!(
+        labels
+            .iter()
+            .all(|l| l.iter().filter(|&&x| x == "candidate").count() <= 1)
+    );
+    for row in &rows {
+        assert_eq!(row["times_ns"].as_array().unwrap().len(), 4);
+        assert!(row["bytes"].as_u64().is_some() && row["tree"].as_str().is_some());
     }
     let run = oracle()
         .arg(&input)
