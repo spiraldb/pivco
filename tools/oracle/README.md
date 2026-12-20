@@ -189,10 +189,10 @@ The following commands use the pins from the Dickens example above.
 
 ```sh
 run=.bench-data/oracle/dickens-refined
-python3 -B tools/oracle/refine.py "$input" --backend neon --block 16384 --block 32768 \
+python3 -B tools/oracle/refine.py "$input" --block 16384 --block 32768 \
     --against "$pins/a" --out "$run"
-python3 -B tools/oracle/compare.py "$run" --csv "$run/gaps.csv"
-python3 -B tools/oracle/oracle.py check "$input" --backend neon --block 16384 --block 32768 \
+python3 -B tools/oracle/compare.py "$run" --jsonl "$run/gaps.jsonl"
+python3 -B tools/oracle/oracle.py check "$input" --block 16384 --block 32768 \
     --against "$run/guided"
 ```
 
@@ -229,6 +229,14 @@ and presets. The comparison uses the last 16 replay rounds.
   parent and edit used for every candidate, feedback, selection timings
   and independent replay. Changing CPU or binary marks the input historical.
   All timings come from the current worker.
+
+Measured result: on the six CI columns at 16 KiB, one run per host, guided
+edits beat the seed pool's nominee at the Fast and Exact budgets by a geomean
+of +1.5% and +1.3% on Intel AVX-512 and +1.9% and +3.6% on Graviton NEON;
+random edits scored +0.5% and 0.0% on Intel and 0.0% on Graviton. Most of
+that is inside the 2-3% A/A spread of a single run, so guidance has not been
+shown to beat the random control. The guided smallest streams were 0.2%
+smaller and decoded about 19% slower.
 
 Peak memory includes one compressed stream for each distinct tree in the
 combined pool. Start with the default budget for large columns.
