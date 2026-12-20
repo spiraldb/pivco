@@ -227,16 +227,21 @@ Subsequent runs reuse the verified inputs. All format-specific work happens befo
 Each symbol occupies one input byte. Sizes cover the Pivco containers for these streams
 and exclude the side information needed to reconstruct the original files.
 
+The report groups PHA results by format. Throughput in decimal MB/s uses total input bytes
+divided by the sum of the per-stream median times. Size change compares total Rust bytes
+with total C bytes. Negative values mean Rust used less space.
+
 ## Comparing with C in a pull request
 
 Add the `bench/vs-c` label to a pull request to run `.github/workflows/bench-vs-c.yml`. It times
 `pivco` and C on every input, whole, on AVX-512, AVX2 and NEON hosts, and updates the reports on
 each later push while the label stays. Each column is `pivco` ÷ C: compression ratio (above 1 is
 better), encode time and decode time (below 1 is faster). The comment opens with geometric means
-per mode and highlights the cases furthest behind C. The breakdown separates byte columns from
-text and binary inputs. Follow the **All cases** link for the per-input tables, which are in the
-run's step summaries. The same job measures the
-base branch on the same host and reports it in separate columns. Remove the label to stop the runs.
+per mode, then a table of PHA entropy streams by format, and highlights the cases furthest behind
+C. The breakdown separates byte columns, entropy streams, and text and binary inputs. Follow the
+**All cases** link for the per-input tables, which are in the run's step summaries. The same job
+measures the base branch on the same host and reports it in separate columns. Remove the label
+to stop the runs.
 
 The same table locally:
 
