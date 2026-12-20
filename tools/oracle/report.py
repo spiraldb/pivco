@@ -4,7 +4,6 @@
 """Compare current presets with measured oracle targets from a pin or run directory."""
 
 import argparse
-import csv
 import json
 from pathlib import Path
 from statistics import geometric_mean, median, quantiles
@@ -110,10 +109,19 @@ def summary(rows):
     )
 
 
+def write_jsonl(path, rows):
+    """Write each comparison as one JSON object with named fields, refusing to overwrite."""
+    with path.open("x") as file:
+        for r in rows:
+            file.write(json.dumps(r, sort_keys=True) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--csv", type=Path)
+    parser.add_argument(
+        "--jsonl", type=Path, help="write one JSON object per comparison to a new file"
+    )
     parser.add_argument(
         "--replay",
         type=Path,
@@ -153,11 +161,8 @@ def main():
             parser.error(f"{path.name}: {exc}")
     if len(systems) != 1:
         parser.error("expected reports for one build, backend and mode")
-    if args.csv:
-        with args.csv.open("w", newline="") as file:
-            writer = csv.DictWriter(file, fieldnames=rows[0])
-            writer.writeheader()
-            writer.writerows(rows)
+    if args.jsonl:
+        write_jsonl(args.jsonl, rows)
     print(
         rows[0]["backend"],
         rows[0]["mode"],

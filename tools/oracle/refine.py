@@ -4,8 +4,8 @@
 """Challenge a saved oracle search with guided tree edits and a random control."""
 
 import argparse
-import platform
 import random
+import subprocess
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -196,9 +196,10 @@ def main():
     parser.add_argument("--rounds", type=int, default=16)
     parser.add_argument("--block", type=int, action="append")
     parser.add_argument("--mode", choices=["ph", "pha"], default="pha")
-    default = "neon" if platform.machine().lower() in ("arm64", "aarch64") else "avx2"
     parser.add_argument(
-        "--backend", choices=["neon", "avx2", "avx512"], default=default
+        "--backend",
+        choices=["neon", "avx2", "avx512"],
+        help="defaults to the worker's choice for this host",
     )
     args = parser.parse_args()
     if min(args.width, args.steps) < 1 or args.rounds < 4 or args.rounds % 4:
@@ -214,8 +215,11 @@ def main():
         parser.error("require distinct filenames and distinct block sizes in 1..32768")
     if args.out.exists():
         parser.error("choose a new output directory")
-    oracle.check_pins(args, files, blocks)
     worker = oracle.build()
+    args.backend = args.backend or oracle.default_backend(
+        subprocess.run([worker, "--help"], check=True, capture_output=True, text=True).stdout
+    )
+    oracle.check_pins(args, files, blocks)
     system = oracle.identity(worker)
 
     args.created = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")

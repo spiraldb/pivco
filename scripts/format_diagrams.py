@@ -25,25 +25,28 @@ def hx(s: str) -> list[int]:
     return [int(b, 16) for b in s.split()]
 
 
-# Real encoder output, checked by src/tests/guide.rs.
+# Real encoder output, checked by src/tests/guide.rs. The running example is the 16 values
+# `abacabadabaeabaf`, whose PH tree has every kind of node: a leaf, non-leaf nodes and a flat node.
+RUN = "abacabadabaeabaf"
 EXAMPLES = {
-    # compress_bytes(&b"abac".repeat(8), ByteOptions::ph().with_block_size(32_768))
-    "abac8": hx(
-        "50 56 43 4f 01 00 00 80 20 00 00 00 00 00 00 00 00 00 00 00 08 00 00 00"
-        " 01 00 61 01 00 62 00 63 00 00 00 00 00 00 00 00 04 00 00 00 08 00 00 00"
-        " aa aa aa aa aa aa 00 00 00 10 00 00"
+    # compress_bytes(RUN, ByteOptions::ph().with_block_size(32_768))
+    "run": hx(
+        "50 56 43 4f 01 00 00 80 10 00 00 00 00 00 00 00 00 00 00 00 0b 00 00 00"
+        " 01 00 61 01 00 62 02 63 64 65 66 00"
+        " 00 00 00 00 00 00 00 00 06 00 00 00 04 00 00 00"
+        " aa aa aa e4 00 08 00 00 04 00"
     ),
-    # compress_bytes(b"abacbcbcaaaa", ByteOptions::ph().with_block_size(4))
-    "multi": hx(
-        "50 56 43 4f 01 00 04 00 0c 00 00 00 00 00 00 00 00 00 00 00 08 00 00 00"
-        " 01 00 61 01 00 62 00 63 00 00 00 00 00 00 00 00 00 00 00 00 04 00 00 80"
-        " 00 00 00 00 08 00 00 80 01 00 00 00 08 00 00 00 61 62 61 63 62 63 62 63 01"
+    # EncodedBytes::encode_with_tree(RUN + 16 × a + fedc, tree of RUN, PH, 16-value blocks)
+    "run3": hx(
+        "50 56 43 4f 01 00 10 00 24 00 00 00 00 00 00 00 00 00 00 00 0b 00 00 00"
+        " 01 00 61 01 00 62 02 63 64 65 66 00"
+        " 00 00 00 00 00 00 00 00 06 00 00 00 04 00 00 00"
+        " 07 00 00 00 04 00 00 00 07 00 00 00 08 00 00 80"
+        " aa aa aa e4 66 65 64 63 00 08 00 00 04 00 01"
     ),
-    # Under the tree fitted to `abac` (PH), encode_block writes headers, then body.
-    "abac-block": hx("00 02 00 00 0a 02 00 00"),
-    "bcbc-block": hx("02 00 0a 00 00 00"),
-    # Under the flat tree fitted to `abcd` (PH), encode_block writes an empty header span.
-    "abcd-flat-block": hx("e4 00 00 00"),
+    # Under the tree of RUN, encode_block writes headers, then body, for RUN and for 16 × a.
+    "run-block": hx("00 08 00 00 04 00 aa aa aa e4"),
+    "zero-block": hx("01"),
     # EncodedBytes::encode(input, ByteOptions::pha()): headers(), then bodies().
     "sparse": hx("03 01 00 40 00 00 00"),
     "rans": hx(
@@ -56,6 +59,10 @@ EXAMPLES = {
         + " 5a 5a"
     ),
 }
+
+# Each symbol's code in the tree of RUN: a path from the root, then a flat node's two bits.
+CODES = {"a": "0", "b": "10", "c": "1100", "d": "1101", "e": "1110", "f": "1111"}
+
 
 # ---------------------------------------------------------------------------- SVG helpers
 
@@ -163,85 +170,433 @@ CONTAINER_SPANS = [
     (0, 24, "p-hdr"),
     (5, 6, "pad"),
     (22, 24, "pad"),
-    (24, 32, "p-tree"),
-    (32, 48, "p-dir"),
-    (48, 54, "p-body"),
-    (54, 56, "pad"),
-    (56, 60, "p-nh"),
+    (24, 35, "p-tree"),
+    (35, 36, "pad"),
+    (36, 52, "p-dir"),
+    (52, 56, "p-body"),
+    (56, 62, "p-nh"),
 ]
 
+# Which node of the tree of RUN each bit of a code belongs to.
+NODE_CLS = {"root": "k-root", "right": "k-right", "flat": "k-flat"}
 
-def hero() -> str:
+
+def code_nodes(sym: str) -> list[str]:
+    nodes = ["root", "right", "flat", "flat"]
+    return nodes[: len(CODES[sym])]
+
+
+def tree_drawing(x, y, s=1.0, hl=(), labels=False) -> list[str]:
+    """The tree of RUN, with its top-left corner at (x, y), scaled by s.
+
+    `hl` names nodes to outline: root, a, node, b, flat.
+    """
+
+    def p(px, py):
+        return x + px * s, y + py * s
+
+    root, a, node, b_, flat = (
+        p(110, 18),
+        p(40, 96),
+        p(180, 96),
+        p(120, 174),
+        p(250, 174),
+    )
+    r = 15 * s
+    out = []
+    for (x1, y1), (x2, y2), bit in [
+        (root, a, 0),
+        (root, node, 1),
+        (node, b_, 0),
+        (node, flat, 1),
+    ]:
+        out.append(line(x1, y1, x2, y2 - 15 * s, "ar"))
+        mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+        out.append(text(mx + (-14 if bit == 0 else 8), my, bit, "small"))
+    for name, (cx, cy) in [("root", root), ("node", node)]:
+        out.append(f'<circle cx="{cx}" cy="{cy}" r="{r}" class="p-tree"/>')
+        if name in hl:
+            out.append(f'<circle cx="{cx}" cy="{cy}" r="{r + 5}" class="hl"/>')
+    lw, lh = 34 * s, 30 * s
+    for name, sym, (cx, cy) in [("a", "a", a), ("b", "b", b_)]:
+        out.append(cell(cx - lw / 2, cy - lh / 2, lw, lh, sym, "cell", "mono big"))
+        if name in hl:
+            out.append(
+                rect(cx - lw / 2 - 5, cy - lh / 2 - 5, lw + 10, lh + 10, "hl", 6)
+            )
+    fw = 130 * s
+    out.append(
+        cell(
+            flat[0] - fw / 2, flat[1] - lh / 2, fw, lh, "c d e f", "p-flat", "mono big"
+        )
+    )
+    if "flat" in hl:
+        out.append(
+            rect(flat[0] - fw / 2 - 5, flat[1] - lh / 2 - 5, fw + 10, lh + 10, "hl", 6)
+        )
+    if labels:
+        out.append(text(root[0] + 24, root[1] + 5, "non-leaf (root)", "small"))
+        out.append(text(node[0] + 24, node[1] + 5, "non-leaf", "small"))
+        out.append(text(a[0], a[1] + 34, "leaf", "small", "middle"))
+        out.append(text(b_[0], b_[1] + 34, "leaf", "small", "middle"))
+        out.append(text(flat[0], flat[1] + 34, "flat, d = 2", "small", "middle"))
+    return out
+
+
+def huffman_fig() -> str:
     b = []
-    vals = "abacabac"
-    b.append(text(20, 44, "values", "hd"))
-    b.append(text(20, 94, "root bits", "hd"))
-    b.append(text(20, 164, "right child", "hd"))
-    b.append(text(20, 214, "right bits", "hd"))
-    x0, w, g = 140, 32, 6
-    right = []
-    for i, v in enumerate(vals):
+    vals = RUN[:8]
+    bw, bg = 26, 3
+    # Huffman: the codes one after another.
+    x0 = 20
+    b.append(text(x0, 24, "Huffman: one code after another", "hd"))
+    x = x0
+    for v in vals:
+        code, nodes = CODES[v], code_nodes(v)
+        gw = len(code) * (bw + bg) - bg
+        b.append(text(x + gw / 2, 56, v, "mono big", "middle"))
+        for bit, node in zip(code, nodes):
+            b.append(cell(x, 66, bw, 30, bit, NODE_CLS[node]))
+            x += bw + bg
+        x += 8
+    b.append(text(x0, 124, "To reach value i, decode every value before it.", "small"))
+    # Wavelet: the same bits, grouped by node.
+    wx = 20
+    b.append(text(wx, 170, "wavelet tree: the same bits, node by node", "hd"))
+    rows = [
+        ("root", "every value", [(v, CODES[v][0]) for v in vals]),
+        (
+            "right node",
+            "values that went right",
+            [(v, CODES[v][1]) for v in vals if v != "a"],
+        ),
+        (
+            "flat node",
+            "values that went right twice",
+            [(v, CODES[v][2:]) for v in vals if len(CODES[v]) == 4],
+        ),
+    ]
+    y = 186
+    cls = ["k-root", "k-right", "k-flat"]
+    for k, (name, who, bits) in enumerate(rows):
+        b.append(text(wx, y + 21, name, "lab"))
+        cx = wx + 110
+        for v, bs in bits:
+            gw = len(bs) * (bw + bg) - bg
+            for bit in bs:
+                b.append(cell(cx, y, bw, 30, bit, cls[k]))
+                cx += bw + bg
+            b.append(text(cx - gw / 2 - bg, y + 46, v, "mono small", "middle"))
+            cx += 8
+        b.append(text(cx + 10, y + 21, who, "small"))
+        y += 62
+    b += tree_drawing(700, 20, 0.85)
+    b += legend(
+        700,
+        230,
+        [("k-root", "root"), ("k-right", "right node"), ("k-flat", "flat node")],
+        step=96,
+    )
+    b.append(text(700, 262, "a 0 · b 10 · c 1100 · d 1101", "mono small"))
+    b.append(text(700, 282, "e 1110 · f 1111", "mono small"))
+    return fig(
+        "The first eight values as Huffman codes one after another, and the same 16 bits grouped by tree node",
+        b,
+        h=y + 4,
+    )
+
+
+def tree_fig() -> str:
+    b = tree_drawing(20, 10, 1.15, labels=True)
+    hx0 = 480
+    b.append(text(hx0, 30, "counts in abacabadabaeabaf", "hd"))
+    for k, (sym, n) in enumerate(
+        [("a", 8), ("b", 4), ("c", 1), ("d", 1), ("e", 1), ("f", 1)]
+    ):
+        yy = 46 + k * 30
+        b.append(text(hx0, yy + 18, sym, "mono big"))
+        b.append(rect(hx0 + 24, yy + 2, n * 26, 22, "p-sym", 3))
+        b.append(text(hx0 + 30 + n * 26, yy + 18, n, "small"))
+        b.append(text(hx0 + 280, yy + 18, CODES[sym], "mono"))
+    b.append(text(hx0 + 280, 30, "code", "hd"))
+    return fig(
+        "The tree of abacabadabaeabaf: a non-leaf root, leaf a, a non-leaf node, leaf b and a flat node over c d e f",
+        b,
+        h=262,
+    )
+
+
+def leaf_fig() -> str:
+    b = tree_drawing(20, 10, 0.8, hl=("a",))
+    x0, w, g = 300, 34, 6
+    b.append(text(x0, 30, "the 16 values", "hd"))
+    for i, v in enumerate(RUN):
+        x = x0 + (i % 8) * (w + g)
+        y = 42 + (i // 8) * 42
+        b.append(cell(x, y, w, 32, v, "k-root" if v == "a" else "cell", "mono big"))
+    b.append(
+        text(x0, 160, "8 values reach leaf a, at positions 0, 2, 4, …, 14.", "small")
+    )
+    b.append(
+        text(
+            x0,
+            180,
+            "The root's 0 bits already say where they are: the leaf writes 0 bytes.",
+            "small",
+        )
+    )
+    return fig(
+        "Leaf a receives every a; it writes nothing, because the bits above it locate each a",
+        b,
+        h=196,
+    )
+
+
+def node_fig() -> str:
+    b = tree_drawing(10, 10, 0.75, hl=("root", "node"))
+    x0, w, g = 430, 30, 4
+    rows_y = {
+        "values": 20,
+        "root bits": 64,
+        "went right": 128,
+        "right bits": 172,
+        "to the flat node": 236,
+    }
+    for label, y in rows_y.items():
+        b.append(text(x0 - 12, y + 21, label, "hd", "end"))
+    j = 0
+    k = 0
+    for i, v in enumerate(RUN):
         x = x0 + i * (w + g)
-        b.append(cell(x, 22, w, 32, v, "cell", "mono big"))
-        bit = 0 if v == "a" else 1
-        b.append(cell(x, 72, w, 32, bit, "p-body" if bit else "cell"))
-        if bit:
-            right.append((i, v, x))
-    b.append(text(x0 + 8 * (w + g) + 4, 44, "… ×4, 32 values", "small"))
-    b.append(text(x0 + 8 * (w + g) + 4, 94, "LSB first: aa aa aa aa", "small"))
-    for j, (i, v, x) in enumerate(right):
-        tx = x0 + j * (w + g)
-        b.append(arrow(x + w / 2, 106, tx + w / 2, 140, "ar thin"))
-        b.append(cell(tx, 142, w, 32, v, "cell", "mono big"))
-        bit = 0 if v == "b" else 1
-        b.append(cell(tx, 192, w, 32, bit, "p-body" if bit else "cell"))
-    b.append(text(x0 + 4 * (w + g) + 4, 164, "16 values went right", "small"))
-    b.append(text(x0 + 4 * (w + g) + 4, 214, "aa aa", "small"))
-    # The tree.
-    b.append(line(790, 52, 700, 120, "ar"))
-    b.append(line(810, 52, 900, 120, "ar"))
-    b.append(line(890, 150, 850, 196, "ar"))
-    b.append(line(910, 150, 950, 196, "ar"))
-    b.append(text(735, 84, "0", "small"))
-    b.append(text(862, 84, "1", "small"))
-    b.append(text(858, 178, "0", "small"))
-    b.append(text(938, 178, "1", "small"))
-    b.append('<circle cx="800" cy="38" r="16" class="p-tree"/>')
-    b.append('<circle cx="900" cy="134" r="16" class="p-tree"/>')
-    b.append(cell(682, 120, 36, 32, "a", "cell", "mono big"))
-    b.append(cell(832, 196, 36, 32, "b", "cell", "mono big"))
-    b.append(cell(932, 196, 36, 32, "c", "cell", "mono big"))
-    b.append(text(830, 30, "root", "small"))
-    # The container.
-    data = EXAMPLES["abac8"]
-    cls = classes_for(60, CONTAINER_SPANS)
-    b.append(text(20, 278, "the 60-byte container", "hd"))
-    b += byte_row(20, 292, data[:30], cls[:30], w=30, gap=2)
-    b += byte_row(20, 330, data[30:], cls[30:], w=30, gap=2)
+        b.append(cell(x, 20, w, 30, v, "cell", "mono big"))
+        bit = CODES[v][0]
+        b.append(cell(x, 64, w, 30, bit, "k-root"))
+        if bit == "1":
+            tx = x0 + j * (w + g)
+            b.append(arrow(x + w / 2, 96, tx + w / 2, 126, "ar thin"))
+            b.append(cell(tx, 128, w, 30, v, "cell", "mono big"))
+            rb = CODES[v][1]
+            b.append(cell(tx, 172, w, 30, rb, "k-right"))
+            if rb == "1":
+                fx = x0 + k * (w + g)
+                b.append(arrow(tx + w / 2, 204, fx + w / 2, 234, "ar thin"))
+                b.append(cell(fx, 236, w, 30, v, "k-flat", "mono big"))
+                k += 1
+            j += 1
+    # The block's bytes.
+    data = EXAMPLES["run-block"]
+    sx, y = 20, 330
+    b.append(text(sx, y - 12, "node headers", "hd"))
+    b += byte_row(sx, y, data[:6], ["p-nh"] * 6, w=40, gap=4)
+    b.append(bracket(sx + 2, sx + 38, y + 42, "root: raw"))
+    b.append(bracket(sx + 46, sx + 126, y + 42, "n_right 8", ly=y + 82))
+    b.append(bracket(sx + 134, sx + 170, y + 42, "node: raw"))
+    b.append(bracket(sx + 178, sx + 258, y + 42, "n_right 4", ly=y + 82))
+    bx = 420
+    b.append(text(bx, y - 12, "body", "hd"))
+    b += byte_row(
+        bx, y, data[6:], ["k-root", "k-root", "k-right", "k-flat"], w=40, gap=4
+    )
+    b.append(bracket(bx + 2, bx + 82, y + 42, "root bits, aa aa"))
+    b.append(bracket(bx + 90, bx + 126, y + 42, "node bits", ly=y + 82))
+    b.append(bracket(bx + 134, bx + 170, y + 42, "flat"))
+    b.append(text(bx + 200, y + 12, "Bits are packed low bit first, so", "small"))
+    b.append(text(bx + 200, y + 30, "0 1 0 1 0 1 0 1 is the byte aa.", "small"))
+    return fig(
+        "The block abacabadabaeabaf: the root's bitmap, the right node's bitmap, the values the flat node receives, "
+        "and the node header and body bytes they become",
+        b,
+        h=y + 96,
+        example="run-block",
+    )
+
+
+def marker_fig() -> str:
+    b = []
+    rows = [
+        (
+            "raw: our root",
+            EXAMPLES["run-block"][:3],
+            EXAMPLES["run-block"][6:8],
+            "k-root",
+            "00, then n_right 8; 16 bits",
+        ),
+        (
+            "all zero: 16 × a",
+            EXAMPLES["zero-block"],
+            [],
+            "p-body",
+            "01: every value goes left",
+        ),
+        (
+            "sparse: one b in 128",
+            EXAMPLES["sparse"][:3],
+            EXAMPLES["sparse"][3:],
+            "p-sparse",
+            "03, count 1; position 64, pad to 4",
+        ),
+    ]
+    y = 40
+    b.append(text(250, y - 14, "node headers", "hd"))
+    b.append(text(470, y - 14, "body", "hd"))
+    for label, nh, body, bcls, note in rows:
+        b.append(text(20, y + 22, label, "lab"))
+        b += byte_row(250, y, nh, ["p-nh"] * len(nh), w=34, gap=3)
+        if body:
+            cls = [bcls] * len(body)
+            if label.startswith("sparse"):
+                cls = [bcls, bcls, "pad", "pad"][: len(body)]
+            b += byte_row(470, y, body, cls, w=34, gap=3)
+        else:
+            b.append(text(470, y + 21, "nothing", "small"))
+        b.append(text(640, y + 21, note, "small"))
+        y += 48
+    data = EXAMPLES["rans"]
+    b.append(text(20, y + 22, "rANS: 103 ones in 2,048", "lab"))
+    b += byte_row(250, y, data[:3], ["p-nh"] * 3, w=34, gap=3)
+    body = data[3:]
+    b += byte_row(470, y, body[:3] + ["…"], ["p-rans"] * 3 + ["cell"], w=34, gap=3)
+    b += byte_row(
+        630, y, body[128:131] + ["…"], ["p-rans2"] * 3 + ["cell"], w=34, gap=3
+    )
+    b.append(bracket(472, 616, y + 42, "32 u32 lane states"))
+    b.append(bracket(632, 776, y + 42, "u16 words"))
+    b.append(bracket(252, 360, y + 42, "83, coded_len 180", ly=y + 80))
+    y += 100
+    b.append(text(20, y + 10, "the rANS marker 83, bit 7 to bit 0", "hd"))
+    bits = [1, 0, 0, 0, 0, 0, 1, 1]
+    for i, bit in enumerate(bits):
+        b.append(cell(20 + i * 46, y + 24, 42, 34, bit, "p-nh"))
+    b.append(bracket(22, 60, y + 68, "rANS"))
+    b.append(bracket(68, 106, y + 68, "flip 0", ly=y + 106))
+    b.append(bracket(114, 198, y + 68, "variant 0"))
+    b.append(bracket(206, 382, y + 68, "table 3: p = 4/64", ly=y + 106))
+    return (
+        fig(
+            "The node header and body bytes of a raw, an all-zero, a sparse and a rANS bitmap, and the rANS marker by bits",
+            b,
+            h=y + 118,
+        )
+        + fig_check("zero-block")
+        + fig_check("sparse")
+        + fig_check("rans")
+    )
+
+
+def fig_check(example: str) -> str:
+    """A hidden marker for bytes a figure draws only in part."""
+    data = " ".join(f"{b:02x}" for b in EXAMPLES[example])
+    return f'<span hidden data-example="{example}" data-bytes="{data}"></span>'
+
+
+def flat_fig() -> str:
+    b = tree_drawing(20, 10, 0.8, hl=("flat",))
+    x0 = 300
+    b.append(text(x0, 30, "the 4 values that reach it, and their codes", "hd"))
+    for i, v in enumerate("cdef"):
+        x = x0 + i * 60
+        b.append(cell(x, 42, 52, 32, v, "k-flat", "mono big"))
+        b.append(text(x + 26, 94, f"code {i}", "small", "middle"))
+    b.append(text(x0, 140, "e4, bit 7 to bit 0", "hd"))
+    bits = [1, 1, 1, 0, 0, 1, 0, 0]
+    for i, bit in enumerate(bits):
+        b.append(
+            cell(
+                x0 + i * 30,
+                150,
+                28,
+                28,
+                bit,
+                "p-flat" if (i // 2) % 2 == 0 else "p-flat2",
+            )
+        )
+    for k, sym in enumerate("fedc"):
+        b.append(bracket(x0 + k * 60 + 2, x0 + k * 60 + 56, 186, f"{sym} = {3 - k}"))
+    b.append(text(x0 + 270, 170, "code i at bits 2i and 2i + 1", "small"))
+    # Vertical tile, three-bit codes: lane 0's three bytes.
+    vx = 20
+    vy = 250
+    b.append(text(vx, vy, "vertical tile, depth 3: lane 0's three bytes", "hd"))
+    owner = []
+    for code in range(8):
+        owner += [code] * 3
+    for r, name in enumerate("ABC"):
+        y = vy + 14 + r * 40
+        b.append(text(vx, y + 21, f"{name}[0]", "mono", "start"))
+        for bit in range(8):
+            k = owner[r * 8 + bit]
+            b.append(
+                cell(
+                    vx + 60 + (7 - bit) * 34,
+                    y,
+                    32,
+                    32,
+                    k * 64,
+                    "p-flat" if k % 2 == 0 else "p-flat2",
+                    "mono small",
+                )
+            )
+    tx = 380
+    b.append(
+        text(
+            tx,
+            vy + 36,
+            "Each cell is one bit, labelled with the value it belongs to.",
+            "small",
+        )
+    )
+    b.append(
+        text(
+            tx,
+            vy + 56,
+            "Lane l holds values l, l + 64, …, l + 448, and byte k of every",
+            "small",
+        )
+    )
+    b.append(
+        text(
+            tx,
+            vy + 76,
+            "lane is stored together: a row is one shift and mask in all lanes.",
+            "small",
+        )
+    )
+    return fig(
+        "The flat node packs c d e f into one byte, e4; a depth-3 vertical tile spreads eight codes over three bytes of one lane",
+        b,
+        h=vy + 140,
+    )
+
+
+def container_fig() -> str:
+    data = EXAMPLES["run"]
+    cls = classes_for(len(data), CONTAINER_SPANS)
+    b = []
+    b += byte_row(20, 20, data[:31], cls[:31], w=29, gap=2)
+    b += byte_row(20, 58, data[31:], cls[31:], w=29, gap=2)
     b += legend(
         20,
-        392,
+        120,
         [
             ("p-hdr", "header 24 B"),
-            ("p-tree", "tree 8 B"),
+            ("p-tree", "tree 11 B"),
             ("p-dir", "directory 16 B"),
-            ("p-body", "bodies 8 B"),
-            ("p-nh", "node headers 4 B"),
-            ("pad", "padding and reserved"),
+            ("p-body", "bodies 4 B"),
+            ("p-nh", "node headers 6 B"),
+            ("pad", "padding, reserved"),
         ],
         step=160,
     )
     return fig(
-        "abac repeated eight times: root bits send b and c right, the right node's bits split b from c, "
-        "and the 60-byte container stores header, tree, directory, bodies and node headers",
+        "The 62-byte container of abacabadabaeabaf: header, tree, directory, bodies and node headers",
         b,
-        h=410,
-        example="abac8",
+        h=136,
+        example="run",
     )
 
 
 def header_fig() -> str:
-    data = EXAMPLES["abac8"][:24]
+    data = EXAMPLES["run"][:24]
     cls = classes_for(24, [(0, 24, "p-hdr"), (5, 6, "pad"), (22, 24, "pad")])
     w, g, x0 = 38, 2, 20
     b = byte_row(x0, 20, data, cls, w=w, gap=g)
@@ -250,9 +605,9 @@ def header_fig() -> str:
         (4, 5, "version 1"),
         (5, 6, "reserved"),
         (6, 8, "block_size 32,768"),
-        (8, 16, "len 32"),
+        (8, 16, "len 16"),
         (16, 20, "features 0"),
-        (20, 22, "tree_len 8"),
+        (20, 22, "tree_len 11"),
         (22, 24, "reserved"),
     ]
     for k, (s, e, label) in enumerate(groups):
@@ -262,22 +617,22 @@ def header_fig() -> str:
         b.append(
             text(x0 + off * (w + g), 132, off, "small", "middle" if off else "start")
         )
-    return fig(
-        "The 24 header bytes of the worked example, by field", b, h=140, example="abac8"
-    )
+    return fig("The 24 header bytes of the example, by field", b, h=140, example="run")
 
 
-def tree_fig() -> str:
-    tree = EXAMPLES["abac8"][24:32]
-    cls = ["p-tree", "p-tree", "p-sym", "p-tree", "p-tree", "p-sym", "p-tree", "p-sym"]
-    w, g, x0 = 44, 4, 20
+def tree_bytes_fig() -> str:
+    tree = EXAMPLES["run"][24:35]
+    cls = ["p-tree", "p-tree", "p-sym", "p-tree", "p-tree", "p-sym", "p-tree"] + [
+        "p-sym"
+    ] * 4
+    w, g, x0 = 40, 4, 20
     b = byte_row(x0, 30, tree, cls, w=w, gap=g)
     groups = [
-        (0, 1, "internal"),
-        (1, 3, "leaf 'a'"),
-        (3, 4, "internal"),
-        (4, 6, "leaf 'b'"),
-        (6, 8, "leaf 'c'"),
+        (0, 1, "non-leaf"),
+        (1, 3, "leaf a"),
+        (3, 4, "non-leaf"),
+        (4, 6, "leaf b"),
+        (6, 11, "flat, d = 2: c d e f"),
     ]
     for k, (s, e, label) in enumerate(groups):
         b.append(
@@ -293,278 +648,66 @@ def tree_fig() -> str:
     b.append(rect(x0 + 52, 139, 14, 14, "p-tree", 3))
     b.append(text(x0 + 84, 150, "symbol", "small"))
     b.append(rect(x0 + 134, 139, 14, 14, "p-sym", 3))
-    # Drawn tree with the byte offset of each node.
-    b.append(line(690, 46, 610, 106, "ar"))
-    b.append(line(710, 46, 790, 106, "ar"))
-    b.append(line(780, 138, 740, 176, "ar"))
-    b.append(line(800, 138, 840, 176, "ar"))
-    b.append('<circle cx="700" cy="32" r="16" class="p-tree"/>')
-    b.append('<circle cx="790" cy="122" r="16" class="p-tree"/>')
-    b.append(cell(592, 106, 36, 32, "a", "cell", "mono big"))
-    b.append(cell(722, 176, 36, 32, "b", "cell", "mono big"))
-    b.append(cell(822, 176, 36, 32, "c", "cell", "mono big"))
-    b.append(text(724, 36, "byte 0", "small"))
-    b.append(text(560, 126, "byte 1", "small", "end"))
-    b.append(text(814, 126, "byte 3", "small"))
-    b.append(text(740, 226, "byte 4", "small", "middle"))
-    b.append(text(840, 226, "byte 6", "small", "middle"))
+    b += tree_drawing(560, 4, 0.9)
+    for px, py, label, anchor in [
+        (560 + 128 * 0.9, 4 + 22 * 0.9, "byte 0", "start"),
+        (560 + 10 * 0.9, 4 + 128 * 0.9, "byte 1", "middle"),
+        (560 + 198 * 0.9, 4 + 100 * 0.9, "byte 3", "start"),
+        (560 + 120 * 0.9, 4 + 208 * 0.9, "byte 4", "middle"),
+        (560 + 250 * 0.9, 4 + 208 * 0.9, "byte 6", "middle"),
+    ]:
+        b.append(text(px, py, label, "small", anchor))
     return fig(
-        "The tree 01 00 61 01 00 62 00 63 in pre-order, and the tree it describes",
+        "The tree 01 00 61 01 00 62 02 63 64 65 66, root first, and the tree it describes",
         b,
-        h=236,
+        h=200,
     )
-
-
-def flat_fig() -> str:
-    b = []
-    b.append(text(20, 30, "tree", "hd"))
-    b += byte_row(
-        20, 40, [0x02, 0x61, 0x62, 0x63, 0x64], ["p-tree"] + ["p-sym"] * 4, w=36, gap=4
-    )
-    b.append(bracket(22, 54, 82, "d = 2"))
-    b.append(bracket(62, 214, 82, "codes 00 01 10 11 → a b c d"))
-    b.append(text(20, 140, "block abcd: body", "hd"))
-    b += byte_row(
-        20,
-        150,
-        EXAMPLES["abcd-flat-block"],
-        ["p-flat", "pad", "pad", "pad"],
-        w=36,
-        gap=4,
-    )
-    bits = [1, 1, 1, 0, 0, 1, 0, 0]
-    bx = 20
-    b.append(text(bx, 216, "e4, bit 7 to bit 0", "small"))
-    for i, bit in enumerate(bits):
-        b.append(
-            cell(
-                bx + i * 30,
-                224,
-                28,
-                28,
-                bit,
-                "p-flat" if (i // 2) % 2 == 0 else "p-flat2",
-            )
-        )
-    for k, sym in enumerate("dcba"):
-        b.append(
-            bracket(bx + k * 60 + 2, bx + k * 60 + 56, 260, f"{sym} · pos {3 - k}")
-        )
-    # Vertical tile, three-bit codes: lane 0's three bytes.
-    vx = 470
-    b.append(text(vx, 30, "vertical tile, depth 3: lane 0's bytes", "hd"))
-    owner = []
-    for code in range(8):
-        owner += [code] * 3
-    for r, name in enumerate("ABC"):
-        y = 44 + r * 44
-        b.append(text(vx, y + 22, f"{name}[0]", "mono", "start"))
-        for bit in range(8):
-            k = owner[r * 8 + bit]
-            b.append(
-                cell(
-                    vx + 60 + (7 - bit) * 34,
-                    y,
-                    32,
-                    32,
-                    k * 64,
-                    "p-flat" if k % 2 == 0 else "p-flat2",
-                    "mono small",
-                )
-            )
-        b.append(text(vx + 60 + 8 * 34 + 8, y + 22, "bits 7 … 0", "small"))
-    b.append(
-        text(
-            vx,
-            200,
-            "Each cell is one bit, labelled with the code it belongs to.",
-            "small",
-        )
-    )
-    b.append(
-        text(
-            vx,
-            220,
-            "Lane l holds codes l, l + 64, … l + 448; byte k of every lane",
-            "small",
-        )
-    )
-    b.append(
-        text(
-            vx,
-            240,
-            "is stored together, so a row is one shift and mask in every lane.",
-            "small",
-        )
-    )
-    return fig(
-        "A depth-2 flat tree packs abcd into the byte e4; a depth-3 vertical tile spreads eight codes over three bytes of one lane",
-        b,
-        h=290,
-        example="abcd-flat-block",
-    )
-
-
-def walk_fig() -> str:
-    b = []
-    x0, w, g = 140, 34, 6
-    b.append(text(20, 42, "values", "hd"))
-    b.append(text(20, 92, "root bits", "hd"))
-    b.append(text(20, 162, "right child", "hd"))
-    b.append(text(20, 212, "right bits", "hd"))
-    j = 0
-    for i, v in enumerate("abac"):
-        x = x0 + i * (w + g)
-        b.append(cell(x, 20, w, 32, v, "cell", "mono big"))
-        bit = int(v != "a")
-        b.append(cell(x, 70, w, 32, bit, "p-body" if bit else "cell"))
-        if bit:
-            tx = x0 + j * (w + g)
-            b.append(arrow(x + w / 2, 104, tx + w / 2, 138, "ar thin"))
-            b.append(cell(tx, 140, w, 32, v, "cell", "mono big"))
-            rb = int(v == "c")
-            b.append(cell(tx, 190, w, 32, rb, "p-body" if rb else "cell"))
-            j += 1
-    b.append(text(x0 + 4 * (w + g) + 6, 92, "0b1010 = 0a", "small"))
-    b.append(text(x0 + 2 * (w + g) + 6, 212, "0b10 = 02", "small"))
-    # The two spans.
-    sx = 520
-    data = EXAMPLES["abac-block"]
-    b.append(text(sx, 42, "node headers", "hd"))
-    b += byte_row(sx, 52, data[:4], ["p-nh"] * 4, w=40, gap=4)
-    b.append(bracket(sx + 2, sx + 38, 94, "root: raw"))
-    b.append(bracket(sx + 46, sx + 126, 94, "n_right = 2", ly=134))
-    b.append(bracket(sx + 134, sx + 170, 94, "right: raw"))
-    b.append(text(sx, 172, "body", "hd"))
-    b += byte_row(sx, 182, data[4:], ["p-body", "p-body", "pad", "pad"], w=40, gap=4)
-    b.append(bracket(sx + 2, sx + 38, 224, "root bits"))
-    b.append(bracket(sx + 46, sx + 82, 224, "right bits", ly=262))
-    b.append(bracket(sx + 90, sx + 170, 224, "pad to 4"))
-    b.append(text(sx + 200, 72, "The right node's children are both leaves,", "small"))
-    b.append(text(sx + 200, 90, "so its n_right is not stored.", "small"))
-    return fig(
-        "Encoding the block abac: the root bitmap 0a, the right node's bitmap 02, and the two spans they land in",
-        b,
-        h=272,
-        example="abac-block",
-    )
-
-
-def marker_fig() -> str:
-    b = []
-    b.append(text(20, 26, "marker 0x83", "hd"))
-    bits = [1, 0, 0, 0, 0, 0, 1, 1]
-    for i, bit in enumerate(bits):
-        x = 20 + i * 46
-        b.append(text(x + 21, 50, 7 - i, "small", "middle"))
-        b.append(cell(x, 56, 42, 34, bit, "p-nh"))
-    b.append(bracket(22, 60, 100, "rANS"))
-    b.append(bracket(68, 106, 100, "flip 0", ly=138))
-    b.append(bracket(114, 198, 100, "variant 0"))
-    b.append(bracket(206, 382, 100, "table 3: p = 4/64", ly=138))
-    rows = [
-        (
-            "all one: bcbc",
-            "bcbc-block",
-            2,
-            ["p-nh", "p-nh"],
-            ["p-body", "pad", "pad", "pad"],
-        ),
-        (
-            "sparse ones: one b in 128",
-            "sparse",
-            3,
-            ["p-nh"] * 3,
-            ["p-sparse", "p-sparse", "pad", "pad"],
-        ),
-    ]
-    y = 200
-    b.append(text(250, y - 14, "node headers", "hd"))
-    b.append(text(520, y - 14, "body", "hd"))
-    for label, key, nh, hcls, bcls in rows:
-        data = EXAMPLES[key]
-        b.append(text(20, y + 22, label, "lab"))
-        b += byte_row(250, y, data[:nh], hcls, w=34, gap=3)
-        b += byte_row(520, y, data[nh:], bcls, w=34, gap=3)
-        y += 48
-    b.append(
-        text(700, 222, "02: every value goes right; 00: raw right bitmap", "small")
-    )
-    b.append(text(700, 270, "03, count 1; position 64 = 40 00", "small"))
-    data = EXAMPLES["rans"]
-    b.append(text(20, y + 22, "rANS: 103 ones in 2,048", "lab"))
-    b += byte_row(250, y, data[:3], ["p-nh"] * 3, w=34, gap=3)
-    body = data[3:]
-    b += byte_row(520, y, body[:4] + ["…"], ["p-rans"] * 4 + ["cell"], w=34, gap=3)
-    b += byte_row(
-        720, y, body[128:132] + ["…"], ["p-rans2"] * 4 + ["cell"], w=34, gap=3
-    )
-    b.append(bracket(522, 702, y + 42, "32 u32 lane states, 128 B"))
-    b.append(bracket(722, 902, y + 42, "26 u16 words, 52 B"))
-    b.append(bracket(252, 360, y + 42, "coded_len 180"))
-    return (
-        fig(
-            "A rANS marker byte by bits, and the header and body bytes of an all-one, a sparse and a rANS bitmap",
-            b,
-            h=y + 72,
-        )
-        + fig_check("bcbc-block")
-        + fig_check("sparse")
-        + fig_check("rans")
-    )
-
-
-def fig_check(example: str) -> str:
-    """A hidden marker for bytes a figure draws only in part."""
-    data = " ".join(f"{b:02x}" for b in EXAMPLES[example])
-    return f'<span hidden data-example="{example}" data-bytes="{data}"></span>'
 
 
 def directory_fig() -> str:
-    data = EXAMPLES["multi"]
+    data = EXAMPLES["run3"]
+    nh, bodies = data[76:], data[68:76]
     b = []
-    hx0, bx, bw = 150, 150, 44
+    hx0, bx, step = 150, 150, 44
     b.append(text(20, 44, "node headers", "hd"))
-    b += byte_row(hx0, 22, data[72:], ["p-nh"], w=40, gap=4)
-    b.append(
-        text(
-            hx0 + 54,
-            44,
-            "block 2: all zero; blocks 0 and 1 are raw and have none",
-            "small",
-        )
-    )
-    pairs = ["(0, 0)", "(0, 4 | RAW)", "(0, 8 | RAW)", "(1, 8)"]
+    b += byte_row(hx0, 22, nh, ["p-nh"] * len(nh), w=40, gap=4)
+    pairs = ["(0, 0)", "(6, 4)", "(7, 4)", "(7, 8 | RAW)"]
+    offsets = [(0, 0), (6, 4), (7, 4), (7, 8)]
     px, pw = 150, 170
     b.append(text(20, 152, "directory", "hd"))
     for i, p in enumerate(pairs):
         b.append(cell(px + i * (pw + 10), 130, pw, 36, p, "p-dir"))
     b.append(text(20, 262, "bodies", "hd"))
-    b += byte_row(bx, 240, data[64:72], ["p-raw"] * 8, w=bw - 4, gap=4)
-    offsets = [(0, 0), (0, 4), (0, 8), (1, 8)]
+    b += byte_row(bx, 240, bodies, ["p-body"] * 4 + ["p-raw"] * 4, w=40, gap=4)
     for i, (h, e) in enumerate(offsets):
         cx = px + i * (pw + 10) + pw / 2
-        b.append(arrow(cx - 30, 128, hx0 + h * 44 + 1, 58, "ar thin acc-s"))
-        b.append(arrow(cx + 30, 168, bx + e * bw + 1, 236, "ar thin"))
-    b.append(bracket(bx + 2, bx + 4 * bw - 6, 288, "block 0, raw"))
-    b.append(bracket(bx + 4 * bw + 2, bx + 8 * bw - 6, 288, "block 1, raw"))
-    b.append(text(bx + 8 * bw + 16, 262, "block 2: empty body", "small"))
+        b.append(arrow(cx - 30, 128, hx0 + h * step + 1, 58, "ar thin acc-s"))
+        b.append(arrow(cx + 30, 168, bx + e * step + 1, 236, "ar thin"))
+    b.append(bracket(hx0 + 2, hx0 + 6 * step - 6, 70, "block 0", ly=88))
+    b.append(text(hx0 + 7 * step + 12, 44, "block 1: 01, all zero", "small"))
+    b.append(bracket(bx + 2, bx + 4 * step - 6, 288, "block 0: abacabadabaeabaf"))
+    b.append(
+        bracket(bx + 4 * step + 2, bx + 8 * step - 6, 288, "block 2: fedc, raw", ly=324)
+    )
+    b.append(
+        text(bx + 8 * step + 16, 262, "block 1 (16 × a) has an empty body", "small")
+    )
     b.append(
         text(
             20,
-            340,
-            "Pink arrows are header offsets and grey arrows body offsets: each pair is the boundary between two blocks.",
+            360,
+            "Each pair is the boundary between two blocks: pink arrows point into the node headers, grey ones into the bodies.",
             "small",
         )
     )
     b.append(
-        text(20, 360, "Bit 31 of a body offset marks the block before it raw.", "small")
+        text(20, 380, "Bit 31 of a body offset marks the block before it raw.", "small")
     )
     return fig(
-        "The directory of abacbcbcaaaa in four-byte blocks: four pairs point into the node headers and bodies",
+        "Three 16-value blocks under the same tree: four directory pairs point into the node headers and bodies",
         b,
-        h=372,
-        example="multi",
+        h=392,
+        example="run3",
     )
 
 
@@ -599,51 +742,6 @@ def segments_fig() -> str:
         "Schematic: segment trees follow the first tree, then one tree index per block",
         b,
         h=146,
-    )
-
-
-def hosts_fig() -> str:
-    b = []
-    b.append(text(20, 30, "container: BytesView::parse", "hd"))
-    parts = [
-        ("header", "p-hdr", 90),
-        ("tree", "p-tree", 70),
-        ("directory", "p-dir", 120),
-        ("bodies", "p-body", 150),
-        ("headers", "p-nh", 90),
-    ]
-    x, at = 20, {}
-    for label, cls, w in parts:
-        b.append(cell(x, 42, w, 36, label, cls, "small"))
-        at[label] = x + w / 2
-        x += w + 3
-    b.append(text(20, 214, "host: BytesView::try_new", "hd"))
-    host = [
-        ("metadata: len, block_size, trees", "cell", 270),
-        ("directory", "p-dir", 120),
-        ("bodies", "p-body", 150),
-        ("headers", "p-nh", 90),
-    ]
-    x = 20
-    for label, cls, w in host:
-        b.append(cell(x, 152, w, 36, label, cls, "small"))
-        if label in at:
-            b.append(arrow(at[label], 80, x + w / 2, 148, "ar thin"))
-        x += w + 24
-    b.append(arrow(at["header"], 80, 100, 148, "ar thin"))
-    b.append(arrow(at["tree"], 80, 180, 148, "ar thin"))
-    b.append(
-        text(
-            20,
-            240,
-            "Each buffer can live anywhere, at any alignment. Offsets count from the start of each buffer.",
-            "small",
-        )
-    )
-    return fig(
-        "The same directory, bodies and headers, inside one container or as three host buffers",
-        b,
-        h=252,
     )
 
 
@@ -706,7 +804,7 @@ def grid_fig() -> str:
 
 CSS = """
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0f16);--ink:light-dark(#14161a,#e8ecf5);--mute:light-dark(#555b66,#a9b1c4);--band:#141a2e;--panel:light-dark(#f1f2f6,#161b2b);--line:light-dark(#c9cfdb,#38405a);--acc:light-dark(#c40f53,#ff4d8d);
---hdr:light-dark(#4a4ac4,#8f8fff);--tree:light-dark(#8a3fb0,#b98ae0);--sym:light-dark(#b07bd0,#7c4fa0);--dir:light-dark(#0f7f81,#2cc4c6);--body:light-dark(#b86e00,#f2a93b);--nh:light-dark(#1f5fbf,#5b93ef);--raw:light-dark(#6d5f52,#b5a594);--flat:light-dark(#2e7d32,#66bb6a);--flat2:light-dark(#66a86a,#2f6b33);--sparse:light-dark(#5f8f00,#a4cf3a);--rans:light-dark(#c40f53,#ff4d8d);--rans2:light-dark(#e46a95,#a33a63);--seg:light-dark(#0f7f81,#2cc4c6)}
+--hdr:light-dark(#4a4ac4,#8f8fff);--tree:light-dark(#8a3fb0,#b98ae0);--sym:light-dark(#b07bd0,#7c4fa0);--dir:light-dark(#0f7f81,#2cc4c6);--body:light-dark(#b86e00,#f2a93b);--nh:light-dark(#1f5fbf,#5b93ef);--raw:light-dark(#6d5f52,#b5a594);--flat:light-dark(#2e7d32,#66bb6a);--flat2:light-dark(#66a86a,#2f6b33);--sparse:light-dark(#5f8f00,#a4cf3a);--rans:light-dark(#c40f53,#ff4d8d);--rans2:light-dark(#e46a95,#a33a63);--seg:light-dark(#0f7f81,#2cc4c6);--root:light-dark(#1f5fbf,#5b93ef);--right:light-dark(#b86e00,#f2a93b)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:24px}
@@ -729,176 +827,202 @@ svg .on{fill:#fff}
 .cell{fill:var(--bg);stroke:var(--line);stroke-width:1.2}
 .pad{stroke:var(--line);stroke-width:1.2}
 .p-hdr{fill:var(--hdr)}.p-tree{fill:var(--tree)}.p-sym{fill:var(--sym)}.p-dir{fill:var(--dir)}.p-body{fill:var(--body)}.p-nh{fill:var(--nh)}.p-raw{fill:var(--raw)}
+.k-root{fill:var(--root)}.k-right{fill:var(--right)}.k-flat{fill:var(--flat)}.hl{fill:none;stroke:var(--acc);stroke-width:3}
 .p-flat{fill:var(--flat)}.p-flat2{fill:var(--flat2)}.p-sparse{fill:var(--sparse)}.p-rans{fill:var(--rans)}.p-rans2{fill:var(--rans2)}.p-seg{fill:var(--seg)}
 .ar{stroke:currentColor;stroke-width:1.5;fill:none}.thin{stroke-width:1;opacity:.7}.acc-s{stroke:var(--acc);color:var(--acc)}
 table{border-collapse:collapse;margin-top:8px}th,td{text-align:left;padding:8px 14px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
 .scroll{overflow-x:auto}
 footer{color:var(--mute);font-size:14px}
+.kicker{margin:0 0 6px;color:var(--acc);font-weight:600;font-size:13px;letter-spacing:.06em;text-transform:uppercase}
 """
 
-SECTIONS: list[tuple[str, str, str]] = []
+SECTIONS: list[tuple[str, str, str, str]] = []
 
 
-def section(anchor: str, title: str, body: str) -> None:
-    SECTIONS.append((anchor, title, body))
+def section(anchor: str, part: str, title: str, body: str) -> None:
+    SECTIONS.append((anchor, part, title, body))
 
 
 def spec(anchor: str, name: str) -> str:
     return f'<a href="{SPEC}FORMAT.md#{anchor}">FORMAT.md, {esc(name)}</a>'
 
 
+TREE = "Part 1 · the tree"
+BYTES = "Part 2 · the bytes"
+MORE = "Part 3 · options"
+
 section(
-    "header",
-    "The header: 24 bytes, every field aligned",
-    header_fig()
-    + """<p>The header is 8-byte aligned and every field in it is naturally aligned and little-endian.
-Byte 4 is the oldest format version that can read the stream. Readers reject an unknown version,
-a non-zero reserved byte, a feature bit they do not support, and a block size outside 1 to 32,768.</p>
-<div class="scroll"><table><tr><th>Offset</th><th>Field</th><th>Values</th></tr>
-<tr><td>0</td><td><code>PVCO</code></td><td>magic</td></tr>
-<tr><td>4</td><td>version</td><td>1</td></tr>
-<tr><td>6</td><td><code>block_size: u16</code></td><td>1 to 32,768 values per block</td></tr>
-<tr><td>8</td><td><code>len: u64</code></td><td>decoded bytes</td></tr>
-<tr><td>16</td><td><code>features: u32</code></td><td>bit 0 <code>SEGMENT_TREES</code>; all others reserved</td></tr>
-<tr><td>20</td><td><code>tree_len: u16</code></td><td>bytes of the first tree</td></tr>
-<tr><td>5, 22</td><td>reserved</td><td>0</td></tr></table></div>
-<p>With <code>B = ceil(len / block_size)</code> blocks, only the last can be short. An empty stream
-ends after its tree, <code>00 00</code>: 26 bytes in all. """
-    + spec("byte-container", "Byte container")
-    + ".</p>",
+    "start",
+    TREE,
+    "Start here: Huffman codes, then a wavelet tree",
+    huffman_fig()
+    + """<p>Huffman gives each symbol a code, its path through a tree, and writes the codes one after another,
+so finding value i means decoding every value before it. A <b>wavelet tree</b> keeps the same tree and the
+same bits but groups them by node: each node stores one bit for every value that passes through it.
+Decoding becomes a few passes over packed bits, which SIMD runs fast, and a lookup or a filter reads only
+the nodes on its path. pivco is a Huffman-shaped wavelet tree, with a cheap encoding for each node's bits.</p>""",
 )
 
 section(
     "tree",
-    "The tree is written once, in pre-order",
+    TREE,
+    "One tree, three kinds of node",
     tree_fig()
-    + """<p>Each node is an opcode followed by what that opcode says. The left-to-right order of the leaves is
-each symbol's rank, and a symbol's path from the root is its code: here <code>a</code> is 0, <code>b</code> is 10 and
-<code>c</code> is 11.</p>
-<div class="scroll"><table><tr><th>Opcode</th><th>Node</th><th>Followed by</th></tr>
-<tr><td><code>00</code></td><td>leaf</td><td>its symbol</td></tr>
-<tr><td><code>01</code></td><td>internal</td><td>left subtree, then right subtree</td></tr>
-<tr><td><code>02</code> to <code>08</code></td><td>flat, depth d = opcode</td><td>2<sup>d</sup> symbols in code order; codes packed horizontally</td></tr>
-<tr><td><code>12</code> to <code>17</code></td><td>vertical flat, d = opcode − 0x10</td><td>the same symbol table; full tiles packed in 64 lanes</td></tr></table></div>
-<p>Depth is at most 11, counting a flat subtree's depth, every symbol appears once at most, and no bytes
-follow the root. A single leaf <code>00 s</code> is a stream of one symbol, whose blocks are empty. """
-    + spec("tree", "Tree")
-    + ".</p>",
+    + """<p>The encoder counts each byte value and builds a Huffman tree from the counts, so frequent
+symbols get short codes. A value's path from the root is its code. Values are cut into blocks of up to
+32,768, and every block walks the same tree. What a node stores for a block depends on its kind:</p>
+<div class="scroll"><table><tr><th>Node</th><th>Stores for each block</th></tr>
+<tr><td><a href="#leaf">leaf</a></td><td>nothing</td></tr>
+<tr><td><a href="#node">non-leaf</a></td><td>one bit per value that reaches it</td></tr>
+<tr><td><a href="#flat">flat</a></td><td>one d-bit code per value that reaches it</td></tr></table></div>""",
 )
 
 section(
-    "flat",
-    "Flat subtrees trade bitmaps for fixed-width codes",
-    flat_fig()
-    + """<p>When all 2<sup>d</sup> leaves under a node sit at the same depth, the tree can store them as one flat
-node: each value becomes a d-bit code and the node writes no header entry and no bitmaps, exactly
-<code>ceil(n·d / 8)</code> bytes. Horizontal nodes pack code i at bit i·d, low bit first.</p>
-<p>Vertical nodes (<code>12</code> to <code>17</code>) pack full tiles of 64·R values, R = 8 / gcd(8, d), so that every
-SIMD lane extracts a row with the same shift and mask. Values left over after the last tile are packed
-horizontally from the next byte, and tiles never cross nodes or blocks. """
-    + spec("flat-code-layouts", "Flat code layouts")
-    + ".</p>",
+    "leaf",
+    TREE,
+    "A leaf stores nothing",
+    leaf_fig()
+    + """<p>Every value that reaches leaf <code>a</code> is an <code>a</code>, and the bits above the leaf already
+say which positions those are, so the leaf adds nothing. A tree that is a single leaf describes a column
+of one symbol, and every block of it is empty.</p>""",
 )
 
 section(
-    "walk",
-    "Each block walks the tree: one bitmap per internal node",
-    walk_fig()
-    + """<p>Every internal node that receives values writes a bitmap: 0 sends a value left and 1 sends it right,
-in order. It then visits its left child with the zeros and its right child with the ones. A node that
-receives no values writes nothing, and a leaf never writes.</p>
-<p>Markers and counts go to the block's <b>node headers</b>; bitmaps and flat codes go to its <b>body</b>, in the
-same pre-order. A node stores <code>n_right</code> unless both its children are leaves. Because a node's body
-length follows from its marker, its <code>n</code> and its header fields, a reader skips a subtree by walking
-only its header entries. """
+    "node",
+    TREE,
+    "A non-leaf node stores one bit per value",
+    node_fig()
+    + """<p>The root sees all 16 values and writes a bitmap: 0 sends a value left and 1 sends it right. Its right
+child receives the 8 values that went right, in order, and writes its own bitmap; the 4 values it sends
+right go on to the flat node. A node that receives no values writes nothing.</p>
+<p>Each non-leaf node adds an entry to the block's <b>node headers</b>: a marker byte saying how its bitmap
+is coded, then <code>n_right</code>, its count of 1 bits, unless both its children are leaves. Its bitmap goes in
+the block's <b>body</b>. Both follow the tree root first, so a reader skips a subtree by reading only its
+header entries. """
     + spec("block-payload", "Block payload")
     + ".</p>",
 )
 
 section(
     "bitmaps",
-    "Bitmaps pick the cheapest of five encodings",
+    TREE,
+    "Each bitmap is coded the cheapest of five ways",
     marker_fig()
     + """<div class="scroll"><table><tr><th>Marker</th><th>Bitmap</th><th>Body</th></tr>
 <tr><td><code>00</code></td><td>raw</td><td><code>ceil(n / 8)</code> bytes, low bit first</td></tr>
 <tr><td><code>01</code>, <code>02</code></td><td>all zero, all one</td><td>nothing</td></tr>
 <tr><td><code>03</code>, <code>04</code></td><td>sparse ones, sparse zeros</td><td>a pad to 2, then ascending <code>u16</code> positions; needs <code>64·count ≤ n</code></td></tr>
 <tr><td><code>80</code> to <code>8f</code>, <code>c0</code> to <code>cf</code></td><td>rANS, table 0 to 15, flip 0 or 1</td><td>a pad to 4, 32 <code>u32</code> lane states, then <code>u16</code> renormalization words</td></tr></table></div>
-<p>A sparse bitmap whose node has a non-leaf child takes its count from <code>n_right</code>; otherwise it stores
-the count. rANS codes the bitmap's bytes in stripes of 32, one byte per lane, with a static table for a
-minority-bit probability of (table + 1) / 64, and <code>flip</code> inverts the bits first. """
+<p>rANS codes the bitmap's bytes in stripes of 32, one byte per lane, with a static table for a
+minority-bit probability of (table + 1) / 64; <code>flip</code> inverts the bits first. """
     + spec("bitmaps", "Bitmaps")
     + ".</p>",
 )
 
 section(
+    "flat",
+    TREE,
+    "A flat node stores a fixed-width code per value",
+    flat_fig()
+    + """<p>When all 2<sup>d</sup> leaves under a node sit at the same depth, the tree stores them as one flat
+node. Instead of d levels of bitmaps it writes each value's d-bit code, packed low bit first: c, d, e and f
+are codes 0 to 3 and fill one byte, <code>e4</code>. A flat node has no header entry; its body is exactly
+<code>ceil(n·d / 8)</code> bytes.</p>
+<p>A <b>vertical</b> flat node packs full tiles of 64·R values, R = 8 / gcd(8, d), so that every SIMD lane
+extracts a row with the same shift and mask; values after the last full tile are packed as above. """
+    + spec("flat-code-layouts", "Flat code layouts")
+    + ".</p>",
+)
+
+section(
+    "container",
+    BYTES,
+    "The file has five parts",
+    container_fig()
+    + """<p>A container is a header, the tree, a directory of offsets, and two buffers that every block shares:
+the <b>bodies</b>, holding bitmaps and flat codes, and the <b>node headers</b>. Our one block's body is
+<code>aa aa aa e4</code> and its node headers are <code>00 08 00 00 04 00</code>, as above. A host such as
+Vortex can keep the directory, bodies and node headers as three separate buffers instead.</p>""",
+)
+
+section(
+    "header",
+    BYTES,
+    "The header: 24 bytes, every field aligned",
+    header_fig()
+    + """<p>Fields are little-endian and naturally aligned. Byte 4 is the oldest format version that can read
+the stream. Readers reject an unknown version, a non-zero reserved byte, a feature bit they do not
+support, and a block size outside 1 to 32,768. With <code>B = ceil(len / block_size)</code> blocks, only
+the last can be short. """
+    + spec("byte-container", "Byte container")
+    + ".</p>",
+)
+
+section(
+    "tree-bytes",
+    BYTES,
+    "The tree is written once, root first",
+    tree_bytes_fig()
+    + """<div class="scroll"><table><tr><th>Opcode</th><th>Node</th><th>Followed by</th></tr>
+<tr><td><code>00</code></td><td>leaf</td><td>its symbol</td></tr>
+<tr><td><code>01</code></td><td>non-leaf</td><td>left subtree, then right subtree</td></tr>
+<tr><td><code>02</code> to <code>08</code></td><td>flat, d = opcode</td><td>2<sup>d</sup> symbols in code order</td></tr>
+<tr><td><code>12</code> to <code>17</code></td><td>vertical flat, d = opcode − 0x10</td><td>2<sup>d</sup> symbols in code order</td></tr></table></div>
+<p>Depth is at most 11, a symbol appears once at most, and the directory starts at the next multiple
+of 4. """
+    + spec("tree", "Tree")
+    + ".</p>",
+)
+
+section(
     "directory",
-    "The directory points into two buffers",
+    BYTES,
+    "The directory points each block into both buffers",
     directory_fig()
-    + """<p>The directory holds <code>B + 1</code> pairs of <code>u32</code>: a header offset and a body offset, each counted
-from the start of its own buffer. Block b reads the bytes between pair b and pair b + 1, and the last pair
-gives both buffers' lengths. Body offsets are multiples of 4, and neither sequence decreases.</p>
-<p>A block whose coded form would not beat its raw bytes is stored <b>raw</b>: bit 31 of the next body offset
-is set, its body is the input padded to 4, and it has no header bytes. A slice of a stream just slices the
-directory, so its first pair need not be <code>(0, 0)</code>. """
+    + """<p>The directory holds <code>B + 1</code> pairs of <code>u32</code>: a node-header offset and a body offset,
+each counted from the start of its own buffer. Block b reads the bytes between pair b and pair b + 1.
+Here the second block is 16 × <code>a</code>, so its root bitmap is all zero: one header byte,
+<code>01</code>, and no body. A block whose coded form would not beat its raw bytes is stored <b>raw</b>: bit 31
+of the next body offset is set and its body is the values themselves, padded to 4. """
     + spec("block-directory", "Block directory")
     + ".</p>",
 )
 
 section(
     "segments",
+    MORE,
     "Segment trees let blocks switch trees",
     segments_fig()
     + """<p>With feature bit 0 set, the first tree is followed by a count <code>k ≥ 1</code>, <code>k</code> more trees each
-with a <code>u16</code> length, and a <code>u16</code> tree index for every block. The encoder groups blocks into
-segments and gives a segment its own tree only when that saves more than the tree costs. Streams of one
-segment or less never set the bit. """
+with a <code>u16</code> length, and a <code>u16</code> tree index for every block. The encoder gives a run of blocks
+its own tree only when that saves more than the tree costs. """
     + spec("segment-trees", "Segment trees")
     + ".</p>",
 )
 
 section(
-    "hosts",
-    "Hosts can keep the three buffers apart",
-    hosts_fig()
-    + """<p>The container is one way to store a stream. A host can keep the directory, node headers and bodies
-as separate buffers, with the length, block size and trees in its own metadata, and borrow them with
-<code>BytesView::try_new</code>. Vortex's <code>vortex.pivco</code> array stores them as its three buffers, with an
-optional validity child.</p>""",
-)
-
-section(
-    "validate",
-    "Readers check what they read",
-    """<p>Parsing checks the header, every tree and the whole directory once. Decoding a block checks every node
-it visits: markers, counts, pads, sparse positions and rANS framing, and that the node headers are consumed
-exactly. A point lookup or predicate checks the nodes on its path and skips the rest by arithmetic. No read
-leaves the buffers, whatever their contents.</p>
-<div class="scroll"><table><tr><th>When</th><th>Checks</th></tr>
-<tr><td>parse</td><td>magic, version, reserved bytes, features, block size, trees, segment indices, directory bounds and order</td></tr>
-<tr><td>decode a block</td><td>every node and bitmap, all node headers consumed, at most 3 zero pad bytes left</td></tr>
-<tr><td>walk a path</td><td>the nodes on that path</td></tr></table></div>""",
-)
-
-section(
     "extend",
+    MORE,
     "Room to grow without breaking v1",
     grid_fig()
-    + """<p>A new kind of tree node takes a new opcode, a new bitmap codec a new marker, and different rANS lanes or
-tables a new rANS variant. Anything an old reader would misread takes a feature bit. Readers reject every
-value they do not know, so old readers fail loudly instead of decoding wrong values, and a value once
-assigned keeps its meaning. Version 1 is defined but not frozen yet: until it is, a change updates
-<code>FORMAT.md</code> and <code>EXAMPLES.md</code> and regenerates this page. """
+    + """<p>Readers check everything they read and reject every value they do not know, so an old reader fails
+loudly instead of decoding wrong values. A new kind of tree node takes a new opcode, a new bitmap codec a
+new marker, and anything an old reader would misread a feature bit. Version 1 is defined but not frozen
+yet: until it is, a change updates <code>FORMAT.md</code> and <code>EXAMPLES.md</code> and regenerates this
+page. """
     + spec("extension-rules", "Extension rules")
     + ".</p>",
 )
 
 
 def page() -> str:
-    nav = "".join(f'<a href="#{a}">{esc(t.split(":")[0])}</a>' for a, t, _ in SECTIONS)
+    nav = "".join(
+        f'<a href="#{a}">{esc(t.split(":")[0])}</a>' for a, _, t, _ in SECTIONS
+    )
     sections = "".join(
-        f'<section class="band" id="{a}"><div class="wrap"><h2>{esc(t)}</h2>{body}</div></section>'
-        for a, t, body in SECTIONS
+        f'<section class="band" id="{a}"><div class="wrap"><p class="kicker">{esc(p)}</p>'
+        f"<h2>{esc(t)}</h2>{body}</div></section>"
+        for a, p, t, body in SECTIONS
     )
     return f"""<!DOCTYPE html>
 <!--
@@ -909,7 +1033,7 @@ Generated by scripts/format_diagrams.py. Do not edit by hand.
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pivco format v1</title>
-<meta name="description" content="An illustrated guide to the PIVCO v1 wire format: header, wavelet tree, flat codes, per-node bitmaps, block directory, segment trees and extension points, drawn from real encoder output.">
+<meta name="description" content="An illustrated guide to the PIVCO v1 wire format: from Huffman codes to a wavelet tree, its leaf, non-leaf and flat nodes, and the bytes of a container, drawn from real encoder output.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700&family=Red+Hat+Mono:wght@500&family=Red+Hat+Text:wght@400;600&display=swap" rel="stylesheet">
 <style>{CSS}</style>
@@ -917,10 +1041,9 @@ Generated by scripts/format_diagrams.py. Do not edit by hand.
 <body>
 <header class="band hero"><div class="wrap">
 <h1>pivco format v1</h1>
-<p>A byte column becomes a wavelet tree over its symbols and, for each block, one bitmap per internal node
-saying which way each value goes. Every byte below is the real output of compressing <code>abac</code>
-repeated eight times with the PH options and 32 KiB blocks.</p>
-{hero()}
+<p>pivco stores a column of bytes as a Huffman-shaped wavelet tree. This page follows one column of 16
+values, <code>abacabadabaeabaf</code>, from its tree down to every byte of its 62-byte container. Every byte
+drawn is real encoder output.</p>
 <nav>{nav}</nav>
 </div></header>
 {sections}

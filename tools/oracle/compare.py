@@ -4,13 +4,12 @@
 """Compare guided edits and random edits against the same seed trees."""
 
 import argparse
-import csv
 import json
 from pathlib import Path
 from statistics import geometric_mean, median
 
 from oracle import fingerprint, paired
-from report import shape
+from report import shape, write_jsonl
 
 
 def compare(trial):
@@ -49,7 +48,9 @@ def compare(trial):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment", type=Path)
-    parser.add_argument("--csv", type=Path)
+    parser.add_argument(
+        "--jsonl", type=Path, help="write one JSON object per comparison to a new file"
+    )
     args = parser.parse_args()
     rows = []
     builds = set()
@@ -66,11 +67,8 @@ def main():
         rows.extend(compare(trial))
     if len(builds) != 1:
         parser.error("expected one build, recipe, mode and backend")
-    if args.csv:
-        with args.csv.open("w", newline="") as out:
-            writer = csv.DictWriter(out, fieldnames=rows[0])
-            writer.writeheader()
-            writer.writerows(rows)
+    if args.jsonl:
+        write_jsonl(args.jsonl, rows)
     for objective in ("plus_0bp", "fast", "exact"):
         for arm in ("guided", "random"):
             group = [r for r in rows if r["objective"] == objective and r["arm"] == arm]
