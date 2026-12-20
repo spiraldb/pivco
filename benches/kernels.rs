@@ -192,8 +192,6 @@ const fn flat_root<const D: u8, const V: bool>(variant: &'static str) -> Cell {
 const CELLS: &[Cell] = &[
     // Largest decode op. Fixed tree and one node size, unlike Dickens/pha.
     two_vector("32k", 32 * KIB, 8),
-    // Same kernel with an L1-resident working set.
-    two_vector("16k", 16 * KIB, 16),
     // 4 MiB output: the only cell beyond L2, for prefetch and store changes.
     two_vector("4m", 32 * KIB, 128),
     // Non-zero constant, dense vector (hits.OS shape): AVX2 non-ZERO and NEON dense kernels.
@@ -241,8 +239,6 @@ const CELLS: &[Cell] = &[
     },
     // rANS root bitmap at AdvEngineID's density, under the cheapest consumer (a leaf pair).
     rans("p03", |r| u8::from(r.chance(31))),
-    // rANS at SearchEngineID's density: renormalisation on most steps.
-    rans("p15", |r| u8::from(r.chance(154))),
     flat_root::<2, false>("h2"),
     flat_root::<3, false>("h3"),
     flat_root::<4, false>("h4"),
