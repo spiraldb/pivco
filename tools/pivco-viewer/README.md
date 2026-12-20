@@ -20,6 +20,9 @@ exports and no generated glue.
 
 It opens byte containers (`PVCO` files) and compresses any other file or typed text.
 
+`format.html` is a static companion page that draws how the format's parts nest, tinted with
+the viewer's field colours. It links each part to its section of `FORMAT.md`.
+
 ```bash
 ./build.sh   # writes dist/index.html, with the module inlined
 ```
