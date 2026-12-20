@@ -14,6 +14,21 @@ request](#comparing-with-c-in-a-pull-request)).
 
 ## Limited tree oracle
 
+The oracle answers one question: with today's wire format and decode kernels,
+which tree decodes a column fastest within a byte limit? Both stay fixed, so any
+faster tree it finds is speed the encoder could reach by choosing differently.
+Its results serve three purposes:
+
+- Measure the encoder. The gap between a preset's tree and the best tree at the
+  same size shows how much the preset's choice leaves behind, and why.
+- Check the cost model. The encoder ranks trees with `pivco::cost`. Measured
+  times show where those rankings are wrong and provide the data to refit them.
+- Steer kernel work. The operations and shapes that dominate the best trees are
+  the ones worth optimizing. A kernel for a shape that no best tree uses cannot
+  help real data.
+
+Kernel and CPU changes move the answer, so repeat the search after either.
+
 Build the standalone binary and pass a raw byte column. It prints the
 smallest projected block and the fastest estimated decode time for each
 symbol order. Those two estimates can come from different trees.
