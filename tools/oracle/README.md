@@ -58,6 +58,12 @@ each preset's gap to the fastest stream no larger than itself. Picks use the scr
 the remaining rounds. Preset rows use `@<name>` as the tree. Every row also records `mode`,
 `backend`, `block`, `input_bytes` and `build`, a hash of the binary that measured it.
 
+`--aa` also times a separately allocated copy of the reference stream (the family's base
+preset, else the default encoder, else Exact) as an `@aa` row with `aa_of` naming the
+original. The copy is never picked and does not set the floor. Stdout gets one line,
+`A/A <ref> vs copy <paired ratio> rounds <q1>..<q3> batch <min>..<max>`: the run's own noise
+floor, which includes layout effects between two copies of identical bytes.
+
 Every measurement row also carries the cost model's view of its stream, summed over coded
 blocks with each block's own tree and histogram; raw blocks are skipped and counted. `model_ns`
 is the modelled decode time, `ops` splits it by operation (`H4`, `V3`, `TwoVectors`, ...),
@@ -68,9 +74,9 @@ the time goes.
 
 Every stream is decoded once untimed before round 0. Each sample then repeats the decode
 until it covers about 512 KB of output and at least `--min-sample-ms` (default 2 ms), sized
-per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB batch. On small
-columns this halves how far a stream's paired speedup moves between schedule seeds. It does
-not remove layout effects between two copies of the same stream.
+per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB batch. The
+longer sample has not been shown to narrow how far a stream's paired speedup moves between
+schedule seeds, and it does not remove layout effects between two copies of the same stream.
 
 ## Python driver
 
