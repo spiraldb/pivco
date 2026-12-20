@@ -21,7 +21,7 @@ symbol order. Those two estimates can come from different trees.
 ```sh
 cargo build --release -p pivco-oracle
 target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8
-target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --output target/trees.tsv
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --output target/trees.jsonl
 ```
 
 The defaults are PHA and 16 KiB blocks. Choose the model with `--backend`
@@ -30,9 +30,10 @@ and block size in bytes with `--block`. Use `--orders frequency,exact,fast,natur
 to include Fast, or `--variants full,horizontal` to compare both layout policies.
 Duplicate orders are skipped.
 
-The optional TSV contains the order, layout policy, unpadded block bytes,
-estimated decode nanoseconds, bytes and nanoseconds after rescoring with
-`Model::estimate`, and the candidate tree in hex. Choose a new output path.
+The optional output is JSON Lines with one object per candidate: `order`, `layout`,
+unpadded block `bytes`, estimated `decode_ns`, `model_bytes` and `model_decode_ns`
+after rescoring with `Model::estimate`, and the candidate `tree` in hex. Choose a new
+output path.
 
 The dynamic program retains the size and decode tradeoffs for each fixed
 order under an additive cost model. It projects a histogram onto one block
