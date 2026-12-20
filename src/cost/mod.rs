@@ -46,6 +46,20 @@ pub enum Target {
 }
 
 impl Target {
+    /// The target this crate was compiled for: NEON on `aarch64`, AVX-512 on `x86_64` builds
+    /// with `avx512f` enabled, otherwise AVX2. It depends on compile-time features only, so an
+    /// encoder that models with it writes the same output on every host.
+    #[must_use]
+    pub const fn for_build() -> Self {
+        if cfg!(target_arch = "aarch64") {
+            Self::Neon
+        } else if cfg!(all(target_arch = "x86_64", target_feature = "avx512f")) {
+            Self::Avx512
+        } else {
+            Self::Avx2
+        }
+    }
+
     const fn width(self) -> usize {
         match self {
             Self::Neon => 16,
@@ -179,6 +193,14 @@ impl Model {
         walk.visit(0, 0, rows);
         walk.cost.body_bytes = walk.cost.body_bytes.next_multiple_of(4);
         Ok(walk.cost)
+    }
+
+    /// Modeled decode time of a block of `rows` bytes stored raw: the block overhead and the
+    /// copy an identity `Flat8` root would do.
+    pub(crate) fn raw_decode_ns(&self, rows: usize) -> f64 {
+        let copy = self.kernel(rows, [10, 6, 4], 2 * rows, 0);
+        self.step(0, Op::Block, rows, NONE, fixed(95)).decode.ns
+            + self.step(0, Op::Copy, rows, NONE, copy).decode.ns
     }
 
     fn step(self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {

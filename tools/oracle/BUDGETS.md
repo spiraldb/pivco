@@ -86,3 +86,15 @@ bytes, while decode geomean and worst case treat each column equally.
 To reproduce after fetching benchmark data, run
 `bash tools/oracle/ci.sh neon /tmp/new-oracle-results` on ARM, or substitute
 `avx512` or `avx2` on a compatible x86 host. Choose a new directory.
+
+## Judge the size-budgeted encoder
+
+`SizeBudget` (`XSmall`, `Small`, `Regular`, `Fast`) admits 1%, 5%, 20% or
+50% over the smallest container its own candidates reach, and picks the
+candidate the cost model expects to decode fastest. Judge each mode against
+these limits: its decode time relative to the oracle's measured best at the
+same byte limit, its size relative to the smallest stream the oracle
+observes, and its encode time relative to the default. Its model regret is
+its decode time relative to the measured fastest of its own candidates
+within the limit; regret that grows points at the cost model (#271), and a
+gap to the oracle that grows points at the candidate set.
