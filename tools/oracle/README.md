@@ -78,6 +78,11 @@ are noise, since the pick uses the screening rounds. Speeds are paired with
 `pha` within each round, which cancels drift that a whole round shares. To
 time a new encoder mode, add it to `PRESETS` in `src/measure.rs`.
 
+Name each output `<column>-<block>-<backend>.jsonl` and summarize a directory
+of them with `python3 -B tools/oracle/census.py <dir>`. It prints geometric
+means of size, throughput and speedup over `pha` per budget and policy, and
+the mean and time-weighted `ops` and `steps` shares of each budget's pick.
+
 * The `ops` and `steps` shares come from the cost model with its current,
   unrefit rates, not from a profile. Use them to rank layouts, and refit the
   rates against `times_ns` before trusting absolute numbers.
