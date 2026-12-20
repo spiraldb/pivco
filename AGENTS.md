@@ -24,7 +24,7 @@ version, they are snapshots, not a freeze:
 
 # Benchmark changes
 
-CodSpeed tracks 51 Rust cases per runner: 29 end-to-end cases and 22 kernel cells
+CodSpeed tracks 52 Rust cases per runner: 29 end-to-end cases and 23 kernel cells
 (`benches/kernels.rs`), listed below. Before adding one, identify the regression it
 would catch and which existing case comes closest. For decode, point access, and predicates,
 compare the actual encoded streams. Two encoder options can produce the same reader workload.
@@ -45,7 +45,7 @@ Keep separate encode measurements when the cost of building those streams matter
 | AdvEngineID, encode and decode | pha | Skewed enum |
 | AdvEngineID, pre-parsed decode | ph-d3 | 32 KiB blocks, sparse constant merges and a flat subtree |
 | CounterID, encode and decode | pha | Near-constant sorted column |
-| Kernel matrix, pre-parsed decode | 22 forced-tree cells, `kernels[<op>/<variant>]` | One decode op per cell (two-vector, one-vector, leaf pair, Fused4, rANS, fill, flat and vertical tiles, small nodes) on synthetic streams |
+| Kernel matrix, pre-parsed decode | 23 forced-tree cells, `kernels[<op>/<variant>]` | One decode op per cell (two-vector, one-vector, leaf pair, Fused4, rANS, fill, flat and vertical tiles, short tiles, small nodes) on synthetic streams |
 
 A kernel cell forces its tree, so the encoder cannot move it, and one op carries most of its
 decode time. Add one only for a decode kernel that no cell or end-to-end case runs on some target.
@@ -54,12 +54,15 @@ remove its coverage.
 Another density or block size of a kernel that already has a cell is a local run;
 [BENCHMARKING.md](BENCHMARKING.md#kernel-matrix) lists each cell's reason and the patterns left out.
 
-Use micro benchmarks for kernels and macro benchmarks for common workloads. A change to a decode
-or encode kernel is judged by its `kernels[...]` cells: the cell for the op it changes must move,
-and the others must not. The end-to-end cases, `bench/all` and `bench/vs-c` guard common real
-workloads: use them for encoder, format and preset changes, and to check that a kernel gain
-survives on real data. Do not add an end-to-end case to show a kernel change; add or adjust a
-kernel cell and name the regression it catches.
+Use micro benchmarks for kernels and macro benchmarks for common workloads. A change to a decode or
+encode kernel is judged by its `kernels[...]` cells on the walltime legs, so give its pull request
+the `bench/codspeed` label: the cell for the op it changes must move by more than its noise band,
+and the others must not move beyond theirs. Simulation shows a kernel change diluted by each cell's
+memory traffic; [BENCHMARKING.md](BENCHMARKING.md#reading-the-kernel-cells) lists the bands and the
+dilution per cell. The end-to-end cases, `bench/all` and `bench/vs-c` guard common real workloads:
+use them for encoder, format and preset changes, and to check that a kernel gain survives on real
+data. Do not add an end-to-end case to show a kernel change; add or adjust a kernel cell and name
+the regression it catches.
 
 Keep existing benchmark names when the workload stays the same so CodSpeed can compare its
 history. Put full mode and corpus sweeps in local runs. Use the `bench/vs-c` PR label for

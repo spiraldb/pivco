@@ -31,77 +31,26 @@ use pivco::cost::Op;
 use pivco::cost::Target;
 use pivco::histogram;
 
+mod common;
+
+use common::ADV_ENGINE;
+use common::KIB;
+use common::Rng;
+use common::Root;
+use common::SPARSE_BURSTS;
+use common::bursty;
+use common::fill;
+use common::flat;
+use common::iid;
+use common::leaf;
+use common::node;
+use common::pair_tree;
+use common::root_of;
+use common::sym;
+use common::syms;
+
 fn main() {
     divan::main();
-}
-
-/// `SplitMix64`, inline so a `rand` update cannot change the streams.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// True with probability `num / 1024`.
-    fn chance(&mut self, num: u64) -> bool {
-        (self.next() >> 32) % 1024 < num
-    }
-
-    fn below(&mut self, n: u64) -> u8 {
-        ((self.next() >> 32) % n) as u8
-    }
-}
-
-/// Distinct symbols for each subtree: a bijection on bytes, offset by `base`.
-const fn sym(base: u8, i: u8) -> u8 {
-    base.wrapping_add(i).wrapping_mul(37).wrapping_add(11)
-}
-
-fn leaf(s: u8) -> Vec<u8> {
-    vec![0, s]
-}
-
-fn node(left: Vec<u8>, right: Vec<u8>) -> Vec<u8> {
-    let mut v = vec![1];
-    v.extend(left);
-    v.extend(right);
-    v
-}
-
-/// Flat subtree of depth `d` (`0x10` marks a vertical layout).
-fn flat(d: u8, vertical: bool, base: u8) -> Vec<u8> {
-    let mut v = vec![d | if vertical { 0x10 } else { 0 }];
-    v.extend((0..1u16 << d).map(|i| sym(base, i as u8)));
-    v
-}
-
-/// A vector child that decodes as one fill: symbol `unused` never occurs.
-fn fill(s: u8, unused: u8) -> Vec<u8> {
-    node(leaf(s), leaf(unused))
-}
-
-fn balanced(lo: u8, n: u8) -> Vec<u8> {
-    if n == 1 {
-        leaf(sym(0, lo))
-    } else {
-        node(balanced(lo, n / 2), balanced(lo + n / 2, n / 2))
-    }
-}
-
-/// Expected root bitmap marker of every block.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Root {
-    Raw,
-    Rans,
-    /// Every bit zero: the block is one fill of the left leaf.
-    AllZero,
-    /// A flat root has no bitmap header.
-    Flat,
 }
 
 #[derive(Clone, Copy)]
@@ -109,12 +58,16 @@ struct Cell {
     op: &'static str,
     variant: &'static str,
     tree: fn() -> Vec<u8>,
-    data: fn(&mut Rng) -> u8,
+    /// `n` input bytes from the cell's seeded generator.
+    data: fn(&mut Rng, usize) -> Vec<u8>,
     block: usize,
     blocks: usize,
     pha: bool,
     root: Root,
-    /// Cost-model ops this cell isolates, for `PIVCO_KERNEL_SHARES`.
+    /// Number of `fill` children under the root. Each must be a lone `AllZero` marker.
+    fills: usize,
+    /// Cost-model ops this cell isolates. Setup asserts that one of them is in every block's
+    /// decode plan on each target, and `PIVCO_KERNEL_SHARES` prints their share.
     measures: fn(Op) -> bool,
 }
 
@@ -124,27 +77,26 @@ impl Display for Cell {
     }
 }
 
-const KIB: usize = 1024;
-
 fn two_vector_tree() -> Vec<u8> {
     node(fill(1, 2), fill(3, 4))
 }
 
 /// 37.5% right.
-fn two_vector_data(r: &mut Rng) -> u8 {
-    if r.chance(384) { 3 } else { 1 }
+fn two_vector_data(r: &mut Rng, n: usize) -> Vec<u8> {
+    iid(r, n, |r| if r.chance(384) { 3 } else { 1 })
 }
 
 fn is_two_vector(op: Op) -> bool {
     op == Op::TwoVectors
 }
 
-fn pair_tree() -> Vec<u8> {
-    node(leaf(0), leaf(1))
-}
-
 fn is_rans(op: Op) -> bool {
     op == Op::Rans
+}
+
+/// `hits.AdvEngineID` rows: about 3% ones in bursts.
+fn adv_engine(r: &mut Rng, n: usize) -> Vec<u8> {
+    bursty(r, n, 1, ADV_ENGINE)
 }
 
 const fn two_vector(variant: &'static str, block: usize, blocks: usize) -> Cell {
@@ -157,21 +109,8 @@ const fn two_vector(variant: &'static str, block: usize, blocks: usize) -> Cell 
         blocks,
         pha: false,
         root: Root::Raw,
+        fills: 2,
         measures: is_two_vector,
-    }
-}
-
-const fn rans(variant: &'static str, data: fn(&mut Rng) -> u8) -> Cell {
-    Cell {
-        op: "rans",
-        variant,
-        tree: pair_tree,
-        data,
-        block: 32 * KIB,
-        blocks: 8,
-        pha: true,
-        root: Root::Rans,
-        measures: is_rans,
     }
 }
 
@@ -180,12 +119,13 @@ const fn flat_root<const D: u8, const V: bool>(variant: &'static str) -> Cell {
     Cell {
         op: "flat",
         variant,
-        tree: || flat(D, V, 0),
-        data: |r| sym(0, r.below(1 << D)),
+        tree: || flat(D, V, syms(0)),
+        data: |r, n| iid(r, n, |r| sym(0, r.below(1 << D))),
         block: 32 * KIB,
         blocks: 8,
         pha: false,
         root: Root::Flat,
+        fills: 0,
         measures: |op| matches!(op, Op::Flat(_) | Op::Vertical(_)),
     }
 }
@@ -201,23 +141,27 @@ const CELLS: &[Cell] = &[
         op: "one-vector",
         variant: "dense",
         tree: || node(leaf(0x2c), fill(1, 2)),
-        data: |r| if r.chance(512) { 1 } else { 0x2c },
+        data: |r, n| iid(r, n, |r| if r.chance(512) { 1 } else { 0x2c }),
         block: 32 * KIB,
         blocks: 8,
         pha: false,
         root: Root::Raw,
+        fills: 1,
         measures: |op| op == Op::OneVector,
     },
-    // 1/128 vector, below both sparse gates: AVX2 and NEON sparse merges.
+    // About 0.9% vector in AdvEngineID-shaped bursts, below both sparse gates: AVX2 and NEON
+    // sparse merges. Bursts leave 82% of the 64-row words all zero (independent rows of the same
+    // density leave 61%), which sets how often the merges skip a word.
     Cell {
         op: "one-vector",
         variant: "sparse",
         tree: || node(leaf(0), fill(1, 2)),
-        data: |r| u8::from(r.chance(8)),
+        data: |r, n| bursty(r, n, 1, SPARSE_BURSTS),
         block: 32 * KIB,
         blocks: 8,
         pha: false,
         root: Root::Raw,
+        fills: 1,
         measures: |op| matches!(op, Op::OneVector | Op::SparseMerge),
     },
     // AVX-512 fused root merge with a horizontal four-bit left child. The right child needs body
@@ -225,31 +169,35 @@ const CELLS: &[Cell] = &[
     Cell {
         op: "fused4",
         variant: "32k",
-        tree: || node(flat(4, false, 0), flat(2, false, 64)),
-        data: |r| {
-            if r.chance(256) {
-                sym(64, r.below(4))
-            } else {
-                sym(0, r.below(16))
-            }
+        tree: || node(flat(4, false, syms(0)), flat(2, false, syms(64))),
+        data: |r, n| {
+            iid(r, n, |r| {
+                if r.chance(256) {
+                    sym(64, r.below(4))
+                } else {
+                    sym(0, r.below(16))
+                }
+            })
         },
         block: 32 * KIB,
         blocks: 8,
         pha: false,
         root: Root::Raw,
+        fills: 0,
         measures: |op| op == Op::Fused4,
     },
-    // Zero constant beside a 2.9% vector (AdvEngineID): AVX2 ZERO and NEON sparse-band merges.
+    // Zero constant beside AdvEngineID's bursts: AVX2 ZERO and NEON sparse-band merges.
     // Forced-tree twin of ph_d3_decode_into[hits.AdvEngineID.u8].
     Cell {
         op: "one-vector",
         variant: "zero",
         tree: || node(leaf(0), fill(1, 2)),
-        data: |r| u8::from(r.chance(30)),
+        data: adv_engine,
         block: 32 * KIB,
         blocks: 8,
         pha: false,
         root: Root::Raw,
+        fills: 1,
         measures: |op| matches!(op, Op::OneVector | Op::SparseMerge),
     },
     // Leaf-pair merge of a raw bitmap at IsRefresh's 49% minority. Forced-tree twin of
@@ -258,26 +206,39 @@ const CELLS: &[Cell] = &[
         op: "pair",
         variant: "raw",
         tree: pair_tree,
-        data: |r| u8::from(r.chance(500)),
+        data: |r, n| iid(r, n, |r| u8::from(r.chance(500))),
         block: 32 * KIB,
         blocks: 8,
         pha: false,
         root: Root::Raw,
+        fills: 0,
         measures: |op| op == Op::Pair,
     },
-    // rANS root bitmap at AdvEngineID's density, under the cheapest consumer (a leaf pair).
-    rans("p03", |r| u8::from(r.chance(31))),
+    // rANS root bitmap of AdvEngineID's bursts, under the cheapest consumer (a leaf pair).
+    Cell {
+        op: "rans",
+        variant: "p03",
+        tree: pair_tree,
+        data: adv_engine,
+        block: 32 * KIB,
+        blocks: 8,
+        pha: true,
+        root: Root::Rans,
+        fills: 0,
+        measures: is_rans,
+    },
     // rANS root bitmap under a zero-constant one-vector merge, AdvEngineID's root. Forced-tree
     // twin of bytes_decode[hits.AdvEngineID.u8/pha].
     Cell {
         op: "rans",
         variant: "one-vector",
         tree: || node(leaf(0), fill(1, 2)),
-        data: |r| u8::from(r.chance(30)),
+        data: adv_engine,
         block: 32 * KIB,
         blocks: 8,
         pha: true,
         root: Root::Rans,
+        fills: 1,
         measures: |op| matches!(op, Op::Rans | Op::OneVector | Op::SparseMerge),
     },
     // All-zero root bitmap on CounterID's tree: each block is one 32 KiB fill. Forced-tree twin
@@ -286,11 +247,12 @@ const CELLS: &[Cell] = &[
         op: "fill",
         variant: "32k",
         tree: || node(leaf(21), node(leaf(0), leaf(3))),
-        data: |_| 21,
+        data: |_, n| vec![21; n],
         block: 32 * KIB,
         blocks: 8,
         pha: true,
         root: Root::AllZero,
+        fills: 0,
         measures: |op| op == Op::Fill,
     },
     flat_root::<2, false>("h2"),
@@ -304,22 +266,31 @@ const CELLS: &[Cell] = &[
     flat_root::<5, true>("v5"),
     flat_root::<6, true>("v6"),
     flat_root::<7, true>("v7"),
+    // 1 KiB blocks, 16 flat children of depth 2 to 4 with about 32 rows each: the scalar flat
+    // codes, the tails of the SIMD unpackers and per-block setup, which only small blocks reach.
+    Cell {
+        op: "flat",
+        variant: "tails",
+        tree: common::short_tiles_tree,
+        data: |_, n| common::short_tiles(n),
+        block: KIB,
+        blocks: 32,
+        pha: false,
+        root: Root::Raw,
+        fills: 0,
+        measures: |op| matches!(op, Op::Flat(_) | Op::Tail | Op::Block),
+    },
     // 128 node visits per 4 KiB block, most under 64 rows: per-node parse, dispatch and tails.
     Cell {
         op: "node",
         variant: "small",
-        tree: || node(leaf(200), balanced(0, 128)),
-        data: |r| {
-            if r.chance(128) {
-                sym(0, r.below(128))
-            } else {
-                200
-            }
-        },
+        tree: common::small_nodes_tree,
+        data: |_, n| common::small_nodes(n),
         block: 4 * KIB,
         blocks: 16,
         pha: false,
         root: Root::Raw,
+        fills: 0,
         measures: |op| matches!(op, Op::Node | Op::Tail),
     },
 ];
@@ -335,23 +306,31 @@ fn encode(cell: &Cell, tree: &PivcoTree, data: &[u8]) -> EncodedBytes {
     for b in 0..view.num_blocks() {
         assert!(!view.block_is_raw(b), "{cell}: block {b} is stored raw");
         let headers = view.block(b).headers;
-        let root = headers
-            .first()
-            .map(|&m| BitmapMarker::from_byte(m).unwrap());
-        let found = match root {
-            None => Some(Root::Flat),
-            Some(BitmapMarker::Raw) => Some(Root::Raw),
-            Some(BitmapMarker::Rans { .. }) => Some(Root::Rans),
-            Some(BitmapMarker::AllZero) => Some(Root::AllZero),
-            Some(_) => None,
-        };
         assert!(
-            found == Some(cell.root),
+            root_of(headers) == Some(cell.root),
             "{cell}: block {b} has the wrong root marker"
         );
+        if cell.fills > 0 {
+            // The root entry is its marker and `n_right: u16`, plus `coded_len: u16` for rANS;
+            // each fill child after it is one marker byte.
+            let root_entry = if cell.root == Root::Rans { 5 } else { 3 };
+            assert!(
+                headers.len() == root_entry + cell.fills
+                    && headers[root_entry..]
+                        .iter()
+                        .all(|&m| BitmapMarker::from_byte(m).unwrap() == BitmapMarker::AllZero),
+                "{cell}: block {b} has a fill child that is not all zero"
+            );
+        }
     }
     encoded
 }
+
+const TARGETS: [(Target, &str); 3] = [
+    (Target::Avx512, "avx512"),
+    (Target::Avx2, "avx2"),
+    (Target::Neon, "neon"),
+];
 
 fn estimate(target: Target, cell: &Cell, tree: &PivcoTree, block: &[u8]) -> pivco::cost::Estimate {
     Model::new(target)
@@ -359,13 +338,28 @@ fn estimate(target: Target, cell: &Cell, tree: &PivcoTree, block: &[u8]) -> pivc
         .unwrap()
 }
 
+/// The cell's op is in every block's decode plan on every target. Only AVX-512 has the fused
+/// merge; AVX2 and NEON decode the `fused4` stream with a flat unpack and a two-vector merge.
+fn check_plan(cell: &Cell, tree: &PivcoTree, input: &[u8]) {
+    for (target, name) in TARGETS {
+        let measures = if cell.op == "fused4" && target != Target::Avx512 {
+            |op| matches!(op, Op::Flat(4) | Op::TwoVectors)
+        } else {
+            cell.measures
+        };
+        for (b, block) in input.chunks(cell.block).enumerate() {
+            let est = estimate(target, cell, tree, block);
+            assert!(
+                est.steps.iter().any(|s| measures(s.op)),
+                "{cell}: block {b} does not decode with the cell's op on {name}"
+            );
+        }
+    }
+}
+
 fn print_shares(cell: &Cell, tree: &PivcoTree, block: &[u8]) {
     let mut line = format!("{cell}:");
-    for (target, name) in [
-        (Target::Avx512, "avx512"),
-        (Target::Avx2, "avx2"),
-        (Target::Neon, "neon"),
-    ] {
+    for (target, name) in TARGETS {
         let est = estimate(target, cell, tree, block);
         let hit: f64 = est
             .steps
@@ -380,19 +374,11 @@ fn print_shares(cell: &Cell, tree: &PivcoTree, block: &[u8]) {
 #[divan::bench(args = CELLS, name = concat!("kernels", env!("PIVCO_BENCH_SUFFIX")))]
 fn kernels(bencher: Bencher, cell: &Cell) {
     let tree = PivcoTree::from_bytes(&(cell.tree)()).unwrap();
-    // A fixed seed per cell name.
-    let seed = cell.to_string().bytes().fold(0x51C0_1000, |h: u64, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
-    });
-    let mut rng = Rng(seed);
-    let input: Vec<u8> = (0..cell.block * cell.blocks)
-        .map(|_| (cell.data)(&mut rng))
-        .collect();
+    let mut rng = Rng(common::seed(&cell.to_string()));
+    let input = (cell.data)(&mut rng, cell.block * cell.blocks);
+    assert_eq!(input.len(), cell.block * cell.blocks, "{cell}");
     let encoded = encode(cell, &tree, &input);
-    if cell.op == "fused4" {
-        let est = estimate(Target::Avx512, cell, &tree, &input[..cell.block]);
-        assert!(est.steps.iter().any(|s| s.op == Op::Fused4), "{cell}");
-    }
+    check_plan(cell, &tree, &input);
     if std::env::var_os("PIVCO_KERNEL_SHARES").is_some() {
         print_shares(cell, &tree, &input[..cell.block]);
     }
