@@ -8,8 +8,8 @@
 //! The model ranks candidate trees without decoding them. Measured decode times
 //! are the reference: the offline tree oracle (`tools/oracle`) times the real
 //! decoder on many trees per column, and a good model orders trees the way those
-//! measurements do. The rates are fitted to such timings, so a kernel change
-//! makes them stale until they are refitted.
+//! measurements do. The rates in `rates.rs` were fitted to measured block
+//! timings, so a kernel change makes them stale until they are refitted.
 //!
 //! ```
 //! use pivco::{ByteEncoder, ByteOptions, histogram, cost::{Model, Target}};
