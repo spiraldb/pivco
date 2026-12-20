@@ -848,22 +848,28 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
     }
 
     // 2. Round-trip `encode_byte_rans_simd` -> `decode_byte_rans` across bit lengths, tail masks,
-    //    `flip` values, and tables, plus verify truncated renormalization stream rejection.
+    //    `flip` values, and tables, plus verify truncated renormalization stream rejection. The
+    //    `zero_runs` inputs hold 80-byte runs that are zero after `flip`, so whole 16-byte lanes
+    //    and full 32-byte stripes take the all-zero encode path.
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x514D_D2A5);
         for table_idx in [0usize, 3, 7, 15] {
             let (enc_soa, dec_packed) = static_enc_dec_tables(table_idx);
-            for len in [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029] {
+            for len in [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029, 8_195] {
                 let nbytes = len.div_ceil(8);
                 let tail_mask = if len.is_multiple_of(8) {
                     0xFFu8
                 } else {
                     (1u8 << (len & 7)) - 1
                 };
-                for flip in [0x00u8, 0xFFu8] {
+                for (flip, zero_runs) in
+                    [(0x00u8, false), (0xFF, false), (0x00, true), (0xFF, true)]
+                {
                     let mut bm = vec![0u8; nbytes];
                     for (i, slot) in bm.iter_mut().enumerate() {
-                        let raw = if i % 11 == 0 {
+                        let raw = if zero_runs && (7..87).contains(&(i % 160)) {
+                            0x00u8
+                        } else if i % 11 == 0 {
                             0xFFu8
                         } else if i % 3 == 0 {
                             0x00u8
@@ -905,7 +911,10 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                                 .map(|b| unsafe { b.assume_init() })
                                 .collect();
                             decoded[nbytes - 1] &= tail_mask;
-                            assert_eq!(decoded, bm, "table={table_idx} len={len} flip={flip:#x}");
+                            assert_eq!(
+                                decoded, bm,
+                                "table={table_idx} len={len} flip={flip:#x} zero_runs={zero_runs}"
+                            );
 
                             if !words.is_empty() {
                                 let mut bad_states = states;
