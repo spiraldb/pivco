@@ -73,7 +73,11 @@ fn rank_before_matches_every_prefix() {
         let bytes = &bm[..len];
         let mut ones = 0;
         for pos in 0..len * 8 {
-            assert_eq!(rank_before(bytes, pos), ones, "len={len}, pos={pos}");
+            assert_eq!(
+                rank_before(crate::simd::level(), bytes, pos),
+                ones,
+                "len={len}, pos={pos}"
+            );
             ones += usize::from((bytes[pos / 8] >> (pos % 8)) & 1);
         }
     }
@@ -158,7 +162,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
             for &k in &lengths {
                 let bm = make_bm(k, pat, 0xD00D_0000 + (pat_i as u64) * 997 + k as u64);
                 let pop_ref = naive_popcount(&bm, k);
-                assert_eq!(popcount_bits(&bm, k), pop_ref);
+                assert_eq!(popcount_bits(crate::simd::level(), &bm, k), pop_ref);
                 assert_eq!(popcount_bits_scalar(&bm, k), pop_ref);
 
                 let k_right = pop_ref;
@@ -1031,14 +1035,14 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
         // 2. `all_bytes_eq` across aligned and tail lengths.
         for len in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 139] {
             let mut buf = vec![0x5Au8; len];
-            assert!(all_bytes_eq(&buf, 0x5A));
+            assert!(all_bytes_eq(crate::simd::level(), &buf, 0x5A));
             if len > 0 {
-                assert!(!all_bytes_eq(&buf, 0x5B));
+                assert!(!all_bytes_eq(crate::simd::level(), &buf, 0x5B));
             }
             for pos in 0..len {
                 buf[pos] = 0x5B;
                 assert!(
-                    !all_bytes_eq(&buf, 0x5A),
+                    !all_bytes_eq(crate::simd::level(), &buf, 0x5A),
                     "missed diff at pos={pos}, len={len}"
                 );
                 buf[pos] = 0x5A;
@@ -1064,7 +1068,7 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
             }
             // Pre-fill with `0xFF` to verify trailing bits past `len` are cleared.
             let mut act_bm = vec![0xFFu8; nbytes];
-            let act_cnt = pack_eq_bytes(&src, 0x42, &mut act_bm);
+            let act_cnt = pack_eq_bytes(crate::simd::level(), &src, 0x42, &mut act_bm);
             assert_eq!(act_cnt, exp_cnt, "count mismatch at len={len}");
             assert_eq!(act_bm, exp_bm, "bitmap mismatch at len={len}");
         }

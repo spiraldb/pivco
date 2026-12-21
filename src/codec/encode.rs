@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use crate::bitmap_rans::write_split_node_bitmap;
 use crate::error::Result;
 use crate::error::pivco_err;
+use crate::simd::Level;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::pack_eq_bytes;
 use crate::simd::partition_ranks_for_children;
@@ -34,7 +35,9 @@ fn pad_body(body: &mut Vec<u8>, start: usize) {
 }
 
 /// Pack a trusted two-leaf block directly from symbols, bypassing rank mapping and partitioning.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn encode_two_leaf_block_trusted(
+    lvl: Level,
     symbols: &[u8],
     right_sym: u8,
     pha_enabled: bool,
@@ -52,7 +55,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
     if !pha_enabled {
         // PH only needs the raw bitmap unless every symbol goes to the same leaf.
         body.resize(start + nbytes.next_multiple_of(4), 0);
-        let k_right = pack_eq_bytes(symbols, right_sym, &mut body[start..start + nbytes]);
+        let k_right = pack_eq_bytes(lvl, symbols, right_sym, &mut body[start..start + nbytes]);
         let marker = if k_right == 0 {
             BitmapMarker::AllZero
         } else if k_right == n {
@@ -66,7 +69,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
         headers.push(marker.to_byte());
         return Ok(());
     }
-    let k_right = pack_eq_bytes(symbols, right_sym, &mut bm_scratch[..nbytes]);
+    let k_right = pack_eq_bytes(lvl, symbols, right_sym, &mut bm_scratch[..nbytes]);
     write_split_node_bitmap(
         &bm_scratch[..nbytes],
         n,

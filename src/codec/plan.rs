@@ -19,6 +19,7 @@ use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::inspect::Field;
 use crate::inspect::Trace;
+use crate::simd::Level;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::map_bytes_lut_unchecked;
 use crate::simd::merge_cst_cst;
@@ -49,17 +50,19 @@ impl DecodeWorkspace {
     /// Decodes one block's symbols into `root_syms[..block_len]`.
     pub(crate) fn decode_block_symbols(
         &mut self,
+        lvl: Level,
         tree: &PivcoTree,
         block_len: usize,
         block: ByteBlock<'_>,
     ) -> Result<&[u8]> {
-        self.decode_block_symbols_traced(tree, block_len, block, &mut ())
+        self.decode_block_symbols_traced(lvl, tree, block_len, block, &mut ())
     }
 
     /// [`Self::decode_block_symbols`], reporting each node, field and dense node bitmap of the
     /// payload to `trace`.
     pub(crate) fn decode_block_symbols_traced(
         &mut self,
+        lvl: Level,
         tree: &PivcoTree,
         block_len: usize,
         block: ByteBlock<'_>,
@@ -71,9 +74,14 @@ impl DecodeWorkspace {
         );
         self.ensure_for_tree(tree, block_len, true);
         let root_buf = aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET);
-        if let Some(res) =
-            try_decode_trivial_root(tree, block_len, block, &mut root_buf[..block_len], trace)
-        {
+        if let Some(res) = try_decode_trivial_root(
+            lvl,
+            tree,
+            block_len,
+            block,
+            &mut root_buf[..block_len],
+            trace,
+        ) {
             res?;
             return Ok(&root_buf[..block_len]);
         }
@@ -84,7 +92,7 @@ impl DecodeWorkspace {
         } else {
             &mut []
         };
-        DirectDec::new(tree, hdr, body, &mut bm_buf, trace)
+        DirectDec::new(lvl, tree, hdr, body, &mut bm_buf, trace)
             .decode_root(block_len, root_buf, scratch)?;
         Ok(&root_buf[..block_len])
     }
@@ -94,6 +102,7 @@ impl DecodeWorkspace {
     /// workspace storage for kernels that need padded vector loads.
     pub(crate) fn decode_block_symbols_into(
         &mut self,
+        lvl: Level,
         tree: &PivcoTree,
         block_len: usize,
         block: ByteBlock<'_>,
@@ -105,7 +114,7 @@ impl DecodeWorkspace {
             "Invalid Pivco block length {block_len}"
         );
         if let Some(res) =
-            try_decode_trivial_root(tree, block_len, block, &mut out[..block_len], &mut ())
+            try_decode_trivial_root(lvl, tree, block_len, block, &mut out[..block_len], &mut ())
         {
             return res;
         }
@@ -114,12 +123,17 @@ impl DecodeWorkspace {
         // finish constant-plus-vector merges a bitmap word at a time.
         let tight = out.len() - block_len < MERGE_OVERREAD;
         #[cfg(target_arch = "x86_64")]
-        let tight = tight && tree.has_vec_vec && !crate::simd::x86::features().avx512;
+        let tight = tight
+            && tree.has_vec_vec
+            && match lvl {
+                Level::Scalar | Level::Avx2 => true,
+                Level::Avx512 | Level::Avx512Ice => false,
+            };
         self.ensure_for_tree(tree, block_len, tight && !tree.has_vec_vec);
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut no_trace = ();
-        let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace);
+        let mut dec = DirectDec::new(lvl, tree, hdr, body, &mut bm_buf, &mut no_trace);
         if tight {
             let (root_buf, scratch) = if tree.has_vec_vec {
                 // Scratch already holds two blocks and one padded tail. Use two
@@ -153,6 +167,7 @@ impl DecodeWorkspace {
 /// checks.
 #[inline]
 fn try_decode_trivial_root(
+    lvl: Level,
     tree: &PivcoTree,
     block_len: usize,
     block: ByteBlock<'_>,
@@ -214,7 +229,7 @@ fn try_decode_trivial_root(
             right_child: ChildSpec::Leaf(right),
             ..
         } => Some(decode_leaf_pair_root(
-            tree, block_len, block, out, *left, *right, trace,
+            lvl, tree, block_len, block, out, *left, *right, trace,
         )),
         PivcoNode::Internal { .. } => None,
     }
@@ -223,7 +238,9 @@ fn try_decode_trivial_root(
 /// A leaf pair needs only the bitmap scratch, and never needs symbol overread slack.
 /// Keep its coded-bitmap stack frame out of the flat/single-symbol root paths.
 #[inline(never)]
+#[expect(clippy::too_many_arguments)]
 fn decode_leaf_pair_root<T: Trace>(
+    lvl: Level,
     tree: &PivcoTree,
     len: usize,
     block: ByteBlock<'_>,
@@ -235,7 +252,7 @@ fn decode_leaf_pair_root<T: Trace>(
     trace.node(0, len);
     let (hdr, body) = (block.headers, block.body);
     let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-    let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, trace);
+    let mut dec = DirectDec::new(lvl, tree, hdr, body, &mut bm_buf, trace);
     match parse_internal_node_traced(
         true,
         len,
@@ -290,6 +307,11 @@ fn err_popcount_mismatch(got: usize, expected: usize) -> crate::Error {
 /// slices and cursors keeps recursive calls to 5 arguments (7 registers on aarch64 — zero stack
 /// argument spills) and avoids constructing a per-block plan buffer.
 struct DirectDec<'a, T: Trace> {
+    #[cfg_attr(
+        not(target_arch = "x86_64"),
+        expect(dead_code, reason = "only the x86 flat root reads the level so far")
+    )]
+    lvl: Level,
     tree: &'a PivcoTree,
     hdr: &'a [u8],
     hcur: usize,
@@ -303,6 +325,7 @@ struct DirectDec<'a, T: Trace> {
 impl<'a, T: Trace> DirectDec<'a, T> {
     #[inline]
     fn new(
+        lvl: Level,
         tree: &'a PivcoTree,
         hdr: &'a [u8],
         body: &'a [u8],
@@ -310,6 +333,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         trace: &'a mut T,
     ) -> Self {
         Self {
+            lvl,
             tree,
             hdr,
             hcur: 0,
@@ -384,8 +408,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         else {
             return Ok(false);
         };
-        if !crate::simd::x86::features().avx512 {
-            return Ok(false);
+        match self.lvl {
+            Level::Scalar | Level::Avx2 => return Ok(false),
+            Level::Avx512 | Level::Avx512Ice => {}
         }
         let (mut h, mut b) = (0, 0);
         let ParsedNode::Coded {
@@ -407,6 +432,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             return Err(self.take_err());
         }
         let count = crate::simd::x86_512::fused::merge_flat4(
+            self.lvl,
             mask,
             packed,
             self.tree.flat_c2s(base_rank),

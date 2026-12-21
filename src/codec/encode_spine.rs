@@ -14,7 +14,9 @@ use crate::tree::PivcoTree;
 /// bytes. The child bitmap is PEXT-packed from the original source positions, so neither
 /// a mapped-rank buffer nor a compacted child-byte buffer is needed.
 #[inline(never)]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn encode_block_symbols_spine(
+    lvl: crate::simd::Level,
     tree: &PivcoTree,
     symbols: &[u8],
     pha_enabled: bool,
@@ -50,7 +52,7 @@ pub(crate) fn encode_block_symbols_spine(
     else {
         return Ok(false);
     };
-    if !crate::simd::encode_spine_available() {
+    if !crate::simd::encode_spine_available(lvl) {
         return Ok(false);
     }
     let stride = n.div_ceil(8);
@@ -58,7 +60,7 @@ pub(crate) fn encode_block_symbols_spine(
         bm_scratch.resize(2 * stride, 0);
     }
     let (child_len, child_ones) =
-        crate::simd::encode_spine_bits(symbols, [leaf, last], root_right, bm_scratch);
+        crate::simd::encode_spine_bits(lvl, symbols, [leaf, last], root_right, bm_scratch);
     let root_ones = if root_right { n - child_len } else { child_len };
     let start = body.len();
     write_split_node_bitmap(

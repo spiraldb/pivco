@@ -3,9 +3,13 @@
 
 //! The SIMD level a call runs at.
 //!
-//! Each op reads [`level`] once and `match`es on it with no wildcard arm, so the match names what
-//! every level runs. A variant exists only on the targets that can run it, and its arms carry the
-//! same `cfg`, so a missing arm is a compile error on that target.
+//! Each public entry point reads [`level`] once and passes it down to every op it reaches. Each op
+//! `match`es on it with no wildcard arm, so the match names what every level runs. A variant exists
+//! only on the targets that can run it, and its arms carry the same `cfg`, so a missing arm is a
+//! compile error on that target.
+//!
+//! The `unsafe` arms trust the value: obtain a `Level` only from [`level`], never by naming a
+//! variant other than [`Level::Scalar`].
 
 /// The best kernel set this CPU can run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

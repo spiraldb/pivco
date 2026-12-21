@@ -13,6 +13,7 @@ use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::simd::Level;
 use crate::simd::popcount_bits;
 use crate::simd::rank_before;
 use crate::tree::ChildSpec;
@@ -121,6 +122,7 @@ fn decode_flat_at(
 /// Decodes a single symbol byte at `pos_in_block` inside an encoded wavelet-tree block via
 /// top-down `O(depth)` traversal with zero heap allocation.
 pub(crate) fn decode_symbol_at_block(
+    lvl: Level,
     tree: &PivcoTree,
     block: ByteBlock<'_>,
     block_len: usize,
@@ -238,7 +240,7 @@ pub(crate) fn decode_symbol_at_block(
                         if let ChildSpec::Leaf(sym) = chosen {
                             return Ok(sym);
                         }
-                        (bit, rank_before(bm, pos))
+                        (bit, rank_before(lvl, bm, pos))
                     }
                     EncodedBitmap::Sparse { idx_bytes, invert } => {
                         let (bit, ob) = scan_sparse_at(idx_bytes, len, pos, invert)?;
@@ -252,7 +254,7 @@ pub(crate) fn decode_symbol_at_block(
                         let bm = bm.materialize(len, bm_scratch, &mut ())?;
                         if !both_leaves {
                             pivco_ensure_eq!(
-                                popcount_bits(bm, len),
+                                popcount_bits(lvl, bm, len),
                                 n_right,
                                 "Corrupt PIVCO bitmap popcount mismatch"
                             );
@@ -262,7 +264,7 @@ pub(crate) fn decode_symbol_at_block(
                         if let ChildSpec::Leaf(sym) = chosen {
                             return Ok(sym);
                         }
-                        (bit, rank_before(bm, pos))
+                        (bit, rank_before(lvl, bm, pos))
                     }
                 };
 

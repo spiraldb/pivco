@@ -13,6 +13,7 @@ use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::simd::Level;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec_in_place;
@@ -49,8 +50,10 @@ impl DecodeWorkspace {
     /// Evaluates `pred` (xor-ed with `negate`) over one block directly into `bits`, bypassing
     /// byte-per-row expansion whenever the root node answers the predicate directly or the block
     /// is constant.
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn eval_spine_block_into_bits(
         &mut self,
+        lvl: Level,
         tree: &PivcoTree,
         block_len: usize,
         pred: RankPredicate,
@@ -104,7 +107,7 @@ impl DecodeWorkspace {
                     let bm_slice = bm.materialize(block_len, &mut bm_buf, &mut ())?;
                     if !both_leaves && !matches!(bm, EncodedBitmap::Sparse { .. }) {
                         pivco_ensure_eq!(
-                            popcount_bits(bm_slice, block_len),
+                            popcount_bits(lvl, bm_slice, block_len),
                             usize::from(n_right),
                             "Corrupt PIVCO bitmap popcount mismatch"
                         );
@@ -114,7 +117,7 @@ impl DecodeWorkspace {
                 }
             }
         }
-        let block01 = self.eval_spine_block(tree, block_len, pred, block)?;
+        let block01 = self.eval_spine_block(lvl, tree, block_len, pred, block)?;
         bits.push_bytes01(block01, negate);
         Ok(())
     }
@@ -122,6 +125,7 @@ impl DecodeWorkspace {
     // The caller has checked the root and handled empty blocks and leaf roots.
     fn eval_spine_block(
         &mut self,
+        lvl: Level,
         tree: &PivcoTree,
         block_len: usize,
         pred: RankPredicate,
@@ -166,6 +170,7 @@ impl DecodeWorkspace {
         let mut hcur = 0usize;
         let mut bcur = 0usize;
         eval_spine_node(
+            lvl,
             tree,
             0,
             0,
@@ -261,6 +266,7 @@ fn eval_flat(
 
 #[expect(clippy::too_many_arguments)]
 fn eval_spine_node(
+    lvl: Level,
     tree: &PivcoTree,
     node_idx: u16,
     lo_rank: u16,
@@ -335,8 +341,8 @@ fn eval_spine_node(
                                 unreachable!("single-rank leaf has Some(left_const)")
                             }
                             ChildSpec::Node(l_idx) => eval_spine_node(
-                                tree, l_idx, lo_rank, pivot, n, pred, hdr, hcur, body, bcur, out01,
-                                bm_scratch,
+                                lvl, tree, l_idx, lo_rank, pivot, n, pred, hdr, hcur, body, bcur,
+                                out01, bm_scratch,
                             ),
                         };
                     }
@@ -350,8 +356,8 @@ fn eval_spine_node(
                                 unreachable!("single-rank leaf has Some(right_const)")
                             }
                             ChildSpec::Node(r_idx) => eval_spine_node(
-                                tree, r_idx, pivot, hi_rank, n, pred, hdr, hcur, body, bcur, out01,
-                                bm_scratch,
+                                lvl, tree, r_idx, pivot, hi_rank, n, pred, hdr, hcur, body, bcur,
+                                out01, bm_scratch,
                             ),
                         };
                     }
@@ -372,7 +378,7 @@ fn eval_spine_node(
                 (Some(lc), Some(rc)) => {
                     let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
                     pivco_ensure_eq!(
-                        popcount_bits(bm_slice, n),
+                        popcount_bits(lvl, bm_slice, n),
                         k_right,
                         "Corrupt PIVCO bitmap popcount mismatch"
                     );
@@ -386,6 +392,7 @@ fn eval_spine_node(
                                 unreachable!("single-rank leaf has Some(left_const)")
                             }
                             ChildSpec::Node(l_idx) => eval_spine_node(
+                                lvl,
                                 tree,
                                 l_idx,
                                 lo_rank,
@@ -418,6 +425,7 @@ fn eval_spine_node(
                                 unreachable!("single-rank leaf has Some(right_const)")
                             }
                             ChildSpec::Node(r_idx) => eval_spine_node(
+                                lvl,
                                 tree,
                                 r_idx,
                                 pivot,

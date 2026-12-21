@@ -341,9 +341,13 @@ pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SY
 }
 
 /// Stratified byte histogram with guaranteed coverage of every byte occurring in `bytes`.
-pub(crate) fn sample_histogram_stratified(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+pub(crate) fn sample_histogram_stratified(
+    lvl: crate::simd::Level,
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+) {
     if sample_histogram_unpatched(bytes, counts) < bytes.len() {
-        crate::simd::patch_unseen_counts(bytes, counts);
+        crate::simd::patch_unseen_counts(lvl, bytes, counts);
     }
 }
 

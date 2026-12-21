@@ -18,8 +18,8 @@
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
-use level::Level;
-use level::level;
+pub(crate) use level::Level;
+pub(crate) use level::level;
 
 mod level;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -321,26 +321,26 @@ const fn build_popcnt8() -> [u8; 256] {
 
 /// Rank of the bit at `pos` in a dense bitmap, excluding the bit itself.
 #[inline]
-pub(crate) fn rank_before(bm: &[u8], pos: usize) -> usize {
+pub(crate) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
     // On NEON, mask the last vector to avoid counting up to 15 trailing bytes
     // individually. A short final vector still needs the bounded tail.
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     if let Some(&chunk) = bm.as_chunks::<16>().0.get(pos / 128) {
         let mask = (1u128 << (pos % 128)) - 1;
         let tail = (u128::from_le_bytes(chunk) & mask).count_ones();
-        return popcount_bits(bm, pos & !127) + tail as usize;
+        return popcount_bits(lvl, bm, pos & !127) + tail as usize;
     }
-    popcount_bits(bm, pos)
+    popcount_bits(lvl, bm, pos)
 }
 
 /// Counts set bits in the first `bit_len` bits of `bm`.
 #[inline]
-pub(crate) fn popcount_bits(bm: &[u8], bit_len: usize) -> usize {
+pub(crate) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
     assert!(
         bm.len() >= bit_len.div_ceil(8),
         "bitmap too short for bit_len={bit_len}"
     );
-    match level() {
+    match lvl {
         Level::Scalar => popcount_bits_scalar(bm, bit_len),
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         Level::Neon => {
@@ -1440,8 +1440,8 @@ pub(crate) fn map_bytes_lut_checked(
 
 /// Returns `true` iff every byte in `bytes` equals `expected`.
 #[inline]
-pub(crate) fn all_bytes_eq(bytes: &[u8], expected: u8) -> bool {
-    match level() {
+pub(crate) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
+    match lvl {
         Level::Scalar => all_bytes_eq_scalar(bytes, expected),
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         Level::Neon => {
@@ -1528,9 +1528,9 @@ fn build_seen_bits<T: Copy + PartialEq + Default>(table: &[T; 256]) -> ([u8; 32]
 /// Ensures every byte occurring in `bytes` has a non-zero count in `counts` by setting
 /// `counts[b] = 1` for any byte `b` whose count is currently `0`.
 #[inline]
-pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
+pub(crate) fn patch_unseen_counts(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) {
     let (mut seen_bits, mut active, s0) = build_seen_bits(counts);
-    if active == 256 || bytes.is_empty() || (active == 1 && all_bytes_eq(bytes, s0)) {
+    if active == 256 || bytes.is_empty() || (active == 1 && all_bytes_eq(lvl, bytes, s0)) {
         return;
     }
     let mut idx = 0usize;
@@ -1554,13 +1554,13 @@ pub(crate) fn patch_unseen_counts(bytes: &[u8], counts: &mut [u64; 256]) {
 
 /// Returns `true` iff every byte `b` in `bytes` has `lens[b] != 0`.
 #[inline]
-pub(crate) fn all_bytes_covered(bytes: &[u8], lens: &[u8; 256]) -> bool {
+pub(crate) fn all_bytes_covered(lvl: Level, bytes: &[u8], lens: &[u8; 256]) -> bool {
     let (seen_bits, active, s0) = build_seen_bits(lens);
     if active == 256 || bytes.is_empty() {
         return true;
     }
     if active == 1 {
-        return all_bytes_eq(bytes, s0);
+        return all_bytes_eq(lvl, bytes, s0);
     }
     find_first_unseen(bytes, &seen_bits).is_none()
 }
@@ -1568,12 +1568,12 @@ pub(crate) fn all_bytes_covered(bytes: &[u8], lens: &[u8; 256]) -> bool {
 /// Packs `src[i] == target_sym` into LSB-first bitmap `bm_out[..src.len().div_ceil(8)]` (clearing
 /// trailing bits past `src.len()`) and returns `k_right` (number of matching bytes).
 #[inline]
-pub(crate) fn pack_eq_bytes(src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> usize {
+pub(crate) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm_out: &mut [u8]) -> usize {
     let len = src.len();
     let nbytes = len.div_ceil(8);
     assert!(bm_out.len() >= nbytes);
     let bm = &mut bm_out[..nbytes];
-    match level() {
+    match lvl {
         Level::Scalar => pack_eq_bytes_scalar(src, target_sym, bm),
         #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         Level::Neon => {
@@ -2597,15 +2597,15 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
     false
 }
 
-/// Returns `true` when direct 3-symbol spine bitmap encoding is supported on this CPU.
-pub(crate) fn encode_spine_available() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let f = x86::features();
-        f.avx2 && f.popcnt && x86_encode_spine::fast_pext_available()
+/// Returns `true` when direct 3-symbol spine bitmap encoding is supported at `lvl`.
+pub(crate) fn encode_spine_available(lvl: Level) -> bool {
+    match lvl {
+        Level::Scalar => false,
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        Level::Neon => false,
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx2 | Level::Avx512 | Level::Avx512Ice => x86_encode_spine::fast_pext_available(),
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    false
 }
 
 /// Directly encodes the two binary bitmaps of a trusted 3-symbol leaf chain into `out[..stride]`
@@ -2613,6 +2613,7 @@ pub(crate) fn encode_spine_available() -> bool {
 ///
 /// The caller must check [`encode_spine_available`] before calling.
 pub(crate) fn encode_spine_bits(
+    lvl: Level,
     src: &[u8],
     leaves: [u8; 2],
     root_right: bool,
@@ -2620,35 +2621,39 @@ pub(crate) fn encode_spine_bits(
 ) -> (usize, usize) {
     let stride = src.len().div_ceil(8);
     assert!(out.len() >= 2 * stride);
-    #[cfg(target_arch = "x86_64")]
-    {
-        let f = x86::features();
-        assert!(f.avx2 && f.popcnt && x86_encode_spine::fast_pext_available());
-        // SAFETY: feature checks cover the complete kernel requirements, input and output
+    assert!(encode_spine_available(lvl));
+    match lvl {
+        Level::Scalar => {
+            let _ = (leaves, root_right);
+            unreachable!("checked by encode_spine_available")
+        }
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        Level::Neon => unreachable!("checked by encode_spine_available"),
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the level includes `avx2+popcnt`, `fast_pext_available` verified `bmi2`, the
         // borrows are disjoint, and the upfront bound covers both bitmap planes.
-        unsafe {
-            if f.avx512 {
-                let child_len = if root_right {
-                    x86_512_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
-                } else {
-                    x86_512_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
-                };
-                // Count the completed bitmap with the existing SIMD popcount kernel.
-                let child_ones =
-                    popcount_bits(&out[stride..stride + child_len.div_ceil(8)], child_len);
-                return (child_len, child_ones);
-            }
+        Level::Avx2 => unsafe {
             if root_right {
                 x86_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
             } else {
                 x86_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
             }
+        },
+        #[cfg(target_arch = "x86_64")]
+        Level::Avx512 | Level::Avx512Ice => {
+            // SAFETY: the level includes `avx512f+bw+vl+dq+bmi2+popcnt`, the borrows are
+            // disjoint, and the upfront bound covers both bitmap planes.
+            let child_len = unsafe {
+                if root_right {
+                    x86_512_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+                } else {
+                    x86_512_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+                }
+            };
+            let child_ones =
+                popcount_bits(lvl, &out[stride..stride + child_len.div_ceil(8)], child_len);
+            (child_len, child_ones)
         }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = (src, leaves, root_right, out);
-        unreachable!("feature-gated x86 kernel");
     }
 }
 

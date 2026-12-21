@@ -1271,6 +1271,7 @@ fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
                 &mut expected_body,
             )?;
             crate::codec::encode_two_leaf_block_trusted(
+                crate::simd::level(),
                 &input,
                 241,
                 false,
@@ -1300,7 +1301,7 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
         }
     }
     with_each_simd_level(|| {
-        if !crate::simd::encode_spine_available() {
+        if !crate::simd::encode_spine_available(crate::simd::level()) {
             return Ok(());
         }
         for tree in &cases {
@@ -1343,6 +1344,7 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
                             let mut bm = vec![0xA7u8; plane_bytes + 31];
                             let mut rans = Vec::new();
                             assert!(crate::codec::encode_block_symbols_spine(
+                                crate::simd::level(),
                                 tree,
                                 input,
                                 pha,
