@@ -301,6 +301,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
             let k_scal =
                 partition_ranks_scalar(&ranks, base + 1, &mut bm_scal, &mut l_scal, &mut r_scal);
             let k_simd = partition_ranks_for_children(
+                crate::simd::level(),
                 &ranks,
                 base + 1,
                 &mut bm_simd,
@@ -747,6 +748,7 @@ fn test_simd_partition_ranks_matches_scalar() -> Result<()> {
                         Vec::new()
                     };
                     let k_sides = partition_ranks_for_children(
+                        crate::simd::level(),
                         &ranks,
                         pivot,
                         &mut bm_sides,
@@ -1187,7 +1189,7 @@ fn test_mapped_root_partition_matches_scalar() -> Result<()> {
             *v = (i * 73 + 19) as u8;
         }
         for max_sym in [0u8, 15, 16, 31, 32, 63, 64, 127, 128, 191, 255] {
-            if !crate::simd::mapped_partition_available() {
+            if !crate::simd::mapped_partition_available(crate::simd::level()) {
                 continue;
             }
             for n in [
@@ -1219,6 +1221,7 @@ fn test_mapped_root_partition_matches_scalar() -> Result<()> {
                             let mut right = left.clone();
                             let mut bm = vec![0xA7u8; want_bm.len() + 16];
                             let count = crate::simd::partition_mapped_root(
+                                crate::simd::level(),
                                 &src[offset..],
                                 &lut,
                                 max_sym,

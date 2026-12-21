@@ -1448,7 +1448,7 @@ impl ByteEncoder {
         let fused = (trusted_symbols || tree.has_all_256)
             && n >= 128
             && matches!(tree.nodes[0], PivcoNode::Internal { .. })
-            && crate::simd::mapped_partition_available();
+            && crate::simd::mapped_partition_available(lvl);
         if !fused {
             if trusted_symbols || tree.has_all_256 {
                 map_bytes_lut_bounded(

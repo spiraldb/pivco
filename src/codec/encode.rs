@@ -170,6 +170,7 @@ fn encode_node(
             let (left_buf, right_buf) = level.split_at_mut(stride);
             let k_right = if let Some((lut, max_sym)) = root_mapping {
                 crate::simd::partition_mapped_root(
+                    lvl,
                     ranks,
                     lut,
                     max_sym,
@@ -182,6 +183,7 @@ fn encode_node(
                 )
             } else {
                 partition_ranks_for_children(
+                    lvl,
                     ranks,
                     *pivot_rank,
                     &mut bm_scratch[..nbytes],

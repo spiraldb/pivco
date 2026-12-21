@@ -447,3 +447,61 @@ unsafe fn encode_flat_root_with(
     unsafe { dst.set_len(start_len + nbytes) };
     false
 }
+
+/// `bm` holds `ceil(ranks.len() / 8)` bytes.
+pub(super) fn partition_ranks<const KL: bool, const KR: bool>(
+    lvl: Level,
+    ranks: &[u8],
+    pivot: u8,
+    bm: &mut [u8],
+    left: &mut [u8],
+    right: &mut [u8],
+) -> usize {
+    let len = ranks.len();
+    let both = len >= 16 && left.len() >= len + 8 && right.len() >= len + 8;
+    let slack = super::PARTITION_SLACK;
+    let (left_fits, right_fits) = (left.len() >= len + slack, right.len() >= len + slack);
+    // SAFETY: NEON is enabled at compile time; each kept output holds the kernel's trailing
+    // slack, and `len <= 524_280` keeps the bitmap kernel's `u16` lanes from wrapping.
+    unsafe {
+        match lvl.get() {
+            Kind::Neon if KL && KR && both => {
+                neon::partition_ranks_neon(ranks, pivot, bm, left, right)
+            }
+            Kind::Neon if KL && !KR && left_fits => {
+                neon::partition_one_side_neon::<false>(ranks, pivot, bm, left)
+            }
+            Kind::Neon if !KL && KR && right_fits => {
+                neon::partition_one_side_neon::<true>(ranks, pivot, bm, right)
+            }
+            Kind::Neon if !KL && !KR && len <= 524_280 => {
+                neon::build_bitmap_ge_neon(ranks, pivot, bm)
+            }
+            Kind::Scalar | Kind::Neon => {
+                super::partition_ranks_sides_scalar::<KL, KR>(ranks, pivot, bm, left, right)
+            }
+        }
+    }
+}
+
+pub(super) fn mapped_partition_available(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Scalar | Kind::Neon => false,
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
+    lvl: Level,
+    _symbols: &[u8],
+    _lut: &[u8; 256],
+    _max_sym: u8,
+    _pivot: u8,
+    _bm: &mut [u8],
+    _left: &mut [u8],
+    _right: &mut [u8],
+) -> usize {
+    match lvl.get() {
+        Kind::Scalar | Kind::Neon => unreachable!("no mapped partition kernel on this arch"),
+    }
+}

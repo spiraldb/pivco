@@ -606,3 +606,83 @@ pub(super) fn pack_bytes01_words(
         }
     }
 }
+
+/// `bm` holds `ceil(ranks.len() / 8)` bytes.
+pub(super) fn partition_ranks<const KL: bool, const KR: bool>(
+    lvl: Level,
+    ranks: &[u8],
+    pivot: u8,
+    bm: &mut [u8],
+    left: &mut [u8],
+    right: &mut [u8],
+) -> usize {
+    let len = ranks.len();
+    let slack = |n: usize| (!KL || left.len() >= len + n) && (!KR || right.len() >= len + n);
+    let (slack_512, slack_avx2) = (slack(super::PARTITION_SLACK), slack(8));
+    // SAFETY: see the module docs; each kept output holds the kernel's trailing slack.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice if len >= 64 && slack_512 => {
+                x86_512::partition_ranks_sides_avx512::<KL, KR>(ranks, pivot, bm, left, right)
+            }
+            Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice if len >= 16 && slack_avx2 => {
+                x86::partition_ranks_sides_avx2::<KL, KR>(ranks, pivot, bm, left, right)
+            }
+            Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => {
+                super::partition_ranks_sides_scalar::<KL, KR>(ranks, pivot, bm, left, right)
+            }
+        }
+    }
+}
+
+pub(super) fn mapped_partition_available(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => true,
+        Kind::Scalar => false,
+    }
+}
+
+/// `bm` holds `ceil(symbols.len() / 8)` bytes, `left` and `right` 64 bytes more than
+/// `symbols`, and every symbol is `<= max_sym`.
+#[expect(clippy::too_many_arguments)]
+pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
+    lvl: Level,
+    symbols: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    pivot: u8,
+    bm: &mut [u8],
+    left: &mut [u8],
+    right: &mut [u8],
+) -> usize {
+    let (s, p) = (symbols, pivot);
+    // SAFETY: see the module docs, plus the bounds and symbol contract above. The table count
+    // covers every symbol up to `max_sym`.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice if max_sym < 64 => {
+                x86_512::mapped_partition::<1, KL, KR>(s, lut, p, bm, left, right)
+            }
+            Kind::Avx512 | Kind::Avx512Ice if max_sym < 128 => {
+                x86_512::mapped_partition::<2, KL, KR>(s, lut, p, bm, left, right)
+            }
+            Kind::Avx512 | Kind::Avx512Ice => {
+                x86_512::mapped_partition::<4, KL, KR>(s, lut, p, bm, left, right)
+            }
+            Kind::Avx2 if max_sym < 16 => {
+                x86::partition_mapped_avx2::<1, KL, KR>(s, lut, p, bm, left, right)
+            }
+            Kind::Avx2 if max_sym < 32 => {
+                x86::partition_mapped_avx2::<2, KL, KR>(s, lut, p, bm, left, right)
+            }
+            Kind::Avx2 if max_sym < 64 => {
+                x86::partition_mapped_avx2::<4, KL, KR>(s, lut, p, bm, left, right)
+            }
+            Kind::Avx2 if max_sym < 128 => {
+                x86::partition_mapped_avx2::<8, KL, KR>(s, lut, p, bm, left, right)
+            }
+            Kind::Avx2 => x86::partition_mapped_avx2::<16, KL, KR>(s, lut, p, bm, left, right),
+            Kind::Scalar => unreachable!("no mapped partition kernel at this level"),
+        }
+    }
+}

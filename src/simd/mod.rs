@@ -975,7 +975,9 @@ fn unpack_flat_tail_scalar(
 /// `ceil(ranks.len() / 8)`-byte bitmap into `bm_out` and ranks only to the sides marked
 /// `keep_left`/`keep_right` (as a leaf never reads its ranks). Returns `k_right`.
 #[inline]
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn partition_ranks_for_children(
+    lvl: Level,
     ranks: &[u8],
     pivot_rank: u8,
     bm_out: &mut [u8],
@@ -984,141 +986,16 @@ pub(crate) fn partition_ranks_for_children(
     keep_left: bool,
     keep_right: bool,
 ) -> usize {
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
-    let len = ranks.len();
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    assert!(
+        bm_out.len() >= ranks.len().div_ceil(8),
+        "partition bitmap too short"
+    );
+    let (r, p, bm, l, rt) = (ranks, pivot_rank, bm_out, left_out, right_out);
     match (keep_left, keep_right) {
-        (true, true) => {
-            if len >= 16
-                && bm_out.len() >= len.div_ceil(8)
-                && left_out.len() >= len + 8
-                && right_out.len() >= len + 8
-            {
-                // SAFETY: `cfg` guarantees NEON and output slices have >= 8 bytes trailing slack.
-                return unsafe {
-                    neon::partition_ranks_neon(ranks, pivot_rank, bm_out, left_out, right_out)
-                };
-            }
-        }
-        (true, false) => {
-            if bm_out.len() >= len.div_ceil(8) && left_out.len() >= len + PARTITION_SLACK {
-                // SAFETY: `cfg` guarantees NEON and `left_out` holds `PARTITION_SLACK` slack.
-                return unsafe {
-                    neon::partition_one_side_neon::<false>(ranks, pivot_rank, bm_out, left_out)
-                };
-            }
-        }
-        (false, true) => {
-            if bm_out.len() >= len.div_ceil(8) && right_out.len() >= len + PARTITION_SLACK {
-                // SAFETY: `cfg` guarantees NEON and `right_out` holds `PARTITION_SLACK` slack.
-                return unsafe {
-                    neon::partition_one_side_neon::<true>(ranks, pivot_rank, bm_out, right_out)
-                };
-            }
-        }
-        (false, false) => {
-            if len <= 524_280 && bm_out.len() >= len.div_ceil(8) {
-                // SAFETY: `cfg` guarantees NEON, `len <= 524_280` prevents `u16` lane wrap, and
-                // `bm_out` holds `ceil(len / 8)` bytes.
-                return unsafe { neon::build_bitmap_ge_neon(ranks, pivot_rank, bm_out) };
-            }
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if len >= 64
-            && bm_out.len() >= len.div_ceil(8)
-            && (!keep_left || left_out.len() >= len + PARTITION_SLACK)
-            && (!keep_right || right_out.len() >= len + PARTITION_SLACK)
-            && feats.avx512
-        {
-            // SAFETY: Runtime CPUID verified the AVX-512 set, and each kept output holds
-            // `PARTITION_SLACK` trailing bytes.
-            return unsafe {
-                match (keep_left, keep_right) {
-                    (true, true) => x86_512::partition_ranks_sides_avx512::<true, true>(
-                        ranks, pivot_rank, bm_out, left_out, right_out,
-                    ),
-                    (true, false) => x86_512::partition_ranks_sides_avx512::<true, false>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        left_out,
-                        &mut [],
-                    ),
-                    (false, true) => x86_512::partition_ranks_sides_avx512::<false, true>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        &mut [],
-                        right_out,
-                    ),
-                    (false, false) => x86_512::partition_ranks_sides_avx512::<false, false>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        &mut [],
-                        &mut [],
-                    ),
-                }
-            };
-        }
-        if len >= 16
-            && bm_out.len() >= len.div_ceil(8)
-            && (!keep_left || left_out.len() >= len + 8)
-            && (!keep_right || right_out.len() >= len + 8)
-            && feats.avx2
-            && feats.popcnt
-        {
-            // SAFETY: Runtime CPUID verified `avx2+popcnt`, and each kept output holds >= 8
-            // trailing bytes.
-            return unsafe {
-                match (keep_left, keep_right) {
-                    (true, true) => x86::partition_ranks_sides_avx2::<true, true>(
-                        ranks, pivot_rank, bm_out, left_out, right_out,
-                    ),
-                    (true, false) => x86::partition_ranks_sides_avx2::<true, false>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        left_out,
-                        &mut [],
-                    ),
-                    (false, true) => x86::partition_ranks_sides_avx2::<false, true>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        &mut [],
-                        right_out,
-                    ),
-                    (false, false) => x86::partition_ranks_sides_avx2::<false, false>(
-                        ranks,
-                        pivot_rank,
-                        bm_out,
-                        &mut [],
-                        &mut [],
-                    ),
-                }
-            };
-        }
-    }
-    match (keep_left, keep_right) {
-        (true, true) => partition_ranks_sides_scalar::<true, true>(
-            ranks, pivot_rank, bm_out, left_out, right_out,
-        ),
-        (true, false) => partition_ranks_sides_scalar::<true, false>(
-            ranks, pivot_rank, bm_out, left_out, right_out,
-        ),
-        (false, true) => partition_ranks_sides_scalar::<false, true>(
-            ranks, pivot_rank, bm_out, left_out, right_out,
-        ),
-        (false, false) => partition_ranks_sides_scalar::<false, false>(
-            ranks, pivot_rank, bm_out, left_out, right_out,
-        ),
+        (true, true) => arch::partition_ranks::<true, true>(lvl, r, p, bm, l, rt),
+        (true, false) => arch::partition_ranks::<true, false>(lvl, r, p, bm, l, rt),
+        (false, true) => arch::partition_ranks::<false, true>(lvl, r, p, bm, l, rt),
+        (false, false) => arch::partition_ranks::<false, false>(lvl, r, p, bm, l, rt),
     }
 }
 
@@ -2117,21 +1994,15 @@ fn count_pop01238_bytes_scalar(bytes: &[u8], flip: u8) -> [usize; 5] {
 
 /// Whether the fused map/partition can replace a trusted root's separate map pass.
 #[inline]
-pub(crate) fn mapped_partition_available() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let f = x86::features();
-        f.avx512 || (f.avx2 && f.popcnt)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
+pub(crate) fn mapped_partition_available(lvl: Level) -> bool {
+    arch::mapped_partition_available(lvl)
 }
 
 /// Maps trusted symbols and partitions ranks; preserves the ordinary bitmap/rank streams.
+/// Only call it when [`mapped_partition_available`] holds; symbols must be `<= max_sym`.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn partition_mapped_root(
+    lvl: Level,
     symbols: &[u8],
     lut: &[u8; 256],
     max_sym: u8,
@@ -2142,67 +2013,22 @@ pub(crate) fn partition_mapped_root(
     keep_left: bool,
     keep_right: bool,
 ) -> usize {
-    #[cfg(target_arch = "x86_64")]
-    {
-        assert!(mapped_partition_available());
-        assert!(bm.len() >= symbols.len().div_ceil(8));
-        assert!(left.len() >= symbols.len() + 64 && right.len() >= symbols.len() + 64);
-        macro_rules! run {
-            ($l:literal, $r:literal) => {{
-                // SAFETY: Runtime gate checks all required features, all outputs are bounded above,
-                // and the caller uses the same trusted-symbol/max-symbol contract as bounded LUT map.
-                unsafe {
-                    if !x86::features().avx512 {
-                        if max_sym < 16 {
-                            x86::partition_mapped_avx2::<1, $l, $r>(
-                                symbols, lut, pivot, bm, left, right,
-                            )
-                        } else if max_sym < 32 {
-                            x86::partition_mapped_avx2::<2, $l, $r>(
-                                symbols, lut, pivot, bm, left, right,
-                            )
-                        } else if max_sym < 64 {
-                            x86::partition_mapped_avx2::<4, $l, $r>(
-                                symbols, lut, pivot, bm, left, right,
-                            )
-                        } else if max_sym < 128 {
-                            x86::partition_mapped_avx2::<8, $l, $r>(
-                                symbols, lut, pivot, bm, left, right,
-                            )
-                        } else {
-                            x86::partition_mapped_avx2::<16, $l, $r>(
-                                symbols, lut, pivot, bm, left, right,
-                            )
-                        }
-                    } else if max_sym < 64 {
-                        x86_512::mapped_partition::<1, $l, $r>(
-                            symbols, lut, pivot, bm, left, right,
-                        )
-                    } else if max_sym < 128 {
-                        x86_512::mapped_partition::<2, $l, $r>(
-                            symbols, lut, pivot, bm, left, right,
-                        )
-                    } else {
-                        x86_512::mapped_partition::<4, $l, $r>(
-                            symbols, lut, pivot, bm, left, right,
-                        )
-                    }
-                }
-            }};
+    assert!(bm.len() >= symbols.len().div_ceil(8));
+    assert!(left.len() >= symbols.len() + 64 && right.len() >= symbols.len() + 64);
+    let (s, m, p) = (symbols, max_sym, pivot);
+    match (keep_left, keep_right) {
+        (true, true) => {
+            arch::partition_mapped_root::<true, true>(lvl, s, lut, m, p, bm, left, right)
         }
-        match (keep_left, keep_right) {
-            (true, true) => run!(true, true),
-            (true, false) => run!(true, false),
-            (false, true) => run!(false, true),
-            (false, false) => run!(false, false),
+        (true, false) => {
+            arch::partition_mapped_root::<true, false>(lvl, s, lut, m, p, bm, left, right)
         }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = (
-            symbols, lut, max_sym, pivot, bm, left, right, keep_left, keep_right,
-        );
-        unreachable!("fused mapped partition requires x86 SIMD")
+        (false, true) => {
+            arch::partition_mapped_root::<false, true>(lvl, s, lut, m, p, bm, left, right)
+        }
+        (false, false) => {
+            arch::partition_mapped_root::<false, false>(lvl, s, lut, m, p, bm, left, right)
+        }
     }
 }
 
@@ -2437,7 +2263,14 @@ pub(crate) mod test_only {
         right_out: &mut [u8],
     ) -> usize {
         super::partition_ranks_for_children(
-            ranks, pivot_rank, bm_out, left_out, right_out, true, true,
+            super::level(),
+            ranks,
+            pivot_rank,
+            bm_out,
+            left_out,
+            right_out,
+            true,
+            true,
         )
     }
 

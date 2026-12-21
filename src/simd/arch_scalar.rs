@@ -256,3 +256,40 @@ pub(super) fn pack_bytes01_words(
         }
     }
 }
+
+pub(super) fn partition_ranks<const KL: bool, const KR: bool>(
+    lvl: Level,
+    ranks: &[u8],
+    pivot: u8,
+    bm: &mut [u8],
+    left: &mut [u8],
+    right: &mut [u8],
+) -> usize {
+    match lvl.get() {
+        Kind::Scalar => {
+            super::partition_ranks_sides_scalar::<KL, KR>(ranks, pivot, bm, left, right)
+        }
+    }
+}
+
+pub(super) fn mapped_partition_available(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Scalar => false,
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
+    lvl: Level,
+    _symbols: &[u8],
+    _lut: &[u8; 256],
+    _max_sym: u8,
+    _pivot: u8,
+    _bm: &mut [u8],
+    _left: &mut [u8],
+    _right: &mut [u8],
+) -> usize {
+    match lvl.get() {
+        Kind::Scalar => unreachable!("no mapped partition kernel on this arch"),
+    }
+}
