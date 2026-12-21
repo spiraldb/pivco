@@ -1973,7 +1973,14 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
 #[test]
 fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
     // Flat3 + (Flat3 + (Flat2 + Flat2)).
-    for (flat3, flat2, right_fifths) in [(3, 2, 2), (3, 2, 3), (0x13, 0x12, 3)] {
+    // The fused merge takes a right share from three eighths to three quarters.
+    for (flat3, flat2, right_fifths, can_fuse) in [
+        (3, 2, 1, false),
+        (3, 2, 2, true),
+        (3, 2, 3, true),
+        (0x13, 0x12, 3, true),
+        (3, 2, 4, false),
+    ] {
         let mut wire = vec![1, flat3];
         wire.extend(0..8);
         wire.extend([1, flat3]);
@@ -2003,7 +2010,21 @@ fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
         assert_eq!((headers[0], headers[3]), (0, 0));
         let n_right = usize::from(u16::from_le_bytes([headers[1], headers[2]]));
         let child = input.len() / 8 + ((input.len() - n_right) * 3).div_ceil(8);
-        check_root_merge(&tree, &input, &headers, &body, &[0, child], true)?;
+        check_root_merge(&tree, &input, &headers, &body, &[0, child], can_fuse)?;
+        // A saturated or empty bitmap drives the merge cursors as far as they can go.
+        for (start, end) in [(0, input.len() / 8), (child, child + n_right / 8)] {
+            for fill in [0x00, 0xff] {
+                let mut corrupt = body.clone();
+                corrupt[start..end].fill(fill);
+                with_each_simd_level(|| {
+                    let mut decoder = ByteDecoder::new();
+                    let decoded =
+                        decoder.decode_block_slice(&tree, block(&headers, &corrupt), input.len());
+                    assert!(decoded.is_err());
+                    Ok(())
+                })?;
+            }
+        }
     }
     Ok(())
 }

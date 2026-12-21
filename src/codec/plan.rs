@@ -413,9 +413,15 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         };
         let packed = &self.body[body_pos..];
         // Flat4 saves the left unpack buffer, so keep it on the larger side.
-        // A stacked merge saves the right intermediate even when it holds a majority.
-        let max_right = if depth == 4 { len / 2 } else { 3 * len / 4 };
-        if right_len > max_right {
+        // A stacked merge expands three streams per output vector. Two
+        // separate merges expand two, plus two per vector of the right side,
+        // so the stacked merge needs a large enough right side to win.
+        let (min_right, max_right) = if depth == 4 {
+            (1, len / 2)
+        } else {
+            (3 * len / 8, 3 * len / 4)
+        };
+        if right_len < min_right || right_len > max_right {
             return Ok(false);
         }
         let bytes = ((len - right_len) * usize::from(depth)).div_ceil(8);
@@ -441,7 +447,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             else {
                 return Ok(false);
             };
-            if self.body.len() - body_pos < 16 {
+            // The merge counts both bitmaps as it goes. It needs enough
+            // slack to stay in bounds whatever they hold.
+            if child.len() < len / 8 + 16 || scratch.len() < 2 * len + MERGE_OVERREAD {
                 return Ok(false);
             }
             self.hcur = header_pos;
@@ -466,9 +474,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             crate::simd::x86_512::fused::merge_stacked(
                 mask,
                 child,
-                first_buf,
-                middle_buf,
-                &last_buf[..last_len],
+                scratch,
+                right_len,
+                last_len,
                 &mut out[..len],
             )
             .map_err(|(actual, expected)| err_popcount_mismatch(actual, expected))?;
