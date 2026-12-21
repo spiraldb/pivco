@@ -6,6 +6,10 @@
 //! Each function here is called only from its op in `simd/mod.rs`, which checks the bounds the
 //! kernels rely on. Each `unsafe` block calls kernels whose target features the level guarantees;
 //! only [`level`] can make a [`Level`].
+//!
+//! The kernels: `AVX2` with `POPCNT` in `x86`, and in `x86_512` `AVX-512` (`VPEXPANDB`,
+//! `VPCOMPRESSB`, `VPMULTISHIFTQB`, `VPERMI2B`, gather rANS) plus `VPOPCNTQ` and the
+//! `GFNI`+`BITALG` histogram at the Ice Lake level.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -14,6 +18,7 @@ use core::mem::MaybeUninit;
 use super::x86;
 use super::x86_512;
 use super::x86_512_encode_spine;
+use super::x86_dp;
 use super::x86_encode_spine;
 
 /// The kernel set a call may use. Only [`level`] makes one, so holding one proves the CPU
@@ -21,7 +26,7 @@ use super::x86_encode_spine;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Level {
     kind: Kind,
-    /// `PEXT` runs at full speed: every `BMI2` CPU but AMD before Zen 3.
+    /// The CPU has `BMI2` and runs `PEXT` at full speed: every `BMI2` CPU but AMD before Zen 3.
     fast_pext: bool,
 }
 
@@ -95,46 +100,47 @@ impl Level {
 /// relaxed atomic load after the first call. Tests that cap the level see the lower one.
 #[inline]
 pub(crate) fn level() -> Level {
+    let lvl = detected();
     #[cfg(all(test, feature = "std"))]
-    {
-        Level {
-            kind: test_hooks::cap(from_features(x86::features())),
-            fast_pext: x86_encode_spine::fast_pext_available(),
-        }
-    }
-    #[cfg(not(all(test, feature = "std")))]
-    {
-        use core::sync::atomic::AtomicU8;
-        use core::sync::atomic::Ordering::Relaxed;
+    let lvl = Level {
+        kind: test_hooks::cap(lvl.kind),
+        ..lvl
+    };
+    lvl
+}
 
-        /// `0` until detected, then the [`Kind`] in bits `0..3` and `fast_pext` in bit `3`.
-        static CACHE: AtomicU8 = AtomicU8::new(0);
-        if matches!(FLOOR, Kind::Avx512Ice) {
-            // Every AVX-512 CPU has a fast `PEXT`.
-            return Level {
-                kind: FLOOR,
-                fast_pext: true,
-            };
-        }
-        let bits = match CACHE.load(Relaxed) {
-            0 => {
-                let kind = from_features(x86::features());
-                let fast = kind != Kind::Scalar && x86_encode_spine::fast_pext_available();
-                let bits = kind as u8 | u8::from(fast) << 3;
-                CACHE.store(bits, Relaxed);
-                bits
-            }
-            bits => bits,
+#[inline]
+fn detected() -> Level {
+    use core::sync::atomic::AtomicU8;
+    use core::sync::atomic::Ordering::Relaxed;
+
+    /// `0` until detected, then the [`Kind`] in bits `0..3` and `fast_pext` in bit `3`.
+    static CACHE: AtomicU8 = AtomicU8::new(0);
+    if matches!(FLOOR, Kind::Avx512Ice) {
+        // Every AVX-512 CPU has a fast `PEXT`.
+        return Level {
+            kind: FLOOR,
+            fast_pext: true,
         };
-        Level {
-            kind: match bits & 7 {
-                1 => Kind::Scalar,
-                2 => Kind::Avx2,
-                3 => Kind::Avx512,
-                _ => Kind::Avx512Ice,
-            },
-            fast_pext: bits & 8 != 0,
+    }
+    let bits = match CACHE.load(Relaxed) {
+        0 => {
+            let kind = from_features(x86::features());
+            let fast = kind != Kind::Scalar && x86_encode_spine::detect_fast_pext();
+            let bits = kind as u8 | u8::from(fast) << 3;
+            CACHE.store(bits, Relaxed);
+            bits
         }
+        bits => bits,
+    };
+    Level {
+        kind: match bits & 7 {
+            1 => Kind::Scalar,
+            2 => Kind::Avx2,
+            3 => Kind::Avx512,
+            _ => Kind::Avx512Ice,
+        },
+        fast_pext: bits & 8 != 0,
     }
 }
 
@@ -163,7 +169,15 @@ pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
 }
 
 pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
-    popcount_bits(lvl, bm, pos)
+    // SAFETY: see the module docs.
+    unsafe {
+        match lvl.get() {
+            Kind::Scalar => super::popcount_bits_scalar(bm, pos),
+            Kind::Avx2 | Kind::Avx512 if pos >= 512 => x86::popcount_bits_avx2(bm, pos),
+            Kind::Avx2 | Kind::Avx512 => x86::popcount_bits_popcnt(bm, pos),
+            Kind::Avx512Ice => x86_512::popcount_bits_ice(bm, pos),
+        }
+    }
 }
 
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
@@ -293,8 +307,7 @@ pub(super) fn encode_spine_bits(
     out: &mut [u8],
     stride: usize,
 ) -> Option<(usize, usize)> {
-    // SAFETY: see the module docs; every level above scalar has `BMI2`, and the borrows are
-    // disjoint.
+    // SAFETY: see the module docs; `fast_pext` implies `BMI2`, and the borrows are disjoint.
     unsafe {
         match lvl.get() {
             Kind::Scalar => None,
@@ -460,32 +473,30 @@ pub(super) fn unpack_vertical_tiles(
     lut: &[u8; 256],
     out: &mut [u8],
 ) {
-    // The AVX2 lookup broadcasts K rows of 16 symbols for D-bit codes.
-    match depth {
-        2 => unpack_vertical::<2, 1>(lvl, src, lut, out),
-        3 => unpack_vertical::<3, 1>(lvl, src, lut, out),
-        4 => unpack_vertical::<4, 1>(lvl, src, lut, out),
-        5 => unpack_vertical::<5, 2>(lvl, src, lut, out),
-        6 => unpack_vertical::<6, 4>(lvl, src, lut, out),
-        7 => unpack_vertical::<7, 8>(lvl, src, lut, out),
-        _ => unreachable!("invalid vertical flat depth {depth}"),
-    }
-}
-
-fn unpack_vertical<const D: usize, const K: usize>(
-    lvl: Level,
-    src: &[u8],
-    lut: &[u8; 256],
-    out: &mut [u8],
-) {
-    match lvl.get() {
-        Kind::Avx512 | Kind::Avx512Ice => {
-            // SAFETY: see the module docs.
-            unsafe { x86_512::unpack_vertical::<D>(src, lut, out) }
+    // SAFETY: see the module docs.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => match depth {
+                2 => x86_512::unpack_vertical::<2>(src, lut, out),
+                3 => x86_512::unpack_vertical::<3>(src, lut, out),
+                4 => x86_512::unpack_vertical::<4>(src, lut, out),
+                5 => x86_512::unpack_vertical::<5>(src, lut, out),
+                6 => x86_512::unpack_vertical::<6>(src, lut, out),
+                7 => x86_512::unpack_vertical::<7>(src, lut, out),
+                _ => unreachable!("invalid vertical flat depth {depth}"),
+            },
+            // The AVX2 lookup broadcasts K rows of 16 symbols for D-bit codes.
+            Kind::Avx2 => match depth {
+                2 => x86::unpack_vertical::<2, 1>(src, lut, out),
+                3 => x86::unpack_vertical::<3, 1>(src, lut, out),
+                4 => x86::unpack_vertical::<4, 1>(src, lut, out),
+                5 => x86::unpack_vertical::<5, 2>(src, lut, out),
+                6 => x86::unpack_vertical::<6, 4>(src, lut, out),
+                7 => x86::unpack_vertical::<7, 8>(src, lut, out),
+                _ => unreachable!("invalid vertical flat depth {depth}"),
+            },
+            Kind::Scalar => super::unpack_vertical_tiles_scalar(depth, src, lut, out),
         }
-        // SAFETY: see the module docs.
-        Kind::Avx2 => unsafe { x86::unpack_vertical::<D, K>(src, lut, out) },
-        Kind::Scalar => super::unpack_vertical_tiles_scalar(D as u8, src, lut, out),
     }
 }
 
@@ -880,12 +891,7 @@ pub(super) fn packed_dp_available(lvl: Level) -> bool {
 /// Fixed model inputs shared by every packed DP row at a level. Only [`PackedDpSweep::new`] at
 /// [`Kind::Avx2`] makes one, so holding one proves AVX2.
 pub(crate) struct PackedDpSweep<'a> {
-    pub(super) border: &'a [usize],
-    pub(super) bmax: usize,
-    pub(super) a_row: &'a [f32; 9],
-    pub(super) tc1: f32,
-    pub(super) dpt: [&'a [f32]; 2],
-    pub(super) stride: usize,
+    model: x86_dp::PackedDpModel<'a>,
 }
 
 impl<'a> PackedDpSweep<'a> {
@@ -906,12 +912,14 @@ impl<'a> PackedDpSweep<'a> {
         );
         match lvl.get() {
             Kind::Avx2 => Some(Self {
-                border,
-                bmax,
-                a_row,
-                tc1,
-                dpt,
-                stride,
+                model: x86_dp::PackedDpModel {
+                    border,
+                    bmax,
+                    a_row,
+                    tc1,
+                    dpt,
+                    stride,
+                },
             }),
             Kind::Scalar | Kind::Avx512 | Kind::Avx512Ice => None,
         }
@@ -925,14 +933,14 @@ impl<'a> PackedDpSweep<'a> {
         marks: &mut [MaybeUninit<u8>],
         jcap: usize,
     ) {
-        assert!(parity < 2 && row.len() > jcap && self.stride > jcap);
+        assert!(parity < 2 && row.len() > jcap && self.model.stride > jcap);
         assert!(marks.len() >= 8 * (jcap + 1).div_ceil(8));
         debug_assert!(row[..=jcap].iter().all(|&x| x >= 0.0));
         // SAFETY: construction proved AVX2 and checked the model bounds once. The row, mark-plane
         // and parity bounds are checked above for this call.
         unsafe {
-            super::x86_dp::sweep_packed_avx2(
-                self,
+            x86_dp::sweep_packed_avx2(
+                &self.model,
                 parity,
                 row.as_mut_ptr(),
                 marks.as_mut_ptr().cast(),
@@ -1021,18 +1029,20 @@ pub(super) unsafe fn dp_double_row_triangular(
     tcz: f32,
     dp0: &[f32],
 ) -> bool {
+    // The kernels index `cost` with `i32` lanes.
+    let fits = cost.len() < i32::MAX as usize;
     // SAFETY: see the module docs, plus the caller's contract.
     unsafe {
         match lvl.get() {
-            Kind::Avx512 | Kind::Avx512Ice => {
+            Kind::Avx512 | Kind::Avx512Ice if fits => {
                 x86_512::dp_double_row_avx512::<true>(
                     cost, 0, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
                 );
             }
-            Kind::Avx2 => {
+            Kind::Avx2 if fits => {
                 x86::dp_double_row_triangular_avx2(cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
             }
-            Kind::Scalar => return false,
+            Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => return false,
         }
     }
     true

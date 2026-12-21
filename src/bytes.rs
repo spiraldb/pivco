@@ -81,8 +81,8 @@ pub const DEFAULT_BYTE_BLOCK_SIZE: usize = 16_384;
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub const DEFAULT_BYTE_BLOCK_SIZE: usize = 32_768;
 
-/// Default blocks per tree segment: `128 KiB` segments with the default block size (`8` on Apple
-/// Silicon `16 KiB` blocks, `4` on `32 KiB` targets), matching `pivco-huffman`.
+/// Default blocks per tree segment: `128 KiB` segments with the default block size (`8` with
+/// `16 KiB` blocks, `4` with `32 KiB` blocks), matching `pivco-huffman`.
 pub(crate) const DEFAULT_SEGMENT_BLOCKS: usize = (128 * 1024) / DEFAULT_BYTE_BLOCK_SIZE;
 
 /// Maximum per-block byte count supported by the byte codec (`32,768`).
@@ -128,13 +128,15 @@ impl Default for ByteOptions {
 impl ByteOptions {
     fn fit_byte_tree(
         self,
+        lvl: crate::simd::Level,
         counts: &[u64; MAX_SYMBOLS],
         max_depth: u8,
         block_size: usize,
     ) -> Result<PivcoTree> {
         // Keep the tree in its result slot. Moving it out and back copies
         // the inline node and rank tables on the fitting path.
-        let mut fitted = PivcoTree::from_histogram_with_options(
+        let mut fitted = PivcoTree::from_histogram_bounded(
+            lvl,
             counts,
             self.tree_mode,
             self.allow_flat,
@@ -142,6 +144,7 @@ impl ByteOptions {
             self.joint_effort,
             self.pha_enabled,
             block_size,
+            MAX_SYMBOLS,
         );
         if let Ok(tree) = &mut fitted {
             tree.choose_layouts(counts, block_size);
@@ -698,7 +701,7 @@ impl ByteEncoder {
                 }
             }
         }
-        opts.fit_byte_tree(&counts, max_depth, block_size)
+        opts.fit_byte_tree(lvl, &counts, max_depth, block_size)
     }
 
     /// Compresses `input` into a [`compress_bytes`] container appended to `out` using a
@@ -785,7 +788,7 @@ impl ByteEncoder {
                         counts[sym] = 1;
                     }
                 }
-                let expanded = opts.fit_byte_tree(&counts, max_depth, block_size)?;
+                let expanded = opts.fit_byte_tree(lvl, &counts, max_depth, block_size)?;
                 if let Err(e) = self.write_container_with_tree(lvl, input, &expanded, opts, out) {
                     out.truncate(start);
                     return Err(e);
@@ -842,7 +845,8 @@ impl ByteEncoder {
             cache.clear();
             cache.config = Some(cfg);
         }
-        let build = |counts: &[u64; MAX_SYMBOLS]| cfg.fit_byte_tree(counts, max_depth, block_size);
+        let build =
+            |counts: &[u64; MAX_SYMBOLS]| cfg.fit_byte_tree(lvl, counts, max_depth, block_size);
 
         // Cold start: fit initial tree and record its baseline bits/byte.
         if cache.entries.is_empty() {
@@ -2968,7 +2972,8 @@ fn plan_trees(
             opts.joint_effort = JointEffort::Plain;
         }
     }
-    let build = |counts: &[u64; MAX_SYMBOLS]| opts.fit_byte_tree(counts, max_depth, block_size);
+    let build =
+        |counts: &[u64; MAX_SYMBOLS]| opts.fit_byte_tree(lvl, counts, max_depth, block_size);
     // Joint fitting can supply the lengths directly. Use the same layout policy
     // as the histogram path, including for trees local to one segment.
     let from_lens = |lens: &[u8; MAX_SYMBOLS], counts: &[u64; MAX_SYMBOLS]| -> Result<PivcoTree> {

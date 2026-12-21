@@ -426,7 +426,7 @@ fn solve_slot_dp_with_layout(
     };
     let dpt_stride = w.max(MIN_SIMD_DPT_STRIDE);
     // Reachable column j never exceeds t/2. Compacting both cost and traceback
-    // halves the wide Exact working set; non-x86 retains its padded SIMD rows.
+    // halves the wide Exact working set where the row kernels take triangular rows.
     let mut row_offsets = [0usize; MAX_SYMBOLS + 2];
     for t in 0..=sigma {
         row_offsets[t + 1] = row_offsets[t] + if triangular { t / 2 + 1 } else { w };

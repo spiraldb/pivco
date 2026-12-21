@@ -298,6 +298,7 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         }
         for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
             let tree = PivcoTree::from_histogram_bounded(
+                crate::simd::level(),
                 &full,
                 PivcoTreeMode::Huffman,
                 true,

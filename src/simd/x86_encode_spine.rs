@@ -99,23 +99,10 @@ pub(crate) unsafe fn encode_spine_bits_fast<const ROOT_RIGHT: bool>(
     (child_len, child_ones)
 }
 
-/// Cache the three-symbol encoder's PEXT policy independently of decode dispatch.
-#[inline]
-pub(super) fn fast_pext_available() -> bool {
-    use core::sync::atomic::{AtomicU8, Ordering};
-    static AVAILABLE: AtomicU8 = AtomicU8::new(0);
-    let cached = AVAILABLE.load(Ordering::Relaxed);
-    if cached != 0 {
-        return cached == 2;
-    }
-    let fast = detect_fast_pext();
-    AVAILABLE.store(if fast { 2 } else { 1 }, Ordering::Relaxed);
-    fast
-}
-
+/// Whether the CPU has `BMI2` and runs `PEXT` at full speed. `arch::level` caches the answer.
 #[cold]
 #[inline(never)]
-fn detect_fast_pext() -> bool {
+pub(super) fn detect_fast_pext() -> bool {
     use core::arch::x86_64::__cpuid_count;
     #[allow(unused_unsafe, reason = "CPUID is unsafe before Rust 1.94")]
     // SAFETY: CPUID is available on every x86_64 CPU. Leaf 0 determines whether

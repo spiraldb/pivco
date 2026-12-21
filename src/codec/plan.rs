@@ -296,8 +296,8 @@ fn err_popcount_mismatch(got: usize, expected: usize) -> crate::Error {
 }
 
 /// Compact state for single-pass recursive DFS block decoding. Bundling the invariant tree/wire
-/// slices and cursors keeps recursive calls to 5 arguments (7 registers on aarch64 — zero stack
-/// argument spills) and avoids constructing a per-block plan buffer.
+/// slices and cursors keeps recursive calls to 5 arguments (no stack argument spills on
+/// common ABIs) and avoids constructing a per-block plan buffer.
 struct DirectDec<'a, T: Trace> {
     lvl: Level,
     tree: &'a PivcoTree,

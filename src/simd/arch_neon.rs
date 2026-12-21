@@ -5,6 +5,12 @@
 //!
 //! NEON is enabled at compile time. Each function here is called only from its op in
 //! `simd/mod.rs`, which checks the bounds the kernels rely on.
+//!
+//! The kernels: 64B/iter `vcntq` popcount, 1-iter software-pipelined `SABD` two-table `vqtbl2q`
+//! merges, 64B/iter table-free `vqtbl1q` `merge_cst_cst`, `d in 2..=8` flat pack and unpack
+//! (including 16-wide `ryg` `d = 7`), 1- to 3-table shuffles and a 16-register gather for LUT maps,
+//! node-specialized encoder partitions (`build_bitmap_ge_neon`, `partition_one_side_neon`,
+//! `p16rev` `partition_ranks_neon`), 32-lane byte-rANS encode/decode, and 8-stripe histogram.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;

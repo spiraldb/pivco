@@ -5,15 +5,11 @@
 
 //! SIMD wavelet-tree decode merge, flat-subtree pack/unpack, encoder partition, LUT, histogram,
 //! and 32-lane static byte-rANS kernels adapted from Marcin Żukowski's Apache-2.0 `pivco-huffman`
-//! (`src/prims/`):
-//! - `aarch64` NEON: 64B/iter `vcntq` popcount, 1-iter software-pipelined `SABD` two-table
-//!   `vqtbl2q` merges, 64B/iter table-free `vqtbl1q` `merge_cst_cst`, `d in 2..=8` flat pack and
-//!   unpack (including 16-wide `ryg` `d = 7`), 16-register 256-entry LUT gather, node-specialized
-//!   encoder partitions (`build_bitmap_ge_neon`, `partition_one_side_neon`, `p16rev`
-//!   `partition_ranks_neon`), 32-lane byte-rANS encode/decode, and 8-stripe histogram.
-//! - `x86_64` runtime-dispatched: `AVX-512` (`VPEXPANDB`, `VPCOMPRESSB`, `VPMULTISHIFTQB`,
-//!   `VPERMI2B`, `VPOPCNTQ`, gather rANS, and `GFNI`+`BITALG` histogram) and `AVX2` (`+ POPCNT`).
-//! - Portable bounded scalar fallbacks on all other targets.
+//! (`src/prims/`).
+//!
+//! Each op here checks the bounds its kernels rely on, then calls the op of the same name in the
+//! target's `arch` file, which matches once on the [`Level`] and names the kernel each level runs.
+//! Portable scalar versions live here and run on every other target.
 
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
@@ -21,11 +17,11 @@ use core::mem::MaybeUninit;
 pub(crate) use arch::Level;
 pub(crate) use arch::level;
 
-// Each op that can run SIMD takes a `Level`, read once per public call, and its `arch` function
-// `match`es on it with no wildcard arm: that match names the kernel every level runs.
+// A `Level` is read once per public call and passed down; each `arch` function `match`es on it
+// with no wildcard arm.
 //
 // Follow-up: kernels can't inline into the baseline-compiled codec. A zero-sized token type per
-// level (`match S::LEVEL`), with one `#[target_feature]` entry per level at each public function
+// level (`match S::LEVEL`), with one feature-enabled entry per level at each public function
 // and recursion point, would let them inline. A microbenchmark gained about 20% at 64-byte nodes
 // and nothing at 2 KiB, so measure node sizes first.
 #[cfg(target_arch = "x86_64")]
@@ -48,9 +44,9 @@ mod neon;
 ))]
 mod tables;
 #[cfg(target_arch = "x86_64")]
-pub(crate) mod x86;
+mod x86;
 #[cfg(target_arch = "x86_64")]
-pub(crate) mod x86_512;
+mod x86_512;
 #[cfg(target_arch = "x86_64")]
 mod x86_512_encode_spine;
 #[cfg(target_arch = "x86_64")]
@@ -59,7 +55,7 @@ mod x86_dp;
 mod x86_encode_spine;
 
 /// Trailing readable slack bytes required behind child merge buffers so full-width vector loads
-/// (64 bytes with AVX-512) never read out of bounds or drop out of the fast loop.
+/// (up to 64 bytes) never read out of bounds or drop out of the fast loop.
 pub(crate) const MERGE_OVERREAD: usize = 64;
 
 /// Bytes past `len` reserved in [`partition_ranks_by_pivot`]'s left and right outputs so 64-wide
@@ -69,7 +65,7 @@ pub(crate) const PARTITION_SLACK: usize = 64;
 #[repr(align(16))]
 pub(super) struct AlignedU8Table8(pub(super) [[u8; 8]; 256]);
 
-/// Precomputed byte popcount table (`0..=8`), avoiding GPR->SIMD round-trips on `aarch64`.
+/// Precomputed byte popcount table (`0..=8`), for kernels that avoid GPR-to-vector round-trips.
 static POPCNT8: [u8; 256] = build_popcnt8();
 
 const fn build_popcnt8() -> [u8; 256] {
@@ -845,9 +841,8 @@ fn map_bytes_lut_bounded_inner<const CHECK_FF: bool>(
     arch::map_bytes_lut_bounded::<CHECK_FF>(lvl, src, lut, max_sym, &mut dst[..src.len()])
 }
 
-/// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF`, exploiting `max_sym` when every
-/// byte in `src` is known to be `<= max_sym` (1-table `64B/iter` NEON shuffle for `< 64`, 2-table
-/// `64B/iter` for `< 128`, 3-table `64B/iter` for `< 192`, and 48B/iter parallel NEON + GPR above).
+/// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF`. Every byte in `src` must be
+/// `<= max_sym`; kernels may use fewer table registers for a small `max_sym`.
 #[inline]
 pub(crate) fn map_bytes_lut_bounded(
     lvl: Level,
@@ -859,10 +854,9 @@ pub(crate) fn map_bytes_lut_bounded(
     let _ = map_bytes_lut_bounded_inner::<false>(lvl, src, lut, max_sym, dst);
 }
 
-/// Writes `lut[src[i]]` into `dst[i]` and returns `true` iff any mapped byte equals `0xFF`,
-/// exploiting `max_sym` (`lut[usize::from(max_sym) + 1..]` must all be `0xFF`) to use 1-table
-/// (`< 64`), 2-table (`< 128`), or 3-table (`< 192`) `64B/iter` NEON shuffles, and 48B/iter
-/// parallel `4 × vqtbl4q` + GPR gathers above that.
+/// Writes `lut[src[i]]` into `dst[i]` and returns `true` iff any mapped byte equals `0xFF`.
+/// `lut[usize::from(max_sym) + 1..]` must all be `0xFF`; kernels may use fewer table registers for
+/// a small `max_sym`.
 #[inline]
 pub(crate) fn map_bytes_lut_checked(
     lvl: Level,

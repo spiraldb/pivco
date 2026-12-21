@@ -1566,19 +1566,21 @@ fn test_shallow_cost_rows_match_scalar_min_plus() {
 }
 
 /// Only the per-arch dispatch files and the kernel modules name an architecture, a target
-/// feature or a kernel module; shared code passes a `Level` to `crate::simd` ops instead.
-/// Exceptions: `cfg` on module declarations in `simd/mod.rs`, the default block size in
-/// `bytes.rs`, and tests.
+/// feature, an instruction set or a kernel module, in code or in comments; shared code passes a
+/// `Level` to `crate::simd` ops instead. Exceptions: `cfg` on module declarations in
+/// `simd/mod.rs`, the default block size in `bytes.rs`, tests, and the hardware cost model in
+/// `cost/`, which models every target from any host.
 #[cfg(feature = "std")]
 #[cfg_attr(miri, ignore = "reads the source tree")]
 #[test]
 fn simd_dispatch_stays_in_arch_files() {
     use std::path::Path;
 
-    const KERNELS: [&str; 9] = [
+    const KERNELS: [&str; 10] = [
         "simd/arch_x86.rs",
         "simd/arch_neon.rs",
         "simd/arch_scalar.rs",
+        "simd/tables.rs",
         "simd/x86/",
         "simd/x86_512/",
         "simd/neon/",
@@ -1586,13 +1588,19 @@ fn simd_dispatch_stays_in_arch_files() {
         "simd/x86_encode_spine.rs",
         "simd/x86_512_encode_spine.rs",
     ];
+    /// Substrings no shared line may hold.
     const NAMES: [&str; 6] = [
         "target_arch",
         "target_feature",
         "target_vendor",
-        "x86::",
-        "x86_512::",
-        "neon::",
+        "core::arch",
+        "cpufeatures",
+        "_feature_detected",
+    ];
+    /// Prefixes no word of a shared line may start with, ignoring case.
+    const WORDS: [&str; 12] = [
+        "aarch64", "x86", "neon", "avx", "sse", "bmi", "pext", "gfni", "vpopcnt", "vqtbl",
+        "vpshufb", "apple",
     ];
 
     fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1606,6 +1614,14 @@ fn simd_dispatch_stays_in_arch_files() {
         }
     }
 
+    fn names_arch(line: &str) -> bool {
+        NAMES.iter().any(|n| line.contains(n))
+            || line
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .map(str::to_ascii_lowercase)
+                .any(|w| WORDS.iter().any(|p| w.starts_with(p)))
+    }
+
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut paths = Vec::new();
     files(&src, &mut paths);
@@ -1616,17 +1632,24 @@ fn simd_dispatch_stays_in_arch_files() {
             .expect("under src")
             .to_string_lossy()
             .replace('\\', "/");
-        if rel.starts_with("tests/") || KERNELS.iter().any(|k| rel.starts_with(k)) {
+        if rel.starts_with("tests/")
+            || rel.starts_with("cost/")
+            || KERNELS.iter().any(|k| rel.starts_with(k))
+        {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("readable source file");
         let lines: Vec<&str> = text.lines().collect();
         let mut i = 0;
         while i < lines.len() {
-            // A run of attributes (each `#[` up to its closing `]`) and the item they apply to.
+            // Doc comments and attributes (each `#[` up to its closing `]`), and their item.
             let start = i;
             let mut depth = 0i32;
-            while i < lines.len() && (depth > 0 || lines[i].trim_start().starts_with("#[")) {
+            while i < lines.len()
+                && (depth > 0
+                    || lines[i].trim_start().starts_with("#[")
+                    || lines[i].trim_start().starts_with("///"))
+            {
                 depth +=
                     lines[i].matches('[').count() as i32 - lines[i].matches(']').count() as i32;
                 i += 1;
@@ -1642,15 +1665,21 @@ fn simd_dispatch_stays_in_arch_files() {
                 (&lines[start..i], "")
             };
             let attrs = block.join("\n");
-            let allowed = is_attr
-                && (attrs.contains("cfg(test)")
-                    || attrs.contains("#[test]")
-                    || (rel == "simd/mod.rs"
-                        && (item.starts_with("mod ") || item.starts_with("pub(crate) mod ")))
-                    || (rel == "bytes.rs" && item.contains("DEFAULT_BYTE_BLOCK_SIZE")));
+            let test = attrs.contains("cfg(test)") || attrs.contains("#[test]");
+            if test && item.starts_with("mod ") {
+                // Test modules close the file.
+                break;
+            }
+            let allowed = test
+                || (rel == "simd/mod.rs" && item.starts_with("mod "))
+                || (rel == "bytes.rs" && item.contains("DEFAULT_BYTE_BLOCK_SIZE"));
+            if allowed {
+                // The item's own line.
+                i += 1;
+            }
             for (k, line) in block.iter().enumerate() {
                 let code = line.trim_start();
-                if !code.starts_with("//") && NAMES.iter().any(|n| code.contains(n)) && !allowed {
+                if !allowed && names_arch(code) {
                     leaks.push(format!("src/{rel}:{}: {code}", start + k + 1));
                 }
             }

@@ -802,6 +802,7 @@ impl PivcoTree {
         block_size: usize,
     ) -> Result<Self> {
         Self::from_histogram_bounded(
+            crate::simd::level(),
             counts,
             mode,
             allow_flat,
@@ -818,6 +819,7 @@ impl PivcoTree {
     /// valid under [`Self::from_bytes_bounded`].
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn from_histogram_bounded(
+        lvl: crate::simd::Level,
         counts: &[u64; MAX_SYMBOLS],
         mode: PivcoTreeMode,
         allow_flat: bool,
@@ -832,7 +834,7 @@ impl PivcoTree {
             "PivcoTree max_depth {max_depth} must be in 1..={MAX_CODE_LEN}"
         );
         Ok(Self::from_histogram_inner(
-            crate::simd::level(),
+            lvl,
             counts,
             mode,
             allow_flat,
@@ -1100,7 +1102,7 @@ impl PivcoTree {
     /// For children, require four full tiles both in the input and per projected block.
     pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
         const MIN_TILES: usize = 4;
-        // The AVX-512 root merge can consume the left child's packed nibbles
+        // A root merge kernel can consume the left child's packed nibbles
         // directly. In DFS order the left child immediately follows the root.
         let children = match &mut self.nodes[..] {
             [
@@ -1117,7 +1119,7 @@ impl PivcoTree {
         };
         let mut total = None;
         for node in children {
-            // Two-bit codes already have a fast horizontal NEON path that
+            // Two-bit codes already have a fast horizontal path that
             // looks up two symbols per nibble and writes them interleaved.
             let PivcoNode::Flat {
                 depth: depth @ 3..=7,
