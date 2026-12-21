@@ -178,7 +178,8 @@ pub fn iid(r: &mut Rng, n: usize, mut f: impl FnMut(&mut Rng) -> u8) -> Vec<u8> 
     (0..n).map(|_| f(r)).collect()
 }
 
-/// `hits.IsRefresh` shape: 0/1, the previous value repeats with probability 0.28, 48.8% ones.
+/// `hits.IsRefresh` shape: 0/1, the previous value repeats with probability 0.28, so about half
+/// ones (48.8% in the real column).
 pub fn boolean(r: &mut Rng, n: usize) -> Vec<u8> {
     let mut b = 0u8;
     (0..n)

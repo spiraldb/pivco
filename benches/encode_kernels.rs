@@ -236,7 +236,9 @@ fn keep_both_tree() -> Vec<u8> {
     level(0, 16)
 }
 
-/// Each level peels one leaf and keeps the rest of the rows on one side (`hits.OS` shape).
+/// Each level peels one leaf and keeps the rest of the rows on one side, the spine of `hits.OS`.
+/// The cell keeps 80% of the rows at each level against 47% then 27% in the real column; the
+/// partition kernels have no density gate, so that does not change the path.
 fn keep_one_tree() -> Vec<u8> {
     fn spine(i: u8) -> Vec<u8> {
         if i == 6 {
@@ -668,9 +670,10 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
                 (0..MAX_SYMBOLS).all(|s| counts[s] == 0 || lens[s] > 0),
                 "{cell}: an input byte has no code"
             );
+            // The unseen-byte scan runs whenever fewer than 256 distinct bytes occur.
             assert!(
-                counts.contains(&1),
-                "{cell}: no byte rare enough for the sample to miss"
+                counts.contains(&0),
+                "{cell}: every byte occurs, so the unseen-byte scan is skipped"
             );
             bencher
                 .counter(BytesCount::new(input.len()))

@@ -210,7 +210,8 @@ each cell names, and copied to a page-aligned buffer so their placement cannot m
 fit cells use real histograms instead (the first 512 KiB of `silesia.dickens`, `silesia.mozilla`,
 `silesia.nci` and `hits.URL`, exact; and the sampled histograms that `ByteOptions::fast()` with pha
 fits on that Dickens prefix and on `ref.calgary_pic`), because a synthetic histogram reaches a
-different mix of fit functions. Setup checks the histogram against a scalar count, that every block decodes back with its expected root
+different mix of fit functions. They fit with pha on and the 32 KiB block length, without layout
+choice. Setup checks the histogram against a scalar count, that every block decodes back with its expected root
 marker and that the container keeps the forced tree, that a fitted tree is a complete code within
 `MAX_CODE_LEN` (a joint fit must differ from the plain fit, an alphabetic one must keep byte
 order, a Fast fit on a majority symbol must be `fit/joint-fast-wide`), that `plan/segments` stores
@@ -271,7 +272,9 @@ cell so far, so they are provisional; a dash means not measured.
 `hist/bool` was bimodal on walltime (medians 22% apart across runs of one binary) while its input
 sat wherever the allocator put it; with the page-aligned input, six local runs agree within 0.3%.
 `fit/joint-fast` and `fit/joint-fast-wide` changed histogram in this revision, and `hist/skewed`
-now runs the dominant-byte kernel on x86, so their bands predate the change.
+now runs the dominant-byte kernel on x86, so their bands predate the change. Code placement alone also moves cells: a change that only
+shifted unchanged functions by 176 bytes moved `node/small` 11% and the joint Fast fits 5 to 7% on
+local AVX-512 walltime, consistently across six alternating pairs.
 
 | Cell | Input | Reason |
 |---|---|---|
