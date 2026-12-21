@@ -150,7 +150,7 @@ the `bench/codspeed` label (a change under `src/` alone runs simulation only). W
 with no code change. The bands below are the range of the median over 8 CI runs of unchanged cell
 code; a move inside its band is noise. Instruction shares are from callgrind with cache simulation
 on the AVX2 build (cold iteration, as CodSpeed measures). `one-vector/sparse`, `one-vector/zero` and
-the rANS cells had independent rows in those runs, and `flat/tails` is new, so their bands are
+the rANS cells had independent rows in those runs, and `flat/tails` and `node/deep` are new, so their bands are
 provisional; a dash means not measured.
 
 | Cell | Instructions in simulation | AVX-512 band | NEON band |
@@ -175,6 +175,7 @@ provisional; a dash means not measured.
 | `flat/v7` | 43% | 8.6% | under 4% |
 | `flat/tails` | 89% | - | - |
 | `node/small` | 90% | 4.0% | under 4% |
+| `node/deep` | - | - | - |
 
 | Cell | Op | Reason |
 |---|---|---|
@@ -193,6 +194,7 @@ provisional; a dash means not measured.
 | `flat/v3` ... `flat/v7` | Vertical flat root | One NEON lookup class per width; v6 and v3 are the largest tiles in real trees |
 | `flat/tails` | 16 horizontal flats of depth 2 to 4 beside one leaf, about 32 rows each, 32 x 1 KiB | Scalar flat codes and the scalar tails of the AVX2 and NEON unpackers, which only short tiles reach: about a quarter of the cell's instructions on AVX2 (14% of real log_apache ph decode at 1 KiB, up to 17% of 1 KiB streams in the cost model), with the small merges most of the rest. AVX-512 unpacks short tiles with masks instead. Block setup runs per 1 KiB block but stays a small part of the cell |
 | `node/small` | 127 internal nodes, 16 x 4 KiB | Per-node parse, dispatch and short tails; guards short nodes against merge changes that pay only on long ones |
+| `node/deep` | One leaf beside 8 chains of 7 one-vector nodes, depth 11, 16 x 4 KiB | The block walk at the maximum tree depth, with in-place one-vector merges of 16 to 64 rows nested 7 deep; `node/small` is two-vector and depth 8. Guards the walk's per-level cost (stack frames, call or dispatch overhead) and short one-vector merges |
 
 Left out: variants that run the same kernel as a kept cell in the same time (merge orientation and
 density, other nested merges, the two-vector merge and Fused4 at 16 KiB, rANS at other densities: the
@@ -574,8 +576,8 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 73 Rust
-workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases, 24 decode kernel cells and 20
+Simulation excludes system-call time and measures one cold iteration. CI measures the 74 Rust
+workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases, 25 decode kernel cells and 20
 encode kernel cells. Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.
