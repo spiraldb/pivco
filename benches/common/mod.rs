@@ -128,6 +128,45 @@ pub fn small_nodes(n: usize) -> Vec<u8> {
     })
 }
 
+// Deep nodes: the `node/deep` cell.
+
+/// A chain of internal nodes over `syms`, each with one leaf and one subtree, alternating the
+/// leaf's side so the chain runs both one-vector merge orientations.
+fn chain(syms: &[u8], leaf_left: bool) -> Vec<u8> {
+    match syms {
+        [s] => leaf(*s),
+        [s, rest @ ..] if leaf_left => node(leaf(*s), chain(rest, false)),
+        [s, rest @ ..] => node(chain(rest, true), leaf(*s)),
+        [] => unreachable!(),
+    }
+}
+
+/// One leaf beside 8 chains of 7 internal nodes under 3 balanced levels: 64 node visits per
+/// block at the maximum depth of 11, each chain node a one-vector merge.
+pub fn deep_nodes_tree() -> Vec<u8> {
+    fn level(lo: u8, n: u8) -> Vec<u8> {
+        if n == 1 {
+            let syms: Vec<u8> = (0..8).map(|i| sym(0, lo * 8 + i)).collect();
+            chain(&syms, lo.is_multiple_of(2))
+        } else {
+            node(level(lo, n / 2), level(lo + n / 2, n / 2))
+        }
+    }
+    node(leaf(200), level(0, 8))
+}
+
+/// 1/8 of the rows spread uniformly over the 64 chain leaves, the rest on the single leaf: in a
+/// 4 KiB block each chain gets about 64 rows, so every chain bitmap holds 16 to 64 rows.
+pub fn deep_nodes(n: usize) -> Vec<u8> {
+    iid(&mut Rng(seed("node/deep")), n, |r| {
+        if r.chance(128) {
+            sym(0, r.below(64))
+        } else {
+            200
+        }
+    })
+}
+
 // Short flat tiles: the `flat/tails` and `pack/tails` cells.
 
 /// Flat depths of the short-tile tree, one per flat child.
