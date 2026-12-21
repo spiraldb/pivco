@@ -1286,21 +1286,7 @@ fn all_bytes_eq_scalar(bytes: &[u8], expected: u8) -> bool {
 
 /// Returns the index of the first byte `b` in `bytes` whose bit in `seen_bits` is `0`.
 #[inline]
-fn find_first_unseen(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if !neon_disabled_for_tests() && bytes.len() >= 64 {
-            // SAFETY: `cfg` guarantees NEON.
-            return unsafe { neon::find_first_unseen_neon(bytes, seen_bits) };
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if bytes.len() >= 64 && x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`.
-            return unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) };
-        }
-    }
+fn find_first_unseen_scalar(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
     bytes
         .iter()
         .position(|&b| seen_bits[usize::from(b >> 3)] & (1u8 << (b & 7)) == 0)
@@ -1326,8 +1312,19 @@ fn build_seen_bits<T: Copy + PartialEq + Default>(table: &[T; 256]) -> ([u8; 32]
 /// `counts[b] = 1` for any byte `b` whose count is currently `0`.
 #[inline]
 pub(crate) fn patch_unseen_counts(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) {
+    arch::patch_unseen_counts(lvl, bytes, counts);
+}
+
+/// [`patch_unseen_counts`] built on an arch's `all_bytes_eq` and `find_first_unseen` kernels.
+#[inline]
+fn patch_unseen_counts_with(
+    bytes: &[u8],
+    counts: &mut [u64; 256],
+    all_bytes_eq: impl Fn(&[u8], u8) -> bool,
+    find_first_unseen: impl Fn(&[u8], &[u8; 32]) -> Option<usize>,
+) {
     let (mut seen_bits, mut active, s0) = build_seen_bits(counts);
-    if active == 256 || bytes.is_empty() || (active == 1 && all_bytes_eq(lvl, bytes, s0)) {
+    if active == 256 || bytes.is_empty() || (active == 1 && all_bytes_eq(bytes, s0)) {
         return;
     }
     let mut idx = 0usize;
@@ -1352,12 +1349,23 @@ pub(crate) fn patch_unseen_counts(lvl: Level, bytes: &[u8], counts: &mut [u64; 2
 /// Returns `true` iff every byte `b` in `bytes` has `lens[b] != 0`.
 #[inline]
 pub(crate) fn all_bytes_covered(lvl: Level, bytes: &[u8], lens: &[u8; 256]) -> bool {
+    arch::all_bytes_covered(lvl, bytes, lens)
+}
+
+/// [`all_bytes_covered`] built on an arch's `all_bytes_eq` and `find_first_unseen` kernels.
+#[inline]
+fn all_bytes_covered_with(
+    bytes: &[u8],
+    lens: &[u8; 256],
+    all_bytes_eq: impl Fn(&[u8], u8) -> bool,
+    find_first_unseen: impl Fn(&[u8], &[u8; 32]) -> Option<usize>,
+) -> bool {
     let (seen_bits, active, s0) = build_seen_bits(lens);
     if active == 256 || bytes.is_empty() {
         return true;
     }
     if active == 1 {
-        return all_bytes_eq(lvl, bytes, s0);
+        return all_bytes_eq(bytes, s0);
     }
     find_first_unseen(bytes, &seen_bits).is_none()
 }
@@ -1409,6 +1417,7 @@ fn map_bytes_lut_scalar<const CHECK_FF: bool>(src: &[u8], lut: &[u8; 256], dst: 
 /// kernel applies so the caller falls back to the two-pass path.
 #[inline]
 pub(crate) fn try_encode_flat_root(
+    lvl: Level,
     d: u8,
     symbols: &[u8],
     sym_to_rank: &[u8; 256],
@@ -1416,73 +1425,13 @@ pub(crate) fn try_encode_flat_root(
     dst: &mut Vec<u8>,
 ) -> Option<bool> {
     debug_assert!((2..=7).contains(&d));
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if !neon_disabled_for_tests() && symbols.len() >= 32 {
-            let len = symbols.len();
-            let depth_usize = usize::from(d);
-            let start_len = dst.len();
-            let nbytes = (len * depth_usize).div_ceil(8);
-            // Reserve 16 bytes past `nbytes` so 16-byte SIMD stores never touch unreserved memory.
-            dst.reserve(nbytes + 16);
-            // SAFETY: `dst` has at least `nbytes + 16` spare bytes, and `encode_flat_root_neon`
-            // plus `pack_flat_mapped_tail_raw` initialize every byte in `0..nbytes`.
-            let res = unsafe {
-                let out_ptr = dst.as_mut_ptr().add(start_len);
-                if has_all_256 {
-                    neon::encode_flat_root_neon::<false>(
-                        d,
-                        symbols,
-                        sym_to_rank,
-                        out_ptr,
-                        nbytes + 16,
-                    )
-                } else {
-                    neon::encode_flat_root_neon::<true>(
-                        d,
-                        symbols,
-                        sym_to_rank,
-                        out_ptr,
-                        nbytes + 16,
-                    )
-                }
-            };
-            let Ok(done) = res else {
-                return Some(true);
-            };
-            if done < len {
-                if !has_all_256
-                    && symbols[done..]
-                        .iter()
-                        .any(|&s| sym_to_rank[usize::from(s)] == 0xFF)
-                {
-                    return Some(true);
-                }
-                // SAFETY: `done` is a multiple of 8 (`done * d` is byte-aligned) and
-                // `dst[start_len..start_len + nbytes]` covers the remaining packed bytes.
-                unsafe {
-                    pack_flat_tail_raw(
-                        d,
-                        symbols,
-                        done,
-                        |sym| sym_to_rank[usize::from(sym)],
-                        dst.as_mut_ptr().add(start_len),
-                    );
-                }
-            }
-            // SAFETY: Every byte in `start_len..start_len + nbytes` was initialized above.
-            unsafe { dst.set_len(start_len + nbytes) };
-            return Some(false);
-        }
-    }
-    let _ = (d, symbols, sym_to_rank, has_all_256, dst);
-    None
+    arch::try_encode_flat_root(lvl, d, symbols, sym_to_rank, has_all_256, dst)
 }
 
 /// Packs `n` codes (`ranks[i] - base_rank`, each in `0..(1 << d)`) into `ceil(n * d / 8)` bytes
 /// appended to `dst`.
 #[inline]
-pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
+pub(crate) fn pack_flat_codes(lvl: Level, d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<u8>) {
     assert!((2..=8).contains(&d), "invalid flat subtree depth {d}");
     debug_assert!(
         ranks
@@ -1504,33 +1453,9 @@ pub(crate) fn pack_flat_codes(d: u8, ranks: &[u8], base_rank: u8, dst: &mut Vec<
     // SAFETY: `dst` has at least `nbytes + 16` spare bytes after `start_len`.
     let out_ptr = unsafe { dst.as_mut_ptr().add(start_len) };
 
-    #[cfg_attr(
-        not(any(
-            target_arch = "x86_64",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )),
-        expect(unused_mut, reason = "only SIMD paths advance `done`")
-    )]
-    let mut done = 0usize;
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if len >= 16 {
-            // SAFETY: `cfg` guarantees NEON and all SIMD stores stay within `nbytes + 16` bytes.
-            done = unsafe { neon::pack_flat_codes_neon(d, ranks, base_rank, out_ptr, nbytes + 16) };
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if len >= 64 && feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set and `out_ptr` holds `nbytes` bytes.
-            done = unsafe { x86_512::pack_flat_codes_avx512(d, ranks, base_rank, out_ptr) };
-        }
-        if done == 0 && len >= 32 && d <= 7 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `out_ptr` holds `nbytes + 16` bytes.
-            done = unsafe { x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, nbytes + 16) };
-        }
-    }
+    // SAFETY: `out_ptr` holds `nbytes + 16` writable bytes.
+    let done =
+        unsafe { arch::pack_flat_codes_prefix(lvl, d, ranks, base_rank, out_ptr, nbytes + 16) };
     if d == 8 {
         for (i, &r) in ranks[done..len].iter().enumerate() {
             // SAFETY: `done + i < len == nbytes`.
@@ -1585,38 +1510,27 @@ unsafe fn pack_flat_tail_raw(
     }
 }
 
-/// Packs 64 `0/1` bytes (each byte must be strictly `0` or `1`) into one `u64` bitmask in `O(1)`
-/// SIMD / SWAR instructions.
+/// Packs each 64-byte chunk of `0/1` bytes (each byte strictly `0` or `1`) into one
+/// little-endian `u64` bitmask, xor-ed with `xor`, in the matching word of `dst`.
 #[inline]
-pub(crate) fn pack_64_bytes01(bytes01: &[u8]) -> u64 {
-    let chunk64 = &bytes01[..64];
-    debug_assert!(chunk64.iter().all(|&b| b <= 1));
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        // SAFETY: `cfg` guarantees NEON and `chunk64.len() == 64`.
-        unsafe { neon::pack_64_bytes01_neon(chunk64) }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if x86::features().avx2 {
-            // SAFETY: Runtime CPUID verified `avx2` and `chunk64.len() == 64`.
-            return unsafe { x86::pack_64_bytes01_avx2(chunk64) };
-        }
-    }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-    pack_64_bytes01_scalar(chunk64)
+pub(crate) fn pack_bytes01_words(
+    lvl: Level,
+    chunks: &[[u8; 64]],
+    xor: u64,
+    dst: &mut [[MaybeUninit<u8>; 8]],
+) {
+    debug_assert!(chunks.iter().flatten().all(|&b| b <= 1));
+    arch::pack_bytes01_words(lvl, chunks, xor, dst);
 }
 
-/// Packs each 64-byte chunk of `0/1` bytes as [`pack_64_bytes01`] does, xor-ed with `xor`, into
-/// the matching little-endian word of `dst`, checking CPU features once for the whole run.
+/// [`pack_bytes01_words`] built on an arch's 64-byte packing kernel.
 #[inline]
-pub(crate) fn pack_bytes01_words(chunks: &[[u8; 64]], xor: u64, dst: &mut [[MaybeUninit<u8>; 8]]) {
-    #[cfg(target_arch = "x86_64")]
-    if x86::features().avx2 {
-        // SAFETY: Runtime CPUID verified `avx2`.
-        unsafe { x86::pack_bytes01_words_avx2(chunks, xor, dst) };
-        return;
-    }
+fn pack_bytes01_words_with(
+    chunks: &[[u8; 64]],
+    xor: u64,
+    dst: &mut [[MaybeUninit<u8>; 8]],
+    pack_64_bytes01: impl Fn(&[u8; 64]) -> u64,
+) {
     for (d, c) in dst.iter_mut().zip(chunks) {
         *d = (pack_64_bytes01(c) ^ xor)
             .to_le_bytes()
@@ -1624,8 +1538,7 @@ pub(crate) fn pack_bytes01_words(chunks: &[[u8; 64]], xor: u64, dst: &mut [[Mayb
     }
 }
 
-/// Portable scalar SWAR implementation of [`pack_64_bytes01`].
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
+/// Portable scalar SWAR packing of 64 `0/1` bytes into one `u64` bitmask.
 #[inline]
 fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
     let chunk64 = &bytes01[..64];

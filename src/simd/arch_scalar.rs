@@ -193,3 +193,66 @@ pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
         Kind::Scalar => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
     }
 }
+
+pub(super) fn patch_unseen_counts(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) {
+    match lvl.get() {
+        Kind::Scalar => super::patch_unseen_counts_with(
+            bytes,
+            counts,
+            super::all_bytes_eq_scalar,
+            super::find_first_unseen_scalar,
+        ),
+    }
+}
+
+pub(super) fn all_bytes_covered(lvl: Level, bytes: &[u8], lens: &[u8; 256]) -> bool {
+    match lvl.get() {
+        Kind::Scalar => super::all_bytes_covered_with(
+            bytes,
+            lens,
+            super::all_bytes_eq_scalar,
+            super::find_first_unseen_scalar,
+        ),
+    }
+}
+
+pub(super) fn try_encode_flat_root(
+    lvl: Level,
+    _d: u8,
+    _symbols: &[u8],
+    _sym_to_rank: &[u8; 256],
+    _has_all_256: bool,
+    _dst: &mut alloc::vec::Vec<u8>,
+) -> Option<bool> {
+    match lvl.get() {
+        Kind::Scalar => None,
+    }
+}
+
+/// # Safety
+/// No kernel writes here; the signature matches the SIMD arches.
+pub(super) unsafe fn pack_flat_codes_prefix(
+    lvl: Level,
+    _d: u8,
+    _ranks: &[u8],
+    _base_rank: u8,
+    _out_ptr: *mut u8,
+    _cap: usize,
+) -> usize {
+    match lvl.get() {
+        Kind::Scalar => 0,
+    }
+}
+
+pub(super) fn pack_bytes01_words(
+    lvl: Level,
+    chunks: &[[u8; 64]],
+    xor: u64,
+    dst: &mut [[core::mem::MaybeUninit<u8>; 8]],
+) {
+    match lvl.get() {
+        Kind::Scalar => {
+            super::pack_bytes01_words_with(chunks, xor, dst, |c| super::pack_64_bytes01_scalar(c));
+        }
+    }
+}

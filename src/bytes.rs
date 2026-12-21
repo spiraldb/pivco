@@ -1371,6 +1371,7 @@ impl ByteEncoder {
             } => {
                 let start = out.len();
                 if let Some(missing) = try_encode_flat_root(
+                    lvl,
                     d,
                     symbols,
                     &tree.sym_to_rank,
@@ -1474,6 +1475,7 @@ impl ByteEncoder {
         }
 
         encode_block_ranks(
+            lvl,
             tree,
             if fused {
                 symbols

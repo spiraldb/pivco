@@ -7,6 +7,9 @@
 //! kernels rely on. Each `unsafe` block calls kernels whose target features the level guarantees;
 //! only [`level`] can make a [`Level`].
 
+use alloc::vec::Vec;
+use core::mem::MaybeUninit;
+
 use super::x86;
 use super::x86_512;
 use super::x86_512_encode_spine;
@@ -143,19 +146,101 @@ pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
 }
 
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
-    let len = bytes.len();
     // SAFETY: see the module docs.
     unsafe {
         match lvl.get() {
-            Kind::Avx512 | Kind::Avx512Ice if len >= 64 => {
-                x86_512::all_bytes_eq_avx512(bytes, expected)
-            }
-            Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice if len >= 32 => {
-                x86::all_bytes_eq_avx2(bytes, expected)
-            }
-            Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => {
-                super::all_bytes_eq_scalar(bytes, expected)
-            }
+            Kind::Avx512 | Kind::Avx512Ice => all_bytes_eq_at_512(bytes, expected),
+            Kind::Avx2 => all_bytes_eq_at_avx2(bytes, expected),
+            Kind::Scalar => super::all_bytes_eq_scalar(bytes, expected),
+        }
+    }
+}
+
+/// # Safety
+/// The CPU supports AVX2.
+unsafe fn all_bytes_eq_at_avx2(bytes: &[u8], expected: u8) -> bool {
+    if bytes.len() >= 32 {
+        // SAFETY: the caller's contract.
+        unsafe { x86::all_bytes_eq_avx2(bytes, expected) }
+    } else {
+        super::all_bytes_eq_scalar(bytes, expected)
+    }
+}
+
+/// # Safety
+/// The CPU supports the [`Kind::Avx512`] set.
+unsafe fn all_bytes_eq_at_512(bytes: &[u8], expected: u8) -> bool {
+    // SAFETY: the caller's contract; the AVX-512 set includes AVX2.
+    unsafe {
+        if bytes.len() >= 64 {
+            x86_512::all_bytes_eq_avx512(bytes, expected)
+        } else {
+            all_bytes_eq_at_avx2(bytes, expected)
+        }
+    }
+}
+
+/// # Safety
+/// The CPU supports AVX2.
+unsafe fn find_first_unseen_at_avx2(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
+    if bytes.len() >= 64 {
+        // SAFETY: the caller's contract.
+        unsafe { x86::find_first_unseen_avx2(bytes, seen_bits) }
+    } else {
+        super::find_first_unseen_scalar(bytes, seen_bits)
+    }
+}
+
+pub(super) fn patch_unseen_counts(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) {
+    use super::patch_unseen_counts_with as with;
+    // SAFETY: see the module docs.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => with(
+                bytes,
+                counts,
+                |b, e| all_bytes_eq_at_512(b, e),
+                |b, s| find_first_unseen_at_avx2(b, s),
+            ),
+            Kind::Avx2 => with(
+                bytes,
+                counts,
+                |b, e| all_bytes_eq_at_avx2(b, e),
+                |b, s| find_first_unseen_at_avx2(b, s),
+            ),
+            Kind::Scalar => with(
+                bytes,
+                counts,
+                super::all_bytes_eq_scalar,
+                super::find_first_unseen_scalar,
+            ),
+        }
+    }
+}
+
+pub(super) fn all_bytes_covered(lvl: Level, bytes: &[u8], lens: &[u8; 256]) -> bool {
+    use super::all_bytes_covered_with as with;
+    // SAFETY: see the module docs.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => with(
+                bytes,
+                lens,
+                |b, e| all_bytes_eq_at_512(b, e),
+                |b, s| find_first_unseen_at_avx2(b, s),
+            ),
+            Kind::Avx2 => with(
+                bytes,
+                lens,
+                |b, e| all_bytes_eq_at_avx2(b, e),
+                |b, s| find_first_unseen_at_avx2(b, s),
+            ),
+            Kind::Scalar => with(
+                bytes,
+                lens,
+                super::all_bytes_eq_scalar,
+                super::find_first_unseen_scalar,
+            ),
         }
     }
 }
@@ -460,6 +545,64 @@ pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
                 x86::map_bytes_lut_bounded_avx2::<CHECK_FF>(src, lut, max_sym, dst)
             }
             Kind::Scalar | Kind::Avx2 => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
+        }
+    }
+}
+
+pub(super) fn try_encode_flat_root(
+    lvl: Level,
+    _d: u8,
+    _symbols: &[u8],
+    _sym_to_rank: &[u8; 256],
+    _has_all_256: bool,
+    _dst: &mut Vec<u8>,
+) -> Option<bool> {
+    match lvl.get() {
+        Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => None,
+    }
+}
+
+/// Packs a SIMD prefix of `ranks` as `d`-bit codes into `out_ptr` and returns its length, a
+/// multiple of 8 (`0` when no kernel applies).
+///
+/// # Safety
+/// `d in 2..=8` and `out_ptr` holds `cap >= ceil(ranks.len() * d / 8) + 16` writable bytes.
+pub(super) unsafe fn pack_flat_codes_prefix(
+    lvl: Level,
+    d: u8,
+    ranks: &[u8],
+    base_rank: u8,
+    out_ptr: *mut u8,
+    cap: usize,
+) -> usize {
+    let len = ranks.len();
+    // SAFETY: see the module docs, plus the caller's contract.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice if len >= 64 => {
+                x86_512::pack_flat_codes_avx512(d, ranks, base_rank, out_ptr)
+            }
+            Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice if len >= 32 && d <= 7 => {
+                x86::pack_flat_codes_avx2(d, ranks, base_rank, out_ptr, cap)
+            }
+            Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => 0,
+        }
+    }
+}
+
+pub(super) fn pack_bytes01_words(
+    lvl: Level,
+    chunks: &[[u8; 64]],
+    xor: u64,
+    dst: &mut [[MaybeUninit<u8>; 8]],
+) {
+    match lvl.get() {
+        Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => {
+            // SAFETY: see the module docs.
+            unsafe { x86::pack_bytes01_words_avx2(chunks, xor, dst) }
+        }
+        Kind::Scalar => {
+            super::pack_bytes01_words_with(chunks, xor, dst, |c| super::pack_64_bytes01_scalar(c));
         }
     }
 }

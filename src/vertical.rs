@@ -25,6 +25,7 @@ pub(crate) const fn tile_len(depth: usize) -> usize {
 }
 
 pub(crate) fn pack_flat_codes(
+    lvl: simd::Level,
     vertical: bool,
     depth: u8,
     ranks: &[u8],
@@ -32,21 +33,21 @@ pub(crate) fn pack_flat_codes(
     dst: &mut Vec<u8>,
 ) {
     if !vertical || ranks.len() < tile_len(usize::from(depth)) {
-        return simd::pack_flat_codes(depth, ranks, base, dst);
+        return simd::pack_flat_codes(lvl, depth, ranks, base, dst);
     }
     match depth {
-        2 => pack_tiles::<2>(ranks, base, dst),
-        3 => pack_tiles::<3>(ranks, base, dst),
-        4 => pack_tiles::<4>(ranks, base, dst),
-        5 => pack_tiles::<5>(ranks, base, dst),
-        6 => pack_tiles::<6>(ranks, base, dst),
-        7 => pack_tiles::<7>(ranks, base, dst),
+        2 => pack_tiles::<2>(lvl, ranks, base, dst),
+        3 => pack_tiles::<3>(lvl, ranks, base, dst),
+        4 => pack_tiles::<4>(lvl, ranks, base, dst),
+        5 => pack_tiles::<5>(lvl, ranks, base, dst),
+        6 => pack_tiles::<6>(lvl, ranks, base, dst),
+        7 => pack_tiles::<7>(lvl, ranks, base, dst),
         _ => unreachable!(),
     }
 }
 
 // Specialize the row shifts at compile time so the compiler can vectorize across lanes.
-fn pack_tiles<const D: usize>(ranks: &[u8], base: u8, dst: &mut Vec<u8>) {
+fn pack_tiles<const D: usize>(lvl: simd::Level, ranks: &[u8], base: u8, dst: &mut Vec<u8>) {
     let tile = tile_len(D);
     let size = tile * D / 8;
     let mut tiles = ranks.chunks_exact(tile);
@@ -73,7 +74,7 @@ fn pack_tiles<const D: usize>(ranks: &[u8], base: u8, dst: &mut Vec<u8>) {
         }
     }
     if !tiles.remainder().is_empty() {
-        simd::pack_flat_codes(D as u8, tiles.remainder(), base, dst);
+        simd::pack_flat_codes(lvl, D as u8, tiles.remainder(), base, dst);
     }
 }
 

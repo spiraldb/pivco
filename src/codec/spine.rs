@@ -118,7 +118,7 @@ impl DecodeWorkspace {
             }
         }
         let block01 = self.eval_spine_block(lvl, tree, block_len, pred, block)?;
-        bits.push_bytes01(block01, negate);
+        bits.push_bytes01(lvl, block01, negate);
         Ok(())
     }
 

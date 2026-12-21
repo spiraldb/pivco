@@ -19,7 +19,7 @@ use crate::simd::merge_vec_cst_in_place;
 use crate::simd::merge_vec_vec;
 use crate::simd::merge_vec_vec_in_place_left;
 use crate::simd::merge_vec_vec_in_place_right;
-use crate::simd::pack_64_bytes01;
+use crate::simd::pack_bytes01_words;
 use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_for_children;
 use crate::simd::popcount_bits;
@@ -347,7 +347,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                     let mut packed_scal = vec![0xAAu8; 3];
                     let mut packed_simd = vec![0xAAu8; 3];
                     pack_flat_codes_scalar(depth, &ranks, base, &mut packed_scal);
-                    pack_flat_codes(depth, &ranks, base, &mut packed_simd);
+                    pack_flat_codes(crate::simd::level(), depth, &ranks, base, &mut packed_simd);
                     assert_eq!(
                         packed_simd, packed_scal,
                         "pack depth={depth}, base={base}, n={n}"
@@ -687,7 +687,11 @@ fn test_simd_pack_64_bytes01_matches_scalar() -> Result<()> {
                 ref_mask |= u64::from(b) << bit;
             }
             assert_eq!(pack_64_bytes01_scalar(&chunk), ref_mask);
-            assert_eq!(pack_64_bytes01(&chunk), ref_mask);
+            let mut word = [[MaybeUninit::uninit(); 8]];
+            pack_bytes01_words(crate::simd::level(), &[chunk], 0, &mut word);
+            // SAFETY: `pack_bytes01_words` initializes one word per chunk.
+            let word = word[0].map(|b| unsafe { b.assume_init() });
+            assert_eq!(u64::from_le_bytes(word), ref_mask);
         }
         Ok(())
     })

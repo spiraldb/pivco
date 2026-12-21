@@ -165,7 +165,7 @@ pub(in crate::simd) unsafe fn pack_bytes01_words_avx2(
 }
 
 #[target_feature(enable = "avx2")]
-pub(in crate::simd) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
+unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
     let one = _mm256_set1_epi8(1);
     let ptr = chunk64.as_ptr();
     let v0 = unsafe { _mm256_loadu_si256(ptr.cast()) };

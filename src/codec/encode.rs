@@ -89,6 +89,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
 /// Append one block of leaf ranks, padding only the body to a multiple of four bytes.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn encode_block_ranks(
+    lvl: Level,
     tree: &PivcoTree,
     ranks: &[u8],
     root_mapping: Option<(&[u8; 256], u8)>,
@@ -101,6 +102,7 @@ pub(crate) fn encode_block_ranks(
 ) -> Result<()> {
     let start = body.len();
     encode_node(
+        lvl,
         tree,
         0,
         ranks,
@@ -119,6 +121,7 @@ pub(crate) fn encode_block_ranks(
 
 #[expect(clippy::too_many_arguments)]
 fn encode_node(
+    lvl: Level,
     tree: &PivcoTree,
     node_idx: u16,
     ranks: &[u8],
@@ -143,7 +146,7 @@ fn encode_node(
             base_rank,
             vertical,
         } => {
-            pack_flat_codes(*vertical, *depth, ranks, *base_rank, body);
+            pack_flat_codes(lvl, *vertical, *depth, ranks, *base_rank, body);
             Ok(())
         }
         PivcoNode::Internal {
@@ -210,6 +213,7 @@ fn encode_node(
                 && let ChildSpec::Node(l_idx) = *left_child
             {
                 encode_node(
+                    lvl,
                     tree,
                     l_idx,
                     &left_buf[..k_left],
@@ -227,6 +231,7 @@ fn encode_node(
                 && let ChildSpec::Node(r_idx) = *right_child
             {
                 encode_node(
+                    lvl,
                     tree,
                     r_idx,
                     &right_buf[..k_right],

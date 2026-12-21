@@ -1124,7 +1124,7 @@ fn test_packed_bits_push_packed_bits_alignment_and_inverted_tails() -> Result<()
                     &mut *(core::ptr::from_mut(out.as_mut_slice()) as *mut [MaybeUninit<u8>])
                 };
                 let mut bits = crate::bytes::PackedBits::new(uninit);
-                bits.push_bytes01(&prefix_bits, false);
+                bits.push_bytes01(crate::simd::level(), &prefix_bits, false);
                 bits.push_packed_bits(&bm, n, invert);
                 bits.finish()?;
 
@@ -1643,7 +1643,14 @@ fn vertical_pack_appends_tiles_at_a_nonzero_rank() {
             base,
             &mut expected,
         );
-        crate::vertical::pack_flat_codes(true, depth, &ranks, base, &mut actual);
+        crate::vertical::pack_flat_codes(
+            crate::simd::level(),
+            true,
+            depth,
+            &ranks,
+            base,
+            &mut actual,
+        );
         assert_eq!(actual, expected, "depth {depth}");
     }
 }

@@ -6,6 +6,9 @@
 //! NEON is enabled at compile time. Each function here is called only from its op in
 //! `simd/mod.rs`, which checks the bounds the kernels rely on.
 
+use alloc::vec::Vec;
+use core::mem::MaybeUninit;
+
 use super::neon;
 
 /// The kernel set a call may use. Only [`level`] makes one, so holding one proves the CPU
@@ -73,9 +76,8 @@ pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
 
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time.
-        Kind::Neon if bytes.len() >= 16 => unsafe { neon::all_bytes_eq_neon(bytes, expected) },
-        Kind::Scalar | Kind::Neon => super::all_bytes_eq_scalar(bytes, expected),
+        Kind::Neon => all_bytes_eq_at_neon(bytes, expected),
+        Kind::Scalar => super::all_bytes_eq_scalar(bytes, expected),
     }
 }
 
@@ -283,4 +285,165 @@ pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
             Kind::Scalar | Kind::Neon => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
         }
     }
+}
+
+fn find_first_unseen_at_neon(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
+    if bytes.len() >= 64 {
+        // SAFETY: NEON is enabled at compile time.
+        unsafe { neon::find_first_unseen_neon(bytes, seen_bits) }
+    } else {
+        super::find_first_unseen_scalar(bytes, seen_bits)
+    }
+}
+
+fn all_bytes_eq_at_neon(bytes: &[u8], expected: u8) -> bool {
+    if bytes.len() >= 16 {
+        // SAFETY: NEON is enabled at compile time.
+        unsafe { neon::all_bytes_eq_neon(bytes, expected) }
+    } else {
+        super::all_bytes_eq_scalar(bytes, expected)
+    }
+}
+
+pub(super) fn patch_unseen_counts(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) {
+    use super::patch_unseen_counts_with as with;
+    match lvl.get() {
+        Kind::Neon => with(
+            bytes,
+            counts,
+            all_bytes_eq_at_neon,
+            find_first_unseen_at_neon,
+        ),
+        Kind::Scalar => with(
+            bytes,
+            counts,
+            super::all_bytes_eq_scalar,
+            super::find_first_unseen_scalar,
+        ),
+    }
+}
+
+pub(super) fn all_bytes_covered(lvl: Level, bytes: &[u8], lens: &[u8; 256]) -> bool {
+    use super::all_bytes_covered_with as with;
+    match lvl.get() {
+        Kind::Neon => with(bytes, lens, all_bytes_eq_at_neon, find_first_unseen_at_neon),
+        Kind::Scalar => with(
+            bytes,
+            lens,
+            super::all_bytes_eq_scalar,
+            super::find_first_unseen_scalar,
+        ),
+    }
+}
+
+pub(super) fn try_encode_flat_root(
+    lvl: Level,
+    d: u8,
+    symbols: &[u8],
+    sym_to_rank: &[u8; 256],
+    has_all_256: bool,
+    dst: &mut Vec<u8>,
+) -> Option<bool> {
+    match lvl.get() {
+        // SAFETY: NEON is enabled at compile time; the kernel stores only inside `cap` bytes,
+        // initializes `done * d / 8` bytes and returns a multiple of 8.
+        Kind::Neon if symbols.len() >= 32 => Some(unsafe {
+            encode_flat_root_with(d, symbols, sym_to_rank, has_all_256, dst, |out, cap| {
+                if has_all_256 {
+                    neon::encode_flat_root_neon::<false>(d, symbols, sym_to_rank, out, cap)
+                } else {
+                    neon::encode_flat_root_neon::<true>(d, symbols, sym_to_rank, out, cap)
+                }
+            })
+        }),
+        Kind::Scalar | Kind::Neon => None,
+    }
+}
+
+/// Packs a SIMD prefix of `ranks` as `d`-bit codes into `out_ptr` and returns its length, a
+/// multiple of 8 (`0` when no kernel applies).
+///
+/// # Safety
+/// `d in 2..=8` and `out_ptr` holds `cap >= ceil(ranks.len() * d / 8) + 16` writable bytes.
+pub(super) unsafe fn pack_flat_codes_prefix(
+    lvl: Level,
+    d: u8,
+    ranks: &[u8],
+    base_rank: u8,
+    out_ptr: *mut u8,
+    cap: usize,
+) -> usize {
+    match lvl.get() {
+        // SAFETY: NEON is enabled at compile time, plus the caller's contract.
+        Kind::Neon if ranks.len() >= 16 => unsafe {
+            neon::pack_flat_codes_neon(d, ranks, base_rank, out_ptr, cap)
+        },
+        Kind::Scalar | Kind::Neon => 0,
+    }
+}
+
+pub(super) fn pack_bytes01_words(
+    lvl: Level,
+    chunks: &[[u8; 64]],
+    xor: u64,
+    dst: &mut [[MaybeUninit<u8>; 8]],
+) {
+    match lvl.get() {
+        Kind::Neon => super::pack_bytes01_words_with(chunks, xor, dst, |c| {
+            // SAFETY: NEON is enabled at compile time.
+            unsafe { neon::pack_64_bytes01_neon(c) }
+        }),
+        Kind::Scalar => {
+            super::pack_bytes01_words_with(chunks, xor, dst, |c| super::pack_64_bytes01_scalar(c));
+        }
+    }
+}
+
+/// `simd::try_encode_flat_root` around an arch's fused kernel, which gets the output pointer and the
+/// number of writable bytes behind it and returns `Ok(done)`, or `Err(())` on a missing symbol.
+///
+/// # Safety
+/// `kernel` writes only inside its capacity, initializes the first `done * d / 8` bytes, and
+/// returns a `done <= symbols.len()` that is a multiple of 8.
+#[inline]
+unsafe fn encode_flat_root_with(
+    d: u8,
+    symbols: &[u8],
+    sym_to_rank: &[u8; 256],
+    has_all_256: bool,
+    dst: &mut Vec<u8>,
+    kernel: impl FnOnce(*mut u8, usize) -> Result<usize, ()>,
+) -> bool {
+    let len = symbols.len();
+    let start_len = dst.len();
+    let nbytes = (len * usize::from(d)).div_ceil(8);
+    // Reserve 16 bytes past `nbytes` so 16-byte SIMD stores never touch unreserved memory.
+    dst.reserve(nbytes + 16);
+    // SAFETY: `dst` has at least `nbytes + 16` spare bytes after `start_len`.
+    let Ok(done) = kernel(unsafe { dst.as_mut_ptr().add(start_len) }, nbytes + 16) else {
+        return true;
+    };
+    if done < len {
+        if !has_all_256
+            && symbols[done..]
+                .iter()
+                .any(|&s| sym_to_rank[usize::from(s)] == 0xFF)
+        {
+            return true;
+        }
+        // SAFETY: `done` is a multiple of 8 (`done * d` is byte-aligned) and
+        // `dst[start_len..start_len + nbytes]` covers the remaining packed bytes.
+        unsafe {
+            super::pack_flat_tail_raw(
+                d,
+                symbols,
+                done,
+                |sym| sym_to_rank[usize::from(sym)],
+                dst.as_mut_ptr().add(start_len),
+            );
+        }
+    }
+    // SAFETY: the kernel and the tail initialized every byte in `start_len..start_len + nbytes`.
+    unsafe { dst.set_len(start_len + nbytes) };
+    false
 }

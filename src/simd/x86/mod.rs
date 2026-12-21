@@ -34,7 +34,6 @@ pub(super) use encode::all_bytes_eq_avx2;
 pub(super) use encode::find_first_unseen_avx2;
 pub(super) use encode::map_bytes_lut_avx2;
 pub(super) use encode::map_bytes_lut_bounded_avx2;
-pub(super) use encode::pack_64_bytes01_avx2;
 pub(super) use encode::pack_bytes01_words_avx2;
 pub(super) use encode::pack_eq_bytes_avx2;
 pub(super) use encode::partition_mapped_avx2;
