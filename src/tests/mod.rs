@@ -13,6 +13,7 @@
     clippy::use_debug
 )]
 
+mod budget;
 mod bytes;
 mod bytes_view;
 mod cost;
