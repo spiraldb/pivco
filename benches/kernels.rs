@@ -188,8 +188,8 @@ const CELLS: &[Cell] = &[
     },
     // Flat3 left child beside a raw-bitmap node whose children are a flat and another node: the
     // two stacked raw merges that a fused AVX-512 root merge would take in one pass. Half the
-    // rows go left, then half of the rest each way, so both bitmaps stay raw and neither side is
-    // favoured.
+    // rows go right, then half of those each way, so both bitmaps stay raw. Real roots of this
+    // shape (Dickens, x-ray, XML, samba under fast and exact presets) send 41 to 62% right.
     Cell {
         op: "fused3",
         variant: "stacked",
