@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+//! The kernel each `aarch64` NEON level runs, for every op that takes a [`Level`].
+//!
+//! NEON is enabled at compile time. Each function here is called only from its op in
+//! `simd/mod.rs`, which checks the bounds the kernels rely on.
+
+use super::neon;
+
+/// The kernel set this build runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Level {
+    /// Portable code only. Tests that disable NEON run at this level.
+    Scalar,
+    /// `aarch64` NEON, known at compile time.
+    Neon,
+}
+
+/// Returns [`Level::Neon`], unless a test disabled it.
+#[inline]
+pub(crate) fn level() -> Level {
+    if super::neon_disabled_for_tests() {
+        Level::Scalar
+    } else {
+        Level::Neon
+    }
+}
+
+pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
+    match lvl {
+        // The kernel's `u16` lane counters cover at most 524,280 bits.
+        // SAFETY: NEON is enabled at compile time.
+        Level::Neon if (128..=524_280).contains(&bit_len) => unsafe {
+            neon::popcount_bits_neon(bm, bit_len)
+        },
+        Level::Scalar | Level::Neon => super::popcount_bits_scalar(bm, bit_len),
+    }
+}
+
+pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
+    match lvl {
+        // SAFETY: NEON is enabled at compile time.
+        Level::Neon if bytes.len() >= 16 => unsafe { neon::all_bytes_eq_neon(bytes, expected) },
+        Level::Scalar | Level::Neon => super::all_bytes_eq_scalar(bytes, expected),
+    }
+}
+
+pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
+    match lvl {
+        // SAFETY: NEON is enabled at compile time.
+        Level::Neon if src.len() >= 8 => unsafe { neon::pack_eq_bytes_neon(src, target_sym, bm) },
+        Level::Scalar | Level::Neon => super::pack_eq_bytes_scalar(src, target_sym, bm),
+    }
+}
+
+pub(super) fn encode_spine_available(lvl: Level) -> bool {
+    match lvl {
+        Level::Scalar | Level::Neon => false,
+    }
+}
+
+pub(super) fn encode_spine_bits(
+    lvl: Level,
+    _src: &[u8],
+    _leaves: [u8; 2],
+    _root_right: bool,
+    _out: &mut [u8],
+    _stride: usize,
+) -> (usize, usize) {
+    match lvl {
+        Level::Scalar | Level::Neon => unreachable!("checked by encode_spine_available"),
+    }
+}

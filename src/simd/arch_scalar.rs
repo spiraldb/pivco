@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+//! Targets without SIMD kernels run the portable version of every op.
+
+/// The only level on this target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Level {
+    /// Portable code only.
+    Scalar,
+}
+
+/// Returns [`Level::Scalar`].
+#[inline]
+pub(crate) fn level() -> Level {
+    Level::Scalar
+}
+
+pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
+    match lvl {
+        Level::Scalar => super::popcount_bits_scalar(bm, bit_len),
+    }
+}
+
+pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
+    match lvl {
+        Level::Scalar => super::all_bytes_eq_scalar(bytes, expected),
+    }
+}
+
+pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
+    match lvl {
+        Level::Scalar => super::pack_eq_bytes_scalar(src, target_sym, bm),
+    }
+}
+
+pub(super) fn encode_spine_available(lvl: Level) -> bool {
+    match lvl {
+        Level::Scalar => false,
+    }
+}
+
+pub(super) fn encode_spine_bits(
+    lvl: Level,
+    _src: &[u8],
+    _leaves: [u8; 2],
+    _root_right: bool,
+    _out: &mut [u8],
+    _stride: usize,
+) -> (usize, usize) {
+    match lvl {
+        Level::Scalar => unreachable!("checked by encode_spine_available"),
+    }
+}

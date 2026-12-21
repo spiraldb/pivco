@@ -18,10 +18,28 @@
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
-pub(crate) use level::Level;
-pub(crate) use level::level;
+pub(crate) use arch::Level;
+pub(crate) use arch::level;
 
-mod level;
+// Each op that can run SIMD takes a `Level`, read once per public call, and its `arch` function
+// `match`es on it with no wildcard arm: that match names the kernel every level runs.
+//
+// Follow-up: kernels can't inline into the baseline-compiled codec. A zero-sized token type per
+// level (`match S::LEVEL`), with one `#[target_feature]` entry per level at each public function
+// and recursion point, would let them inline. A microbenchmark gained about 20% at 64-byte nodes
+// and nothing at 2 KiB, so measure node sizes first.
+#[cfg(target_arch = "x86_64")]
+#[path = "arch_x86.rs"]
+mod arch;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[path = "arch_neon.rs"]
+mod arch;
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
+#[path = "arch_scalar.rs"]
+mod arch;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
 #[cfg(target_arch = "x86_64")]
@@ -340,35 +358,7 @@ pub(crate) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
         bm.len() >= bit_len.div_ceil(8),
         "bitmap too short for bit_len={bit_len}"
     );
-    match lvl {
-        Level::Scalar => popcount_bits_scalar(bm, bit_len),
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        Level::Neon => {
-            // `popcount_bits_neon` accumulates into 8 `u16` lanes (each <= 65,535 -> safe up to
-            // 524,280 bits) and widens horizontally via `vaddlvq_u16` (`u32`).
-            if (128..=524_280).contains(&bit_len) {
-                // SAFETY: NEON is enabled; `bm` has at least `ceil(bit_len / 8)` bytes.
-                unsafe { neon::popcount_bits_neon(bm, bit_len) }
-            } else {
-                popcount_bits_scalar(bm, bit_len)
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx2 | Level::Avx512 => {
-            if bit_len >= 512 {
-                // SAFETY: the level includes `avx2+popcnt`; `bm` covers `bit_len` bits.
-                unsafe { x86::popcount_bits_avx2(bm, bit_len) }
-            } else {
-                // SAFETY: the level includes `popcnt`; `bm` covers `bit_len` bits.
-                unsafe { x86::popcount_bits_popcnt(bm, bit_len) }
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx512Ice => {
-            // SAFETY: the level includes `avx512f+bw+vpopcntdq+bmi2`; `bm` covers `bit_len` bits.
-            unsafe { x86_512::popcount_bits_avx512(bm, bit_len) }
-        }
-    }
+    arch::popcount_bits(lvl, bm, bit_len)
 }
 
 /// Portable scalar implementation of [`popcount_bits`].
@@ -1441,39 +1431,7 @@ pub(crate) fn map_bytes_lut_checked(
 /// Returns `true` iff every byte in `bytes` equals `expected`.
 #[inline]
 pub(crate) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
-    match lvl {
-        Level::Scalar => all_bytes_eq_scalar(bytes, expected),
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        Level::Neon => {
-            if bytes.len() >= 16 {
-                // SAFETY: NEON is enabled.
-                unsafe { neon::all_bytes_eq_neon(bytes, expected) }
-            } else {
-                all_bytes_eq_scalar(bytes, expected)
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx2 => {
-            if bytes.len() >= 32 {
-                // SAFETY: the level includes `avx2`.
-                unsafe { x86::all_bytes_eq_avx2(bytes, expected) }
-            } else {
-                all_bytes_eq_scalar(bytes, expected)
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx512 | Level::Avx512Ice => {
-            if bytes.len() >= 64 {
-                // SAFETY: the level includes `avx512f+bw+bmi2`.
-                unsafe { x86_512::all_bytes_eq_avx512(bytes, expected) }
-            } else if bytes.len() >= 32 {
-                // SAFETY: the level includes `avx2`.
-                unsafe { x86::all_bytes_eq_avx2(bytes, expected) }
-            } else {
-                all_bytes_eq_scalar(bytes, expected)
-            }
-        }
-    }
+    arch::all_bytes_eq(lvl, bytes, expected)
 }
 
 /// Portable scalar implementation of [`all_bytes_eq`].
@@ -1574,32 +1532,7 @@ pub(crate) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm_out: &mut
     let nbytes = len.div_ceil(8);
     assert!(bm_out.len() >= nbytes);
     let bm = &mut bm_out[..nbytes];
-    match lvl {
-        Level::Scalar => pack_eq_bytes_scalar(src, target_sym, bm),
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        Level::Neon => {
-            if len >= 8 {
-                // SAFETY: NEON is enabled and `bm` holds `nbytes` writable bytes.
-                unsafe { neon::pack_eq_bytes_neon(src, target_sym, bm) }
-            } else {
-                pack_eq_bytes_scalar(src, target_sym, bm)
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx2 => {
-            if len >= 32 {
-                // SAFETY: the level includes `avx2` and `bm` holds `nbytes` bytes.
-                unsafe { x86::pack_eq_bytes_avx2(src, target_sym, bm) }
-            } else {
-                pack_eq_bytes_scalar(src, target_sym, bm)
-            }
-        }
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx512 | Level::Avx512Ice => {
-            // SAFETY: the level includes `avx512f+bw+bmi2+popcnt` and `bm` holds `nbytes` bytes.
-            unsafe { x86_512::pack_eq_bytes_avx512(src, target_sym, bm) }
-        }
-    }
+    arch::pack_eq_bytes(lvl, src, target_sym, bm)
 }
 
 /// Portable scalar implementation of [`pack_eq_bytes`].
@@ -2601,13 +2534,7 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
 
 /// Returns `true` when direct 3-symbol spine bitmap encoding is supported at `lvl`.
 pub(crate) fn encode_spine_available(lvl: Level) -> bool {
-    match lvl {
-        Level::Scalar => false,
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        Level::Neon => false,
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx2 | Level::Avx512 | Level::Avx512Ice => x86_encode_spine::fast_pext_available(),
-    }
+    arch::encode_spine_available(lvl)
 }
 
 /// Directly encodes the two binary bitmaps of a trusted 3-symbol leaf chain into `out[..stride]`
@@ -2624,39 +2551,7 @@ pub(crate) fn encode_spine_bits(
     let stride = src.len().div_ceil(8);
     assert!(out.len() >= 2 * stride);
     assert!(encode_spine_available(lvl));
-    match lvl {
-        Level::Scalar => {
-            let _ = (leaves, root_right);
-            unreachable!("checked by encode_spine_available")
-        }
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        Level::Neon => unreachable!("checked by encode_spine_available"),
-        #[cfg(target_arch = "x86_64")]
-        // SAFETY: the level includes `avx2+popcnt`, `fast_pext_available` verified `bmi2`, the
-        // borrows are disjoint, and the upfront bound covers both bitmap planes.
-        Level::Avx2 => unsafe {
-            if root_right {
-                x86_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
-            } else {
-                x86_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
-            }
-        },
-        #[cfg(target_arch = "x86_64")]
-        Level::Avx512 | Level::Avx512Ice => {
-            // SAFETY: the level includes `avx512f+bw+vl+dq+bmi2+popcnt`, the borrows are
-            // disjoint, and the upfront bound covers both bitmap planes.
-            let child_len = unsafe {
-                if root_right {
-                    x86_512_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
-                } else {
-                    x86_512_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
-                }
-            };
-            let child_ones =
-                popcount_bits(lvl, &out[stride..stride + child_len.div_ceil(8)], child_len);
-            (child_len, child_ones)
-        }
-    }
+    arch::encode_spine_bits(lvl, src, leaves, root_right, out, stride)
 }
 
 /// Update the dense part of a shallow-tree cost row. Work on contiguous slices
