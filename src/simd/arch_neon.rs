@@ -615,3 +615,120 @@ pub(super) fn count_pop01238_bytes(lvl: Level, bytes: &[u8], flip: u8) -> [usize
         Kind::Scalar | Kind::Neon => super::count_pop01238_bytes_scalar(bytes, flip),
     }
 }
+
+/// The doubling kernel reads fixed-width cost rows.
+pub(super) const DP_TRIANGULAR_ROWS: bool = false;
+
+pub(super) fn packed_dp_available(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Scalar | Kind::Neon => false,
+    }
+}
+
+/// No packed sweep kernel here, so no value of this type exists.
+pub(crate) struct PackedDpSweep<'a> {
+    never: core::convert::Infallible,
+    _model: core::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> PackedDpSweep<'a> {
+    pub(crate) fn new(
+        _lvl: Level,
+        _border: &'a [usize],
+        _bmax: usize,
+        _a_row: &'a [f32; 9],
+        _tc1: f32,
+        _dpt: [&'a [f32]; 2],
+        _stride: usize,
+    ) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn apply(
+        &self,
+        _parity: usize,
+        _row: &mut [f32],
+        _marks: &mut [core::mem::MaybeUninit<u8>],
+        _jcap: usize,
+    ) {
+        match self.never {}
+    }
+}
+
+/// `simd::dp_sweep_row_simd` checked the slice bounds.
+#[expect(clippy::too_many_arguments)]
+pub(super) fn dp_sweep_row(
+    lvl: Level,
+    row: &mut [f32],
+    prow: &mut [MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_coeff: &[f32],
+    tc1: f32,
+    dpt: &[f32],
+    stride: usize,
+) -> bool {
+    // The register-resident kernel covers `jcap < 36` when rows hold whole 20- or 36-lane groups.
+    let need_len = if jcap < 20 { 20 } else { 36 };
+    let resident = jcap < 36 && stride >= 36 && row.len() >= need_len && prow.len() >= need_len;
+    // SAFETY: NEON is enabled at compile time.
+    unsafe {
+        match lvl.get() {
+            Kind::Neon if resident => {
+                neon::dp_sweep_row_neon(row, prow, jcap, border, bmax, a_coeff, tc1, dpt, stride);
+            }
+            Kind::Neon => neon::dp_sweep_row_neon_general(
+                row, prow, jcap, border, bmax, a_coeff, tc1, dpt, stride,
+            ),
+            Kind::Scalar => return false,
+        }
+    }
+    true
+}
+
+/// # Safety
+/// The contract of `simd::dp_double_row_simd`, which checked the slice bounds.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn dp_double_row(
+    lvl: Level,
+    cost: &mut [MaybeUninit<f32>],
+    w: usize,
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) -> bool {
+    match lvl.get() {
+        // SAFETY: NEON is enabled at compile time, plus the caller's contract.
+        Kind::Neon => unsafe {
+            neon::dp_double_row_neon(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+        },
+        Kind::Scalar => return false,
+    }
+    true
+}
+
+/// # Safety
+/// The contract of `simd::dp_double_row_triangular_simd`.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn dp_double_row_triangular(
+    lvl: Level,
+    _cost: &mut [MaybeUninit<f32>],
+    _nrow_off: usize,
+    _jlo: usize,
+    _jhi2: usize,
+    _t0: usize,
+    _pp: usize,
+    _a0: f32,
+    _tcz: f32,
+    _dp0: &[f32],
+) -> bool {
+    match lvl.get() {
+        Kind::Scalar | Kind::Neon => false,
+    }
+}

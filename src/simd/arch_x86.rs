@@ -849,3 +849,175 @@ pub(super) fn count_pop01238_bytes(lvl: Level, bytes: &[u8], flip: u8) -> [usize
         }
     }
 }
+
+/// The doubling kernels read triangular cost rows.
+pub(super) const DP_TRIANGULAR_ROWS: bool = true;
+
+pub(super) fn packed_dp_available(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Avx2 => true,
+        // AVX-512 sweeps rows with its own kernel.
+        Kind::Scalar | Kind::Avx512 | Kind::Avx512Ice => false,
+    }
+}
+
+/// Fixed model inputs shared by every packed DP row at a level. Only [`PackedDpSweep::new`] at
+/// [`Kind::Avx2`] makes one, so holding one proves AVX2.
+pub(crate) struct PackedDpSweep<'a> {
+    pub(super) border: &'a [usize],
+    pub(super) bmax: usize,
+    pub(super) a_row: &'a [f32; 9],
+    pub(super) tc1: f32,
+    pub(super) dpt: [&'a [f32]; 2],
+    pub(super) stride: usize,
+}
+
+impl<'a> PackedDpSweep<'a> {
+    pub(crate) fn new(
+        lvl: Level,
+        border: &'a [usize],
+        bmax: usize,
+        a_row: &'a [f32; 9],
+        tc1: f32,
+        dpt: [&'a [f32]; 2],
+        stride: usize,
+    ) -> Option<Self> {
+        assert!(bmax <= 8 && border.iter().all(|&b| (1..=8).contains(&b)));
+        assert!(
+            (bmax + 1)
+                .checked_mul(stride)
+                .is_some_and(|need| dpt.iter().all(|p| p.len() >= need))
+        );
+        match lvl.get() {
+            Kind::Avx2 => Some(Self {
+                border,
+                bmax,
+                a_row,
+                tc1,
+                dpt,
+                stride,
+            }),
+            Kind::Scalar | Kind::Avx512 | Kind::Avx512Ice => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn apply(
+        &self,
+        parity: usize,
+        row: &mut [f32],
+        marks: &mut [MaybeUninit<u8>],
+        jcap: usize,
+    ) {
+        assert!(parity < 2 && row.len() > jcap && self.stride > jcap);
+        assert!(marks.len() >= 8 * (jcap + 1).div_ceil(8));
+        debug_assert!(row[..=jcap].iter().all(|&x| x >= 0.0));
+        // SAFETY: construction proved AVX2 and checked the model bounds once. The row, mark-plane
+        // and parity bounds are checked above for this call.
+        unsafe {
+            super::x86_dp::sweep_packed_avx2(
+                self,
+                parity,
+                row.as_mut_ptr(),
+                marks.as_mut_ptr().cast(),
+                jcap,
+            );
+        }
+    }
+}
+
+/// `simd::dp_sweep_row_simd` checked the slice bounds.
+#[expect(clippy::too_many_arguments)]
+pub(super) fn dp_sweep_row(
+    lvl: Level,
+    row: &mut [f32],
+    prow: &mut [MaybeUninit<u16>],
+    jcap: usize,
+    border: &[usize],
+    bmax: usize,
+    a_coeff: &[f32],
+    tc1: f32,
+    dpt: &[f32],
+    stride: usize,
+) -> bool {
+    // SAFETY: see the module docs.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => x86_512::dp_sweep_row_avx512(
+                row, prow, jcap, border, bmax, a_coeff, tc1, dpt, stride,
+            ),
+            Kind::Avx2 => {
+                x86::dp_sweep_row_avx2(row, prow, jcap, border, bmax, a_coeff, tc1, dpt, stride);
+            }
+            Kind::Scalar => return false,
+        }
+    }
+    true
+}
+
+/// # Safety
+/// The contract of `simd::dp_double_row_simd`, which checked the slice bounds.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn dp_double_row(
+    lvl: Level,
+    cost: &mut [MaybeUninit<f32>],
+    w: usize,
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) -> bool {
+    // The kernels index `cost` with `i32` lanes.
+    let fits = cost.len() < i32::MAX as usize;
+    // SAFETY: see the module docs, plus the caller's contract.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice if fits => {
+                x86_512::dp_double_row_avx512::<false>(
+                    cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
+                );
+            }
+            Kind::Avx2 if fits => {
+                x86::dp_double_row_avx2(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+            }
+            Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => return false,
+        }
+    }
+    true
+}
+
+/// # Safety
+/// The contract of `simd::dp_double_row_triangular_simd`, which checked the slice bounds.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn dp_double_row_triangular(
+    lvl: Level,
+    cost: &mut [MaybeUninit<f32>],
+    nrow_off: usize,
+    jlo: usize,
+    jhi2: usize,
+    t0: usize,
+    pp: usize,
+    a0: f32,
+    tcz: f32,
+    dp0: &[f32],
+) -> bool {
+    // SAFETY: see the module docs, plus the caller's contract.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => {
+                x86_512::dp_double_row_avx512::<true>(
+                    cost, 0, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
+                );
+            }
+            Kind::Avx2 => {
+                x86::dp_double_row_triangular_avx2(cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+            }
+            Kind::Scalar => return false,
+        }
+    }
+    true
+}

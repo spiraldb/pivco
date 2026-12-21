@@ -872,6 +872,7 @@ impl ByteEncoder {
         let est_fresh_bits = |counts: &[u64; MAX_SYMBOLS], raw_bits: u64| -> u64 {
             if cfg.joint_effort.is_shallow_flat() {
                 let cand_lens = huffman_code_lens(
+                    lvl,
                     counts,
                     max_depth,
                     cfg.joint_effort,
@@ -3041,6 +3042,7 @@ fn plan_trees(
         (t0, l0)
     } else {
         let base = huffman_code_lens(
+            lvl,
             &total,
             max_depth,
             JointEffort::Plain,
@@ -3048,6 +3050,7 @@ fn plan_trees(
             block_size,
         );
         let joint = apply_joint_code_lens(
+            lvl,
             &total,
             &base,
             max_depth,
@@ -3170,6 +3173,7 @@ fn plan_trees(
                         || effective_effort.is_shallow_flat()
                     {
                         Some(huffman_code_lens(
+                            lvl,
                             own_counts,
                             max_depth,
                             effective_effort,
@@ -3178,6 +3182,7 @@ fn plan_trees(
                         ))
                     } else {
                         let plain_lens = huffman_code_lens(
+                            lvl,
                             own_counts,
                             max_depth,
                             JointEffort::Plain,
@@ -3190,6 +3195,7 @@ fn plan_trees(
                                 plain_lens
                             } else {
                                 apply_joint_code_lens(
+                                    lvl,
                                     own_counts,
                                     &plain_lens,
                                     max_depth,

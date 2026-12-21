@@ -363,3 +363,101 @@ pub(super) fn count_pop01238_bytes(lvl: Level, bytes: &[u8], flip: u8) -> [usize
         Kind::Scalar => super::count_pop01238_bytes_scalar(bytes, flip),
     }
 }
+
+/// Fixed-width cost rows.
+pub(super) const DP_TRIANGULAR_ROWS: bool = false;
+
+pub(super) fn packed_dp_available(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Scalar => false,
+    }
+}
+
+/// No packed sweep kernel here, so no value of this type exists.
+pub(crate) struct PackedDpSweep<'a> {
+    never: core::convert::Infallible,
+    _model: core::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> PackedDpSweep<'a> {
+    pub(crate) fn new(
+        _lvl: Level,
+        _border: &'a [usize],
+        _bmax: usize,
+        _a_row: &'a [f32; 9],
+        _tc1: f32,
+        _dpt: [&'a [f32]; 2],
+        _stride: usize,
+    ) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn apply(
+        &self,
+        _parity: usize,
+        _row: &mut [f32],
+        _marks: &mut [core::mem::MaybeUninit<u8>],
+        _jcap: usize,
+    ) {
+        match self.never {}
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(super) fn dp_sweep_row(
+    lvl: Level,
+    _row: &mut [f32],
+    _prow: &mut [core::mem::MaybeUninit<u16>],
+    _jcap: usize,
+    _border: &[usize],
+    _bmax: usize,
+    _a_coeff: &[f32],
+    _tc1: f32,
+    _dpt: &[f32],
+    _stride: usize,
+) -> bool {
+    match lvl.get() {
+        Kind::Scalar => false,
+    }
+}
+
+/// # Safety
+/// The contract of `simd::dp_double_row_simd`.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn dp_double_row(
+    lvl: Level,
+    _cost: &mut [core::mem::MaybeUninit<f32>],
+    _w: usize,
+    _nrow_off: usize,
+    _jlo: usize,
+    _jhi2: usize,
+    _t0: usize,
+    _pp: usize,
+    _a0: f32,
+    _tcz: f32,
+    _dp0: &[f32],
+) -> bool {
+    match lvl.get() {
+        Kind::Scalar => false,
+    }
+}
+
+/// # Safety
+/// The contract of `simd::dp_double_row_triangular_simd`.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn dp_double_row_triangular(
+    lvl: Level,
+    _cost: &mut [core::mem::MaybeUninit<f32>],
+    _nrow_off: usize,
+    _jlo: usize,
+    _jhi2: usize,
+    _t0: usize,
+    _pp: usize,
+    _a0: f32,
+    _tcz: f32,
+    _dp0: &[f32],
+) -> bool {
+    match lvl.get() {
+        Kind::Scalar => false,
+    }
+}

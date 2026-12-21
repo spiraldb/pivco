@@ -370,6 +370,7 @@ const MIN_SIMD_DPT_STRIDE: usize = 36;
 /// `J = sum_s n_s * (L_s + lam * (L_s - b_s + kap[b_s])) + tc`.
 #[expect(clippy::too_many_arguments)]
 fn solve_slot_dp(
+    lvl: crate::simd::Level,
     p_prefix: &[f64],
     sigma: usize,
     lam: f64,
@@ -381,6 +382,7 @@ fn solve_slot_dp(
     out_bl: &mut [u16; MAX_TREE_DEPTH as usize + 1],
 ) -> Option<f64> {
     solve_slot_dp_with_layout(
+        lvl,
         p_prefix,
         sigma,
         lam,
@@ -390,12 +392,13 @@ fn solve_slot_dp(
         tc0,
         tc1,
         out_bl,
-        cfg!(target_arch = "x86_64"),
+        crate::simd::DP_TRIANGULAR_ROWS,
     )
 }
 
 #[expect(clippy::too_many_arguments, clippy::large_stack_arrays)]
 fn solve_slot_dp_with_layout(
+    lvl: crate::simd::Level,
     p_prefix: &[f64],
     sigma: usize,
     lam: f64,
@@ -439,6 +442,7 @@ fn solve_slot_dp_with_layout(
         let mut arch =
             [MaybeUninit::<u16>::uninit(); (MAX_TREE_DEPTH as usize) * MAX_STACK_DP_PLANE];
         solve_slot_dp_inner(
+            lvl,
             p_prefix,
             sigma,
             lam,
@@ -468,6 +472,7 @@ fn solve_slot_dp_with_layout(
             arch.set_len(lmax * plane);
         }
         solve_slot_dp_inner(
+            lvl,
             p_prefix,
             sigma,
             lam,
@@ -505,6 +510,7 @@ const fn dp_simd_row_len(jcap: usize, triangular: bool) -> usize {
 
 #[expect(clippy::too_many_arguments, clippy::many_single_char_names)]
 fn solve_slot_dp_inner(
+    lvl: crate::simd::Level,
     p_prefix: &[f64],
     sigma: usize,
     lam: f64,
@@ -548,7 +554,7 @@ fn solve_slot_dp_inner(
     }
     // SAFETY: Every element of `dpt[..2 * (bcap + 1) * dpt_stride]` was initialized above.
     let dpt = unsafe { core::slice::from_raw_parts(dpt.as_ptr().cast::<f32>(), dpt.len()) };
-    let wide_avx2 = sigma >= 128 && crate::simd::packed_dp_available();
+    let wide_avx2 = sigma >= 128 && crate::simd::packed_dp_available(lvl);
     let mut dp0 = [0.0f32; MAX_SYMBOLS + 1];
     for k in 1..=sigma {
         dp0[k] = (p_prefix[k] - p_prefix[k - 1]) as f32;
@@ -583,6 +589,7 @@ fn solve_slot_dp_inner(
         let packed_sweep = if wide_avx2 {
             let parity_len = (bcap + 1) * dpt_stride;
             Some(crate::simd::PackedDpSweep::new(
+                lvl,
                 border,
                 bmax,
                 &a_row,
@@ -628,6 +635,7 @@ fn solve_slot_dp_inner(
                 continue;
             }
             if crate::simd::dp_sweep_row_simd(
+                lvl,
                 simd_row,
                 simd_picks,
                 jcap,
@@ -714,11 +722,11 @@ fn solve_slot_dp_inner(
                 && unsafe {
                     if triangular {
                         crate::simd::dp_double_row_triangular_simd(
-                            cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                            lvl, cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
                         )
                     } else {
                         crate::simd::dp_double_row_simd(
-                            cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                            lvl, cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
                         )
                     }
                 }
@@ -1343,6 +1351,7 @@ pub fn joint_optimize_lengths(
     max_syms: usize,
 ) -> bool {
     joint_optimize_lengths_bounded(
+        crate::simd::level(),
         counts,
         code_lens,
         effort,
@@ -1354,7 +1363,9 @@ pub fn joint_optimize_lengths(
 }
 
 /// [`joint_optimize_lengths`] with an explicit leaf-depth bound `max_depth`.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn joint_optimize_lengths_bounded(
+    lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
     effort: JointEffort,
@@ -1546,6 +1557,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
         }
         let mut bl_c = [0u16; MAX_TREE_DEPTH as usize + 1];
         if solve_slot_dp(
+            lvl,
             &pg[..=sp],
             sp,
             JL_LAMBDA,
@@ -1564,6 +1576,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
             bl[l + glog] = bl_c[l] << glog;
         }
     } else if solve_slot_dp(
+        lvl,
         &p_prefix[..=sigma],
         sigma,
         JL_LAMBDA,
@@ -1700,6 +1713,7 @@ mod slot_layout_tests {
                     let mut rect = [0u16; MAX_TREE_DEPTH as usize + 1];
                     let mut tri = rect;
                     let want = solve_slot_dp_with_layout(
+                        crate::simd::level(),
                         &prefix,
                         sigma,
                         lam,
@@ -1712,6 +1726,7 @@ mod slot_layout_tests {
                         false,
                     );
                     let got = solve_slot_dp_with_layout(
+                        crate::simd::level(),
                         &prefix,
                         sigma,
                         lam,

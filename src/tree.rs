@@ -730,6 +730,7 @@ impl PivcoTree {
         allow_flat: bool,
     ) -> Self {
         Self::from_histogram_inner(
+            crate::simd::level(),
             counts,
             mode,
             allow_flat,
@@ -777,6 +778,7 @@ impl PivcoTree {
         block_size: usize,
     ) -> Self {
         Self::from_histogram_inner(
+            crate::simd::level(),
             counts,
             mode,
             allow_flat,
@@ -830,6 +832,7 @@ impl PivcoTree {
             "PivcoTree max_depth {max_depth} must be in 1..={MAX_CODE_LEN}"
         );
         Ok(Self::from_histogram_inner(
+            crate::simd::level(),
             counts,
             mode,
             allow_flat,
@@ -843,6 +846,7 @@ impl PivcoTree {
 
     #[expect(clippy::too_many_arguments)]
     fn from_histogram_inner(
+        lvl: crate::simd::Level,
         counts: &[u64; MAX_SYMBOLS],
         mode: PivcoTreeMode,
         allow_flat: bool,
@@ -879,6 +883,7 @@ impl PivcoTree {
                     JointEffort::Plain
                 };
                 build_huffman_raw(
+                    lvl,
                     counts,
                     active,
                     effective_max_depth,
@@ -2054,6 +2059,7 @@ impl<T: Trace> TreeParser<'_, T> {
 /// The code lengths [`PivcoTree::from_histogram_with_options`] gives `counts` in Huffman mode,
 /// without building the tree: what a tree would cost before deciding to build it.
 pub(crate) fn huffman_code_lens(
+    lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     max_depth: u8,
     effort: JointEffort,
@@ -2077,6 +2083,7 @@ pub(crate) fn huffman_code_lens(
             let eff_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
             if effort.is_shallow_flat()
                 && joint_optimize_lengths_bounded(
+                    lvl,
                     counts,
                     &mut out,
                     effort,
@@ -2091,6 +2098,7 @@ pub(crate) fn huffman_code_lens(
             let _ = compute_huffman_lengths(active, eff_max_depth, &mut out);
             if effort != JointEffort::Plain {
                 let _ = joint_optimize_lengths_bounded(
+                    lvl,
                     counts,
                     &mut out,
                     effort,
@@ -2108,6 +2116,7 @@ pub(crate) fn huffman_code_lens(
 /// Applies joint flat-shape optimization directly to precomputed `plain_lens`, avoiding a second
 /// two-queue Huffman length build when the caller already priced `plain_lens`.
 pub(crate) fn apply_joint_code_lens(
+    lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     plain_lens: &[u8; MAX_SYMBOLS],
     max_depth: u8,
@@ -2120,6 +2129,7 @@ pub(crate) fn apply_joint_code_lens(
     if n_active >= 2 && effort != JointEffort::Plain {
         let eff_max_depth = max_depth.max(min_depth_for_leaves(n_active));
         let _ = joint_optimize_lengths_bounded(
+            lvl,
             counts,
             &mut out,
             effort,
@@ -2151,6 +2161,7 @@ fn count_code_lens(code_lens: &[u8; MAX_SYMBOLS]) -> ([usize; MAX_TREE_DEPTH as 
 
 #[expect(clippy::too_many_arguments)]
 fn build_huffman_raw(
+    lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     active: &[(u8, u64)],
     max_depth: u8,
@@ -2163,6 +2174,7 @@ fn build_huffman_raw(
     if effort.is_shallow_flat() {
         let mut code_lens = [0u8; MAX_SYMBOLS];
         if joint_optimize_lengths_bounded(
+            lvl,
             counts,
             &mut code_lens,
             effort,
@@ -2179,6 +2191,7 @@ fn build_huffman_raw(
     let (mut sym_count, mut max_len) = compute_huffman_lengths(active, max_depth, &mut code_lens);
     if effort != JointEffort::Plain
         && joint_optimize_lengths_bounded(
+            lvl,
             counts,
             &mut code_lens,
             effort,

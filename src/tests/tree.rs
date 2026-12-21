@@ -420,6 +420,7 @@ fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
 
     let mut lens8 = over_saved;
     assert!(!crate::joint::joint_optimize_lengths_bounded(
+        crate::simd::level(),
         &over_counts,
         &mut lens8,
         JointEffort::Exact,
@@ -545,6 +546,7 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
                     + (rng.random_range(1.0f64..1000.0) * 1e5 / ((i + 1) as f64).powf(skew)) as u64;
             }
             let lens = crate::tree::huffman_code_lens(
+                crate::simd::level(),
                 &counts,
                 crate::MAX_CODE_LEN,
                 JointEffort::Plain,
@@ -695,10 +697,17 @@ fn test_dp_kernels_match_scalar_bits() {
             crate::simd::test_only::set_avx512_disabled(disable_avx512);
             let handled = if packed {
                 let mut marks = vec![MaybeUninit::uninit(); 8 * (jcap + 1).div_ceil(8)];
-                let handled = crate::simd::dp_sweep_row_packed_simd(
-                    &mut got, &mut marks, jcap, &border, bmax, &a_coeff, tc1, &dpt, stride,
-                );
-                assert!(handled);
+                let sweep = crate::simd::PackedDpSweep::new(
+                    crate::simd::level(),
+                    &border,
+                    bmax,
+                    &a_coeff,
+                    tc1,
+                    [&dpt, &dpt],
+                    stride,
+                )
+                .expect("packed sweep needs the AVX2 level");
+                sweep.apply(0, &mut got, &mut marks, jcap);
                 let marks: Vec<u8> = marks.iter().map(|x| unsafe { x.assume_init() }).collect();
                 for j in 0..=jcap {
                     got_p[j].write(crate::simd::dp_trace_packed(&marks, jcap, &border, bmax, j));
@@ -706,6 +715,7 @@ fn test_dp_kernels_match_scalar_bits() {
                 true
             } else {
                 crate::simd::dp_sweep_row_simd(
+                    crate::simd::level(),
                     &mut got,
                     &mut got_p,
                     jcap,
@@ -765,7 +775,17 @@ fn test_dp_kernels_match_scalar_bits() {
             // SAFETY: Every cell of `got` was initialized from `cost0`.
             let handled = unsafe {
                 crate::simd::dp_double_row_simd(
-                    &mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                    crate::simd::level(),
+                    &mut got,
+                    w,
+                    nrow_off,
+                    jlo,
+                    jhi2,
+                    t0,
+                    pp,
+                    a0,
+                    tcz,
+                    &dp0,
                 )
             };
             crate::simd::test_only::set_avx512_disabled(false);
@@ -856,6 +876,7 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
         let mut got = row0.clone();
         let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
         assert!(crate::simd::dp_sweep_row_simd(
+            crate::simd::level(),
             &mut got,
             &mut got_p,
             jcap,
@@ -912,7 +933,19 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
         let mut got: Vec<MaybeUninit<f32>> = cost0.iter().copied().map(MaybeUninit::new).collect();
         // SAFETY: Every cell of `got` was initialized from `cost0`.
         assert!(unsafe {
-            crate::simd::dp_double_row_simd(&mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0)
+            crate::simd::dp_double_row_simd(
+                crate::simd::level(),
+                &mut got,
+                w,
+                nrow_off,
+                jlo,
+                jhi2,
+                t0,
+                pp,
+                a0,
+                tcz,
+                &dp0,
+            )
         });
         let got: Vec<u32> = got
             .iter()
@@ -1137,8 +1170,14 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
                     _ => rng.random_range(1..100_000) >> (i % 16),
                 };
             }
-            let plain =
-                crate::tree::huffman_code_lens(&counts, 11, JointEffort::Plain, false, 32768);
+            let plain = crate::tree::huffman_code_lens(
+                crate::simd::level(),
+                &counts,
+                11,
+                JointEffort::Plain,
+                false,
+                32768,
+            );
             let bits = |lens: &[u8; 256]| {
                 counts
                     .iter()
@@ -1149,6 +1188,7 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
             let build = || {
                 let mut lengths = plain;
                 crate::joint::joint_optimize_lengths_bounded(
+                    crate::simd::level(),
                     &counts,
                     &mut lengths,
                     JointEffort::Fast,
