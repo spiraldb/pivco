@@ -1476,6 +1476,7 @@ pub(crate) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
     }
 }
 
+/// Portable scalar implementation of [`all_bytes_eq`].
 fn all_bytes_eq_scalar(bytes: &[u8], expected: u8) -> bool {
     let rep = u64::from(expected) * 0x0101_0101_0101_0101;
     let (words, tail) = bytes.as_chunks::<8>();
@@ -1601,6 +1602,7 @@ pub(crate) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm_out: &mut
     }
 }
 
+/// Portable scalar implementation of [`pack_eq_bytes`].
 fn pack_eq_bytes_scalar(src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
     bm.fill(0);
     let mut rc = 0usize;

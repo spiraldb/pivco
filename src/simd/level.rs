@@ -10,6 +10,8 @@
 //!
 //! The `unsafe` arms trust the value: obtain a `Level` only from [`level`], never by naming a
 //! variant other than [`Level::Scalar`].
+//!
+//! See `SIMD.md` for how to tell which code a function runs and for the planned follow-up.
 
 /// The best kernel set this CPU can run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
