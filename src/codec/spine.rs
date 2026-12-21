@@ -154,6 +154,7 @@ impl DecodeWorkspace {
                 return Ok(&root[..block_len]);
             }
             eval_flat(
+                lvl,
                 *vertical,
                 *depth,
                 *base_rank,
@@ -244,7 +245,9 @@ fn rank_outcome(lo_rank: u16, hi_rank: u16, pred: RankPredicate) -> Option<u8> {
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn eval_flat(
+    lvl: Level,
     vertical: bool,
     depth: u8,
     base_rank: u8,
@@ -261,7 +264,7 @@ fn eval_flat(
             RankPredicate::Lt(split) => u8::from(rank < split),
         };
     }
-    unpack_flat_codes(vertical, depth, n, packed, &c2s_mask, &mut out01[..n]);
+    unpack_flat_codes(lvl, vertical, depth, n, packed, &c2s_mask, &mut out01[..n]);
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -307,6 +310,7 @@ fn eval_spine_node(
             let packed = &body[*bcur..end];
             *bcur = end;
             eval_flat(
+                lvl,
                 *vertical,
                 *depth,
                 *base_rank,

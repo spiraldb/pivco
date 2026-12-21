@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use crate::simd;
 
-const LANES: usize = 64;
+pub(crate) const LANES: usize = 64;
 
 /// Smallest number of rows that ends each lane on a byte boundary.
 pub(crate) const fn rows(depth: usize) -> usize {
@@ -90,7 +90,7 @@ pub(crate) fn code_at(packed: &[u8], n: usize, d: usize, pos: usize) -> Option<u
 }
 
 #[inline]
-fn read_code(bytes: &[u8], byte: usize, shift: usize, d: usize) -> u8 {
+pub(crate) fn read_code(bytes: &[u8], byte: usize, shift: usize, d: usize) -> u8 {
     let mut code = bytes[byte] >> shift;
     if shift + d > 8 {
         code |= bytes[byte + LANES] << (8 - shift);
@@ -100,6 +100,7 @@ fn read_code(bytes: &[u8], byte: usize, shift: usize, d: usize) -> u8 {
 
 #[inline]
 pub(crate) fn unpack_flat_codes(
+    lvl: simd::Level,
     vertical: bool,
     depth: u8,
     n: usize,
@@ -108,51 +109,31 @@ pub(crate) fn unpack_flat_codes(
     out: &mut [u8],
 ) {
     if vertical {
-        unpack_vertical(depth, n, packed, lut, out);
+        unpack_vertical(lvl, depth, n, packed, lut, out);
     } else {
-        simd::unpack_flat_codes(depth, n, packed, lut, out);
+        simd::unpack_flat_codes(lvl, depth, n, packed, lut, out);
     }
 }
 
 // Keep the width-specialized kernels and scalar scratch off the horizontal path.
 #[inline(never)]
-fn unpack_vertical(depth: u8, n: usize, packed: &[u8], lut: &[u8; 256], out: &mut [u8]) {
+fn unpack_vertical(
+    lvl: simd::Level,
+    depth: u8,
+    n: usize,
+    packed: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
     let d = usize::from(depth);
     let tile = tile_len(d);
     if n < tile {
-        return simd::unpack_flat_codes(depth, n, packed, lut, out);
+        return simd::unpack_flat_codes(lvl, depth, n, packed, lut, out);
     }
     let (full, tail) = out[..n].split_at_mut(n / tile * tile);
     let (src, rest) = packed.split_at(full.len() * d / 8);
-    unpack_tiles(depth, src, lut, full);
+    simd::unpack_vertical_tiles(lvl, depth, src, lut, full);
     if !tail.is_empty() {
-        simd::unpack_flat_codes(depth, tail.len(), rest, lut, tail);
-    }
-}
-
-fn unpack_tiles(depth: u8, src: &[u8], lut: &[u8; 256], full: &mut [u8]) {
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
-    if simd::try_unpack_vertical(depth, src, lut, full) {
-        return;
-    }
-    let d = usize::from(depth);
-    let tile = tile_len(d);
-    let size = tile * d / 8;
-    let mask = (1 << d) - 1;
-    let mut codes = [0u8; LANES * 8];
-    for (bytes, dst) in src.chunks_exact(size).zip(full.chunks_exact_mut(tile)) {
-        let codes = &mut codes[..tile];
-        for (row, values) in codes.as_chunks_mut::<LANES>().0.iter_mut().enumerate() {
-            let bit = row * d;
-            let offset = bit / 8 * LANES;
-            let shift = bit % 8;
-            for lane in 0..LANES {
-                values[lane] = read_code(bytes, offset + lane, shift, d);
-            }
-        }
-        simd::map_bytes_lut_bounded(codes, lut, mask, dst);
+        simd::unpack_flat_codes(lvl, depth, tail.len(), rest, lut, tail);
     }
 }

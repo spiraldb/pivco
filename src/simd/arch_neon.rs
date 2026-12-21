@@ -197,3 +197,90 @@ pub(super) fn merge_cst_cst(lvl: Level, bm: &[u8], k: usize, cst0: u8, cst1: u8,
         Kind::Scalar => super::merge_cst_cst_scalar(bm, k, cst0, cst1, out),
     }
 }
+
+pub(super) fn unpack_vertical_tiles(
+    lvl: Level,
+    depth: u8,
+    src: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
+    match lvl.get() {
+        Kind::Neon => match depth {
+            2 => neon::unpack_vertical::<2>(src, lut, out),
+            3 => neon::unpack_vertical::<3>(src, lut, out),
+            4 => neon::unpack_vertical::<4>(src, lut, out),
+            5 => neon::unpack_vertical::<5>(src, lut, out),
+            6 => neon::unpack_vertical::<6>(src, lut, out),
+            7 => neon::unpack_vertical::<7>(src, lut, out),
+            _ => unreachable!("invalid vertical flat depth {depth}"),
+        },
+        Kind::Scalar => super::unpack_vertical_tiles_scalar(depth, src, lut, out),
+    }
+}
+
+pub(super) fn unpack_flat_codes(
+    lvl: Level,
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out: &mut [u8],
+) {
+    let c2s_64 = &c2s.as_chunks::<64>().0[0];
+    // SAFETY: NEON is enabled at compile time. `d in 2..=7`, `out.len() == n` and `packed`
+    // covers `n` codes.
+    unsafe {
+        match lvl.get() {
+            Kind::Neon => match d {
+                2 if n >= 16 => neon::unpack_flat_d2_neon(n, packed, c2s_64, out),
+                3 if n >= 8 => neon::unpack_flat_d3_neon(n, packed, c2s_64, out),
+                4 if n >= 16 => neon::unpack_flat_d4_neon(n, packed, c2s_64, out),
+                5 if n >= 8 => neon::unpack_flat_d5_neon(n, packed, c2s_64, out),
+                6 if n >= 8 => neon::unpack_flat_d6_neon(n, packed, c2s_64, out),
+                7 if n >= 16 => neon::unpack_flat_d7_neon(n, packed, c2s, out),
+                _ => super::unpack_flat_scalar(d, n, packed, c2s, out),
+            },
+            Kind::Scalar => super::unpack_flat_scalar(d, n, packed, c2s, out),
+        }
+    }
+}
+
+/// `dst.len() == src.len()`.
+pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
+    lvl: Level,
+    src: &[u8],
+    lut: &[u8; 256],
+    dst: &mut [u8],
+) -> bool {
+    match lvl.get() {
+        // SAFETY: NEON is enabled at compile time and `dst` holds `src.len()` bytes.
+        Kind::Neon if src.len() >= 16 => unsafe {
+            neon::map_bytes_lut_neon::<CHECK_FF>(src, lut, dst.as_mut_ptr())
+        },
+        Kind::Scalar | Kind::Neon => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
+    }
+}
+
+/// `dst.len() == src.len()`; with `CHECK_FF`, `lut` past `max_sym` is `0xFF`.
+pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
+    lvl: Level,
+    src: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    dst: &mut [u8],
+) -> bool {
+    // SAFETY: NEON is enabled at compile time, `dst` holds `src.len()` bytes, plus the contract
+    // above; the bounded kernel needs `max_sym < 192`.
+    unsafe {
+        match lvl.get() {
+            Kind::Neon if src.len() >= 16 && max_sym < 192 => {
+                neon::map_bytes_lut_bounded_neon::<CHECK_FF>(src, lut, max_sym, dst.as_mut_ptr())
+            }
+            Kind::Neon if src.len() >= 16 => {
+                neon::map_bytes_lut_neon::<CHECK_FF>(src, lut, dst.as_mut_ptr())
+            }
+            Kind::Scalar | Kind::Neon => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
+        }
+    }
+}

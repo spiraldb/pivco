@@ -358,7 +358,14 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                         let mut expected = vec![0u8; n];
                         let mut actual = vec![0u8; n];
                         unpack_flat_wide_scalar(depth, n, packed, table, &mut expected);
-                        unpack_flat_codes(depth, n, packed, table, &mut actual);
+                        unpack_flat_codes(
+                            crate::simd::level(),
+                            depth,
+                            n,
+                            packed,
+                            table,
+                            &mut actual,
+                        );
                         assert_eq!(actual, expected, "unpack depth={depth}, base={base}, n={n}");
                         if depth <= 6 {
                             let c64: &[u8; 64] = table[..64]
@@ -783,12 +790,12 @@ fn test_simd_map_bytes_lut_matches_scalar() -> Result<()> {
 
             lut[255] = 200;
             assert!(!map_bytes_lut_scalar(&input, &lut, &mut exp));
-            assert!(!map_bytes_lut(&input, &lut, &mut act));
+            assert!(!map_bytes_lut(crate::simd::level(), &input, &lut, &mut act));
             assert_eq!(act, exp, "no-miss n={n}");
 
             lut[255] = 0xFF;
             assert!(!map_bytes_lut_scalar(&input, &lut, &mut exp));
-            assert!(!map_bytes_lut(&input, &lut, &mut act));
+            assert!(!map_bytes_lut(crate::simd::level(), &input, &lut, &mut act));
             assert_eq!(act, exp, "unhit-miss n={n}");
 
             for &pos in &[
@@ -810,7 +817,7 @@ fn test_simd_map_bytes_lut_matches_scalar() -> Result<()> {
                     input[pos] = 255;
                     assert!(map_bytes_lut_scalar(&input, &lut, &mut exp));
                     assert!(
-                        map_bytes_lut(&input, &lut, &mut act),
+                        map_bytes_lut(crate::simd::level(), &input, &lut, &mut act),
                         "miss n={n}, pos={pos}"
                     );
                     assert_eq!(act, exp, "miss out n={n}, pos={pos}");
@@ -1081,6 +1088,7 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
 
                 let mut act_checked = vec![0u8; len];
                 assert!(!map_bytes_lut_checked(
+                    crate::simd::level(),
                     &src,
                     &lut,
                     max_sym,
@@ -1089,11 +1097,11 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
                 assert_eq!(act_checked, exp);
 
                 let mut act_bounded = vec![0u8; len];
-                map_bytes_lut_bounded(&src, &lut, max_sym, &mut act_bounded);
+                map_bytes_lut_bounded(crate::simd::level(), &src, &lut, max_sym, &mut act_bounded);
                 assert_eq!(act_bounded, exp);
 
                 let mut act_unchecked = vec![0u8; len];
-                map_bytes_lut_unchecked(&src, &lut, &mut act_unchecked);
+                map_bytes_lut_unchecked(crate::simd::level(), &src, &lut, &mut act_unchecked);
                 assert_eq!(act_unchecked, exp);
 
                 for bad_pos in 0..len.min(66) {
@@ -1104,7 +1112,13 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
                         }
                         src[bad_pos] = bad_byte;
                         assert!(
-                            map_bytes_lut_checked(&src, &lut, max_sym, &mut act_checked),
+                            map_bytes_lut_checked(
+                                crate::simd::level(),
+                                &src,
+                                &lut,
+                                max_sym,
+                                &mut act_checked
+                            ),
                             "missed bad byte {bad_byte} at pos={bad_pos}, len={len}, max_sym={max_sym}"
                         );
                     }
@@ -1474,6 +1488,7 @@ fn test_flat_decode_output_alignment() -> Result<()> {
                 for offset in 0..64 {
                     let mut out = vec![0xA7u8; offset + n + 64];
                     crate::simd::unpack_flat_codes(
+                        crate::simd::level(),
                         depth,
                         n,
                         &packed,

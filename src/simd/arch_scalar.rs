@@ -145,3 +145,51 @@ pub(super) fn merge_cst_cst(lvl: Level, bm: &[u8], k: usize, cst0: u8, cst1: u8,
         Kind::Scalar => super::merge_cst_cst_scalar(bm, k, cst0, cst1, out),
     }
 }
+
+pub(super) fn unpack_vertical_tiles(
+    lvl: Level,
+    depth: u8,
+    src: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
+    match lvl.get() {
+        Kind::Scalar => super::unpack_vertical_tiles_scalar(depth, src, lut, out),
+    }
+}
+
+pub(super) fn unpack_flat_codes(
+    lvl: Level,
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out: &mut [u8],
+) {
+    match lvl.get() {
+        Kind::Scalar => super::unpack_flat_scalar(d, n, packed, c2s, out),
+    }
+}
+
+pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
+    lvl: Level,
+    src: &[u8],
+    lut: &[u8; 256],
+    dst: &mut [u8],
+) -> bool {
+    match lvl.get() {
+        Kind::Scalar => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
+    }
+}
+
+pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
+    lvl: Level,
+    src: &[u8],
+    lut: &[u8; 256],
+    _max_sym: u8,
+    dst: &mut [u8],
+) -> bool {
+    match lvl.get() {
+        Kind::Scalar => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
+    }
+}

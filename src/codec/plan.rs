@@ -201,10 +201,11 @@ fn try_decode_trivial_root(
                 out[..block_len].copy_from_slice(&wire[..block_len]);
             } else if *depth == 8 {
                 let c2s = tree.flat_c2s(*base_rank);
-                map_bytes_lut_unchecked(&wire[..block_len], c2s, &mut out[..block_len]);
+                map_bytes_lut_unchecked(lvl, &wire[..block_len], c2s, &mut out[..block_len]);
             } else {
                 let c2s = tree.flat_c2s(*base_rank);
                 unpack_flat_codes(
+                    lvl,
                     *vertical,
                     *depth,
                     block_len,
@@ -557,6 +558,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 self.trace.field(self.bcur, next_bcur, Field::FlatCodes);
                 let c2s = self.tree.flat_c2s(base_rank);
                 unpack_flat_codes(
+                    self.lvl,
                     vertical,
                     depth,
                     len,

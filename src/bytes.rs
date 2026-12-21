@@ -1356,7 +1356,12 @@ impl ByteEncoder {
                 let start = out.len();
                 let pad = (4 - (n & 3)) & 3;
                 out.resize(start + n + pad, 0);
-                map_bytes_lut_unchecked(symbols, &tree.sym_to_rank, &mut out[start..start + n]);
+                map_bytes_lut_unchecked(
+                    lvl,
+                    symbols,
+                    &tree.sym_to_rank,
+                    &mut out[start..start + n],
+                );
                 return Ok(());
             }
             PivcoNode::Flat {
@@ -1446,12 +1451,14 @@ impl ByteEncoder {
         if !fused {
             if trusted_symbols || tree.has_all_256 {
                 map_bytes_lut_bounded(
+                    lvl,
                     symbols,
                     &tree.sym_to_rank,
                     tree.max_sym,
                     &mut self.ranks_root[..n],
                 );
             } else if map_bytes_lut_checked(
+                lvl,
                 symbols,
                 &tree.sym_to_rank,
                 tree.max_sym,

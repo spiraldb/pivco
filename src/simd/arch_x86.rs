@@ -350,3 +350,116 @@ pub(super) fn merge_cst_cst(lvl: Level, bm: &[u8], k: usize, cst0: u8, cst1: u8,
         }
     }
 }
+
+pub(super) fn unpack_vertical_tiles(
+    lvl: Level,
+    depth: u8,
+    src: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
+    // The AVX2 lookup broadcasts K rows of 16 symbols for D-bit codes.
+    match depth {
+        2 => unpack_vertical::<2, 1>(lvl, src, lut, out),
+        3 => unpack_vertical::<3, 1>(lvl, src, lut, out),
+        4 => unpack_vertical::<4, 1>(lvl, src, lut, out),
+        5 => unpack_vertical::<5, 2>(lvl, src, lut, out),
+        6 => unpack_vertical::<6, 4>(lvl, src, lut, out),
+        7 => unpack_vertical::<7, 8>(lvl, src, lut, out),
+        _ => unreachable!("invalid vertical flat depth {depth}"),
+    }
+}
+
+fn unpack_vertical<const D: usize, const K: usize>(
+    lvl: Level,
+    src: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
+    match lvl.get() {
+        Kind::Avx512 | Kind::Avx512Ice => {
+            // SAFETY: see the module docs.
+            unsafe { x86_512::unpack_vertical::<D>(src, lut, out) }
+        }
+        // SAFETY: see the module docs.
+        Kind::Avx2 => unsafe { x86::unpack_vertical::<D, K>(src, lut, out) },
+        Kind::Scalar => super::unpack_vertical_tiles_scalar(D as u8, src, lut, out),
+    }
+}
+
+pub(super) fn unpack_flat_codes(
+    lvl: Level,
+    d: u8,
+    n: usize,
+    packed: &[u8],
+    c2s: &[u8; 256],
+    out: &mut [u8],
+) {
+    let c2s_64 = &c2s.as_chunks::<64>().0[0];
+    let dst = out.as_mut_ptr();
+    // SAFETY: see the module docs. `d in 2..=7`, `out.len() == n` and `packed` covers `n` codes.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => match d {
+                2 => x86_512::unpack_flat_avx512::<2>(n, packed, c2s, dst),
+                3 => x86_512::unpack_flat_avx512::<3>(n, packed, c2s, dst),
+                4 => x86_512::unpack_flat_d4_avx512(n, packed, c2s_64, dst),
+                5 => x86_512::unpack_flat_avx512::<5>(n, packed, c2s, dst),
+                6 => x86_512::unpack_flat_avx512::<6>(n, packed, c2s, dst),
+                7 => x86_512::unpack_flat_avx512::<7>(n, packed, c2s, dst),
+                _ => unreachable!("invalid flat subtree depth {d}"),
+            },
+            Kind::Avx2 => match d {
+                2 if n >= 16 => x86::unpack_flat_d2_avx2(n, packed, c2s_64, out),
+                3 if n >= 32 => x86::unpack_flat_d3_avx2(n, packed, c2s_64, out),
+                4 if n >= 16 => x86::unpack_flat_d4_avx2(n, packed, c2s_64, out),
+                5 if n >= 16 => x86::unpack_flat_d5_avx2(n, packed, c2s_64, out),
+                6 if n >= 16 => x86::unpack_flat_d6_avx2(n, packed, c2s_64, out),
+                7 => x86::unpack_flat_d7_avx2(n, packed, c2s, out),
+                _ => super::unpack_flat_scalar(d, n, packed, c2s, out),
+            },
+            Kind::Scalar => super::unpack_flat_scalar(d, n, packed, c2s, out),
+        }
+    }
+}
+
+/// `dst.len() == src.len()`.
+pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
+    lvl: Level,
+    src: &[u8],
+    lut: &[u8; 256],
+    dst: &mut [u8],
+) -> bool {
+    // SAFETY: see the module docs.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => {
+                x86_512::map_bytes_lut_avx512::<CHECK_FF>(src, lut, dst)
+            }
+            Kind::Avx2 if src.len() >= 64 => x86::map_bytes_lut_avx2::<CHECK_FF>(src, lut, dst),
+            Kind::Scalar | Kind::Avx2 => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
+        }
+    }
+}
+
+/// `dst.len() == src.len()`; with `CHECK_FF`, `lut` past `max_sym` is `0xFF`.
+pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
+    lvl: Level,
+    src: &[u8],
+    lut: &[u8; 256],
+    max_sym: u8,
+    dst: &mut [u8],
+) -> bool {
+    // SAFETY: see the module docs, plus the contract above.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => {
+                x86_512::map_bytes_lut_bounded_avx512::<CHECK_FF>(src, lut, max_sym, dst)
+            }
+            Kind::Avx2 if src.len() >= 32 => {
+                x86::map_bytes_lut_bounded_avx2::<CHECK_FF>(src, lut, max_sym, dst)
+            }
+            Kind::Scalar | Kind::Avx2 => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
+        }
+    }
+}
