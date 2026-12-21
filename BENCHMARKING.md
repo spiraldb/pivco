@@ -162,6 +162,7 @@ provisional; a dash means not measured.
 | `one-vector/zero` | 44% | 1.7% or less | under 4% |
 | `pair/raw` | 22% | 1.7% or less | under 4% |
 | `fused4/32k` | 33% | 1.7% or less | under 4% |
+| `fused3/stacked` | - | - | - |
 | `rans/p03` | 36% (rANS 21%) | 1.7% or less | under 4% |
 | `rans/one-vector` | 48% | - | under 4% |
 | `fill/32k` | 50% | 1.7% or less | under 4% |
@@ -184,6 +185,7 @@ provisional; a dash means not measured.
 | `one-vector/zero` | Constant 0 beside AdvEngineID's bursts, 3% | AVX2 zero-constant kernel and NEON sparse merge between its gates; forced-tree twin of ph-d3 AdvEngineID, so an encoder change cannot remove this coverage |
 | `pair/raw` | Leaf-pair merge of a raw bitmap, 49% minority | `merge_cst_cst`; forced-tree twin of IsRefresh/ph, so an encoder change cannot remove this coverage |
 | `fused4/32k` | Fused four-bit root merge | AVX-512 `merge_flat4`; H4 unpack, two-vector merge and H2 on AVX2 and NEON |
+| `fused3/stacked` | Flat3 left child beside a raw node over a flat and another node, 50% then 25% and 25% | Two stacked raw two-vector merges under a Flat3 sibling: the tree shape a fused three-stream root merge targets. Today every target decodes it as an H3 unpack and two two-vector merges |
 | `rans/p03` | rANS root bitmap of AdvEngineID's bursts, 3% | AdvEngineID's rows under the cheapest consumer, a leaf pair |
 | `rans/one-vector` | rANS root bitmap under a zero-constant one-vector merge, AdvEngineID's bursts | AdvEngineID's root; forced-tree twin of AdvEngineID/pha, so an encoder change cannot remove this coverage |
 | `fill/32k` | All-zero root bitmap, each block one fill | `memset` of a constant block on CounterID's tree; forced-tree twin of CounterID/pha, so an encoder change cannot remove this coverage |
@@ -193,7 +195,7 @@ provisional; a dash means not measured.
 | `node/small` | 127 internal nodes, 16 x 4 KiB | Per-node parse, dispatch and short tails; guards short nodes against merge changes that pay only on long ones |
 
 Left out: variants that run the same kernel as a kept cell in the same time (merge orientation and
-density, nested merges, the two-vector merge and Fused4 at 16 KiB, rANS at other densities: the
+density, other nested merges, the two-vector merge and Fused4 at 16 KiB, rANS at other densities: the
 rANS decoders are branch-free on every target), vertical depth 2 (never written), Flat8 copy and map
 (container decode stores those blocks raw), sparse bitmaps (under 0.5% of decode), and raw bitmaps
 (no decode work).
@@ -455,8 +457,8 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 52 Rust
-workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases and 23 kernel cells. Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
+Simulation excludes system-call time and measures one cold iteration. CI measures the 53 Rust
+workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases and 24 kernel cells. Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.
 
