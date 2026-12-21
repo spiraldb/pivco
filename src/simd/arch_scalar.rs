@@ -30,6 +30,12 @@ pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
     }
 }
 
+pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
+    match lvl.get() {
+        Level::Scalar => super::popcount_bits_scalar(bm, pos),
+    }
+}
+
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
     match lvl.get() {
         Level::Scalar => super::all_bytes_eq_scalar(bytes, expected),

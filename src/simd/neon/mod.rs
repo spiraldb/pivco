@@ -35,6 +35,7 @@ pub(super) use encode::pack_eq_bytes_neon;
 pub(super) use encode::partition_one_side_neon;
 pub(super) use encode::partition_ranks_neon;
 pub(super) use encode::popcount_bits_neon;
+pub(super) use encode::rank_before_neon;
 pub(super) use flat::encode_flat_root_neon;
 pub(super) use flat::pack_flat_codes_neon;
 pub(super) use flat::unpack_flat_d2_neon;

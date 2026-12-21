@@ -51,6 +51,21 @@ pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
     }
 }
 
+pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
+    match lvl.get() {
+        // Mask the vector holding `pos` rather than count up to 15 trailing bytes one by one.
+        // SAFETY: NEON is enabled at compile time, and the guard covers the kernel's bounds.
+        Level::Neon if pos < 524_288 && pos / 128 < bm.len() / 16 => unsafe {
+            neon::rank_before_neon(bm, pos)
+        },
+        // SAFETY: NEON is enabled at compile time.
+        Level::Neon if (128..=524_280).contains(&pos) => unsafe {
+            neon::popcount_bits_neon(bm, pos)
+        },
+        Level::Scalar | Level::Neon => super::popcount_bits_scalar(bm, pos),
+    }
+}
+
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
     match lvl.get() {
         // SAFETY: NEON is enabled at compile time.

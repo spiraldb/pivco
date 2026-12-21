@@ -132,6 +132,10 @@ pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
     }
 }
 
+pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
+    popcount_bits(lvl, bm, pos)
+}
+
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
     let len = bytes.len();
     // SAFETY: see the module docs.
