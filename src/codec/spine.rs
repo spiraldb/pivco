@@ -370,7 +370,7 @@ fn eval_spine_node(
                     unreachable!("both_leaves implies constant outcomes on both children");
                 };
                 let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
-                merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
+                merge_cst_cst(lvl, bm_slice, n, lc, rc, &mut out01[..n]);
                 return Ok(());
             }
 
@@ -382,7 +382,7 @@ fn eval_spine_node(
                         k_right,
                         "Corrupt PIVCO bitmap popcount mismatch"
                     );
-                    merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
+                    merge_cst_cst(lvl, bm_slice, n, lc, rc, &mut out01[..n]);
                     Ok(())
                 }
                 (None, Some(rc)) => {
@@ -409,7 +409,7 @@ fn eval_spine_node(
                         }
                     }
                     let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
-                    let vc = merge_vec_cst_in_place(bm_slice, n, k_right, rc, out01);
+                    let vc = merge_vec_cst_in_place(lvl, bm_slice, n, k_right, rc, out01);
                     pivco_ensure_eq!(vc, k_left, "Corrupt PIVCO bitmap popcount mismatch");
                     Ok(())
                 }
@@ -442,7 +442,7 @@ fn eval_spine_node(
                         }
                     }
                     let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
-                    let vc = merge_cst_vec_in_place(bm_slice, n, lc, k_left, out01);
+                    let vc = merge_cst_vec_in_place(lvl, bm_slice, n, lc, k_left, out01);
                     pivco_ensure_eq!(vc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
                     Ok(())
                 }

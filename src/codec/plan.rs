@@ -268,7 +268,7 @@ fn decode_leaf_pair_root<T: Trace>(
         ParsedNode::Coded { bm, .. } => {
             let dense = bm.materialize(len, dec.bm_buf, dec.trace)?;
             dec.trace.bitmap(0, dense);
-            merge_cst_cst(dense, len, left, right, &mut out[..len]);
+            merge_cst_cst(lvl, dense, len, left, right, &mut out[..len]);
         }
     }
     dec.finish()
@@ -483,14 +483,14 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         match (left_child, right_child) {
             (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
                 let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                merge_cst_cst(bm_slice, block_len, l_sym, r_sym, caller_out);
+                merge_cst_cst(self.lvl, bm_slice, block_len, l_sym, r_sym, caller_out);
             }
             (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                 if k_right > 0 && !self.decode_node(r_idx, k_right, root_buf, scratch) {
                     return Err(self.take_err());
                 }
                 let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                let vc = merge_cst_vec(bm_slice, block_len, l_sym, root_buf, caller_out);
+                let vc = merge_cst_vec(self.lvl, bm_slice, block_len, l_sym, root_buf, caller_out);
                 if vc != k_right {
                     caller_out.fill(0);
                     return Err(err_popcount_mismatch(vc, k_right));
@@ -501,7 +501,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                     return Err(self.take_err());
                 }
                 let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                let vc = merge_vec_cst(bm_slice, block_len, root_buf, r_sym, caller_out);
+                let vc = merge_vec_cst(self.lvl, bm_slice, block_len, root_buf, r_sym, caller_out);
                 if vc != k_left {
                     caller_out.fill(0);
                     return Err(err_popcount_mismatch(vc, k_left));
@@ -520,7 +520,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                     return Err(self.take_err());
                 }
                 let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                let rc = merge_vec_vec(bm_slice, block_len, root_buf, scratch, caller_out);
+                let rc =
+                    merge_vec_vec(self.lvl, bm_slice, block_len, root_buf, scratch, caller_out);
                 if rc != k_right {
                     caller_out.fill(0);
                     return Err(err_popcount_mismatch(rc, k_right));
@@ -614,7 +615,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                             Err(e) => return self.fail(e),
                         };
                         self.trace.bitmap(node_idx, bm_slice);
-                        merge_cst_cst(bm_slice, len, l_sym, r_sym, &mut out[..len]);
+                        merge_cst_cst(self.lvl, bm_slice, len, l_sym, r_sym, &mut out[..len]);
                     }
                     (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                         if k_right > 0 && !self.decode_node(r_idx, k_right, &mut out[k_left..], scr)
@@ -626,7 +627,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                             Err(e) => return self.fail(e),
                         };
                         self.trace.bitmap(node_idx, bm_slice);
-                        let vc = merge_cst_vec_in_place(bm_slice, len, l_sym, k_left, out);
+                        let vc =
+                            merge_cst_vec_in_place(self.lvl, bm_slice, len, l_sym, k_left, out);
                         if vc != k_right {
                             return self.fail(err_popcount_mismatch(vc, k_right));
                         }
@@ -641,7 +643,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                             Err(e) => return self.fail(e),
                         };
                         self.trace.bitmap(node_idx, bm_slice);
-                        let vc = merge_vec_cst_in_place(bm_slice, len, k_right, r_sym, out);
+                        let vc =
+                            merge_vec_cst_in_place(self.lvl, bm_slice, len, k_right, r_sym, out);
                         if vc != k_left {
                             return self.fail(err_popcount_mismatch(vc, k_left));
                         }
@@ -664,7 +667,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                                 Err(e) => return self.fail(e),
                             };
                             self.trace.bitmap(node_idx, bm_slice);
-                            let rc = merge_vec_vec_in_place_left(bm_slice, len, k_right, scr, out);
+                            let rc = merge_vec_vec_in_place_left(
+                                self.lvl, bm_slice, len, k_right, scr, out,
+                            );
                             if rc != k_right {
                                 return self.fail(err_popcount_mismatch(rc, k_right));
                             }
@@ -685,7 +690,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                                 Err(e) => return self.fail(e),
                             };
                             self.trace.bitmap(node_idx, bm_slice);
-                            let rc = merge_vec_vec_in_place_right(bm_slice, len, scr, k_left, out);
+                            let rc = merge_vec_vec_in_place_right(
+                                self.lvl, bm_slice, len, scr, k_left, out,
+                            );
                             if rc != k_right {
                                 return self.fail(err_popcount_mismatch(rc, k_right));
                             }

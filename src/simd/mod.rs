@@ -104,7 +104,6 @@ static X86_MERGE_SHUF0: AlignedU8Table16 = build_x86_merge_shuf0();
 static X86_MERGE_SHUF1: AlignedU8Table8 = build_x86_merge_shuf1();
 
 /// Expands 1 byte (`8` bits) into `8` mask bytes (`0xFF` if bit is `1`, `0x00` if `0`).
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 static MERGE_BITS_TAB: AlignedU8Table8 = build_merge_bits_tab();
 
 /// Low-half `p16rev` partition shuffle table (`0..8` packed from both ends of a 16-byte lane).
@@ -237,7 +236,6 @@ const fn build_x86_merge_shuf1() -> AlignedU8Table8 {
     AlignedU8Table8(tab)
 }
 
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 const fn build_merge_bits_tab() -> AlignedU8Table8 {
     let mut tab = [[0u8; 8]; 256];
     let mut mask = 0usize;
@@ -394,7 +392,9 @@ fn popcount_bits_scalar(bm: &[u8], bit_len: usize) -> usize {
 /// - If `l_base` or `r_base` aliases `out_ptr`, both pointers must share provenance over the
 ///   underlying buffer.
 #[inline]
+#[expect(clippy::too_many_arguments)]
 unsafe fn merge_vec_vec_raw(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     l_base: *const u8,
@@ -403,33 +403,8 @@ unsafe fn merge_vec_vec_raw(
     r_len: usize,
     out_ptr: *mut u8,
 ) -> usize {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if l_len >= 16 && r_len >= 16 {
-            // SAFETY: Preconditions guarantee valid ranges and `cfg` guarantees NEON.
-            return unsafe {
-                neon::merge_vec_vec_neon(bm, k, l_base, l_len, r_base, r_len, out_ptr)
-            };
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set; preconditions as above.
-            return unsafe {
-                x86_512::merge_vec_vec_avx512(bm, k, l_base, l_len, r_base, r_len, out_ptr)
-            };
-        }
-        if l_len >= 16 && r_len >= 16 && feats.avx2 && feats.popcnt {
-            // SAFETY: Runtime CPUID verified `avx2+popcnt`; preconditions as above.
-            return unsafe {
-                x86::merge_vec_vec_avx2(bm, k, l_base, l_len, r_base, r_len, out_ptr)
-            };
-        }
-    }
-    // SAFETY: Caller upholds slice/pointer bounds; reads are clamped to `l_len` and `r_len`.
-    unsafe { merge_vec_vec_tail_raw(bm, 0, k, l_base, 0, l_len, r_base, 0, r_len, out_ptr) }
+    // SAFETY: the caller's contract, which `arch::merge_vec_vec` shares.
+    unsafe { arch::merge_vec_vec(lvl, bm, k, l_base, l_len, r_base, r_len, out_ptr) }
 }
 
 #[inline]
@@ -481,6 +456,7 @@ unsafe fn merge_vec_vec_tail_raw(
 /// Reads beyond `left.len()` or `right.len()` are clamped to `0`.
 #[inline]
 pub(crate) fn merge_vec_vec(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     left: &[u8],
@@ -493,6 +469,7 @@ pub(crate) fn merge_vec_vec(
     // `left.len()` and `right.len()`.
     unsafe {
         merge_vec_vec_raw(
+            lvl,
             bm,
             k,
             left.as_ptr(),
@@ -513,6 +490,7 @@ pub(crate) fn merge_vec_vec(
 /// against `k_right` afterwards.
 #[inline]
 pub(crate) fn merge_vec_vec_in_place_left(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     k_right: usize,
@@ -530,7 +508,16 @@ pub(crate) fn merge_vec_vec_in_place_left(
     // clamps reads to `l_len` and `right.len()`.
     unsafe {
         let l_base = out_ptr.add(l_off).cast_const();
-        merge_vec_vec_raw(bm, k, l_base, l_len, right.as_ptr(), right.len(), out_ptr)
+        merge_vec_vec_raw(
+            lvl,
+            bm,
+            k,
+            l_base,
+            l_len,
+            right.as_ptr(),
+            right.len(),
+            out_ptr,
+        )
     }
 }
 
@@ -543,6 +530,7 @@ pub(crate) fn merge_vec_vec_in_place_left(
 /// `rc` against `k - k_left` afterwards.
 #[inline]
 pub(crate) fn merge_vec_vec_in_place_right(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     left: &[u8],
@@ -560,7 +548,16 @@ pub(crate) fn merge_vec_vec_in_place_right(
     // clamps reads to `left.len()` and `r_len`.
     unsafe {
         let r_base = out_ptr.add(r_off).cast_const();
-        merge_vec_vec_raw(bm, k, left.as_ptr(), left.len(), r_base, r_len, out_ptr)
+        merge_vec_vec_raw(
+            lvl,
+            bm,
+            k,
+            left.as_ptr(),
+            left.len(),
+            r_base,
+            r_len,
+            out_ptr,
+        )
     }
 }
 
@@ -572,7 +569,9 @@ pub(crate) fn merge_vec_vec_in_place_right(
 /// Same bounds and tail-aliasing provenance invariants as [`merge_vec_vec_raw`].
 /// `vector_count` is only a density hint; source reads always clamp to `v_len`.
 #[inline]
+#[expect(clippy::too_many_arguments)]
 unsafe fn merge_cst_side_raw<const INVERT: bool>(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     cst_sym: u8,
@@ -581,50 +580,10 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
     vector_count: usize,
     out_ptr: *mut u8,
 ) -> usize {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if v_len >= 16 {
-            // SAFETY: Preconditions guarantee valid ranges and `cfg` guarantees NEON.
-            return unsafe {
-                neon::merge_cst_side_neon::<INVERT>(
-                    bm,
-                    k,
-                    cst_sym,
-                    v_base,
-                    v_len,
-                    vector_count.saturating_mul(8) < k,
-                    out_ptr,
-                )
-            };
-        }
+    // SAFETY: the caller's contract, which `arch::merge_cst_side` shares.
+    unsafe {
+        arch::merge_cst_side::<INVERT>(lvl, bm, k, cst_sym, v_base, v_len, vector_count, out_ptr)
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set; preconditions as above.
-            return unsafe {
-                x86_512::merge_cst_side_avx512::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
-            };
-        }
-        if (v_len >= 16 || k >= 64) && feats.avx2 && feats.popcnt {
-            // SAFETY: Runtime CPUID verified `avx2+popcnt`; preconditions as above.
-            return unsafe {
-                // The branch per bitmap word pays off only at very low density
-                // on AVX2; moderately sparse nodes keep the unrolled dense loop.
-                if vector_count.saturating_mul(64) < k && k >= 256 {
-                    x86::merge_cst_side_sparse_avx2::<INVERT>(
-                        bm, k, cst_sym, v_base, v_len, out_ptr,
-                    )
-                } else {
-                    x86::merge_cst_side_avx2::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
-                }
-            };
-        }
-    }
-    let _ = vector_count;
-    // SAFETY: Caller upholds slice/pointer bounds; reads from `v_base` are clamped to `v_len`.
-    unsafe { merge_cst_side_tail_raw::<INVERT>(bm, 0, k, cst_sym, v_base, 0, v_len, out_ptr) }
 }
 
 #[inline]
@@ -664,6 +623,7 @@ unsafe fn merge_cst_side_tail_raw<const INVERT: bool>(
 
 #[inline]
 fn merge_cst_side_in_place<const INVERT: bool>(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     cst_sym: u8,
@@ -685,7 +645,7 @@ fn merge_cst_side_in_place<const INVERT: bool>(
     // clamps reads to `v_len`.
     unsafe {
         let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<INVERT>(bm, k, cst_sym, v_base, v_len, vector_count, out_ptr)
+        merge_cst_side_raw::<INVERT>(lvl, bm, k, cst_sym, v_base, v_len, vector_count, out_ptr)
     }
 }
 
@@ -693,6 +653,7 @@ fn merge_cst_side_in_place<const INVERT: bool>(
 /// `vec_right`, returning `vc`, the count of `1`-bits in `bm[0..k]`.
 #[inline]
 pub(crate) fn merge_cst_vec(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     cst0: u8,
@@ -705,6 +666,7 @@ pub(crate) fn merge_cst_vec(
     // `vec_right.len()`.
     unsafe {
         merge_cst_side_raw::<false>(
+            lvl,
             bm,
             k,
             cst0,
@@ -722,19 +684,21 @@ pub(crate) fn merge_cst_vec(
 /// Reads are clamped to `buf[k_left..]` so a corrupted `k_left` never reads out of bounds.
 #[inline]
 pub(crate) fn merge_cst_vec_in_place(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     cst0: u8,
     k_left: usize,
     buf: &mut [u8],
 ) -> usize {
-    merge_cst_side_in_place::<false>(bm, k, cst0, k_left, buf)
+    merge_cst_side_in_place::<false>(lvl, bm, k, cst0, k_left, buf)
 }
 
 /// Bottom-up merge where `left` is a decoded buffer `vec_left` and `right` is a constant leaf
 /// symbol `cst1`, returning `vc`, the count of `0`-bits in `bm[0..k]`.
 #[inline]
 pub(crate) fn merge_vec_cst(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     vec_left: &[u8],
@@ -747,6 +711,7 @@ pub(crate) fn merge_vec_cst(
     // `vec_left.len()`.
     unsafe {
         merge_cst_side_raw::<true>(
+            lvl,
             bm,
             k,
             cst1,
@@ -764,45 +729,24 @@ pub(crate) fn merge_vec_cst(
 /// Reads are clamped to `buf[k_right..]` so a corrupted `k_right` never reads out of bounds.
 #[inline]
 pub(crate) fn merge_vec_cst_in_place(
+    lvl: Level,
     bm: &[u8],
     k: usize,
     k_right: usize,
     cst1: u8,
     buf: &mut [u8],
 ) -> usize {
-    merge_cst_side_in_place::<true>(bm, k, cst1, k_right, buf)
+    merge_cst_side_in_place::<true>(lvl, bm, k, cst1, k_right, buf)
 }
 
 /// Bottom-up merge where both children are leaf symbols (`0 -> cst0`, `1 -> cst1`).
 #[inline]
-pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
+pub(crate) fn merge_cst_cst(lvl: Level, bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
     assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    let out = &mut out[..k];
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        // SAFETY: `cfg` guarantees NEON; `bm` covers all `k` bits and `out.len() == k`.
-        unsafe { neon::merge_cst_cst_neon(bm, k, cst0, cst1, out) };
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set; `bm` covers `k` bits and `out.len() == k`.
-            unsafe { x86_512::merge_cst_cst_avx512(bm, k, cst0, cst1, out.as_mut_ptr()) };
-            return;
-        }
-        if feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`; `bm` covers `k` bits and `out.len() == k`.
-            unsafe { x86::merge_cst_cst_avx2(bm, k, cst0, cst1, out) };
-            return;
-        }
-    }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-    merge_cst_cst_scalar(bm, k, cst0, cst1, out);
+    arch::merge_cst_cst(lvl, bm, k, cst0, cst1, &mut out[..k]);
 }
 
 /// Portable scalar implementation of [`merge_cst_cst`].
-#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 #[inline]
 fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
     assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");

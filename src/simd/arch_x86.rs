@@ -274,3 +274,79 @@ pub(super) fn merge_flat4(
         count
     }
 }
+
+/// # Safety
+/// The bounds and aliasing contract of `simd::merge_vec_vec_raw`.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn merge_vec_vec(
+    lvl: Level,
+    bm: &[u8],
+    k: usize,
+    l_base: *const u8,
+    l_len: usize,
+    r_base: *const u8,
+    r_len: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    // SAFETY: see the module docs, plus the caller's contract.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => {
+                x86_512::merge_vec_vec_avx512(bm, k, l_base, l_len, r_base, r_len, out_ptr)
+            }
+            Kind::Avx2 if l_len >= 16 && r_len >= 16 => {
+                x86::merge_vec_vec_avx2(bm, k, l_base, l_len, r_base, r_len, out_ptr)
+            }
+            Kind::Scalar | Kind::Avx2 => {
+                super::merge_vec_vec_tail_raw(bm, 0, k, l_base, 0, l_len, r_base, 0, r_len, out_ptr)
+            }
+        }
+    }
+}
+
+/// # Safety
+/// The bounds and aliasing contract of `simd::merge_cst_side_raw`.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn merge_cst_side<const INVERT: bool>(
+    lvl: Level,
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    vector_count: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    // SAFETY: see the module docs, plus the caller's contract.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => {
+                x86_512::merge_cst_side_avx512::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+            }
+            // The branch per bitmap word pays off only at very low density on AVX2; moderately
+            // sparse nodes keep the unrolled dense loop.
+            Kind::Avx2 if vector_count.saturating_mul(64) < k && k >= 256 => {
+                x86::merge_cst_side_sparse_avx2::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+            }
+            Kind::Avx2 if v_len >= 16 || k >= 64 => {
+                x86::merge_cst_side_avx2::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
+            }
+            Kind::Scalar | Kind::Avx2 => super::merge_cst_side_tail_raw::<INVERT>(
+                bm, 0, k, cst_sym, v_base, 0, v_len, out_ptr,
+            ),
+        }
+    }
+}
+
+pub(super) fn merge_cst_cst(lvl: Level, bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
+    // SAFETY: see the module docs. `out.len() == k`.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => {
+                x86_512::merge_cst_cst_avx512(bm, k, cst0, cst1, out.as_mut_ptr());
+            }
+            Kind::Avx2 => x86::merge_cst_cst_avx2(bm, k, cst0, cst1, out),
+            Kind::Scalar => super::merge_cst_cst_scalar(bm, k, cst0, cst1, out),
+        }
+    }
+}

@@ -97,3 +97,51 @@ pub(super) fn merge_flat4(
         Kind::Scalar => unreachable!("checked by flat4_merge_available"),
     }
 }
+
+/// # Safety
+/// The bounds and aliasing contract of `simd::merge_vec_vec_raw`.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn merge_vec_vec(
+    lvl: Level,
+    bm: &[u8],
+    k: usize,
+    l_base: *const u8,
+    l_len: usize,
+    r_base: *const u8,
+    r_len: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    match lvl.get() {
+        // SAFETY: the caller's contract.
+        Kind::Scalar => unsafe {
+            super::merge_vec_vec_tail_raw(bm, 0, k, l_base, 0, l_len, r_base, 0, r_len, out_ptr)
+        },
+    }
+}
+
+/// # Safety
+/// The bounds and aliasing contract of `simd::merge_cst_side_raw`.
+#[expect(clippy::too_many_arguments)]
+pub(super) unsafe fn merge_cst_side<const INVERT: bool>(
+    lvl: Level,
+    bm: &[u8],
+    k: usize,
+    cst_sym: u8,
+    v_base: *const u8,
+    v_len: usize,
+    _vector_count: usize,
+    out_ptr: *mut u8,
+) -> usize {
+    match lvl.get() {
+        // SAFETY: the caller's contract.
+        Kind::Scalar => unsafe {
+            super::merge_cst_side_tail_raw::<INVERT>(bm, 0, k, cst_sym, v_base, 0, v_len, out_ptr)
+        },
+    }
+}
+
+pub(super) fn merge_cst_cst(lvl: Level, bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
+    match lvl.get() {
+        Kind::Scalar => super::merge_cst_cst_scalar(bm, k, cst0, cst1, out),
+    }
+}
