@@ -24,7 +24,7 @@ version, they are snapshots, not a freeze:
 
 # Benchmark changes
 
-CodSpeed tracks 72 Rust cases per runner: 29 end-to-end cases, 23 decode kernel cells
+CodSpeed tracks 73 Rust cases per runner: 29 end-to-end cases, 24 decode kernel cells
 (`benches/kernels.rs`) and 20 encode kernel cells (`benches/encode_kernels.rs`), listed below.
 Before adding one, identify the regression it would catch and which existing case comes closest.
 For decode, point access, and predicates, compare the actual encoded streams. Two encoder options can produce the same reader workload.
