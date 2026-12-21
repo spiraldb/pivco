@@ -118,17 +118,8 @@ impl DecodeWorkspace {
         {
             return res;
         }
-        // Without padding, a skewed merge can run out of vector input long
-        // before it runs out of output. AVX-512 masks its loads and AVX2 can
-        // finish constant-plus-vector merges a bitmap word at a time.
-        let tight = out.len() - block_len < MERGE_OVERREAD;
-        #[cfg(target_arch = "x86_64")]
-        let tight = tight
-            && tree.has_vec_vec
-            && match lvl.get() {
-                Level::Scalar | Level::Avx2 => true,
-                Level::Avx512 | Level::Avx512Ice => false,
-            };
+        let tight = out.len() - block_len < MERGE_OVERREAD
+            && crate::simd::merges_need_overread(lvl, tree.has_vec_vec);
         self.ensure_for_tree(tree, block_len, tight && !tree.has_vec_vec);
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
@@ -307,10 +298,6 @@ fn err_popcount_mismatch(got: usize, expected: usize) -> crate::Error {
 /// slices and cursors keeps recursive calls to 5 arguments (7 registers on aarch64 — zero stack
 /// argument spills) and avoids constructing a per-block plan buffer.
 struct DirectDec<'a, T: Trace> {
-    #[cfg_attr(
-        not(target_arch = "x86_64"),
-        expect(dead_code, reason = "only the x86 flat root reads the level so far")
-    )]
     lvl: Level,
     tree: &'a PivcoTree,
     hdr: &'a [u8],
@@ -374,8 +361,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
 
     #[inline]
     fn decode_root(mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<()> {
-        #[cfg(target_arch = "x86_64")]
-        if !T::WANTS_BITMAP
+        if crate::simd::flat4_merge_available(self.lvl)
+            && !T::WANTS_BITMAP
             && len >= 16 * 1024
             && len.is_multiple_of(64)
             && self.try_flat4_root(len, out, scratch)?
@@ -390,7 +377,6 @@ impl<'a, T: Trace> DirectDec<'a, T> {
 
     /// Leave the larger child's nibbles packed until the merge. Probe with
     /// local cursors so the general decoder can still start at the root.
-    #[cfg(target_arch = "x86_64")]
     fn try_flat4_root(&mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<bool> {
         let PivcoNode::Internal {
             left_child: ChildSpec::Node(left),
@@ -408,10 +394,6 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         else {
             return Ok(false);
         };
-        match self.lvl.get() {
-            Level::Scalar | Level::Avx2 => return Ok(false),
-            Level::Avx512 | Level::Avx512Ice => {}
-        }
         let (mut h, mut b) = (0, 0);
         let ParsedNode::Coded {
             n_right,
@@ -431,7 +413,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         if !self.decode_node(right, n, scratch, out) {
             return Err(self.take_err());
         }
-        let count = crate::simd::x86_512::fused::merge_flat4(
+        let count = crate::simd::merge_flat4(
             self.lvl,
             mask,
             packed,

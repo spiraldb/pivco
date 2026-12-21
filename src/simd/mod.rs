@@ -2528,25 +2528,55 @@ pub(crate) unsafe fn dp_double_row_triangular_simd(
     false
 }
 
-/// Returns `true` when direct 3-symbol spine bitmap encoding is supported at `lvl`.
+/// Returns `true` when [`encode_spine_bits`] has a kernel at `lvl`.
+#[cfg(test)]
 pub(crate) fn encode_spine_available(lvl: Level) -> bool {
     arch::encode_spine_available(lvl)
 }
 
-/// Directly encodes the two binary bitmaps of a trusted 3-symbol leaf chain into `out[..stride]`
-/// and `out[stride..2 * stride]`, returning `(child_len, child_ones)`.
+/// Whether a merge into an output without [`MERGE_OVERREAD`] bytes of slack must go through
+/// workspace buffers. Without padding, a skewed merge can run out of vector input long before it
+/// runs out of output.
+pub(crate) fn merges_need_overread(lvl: Level, has_vec_vec: bool) -> bool {
+    arch::merges_need_overread(lvl, has_vec_vec)
+}
+
+/// Returns `true` when [`merge_flat4`] has a kernel at `lvl`.
+pub(crate) fn flat4_merge_available(lvl: Level) -> bool {
+    arch::flat4_merge_available(lvl)
+}
+
+/// Merges a packed four-bit left child and the `right` bytes directly into `out` under `bitmap`.
+/// The packed slice includes the rest of the block body for vector load slack. Returns the
+/// bitmap's popcount; a mismatch with `right.len()` leaves `out` untouched.
 ///
-/// The caller must check [`encode_spine_available`] before calling.
+/// The caller must check [`flat4_merge_available`] first.
+pub(crate) fn merge_flat4(
+    lvl: Level,
+    bitmap: &[u8],
+    packed: &[u8],
+    symbols: &[u8; 256],
+    right: &[u8],
+    out: &mut [u8],
+) -> usize {
+    assert!(out.len().is_multiple_of(64) && bitmap.len() == out.len() / 8);
+    assert!(right.len() <= out.len());
+    assert!(packed.len() >= (out.len() - right.len()).div_ceil(2) + MERGE_OVERREAD);
+    arch::merge_flat4(lvl, bitmap, packed, symbols, right, out)
+}
+
+/// Directly encodes the two binary bitmaps of a trusted 3-symbol leaf chain into `out[..stride]`
+/// and `out[stride..2 * stride]`, returning `(child_len, child_ones)`, or `None` when `lvl` has no
+/// kernel for it.
 pub(crate) fn encode_spine_bits(
     lvl: Level,
     src: &[u8],
     leaves: [u8; 2],
     root_right: bool,
     out: &mut [u8],
-) -> (usize, usize) {
+) -> Option<(usize, usize)> {
     let stride = src.len().div_ceil(8);
     assert!(out.len() >= 2 * stride);
-    assert!(encode_spine_available(lvl));
     arch::encode_spine_bits(lvl, src, leaves, root_right, out, stride)
 }
 

@@ -165,6 +165,7 @@ pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8
     }
 }
 
+#[cfg(test)]
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
     match lvl.get() {
         Level::Scalar => false,
@@ -179,27 +180,91 @@ pub(super) fn encode_spine_bits(
     root_right: bool,
     out: &mut [u8],
     stride: usize,
-) -> (usize, usize) {
-    // SAFETY: see the module docs. `fast_pext_available` also verified `BMI2` for the `AVX2`
-    // kernel, and the borrows are disjoint.
+) -> Option<(usize, usize)> {
+    // SAFETY: see the module docs. The guard adds `fast_pext_available`, which also verified
+    // `BMI2`, and the borrows are disjoint.
     unsafe {
         match lvl.get() {
-            Level::Scalar => unreachable!("checked by encode_spine_available"),
-            Level::Avx2 if root_right => {
-                x86_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+            Level::Scalar => None,
+            Level::Avx2 | Level::Avx512 | Level::Avx512Ice
+                if !x86_encode_spine::fast_pext_available() =>
+            {
+                None
             }
-            Level::Avx2 => {
-                x86_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+            Level::Avx2 if root_right => Some(x86_encode_spine::encode_spine_bits_fast::<true>(
+                src, leaves, out, stride,
+            )),
+            Level::Avx2 => Some(x86_encode_spine::encode_spine_bits_fast::<false>(
+                src, leaves, out, stride,
+            )),
+            Level::Avx512 => {
+                let len = encode_spine_bits_512(src, leaves, root_right, out, stride);
+                let ones = &out[stride..stride + len.div_ceil(8)];
+                Some((len, x86::popcount_bits_avx2(ones, len)))
             }
-            Level::Avx512 | Level::Avx512Ice => {
-                let child_len = if root_right {
-                    x86_512_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
-                } else {
-                    x86_512_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
-                };
-                let ones = &out[stride..stride + child_len.div_ceil(8)];
-                (child_len, popcount_bits(lvl, ones, child_len))
+            Level::Avx512Ice => {
+                let len = encode_spine_bits_512(src, leaves, root_right, out, stride);
+                let ones = &out[stride..stride + len.div_ceil(8)];
+                Some((len, x86_512::popcount_bits_avx512(ones, len)))
             }
         }
+    }
+}
+
+/// # Safety
+/// The CPU must support the [`Level::Avx512`] set.
+unsafe fn encode_spine_bits_512(
+    src: &[u8],
+    leaves: [u8; 2],
+    root_right: bool,
+    out: &mut [u8],
+    stride: usize,
+) -> usize {
+    // SAFETY: the caller's contract.
+    unsafe {
+        if root_right {
+            x86_512_encode_spine::encode_spine_bits_fast::<true>(src, leaves, out, stride)
+        } else {
+            x86_512_encode_spine::encode_spine_bits_fast::<false>(src, leaves, out, stride)
+        }
+    }
+}
+
+pub(super) fn merges_need_overread(lvl: Level, has_vec_vec: bool) -> bool {
+    match lvl.get() {
+        // AVX2 finishes constant-plus-vector merges a bitmap word at a time.
+        Level::Scalar | Level::Avx2 => has_vec_vec,
+        // AVX-512 masks its loads.
+        Level::Avx512 | Level::Avx512Ice => false,
+    }
+}
+
+pub(super) fn flat4_merge_available(lvl: Level) -> bool {
+    match lvl.get() {
+        Level::Scalar | Level::Avx2 => false,
+        Level::Avx512 | Level::Avx512Ice => true,
+    }
+}
+
+pub(super) fn merge_flat4(
+    lvl: Level,
+    bitmap: &[u8],
+    packed: &[u8],
+    symbols: &[u8; 256],
+    right: &[u8],
+    out: &mut [u8],
+) -> usize {
+    // SAFETY: see the module docs. The kernel runs only when the bitmap consumes exactly
+    // `right.len()` bytes, so the remaining positions are packed codes.
+    unsafe {
+        let count = match lvl.get() {
+            Level::Scalar | Level::Avx2 => unreachable!("checked by flat4_merge_available"),
+            Level::Avx512 => x86::popcount_bits_avx2(bitmap, out.len()),
+            Level::Avx512Ice => x86_512::popcount_bits_avx512(bitmap, out.len()),
+        };
+        if count == right.len() {
+            x86_512::fused::merge_flat4_avx512(bitmap, packed, symbols, right, out);
+        }
+        count
     }
 }

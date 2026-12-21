@@ -45,36 +45,14 @@ impl Flat4 {
     }
 }
 
-/// The packed slice includes the rest of the block body for vector load slack.
-/// Return the number of right slots. A mismatch leaves the output untouched.
-pub(crate) fn merge_flat4(
-    lvl: crate::simd::Level,
-    bitmap: &[u8],
-    packed: &[u8],
-    symbols: &[u8; 256],
-    right: &[u8],
-    out: &mut [u8],
-) -> usize {
-    use crate::simd::Level;
-    match lvl.get() {
-        Level::Scalar | Level::Avx2 => unreachable!("merge_flat4 needs AVX-512"),
-        Level::Avx512 | Level::Avx512Ice => {}
-    }
-    assert!(out.len().is_multiple_of(64) && bitmap.len() == out.len() / 8);
-    assert!(right.len() <= out.len());
-    assert!(packed.len() >= (out.len() - right.len()).div_ceil(2) + 64);
-    let count = crate::simd::popcount_bits(lvl, bitmap, out.len());
-    if count != right.len() {
-        return count;
-    }
-    // SAFETY: The level check covers all intrinsics. The bitmap consumes
-    // exactly right.len() bytes and the remaining positions are packed codes.
-    unsafe { merge_flat4_avx512(bitmap, packed, symbols, right, out) }
-    count
-}
-
+/// Merges a packed four-bit left child and the `right` bytes into `out` under `bitmap`.
+///
+/// # Safety
+/// The CPU must support the kernel's features. `bitmap` must have exactly `right.len()` set bits
+/// over `out.len()` positions, `out.len()` must be a multiple of 64, and `packed` must hold the
+/// left codes plus 64 readable bytes of slack.
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vbmi2,popcnt")]
-unsafe fn merge_flat4_avx512(
+pub(in crate::simd) unsafe fn merge_flat4_avx512(
     bitmap: &[u8],
     packed: &[u8],
     symbols: &[u8; 256],

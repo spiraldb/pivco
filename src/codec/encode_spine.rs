@@ -52,15 +52,15 @@ pub(crate) fn encode_block_symbols_spine(
     else {
         return Ok(false);
     };
-    if !crate::simd::encode_spine_available(lvl) {
-        return Ok(false);
-    }
     let stride = n.div_ceil(8);
     if bm_scratch.len() < 2 * stride {
         bm_scratch.resize(2 * stride, 0);
     }
-    let (child_len, child_ones) =
-        crate::simd::encode_spine_bits(lvl, symbols, [leaf, last], root_right, bm_scratch);
+    let Some((child_len, child_ones)) =
+        crate::simd::encode_spine_bits(lvl, symbols, [leaf, last], root_right, bm_scratch)
+    else {
+        return Ok(false);
+    };
     let root_ones = if root_right { n - child_len } else { child_len };
     let start = body.len();
     write_split_node_bitmap(
