@@ -19,7 +19,11 @@ use super::x86_encode_spine;
 /// The kernel set a call may use. Only [`level`] makes one, so holding one proves the CPU
 /// supports it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Level(Kind);
+pub(crate) struct Level {
+    kind: Kind,
+    /// `PEXT` runs at full speed: every `BMI2` CPU but AMD before Zen 3.
+    fast_pext: bool,
+}
 
 /// The best kernel set this CPU can run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,42 +83,58 @@ impl Level {
     /// build this is a no-op.
     #[inline]
     fn get(self) -> Kind {
-        if (self.0 as u8) < (FLOOR as u8) {
+        if (self.kind as u8) < (FLOOR as u8) {
             FLOOR
         } else {
-            self.0
+            self.kind
         }
     }
 }
 
 /// Returns this CPU's level: a constant when the build guarantees the top level, otherwise one
-/// relaxed atomic load after the first call. Tests that disable a backend see the lower level.
+/// relaxed atomic load after the first call. Tests that cap the level see the lower one.
 #[inline]
 pub(crate) fn level() -> Level {
     #[cfg(all(test, feature = "std"))]
     {
-        Level(from_features(x86::features()))
+        Level {
+            kind: test_hooks::cap(from_features(x86::features())),
+            fast_pext: x86_encode_spine::fast_pext_available(),
+        }
     }
     #[cfg(not(all(test, feature = "std")))]
     {
         use core::sync::atomic::AtomicU8;
         use core::sync::atomic::Ordering::Relaxed;
 
+        /// `0` until detected, then the [`Kind`] in bits `0..3` and `fast_pext` in bit `3`.
         static CACHE: AtomicU8 = AtomicU8::new(0);
         if matches!(FLOOR, Kind::Avx512Ice) {
-            return Level(FLOOR);
+            // Every AVX-512 CPU has a fast `PEXT`.
+            return Level {
+                kind: FLOOR,
+                fast_pext: true,
+            };
         }
-        Level(match CACHE.load(Relaxed) {
-            1 => Kind::Scalar,
-            2 => Kind::Avx2,
-            3 => Kind::Avx512,
-            4 => Kind::Avx512Ice,
-            _ => {
-                let level = from_features(x86::features());
-                CACHE.store(level as u8, Relaxed);
-                level
+        let bits = match CACHE.load(Relaxed) {
+            0 => {
+                let kind = from_features(x86::features());
+                let fast = kind != Kind::Scalar && x86_encode_spine::fast_pext_available();
+                let bits = kind as u8 | u8::from(fast) << 3;
+                CACHE.store(bits, Relaxed);
+                bits
             }
-        })
+            bits => bits,
+        };
+        Level {
+            kind: match bits & 7 {
+                1 => Kind::Scalar,
+                2 => Kind::Avx2,
+                3 => Kind::Avx512,
+                _ => Kind::Avx512Ice,
+            },
+            fast_pext: bits & 8 != 0,
+        }
     }
 }
 
@@ -261,7 +281,7 @@ pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
     match lvl.get() {
         Kind::Scalar => false,
-        Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => x86_encode_spine::fast_pext_available(),
+        Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => lvl.fast_pext,
     }
 }
 
@@ -273,16 +293,12 @@ pub(super) fn encode_spine_bits(
     out: &mut [u8],
     stride: usize,
 ) -> Option<(usize, usize)> {
-    // SAFETY: see the module docs. The guard adds `fast_pext_available`, which also verified
-    // `BMI2`, and the borrows are disjoint.
+    // SAFETY: see the module docs; every level above scalar has `BMI2`, and the borrows are
+    // disjoint.
     unsafe {
         match lvl.get() {
             Kind::Scalar => None,
-            Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice
-                if !x86_encode_spine::fast_pext_available() =>
-            {
-                None
-            }
+            Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice if !lvl.fast_pext => None,
             Kind::Avx2 if root_right => Some(x86_encode_spine::encode_spine_bits_fast::<true>(
                 src, leaves, out, stride,
             )),
@@ -1020,4 +1036,70 @@ pub(super) unsafe fn dp_double_row_triangular(
         }
     }
     true
+}
+
+/// Level switches for tests: [`level`] never returns more than the cap they set.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod test_hooks {
+    use alloc::vec::Vec;
+    use core::cell::Cell;
+
+    use super::Kind;
+    use super::Level;
+
+    std::thread_local! {
+        static CAP: Cell<Kind> = const { Cell::new(Kind::Avx512Ice) };
+        static NO_AVX512: Cell<bool> = const { Cell::new(false) };
+        static NO_AVX2: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn min(a: Kind, b: Kind) -> Kind {
+        if (a as u8) < (b as u8) { a } else { b }
+    }
+
+    pub(super) fn cap(detected: Kind) -> Kind {
+        let switches = if NO_AVX2.with(Cell::get) {
+            Kind::Scalar
+        } else if NO_AVX512.with(Cell::get) {
+            Kind::Avx2
+        } else {
+            Kind::Avx512Ice
+        };
+        min(min(detected, CAP.with(Cell::get)), switches)
+    }
+
+    /// Every level this CPU runs, highest first.
+    pub(crate) fn levels() -> Vec<Level> {
+        let top = super::level();
+        [Kind::Avx512Ice, Kind::Avx512, Kind::Avx2, Kind::Scalar]
+            .into_iter()
+            .filter(|&k| (k as u8) <= (top.kind as u8))
+            .map(|kind| Level { kind, ..top })
+            .collect()
+    }
+
+    /// Runs `f` with [`level`](super::level) capped at `lvl`.
+    pub(crate) fn with_level<R>(lvl: Level, f: impl FnOnce() -> R) -> R {
+        let prev = CAP.with(|c| c.replace(lvl.kind));
+        let out = f();
+        CAP.with(|c| c.set(prev));
+        out
+    }
+
+    pub(crate) fn has_avx512() -> bool {
+        super::level().kind as u8 >= Kind::Avx512 as u8
+    }
+
+    pub(crate) fn has_avx2() -> bool {
+        super::level().kind as u8 >= Kind::Avx2 as u8
+    }
+
+    pub(crate) fn set_avx512_disabled(disabled: bool) {
+        NO_AVX512.with(|c| c.set(disabled));
+    }
+
+    /// Disables `AVX-512` too, which needs `AVX2`.
+    pub(crate) fn set_avx2_disabled(disabled: bool) {
+        NO_AVX2.with(|c| c.set(disabled));
+    }
 }

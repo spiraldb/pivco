@@ -18,8 +18,8 @@ use core::arch::aarch64::vorrq_u8;
 use core::arch::aarch64::vqtbl4q_u8;
 use core::arch::aarch64::vsubq_u8;
 
-use super::AlignedU8Table16;
-use super::AlignedU8Table32;
+use super::tables::AlignedU8Table16;
+use super::tables::AlignedU8Table32;
 
 pub(super) use dp::dp_double_row_neon;
 pub(super) use dp::dp_sweep_row_neon;

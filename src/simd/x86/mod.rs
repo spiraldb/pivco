@@ -107,30 +107,9 @@ fn detect() -> X86Features {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
-std::thread_local! {
-    /// Lets tests run the `AVX2` kernels on a machine that also has `AVX-512`.
-    pub(super) static DISABLE_AVX512: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-    /// Lets tests fall back past `AVX2` to scalar paths. Disables `AVX-512` too, which needs it.
-    pub(super) static DISABLE_AVX2: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
+/// This CPU's feature sets.
 #[inline]
-pub(crate) fn features() -> X86Features {
-    #[cfg(all(test, feature = "std"))]
-    {
-        let mut feats = detect();
-        if DISABLE_AVX512.with(core::cell::Cell::get) || DISABLE_AVX2.with(core::cell::Cell::get) {
-            feats.avx512 = false;
-            feats.avx512_vpopcnt = false;
-            feats.avx512_hist = false;
-        }
-        if DISABLE_AVX2.with(core::cell::Cell::get) {
-            feats.avx2 = false;
-        }
-        feats
-    }
-    #[cfg(not(all(test, feature = "std")))]
+pub(super) fn features() -> X86Features {
     detect()
 }
 

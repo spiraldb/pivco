@@ -461,3 +461,21 @@ pub(super) unsafe fn dp_double_row_triangular(
         Kind::Scalar => false,
     }
 }
+
+/// Level switches for tests: there is only one level.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod test_hooks {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use super::Kind;
+    use super::Level;
+
+    pub(crate) fn levels() -> Vec<Level> {
+        vec![Level(Kind::Scalar)]
+    }
+
+    pub(crate) fn with_level<R>(_lvl: Level, f: impl FnOnce() -> R) -> R {
+        f()
+    }
+}

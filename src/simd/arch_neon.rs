@@ -21,6 +21,10 @@ pub(crate) struct Level(Kind);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     /// Portable code only. Tests that disable NEON run at this level.
+    #[cfg_attr(
+        not(all(test, feature = "std")),
+        expect(dead_code, reason = "only tests run the scalar level")
+    )]
     Scalar,
     /// `aarch64` NEON, known at compile time.
     Neon,
@@ -39,14 +43,14 @@ impl Level {
     }
 }
 
-/// Returns [`Kind::Neon`], unless a test disabled it.
+/// Returns [`Kind::Neon`], unless a test capped the level.
 #[inline]
 pub(crate) fn level() -> Level {
-    if super::neon_disabled_for_tests() {
-        Level(Kind::Scalar)
-    } else {
-        Level(Kind::Neon)
+    #[cfg(all(test, feature = "std"))]
+    if test_hooks::scalar_only() {
+        return Level(Kind::Scalar);
     }
+    Level(Kind::Neon)
 }
 
 pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
@@ -730,5 +734,37 @@ pub(super) unsafe fn dp_double_row_triangular(
 ) -> bool {
     match lvl.get() {
         Kind::Scalar | Kind::Neon => false,
+    }
+}
+
+/// Level switches for tests.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod test_hooks {
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use core::cell::Cell;
+
+    use super::Kind;
+    use super::Level;
+
+    std::thread_local! {
+        static SCALAR_ONLY: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn scalar_only() -> bool {
+        SCALAR_ONLY.with(Cell::get)
+    }
+
+    /// Every level this CPU runs, highest first.
+    pub(crate) fn levels() -> Vec<Level> {
+        vec![Level(Kind::Neon), Level(Kind::Scalar)]
+    }
+
+    /// Runs `f` with [`level`](super::level) capped at `lvl`.
+    pub(crate) fn with_level<R>(lvl: Level, f: impl FnOnce() -> R) -> R {
+        let prev = SCALAR_ONLY.with(|c| c.replace(lvl.0 == Kind::Scalar));
+        let out = f();
+        SCALAR_ONLY.with(|c| c.set(prev));
+        out
     }
 }

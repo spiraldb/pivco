@@ -42,6 +42,11 @@ mod arch;
 mod arch;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+mod tables;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod x86;
 #[cfg(target_arch = "x86_64")]
@@ -61,180 +66,24 @@ pub(crate) const MERGE_OVERREAD: usize = 64;
 /// SIMD kernels can store whole vectors.
 pub(crate) const PARTITION_SLACK: usize = 64;
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[repr(align(16))]
-struct AlignedI8Table([[i8; 16]; 256]);
-
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
-#[repr(align(16))]
-struct AlignedU8Table16([[u8; 16]; 256]);
-
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
-#[repr(align(32))]
-struct AlignedU8Table32([[u8; 32]; 256]);
-
-#[repr(align(16))]
-struct AlignedU8Table8([[u8; 8]; 256]);
-
-/// Low-byte shuffle table for NEON 2-source 16-byte merge (`src = {R16, L16}`), folded with
-/// [`G_MERGE_SHUF1`] via `vabdq_s8(|shuf0 - shuf1|)`.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-static G_MERGE_SHUF0: AlignedI8Table = build_merge_shuf0();
-
-/// High-byte shuffle table for NEON 2-source 16-byte merge (`src = {R16, L16}`).
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-static G_MERGE_SHUF1: AlignedI8Table = build_merge_shuf1();
-
-/// Low-byte shuffle table for `x86_64` AVX2 PSHUFB-complement + OR merge (`x86.h:120`):
-/// bytes `0..8` hold `r_idx` (for bit=1) or `255 - l_idx` (for bit=0, MSB=1 zeroes in `pshufb`);
-/// bytes `8..16` replicate `popcnt(m_lo)`.
-#[cfg(target_arch = "x86_64")]
-static X86_MERGE_SHUF0: AlignedU8Table16 = build_x86_merge_shuf0();
-
-/// High-byte shuffle table for `x86_64` AVX2 PSHUFB-complement + OR merge (`x86.h:121`):
-/// bytes `0..8` hold `r_idx` (for bit=1) or `247 - l_idx` (for bit=0); adding `popcnt(m_lo)` yields
-/// `pop + r_idx` for bit=1 and `255 - ((8 - pop) + l_idx)` for bit=0 so `^ 0xFF` indexes `L16`.
-#[cfg(target_arch = "x86_64")]
-static X86_MERGE_SHUF1: AlignedU8Table8 = build_x86_merge_shuf1();
-
-/// Expands 1 byte (`8` bits) into `8` mask bytes (`0xFF` if bit is `1`, `0x00` if `0`).
-static MERGE_BITS_TAB: AlignedU8Table8 = build_merge_bits_tab();
-
-/// Low-half `p16rev` partition shuffle table (`0..8` packed from both ends of a 16-byte lane).
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
-static P16REV_TABA: AlignedU8Table16 = build_p16rev_taba();
-
-/// High-half `p16rev` partition shuffle table (`8..16` packed around the middle of a 32-byte row).
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
-static P16REV_TABB0: AlignedU8Table32 = build_p16rev_tabb0();
-
-/// Compresses the indices `0..8` where `(mask >> j) & 1 == 0` (left partition).
-#[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    target_arch = "x86_64"
-))]
-static COMPRESS_LEFT_TAB: AlignedU8Table8 = build_compress_tab(false);
-
-/// Compresses the indices `0..8` where `(mask >> j) & 1 == 1` (right partition).
-#[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    target_arch = "x86_64"
-))]
-static COMPRESS_RIGHT_TAB: AlignedU8Table8 = build_compress_tab(true);
+pub(super) struct AlignedU8Table8(pub(super) [[u8; 8]; 256]);
 
 /// Precomputed byte popcount table (`0..=8`), avoiding GPR->SIMD round-trips on `aarch64`.
 static POPCNT8: [u8; 256] = build_popcnt8();
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-const fn build_merge_shuf0() -> AlignedI8Table {
-    let mut tab = [[0i8; 16]; 256];
+const fn build_popcnt8() -> [u8; 256] {
+    let mut tab = [0u8; 256];
     let mut mask = 0usize;
     while mask < 256 {
-        let mut pop = 0i8;
-        let mut bit = 0usize;
-        while bit < 8 {
-            if ((mask >> bit) & 1) != 0 {
-                tab[mask][bit] = pop;
-                pop += 1;
-            } else {
-                tab[mask][bit] = -16 - (bit as i8) + pop;
-            }
-            bit += 1;
-        }
-        let mut hi = 8usize;
-        while hi < 16 {
-            tab[mask][hi] = pop;
-            hi += 1;
-        }
+        tab[mask] = (mask as u8).count_ones() as u8;
         mask += 1;
     }
-    AlignedI8Table(tab)
+    tab
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-const fn build_merge_shuf1() -> AlignedI8Table {
-    let mut tab = [[0i8; 16]; 256];
-    let mut mask = 0usize;
-    while mask < 256 {
-        let mut pop = 0i8;
-        let mut bit = 0usize;
-        while bit < 8 {
-            if ((mask >> bit) & 1) != 0 {
-                tab[mask][bit + 8] = -pop;
-                pop += 1;
-            } else {
-                let val = -16 - (bit as i8) + pop;
-                tab[mask][bit + 8] = 8 - val;
-            }
-            bit += 1;
-        }
-        mask += 1;
-    }
-    AlignedI8Table(tab)
-}
-
-#[cfg(target_arch = "x86_64")]
-const fn build_x86_merge_shuf0() -> AlignedU8Table16 {
-    let mut tab = [[0u8; 16]; 256];
-    let mut mask = 0usize;
-    while mask < 256 {
-        let mut rset = 0u8;
-        let mut rclr = 0u8;
-        let mut bit = 0usize;
-        while bit < 8 {
-            if ((mask >> bit) & 1) != 0 {
-                tab[mask][bit] = rset;
-                rset += 1;
-            } else {
-                tab[mask][bit] = 255u8 - rclr;
-                rclr += 1;
-            }
-            bit += 1;
-        }
-        let mut hi = 8usize;
-        while hi < 16 {
-            tab[mask][hi] = rset;
-            hi += 1;
-        }
-        mask += 1;
-    }
-    AlignedU8Table16(tab)
-}
-
-#[cfg(target_arch = "x86_64")]
-const fn build_x86_merge_shuf1() -> AlignedU8Table8 {
-    let mut tab = [[0u8; 8]; 256];
-    let mut mask = 0usize;
-    while mask < 256 {
-        let mut rset = 0u8;
-        let mut rclr = 0u8;
-        let mut bit = 0usize;
-        while bit < 8 {
-            if ((mask >> bit) & 1) != 0 {
-                tab[mask][bit] = rset;
-                rset += 1;
-            } else {
-                tab[mask][bit] = 247u8 - rclr;
-                rclr += 1;
-            }
-            bit += 1;
-        }
-        mask += 1;
-    }
-    AlignedU8Table8(tab)
-}
+/// Expands 1 byte (`8` bits) into `8` mask bytes (`0xFF` if bit is `1`, `0x00` if `0`).
+static MERGE_BITS_TAB: AlignedU8Table8 = build_merge_bits_tab();
 
 const fn build_merge_bits_tab() -> AlignedU8Table8 {
     let mut tab = [[0u8; 8]; 256];
@@ -248,91 +97,6 @@ const fn build_merge_bits_tab() -> AlignedU8Table8 {
         mask += 1;
     }
     AlignedU8Table8(tab)
-}
-
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
-const fn build_p16rev_taba() -> AlignedU8Table16 {
-    let mut tab = [[0u8; 16]; 256];
-    let mut m0 = 0usize;
-    while m0 < 256 {
-        let mut lp = 0usize;
-        let mut rp = 15usize;
-        let mut k = 0usize;
-        while k < 8 {
-            if ((m0 >> k) & 1) != 0 {
-                tab[m0][rp] = k as u8;
-                rp = rp.wrapping_sub(1);
-            } else {
-                tab[m0][lp] = k as u8;
-                lp += 1;
-            }
-            k += 1;
-        }
-        m0 += 1;
-    }
-    AlignedU8Table16(tab)
-}
-
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
-))]
-const fn build_p16rev_tabb0() -> AlignedU8Table32 {
-    let mut tab = [[0u8; 32]; 256];
-    let mut m1 = 0usize;
-    while m1 < 256 {
-        let mut lp = 8usize;
-        let mut rp = 15usize;
-        let mut k = 0usize;
-        while k < 8 {
-            if ((m1 >> k) & 1) != 0 {
-                tab[m1][rp] = (8 + k) as u8;
-                rp = rp.wrapping_sub(1);
-            } else {
-                tab[m1][lp] = (8 + k) as u8;
-                lp += 1;
-            }
-            k += 1;
-        }
-        m1 += 1;
-    }
-    AlignedU8Table32(tab)
-}
-
-#[cfg(any(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    target_arch = "x86_64"
-))]
-const fn build_compress_tab(want_one: bool) -> AlignedU8Table8 {
-    let mut tab = [[0u8; 8]; 256];
-    let mut mask = 0usize;
-    while mask < 256 {
-        let mut out_idx = 0usize;
-        let mut bit = 0usize;
-        while bit < 8 {
-            let is_one = ((mask >> bit) & 1) != 0;
-            if is_one == want_one {
-                tab[mask][out_idx] = bit as u8;
-                out_idx += 1;
-            }
-            bit += 1;
-        }
-        mask += 1;
-    }
-    AlignedU8Table8(tab)
-}
-
-const fn build_popcnt8() -> [u8; 256] {
-    let mut tab = [0u8; 256];
-    let mut mask = 0usize;
-    while mask < 256 {
-        tab[mask] = (mask as u8).count_ones() as u8;
-        mask += 1;
-    }
-    tab
 }
 
 /// Rank of the bit at `pos` in a dense bitmap, excluding the bit itself.
@@ -1408,25 +1172,6 @@ fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
     out
 }
 
-#[cfg(all(test, target_arch = "aarch64", feature = "std"))]
-std::thread_local! {
-    /// Lets tests verify NEON slot-DP sweeps against the scalar fallback on `aarch64`.
-    static DISABLE_NEON_FAST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline]
-fn neon_disabled_for_tests() -> bool {
-    #[cfg(all(test, feature = "std"))]
-    {
-        DISABLE_NEON_FAST.with(core::cell::Cell::get)
-    }
-    #[cfg(not(all(test, feature = "std")))]
-    {
-        false
-    }
-}
-
 /// Whether wide model rows can record packed item decisions on this CPU.
 #[inline]
 pub(crate) fn packed_dp_available(lvl: Level) -> bool {
@@ -1990,28 +1735,6 @@ pub(crate) mod test_only {
         super::count_pop01238_bytes_scalar(bytes, flip)
     }
 
-    #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    pub(crate) fn has_avx512() -> bool {
-        super::x86::features().avx512
-    }
-
-    #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    pub(crate) fn has_avx2() -> bool {
-        super::x86::features().avx2
-    }
-
-    #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    pub(crate) fn set_avx512_disabled(disabled: bool) {
-        super::x86::DISABLE_AVX512.with(|cell| cell.set(disabled));
-    }
-
-    #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    pub(crate) fn set_avx2_disabled(disabled: bool) {
-        super::x86::DISABLE_AVX2.with(|cell| cell.set(disabled));
-    }
-
-    #[cfg(all(target_arch = "aarch64", feature = "std"))]
-    pub(crate) fn set_neon_disabled(disabled: bool) {
-        super::DISABLE_NEON_FAST.with(|cell| cell.set(disabled));
-    }
+    #[cfg(feature = "std")]
+    pub(crate) use super::arch::test_hooks::*;
 }

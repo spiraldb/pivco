@@ -56,11 +56,11 @@ use super::P16_COMPACT_B0;
 use super::load_lut64_neon;
 use super::lut256_lookup_16;
 
-use super::super::COMPRESS_LEFT_TAB;
-use super::super::COMPRESS_RIGHT_TAB;
-use super::super::P16REV_TABA;
-use super::super::P16REV_TABB0;
 use super::super::POPCNT8;
+use super::super::tables::COMPRESS_LEFT_TAB;
+use super::super::tables::COMPRESS_RIGHT_TAB;
+use super::super::tables::P16REV_TABA;
+use super::super::tables::P16REV_TABB0;
 
 /// Rank of bit `pos` in `bm`, excluding the bit itself. Counts the whole vectors below `pos` with
 /// [`popcount_bits_neon`], then masks the vector holding `pos` instead of counting its bytes one

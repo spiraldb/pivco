@@ -44,11 +44,11 @@ use core::arch::x86_64::_mm256_testz_si256;
 use core::arch::x86_64::_popcnt64;
 use core::mem::MaybeUninit;
 
-use super::super::COMPRESS_LEFT_TAB;
-use super::super::COMPRESS_RIGHT_TAB;
-use super::super::P16REV_TABA;
-use super::super::P16REV_TABB0;
 use super::super::POPCNT8;
+use super::super::tables::COMPRESS_LEFT_TAB;
+use super::super::tables::COMPRESS_RIGHT_TAB;
+use super::super::tables::P16REV_TABA;
+use super::super::tables::P16REV_TABB0;
 use super::lut_avx2;
 use super::lut_rows_avx2;
 
