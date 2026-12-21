@@ -1564,3 +1564,101 @@ fn test_shallow_cost_rows_match_scalar_min_plus() {
         }
     }
 }
+
+/// Only the per-arch dispatch files and the kernel modules name an architecture, a target
+/// feature or a kernel module; shared code passes a `Level` to `crate::simd` ops instead.
+/// Exceptions: `cfg` on module declarations in `simd/mod.rs`, the default block size in
+/// `bytes.rs`, and tests.
+#[cfg(feature = "std")]
+#[cfg_attr(miri, ignore = "reads the source tree")]
+#[test]
+fn simd_dispatch_stays_in_arch_files() {
+    use std::path::Path;
+
+    const KERNELS: [&str; 9] = [
+        "simd/arch_x86.rs",
+        "simd/arch_neon.rs",
+        "simd/arch_scalar.rs",
+        "simd/x86/",
+        "simd/x86_512/",
+        "simd/neon/",
+        "simd/x86_dp.rs",
+        "simd/x86_encode_spine.rs",
+        "simd/x86_512_encode_spine.rs",
+    ];
+    const NAMES: [&str; 6] = [
+        "target_arch",
+        "target_feature",
+        "target_vendor",
+        "x86::",
+        "x86_512::",
+        "neon::",
+    ];
+
+    fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("readable source dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    files(&src, &mut paths);
+    let mut leaks = Vec::new();
+    for path in paths {
+        let rel = path
+            .strip_prefix(&src)
+            .expect("under src")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.starts_with("tests/") || KERNELS.iter().any(|k| rel.starts_with(k)) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("readable source file");
+        let lines: Vec<&str> = text.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            // A run of attributes (each `#[` up to its closing `]`) and the item they apply to.
+            let start = i;
+            let mut depth = 0i32;
+            while i < lines.len() && (depth > 0 || lines[i].trim_start().starts_with("#[")) {
+                depth +=
+                    lines[i].matches('[').count() as i32 - lines[i].matches(']').count() as i32;
+                i += 1;
+            }
+            let is_attr = i > start;
+            let (block, item) = if is_attr {
+                (
+                    &lines[start..i],
+                    lines.get(i).map_or("", |l| l.trim_start()),
+                )
+            } else {
+                i += 1;
+                (&lines[start..i], "")
+            };
+            let attrs = block.join("\n");
+            let allowed = is_attr
+                && (attrs.contains("cfg(test)")
+                    || attrs.contains("#[test]")
+                    || (rel == "simd/mod.rs"
+                        && (item.starts_with("mod ") || item.starts_with("pub(crate) mod ")))
+                    || (rel == "bytes.rs" && item.contains("DEFAULT_BYTE_BLOCK_SIZE")));
+            for (k, line) in block.iter().enumerate() {
+                let code = line.trim_start();
+                if !code.starts_with("//") && NAMES.iter().any(|n| code.contains(n)) && !allowed {
+                    leaks.push(format!("src/{rel}:{}: {code}", start + k + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "arch-specific code outside the arch files:\n{}",
+        leaks.join("\n")
+    );
+}
