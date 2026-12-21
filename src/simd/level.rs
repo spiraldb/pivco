@@ -11,7 +11,10 @@
 //! The `unsafe` arms trust the value: obtain a `Level` only from [`level`], never by naming a
 //! variant other than [`Level::Scalar`].
 //!
-//! See `SIMD.md` for how to tell which code a function runs and for the planned follow-up.
+//! Follow-up: kernels can't inline into the baseline-compiled codec. A zero-sized token type per
+//! level (`match S::LEVEL`), with one `#[target_feature]` entry per level at each public function
+//! and recursion point, would let them inline. A microbenchmark gained about 20% at 64-byte nodes and
+//! nothing at 2 KiB, so measure node sizes first.
 
 /// The best kernel set this CPU can run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
