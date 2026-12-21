@@ -74,7 +74,7 @@ use core::arch::aarch64::vuzp1q_u32;
 use core::arch::aarch64::vzip1q_u64;
 use core::arch::aarch64::vzip2q_u64;
 
-use super::super::RansEncSlot16;
+use super::super::arch::RansEncSlot16;
 
 #[cfg(target_endian = "little")]
 #[repr(align(16))]

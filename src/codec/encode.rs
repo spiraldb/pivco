@@ -71,6 +71,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
     }
     let k_right = pack_eq_bytes(lvl, symbols, right_sym, &mut bm_scratch[..nbytes]);
     write_split_node_bitmap(
+        lvl,
         &bm_scratch[..nbytes],
         n,
         k_right,
@@ -198,6 +199,7 @@ fn encode_node(
             }
 
             write_split_node_bitmap(
+                lvl,
                 &bm_scratch[..nbytes],
                 n,
                 k_right,

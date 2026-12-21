@@ -267,7 +267,7 @@ fn decode_leaf_pair_root<T: Trace>(
             for_each_sparse_index(idx_bytes, len, |i| out[i] = rare)?;
         }
         ParsedNode::Coded { bm, .. } => {
-            let dense = bm.materialize(len, dec.bm_buf, dec.trace)?;
+            let dense = bm.materialize(dec.lvl, len, dec.bm_buf, dec.trace)?;
             dec.trace.bitmap(0, dense);
             merge_cst_cst(lvl, dense, len, left, right, &mut out[..len]);
         }
@@ -483,14 +483,14 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         let k_left = block_len - k_right;
         match (left_child, right_child) {
             (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
-                let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
+                let bm_slice = bm.materialize(self.lvl, block_len, self.bm_buf, self.trace)?;
                 merge_cst_cst(self.lvl, bm_slice, block_len, l_sym, r_sym, caller_out);
             }
             (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                 if k_right > 0 && !self.decode_node(r_idx, k_right, root_buf, scratch) {
                     return Err(self.take_err());
                 }
-                let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
+                let bm_slice = bm.materialize(self.lvl, block_len, self.bm_buf, self.trace)?;
                 let vc = merge_cst_vec(self.lvl, bm_slice, block_len, l_sym, root_buf, caller_out);
                 if vc != k_right {
                     caller_out.fill(0);
@@ -501,7 +501,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 if k_left > 0 && !self.decode_node(l_idx, k_left, root_buf, scratch) {
                     return Err(self.take_err());
                 }
-                let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
+                let bm_slice = bm.materialize(self.lvl, block_len, self.bm_buf, self.trace)?;
                 let vc = merge_vec_cst(self.lvl, bm_slice, block_len, root_buf, r_sym, caller_out);
                 if vc != k_left {
                     caller_out.fill(0);
@@ -520,7 +520,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 {
                     return Err(self.take_err());
                 }
-                let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
+                let bm_slice = bm.materialize(self.lvl, block_len, self.bm_buf, self.trace)?;
                 let rc =
                     merge_vec_vec(self.lvl, bm_slice, block_len, root_buf, scratch, caller_out);
                 if rc != k_right {
@@ -612,7 +612,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 let k_left = len - k_right;
                 match (left_child, right_child) {
                     (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
-                        let bm_slice = match bm.materialize(len, self.bm_buf, self.trace) {
+                        let bm_slice = match bm.materialize(self.lvl, len, self.bm_buf, self.trace)
+                        {
                             Ok(s) => s,
                             Err(e) => return self.fail(e),
                         };
@@ -624,7 +625,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                         {
                             return false;
                         }
-                        let bm_slice = match bm.materialize(len, self.bm_buf, self.trace) {
+                        let bm_slice = match bm.materialize(self.lvl, len, self.bm_buf, self.trace)
+                        {
                             Ok(s) => s,
                             Err(e) => return self.fail(e),
                         };
@@ -640,7 +642,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                         {
                             return false;
                         }
-                        let bm_slice = match bm.materialize(len, self.bm_buf, self.trace) {
+                        let bm_slice = match bm.materialize(self.lvl, len, self.bm_buf, self.trace)
+                        {
                             Ok(s) => s,
                             Err(e) => return self.fail(e),
                         };
@@ -664,10 +667,11 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                             if k_right > 0 && !self.decode_node(r_idx, k_right, scr, out) {
                                 return false;
                             }
-                            let bm_slice = match bm.materialize(len, self.bm_buf, self.trace) {
-                                Ok(s) => s,
-                                Err(e) => return self.fail(e),
-                            };
+                            let bm_slice =
+                                match bm.materialize(self.lvl, len, self.bm_buf, self.trace) {
+                                    Ok(s) => s,
+                                    Err(e) => return self.fail(e),
+                                };
                             self.trace.bitmap(node_idx, bm_slice);
                             let rc = merge_vec_vec_in_place_left(
                                 self.lvl, bm_slice, len, k_right, scr, out,
@@ -687,10 +691,11 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                             ) {
                                 return false;
                             }
-                            let bm_slice = match bm.materialize(len, self.bm_buf, self.trace) {
-                                Ok(s) => s,
-                                Err(e) => return self.fail(e),
-                            };
+                            let bm_slice =
+                                match bm.materialize(self.lvl, len, self.bm_buf, self.trace) {
+                                    Ok(s) => s,
+                                    Err(e) => return self.fail(e),
+                                };
                             self.trace.bitmap(node_idx, bm_slice);
                             let rc = merge_vec_vec_in_place_right(
                                 self.lvl, bm_slice, len, scr, k_left, out,

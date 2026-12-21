@@ -64,6 +64,7 @@ pub(crate) fn encode_block_symbols_spine(
     let root_ones = if root_right { n - child_len } else { child_len };
     let start = body.len();
     write_split_node_bitmap(
+        lvl,
         &bm_scratch[..stride],
         n,
         root_ones,
@@ -77,6 +78,7 @@ pub(crate) fn encode_block_symbols_spine(
     )?;
     if child_len != 0 {
         write_split_node_bitmap(
+            lvl,
             &bm_scratch[stride..stride + child_len.div_ceil(8)],
             child_len,
             child_ones,

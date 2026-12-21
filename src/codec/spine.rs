@@ -104,7 +104,7 @@ impl DecodeWorkspace {
                 }
                 ParsedNode::Coded { n_right, bm, .. } => {
                     let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-                    let bm_slice = bm.materialize(block_len, &mut bm_buf, &mut ())?;
+                    let bm_slice = bm.materialize(lvl, block_len, &mut bm_buf, &mut ())?;
                     if !both_leaves && !matches!(bm, EncodedBitmap::Sparse { .. }) {
                         pivco_ensure_eq!(
                             popcount_bits(lvl, bm_slice, block_len),
@@ -373,14 +373,14 @@ fn eval_spine_node(
                 let (Some(lc), Some(rc)) = (left_const, right_const) else {
                     unreachable!("both_leaves implies constant outcomes on both children");
                 };
-                let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
+                let bm_slice = bm_src.materialize(lvl, n, bm_scratch, &mut ())?;
                 merge_cst_cst(lvl, bm_slice, n, lc, rc, &mut out01[..n]);
                 return Ok(());
             }
 
             match (left_const, right_const) {
                 (Some(lc), Some(rc)) => {
-                    let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
+                    let bm_slice = bm_src.materialize(lvl, n, bm_scratch, &mut ())?;
                     pivco_ensure_eq!(
                         popcount_bits(lvl, bm_slice, n),
                         k_right,
@@ -412,7 +412,7 @@ fn eval_spine_node(
                             )?,
                         }
                     }
-                    let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
+                    let bm_slice = bm_src.materialize(lvl, n, bm_scratch, &mut ())?;
                     let vc = merge_vec_cst_in_place(lvl, bm_slice, n, k_right, rc, out01);
                     pivco_ensure_eq!(vc, k_left, "Corrupt PIVCO bitmap popcount mismatch");
                     Ok(())
@@ -445,7 +445,7 @@ fn eval_spine_node(
                             )?,
                         }
                     }
-                    let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
+                    let bm_slice = bm_src.materialize(lvl, n, bm_scratch, &mut ())?;
                     let vc = merge_cst_vec_in_place(lvl, bm_slice, n, lc, k_left, out01);
                     pivco_ensure_eq!(vc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
                     Ok(())

@@ -307,3 +307,59 @@ pub(super) fn accumulate_histogram_simd(
         Kind::Scalar => false,
     }
 }
+
+/// No encode kernel reads tables here.
+pub(crate) struct RansEncTables;
+
+impl RansEncTables {
+    #[expect(
+        clippy::unnecessary_box_returns,
+        reason = "same signature as the SIMD arches' large tables"
+    )]
+    pub(crate) fn new(_syms: &[super::RansEncSym; 256]) -> alloc::boxed::Box<Self> {
+        alloc::boxed::Box::new(Self)
+    }
+}
+
+pub(super) fn encode_byte_rans(
+    lvl: Level,
+    _bm: &[u8],
+    _flip: u8,
+    _tail_mask: u8,
+    _tables: &RansEncTables,
+    _states: &mut [u32; 32],
+    _emitted_rev: &mut alloc::vec::Vec<u16>,
+) -> bool {
+    match lvl.get() {
+        Kind::Scalar => false,
+    }
+}
+
+pub(super) fn decode_byte_rans(
+    lvl: Level,
+    _states: &mut [u32; 32],
+    _table: &[u32; 2048],
+    _words: &[[u8; 2]],
+    _xor_mask: u8,
+    _rans_l: u32,
+    _out: &mut [core::mem::MaybeUninit<u8>],
+) -> Option<crate::error::Result<usize>> {
+    match lvl.get() {
+        Kind::Scalar => None,
+    }
+}
+
+/// # Safety
+/// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
+pub(super) unsafe fn reverse_copy_u16_le(lvl: Level, words_rev: &[u16], dst_bytes: *mut u8) {
+    match lvl.get() {
+        // SAFETY: the caller's contract.
+        Kind::Scalar => unsafe { super::reverse_copy_u16_le_scalar(words_rev, dst_bytes) },
+    }
+}
+
+pub(super) fn count_pop01238_bytes(lvl: Level, bytes: &[u8], flip: u8) -> [usize; 5] {
+    match lvl.get() {
+        Kind::Scalar => super::count_pop01238_bytes_scalar(bytes, flip),
+    }
+}

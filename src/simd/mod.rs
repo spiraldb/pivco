@@ -1695,43 +1695,46 @@ pub(crate) unsafe fn dp_double_row_simd(
 }
 
 /// Compact 16-byte per-symbol rANS encode slot for 4x4 NEON transpose + 32-bit reciprocal division.
-#[cfg(any(target_arch = "aarch64", test))]
-#[repr(C, align(16))]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct RansEncSlot16 {
+/// One symbol of a static byte-rANS encode model, from which each arch builds its
+/// [`RansEncTables`] layout.
+#[derive(Clone, Copy)]
+#[allow(
+    dead_code,
+    reason = "each arch's tables read a different subset, some none"
+)]
+pub(crate) struct RansEncSym {
     pub(crate) x_max: u32,
-    pub(crate) mul32: u32,
-    pub(crate) neg_sh: i32,
-    pub(crate) freq_cum: u32,
+    pub(crate) freq: u32,
+    pub(crate) cumfreq: u32,
+    pub(crate) recip: u64,
 }
 
-/// Struct-of-arrays and 16B-aligned slot encode tables of one static byte-rANS model.
-pub(crate) struct RansEncTables {
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) x_max: [u32; 256],
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) freq: [u32; 256],
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) cumfreq: [u32; 256],
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) recip: [u64; 256],
-    /// Packed AVX2 encode slot: `mul32 | ((freq | (cumfreq << 12) | (shift << 23)) << 32)`.
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) avx2_pack: [u64; 256],
-    #[cfg(any(target_arch = "aarch64", test))]
-    pub(crate) slots16: [RansEncSlot16; 256],
+#[allow(dead_code, reason = "the scalar arch keeps no encode tables")]
+impl RansEncSym {
+    /// 32-bit reciprocal `(mul32, shift)` with `s / freq == (s * mul32) >> shift` for every state
+    /// `s < x_max`.
+    pub(crate) fn recip32(self) -> (u32, u32) {
+        let freq = self.freq;
+        if freq.is_power_of_two() {
+            (1u32 << 31, 31 + freq.trailing_zeros())
+        } else {
+            let l = 32 - (freq - 1).leading_zeros();
+            ((((1u64 << (31 + l)) / u64::from(freq)) + 1) as u32, 31 + l)
+        }
+    }
 }
 
-#[cfg(any(
-    target_arch = "x86_64",
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    )
-))]
+/// Static byte-rANS encode tables in the layout this arch's kernels read.
+pub(crate) use arch::RansEncTables;
+
+/// Reserves room for one word per lane per stripe plus a 16-word store overhang, runs `encode`
+/// on it and keeps the words it reports written.
+///
+/// # Safety
+/// `encode` writes only inside that room and initializes the words it reports.
 #[inline]
-fn run_rans_encode(
+#[allow(dead_code, reason = "only the SIMD arches have rANS kernels")]
+unsafe fn run_rans_encode(
     bm_len: usize,
     emitted_rev: &mut Vec<u16>,
     encode: impl FnOnce(*mut u16) -> usize,
@@ -1753,6 +1756,7 @@ fn run_rans_encode(
 /// touching anything when no SIMD kernel applies.
 #[inline]
 pub(crate) fn encode_byte_rans_simd(
+    lvl: Level,
     bm: &[u8],
     flip: u8,
     tail_mask: u8,
@@ -1760,46 +1764,7 @@ pub(crate) fn encode_byte_rans_simd(
     states: &mut [u32; 32],
     emitted_rev: &mut Vec<u16>,
 ) -> bool {
-    if bm.is_empty() {
-        return false;
-    }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
-    {
-        if !neon_disabled_for_tests() {
-            return run_rans_encode(bm.len(), emitted_rev, |out| {
-                // SAFETY: `aarch64` guarantees NEON, and `out` has room for 16-word overhang.
-                unsafe {
-                    neon::encode_byte_rans_neon(bm, flip, tail_mask, &tables.slots16, states, out)
-                }
-            });
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            return run_rans_encode(bm.len(), emitted_rev, |out| {
-                // SAFETY: Runtime CPUID verified the AVX-512 set, and `out` has room for one word
-                // per lane per stripe plus a 16-word store overhang.
-                unsafe {
-                    x86_512::encode_byte_rans_avx512(bm, flip, tail_mask, tables, states, out)
-                }
-            });
-        }
-        if feats.avx2 && feats.popcnt {
-            return run_rans_encode(bm.len(), emitted_rev, |out| {
-                // SAFETY: Runtime CPUID verified `AVX2`+`POPCNT`, and `out` has room for one word
-                // per lane per stripe plus a 16-word store overhang.
-                unsafe { x86::encode_byte_rans_avx2(bm, flip, tail_mask, tables, states, out) }
-            });
-        }
-    }
-    let _ = (bm, flip, tail_mask, tables, states, emitted_rev);
-    false
+    !bm.is_empty() && arch::encode_byte_rans(lvl, bm, flip, tail_mask, tables, states, emitted_rev)
 }
 
 /// Decodes a 32-lane static byte-rANS bitmap stream with SIMD when this CPU has a kernel for it.
@@ -1810,6 +1775,7 @@ pub(crate) fn encode_byte_rans_simd(
 /// `table[slot]` packs `byte | bias << 8 | freq << 19` for each of the 2048 slots.
 #[inline]
 pub(crate) fn decode_byte_rans(
+    lvl: Level,
     states: &mut [u32; 32],
     table: &[u32; 2048],
     words: &[[u8; 2]],
@@ -1817,61 +1783,14 @@ pub(crate) fn decode_byte_rans(
     rans_l: u32,
     out: &mut [MaybeUninit<u8>],
 ) -> Option<crate::error::Result<usize>> {
-    let read: Option<Option<usize>> = 'simd: {
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        if !neon_disabled_for_tests() {
-            // SAFETY: `aarch64` guarantees NEON; `out` holds `out.len()` bytes.
-            break 'simd Some(unsafe {
-                neon::decode_byte_rans_neon(
-                    states,
-                    table,
-                    words,
-                    xor_mask,
-                    rans_l,
-                    out.as_mut_ptr().cast(),
-                    out.len(),
-                )
-            });
-        }
-        #[cfg(target_arch = "x86_64")]
-        {
-            let feats = x86::features();
-            if feats.avx512 {
-                // SAFETY: AVX-512 support was checked at runtime; `out` holds `out.len()` bytes.
-                break 'simd Some(unsafe {
-                    x86_512::decode_byte_rans_avx512(
-                        states,
-                        table,
-                        words,
-                        xor_mask,
-                        rans_l,
-                        out.as_mut_ptr().cast(),
-                        out.len(),
-                    )
-                });
-            }
-            if feats.avx2 && feats.popcnt {
-                // SAFETY: Runtime CPUID verified `avx2+popcnt`; `out` holds `out.len()` bytes.
-                break 'simd Some(unsafe {
-                    x86::decode_byte_rans_avx2(
-                        states,
-                        table,
-                        words,
-                        xor_mask,
-                        rans_l,
-                        out.as_mut_ptr().cast(),
-                        out.len(),
-                    )
-                });
-            }
-        }
-        let _ = (states, table, words, xor_mask, rans_l, out);
-        break 'simd None;
-    };
-    read.map(|r| {
-        r.ok_or_else(|| {
-            crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
-        })
+    arch::decode_byte_rans(lvl, states, table, words, xor_mask, rans_l, out)
+}
+
+/// The words a byte-rANS decode kernel read, or an error when it ran out of them.
+#[allow(dead_code, reason = "only the SIMD arches have rANS kernels")]
+fn rans_words_read(read: Option<usize>) -> crate::error::Result<usize> {
+    read.ok_or_else(|| {
+        crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
     })
 }
 
@@ -1880,33 +1799,16 @@ pub(crate) fn decode_byte_rans(
 /// # Safety
 /// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
 #[inline]
-pub(crate) unsafe fn reverse_copy_u16_le(words_rev: &[u16], dst_bytes: *mut u8) {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
-    {
-        if !neon_disabled_for_tests() {
-            // SAFETY: `cfg` guarantees NEON on little-endian `aarch64`; caller upholds `dst_bytes`.
-            unsafe { neon::reverse_copy_u16_le_neon(words_rev, dst_bytes) };
-            return;
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if words_rev.len() >= 32 && feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set; caller upholds `dst_bytes`.
-            unsafe { x86_512::reverse_copy_u16_le_avx512(words_rev, dst_bytes) };
-            return;
-        }
-        if words_rev.len() >= 16 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`; caller upholds `dst_bytes`.
-            unsafe { x86::reverse_copy_u16_le_avx2(words_rev, dst_bytes) };
-            return;
-        }
-    }
+pub(crate) unsafe fn reverse_copy_u16_le(lvl: Level, words_rev: &[u16], dst_bytes: *mut u8) {
+    // SAFETY: the caller's contract.
+    unsafe { arch::reverse_copy_u16_le(lvl, words_rev, dst_bytes) }
+}
+
+/// Portable scalar implementation of [`reverse_copy_u16_le`].
+///
+/// # Safety
+/// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
+unsafe fn reverse_copy_u16_le_scalar(words_rev: &[u16], dst_bytes: *mut u8) {
     for (idx, &word) in words_rev.iter().rev().enumerate() {
         let le = word.to_le_bytes();
         // SAFETY: `idx * 2 + 2 <= words_rev.len() * 2`.
@@ -1920,27 +1822,8 @@ pub(crate) unsafe fn reverse_copy_u16_le(words_rev: &[u16], dst_bytes: *mut u8) 
 /// Counts `[w == 0, w == 1, w == 2, w == 3, w == 8]` where `w = (b ^ flip).count_ones()` across
 /// `bytes` with SIMD when available, using zero stack memory.
 #[inline]
-pub(crate) fn count_pop01238_bytes(bytes: &[u8], flip: u8) -> [usize; 5] {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if !neon_disabled_for_tests() && bytes.len() >= 16 {
-            // SAFETY: `cfg` guarantees NEON.
-            return unsafe { neon::count_pop01238_bytes_neon(bytes, flip) };
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512_hist {
-            // SAFETY: Runtime CPUID verified `avx512f+bw+bitalg+bmi2+popcnt`.
-            return unsafe { x86_512::count_pop01238_bytes_ice(bytes, flip) };
-        }
-        if bytes.len() >= 32 && feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`.
-            return unsafe { x86::count_pop01238_bytes_avx2(bytes, flip) };
-        }
-    }
-    count_pop01238_bytes_scalar(bytes, flip)
+pub(crate) fn count_pop01238_bytes(lvl: Level, bytes: &[u8], flip: u8) -> [usize; 5] {
+    arch::count_pop01238_bytes(lvl, bytes, flip)
 }
 
 #[inline]

@@ -6,6 +6,7 @@
 //! NEON is enabled at compile time. Each function here is called only from its op in
 //! `simd/mod.rs`, which checks the bounds the kernels rely on.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
@@ -519,5 +520,98 @@ pub(super) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [
             neon::accumulate_boolean(bytes, counts)
         },
         Kind::Scalar | Kind::Neon => false,
+    }
+}
+
+/// One 16-byte encode slot, loaded whole by the NEON kernel.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default)]
+pub(super) struct RansEncSlot16 {
+    pub(super) x_max: u32,
+    pub(super) mul32: u32,
+    pub(super) neg_sh: i32,
+    pub(super) freq_cum: u32,
+}
+
+/// 16-byte aligned encode slots for the NEON kernel.
+pub(crate) struct RansEncTables {
+    slots16: [RansEncSlot16; 256],
+}
+
+impl RansEncTables {
+    pub(crate) fn new(syms: &[super::RansEncSym; 256]) -> Box<Self> {
+        let mut t = Box::new(Self {
+            slots16: [RansEncSlot16::default(); 256],
+        });
+        for (slot, sym) in t.slots16.iter_mut().zip(syms) {
+            let (mul32, shift) = sym.recip32();
+            *slot = RansEncSlot16 {
+                x_max: sym.x_max,
+                mul32,
+                neg_sh: -(shift as i32),
+                freq_cum: sym.freq | (sym.cumfreq << 16),
+            };
+        }
+        t
+    }
+}
+
+pub(super) fn encode_byte_rans(
+    lvl: Level,
+    bm: &[u8],
+    flip: u8,
+    tail_mask: u8,
+    tables: &RansEncTables,
+    states: &mut [u32; 32],
+    emitted_rev: &mut Vec<u16>,
+) -> bool {
+    match lvl.get() {
+        // SAFETY: NEON is enabled at compile time, and the kernel stores inside the room
+        // `run_rans_encode` reserves.
+        Kind::Neon => unsafe {
+            super::run_rans_encode(bm.len(), emitted_rev, |out| {
+                neon::encode_byte_rans_neon(bm, flip, tail_mask, &tables.slots16, states, out)
+            })
+        },
+        Kind::Scalar => false,
+    }
+}
+
+pub(super) fn decode_byte_rans(
+    lvl: Level,
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    out: &mut [MaybeUninit<u8>],
+) -> Option<crate::error::Result<usize>> {
+    let (dst, len) = (out.as_mut_ptr().cast(), out.len());
+    match lvl.get() {
+        // SAFETY: NEON is enabled at compile time; `dst` holds `len` bytes.
+        Kind::Neon => Some(super::rans_words_read(unsafe {
+            neon::decode_byte_rans_neon(states, table, words, xor_mask, rans_l, dst, len)
+        })),
+        Kind::Scalar => None,
+    }
+}
+
+/// # Safety
+/// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
+pub(super) unsafe fn reverse_copy_u16_le(lvl: Level, words_rev: &[u16], dst_bytes: *mut u8) {
+    // SAFETY: NEON is enabled at compile time, plus the caller's contract.
+    unsafe {
+        match lvl.get() {
+            Kind::Neon => neon::reverse_copy_u16_le_neon(words_rev, dst_bytes),
+            Kind::Scalar => super::reverse_copy_u16_le_scalar(words_rev, dst_bytes),
+        }
+    }
+}
+
+pub(super) fn count_pop01238_bytes(lvl: Level, bytes: &[u8], flip: u8) -> [usize; 5] {
+    match lvl.get() {
+        // SAFETY: NEON is enabled at compile time.
+        Kind::Neon if bytes.len() >= 16 => unsafe { neon::count_pop01238_bytes_neon(bytes, flip) },
+        Kind::Scalar | Kind::Neon => super::count_pop01238_bytes_scalar(bytes, flip),
     }
 }

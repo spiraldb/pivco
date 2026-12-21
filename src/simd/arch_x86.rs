@@ -7,6 +7,7 @@
 //! kernels rely on. Each `unsafe` block calls kernels whose target features the level guarantees;
 //! only [`level`] can make a [`Level`].
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
@@ -730,4 +731,121 @@ unsafe fn histogram_at_ice(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
     // SAFETY: the caller's contract, and every count has room for `bytes.len()` additions.
     unsafe { x86_512::histogram_tail_ice(bytes, counts) };
     true
+}
+
+/// Struct-of-arrays encode tables for the AVX2 and AVX-512 gathers.
+pub(crate) struct RansEncTables {
+    pub(crate) x_max: [u32; 256],
+    pub(crate) freq: [u32; 256],
+    pub(crate) cumfreq: [u32; 256],
+    pub(crate) recip: [u64; 256],
+    /// Packed AVX2 encode slot: `mul32 | ((freq | (cumfreq << 12) | (shift << 23)) << 32)`.
+    pub(crate) avx2_pack: [u64; 256],
+}
+
+impl RansEncTables {
+    pub(crate) fn new(syms: &[super::RansEncSym; 256]) -> Box<Self> {
+        let mut t = Box::new(Self {
+            x_max: [0; 256],
+            freq: [0; 256],
+            cumfreq: [0; 256],
+            recip: [0; 256],
+            avx2_pack: [0; 256],
+        });
+        for (i, sym) in syms.iter().enumerate() {
+            let (mul32, shift) = sym.recip32();
+            t.x_max[i] = sym.x_max;
+            t.freq[i] = sym.freq;
+            t.cumfreq[i] = sym.cumfreq;
+            t.recip[i] = sym.recip;
+            debug_assert!(sym.freq <= 2048 && sym.cumfreq < 2048 && (31..=42).contains(&shift));
+            let meta = sym.freq | (sym.cumfreq << 12) | (shift << 23);
+            t.avx2_pack[i] = u64::from(mul32) | (u64::from(meta) << 32);
+        }
+        t
+    }
+}
+
+pub(super) fn encode_byte_rans(
+    lvl: Level,
+    bm: &[u8],
+    flip: u8,
+    tail_mask: u8,
+    tables: &RansEncTables,
+    states: &mut [u32; 32],
+    emitted_rev: &mut Vec<u16>,
+) -> bool {
+    use super::run_rans_encode as run;
+    // SAFETY: see the module docs; each kernel stores one word per lane per stripe plus at most a
+    // 16-word overhang, the room `run_rans_encode` reserves.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => run(bm.len(), emitted_rev, |out| {
+                x86_512::encode_byte_rans_avx512(bm, flip, tail_mask, tables, states, out)
+            }),
+            Kind::Avx2 => run(bm.len(), emitted_rev, |out| {
+                x86::encode_byte_rans_avx2(bm, flip, tail_mask, tables, states, out)
+            }),
+            Kind::Scalar => false,
+        }
+    }
+}
+
+pub(super) fn decode_byte_rans(
+    lvl: Level,
+    states: &mut [u32; 32],
+    table: &[u32; 2048],
+    words: &[[u8; 2]],
+    xor_mask: u8,
+    rans_l: u32,
+    out: &mut [MaybeUninit<u8>],
+) -> Option<crate::error::Result<usize>> {
+    let (dst, len) = (out.as_mut_ptr().cast(), out.len());
+    // SAFETY: see the module docs; `dst` holds `len` bytes.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice => Some(super::rans_words_read(
+                x86_512::decode_byte_rans_avx512(states, table, words, xor_mask, rans_l, dst, len),
+            )),
+            Kind::Avx2 => Some(super::rans_words_read(x86::decode_byte_rans_avx2(
+                states, table, words, xor_mask, rans_l, dst, len,
+            ))),
+            Kind::Scalar => None,
+        }
+    }
+}
+
+/// # Safety
+/// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
+pub(super) unsafe fn reverse_copy_u16_le(lvl: Level, words_rev: &[u16], dst_bytes: *mut u8) {
+    let len = words_rev.len();
+    // SAFETY: see the module docs, plus the caller's contract.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice if len >= 32 => {
+                x86_512::reverse_copy_u16_le_avx512(words_rev, dst_bytes);
+            }
+            Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice if len >= 16 => {
+                x86::reverse_copy_u16_le_avx2(words_rev, dst_bytes);
+            }
+            Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => {
+                super::reverse_copy_u16_le_scalar(words_rev, dst_bytes);
+            }
+        }
+    }
+}
+
+pub(super) fn count_pop01238_bytes(lvl: Level, bytes: &[u8], flip: u8) -> [usize; 5] {
+    // SAFETY: see the module docs.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512Ice => x86_512::count_pop01238_bytes_ice(bytes, flip),
+            Kind::Avx2 | Kind::Avx512 if bytes.len() >= 32 => {
+                x86::count_pop01238_bytes_avx2(bytes, flip)
+            }
+            Kind::Scalar | Kind::Avx2 | Kind::Avx512 => {
+                super::count_pop01238_bytes_scalar(bytes, flip)
+            }
+        }
+    }
 }

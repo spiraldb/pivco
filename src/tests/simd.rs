@@ -916,17 +916,15 @@ fn test_simd_accumulate_histogram() -> Result<()> {
 fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
     use crate::bitmap_rans::BM_RANS_L;
     use crate::bitmap_rans::static_enc_dec_tables;
+    use crate::bitmap_rans::static_enc_syms;
 
     // 1. Verify the 32-bit reciprocal (`recip32` + `neg_rshift`) matches exact integer division
     //    `s / freq` across all 16 static Bernoulli tables at every boundary state `s < x_max`.
     for table_idx in 0..16usize {
-        let (enc_soa, _) = static_enc_dec_tables(table_idx);
-        for sym in 0..256usize {
-            let slot = enc_soa.slots16[sym];
-            let freq = slot.freq_cum & 0xFFFF;
-            let x_max = slot.x_max;
-            let recip32 = u64::from(slot.mul32);
-            let rshift = (-slot.neg_sh) as u32;
+        for (sym, enc) in static_enc_syms(table_idx).into_iter().enumerate() {
+            let (freq, x_max) = (enc.freq, enc.x_max);
+            let (mul32, rshift) = enc.recip32();
+            let recip32 = u64::from(mul32);
             for s in [
                 0u32,
                 1,
@@ -979,6 +977,7 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                     let mut states = [BM_RANS_L; 32];
                     let mut words_rev = Vec::new();
                     if encode_byte_rans_simd(
+                        crate::simd::level(),
                         &bm,
                         flip,
                         tail_mask,
@@ -991,6 +990,7 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                         let mut dec_states = states;
                         let mut out = vec![MaybeUninit::<u8>::uninit(); nbytes];
                         if let Some(res) = decode_byte_rans(
+                            crate::simd::level(),
                             &mut dec_states,
                             dec_packed,
                             &words,
@@ -1013,6 +1013,7 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                                 let mut bad_states = states;
                                 let mut bad_out = vec![MaybeUninit::<u8>::uninit(); nbytes];
                                 let trunc = decode_byte_rans(
+                                    crate::simd::level(),
                                     &mut bad_states,
                                     dec_packed,
                                     &words[..words.len() - 1],
@@ -1040,7 +1041,9 @@ fn test_simd_reverse_copy_u16_le() -> Result<()> {
             let expected: Vec<u8> = words.iter().rev().flat_map(|w| w.to_le_bytes()).collect();
             let mut actual = vec![0xAAu8; len * 2];
             // SAFETY: `actual` has `len * 2` writable bytes.
-            unsafe { crate::simd::reverse_copy_u16_le(&words, actual.as_mut_ptr()) };
+            unsafe {
+                crate::simd::reverse_copy_u16_le(crate::simd::level(), &words, actual.as_mut_ptr());
+            };
             assert_eq!(actual, expected, "len={len}");
         }
         Ok(())
@@ -1055,7 +1058,7 @@ fn test_simd_count_pop01238_bytes_matches_scalar() -> Result<()> {
             let data: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
             for flip in [0x00u8, 0xFF, 0x5A] {
                 let expected = crate::simd::test_only::count_pop01238_bytes_scalar(&data, flip);
-                let actual = crate::simd::count_pop01238_bytes(&data, flip);
+                let actual = crate::simd::count_pop01238_bytes(crate::simd::level(), &data, flip);
                 assert_eq!(actual, expected, "len={len} flip={flip:#x}");
             }
         }
