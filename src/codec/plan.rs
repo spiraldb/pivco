@@ -125,7 +125,7 @@ impl DecodeWorkspace {
         #[cfg(target_arch = "x86_64")]
         let tight = tight
             && tree.has_vec_vec
-            && match lvl {
+            && match lvl.get() {
                 Level::Scalar | Level::Avx2 => true,
                 Level::Avx512 | Level::Avx512Ice => false,
             };
@@ -408,7 +408,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         else {
             return Ok(false);
         };
-        match self.lvl {
+        match self.lvl.get() {
             Level::Scalar | Level::Avx2 => return Ok(false),
             Level::Avx512 | Level::Avx512Ice => {}
         }

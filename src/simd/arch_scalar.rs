@@ -10,6 +10,14 @@ pub(crate) enum Level {
     Scalar,
 }
 
+impl Level {
+    /// The level to `match` on.
+    #[inline]
+    pub(crate) fn get(self) -> Level {
+        self
+    }
+}
+
 /// Returns [`Level::Scalar`].
 #[inline]
 pub(crate) fn level() -> Level {
@@ -17,25 +25,25 @@ pub(crate) fn level() -> Level {
 }
 
 pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
-    match lvl {
+    match lvl.get() {
         Level::Scalar => super::popcount_bits_scalar(bm, bit_len),
     }
 }
 
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
-    match lvl {
+    match lvl.get() {
         Level::Scalar => super::all_bytes_eq_scalar(bytes, expected),
     }
 }
 
 pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
-    match lvl {
+    match lvl.get() {
         Level::Scalar => super::pack_eq_bytes_scalar(src, target_sym, bm),
     }
 }
 
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
-    match lvl {
+    match lvl.get() {
         Level::Scalar => false,
     }
 }
@@ -48,7 +56,7 @@ pub(super) fn encode_spine_bits(
     _out: &mut [u8],
     _stride: usize,
 ) -> (usize, usize) {
-    match lvl {
+    match lvl.get() {
         Level::Scalar => unreachable!("checked by encode_spine_available"),
     }
 }

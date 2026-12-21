@@ -56,7 +56,7 @@ pub(crate) fn merge_flat4(
     out: &mut [u8],
 ) -> usize {
     use crate::simd::Level;
-    match lvl {
+    match lvl.get() {
         Level::Scalar | Level::Avx2 => unreachable!("merge_flat4 needs AVX-512"),
         Level::Avx512 | Level::Avx512Ice => {}
     }

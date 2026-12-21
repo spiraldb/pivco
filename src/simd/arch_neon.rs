@@ -17,6 +17,19 @@ pub(crate) enum Level {
     Neon,
 }
 
+impl Level {
+    /// The level to `match` on. Outside tests this is always [`Level::Neon`], so every `match`
+    /// folds to its NEON arm.
+    #[inline]
+    pub(crate) fn get(self) -> Level {
+        if cfg!(all(test, feature = "std")) {
+            self
+        } else {
+            Level::Neon
+        }
+    }
+}
+
 /// Returns [`Level::Neon`], unless a test disabled it.
 #[inline]
 pub(crate) fn level() -> Level {
@@ -28,7 +41,7 @@ pub(crate) fn level() -> Level {
 }
 
 pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
-    match lvl {
+    match lvl.get() {
         // The kernel's `u16` lane counters cover at most 524,280 bits.
         // SAFETY: NEON is enabled at compile time.
         Level::Neon if (128..=524_280).contains(&bit_len) => unsafe {
@@ -39,7 +52,7 @@ pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
 }
 
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
-    match lvl {
+    match lvl.get() {
         // SAFETY: NEON is enabled at compile time.
         Level::Neon if bytes.len() >= 16 => unsafe { neon::all_bytes_eq_neon(bytes, expected) },
         Level::Scalar | Level::Neon => super::all_bytes_eq_scalar(bytes, expected),
@@ -47,7 +60,7 @@ pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
 }
 
 pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
-    match lvl {
+    match lvl.get() {
         // SAFETY: NEON is enabled at compile time.
         Level::Neon if src.len() >= 8 => unsafe { neon::pack_eq_bytes_neon(src, target_sym, bm) },
         Level::Scalar | Level::Neon => super::pack_eq_bytes_scalar(src, target_sym, bm),
@@ -55,7 +68,7 @@ pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8
 }
 
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
-    match lvl {
+    match lvl.get() {
         Level::Scalar | Level::Neon => false,
     }
 }
@@ -68,7 +81,7 @@ pub(super) fn encode_spine_bits(
     _out: &mut [u8],
     _stride: usize,
 ) -> (usize, usize) {
-    match lvl {
+    match lvl.get() {
         Level::Scalar | Level::Neon => unreachable!("checked by encode_spine_available"),
     }
 }
