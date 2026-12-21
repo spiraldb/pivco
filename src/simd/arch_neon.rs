@@ -8,9 +8,14 @@
 
 use super::neon;
 
+/// The kernel set a call may use. Only [`level`] makes one, so holding one proves the CPU
+/// supports it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Level(Kind);
+
 /// The kernel set this build runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Level {
+enum Kind {
     /// Portable code only. Tests that disable NEON run at this level.
     Scalar,
     /// `aarch64` NEON, known at compile time.
@@ -18,25 +23,25 @@ pub(crate) enum Level {
 }
 
 impl Level {
-    /// The level to `match` on. Outside tests this is always [`Level::Neon`], so every `match`
+    /// The level to `match` on. Outside tests this is always [`Kind::Neon`], so every `match`
     /// folds to its NEON arm.
     #[inline]
-    pub(crate) fn get(self) -> Level {
+    fn get(self) -> Kind {
         if cfg!(all(test, feature = "std")) {
-            self
+            self.0
         } else {
-            Level::Neon
+            Kind::Neon
         }
     }
 }
 
-/// Returns [`Level::Neon`], unless a test disabled it.
+/// Returns [`Kind::Neon`], unless a test disabled it.
 #[inline]
 pub(crate) fn level() -> Level {
     if super::neon_disabled_for_tests() {
-        Level::Scalar
+        Level(Kind::Scalar)
     } else {
-        Level::Neon
+        Level(Kind::Neon)
     }
 }
 
@@ -44,10 +49,10 @@ pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
     match lvl.get() {
         // The kernel's `u16` lane counters cover at most 524,280 bits.
         // SAFETY: NEON is enabled at compile time.
-        Level::Neon if (128..=524_280).contains(&bit_len) => unsafe {
+        Kind::Neon if (128..=524_280).contains(&bit_len) => unsafe {
             neon::popcount_bits_neon(bm, bit_len)
         },
-        Level::Scalar | Level::Neon => super::popcount_bits_scalar(bm, bit_len),
+        Kind::Scalar | Kind::Neon => super::popcount_bits_scalar(bm, bit_len),
     }
 }
 
@@ -55,37 +60,37 @@ pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
     match lvl.get() {
         // Mask the vector holding `pos` rather than count up to 15 trailing bytes one by one.
         // SAFETY: NEON is enabled at compile time, and the guard covers the kernel's bounds.
-        Level::Neon if pos < 524_288 && pos / 128 < bm.len() / 16 => unsafe {
+        Kind::Neon if pos < 524_288 && pos / 128 < bm.len() / 16 => unsafe {
             neon::rank_before_neon(bm, pos)
         },
         // SAFETY: NEON is enabled at compile time.
-        Level::Neon if (128..=524_280).contains(&pos) => unsafe {
+        Kind::Neon if (128..=524_280).contains(&pos) => unsafe {
             neon::popcount_bits_neon(bm, pos)
         },
-        Level::Scalar | Level::Neon => super::popcount_bits_scalar(bm, pos),
+        Kind::Scalar | Kind::Neon => super::popcount_bits_scalar(bm, pos),
     }
 }
 
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
     match lvl.get() {
         // SAFETY: NEON is enabled at compile time.
-        Level::Neon if bytes.len() >= 16 => unsafe { neon::all_bytes_eq_neon(bytes, expected) },
-        Level::Scalar | Level::Neon => super::all_bytes_eq_scalar(bytes, expected),
+        Kind::Neon if bytes.len() >= 16 => unsafe { neon::all_bytes_eq_neon(bytes, expected) },
+        Kind::Scalar | Kind::Neon => super::all_bytes_eq_scalar(bytes, expected),
     }
 }
 
 pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
     match lvl.get() {
         // SAFETY: NEON is enabled at compile time.
-        Level::Neon if src.len() >= 8 => unsafe { neon::pack_eq_bytes_neon(src, target_sym, bm) },
-        Level::Scalar | Level::Neon => super::pack_eq_bytes_scalar(src, target_sym, bm),
+        Kind::Neon if src.len() >= 8 => unsafe { neon::pack_eq_bytes_neon(src, target_sym, bm) },
+        Kind::Scalar | Kind::Neon => super::pack_eq_bytes_scalar(src, target_sym, bm),
     }
 }
 
 #[cfg(test)]
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
     match lvl.get() {
-        Level::Scalar | Level::Neon => false,
+        Kind::Scalar | Kind::Neon => false,
     }
 }
 
@@ -98,19 +103,19 @@ pub(super) fn encode_spine_bits(
     _stride: usize,
 ) -> Option<(usize, usize)> {
     match lvl.get() {
-        Level::Scalar | Level::Neon => None,
+        Kind::Scalar | Kind::Neon => None,
     }
 }
 
 pub(super) fn merges_need_overread(lvl: Level, _has_vec_vec: bool) -> bool {
     match lvl.get() {
-        Level::Scalar | Level::Neon => true,
+        Kind::Scalar | Kind::Neon => true,
     }
 }
 
 pub(super) fn flat4_merge_available(lvl: Level) -> bool {
     match lvl.get() {
-        Level::Scalar | Level::Neon => false,
+        Kind::Scalar | Kind::Neon => false,
     }
 }
 
@@ -123,6 +128,6 @@ pub(super) fn merge_flat4(
     _out: &mut [u8],
 ) -> usize {
     match lvl.get() {
-        Level::Scalar | Level::Neon => unreachable!("checked by flat4_merge_available"),
+        Kind::Scalar | Kind::Neon => unreachable!("checked by flat4_merge_available"),
     }
 }

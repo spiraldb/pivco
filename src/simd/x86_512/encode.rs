@@ -48,7 +48,7 @@ use super::low_mask;
 ///
 /// `bm` holds at least `k.div_ceil(8)` bytes.
 #[target_feature(enable = "avx512f,avx512bw,avx512vpopcntdq,bmi2")]
-pub(in crate::simd) unsafe fn popcount_bits_avx512(bm: &[u8], k: usize) -> usize {
+pub(in crate::simd) unsafe fn popcount_bits_ice(bm: &[u8], k: usize) -> usize {
     let full_bytes = k >> 3;
     let ptr = bm.as_ptr();
     let mut acc = _mm512_setzero_si512();
@@ -582,10 +582,10 @@ unsafe fn hist_consume_bin(data: &mut [MaybeUninit<u8>], n: usize, hist16: &mut 
     }
 }
 
-/// Bytes per top-two-bit bin buffer in [`histogram_avx512`].
+/// Bytes per top-two-bit bin buffer in [`histogram_ice`].
 const HIST_BIN_BYTES: usize = 16 * 1024;
 
-/// Scratch bytes [`histogram_avx512`] needs: four bin buffers.
+/// Scratch bytes [`histogram_ice`] needs: four bin buffers.
 const HIST_SCRATCH_BYTES: usize = 4 * HIST_BIN_BYTES;
 
 /// Positional (bit-plane) byte histogram, adding into `counts`.
@@ -603,10 +603,10 @@ const HIST_SCRATCH_BYTES: usize = 4 * HIST_BIN_BYTES;
 #[target_feature(
     enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,gfni,avx512bitalg,popcnt"
 )]
-unsafe fn histogram_avx512(bytes: &[u8], counts: &mut [u64; 256], scratch: &mut [MaybeUninit<u8>]) {
+unsafe fn histogram_ice(bytes: &[u8], counts: &mut [u64; 256], scratch: &mut [MaybeUninit<u8>]) {
     let (blocks, tail) = bytes.as_chunks::<64>();
     // SAFETY: Each iterator item is a complete, readable 64-byte block.
-    unsafe { histogram_blocks_avx512(blocks.iter(), counts, scratch) };
+    unsafe { histogram_blocks_ice(blocks.iter(), counts, scratch) };
     for &b in tail {
         counts[usize::from(b)] += 1;
     }
@@ -616,7 +616,7 @@ unsafe fn histogram_avx512(bytes: &[u8], counts: &mut [u64; 256], scratch: &mut 
 #[target_feature(
     enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,avx512bitalg,gfni,popcnt"
 )]
-unsafe fn histogram_blocks_avx512<'a>(
+unsafe fn histogram_blocks_ice<'a>(
     mut blocks: impl Iterator<Item = &'a [u8; 64]>,
     counts: &mut [u64; 256],
     scratch: &mut [MaybeUninit<u8>],
@@ -744,16 +744,16 @@ fn with_hist_scratch(f: impl FnOnce(&mut [MaybeUninit<u8>])) {
 /// Counts using a reusable heap scratch buffer, separate from scalar and AVX2 callers.
 ///
 /// # Safety
-/// The CPU feature and count-overflow requirements are those of [`histogram_avx512`].
+/// The CPU feature and count-overflow requirements are those of [`histogram_ice`].
 #[inline(never)]
 #[target_feature(
     enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,gfni,avx512bitalg,popcnt"
 )]
-unsafe fn histogram_stack_avx512(bytes: &[u8], counts: &mut [u64; 256]) {
+unsafe fn histogram_stack_ice(bytes: &[u8], counts: &mut [u64; 256]) {
     with_hist_scratch(|scratch| {
         // SAFETY: `with_hist_scratch` supplies `HIST_SCRATCH_BYTES` bytes; the bin writer
         // initializes every live prefix, and `hist_consume_bin` initializes rounded tails.
-        unsafe { histogram_avx512(bytes, counts, scratch) };
+        unsafe { histogram_ice(bytes, counts, scratch) };
     });
 }
 
@@ -766,7 +766,7 @@ unsafe fn histogram_stack_avx512(bytes: &[u8], counts: &mut [u64; 256]) {
 #[target_feature(
     enable = "avx512f,avx512bw,avx512vl,avx512vbmi,avx512vbmi2,gfni,avx512bitalg,popcnt"
 )]
-pub(in crate::simd) unsafe fn histogram_tail_avx512(bytes: &[u8], counts: &mut [u64; 256]) {
+pub(in crate::simd) unsafe fn histogram_tail_ice(bytes: &[u8], counts: &mut [u64; 256]) {
     let Some(&last) = bytes.last() else {
         return;
     };
@@ -782,7 +782,7 @@ pub(in crate::simd) unsafe fn histogram_tail_avx512(bytes: &[u8], counts: &mut [
     }
     if end == bytes.len() {
         // SAFETY: The original histogram has the same bounds and CPU requirements.
-        unsafe { histogram_stack_avx512(bytes, counts) };
+        unsafe { histogram_stack_ice(bytes, counts) };
         return;
     }
     // The caller guarantees that no bin can overflow after adding bytes.len().
@@ -795,5 +795,5 @@ pub(in crate::simd) unsafe fn histogram_tail_avx512(bytes: &[u8], counts: &mut [
         return;
     }
     // SAFETY: The original histogram accepts every remaining prefix.
-    unsafe { histogram_stack_avx512(bytes, counts) };
+    unsafe { histogram_stack_ice(bytes, counts) };
 }

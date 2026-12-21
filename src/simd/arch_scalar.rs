@@ -3,9 +3,14 @@
 
 //! Targets without SIMD kernels run the portable version of every op.
 
+/// The kernel set a call may use. Only [`level`] makes one, so holding one proves the CPU
+/// supports it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Level(Kind);
+
 /// The only level on this target.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Level {
+enum Kind {
     /// Portable code only.
     Scalar,
 }
@@ -13,45 +18,45 @@ pub(crate) enum Level {
 impl Level {
     /// The level to `match` on.
     #[inline]
-    pub(crate) fn get(self) -> Level {
-        self
+    fn get(self) -> Kind {
+        self.0
     }
 }
 
-/// Returns [`Level::Scalar`].
+/// Returns [`Kind::Scalar`].
 #[inline]
 pub(crate) fn level() -> Level {
-    Level::Scalar
+    Level(Kind::Scalar)
 }
 
 pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
     match lvl.get() {
-        Level::Scalar => super::popcount_bits_scalar(bm, bit_len),
+        Kind::Scalar => super::popcount_bits_scalar(bm, bit_len),
     }
 }
 
 pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
     match lvl.get() {
-        Level::Scalar => super::popcount_bits_scalar(bm, pos),
+        Kind::Scalar => super::popcount_bits_scalar(bm, pos),
     }
 }
 
 pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
     match lvl.get() {
-        Level::Scalar => super::all_bytes_eq_scalar(bytes, expected),
+        Kind::Scalar => super::all_bytes_eq_scalar(bytes, expected),
     }
 }
 
 pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
     match lvl.get() {
-        Level::Scalar => super::pack_eq_bytes_scalar(src, target_sym, bm),
+        Kind::Scalar => super::pack_eq_bytes_scalar(src, target_sym, bm),
     }
 }
 
 #[cfg(test)]
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
     match lvl.get() {
-        Level::Scalar => false,
+        Kind::Scalar => false,
     }
 }
 
@@ -64,19 +69,19 @@ pub(super) fn encode_spine_bits(
     _stride: usize,
 ) -> Option<(usize, usize)> {
     match lvl.get() {
-        Level::Scalar => None,
+        Kind::Scalar => None,
     }
 }
 
 pub(super) fn merges_need_overread(lvl: Level, _has_vec_vec: bool) -> bool {
     match lvl.get() {
-        Level::Scalar => true,
+        Kind::Scalar => true,
     }
 }
 
 pub(super) fn flat4_merge_available(lvl: Level) -> bool {
     match lvl.get() {
-        Level::Scalar => false,
+        Kind::Scalar => false,
     }
 }
 
@@ -89,6 +94,6 @@ pub(super) fn merge_flat4(
     _out: &mut [u8],
 ) -> usize {
     match lvl.get() {
-        Level::Scalar => unreachable!("checked by flat4_merge_available"),
+        Kind::Scalar => unreachable!("checked by flat4_merge_available"),
     }
 }

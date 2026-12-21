@@ -1329,7 +1329,7 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
                 .all(|&count| count <= u64::MAX - bytes.len() as u64)
         {
             // SAFETY: Runtime CPUID verified the complete histogram feature set.
-            unsafe { x86_512::histogram_tail_avx512(bytes, counts) };
+            unsafe { x86_512::histogram_tail_ice(bytes, counts) };
             return true;
         }
     }
@@ -2372,7 +2372,7 @@ pub(crate) fn count_pop01238_bytes(bytes: &[u8], flip: u8) -> [usize; 5] {
         let feats = x86::features();
         if feats.avx512_hist {
             // SAFETY: Runtime CPUID verified `avx512f+bw+bitalg+bmi2+popcnt`.
-            return unsafe { x86_512::count_pop01238_bytes_avx512(bytes, flip) };
+            return unsafe { x86_512::count_pop01238_bytes_ice(bytes, flip) };
         }
         if bytes.len() >= 32 && feats.avx2 {
             // SAFETY: Runtime CPUID verified `avx2`.

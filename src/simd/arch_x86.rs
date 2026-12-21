@@ -4,34 +4,40 @@
 //! The kernel each `x86_64` level runs, for every op that takes a [`Level`].
 //!
 //! Each function here is called only from its op in `simd/mod.rs`, which checks the bounds the
-//! kernels rely on. Each `unsafe` block calls kernels whose target features the level guarantees,
-//! so a `Level` must come only from [`level`].
+//! kernels rely on. Each `unsafe` block calls kernels whose target features the level guarantees;
+//! only [`level`] can make a [`Level`].
 
 use super::x86;
 use super::x86_512;
 use super::x86_512_encode_spine;
 use super::x86_encode_spine;
 
+/// The kernel set a call may use. Only [`level`] makes one, so holding one proves the CPU
+/// supports it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Level(Kind);
+
 /// The best kernel set this CPU can run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
-pub(crate) enum Level {
+enum Kind {
     /// Portable code only.
     Scalar = 1,
     /// `AVX2` plus `POPCNT`.
     Avx2 = 2,
     /// The `AVX-512` set every `x86_512` kernel may use (`F`, `BW`, `DQ`, `VL`, `VBMI`, `VBMI2`,
-    /// plus `BMI2` and `POPCNT`).
+    /// plus `AVX2`, `BMI2` and `POPCNT`).
     Avx512 = 3,
-    /// [`Level::Avx512`] plus the Ice Lake extensions `VPOPCNTDQ`, `GFNI` and `BITALG`.
+    /// [`Kind::Avx512`] plus the Ice Lake extensions `VPOPCNTDQ`, `GFNI` and `BITALG`.
     Avx512Ice = 4,
 }
 
 /// The level this build guarantees through its compile-time target features. Tests keep every
 /// level reachable so they can switch backends off.
-const FLOOR: Level = if cfg!(all(test, feature = "std")) {
-    Level::Scalar
+const FLOOR: Kind = if cfg!(all(test, feature = "std")) {
+    Kind::Scalar
 } else if cfg!(all(
+    target_feature = "avx2",
     target_feature = "avx512f",
     target_feature = "avx512bw",
     target_feature = "avx512vl",
@@ -44,8 +50,9 @@ const FLOOR: Level = if cfg!(all(test, feature = "std")) {
     target_feature = "gfni",
     target_feature = "avx512bitalg",
 )) {
-    Level::Avx512Ice
+    Kind::Avx512Ice
 } else if cfg!(all(
+    target_feature = "avx2",
     target_feature = "avx512f",
     target_feature = "avx512bw",
     target_feature = "avx512vl",
@@ -55,11 +62,11 @@ const FLOOR: Level = if cfg!(all(test, feature = "std")) {
     target_feature = "bmi2",
     target_feature = "popcnt",
 )) {
-    Level::Avx512
+    Kind::Avx512
 } else if cfg!(all(target_feature = "avx2", target_feature = "popcnt")) {
-    Level::Avx2
+    Kind::Avx2
 } else {
-    Level::Scalar
+    Kind::Scalar
 };
 
 impl Level {
@@ -67,11 +74,11 @@ impl Level {
     /// take, and folds the whole `match` when the build guarantees the top level. In a baseline
     /// build this is a no-op.
     #[inline]
-    pub(crate) fn get(self) -> Level {
-        if (self as u8) < (FLOOR as u8) {
+    fn get(self) -> Kind {
+        if (self.0 as u8) < (FLOOR as u8) {
             FLOOR
         } else {
-            self
+            self.0
         }
     }
 }
@@ -82,7 +89,7 @@ impl Level {
 pub(crate) fn level() -> Level {
     #[cfg(all(test, feature = "std"))]
     {
-        from_features(x86::features())
+        Level(from_features(x86::features()))
     }
     #[cfg(not(all(test, feature = "std")))]
     {
@@ -90,33 +97,32 @@ pub(crate) fn level() -> Level {
         use core::sync::atomic::Ordering::Relaxed;
 
         static CACHE: AtomicU8 = AtomicU8::new(0);
-        if matches!(FLOOR, Level::Avx512Ice) {
-            return FLOOR;
+        if matches!(FLOOR, Kind::Avx512Ice) {
+            return Level(FLOOR);
         }
-        let level = match CACHE.load(Relaxed) {
-            1 => Level::Scalar,
-            2 => Level::Avx2,
-            3 => Level::Avx512,
-            4 => Level::Avx512Ice,
+        Level(match CACHE.load(Relaxed) {
+            1 => Kind::Scalar,
+            2 => Kind::Avx2,
+            3 => Kind::Avx512,
+            4 => Kind::Avx512Ice,
             _ => {
                 let level = from_features(x86::features());
                 CACHE.store(level as u8, Relaxed);
                 level
             }
-        };
-        level.get()
+        })
     }
 }
 
-fn from_features(f: x86::X86Features) -> Level {
+fn from_features(f: x86::X86Features) -> Kind {
     if f.avx512 && f.avx512_vpopcnt && f.avx512_hist {
-        Level::Avx512Ice
+        Kind::Avx512Ice
     } else if f.avx512 {
-        Level::Avx512
+        Kind::Avx512
     } else if f.avx2 && f.popcnt {
-        Level::Avx2
+        Kind::Avx2
     } else {
-        Level::Scalar
+        Kind::Scalar
     }
 }
 
@@ -124,10 +130,10 @@ pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
     // SAFETY: see the module docs.
     unsafe {
         match lvl.get() {
-            Level::Scalar => super::popcount_bits_scalar(bm, bit_len),
-            Level::Avx2 | Level::Avx512 if bit_len >= 512 => x86::popcount_bits_avx2(bm, bit_len),
-            Level::Avx2 | Level::Avx512 => x86::popcount_bits_popcnt(bm, bit_len),
-            Level::Avx512Ice => x86_512::popcount_bits_avx512(bm, bit_len),
+            Kind::Scalar => super::popcount_bits_scalar(bm, bit_len),
+            Kind::Avx2 | Kind::Avx512 if bit_len >= 512 => x86::popcount_bits_avx2(bm, bit_len),
+            Kind::Avx2 | Kind::Avx512 => x86::popcount_bits_popcnt(bm, bit_len),
+            Kind::Avx512Ice => x86_512::popcount_bits_ice(bm, bit_len),
         }
     }
 }
@@ -141,13 +147,13 @@ pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
     // SAFETY: see the module docs.
     unsafe {
         match lvl.get() {
-            Level::Avx512 | Level::Avx512Ice if len >= 64 => {
+            Kind::Avx512 | Kind::Avx512Ice if len >= 64 => {
                 x86_512::all_bytes_eq_avx512(bytes, expected)
             }
-            Level::Avx2 | Level::Avx512 | Level::Avx512Ice if len >= 32 => {
+            Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice if len >= 32 => {
                 x86::all_bytes_eq_avx2(bytes, expected)
             }
-            Level::Scalar | Level::Avx2 | Level::Avx512 | Level::Avx512Ice => {
+            Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => {
                 super::all_bytes_eq_scalar(bytes, expected)
             }
         }
@@ -158,9 +164,9 @@ pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8
     // SAFETY: see the module docs.
     unsafe {
         match lvl.get() {
-            Level::Avx2 if src.len() >= 32 => x86::pack_eq_bytes_avx2(src, target_sym, bm),
-            Level::Scalar | Level::Avx2 => super::pack_eq_bytes_scalar(src, target_sym, bm),
-            Level::Avx512 | Level::Avx512Ice => x86_512::pack_eq_bytes_avx512(src, target_sym, bm),
+            Kind::Avx2 if src.len() >= 32 => x86::pack_eq_bytes_avx2(src, target_sym, bm),
+            Kind::Scalar | Kind::Avx2 => super::pack_eq_bytes_scalar(src, target_sym, bm),
+            Kind::Avx512 | Kind::Avx512Ice => x86_512::pack_eq_bytes_avx512(src, target_sym, bm),
         }
     }
 }
@@ -168,8 +174,8 @@ pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8
 #[cfg(test)]
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
     match lvl.get() {
-        Level::Scalar => false,
-        Level::Avx2 | Level::Avx512 | Level::Avx512Ice => x86_encode_spine::fast_pext_available(),
+        Kind::Scalar => false,
+        Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => x86_encode_spine::fast_pext_available(),
     }
 }
 
@@ -185,34 +191,34 @@ pub(super) fn encode_spine_bits(
     // `BMI2`, and the borrows are disjoint.
     unsafe {
         match lvl.get() {
-            Level::Scalar => None,
-            Level::Avx2 | Level::Avx512 | Level::Avx512Ice
+            Kind::Scalar => None,
+            Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice
                 if !x86_encode_spine::fast_pext_available() =>
             {
                 None
             }
-            Level::Avx2 if root_right => Some(x86_encode_spine::encode_spine_bits_fast::<true>(
+            Kind::Avx2 if root_right => Some(x86_encode_spine::encode_spine_bits_fast::<true>(
                 src, leaves, out, stride,
             )),
-            Level::Avx2 => Some(x86_encode_spine::encode_spine_bits_fast::<false>(
+            Kind::Avx2 => Some(x86_encode_spine::encode_spine_bits_fast::<false>(
                 src, leaves, out, stride,
             )),
-            Level::Avx512 => {
+            Kind::Avx512 => {
                 let len = encode_spine_bits_512(src, leaves, root_right, out, stride);
                 let ones = &out[stride..stride + len.div_ceil(8)];
                 Some((len, x86::popcount_bits_avx2(ones, len)))
             }
-            Level::Avx512Ice => {
+            Kind::Avx512Ice => {
                 let len = encode_spine_bits_512(src, leaves, root_right, out, stride);
                 let ones = &out[stride..stride + len.div_ceil(8)];
-                Some((len, x86_512::popcount_bits_avx512(ones, len)))
+                Some((len, x86_512::popcount_bits_ice(ones, len)))
             }
         }
     }
 }
 
 /// # Safety
-/// The CPU must support the [`Level::Avx512`] set.
+/// The CPU must support the [`Kind::Avx512`] set.
 unsafe fn encode_spine_bits_512(
     src: &[u8],
     leaves: [u8; 2],
@@ -233,16 +239,16 @@ unsafe fn encode_spine_bits_512(
 pub(super) fn merges_need_overread(lvl: Level, has_vec_vec: bool) -> bool {
     match lvl.get() {
         // AVX2 finishes constant-plus-vector merges a bitmap word at a time.
-        Level::Scalar | Level::Avx2 => has_vec_vec,
+        Kind::Scalar | Kind::Avx2 => has_vec_vec,
         // AVX-512 masks its loads.
-        Level::Avx512 | Level::Avx512Ice => false,
+        Kind::Avx512 | Kind::Avx512Ice => false,
     }
 }
 
 pub(super) fn flat4_merge_available(lvl: Level) -> bool {
     match lvl.get() {
-        Level::Scalar | Level::Avx2 => false,
-        Level::Avx512 | Level::Avx512Ice => true,
+        Kind::Scalar | Kind::Avx2 => false,
+        Kind::Avx512 | Kind::Avx512Ice => true,
     }
 }
 
@@ -258,9 +264,9 @@ pub(super) fn merge_flat4(
     // `right.len()` bytes, so the remaining positions are packed codes.
     unsafe {
         let count = match lvl.get() {
-            Level::Scalar | Level::Avx2 => unreachable!("checked by flat4_merge_available"),
-            Level::Avx512 => x86::popcount_bits_avx2(bitmap, out.len()),
-            Level::Avx512Ice => x86_512::popcount_bits_avx512(bitmap, out.len()),
+            Kind::Scalar | Kind::Avx2 => unreachable!("checked by flat4_merge_available"),
+            Kind::Avx512 => x86::popcount_bits_avx2(bitmap, out.len()),
+            Kind::Avx512Ice => x86_512::popcount_bits_ice(bitmap, out.len()),
         };
         if count == right.len() {
             x86_512::fused::merge_flat4_avx512(bitmap, packed, symbols, right, out);

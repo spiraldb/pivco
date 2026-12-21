@@ -271,7 +271,7 @@ pub(in crate::simd) unsafe fn encode_byte_rans_avx512(
 /// # Safety
 /// The CPU must support `AVX512F+BW+BITALG`, `BMI2`, and `POPCNT`.
 #[target_feature(enable = "avx512f,avx512bw,avx512bitalg,bmi2,popcnt")]
-pub(in crate::simd) unsafe fn count_pop01238_bytes_avx512(bytes: &[u8], flip: u8) -> [usize; 5] {
+pub(in crate::simd) unsafe fn count_pop01238_bytes_ice(bytes: &[u8], flip: u8) -> [usize; 5] {
     let vflip = _mm512_set1_epi8(flip as i8);
     let c0 = _mm512_setzero_si512();
     let c1 = _mm512_set1_epi8(1);
