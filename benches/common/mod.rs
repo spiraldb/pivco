@@ -178,6 +178,29 @@ pub fn iid(r: &mut Rng, n: usize, mut f: impl FnMut(&mut Rng) -> u8) -> Vec<u8> 
     (0..n).map(|_| f(r)).collect()
 }
 
+/// `hits.IsRefresh` shape: 0/1, the previous value repeats with probability 0.28, so about half
+/// ones (48.8% in the real column).
+pub fn boolean(r: &mut Rng, n: usize) -> Vec<u8> {
+    let mut b = 0u8;
+    (0..n)
+        .map(|_| {
+            if !r.chance(287) {
+                b ^= 1;
+            }
+            b
+        })
+        .collect()
+}
+
+/// `hits.CounterID` shape: one value, with 15 other bytes at the start.
+pub fn constant(n: usize) -> Vec<u8> {
+    let mut v = vec![21u8; n];
+    for (i, b) in v.iter_mut().take(15).enumerate() {
+        *b = if i < 9 { 0 } else { 3 };
+    }
+    v
+}
+
 /// Burst and gap process of `bursty`, in 1/1024 steps.
 #[derive(Clone, Copy)]
 pub struct Bursts {
@@ -236,4 +259,32 @@ pub fn constant_share<const B: usize>(data: &[u8]) -> f64 {
         .filter(|b| b.iter().all(|&x| x == b[0]))
         .count();
     constant as f64 / blocks.len() as f64
+}
+
+/// Bytes that start on a 4 KiB page boundary, so a streaming cell's timing does not depend on
+/// where the allocator placed its input.
+pub struct PageAligned {
+    buf: Vec<u8>,
+    start: usize,
+    len: usize,
+}
+
+pub fn page_aligned(data: &[u8]) -> PageAligned {
+    const PAGE: usize = 4096;
+    let mut buf = vec![0u8; data.len() + PAGE];
+    let start = buf.as_ptr().align_offset(PAGE);
+    buf[start..start + data.len()].copy_from_slice(data);
+    PageAligned {
+        buf,
+        start,
+        len: data.len(),
+    }
+}
+
+impl std::ops::Deref for PageAligned {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.buf[self.start..self.start + self.len]
+    }
 }

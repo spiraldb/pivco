@@ -32,6 +32,10 @@ harness = false
 name = "kernels"
 harness = false
 
+[[bench]]
+name = "encode_kernels"
+harness = false
+
 [profile.bench]
 codegen-units = 1
 
