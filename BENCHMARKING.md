@@ -101,10 +101,15 @@ again. Rebuild with the variable unset to restore the full local suite.
 `benches/kernels.rs` times one decode op per cell, so a kernel change shows in its own cell on
 every CodSpeed leg. Each cell forces a tree with `PivcoTree::from_bytes`, encodes a seeded
 synthetic stream with `EncodedBytes::encode_with_tree`, and times
-`BytesView::decode_into_with_workspace` on the pre-parsed view with a warm workspace. Setup checks
-the round trip, that no block is stored raw, and each block's root bitmap marker. Vector children
-that should cost as little as possible are leaf pairs whose second symbol never occurs, so each decodes as one
-fill. Streams are 8 blocks of 32 KiB unless the table says otherwise. The cells run in every CI
+`BytesView::decode_into_with_workspace` on the pre-parsed view with a warm workspace. Vector
+children that should cost as little as possible are leaf pairs whose second symbol never occurs, so
+each decodes as one fill. Setup checks the round trip, that no block is stored raw, each block's
+root bitmap marker, that every fill child is a lone all-zero marker, and that the cost model puts
+the cell's op in every block's decode plan on AVX-512, AVX2 and NEON (on AVX2 and NEON,
+`fused4/32k` decodes as a four-bit flat unpack and a two-vector merge instead). The AdvEngineID
+cells use a burst and gap generator fitted to the real column, shared with the encode matrix in
+`benches/common/mod.rs`, so their row order matches as well as their density. Streams are 8 blocks
+of 32 KiB unless the table says otherwise. The cells run in every CI
 build; CodSpeed names them `kernels[<op>/<variant>]` (`kernels_avx512[...]` and
 `kernels_neon[...]` on the walltime legs).
 
@@ -115,8 +120,8 @@ cargo codspeed run -m walltime --bench kernels 'two-vector'
 ```
 
 `PIVCO_KERNEL_SHARES=1` prints the cost model's share of each cell's op on AVX-512, AVX2 and NEON
-(`pivco::cost::Model`). The shares are not asserted, so a refit of the rates cannot break the
-benchmark.
+(`pivco::cost::Model`). Only the op's presence is asserted, not its share, so a refit of the rates
+cannot break the benchmark.
 
 The model counts a fill child as almost free, but `memset` is not. Measured by subtraction on
 AVX-512, the merge is about 60% of the two-vector cells and 70% of `one-vector/dense`, and rANS is
@@ -129,27 +134,69 @@ half of the two-vector cells: a merge change shows there at about half its size.
 takes about 15 ms in simulation, above the 1 ms budget for new benchmarks, because a cell beyond L2
 cannot be smaller.
 
+`bytes_decode[silesia.dickens/pha]` detects a change to the two-vector merge better than
+`two-vector/32k`: the merge is 71% of its instructions against 51% of the cell's (`memset` of the
+fill children is most of the rest). Read `fill/32k` beside the cell as the baseline to subtract,
+and do not let the cell replace that end-to-end case.
+
+### Reading the kernel cells
+
+Simulation charges about 0.8 ns per instruction and about 51 ns per L1 data miss, so on a cell that
+streams its output most of the simulated time is the miss charge, which no kernel change moves. A
+kernel change of x% shows in simulation at about x% times the cell's instruction share below: a
+10% faster `unpack_flat_d4_avx2` reads as about 1.6% on `flat/h4`. Simulation is the only leg that
+runs on every pull request, so judge a kernel change on the walltime legs: give the pull request
+the `bench/codspeed` label (a change under `src/` alone runs simulation only). Walltime also moves
+with no code change. The bands below are the range of the median over 8 CI runs of unchanged cell
+code; a move inside its band is noise. Instruction shares are from callgrind with cache simulation
+on the AVX2 build (cold iteration, as CodSpeed measures). `one-vector/sparse`, `one-vector/zero` and
+the rANS cells had independent rows in those runs, and `flat/tails` is new, so their bands are
+provisional; a dash means not measured.
+
+| Cell | Instructions in simulation | AVX-512 band | NEON band |
+|---|---|---|---|
+| `two-vector/32k` | 50% (merge 26%) | 4.6% | 1.5% |
+| `two-vector/4m` | 52% | - | under 4% |
+| `one-vector/dense` | 56% | 1.7% or less | under 4% |
+| `one-vector/sparse` | 25% | 1.7% or less | under 4% |
+| `one-vector/zero` | 44% | 1.7% or less | under 4% |
+| `pair/raw` | 22% | 1.7% or less | under 4% |
+| `fused4/32k` | 33% | 1.7% or less | under 4% |
+| `rans/p03` | 36% (rANS 21%) | 1.7% or less | under 4% |
+| `rans/one-vector` | 48% | - | under 4% |
+| `fill/32k` | 50% | 1.7% or less | under 4% |
+| `flat/h2` | 22% | 7.1% | under 4% |
+| `flat/h3` ... `flat/h7` | 26%, 16%, 31%, 33%, 43% | 3.0 to 4.4% | under 4% |
+| `flat/v3` | 11% | 5.1% | 5.3% |
+| `flat/v4` | 10% | 6.7% | 8.1% |
+| `flat/v5` | 17% | 7.0% | under 4% |
+| `flat/v6` | 20% | 4.4% | under 4% |
+| `flat/v7` | 43% | 8.6% | under 4% |
+| `flat/tails` | 89% | - | - |
+| `node/small` | 90% | 4.0% | under 4% |
+
 | Cell | Op | Reason |
 |---|---|---|
 | `two-vector/32k` | Two-vector root merge | Largest decode op; Dickens/pha spreads it over nodes of every size on a fitted tree |
 | `two-vector/4m` | Same, 128 x 32 KiB | Only cell beyond L2, for prefetch and store changes; every end-to-end case is 512 KiB or less |
 | `one-vector/dense` | Constant 0x2c beside a 50% vector | AVX2 non-zero and NEON dense kernels |
-| `one-vector/sparse` | Constant 0 beside a 1/128 vector | AVX2 and NEON sparse merges, below both gates; no end-to-end case isolates them |
-| `one-vector/zero` | Constant 0 beside a 2.9% vector | AVX2 zero-constant kernel and NEON sparse merge between its gates; forced-tree twin of ph-d3 AdvEngineID, so an encoder change cannot remove this coverage |
+| `one-vector/sparse` | Constant 0 beside a 0.9% vector in AdvEngineID-shaped bursts | AVX2 and NEON sparse merges, below both gates; no end-to-end case isolates them. Their skip branch depends on row order: independent rows of the same density cost 22% more instructions on AVX2 |
+| `one-vector/zero` | Constant 0 beside AdvEngineID's bursts, 3% | AVX2 zero-constant kernel and NEON sparse merge between its gates; forced-tree twin of ph-d3 AdvEngineID, so an encoder change cannot remove this coverage |
 | `pair/raw` | Leaf-pair merge of a raw bitmap, 49% minority | `merge_cst_cst`; forced-tree twin of IsRefresh/ph, so an encoder change cannot remove this coverage |
 | `fused4/32k` | Fused four-bit root merge | AVX-512 `merge_flat4`; H4 unpack, two-vector merge and H2 on AVX2 and NEON |
-| `rans/p03` | rANS root bitmap, 3% minority | AdvEngineID's density under the cheapest consumer, a leaf pair |
-| `rans/one-vector` | rANS root bitmap under a zero-constant one-vector merge, 2.9% vector | AdvEngineID's root; forced-tree twin of AdvEngineID/pha, so an encoder change cannot remove this coverage |
+| `rans/p03` | rANS root bitmap of AdvEngineID's bursts, 3% | AdvEngineID's rows under the cheapest consumer, a leaf pair |
+| `rans/one-vector` | rANS root bitmap under a zero-constant one-vector merge, AdvEngineID's bursts | AdvEngineID's root; forced-tree twin of AdvEngineID/pha, so an encoder change cannot remove this coverage |
 | `fill/32k` | All-zero root bitmap, each block one fill | `memset` of a constant block on CounterID's tree; forced-tree twin of CounterID/pha, so an encoder change cannot remove this coverage |
 | `flat/h2` ... `flat/h7` | Horizontal flat root | One hand-written kernel per width on AVX2 and NEON; no end-to-end case has a flat tile above 11% |
 | `flat/v3` ... `flat/v7` | Vertical flat root | One NEON lookup class per width; v6 and v3 are the largest tiles in real trees |
+| `flat/tails` | 16 horizontal flats of depth 2 to 4 beside one leaf, about 32 rows each, 32 x 1 KiB | Scalar flat codes and the scalar tails of the AVX2 and NEON unpackers, which only short tiles reach: about a quarter of the cell's instructions on AVX2 (14% of real log_apache ph decode at 1 KiB, up to 17% of 1 KiB streams in the cost model), with the small merges most of the rest. AVX-512 unpacks short tiles with masks instead. Block setup runs per 1 KiB block but stays a small part of the cell |
 | `node/small` | 127 internal nodes, 16 x 4 KiB | Per-node parse, dispatch and short tails; guards short nodes against merge changes that pay only on long ones |
 
 Left out: variants that run the same kernel as a kept cell in the same time (merge orientation and
 density, nested merges, the two-vector merge and Fused4 at 16 KiB, rANS at other densities: the
 rANS decoders are branch-free on every target), vertical depth 2 (never written), Flat8 copy and map
-(container decode stores those blocks raw), sparse bitmaps (under 0.5% of decode), and zero-work
-steps (block setup, raw bitmaps, tails).
+(container decode stores those blocks raw), sparse bitmaps (under 0.5% of decode), and raw bitmaps
+(no decode work).
 
 ## Real data against C
 
@@ -408,8 +455,8 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 51 Rust
-workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases and 22 kernel cells. Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
+Simulation excludes system-call time and measures one cold iteration. CI measures the 52 Rust
+workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases and 23 kernel cells. Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.
 
