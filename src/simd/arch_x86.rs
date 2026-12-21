@@ -686,3 +686,48 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
         }
     }
 }
+
+/// Eight stripes: x86 cores have the shift throughput for the 8-way word split.
+pub(super) const HISTOGRAM_FOUR_STRIPES: bool = false;
+
+/// Shortest input for which the Ice Lake histogram beats scalar counting, including its scratch
+/// allocation.
+const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
+
+pub(super) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    // SAFETY: see the module docs.
+    unsafe {
+        match lvl.get() {
+            Kind::Avx512Ice => {
+                accumulate_boolean_at_avx2(bytes, counts) || histogram_at_ice(bytes, counts)
+            }
+            Kind::Avx2 | Kind::Avx512 => accumulate_boolean_at_avx2(bytes, counts),
+            Kind::Scalar => false,
+        }
+    }
+}
+
+/// # Safety
+/// The CPU supports AVX2.
+unsafe fn accumulate_boolean_at_avx2(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    // SAFETY: the caller's contract. The kernel checks the entire alphabet and commits
+    // saturating counts only after successful validation.
+    bytes.len() >= 1024 && bytes[0] <= 1 && unsafe { x86::accumulate_boolean(bytes, counts) }
+}
+
+/// # Safety
+/// The CPU supports the [`Kind::Avx512Ice`] set.
+unsafe fn histogram_at_ice(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    // The vector fold uses ordinary additions. Preserve the public accumulator's saturating
+    // semantics by using its scalar path when any bin could overflow.
+    if bytes.len() < HIST_SIMD_MIN_BYTES
+        || counts
+            .iter()
+            .any(|&count| count > u64::MAX - bytes.len() as u64)
+    {
+        return false;
+    }
+    // SAFETY: the caller's contract, and every count has room for `bytes.len()` additions.
+    unsafe { x86_512::histogram_tail_ice(bytes, counts) };
+    true
+}

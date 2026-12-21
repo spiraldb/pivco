@@ -1027,48 +1027,15 @@ fn partition_ranks_sides_scalar<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
     rc
 }
 
-/// Shortest input for which the `x86_64` AVX-512 histogram beats scalar counting, including its
-/// scratch allocation.
-#[cfg(target_arch = "x86_64")]
-const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
-
 /// Adds the byte histogram of `bytes` into `counts` with a SIMD kernel, returning `false` (and
 /// leaving `counts` untouched) when no SIMD kernel applies so the caller counts with scalar code.
 #[inline]
-pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    if bytes.len() >= 1024 && bytes[0] <= 1 && !neon_disabled_for_tests() {
-        // SAFETY: The target enables NEON. The kernel validates the complete
-        // alphabet before committing saturating counts.
-        if unsafe { neon::accumulate_boolean(bytes, counts) } {
-            return true;
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if bytes.len() >= 1024 && bytes[0] <= 1 && x86::features().avx2 {
-            // SAFETY: Runtime dispatch verifies AVX2. The kernel checks the entire
-            // alphabet and commits saturating counts only after successful validation.
-            if unsafe { x86::accumulate_boolean(bytes, counts) } {
-                return true;
-            }
-        }
-        // The vector fold uses ordinary additions. Preserve the public accumulator's
-        // saturating semantics by using its scalar path when any bin could overflow.
-        if bytes.len() >= HIST_SIMD_MIN_BYTES
-            && x86::features().avx512_hist
-            && counts
-                .iter()
-                .all(|&count| count <= u64::MAX - bytes.len() as u64)
-        {
-            // SAFETY: Runtime CPUID verified the complete histogram feature set.
-            unsafe { x86_512::histogram_tail_ice(bytes, counts) };
-            return true;
-        }
-    }
-    let _ = (bytes, counts);
-    false
+pub(crate) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    arch::accumulate_histogram_simd(lvl, bytes, counts)
 }
+
+/// Whether the scalar histogram above 8 KiB counts into four stripes instead of eight.
+pub(crate) const HISTOGRAM_FOUR_STRIPES: bool = arch::HISTOGRAM_FOUR_STRIPES;
 
 /// Writes `lut[src[i]]` into `dst[i]` and returns `true` if any written byte equals `0xFF`.
 ///

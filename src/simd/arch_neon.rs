@@ -505,3 +505,19 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
         Kind::Scalar | Kind::Neon => unreachable!("no mapped partition kernel on this arch"),
     }
 }
+
+/// Four stripes except on Apple cores: on Neoverse V1 / Graviton3 (64 KiB L1D, two shift pipes),
+/// 4-stripe `ldrb` (4 KiB L1-resident, no `ubfx`) beats 8-stripe `u64` + `ubfx` by ~20–30% on
+/// 128 KiB segments.
+pub(super) const HISTOGRAM_FOUR_STRIPES: bool = cfg!(not(target_vendor = "apple"));
+
+pub(super) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    match lvl.get() {
+        // SAFETY: NEON is enabled at compile time. The kernel validates the complete alphabet
+        // before committing saturating counts.
+        Kind::Neon if bytes.len() >= 1024 && bytes[0] <= 1 => unsafe {
+            neon::accumulate_boolean(bytes, counts)
+        },
+        Kind::Scalar | Kind::Neon => false,
+    }
+}

@@ -293,3 +293,17 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
         Kind::Scalar => unreachable!("no mapped partition kernel on this arch"),
     }
 }
+
+/// Four stripes on non-Apple `aarch64` (see `arch_neon.rs`), eight elsewhere.
+pub(super) const HISTOGRAM_FOUR_STRIPES: bool =
+    cfg!(all(target_arch = "aarch64", not(target_vendor = "apple")));
+
+pub(super) fn accumulate_histogram_simd(
+    lvl: Level,
+    _bytes: &[u8],
+    _counts: &mut [u64; 256],
+) -> bool {
+    match lvl.get() {
+        Kind::Scalar => false,
+    }
+}

@@ -844,7 +844,11 @@ fn test_simd_accumulate_histogram() -> Result<()> {
         for short_len in [0usize, 1, 256, 4095] {
             let short: Vec<u8> = (0..short_len).map(|_| rng.random::<u8>()).collect();
             let mut counts = [7u64; 256];
-            assert!(!accumulate_histogram_simd(&short, &mut counts));
+            assert!(!accumulate_histogram_simd(
+                crate::simd::level(),
+                &short,
+                &mut counts
+            ));
             assert_eq!(counts, [7u64; 256]);
         }
 
@@ -881,7 +885,7 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             }
 
             let mut actual = [7u64; 256];
-            let used_simd = accumulate_histogram_simd(&data, &mut actual);
+            let used_simd = accumulate_histogram_simd(crate::simd::level(), &data, &mut actual);
             if used_simd {
                 assert_eq!(actual, expected, "histogram mismatch for len={len}");
             } else {

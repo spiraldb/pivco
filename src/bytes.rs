@@ -62,7 +62,7 @@ use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 use crate::tree::PivcoTreeMode;
-use crate::tree::accumulate_histogram;
+use crate::tree::accumulate_histogram_at;
 use crate::tree::apply_joint_code_lens;
 use crate::tree::huffman_code_lens;
 use crate::tree::sample_histogram_stratified;
@@ -899,7 +899,7 @@ impl ByteEncoder {
                 // re-encodes `input` so hard regime boundaries stay tight.
                 let eager_reencode = bpb > severe_max_bpb;
                 let mut counts = [0u64; MAX_SYMBOLS];
-                let sampled = sample_histogram_unpatched(input, &mut counts);
+                let sampled = sample_histogram_unpatched(lvl, input, &mut counts);
                 let exact = sampled == input.len();
                 let seg_sum: u64 = counts.iter().sum();
                 let raw_bits = 8 * seg_sum;
@@ -958,7 +958,7 @@ impl ByteEncoder {
                 // tree before encoding blocks `1..N-1`.
                 out.truncate(start);
                 let mut counts = [0u64; MAX_SYMBOLS];
-                let sampled = sample_histogram_unpatched(input, &mut counts);
+                let sampled = sample_histogram_unpatched(lvl, input, &mut counts);
                 let exact = sampled == input.len();
                 let seg_sum: u64 = counts.iter().sum();
                 let raw_bits = 8 * seg_sum;
@@ -2956,7 +2956,7 @@ fn plan_trees(
     let mut opts = opts;
     if opts.joint_effort == JointEffort::Fast && opts.sampled_histograms && input.len() <= 524_288 {
         let mut sample = [0u64; MAX_SYMBOLS];
-        sample_histogram_unpatched(input, &mut sample);
+        sample_histogram_unpatched(lvl, input, &mut sample);
         let total: u64 = sample.iter().sum();
         // A short skewed input can hide many rare symbols from 4 KiB of samples. Exact
         // counting and plain Huffman avoid both sampling inflation and unamortized DP work.
@@ -2988,7 +2988,7 @@ fn plan_trees(
         if opts.sampled_histograms {
             sample_histogram_stratified(lvl, input, &mut counts);
         } else {
-            accumulate_histogram(input, &mut counts);
+            accumulate_histogram_at(lvl, input, &mut counts);
         }
         return Ok(TreePlan {
             trees: vec![build(&counts)?],
@@ -3008,10 +3008,10 @@ fn plan_trees(
         for (seg_idx, seg_bytes) in input.chunks(seg_len).enumerate() {
             let counts = &mut seg_hists_scratch[seg_idx];
             if opts.sampled_histograms {
-                exact &= sample_histogram_unpatched(seg_bytes, counts) == seg_bytes.len();
+                exact &= sample_histogram_unpatched(lvl, seg_bytes, counts) == seg_bytes.len();
             } else {
                 counts.fill(0);
-                accumulate_histogram(seg_bytes, counts);
+                accumulate_histogram_at(lvl, seg_bytes, counts);
             }
             for (t, &c) in total.iter_mut().zip(counts.iter()) {
                 *t += c;
@@ -3026,7 +3026,7 @@ fn plan_trees(
         if opts.sampled_histograms {
             sample_histogram_stratified(lvl, input, &mut total);
         } else {
-            accumulate_histogram(input, &mut total);
+            accumulate_histogram_at(lvl, input, &mut total);
         }
         (false, total)
     };
@@ -3089,7 +3089,7 @@ fn plan_trees(
                 sample_histogram_stratified(lvl, seg_bytes, &mut scratch_counts);
             } else {
                 scratch_counts.fill(0);
-                accumulate_histogram(seg_bytes, &mut scratch_counts);
+                accumulate_histogram_at(lvl, seg_bytes, &mut scratch_counts);
             }
             &scratch_counts
         };

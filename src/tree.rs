@@ -49,7 +49,16 @@ const HIST_STRIDE: usize = MAX_SYMBOLS + 16;
 /// that) to avoid halfword store-to-load forwarding stalls and 1 KiB / 4 KiB cache-bank / LSQ
 /// aliasing, plus a short-circuiting 64-byte repeated-word run coalescer for zero/constant runs.
 pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
-    if crate::simd::accumulate_histogram_simd(bytes, counts) {
+    accumulate_histogram_at(crate::simd::level(), bytes, counts);
+}
+
+/// [`accumulate_histogram`] at a CPU level the caller already read.
+pub(crate) fn accumulate_histogram_at(
+    lvl: crate::simd::Level,
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+) {
+    if crate::simd::accumulate_histogram_simd(lvl, bytes, counts) {
         return;
     }
     if bytes.len() < 256 {
@@ -70,56 +79,48 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
         return;
     }
 
-    // On non-Apple `aarch64` (e.g. Neoverse V1 / Graviton3 with 64 KiB L1D and 2 shift pipes),
-    // 4-stripe `ldrb` (4 KiB L1-resident, zero `ubfx`) outperforms 8-stripe `u64` + `ubfx` by
-    // ~20–30% on 128 KiB segments while keeping a coarse 256B repeated-word coalescer.
-    #[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
-    {
-        for sub in bytes.chunks(1usize << 30) {
-            let mut h = [[0u32; MAX_SYMBOLS]; 4];
-            let (blocks256, rem256) = sub.as_chunks::<256>();
-            let mut blk_idx = 0usize;
-            while blk_idx < blocks256.len() {
-                let blk = &blocks256[blk_idx];
-                let qw = blk.as_chunks::<8>().0;
-                let w0 = u64::from_le_bytes(qw[0]);
-                if w0 == u64::from_le_bytes(qw[1])
-                    && qw[2..].iter().all(|q| u64::from_le_bytes(*q) == w0)
-                {
-                    let mut run = 32u32;
-                    blk_idx += 1;
-                    while blk_idx < blocks256.len()
-                        && blocks256[blk_idx]
-                            .as_chunks::<8>()
-                            .0
-                            .iter()
-                            .all(|q| u64::from_le_bytes(*q) == w0)
-                    {
-                        run += 32;
-                        blk_idx += 1;
-                    }
-                    // SAFETY: Every `qw[0][i]` is `< 256 == MAX_SYMBOLS`.
-                    unsafe {
-                        for lane in 0..4 {
-                            *h[lane].get_unchecked_mut(usize::from(qw[0][lane])) += run;
-                            *h[lane].get_unchecked_mut(usize::from(qw[0][lane + 4])) += run;
-                        }
-                    }
-                    continue;
-                }
-                for c in blk.as_chunks::<4>().0 {
-                    // SAFETY: Every `u8` index is `< 256 == MAX_SYMBOLS`.
-                    unsafe {
-                        *h[0].get_unchecked_mut(usize::from(c[0])) += 1;
-                        *h[1].get_unchecked_mut(usize::from(c[1])) += 1;
-                        *h[2].get_unchecked_mut(usize::from(c[2])) += 1;
-                        *h[3].get_unchecked_mut(usize::from(c[3])) += 1;
-                    }
-                }
+    if crate::simd::HISTOGRAM_FOUR_STRIPES {
+        accumulate_4stripe_large(bytes, counts);
+    } else {
+        accumulate_8stripe_large(bytes, counts);
+    }
+}
+
+/// Four `u32` stripes with a 256-byte repeated-word coalescer, for inputs over 8 KiB.
+fn accumulate_4stripe_large(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+    for sub in bytes.chunks(1usize << 30) {
+        let mut h = [[0u32; MAX_SYMBOLS]; 4];
+        let (blocks256, rem256) = sub.as_chunks::<256>();
+        let mut blk_idx = 0usize;
+        while blk_idx < blocks256.len() {
+            let blk = &blocks256[blk_idx];
+            let qw = blk.as_chunks::<8>().0;
+            let w0 = u64::from_le_bytes(qw[0]);
+            if w0 == u64::from_le_bytes(qw[1])
+                && qw[2..].iter().all(|q| u64::from_le_bytes(*q) == w0)
+            {
+                let mut run = 32u32;
                 blk_idx += 1;
+                while blk_idx < blocks256.len()
+                    && blocks256[blk_idx]
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .all(|q| u64::from_le_bytes(*q) == w0)
+                {
+                    run += 32;
+                    blk_idx += 1;
+                }
+                // SAFETY: Every `qw[0][i]` is `< 256 == MAX_SYMBOLS`.
+                unsafe {
+                    for lane in 0..4 {
+                        *h[lane].get_unchecked_mut(usize::from(qw[0][lane])) += run;
+                        *h[lane].get_unchecked_mut(usize::from(qw[0][lane + 4])) += run;
+                    }
+                }
+                continue;
             }
-            let (chunks4, tail) = rem256.as_chunks::<4>();
-            for c in chunks4 {
+            for c in blk.as_chunks::<4>().0 {
                 // SAFETY: Every `u8` index is `< 256 == MAX_SYMBOLS`.
                 unsafe {
                     *h[0].get_unchecked_mut(usize::from(c[0])) += 1;
@@ -128,21 +129,32 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
                     *h[3].get_unchecked_mut(usize::from(c[3])) += 1;
                 }
             }
-            for &b in tail {
-                h[0][usize::from(b)] += 1;
-            }
-            for i in 0..MAX_SYMBOLS {
-                let sum = u64::from(h[0][i])
-                    + u64::from(h[1][i])
-                    + u64::from(h[2][i])
-                    + u64::from(h[3][i]);
-                counts[i] = counts[i].saturating_add(sum);
+            blk_idx += 1;
+        }
+        let (chunks4, tail) = rem256.as_chunks::<4>();
+        for c in chunks4 {
+            // SAFETY: Every `u8` index is `< 256 == MAX_SYMBOLS`.
+            unsafe {
+                *h[0].get_unchecked_mut(usize::from(c[0])) += 1;
+                *h[1].get_unchecked_mut(usize::from(c[1])) += 1;
+                *h[2].get_unchecked_mut(usize::from(c[2])) += 1;
+                *h[3].get_unchecked_mut(usize::from(c[3])) += 1;
             }
         }
+        for &b in tail {
+            h[0][usize::from(b)] += 1;
+        }
+        for i in 0..MAX_SYMBOLS {
+            let sum =
+                u64::from(h[0][i]) + u64::from(h[1][i]) + u64::from(h[2][i]) + u64::from(h[3][i]);
+            counts[i] = counts[i].saturating_add(sum);
+        }
     }
+}
 
+/// Eight padded `u32` stripes with a 64-byte repeated-word coalescer, for inputs over 8 KiB.
+fn accumulate_8stripe_large(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
     // Chunk by `2^30` bytes so no `u32` bin can ever overflow before folding into `u64`.
-    #[cfg(not(all(target_arch = "aarch64", not(target_vendor = "apple"))))]
     for sub in bytes.chunks(1usize << 30) {
         let mut h = [[0u32; HIST_STRIDE]; 8];
 
@@ -282,12 +294,16 @@ fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) {
 /// slice to defeat run-clustered data) into a compact 4-stripe `u16` table and scales non-zero
 /// bins proportionally to `bytes.len()`. Returns the number of bytes actually counted
 /// (`bytes.len()` when exact, `4_096` when sampled).
-pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) -> usize {
+pub(crate) fn sample_histogram_unpatched(
+    lvl: crate::simd::Level,
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+) -> usize {
     const NUM_SLICES: usize = 256;
     const SLICE_LEN: usize = 16;
     counts.fill(0);
     if bytes.len() <= 8_192 {
-        accumulate_histogram(bytes, counts);
+        accumulate_histogram_at(lvl, bytes, counts);
         return bytes.len();
     }
     let mut h = [[0u16; HIST_STRIDE]; 4];
@@ -346,7 +362,7 @@ pub(crate) fn sample_histogram_stratified(
     bytes: &[u8],
     counts: &mut [u64; MAX_SYMBOLS],
 ) {
-    if sample_histogram_unpatched(bytes, counts) < bytes.len() {
+    if sample_histogram_unpatched(lvl, bytes, counts) < bytes.len() {
         crate::simd::patch_unseen_counts(lvl, bytes, counts);
     }
 }
