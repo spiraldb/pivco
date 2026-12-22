@@ -276,12 +276,40 @@ fn budget_keeps_order_preserving_trees() -> Result<()> {
 }
 
 #[test]
+fn budget_counts_identical_streams_and_keeps_first_options() -> Result<()> {
+    let input = [42; 512];
+    for base in BASES {
+        let cands = candidates(base);
+        let expected = compress_bytes(&input, cands[0])?;
+        let mut out = Vec::new();
+        let choice = budgeted_into_with(
+            &input,
+            base,
+            SizeBudget::Regular,
+            Target::Neon,
+            &mut out,
+            |_, buf| {
+                assert_eq!(buf.as_slice(), []);
+                buf.extend_from_slice(&expected);
+                Ok(())
+            },
+        )?;
+        assert_eq!(choice.candidates, cands.len());
+        assert_eq!(choice.options, cands[0]);
+        assert_eq!(out, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn budget_skips_candidates_that_fail() -> Result<()> {
     let input = text(if cfg!(miri) { 3000 } else { 20 << 10 });
     for base in BASES {
         let base = base.with_block_size(4096);
         let encode = |opts: ByteOptions, buf: &mut Vec<u8>| {
+            assert_eq!(buf.as_slice(), []);
             if opts.joint_effort == JointEffort::Exact {
+                buf.push(0);
                 return Err(Error::new("refused"));
             }
             buf.extend(compress_bytes(&input, opts)?);
