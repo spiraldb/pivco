@@ -101,8 +101,8 @@ pub unsafe extern "C" fn pv_inspect_bytes(ptr: *const u8, len: usize) {
     set_out(inspect_bytes_json(bytes).into_bytes());
 }
 
-/// Compresses bytes into a container, with flat subtrees only if `allow_flat` is nonzero. Returns `0` with the container as the result, or `1`
-/// with an error message.
+/// Compresses bytes into a container, with flat subtrees only if `allow_flat` is nonzero.
+/// Returns `0` with the container as the result, or `1` with an error message.
 ///
 /// # Safety
 ///
