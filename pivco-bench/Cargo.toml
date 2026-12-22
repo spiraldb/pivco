@@ -25,6 +25,3 @@ harness = false
 
 [lints.rust]
 unexpected_cfgs = { level = "deny", check-cfg = ['cfg(codspeed)', 'cfg(pivco_c)'] }
-
-[lints.clippy]
-allow_attributes = "deny"

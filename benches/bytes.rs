@@ -4,6 +4,8 @@
 //! Divan microbenchmarks for the `pivco` byte container's encode, decode, predicate pushdown, and
 //! point access.
 
+#![allow(clippy::unwrap_used)]
+
 use std::fmt::Display;
 use std::fmt::Formatter;
 
@@ -128,7 +130,6 @@ fn gen_mixed_bytes() -> Vec<u8> {
     args = modes(&[Mode::Pha, Mode::OpPh, Mode::OpPha, Mode::PhaExact]),
     name = concat!("bytes_encode", env!("PIVCO_BENCH_SUFFIX")),
 )]
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn bytes_encode(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
     let opts = mode.byte_options();
@@ -146,7 +147,6 @@ fn bytes_encode(bencher: Bencher, mode: Mode) {
     args = modes(&[Mode::OpPha]),
     name = concat!("bytes_decode", env!("PIVCO_BENCH_SUFFIX")),
 )]
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn bytes_decode(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
     let encoded = pivco::compress_bytes(&input, mode.byte_options()).unwrap();
@@ -163,7 +163,6 @@ fn bytes_decode(bencher: Bencher, mode: Mode) {
     args = modes(&[Mode::Ph, Mode::OpPha]),
     name = concat!("bytes_predicate", env!("PIVCO_BENCH_SUFFIX")),
 )]
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn bytes_predicate(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
     let encoded = EncodedBytes::encode(&input, mode.byte_options()).unwrap();
@@ -180,7 +179,6 @@ fn bytes_predicate(bencher: Bencher, mode: Mode) {
     args = OP_MODES,
     name = concat!("bytes_range_predicate", env!("PIVCO_BENCH_SUFFIX")),
 )]
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn bytes_range_predicate(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
     let encoded = EncodedBytes::encode(&input, mode.byte_options()).unwrap();
@@ -197,7 +195,6 @@ fn bytes_range_predicate(bencher: Bencher, mode: Mode) {
     args = modes(&[Mode::Ph, Mode::OpPha]),
     name = concat!("bytes_get", env!("PIVCO_BENCH_SUFFIX")),
 )]
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn bytes_get(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
     let encoded = EncodedBytes::encode(&input, mode.byte_options()).unwrap();

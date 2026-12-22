@@ -11,7 +11,8 @@ short `## Summary` describing only what the PR changes:
 
 # Lint exceptions
 
-Fix the code first. If a lint has to be silenced:
+These rules cover everything except the benchmarks (`benches/` and `pivco-bench/`), which may use
+file-wide `#![allow(...)]`. Fix the code first. If a lint has to be silenced:
 
 - Use `#[expect(...)]`, never `#[allow(...)]`: an exception that is no longer needed then fails the
   build. `clippy::allow_attributes` denies `allow`.

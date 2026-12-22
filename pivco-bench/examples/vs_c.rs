@@ -14,6 +14,13 @@
 //! clock drift and noisy neighbours hit both sides alike. `PIVCO_VS_C_SAMPLES` sets the number of
 //! samples (default 21), and `PIVCO_VS_C_BATCH_MS` the target length of one batch (default 2).
 
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::unwrap_used
+)]
+
 #[cfg(not(pivco_c))]
 fn main() {
     eprintln!(

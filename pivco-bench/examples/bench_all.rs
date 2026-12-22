@@ -16,6 +16,13 @@
 //! - `PIVCO_BENCH_ALL_BATCH_MS`: target duration of one batch in ms (default `2`).
 //! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-1024,bytes-16k,bytes-32k,view-32k,view-256k,flat3-32k,bytes-bool`).
 
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::unwrap_used
+)]
+
 use std::hint::black_box;
 use std::time::Instant;
 

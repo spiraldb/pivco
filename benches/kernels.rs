@@ -13,6 +13,8 @@
 //!
 //! Set `PIVCO_KERNEL_SHARES=1` to print each cell's cost-model share per target at setup.
 
+#![allow(clippy::unwrap_used)]
+
 use std::fmt::Display;
 use std::fmt::Formatter;
 use std::fmt::Write as _;
@@ -32,10 +34,10 @@ use pivco::histogram;
 mod common;
 
 use common::ADV_ENGINE;
-use common::Bursts;
 use common::KIB;
 use common::Rng;
 use common::Root;
+use common::SPARSE_BURSTS;
 use common::bursty;
 use common::fill;
 use common::flat;
@@ -50,12 +52,6 @@ use common::syms;
 fn main() {
     divan::main();
 }
-
-/// The same bursts with long gaps of mean 341: about 0.9% of rows.
-const SPARSE_BURSTS: Bursts = Bursts {
-    long_enter: 3,
-    ..ADV_ENGINE
-};
 
 #[derive(Clone, Copy)]
 struct Cell {
@@ -326,7 +322,6 @@ const CELLS: &[Cell] = &[
     },
 ];
 
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn encode(cell: &Cell, tree: &PivcoTree, data: &[u8]) -> EncodedBytes {
     let opts = ByteOptions::ph()
         .with_pha(cell.pha)
@@ -364,7 +359,6 @@ const TARGETS: [(Target, &str); 3] = [
     (Target::Neon, "neon"),
 ];
 
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn estimate(target: Target, cell: &Cell, tree: &PivcoTree, block: &[u8]) -> pivco::cost::Estimate {
     Model::new(target)
         .estimate(tree, &histogram(block), block.len(), cell.pha)
@@ -390,7 +384,6 @@ fn check_plan(cell: &Cell, tree: &PivcoTree, input: &[u8]) {
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn print_shares(cell: &Cell, tree: &PivcoTree, block: &[u8]) {
     let mut line = format!("{cell}:");
     for (target, name) in TARGETS {
@@ -406,7 +399,6 @@ fn print_shares(cell: &Cell, tree: &PivcoTree, block: &[u8]) {
 }
 
 #[divan::bench(args = CELLS, name = concat!("kernels", env!("PIVCO_BENCH_SUFFIX")))]
-#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn kernels(bencher: Bencher, cell: &Cell) {
     let tree = PivcoTree::from_bytes(&(cell.tree)()).unwrap();
     let mut rng = Rng(common::seed(&cell.to_string()));
