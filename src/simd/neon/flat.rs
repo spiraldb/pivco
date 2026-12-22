@@ -52,6 +52,7 @@ use core::arch::aarch64::vshlq_u16;
 use core::arch::aarch64::vshlq_u32;
 use core::arch::aarch64::vshrq_n_u8;
 use core::arch::aarch64::vshrq_n_u64;
+use core::arch::aarch64::vsliq_n_u8;
 use core::arch::aarch64::vst1_u8;
 use core::arch::aarch64::vst1q_u8;
 use core::arch::aarch64::vst2q_u8;
@@ -887,29 +888,50 @@ pub(in crate::simd) fn unpack_vertical<const D: usize>(
             .chunks_exact(tile / 8 * D)
             .zip(out.chunks_exact_mut(tile))
         {
-            for lane in [0, 16, 32, 48] {
-                for row in 0..rows {
-                    let bit = row * D;
-                    let offset = bit / 8 * 64 + lane;
-                    let shift = (bit % 8) as i8;
-                    // A crossing code always has another 64-byte row in this
-                    // tile. Each load and store stays within its lane group.
-                    let first = vld1q_u8(src.as_ptr().add(offset));
-                    let mut codes = vshlq_u8(first, vdupq_n_s8(-shift));
-                    if bit % 8 + D > 8 {
-                        let next = vld1q_u8(src.as_ptr().add(offset + 64));
-                        codes = vorrq_u8(codes, vshlq_u8(next, vdupq_n_s8(8 - shift)));
-                    }
-                    let idx = vandq_u8(codes, mask);
-                    let symbols = match D {
-                        3 if row == 3 => vqtbl1q_u8(doubled, vandq_u8(first, vdupq_n_u8(15))),
-                        3 if row == 4 => vqtbl1q_u8(small, codes),
-                        2..=4 => vqtbl1q_u8(small, idx),
-                        5 => vqtbl2q_u8(pair, idx),
-                        6 => vqtbl4q_u8(low, idx),
-                        _ => vqtbx4q_u8(vqtbl4q_u8(low, idx), high, vsubq_u8(idx, vdupq_n_u8(64))),
+            let mut unpack_group = |row: usize, lane: usize| {
+                let bit = row * D;
+                let offset = bit / 8 * 64 + lane;
+                let shift = (bit % 8) as i8;
+                // A crossing code always has another 64-byte row in this
+                // tile. Each load and store stays within its lane group.
+                let first = vld1q_u8(src.as_ptr().add(offset));
+                let mut codes = vshlq_u8(first, vdupq_n_s8(-shift));
+                if bit % 8 + D > 8 {
+                    let next = vld1q_u8(src.as_ptr().add(offset + 64));
+                    // Flat5 straddles four byte boundaries per tile. Insert
+                    // the high bits above the 1..=4 bits retained from first.
+                    codes = match (D, 8 - shift) {
+                        (5, 1) => vsliq_n_u8::<1>(codes, next),
+                        (5, 2) => vsliq_n_u8::<2>(codes, next),
+                        (5, 3) => vsliq_n_u8::<3>(codes, next),
+                        (5, 4) => vsliq_n_u8::<4>(codes, next),
+                        _ => vorrq_u8(codes, vshlq_u8(next, vdupq_n_s8(8 - shift))),
                     };
-                    vst1q_u8(dst.as_mut_ptr().add(row * 64 + lane), symbols);
+                }
+                let idx = vandq_u8(codes, mask);
+                let symbols = match D {
+                    3 if row == 3 => vqtbl1q_u8(doubled, vandq_u8(first, vdupq_n_u8(15))),
+                    3 if row == 4 => vqtbl1q_u8(small, codes),
+                    2..=4 => vqtbl1q_u8(small, idx),
+                    5 => vqtbl2q_u8(pair, idx),
+                    6 => vqtbl4q_u8(low, idx),
+                    _ => vqtbx4q_u8(vqtbl4q_u8(low, idx), high, vsubq_u8(idx, vdupq_n_u8(64))),
+                };
+                vst1q_u8(dst.as_mut_ptr().add(row * 64 + lane), symbols);
+            };
+            if D == 5 {
+                // Finish each 64-byte output row before moving to the next.
+                // This keeps the five-bit unpacker fast on unaligned destinations.
+                for row in 0..rows {
+                    for lane in [0, 16, 32, 48] {
+                        unpack_group(row, lane);
+                    }
+                }
+            } else {
+                for lane in [0, 16, 32, 48] {
+                    for row in 0..rows {
+                        unpack_group(row, lane);
+                    }
                 }
             }
         }
