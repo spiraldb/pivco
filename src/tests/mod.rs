@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
+mod budget;
 mod bytes;
 mod bytes_view;
 mod cost;
