@@ -11,6 +11,9 @@ use super::{Op, Target};
 // the median of eight runs, subtract setup and memory costs, then divide
 // by the instruction budget. Validate on split trees separately.
 // A zero pair marks a kernel unavailable on that backend.
+// NEON vertical decode uses the same 16 KiB procedure on Graviton (eight
+// cost_runs::sweep seeds 210..217, alternating layout order). The 7-bit
+// lookup spans twice as many symbols as a single four-register table.
 #[rustfmt::skip]
 pub(super) fn kernel(target: Target, op: Op) -> [f64; 2] {
     //                     NEON                 AVX2                  AVX-512
@@ -35,12 +38,12 @@ pub(super) fn kernel(target: Target, op: Op) -> [f64; 2] {
         Op::SparseMerge   => [[0.10000, 0.10883], [0.10000, 0.06336], [0.00000, 0.00000]],
         Op::Tail          => [[0.07231, 0.08554], [0.10554, 0.12648], [0.05684, 0.10000]],
         Op::TwoVectors    => [[0.08106, 0.04163], [0.08728, 0.04860], [0.11796, 0.09549]],
-        Op::Vertical(2)   => [[0.08559, 0.05669], [0.09518, 0.08842], [0.08602, 0.08919]],
-        Op::Vertical(3)   => [[0.07628, 0.06381], [0.09124, 0.05442], [0.11361, 0.09156]],
-        Op::Vertical(4)   => [[0.08559, 0.05669], [0.09518, 0.09361], [0.08602, 0.08919]],
-        Op::Vertical(5)   => [[0.08559, 0.05669], [0.09518, 0.07483], [0.08602, 0.08919]],
-        Op::Vertical(6)   => [[0.08559, 0.05669], [0.09518, 0.09451], [0.08602, 0.08919]],
-        Op::Vertical(_)   => [[0.08559, 0.05669], [0.09518, 0.09716], [0.08602, 0.08919]],
+        Op::Vertical(2)   => [[0.08559, 0.04191], [0.09518, 0.08842], [0.08602, 0.08919]],
+        Op::Vertical(3)   => [[0.07628, 0.04671], [0.09124, 0.05442], [0.11361, 0.09156]],
+        Op::Vertical(4)   => [[0.08559, 0.03247], [0.09518, 0.09361], [0.08602, 0.08919]],
+        Op::Vertical(5)   => [[0.08559, 0.05629], [0.09518, 0.07483], [0.08602, 0.08919]],
+        Op::Vertical(6)   => [[0.08559, 0.08027], [0.09518, 0.09451], [0.08602, 0.08919]],
+        Op::Vertical(_)   => [[0.08559, 0.18782], [0.09518, 0.09716], [0.08602, 0.08919]],
     };
     match target {
         Target::Neon => table[0],
