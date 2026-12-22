@@ -3,7 +3,7 @@
 
 use super::super::{NONE, fixed};
 use super::*;
-use crate::cost::Target;
+use crate::cost::{OpScale, Target};
 
 // Independent enumeration over *serialized* trees. In particular this
 // tries both packed layouts even when a split has exactly the same depth.
@@ -47,6 +47,24 @@ fn cost(model: Model, tree: &PivcoTree, counts: &[u64; 256], rows: usize, pha: b
     }
 }
 
+// Scales large enough to move the frontier.
+fn skewed(target: Target) -> Model {
+    let scale = |op, decode| OpScale {
+        op,
+        encode: 1.0,
+        decode,
+    };
+    Model::new(target)
+        .with_scales(&[
+            scale(Op::TwoVectors, 4.0),
+            scale(Op::Rans, 0.25),
+            scale(Op::Flat(2), 3.0),
+            scale(Op::Vertical(2), 0.5),
+            scale(Op::Fill, 2.0),
+        ])
+        .expect("valid scales")
+}
+
 #[test]
 fn every_frontier_point_matches_brute_force() -> crate::Result<()> {
     let alphabet = [203, 0, 42, 6, 170, 5, 18, 22];
@@ -60,8 +78,10 @@ fn every_frontier_point_matches_brute_force() -> crate::Result<()> {
             let all = enumerate(order, levels);
             let seed = PivcoTree::from_bytes(&all[0])?;
             for target in [Target::Neon, Target::Avx2, Target::Avx512] {
-                let model = Model::new(target);
-                for (rows, pha) in [(257, false), (16384, true)] {
+                for (model, (rows, pha)) in [Model::new(target), skewed(target)]
+                    .into_iter()
+                    .flat_map(|m| [(m, (257, false)), (m, (16384, true))])
+                {
                     let mut expected = std::collections::BTreeMap::new();
                     for wire in &all {
                         let c = cost(model, &PivcoTree::from_bytes(wire)?, &counts, rows, pha);
@@ -107,5 +127,79 @@ fn every_frontier_point_matches_brute_force() -> crate::Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_scale_moves_search_prices_like_estimates() -> crate::Result<()> {
+    let order = [203, 0, 42, 6, 170, 5, 18, 22, 7, 9, 11];
+    let mut counts = [0; 256];
+    for (&s, w) in order
+        .iter()
+        .zip([9000, 7000, 5000, 900, 800, 600, 300, 200, 90, 40, 30])
+    {
+        counts[usize::from(s)] = w;
+    }
+    let ops = [
+        Op::Node,
+        Op::Fill,
+        Op::Pair,
+        Op::OneVector,
+        Op::TwoVectors,
+        Op::SparseMerge,
+        Op::RawBitmap,
+        Op::Sparse,
+        Op::Rans,
+        Op::Flat(2),
+        Op::Flat(3),
+        Op::Vertical(2),
+        Op::Tail,
+    ];
+    let mut moved = 0;
+    for target in [Target::Neon, Target::Avx2, Target::Avx512] {
+        let base = Model::new(target);
+        for (rows, pha) in [(4099, false), (16384, true)] {
+            let leaf = PivcoTree::from_bytes(&[0, 0])?;
+            let seed = &search(base, &leaf, &counts, &order, rows, pha, false)?[0].tree;
+            let fitted = search(base, seed, &counts, &order, rows, pha, true)?;
+            for op in ops {
+                let model = base.with_scales(&[OpScale {
+                    op,
+                    encode: 1.0,
+                    decode: 2.5,
+                }])?;
+                let found = search(model, seed, &counts, &order, rows, pha, true)?;
+                let before: Vec<_> = fitted
+                    .iter()
+                    .map(|c| (c.bytes, c.decode_ns.to_bits()))
+                    .collect();
+                let after: Vec<_> = found
+                    .iter()
+                    .map(|c| (c.bytes, c.decode_ns.to_bits()))
+                    .collect();
+                moved += usize::from(before != after);
+                for c in found.iter().chain(&fitted) {
+                    let unscaled = base.estimate(&c.tree, &counts, rows, pha)?;
+                    let scaled = model.estimate(&c.tree, &counts, rows, pha)?;
+                    let own: f64 = unscaled
+                        .steps
+                        .iter()
+                        .filter(|s| s.op == op)
+                        .map(|s| s.decode.ns)
+                        .sum();
+                    let delta = scaled.decode_ns() - unscaled.decode_ns();
+                    assert!((delta - 1.5 * own).abs() < 1e-6);
+                    let priced = cost(model, &c.tree, &counts, rows, pha).ns
+                        - cost(base, &c.tree, &counts, rows, pha).ns;
+                    assert!((priced - delta).abs() < 1e-6);
+                }
+                for c in &found {
+                    let scaled = model.estimate(&c.tree, &counts, rows, pha)?;
+                    assert!((c.decode_ns - scaled.decode_ns()).abs() < 1e-6);
+                }
+            }
+        }
+    }
+    assert!(moved > 0);
     Ok(())
 }
