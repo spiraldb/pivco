@@ -115,31 +115,35 @@ impl Frontier {
     fn combine(&mut self, left: Span, right: Span, local: Cost, pool: &[Point]) {
         let l = &pool[left.start..left.end];
         let r = &pool[right.start..right.end];
-        // A single incumbent dominating the rectangle of all child
-        // combinations lets us skip the entire Cartesian product.
-        let min_bytes = local.bytes + l[0].cost.bytes + r[0].cost.bytes;
-        let min_ns = local.ns + l[l.len() - 1].cost.ns + r[r.len() - 1].cost.ns;
-        let at = self.0.partition_point(|p| p.cost.bytes <= min_bytes);
-        if at != 0 && self.0[at - 1].cost.ns <= min_ns {
-            return;
-        }
+        let fastest_right = r[r.len() - 1].cost.ns;
         // Each row is sorted by increasing size and decreasing latency.
         // A predecessor that beats the current pair on both axes also
         // beats every later pair until its latency is strictly lower.
-        for (i, a) in l.iter().enumerate() {
-            let base = local + a.cost;
+        let mut i = 0;
+        while i < l.len() {
+            let base = local + l[i].cost;
             let mut j = 0;
             while j < r.len() {
                 let cost = base + r[j].cost;
                 let node = Node::Split(left.start + i, right.start + j);
                 j += 1;
                 if let Some(bound) = self.insert(cost, node) {
-                    if base.ns + r[r.len() - 1].cost.ns >= bound {
+                    if base.ns + fastest_right >= bound {
+                        if j == 1 {
+                            // The first pair has minimum size across the remaining
+                            // rows. Skip rows whose fastest pair is still dominated.
+                            if local.ns + l[l.len() - 1].cost.ns + fastest_right >= bound {
+                                return;
+                            }
+                            i += l[i + 1..]
+                                .partition_point(|p| local.ns + p.cost.ns + fastest_right >= bound);
+                        }
                         break;
                     }
                     j += r[j..].partition_point(|p| base.ns + p.cost.ns >= bound);
                 }
             }
+            i += 1;
         }
     }
 }
