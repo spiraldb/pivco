@@ -67,8 +67,8 @@ pub(in crate::simd) unsafe fn encode_spine_bits_sve2<const ROOT_RIGHT: bool>(
     src: &[u8],
     leaves: [u8; 2],
     out: &mut [u8],
-    stride: usize,
 ) -> (usize, usize) {
+    let stride = src.len().div_ceil(8);
     let root = vdupq_n_u8(leaves[0]);
     let child = vdupq_n_u8(leaves[1]);
     // SAFETY: The weights table contains 16 bytes.

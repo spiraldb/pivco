@@ -2608,9 +2608,9 @@ pub(crate) fn encode_spine_bits(
         // SAFETY: SVE2 bit permutation was checked and both bitmap planes fit.
         unsafe {
             if root_right {
-                neon::encode_spine_bits_sve2::<true>(src, leaves, out, stride)
+                neon::encode_spine_bits_sve2::<true>(src, leaves, out)
             } else {
-                neon::encode_spine_bits_sve2::<false>(src, leaves, out, stride)
+                neon::encode_spine_bits_sve2::<false>(src, leaves, out)
             }
         }
     }
