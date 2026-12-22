@@ -802,8 +802,7 @@ pub(crate) struct RansEncTables {
     pub(crate) x_max: [u32; 256],
     pub(crate) freq: [u32; 256],
     pub(crate) cumfreq: [u32; 256],
-    pub(crate) recip: [u64; 256],
-    /// Packed AVX2 encode slot: `mul32 | ((freq | (cumfreq << 12) | (shift << 23)) << 32)`.
+    /// Packed x86 encode slot: `mul32 | ((freq | (cumfreq << 12) | (shift << 23)) << 32)`.
     pub(crate) avx2_pack: [u64; 256],
 }
 
@@ -813,7 +812,6 @@ impl RansEncTables {
             x_max: [0; 256],
             freq: [0; 256],
             cumfreq: [0; 256],
-            recip: [0; 256],
             avx2_pack: [0; 256],
         });
         for (i, sym) in syms.iter().enumerate() {
@@ -821,7 +819,6 @@ impl RansEncTables {
             t.x_max[i] = sym.x_max;
             t.freq[i] = sym.freq;
             t.cumfreq[i] = sym.cumfreq;
-            t.recip[i] = sym.recip;
             debug_assert!(sym.freq <= 2048 && sym.cumfreq < 2048 && (31..=42).contains(&shift));
             let meta = sym.freq | (sym.cumfreq << 12) | (shift << 23);
             t.avx2_pack[i] = u64::from(mul32) | (u64::from(meta) << 32);

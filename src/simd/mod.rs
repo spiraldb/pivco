@@ -1290,7 +1290,6 @@ pub(crate) struct RansEncSym {
     pub(crate) x_max: u32,
     pub(crate) freq: u32,
     pub(crate) cumfreq: u32,
-    pub(crate) recip: u64,
 }
 
 #[allow(dead_code, reason = "the scalar arch keeps no encode tables")]
