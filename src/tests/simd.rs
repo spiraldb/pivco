@@ -10,6 +10,7 @@ use crate::simd::PARTITION_SLACK;
 use crate::simd::accumulate_histogram_simd;
 use crate::simd::decode_byte_rans;
 use crate::simd::encode_byte_rans_simd;
+use crate::simd::isa::Runtime;
 use crate::simd::map_bytes_lut;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec;
@@ -185,14 +186,15 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 );
                 assert_eq!(expected_vv, ref_vv);
                 assert_eq!(
-                    merge_vec_vec(&bm, k, &left, &right, &mut actual_vv),
+                    merge_vec_vec(Runtime, &bm, k, &left, &right, &mut actual_vv),
                     k_right
                 );
                 assert_eq!(actual_vv, ref_vv);
 
                 let mut ip_left = vec![0xA7u8; k + slack];
                 ip_left[k_right..k].copy_from_slice(&left[..k_left]);
-                let rc_ip_left = merge_vec_vec_in_place_left(&bm, k, k_right, &right, &mut ip_left);
+                let rc_ip_left =
+                    merge_vec_vec_in_place_left(Runtime, &bm, k, k_right, &right, &mut ip_left);
                 assert_eq!(rc_ip_left, k_right);
                 assert_eq!(&ip_left[..k], &ref_vv[..]);
                 assert!(ip_left[k..].iter().all(|&v| v == 0xA7));
@@ -200,7 +202,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 let mut ip_right = vec![0xA7u8; k + slack];
                 ip_right[k_left..k].copy_from_slice(&right[..k_right]);
                 let rc_ip_right =
-                    merge_vec_vec_in_place_right(&bm, k, &left, k_left, &mut ip_right);
+                    merge_vec_vec_in_place_right(Runtime, &bm, k, &left, k_left, &mut ip_right);
                 assert_eq!(rc_ip_right, k_right);
                 assert_eq!(&ip_right[..k], &ref_vv[..]);
                 assert!(ip_right[k..].iter().all(|&v| v == 0xA7));
@@ -215,12 +217,15 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                     k_right
                 );
                 assert_eq!(expected_cv, ref_cv);
-                assert_eq!(merge_cst_vec(&bm, k, 42, &right, &mut actual_cv), k_right);
+                assert_eq!(
+                    merge_cst_vec(Runtime, &bm, k, 42, &right, &mut actual_cv),
+                    k_right
+                );
                 assert_eq!(actual_cv, ref_cv);
 
                 let mut ip_cv = vec![0xA7u8; k + slack];
                 ip_cv[k_left..k].copy_from_slice(&right[..k_right]);
-                let vc_ip_cv = merge_cst_vec_in_place(&bm, k, 42, k_left, &mut ip_cv);
+                let vc_ip_cv = merge_cst_vec_in_place(Runtime, &bm, k, 42, k_left, &mut ip_cv);
                 assert_eq!(vc_ip_cv, k_right);
                 assert_eq!(&ip_cv[..k], &ref_cv[..]);
                 assert!(ip_cv[k..].iter().all(|&v| v == 0xA7));
@@ -235,12 +240,15 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                     k_left
                 );
                 assert_eq!(expected_vc, ref_vc);
-                assert_eq!(merge_vec_cst(&bm, k, &left, 99, &mut actual_vc), k_left);
+                assert_eq!(
+                    merge_vec_cst(Runtime, &bm, k, &left, 99, &mut actual_vc),
+                    k_left
+                );
                 assert_eq!(actual_vc, ref_vc);
 
                 let mut ip_vc = vec![0xA7u8; k + slack];
                 ip_vc[k_right..k].copy_from_slice(&left[..k_left]);
-                let vc_ip_vc = merge_vec_cst_in_place(&bm, k, k_right, 99, &mut ip_vc);
+                let vc_ip_vc = merge_vec_cst_in_place(Runtime, &bm, k, k_right, 99, &mut ip_vc);
                 assert_eq!(vc_ip_vc, k_left);
                 assert_eq!(&ip_vc[..k], &ref_vc[..]);
                 assert!(ip_vc[k..].iter().all(|&v| v == 0xA7));
@@ -250,7 +258,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 let mut expected_cc = vec![0u8; k];
                 let mut actual_cc = vec![0u8; k];
                 merge_cst_cst_scalar(&bm, k, 17, 131, &mut expected_cc);
-                merge_cst_cst(&bm, k, 17, 131, &mut actual_cc);
+                merge_cst_cst(Runtime, &bm, k, 17, 131, &mut actual_cc);
                 assert_eq!(expected_cc, ref_cc);
                 assert_eq!(actual_cc, ref_cc);
             }
@@ -291,7 +299,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
             let mut out_scal = vec![0u8; n];
             let mut out_simd = vec![0u8; n];
             merge_cst_cst_scalar(&bm_simd, n, s0, s1, &mut out_scal);
-            merge_cst_cst(&bm_simd, n, s0, s1, &mut out_simd);
+            merge_cst_cst(Runtime, &bm_simd, n, s0, s1, &mut out_simd);
             assert_eq!(out_simd, out_scal, "depth=1, n={n}");
             for (idx, &r) in ranks.iter().enumerate() {
                 assert_eq!(out_simd[idx], if r == base { s0 } else { s1 });
@@ -334,7 +342,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                         let mut expected = vec![0u8; n];
                         let mut actual = vec![0u8; n];
                         unpack_flat_wide_scalar(depth, n, packed, table, &mut expected);
-                        unpack_flat_codes(depth, n, packed, table, &mut actual);
+                        unpack_flat_codes(Runtime, depth, n, packed, table, &mut actual);
                         assert_eq!(actual, expected, "unpack depth={depth}, base={base}, n={n}");
                         if depth <= 6 {
                             let c64: &[u8; 64] = table[..64]
@@ -398,19 +406,22 @@ fn simd_merge_exhaustive_16bit() {
             ones
         );
         assert_eq!(actual, expected, "vec_vec_scalar mask={mask:#06x}");
-        assert_eq!(merge_vec_vec(&bm, 16, &left, &right, &mut actual), ones);
+        assert_eq!(
+            merge_vec_vec(Runtime, &bm, 16, &left, &right, &mut actual),
+            ones
+        );
         assert_eq!(actual, expected, "vec_vec mask={mask:#06x}");
 
         ip_buf[ones..16].copy_from_slice(&left[..zeros]);
         assert_eq!(
-            merge_vec_vec_in_place_left(&bm, 16, ones, &right[..ones], &mut ip_buf),
+            merge_vec_vec_in_place_left(Runtime, &bm, 16, ones, &right[..ones], &mut ip_buf),
             ones
         );
         assert_eq!(ip_buf, expected, "ip_left mask={mask:#06x}");
 
         ip_buf[zeros..16].copy_from_slice(&right[..ones]);
         assert_eq!(
-            merge_vec_vec_in_place_right(&bm, 16, &left[..zeros], zeros, &mut ip_buf),
+            merge_vec_vec_in_place_right(Runtime, &bm, 16, &left[..zeros], zeros, &mut ip_buf),
             ones
         );
         assert_eq!(ip_buf, expected, "ip_right mask={mask:#06x}");
@@ -422,11 +433,14 @@ fn simd_merge_exhaustive_16bit() {
         }
         assert_eq!(merge_cst_vec_scalar(&bm, 16, 42, &right, &mut actual), ones);
         assert_eq!(actual, expected, "cst_vec_scalar mask={mask:#06x}");
-        assert_eq!(merge_cst_vec(&bm, 16, 42, &right, &mut actual), ones);
+        assert_eq!(
+            merge_cst_vec(Runtime, &bm, 16, 42, &right, &mut actual),
+            ones
+        );
         assert_eq!(actual, expected, "cst_vec mask={mask:#06x}");
         ip_buf[zeros..16].copy_from_slice(&right[..ones]);
         assert_eq!(
-            merge_cst_vec_in_place(&bm, 16, 42, zeros, &mut ip_buf),
+            merge_cst_vec_in_place(Runtime, &bm, 16, 42, zeros, &mut ip_buf),
             ones
         );
         assert_eq!(ip_buf, expected, "ip_cst_vec mask={mask:#06x}");
@@ -442,11 +456,14 @@ fn simd_merge_exhaustive_16bit() {
         }
         assert_eq!(merge_vec_cst_scalar(&bm, 16, &left, 99, &mut actual), zeros);
         assert_eq!(actual, expected, "vec_cst_scalar mask={mask:#06x}");
-        assert_eq!(merge_vec_cst(&bm, 16, &left, 99, &mut actual), zeros);
+        assert_eq!(
+            merge_vec_cst(Runtime, &bm, 16, &left, 99, &mut actual),
+            zeros
+        );
         assert_eq!(actual, expected, "vec_cst mask={mask:#06x}");
         ip_buf[ones..16].copy_from_slice(&left[..zeros]);
         assert_eq!(
-            merge_vec_cst_in_place(&bm, 16, ones, 99, &mut ip_buf),
+            merge_vec_cst_in_place(Runtime, &bm, 16, ones, 99, &mut ip_buf),
             zeros
         );
         assert_eq!(ip_buf, expected, "ip_vec_cst mask={mask:#06x}");
@@ -454,7 +471,7 @@ fn simd_merge_exhaustive_16bit() {
         for bit in 0..16 {
             expected[bit] = if ((mask >> bit) & 1) != 0 { 99 } else { 42 };
         }
-        merge_cst_cst(&bm, 16, 42, 99, &mut actual);
+        merge_cst_cst(Runtime, &bm, 16, 42, 99, &mut actual);
         assert_eq!(actual, expected, "cst_cst mask={mask:#06x}");
     }
 }
@@ -501,7 +518,10 @@ fn simd_merge_corrupted_counts_bounds_safe() {
                     let (ref_vv, _) = naive_merge(bm, k, &left, &right);
 
                     let mut out = vec![0xEEu8; k];
-                    assert_eq!(merge_vec_vec(bm, k, &left, &right, &mut out), true_ones);
+                    assert_eq!(
+                        merge_vec_vec(Runtime, bm, k, &left, &right, &mut out),
+                        true_ones
+                    );
                     assert_eq!(out, ref_vv);
 
                     out.fill(0xEE);
@@ -513,7 +533,10 @@ fn simd_merge_corrupted_counts_bounds_safe() {
 
                     let (ref_cv, _) = naive_merge(bm, k, &vec![42u8; k], &right);
                     out.fill(0xEE);
-                    assert_eq!(merge_cst_vec(bm, k, 42, &right, &mut out), true_ones);
+                    assert_eq!(
+                        merge_cst_vec(Runtime, bm, k, 42, &right, &mut out),
+                        true_ones
+                    );
                     assert_eq!(out, ref_cv);
                     out.fill(0xEE);
                     assert_eq!(merge_cst_vec_scalar(bm, k, 42, &right, &mut out), true_ones);
@@ -521,7 +544,10 @@ fn simd_merge_corrupted_counts_bounds_safe() {
 
                     let (ref_vc, _) = naive_merge(bm, k, &left, &vec![99u8; k]);
                     out.fill(0xEE);
-                    assert_eq!(merge_vec_cst(bm, k, &left, 99, &mut out), true_zeros);
+                    assert_eq!(
+                        merge_vec_cst(Runtime, bm, k, &left, 99, &mut out),
+                        true_zeros
+                    );
                     assert_eq!(out, ref_vc);
                     out.fill(0xEE);
                     assert_eq!(merge_vec_cst_scalar(bm, k, &left, 99, &mut out), true_zeros);
@@ -552,22 +578,24 @@ fn simd_merge_corrupted_counts_bounds_safe() {
                         let mut buf = vec![0x77u8; k + slack];
 
                         assert_eq!(
-                            merge_vec_vec_in_place_left(bm, k, bad_count, &side, &mut buf),
+                            merge_vec_vec_in_place_left(Runtime, bm, k, bad_count, &side, &mut buf),
                             true_ones
                         );
                         buf.fill(0x77);
                         assert_eq!(
-                            merge_vec_vec_in_place_right(bm, k, &side, bad_count, &mut buf),
+                            merge_vec_vec_in_place_right(
+                                Runtime, bm, k, &side, bad_count, &mut buf
+                            ),
                             true_ones
                         );
                         buf.fill(0x77);
                         assert_eq!(
-                            merge_cst_vec_in_place(bm, k, 42, bad_count, &mut buf),
+                            merge_cst_vec_in_place(Runtime, bm, k, 42, bad_count, &mut buf),
                             true_ones
                         );
                         buf.fill(0x77);
                         assert_eq!(
-                            merge_vec_cst_in_place(bm, k, bad_count, 99, &mut buf),
+                            merge_vec_cst_in_place(Runtime, bm, k, bad_count, 99, &mut buf),
                             true_zeros
                         );
                     }
@@ -1190,7 +1218,7 @@ fn test_leaf_pair_merge_output_alignment() -> Result<()> {
                                 right
                             };
                         }
-                        merge_cst_cst(bm, n, left, right, &mut got[offset..offset + n]);
+                        merge_cst_cst(Runtime, bm, n, left, right, &mut got[offset..offset + n]);
                         assert_eq!(got, want, "offset={offset} n={n}");
                     }
                 }
@@ -1229,7 +1257,8 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     let mut want = vec![0xA7u8; offset + n + MERGE_OVERREAD];
                     want[offset..offset + n].copy_from_slice(&symbols);
                     let mut got = vec![0xA7u8; want.len()];
-                    let count = merge_vec_vec(&bm, n, &left, &right, &mut got[offset..offset + n]);
+                    let count =
+                        merge_vec_vec(Runtime, &bm, n, &left, &right, &mut got[offset..offset + n]);
                     assert_eq!(count, right.len());
                     assert_eq!(got, want);
                     // Initialized physical slack exercises bounded vector loads,
@@ -1240,6 +1269,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     padded_right.resize(right.len() + MERGE_OVERREAD, 0xB9);
                     got.fill(0xA7);
                     let count = merge_vec_vec(
+                        Runtime,
                         &bm,
                         n,
                         &padded_left,
@@ -1251,6 +1281,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     got.fill(0xA7);
                     got[offset + right.len()..offset + n].copy_from_slice(&left);
                     let count = merge_vec_vec_in_place_left(
+                        Runtime,
                         &bm,
                         n,
                         right.len(),
@@ -1262,6 +1293,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     got.fill(0xA7);
                     got[offset + left.len()..offset + n].copy_from_slice(&right);
                     let count = merge_vec_vec_in_place_right(
+                        Runtime,
                         &bm,
                         n,
                         &padded_left,
@@ -1273,6 +1305,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     got.fill(0xA7);
                     got[offset + right.len()..offset + n].copy_from_slice(&left);
                     let count = merge_vec_vec_in_place_left(
+                        Runtime,
                         &bm,
                         n,
                         right.len(),
@@ -1292,6 +1325,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                             got.fill(0xA7);
                             let count = if invert {
                                 merge_vec_cst(
+                                    Runtime,
                                     &bm,
                                     n,
                                     &padded_left,
@@ -1300,6 +1334,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                                 )
                             } else {
                                 merge_cst_vec(
+                                    Runtime,
                                     &bm,
                                     n,
                                     constant,
@@ -1315,6 +1350,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                             got[offset + constant_count..offset + n].copy_from_slice(vector);
                             let count = if invert {
                                 merge_vec_cst_in_place(
+                                    Runtime,
                                     &bm,
                                     n,
                                     constant_count,
@@ -1323,6 +1359,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                                 )
                             } else {
                                 merge_cst_vec_in_place(
+                                    Runtime,
                                     &bm,
                                     n,
                                     constant,
@@ -1336,8 +1373,14 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     }
                     got.fill(0xA7);
                     got[offset + left.len()..offset + n].copy_from_slice(&right);
-                    let count =
-                        merge_vec_vec_in_place_right(&bm, n, &left, left.len(), &mut got[offset..]);
+                    let count = merge_vec_vec_in_place_right(
+                        Runtime,
+                        &bm,
+                        n,
+                        &left,
+                        left.len(),
+                        &mut got[offset..],
+                    );
                     assert_eq!(count, right.len());
                     assert_eq!(got, want);
                 }
@@ -1371,7 +1414,14 @@ fn test_flat_decode_output_alignment() -> Result<()> {
                 }
                 for offset in 0..64 {
                     let mut out = vec![0xA7u8; offset + n + 64];
-                    unpack_flat_codes(depth, n, &packed, &c2s, &mut out[offset..offset + n]);
+                    unpack_flat_codes(
+                        Runtime,
+                        depth,
+                        n,
+                        &packed,
+                        &c2s,
+                        &mut out[offset..offset + n],
+                    );
                     assert_eq!(&out[offset..offset + n], &want);
                     assert!(
                         out[..offset]

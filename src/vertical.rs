@@ -7,6 +7,7 @@
 use alloc::vec::Vec;
 
 use crate::simd;
+use crate::simd::isa::Isa;
 
 const LANES: usize = 64;
 
@@ -99,7 +100,8 @@ fn read_code(bytes: &[u8], byte: usize, shift: usize, d: usize) -> u8 {
 }
 
 #[inline]
-pub(crate) fn unpack_flat_codes(
+pub(crate) fn unpack_flat_codes<K: Isa>(
+    isa: K,
     vertical: bool,
     depth: u8,
     n: usize,
@@ -108,36 +110,48 @@ pub(crate) fn unpack_flat_codes(
     out: &mut [u8],
 ) {
     if vertical {
-        unpack_vertical(depth, n, packed, lut, out);
+        unpack_vertical(isa, depth, n, packed, lut, out);
     } else {
-        simd::unpack_flat_codes(depth, n, packed, lut, out);
+        simd::unpack_flat_codes(isa, depth, n, packed, lut, out);
     }
 }
 
 // Keep the width-specialized kernels and scalar scratch off the horizontal path.
 #[inline(never)]
-fn unpack_vertical(depth: u8, n: usize, packed: &[u8], lut: &[u8; 256], out: &mut [u8]) {
+fn unpack_vertical<K: Isa>(
+    isa: K,
+    depth: u8,
+    n: usize,
+    packed: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
     let d = usize::from(depth);
     let tile = tile_len(d);
     if n < tile {
-        return simd::unpack_flat_codes(depth, n, packed, lut, out);
+        return simd::unpack_flat_codes(isa, depth, n, packed, lut, out);
     }
     let (full, tail) = out[..n].split_at_mut(n / tile * tile);
     let (src, rest) = packed.split_at(full.len() * d / 8);
-    unpack_tiles(depth, src, lut, full);
+    unpack_tiles(isa, depth, src, lut, full);
     if !tail.is_empty() {
-        simd::unpack_flat_codes(depth, tail.len(), rest, lut, tail);
+        simd::unpack_flat_codes(isa, depth, tail.len(), rest, lut, tail);
     }
 }
 
-fn unpack_tiles(depth: u8, src: &[u8], lut: &[u8; 256], full: &mut [u8]) {
+fn unpack_tiles<K: Isa>(isa: K, depth: u8, src: &[u8], lut: &[u8; 256], full: &mut [u8]) {
     #[cfg(any(
         target_arch = "x86_64",
         all(target_arch = "aarch64", target_feature = "neon")
     ))]
-    if simd::try_unpack_vertical(depth, src, lut, full) {
+    if simd::try_unpack_vertical(isa, depth, src, lut, full) {
         return;
     }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    let _ = isa;
     let d = usize::from(depth);
     let tile = tile_len(d);
     let size = tile * d / 8;
