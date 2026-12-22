@@ -16,6 +16,9 @@
 //! # Ok::<(), pivco::Error>(())
 //! ```
 //!
+//! [`Model::with_scales`] multiplies the time of selected operations, for example by
+//! ratios measured on the reader. The oracle search prices trees with the same model.
+//!
 //! Size covers the two streams of [`crate::ByteEncoder::encode_block`]. Tree fitting,
 //! serialization and container fallback are outside this estimate. Adaptive bitmap
 //! sizes are approximate because a histogram loses symbol order. Use the estimates
@@ -88,6 +91,59 @@ pub enum Op {
     Tail,
 }
 
+impl Op {
+    // Dense index into `Scales`. Flat and vertical widths are 2..=7.
+    fn slot(self) -> usize {
+        let width = |d: u8| usize::from(d.clamp(2, 7)) - 2;
+        match self {
+            Self::Block => 0,
+            Self::Node => 1,
+            Self::Copy => 2,
+            Self::Fill => 3,
+            Self::Map => 4,
+            Self::Pair => 5,
+            Self::OneVector => 6,
+            Self::TwoVectors => 7,
+            Self::SparseMerge => 8,
+            Self::RawBitmap => 9,
+            Self::Sparse => 10,
+            Self::Rans => 11,
+            Self::Fused4 => 12,
+            Self::Tail => 13,
+            Self::Flat(d) => 14 + width(d),
+            Self::Vertical(d) => 20 + width(d),
+        }
+    }
+}
+
+/// Timing multipliers for one operation. A value of 1.0 keeps the default.
+///
+/// A multiplier scales the whole time of each step of this operation in its direction:
+/// the kernel, memory traffic and cache spill terms alike. Sizes and work counts are
+/// unchanged. Apply scales only to the target and kernel version they were measured on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpScale {
+    pub op: Op,
+    pub encode: f64,
+    pub decode: f64,
+}
+
+impl OpScale {
+    /// Largest accepted multiplier. Its inverse is the smallest.
+    pub const MAX: f64 = 1024.0;
+}
+
+const SCALE_SLOTS: usize = 26;
+
+/// Encode and decode multipliers per operation slot. Single precision keeps the
+/// model small enough to pass by value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scales([[f32; 2]; SCALE_SLOTS]);
+
+impl Scales {
+    const IDENTITY: Self = Self([[1.0; 2]; SCALE_SLOTS]);
+}
+
 /// Cost of one part of a node, in one direction. Instruction counts are static
 /// loop-work proxies. Traffic includes scratch, excluding table loads and overreads.
 #[derive(Default, Debug, Clone, Copy)]
@@ -142,6 +198,7 @@ pub struct Model {
     pub target: Target,
     /// Effective per-core data cache capacity available to the kernel.
     pub l1_bytes: usize,
+    scales: Scales,
 }
 
 impl Model {
@@ -152,7 +209,54 @@ impl Model {
             Target::Avx2 => 32 * 1024,
             Target::Avx512 => 48 * 1024,
         };
-        Self { target, l1_bytes }
+        Self {
+            target,
+            l1_bytes,
+            scales: Scales::IDENTITY,
+        }
+    }
+
+    /// Multiply the time of the listed operations, replacing any earlier scales.
+    /// Unlisted operations keep the target's defaults, so an empty list restores them.
+    /// [`Self::estimate`] and the oracle search both price steps with these scales.
+    ///
+    /// Each multiplier must be within `1 / OpScale::MAX ..= OpScale::MAX` and is kept to
+    /// single precision. Flat and vertical operations take widths 2 to 7, and an
+    /// operation may be listed once.
+    ///
+    /// ```
+    /// use pivco::cost::{Model, Op, OpScale, Target};
+    /// use pivco::{PivcoTree, histogram};
+    /// let tree = PivcoTree::from_bytes(&[2, 0, 1, 2, 3])?;
+    /// let counts = histogram(&[0, 1, 2, 3]);
+    /// let model = Model::new(Target::Neon);
+    /// let faster = model.with_scales(&[OpScale { op: Op::Flat(2), encode: 1.0, decode: 0.8 }])?;
+    /// let base = model.estimate(&tree, &counts, 8192, false)?;
+    /// let scaled = faster.estimate(&tree, &counts, 8192, false)?;
+    /// assert!(scaled.decode_ns() < base.decode_ns());
+    /// assert_eq!(scaled.bytes(), base.bytes());
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
+    pub fn with_scales(mut self, scales: &[OpScale]) -> Result<Self> {
+        let valid = |m: f64| (1.0 / OpScale::MAX..=OpScale::MAX).contains(&m);
+        self.scales = Scales::IDENTITY;
+        let mut seen = [false; SCALE_SLOTS];
+        for scale in scales {
+            pivco_ensure!(
+                valid(scale.encode) && valid(scale.decode),
+                "Timing multipliers for {:?} must be within 1/{max}..={max}",
+                scale.op,
+                max = OpScale::MAX
+            );
+            if let Op::Flat(d) | Op::Vertical(d) = scale.op {
+                pivco_ensure!((2..=7).contains(&d), "No {:?} operation", scale.op);
+            }
+            let slot = scale.op.slot();
+            pivco_ensure!(!seen[slot], "{:?} is scaled twice", scale.op);
+            seen[slot] = true;
+            self.scales.0[slot] = [scale.encode as f32, scale.decode as f32];
+        }
+        Ok(self)
     }
 
     /// Project a sample histogram onto a single block. Supply the block's own
@@ -191,17 +295,27 @@ impl Model {
         Ok(walk.cost)
     }
 
-    fn step(self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {
+    /// Modeled decode time of a block of `rows` bytes stored raw: the block overhead and the
+    /// copy an identity `Flat8` root would do.
+    pub(crate) fn raw_decode_ns(&self, rows: usize) -> f64 {
+        let copy = self.kernel(rows, [10, 6, 4], 2 * rows, 0);
+        self.step(0, Op::Block, rows, NONE, fixed(95)).decode.ns
+            + self.step(0, Op::Copy, rows, NONE, copy).decode.ns
+    }
+
+    fn step(&self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {
         let rates = rates::kernel(self.target, op);
         let (traffic, spill) = rates::memory(self.target);
+        let scale = self.scales.0[op.slot()];
         for (i, work) in [&mut encode, &mut decode].into_iter().enumerate() {
             work.outside_l1 = work
                 .working_set
                 .saturating_sub(self.l1_bytes)
                 .min(work.bytes);
-            work.ns = work.instructions as f64 * rates[i]
+            work.ns = (work.instructions as f64 * rates[i]
                 + work.bytes as f64 * traffic[i]
-                + work.outside_l1 as f64 * spill[i];
+                + work.outside_l1 as f64 * spill[i])
+                * f64::from(scale[i]);
         }
         Step {
             node,
@@ -214,7 +328,7 @@ impl Model {
 
     // Approximate steady-state instruction budgets per 64 input rows, in
     // NEON / AVX2 / AVX-512 order. Round short loops up to a vector.
-    fn kernel(self, rows: usize, per64: [usize; 3], bytes: usize, table: usize) -> Work {
+    fn kernel(&self, rows: usize, per64: [usize; 3], bytes: usize, table: usize) -> Work {
         let width = self.target.width();
         let index = match self.target {
             Target::Neon => 0,
@@ -560,3 +674,8 @@ impl Walk<'_> {
         }
     }
 }
+
+// Internal interface to the unpublished pivco-oracle workspace binary.
+#[cfg(feature = "oracle")]
+#[doc(hidden)]
+pub mod oracle;

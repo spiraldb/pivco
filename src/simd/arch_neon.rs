@@ -29,8 +29,8 @@ pub(crate) struct Level(Kind);
 enum Kind {
     /// Portable code only. Tests that disable NEON run at this level.
     #[cfg_attr(
-        not(all(test, feature = "std")),
-        expect(dead_code, reason = "only tests run the scalar level")
+        not(all(any(test, feature = "oracle"), feature = "std")),
+        expect(dead_code, reason = "only level caps reach the scalar level")
     )]
     Scalar,
     /// `aarch64` NEON, known at compile time.
@@ -38,11 +38,11 @@ enum Kind {
 }
 
 impl Level {
-    /// The level to `match` on. Outside tests this is always [`Kind::Neon`], so every `match`
+    /// The level to `match` on. Without level caps this is always [`Kind::Neon`], so every `match`
     /// folds to its NEON arm.
     #[inline]
     fn get(self) -> Kind {
-        if cfg!(all(test, feature = "std")) {
+        if cfg!(all(any(test, feature = "oracle"), feature = "std")) {
             self.0
         } else {
             Kind::Neon
@@ -53,8 +53,8 @@ impl Level {
 /// Returns [`Kind::Neon`], unless a test capped the level.
 #[inline]
 pub(crate) fn level() -> Level {
-    #[cfg(all(test, feature = "std"))]
-    if test_hooks::scalar_only() {
+    #[cfg(all(any(test, feature = "oracle"), feature = "std"))]
+    if level_caps::scalar_only() {
         return Level(Kind::Scalar);
     }
     Level(Kind::Neon)
@@ -730,9 +730,9 @@ pub(super) unsafe fn dp_double_row<const TRI: bool>(
     true
 }
 
-/// Level switches for tests.
-#[cfg(all(test, feature = "std"))]
-pub(crate) mod test_hooks {
+/// Per-thread level caps for tests and the offline oracle.
+#[cfg(all(any(test, feature = "oracle"), feature = "std"))]
+pub(crate) mod level_caps {
     use alloc::vec;
     use alloc::vec::Vec;
     use core::cell::Cell;
@@ -748,20 +748,19 @@ pub(crate) mod test_hooks {
         SCALAR_ONLY.with(Cell::get)
     }
 
-    /// Every level this CPU runs, highest first.
+    /// Every level this CPU runs, highest first, whatever the cap.
     pub(crate) fn levels() -> Vec<Level> {
         vec![Level(Kind::Neon), Level(Kind::Scalar)]
     }
 
-    /// Runs `f` with [`level`](super::level) capped at `lvl`.
-    pub(crate) fn with_level<R>(lvl: Level, f: impl FnOnce() -> R) -> R {
-        let prev = SCALAR_ONLY.with(|c| c.replace(lvl.0 == Kind::Scalar));
-        let out = f();
-        SCALAR_ONLY.with(|c| c.set(prev));
-        out
+    /// Caps [`level`](super::level) on this thread at `lvl`, returning the previous cap.
+    pub(crate) fn set_cap(lvl: Level) -> Level {
+        let was_scalar = SCALAR_ONLY.with(|c| c.replace(lvl.0 == Kind::Scalar));
+        Level(if was_scalar { Kind::Scalar } else { Kind::Neon })
     }
 
     /// Whether a fused root merge ran since the last call: never, on this arch.
+    #[cfg(test)]
     pub(crate) fn take_used_fusion() -> bool {
         false
     }

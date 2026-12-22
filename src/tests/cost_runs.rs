@@ -29,11 +29,7 @@ fn backend(name: &str) -> (Target, crate::simd::Level) {
         }
         _ => panic!("Unknown cost target {name}"),
     };
-    let levels = crate::simd::test_only::levels();
-    let lvl = levels[..levels.len() - 1]
-        .iter()
-        .copied()
-        .find(|&lvl| crate::simd::cost_target(lvl) == target)
+    let lvl = crate::simd::level_for_target(target)
         .unwrap_or_else(|| panic!("Unsupported cost target {name} on this host"));
     (target, lvl)
 }

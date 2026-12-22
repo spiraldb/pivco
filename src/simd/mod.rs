@@ -812,6 +812,21 @@ pub(crate) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [
     arch::accumulate_histogram_simd(lvl, bytes, counts)
 }
 
+/// The highest SIMD level this CPU runs whose kernels `target`'s cost model describes. The scalar
+/// level, always last, has no cost model of its own.
+#[cfg(all(any(test, feature = "oracle"), feature = "std"))]
+pub(crate) fn level_for_target(target: crate::cost::Target) -> Option<Level> {
+    let levels = arch::level_caps::levels();
+    let simd = &levels[..levels.len() - 1];
+    simd.iter().copied().find(|&lvl| cost_target(lvl) == target)
+}
+
+/// Caps [`level`] on this thread at `lvl`, returning the previous cap.
+#[cfg(all(feature = "oracle", feature = "std"))]
+pub(crate) fn set_level_cap(lvl: Level) -> Level {
+    arch::level_caps::set_cap(lvl)
+}
+
 /// The cost model calibrated for the kernels `lvl` runs (see [`crate::cost::Target::detect`]).
 pub(crate) fn cost_target(lvl: Level) -> crate::cost::Target {
     arch::cost_target(lvl)
@@ -1682,5 +1697,14 @@ pub(crate) mod test_only {
     }
 
     #[cfg(feature = "std")]
-    pub(crate) use super::arch::test_hooks::*;
+    pub(crate) use super::arch::level_caps::*;
+
+    /// Runs `f` with [`level`](super::level) capped at `lvl`.
+    #[cfg(feature = "std")]
+    pub(crate) fn with_level<R>(lvl: super::Level, f: impl FnOnce() -> R) -> R {
+        let prev = set_cap(lvl);
+        let out = f();
+        set_cap(prev);
+        out
+    }
 }

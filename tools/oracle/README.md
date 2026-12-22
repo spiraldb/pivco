@@ -1,0 +1,183 @@
+<!--
+SPDX-License-Identifier: CC-BY-4.0
+SPDX-FileCopyrightText: Copyright the Vortex contributors
+-->
+
+# Offline tree oracle
+
+For one raw byte column, run the standalone binary from the repository root.
+
+```sh
+cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --measure
+target/release/pivco-oracle --help
+```
+
+[BENCHMARKING.md](../../BENCHMARKING.md#limited-tree-oracle) explains what the oracle is
+for. The optional Python driver below builds this same binary.
+
+## Binary
+
+Pass a raw byte column. The binary prints the smallest projected block and the fastest
+estimated decode time for each symbol order; those two estimates can come from different
+trees. The defaults are PHA and 16 KiB blocks. `--backend` (`neon`, `avx2` or `avx512`)
+defaults to the kernels the decoder dispatches to on this host. Choose the bitmap policy with
+`--mode` (`ph` or `pha`) and the block size in bytes with `--block`. Use
+`--orders frequency,exact,fast,natural` to include Fast, or `--variants full,horizontal` to
+compare both layout policies. Duplicate orders are skipped.
+
+`--output` writes JSON Lines with one object per candidate: `order`, `layout`, unpadded block
+`bytes`, estimated `decode_ns`, `model_bytes` and `model_decode_ns` after rescoring with
+`Model::estimate`, and the candidate `tree` in hex. It refuses to overwrite a file.
+
+Add `--measure` to compress the column, check round trips and time full
+decode. The backend must be available on the host. The first half of the
+rounds selects a tree at each size budget and the second half reports
+throughput. The speed pick has no size constraint.
+
+```sh
+cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --measure
+target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure \
+    --trees target/trees.jsonl --rounds 32 --output target/times.jsonl
+```
+
+Automatic search samples up to `--limit 32` new trees alongside Fast and
+Exact. Use `--limit 0` for every model candidate. `--trees` replays every
+row of a saved search, or JSON Lines objects with a hex `tree` and an optional
+`label`. All encoded streams must fit in memory. Each measurement row holds
+`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
+and `times_ns`, one whole-column latency in nanoseconds per round.
+
+## Python driver
+
+How much faster could a column decode with a different tree and the same byte
+budget? Use `search` to nominate trees, `check` to test a planner against those
+trees, and `refresh` to challenge them after changing kernels. A target is one
+serialized tree for a named input, block size, mode, backend and budget. The
+winning tree can change with the build and machine.
+
+The driver uses Python 3.9+ and Cargo. Run from the repository root with a
+nonempty raw byte column or a directory of columns. `--backend` defaults to the
+worker's choice for this host; pass `--backend avx2` to time the AVX2 kernels on an
+AVX-512 machine.
+Choose a separate target directory for each configuration. Keep benchmark
+artifacts outside the source tree or in the ignored `.bench-data/oracle`.
+
+```sh
+tool=tools/oracle/oracle.py
+input=.bench-data/bytes/silesia.dickens
+pins=.bench-data/oracle/pins
+python3 "$tool" search "$input" --block 16384 --block 32768 --pin "$pins/a"
+python3 -B tools/oracle/report.py "$pins/a" --jsonl .bench-data/oracle/gaps.jsonl
+python3 -B tools/oracle/report.py "$pins/a" --column silesia.dickens
+
+# After a planner or decoder change, remeasure the old trees on the new build.
+python3 "$tool" check "$input" --block 16384 --block 32768 --against "$pins/a"
+
+# Challenge the old trees, keeping the originals for comparison.
+python3 "$tool" refresh "$input" --block 16384 --block 32768 \
+    --against "$pins/a" --pin "$pins/b"
+python3 -B tools/oracle/report.py "$pins/b" --budget plus_100bp
+```
+
+Each invocation prints its report directory. Run `report.py` on that directory
+for fresh comparisons. Running it on a pin directory summarizes its original
+measurements. To rank repeated wins, pass a matching independent check
+directory with `python3 -B tools/oracle/report.py "$pins/a" --replay "$check_dir"`.
+The summary includes all eligible replay results. The shortlist ranks the
+smaller gain from the two runs and requires a positive result in both.
+It rejects checks from a different build or CPU. This is a screening
+criterion and does not establish statistical significance.
+
+To check a single column from a large sweep, supply just its file
+and block size. The driver matches the filename, input SHA-256, block size,
+mode and backend. A wire-format change that makes a saved tree unreadable
+requires a fresh search.
+
+## What is optimal?
+
+* For a fixed symbol order, the solver searches every binary split up to
+  depth 11, singleton leaves, horizontal flats at depths 2–8 and vertical
+  flats at depths 2–7. Each interval and remaining depth retains the complete
+  nondominated frontier of unpadded block bytes and modeled decode time.
+  Backpointers reconstruct a tree for each retained cost pair. Equal-cost
+  trees can share one representative.
+* The additive objective uses one histogram projected onto a representative
+  block, including adaptive bitmap estimates for PHA. Cross-node fusion
+  is excluded during pruning. Tree
+  storage, final padding, fallback and per-block variation are resolved by
+  measurement. The solver does not enumerate every permutation or prove the
+  fastest tree for a CPU.
+* By default the orders are frequency, Exact and natural. Use
+  `--orders frequency,exact,fast,natural` to include Fast. Use
+  `--variants full,horizontal` to add searches excluding vertical
+  flats. These affect candidate generation only. All
+  trees run through the same real decoder.
+* The model cache records each frontier in `cache/<search_key>/frontier.jsonl`
+  under `--store` (default `.bench-data/oracle`), one JSON object per tree:
+  `order`, `layout`, additive `bytes` and `decode_ns`, normal `model_bytes`
+  and `model_decode_ns`, and `tree` hex. Times in this file are projections
+  per block.
+
+## Measuring and pinning
+
+The default is PHA, 16 KiB blocks, one tree across the whole column. Use
+`--mode ph` to disable adaptive bitmaps. The driver samples up to 32 new trees
+across frontiers, including endpoints and successively bisecting gaps.
+`--limit 0` times all distinct representatives. Memory must accommodate all
+their encoded streams. The worker adds current Fast and Exact plus any pinned
+trees, deduplicates tree bytes, round-trips every stream, and checks that
+replaying each preset reproduces its original bytes.
+
+The clock covers checked whole-column `decompress_bytes_into` with an existing
+output buffer. It excludes tree search and compression. Each pair of rounds
+shuffles then reverses the candidate order. Use a multiple of four rounds
+so both halves contain complete pairs. By default the first eight rounds
+select the lowest median latency under each cap. The remaining eight report
+the median paired ratio of preset time to target time. Positive percentages
+mean the target decoded faster. Negative results are retained. Use
+`--rounds 32` or more and an independent `check` before acting on close calls.
+
+* `fast` and `exact` use each preset's actual container size. In a check,
+  a target which now exceeds that size is marked over budget.
+* `plus_0bp`, `plus_25bp`, `plus_50bp`, `plus_100bp`, `plus_200bp` and
+  `plus_500bp` allow 0%, 0.25%, 0.5%, 1%, 2% and 5% over the smallest
+  measured stream. `speed` admits every measured size. Check replays the
+  saved trees and flags any that exceed their original caps. The Fast and
+  Exact comparisons also check against current preset sizes. Refresh computes new caps.
+* The report includes raw whole-column nanoseconds, tree hex, serialized
+  lengths, search identity and both preset comparisons. `--jsonl` writes one
+  object per comparison, with named fields that link it to its target tree.
+  Summaries exclude over-budget replays.
+  The column view prints a hash of the entire tree followed by its top three
+  levels. Parentheses show splits, H and V show flat widths, and hexadecimal
+  bytes show leaves. Two shapes can have different symbol orders.
+  Geometric means weight each column and block size equally. Size deltas
+  use sums of serialized bytes.
+
+## When kernels change
+
+The search key covers the input and benchmark configuration, CPU, compiler,
+worker binary, Rust sources, driver, symbol orders and search variants.
+Changing timing rounds or sample limits can reuse the full model frontier.
+A cache hit always runs fresh timings. The binary hash can invalidate the
+cache on unrelated rebuilds, which costs extra search time.
+
+`check` skips the solver. `refresh` uses the current build's frontier and
+includes the prior winners even when they fell off that frontier. Both mark
+old build or CPU identities as historical and record the differing fields in
+`prior.changed`. The values under `prior.summary` are fresh measurements
+of the old trees on the current build. Compare them with `summary` from
+the same run. A new winner can reflect noise. Recheck before choosing which
+target directory to keep. Pin creation refuses to overwrite existing files.
+
+## Tests
+
+```sh
+cargo test --release --locked -p pivco --features oracle --lib cost::oracle
+cargo test --locked -p pivco-oracle
+python3 -B -m unittest discover -s tools/oracle
+```
+
+The Rust tests compare the dynamic program with exhaustive serialized trees
+for small alphabets under all three cost profiles. The Python tests cover
+search identity, replay, immutable pins, byte budgets and timing selection.

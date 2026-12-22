@@ -369,23 +369,26 @@ pub(super) unsafe fn dp_double_row<const TRI: bool>(
     false
 }
 
-/// Level switches for tests: there is only one level.
-#[cfg(all(test, feature = "std"))]
-pub(crate) mod test_hooks {
+/// Per-thread level caps for tests and the offline oracle: there is only one level.
+#[cfg(all(any(test, feature = "oracle"), feature = "std"))]
+pub(crate) mod level_caps {
     use alloc::vec;
     use alloc::vec::Vec;
 
     use super::Level;
 
+    /// Every level this CPU runs.
     pub(crate) fn levels() -> Vec<Level> {
         vec![super::level()]
     }
 
-    pub(crate) fn with_level<R>(_lvl: Level, f: impl FnOnce() -> R) -> R {
-        f()
+    /// Caps [`level`](super::level) at `lvl`, the only level, returning the previous cap.
+    pub(crate) fn set_cap(lvl: Level) -> Level {
+        lvl
     }
 
     /// Whether a fused root merge ran since the last call: never, on this arch.
+    #[cfg(test)]
     pub(crate) fn take_used_fusion() -> bool {
         false
     }

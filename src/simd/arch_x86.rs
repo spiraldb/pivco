@@ -45,9 +45,9 @@ enum Kind {
     Avx512Ice = 4,
 }
 
-/// The level this build guarantees through its compile-time target features. Tests keep every
-/// level reachable so they can switch backends off.
-const FLOOR: Kind = if cfg!(all(test, feature = "std")) {
+/// The level this build guarantees through its compile-time target features. Tests and the offline
+/// oracle keep every level reachable so they can cap it.
+const FLOOR: Kind = if cfg!(all(any(test, feature = "oracle"), feature = "std")) {
     Kind::Scalar
 } else if cfg!(all(
     target_feature = "avx2",
@@ -101,9 +101,9 @@ impl Level {
 #[inline]
 pub(crate) fn level() -> Level {
     let lvl = detected();
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(any(test, feature = "oracle"), feature = "std"))]
     let lvl = Level {
-        kind: test_hooks::cap(lvl.kind),
+        kind: level_caps::cap(lvl.kind),
         ..lvl
     };
     lvl
@@ -1049,9 +1049,10 @@ pub(super) unsafe fn dp_double_row<const TRI: bool>(
     true
 }
 
-/// Level switches for tests: [`level`] never returns more than the cap they set.
-#[cfg(all(test, feature = "std"))]
-pub(crate) mod test_hooks {
+/// Per-thread level caps for tests and the offline oracle: [`level`] never returns more than the
+/// cap.
+#[cfg(all(any(test, feature = "oracle"), feature = "std"))]
+pub(crate) mod level_caps {
     use alloc::vec::Vec;
     use core::cell::Cell;
 
@@ -1062,7 +1063,7 @@ pub(crate) mod test_hooks {
         static CAP: Cell<Kind> = const { Cell::new(Kind::Avx512Ice) };
     }
 
-    /// The lower of the detected level and the cap [`with_level`] set.
+    /// The lower of the detected level and the cap.
     pub(super) fn cap(detected: Kind) -> Kind {
         let cap = CAP.with(Cell::get);
         if (cap as u8) < (detected as u8) {
@@ -1072,9 +1073,9 @@ pub(crate) mod test_hooks {
         }
     }
 
-    /// Every level this CPU runs, highest first.
+    /// Every level this CPU runs, highest first, whatever the cap.
     pub(crate) fn levels() -> Vec<Level> {
-        let top = super::level();
+        let top = super::detected();
         [Kind::Avx512Ice, Kind::Avx512, Kind::Avx2, Kind::Scalar]
             .into_iter()
             .filter(|&k| (k as u8) <= (top.kind as u8))
@@ -1082,15 +1083,16 @@ pub(crate) mod test_hooks {
             .collect()
     }
 
-    /// Runs `f` with [`level`](super::level) capped at `lvl`.
-    pub(crate) fn with_level<R>(lvl: Level, f: impl FnOnce() -> R) -> R {
-        let prev = CAP.with(|c| c.replace(lvl.kind));
-        let out = f();
-        CAP.with(|c| c.set(prev));
-        out
+    /// Caps [`level`](super::level) on this thread at `lvl`, returning the previous cap.
+    pub(crate) fn set_cap(lvl: Level) -> Level {
+        Level {
+            kind: CAP.with(|c| c.replace(lvl.kind)),
+            ..lvl
+        }
     }
 
     /// Whether a fused root merge ran since the last call.
+    #[cfg(test)]
     pub(crate) fn take_used_fusion() -> bool {
         super::x86_512::fused::USED_FUSION.take()
     }
