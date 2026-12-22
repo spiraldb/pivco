@@ -8,17 +8,12 @@
 //! value it does not list instead of guessing. The enums are `#[non_exhaustive]` because later
 //! versions add variants.
 //!
-//! A tree opcode starts each node of a serialized tree. Inside a block whose root is an internal
-//! node, the active pre-order walk splits into compact `node_headers` (starting each active
-//! internal node with a [`BitmapMarker`]) followed by 4-byte-aligned `body` data:
+//! After the trees, a paired directory points into the payload. Each active internal node
+//! writes a [`BitmapMarker`] into its block's headers. Bodies start at four-byte boundaries.
 //!
 //! ```text
-//!  block payload (root is an internal node, n > 0 values)
-//!  ┌───────────────┬──────────────────────┬─────────────┬──────────────────────────────┬─────────────┐
-//!  │ hdr_len: u16  │ node_headers         │ pad 0..3    │ body (bitmaps & flat codes)  │ pad 0..3    │
-//!  │ (2 bytes)     │ (hdr_len bytes,      │ (zeros to   │ (starts at block offset      │ (zeros to   │
-//!  │               │  pre-order metadata) │  4B align)  │  b0 = (2 + hdr_len + 3) & !3)│  4B align)  │
-//!  └───────────────┴──────────────────────┴─────────────┴──────────────────────────────┴─────────────┘
+//! (header, body) offsets | bodies 0..B | headers 0..B
+//!                        ^ body origin  ^ header origin
 //! ```
 
 use crate::Result;
@@ -27,14 +22,15 @@ use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::format::FormatFeatures;
+use crate::format::FormatVersion;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 
-/// Flag in `block_offsets[b + 1]` indicating block `b` is stored as raw uncompressed bytes
+/// Flag in the ending body offset indicating block `b` is stored as raw uncompressed bytes
 /// (`block_len` bytes followed by `0..3` zero pad bytes to 4-byte alignment).
 pub(crate) const RAW_BLOCK_BIT: u32 = 1 << 31;
 
-/// Mask extracting the 4-byte-aligned payload byte offset (`< 2 GiB`) from `block_offsets[i]`.
+/// Mask extracting the 4-byte-aligned payload byte offset (`< 2 GiB`) from a directory entry.
 pub(crate) const BLOCK_OFFSET_MASK: u32 = !RAW_BLOCK_BIT;
 
 /// Opcode byte that starts each node of a serialized tree.
@@ -46,7 +42,8 @@ pub(crate) const BLOCK_OFFSET_MASK: u32 = !RAW_BLOCK_BIT;
 /// | `0x00` | Leaf | Its symbol (1 byte) |
 /// | `0x01` | Internal node | Left child, then right child |
 /// | `0x02..=0x08` | Flat subtree of depth `d = opcode` | `2^d` symbols, one byte each, in code order |
-/// | `0x09..=0xFF` | Reserved | — |
+/// | `0x12..=0x17` | Vertical flat subtree of depth `d = opcode - 0x10` | Same symbols as a flat subtree |
+/// | Others | Reserved | — |
 ///
 /// A valid tree is at most `11` levels deep, counting the root as depth `0` and a flat subtree of
 /// depth `d` as `d` levels. Each symbol appears at most once, and the root consumes every byte of
@@ -82,6 +79,12 @@ pub enum TreeOpcode {
         /// Depth in `MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH`.
         depth: u8,
     },
+    /// `0x12..=0x17` stores the same symbol table as [`Self::Flat`]. Full tiles of
+    /// codes in the block payload use 64 vertical lanes.
+    VerticalFlat {
+        /// Depth in `2..=7`.
+        depth: u8,
+    },
 }
 
 impl TreeOpcode {
@@ -94,27 +97,40 @@ impl TreeOpcode {
     ///
     /// # Errors
     ///
-    /// Returns an error for any byte above `0x08`, all of which are reserved.
+    /// Returns an error for any reserved opcode.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
         match byte {
             0x00 => Ok(Self::Leaf),
             0x01 => Ok(Self::Internal),
             Self::MIN_FLAT_DEPTH..=Self::MAX_FLAT_DEPTH => Ok(Self::Flat { depth: byte }),
+            0x12..=0x17 => Ok(Self::VerticalFlat { depth: byte - 0x10 }),
             _ => pivco_bail!("Invalid PivcoTree opcode {byte:#x}"),
         }
     }
 
-    /// Returns the opcode byte. A `Flat` depth outside `MIN_FLAT_DEPTH..=MAX_FLAT_DEPTH` writes
-    /// a byte that [`Self::from_byte`] rejects.
+    /// Returns the opcode byte. Invalid flat depths produce the reserved byte `0xff`.
     #[inline]
     #[must_use]
     pub const fn to_byte(self) -> u8 {
         match self {
             Self::Leaf => 0x00,
             Self::Internal => 0x01,
-            Self::Flat { depth } => depth,
+            Self::Flat {
+                depth: depth @ 2..=8,
+            } => depth,
+            Self::VerticalFlat {
+                depth: depth @ 2..=7,
+            } => 0x10 + depth,
+            Self::Flat { .. } | Self::VerticalFlat { .. } => 0xff,
         }
+    }
+
+    /// The format version whose [`FormatVersion::tree_opcodes`] lists this opcode. A tree needs
+    /// the newest version among its opcodes.
+    #[must_use]
+    pub fn since(self) -> FormatVersion {
+        FormatVersion::introducing(|v| v.tree_opcodes().contains(&self))
     }
 }
 
@@ -240,6 +256,17 @@ impl BitmapMarker {
             }
         }
     }
+
+    /// The format version whose [`FormatVersion::bitmap_markers`] lists this marker.
+    ///
+    /// Every marker is in version 1, so decoders do not yet check marker versions. A marker
+    /// introduced by a later version must be checked against the stream's version wherever
+    /// markers are parsed.
+    #[inline]
+    #[must_use]
+    pub fn since(self) -> FormatVersion {
+        FormatVersion::introducing(|v| v.bitmap_markers().contains(&self))
+    }
 }
 
 /// The fixed 24-byte header at the start of a byte container (`8`-byte aligned; every field
@@ -248,7 +275,7 @@ impl BitmapMarker {
 /// | Offset | Size | Field |
 /// | --- | --- | --- |
 /// | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
-/// | `4` | `1` | Version (`1`) |
+/// | `4` | `1` | [`FormatVersion`] the stream needs (`1`) |
 /// | `5` | `1` | Reserved (`0`) |
 /// | `6` | `2` | `block_size`: `u16` in `1..=32,768` |
 /// | `8` | `8` | `len`: `u64`, decoded byte length |
@@ -259,15 +286,18 @@ impl BitmapMarker {
 /// The serialized tree starts at byte `24` and runs for `tree_len` bytes. With
 /// [`SEGMENT_TREES`](FormatFeatures::SEGMENT_TREES) set, the extra trees and a tree index per block
 /// follow it. When `len > 0`, `0`–`3` zero pad bytes align to a multiple of `4`, followed by `B + 1`
-/// `u32` block offsets (where `B = ceil(len / block_size)`) and the `B` block payloads back to back.
+/// directory entries (where `B = ceil(len / block_size)`). Each entry is a pair
+/// of offsets into the node headers and the aligned bodies that precede them.
 ///
 /// # Examples
 ///
 /// ```
 /// use pivco::ContainerHeader;
 /// use pivco::FormatFeatures;
+/// use pivco::FormatVersion;
 ///
 /// let header = ContainerHeader {
+///     version: FormatVersion::V1,
 ///     features: FormatFeatures::NONE,
 ///     block_size: 32_768,
 ///     len: 5,
@@ -280,6 +310,10 @@ impl BitmapMarker {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ContainerHeader {
+    /// Oldest format version that can read the container. Readers reject versions newer than
+    /// [`FormatVersion::LATEST`], features newer than this version and trees that use a newer
+    /// opcode.
+    pub version: FormatVersion,
     /// Features the container uses. Only the low 32 bits fit in the header.
     pub features: FormatFeatures,
     /// Block size in bytes.
@@ -293,8 +327,6 @@ pub struct ContainerHeader {
 impl ContainerHeader {
     /// Magic bytes at offset 0.
     pub const MAGIC: [u8; 4] = *b"PVCO";
-    /// Container version at offset 4.
-    pub const VERSION: u8 = 1;
     /// Header size in bytes.
     pub const BYTES: usize = 24;
 
@@ -302,9 +334,10 @@ impl ContainerHeader {
     ///
     /// # Errors
     ///
-    /// Returns an error if `bytes` is shorter than the header, the magic or version differ,
-    /// any reserved header byte is non-zero, `block_size` is outside `1..=MAX_BYTE_BLOCK_SIZE`,
-    /// or the header sets a feature bit the byte container does not support.
+    /// Returns an error if `bytes` is shorter than the header, the magic differs, the version is
+    /// not one this crate reads, any reserved header byte is non-zero, `block_size` is outside
+    /// `1..=MAX_BYTE_BLOCK_SIZE`, or the header sets a feature bit the byte container does not
+    /// support or that is newer than its version.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Self::parse_traced(bytes, &mut ())
     }
@@ -322,12 +355,7 @@ impl ContainerHeader {
         );
         trace.field(0, 4, Field::Magic);
         trace.field(4, 5, Field::Version(bytes[4]));
-        pivco_ensure_eq!(
-            bytes[4],
-            Self::VERSION,
-            "Unsupported Pivco byte container version {}",
-            bytes[4]
-        );
+        let version = FormatVersion::from_byte(bytes[4])?;
         trace.field(5, 6, Field::HeaderReserved);
         pivco_ensure_eq!(
             bytes[5],
@@ -347,6 +375,10 @@ impl ContainerHeader {
         trace.field(8, 16, Field::Len(len));
         let features_raw = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
         let features = FormatFeatures::from_bits_for_bytes(u64::from(features_raw))?;
+        pivco_ensure!(
+            features.since() <= version,
+            "Pivco byte container features {features:?} need a format version newer than {version}"
+        );
         let tree_len = u16::from_le_bytes([bytes[20], bytes[21]]);
         let reserved_hi = u16::from_le_bytes([bytes[22], bytes[23]]);
         trace.field(16, 20, Field::Features(features));
@@ -358,6 +390,7 @@ impl ContainerHeader {
             "Non-zero reserved bytes 22..24 ({reserved_hi:#x}) in Pivco byte container header"
         );
         let header = Self {
+            version,
             features,
             block_size,
             len,
@@ -380,7 +413,7 @@ impl ContainerHeader {
         })?;
         let mut out = [0u8; Self::BYTES];
         out[0..4].copy_from_slice(&Self::MAGIC);
-        out[4] = Self::VERSION;
+        out[4] = self.version.to_byte();
         out[5] = 0;
         out[6..8].copy_from_slice(&self.block_size.to_le_bytes());
         out[8..16].copy_from_slice(&self.len.to_le_bytes());
@@ -397,13 +430,18 @@ mod tests {
     use super::ContainerHeader;
     use super::TreeOpcode;
     use crate::FormatFeatures;
+    use crate::FormatVersion;
     use crate::Result;
 
     #[test]
     fn test_tree_opcodes_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
             let parsed = TreeOpcode::from_byte(byte);
-            assert_eq!(parsed.is_ok(), byte <= 0x08, "opcode {byte:#x}");
+            assert_eq!(
+                parsed.is_ok(),
+                matches!(byte, 0..=8 | 0x12..=0x17),
+                "opcode {byte:#x}"
+            );
             if let Ok(opcode) = parsed {
                 assert_eq!(opcode.to_byte(), byte);
             }
@@ -435,6 +473,7 @@ mod tests {
     #[test]
     fn test_container_header_roundtrip_and_rejections() -> Result<()> {
         let header = ContainerHeader {
+            version: FormatVersion::V1,
             features: FormatFeatures::NONE,
             block_size: 16_384,
             len: 1_000_003,

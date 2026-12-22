@@ -614,7 +614,7 @@ unsafe fn merge_cst_side_raw<const INVERT: bool>(
                 x86_512::merge_cst_side_avx512::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
             };
         }
-        if v_len >= 16 && feats.avx2 && feats.popcnt {
+        if (v_len >= 16 || k >= 64) && feats.avx2 && feats.popcnt {
             // SAFETY: Runtime CPUID verified `avx2+popcnt`; preconditions as above.
             return unsafe {
                 // The branch per bitmap word pays off only at very low density
@@ -830,6 +830,47 @@ fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8])
     }
 }
 
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+pub(crate) fn try_unpack_vertical(depth: u8, src: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
+    #[inline]
+    fn unpack<const D: usize, const K: usize>(src: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            if neon_disabled_for_tests() {
+                return false;
+            }
+            neon::unpack_vertical::<D>(src, lut, out);
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            let features = x86::features();
+            if features.avx512 {
+                // SAFETY: Runtime CPUID verified AVX-512F, BW and VBMI.
+                unsafe { x86_512::unpack_vertical::<D>(src, lut, out) };
+            } else if features.avx2 {
+                // SAFETY: Runtime CPUID verified AVX2.
+                unsafe { x86::unpack_vertical::<D, K>(src, lut, out) };
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+    // The AVX2 lookup broadcasts K rows of 16 symbols for D-bit codes.
+    match depth {
+        2 => unpack::<2, 1>(src, lut, out),
+        3 => unpack::<3, 1>(src, lut, out),
+        4 => unpack::<4, 1>(src, lut, out),
+        5 => unpack::<5, 2>(src, lut, out),
+        6 => unpack::<6, 4>(src, lut, out),
+        7 => unpack::<7, 8>(src, lut, out),
+        _ => false,
+    }
+}
+
 /// Unpacks `n` packed `d`-bit codes (`d in 2..=8`) from `packed` through `c2s[0..(1 << d)]` into
 /// `out[..n]`.
 #[inline]
@@ -887,8 +928,11 @@ pub(crate) fn unpack_flat_codes(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256],
             unsafe {
                 match d {
                     4 => x86_512::unpack_flat_d4_avx512(n, packed, c2s_64, out.as_mut_ptr()),
-                    6 => x86_512::unpack_flat_d6_avx512(n, packed, c2s_64, out.as_mut_ptr()),
-                    _ => x86_512::unpack_flat_avx512(d, n, packed, c2s_64, out.as_mut_ptr()),
+                    2 => x86_512::unpack_flat_avx512::<2>(n, packed, c2s, out.as_mut_ptr()),
+                    3 => x86_512::unpack_flat_avx512::<3>(n, packed, c2s, out.as_mut_ptr()),
+                    5 => x86_512::unpack_flat_avx512::<5>(n, packed, c2s, out.as_mut_ptr()),
+                    6 => x86_512::unpack_flat_avx512::<6>(n, packed, c2s, out.as_mut_ptr()),
+                    _ => unreachable!(),
                 }
             }
             return;
@@ -954,7 +998,7 @@ fn unpack_flat_wide(d: u8, n: usize, packed: &[u8], c2s: &[u8; 256], out: &mut [
         if feats.avx512 {
             // SAFETY: Runtime CPUID verified the AVX-512 set, `packed` covers `n` codes and
             // `out.len() == n`.
-            unsafe { x86_512::unpack_flat_d7_avx512(n, packed, c2s, out.as_mut_ptr()) };
+            unsafe { x86_512::unpack_flat_avx512::<7>(n, packed, c2s, out.as_mut_ptr()) };
             return;
         }
         if packed.len() >= (n * usize::from(d)).div_ceil(8) && feats.avx2 {
@@ -1266,19 +1310,35 @@ const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 /// leaving `counts` untouched) when no SIMD kernel applies so the caller counts with scalar code.
 #[inline]
 pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if bytes.len() >= 1024 && bytes[0] <= 1 && !neon_disabled_for_tests() {
+        // SAFETY: The target enables NEON. The kernel validates the complete
+        // alphabet before committing saturating counts.
+        if unsafe { neon::accumulate_boolean(bytes, counts) } {
+            return true;
+        }
+    }
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= 1024 && bytes[0] <= 1 && x86::features().avx2 {
+        if bytes.len() < 1024 {
+            return false;
+        }
+        let features = x86::features();
+        if features.avx2 {
             // SAFETY: Runtime dispatch verifies AVX2. The kernel checks the entire
             // alphabet and commits saturating counts only after successful validation.
-            if unsafe { x86::accumulate_boolean(bytes, counts) } {
+            if bytes[0] <= 1 && unsafe { x86::accumulate_boolean(bytes, counts) } {
+                return true;
+            }
+            // SAFETY: Both required features have been checked.
+            if features.popcnt && unsafe { x86::accumulate_dominant(bytes, counts) } {
                 return true;
             }
         }
         // The vector fold uses ordinary additions. Preserve the public accumulator's
         // saturating semantics by using its scalar path when any bin could overflow.
         if bytes.len() >= HIST_SIMD_MIN_BYTES
-            && x86::features().avx512_hist
+            && features.avx512_hist
             && counts
                 .iter()
                 .all(|&count| count <= u64::MAX - bytes.len() as u64)
@@ -2471,31 +2531,6 @@ pub(crate) fn partition_mapped_root(
         );
         unreachable!("fused mapped partition requires x86 SIMD")
     }
-}
-
-/// Compacts an initialized PH body without an intermediate buffer. The forward SIMD
-/// copies avoid the short-distance overlapping memmove path used by libc on x86.
-pub(crate) fn shift_ph_body_left(buf: &mut [u8], src: usize, dst: usize) {
-    assert!(dst <= src && src <= buf.len());
-    #[cfg(target_arch = "x86_64")]
-    {
-        let n = buf.len() - src;
-        let f = x86::features();
-        let p = buf.as_mut_ptr();
-        // SAFETY: The pointers share the unique slice's provenance; dst <= src and
-        // src + n == buf.len() bound reads/writes. Dispatch checks target features.
-        unsafe {
-            if f.avx512 {
-                x86_512::shift_ph_body_left(p.add(src), p.add(dst), n);
-                return;
-            }
-            if f.avx2 {
-                x86::shift_ph_body_left(p.add(src), p.add(dst), n);
-                return;
-            }
-        }
-    }
-    buf.copy_within(src.., dst);
 }
 
 /// SIMD doubling for a triangular slot table. Sources must satisfy the same live-state

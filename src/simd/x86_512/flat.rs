@@ -26,7 +26,12 @@ use core::arch::x86_64::_mm512_storeu_si512;
 use core::arch::x86_64::_mm512_sub_epi8;
 use core::arch::x86_64::_mm512_ternarylogic_epi64;
 
-use super::{low_mask, raw_window};
+use core::arch::x86_64::_mm512_sllv_epi16;
+use core::arch::x86_64::_mm512_srlv_epi16;
+use core::arch::x86_64::_mm512_ternarylogic_epi32;
+
+use super::low_mask;
+use core::arch::x86_64::_mm512_maskz_loadu_epi64;
 
 // Replicate a narrow code alphabet across the 64-byte lookup table. VPERMB
 // then discards the unwanted high bits as part of its native index wrapping.
@@ -46,6 +51,60 @@ const fn flat_lookup_indices() -> [[u8; 64]; 7] {
 
 static FLAT_LOOKUP_INDICES: [[u8; 64]; 7] = flat_lookup_indices();
 
+/// Decode each 64-lane vertical row directly into symbols.
+///
+/// # Safety
+/// The caller must check AVX-512F, BW and VBMI support.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+pub(in crate::simd) unsafe fn unpack_vertical<const D: usize>(
+    packed: &[u8],
+    lut: &[u8; 256],
+    out: &mut [u8],
+) {
+    const { assert!(D >= 2 && D <= 7) };
+    let rows = crate::vertical::rows(D);
+    let tile = 64 * rows;
+    assert!(out.len().is_multiple_of(tile));
+    assert_eq!(packed.len(), out.len() / 8 * D);
+    // SAFETY: Both table halves are in lut. Each input tile contains
+    // rows * D / 8 complete vectors and each output tile has room for rows.
+    unsafe {
+        let mut low = _mm512_loadu_si512(lut.as_ptr().cast());
+        if D < 6 {
+            let idx = _mm512_loadu_si512(FLAT_LOOKUP_INDICES[D].as_ptr().cast());
+            low = _mm512_permutexvar_epi8(idx, low);
+        }
+        let high = _mm512_loadu_si512(lut.as_ptr().add(64).cast());
+        for (src, dst) in packed
+            .chunks_exact(tile / 8 * D)
+            .zip(out.chunks_exact_mut(tile))
+        {
+            for row in 0..rows {
+                let bit = row * D;
+                let offset = bit / 8 * 64;
+                let shift = (bit % 8) as i16;
+                let first = _mm512_loadu_si512(src.as_ptr().add(offset).cast());
+                let mut idx = _mm512_srlv_epi16(first, _mm512_set1_epi16(shift));
+                if bit % 8 + D > 8 {
+                    // A crossing code ends in the next vector of this tile.
+                    // Select only the low bits from the first byte of each lane.
+                    let next = _mm512_loadu_si512(src.as_ptr().add(offset + 64).cast());
+                    let upper = _mm512_sllv_epi16(next, _mm512_set1_epi16(8 - shift));
+                    let mask = _mm512_set1_epi8(((1u16 << (8 - shift)) - 1) as i8);
+                    idx = _mm512_ternarylogic_epi32::<0xca>(mask, idx, upper);
+                }
+                // The wrapping lookup discards bits from neighboring codes.
+                let symbols = if D == 7 {
+                    _mm512_permutex2var_epi8(low, idx, high)
+                } else {
+                    _mm512_permutexvar_epi8(idx, low)
+                };
+                _mm512_storeu_si512(dst.as_mut_ptr().add(row * 64).cast(), symbols);
+            }
+        }
+    }
+}
+
 /// Per code width `d`: the `VPERMB` index that gives qword `q` bytes `d * q..d * q + 8` of a
 /// 64-code chunk, and the `VPMULTISHIFTQB` bit offset `d * (j % 8)` of code `j` in its qword.
 const fn flat_tables() -> [([u8; 64], [u8; 64]); 8] {
@@ -64,7 +123,7 @@ const fn flat_tables() -> [([u8; 64], [u8; 64]); 8] {
     tables
 }
 
-static FLAT_TABLES: [([u8; 64], [u8; 64]); 8] = flat_tables();
+pub(super) static FLAT_TABLES: [([u8; 64], [u8; 64]); 8] = flat_tables();
 
 /// Unpacks two nibbles per source byte with one widening load per 64 symbols.
 ///
@@ -131,180 +190,77 @@ pub(in crate::simd) unsafe fn unpack_flat_d4_avx512(
     }
 }
 
-/// Unpacks six-bit codes using a fixed 48-byte input window per 64 symbols.
+/// Unpack 64 symbols from exactly D qwords. The lane shuffle groups each
+/// eight codes in one qword before VPMULTISHIFTQB extracts their low bits.
 ///
 /// # Safety
-/// CPU supports the declared features, `packed` covers `ceil(6*n/8)` bytes and
-/// `out` covers `n` writable bytes.
+/// The CPU supports the declared features, packed holds ceil(n * D / 8)
+/// bytes and out holds n writable bytes.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
-pub(in crate::simd) unsafe fn unpack_flat_d6_avx512(
-    n: usize,
-    packed: &[u8],
-    c2s: &[u8; 64],
-    out: *mut u8,
-) {
-    use core::arch::x86_64::_mm512_maskz_loadu_epi64;
-    let (spread, shifts) = &FLAT_TABLES[6];
-    // SAFETY: Lookup vectors contain 64 bytes. Full groups read exactly six
-    // qwords, so no loop-time physical-window check or input overread is needed.
-    // Partial groups mask every input byte and output byte to its logical bound.
-    unsafe {
-        let spread = _mm512_loadu_si512(spread.as_ptr().cast());
-        let shifts = _mm512_loadu_si512(shifts.as_ptr().cast());
-        let lut = _mm512_loadu_si512(c2s.as_ptr().cast());
-        macro_rules! decode {
-            ($raw:expr) => {{
-                let codes =
-                    _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, $raw));
-                // VPERMB uses exactly the low six bits of each code.
-                _mm512_permutexvar_epi8(codes, lut)
-            }};
-        }
-        let p = packed.as_ptr();
-        let mut i = 0;
-        let mut byte = 0;
-        let lead = out.align_offset(64);
-        if n >= 1024 && lead != 0 && lead.is_multiple_of(4) {
-            let syms = decode!(_mm512_maskz_loadu_epi64(0x3F, p.cast()));
-            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), syms);
-            i = lead;
-            byte = lead * 6 / 8;
-        }
-        while i + 64 <= n {
-            let syms = decode!(_mm512_maskz_loadu_epi64(0x3F, p.add(byte).cast()));
-            _mm512_storeu_si512(out.add(i).cast(), syms);
-            i += 64;
-            byte += 48;
-        }
-        if i < n {
-            let raw =
-                _mm512_maskz_loadu_epi8(low_mask(((n - i) * 6).div_ceil(8)), p.add(byte).cast());
-            _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), decode!(raw));
-        }
-    }
-}
-
-/// Unpacks `n` `d`-bit codes (`2 <= d <= 6`, packed LSB first) through `c2s` into `out`, 64 codes
-/// per step: `VPERMB` gives each 8-code qword the `d` bytes that hold its codes,
-/// `VPMULTISHIFTQB` moves each code to its own byte, and a second `VPERMB` maps codes to symbols.
-///
-/// # Safety
-///
-/// `packed` holds at least `(n * d).div_ceil(8)` bytes and `out` is valid for `n` writes. Loads
-/// are masked to `packed`.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
-pub(in crate::simd) unsafe fn unpack_flat_avx512(
-    d: u8,
-    n: usize,
-    packed: &[u8],
-    c2s: &[u8; 64],
-    out: *mut u8,
-) {
-    let du = usize::from(d);
-    let (spread, shifts) = &FLAT_TABLES[du];
-    // SAFETY: the tables hold 64 bytes each.
-    let (spread, shifts, lut) = unsafe {
-        (
-            _mm512_loadu_si512(spread.as_ptr().cast()),
-            _mm512_loadu_si512(shifts.as_ptr().cast()),
-            _mm512_loadu_si512(c2s.as_ptr().cast()),
-        )
-    };
-    // SAFETY: Each row has 64 initialized indices in the alphabet's range.
-    let lookup_indices = unsafe { _mm512_loadu_si512(FLAT_LOOKUP_INDICES[du].as_ptr().cast()) };
-    let lut = _mm512_permutexvar_epi8(lookup_indices, lut);
-    let step = 8 * du;
-    let mut i = 0usize;
-    let mut byte = 0usize;
-    let lead = out.align_offset(64);
-    if n >= 1024 && lead != 0 && lead.is_multiple_of(8) {
-        // SAFETY: n >= 1024 covers the first 64 codes; the masked store writes
-        // only the prefix. Whole groups of eight codes end on a packed-byte boundary.
-        unsafe {
-            let src = raw_window(packed, 0);
-            let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src));
-            let syms = _mm512_permutexvar_epi8(codes, lut);
-            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), syms);
-        }
-        i = lead;
-        byte = lead * du / 8;
-    }
-    while i < n {
-        // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
-        let src = unsafe { raw_window(packed, byte) };
-        let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src));
-        let syms = _mm512_permutexvar_epi8(codes, lut);
-        if i + 64 <= n {
-            // SAFETY: `i + 64 <= n`.
-            unsafe { _mm512_storeu_si512(out.add(i).cast(), syms) };
-        } else {
-            // SAFETY: the masked store writes `out[i..n]`.
-            unsafe { _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), syms) };
-        }
-        i += 64;
-        byte += step;
-    }
-}
-
-/// Unpacks `n` 7-bit codes through the 128-entry `c2s` into `out`, 64 codes per step, as
-/// [`unpack_flat_avx512`] does but looking codes up with a two-table `VPERMI2B`.
-///
-/// # Safety
-///
-/// `packed` holds at least `(n * 7).div_ceil(8)` bytes and `out` is valid for `n` writes. Loads
-/// are masked to `packed`.
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vbmi,bmi2")]
-pub(in crate::simd) unsafe fn unpack_flat_d7_avx512(
+pub(in crate::simd) unsafe fn unpack_flat_avx512<const D: usize>(
     n: usize,
     packed: &[u8],
     c2s: &[u8; 256],
     out: *mut u8,
 ) {
-    let (spread, shifts) = &FLAT_TABLES[7];
-    // SAFETY: the tables hold 64 bytes each and `c2s` 256.
-    let (spread, shifts, lut_lo, lut_hi) = unsafe {
-        (
-            _mm512_loadu_si512(spread.as_ptr().cast()),
-            _mm512_loadu_si512(shifts.as_ptr().cast()),
-            _mm512_loadu_si512(c2s.as_ptr().cast()),
-            _mm512_loadu_si512(c2s.as_ptr().add(64).cast()),
-        )
-    };
-    // VPERMI2B already wraps indices to seven bits over the two source tables.
-    let mut i = 0usize;
-    let mut byte = 0usize;
-    let lead = out.align_offset(64);
-    if n >= 1024 && lead != 0 && lead.is_multiple_of(8) {
-        // SAFETY: The first 64 codes exist and the masked prefix store is bounded.
-        unsafe {
-            let src = raw_window(packed, 0);
-            let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src));
-            let syms = _mm512_permutex2var_epi8(lut_lo, codes, lut_hi);
-            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), syms);
+    const { assert!(D >= 2 && D <= 7) };
+    let (spread, shifts) = &FLAT_TABLES[D];
+    let mut i = 0;
+    let mut byte = 0;
+    let p = packed.as_ptr();
+    // SAFETY: Both lookup tables are inside c2s. A full group reads D
+    // qwords. Mask both ends of the last group to the exact byte counts.
+    unsafe {
+        let spread = _mm512_loadu_si512(spread.as_ptr().cast());
+        let shifts = _mm512_loadu_si512(shifts.as_ptr().cast());
+        let mut lut = _mm512_loadu_si512(c2s.as_ptr().cast());
+        if D < 6 {
+            let indices = _mm512_loadu_si512(FLAT_LOOKUP_INDICES[D].as_ptr().cast());
+            lut = _mm512_permutexvar_epi8(indices, lut);
         }
-        i = lead;
-        byte = lead * 7 / 8;
-    }
-    while i < n {
-        // SAFETY: AVX-512 is enabled here; the load is masked to `packed`.
-        let src = unsafe { raw_window(packed, byte) };
-        let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, src));
-        let syms = _mm512_permutex2var_epi8(lut_lo, codes, lut_hi);
+        let decode = |raw| {
+            let codes = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(spread, raw));
+            if D == 7 {
+                _mm512_permutex2var_epi8(
+                    lut,
+                    codes,
+                    _mm512_loadu_si512(c2s.as_ptr().add(64).cast()),
+                )
+            } else {
+                _mm512_permutexvar_epi8(codes, lut)
+            }
+        };
+        let mask = (1u8 << D) - 1;
+        // Peel only whole bytes of packed input, keeping the main loop byte-aligned.
+        let lead = out.align_offset(64);
+        if n >= 1024 && lead != 0 && (lead * D).is_multiple_of(8) {
+            let raw = _mm512_maskz_loadu_epi64(mask, p.cast());
+            _mm512_mask_storeu_epi8(out.cast(), low_mask(lead), decode(raw));
+            i = lead;
+            byte = lead * D / 8;
+        }
+        while i + 128 <= n {
+            let first = _mm512_maskz_loadu_epi64(mask, p.add(byte).cast());
+            let second = _mm512_maskz_loadu_epi64(mask, p.add(byte + 8 * D).cast());
+            _mm512_storeu_si512(out.add(i).cast(), decode(first));
+            _mm512_storeu_si512(out.add(i + 64).cast(), decode(second));
+            i += 128;
+            byte += 16 * D;
+        }
         if i + 64 <= n {
-            // SAFETY: `i + 64 <= n`.
-            unsafe { _mm512_storeu_si512(out.add(i).cast(), syms) };
-        } else {
-            // SAFETY: the masked store writes `out[i..n]`.
-            unsafe { _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), syms) };
+            let raw = _mm512_maskz_loadu_epi64(mask, p.add(byte).cast());
+            _mm512_storeu_si512(out.add(i).cast(), decode(raw));
+            i += 64;
+            byte += 8 * D;
         }
-        i += 64;
-        byte += 56;
+        if i < n {
+            let raw =
+                _mm512_maskz_loadu_epi8(low_mask(((n - i) * D).div_ceil(8)), p.add(byte).cast());
+            _mm512_mask_storeu_epi8(out.add(i).cast(), low_mask(n - i), decode(raw));
+        }
     }
 }
 
-/// Packs 7-bit codes (`ranks[i] - base_rank`) 64 at a time into 56 bytes: shifts merge byte
-/// pairs into 14-bit, then 28-bit, then 56-bit fields, and `VPERMB` drops each qword's top byte.
-/// Returns how many codes it packed, a multiple of 64.
 /// Packs 64 `D`-bit flat-subtree codes `(ranks[i] - base_rank)` per AVX-512 step into `out_ptr`
 /// for any `d` in `2..=8`, returning the number of codes packed (a multiple of 64).
 ///

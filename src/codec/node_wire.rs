@@ -148,7 +148,6 @@ fn err_truncated_raw_bm(nbytes: usize) -> crate::Error {
 #[inline(always)]
 #[expect(
     clippy::inline_always,
-    clippy::too_many_arguments,
     reason = "hot per-node wire parser; inlining eliminates tracing overhead for &mut ()"
 )]
 pub(super) fn parse_internal_node_traced<'a>(
@@ -158,14 +157,13 @@ pub(super) fn parse_internal_node_traced<'a>(
     hcur: &mut usize,
     body: &'a [u8],
     bcur: &mut usize,
-    b0: usize,
     trace: &mut impl Trace,
 ) -> Result<ParsedNode<'a>> {
     if *hcur >= hdr.len() {
         return Err(err_truncated_hdr());
     }
     let marker = BitmapMarker::from_byte(hdr[*hcur])?;
-    trace.field(2 + *hcur, 3 + *hcur, Field::BitmapMarker(marker));
+    trace.header_field(*hcur, *hcur + 1, Field::BitmapMarker(marker));
     *hcur += 1;
 
     match marker {
@@ -187,7 +185,7 @@ pub(super) fn parse_internal_node_traced<'a>(
         0u16
     } else {
         let nr = read_hdr_u16(hdr, hcur)?;
-        trace.field(*hcur, 2 + *hcur, Field::NRight(nr));
+        trace.header_field(*hcur - 2, *hcur, Field::NRight(nr));
         trace.routed(usize::from(nr));
         if usize::from(nr) > n {
             return Err(err_n_right_exceeds(nr, n));
@@ -203,7 +201,7 @@ pub(super) fn parse_internal_node_traced<'a>(
             let Some(end) = start.checked_add(nbytes).filter(|&e| e <= body.len()) else {
                 return Err(err_truncated_raw_bm(nbytes));
             };
-            trace.field(b0 + start, b0 + end, Field::RawBitmap);
+            trace.field(start, end, Field::RawBitmap);
             *bcur = end;
             EncodedBitmap::Raw(&body[start..end])
         }
@@ -211,7 +209,7 @@ pub(super) fn parse_internal_node_traced<'a>(
             let invert = sparse == BitmapMarker::SparseZeros;
             let count = if both_leaves {
                 let c = read_hdr_u16(hdr, hcur)?;
-                trace.field(*hcur, 2 + *hcur, Field::SparseCount(c));
+                trace.header_field(*hcur - 2, *hcur, Field::SparseCount(c));
                 usize::from(c)
             } else if invert {
                 n - n_right_usize
@@ -221,22 +219,22 @@ pub(super) fn parse_internal_node_traced<'a>(
             let pad_start = *bcur;
             let (idx_start, idx_bytes) = parse_sparse_body(body, bcur, count, n)?;
             if idx_start > pad_start {
-                trace.field(b0 + pad_start, b0 + idx_start, Field::SparsePad);
+                trace.field(pad_start, idx_start, Field::SparsePad);
             }
-            trace.field(b0 + idx_start, b0 + *bcur, Field::SparsePositions);
+            trace.field(idx_start, *bcur, Field::SparsePositions);
             EncodedBitmap::Sparse { idx_bytes, invert }
         }
         BitmapMarker::Rans { flip, table } => {
             let coded_len_u16 = read_hdr_u16(hdr, hcur)?;
-            trace.field(*hcur, 2 + *hcur, Field::RansCodedLen(coded_len_u16));
+            trace.header_field(*hcur - 2, *hcur, Field::RansCodedLen(coded_len_u16));
             let pad_start = *bcur;
             let (states_start, payload) = parse_rans_body(body, bcur, usize::from(coded_len_u16))?;
             if states_start > pad_start {
-                trace.field(b0 + pad_start, b0 + states_start, Field::RansPad);
+                trace.field(pad_start, states_start, Field::RansPad);
             }
-            let words_start = b0 + states_start + BM_RANS_STATE_BYTES;
-            trace.field(b0 + states_start, words_start, Field::RansStates);
-            trace.field(words_start, b0 + *bcur, Field::RansWords);
+            let words_start = states_start + BM_RANS_STATE_BYTES;
+            trace.field(states_start, words_start, Field::RansStates);
+            trace.field(words_start, *bcur, Field::RansWords);
             EncodedBitmap::Rans {
                 payload,
                 flip,

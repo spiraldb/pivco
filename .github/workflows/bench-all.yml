@@ -62,6 +62,7 @@ jobs:
       pull-requests: write
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
+      CARGO_BUILD_JOBS: "4"
       PIVCO_BENCH_DATA: ${{ github.workspace }}/.bench-data
       PIVCO_BENCH_INPUTS: all
       PIVCO_BENCH_MAX_BYTES: "0"
@@ -77,37 +78,55 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .bench-data
-          key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
+          key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/entropy_streams.py', 'scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
       - name: Fetch benchmark data
         run: scripts/fetch-bench-data.sh
-      - name: Build
-        run: cargo build --locked --release -p pivco-bench --example bench_all
-      - name: Build base
-        id: base
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        run: |
-          BASE_SHA=$(git rev-parse HEAD^1)
-          echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
-          cp pivco-bench/examples/bench_all.rs "$RUNNER_TEMP/base/pivco-bench/examples/bench_all.rs"
-          cd "$RUNNER_TEMP/base"
-          if ! cargo build --locked --release -p pivco-bench --example bench_all --target-dir "$GITHUB_WORKSPACE/target/base"; then
-            git checkout -- pivco-bench/examples/bench_all.rs
-            cargo build --locked --release -p pivco-bench --example bench_all --target-dir "$GITHUB_WORKSPACE/target/base"
-          fi
+      # Split each eight-vCPU runner between builds. Timing starts after both finish.
+      - parallel:
+          - name: Build
+            run: cargo build --locked --release -p pivco-bench --example bench_all
+          - name: Build base
+            id: base
+            if: github.event_name == 'pull_request'
+            continue-on-error: true
+            run: |
+              BASE_SHA=$(git rev-parse HEAD^1)
+              echo "BASE_SHA=$BASE_SHA" >> "$GITHUB_ENV"
+              git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+              cp pivco-bench/examples/bench_all.rs "$RUNNER_TEMP/base/pivco-bench/examples/bench_all.rs"
+              cd "$RUNNER_TEMP/base"
+              if ! cargo build --locked --release -p pivco-bench --example bench_all --target-dir "$GITHUB_WORKSPACE/target/base"; then
+                git checkout -- pivco-bench/examples/bench_all.rs
+                cargo build --locked --release -p pivco-bench --example bench_all --target-dir "$GITHUB_WORKSPACE/target/base"
+              fi
       - name: Setup benchmark environment
         run: sudo bash scripts/setup-benchmark.sh
       - name: Run
         env:
           BENCH_MAX_CPUS: "1"
-        run: bash scripts/bench-taskset.sh target/release/examples/bench_all | tee head.tsv
-      - name: Run base
-        if: steps.base.outcome == 'success'
-        continue-on-error: true
-        env:
-          BENCH_MAX_CPUS: "1"
-        run: bash scripts/bench-taskset.sh target/base/release/examples/bench_all | tee base.tsv
+          HAVE_BASE: ${{ steps.base.outcome == 'success' }}
+        run: |
+          mkdir results
+          head_bin=target/release/examples/bench_all
+          base_bin=target/base/release/examples/bench_all
+          if [[ "$HAVE_BASE" != true ]]; then
+            bash scripts/bench-taskset.sh "$head_bin" | tee results/head-1.tsv
+            exit 0
+          fi
+
+          # Balance order effects by running each revision first three times.
+          # Take the median across processes. Each batch still repeats fast operations.
+          export PIVCO_BENCH_ALL_SAMPLES=1
+          for i in {1..6}; do
+            order=(head base)
+            if (( i % 2 == 0 )); then order=(base head); fi
+            for side in "${order[@]}"; do
+              bin=$head_bin
+              if [[ "$side" == base ]]; then bin=$base_bin; fi
+              echo "Pair $i, $side"
+              bash scripts/bench-taskset.sh "$bin" > "results/$side-$i.tsv"
+            done
+          done
       - name: Report
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -117,14 +136,16 @@ jobs:
           FAMILY: ${{ matrix.family }}
         run: |
           base_args=()
-          if [[ -s base.tsv ]]; then
-            base_args=(--base base.tsv)
+          samples="11 samples"
+          if [[ -f results/base-1.tsv ]]; then
+            samples="6 alternating pairs, one calibrated batch per case per process"
+            base_args=(--base results/base-*.tsv)
             base_note=" against base \`${BASE_SHA:0:7}\`"
           fi
-          python3 scripts/bench_all_report.py head.tsv "${base_args[@]}" \
+          python3 scripts/bench_all_report.py results/head-*.tsv "${base_args[@]}" \
             --marker "<!-- pivco-bench-all-${FEATURES} -->" \
             --title "pivco bench/all — ${LABEL}" \
-            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, median of 11 samples. [Per-input results]($RUN_URL)" \
+            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, $samples. [Per-input results]($RUN_URL)" \
             > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report
@@ -132,7 +153,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-all-report-${{ matrix.features }}
-          path: report.md
+          path: |
+            report.md
+            results/*.tsv
           retention-days: 7
 
   comment:

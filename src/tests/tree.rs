@@ -1061,7 +1061,8 @@ fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
     super::with_each_simd_level(|| {
         for offset in [0usize, 1, 7, 15, 16, 31] {
             for n in [
-                0usize, 1, 31, 32, 127, 128, 129, 1023, 1024, 1025, 16384, 16385,
+                0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 16383, 16384,
+                16385, 32769, 65537,
             ] {
                 for pattern in 0..5 {
                     let mut storage = vec![0xA7u8; offset + n];
@@ -1089,7 +1090,7 @@ fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
                         assert_eq!(got, want, "offset={offset} n={n} pattern={pattern}");
                     };
                     check(&storage[offset..]);
-                    if n == 1024 || n == 16385 {
+                    if n == 1024 || n == 16385 || n == 65537 {
                         for pos in [0, 31, 32, 63, 127, 128, n / 2, n - 1] {
                             let old = storage[offset + pos];
                             for bad in [2u8, 3, 127, 128, 255] {
@@ -1178,4 +1179,50 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn test_dominant_histogram_saturation_and_dense_fallback() -> Result<()> {
+    super::with_each_simd_level(|| {
+        for len in [1024, 1025, 4095, 4096, 32768, 32799] {
+            for dominant in [0u8, 77, 255] {
+                let mut bytes = vec![dominant; len];
+                for (i, b) in bytes.iter_mut().step_by(43).enumerate() {
+                    *b = i as u8;
+                }
+                for dense in [false, true] {
+                    if dense {
+                        // The probes at odd sixteenths still see a sparse input.
+                        // A fallback after counting exceptions must not double count.
+                        let stride = len / 64 / 16;
+                        for (i, b) in bytes.chunks_mut(64).enumerate() {
+                            if i != len / 128 && (i / stride) % 2 == 0 {
+                                b.fill(dominant ^ 0x80);
+                            }
+                        }
+                    }
+                    // Near-full bins check saturation. Small ones check the exact counts,
+                    // including the dominant byte's, which saturates in the first pass.
+                    for saturated in [true, false] {
+                        let mut got = [13u64; 256];
+                        if saturated {
+                            got[usize::from(dominant)] = u64::MAX - 15;
+                            got[0] = u64::MAX;
+                        }
+                        let mut expected = got;
+                        for &b in &bytes {
+                            let c = &mut expected[usize::from(b)];
+                            *c = c.saturating_add(1);
+                        }
+                        crate::tree::accumulate_histogram(&bytes, &mut got);
+                        assert_eq!(
+                            got, expected,
+                            "len={len} dominant={dominant} dense={dense} saturated={saturated}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
 }

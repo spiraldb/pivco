@@ -3,8 +3,7 @@
 
 use alloc::vec::Vec;
 
-use super::finish_buffered_frame;
-use super::finish_direct_ph_frame;
+use super::pad_body;
 use crate::bitmap_rans::write_split_node_bitmap;
 use crate::error::Result;
 use crate::tree::ChildSpec;
@@ -15,16 +14,14 @@ use crate::tree::PivcoTree;
 /// bytes. The child bitmap is compacted from the original source positions, so neither
 /// a mapped-rank buffer nor a compacted child-byte buffer is needed.
 #[inline(never)]
-#[expect(clippy::too_many_arguments)]
 pub(crate) fn encode_block_symbols_spine(
     tree: &PivcoTree,
     symbols: &[u8],
     pha_enabled: bool,
     bm_scratch: &mut Vec<u8>,
     rans_words: &mut Vec<u16>,
-    hdr_buf: &mut Vec<u8>,
-    body_buf: &mut Vec<u8>,
-    dst: &mut Vec<u8>,
+    headers: &mut Vec<u8>,
+    body: &mut Vec<u8>,
 ) -> Result<bool> {
     let n = symbols.len();
     if n == 0 {
@@ -63,18 +60,7 @@ pub(crate) fn encode_block_symbols_spine(
     let (child_len, child_ones) =
         crate::simd::encode_spine_bits(symbols, [leaf, last], root_right, bm_scratch);
     let root_ones = if root_right { n - child_len } else { child_len };
-    hdr_buf.clear();
-    let direct_ph = if pha_enabled {
-        body_buf.clear();
-        None
-    } else {
-        let max_hdr_len = usize::from(tree.ph_max_hdr_len);
-        let b0_max = (2 + max_hdr_len + 3) & !3;
-        let block_start = dst.len();
-        dst.resize(block_start + b0_max, 0);
-        Some((block_start, b0_max))
-    };
-    let body_out: &mut Vec<u8> = if pha_enabled { body_buf } else { dst };
+    let start = body.len();
     write_split_node_bitmap(
         &bm_scratch[..stride],
         n,
@@ -83,8 +69,9 @@ pub(crate) fn encode_block_symbols_spine(
         false,
         pha_enabled,
         rans_words,
-        hdr_buf,
-        body_out,
+        headers,
+        body,
+        start,
     )?;
     if child_len != 0 {
         write_split_node_bitmap(
@@ -95,14 +82,11 @@ pub(crate) fn encode_block_symbols_spine(
             true,
             pha_enabled,
             rans_words,
-            hdr_buf,
-            body_out,
+            headers,
+            body,
+            start,
         )?;
     }
-    if let Some((block_start, b0_max)) = direct_ph {
-        finish_direct_ph_frame(hdr_buf, dst, block_start, b0_max)?;
-    } else {
-        finish_buffered_frame(hdr_buf, body_buf, dst)?;
-    }
+    pad_body(body, start);
     Ok(true)
 }

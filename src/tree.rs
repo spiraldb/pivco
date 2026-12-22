@@ -16,6 +16,7 @@ use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
+use crate::format::FormatVersion;
 use crate::inspect::Field;
 use crate::inspect::NodeRef;
 use crate::inspect::Trace;
@@ -372,7 +373,11 @@ pub(crate) enum PivcoNode {
     /// Equal-depth maximal flat subtree of depth `d in 2..=8` (`2^d` leaves at ranks
     /// `base_rank .. base_rank + (1 << d)`). Its code-to-symbol table is
     /// [`PivcoTree::flat_c2s`]`(base_rank)`.
-    Flat { depth: u8, base_rank: u8 },
+    Flat {
+        depth: u8,
+        base_rank: u8,
+        vertical: bool,
+    },
     /// Binary internal split over ranks `[lo_rank..hi_rank)` with split `pivot_rank`:
     /// `left` handles `< pivot_rank`, `right` handles `>= pivot_rank`.
     Internal {
@@ -381,6 +386,18 @@ pub(crate) enum PivcoNode {
         left_child: ChildSpec,
         right_child: ChildSpec,
     },
+}
+
+impl PivcoNode {
+    /// Code lengths alone don't determine the number of complete vertical tiles.
+    /// The byte writer chooses a layout after fitting the tree.
+    fn fitted_flat(depth: u8, base_rank: u8) -> Self {
+        Self::Flat {
+            depth,
+            base_rank,
+            vertical: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -535,6 +552,27 @@ type NodeVec = InlineVec<PivcoNode, MAX_TREE_NODES>;
 
 const EMPTY_NODE: PivcoNode = PivcoNode::SingleLeaf { sym: 0 };
 
+/// The newest format version among the opcodes of `nodes`.
+fn nodes_version(nodes: &[PivcoNode]) -> FormatVersion {
+    nodes
+        .iter()
+        .map(|node| {
+            match *node {
+                PivcoNode::SingleLeaf { .. } => TreeOpcode::Leaf,
+                PivcoNode::Internal { .. } => TreeOpcode::Internal,
+                PivcoNode::Flat {
+                    depth,
+                    vertical: true,
+                    ..
+                } => TreeOpcode::VerticalFlat { depth },
+                PivcoNode::Flat { depth, .. } => TreeOpcode::Flat { depth },
+            }
+            .since()
+        })
+        .max()
+        .unwrap_or(FormatVersion::OLDEST)
+}
+
 /// Compiled chunk-level wavelet tree shared across blocks in an encoded byte stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "cached tree metadata flags")]
@@ -561,9 +599,9 @@ pub struct PivcoTree {
     /// Largest symbol byte present as a leaf in this tree (`0` for an empty/single-zero tree),
     /// allowing bounded SIMD LUT gathers (`< 64`, `< 128`, `< 192`).
     pub(crate) max_sym: u8,
-    /// Upper bound on the unaligned PH block header length for this tree (`1` byte per
-    /// both-leaves internal node, `3` bytes per other internal node), precomputed once per tree.
-    pub(crate) ph_max_hdr_len: u16,
+    /// The newest format version among the nodes' opcodes, kept current by every constructor
+    /// and by [`Self::choose_layouts`] so that [`Self::version`] is a field read.
+    pub(crate) version: FormatVersion,
 }
 
 /// Most raw nodes an uncompiled binary tree over at most [`MAX_SYMBOLS`] leaves can hold
@@ -951,6 +989,20 @@ impl PivcoTree {
         self.is_order_preserving
     }
 
+    /// The oldest format version whose opcodes include every opcode in this tree.
+    ///
+    /// ```
+    /// use pivco::{FormatVersion, PivcoTree};
+    ///
+    /// let tree = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x00, b'b'])?;
+    /// assert_eq!(tree.version(), FormatVersion::V1);
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
+    #[must_use]
+    pub const fn version(&self) -> FormatVersion {
+        self.version
+    }
+
     /// Returns the lookup table mapping symbol `0..256` to its DFS rank.
     ///
     /// Use [`Self::rank_of`] to check whether a symbol is present in the tree.
@@ -1015,8 +1067,58 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth: 0,
             max_sym: sym,
-            ph_max_hdr_len: 0,
+            version: TreeOpcode::Leaf.since(),
         }
+    }
+
+    /// Keep flat roots horizontal so the writer can map and pack in one pass.
+    /// For children, require four full tiles both in the input and per projected block.
+    pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
+        const MIN_TILES: usize = 4;
+        // The AVX-512 root merge can consume the left child's packed nibbles
+        // directly. In DFS order the left child immediately follows the root.
+        let children = match &mut self.nodes[..] {
+            [
+                PivcoNode::Internal {
+                    left_child: ChildSpec::Node(_),
+                    right_child: ChildSpec::Node(_),
+                    ..
+                },
+                PivcoNode::Flat { depth: 4, .. },
+                rest @ ..,
+            ] if block_size >= 16 * 1024 => rest,
+            [_, rest @ ..] => rest,
+            [] => return,
+        };
+        let mut total = None;
+        for node in children {
+            // Two-bit codes already have a fast horizontal NEON path that
+            // looks up two symbols per nibble and writes them interleaved.
+            let PivcoNode::Flat {
+                depth: depth @ 3..=7,
+                base_rank,
+                vertical,
+            } = node
+            else {
+                continue;
+            };
+            let depth = usize::from(*depth);
+            let min_rows = MIN_TILES * crate::vertical::tile_len(depth);
+            if block_size < min_rows {
+                continue;
+            }
+            let start = usize::from(*base_rank);
+            let mass: u64 = self.rank_to_sym[start..start + (1 << depth)]
+                .iter()
+                .map(|&s| counts[usize::from(s)])
+                .sum();
+            if mass >= min_rows as u64 {
+                let total = *total.get_or_insert_with(|| counts.iter().sum::<u64>());
+                // Compare the projected count without rounding up a partial tile.
+                *vertical = mass * block_size as u64 >= total * min_rows as u64;
+            }
+        }
+        self.version = nodes_version(&self.nodes);
     }
 
     fn compile_raw_tree(arena: &RawNodeArena, raw_root: u16, allow_flat: bool) -> Self {
@@ -1041,7 +1143,8 @@ impl PivcoTree {
                 nodes[0],
                 PivcoNode::Flat {
                     depth: 8,
-                    base_rank: 0
+                    base_rank: 0,
+                    ..
                 }
             );
         let max_internal_depth = compute_max_internal_depth(&nodes);
@@ -1056,7 +1159,6 @@ impl PivcoTree {
             )
         });
         let max_sym = rank_to_sym.iter().copied().max().unwrap_or(0);
-        let ph_max_hdr_len = compute_ph_max_hdr_len(&nodes);
         Self {
             is_order_preserving,
             has_all_256,
@@ -1067,12 +1169,12 @@ impl PivcoTree {
             rank_to_sym,
             max_internal_depth,
             max_sym,
-            ph_max_hdr_len,
+            version: nodes_version(&nodes),
         }
     }
 
     /// Compactly serializes the tree as pre-order node opcodes (`0x00` = leaf, `0x01` = internal,
-    /// `0x02..=0x08` = flat subtree of depth `d` followed by `2^d` symbol bytes).
+    /// `0x02..=0x08` and `0x12..=0x17` = horizontal and vertical flat subtrees followed by `2^d` symbol bytes).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.serialized_len());
@@ -1199,6 +1301,7 @@ impl PivcoTree {
         pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
 
         self.has_all_256 = self.rank_to_sym.len() == MAX_SYMBOLS;
+        self.version = nodes_version(&self.nodes);
         self.max_internal_depth = max_internal_depth;
         self.has_vec_vec = has_vec_vec;
         if FULL {
@@ -1209,11 +1312,11 @@ impl PivcoTree {
                     self.nodes[0],
                     PivcoNode::Flat {
                         depth: 8,
-                        base_rank: 0
+                        base_rank: 0,
+                        ..
                     }
                 );
             self.max_sym = self.rank_to_sym.iter().copied().max().unwrap_or(0);
-            self.ph_max_hdr_len = compute_ph_max_hdr_len(&self.nodes);
         } else {
             self.is_order_preserving = false;
             self.is_identity_flat8 = self.has_all_256
@@ -1221,7 +1324,8 @@ impl PivcoTree {
                     self.nodes[0],
                     PivcoNode::Flat {
                         depth: 8,
-                        base_rank: 0
+                        base_rank: 0,
+                        ..
                     }
                 )
                 && self
@@ -1230,27 +1334,9 @@ impl PivcoTree {
                     .enumerate()
                     .all(|(i, &s)| usize::from(s) == i);
             self.max_sym = 0;
-            self.ph_max_hdr_len = 0;
         }
         Ok(())
     }
-}
-
-fn compute_ph_max_hdr_len(nodes: &[PivcoNode]) -> u16 {
-    let mut max_hdr_len = 0usize;
-    for node in nodes {
-        if let PivcoNode::Internal {
-            left_child,
-            right_child,
-            ..
-        } = *node
-        {
-            let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
-                && matches!(right_child, ChildSpec::Leaf(_));
-            max_hdr_len += if both_leaves { 1 } else { 3 };
-        }
-    }
-    max_hdr_len as u16
 }
 
 fn collect_code_lens(tree: &PivcoTree, idx: u16, depth: u8, out: &mut [u8; MAX_SYMBOLS]) {
@@ -1259,6 +1345,7 @@ fn collect_code_lens(tree: &PivcoTree, idx: u16, depth: u8, out: &mut [u8; MAX_S
         PivcoNode::Flat {
             depth: d,
             base_rank,
+            ..
         } => {
             for &sym in &tree.flat_c2s(*base_rank)[..1usize << *d] {
                 out[usize::from(sym)] = depth + *d;
@@ -1422,7 +1509,7 @@ fn compile_arena_subtree(
                 let idx = nodes.len() as u16;
                 let base_rank = rank_to_sym.len() as u8;
                 record_leaf_slice(syms, rank_to_sym, sym_to_rank);
-                nodes.push(PivcoNode::Flat { depth, base_rank });
+                nodes.push(PivcoNode::fitted_flat(depth, base_rank));
                 idx
             } else {
                 compile_complete_unflat(syms, tree_depth, rank_to_sym, sym_to_rank, nodes)
@@ -1438,10 +1525,7 @@ fn compile_arena_subtree(
                 let idx = nodes.len() as u16;
                 let base_rank = rank_to_sym.len() as u8;
                 emit_arena_leaves(arena, node_id, rank_to_sym, sym_to_rank);
-                nodes.push(PivcoNode::Flat {
-                    depth: min_d,
-                    base_rank,
-                });
+                nodes.push(PivcoNode::fitted_flat(min_d, base_rank));
                 return idx;
             }
 
@@ -1522,8 +1606,17 @@ fn serialize_node(tree: &PivcoTree, idx: u16, out: &mut Vec<u8>) {
             out.push(TreeOpcode::Leaf.to_byte());
             out.push(*sym);
         }
-        PivcoNode::Flat { depth, base_rank } => {
-            out.push(TreeOpcode::Flat { depth: *depth }.to_byte());
+        PivcoNode::Flat {
+            depth,
+            base_rank,
+            vertical,
+        } => {
+            let opcode = if *vertical {
+                TreeOpcode::VerticalFlat { depth: *depth }
+            } else {
+                TreeOpcode::Flat { depth: *depth }
+            };
+            out.push(opcode.to_byte());
             out.extend_from_slice(&tree.flat_c2s(*base_rank)[..1usize << *depth]);
         }
         PivcoNode::Internal {
@@ -1562,8 +1655,11 @@ fn mark_seen(seen: &mut [u64; 4], sym: u8) -> bool {
 
 /// Validates byte-alphabet tree metadata without constructing decode nodes or rank tables.
 /// Raw blocks still require valid trees, including trees no block references.
-pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<()> {
+///
+/// Returns the oldest format version whose opcodes include every opcode in the tree.
+pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<FormatVersion> {
     pivco_ensure!(!bytes.is_empty(), "Empty PivcoTree metadata");
+    let mut version = FormatVersion::OLDEST;
     let mut pos = 0usize;
     let mut seen = [0u64; 4];
     let mut pending = [0u8; MAX_TREE_DEPTH as usize];
@@ -1573,6 +1669,7 @@ pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<()> {
     loop {
         pivco_ensure!(pos < bytes.len(), "Unexpected EOF in PivcoTree");
         let opcode = TreeOpcode::from_byte(bytes[pos])?;
+        version = version.max(opcode.since());
         pos += 1;
         match opcode {
             TreeOpcode::Leaf => {
@@ -1598,7 +1695,7 @@ pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<()> {
                 depth += 1;
                 continue;
             }
-            TreeOpcode::Flat { depth: d } => {
+            TreeOpcode::Flat { depth: d } | TreeOpcode::VerticalFlat { depth: d } => {
                 pivco_ensure!(
                     depth + d <= MAX_TREE_DEPTH,
                     "PivcoTree flat subtree at depth {depth} + {d} exceeds max depth {MAX_TREE_DEPTH}"
@@ -1631,7 +1728,7 @@ pub(crate) fn validate_tree_bytes(bytes: &[u8]) -> Result<()> {
         depth = pending[pending_len];
     }
     pivco_ensure_eq!(pos, bytes.len(), "Trailing bytes in PivcoTree metadata");
-    Ok(())
+    Ok(version)
 }
 
 /// The error for a flat run with a symbol out of range or repeated, worded as
@@ -1698,7 +1795,7 @@ fn deserialize_decode(
                 }
                 ChildSpec::Leaf(sym)
             }
-            TreeOpcode::Flat { depth: d } => {
+            TreeOpcode::Flat { depth: d } | TreeOpcode::VerticalFlat { depth: d } => {
                 pivco_ensure!(
                     depth + usize::from(d) <= usize::from(MAX_TREE_DEPTH),
                     "PivcoTree flat subtree at depth {depth} + {d} exceeds max depth {MAX_TREE_DEPTH}"
@@ -1726,6 +1823,7 @@ fn deserialize_decode(
                 );
                 let idx = nodes.len() as u16;
                 nodes.push(PivcoNode::Flat {
+                    vertical: matches!(opcode, TreeOpcode::VerticalFlat { .. }),
                     depth: d,
                     base_rank: base as u8,
                 });
@@ -1883,7 +1981,7 @@ impl<T: Trace> TreeParser<'_, T> {
                 };
                 Ok(idx)
             }
-            TreeOpcode::Flat { depth: d } => {
+            TreeOpcode::Flat { depth: d } | TreeOpcode::VerticalFlat { depth: d } => {
                 pivco_ensure!(
                     tree_depth.saturating_add(d) <= MAX_TREE_DEPTH,
                     "PivcoTree flat subtree at depth {tree_depth} + {d} exceeds max depth {MAX_TREE_DEPTH}"
@@ -1922,6 +2020,7 @@ impl<T: Trace> TreeParser<'_, T> {
                 );
                 let idx = self.nodes.len() as u16;
                 self.nodes.push(PivcoNode::Flat {
+                    vertical: matches!(opcode, TreeOpcode::VerticalFlat { .. }),
                     depth: d,
                     base_rank,
                 });

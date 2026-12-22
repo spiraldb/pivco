@@ -13,6 +13,7 @@ use rand::rngs::StdRng;
 
 use super::with_each_simd_level;
 use crate::BitmapMarker;
+use crate::ByteBlock;
 use crate::ByteDecoder;
 use crate::ByteEncoder;
 use crate::ByteOptions;
@@ -212,7 +213,7 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
     let mut hdr = Vec::new();
     let mut body = Vec::new();
     write_split_node_bitmap(
-        &bm, len, k_right, 0, true, true, &mut words, &mut hdr, &mut body,
+        &bm, len, k_right, 0, true, true, &mut words, &mut hdr, &mut body, 0,
     )?;
     let BitmapMarker::Rans { table, .. } = BitmapMarker::from_byte(hdr[0])? else {
         panic!("expected a rANS bitmap");
@@ -236,24 +237,15 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
     Ok(())
 }
 
-/// Exercises Inside-Block Split `SparseOnes`, `SparseZeros`, and `Rans` (`flip = false` and
-/// `flip = true`) across `both_leaves` and `!both_leaves`, body alignment pads (`1`..`3` bytes),
-/// `skip_subtree`, `decode_symbol_at`, `evaluate_predicate`, and strict corrupt
-/// pad/count/index/state rejections.
+/// Exercise sparse and rANS bitmaps at root and below it, including both flip directions,
+/// relative alignment, subtree skipping and rejection of malformed streams.
 #[test]
-fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> {
-    // 4-symbol balanced tree: root(Internal(Leaf('a'), Leaf('b')), Internal(Leaf('c'), Leaf('d'))).
-    // Root has `!both_leaves`, left child ('a','b') has `both_leaves`, right child ('c','d') has `both_leaves`.
+fn test_pha_block_alignment_and_rejections() -> Result<()> {
+    // Root with two leaf pairs, (a, b) and (c, d).
     let tree = PivcoTree::from_bytes(&[
         0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x01, 0x00, b'c', 0x00, b'd',
     ])?;
 
-    // 1. Construct a block where:
-    //    - Root (`n = 2_056`, `!both_leaves`): `10` values go right (`SparseOnes` at `!both_leaves`!
-    //      Notice NO second `u16` in `node_headers`!) and `2_046` values go left!
-    //      Wait: also test when root is `Raw` of odd byte length (`21` bytes = `168` values)
-    //      followed by `SparseZeros` on left (`140` values, `1` zero -> `b = 21`, `pad = 1`!)
-    //      and `Rans` on right (`1,600` values -> `pad = (4 - (b & 3)) & 3`!).
     let mut enc = ByteEncoder::new();
     let mut dec = ByteDecoder::for_tree(&tree, 4_096);
 
@@ -269,20 +261,18 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
             block_a.push(b'b');
         }
     }
-    let mut wire_a = Vec::new();
-    enc.encode_block(&tree, &block_a, true, &mut wire_a)?;
-    // Root marker must be `SparseOnes` (`0x03`), `n_right = 5` (`05 00`), followed immediately by
-    // Left's `Rans` marker (`0xC0..=0xCF`, `flip = true`) with NO second `u16` count for root!
-    assert_eq!(wire_a[2], BitmapMarker::SparseOnes.to_byte());
-    assert_eq!(&wire_a[3..5], &5u16.to_le_bytes());
+    let mut headers_a = Vec::new();
+    let mut body_a = Vec::new();
+    enc.encode_block(&tree, &block_a, true, &mut headers_a, &mut body_a)?;
+    // The root's right count also determines its sparse count.
+    assert_eq!(headers_a[0], BitmapMarker::SparseOnes.to_byte());
+    assert_eq!(&headers_a[1..3], &5u16.to_le_bytes());
     assert!(matches!(
-        BitmapMarker::from_byte(wire_a[5])?,
+        BitmapMarker::from_byte(headers_a[3])?,
         BitmapMarker::Rans { flip: true, .. }
     ));
 
-    // Case B: Root `Rans` (`!both_leaves`, `n = 2_200`, ~8% right -> `176` right, `2,024` left),
-    // Left `SparseZeros` (`2,024` items, mostly `'b'` with `2` `'a'`s), Right `SparseOnes` (`176`
-    // items, mostly `'c'` with `1` `'d'`). Also exercises `RootBmCache` on a `!both_leaves` root!
+    // Case B: rANS root, then SparseZeros and SparseOnes leaf pairs.
     let mut block_b = Vec::with_capacity(2_200);
     let mut left_seen = 0usize;
     let mut right_seen = 0usize;
@@ -299,17 +289,16 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
             left_seen += 1;
         }
     }
-    let mut wire_b = Vec::new();
-    enc.encode_block(&tree, &block_b, true, &mut wire_b)?;
+    let mut headers_b = Vec::new();
+    let mut body_b = Vec::new();
+    enc.encode_block(&tree, &block_b, true, &mut headers_b, &mut body_b)?;
     assert!(matches!(
-        BitmapMarker::from_byte(wire_b[2])?,
+        BitmapMarker::from_byte(headers_b[0])?,
         BitmapMarker::Rans { flip: false, .. }
     ));
 
-    // Case C: Odd-byte `Raw` at root (`n = 3_608` -> `451` raw bytes, `b = 451`, `451 & 1 == 1`!),
-    // Left (`n_left = 1_800`) is `SparseOnes` (`1` `'b'` -> forces 1 zero pad byte at `b = 451`,
-    // advancing `b` to `452 + 2 = 454`, where `454 & 3 == 2`!), and Right (`n_right = 1_808`) is
-    // `Rans` (forces `2` zero pad bytes at `b = 454..456`!).
+    // Case C: the raw root occupies 451 bytes. The left child adds one pad byte and
+    // one sparse index, then the right child needs two pad bytes for its rANS states.
     let mut block_c = Vec::with_capacity(3_608);
     let mut l_cnt = 0usize;
     let mut r_cnt = 0usize;
@@ -324,35 +313,36 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
     }
     assert_eq!(l_cnt, 1_800);
     assert_eq!(r_cnt, 1_808);
-    let mut wire_c = Vec::new();
-    enc.encode_block(&tree, &block_c, true, &mut wire_c)?;
-    // Verify exact header layout of `wire_c`:
-    // hdr[0] = Raw (0x00), hdr[1..3] = 1808, hdr[3] = SparseOnes (0x03), hdr[4..6] = 1,
-    // hdr[6] = Rans (0x83), hdr[7..9] = coded_len -> hdr_len = 9, b0 = (2 + 9 + 3) & !3 = 12!
-    let hdr_len_c = usize::from(u16::from_le_bytes([wire_c[0], wire_c[1]]));
-    assert_eq!(hdr_len_c, 9);
-    assert_eq!(wire_c[2], BitmapMarker::Raw.to_byte());
-    assert_eq!(wire_c[2 + 3], BitmapMarker::SparseOnes.to_byte());
+    let mut headers_c = Vec::new();
+    let mut body_c = Vec::new();
+    enc.encode_block(&tree, &block_c, true, &mut headers_c, &mut body_c)?;
+    assert_eq!(headers_c.len(), 9);
+    assert_eq!(headers_c[0], BitmapMarker::Raw.to_byte());
+    assert_eq!(headers_c[3], BitmapMarker::SparseOnes.to_byte());
     assert!(matches!(
-        BitmapMarker::from_byte(wire_c[2 + 6])?,
+        BitmapMarker::from_byte(headers_c[6])?,
         BitmapMarker::Rans { flip: false, .. }
     ));
-    let b0_c = (2 + hdr_len_c + 3) & !3;
-    assert_eq!(b0_c, 12);
-    let sparse_pad_off = b0_c + 451;
-    let rans_pad_off0 = b0_c + 454;
-    let rans_pad_off1 = b0_c + 455;
-    assert_eq!(wire_c[sparse_pad_off], 0x00);
-    assert_eq!(wire_c[rans_pad_off0], 0x00);
-    assert_eq!(wire_c[rans_pad_off1], 0x00);
+    assert_eq!(body_c[451], 0);
+    assert_eq!(&body_c[454..456], &[0, 0]);
 
-    // Verify all 3 blocks across decode_block, decode_block_slice, decode_symbol_at, and
-    // EncodedBytes::evaluate_predicate!
-    for (block, wire) in [
-        (&block_a, &wire_a),
-        (&block_b, &wire_b),
-        (&block_c, &wire_c),
+    for (block, headers, body) in [
+        (&block_a, &headers_a, &body_a),
+        (&block_b, &headers_b, &body_b),
+        (&block_c, &headers_c, &body_c),
     ] {
+        // Appending to an unaligned buffer must leave both the prefix and encoded bytes intact.
+        assert!(body.len().is_multiple_of(4));
+        for offset in 1..=3 {
+            let mut h = vec![0xDD; 4 - offset];
+            let mut b = vec![0xCC; offset];
+            enc.encode_block(&tree, block, true, &mut h, &mut b)?;
+            assert!(h[..4 - offset].iter().all(|&v| v == 0xDD));
+            assert!(b[..offset].iter().all(|&v| v == 0xCC));
+            assert_eq!(&h[4 - offset..], headers);
+            assert_eq!(&b[offset..], body);
+        }
+        let wire = ByteBlock { headers, body };
         let mut exact = vec![0u8; block.len()];
         dec.decode_block(&tree, wire, block.len(), &mut exact)?;
         assert_eq!(&exact, block);
@@ -391,98 +381,66 @@ fn test_inside_block_split_pha_framing_alignment_and_rejections() -> Result<()> 
         }
     }
 
-    // 2. Non-zero alignment pad bytes in `body` (`Sparse*` 1-byte pad AND `Rans` 2-byte pad)
-    //    MUST be rejected by `decode_block` and `decode_symbol_at` (including when skipping the
-    //    left `SparseOnes` subtree to reach a right `'c'`/`'d'`!).
+    // Skipping the left subtree to reach the right child must still validate all pad bytes.
     let right_pos_in_c = block_c.iter().position(|&b| b >= b'c').unwrap();
-    for bad_pad_off in [sparse_pad_off, rans_pad_off0, rans_pad_off1] {
-        let mut bad = wire_c.clone();
-        bad[bad_pad_off] = 0x80;
-        assert!(dec.decode_block_slice(&tree, &bad, block_c.len()).is_err());
-        assert!(crate::decode_symbol_at(&tree, &bad, block_c.len(), right_pos_in_c).is_err());
+    for bad_pad_off in [451, 454, 455] {
+        let mut bad_body = body_c.clone();
+        bad_body[bad_pad_off] = 0x80;
+        let bad = ByteBlock {
+            headers: &headers_c,
+            body: &bad_body,
+        };
+        assert!(dec.decode_block_slice(&tree, bad, block_c.len()).is_err());
+        assert!(crate::decode_symbol_at(&tree, bad, block_c.len(), right_pos_in_c).is_err());
     }
 
-    // 3. Corrupt `!both_leaves` `n_right` on a `Rans` root (`wire_b[3..5]`) must be rejected!
-    let mut bad_nr = wire_b.clone();
-    bad_nr[3] ^= 1;
+    // Corrupt the right count of the rANS root.
+    headers_b[1] ^= 1;
+    let bad_nr = ByteBlock {
+        headers: &headers_b,
+        body: &body_b,
+    };
     assert!(
-        dec.decode_block_slice(&tree, &bad_nr, block_b.len())
+        dec.decode_block_slice(&tree, bad_nr, block_b.len())
             .is_err()
     );
-    assert!(crate::decode_symbol_at(&tree, &bad_nr, block_b.len(), 0).is_err());
+    assert!(crate::decode_symbol_at(&tree, bad_nr, block_b.len(), 0).is_err());
 
-    // 4. Corrupt `SparseOnes` duplicate / out-of-bounds indices must be rejected!
-    let two_sym_tree = PivcoTree::from_bytes(&[0x01, 0x00, b'a', 0x00, b'b'])?;
-    // Valid 2-entry SparseOnes for n = 128 (`2 * 64 <= 128`): positions [10, 20].
-    let valid_sparse2 = [
-        0x03u8, 0x00, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 10, 0, 20, 0,
-    ];
+    let two_sym_tree = PivcoTree::from_bytes(&[1, 0, b'a', 0, b'b'])?;
+    let sparse_headers = [BitmapMarker::SparseOnes.to_byte(), 2, 0];
+    let valid = ByteBlock {
+        headers: &sparse_headers,
+        body: &[10, 0, 20, 0],
+    };
     assert_eq!(
-        dec.decode_block_slice(&two_sym_tree, &valid_sparse2, 128)?
-            .len(),
+        dec.decode_block_slice(&two_sym_tree, valid, 128)?.len(),
         128
     );
-    // Duplicate [10, 10] -> reject!
-    let mut dup_sparse = valid_sparse2;
-    dup_sparse[10] = 10;
-    assert!(
-        dec.decode_block_slice(&two_sym_tree, &dup_sparse, 128)
-            .is_err()
-    );
-    assert!(crate::decode_symbol_at(&two_sym_tree, &dup_sparse, 128, 0).is_err());
-    // Out-of-bounds [10, 128] -> reject!
-    let mut oob_sparse = valid_sparse2;
-    oob_sparse[10] = 128;
-    assert!(
-        dec.decode_block_slice(&two_sym_tree, &oob_sparse, 128)
-            .is_err()
-    );
-    assert!(crate::decode_symbol_at(&two_sym_tree, &oob_sparse, 128, 0).is_err());
-
-    // 5. Non-canonical `SparseOnes` / `SparseZeros` with `count == 0` must be rejected!
-    for marker in [
-        BitmapMarker::SparseOnes.to_byte(),
-        BitmapMarker::SparseZeros.to_byte(),
-    ] {
-        let zero_sparse_both_leaves = [0x03u8, 0x00, marker, 0x00, 0x00, 0x00, 0x00, 0x00];
-        assert!(
-            dec.decode_block_slice(&two_sym_tree, &zero_sparse_both_leaves, 128)
-                .is_err()
-        );
-        assert!(crate::decode_symbol_at(&two_sym_tree, &zero_sparse_both_leaves, 128, 0).is_err());
+    // Duplicate and out-of-bounds indices.
+    for body in [[10, 0, 10, 0], [10, 0, 128, 0]] {
+        let bad = ByteBlock {
+            headers: &sparse_headers,
+            body: &body,
+        };
+        assert!(dec.decode_block_slice(&two_sym_tree, bad, 128).is_err());
+        assert!(crate::decode_symbol_at(&two_sym_tree, bad, 128, 0).is_err());
     }
-    // `!both_leaves` root with `SparseOnes` (`n_right = 0` => `count = 0`) and `SparseZeros`
-    // (`n_right = 128` => `count = 0`) must also be rejected.
-    let zero_sparse_ones_root = [
-        0x03u8,
-        0x00,
-        BitmapMarker::SparseOnes.to_byte(),
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-    ];
-    assert!(
-        dec.decode_block_slice(&tree, &zero_sparse_ones_root, 128)
-            .is_err()
-    );
-    assert!(crate::decode_symbol_at(&tree, &zero_sparse_ones_root, 128, 0).is_err());
-    let zero_sparse_zeros_root = [
-        0x03u8,
-        0x00,
-        BitmapMarker::SparseZeros.to_byte(),
-        128,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-    ];
-    assert!(
-        dec.decode_block_slice(&tree, &zero_sparse_zeros_root, 128)
-            .is_err()
-    );
-    assert!(crate::decode_symbol_at(&tree, &zero_sparse_zeros_root, 128, 0).is_err());
+
+    // Zero minority counts are invalid, whether explicit at leaf pairs or inferred
+    // from an internal node's right count.
+    for (marker, right) in [
+        (BitmapMarker::SparseOnes, 0),
+        (BitmapMarker::SparseZeros, 128),
+    ] {
+        for (test_tree, count) in [(&two_sym_tree, 0), (&tree, right)] {
+            let bad = ByteBlock {
+                headers: &[marker.to_byte(), count, 0],
+                body: &[],
+            };
+            assert!(dec.decode_block_slice(test_tree, bad, 128).is_err());
+            assert!(crate::decode_symbol_at(test_tree, bad, 128, 0).is_err());
+        }
+    }
 
     Ok(())
 }
@@ -499,7 +457,8 @@ fn sparse_leaf_pairs_keep_dense_inspection_and_validate_indices() -> Result<()> 
             input[len - 1] = rare;
             let opts = ByteOptions::op_pha().with_block_size(len);
             let enc = EncodedBytes::encode_with_tree(&input, tree.clone(), opts)?;
-            assert_eq!(enc.payload()[2], marker.to_byte());
+            let encoded = enc.as_view().block(0);
+            assert_eq!(encoded.headers[0], marker.to_byte());
             assert_eq!(enc.decode()?, input);
             let layout = crate::inspect::inspect_bytes(&enc.to_bytes()?);
             assert!(layout.error.is_none());
@@ -508,11 +467,15 @@ fn sparse_leaf_pairs_keep_dense_inspection_and_validate_indices() -> Result<()> 
             for (i, &b) in input.iter().enumerate() {
                 assert_eq!((bits[i / 8] >> (i % 8)) & 1, u8::from(b == 241));
             }
-            let mut corrupt = enc.payload().to_vec();
-            corrupt[8..10].copy_from_slice(&(len as u16).to_le_bytes());
+            let mut body = encoded.body.to_vec();
+            body[..2].copy_from_slice(&(len as u16).to_le_bytes());
+            let corrupt = ByteBlock {
+                headers: encoded.headers,
+                body: &body,
+            };
             assert!(
                 ByteDecoder::new()
-                    .decode_block_slice(&tree, &corrupt, len)
+                    .decode_block_slice(&tree, corrupt, len)
                     .is_err()
             );
         }

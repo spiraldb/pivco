@@ -14,6 +14,7 @@ use std::cmp::Reverse;
 use hegel::Settings;
 use hegel::TestCase;
 use hegel::generators as gs;
+use pivco::ByteBlock;
 use pivco::ByteDecoder;
 use pivco::ByteEncoder;
 use pivco::ByteOptions;
@@ -212,6 +213,17 @@ fn prop_bytes_roundtrip_view_predicates_and_inspect(tc: TestCase) {
     let mut trees = Vec::new();
     let view = BytesView::parse(&wire, &mut trees).expect("BytesView::parse should succeed");
     assert_eq!(view.len(), input.len());
+    // Bodies tile the prefix, and headers occupy the exact remaining suffix.
+    if !input.is_empty() {
+        let (first_header, first_body) = eb.block_offsets().next().expect("first block");
+        let (end_header, end_body) = eb.block_offsets().last().expect("sentinel");
+        assert_eq!(first_body, 0);
+        assert_eq!(first_header, 0);
+        assert_eq!((end_body & 0x7fff_ffff) as usize, eb.bodies().len());
+        assert_eq!(end_header as usize, eb.headers().len());
+        assert_eq!(view.headers(), eb.headers());
+        assert_eq!(view.bodies(), eb.bodies());
+    }
 
     let mut full = vec![0u8; input.len()];
     view.decode_into(&mut full)
@@ -486,28 +498,42 @@ fn prop_bytes_flat_root_depths_roundtrip_and_reject_absent(tc: TestCase) {
         .collect();
 
     let mut enc = ByteEncoder::new();
-    let mut wire = Vec::new();
-    enc.encode_block(&tree, &block, false, &mut wire)
+    let mut headers = Vec::new();
+    let mut body = Vec::new();
+    enc.encode_block(&tree, &block, false, &mut headers, &mut body)
         .expect("encode_block should succeed");
-    assert_eq!(wire.len() % 4, 0, "depth={depth} n={n}");
+    assert_eq!(headers.as_slice(), b"");
+    let packed = (n * usize::from(depth)).div_ceil(8);
+    assert_eq!(
+        body.len(),
+        packed.next_multiple_of(4),
+        "depth={depth} n={n}"
+    );
+    assert!(body[packed..].iter().all(|&b| b == 0));
 
     let mut dec = ByteDecoder::new();
     let mut out = vec![0u8; n];
-    dec.decode_block(&tree, &wire, n, &mut out)
+    let data = ByteBlock {
+        headers: &headers,
+        body: &body,
+    };
+    dec.decode_block(&tree, data, n, &mut out)
         .expect("decode_block should succeed");
     assert_eq!(out, block, "depth={depth} n={n}");
 
     let bad_pos = tc.draw(gs::integers::<usize>().min_value(0).max_value(n - 1));
     let mut bad = block;
     bad[bad_pos] = absent;
-    let mut bad_wire = Vec::new();
+    let prefix = body.clone();
     assert!(
-        enc.encode_block(&tree, &bad, false, &mut bad_wire).is_err(),
+        enc.encode_block(&tree, &bad, false, &mut headers, &mut body)
+            .is_err(),
         "absent symbol should fail for depth={depth} n={n}"
     );
-    assert!(
-        bad_wire.is_empty(),
-        "failed encode must not leave trailing bytes"
+    assert_eq!(headers.as_slice(), b"");
+    assert_eq!(
+        body, prefix,
+        "failed encode must preserve the previous block"
     );
 }
 

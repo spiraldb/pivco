@@ -189,6 +189,7 @@ fn field_json(f: Field) -> (&'static str, Value) {
                 TreeOpcode::Leaf => ("leaf", None),
                 TreeOpcode::Internal => ("internal", None),
                 TreeOpcode::Flat { depth } => ("flat", Some(depth)),
+                TreeOpcode::VerticalFlat { depth } => ("vertical", Some(depth)),
                 _ => ("unknown", None),
             };
             (
@@ -205,6 +206,9 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::ExtraTreeLen { tree } => ("extra_tree_len", json!({ "tree": tree })),
         Field::BlockTree { block, tree } => ("block_tree", json!({ "block": block, "tree": tree })),
         Field::OffsetsPad => ("offsets_pad", json!({})),
+        Field::HeaderOffset { entry, offset } => {
+            ("header_offset", json!({ "entry": entry, "value": offset }))
+        }
         Field::BlockOffset {
             entry,
             offset,
@@ -227,8 +231,6 @@ fn field_json(f: Field) -> (&'static str, Value) {
             };
             ("marker", info)
         }
-        Field::HdrLen(v) => ("hdr_len", json!({ "value": v })),
-        Field::HeaderPad => ("header_pad", json!({})),
         Field::NRight(v) => ("n_right", json!({ "value": v })),
         Field::RawBitmap => ("raw_bitmap", json!({})),
         Field::SparsePad => ("sparse_pad", json!({})),
@@ -294,8 +296,8 @@ fn layout_json(layout: &Layout) -> Value {
             json!({
                 "tree": b.tree,
                 "raw": b.is_raw,
-                "payload": [b.payload.0, b.payload.1],
-                "split": b.split.map(|(h, body)| [h.0, h.1, body.0, body.1]),
+                "headers": b.headers,
+                "body": b.body,
                 "visits": b.visits.iter().map(|v| json!([v.node, v.n, v.n_right])).collect::<Vec<_>>(),
                 "bitmaps": b.bitmaps.iter().map(bitmap_json).collect::<Vec<_>>(),
                 "symbols": hex(&b.symbols),
@@ -316,13 +318,14 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    fn abac_layout_has_bitmaps_and_split() {
-        let enc_raw = pivco::compress_bytes(b"abac", pivco::ByteOptions::ph()).unwrap_or_default();
-        let v_raw: Value = serde_json::from_str(&inspect_bytes_json(&enc_raw)).unwrap_or_default();
+    fn abac_layout_has_bitmaps_and_separate_spans() {
+        let enc_raw = pivco::compress_bytes(b"abac", pivco::ByteOptions::ph()).unwrap();
+        let v_raw: Value = serde_json::from_str(&inspect_bytes_json(&enc_raw)).unwrap();
         assert_eq!(v_raw["error"], Value::Null);
         assert_eq!(v_raw["blocks"][0]["raw"], true);
         assert_eq!(v_raw["blocks"][0]["symbols"], "61626163");
-        assert_eq!(v_raw["blocks"][0]["split"], Value::Null);
+        assert_eq!(v_raw["blocks"][0]["headers"], serde_json::json!([52, 52]));
+        assert_eq!(v_raw["blocks"][0]["body"], serde_json::json!([48, 52]));
         assert!(v_raw["regions"].as_array().is_some_and(|regs| {
             regs.iter().any(|r| {
                 r[2] == "block_offset"
@@ -333,11 +336,69 @@ mod tests {
         }));
 
         let input = b"abac".repeat(8);
-        let enc = pivco::compress_bytes(&input, pivco::ByteOptions::ph()).unwrap_or_default();
-        let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap_or_default();
+        let enc = pivco::compress_bytes(&input, pivco::ByteOptions::ph()).unwrap();
+        let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap();
         assert_eq!(v["error"], Value::Null);
         assert_eq!(v["blocks"][0]["raw"], false);
-        assert!(v["blocks"][0]["split"].is_array());
-        assert_eq!(v["blocks"][0]["bitmaps"][0]["bits"], "aaaaaaaa");
+        // The decoder can report children before the root.
+        assert!(v["blocks"][0]["bitmaps"].as_array().is_some_and(|bitmaps| {
+            bitmaps
+                .iter()
+                .any(|b| b["node"] == 0 && b["bits"] == "aaaaaaaa")
+        }));
+
+        assert_eq!(v["blocks"][0]["body"], serde_json::json!([48, 56]));
+        assert_eq!(v["blocks"][0]["headers"], serde_json::json!([56, 60]));
+    }
+
+    #[test]
+    fn two_padded_bodies_precede_unpadded_headers() {
+        let opts = pivco::ByteOptions::ph().with_block_size(32);
+        let enc = pivco::compress_bytes(&b"ab".repeat(32), opts).unwrap();
+        let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap();
+        assert_eq!(v["error"], Value::Null);
+        let fields: Vec<_> = v["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r[2].as_str(), Some("header_offset" | "block_offset")))
+            .map(|r| (r[2].as_str().unwrap(), r[3]["value"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("header_offset", 0),
+                ("block_offset", 0),
+                ("header_offset", 1),
+                ("block_offset", 4),
+                ("header_offset", 2),
+                ("block_offset", 8),
+            ]
+        );
+        assert_eq!(v["blocks"][0]["body"], serde_json::json!([56, 60]));
+        assert_eq!(v["blocks"][1]["body"], serde_json::json!([60, 64]));
+        assert_eq!(v["blocks"][0]["headers"], serde_json::json!([64, 65]));
+        assert_eq!(v["blocks"][1]["headers"], serde_json::json!([65, 66]));
+        assert_eq!(enc.len(), 66);
+    }
+
+    #[test]
+    fn vertical_opcode_identifies_the_flat_node() {
+        let tree = pivco::PivcoTree::from_bytes(&[0x12, 0, 1, 2, 3]).unwrap();
+        let input = [0, 1, 2, 3].repeat(64);
+        let enc =
+            pivco::EncodedBytes::encode_with_tree(&input, tree, pivco::ByteOptions::ph()).unwrap();
+        let v: Value = serde_json::from_str(&inspect_bytes_json(&enc.to_bytes().unwrap())).unwrap();
+        assert_eq!(v["error"], Value::Null);
+        assert_eq!(v["blocks"][0]["symbols"], super::hex(&input));
+        assert!(v["regions"].as_array().is_some_and(|regs| {
+            regs.iter().any(|r| {
+                r[2] == "opcode"
+                    && r[3]["op"] == "vertical"
+                    && r[3]["ref"] == "n0"
+                    && r[3]["flat_depth"] == 2
+                    && r[4] == 0
+            })
+        }));
     }
 }

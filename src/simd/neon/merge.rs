@@ -20,6 +20,8 @@ use core::arch::aarch64::vdupq_n_u8;
 use core::arch::aarch64::vdupq_n_u16;
 use core::arch::aarch64::vget_lane_u64;
 use core::arch::aarch64::vget_low_u8;
+#[cfg(target_endian = "little")]
+use core::arch::aarch64::vgetq_lane_u64;
 use core::arch::aarch64::vld1_u8;
 use core::arch::aarch64::vld1q_s8;
 use core::arch::aarch64::vld1q_u8;
@@ -101,6 +103,28 @@ unsafe fn merge_neon_8b_lo(dest: *mut u8, l_ptr: *const u8, r_ptr: *const u8, m8
     unsafe { vst1_u8(dest, vget_low_u8(vqtbl2q_u8(src, shuf))) };
 }
 
+/// Use the normal eight-lane shuffle for the last partial bitmap byte.
+/// Bits above the logical end must not contribute to the consumed count.
+///
+/// # Safety
+/// `rem` is in 1..8 and `dst` has room for exactly those remaining symbols.
+#[inline]
+unsafe fn merge_partial_byte(
+    bits: u8,
+    rem: usize,
+    dst: *mut u8,
+    shuffle: impl FnOnce(*mut u8, usize),
+) -> usize {
+    debug_assert!((1..8).contains(&rem));
+    let mask = bits & ((1 << rem) - 1);
+    let mut tail = [0u8; 8];
+    shuffle(tail.as_mut_ptr(), usize::from(mask));
+    // SAFETY: All source loads are complete before writing the in-place result.
+    // The local tail is disjoint from dst, which has rem writable bytes.
+    unsafe { core::ptr::copy_nonoverlapping(tail.as_ptr(), dst, rem) };
+    usize::from(POPCNT8[usize::from(mask)])
+}
+
 /// Loads 8 bitmap bytes directly into SIMD to compute `vcnt_u8` without a GPR->SIMD `fmov`, while
 /// loading `mask` via GPR `ldr` so LLVM never inserts `fmov d, x` on the critical path.
 #[target_feature(enable = "neon")]
@@ -179,6 +203,16 @@ unsafe fn merge_vec_vec_neon_checked(
         lc += 8 - pop;
         idx += 8;
     }
+    if idx < k && k - idx < 8 && lc + 8 <= l_len && rc + 8 <= r_len {
+        let bits = bm[idx >> 3];
+        // SAFETY: The checks above cover both the remaining output and the eight-byte loads.
+        return rc
+            + unsafe {
+                merge_partial_byte(bits, k - idx, out_ptr.add(idx), |dst, mask| {
+                    merge_neon_8b_lo(dst, l_base.add(lc), r_base.add(rc), mask);
+                })
+            };
+    }
     unsafe { merge_vec_vec_tail_raw(bm, idx, k, l_base, lc, l_len, r_base, rc, r_len, out_ptr) }
 }
 
@@ -188,6 +222,8 @@ unsafe fn merge_vec_vec_neon_checked(
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn load_mask_counts_pair(bm: *const u8) -> (uint64x2_t, uint64x2_t) {
+    // Keep the explicit load. Replacing it with vld1q_u8 slowed the generic
+    // AArch64 build on Dickens even when native builds were faster.
     let raw: uint8x16_t;
     // SAFETY: The caller provides 16 readable bitmap bytes.
     unsafe {
@@ -205,34 +241,15 @@ unsafe fn load_mask_counts_pair(bm: *const u8) -> (uint64x2_t, uint64x2_t) {
 #[cfg(target_endian = "little")]
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn mask_prefix_from_pair<const LANE: usize>(
-    masks: uint64x2_t,
-    counts: uint64x2_t,
-) -> (u64, u64) {
-    let mask: u64;
-    let pfx: u64;
-    // SAFETY: Callers select lane 0 or 1 from a pair returned by load_mask_counts_pair.
-    // Its byte counts sum to at most 64, so multiplication forms byte prefixes without
-    // carries. Early outputs must not alias the still-live multiplier input.
-    unsafe {
-        core::arch::asm!(
-            "umov {mask}, {masks:v}.d[{lane}]",
-            "umov {pfx}, {counts:v}.d[{lane}]",
-            "mul {pfx}, {pfx}, {ones}",
-            mask = out(reg) mask,
-            pfx = out(reg) pfx,
-            masks = in(vreg) masks,
-            counts = in(vreg) counts,
-            lane = const LANE,
-            ones = in(reg) 0x0101_0101_0101_0101u64,
-            options(pure, nomem, nostack, preserves_flags),
-        );
-    }
+fn mask_prefix_from_pair<const LANE: i32>(masks: uint64x2_t, counts: uint64x2_t) -> (u64, u64) {
+    // Each eight-byte lane sums to at most 64, so the prefix sums never carry.
+    let mask = vgetq_lane_u64::<LANE>(masks);
+    let pfx = vgetq_lane_u64::<LANE>(counts).wrapping_mul(0x0101_0101_0101_0101);
     (mask.to_le(), pfx)
 }
 
 /// NEON `SABD` two-table merge with a four-group pipeline for fully padded little-endian
-/// inputs. Tight inputs retain the checked 64-byte loop and scalar tail.
+/// inputs. Tight inputs take the checked loop and fall back to scalar when a load would overrun.
 /// Returns the total right elements consumed (`rc`).
 #[target_feature(enable = "neon")]
 pub(in crate::simd) unsafe fn merge_vec_vec_neon(
@@ -259,13 +276,13 @@ pub(in crate::simd) unsafe fn merge_vec_vec_neon(
     #[cfg(target_endian = "little")]
     macro_rules! consume_pair {
         ($masks:expr, $counts:expr) => {{
-            let (mask, pfx) = unsafe { mask_prefix_from_pair::<0>($masks, $counts) };
+            let (mask, pfx) = mask_prefix_from_pair::<0>($masks, $counts);
             unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
             let pop = (pfx >> 56) as usize;
             r_ptr = unsafe { r_ptr.add(pop) };
             l_ptr = unsafe { l_ptr.add(64 - pop) };
             o_ptr = unsafe { o_ptr.add(64) };
-            let (mask, pfx) = unsafe { mask_prefix_from_pair::<1>($masks, $counts) };
+            let (mask, pfx) = mask_prefix_from_pair::<1>($masks, $counts);
             unsafe { merge_vec_vec_neon_64b(o_ptr, l_ptr, r_ptr, mask, pfx) };
             let pop = (pfx >> 56) as usize;
             r_ptr = unsafe { r_ptr.add(pop) };
@@ -339,9 +356,16 @@ pub(in crate::simd) unsafe fn merge_vec_vec_neon(
         l_ptr = unsafe { l_ptr.add(8 - pop) };
         idx += 8;
     }
-    let lc = unsafe { l_ptr.offset_from(l_base) as usize };
-    let rc = unsafe { r_ptr.offset_from(r_base) as usize };
-    unsafe { merge_vec_vec_tail_raw(bm, idx, k, l_base, lc, l_len, r_base, rc, r_len, out_ptr) }
+    let mut rc = unsafe { r_ptr.offset_from(r_base) as usize };
+    if idx < k {
+        // SAFETY: Fewer than eight symbols remain and both inputs have 16 bytes of slack.
+        rc += unsafe {
+            merge_partial_byte(bm[idx >> 3], k - idx, out_ptr.add(idx), |dst, mask| {
+                merge_neon_8b_lo(dst, l_ptr, r_ptr, mask);
+            })
+        };
+    }
+    rc
 }
 
 #[target_feature(enable = "neon")]
@@ -438,6 +462,17 @@ unsafe fn merge_cst_side_neon_checked<const INVERT: bool>(
         vc += usize::from(POPCNT8[m8]);
         idx += 8;
     }
+    if idx < k && k - idx < 8 && vc + 8 <= v_len {
+        let raw = bm[idx >> 3];
+        let bits = if INVERT { !raw } else { raw };
+        // SAFETY: The checks above cover both the remaining output and the eight-byte loads.
+        return vc
+            + unsafe {
+                merge_partial_byte(bits, k - idx, out_ptr.add(idx), |dst, mask| {
+                    merge_cst_8b_lo(dst, v_base.add(vc), cst_vec, mask);
+                })
+            };
+    }
     unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
 }
 
@@ -451,7 +486,6 @@ unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
     k: usize,
     cst_sym: u8,
     v_base: *const u8,
-    v_len: usize,
     out_ptr: *mut u8,
 ) -> usize {
     let cst_vec = vdupq_n_u8(cst_sym);
@@ -515,8 +549,18 @@ unsafe fn merge_cst_side_neon_fast<const INVERT: bool, const SPARSE: bool>(
         v_ptr = unsafe { v_ptr.add(usize::from(POPCNT8[m8])) };
         idx += 8;
     }
-    let vc = unsafe { v_ptr.offset_from(v_base) as usize };
-    unsafe { merge_cst_side_tail_raw::<INVERT>(bm, idx, k, cst_sym, v_base, vc, v_len, out_ptr) }
+    let mut vc = unsafe { v_ptr.offset_from(v_base) as usize };
+    if idx < k {
+        let raw = bm[idx >> 3];
+        let bits = if INVERT { !raw } else { raw };
+        // SAFETY: Fewer than eight symbols remain and the input has 16 bytes of slack.
+        vc += unsafe {
+            merge_partial_byte(bits, k - idx, out_ptr.add(idx), |dst, mask| {
+                merge_cst_8b_lo(dst, v_ptr, cst_vec, mask);
+            })
+        };
+    }
+    vc
 }
 
 /// Out-of-line sparse entry point (`v_count * 8 < k`) so the dense fast path keeps a minimal
@@ -528,10 +572,9 @@ unsafe fn merge_cst_side_neon_sparse<const INVERT: bool>(
     k: usize,
     cst_sym: u8,
     v_base: *const u8,
-    v_len: usize,
     out_ptr: *mut u8,
 ) -> usize {
-    unsafe { merge_cst_side_neon_fast::<INVERT, true>(bm, k, cst_sym, v_base, v_len, out_ptr) }
+    unsafe { merge_cst_side_neon_fast::<INVERT, true>(bm, k, cst_sym, v_base, out_ptr) }
 }
 
 /// 1-iter software-pipelined NEON constant-plus-vector merge. Returns `vc` (vector elements consumed).
@@ -551,11 +594,9 @@ pub(in crate::simd) unsafe fn merge_cst_side_neon<const INVERT: bool>(
         };
     }
     if sparse && k >= 64 {
-        return unsafe {
-            merge_cst_side_neon_sparse::<INVERT>(bm, k, cst_sym, v_base, v_len, out_ptr)
-        };
+        return unsafe { merge_cst_side_neon_sparse::<INVERT>(bm, k, cst_sym, v_base, out_ptr) };
     }
-    unsafe { merge_cst_side_neon_fast::<INVERT, false>(bm, k, cst_sym, v_base, v_len, out_ptr) }
+    unsafe { merge_cst_side_neon_fast::<INVERT, false>(bm, k, cst_sym, v_base, out_ptr) }
 }
 
 /// Table-free D=1 `vqtbl1q` bit-spread `merge_cst_cst_neon` (`neon.h:297-334`).
