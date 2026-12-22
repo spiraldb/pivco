@@ -2068,3 +2068,53 @@ fn format_version_round_trips_through_every_writer() -> Result<()> {
     assert_eq!(crate::decompress_bytes(&container)?, input);
     Ok(())
 }
+
+/// Every SIMD level writes the same container, so the wire format never depends on the CPU.
+#[cfg_attr(
+    miri,
+    ignore = "compares outputs of kernels the other tests already run under Miri"
+)]
+#[test]
+fn every_simd_level_writes_the_same_bytes() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x1e7e1);
+    let mut inputs: Vec<Vec<u8>> = vec![
+        vec![],
+        vec![7; 5000],
+        (0..=255).cycle().take(70_000).collect(),
+    ];
+    for (len, alphabet) in [(1000, 2), (40_000, 3), (70_000, 12), (100_000, 256)] {
+        // Skewed draws reach rANS bitmaps, flat subtrees and deep trees.
+        inputs.push(
+            (0..len)
+                .map(|_| {
+                    (rng.random_range(0..alphabet) * rng.random_range(0..alphabet) / alphabet) as u8
+                })
+                .collect(),
+        );
+    }
+    let presets = [
+        ByteOptions::ph(),
+        ByteOptions::pha(),
+        ByteOptions::fast(),
+        ByteOptions::op_ph(),
+        ByteOptions::op_pha(),
+        ByteOptions::pha().with_joint_effort(crate::JointEffort::Exact),
+    ];
+    let mut want = Vec::new();
+    for input in &inputs {
+        for &opts in &presets {
+            want.push(crate::compress_bytes(input, opts)?);
+        }
+    }
+    with_each_simd_level(|| {
+        let mut want = want.iter();
+        for input in &inputs {
+            for &opts in &presets {
+                let got = crate::compress_bytes(input, opts)?;
+                assert_eq!(Some(&got), want.next(), "len={} {opts:?}", input.len());
+                assert_eq!(&crate::decompress_bytes(&got)?, input);
+            }
+        }
+        Ok(())
+    })
+}

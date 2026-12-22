@@ -273,7 +273,6 @@ pub(super) fn unpack_flat_codes(
     }
 }
 
-/// `dst.len() == src.len()`.
 /// `dst.len() == src.len()`; with `CHECK_FF`, `lut` past `max_sym` is `0xFF`.
 pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
     lvl: Level,

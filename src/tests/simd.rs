@@ -1598,9 +1598,9 @@ fn simd_dispatch_stays_in_arch_files() {
         "_feature_detected",
     ];
     /// Prefixes no word of a shared line may start with, ignoring case.
-    const WORDS: [&str; 12] = [
-        "aarch64", "x86", "neon", "avx", "sse", "bmi", "pext", "gfni", "vpopcnt", "vqtbl",
-        "vpshufb", "apple",
+    const WORDS: [&str; 16] = [
+        "aarch64", "x86", "neon", "sve", "avx", "sse", "bmi", "pext", "gfni", "vbmi", "vpopcnt",
+        "vqtbl", "vpshufb", "zmm", "ymm", "apple",
     ];
 
     fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {

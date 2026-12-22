@@ -58,62 +58,6 @@ pub(super) use rans::decode_byte_rans_avx2;
 pub(super) use rans::encode_byte_rans_avx2;
 pub(super) use rans::reverse_copy_u16_le_avx2;
 
-#[derive(Clone, Copy)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one flag per runtime-detected feature set"
-)]
-pub(crate) struct X86Features {
-    pub(crate) popcnt: bool,
-    pub(crate) avx2: bool,
-    /// `AVX-512` `F`, `BW`, `DQ`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything
-    /// the kernels in `x86_512` use.
-    pub(crate) avx512: bool,
-    /// `avx512` plus `AVX512_VPOPCNTDQ`.
-    pub(crate) avx512_vpopcnt: bool,
-    /// `avx512` plus `GFNI` and `AVX512_BITALG`, for the positional histogram.
-    pub(crate) avx512_hist: bool,
-}
-
-cpufeatures::new!(cpu_popcnt, "popcnt");
-cpufeatures::new!(cpu_avx2, "avx2");
-cpufeatures::new!(
-    cpu_avx512,
-    "avx2",
-    "avx512f",
-    "avx512bw",
-    "avx512vl",
-    "avx512vbmi",
-    "avx512vbmi2",
-    "avx512dq",
-    "bmi2",
-    "popcnt"
-);
-cpufeatures::new!(cpu_avx512_vpopcnt, "avx512vpopcntdq");
-cpufeatures::new!(cpu_avx512_hist, "gfni", "avx512bitalg");
-
-/// Detects the kernels' feature sets. `cpufeatures` reads `CPUID` and, for vector extensions,
-/// checks that the OS saves their registers (`XGETBV`), so this works without `std`. Each set is
-/// cached after its first check, and sets the build already enables need no runtime check.
-#[inline]
-fn detect() -> X86Features {
-    let popcnt = cpu_popcnt::get();
-    let avx512 = cpu_avx512::get();
-    X86Features {
-        popcnt,
-        avx2: cpu_avx2::get(),
-        avx512,
-        avx512_vpopcnt: avx512 && cpu_avx512_vpopcnt::get(),
-        avx512_hist: avx512 && cpu_avx512_hist::get(),
-    }
-}
-
-/// This CPU's feature sets.
-#[inline]
-pub(super) fn features() -> X86Features {
-    detect()
-}
-
 /// Broadcasts the 16-byte rows of a `K * 16`-entry table to both 128-bit lanes, for
 /// [`lut_avx2`].
 #[inline]

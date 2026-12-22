@@ -117,7 +117,7 @@ fn detected() -> Level {
     /// `0` until detected, then the [`Kind`] in bits `0..3` and `fast_pext` in bit `3`.
     static CACHE: AtomicU8 = AtomicU8::new(0);
     if matches!(FLOOR, Kind::Avx512Ice) {
-        // Every AVX-512 CPU has a fast `PEXT`.
+        // `PEXT` is slow only on AMD before Zen 3, and AMD's first AVX-512 CPU is Zen 4.
         return Level {
             kind: FLOOR,
             fast_pext: true,
@@ -125,7 +125,7 @@ fn detected() -> Level {
     }
     let bits = match CACHE.load(Relaxed) {
         0 => {
-            let kind = from_features(x86::features());
+            let kind = detect_kind();
             let fast = kind != Kind::Scalar && x86_encode_spine::detect_fast_pext();
             let bits = kind as u8 | u8::from(fast) << 3;
             CACHE.store(bits, Relaxed);
@@ -144,12 +144,34 @@ fn detected() -> Level {
     }
 }
 
-fn from_features(f: x86::X86Features) -> Kind {
-    if f.avx512 && f.avx512_vpopcnt && f.avx512_hist {
-        Kind::Avx512Ice
-    } else if f.avx512 {
-        Kind::Avx512
-    } else if f.avx2 && f.popcnt {
+// The kernels' feature sets. `cpufeatures` reads `CPUID` and, for vector extensions, checks that
+// the OS saves their registers (`XGETBV`), so detection works without `std`. Each set is cached
+// after its first check, and a set the build already enables needs no runtime check.
+cpufeatures::new!(cpu_avx2, "avx2", "popcnt");
+// Everything the kernels in `x86_512` use.
+cpufeatures::new!(
+    cpu_avx512,
+    "avx2",
+    "avx512f",
+    "avx512bw",
+    "avx512vl",
+    "avx512vbmi",
+    "avx512vbmi2",
+    "avx512dq",
+    "bmi2",
+    "popcnt"
+);
+// `cpu_avx512` plus `VPOPCNTDQ` and the `GFNI` + `BITALG` histogram.
+cpufeatures::new!(cpu_avx512_ice, "avx512vpopcntdq", "gfni", "avx512bitalg");
+
+fn detect_kind() -> Kind {
+    if cpu_avx512::get() {
+        if cpu_avx512_ice::get() {
+            Kind::Avx512Ice
+        } else {
+            Kind::Avx512
+        }
+    } else if cpu_avx2::get() {
         Kind::Avx2
     } else {
         Kind::Scalar
@@ -554,7 +576,6 @@ pub(super) fn unpack_flat_codes(
     }
 }
 
-/// `dst.len() == src.len()`.
 /// `dst.len() == src.len()`; with `CHECK_FF`, `lut` past `max_sym` is `0xFF`.
 pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
     lvl: Level,
@@ -575,7 +596,7 @@ pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
             Kind::Avx2 if max_sym == u8::MAX && src.len() >= 64 => {
                 x86::map_bytes_lut_avx2::<CHECK_FF>(src, lut, dst)
             }
-            Kind::Avx2 if max_sym < u8::MAX && src.len() >= 32 => {
+            Kind::Avx2 if src.len() >= 32 => {
                 x86::map_bytes_lut_bounded_avx2::<CHECK_FF>(src, lut, max_sym, dst)
             }
             Kind::Scalar | Kind::Avx2 => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
