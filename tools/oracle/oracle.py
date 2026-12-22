@@ -264,6 +264,16 @@ def load_pin(path, case):
     return pin
 
 
+def check_pins(args, files, blocks):
+    """Fail before starting a multi-column run if any input lacks a matching pin."""
+    for source in files:
+        checksum = digest(source.read_bytes())
+        for block in blocks:
+            name = f"{source.name}-{args.mode}-{block}-{args.backend}.json"
+            case = dict(name=source.name, sha256=checksum, block=block, mode=args.mode, backend=args.backend)
+            load_pin(args.against / name, case)
+
+
 def evaluate(args, worker, system, source, block, run):
     case = dict(
         name=source.name,

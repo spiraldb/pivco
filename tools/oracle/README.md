@@ -181,3 +181,62 @@ python3 -B -m unittest discover -s tools/oracle
 The Rust tests compare the dynamic program with exhaustive serialized trees
 for small alphabets under all three cost profiles. The Python tests cover
 search identity, replay, immutable pins, byte budgets and timing selection.
+
+## Improving a limited search
+
+Use saved candidate trees as starting points for an offline local search.
+The following commands use the pins from the Dickens example above.
+
+```sh
+run=.bench-data/oracle/dickens-refined
+python3 -B tools/oracle/refine.py "$input" --block 16384 --block 32768 \
+    --against "$pins/a" --out "$run"
+python3 -B tools/oracle/compare.py "$run" --jsonl "$run/gaps.jsonl"
+python3 -B tools/oracle/oracle.py check "$input" --block 16384 --block 32768 \
+    --against "$run/guided"
+```
+
+The worker first measures all the seed trees again, including current Fast
+and Exact. It runs two searches from that same pool. The guided search
+prioritizes the smallest stream and the fastest streams under the Fast,
+Exact, minimum plus 1%, and unrestricted budgets. It tries shallow edits
+first. The control shuffles parents and edits without using feedback.
+Each search admits up to 12 new trees per step for three steps. If either
+runs out of edits, both get the same reduced count. This matches the
+candidate count. Elapsed search time may differ. Change `--width`, `--steps` or
+`--seed` to vary the experiment.
+
+Edits rotate splits, reverse children, exchange symbols across a split,
+collapse a power-of-two subtree into a flat, expand a flat, or change its
+layout. Every move preserves the symbol set and depth limit. The search
+can revisit trees discarded by the cost model. It cannot introduce missing
+symbols or change the block size, segmentation or kernel implementation.
+
+Eight timing rounds per batch give feedback relative to Fast. A separate
+randomized pass over the union of candidates selects the winners for each
+pool. With the default 16 rounds, the first eight choose winners and the
+last eight confirm them. A fresh 32-round pass replays only the finalists
+and presets. The comparison uses the last 16 replay rounds.
+
+* `plus_0bp` compares the smallest measured stream from each pool. Check
+  the decode penalty before pursuing a size win.
+* `fast` and `exact` compare the fastest nominees at the corresponding
+  preset's current byte budget. The denominator is the seed pool's nominee
+  at that budget. A negative speedup means the new nominee lost on replay.
+* `seed/`, `guided/` and `random/` are compatible with the ordinary
+  check and report tools. For another generation, pass `guided/` as
+  `--against` and use a new output directory. `trials/` records the
+  parent and edit used for every candidate, feedback, selection timings
+  and independent replay. Changing CPU or binary marks the input historical.
+  All timings come from the current worker.
+
+Measured result: on the six CI columns at 16 KiB, one run per host, guided
+edits beat the seed pool's nominee at the Fast and Exact budgets by a geomean
+of +1.5% and +1.3% on Intel AVX-512 and +1.9% and +3.6% on Graviton NEON;
+random edits scored +0.5% and 0.0% on Intel and 0.0% on Graviton. Most of
+that is inside the 2-3% A/A spread of a single run, so guidance has not been
+shown to beat the random control. The guided smallest streams were 0.2%
+smaller and decoded about 19% slower.
+
+Peak memory includes one compressed stream for each distinct tree in the
+combined pool. Start with the default budget for large columns.
