@@ -12,6 +12,7 @@ set -Eeu -o pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$here/fetch_bench_data.py"
+export PYTHONDONTWRITEBYTECODE=1
 
 if command -v uv >/dev/null 2>&1; then
     exec uv run --quiet --no-project --script "$script"
@@ -24,4 +25,4 @@ if [[ ! -x "$venv/bin/python" ]]; then
     python3 -m venv "$venv"
     "$venv/bin/pip" install --quiet pyarrow==22.0.0 numpy==2.3.5
 fi
-exec "$venv/bin/python" -I "$script"
+exec "$venv/bin/python" -EsB "$script"
