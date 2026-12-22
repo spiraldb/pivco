@@ -794,6 +794,11 @@ pub(crate) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [
     arch::accumulate_histogram_simd(lvl, bytes, counts)
 }
 
+/// The cost model calibrated for the kernels `lvl` runs (see [`crate::cost::Target::detect`]).
+pub(crate) fn cost_target(lvl: Level) -> crate::cost::Target {
+    arch::cost_target(lvl)
+}
+
 /// Whether the scalar histogram above 8 KiB counts into four stripes instead of eight.
 pub(crate) const HISTOGRAM_FOUR_STRIPES: bool = arch::HISTOGRAM_FOUR_STRIPES;
 
@@ -1462,16 +1467,16 @@ pub(crate) fn merges_need_overread(lvl: Level, has_vec_vec: bool) -> bool {
     arch::merges_need_overread(lvl, has_vec_vec)
 }
 
-/// Returns `true` when [`merge_flat4`] has a kernel at `lvl`.
-pub(crate) fn flat4_merge_available(lvl: Level) -> bool {
-    arch::flat4_merge_available(lvl)
+/// Returns `true` when [`merge_flat4`] and [`merge_stacked`] have kernels at `lvl`.
+pub(crate) fn fused_root_available(lvl: Level) -> bool {
+    arch::fused_root_available(lvl)
 }
 
 /// Merges a packed four-bit left child and the `right` bytes directly into `out` under `bitmap`.
 /// The packed slice includes the rest of the block body for vector load slack. Returns the
 /// bitmap's popcount; a mismatch with `right.len()` leaves `out` untouched.
 ///
-/// The caller must check [`flat4_merge_available`] first.
+/// The caller must check [`fused_root_available`] first.
 pub(crate) fn merge_flat4(
     lvl: Level,
     bitmap: &[u8],
@@ -1484,6 +1489,27 @@ pub(crate) fn merge_flat4(
     assert!(right.len() <= out.len());
     assert!(packed.len() >= (out.len() - right.len()).div_ceil(2) + MERGE_OVERREAD);
     arch::merge_flat4(lvl, bitmap, packed, symbols, right, out)
+}
+
+/// Merges C + (D + E) into `out` without writing the inner merge. `streams` holds C, D and E back
+/// to back and `child` starts at the inner bitmap. A count mismatch returns the actual and
+/// expected count and leaves garbage in `out`.
+///
+/// The caller must check [`fused_root_available`] first.
+pub(crate) fn merge_stacked(
+    lvl: Level,
+    root: &[u8],
+    child: &[u8],
+    streams: &[u8],
+    right_len: usize,
+    last_len: usize,
+    out: &mut [u8],
+) -> Result<(), (usize, usize)> {
+    assert!(out.len().is_multiple_of(64) && root.len() == out.len() / 8);
+    assert!(last_len <= right_len && right_len <= out.len());
+    assert!(streams.len() >= 2 * out.len() + 64);
+    assert!(child.len() >= out.len() / 8 + 16);
+    arch::merge_stacked(lvl, root, child, streams, right_len, last_len, out)
 }
 
 /// Directly encodes the two binary bitmaps of a trusted 3-symbol leaf chain into `out[..stride]`

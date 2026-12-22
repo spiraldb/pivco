@@ -360,7 +360,7 @@ pub(super) fn merges_need_overread(lvl: Level, has_vec_vec: bool) -> bool {
     }
 }
 
-pub(super) fn flat4_merge_available(lvl: Level) -> bool {
+pub(super) fn fused_root_available(lvl: Level) -> bool {
     match lvl.get() {
         Kind::Scalar | Kind::Avx2 => false,
         Kind::Avx512 | Kind::Avx512Ice => true,
@@ -379,7 +379,7 @@ pub(super) fn merge_flat4(
     // `right.len()` bytes, so the remaining positions are packed codes.
     unsafe {
         let count = match lvl.get() {
-            Kind::Scalar | Kind::Avx2 => unreachable!("checked by flat4_merge_available"),
+            Kind::Scalar | Kind::Avx2 => unreachable!("checked by fused_root_available"),
             Kind::Avx512 => x86::popcount_bits_avx2(bitmap, out.len()),
             Kind::Avx512Ice => x86_512::popcount_bits_ice(bitmap, out.len()),
         };
@@ -387,6 +387,24 @@ pub(super) fn merge_flat4(
             x86_512::fused::merge_flat4_avx512(bitmap, packed, symbols, right, out);
         }
         count
+    }
+}
+
+pub(super) fn merge_stacked(
+    lvl: Level,
+    root: &[u8],
+    child: &[u8],
+    streams: &[u8],
+    right_len: usize,
+    last_len: usize,
+    out: &mut [u8],
+) -> Result<(), (usize, usize)> {
+    match lvl.get() {
+        Kind::Scalar | Kind::Avx2 => unreachable!("checked by fused_root_available"),
+        // SAFETY: see the module docs, and `simd::merge_stacked` asserted the bounds.
+        Kind::Avx512 | Kind::Avx512Ice => unsafe {
+            x86_512::fused::merge_stacked(root, child, streams, right_len, last_len, out)
+        },
     }
 }
 
@@ -706,29 +724,39 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
 /// Eight stripes: x86 cores have the shift throughput for the 8-way word split.
 pub(super) const HISTOGRAM_FOUR_STRIPES: bool = false;
 
+/// Scalar code has no calibration of its own; it shares the `AVX2` model.
+pub(super) fn cost_target(lvl: Level) -> crate::cost::Target {
+    match lvl.get() {
+        Kind::Avx512 | Kind::Avx512Ice => crate::cost::Target::Avx512,
+        Kind::Scalar | Kind::Avx2 => crate::cost::Target::Avx2,
+    }
+}
+
 /// Shortest input for which the Ice Lake histogram beats scalar counting, including its scratch
 /// allocation.
-const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
+pub(super) const HIST_SIMD_MIN_BYTES: usize = 16 * 1024;
 
 pub(super) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) -> bool {
     // SAFETY: see the module docs.
     unsafe {
         match lvl.get() {
-            Kind::Avx512Ice => {
-                accumulate_boolean_at_avx2(bytes, counts) || histogram_at_ice(bytes, counts)
-            }
-            Kind::Avx2 | Kind::Avx512 => accumulate_boolean_at_avx2(bytes, counts),
+            Kind::Avx512Ice => accumulate_at_avx2(bytes, counts) || histogram_at_ice(bytes, counts),
+            Kind::Avx2 | Kind::Avx512 => accumulate_at_avx2(bytes, counts),
             Kind::Scalar => false,
         }
     }
 }
 
 /// # Safety
-/// The CPU supports AVX2.
-unsafe fn accumulate_boolean_at_avx2(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
-    // SAFETY: the caller's contract. The kernel checks the entire alphabet and commits
-    // saturating counts only after successful validation.
-    bytes.len() >= 1024 && bytes[0] <= 1 && unsafe { x86::accumulate_boolean(bytes, counts) }
+/// The CPU supports the [`Kind::Avx2`] set.
+unsafe fn accumulate_at_avx2(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    // SAFETY: the caller's contract. Each kernel checks the whole input and commits saturating
+    // counts only when it applies, leaving `counts` unchanged otherwise.
+    bytes.len() >= 1024
+        && unsafe {
+            (bytes[0] <= 1 && x86::accumulate_boolean(bytes, counts))
+                || x86::accumulate_dominant(bytes, counts)
+        }
 }
 
 /// # Safety
@@ -1052,6 +1080,11 @@ pub(crate) mod test_hooks {
         let out = f();
         CAP.with(|c| c.set(prev));
         out
+    }
+
+    /// Whether a fused root merge ran since the last call.
+    pub(crate) fn take_used_fusion() -> bool {
+        super::x86_512::fused::USED_FUSION.take()
     }
 
     pub(crate) fn has_avx512() -> bool {

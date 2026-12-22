@@ -49,7 +49,7 @@ pub(super) fn merges_need_overread(_: Level, _has_vec_vec: bool) -> bool {
     true
 }
 
-pub(super) fn flat4_merge_available(_: Level) -> bool {
+pub(super) fn fused_root_available(_: Level) -> bool {
     false
 }
 
@@ -61,7 +61,19 @@ pub(super) fn merge_flat4(
     _right: &[u8],
     _out: &mut [u8],
 ) -> usize {
-    unreachable!("checked by flat4_merge_available")
+    unreachable!("checked by fused_root_available")
+}
+
+pub(super) fn merge_stacked(
+    _: Level,
+    _root: &[u8],
+    _child: &[u8],
+    _streams: &[u8],
+    _right_len: usize,
+    _last_len: usize,
+    _out: &mut [u8],
+) -> Result<(), (usize, usize)> {
+    unreachable!("checked by fused_root_available")
 }
 
 /// # Safety
@@ -219,6 +231,16 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
 pub(super) const HISTOGRAM_FOUR_STRIPES: bool =
     cfg!(all(target_arch = "aarch64", not(target_vendor = "apple")));
 
+/// Scalar code has no calibration of its own: `aarch64` shares the NEON model, every other target
+/// the `AVX2` one.
+pub(super) fn cost_target(_: Level) -> crate::cost::Target {
+    if cfg!(target_arch = "aarch64") {
+        crate::cost::Target::Neon
+    } else {
+        crate::cost::Target::Avx2
+    }
+}
+
 pub(super) fn accumulate_histogram_simd(_: Level, _bytes: &[u8], _counts: &mut [u64; 256]) -> bool {
     false
 }
@@ -357,5 +379,10 @@ pub(crate) mod test_hooks {
 
     pub(crate) fn with_level<R>(_lvl: Level, f: impl FnOnce() -> R) -> R {
         f()
+    }
+
+    /// Whether a fused root merge ran since the last call: never, on this arch.
+    pub(crate) fn take_used_fusion() -> bool {
+        false
     }
 }

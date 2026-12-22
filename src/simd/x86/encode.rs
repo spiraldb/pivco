@@ -704,3 +704,73 @@ pub(in crate::simd) unsafe fn accumulate_boolean(bytes: &[u8], counts: &mut [u64
     counts[1] = counts[1].saturating_add(ones);
     true
 }
+
+/// Count only exceptions to a dominant symbol. Probe across the slice first so
+/// a short constant prefix doesn't send dense inputs through the sparse loop.
+///
+/// # Safety
+/// Requires AVX2 and POPCNT. Returning false leaves the histogram unchanged.
+#[inline(never)]
+#[target_feature(enable = "avx2,popcnt")]
+pub(in crate::simd) unsafe fn accumulate_dominant(bytes: &[u8], counts: &mut [u64; 256]) -> bool {
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    if blocks.len() < 16 {
+        return false;
+    }
+    let symbol = bytes[bytes.len() / 2];
+    let repeated = _mm256_set1_epi8(symbol as i8);
+    let exceptions = |block: &[u8; 64]| {
+        // SAFETY: Both unaligned loads fit in a complete block.
+        let (a, b) = unsafe {
+            let ptr = block.as_ptr();
+            (
+                _mm256_loadu_si256(ptr.cast()),
+                _mm256_loadu_si256(ptr.add(32).cast()),
+            )
+        };
+        let lo = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, repeated)) as u32;
+        let hi = _mm256_movemask_epi8(_mm256_cmpeq_epi8(b, repeated)) as u32;
+        !(u64::from(lo) | (u64::from(hi) << 32))
+    };
+    // Probe eight evenly spaced blocks. Above 1/16 exceptions the
+    // general-purpose histogram is typically cheaper.
+    let stride = blocks.len() / 16;
+    let mut misses = 0;
+    for i in (1..16).step_by(2) {
+        misses += exceptions(&blocks[stride * i]).count_ones();
+        if misses > 32 {
+            return false;
+        }
+    }
+
+    // The existing run coalescer and AVX-512 constant-tail scan are
+    // cheaper on long inputs with no observed exceptions.
+    if misses == 0 && bytes.len() >= super::super::arch::HIST_SIMD_MIN_BYTES {
+        return false;
+    }
+
+    // Stage counts locally until the density check passes. This bounds
+    // extra work even for inputs whose sampled blocks were unrepresentative.
+    let mut hist = [0u64; 256];
+    let mut different = 0;
+    for block in blocks {
+        let mut mask = exceptions(block);
+        different += mask.count_ones() as usize;
+        if different > bytes.len() / 16 {
+            return false;
+        }
+        while mask != 0 {
+            let idx = usize::from(block[mask.trailing_zeros() as usize]);
+            hist[idx] += 1;
+            mask &= mask - 1;
+        }
+    }
+    hist[usize::from(symbol)] = (blocks.len() * 64 - different) as u64;
+    for &b in tail {
+        hist[usize::from(b)] += 1;
+    }
+    for (count, &add) in counts.iter_mut().zip(&hist) {
+        *count = count.saturating_add(add);
+    }
+    true
+}

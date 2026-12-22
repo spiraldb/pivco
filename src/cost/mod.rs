@@ -40,6 +40,22 @@ pub enum Target {
 }
 
 impl Target {
+    /// The target the byte decoder dispatches to on this host.
+    ///
+    /// On `x86_64` this is [`Self::Avx512`] when the CPU has every feature the AVX-512 kernels
+    /// use, and [`Self::Avx2`] otherwise. It reads the same feature check as the decoder, with or
+    /// without `std`, so it also follows any switch that makes the decoder run the AVX2 kernels on
+    /// an AVX-512 CPU. On `aarch64` it is [`Self::Neon`]. Hosts whose decoder runs scalar
+    /// kernels, which have no calibration of their own, get [`Self::Avx2`] on `x86_64` and
+    /// [`Self::Neon`] on `aarch64`; every other architecture gets [`Self::Avx2`].
+    ///
+    /// Anything chosen with a model built from it can differ between hosts. Pass an explicit
+    /// target where the result must not depend on the host.
+    #[must_use]
+    pub fn detect() -> Self {
+        crate::simd::cost_target(crate::simd::level())
+    }
+
     const fn width(self) -> usize {
         match self {
             Self::Neon => 16,

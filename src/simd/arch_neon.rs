@@ -126,7 +126,7 @@ pub(super) fn merges_need_overread(lvl: Level, _has_vec_vec: bool) -> bool {
     }
 }
 
-pub(super) fn flat4_merge_available(lvl: Level) -> bool {
+pub(super) fn fused_root_available(lvl: Level) -> bool {
     match lvl.get() {
         Kind::Scalar | Kind::Neon => false,
     }
@@ -141,7 +141,21 @@ pub(super) fn merge_flat4(
     _out: &mut [u8],
 ) -> usize {
     match lvl.get() {
-        Kind::Scalar | Kind::Neon => unreachable!("checked by flat4_merge_available"),
+        Kind::Scalar | Kind::Neon => unreachable!("checked by fused_root_available"),
+    }
+}
+
+pub(super) fn merge_stacked(
+    lvl: Level,
+    _root: &[u8],
+    _child: &[u8],
+    _streams: &[u8],
+    _right_len: usize,
+    _last_len: usize,
+    _out: &mut [u8],
+) -> Result<(), (usize, usize)> {
+    match lvl.get() {
+        Kind::Scalar | Kind::Neon => unreachable!("checked by fused_root_available"),
     }
 }
 
@@ -507,6 +521,13 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
 /// 128 KiB segments.
 pub(super) const HISTOGRAM_FOUR_STRIPES: bool = cfg!(not(target_vendor = "apple"));
 
+/// Scalar code has no calibration of its own; it shares the NEON model.
+pub(super) fn cost_target(lvl: Level) -> crate::cost::Target {
+    match lvl.get() {
+        Kind::Scalar | Kind::Neon => crate::cost::Target::Neon,
+    }
+}
+
 pub(super) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) -> bool {
     match lvl.get() {
         // SAFETY: NEON is enabled at compile time. The kernel validates the complete alphabet
@@ -738,5 +759,10 @@ pub(crate) mod test_hooks {
         let out = f();
         SCALAR_ONLY.with(|c| c.set(prev));
         out
+    }
+
+    /// Whether a fused root merge ran since the last call: never, on this arch.
+    pub(crate) fn take_used_fusion() -> bool {
+        false
     }
 }
