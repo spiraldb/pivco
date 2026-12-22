@@ -919,9 +919,9 @@ pub(in crate::simd) fn unpack_vertical<const D: usize>(
                 };
                 vst1q_u8(dst.as_mut_ptr().add(row * 64 + lane), symbols);
             };
-            if D == 5 {
+            if D == 3 || D == 5 {
                 // Finish each 64-byte output row before moving to the next.
-                // This keeps the five-bit unpacker fast on unaligned destinations.
+                // This keeps the three- and five-bit unpackers fast on unaligned destinations.
                 for row in 0..rows {
                     for lane in [0, 16, 32, 48] {
                         unpack_group(row, lane);
