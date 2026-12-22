@@ -96,6 +96,7 @@ fn measure(n: usize, mut run: impl FnMut()) -> f64 {
 
 #[test]
 #[ignore = "release timing sweep, see BENCHMARKING.md"]
+#[expect(clippy::similar_names)]
 fn sweep() -> Result<(), Box<dyn std::error::Error>> {
     let target = env::var("PIVCO_COST_TARGET")?;
     let model = Model::new(backend(&target));

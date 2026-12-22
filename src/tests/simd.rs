@@ -87,6 +87,7 @@ fn test_simd_decode_merges_and_popcount_match_scalar() -> Result<()> {
     })
 }
 
+#[expect(clippy::similar_names)]
 fn simd_decode_merges_and_popcount_match_scalar() {
     #[derive(Clone, Copy)]
     enum Pattern {
@@ -466,6 +467,7 @@ fn test_simd_merge_corrupted_counts_bounds_safe() -> Result<()> {
     })
 }
 
+#[expect(clippy::similar_names)]
 fn simd_merge_corrupted_counts_bounds_safe() {
     let mut rng = StdRng::seed_from_u64(0xC0DE_007E_D5AF_E123);
     let lengths = [
@@ -742,7 +744,7 @@ fn test_simd_accumulate_histogram() -> Result<()> {
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x4157_064A);
 
-        // Short inputs stay below the SIMD threshold and leave `counts` untouched.
+        // Short random inputs fit no SIMD kernel and leave `counts` untouched.
         for short_len in [0usize, 1, 256, 4095] {
             let short: Vec<u8> = (0..short_len).map(|_| rng.random::<u8>()).collect();
             let mut counts = [7u64; 256];
@@ -750,9 +752,9 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             assert_eq!(counts, [7u64; 256]);
         }
 
-        // Inputs >= 4096 trigger NEON (`>= 4096`) and AVX-512 GFNI+BITALG (`>= 16384`).
-        // Mix 64-byte uniform runs (hitting NEON's `vminvq_u8` uniform-block shortcut), skewed
-        // bytes, and full-alphabet random bytes, plus non-64-aligned tails.
+        // The AVX-512 histogram kernel takes inputs of at least 16 KiB.
+        // Mix 64-byte uniform runs, skewed bytes, and full-alphabet random bytes, plus
+        // non-64-aligned tails.
         for len in [4096usize, 4097, 4159, 8253, 20_000] {
             let mut data = vec![0u8; len];
             let mut pos = 0usize;
@@ -848,22 +850,28 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
     }
 
     // 2. Round-trip `encode_byte_rans_simd` -> `decode_byte_rans` across bit lengths, tail masks,
-    //    `flip` values, and tables, plus verify truncated renormalization stream rejection.
+    //    `flip` values, and tables, plus verify truncated renormalization stream rejection. The
+    //    `zero_runs` inputs hold 80-byte runs that are zero after `flip`, so whole 16-byte lanes
+    //    and full 32-byte stripes take the all-zero encode path.
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x514D_D2A5);
         for table_idx in [0usize, 3, 7, 15] {
             let (enc_soa, dec_packed) = static_enc_dec_tables(table_idx);
-            for len in [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029] {
+            for len in [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029, 8_195] {
                 let nbytes = len.div_ceil(8);
                 let tail_mask = if len.is_multiple_of(8) {
                     0xFFu8
                 } else {
                     (1u8 << (len & 7)) - 1
                 };
-                for flip in [0x00u8, 0xFFu8] {
+                for (flip, zero_runs) in
+                    [(0x00u8, false), (0xFF, false), (0x00, true), (0xFF, true)]
+                {
                     let mut bm = vec![0u8; nbytes];
                     for (i, slot) in bm.iter_mut().enumerate() {
-                        let raw = if i % 11 == 0 {
+                        let raw = if zero_runs && (7..87).contains(&(i % 160)) {
+                            0x00u8
+                        } else if i % 11 == 0 {
                             0xFFu8
                         } else if i % 3 == 0 {
                             0x00u8
@@ -905,7 +913,10 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                                 .map(|b| unsafe { b.assume_init() })
                                 .collect();
                             decoded[nbytes - 1] &= tail_mask;
-                            assert_eq!(decoded, bm, "table={table_idx} len={len} flip={flip:#x}");
+                            assert_eq!(
+                                decoded, bm,
+                                "table={table_idx} len={len} flip={flip:#x} zero_runs={zero_runs}"
+                            );
 
                             if !words.is_empty() {
                                 let mut bad_states = states;
@@ -1360,13 +1371,7 @@ fn test_flat_decode_output_alignment() -> Result<()> {
                 }
                 for offset in 0..64 {
                     let mut out = vec![0xA7u8; offset + n + 64];
-                    crate::simd::unpack_flat_codes(
-                        depth,
-                        n,
-                        &packed,
-                        &c2s,
-                        &mut out[offset..offset + n],
-                    );
+                    unpack_flat_codes(depth, n, &packed, &c2s, &mut out[offset..offset + n]);
                     assert_eq!(&out[offset..offset + n], &want);
                     assert!(
                         out[..offset]

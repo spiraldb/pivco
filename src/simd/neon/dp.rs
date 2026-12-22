@@ -368,8 +368,7 @@ pub(in crate::simd) unsafe fn dp_sweep_row_neon_general(
             // preserving exact 0/1 knapsack semantics for all `jstep >= 1`.
             // Keep the mask arithmetic in NEON as well as the stores. LLVM otherwise
             // expands the narrowed mask into extra compares and boolean conversions.
-            // Separate FMUL/FADD instructions retain the scalar oracle's rounding; loading
-            // both halves before either store preserves overlapping 0/1 DP updates.
+            // Separate FMUL/FADD instructions retain the scalar oracle's rounding.
             #[cfg(target_endian = "little")]
             unsafe {
                 core::arch::asm!(
