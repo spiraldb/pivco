@@ -29,10 +29,10 @@ def row(tree, size, ops, screen, report=None, steps=None, mode="pha", block=3276
     )
 
 
-def planted(scales, specs, size=1000, extra=lambda r: 0.0):
+def planted(scales, specs, size=1000, extra=lambda r: 0.0, **kwargs):
     rows = []
     for i, ops in enumerate(specs):
-        r = row(f"t{i}", 100 + i, ops, 0.0)
+        r = row(f"t{i}", 100 + i, ops, 0.0, **kwargs)
         y = sum(scales[op] * ns for op, ns in ops.items()) + extra(r)
         r["times_ns"] = [y] * 4
         rows.append(r)
@@ -126,6 +126,16 @@ class RefitTests(unittest.TestCase):
         self.assertRaises(ValueError, refit.configs, mixed)
         builds = {"c": [row("a", 1, {}, 1)], "d": [row("a", 1, {}, 1, build="b2")]}
         self.assertRaises(ValueError, refit.configs, builds)
+
+    def test_validation_must_match(self):
+        def groups(**kwargs):
+            return refit.configs({"c": planted(SCALES, SPECS, **kwargs)[0]})[0]
+
+        self.assertTrue(groups())
+        refit.check_validation(groups(), groups())
+        for other in (groups(build="b2"), groups(block=16384)):
+            with self.assertRaises(ValueError):
+                refit.check_validation(groups(), other)
 
     def test_scales_name_model_ops_and_clamp(self):
         coef = dict.fromkeys(refit.TERMS, 1.5) | {"Node": 0.0, "Map": 1e-6, "Pair": 5000.0, "stored": 0.03}

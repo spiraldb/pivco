@@ -161,6 +161,16 @@ def configs(runs):
     return out, dropped
 
 
+def check_validation(runs, checks):
+    """Raises unless every group of `runs` has a group of the same build in `checks`."""
+    for name, cols in sorted(runs.items()):
+        if name not in checks:
+            raise ValueError(f"no validation runs for {name}")
+        here, there = (next(iter(c.values()))[0][0]["build"] for c in (cols, checks[name]))
+        if here != there:
+            raise ValueError(f"{name} validation runs come from a different build")
+
+
 def scales(coef):
     """Decode multipliers per `cost::Op` in the shape `Model::with_scales` reads.
 
@@ -316,6 +326,8 @@ def main():
     try:
         runs, dropped = load(args.runs)
         checks = load(args.validate)[0] if args.validate else {}
+        if args.validate:
+            check_validation(runs, checks)
     except (KeyError, ValueError) as exc:
         parser.error(str(exc))
     if not runs:

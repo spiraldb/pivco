@@ -123,7 +123,7 @@ minimizing the relative error on the screening rounds. The traffic terms have no
 in `rates.rs` yet, which only charges L1 spills. `refit` scores each column with coefficients
 fitted on the other columns. `within` fits the same terms with a free level per column, so it
 fits only the order of one column's streams, which is all a pick uses. `--validate` also
-scores the fit on another run.
+scores the fit on another run, which must hold every group and come from the same build.
 
 It prints the relative error on the report rounds, the coefficients with their range over the
 leave-one-column-out fits, and the regret per tier: the paired speed of each model's pick
