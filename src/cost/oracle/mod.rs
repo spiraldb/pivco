@@ -35,27 +35,6 @@ pub fn select_backend(target: super::Target) -> crate::Result<()> {
     ))
 }
 
-/// The model target matching the kernels the byte decoder dispatches to on this host.
-#[must_use]
-pub fn host_target() -> super::Target {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if crate::simd::x86::features().avx512 {
-            super::Target::Avx512
-        } else {
-            super::Target::Avx2
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        super::Target::Neon
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        super::Target::Avx2
-    }
-}
-
 /// One representative for an unpadded size and estimated decode time.
 pub struct Candidate {
     pub bytes: usize,
