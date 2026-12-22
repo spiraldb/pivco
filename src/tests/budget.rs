@@ -296,6 +296,19 @@ fn budget_counts_identical_streams_and_keeps_first_options() -> Result<()> {
         )?;
         assert_eq!(choice.candidates, cands.len());
         assert_eq!(choice.options, cands[0]);
+        // Even a single surviving stream must report its actual score.
+        let mut trees = Vec::new();
+        let view = BytesView::parse(&out, &mut trees)?;
+        let estimate = crate::cost::Model::new(Target::Neon).estimate(
+            view.tree(),
+            &crate::histogram(&input),
+            input.len(),
+            base.pha_enabled,
+        )?;
+        assert_eq!(
+            choice.model_decode_ns.to_bits(),
+            estimate.decode_ns().to_bits()
+        );
         assert_eq!(out, expected);
     }
     Ok(())
