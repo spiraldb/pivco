@@ -148,7 +148,7 @@ fn vertical_decode_reads_packed_bytes_and_writes_symbols_once() -> Result<()> {
 fn detect_names_the_dispatched_backend() {
     #[cfg(target_arch = "x86_64")]
     {
-        let dispatched = if crate::simd::x86::features().avx512 {
+        let dispatched = if crate::simd::x86::features().avx512() {
             Target::Avx512
         } else {
             Target::Avx2

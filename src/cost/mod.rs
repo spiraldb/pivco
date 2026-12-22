@@ -55,7 +55,7 @@ impl Target {
     pub fn detect() -> Self {
         #[cfg(target_arch = "x86_64")]
         {
-            if crate::simd::x86::features().avx512 {
+            if crate::simd::x86::features().avx512() {
                 Self::Avx512
             } else {
                 Self::Avx2
