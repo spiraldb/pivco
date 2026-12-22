@@ -5,12 +5,6 @@
 
 //! `x86_64` runtime-dispatched AVX2 + POPCNT SIMD kernels and CPUID feature detection.
 
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss
-)]
-
 mod dp;
 mod encode;
 mod flat;
@@ -182,9 +176,9 @@ fn detect_bits() -> usize {
     use core::arch::x86_64::CpuidResult;
 
     // `__cpuid_count` is safe from Rust 1.94 on, but unsafe at the crate's MSRV.
-    #[allow(unused_unsafe, reason = "`__cpuid_count` is unsafe before Rust 1.94")]
+    let cpuid: unsafe fn(u32, u32) -> CpuidResult = __cpuid_count;
     // SAFETY: every x86_64 CPU implements `CPUID`.
-    let cpuid = |leaf: u32, sub_leaf: u32| unsafe { __cpuid_count(leaf, sub_leaf) };
+    let cpuid = |leaf: u32, sub_leaf: u32| unsafe { cpuid(leaf, sub_leaf) };
     let bit = |reg: u32, n: u32| reg >> n & 1 != 0;
     let max_leaf = cpuid(0, 0).eax;
     let leaf1 = cpuid(1, 0);
