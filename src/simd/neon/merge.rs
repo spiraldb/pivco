@@ -602,6 +602,7 @@ pub(in crate::simd) unsafe fn merge_cst_side_neon<const INVERT: bool>(
 }
 
 /// Table-free D=1 `vqtbl1q` bit-spread `merge_cst_cst_neon` (`neon.h:297-334`).
+#[inline]
 #[target_feature(enable = "neon")]
 pub(in crate::simd) unsafe fn merge_cst_cst_neon(
     bm: &[u8],
@@ -624,6 +625,17 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
     let bit_mask = unsafe { vld1q_u8(BIT_WEIGHTS_16.as_ptr()) };
     let bm_ptr = bm.as_ptr();
     let out_ptr = out.as_mut_ptr();
+    if (1..16).contains(&k) {
+        // Expand a short pair in a single vector. For k <= 8 the two
+        // loads read the same byte and the high lanes are discarded.
+        let bits = vcombine_u8(vdup_n_u8(bm[0]), vdup_n_u8(bm[(k - 1) >> 3]));
+        let symbols = vbslq_u8(vtstq_u8(bits, bit_mask), r_vec, l_vec);
+        let mut buf = [0; 16];
+        // SAFETY: the local array holds all 16 lanes.
+        unsafe { vst1q_u8(buf.as_mut_ptr(), symbols) };
+        out[..k].copy_from_slice(&buf[..k]);
+        return;
+    }
     let mut pos = 0usize;
 
     // 64B/iter D=1 decode: 1 SIMD 8B load -> 4x (tbl + cmtst + bsl + st1), zero GPR->SIMD moves.

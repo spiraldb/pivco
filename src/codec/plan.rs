@@ -5,9 +5,9 @@
 //!
 //! [`DirectDec`] walks `node_headers` and `body` in pre-order recursion over two ping-pong
 //! buffers (`out` and `scr`), decoding larger children in place into `out`'s tail and smaller
-//! children into `scr`, materializing each `Sparse*` or `Rans` bitmap into a single reusable
-//! stack L1 buffer (`<= 4,096` B) immediately before its merge, and verifying that each
-//! `!both_leaves` merge consumed the exact `n_right` count recorded in `node_headers`.
+//! children into `scr`. Sparse leaf pairs can scatter directly. Other coded bitmaps
+//! share one scratch buffer (`<= 4,096` B). Each merge with a vector child checks the
+//! right-child count recorded in `node_headers`.
 
 use core::mem::MaybeUninit;
 
@@ -237,33 +237,7 @@ fn decode_leaf_pair_root<T: Trace>(
     let (hdr, body) = (block.headers, block.body);
     let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
     let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, trace);
-    match parse_internal_node_traced(
-        true,
-        len,
-        dec.hdr,
-        &mut dec.hcur,
-        dec.body,
-        &mut dec.bcur,
-        dec.trace,
-    )? {
-        ParsedNode::AllZero => out[..len].fill(left),
-        ParsedNode::AllOne => out[..len].fill(right),
-        ParsedNode::Coded {
-            bm: EncodedBitmap::Sparse { idx_bytes, invert },
-            ..
-        } if !T::WANTS_BITMAP => {
-            // Each index selects the minority symbol directly. Inspection
-            // still takes the dense path so it sees the original bitmap.
-            let (common, rare) = if invert { (right, left) } else { (left, right) };
-            out[..len].fill(common);
-            for_each_sparse_index(idx_bytes, len, |i| out[i] = rare)?;
-        }
-        ParsedNode::Coded { bm, .. } => {
-            let dense = bm.materialize(len, dec.bm_buf, dec.trace)?;
-            dec.trace.bitmap(0, dense);
-            merge_cst_cst(dense, len, left, right, &mut out[..len]);
-        }
-    }
+    dec.decode_leaf_pair(0, left, right, &mut out[..len])?;
     dec.finish()
 }
 
@@ -501,6 +475,50 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         Ok(true)
     }
 
+    /// Leaf pairs omit the right count and never need a second symbol buffer.
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "specialize leaf pair parsing at both decode sites"
+    )]
+    fn decode_leaf_pair(
+        &mut self,
+        node_idx: u16,
+        left: u8,
+        right: u8,
+        out: &mut [u8],
+    ) -> Result<()> {
+        let len = out.len();
+        match parse_internal_node_traced(
+            true,
+            len,
+            self.hdr,
+            &mut self.hcur,
+            self.body,
+            &mut self.bcur,
+            self.trace,
+        )? {
+            ParsedNode::AllZero => out.fill(left),
+            ParsedNode::AllOne => out.fill(right),
+            ParsedNode::Coded {
+                bm: EncodedBitmap::Sparse { idx_bytes, invert },
+                ..
+            } if !T::WANTS_BITMAP => {
+                // Each index selects the minority symbol directly. Inspection
+                // still takes the dense path so it sees the original bitmap.
+                let (common, rare) = if invert { (right, left) } else { (left, right) };
+                out.fill(common);
+                for_each_sparse_index(idx_bytes, len, |i| out[i] = rare)?;
+            }
+            ParsedNode::Coded { bm, .. } => {
+                let dense = bm.materialize(len, self.bm_buf, self.trace)?;
+                self.trace.bitmap(node_idx, dense);
+                merge_cst_cst(dense, len, left, right, out);
+            }
+        }
+        Ok(())
+    }
+
     /// Decodes the root internal node directly into exact-length `caller_out` while executing
     /// subtrees inside padded `(root_buf, scratch)`.
     fn decode_root_exact(
@@ -518,10 +536,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         else {
             unreachable!("trivial roots handled by try_decode_trivial_root");
         };
-        let both_leaves =
-            matches!(left_child, ChildSpec::Leaf(_)) && matches!(right_child, ChildSpec::Leaf(_));
         let (k_right, bm) = match parse_internal_node_traced(
-            both_leaves,
+            false,
             block_len,
             self.hdr,
             &mut self.hcur,
@@ -555,9 +571,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         };
         let k_left = block_len - k_right;
         match (left_child, right_child) {
-            (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
-                let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                merge_cst_cst(bm_slice, block_len, l_sym, r_sym, caller_out);
+            (ChildSpec::Leaf(_), ChildSpec::Leaf(_)) => {
+                unreachable!("trivial roots handled by try_decode_trivial_root")
             }
             (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                 if k_right > 0 && !self.decode_node(r_idx, k_right, root_buf, scratch) {
@@ -645,10 +660,14 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 right_child,
                 ..
             } => {
-                let both_leaves = matches!(left_child, ChildSpec::Leaf(_))
-                    && matches!(right_child, ChildSpec::Leaf(_));
+                if let (ChildSpec::Leaf(left), ChildSpec::Leaf(right)) = (left_child, right_child) {
+                    return match self.decode_leaf_pair(node_idx, left, right, &mut out[..len]) {
+                        Ok(()) => true,
+                        Err(e) => self.fail(e),
+                    };
+                }
                 let parsed = match parse_internal_node_traced(
-                    both_leaves,
+                    false,
                     len,
                     self.hdr,
                     &mut self.hcur,
@@ -682,13 +701,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 };
                 let k_left = len - k_right;
                 match (left_child, right_child) {
-                    (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
-                        let bm_slice = match bm.materialize(len, self.bm_buf, self.trace) {
-                            Ok(s) => s,
-                            Err(e) => return self.fail(e),
-                        };
-                        self.trace.bitmap(node_idx, bm_slice);
-                        merge_cst_cst(bm_slice, len, l_sym, r_sym, &mut out[..len]);
+                    (ChildSpec::Leaf(_), ChildSpec::Leaf(_)) => {
+                        unreachable!("leaf pair handled above")
                     }
                     (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                         if k_right > 0 && !self.decode_node(r_idx, k_right, &mut out[k_left..], scr)
