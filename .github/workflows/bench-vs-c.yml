@@ -11,8 +11,9 @@ name: Benchmark against C
 #
 # Runs on c7i.2xlarge (Sapphire Rapids, AVX-512), c6a.2xlarge (EPYC Milan, AVX2 without AVX-512),
 # and c7g.2xlarge (Graviton3, NEON), never spot,
-# so runs compare on the same CPU. The base branch is measured on the same host in the same job, so
-# its column is free of host noise between runs. The spec is spelled out in the job label rather than
+# so runs compare on the same CPU. The base branch is measured on the same host in the same job, in
+# processes that alternate with the PR's, so its column is free of host noise between runs and of
+# drift within the job. The spec is spelled out in the job label rather than
 # named in `.github/runs-on.yml`, which RunsOn reads only from the default branch.
 
 # A newer push replaces the run in progress. Adding any other label runs nothing, so it gets a group
@@ -93,7 +94,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .bench-data
-          key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
+          key: bench-data-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/entropy_streams.py', 'scripts/fetch_bench_data.py', 'scripts/fetch-bench-data.sh') }}
       - name: Fetch benchmark data
         run: scripts/fetch-bench-data.sh
       - name: Build
@@ -121,13 +122,29 @@ jobs:
       - name: Run
         env:
           BENCH_MAX_CPUS: "1"
-        run: bash scripts/bench-taskset.sh target/release/examples/vs_c | tee head.tsv
-      - name: Run base
-        if: steps.base.outcome == 'success'
-        continue-on-error: true
-        env:
-          BENCH_MAX_CPUS: "1"
-        run: bash scripts/bench-taskset.sh target/base/release/examples/vs_c | tee base.tsv
+          HAVE_BASE: ${{ steps.base.outcome == 'success' }}
+        run: |
+          mkdir results
+          head_bin=target/release/examples/vs_c
+          base_bin=target/base/release/examples/vs_c
+          if [[ "$HAVE_BASE" != true ]]; then
+            bash scripts/bench-taskset.sh "$head_bin" | tee results/head-1.tsv
+            exit 0
+          fi
+
+          # Alternate the builds across six pairs of processes, each going first three times, so
+          # drift during the job hits both alike. Seven samples per process keep 42 per build.
+          export PIVCO_VS_C_SAMPLES=7
+          for i in {1..6}; do
+            order=(head base)
+            if (( i % 2 == 0 )); then order=(base head); fi
+            for side in "${order[@]}"; do
+              bin=$head_bin
+              if [[ "$side" == base ]]; then bin=$base_bin; fi
+              echo "Pair $i, $side"
+              bash scripts/bench-taskset.sh "$bin" > "results/$side-$i.tsv"
+            done
+          done
       - name: Report
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -137,22 +154,29 @@ jobs:
           FAMILY: ${{ matrix.family }}
         run: |
           base_args=()
-          if [[ -s base.tsv ]]; then
-            base_args=(--base base.tsv)
+          samples="median of 21 samples alternating with C"
+          if [[ -s results/base-1.tsv ]]; then
+            base_args=(--base results/base-*.tsv)
             base_note=" against base \`${BASE_SHA:0:7}\`"
+            samples="6 alternating pairs of processes, 7 samples alternating with C in each"
           fi
-          python3 scripts/vs_c_report.py head.tsv "${base_args[@]}" \
-            --marker "<!-- pivco-bench-vs-c-${FEATURES} -->" \
-            --title "pivco vs C on all inputs — ${LABEL}" \
-            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, median of 21 alternating samples. [Run]($RUN_URL)" \
-            > report.md
-          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          report_args=(
+            results/head-*.tsv "${base_args[@]}"
+            --marker "<!-- pivco-bench-vs-c-${FEATURES} -->"
+            --title "pivco vs C on all inputs — ${LABEL}"
+            --footer "\`${HEAD_SHA:0:7}\`${base_note:-} on ${FAMILY}, whole inputs, $samples. [All cases]($RUN_URL)"
+          )
+          # Three full per-case tables exceed the combined PR comment limit.
+          python3 scripts/vs_c_report.py "${report_args[@]}" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/vs_c_report.py "${report_args[@]}" --summary-only > report.md
       - name: Upload report
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vs-c-report-${{ matrix.features }}
-          path: report.md
+          path: |
+            report.md
+            results/*.tsv
           retention-days: 7
 
   # All legs' tables go into one sticky comment, upserted by this job once all have finished, so
