@@ -357,9 +357,25 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
             }
         }
 
-        // Predicate pushdown (including Range `Lt`/`Gte` since `'a' < 'b' < 'c' < 'd'` is OP!).
         let enc_container =
             EncodedBytes::encode_with_tree(block, tree.clone(), ByteOptions::op_pha())?;
+        // Each nested pair has its own dense bitmap in inspection, even
+        // when ordinary decoding places its sparse exceptions directly.
+        let layout = crate::inspect::inspect_bytes(&enc_container.to_bytes()?);
+        assert!(layout.error.is_none());
+        for (node, left, right) in [(1, b'a', b'b'), (2, b'c', b'd')] {
+            let pair = layout.blocks[0]
+                .bitmaps
+                .iter()
+                .find(|bm| bm.node == node)
+                .unwrap();
+            let values = block.iter().filter(|&&b| b == left || b == right);
+            for (i, &b) in values.enumerate() {
+                assert_eq!((pair.bits[i / 8] >> (i % 8)) & 1, u8::from(b == right));
+            }
+        }
+
+        // Predicate pushdown (including Range `Lt`/`Gte` since `'a' < 'b' < 'c' < 'd'` is OP!).
         for pred in [
             BytePredicate::Eq(b'a'),
             BytePredicate::Eq(b'd'),
@@ -392,6 +408,17 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
         assert!(dec.decode_block_slice(&tree, bad, block_c.len()).is_err());
         assert!(crate::decode_symbol_at(&tree, bad, block_c.len(), right_pos_in_c).is_err());
     }
+
+    // This index fits in the full block but falls just outside the left pair.
+    body_c[452..454].copy_from_slice(&(l_cnt as u16).to_le_bytes());
+    let bad_pair = ByteBlock {
+        headers: &headers_c,
+        body: &body_c,
+    };
+    assert!(
+        dec.decode_block_slice(&tree, bad_pair, block_c.len())
+            .is_err()
+    );
 
     // Corrupt the right count of the rANS root.
     headers_b[1] ^= 1;
