@@ -99,6 +99,10 @@ def invoke(worker, settings, phase, output, **extra):
     if phase == "measure":
         command.append("--measure")
     for key, value in options.items():
+        if key == "include_default":
+            if value:
+                command.append("--include-default")
+            continue
         command.extend([f"--{key}", str(value)])
     subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
 
@@ -184,7 +188,12 @@ def measure(worker, settings, candidates, rounds):
                     names=row["labels"],
                     tree=row["tree"],
                     bytes=int(row["bytes"]),
-                    projected_ns=float(row["model_decode_ns"]),
+                    # The default encoder's row has no single tree to project.
+                    projected_ns=(
+                        None
+                        if row["model_decode_ns"] is None
+                        else float(row["model_decode_ns"])
+                    ),
                     times=times,
                     screen_ns=median(times[:split]),
                     confirm_ns=median(times[split:]),

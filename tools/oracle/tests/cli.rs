@@ -106,7 +106,15 @@ fn measure_and_replay() {
     std::fs::write(&trees, rows).unwrap();
     let run = oracle()
         .arg(&input)
-        .args(["--measure", "--rounds", "4", "--trees"])
+        .args([
+            "--measure",
+            "--include-default",
+            "--schedule",
+            "3",
+            "--rounds",
+            "4",
+            "--trees",
+        ])
         .arg(&trees)
         .arg("-o")
         .arg(&times)
@@ -140,6 +148,21 @@ fn measure_and_replay() {
             .iter()
             .all(|l| l.iter().filter(|&&x| x == "candidate").count() <= 1)
     );
+    assert!(
+        String::from_utf8_lossy(&run.stdout)
+            .contains(&format!("{} distinct trees,", rows.len() - 1))
+    );
+    let default = pivco::compress_bytes(
+        &std::fs::read(&input).unwrap(),
+        pivco::ByteOptions::default()
+            .with_block_size(16384)
+            .with_pha(true),
+    )
+    .unwrap();
+    let base = rows.iter().find(|r| r["tree"] == "@default").unwrap();
+    assert_eq!(base["labels"], serde_json::json!(["default"]));
+    assert_eq!(base["bytes"].as_u64(), Some(default.len() as u64));
+    assert!(base["model_decode_ns"].is_null());
     for row in &rows {
         assert_eq!(row["times_ns"].as_array().unwrap().len(), 4);
         assert!(row["bytes"].as_u64().is_some() && row["tree"].as_str().is_some());

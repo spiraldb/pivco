@@ -95,6 +95,10 @@ requires a fresh search.
 
 ## Measured Pareto frontier
 
+[Compare size policies with the default encoder](BUDGETS.md). Its `plus_Npct` and
+`keep_Npct` limits cap measured trees relative to the smallest observed stream; they are
+measurement limits, separate from any size tier the library's encoder offers.
+
 Each new search, check and refresh report stores a `frontier` of tree hex
 strings in increasing size order. Look them up in `measurements` for encoded
 bytes, raw timings and the held-out decode result. A point survives only if
