@@ -19,6 +19,7 @@ use num_traits::float::FloatCore;
 use crate::bytes::log2_f64;
 use crate::tree::MAX_SYMBOLS;
 use crate::tree::MAX_TREE_DEPTH;
+use crate::tree::min_depth_for_leaves;
 use crate::tree::radix_sort_packed_u64;
 use crate::wire::TreeOpcode;
 
@@ -745,7 +746,7 @@ fn solve_slot_dp_inner(
         }
     }
 
-    let term_j = (sigma - (sigma & 1)) >> 1;
+    let term_j = sigma >> 1;
     // SAFETY: `sigma in tlo[lmax]..=thi[lmax]` and `term_j <= dp_row_cap(sigma, 0, sigma)`.
     let total_j = f64::from(unsafe { cost[row_offsets[sigma] + term_j].assume_init() });
     if !total_j.is_finite() {
@@ -802,15 +803,6 @@ struct DealChunk {
     len: u8,
     b: u8,
     size: usize,
-}
-
-#[inline]
-const fn ceil_log2_u8(n: usize) -> u8 {
-    if n <= 1 {
-        0
-    } else {
-        (usize::BITS - (n - 1).leading_zeros()) as u8
-    }
 }
 
 /// Scales `counts[..sym_bound]` into `<= max_bits`-bit positive frequencies, packs
@@ -975,7 +967,7 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
     let total = pf[sigma];
 
     // Baseline: single Flat(ceil(log2(sigma))) at internal depth 0 (zero split penalty).
-    let d0 = ceil_log2_u8(sigma);
+    let d0 = min_depth_for_leaves(sigma);
     let n0 = 1usize << d0;
     let flat0_cost = if n0 <= sym_bound && d0 <= max_depth {
         total.saturating_mul(16 * u32::from(d0))
@@ -1035,7 +1027,7 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
                     continue;
                 };
                 let unit_cost = 16 * u32::from(code_len) + split_pen;
-                let packed_meta = ((s as u32) << 23) | ((u32::from(code_len)) << 9) | (cnt as u32);
+                let packed_meta = ((s as u32) << 23) | (u32::from(code_len) << 9) | (cnt as u32);
                 let limit = (max_k_total + 1).min(sigma);
                 let terminal = sigma.saturating_sub(cnt);
                 let tail_start = if ns == SLOTS {
@@ -1181,7 +1173,7 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
 /// - `max_splits == 2` (`ShallowDepth::D2`): best of `D0`, 1-split, 2-split 3-flat `I(F(a), I(F(b), F(c)))`,
 ///   and 2-level 4-flat `I(I(F(a), F(b)), I(F(c), F(d)))` (every byte still traverses `<= 2`
 ///   internal splits).
-pub(crate) fn build_shallow_flat_lens(
+fn build_shallow_flat_lens(
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
     max_splits: usize,
@@ -1204,7 +1196,7 @@ pub(crate) fn build_shallow_flat_lens(
     }
     let total = pf[sigma];
 
-    let d0 = ceil_log2_u8(sigma);
+    let d0 = min_depth_for_leaves(sigma);
     let n0 = 1usize << d0;
     let mut best_bits = if n0 <= sym_bound && d0 <= max_depth {
         total.saturating_mul(u64::from(d0))
@@ -1219,7 +1211,7 @@ pub(crate) fn build_shallow_flat_lens(
             if na >= sigma || 1 + a > max_depth {
                 continue;
             }
-            let b = ceil_log2_u8(sigma - na);
+            let b = min_depth_for_leaves(sigma - na);
             let b = if b == 1 { 2 } else { b };
             let nb = 1usize << b;
             if b > 8 || 1 + b > max_depth || na + nb > sym_bound {
@@ -1247,7 +1239,7 @@ pub(crate) fn build_shallow_flat_lens(
                 if na + nb >= sigma || 2 + b > max_depth {
                     continue;
                 }
-                let c = ceil_log2_u8(sigma - na - nb);
+                let c = min_depth_for_leaves(sigma - na - nb);
                 let c = if c == 1 { 2 } else { c };
                 let nc = 1usize << c;
                 if c > 8 || 2 + c > max_depth || na + nb + nc > sym_bound {
@@ -1281,7 +1273,7 @@ pub(crate) fn build_shallow_flat_lens(
                     if used >= sigma || 2 + c > max_depth {
                         continue;
                     }
-                    let d = ceil_log2_u8(sigma - used).max(c);
+                    let d = min_depth_for_leaves(sigma - used).max(c);
                     let d = if d == 1 { 2 } else { d };
                     let nd = 1usize << d;
                     if d > 8 || 2 + d > max_depth || used + nd > sym_bound {
