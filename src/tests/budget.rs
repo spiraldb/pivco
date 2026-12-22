@@ -315,6 +315,42 @@ fn budget_counts_identical_streams_and_keeps_first_options() -> Result<()> {
 }
 
 #[test]
+fn budget_reuses_scratch_after_a_partial_encode() -> Result<()> {
+    let mut input = [0, 1].repeat(2048);
+    input.extend([2, 3].repeat(2048));
+    let base = ByteOptions::ph()
+        .with_block_size(4096)
+        .with_segment_blocks(1);
+    let cands = candidates(base);
+    // One tree spans four symbols. The two local trees each need only one bit.
+    let large = compress_bytes(&input, base.with_segment_blocks(0))?;
+    let small = compress_bytes(&input, cands[2])?;
+    assert!(large.len() > SizeBudget::XSmall.limit(small.len()));
+    let mut out = vec![42];
+    let choice = budgeted_into_with(
+        &input,
+        base,
+        SizeBudget::XSmall,
+        Target::Neon,
+        &mut out,
+        |opts, buf| {
+            if opts == cands[1] {
+                buf.extend_from_slice(&large[..8]);
+                return Err(Error::new("partial encode"));
+            }
+            buf.extend_from_slice(if opts == cands[0] { &large } else { &small });
+            Ok(())
+        },
+    )?;
+    assert_eq!(choice.candidates, cands.len() - 1);
+    assert_eq!(choice.options, cands[2]);
+    assert_eq!(choice.smallest_bytes, small.len());
+    assert_eq!(out[0], 42);
+    assert_eq!(out[1..], small);
+    Ok(())
+}
+
+#[test]
 fn budget_skips_candidates_that_fail() -> Result<()> {
     let input = text(if cfg!(miri) { 3000 } else { 20 << 10 });
     for base in BASES {
