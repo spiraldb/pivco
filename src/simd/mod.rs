@@ -783,22 +783,24 @@ fn partition_ranks_sides_scalar<const KEEP_LEFT: bool, const KEEP_RIGHT: bool>(
     left_out: &mut [u8],
     right_out: &mut [u8],
 ) -> usize {
-    let len = ranks.len();
-    let nbytes = len.div_ceil(8);
-    bm_out[..nbytes].fill(0);
     let mut lc = 0usize;
     let mut rc = 0usize;
-    for (idx, &rank) in ranks.iter().enumerate() {
-        if rank >= pivot_rank {
-            bm_out[idx >> 3] |= 1u8 << (idx & 7);
-            if KEEP_RIGHT {
+    // Build each bitmap byte from its 8 ranks without branches and store it once.
+    for (byte, chunk) in bm_out.iter_mut().zip(ranks.chunks(8)) {
+        let mut bits = 0u8;
+        for (j, &rank) in chunk.iter().enumerate() {
+            let right = rank >= pivot_rank;
+            bits |= u8::from(right) << j;
+            if KEEP_RIGHT && right {
                 right_out[rc] = rank;
             }
-            rc += 1;
-        } else if KEEP_LEFT {
-            left_out[lc] = rank;
-            lc += 1;
+            if KEEP_LEFT && !right {
+                left_out[lc] = rank;
+            }
+            rc += usize::from(right);
+            lc += usize::from(!right);
         }
+        *byte = bits;
     }
     rc
 }
