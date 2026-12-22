@@ -14,7 +14,7 @@ use pivco::{ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes, hist
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn cli() -> Command {
-    let default_backend = match oracle::host_target() {
+    let default_backend = match Target::detect() {
         Target::Avx512 => "avx512",
         Target::Avx2 => "avx2",
         Target::Neon => "neon",
