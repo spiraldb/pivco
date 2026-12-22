@@ -13,6 +13,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+// Only the C bindings below use `pivco`: this keeps cargo from reporting it unused without them.
+#[cfg(not(pivco_c))]
+use pivco as _;
+
 /// Default cap on each byte input. It keeps one encode iteration of the slowest side under the
 /// 1 ms that `BENCHMARKING.md` asks for. Set `PIVCO_BENCH_MAX_BYTES` to change it, or to `0` to
 /// use whole files (up to the 8 MiB the fetch script stores).
