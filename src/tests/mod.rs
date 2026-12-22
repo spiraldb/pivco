@@ -3,16 +3,7 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
-#![allow(
-    clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::panic,
-    clippy::similar_names,
-    clippy::unwrap_used,
-    clippy::use_debug
-)]
-
+mod budget;
 mod bytes;
 mod bytes_view;
 mod cost;

@@ -142,6 +142,7 @@ pub(super) unsafe fn sweep_avx2(
         }
     }
 }
+
 /// Keeps the descending 0/1 row sweep in registers across chunk powers.
 ///
 /// # Safety
@@ -267,6 +268,7 @@ unsafe fn dp_sweep_registers_avx2<const N: usize>(
         }
     }
 }
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 #[expect(clippy::too_many_arguments)]
 pub(super) unsafe fn sweep_avx512(
@@ -346,6 +348,7 @@ pub(super) unsafe fn sweep_avx512(
         }
     }
 }
+
 /// AVX-512 register sweep; literal group indices keep row/path state in registers.
 ///
 /// # Safety

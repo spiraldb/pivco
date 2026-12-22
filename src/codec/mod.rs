@@ -7,8 +7,6 @@
 //! knows nothing about what the symbols mean.
 
 #![forbid(unsafe_code)]
-#![expect(clippy::cast_possible_truncation)]
-
 mod bits;
 mod decode;
 mod encode;
