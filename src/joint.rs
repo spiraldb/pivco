@@ -1016,13 +1016,14 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
             let rem_ghosts = (SLOTS - ns).count_ones() as usize;
             let split_pen = PENALTY * u32::from(int_d);
             for &a in &FLAT_POWS {
+                // Larger powers only increase code length and leaf count.
                 let code_len = int_d + a;
                 if code_len > max_depth {
-                    continue;
+                    break;
                 }
                 let cnt = 1usize << a;
                 let Some(max_k_total) = sym_bound.checked_sub(cnt + rem_ghosts) else {
-                    continue;
+                    break;
                 };
                 let unit_cost = 16 * u32::from(code_len) + split_pen;
                 let packed_meta = ((s as u32) << 23) | (u32::from(code_len) << 9) | (cnt as u32);
@@ -1042,12 +1043,22 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
                             &mut destination[0][cnt..cnt + end],
                         );
                     }
-                    for k in end..limit {
-                        let cost = dp[s][k].saturating_add((total - pf[k]) * unit_cost);
-                        if cost < best_bits {
-                            best_bits = cost;
-                            best_end = Some((ns, k + cnt, packed_meta | ((k as u32) << 14)));
-                        }
+                    // Reduce the contiguous terminal range before recovering
+                    // its first winning predecessor. Equal costs keep the
+                    // earlier transition, as in the sparse loop.
+                    let mut costs = dp[s][end..limit]
+                        .iter()
+                        .zip(&pf[end..limit])
+                        .map(|(&base, &lo)| base.saturating_add((total - lo) * unit_cost));
+                    if let Some(cheapest) = costs.clone().min()
+                        && cheapest < best_bits
+                    {
+                        let k = end
+                            + costs
+                                .position(|cost| cost == cheapest)
+                                .expect("minimum comes from a terminal");
+                        best_bits = cheapest;
+                        best_end = Some((ns, k + cnt, packed_meta | ((k as u32) << 14)));
                     }
                     continue;
                 }
