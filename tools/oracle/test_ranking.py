@@ -54,6 +54,29 @@ class Ranking(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     ranking.main()
 
+    def test_older_reports_only_support_projected_ranking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = dict(
+                schema=oracle.SCHEMA,
+                system={},
+                script="one",
+                case=dict(name="sample", block=100, backend="neon", mode="pha"),
+                input_bytes=200,
+                limits=dict(keep_3pct=40),
+                measurements=[row("a", 40, 5, 20, 10)],
+            )
+            (root / "sample.json").write_text(json.dumps(report))
+            out = root / "ranking.jsonl"
+            argv = ["ranking.py", tmp, "--jsonl", str(out)]
+            with patch("sys.argv", argv + ["--model", "column"]), patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    ranking.main()
+            self.assertFalse(out.exists())
+            with patch("sys.argv", argv), patch("builtins.print"):
+                ranking.main()
+            self.assertEqual(json.loads(out.read_text())["model"], "projected")
+
     def test_selection_does_not_peek_at_holdout(self):
         run = dict(
             case=dict(name="sample", block=100, backend="neon"),
@@ -83,3 +106,21 @@ class Ranking(unittest.TestCase):
         b = row("b", 1, 1, 110, 110)
         c = row("c", 1, 2, 101, 101)
         self.assertEqual(ranking.agreement([a, b, c]), (0, 1))
+
+    def test_column_estimate_includes_the_short_last_block_once(self):
+        run = dict(
+            case=dict(name="sample", block=100, backend="neon"),
+            input_bytes=150,
+            limits=dict(cap=40),
+            measurements=[
+                dict(row("a", 40, 5, 20, 30), column_ns=30),
+                dict(row("b", 39, 10, 10, 20), column_ns=20),
+                dict(row("@default", 38, None, 1, 1), column_ns=1),
+            ],
+        )
+        self.assertEqual(ranking.assess(run, "cap")["predicted"], "a")
+        result = ranking.assess(run, "cap", "column")
+        self.assertEqual(result["candidates"], 2)
+        self.assertEqual(result["predicted"], "b")
+        self.assertEqual(result["correct"], 1)
+        self.assertEqual(result["median_error"], 0)

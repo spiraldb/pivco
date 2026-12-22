@@ -310,6 +310,19 @@ impl Model {
         Ok(walk.cost)
     }
 
+    /// Estimate decode time in nanoseconds for a raw block of `rows` bytes.
+    /// This includes block overhead and the same copy as an identity `Flat8` root.
+    /// The block length must be in `1..=MAX_BYTE_BLOCK_SIZE`.
+    pub fn raw_decode_ns(&self, rows: usize) -> Result<f64> {
+        pivco_ensure!(
+            (1..=MAX_BYTE_BLOCK_SIZE).contains(&rows),
+            "Invalid block length {rows}"
+        );
+        let copy = self.kernel(rows, [10, 6, 4], 2 * rows, 0);
+        Ok(self.step(0, Op::Block, rows, NONE, fixed(95)).decode.ns
+            + self.step(0, Op::Copy, rows, NONE, copy).decode.ns)
+    }
+
     fn step(&self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {
         let rates = rates::kernel(self.target, op);
         let (traffic, spill) = rates::memory(self.target);

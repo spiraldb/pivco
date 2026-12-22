@@ -44,9 +44,15 @@ Automatic search samples up to `--limit 32` new trees alongside Fast and
 Exact. Use `--limit 0` for every model candidate. `--trees` replays every
 row of a saved search, or JSON Lines objects with a hex `tree` and an optional
 `label`. All encoded streams must fit in memory. Each measurement row holds
-`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
-`times_ns`, one whole-column latency in nanoseconds per round, and `batch`, the decodes
-averaged into each of those times.
+`labels`, the `tree` in hex, container `bytes`, `times_ns` with one whole-column
+latency in nanoseconds per round, and `batch`, the decodes averaged into each time.
+
+The worker reports two decode estimates after timing. `model_decode_ns` projects
+the column histogram onto one representative block. `column_ns` sums the costs
+of the actual blocks, using their own histograms, trees and lengths. Each raw
+block contributes the block overhead and a copy.
+The [ranking report](BUDGETS.md#check-the-models-ranking) compares both
+estimates on the same fixed trees and held-out rounds.
 
 Every stream is decoded once untimed before round 0. Each sample then repeats the decode
 until it covers about 512 KB of output and at least `--min-sample-ms` (default 2 ms), sized

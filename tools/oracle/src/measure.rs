@@ -10,7 +10,8 @@ use std::time::Instant;
 
 use clap::ArgMatches;
 use pivco::{
-    ByteEncoder, ByteOptions, PivcoTree, compress_bytes, decompress_bytes_into, histogram,
+    ByteEncoder, ByteOptions, BytesView, PivcoTree, compress_bytes, decompress_bytes_into,
+    histogram,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -93,6 +94,24 @@ fn verify_decode(
 }
 
 impl Column {
+    // Inspect the encoded stream after timing so the model sees raw fallbacks,
+    // each segment's tree and the actual length of the final block.
+    fn column_ns(&self, encoded: &[u8]) -> Result<f64> {
+        let mut trees = Vec::new();
+        let view = BytesView::parse(encoded, &mut trees)?;
+        let mut ns = 0.;
+        for (b, block) in self.input.chunks(self.block).enumerate() {
+            ns += if view.block_is_raw(b) {
+                self.model.raw_decode_ns(block.len())?
+            } else {
+                self.model
+                    .estimate(view.block_tree(b), &histogram(block), block.len(), self.pha)?
+                    .decode_ns()
+            };
+        }
+        Ok(ns)
+    }
+
     pub(super) fn measure(&self, args: &ArgMatches) -> Result<()> {
         let mut candidates = Candidates::new();
         for (label, tree) in [("fast", &self.fast), ("exact", &self.exact)] {
@@ -238,6 +257,7 @@ impl Column {
                     "tree": wire,
                     "bytes": inputs[i].len(),
                     "model_decode_ns": model.decode_ns(),
+                    "column_ns": self.column_ns(&inputs[i])?,
                     "times_ns": times[i],
                     "batch": batch[i],
                 });
@@ -249,6 +269,7 @@ impl Column {
                     "tree": "@default",
                     "bytes": inputs[i].len(),
                     "model_decode_ns": null,
+                    "column_ns": self.column_ns(&inputs[i])?,
                     "times_ns": times[i],
                     "batch": batch[i],
                 });
@@ -302,7 +323,31 @@ impl Column {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_BATCH, batch_for, verify_decode};
+    use super::{Column, MAX_BATCH, batch_for, verify_decode};
+    use pivco::cost::{Model, Target};
+    use pivco::{ByteOptions, BytesView, compress_bytes, histogram};
+
+    #[test]
+    fn column_estimate_prices_raw_fallback_and_short_coded_tail() {
+        let mut input: Vec<u8> = (0..4096u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        input.extend(b"aaab".repeat(900));
+        let buf = compress_bytes(&input, ByteOptions::pha().with_block_size(4096)).unwrap();
+        let mut trees = Vec::new();
+        let view = BytesView::parse(&buf, &mut trees).unwrap();
+        assert!(view.block_is_raw(0) && !view.block_is_raw(1));
+        let model = Model::new(Target::Neon);
+        let tail = model
+            .estimate(view.block_tree(1), &histogram(&input[4096..]), 3600, true)
+            .unwrap();
+        let expected = model.raw_decode_ns(4096).unwrap() + tail.decode_ns();
+        let column = Column::new(input, model, 4096, true).unwrap();
+        assert_eq!(
+            column.column_ns(&buf).unwrap().to_bits(),
+            expected.to_bits()
+        );
+    }
 
     #[test]
     fn batch_for_meets_minimum() {
