@@ -127,7 +127,7 @@ fn test_code_lens_rejects_long_lone_symbol() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn verify_kraft_and_depth(
+fn verify_kraft_and_depth(
     tree: &PivcoTree,
     counts: &[u64; crate::MAX_SYMBOLS],
     max_syms: usize,
@@ -289,7 +289,7 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     assert_eq!(shaped_256.flat_leaf_count(), 256);
     assert_eq!(shaped_256.internal_node_count(), 0);
 
-    // 3. Bounded-alphabet test: 149 and 150 active symbols (< BOUNDED_SYMS = 150) under grouped
+    // 3. Bounded-alphabet test: 149 and 150 active symbols (<= BOUNDED_SYMS = 150) under grouped
     //    efforts must never emit ghost symbols >= 150.
     for active_n in [149usize, BOUNDED_SYMS] {
         let mut full = [0u64; MAX_SYMBOLS];
@@ -521,9 +521,6 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes() -> Result<()> {
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 #[test]
 fn test_joint_lengths_match_scalar_dp_sweep() {
-    use rand::Rng;
-    use rand::SeedableRng;
-
     use crate::JointEffort;
     use crate::MAX_SYMBOLS;
     use crate::joint_optimize_lengths;
@@ -596,9 +593,6 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
 #[test]
 fn test_dp_kernels_match_scalar_bits() {
     use core::mem::MaybeUninit;
-
-    use rand::Rng;
-    use rand::SeedableRng;
 
     let has_avx512 = crate::simd::test_only::has_avx512();
     let has_avx2 = crate::simd::test_only::has_avx2();
@@ -789,9 +783,6 @@ fn test_dp_kernels_match_scalar_bits() {
 #[test]
 fn test_dp_sweep_neon_general_matches_scalar_bits() {
     use core::mem::MaybeUninit;
-
-    use rand::Rng;
-    use rand::SeedableRng;
 
     let mut rng = rand::rngs::StdRng::seed_from_u64(0x5eed_0095);
     let value = |rng: &mut rand::rngs::StdRng| -> f32 {
