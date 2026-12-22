@@ -71,10 +71,13 @@ def build():
 
 def default_backend(help_text):
     """Read the worker's run-time default backend from its `--help` text."""
-    found = re.search(r"--backend <backend>.*\[default: (neon|avx2|avx512)\]", help_text)
-    if not found:
-        raise RuntimeError("the oracle worker did not report a default backend")
-    return found.group(1)
+    # Clap can wrap both the description and the default onto continuation lines.
+    for option in re.split(r"\n(?=[ \t]*-)", help_text):
+        if option.lstrip().startswith("--backend <backend>"):
+            found = re.search(r"\[default:\s+(neon|avx2|avx512)\]", option)
+            if found:
+                return found.group(1)
+    raise RuntimeError("the oracle worker did not report a default backend")
 
 
 def identity(worker):
