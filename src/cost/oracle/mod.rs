@@ -87,14 +87,18 @@ struct Point {
 struct Frontier(Vec<Point>);
 
 impl Frontier {
-    fn insert(&mut self, cost: Cost, node: Node) {
+    /// Return the latency of a point that dominates this one, if any.
+    fn insert(&mut self, cost: Cost, node: Node) -> Option<f64> {
         let v = &mut self.0;
-        let at = v.partition_point(|p| p.cost.bytes < cost.bytes);
-        if at > 0 && v[at - 1].cost.ns <= cost.ns {
-            return;
-        }
-        if at < v.len() && v[at].cost.bytes == cost.bytes && v[at].cost.ns <= cost.ns {
-            return;
+        let mut at = v.partition_point(|p| p.cost.bytes <= cost.bytes);
+        if at > 0 {
+            let prev = v[at - 1].cost;
+            if prev.ns <= cost.ns {
+                return Some(prev.ns);
+            }
+            if prev.bytes == cost.bytes {
+                at -= 1;
+            }
         }
         let count = v[at..].partition_point(|p| p.cost.ns >= cost.ns);
         if count == 0 {
@@ -105,6 +109,7 @@ impl Frontier {
                 v.drain(at + 1..at + count);
             }
         }
+        None
     }
 
     fn combine(&mut self, left: Span, right: Span, local: Cost, pool: &[Point]) {
@@ -118,12 +123,22 @@ impl Frontier {
         if at != 0 && self.0[at - 1].cost.ns <= min_ns {
             return;
         }
+        // Each row is sorted by increasing size and decreasing latency.
+        // A predecessor that beats the current pair on both axes also
+        // beats every later pair until its latency is strictly lower.
         for (i, a) in l.iter().enumerate() {
-            for (j, b) in r.iter().enumerate() {
-                self.insert(
-                    local + a.cost + b.cost,
-                    Node::Split(left.start + i, right.start + j),
-                );
+            let base = local + a.cost;
+            let mut j = 0;
+            while j < r.len() {
+                let cost = base + r[j].cost;
+                let node = Node::Split(left.start + i, right.start + j);
+                j += 1;
+                if let Some(bound) = self.insert(cost, node) {
+                    if base.ns + r[r.len() - 1].cost.ns >= bound {
+                        break;
+                    }
+                    j += r[j..].partition_point(|p| base.ns + p.cost.ns >= bound);
+                }
             }
         }
     }
