@@ -67,6 +67,8 @@ tool=tools/oracle/oracle.py
 input=.bench-data/bytes/silesia.dickens
 pins=.bench-data/oracle/pins
 python3 "$tool" search "$input" --block 16384 --block 32768 --pin "$pins/a"
+python3 -B tools/oracle/report.py "$pins/a" --jsonl .bench-data/oracle/gaps.jsonl
+python3 -B tools/oracle/report.py "$pins/a" --column silesia.dickens
 
 # After a planner or decoder change, remeasure the old trees on the new build.
 python3 "$tool" check "$input" --block 16384 --block 32768 --against "$pins/a"
@@ -74,9 +76,18 @@ python3 "$tool" check "$input" --block 16384 --block 32768 --against "$pins/a"
 # Challenge the old trees, keeping the originals for comparison.
 python3 "$tool" refresh "$input" --block 16384 --block 32768 \
     --against "$pins/a" --pin "$pins/b"
+python3 -B tools/oracle/report.py "$pins/b" --budget plus_100bp
 ```
 
-Each invocation prints its report directory.
+Each invocation prints its report directory. Run `report.py` on that directory
+for fresh comparisons. Running it on a pin directory summarizes its original
+measurements. To rank repeated wins, pass a matching independent check
+directory with `python3 -B tools/oracle/report.py "$pins/a" --replay "$check_dir"`.
+The summary includes all eligible replay results. The shortlist ranks the
+smaller gain from the two runs and requires a positive result in both.
+It rejects checks from a different build or CPU. This is a screening
+criterion and does not establish statistical significance.
+
 To check a single column from a large sweep, supply just its file
 and block size. The driver matches the filename, input SHA-256, block size,
 mode and backend. A wire-format change that makes a saved tree unreadable
@@ -134,7 +145,14 @@ mean the target decoded faster. Negative results are retained. Use
   saved trees and flags any that exceed their original caps. The Fast and
   Exact comparisons also check against current preset sizes. Refresh computes new caps.
 * The report includes raw whole-column nanoseconds, tree hex, serialized
-  lengths, search identity and both preset comparisons.
+  lengths, search identity and both preset comparisons. `--jsonl` writes one
+  object per comparison, with named fields that link it to its target tree.
+  Summaries exclude over-budget replays.
+  The column view prints a hash of the entire tree followed by its top three
+  levels. Parentheses show splits, H and V show flat widths, and hexadecimal
+  bytes show leaves. Two shapes can have different symbol orders.
+  Geometric means weight each column and block size equally. Size deltas
+  use sums of serialized bytes.
 
 ## When kernels change
 
