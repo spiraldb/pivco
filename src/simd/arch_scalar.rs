@@ -224,7 +224,7 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
     _left: &mut [u8],
     _right: &mut [u8],
 ) -> usize {
-    unreachable!("no mapped partition kernel on this arch")
+    unreachable!("checked by mapped_partition_available")
 }
 
 /// Four stripes on non-Apple `aarch64` (see `arch_neon.rs`), eight elsewhere.

@@ -737,7 +737,7 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
                 x86::partition_mapped_avx2::<8, KL, KR>(s, lut, p, bm, left, right)
             }
             Kind::Avx2 => x86::partition_mapped_avx2::<16, KL, KR>(s, lut, p, bm, left, right),
-            Kind::Scalar => unreachable!("no mapped partition kernel at this level"),
+            Kind::Scalar => unreachable!("checked by mapped_partition_available"),
         }
     }
 }
@@ -1066,23 +1066,16 @@ pub(crate) mod test_hooks {
 
     std::thread_local! {
         static CAP: Cell<Kind> = const { Cell::new(Kind::Avx512Ice) };
-        static NO_AVX512: Cell<bool> = const { Cell::new(false) };
-        static NO_AVX2: Cell<bool> = const { Cell::new(false) };
     }
 
-    fn min(a: Kind, b: Kind) -> Kind {
-        if (a as u8) < (b as u8) { a } else { b }
-    }
-
+    /// The lower of the detected level and the cap [`with_level`] set.
     pub(super) fn cap(detected: Kind) -> Kind {
-        let switches = if NO_AVX2.with(Cell::get) {
-            Kind::Scalar
-        } else if NO_AVX512.with(Cell::get) {
-            Kind::Avx2
+        let cap = CAP.with(Cell::get);
+        if (cap as u8) < (detected as u8) {
+            cap
         } else {
-            Kind::Avx512Ice
-        };
-        min(min(detected, CAP.with(Cell::get)), switches)
+            detected
+        }
     }
 
     /// Every level this CPU runs, highest first.
@@ -1106,22 +1099,5 @@ pub(crate) mod test_hooks {
     /// Whether a fused root merge ran since the last call.
     pub(crate) fn take_used_fusion() -> bool {
         super::x86_512::fused::USED_FUSION.take()
-    }
-
-    pub(crate) fn has_avx512() -> bool {
-        super::level().kind as u8 >= Kind::Avx512 as u8
-    }
-
-    pub(crate) fn has_avx2() -> bool {
-        super::level().kind as u8 >= Kind::Avx2 as u8
-    }
-
-    pub(crate) fn set_avx512_disabled(disabled: bool) {
-        NO_AVX512.with(|c| c.set(disabled));
-    }
-
-    /// Disables `AVX-512` too, which needs `AVX2`.
-    pub(crate) fn set_avx2_disabled(disabled: bool) {
-        NO_AVX2.with(|c| c.set(disabled));
     }
 }

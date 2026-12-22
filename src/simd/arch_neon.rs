@@ -3,8 +3,9 @@
 
 //! The kernel each `aarch64` NEON level runs, for every op that takes a [`Level`].
 //!
-//! NEON is enabled at compile time. Each function here is called only from its op in
-//! `simd/mod.rs`, which checks the bounds the kernels rely on.
+//! Each function here is called only from its op in `simd/mod.rs`, which checks the bounds the
+//! kernels rely on. Each `unsafe` block calls kernels that need only NEON, which the target
+//! enables at compile time.
 //!
 //! The kernels: 64B/iter `vcntq` popcount, 1-iter software-pipelined `SABD` two-table `vqtbl2q`
 //! merges, 64B/iter table-free `vqtbl1q` `merge_cst_cst`, `d in 2..=8` flat pack and unpack
@@ -62,7 +63,7 @@ pub(crate) fn level() -> Level {
 pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
     match lvl.get() {
         // The kernel's `u16` lane counters cover at most 524,280 bits.
-        // SAFETY: NEON is enabled at compile time.
+        // SAFETY: see the module docs.
         Kind::Neon if (128..=524_280).contains(&bit_len) => unsafe {
             neon::popcount_bits_neon(bm, bit_len)
         },
@@ -73,11 +74,11 @@ pub(super) fn popcount_bits(lvl: Level, bm: &[u8], bit_len: usize) -> usize {
 pub(super) fn rank_before(lvl: Level, bm: &[u8], pos: usize) -> usize {
     match lvl.get() {
         // Mask the vector holding `pos` rather than count up to 15 trailing bytes one by one.
-        // SAFETY: NEON is enabled at compile time, and the guard covers the kernel's bounds.
+        // SAFETY: see the module docs, and the guard covers the kernel's bounds.
         Kind::Neon if pos < 524_288 && pos / 128 < bm.len() / 16 => unsafe {
             neon::rank_before_neon(bm, pos)
         },
-        // SAFETY: NEON is enabled at compile time.
+        // SAFETY: see the module docs.
         Kind::Neon if (128..=524_280).contains(&pos) => unsafe {
             neon::popcount_bits_neon(bm, pos)
         },
@@ -94,7 +95,7 @@ pub(super) fn all_bytes_eq(lvl: Level, bytes: &[u8], expected: u8) -> bool {
 
 pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8]) -> usize {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time.
+        // SAFETY: see the module docs.
         Kind::Neon if src.len() >= 8 => unsafe { neon::pack_eq_bytes_neon(src, target_sym, bm) },
         Kind::Scalar | Kind::Neon => super::pack_eq_bytes_scalar(src, target_sym, bm),
     }
@@ -172,7 +173,7 @@ pub(super) unsafe fn merge_vec_vec(
     r_len: usize,
     out_ptr: *mut u8,
 ) -> usize {
-    // SAFETY: NEON is enabled at compile time, plus the caller's contract.
+    // SAFETY: see the module docs, plus the caller's contract.
     unsafe {
         match lvl.get() {
             Kind::Neon if l_len >= 16 && r_len >= 16 => {
@@ -198,7 +199,7 @@ pub(super) unsafe fn merge_cst_side<const INVERT: bool>(
     vector_count: usize,
     out_ptr: *mut u8,
 ) -> usize {
-    // SAFETY: NEON is enabled at compile time, plus the caller's contract.
+    // SAFETY: see the module docs, plus the caller's contract.
     unsafe {
         match lvl.get() {
             Kind::Neon if v_len >= 16 => neon::merge_cst_side_neon::<INVERT>(
@@ -219,7 +220,7 @@ pub(super) unsafe fn merge_cst_side<const INVERT: bool>(
 
 pub(super) fn merge_cst_cst(lvl: Level, bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time. `out.len() == k`.
+        // SAFETY: see the module docs. `out.len() == k`.
         Kind::Neon => unsafe { neon::merge_cst_cst_neon(bm, k, cst0, cst1, out) },
         Kind::Scalar => super::merge_cst_cst_scalar(bm, k, cst0, cst1, out),
     }
@@ -255,7 +256,7 @@ pub(super) fn unpack_flat_codes(
     out: &mut [u8],
 ) {
     let c2s_64 = &c2s.as_chunks::<64>().0[0];
-    // SAFETY: NEON is enabled at compile time. `d in 2..=7`, `out.len() == n` and `packed`
+    // SAFETY: see the module docs. `d in 2..=7`, `out.len() == n` and `packed`
     // covers `n` codes.
     unsafe {
         match lvl.get() {
@@ -281,7 +282,7 @@ pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
     max_sym: u8,
     dst: &mut [u8],
 ) -> bool {
-    // SAFETY: NEON is enabled at compile time, `dst` holds `src.len()` bytes, plus the contract
+    // SAFETY: see the module docs; `dst` holds `src.len()` bytes, plus the contract
     // above; the bounded kernel needs `max_sym < 192`.
     unsafe {
         match lvl.get() {
@@ -298,7 +299,7 @@ pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
 
 fn find_first_unseen_at_neon(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize> {
     if bytes.len() >= 64 {
-        // SAFETY: NEON is enabled at compile time.
+        // SAFETY: see the module docs.
         unsafe { neon::find_first_unseen_neon(bytes, seen_bits) }
     } else {
         super::find_first_unseen_scalar(bytes, seen_bits)
@@ -307,7 +308,7 @@ fn find_first_unseen_at_neon(bytes: &[u8], seen_bits: &[u8; 32]) -> Option<usize
 
 fn all_bytes_eq_at_neon(bytes: &[u8], expected: u8) -> bool {
     if bytes.len() >= 16 {
-        // SAFETY: NEON is enabled at compile time.
+        // SAFETY: see the module docs.
         unsafe { neon::all_bytes_eq_neon(bytes, expected) }
     } else {
         super::all_bytes_eq_scalar(bytes, expected)
@@ -354,7 +355,7 @@ pub(super) fn try_encode_flat_root(
     dst: &mut Vec<u8>,
 ) -> Option<bool> {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time; the kernel stores only inside `cap` bytes,
+        // SAFETY: see the module docs; the kernel stores only inside `cap` bytes,
         // initializes `done * d / 8` bytes and returns a multiple of 8.
         Kind::Neon if symbols.len() >= 32 => Some(unsafe {
             encode_flat_root_with(d, symbols, sym_to_rank, has_all_256, dst, |out, cap| {
@@ -383,7 +384,7 @@ pub(super) unsafe fn pack_flat_codes_prefix(
     cap: usize,
 ) -> usize {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time, plus the caller's contract.
+        // SAFETY: see the module docs, plus the caller's contract.
         Kind::Neon if ranks.len() >= 16 => unsafe {
             neon::pack_flat_codes_neon(d, ranks, base_rank, out_ptr, cap)
         },
@@ -399,7 +400,7 @@ pub(super) fn pack_bytes01_words(
 ) {
     match lvl.get() {
         Kind::Neon => super::pack_bytes01_words_with(chunks, xor, dst, |c| {
-            // SAFETY: NEON is enabled at compile time.
+            // SAFETY: see the module docs.
             unsafe { neon::pack_64_bytes01_neon(c) }
         }),
         Kind::Scalar => {
@@ -470,7 +471,7 @@ pub(super) fn partition_ranks<const KL: bool, const KR: bool>(
     let both = len >= 16 && left.len() >= len + 8 && right.len() >= len + 8;
     let slack = super::PARTITION_SLACK;
     let (left_fits, right_fits) = (left.len() >= len + slack, right.len() >= len + slack);
-    // SAFETY: NEON is enabled at compile time; each kept output holds the kernel's trailing
+    // SAFETY: see the module docs; each kept output holds the kernel's trailing
     // slack, and `len <= 524_280` keeps the bitmap kernel's `u16` lanes from wrapping.
     unsafe {
         match lvl.get() {
@@ -511,7 +512,7 @@ pub(super) fn partition_mapped_root<const KL: bool, const KR: bool>(
     _right: &mut [u8],
 ) -> usize {
     match lvl.get() {
-        Kind::Scalar | Kind::Neon => unreachable!("no mapped partition kernel on this arch"),
+        Kind::Scalar | Kind::Neon => unreachable!("checked by mapped_partition_available"),
     }
 }
 
@@ -529,7 +530,7 @@ pub(super) fn cost_target(lvl: Level) -> crate::cost::Target {
 
 pub(super) fn accumulate_histogram_simd(lvl: Level, bytes: &[u8], counts: &mut [u64; 256]) -> bool {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time. The kernel validates the complete alphabet
+        // SAFETY: see the module docs. The kernel validates the complete alphabet
         // before committing saturating counts.
         Kind::Neon if bytes.len() >= 1024 && bytes[0] <= 1 => unsafe {
             neon::accumulate_boolean(bytes, counts)
@@ -581,7 +582,7 @@ pub(super) fn encode_byte_rans(
     emitted_rev: &mut Vec<u16>,
 ) -> bool {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time, and the kernel stores inside the room
+        // SAFETY: see the module docs, and the kernel stores inside the room
         // `run_rans_encode` reserves.
         Kind::Neon => unsafe {
             super::run_rans_encode(bm.len(), emitted_rev, |out| {
@@ -603,7 +604,7 @@ pub(super) fn decode_byte_rans(
 ) -> Option<crate::error::Result<usize>> {
     let (dst, len) = (out.as_mut_ptr().cast(), out.len());
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time; `dst` holds `len` bytes.
+        // SAFETY: see the module docs; `dst` holds `len` bytes.
         Kind::Neon => Some(super::rans_words_read(unsafe {
             neon::decode_byte_rans_neon(states, table, words, xor_mask, rans_l, dst, len)
         })),
@@ -614,7 +615,7 @@ pub(super) fn decode_byte_rans(
 /// # Safety
 /// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
 pub(super) unsafe fn reverse_copy_u16_le(lvl: Level, words_rev: &[u16], dst_bytes: *mut u8) {
-    // SAFETY: NEON is enabled at compile time, plus the caller's contract.
+    // SAFETY: see the module docs, plus the caller's contract.
     unsafe {
         match lvl.get() {
             Kind::Neon => neon::reverse_copy_u16_le_neon(words_rev, dst_bytes),
@@ -625,7 +626,7 @@ pub(super) unsafe fn reverse_copy_u16_le(lvl: Level, words_rev: &[u16], dst_byte
 
 pub(super) fn count_pop01238_bytes(lvl: Level, bytes: &[u8], flip: u8) -> [usize; 5] {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time.
+        // SAFETY: see the module docs.
         Kind::Neon if bytes.len() >= 16 => unsafe { neon::count_pop01238_bytes_neon(bytes, flip) },
         Kind::Scalar | Kind::Neon => super::count_pop01238_bytes_scalar(bytes, flip),
     }
@@ -687,7 +688,7 @@ pub(super) fn dp_sweep_row(
     // The register-resident kernel covers `jcap < 36` when rows hold whole 20- or 36-lane groups.
     let need_len = if jcap < 20 { 20 } else { 36 };
     let resident = jcap < 36 && stride >= 36 && row.len() >= need_len && prow.len() >= need_len;
-    // SAFETY: NEON is enabled at compile time.
+    // SAFETY: see the module docs.
     unsafe {
         match lvl.get() {
             Kind::Neon if resident => {
@@ -719,7 +720,7 @@ pub(super) unsafe fn dp_double_row<const TRI: bool>(
     dp0: &[f32],
 ) -> bool {
     match lvl.get() {
-        // SAFETY: NEON is enabled at compile time, plus the caller's contract.
+        // SAFETY: see the module docs, plus the caller's contract.
         // No triangular kernel: `DP_TRIANGULAR_ROWS` is false here.
         Kind::Neon if !TRI => unsafe {
             neon::dp_double_row_neon(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);

@@ -1673,7 +1673,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
 }
 
 #[cfg(test)]
-#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[cfg(feature = "std")]
 mod slot_layout_tests {
     use super::{JL_KAPPA_EFF, JL_LAMBDA, MAX_TREE_DEPTH, solve_slot_dp_with_layout};
     use alloc::vec;
@@ -1683,12 +1683,9 @@ mod slot_layout_tests {
     #[test]
     fn triangular_matches_rectangular_cost_and_traceback() {
         let mut rng = rand::rngs::StdRng::seed_from_u64(0x51_07_7A);
-        // Miri detects no AVX-512, so both settings take the same path there, and it runs fewer
-        // trials because it interprets every step of the solver.
-        let avx512_settings: &[bool] = if cfg!(miri) { &[true] } else { &[false, true] };
+        // Miri runs fewer trials because it interprets every step of the solver.
         let trials = if cfg!(miri) { 2 } else { 8 };
-        for &disable_avx512 in avx512_settings {
-            crate::simd::test_only::set_avx512_disabled(disable_avx512);
+        for lvl in crate::simd::test_only::levels() {
             let mut solved = 0;
             for sigma in [
                 2usize, 3, 7, 8, 15, 16, 31, 32, 63, 64, 65, 79, 80, 81, 127, 128, 129, 255, 256,
@@ -1713,7 +1710,7 @@ mod slot_layout_tests {
                     let mut rect = [0u16; MAX_TREE_DEPTH as usize + 1];
                     let mut tri = rect;
                     let want = solve_slot_dp_with_layout(
-                        crate::simd::level(),
+                        lvl,
                         &prefix,
                         sigma,
                         lam,
@@ -1726,7 +1723,7 @@ mod slot_layout_tests {
                         false,
                     );
                     let got = solve_slot_dp_with_layout(
-                        crate::simd::level(),
+                        lvl,
                         &prefix,
                         sigma,
                         lam,
@@ -1751,7 +1748,6 @@ mod slot_layout_tests {
                 solved >= 19,
                 "the comparison must include successful solves"
             );
-            crate::simd::test_only::set_avx512_disabled(false);
         }
     }
 }
