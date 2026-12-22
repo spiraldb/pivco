@@ -1755,7 +1755,16 @@ fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
     let forced = EncodedBytes::encode_with_tree(&input, fixed, opts.with_block_size(4096))?;
     assert_eq!(forced.tree(), small.tree());
     assert_eq!(large.serialized_len(), forced.serialized_len());
-    assert!(large.bodies() != forced.bodies());
+    assert_eq!(large.block_offsets_le(), forced.block_offsets_le());
+    assert_eq!(large.headers(), forced.headers());
+    for b in 0..large.num_blocks() {
+        assert_ne!(
+            large.as_view().block(b).body,
+            forced.as_view().block(b).body,
+            "identical vertical and horizontal payloads in block {b}"
+        );
+    }
+    assert_eq!(forced.decode()?, input);
 
     // Give the second segment a disjoint alphabet so it needs a local tree.
     let mut segments = input.clone();
