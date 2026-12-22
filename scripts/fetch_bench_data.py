@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = ["pyarrow==22.0.0", "numpy==2.3.5"]
 # ///
 
@@ -15,7 +15,7 @@ Run with `scripts/fetch-bench-data.sh`, which provides `pyarrow` and `numpy`. Wr
   submodule. `pivco-bench/build.rs` builds it.
 - `bytes/`: byte streams for the byte container. The 10 files the C repository ships in
   `extras/datasets/`, 8 Silesia files, 4 ClickBench string columns, and the 6 ClickBench columns
-  whose range after frame-of-reference fits a byte, as `u8`.
+  whose range after frame-of-reference fits a byte, as `u8`, plus 16 entropy streams.
 
 Every input is real data. Each download is checked against a pinned SHA-256, and a step whose
 output already exists is skipped, so a rerun only fetches what is missing.
@@ -35,6 +35,8 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
+
+import entropy_streams
 
 PIVCO_HUFFMAN_URL = "https://github.com/MarcinZukowski/pivco-huffman.git"
 # The commit `pivco` is based on; keep in step with the comparison in README.md.
@@ -156,6 +158,7 @@ def expected_files() -> set[str]:
     byte_files = {f"silesia.{n}" for n in SILESIA}
     byte_files |= {f"hits.{n}" for n in HITS_STRINGS}
     byte_files |= {f"hits.{n}.u8" for n in HITS_U8_COLUMNS}
+    byte_files.update(entropy_streams.DIGESTS)
     return byte_files
 
 
@@ -203,6 +206,7 @@ def main() -> None:
     fetch_reference_datasets(src, bytes_out)
     fetch_silesia(bytes_out)
     fetch_hits(root, bytes_out)
+    entropy_streams.fetch(bytes_out, download, write)
     prune(bytes_out)
     log(f"done: {root}")
 
