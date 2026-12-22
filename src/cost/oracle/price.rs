@@ -118,10 +118,10 @@ impl<'a> Prices<'a> {
         let vectors = usize::from(lv) + usize::from(rv);
         let kept = usize::from(lv) * l + usize::from(rv) * r;
         let bm = estimate_node_bitmap(n, r, usize::from(depth), vectors == 0, self.walk.pha);
-        let direct = depth == 0 && vectors == 0 && bm.kind == BitmapKind::Sparse;
+        let direct = vectors < 2 && bm.kind == BitmapKind::Sparse;
         let w = self.reset();
         w.add(0, Op::Node, n, NONE, fixed(75));
-        w.bitmap(0, n, l.min(r), &bm, direct);
+        w.bitmap(0, n, l.min(r), &bm, direct.then_some(kept));
         let bytes = bm.header_bytes + bm.body_bytes;
         if bm.kind == BitmapKind::Constant {
             if kept == 0 {

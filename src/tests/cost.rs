@@ -369,3 +369,47 @@ fn raw_block_costs_the_block_and_copy_steps() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn sparse_leaf_costs_follow_direct_decode() -> Result<()> {
+    let tree = PivcoTree::from_bytes(&[1, 0, 0, 1, 0, 1, 0, 2])?;
+    for target in TARGETS {
+        for (kept, op) in [(32, Op::Fill), (32736, Op::Copy)] {
+            let mut counts = [0; 256];
+            counts[..3].copy_from_slice(&[32768 - kept, kept / 2, kept / 2]);
+            let cost = Model::new(target).estimate(&tree, &counts, 32768, true)?;
+            let root_decodes = |op| {
+                cost.steps
+                    .iter()
+                    .any(|s| s.node == 0 && s.op == op && s.decode.ns > 0.)
+            };
+            assert!(root_decodes(Op::Sparse) && root_decodes(op));
+            assert!(!root_decodes(Op::OneVector) && !root_decodes(Op::SparseMerge));
+            assert!(
+                cost.steps
+                    .iter()
+                    .any(|s| s.op == Op::OneVector && s.encode.ns > 0.)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn neon_sparse_copy_prices_the_child_offset() -> Result<()> {
+    let tree = PivcoTree::from_bytes(&[1, 0, 0, 1, 0, 1, 0, 2])?;
+    let copy_ns = |minor: u64| -> Result<f64> {
+        let mut counts = [0; 256];
+        counts[..3].copy_from_slice(&[minor, 16384, 16384 - minor]);
+        let cost = Model::new(Target::Neon).estimate(&tree, &counts, 32768, true)?;
+        let copy = cost
+            .steps
+            .iter()
+            .find(|s| s.node == 0 && s.op == Op::Copy)
+            .unwrap();
+        Ok(copy.decode.ns)
+    };
+    // Both shifts move nearly the same number of bytes.
+    assert!(copy_ns(5)? > copy_ns(4)?);
+    Ok(())
+}

@@ -481,8 +481,14 @@ impl Walk<'_> {
             model.kernel(n, pack, n + kept + bitmap, tables),
             NONE,
         );
-        let direct_sparse = kind == BitmapKind::Sparse && id == 0 && vectors == 0;
-        self.bitmap(id, n, left_rows.min(right_rows), &estimate, direct_sparse);
+        let direct_sparse = kind == BitmapKind::Sparse && vectors < 2;
+        self.bitmap(
+            id,
+            n,
+            left_rows.min(right_rows),
+            &estimate,
+            direct_sparse.then_some(kept),
+        );
         if kind == BitmapKind::Constant && kept == 0 {
             self.fill(id, n);
         }
@@ -586,7 +592,7 @@ impl Walk<'_> {
         n: usize,
         minor: usize,
         estimate: &BitmapEstimate,
-        direct_sparse: bool,
+        sparse_vector: Option<usize>,
     ) {
         let model = self.model;
         let bitmap = n.div_ceil(8);
@@ -603,11 +609,29 @@ impl Walk<'_> {
             BitmapKind::Sparse => {
                 let mut enc = model.kernel(n, [5, 5, 5], bitmap + payload, 0);
                 enc.instructions += minor * 6;
-                let dst = if direct_sparse {
-                    self.fill(id, n);
-                    minor
-                } else {
-                    bitmap
+                // With a leaf, sparse positions go directly into the output.
+                // A common vector shifts runs up to the last exception. The
+                // histogram cannot locate it, so budget a full vector copy.
+                let (traffic, working_set, instructions) = match sparse_vector {
+                    Some(kept) if kept > minor => {
+                        // Child output starts at byte offset `minor`. At 32 KiB,
+                        // moving runs from a vertical NEON child costs about
+                        // twice as much when the shift breaks word alignment.
+                        let neon = if minor.is_multiple_of(4) { 16 } else { 32 };
+                        self.add(
+                            id,
+                            Op::Copy,
+                            kept,
+                            NONE,
+                            model.kernel(kept, [neon, 6, 4], 2 * kept, 0),
+                        );
+                        (payload + minor, n + payload, 12 + minor * 16)
+                    }
+                    Some(kept) => {
+                        self.fill(id, n);
+                        (payload + minor + kept, n + payload + kept, 12 + minor * 8)
+                    }
+                    None => (payload + bitmap, payload + bitmap, 12 + minor * 8),
                 };
                 self.add(
                     id,
@@ -615,9 +639,9 @@ impl Walk<'_> {
                     n,
                     enc,
                     Work {
-                        bytes: payload + dst,
-                        working_set: payload + if direct_sparse { n } else { bitmap },
-                        ..fixed(12 + minor * 8)
+                        bytes: traffic,
+                        working_set,
+                        ..fixed(instructions)
                     },
                 );
             }
