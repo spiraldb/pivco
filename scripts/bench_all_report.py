@@ -18,6 +18,11 @@ from statistics import median, quantiles
 
 MARKER = "<!-- pivco-bench-all -->"
 
+# Smallest paired speed change that gets a color. Identical codec code built twice on the CI
+# hosts moved whole rows by up to 3.7% in at least five of six pairs, mostly AVX2 encode, so a
+# 2% cutoff colored builds that only differ in code layout.
+NOISE = 0.05
+
 
 def load(path: str) -> dict[tuple[str, str, str], dict]:
     with open(path, newline="") as f:
@@ -123,11 +128,12 @@ def fmt_speedup(
         return fmt_ratio_delta(None, value=value)
     ratios = speedups(head_ns, base_ns)
     # A large median can hide disagreement between processes. Keep the number
-    # visible, but color it only if at least three quarters clear the same cutoff.
+    # visible, but color it only if at least three quarters clear the noise cutoff
+    # in the same direction.
     required = required_pairs(len(ratios))
     consistent = (
-        sum(r >= 1.02 for r in ratios) >= required
-        or sum(r <= 0.98 for r in ratios) >= required
+        sum(r >= 1 + NOISE for r in ratios) >= required
+        or sum(r <= 1 - NOISE for r in ratios) >= required
     )
     result = fmt_ratio_delta(median(ratios), value=value, highlight=consistent)
     if value or len(ratios) == 1:
@@ -198,11 +204,11 @@ def main() -> None:
         print("Changes vs base. 🟢 faster or smaller · 🔴 slower or larger · – no comparison.")
         if len(args.head) > 1:
             print(
-                f"Median of {len(args.head)} pairs. Speed changes need ≥2% in the same "
+                f"Median of {len(args.head)} pairs. Speed changes need ≥{NOISE:.0%} in the same "
                 f"direction in at least {required_pairs(len(args.head))} pairs for color."
             )
         else:
-            print("Speed changes below 2% are unmarked.")
+            print(f"Speed changes below {NOISE:.0%} are unmarked.")
         print()
     print("| Suite | Mode | Size (B) | Encode GB/s | Decode GB/s |")
     print("|---|---|---:|---:|---:|")
