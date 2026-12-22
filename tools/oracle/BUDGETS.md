@@ -28,7 +28,8 @@ Each policy minimizes screening latency within its own byte limit.
   strict limit would force a slower decode. It can exceed the strict limit.
 
 Screen in batches of at most 96 candidates with eight rounds normalized
-to Fast. Retime up to ten nominees per limit together and select from the
+to Fast. Retime up to ten nominees per limit together, plus the tree the
+cost model prefers within each limit, and select from the
 measured frontier using the first half of that schedule. Freeze all picks
 before a fresh replay with twice as many rounds. Speedup is the median
 paired throughput ratio relative to the default over the second half of
@@ -55,7 +56,8 @@ a tree from that same pool.
 
 Evaluate both on the untouched second half of the selection schedule.
 A positive throughput difference favors the timing-based pick. A negative
-one means it lost on confirmation. The later winner-only replay cannot
+one means it lost on confirmation. The model picks from every screened
+tree, but the pairwise and error columns cover only the nominees. The later winner-only replay cannot
 score every model pick, so it is excluded from this comparison.
 
 Pairwise accuracy counts correctly ordered pairs after removing prediction
