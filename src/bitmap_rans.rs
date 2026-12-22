@@ -192,7 +192,6 @@ fn enc_syms(enc: &[ByteEncodeInfo; 256]) -> [RansEncSym; 256] {
         x_max: enc[i].x_max,
         freq: u32::from(enc[i].freq),
         cumfreq: u32::from(enc[i].cumfreq),
-        recip: enc[i].recip,
     })
 }
 
