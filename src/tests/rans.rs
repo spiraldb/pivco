@@ -481,3 +481,70 @@ fn sparse_leaf_pairs_keep_dense_inspection_and_validate_indices() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn sparse_one_vector_merges_validate_positions_on_both_sides() -> Result<()> {
+    with_each_simd_level(|| {
+        // The child itself needs a two-vector merge. Exercise both orders of
+        // the children, including adjacent exceptions at the output boundaries.
+        for leaf_left in [false, true] {
+            let child = [1, 1, 0, 1, 0, 2, 1, 0, 3, 0, 4];
+            let leaf = [0, 0];
+            let mut wire = vec![1];
+            if leaf_left {
+                wire.extend(leaf);
+                wire.extend(child);
+            } else {
+                wire.extend(child);
+                wire.extend(leaf);
+            }
+            let tree = PivcoTree::from_bytes(&wire)?;
+            for (len, count) in [(1025, 4), (32768, 512)] {
+                for common_leaf in [false, true] {
+                    let mut input = vec![0; len];
+                    let mut rank = 0;
+                    for (i, sym) in input.iter_mut().enumerate() {
+                        let rare = i < count / 2 || i >= len - count / 2;
+                        if rare == common_leaf {
+                            *sym = 1 + rank % 4;
+                            rank = (rank + 1) % 4;
+                        }
+                    }
+                    let mut hdr = Vec::new();
+                    let mut body = Vec::new();
+                    ByteEncoder::new().encode_block(&tree, &input, true, &mut hdr, &mut body)?;
+                    let marker = if leaf_left == common_leaf {
+                        BitmapMarker::SparseOnes
+                    } else {
+                        BitmapMarker::SparseZeros
+                    };
+                    assert_eq!(hdr[0], marker.to_byte());
+                    let mut dec = ByteDecoder::new();
+                    let mut out = vec![0x55; len + 2];
+                    let block = ByteBlock {
+                        headers: &hdr,
+                        body: &body,
+                    };
+                    assert_eq!(dec.decode_block_slice(&tree, block, len)?, input);
+                    dec.decode_block(&tree, block, len, &mut out[1..=len])?;
+                    assert_eq!(&out[1..=len], input);
+                    // Duplicate, too few positions left for the rest, out of range.
+                    for bad in [0, len - 1, len] {
+                        body[2..4].copy_from_slice(&(bad as u16).to_le_bytes());
+                        let block = ByteBlock {
+                            headers: &hdr,
+                            body: &body,
+                        };
+                        assert!(dec.decode_block_slice(&tree, block, len).is_err());
+                        assert!(
+                            dec.decode_block(&tree, block, len, &mut out[1..=len])
+                                .is_err()
+                        );
+                    }
+                    assert_eq!((out[0], out[len + 1]), (0x55, 0x55));
+                }
+            }
+        }
+        Ok(())
+    })
+}
