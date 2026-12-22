@@ -9,6 +9,21 @@ short `## Summary` describing only what the PR changes:
 - Do not reference draft or source PRs (`Extracted from #...`, `Split out of #...`).
 - Do not list excluded changes, LOC counts, or `## Verification` command/test-count checklists.
 
+# Lint exceptions
+
+These rules cover everything except the benchmarks (`benches/` and `pivco-bench/`), which may use
+file-wide `#![allow(...)]`. Fix the code first. If a lint has to be silenced:
+
+- Use `#[expect(...)]`, never `#[allow(...)]`: an exception that is no longer needed then fails the
+  build. `clippy::allow_attributes` denies `allow`.
+- Put it on the smallest item or statement that triggers the lint, never on a whole file or module
+  (`#![expect(...)]`, or an attribute on a `mod`). CI rejects the `#![...]` form.
+- Give a `reason` unless the lint name says it all, as with `clippy::too_many_arguments`.
+- If the lint fires only in some builds, use `#[cfg_attr(<cfg>, expect(...))]` with that `cfg`. If
+  it depends on the Rust version, restructure the code: `expect` fails where the lint is silent.
+- Exceptions for the whole crate go in `[lints]` in `Cargo.toml`, and those for tests in
+  `clippy.toml`.
+
 # Golden files
 
 `tests/golden/` holds encoded containers that every reader must decode (see
