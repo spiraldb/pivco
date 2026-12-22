@@ -394,11 +394,7 @@ const FLAT_H_BLOCK: usize = 300;
 pub(super) const FLAT_V_BLOCK: usize = 1100;
 
 fn flat_values(d: u8, len: usize, seed: u64) -> Vec<u8> {
-    let syms = flat_symbols(d);
-    let mut rng = SplitMix64(seed);
-    (0..len)
-        .map(|_| syms[rng.below(syms.len() as u64) as usize])
-        .collect()
+    flat_values_of(&flat_symbols(d), len, seed)
 }
 
 fn flat_h_input() -> Vec<u8> {

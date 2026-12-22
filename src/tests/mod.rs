@@ -5,8 +5,6 @@
 
 #![allow(
     clippy::cast_lossless,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
     clippy::panic,
     clippy::similar_names,
     clippy::unwrap_used,

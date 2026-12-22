@@ -446,8 +446,8 @@ fn flat_and_leaf_blocks_reject_headers_and_bad_padding() -> Result<()> {
 }
 
 /// Fuzz all prefix truncations and 2,000+ random byte mutations across `decompress_bytes`,
-/// `decode_block_slice`, `get` (`decode_symbol_at`), and `evaluate_predicate` across `PH`, `PHA`,
-/// and `OP-PHA` containers and blocks with zero panics.
+/// `decode_block_slice`, `get` (`decode_symbol_at`), and `evaluate_predicate` across `OP-PH`,
+/// `PHA`, and `OP-PHA` containers and blocks with zero panics.
 #[test]
 fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
     with_each_simd_level(|| {
@@ -987,7 +987,7 @@ fn test_unaligned_blocks_packed_bits_and_into_bounds() -> Result<()> {
         }
     }
 
-    // Empty container `evaluate_predicate_into` and `decode_range_into` (including non-OP rejection).
+    // Empty container `evaluate_predicate_into` and `decode_range_into`.
     let empty_ph = EncodedBytes::encode(&[], ByteOptions::ph())?;
     let mut ws = crate::DecodeWorkspace::for_tree(empty_ph.tree(), 1);
     empty_ph.evaluate_predicate_into(BytePredicate::Eq(0), &mut ws, &mut [])?;
@@ -1007,9 +1007,7 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
     // 2. Permuted `Flat(8)`: wire opcode `0x08` followed by reversed symbol table `255..=0`.
     let mut perm_tree_bytes = Vec::with_capacity(257);
     perm_tree_bytes.push(crate::TreeOpcode::Flat { depth: 8 }.to_byte());
-    for s in (0..=255u8).rev() {
-        perm_tree_bytes.push(s);
-    }
+    perm_tree_bytes.extend((0..=255u8).rev());
     let perm_tree = PivcoTree::from_bytes(&perm_tree_bytes)?;
     assert!(!perm_tree.is_identity_flat8);
     assert!(perm_tree.has_all_256);
@@ -1249,6 +1247,7 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
     }
     Ok(())
 }
+
 #[test]
 fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
     let tree = PivcoTree::from_bytes(&[1, 0, 7, 0, 241])?;

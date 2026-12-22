@@ -55,6 +55,7 @@ use alloc::vec::Vec;
 use self::refwriter::Block;
 use self::refwriter::Choice;
 use self::refwriter::Node;
+use self::refwriter::gcd;
 use super::with_each_simd_level;
 use crate::BitmapMarker;
 use crate::ByteDecoder;
@@ -557,10 +558,6 @@ impl Seen {
             );
         }
     }
-}
-
-const fn gcd(a: usize, b: usize) -> usize {
-    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 #[cfg(not(pivco_bless))]

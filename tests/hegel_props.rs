@@ -131,11 +131,7 @@ fn draw_byte_input(tc: &TestCase) -> Vec<u8> {
         3 => {
             let len = tc.draw(gs::integers::<usize>().min_value(1).max_value(40_000));
             let mut rng = SplitMix64::new(tc.draw(gs::integers::<u64>()));
-            let mut out = Vec::with_capacity(len);
-            for _ in 0..len {
-                out.push(rng.next_u8());
-            }
-            out
+            (0..len).map(|_| rng.next_u8()).collect()
         }
         // Multi-regime stream (exercises segment-tree switching across blocks).
         _ => {
@@ -1042,7 +1038,7 @@ fn prop_tree_histogram_matches_naive(tc: TestCase) {
     let bytes = match kind {
         0 => tc.draw(gs::binary().max_size(1_024)),
         1 => {
-            // Exercise past `u16::MAX` (65_536) bin round boundaries.
+            // Exercise past `u16::MAX` (65_535) bin round boundaries.
             let len = tc.draw(gs::integers::<usize>().min_value(65_400).max_value(75_000));
             let val = tc.draw(gs::integers::<u8>());
             vec![val; len]
