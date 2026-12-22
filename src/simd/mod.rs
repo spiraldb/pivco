@@ -18,6 +18,10 @@
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
+pub(crate) mod kernels;
+pub(crate) use kernels::Dispatch;
+pub(crate) use kernels::MergeKernels;
+pub(crate) use kernels::with_merge_kernels;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
 #[cfg(target_arch = "x86_64")]
@@ -518,6 +522,7 @@ pub(crate) fn merge_vec_vec(
 /// Reads are clamped to `buf[k_right..]` and `right` so a corrupted `k_right` that disagrees with
 /// `popcount_bits(bm, k)` never reads out of bounds or panics; callers compare the returned `rc`
 /// against `k_right` afterwards.
+#[cfg(test)]
 #[inline]
 pub(crate) fn merge_vec_vec_in_place_left(
     bm: &[u8],
@@ -526,19 +531,7 @@ pub(crate) fn merge_vec_vec_in_place_left(
     right: &[u8],
     buf: &mut [u8],
 ) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    assert!(buf.len() >= k, "in-place left buffer too short for k={k}");
-    let buf_len = buf.len();
-    let out_ptr = buf.as_mut_ptr();
-    let l_off = k_right.min(buf_len);
-    let l_len = buf_len - l_off;
-    // SAFETY: `l_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `l_base` shares
-    // `out_ptr`'s provenance over `buf` with `l_len` readable bytes, and `merge_vec_vec_raw`
-    // clamps reads to `l_len` and `right.len()`.
-    unsafe {
-        let l_base = out_ptr.add(l_off).cast_const();
-        merge_vec_vec_raw(bm, k, l_base, l_len, right.as_ptr(), right.len(), out_ptr)
-    }
+    Dispatch.vec_vec_in_place_left(bm, k, k_right, right, buf)
 }
 
 /// In-place 2-way merge where `right` resides at `buf[k_left..]` and `left` is a separate buffer,
@@ -548,6 +541,7 @@ pub(crate) fn merge_vec_vec_in_place_left(
 /// Reads are clamped to `left` and `buf[k_left..]` so a corrupted `k_left` that disagrees with
 /// `k - popcount_bits(bm, k)` never reads out of bounds or panics; callers compare the returned
 /// `rc` against `k - k_left` afterwards.
+#[cfg(test)]
 #[inline]
 pub(crate) fn merge_vec_vec_in_place_right(
     bm: &[u8],
@@ -556,19 +550,7 @@ pub(crate) fn merge_vec_vec_in_place_right(
     k_left: usize,
     buf: &mut [u8],
 ) -> usize {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    assert!(buf.len() >= k, "in-place right buffer too short for k={k}");
-    let buf_len = buf.len();
-    let out_ptr = buf.as_mut_ptr();
-    let r_off = k_left.min(buf_len);
-    let r_len = buf_len - r_off;
-    // SAFETY: `r_off <= buf_len`, `out_ptr` is valid for `k <= buf_len` writes, `r_base` shares
-    // `out_ptr`'s provenance over `buf` with `r_len` readable bytes, and `merge_vec_vec_raw`
-    // clamps reads to `left.len()` and `r_len`.
-    unsafe {
-        let r_base = out_ptr.add(r_off).cast_const();
-        merge_vec_vec_raw(bm, k, left.as_ptr(), left.len(), r_base, r_len, out_ptr)
-    }
+    Dispatch.vec_vec_in_place_right(bm, k, left, k_left, buf)
 }
 
 /// Raw-pointer inner dispatcher for bounded constant-plus-vector merge:
@@ -670,7 +652,8 @@ unsafe fn merge_cst_side_tail_raw<const INVERT: bool>(
 }
 
 #[inline]
-fn merge_cst_side_in_place<const INVERT: bool>(
+fn merge_cst_side_in_place<const INVERT: bool, K: MergeKernels>(
+    kern: K,
     bm: &[u8],
     k: usize,
     cst_sym: u8,
@@ -692,7 +675,7 @@ fn merge_cst_side_in_place<const INVERT: bool>(
     // clamps reads to `v_len`.
     unsafe {
         let v_base = out_ptr.add(v_off).cast_const();
-        merge_cst_side_raw::<INVERT>(bm, k, cst_sym, v_base, v_len, vector_count, out_ptr)
+        kern.cst_side_raw::<INVERT>(bm, k, cst_sym, v_base, v_len, vector_count, out_ptr)
     }
 }
 
@@ -735,7 +718,7 @@ pub(crate) fn merge_cst_vec_in_place(
     k_left: usize,
     buf: &mut [u8],
 ) -> usize {
-    merge_cst_side_in_place::<false>(bm, k, cst0, k_left, buf)
+    Dispatch.cst_vec_in_place(bm, k, cst0, k_left, buf)
 }
 
 /// Bottom-up merge where `left` is a decoded buffer `vec_left` and `right` is a constant leaf
@@ -777,35 +760,13 @@ pub(crate) fn merge_vec_cst_in_place(
     cst1: u8,
     buf: &mut [u8],
 ) -> usize {
-    merge_cst_side_in_place::<true>(bm, k, cst1, k_right, buf)
+    Dispatch.vec_cst_in_place(bm, k, k_right, cst1, buf)
 }
 
 /// Bottom-up merge where both children are leaf symbols (`0 -> cst0`, `1 -> cst1`).
 #[inline]
 pub(crate) fn merge_cst_cst(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
-    assert!(bm.len() >= k.div_ceil(8), "bitmap too short for k={k}");
-    let out = &mut out[..k];
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        // SAFETY: `cfg` guarantees NEON; `bm` covers all `k` bits and `out.len() == k`.
-        unsafe { neon::merge_cst_cst_neon(bm, k, cst0, cst1, out) };
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let feats = x86::features();
-        if feats.avx512 {
-            // SAFETY: Runtime CPUID verified the AVX-512 set; `bm` covers `k` bits and `out.len() == k`.
-            unsafe { x86_512::merge_cst_cst_avx512(bm, k, cst0, cst1, out.as_mut_ptr()) };
-            return;
-        }
-        if feats.avx2 {
-            // SAFETY: Runtime CPUID verified `avx2`; `bm` covers `k` bits and `out.len() == k`.
-            unsafe { x86::merge_cst_cst_avx2(bm, k, cst0, cst1, out) };
-            return;
-        }
-    }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-    merge_cst_cst_scalar(bm, k, cst0, cst1, out);
+    Dispatch.cst_cst(bm, k, cst0, cst1, out);
 }
 
 /// Portable scalar implementation of [`merge_cst_cst`].

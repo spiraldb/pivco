@@ -78,6 +78,35 @@ pub(crate) struct X86Features {
     pub(crate) avx512_hist: bool,
 }
 
+/// The build enables every feature of [`X86Features::avx512`] (`-C target-cpu` or
+/// `-C target-feature`), so no CPU check is needed for it.
+pub(crate) const STATIC_AVX512: bool = cfg!(all(
+    target_feature = "avx512f",
+    target_feature = "avx512bw",
+    target_feature = "avx512dq",
+    target_feature = "avx512vl",
+    target_feature = "avx512vbmi",
+    target_feature = "avx512vbmi2",
+    target_feature = "bmi2",
+    target_feature = "popcnt"
+));
+
+/// The build enables `AVX2` and `POPCNT`.
+pub(crate) const STATIC_AVX2: bool = cfg!(all(target_feature = "avx2", target_feature = "popcnt"));
+
+/// The build enables `POPCNT`.
+const STATIC_POPCNT: bool = cfg!(target_feature = "popcnt");
+
+/// The build enables [`X86Features::avx512_vpopcnt`].
+const STATIC_AVX512_VPOPCNT: bool = STATIC_AVX512 && cfg!(target_feature = "avx512vpopcntdq");
+
+/// The build enables [`X86Features::avx512_hist`].
+const STATIC_AVX512_HIST: bool = STATIC_AVX512
+    && cfg!(all(
+        target_feature = "gfni",
+        target_feature = "avx512bitalg"
+    ));
+
 #[cfg(feature = "std")]
 static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
     let popcnt = std::arch::is_x86_feature_detected!("popcnt");
@@ -109,8 +138,33 @@ std::thread_local! {
     pub(super) static DISABLE_AVX2: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
+/// The kernels' feature sets. Features the build enables read as constants, so checks on them
+/// fold away.
 #[inline]
 pub(crate) fn features() -> X86Features {
+    // With every set fixed by the build, skip the detection, and its lazy initialisation, too.
+    let feats = if STATIC_AVX512_VPOPCNT && STATIC_AVX512_HIST {
+        X86Features {
+            popcnt: true,
+            avx2: true,
+            avx512: true,
+            avx512_vpopcnt: true,
+            avx512_hist: true,
+        }
+    } else {
+        detected_features()
+    };
+    X86Features {
+        popcnt: STATIC_POPCNT || feats.popcnt,
+        avx2: STATIC_AVX2 || feats.avx2,
+        avx512: STATIC_AVX512 || feats.avx512,
+        avx512_vpopcnt: STATIC_AVX512_VPOPCNT || feats.avx512_vpopcnt,
+        avx512_hist: STATIC_AVX512_HIST || feats.avx512_hist,
+    }
+}
+
+#[inline]
+fn detected_features() -> X86Features {
     #[cfg(feature = "std")]
     {
         #[cfg(test)]

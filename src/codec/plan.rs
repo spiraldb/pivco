@@ -19,16 +19,15 @@ use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::inspect::Field;
 use crate::inspect::Trace;
+use crate::simd::Dispatch;
 use crate::simd::MERGE_OVERREAD;
+use crate::simd::MergeKernels;
 use crate::simd::map_bytes_lut_unchecked;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec;
-use crate::simd::merge_cst_vec_in_place;
 use crate::simd::merge_vec_cst;
-use crate::simd::merge_vec_cst_in_place;
 use crate::simd::merge_vec_vec;
-use crate::simd::merge_vec_vec_in_place_left;
-use crate::simd::merge_vec_vec_in_place_right;
+use crate::simd::with_merge_kernels;
 use crate::tree::ChildSpec;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
@@ -84,8 +83,8 @@ impl DecodeWorkspace {
         } else {
             &mut []
         };
-        DirectDec::new(tree, hdr, body, &mut bm_buf, trace)
-            .decode_root(block_len, root_buf, scratch)?;
+        with_merge_kernels!(kern => DirectDec::new(tree, hdr, body, &mut bm_buf, trace, kern)
+            .decode_root(block_len, root_buf, scratch))?;
         Ok(&root_buf[..block_len])
     }
 
@@ -118,33 +117,35 @@ impl DecodeWorkspace {
         self.ensure_for_tree(tree, block_len, tight && !tree.has_vec_vec);
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-        let mut no_trace = ();
-        let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace);
-        if tight {
-            let (root_buf, scratch) = if tree.has_vec_vec {
-                // Scratch already holds two blocks and one padded tail. Use two
-                // cache lines of its prefix for a second tail and up to 63 bytes
-                // of rounding so both children start on a cache line.
-                let both = aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET - 2 * 64);
-                let split = block_len.next_multiple_of(64) + MERGE_OVERREAD;
-                debug_assert!(both.len() >= split + block_len + MERGE_OVERREAD);
-                both.split_at_mut(split)
+        with_merge_kernels!(kern => {
+            let mut no_trace = ();
+            let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace, kern);
+            if tight {
+                let (root_buf, scratch) = if tree.has_vec_vec {
+                    // Scratch already holds two blocks and one padded tail. Use two
+                    // cache lines of its prefix for a second tail and up to 63 bytes
+                    // of rounding so both children start on a cache line.
+                    let both = aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET - 2 * 64);
+                    let split = block_len.next_multiple_of(64) + MERGE_OVERREAD;
+                    debug_assert!(both.len() >= split + block_len + MERGE_OVERREAD);
+                    both.split_at_mut(split)
+                } else {
+                    (
+                        aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET),
+                        &mut [][..],
+                    )
+                };
+                dec.decode_root_exact(block_len, root_buf, scratch, &mut out[..block_len])?;
+                dec.finish()
             } else {
-                (
-                    aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET),
-                    &mut [][..],
-                )
-            };
-            dec.decode_root_exact(block_len, root_buf, scratch, &mut out[..block_len])?;
-            dec.finish()
-        } else {
-            let scratch = if tree.has_vec_vec {
-                aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
-            } else {
-                &mut []
-            };
-            dec.decode_root(block_len, out, scratch)
-        }
+                let scratch = if tree.has_vec_vec {
+                    aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
+                } else {
+                    &mut []
+                };
+                dec.decode_root(block_len, out, scratch)
+            }
+        })
     }
 }
 
@@ -235,7 +236,7 @@ fn decode_leaf_pair_root<T: Trace>(
     trace.node(0, len);
     let (hdr, body) = (block.headers, block.body);
     let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-    let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, trace);
+    let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, trace, Dispatch);
     match parse_internal_node_traced(
         true,
         len,
@@ -289,7 +290,7 @@ fn err_popcount_mismatch(got: usize, expected: usize) -> crate::Error {
 /// Compact state for single-pass recursive DFS block decoding. Bundling the invariant tree/wire
 /// slices and cursors keeps recursive calls to 5 arguments (7 registers on aarch64 — zero stack
 /// argument spills) and avoids constructing a per-block plan buffer.
-struct DirectDec<'a, T: Trace> {
+struct DirectDec<'a, T: Trace, K: MergeKernels> {
     tree: &'a PivcoTree,
     hdr: &'a [u8],
     hcur: usize,
@@ -297,10 +298,11 @@ struct DirectDec<'a, T: Trace> {
     bcur: usize,
     bm_buf: &'a mut [MaybeUninit<u8>; MAX_BM_BYTES],
     trace: &'a mut T,
+    kern: K,
     err: Option<crate::Error>,
 }
 
-impl<'a, T: Trace> DirectDec<'a, T> {
+impl<'a, T: Trace, K: MergeKernels> DirectDec<'a, T, K> {
     #[inline]
     fn new(
         tree: &'a PivcoTree,
@@ -308,6 +310,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         body: &'a [u8],
         bm_buf: &'a mut [MaybeUninit<u8>; MAX_BM_BYTES],
         trace: &'a mut T,
+        kern: K,
     ) -> Self {
         Self {
             tree,
@@ -317,6 +320,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             bcur: 0,
             bm_buf,
             trace,
+            kern,
             err: None,
         }
     }
@@ -475,7 +479,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         match (left_child, right_child) {
             (ChildSpec::Leaf(l_sym), ChildSpec::Leaf(r_sym)) => {
                 let bm_slice = bm.materialize(block_len, self.bm_buf, self.trace)?;
-                merge_cst_cst(bm_slice, block_len, l_sym, r_sym, caller_out);
+                self.kern
+                    .cst_cst(bm_slice, block_len, l_sym, r_sym, caller_out);
             }
             (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                 if k_right > 0 && !self.decode_node(r_idx, k_right, root_buf, scratch) {
@@ -606,7 +611,8 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                             Err(e) => return self.fail(e),
                         };
                         self.trace.bitmap(node_idx, bm_slice);
-                        merge_cst_cst(bm_slice, len, l_sym, r_sym, &mut out[..len]);
+                        self.kern
+                            .cst_cst(bm_slice, len, l_sym, r_sym, &mut out[..len]);
                     }
                     (ChildSpec::Leaf(l_sym), ChildSpec::Node(r_idx)) => {
                         if k_right > 0 && !self.decode_node(r_idx, k_right, &mut out[k_left..], scr)
@@ -618,7 +624,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                             Err(e) => return self.fail(e),
                         };
                         self.trace.bitmap(node_idx, bm_slice);
-                        let vc = merge_cst_vec_in_place(bm_slice, len, l_sym, k_left, out);
+                        let vc = self
+                            .kern
+                            .cst_vec_in_place(bm_slice, len, l_sym, k_left, out);
                         if vc != k_right {
                             return self.fail(err_popcount_mismatch(vc, k_right));
                         }
@@ -633,7 +641,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                             Err(e) => return self.fail(e),
                         };
                         self.trace.bitmap(node_idx, bm_slice);
-                        let vc = merge_vec_cst_in_place(bm_slice, len, k_right, r_sym, out);
+                        let vc = self
+                            .kern
+                            .vec_cst_in_place(bm_slice, len, k_right, r_sym, out);
                         if vc != k_left {
                             return self.fail(err_popcount_mismatch(vc, k_left));
                         }
@@ -656,7 +666,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                                 Err(e) => return self.fail(e),
                             };
                             self.trace.bitmap(node_idx, bm_slice);
-                            let rc = merge_vec_vec_in_place_left(bm_slice, len, k_right, scr, out);
+                            let rc = self
+                                .kern
+                                .vec_vec_in_place_left(bm_slice, len, k_right, scr, out);
                             if rc != k_right {
                                 return self.fail(err_popcount_mismatch(rc, k_right));
                             }
@@ -677,7 +689,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                                 Err(e) => return self.fail(e),
                             };
                             self.trace.bitmap(node_idx, bm_slice);
-                            let rc = merge_vec_vec_in_place_right(bm_slice, len, scr, k_left, out);
+                            let rc = self
+                                .kern
+                                .vec_vec_in_place_right(bm_slice, len, scr, k_left, out);
                             if rc != k_right {
                                 return self.fail(err_popcount_mismatch(rc, k_right));
                             }

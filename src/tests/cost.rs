@@ -154,8 +154,9 @@ fn detect_names_the_dispatched_backend() {
             Target::Avx2
         };
         assert_eq!(Target::detect(), dispatched);
+        // A build that enables AVX-512 uses it with no CPU check, so tests cannot turn it off.
         #[cfg(feature = "std")]
-        {
+        if !crate::simd::x86::STATIC_AVX512 {
             crate::simd::test_only::set_avx512_disabled(true);
             let forced = Target::detect();
             crate::simd::test_only::set_avx512_disabled(false);
