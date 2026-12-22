@@ -105,7 +105,7 @@ fn assert_view_matches(view: &BytesView<'_>, enc: &EncodedBytes, input: &[u8]) -
     assert_eq!(out, input);
     assert!(view.decode_into(&mut vec![0u8; input.len() + 1]).is_err());
 
-    let step = (input.len() / 509).max(1);
+    let step = (input.len() / if cfg!(miri) { 31 } else { 509 }).max(1);
     for i in (0..input.len())
         .step_by(step)
         .chain(input.len().checked_sub(1))
@@ -173,7 +173,7 @@ fn test_view_from_parts_matches_encoded_bytes() -> Result<()> {
         (0..=255u8).cycle().take(3 * 256 + 17).collect(),
         skewed(DEFAULT_BYTE_BLOCK_SIZE + 77, 4),
     ];
-    for opts in modes {
+    for opts in modes.into_iter().step_by(if cfg!(miri) { 3 } else { 1 }) {
         for block_size in [7, 13, 0] {
             let opts = opts.with_block_size(block_size);
             for input in &inputs {

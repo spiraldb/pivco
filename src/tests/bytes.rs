@@ -225,7 +225,10 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
         ByteOptions::op_pha()
             .with_allow_flat(false)
             .with_block_size(crate::MAX_BYTE_BLOCK_SIZE),
-    ] {
+    ]
+    .into_iter()
+    .step_by(if cfg!(miri) { 2 } else { 1 })
+    {
         let encoded = EncodedBytes::encode(&input, opts)?;
         assert_eq!(encoded.tree().rank_to_sym().len(), crate::MAX_SYMBOLS);
         assert_eq!(encoded.len(), input.len());

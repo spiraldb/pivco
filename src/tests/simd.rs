@@ -160,8 +160,14 @@ fn simd_decode_merges_and_popcount_match_scalar() {
         // The generous padding makes both vector inputs at least k + 16 bytes long,
         // exercising the unchecked pipeline for disjoint and both in-place directions.
         // Seven and eight bytes straddle the NEON partial-byte load threshold.
-        for slack in [0, 7, 8, MERGE_OVERREAD, 2_049 + MERGE_OVERREAD] {
+        for slack in [0, 7, 8, MERGE_OVERREAD, 2_049 + MERGE_OVERREAD]
+            .into_iter()
+            .step_by(if cfg!(miri) { 2 } else { 1 })
+        {
             for &k in &lengths {
+                if cfg!(miri) && k > 1_025 {
+                    continue;
+                }
                 let bm = make_bm(k, pat, 0xD00D_0000 + (pat_i as u64) * 997 + k as u64);
                 let pop_ref = naive_popcount(&bm, k);
                 assert_eq!(popcount_bits(&bm, k), pop_ref);
