@@ -171,19 +171,29 @@ fn detect_names_the_dispatched_backend() {
 fn raw_block_costs_the_block_and_copy_steps() -> Result<()> {
     let tree = PivcoTree::from_histogram(&[100; 256], crate::PivcoTreeMode::Huffman, true);
     assert!(tree.is_identity_flat8);
-    for n in [1, 100, 4096, MAX_BYTE_BLOCK_SIZE] {
+    for n in [1, 63, 64, 65, 100, 4096, MAX_BYTE_BLOCK_SIZE] {
         let data: Vec<u8> = (0..=255u8).cycle().take(n).collect();
         for target in TARGETS {
             let model = Model::new(target);
             let c = model.estimate(&tree, &histogram(&data), n, false)?;
-            let steps: f64 = c
-                .steps
-                .iter()
-                .filter(|s| matches!(s.op, Op::Block | Op::Copy))
-                .map(|s| s.decode.ns)
-                .sum();
-            assert!(steps > 0.0);
-            assert_eq!(model.raw_decode_ns(n), steps, "{target:?} {n}");
+            let cost = |op| {
+                let ns: f64 = c
+                    .steps
+                    .iter()
+                    .filter(|s| s.op == op)
+                    .map(|s| s.decode.ns)
+                    .sum();
+                assert!(ns > 0.0, "{target:?}, {n} rows, {op:?} cost {ns} ns");
+                ns
+            };
+            let block = cost(Op::Block);
+            let copy = cost(Op::Copy);
+            let raw = model.raw_decode_ns(n);
+            assert_eq!(
+                raw.to_bits(),
+                (block + copy).to_bits(),
+                "{target:?}, {n} rows, raw {raw} ns, block {block} ns, copy {copy} ns"
+            );
         }
     }
     Ok(())
