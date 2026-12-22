@@ -10,7 +10,7 @@
 //!   `vqtbl2q` merges, 64B/iter table-free `vqtbl1q` `merge_cst_cst`, `d in 2..=8` flat pack and
 //!   unpack (including 16-wide `ryg` `d = 7`), 16-register 256-entry LUT gather, node-specialized
 //!   encoder partitions (`build_bitmap_ge_neon`, `partition_one_side_neon`, `p16rev`
-//!   `partition_ranks_neon`), 32-lane byte-rANS encode/decode, and 8-stripe histogram.
+//!   `partition_ranks_neon`), 32-lane byte-rANS encode/decode, and `0/1`-byte histogram.
 //! - `x86_64` runtime-dispatched: `AVX-512` (`VPEXPANDB`, `VPCOMPRESSB`, `VPMULTISHIFTQB`,
 //!   `VPERMI2B`, `VPOPCNTQ`, gather rANS, and `GFNI`+`BITALG` histogram) and `AVX2` (`+ POPCNT`).
 //! - Portable bounded scalar fallbacks on all other targets.
@@ -35,8 +35,8 @@ mod x86_encode_spine;
 /// (64 bytes with AVX-512) never read out of bounds or drop out of the fast loop.
 pub(crate) const MERGE_OVERREAD: usize = 64;
 
-/// Bytes past `len` reserved in [`partition_ranks_by_pivot`]'s left and right outputs so 64-wide
-/// SIMD kernels can store whole vectors.
+/// Bytes past `len` reserved in [`partition_ranks_for_children`]'s left and right outputs so
+/// 64-wide SIMD kernels can store whole vectors.
 pub(crate) const PARTITION_SLACK: usize = 64;
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -1666,7 +1666,7 @@ pub(crate) fn try_encode_flat_root(
             // Reserve 16 bytes past `nbytes` so 16-byte SIMD stores never touch unreserved memory.
             dst.reserve(nbytes + 16);
             // SAFETY: `dst` has at least `nbytes + 16` spare bytes, and `encode_flat_root_neon`
-            // plus `pack_flat_mapped_tail_raw` initialize every byte in `0..nbytes`.
+            // plus `pack_flat_tail_raw` initialize every byte in `0..nbytes`.
             let res = unsafe {
                 let out_ptr = dst.as_mut_ptr().add(start_len);
                 if has_all_256 {
@@ -1893,7 +1893,7 @@ fn pack_64_bytes01_scalar(bytes01: &[u8]) -> u64 {
 
 #[cfg(all(test, target_arch = "aarch64", feature = "std"))]
 std::thread_local! {
-    /// Lets tests verify NEON slot-DP sweeps against the scalar fallback on `aarch64`.
+    /// Lets tests run the scalar fallbacks of the NEON kernels that check this on `aarch64`.
     static DISABLE_NEON_FAST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
@@ -2111,6 +2111,7 @@ pub(crate) fn dp_trace_packed(
     }
     picked
 }
+
 /// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
 /// returning `false` without touching `cost` when none applies.
 ///
@@ -2471,7 +2472,8 @@ pub(crate) fn partition_mapped_root(
     {
         assert!(mapped_partition_available());
         assert!(bm.len() >= symbols.len().div_ceil(8));
-        assert!(left.len() >= symbols.len() + 64 && right.len() >= symbols.len() + 64);
+        let side_len = symbols.len() + PARTITION_SLACK;
+        assert!(left.len() >= side_len && right.len() >= side_len);
         macro_rules! run {
             ($l:literal, $r:literal) => {{
                 // SAFETY: Runtime gate checks all required features, all outputs are bounded above,

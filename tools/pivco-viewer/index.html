@@ -23,7 +23,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-
 h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;margin:0;line-height:1.1}
 h1{font-size:clamp(28px,3.4vw,40px);text-wrap:balance}
 h2{font-size:19px}
-code,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13px}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13px}
 a{color:var(--mintd)}
 .band{padding:20px max(3vw,14px)}
 header.band{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:end;justify-content:space-between;border-bottom:1px solid var(--line)}
@@ -246,7 +246,7 @@ function why(r) {
   switch (r.kind) {
     case "magic": return "Identifies a self-contained byte container. A reader rejects anything else before it reads further.";
     case "version": return "The viewer reads version 1 containers. Other versions are rejected.";
-    case "header_reserved": return "Reserved header bytes, must be zero. Keep every integer field in the 24-byte header naturally aligned; a reader rejects non-zero values.";
+    case "header_reserved": return "Reserved header bytes, must be zero. They keep every integer field in the 24-byte header naturally aligned; a reader rejects non-zero values.";
     case "features": return "Feature bits 0–31 (u32 little-endian). Bit 0 enables SEGMENT_TREES. All other bits are reserved and must be zero.";
     case "block_size": return "Bytes per block, u16 little-endian. Blocks decode independently, and a block's working set stays in L1/L2: the default is 32,768 (16,384 on Apple Silicon).";
     case "len": return "Total decoded length, u64 little-endian. The block count is ceil(len / block_size); the last block holds the remainder. No per-block length is stored.";
@@ -627,7 +627,7 @@ function canvasIn(host, key) { let cv = host.querySelector("canvas"); if (!cv ||
 const MINT = "#b8f5d0", MINTD = "#0c7a45";
 
 /* ---- Bitmap pane ---- */
-let BM = null; // {b, node, e, cols, cell, hl:[lo,hi)}
+let BM = null; // {e, cols, cell}
 function curEntry() { if (!cur) return null; const info = blockInfo(cur.block); return info ? info.get(cur.node) : null; }
 function drawPanes() { drawBitmap(); drawRans(); markTabs(); }
 function markTabs() {
@@ -651,7 +651,6 @@ function drawBitmap(hl) {
   }
   const m = e.marker || {type: "?"}, L = symsUnder(t, nd.l), R = symsUnder(t, nd.r);
   const show = a => a.length > 8 ? a.slice(0, 8).map(symShort).join(" ") + ` +${a.length - 8}` : a.map(symShort).join(" ");
-  const coded = regOf(cur.block, e.node, "raw_bitmap") || regOf(cur.block, e.node, "sparse_positions") || regOf(cur.block, e.node, "rans_words") || regOf(cur.block, e.node, "rans_states");
   let cost = m.type === "all_zero" || m.type === "all_one" ? "1 marker byte, nothing in body" : "";
   if (!cost) { const bodyRegs = S.regs.filter(r => r.block === cur.block && r.node === e.node && r.kind !== "marker" && r.kind !== "n_right" && r.kind !== "rans_coded_len" && r.kind !== "sparse_count"); const nb = bodyRegs.reduce((a, r) => a + r.e - r.s, 0); cost = `${nb} body bytes for ${Math.ceil(e.n / 8)} raw (${(nb * 8 / e.n).toFixed(2)} bits per value)`; }
   head.innerHTML = `<h3>Node n${e.node} in block ${cur.block} · ${esc(m.type.replace("_", " "))} · n = ${e.n.toLocaleString()}</h3>0 → left {${esc(show(L))}} <b>${(e.n - e.nRight).toLocaleString()}</b> · 1 → right {${esc(show(R))}} <b>${e.nRight.toLocaleString()}</b> · ${esc(cost)}`;
@@ -674,13 +673,12 @@ function drawBitmap(hl) {
   }
   // Byte boundaries every 8 bits.
   if (!big && cols >= 16) { g.fillStyle = "rgba(127,127,127,.35)"; for (let c = 8; c < cols; c += 8) g.fillRect(c * (cell + gap) - 1, 0, 1, Hd); }
-  BM = {e, cols, cell: cell + gap, hl};
+  BM = {e, cols, cell: cell + gap};
   if (hl) { const y = Math.floor(hl[0] / cols) * (cell + gap); if (y < host.scrollTop || y > host.scrollTop + host.clientHeight - cell) host.scrollTop = Math.max(0, y - host.clientHeight / 3); }
   if (!hl) $("bm-read").innerHTML = `<span class="m">Bit i is node value i, LSB-first. Dark = 1 = goes right.${big ? " Each cell shows its value." : ""} Point at a bit.</span>`;
 }
 function bitReadout(i) {
   const e = BM.e, blk = S.layout.blocks[cur.block], bit = (e.bits[i >> 3] >> (i & 7)) & 1, p = e.pos[i];
-  const t = blk.tree, nd = S.layout.trees[t].nodes[e.node];
   let where = "";
   const raw = regOf(cur.block, e.node, "raw_bitmap");
   if (raw) { where = `wire byte 0x${hx(raw.s + (i >> 3), 4)} bit ${i & 7}`; ext = [raw.s + (i >> 3), raw.s + (i >> 3) + 1]; }
@@ -701,7 +699,7 @@ $("bm-cv").addEventListener("mouseleave", () => { if (ext) { ext = null; render(
 $("bm-cv").addEventListener("click", () => { if (ext) { const o = ext[0]; pin = o; hover = o; scrollTo(o); render(); card(o); } });
 
 /* ---- rANS pane ---- */
-let RS = null; // {e, cell, stripes, steps by byte}
+let RS = null; // {e, cell, lab, stripes, byByte, nbytes, sr, wr}
 function drawRans(hl) {
   const head = $("rs-head"), host = $("rs-cv");
   const e = curEntry();
@@ -771,7 +769,7 @@ function syncPanes(r, a) {
   let bhl = null, rhl = null;
   if (r.kind === "raw_bitmap") bhl = [off * 8, off * 8 + 8];
   if (r.kind === "sparse_positions" && e) { const p = Number(le(S.bytes, r.s + 2 * (off >> 1), 2)); bhl = [p, p + 1]; }
-  if (r.kind === "rans_states") { rhl = {lane: off >> 2, scroll: 0}; bhl = null; }
+  if (r.kind === "rans_states") rhl = {lane: off >> 2, scroll: 0};
   if (r.kind === "rans_words" && e?.rans) { const k = off >> 1, st = e.rans.find(s => s[2] === k); if (st) { rhl = {word: k, scroll: st[0] >> 5}; bhl = [st[0] * 8, st[0] * 8 + 8]; } }
   drawBitmap(bhl); drawRans(rhl);
   if (bhl && BM) { const hi = Math.min(bhl[1], BM.e.n) - 1; $("bm-read").innerHTML = `<span class="m">${hi > bhl[0] ? `Bits ${bhl[0]}–${hi}` : `Bit ${bhl[0]}`} of node n${BM.e.node}, from the hovered byte.</span>`; }
@@ -879,7 +877,7 @@ const fail = e => { $("err").style.display = "block"; $("err").textContent = Str
 const byteOpts = () => ({mode: +$("b-mode").value, bs: +$("b-bs").value || 32768, seg: +$("b-seg").value, flat: $("b-flat").checked});
 function showContainer(c) { load(c, inspectBytes(c)); }
 function runBytes(input) { try { showContainer(compress(input, byteOpts())); } catch (e) { fail(e); } }
-$("go-bytes").addEventListener("click", () => runBytes(new TextEncoder().encode($("t-bytes").value)));
+$("go-bytes").addEventListener("click", () => runBytes(enc($("t-bytes").value)));
 async function openFile(f) {
   if (f.size > 4 << 20) { fail(`${f.name} is ${f.size.toLocaleString()} bytes; the viewer opens files up to 4 MiB.`); return; }
   const b = new Uint8Array(await f.arrayBuffer());

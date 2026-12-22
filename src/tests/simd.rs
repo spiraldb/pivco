@@ -87,6 +87,7 @@ fn test_simd_decode_merges_and_popcount_match_scalar() -> Result<()> {
     })
 }
 
+#[expect(clippy::similar_names)]
 fn simd_decode_merges_and_popcount_match_scalar() {
     #[derive(Clone, Copy)]
     enum Pattern {
@@ -466,6 +467,7 @@ fn test_simd_merge_corrupted_counts_bounds_safe() -> Result<()> {
     })
 }
 
+#[expect(clippy::similar_names)]
 fn simd_merge_corrupted_counts_bounds_safe() {
     let mut rng = StdRng::seed_from_u64(0xC0DE_007E_D5AF_E123);
     let lengths = [
@@ -742,7 +744,7 @@ fn test_simd_accumulate_histogram() -> Result<()> {
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x4157_064A);
 
-        // Short inputs stay below the SIMD threshold and leave `counts` untouched.
+        // Short random inputs fit no SIMD kernel and leave `counts` untouched.
         for short_len in [0usize, 1, 256, 4095] {
             let short: Vec<u8> = (0..short_len).map(|_| rng.random::<u8>()).collect();
             let mut counts = [7u64; 256];
@@ -750,9 +752,9 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             assert_eq!(counts, [7u64; 256]);
         }
 
-        // Inputs >= 4096 trigger NEON (`>= 4096`) and AVX-512 GFNI+BITALG (`>= 16384`).
-        // Mix 64-byte uniform runs (hitting NEON's `vminvq_u8` uniform-block shortcut), skewed
-        // bytes, and full-alphabet random bytes, plus non-64-aligned tails.
+        // The AVX-512 histogram kernel takes inputs of at least 16 KiB.
+        // Mix 64-byte uniform runs, skewed bytes, and full-alphabet random bytes, plus
+        // non-64-aligned tails.
         for len in [4096usize, 4097, 4159, 8253, 20_000] {
             let mut data = vec![0u8; len];
             let mut pos = 0usize;
@@ -1369,13 +1371,7 @@ fn test_flat_decode_output_alignment() -> Result<()> {
                 }
                 for offset in 0..64 {
                     let mut out = vec![0xA7u8; offset + n + 64];
-                    crate::simd::unpack_flat_codes(
-                        depth,
-                        n,
-                        &packed,
-                        &c2s,
-                        &mut out[offset..offset + n],
-                    );
+                    unpack_flat_codes(depth, n, &packed, &c2s, &mut out[offset..offset + n]);
                     assert_eq!(&out[offset..offset + n], &want);
                     assert!(
                         out[..offset]

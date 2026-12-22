@@ -8,14 +8,12 @@
 //! 1. **Constant (`AllZero` / `AllOne`)**: 1 marker byte in `node_headers`, 0 bytes in `body`.
 //! 2. **Sparse minority bit positions (`SparseOnes` / `SparseZeros`)**: `count * 64 <= n`,
 //!    `b & 1` zero pad byte + `count` strictly ascending `u16` positions `< n` in `body`, scanned
-//!    directly in `O(count)` for point lookups and prefix sums or scattered into a reusable L1
+//!    directly in `O(count)` for point lookups or scattered into a reusable L1
 //!    bitmap buffer right before SIMD merges.
 //! 3. **32-lane static Bernoulli byte-rANS (`Rans`)**: 16 static byte-alphabet tables built with
 //!    exact integer arithmetic at rational minority-bit probabilities `p_k = (k + 1) / 64` for
 //!    `k in 0..16`, `(4 - (b & 3)) & 3` zero pad bytes + `32` `u32` lane states + `u16`
 //!    renormalization words in `body`.
-
-#![expect(clippy::cast_possible_truncation)]
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -699,7 +697,7 @@ fn min_possible_rans_bits(nbytes: usize, n_minor: usize) -> u64 {
 /// Bitmask for the valid low bits of the final byte of a `len`-bit bitmap (`0xFF` when byte-aligned).
 #[inline]
 const fn tail_mask(len: usize) -> u8 {
-    if len.trailing_zeros() >= 3 {
+    if len.is_multiple_of(8) {
         0xFFu8
     } else {
         (1u8 << (len & 7)) - 1
@@ -874,22 +872,14 @@ pub(crate) fn encode_static_byte_rans_into(
 ) -> [u32; BM_LANES] {
     emitted_rev.clear();
     let table = &static_tables()[table_idx];
-    let nbytes = bm.len();
     let mut states = [BM_RANS_L; BM_LANES];
-    if nbytes == 0 {
+    if bm.is_empty() {
         return states;
     }
     let mask = tail_mask(len);
 
     let flip = if xor_flip { 0xFFu8 } else { 0 };
-    if encode_byte_rans_simd(
-        &bm[..nbytes],
-        flip,
-        mask,
-        &table.enc_soa,
-        &mut states,
-        emitted_rev,
-    ) {
+    if encode_byte_rans_simd(bm, flip, mask, &table.enc_soa, &mut states, emitted_rev) {
         return states;
     }
     encode_static_byte_rans_scalar_into(bm, len, xor_flip, table_idx, emitted_rev)
@@ -975,8 +965,7 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
         "Invalid PIVCO byte-rANS payload length {}",
         payload.len()
     );
-    let table = &static_tables()[table_idx];
-    let dec_packed = &table.dec_packed;
+    let dec_packed = &static_tables()[table_idx].dec_packed;
     let mut states = [0u32; BM_LANES];
     let mut bad_init = false;
     for (lane_state, chunk) in states
@@ -999,14 +988,7 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
     let simd = if trace.wants_rans_steps() {
         None
     } else {
-        decode_byte_rans(
-            &mut states,
-            &table.dec_packed,
-            words,
-            xor_mask,
-            BM_RANS_L,
-            out,
-        )
+        decode_byte_rans(&mut states, dec_packed, words, xor_mask, BM_RANS_L, out)
     };
     let n_stripes = match simd {
         Some(read) => {
@@ -1098,8 +1080,8 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
 
     // SAFETY: Every element in `0..nbytes` was written above across `0..n_stripes`.
     let init = unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), nbytes) };
-    if (len & 7) != 0 && nbytes > 0 {
-        init[nbytes - 1] &= (1u8 << (len & 7)) - 1;
+    if let Some(last) = init.last_mut() {
+        *last &= tail_mask(len);
     }
     Ok(init)
 }
@@ -1109,7 +1091,6 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
 fn validate_sparse_count(count: usize, len: usize) -> Result<()> {
     pivco_ensure!(
         count >= 1
-            && count <= len
             && count
                 .checked_mul(BM_SPARSE_MAX_RATIO_INV)
                 .is_some_and(|v| v <= len),
@@ -1240,8 +1221,8 @@ pub(crate) fn scatter_sparse_indices<'s>(
             dense[idx >> 3] |= 1u8 << (idx & 7);
         }
     })?;
-    if invert && (len & 7) != 0 && nbytes > 0 {
-        dense[nbytes - 1] &= (1u8 << (len & 7)) - 1;
+    if invert && let Some(last) = dense.last_mut() {
+        *last &= tail_mask(len);
     }
     Ok(dense)
 }

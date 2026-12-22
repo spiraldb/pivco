@@ -185,7 +185,7 @@ provisional; a dash means not measured.
 | `one-vector/zero` | Constant 0 beside AdvEngineID's bursts, 3% | AVX2 zero-constant kernel and NEON sparse merge between its gates; forced-tree twin of ph-d3 AdvEngineID, so an encoder change cannot remove this coverage |
 | `pair/raw` | Leaf-pair merge of a raw bitmap, 49% minority | `merge_cst_cst`; forced-tree twin of IsRefresh/ph, so an encoder change cannot remove this coverage |
 | `fused4/32k` | Fused four-bit root merge | AVX-512 `merge_flat4`; H4 unpack, two-vector merge and H2 on AVX2 and NEON |
-| `fused3/stacked` | Flat3 left child beside a raw node over a flat and another node, 50% then 25% and 25% | Two stacked raw two-vector merges under a Flat3 sibling: the tree shape a fused three-stream root merge targets. About 2,900 block roots of the 28 real inputs have it (Dickens, x-ray, XML, samba, mozilla, URL and cat-wiki under fast, exact and auto presets), sending 41 to 62% of rows right. Today every target decodes it as an H3 unpack and two two-vector merges |
+| `fused3/stacked` | Flat3 left child beside a raw node over a flat and another node, 50% then 25% and 25% | Two stacked raw two-vector merges under a Flat3 sibling: the tree shape the AVX-512 fused three-stream root merge targets (`merge_stacked`). About 2,900 block roots of the 28 real inputs have it (Dickens, x-ray, XML, samba, mozilla, URL and cat-wiki under fast, exact and auto presets), sending 41 to 62% of rows right. AVX2 and NEON decode it as an H3 unpack and two two-vector merges |
 | `rans/p03` | rANS root bitmap of AdvEngineID's bursts, 3% | AdvEngineID's rows under the cheapest consumer, a leaf pair |
 | `rans/one-vector` | rANS root bitmap under a zero-constant one-vector merge, AdvEngineID's bursts | AdvEngineID's root; forced-tree twin of AdvEngineID/pha, so an encoder change cannot remove this coverage |
 | `fill/32k` | All-zero root bitmap, each block one fill | `memset` of a constant block on CounterID's tree; forced-tree twin of CounterID/pha, so an encoder change cannot remove this coverage |
@@ -340,7 +340,7 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | `fast_root_decode_into` | Fast PHA on fixed 512 KiB prefixes of URL and Dickens at 16 and 32 KiB per block, with automatic layout selection |
 | `dickens_flat_decode_into` | Pre-parsed Dickens PHA decode on the same tree with horizontal or vertical flat codes and 32 KiB blocks |
 | `ph_d3_decode_into` | `EncodedBytes::decode_into` on a pre-parsed PH Shallow D3 array, one tree with 32 KiB blocks |
-| `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
+| `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_cfg` / `pivcohuf_decompress` on the same input |
 
 The `bench/all` report includes the matching `bytes-32k/ph-d3` container size and encode
 and decode throughput. To run just that suite locally, use
