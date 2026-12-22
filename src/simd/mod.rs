@@ -805,29 +805,19 @@ pub(crate) const HISTOGRAM_FOUR_STRIPES: bool = arch::HISTOGRAM_FOUR_STRIPES;
 #[cfg(test)]
 #[inline]
 pub(crate) fn map_bytes_lut(lvl: Level, src: &[u8], lut: &[u8; 256], dst: &mut [u8]) -> bool {
-    map_bytes_lut_inner::<true>(lvl, src, lut, dst)
+    map_bytes_lut_inner::<true>(lvl, src, lut, u8::MAX, dst)
 }
 
 /// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF` (for full 256-leaf trees and
 /// `Flat(8)` decode).
 #[inline]
 pub(crate) fn map_bytes_lut_unchecked(lvl: Level, src: &[u8], lut: &[u8; 256], dst: &mut [u8]) {
-    let _ = map_bytes_lut_inner::<false>(lvl, src, lut, dst);
+    let _ = map_bytes_lut_inner::<false>(lvl, src, lut, u8::MAX, dst);
 }
 
+/// Writes `lut[src[i]]` into `dst[i]`; `u8::MAX` for `max_sym` means no bound.
 #[inline]
 fn map_bytes_lut_inner<const CHECK_FF: bool>(
-    lvl: Level,
-    src: &[u8],
-    lut: &[u8; 256],
-    dst: &mut [u8],
-) -> bool {
-    assert!(dst.len() >= src.len(), "LUT output buffer too short");
-    arch::map_bytes_lut::<CHECK_FF>(lvl, src, lut, &mut dst[..src.len()])
-}
-
-#[inline]
-fn map_bytes_lut_bounded_inner<const CHECK_FF: bool>(
     lvl: Level,
     src: &[u8],
     lut: &[u8; 256],
@@ -838,7 +828,7 @@ fn map_bytes_lut_bounded_inner<const CHECK_FF: bool>(
     if CHECK_FF {
         debug_assert!(lut[usize::from(max_sym) + 1..].iter().all(|&v| v == 0xFF));
     }
-    arch::map_bytes_lut_bounded::<CHECK_FF>(lvl, src, lut, max_sym, &mut dst[..src.len()])
+    arch::map_bytes_lut::<CHECK_FF>(lvl, src, lut, max_sym, &mut dst[..src.len()])
 }
 
 /// Writes `lut[src[i]]` into `dst[i]` without checking for `0xFF`. Every byte in `src` must be
@@ -851,7 +841,7 @@ pub(crate) fn map_bytes_lut_bounded(
     max_sym: u8,
     dst: &mut [u8],
 ) {
-    let _ = map_bytes_lut_bounded_inner::<false>(lvl, src, lut, max_sym, dst);
+    let _ = map_bytes_lut_inner::<false>(lvl, src, lut, max_sym, dst);
 }
 
 /// Writes `lut[src[i]]` into `dst[i]` and returns `true` iff any mapped byte equals `0xFF`.
@@ -865,7 +855,7 @@ pub(crate) fn map_bytes_lut_checked(
     max_sym: u8,
     dst: &mut [u8],
 ) -> bool {
-    map_bytes_lut_bounded_inner::<true>(lvl, src, lut, max_sym, dst)
+    map_bytes_lut_inner::<true>(lvl, src, lut, max_sym, dst)
 }
 
 /// Returns `true` iff every byte in `bytes` equals `expected`.
@@ -1233,17 +1223,19 @@ pub(crate) fn dp_trace_packed(
     picked
 }
 /// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
-/// returning `false` without touching `cost` when none applies.
+/// returning `false` without touching `cost` when none applies. With `TRI` the cost rows are a
+/// triangle (row `t` has `t / 2 + 1` entries, see [`DP_TRIANGULAR_ROWS`]) and `w` is unused.
 ///
 /// # Safety
 ///
-/// Every source cell `cost[(t0 + jp2) * w + src_j]` read for `jp2 in jlo..=jhi2` (with
-/// `k1 = 2 * jp2 + pp`, `t1 = t0 + jp2`, `src_j = (k1 - (t1 & 1)) >> 1` when `((t1 ^ k1) & 1) == 0`
-/// and `src_j = (k1 - 1 - (t1 & 1)) >> 1` when `((t1 ^ k1) & 1) != 0 && k1 > 0`) must be
-/// initialized.
+/// Every source cell read for `jp2 in jlo..=jhi2` must be initialized: with `k1 = 2 * jp2 + pp`,
+/// `t1 = t0 + jp2`, `src_j = (k1 - (t1 & 1)) >> 1` when `((t1 ^ k1) & 1) == 0` and
+/// `src_j = (k1 - 1 - (t1 & 1)) >> 1` when `((t1 ^ k1) & 1) != 0 && k1 > 0`, that is
+/// `cost[(t0 + jp2) * w + src_j]`, or row `t1`'s entry `src_j` with `TRI`. With `TRI`, source rows
+/// are no higher than the destination row.
 #[expect(clippy::too_many_arguments)]
 #[inline]
-pub(crate) unsafe fn dp_double_row_simd(
+pub(crate) unsafe fn dp_double_row_simd<const TRI: bool>(
     lvl: Level,
     cost: &mut [MaybeUninit<f32>],
     w: usize,
@@ -1257,15 +1249,13 @@ pub(crate) unsafe fn dp_double_row_simd(
     dp0: &[f32],
 ) -> bool {
     assert!(
-        pp <= 1
-            && jhi2 < w
-            && nrow_off + jhi2 < cost.len()
-            && (t0 + jhi2) * w + jhi2 < cost.len()
-            && 2 * jhi2 + pp < dp0.len(),
+        nrow_off + jhi2 < cost.len()
+            && 2 * jhi2 + pp < dp0.len()
+            && (TRI || (pp <= 1 && jhi2 < w && (t0 + jhi2) * w + jhi2 < cost.len())),
         "dp_double_row_simd slice bounds mismatch"
     );
     // SAFETY: the caller's contract; the bounds were asserted above.
-    unsafe { arch::dp_double_row(lvl, cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0) }
+    unsafe { arch::dp_double_row::<TRI>(lvl, cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0) }
 }
 
 /// One symbol of a static byte-rANS encode model, from which each arch builds its
@@ -1453,29 +1443,6 @@ pub(crate) fn partition_mapped_root(
             arch::partition_mapped_root::<false, false>(lvl, s, lut, m, p, bm, left, right)
         }
     }
-}
-
-/// SIMD doubling for a triangular slot table. Sources must satisfy the same live-state
-/// invariant as the rectangular transition; every row t has t/2+1 entries.
-/// # Safety
-/// Every source lane the scalar transition reads is initialized; destination/dp0 bounds
-/// hold for jlo..=jhi2. Source rows are no higher than the destination row.
-#[expect(clippy::too_many_arguments)]
-pub(crate) unsafe fn dp_double_row_triangular_simd(
-    lvl: Level,
-    cost: &mut [MaybeUninit<f32>],
-    nrow_off: usize,
-    jlo: usize,
-    jhi2: usize,
-    t0: usize,
-    pp: usize,
-    a0: f32,
-    tcz: f32,
-    dp0: &[f32],
-) -> bool {
-    assert!(nrow_off + jhi2 < cost.len() && 2 * jhi2 + pp < dp0.len());
-    // SAFETY: the caller's contract; the bounds were asserted above.
-    unsafe { arch::dp_double_row_triangular(lvl, cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0) }
 }
 
 /// Whether `solve_slot_dp` stores its cost rows as a triangle (row `t` has `t / 2 + 1` entries),

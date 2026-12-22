@@ -260,23 +260,8 @@ pub(super) fn unpack_flat_codes(
 }
 
 /// `dst.len() == src.len()`.
-pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
-    lvl: Level,
-    src: &[u8],
-    lut: &[u8; 256],
-    dst: &mut [u8],
-) -> bool {
-    match lvl.get() {
-        // SAFETY: NEON is enabled at compile time and `dst` holds `src.len()` bytes.
-        Kind::Neon if src.len() >= 16 => unsafe {
-            neon::map_bytes_lut_neon::<CHECK_FF>(src, lut, dst.as_mut_ptr())
-        },
-        Kind::Scalar | Kind::Neon => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
-    }
-}
-
 /// `dst.len() == src.len()`; with `CHECK_FF`, `lut` past `max_sym` is `0xFF`.
-pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
+pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
     lvl: Level,
     src: &[u8],
     lut: &[u8; 256],
@@ -700,7 +685,7 @@ pub(super) fn dp_sweep_row(
 /// # Safety
 /// The contract of `simd::dp_double_row_simd`, which checked the slice bounds.
 #[expect(clippy::too_many_arguments)]
-pub(super) unsafe fn dp_double_row(
+pub(super) unsafe fn dp_double_row<const TRI: bool>(
     lvl: Level,
     cost: &mut [MaybeUninit<f32>],
     w: usize,
@@ -715,32 +700,13 @@ pub(super) unsafe fn dp_double_row(
 ) -> bool {
     match lvl.get() {
         // SAFETY: NEON is enabled at compile time, plus the caller's contract.
-        Kind::Neon => unsafe {
+        // No triangular kernel: `DP_TRIANGULAR_ROWS` is false here.
+        Kind::Neon if !TRI => unsafe {
             neon::dp_double_row_neon(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
         },
-        Kind::Scalar => return false,
+        Kind::Scalar | Kind::Neon => return false,
     }
     true
-}
-
-/// # Safety
-/// The contract of `simd::dp_double_row_triangular_simd`.
-#[expect(clippy::too_many_arguments)]
-pub(super) unsafe fn dp_double_row_triangular(
-    lvl: Level,
-    _cost: &mut [MaybeUninit<f32>],
-    _nrow_off: usize,
-    _jlo: usize,
-    _jhi2: usize,
-    _t0: usize,
-    _pp: usize,
-    _a0: f32,
-    _tcz: f32,
-    _dp0: &[f32],
-) -> bool {
-    match lvl.get() {
-        Kind::Scalar | Kind::Neon => false,
-    }
 }
 
 /// Level switches for tests.

@@ -537,26 +537,8 @@ pub(super) fn unpack_flat_codes(
 }
 
 /// `dst.len() == src.len()`.
-pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
-    lvl: Level,
-    src: &[u8],
-    lut: &[u8; 256],
-    dst: &mut [u8],
-) -> bool {
-    // SAFETY: see the module docs.
-    unsafe {
-        match lvl.get() {
-            Kind::Avx512 | Kind::Avx512Ice => {
-                x86_512::map_bytes_lut_avx512::<CHECK_FF>(src, lut, dst)
-            }
-            Kind::Avx2 if src.len() >= 64 => x86::map_bytes_lut_avx2::<CHECK_FF>(src, lut, dst),
-            Kind::Scalar | Kind::Avx2 => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
-        }
-    }
-}
-
 /// `dst.len() == src.len()`; with `CHECK_FF`, `lut` past `max_sym` is `0xFF`.
-pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
+pub(super) fn map_bytes_lut<const CHECK_FF: bool>(
     lvl: Level,
     src: &[u8],
     lut: &[u8; 256],
@@ -566,10 +548,16 @@ pub(super) fn map_bytes_lut_bounded<const CHECK_FF: bool>(
     // SAFETY: see the module docs, plus the contract above.
     unsafe {
         match lvl.get() {
+            Kind::Avx512 | Kind::Avx512Ice if max_sym == u8::MAX => {
+                x86_512::map_bytes_lut_avx512::<CHECK_FF>(src, lut, dst)
+            }
             Kind::Avx512 | Kind::Avx512Ice => {
                 x86_512::map_bytes_lut_bounded_avx512::<CHECK_FF>(src, lut, max_sym, dst)
             }
-            Kind::Avx2 if src.len() >= 32 => {
+            Kind::Avx2 if max_sym == u8::MAX && src.len() >= 64 => {
+                x86::map_bytes_lut_avx2::<CHECK_FF>(src, lut, dst)
+            }
+            Kind::Avx2 if max_sym < u8::MAX && src.len() >= 32 => {
                 x86::map_bytes_lut_bounded_avx2::<CHECK_FF>(src, lut, max_sym, dst)
             }
             Kind::Scalar | Kind::Avx2 => super::map_bytes_lut_scalar::<CHECK_FF>(src, lut, dst),
@@ -982,7 +970,7 @@ pub(super) fn dp_sweep_row(
 /// # Safety
 /// The contract of `simd::dp_double_row_simd`, which checked the slice bounds.
 #[expect(clippy::too_many_arguments)]
-pub(super) unsafe fn dp_double_row(
+pub(super) unsafe fn dp_double_row<const TRI: bool>(
     lvl: Level,
     cost: &mut [MaybeUninit<f32>],
     w: usize,
@@ -1001,46 +989,16 @@ pub(super) unsafe fn dp_double_row(
     unsafe {
         match lvl.get() {
             Kind::Avx512 | Kind::Avx512Ice if fits => {
-                x86_512::dp_double_row_avx512::<false>(
+                let w = if TRI { 0 } else { w };
+                x86_512::dp_double_row_avx512::<TRI>(
                     cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
                 );
             }
+            Kind::Avx2 if fits && TRI => {
+                x86::dp_double_row_triangular_avx2(cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
+            }
             Kind::Avx2 if fits => {
                 x86::dp_double_row_avx2(cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
-            }
-            Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => return false,
-        }
-    }
-    true
-}
-
-/// # Safety
-/// The contract of `simd::dp_double_row_triangular_simd`, which checked the slice bounds.
-#[expect(clippy::too_many_arguments)]
-pub(super) unsafe fn dp_double_row_triangular(
-    lvl: Level,
-    cost: &mut [MaybeUninit<f32>],
-    nrow_off: usize,
-    jlo: usize,
-    jhi2: usize,
-    t0: usize,
-    pp: usize,
-    a0: f32,
-    tcz: f32,
-    dp0: &[f32],
-) -> bool {
-    // The kernels index `cost` with `i32` lanes.
-    let fits = cost.len() < i32::MAX as usize;
-    // SAFETY: see the module docs, plus the caller's contract.
-    unsafe {
-        match lvl.get() {
-            Kind::Avx512 | Kind::Avx512Ice if fits => {
-                x86_512::dp_double_row_avx512::<true>(
-                    cost, 0, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0,
-                );
-            }
-            Kind::Avx2 if fits => {
-                x86::dp_double_row_triangular_avx2(cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0);
             }
             Kind::Scalar | Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => return false,
         }

@@ -775,7 +775,7 @@ fn test_dp_kernels_match_scalar_bits() {
             crate::simd::test_only::set_avx512_disabled(disable_avx512);
             // SAFETY: Every cell of `got` was initialized from `cost0`.
             let handled = unsafe {
-                crate::simd::dp_double_row_simd(
+                crate::simd::dp_double_row_simd::<false>(
                     crate::simd::level(),
                     &mut got,
                     w,
@@ -934,7 +934,7 @@ fn test_dp_sweep_neon_general_matches_scalar_bits() {
         let mut got: Vec<MaybeUninit<f32>> = cost0.iter().copied().map(MaybeUninit::new).collect();
         // SAFETY: Every cell of `got` was initialized from `cost0`.
         assert!(unsafe {
-            crate::simd::dp_double_row_simd(
+            crate::simd::dp_double_row_simd::<false>(
                 crate::simd::level(),
                 &mut got,
                 w,

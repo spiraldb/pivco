@@ -721,11 +721,11 @@ fn solve_slot_dp_inner(
             if jlo <= jhi2
                 && unsafe {
                     if triangular {
-                        crate::simd::dp_double_row_triangular_simd(
-                            lvl, cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                        crate::simd::dp_double_row_simd::<true>(
+                            lvl, cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
                         )
                     } else {
-                        crate::simd::dp_double_row_simd(
+                        crate::simd::dp_double_row_simd::<false>(
                             lvl, cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
                         )
                     }
