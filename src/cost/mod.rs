@@ -55,7 +55,7 @@ impl Target {
     pub fn detect() -> Self {
         #[cfg(target_arch = "x86_64")]
         {
-            if crate::simd::x86::features().avx512() {
+            if crate::simd::x86::features().avx512 {
                 Self::Avx512
             } else {
                 Self::Avx2
@@ -204,6 +204,14 @@ impl Model {
         walk.visit(0, 0, rows);
         walk.cost.body_bytes = walk.cost.body_bytes.next_multiple_of(4);
         Ok(walk.cost)
+    }
+
+    /// Modeled decode time of a block of `rows` bytes stored raw: the block overhead and the
+    /// copy an identity `Flat8` root would do.
+    pub(crate) fn raw_decode_ns(&self, rows: usize) -> f64 {
+        let copy = self.kernel(rows, [10, 6, 4], 2 * rows, 0);
+        self.step(0, Op::Block, rows, NONE, fixed(95)).decode.ns
+            + self.step(0, Op::Copy, rows, NONE, copy).decode.ns
     }
 
     fn step(self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {

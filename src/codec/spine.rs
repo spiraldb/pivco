@@ -5,8 +5,6 @@
 
 //! Direct spine-walking bitmap predicate pushdown (`Eq` / `NotEq` and `Lt`..`Gte`).
 
-#![expect(clippy::cast_possible_truncation)]
-
 use core::mem::MaybeUninit;
 
 use crate::error::Result;
@@ -14,9 +12,6 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::simd::MERGE_OVERREAD;
-use crate::simd::isa::Isa;
-use crate::simd::isa::Runtime;
-use crate::simd::isa::with_isa;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec_in_place;
 use crate::simd::merge_vec_cst_in_place;
@@ -153,7 +148,6 @@ impl DecodeWorkspace {
                 return Ok(&root[..block_len]);
             }
             eval_flat(
-                Runtime,
                 *vertical,
                 *depth,
                 *base_rank,
@@ -169,9 +163,7 @@ impl DecodeWorkspace {
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut hcur = 0usize;
         let mut bcur = 0usize;
-        let root = &mut root[..block_len + MERGE_OVERREAD];
-        with_isa!(isa => eval_spine_node(
-            isa,
+        eval_spine_node(
             tree,
             0,
             0,
@@ -182,16 +174,16 @@ impl DecodeWorkspace {
             &mut hcur,
             body,
             &mut bcur,
-            root,
+            &mut root[..block_len + MERGE_OVERREAD],
             &mut bm_buf,
-        ))?;
+        )?;
         Ok(&root[..block_len])
     }
 }
 
 /// Returns `Some(invert)` if `pred` is 100% answered by the root node's bitmap (`false` => `bit == 1`
 /// is true, `true` => `bit == 0` is true), or `None` if deeper nodes are required.
-pub(crate) fn root_only_decision(tree: &PivcoTree, pred: RankPredicate) -> Option<bool> {
+fn root_only_decision(tree: &PivcoTree, pred: RankPredicate) -> Option<bool> {
     let PivcoNode::Internal {
         pivot_rank,
         left_child,
@@ -245,9 +237,7 @@ fn rank_outcome(lo_rank: u16, hi_rank: u16, pred: RankPredicate) -> Option<u8> {
     }
 }
 
-#[expect(clippy::too_many_arguments)]
-fn eval_flat<K: Isa>(
-    isa: K,
+fn eval_flat(
     vertical: bool,
     depth: u8,
     base_rank: u8,
@@ -264,12 +254,11 @@ fn eval_flat<K: Isa>(
             RankPredicate::Lt(split) => u8::from(rank < split),
         };
     }
-    unpack_flat_codes(isa, vertical, depth, n, packed, &c2s_mask, &mut out01[..n]);
+    unpack_flat_codes(vertical, depth, n, packed, &c2s_mask, &mut out01[..n]);
 }
 
 #[expect(clippy::too_many_arguments)]
-fn eval_spine_node<K: Isa>(
-    isa: K,
+fn eval_spine_node(
     tree: &PivcoTree,
     node_idx: u16,
     lo_rank: u16,
@@ -310,7 +299,6 @@ fn eval_spine_node<K: Isa>(
             let packed = &body[*bcur..end];
             *bcur = end;
             eval_flat(
-                isa,
                 *vertical,
                 *depth,
                 *base_rank,
@@ -345,8 +333,8 @@ fn eval_spine_node<K: Isa>(
                                 unreachable!("single-rank leaf has Some(left_const)")
                             }
                             ChildSpec::Node(l_idx) => eval_spine_node(
-                                isa, tree, l_idx, lo_rank, pivot, n, pred, hdr, hcur, body, bcur,
-                                out01, bm_scratch,
+                                tree, l_idx, lo_rank, pivot, n, pred, hdr, hcur, body, bcur, out01,
+                                bm_scratch,
                             ),
                         };
                     }
@@ -360,8 +348,8 @@ fn eval_spine_node<K: Isa>(
                                 unreachable!("single-rank leaf has Some(right_const)")
                             }
                             ChildSpec::Node(r_idx) => eval_spine_node(
-                                isa, tree, r_idx, pivot, hi_rank, n, pred, hdr, hcur, body, bcur,
-                                out01, bm_scratch,
+                                tree, r_idx, pivot, hi_rank, n, pred, hdr, hcur, body, bcur, out01,
+                                bm_scratch,
                             ),
                         };
                     }
@@ -374,7 +362,7 @@ fn eval_spine_node<K: Isa>(
                     unreachable!("both_leaves implies constant outcomes on both children");
                 };
                 let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
-                merge_cst_cst(isa, bm_slice, n, lc, rc, &mut out01[..n]);
+                merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
                 return Ok(());
             }
 
@@ -386,7 +374,7 @@ fn eval_spine_node<K: Isa>(
                         k_right,
                         "Corrupt PIVCO bitmap popcount mismatch"
                     );
-                    merge_cst_cst(isa, bm_slice, n, lc, rc, &mut out01[..n]);
+                    merge_cst_cst(bm_slice, n, lc, rc, &mut out01[..n]);
                     Ok(())
                 }
                 (None, Some(rc)) => {
@@ -396,7 +384,6 @@ fn eval_spine_node<K: Isa>(
                                 unreachable!("single-rank leaf has Some(left_const)")
                             }
                             ChildSpec::Node(l_idx) => eval_spine_node(
-                                isa,
                                 tree,
                                 l_idx,
                                 lo_rank,
@@ -413,7 +400,7 @@ fn eval_spine_node<K: Isa>(
                         }
                     }
                     let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
-                    let vc = merge_vec_cst_in_place(isa, bm_slice, n, k_right, rc, out01);
+                    let vc = merge_vec_cst_in_place(bm_slice, n, k_right, rc, out01);
                     pivco_ensure_eq!(vc, k_left, "Corrupt PIVCO bitmap popcount mismatch");
                     Ok(())
                 }
@@ -429,7 +416,6 @@ fn eval_spine_node<K: Isa>(
                                 unreachable!("single-rank leaf has Some(right_const)")
                             }
                             ChildSpec::Node(r_idx) => eval_spine_node(
-                                isa,
                                 tree,
                                 r_idx,
                                 pivot,
@@ -446,7 +432,7 @@ fn eval_spine_node<K: Isa>(
                         }
                     }
                     let bm_slice = bm_src.materialize(n, bm_scratch, &mut ())?;
-                    let vc = merge_cst_vec_in_place(isa, bm_slice, n, lc, k_left, out01);
+                    let vc = merge_cst_vec_in_place(bm_slice, n, lc, k_left, out01);
                     pivco_ensure_eq!(vc, k_right, "Corrupt PIVCO bitmap popcount mismatch");
                     Ok(())
                 }

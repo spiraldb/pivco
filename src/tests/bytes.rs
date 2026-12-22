@@ -305,6 +305,7 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::similar_names)]
 fn test_reusable_encoder_decoder_and_estimator() -> Result<()> {
     // 1. Empty, 1-byte, and constant streams.
     for sample in [vec![], vec![0xAB], vec![0x42; 10_000]] {
@@ -446,8 +447,8 @@ fn flat_and_leaf_blocks_reject_headers_and_bad_padding() -> Result<()> {
 }
 
 /// Fuzz all prefix truncations and 2,000+ random byte mutations across `decompress_bytes`,
-/// `decode_block_slice`, `get` (`decode_symbol_at`), and `evaluate_predicate` across `PH`, `PHA`,
-/// and `OP-PHA` containers and blocks with zero panics.
+/// `decode_block_slice`, `get` (`decode_symbol_at`), and `evaluate_predicate` across `OP-PH`,
+/// `PHA`, and `OP-PHA` containers and blocks with zero panics.
 #[test]
 fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
     with_each_simd_level(|| {
@@ -987,7 +988,7 @@ fn test_unaligned_blocks_packed_bits_and_into_bounds() -> Result<()> {
         }
     }
 
-    // Empty container `evaluate_predicate_into` and `decode_range_into` (including non-OP rejection).
+    // Empty container `evaluate_predicate_into` and `decode_range_into`.
     let empty_ph = EncodedBytes::encode(&[], ByteOptions::ph())?;
     let mut ws = crate::DecodeWorkspace::for_tree(empty_ph.tree(), 1);
     empty_ph.evaluate_predicate_into(BytePredicate::Eq(0), &mut ws, &mut [])?;
@@ -1007,9 +1008,7 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
     // 2. Permuted `Flat(8)`: wire opcode `0x08` followed by reversed symbol table `255..=0`.
     let mut perm_tree_bytes = Vec::with_capacity(257);
     perm_tree_bytes.push(crate::TreeOpcode::Flat { depth: 8 }.to_byte());
-    for s in (0..=255u8).rev() {
-        perm_tree_bytes.push(s);
-    }
+    perm_tree_bytes.extend((0..=255u8).rev());
     let perm_tree = PivcoTree::from_bytes(&perm_tree_bytes)?;
     assert!(!perm_tree.is_identity_flat8);
     assert!(perm_tree.has_all_256);
@@ -1249,6 +1248,7 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
     }
     Ok(())
 }
+
 #[test]
 fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
     let tree = PivcoTree::from_bytes(&[1, 0, 7, 0, 241])?;
@@ -1892,6 +1892,63 @@ fn mixed_horizontal_and_vertical_children() -> Result<()> {
     Ok(())
 }
 
+fn check_root_merge(
+    tree: &PivcoTree,
+    input: &[u8],
+    headers: &[u8],
+    body: &[u8],
+    masks: &[usize],
+    can_fuse: bool,
+) -> Result<()> {
+    with_each_simd_level(|| {
+        let mut decoder = ByteDecoder::new();
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        crate::simd::x86_512::fused::USED_FUSION.set(false);
+        let check_dispatch = || {
+            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+            let _ = can_fuse;
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            assert_eq!(
+                crate::simd::x86_512::fused::USED_FUSION.take(),
+                crate::simd::test_only::has_avx512() && can_fuse
+            );
+        };
+        assert_eq!(
+            decoder.decode_block_slice(tree, block(headers, body), input.len())?,
+            input
+        );
+        check_dispatch();
+
+        // Force an unaligned caller buffer with a full guard vector on either side.
+        let mut storage = vec![0xa5; input.len() + 192];
+        let start = 65 + storage.as_ptr().align_offset(64);
+        let end = start + input.len();
+        let mut check_exact = |decoder: &mut ByteDecoder, payload: &[u8]| {
+            let out = &mut storage[start..end];
+            let result = decoder.decode_block(tree, block(headers, payload), input.len(), out);
+            if result.is_ok() {
+                assert_eq!(out, input);
+            }
+            assert!(storage[..start].iter().all(|&b| b == 0xa5));
+            assert!(storage[end..].iter().all(|&b| b == 0xa5));
+            result
+        };
+        check_exact(&mut decoder, body)?;
+        check_dispatch();
+        for &offset in masks {
+            let mut corrupt = body.to_vec();
+            corrupt[offset] ^= 1;
+            assert!(
+                decoder
+                    .decode_block_slice(tree, block(headers, &corrupt), input.len())
+                    .is_err()
+            );
+            assert!(check_exact(&mut decoder, &corrupt).is_err());
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
     for (flat4, flat3) in [(4, 3), (0x14, 0x13)] {
@@ -1908,38 +1965,67 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
         let mut body = Vec::new();
         ByteEncoder::new().encode_block(&tree, &input, false, &mut headers, &mut body)?;
         assert_eq!(headers[0], 0);
-        with_each_simd_level(|| {
-            let mut decoder = ByteDecoder::new();
-            assert_eq!(
-                decoder.decode_block_slice(&tree, block(&headers, &body), input.len())?,
-                input
-            );
-            // Exercise the final merge with an unaligned, exact-length destination.
-            let mut storage = vec![0xa5; input.len() + 192];
-            let start = 65 + storage.as_ptr().align_offset(64);
-            let end = start + input.len();
-            let mut check_exact = |decoder: &mut ByteDecoder, payload: &[u8]| {
-                let out = &mut storage[start..end];
-                let result =
-                    decoder.decode_block(&tree, block(&headers, payload), input.len(), out);
-                if result.is_ok() {
-                    assert_eq!(out, input);
+        check_root_merge(&tree, &input, &headers, &body, &[0], flat4 == 4)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[expect(clippy::similar_names)]
+fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
+    // Flat3 + (Flat3 + (Flat2 + Flat2)).
+    // The fused merge takes a right share from three eighths to three quarters.
+    for (flat3, flat2, right_fifths, can_fuse) in [
+        (3, 2, 1, false),
+        (3, 2, 2, true),
+        (3, 2, 3, true),
+        (0x13, 0x12, 3, true),
+        (3, 2, 4, false),
+    ] {
+        let mut wire = vec![1, flat3];
+        wire.extend(0..8);
+        wire.extend([1, flat3]);
+        wire.extend(16..24);
+        wire.extend([1, flat2]);
+        wire.extend(24..28);
+        wire.push(flat2);
+        wire.extend(28..32);
+        let tree = PivcoTree::from_bytes(&wire)?;
+        let mut rng = StdRng::seed_from_u64(142);
+        let mut input: Vec<u8> = (0..32_768)
+            .map(|_| {
+                if rng.random_ratio(right_fifths, 5) {
+                    rng.random_range(16..32)
+                } else {
+                    rng.random_range(0..8)
                 }
-                assert!(storage[..start].iter().all(|&b| b == 0xa5));
-                assert!(storage[end..].iter().all(|&b| b == 0xa5));
-                result
-            };
-            check_exact(&mut decoder, &body)?;
-            let mut corrupt = body.clone();
-            corrupt[0] ^= 1;
-            assert!(
-                decoder
-                    .decode_block_slice(&tree, block(&headers, &corrupt), input.len())
-                    .is_err()
-            );
-            assert!(check_exact(&mut decoder, &corrupt).is_err());
-            Ok(())
-        })?;
+            })
+            .collect();
+        // Include complete words from one side and an unaligned final child word.
+        input[..64].fill(0);
+        input[64..128].fill(16);
+        input[128..192].fill(31);
+        let mut headers = Vec::new();
+        let mut body = Vec::new();
+        ByteEncoder::new().encode_block(&tree, &input, false, &mut headers, &mut body)?;
+        assert_eq!((headers[0], headers[3]), (0, 0));
+        let n_right = usize::from(u16::from_le_bytes([headers[1], headers[2]]));
+        let child = input.len() / 8 + ((input.len() - n_right) * 3).div_ceil(8);
+        check_root_merge(&tree, &input, &headers, &body, &[0, child], can_fuse)?;
+        // A saturated or empty bitmap drives the merge cursors as far as they can go.
+        for (start, end) in [(0, input.len() / 8), (child, child + n_right / 8)] {
+            for fill in [0x00, 0xff] {
+                let mut corrupt = body.clone();
+                corrupt[start..end].fill(fill);
+                with_each_simd_level(|| {
+                    let mut decoder = ByteDecoder::new();
+                    let decoded =
+                        decoder.decode_block_slice(&tree, block(&headers, &corrupt), input.len());
+                    assert!(decoded.is_err());
+                    Ok(())
+                })?;
+            }
+        }
     }
     Ok(())
 }

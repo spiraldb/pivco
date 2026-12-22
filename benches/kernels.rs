@@ -186,6 +186,33 @@ const CELLS: &[Cell] = &[
         fills: 0,
         measures: |op| op == Op::Fused4,
     },
+    // Flat3 left child beside a raw-bitmap node whose children are a flat and another node: the
+    // two stacked raw merges that a fused AVX-512 root merge would take in one pass. Half the
+    // rows go right, then half of those each way, so both bitmaps stay raw. Real roots of this
+    // shape (Dickens, x-ray, XML, samba under fast and exact presets) send 41 to 62% right.
+    Cell {
+        op: "fused3",
+        variant: "stacked",
+        tree: || {
+            node(
+                flat(3, false, syms(0)),
+                node(flat(2, false, syms(64)), flat(2, false, syms(128))),
+            )
+        },
+        data: |r, n| {
+            iid(r, n, |r| match r.below(16) {
+                0..=7 => sym(0, r.below(8)),
+                8..=11 => sym(64, r.below(4)),
+                _ => sym(128, r.below(4)),
+            })
+        },
+        block: 32 * KIB,
+        blocks: 8,
+        pha: false,
+        root: Root::Raw,
+        fills: 0,
+        measures: is_two_vector,
+    },
     // Zero constant beside AdvEngineID's bursts: AVX2 ZERO and NEON sparse-band merges.
     // Forced-tree twin of ph_d3_decode_into[hits.AdvEngineID.u8].
     Cell {

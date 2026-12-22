@@ -44,13 +44,13 @@ jobs:
         run: |
             cargo clippy --all-features --all-targets
             cargo clippy --all-targets
-      - name: Rust Lint - Clippy (x86_64 AVX-512 fixed at build time)
+      - name: Rust Lint - No file-wide lint attributes
         if: matrix.os == 'ubuntu-latest'
-        env:
-          RUSTFLAGS: "-C target-cpu=icelake-server"
         run: |
-            cargo clippy --all-features --all-targets
-            cargo clippy --all-targets
+            if git grep -nE '^[[:space:]]*#!\[(cfg_attr\(.*)?(allow|expect)\(' -- '*.rs' ':!benches' ':!pivco-bench'; then
+              echo "::error::Use #[expect] on the item that needs it (see AGENTS.md)"
+              exit 1
+            fi
       - name: Rust Lint - Clippy (wasm32, scalar kernels)
         if: matrix.os == 'ubuntu-latest'
         run: |

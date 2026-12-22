@@ -148,7 +148,7 @@ fn vertical_decode_reads_packed_bytes_and_writes_symbols_once() -> Result<()> {
 fn detect_names_the_dispatched_backend() {
     #[cfg(target_arch = "x86_64")]
     {
-        let dispatched = if crate::simd::x86::features().avx512() {
+        let dispatched = if crate::simd::x86::features().avx512 {
             Target::Avx512
         } else {
             Target::Avx2
@@ -165,4 +165,26 @@ fn detect_names_the_dispatched_backend() {
     }
     #[cfg(target_arch = "aarch64")]
     assert_eq!(Target::detect(), Target::Neon);
+}
+
+#[test]
+fn raw_block_costs_the_block_and_copy_steps() -> Result<()> {
+    let tree = PivcoTree::from_histogram(&[100; 256], crate::PivcoTreeMode::Huffman, true);
+    assert!(tree.is_identity_flat8);
+    for n in [1, 100, 4096, MAX_BYTE_BLOCK_SIZE] {
+        let data: Vec<u8> = (0..=255u8).cycle().take(n).collect();
+        for target in TARGETS {
+            let model = Model::new(target);
+            let c = model.estimate(&tree, &histogram(&data), n, false)?;
+            let steps: f64 = c
+                .steps
+                .iter()
+                .filter(|s| matches!(s.op, Op::Block | Op::Copy))
+                .map(|s| s.decode.ns)
+                .sum();
+            assert!(steps > 0.0);
+            assert_eq!(model.raw_decode_ns(n), steps, "{target:?} {n}");
+        }
+    }
+    Ok(())
 }

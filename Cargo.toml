@@ -32,6 +32,10 @@ harness = false
 name = "kernels"
 harness = false
 
+[[bench]]
+name = "encode_kernels"
+harness = false
+
 [profile.bench]
 codegen-units = 1
 
@@ -55,6 +59,7 @@ missing_errors_doc = "allow"
 needless_range_loop = "allow"
 too_many_lines = "allow"
 # opt-in to members of the "restrictions" lint group
+allow_attributes = "deny"
 if_then_some_else_none = "deny"
 mem_forget = "deny"
 or_fun_call = "deny"
