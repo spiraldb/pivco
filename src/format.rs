@@ -11,11 +11,193 @@
 //! stride, a new payload section, a different flat-subtree layout. Changes that an old reader
 //! already rejects on its own, such as a new tree opcode or bitmap marker, need no bit. See
 //! `FORMAT.md` for the byte layout and the full extension rules.
+//!
+//! Every assigned wire value also records the [`FormatVersion`] that introduced it, so a writer
+//! can target the version its readers support.
 
 use core::fmt;
 
+use crate::BitmapMarker;
 use crate::Result;
+use crate::TreeOpcode;
+use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
+
+/// A version of the PIVCO wire format.
+///
+/// Each version adds values to the one before it and never changes an existing value, so a
+/// reader of version `N` decodes every stream of versions `1..=N`. Each assigned tree opcode
+/// ([`TreeOpcode::since`](crate::TreeOpcode::since)), bitmap marker
+/// ([`BitmapMarker::since`](crate::BitmapMarker::since)) and feature bit
+/// ([`FormatFeatures::since`]) records the version that introduced it. A stream's version is
+/// the newest version among the values it uses.
+///
+/// - **Writers** target a version with [`ByteOptions::with_version`](crate::ByteOptions::with_version)
+///   (default [`Self::LATEST`]) and fail rather than write a value newer than it.
+/// - **Byte containers** store the stream's version in header byte `4`.
+/// - **Hosts of independent buffers**, which store no version, compare
+///   [`BytesView::version`](crate::BytesView::version) with the version they promise their
+///   readers. Versions are ordered, oldest first.
+///
+/// The crate's major version is intended to track [`Self::LATEST`].
+///
+/// # Examples
+///
+/// ```
+/// use pivco::{ByteOptions, EncodedBytes, FormatVersion};
+///
+/// let opts = ByteOptions::pha().with_version(FormatVersion::V1);
+/// let encoded = EncodedBytes::encode(b"banana bandana", opts)?;
+///
+/// // A host whose readers support only version 1 checks the stream before accepting it.
+/// assert!(encoded.as_view().version() <= FormatVersion::V1);
+///
+/// // The container records the version in byte 4.
+/// assert_eq!(encoded.to_bytes()?[4], FormatVersion::V1.to_byte());
+/// assert!(FormatVersion::from_byte(0).is_err());
+/// # Ok::<(), pivco::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum FormatVersion {
+    /// Version `1`: every tree opcode, bitmap marker and feature bit in `FORMAT.md`.
+    V1 = 1,
+}
+
+/// Version 1's opcodes: leaves, internal nodes, and flat subtrees of depths 2-8 horizontally
+/// and 2-7 vertically.
+const V1_OPCODES: [TreeOpcode; 15] = {
+    let mut all = [TreeOpcode::Leaf; 15];
+    all[1] = TreeOpcode::Internal;
+    let mut depth = 2;
+    while depth <= 8 {
+        all[depth as usize] = TreeOpcode::Flat { depth };
+        if depth <= 7 {
+            all[7 + depth as usize] = TreeOpcode::VerticalFlat { depth };
+        }
+        depth += 1;
+    }
+    all
+};
+
+/// Version 1's markers: raw, constant and sparse bitmaps, and rANS with each of the 16 tables,
+/// with and without flip.
+const V1_MARKERS: [BitmapMarker; 37] = {
+    let mut all = [BitmapMarker::Raw; 37];
+    all[1] = BitmapMarker::AllZero;
+    all[2] = BitmapMarker::AllOne;
+    all[3] = BitmapMarker::SparseOnes;
+    all[4] = BitmapMarker::SparseZeros;
+    let mut table = 0;
+    while table < BitmapMarker::RANS_TABLES {
+        all[5 + table as usize] = BitmapMarker::Rans { flip: false, table };
+        all[21 + table as usize] = BitmapMarker::Rans { flip: true, table };
+        table += 1;
+    }
+    all
+};
+
+impl FormatVersion {
+    /// The oldest version, which every reader decodes.
+    pub const OLDEST: Self = Self::V1;
+
+    /// The newest version this crate reads and writes.
+    pub const LATEST: Self = Self::V1;
+
+    /// Every version this crate reads, oldest first.
+    pub const ALL: &'static [Self] = &[Self::V1];
+
+    /// Parses a version number, such as byte `4` of a byte container.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for `0` and for versions newer than [`Self::LATEST`].
+    #[inline]
+    pub fn from_byte(byte: u8) -> Result<Self> {
+        match byte {
+            1 => Ok(Self::V1),
+            _ => pivco_bail!(
+                "Unsupported PIVCO format version {byte}; this pivco version reads versions {}..={}",
+                Self::OLDEST.to_byte(),
+                Self::LATEST.to_byte()
+            ),
+        }
+    }
+
+    /// Returns the version number.
+    #[inline]
+    #[must_use]
+    pub const fn to_byte(self) -> u8 {
+        self as u8
+    }
+
+    /// The tree opcodes this version adds to the versions before it.
+    ///
+    /// These lists define the versions, and [`TreeOpcode::since`] reads them. Once a version is
+    /// released its list never changes: a new opcode, or a new depth of a flat opcode, goes in the
+    /// list of a new version. A test fails if a parser accepts a value that no version lists.
+    #[must_use]
+    pub const fn tree_opcodes(self) -> &'static [TreeOpcode] {
+        match self {
+            Self::V1 => &V1_OPCODES,
+        }
+    }
+
+    /// The bitmap markers this version adds to the versions before it, under the same rules as
+    /// [`Self::tree_opcodes`].
+    #[must_use]
+    pub const fn bitmap_markers(self) -> &'static [BitmapMarker] {
+        match self {
+            Self::V1 => &V1_MARKERS,
+        }
+    }
+
+    /// The oldest version for which `lists` holds. Every value a parser accepts is listed, which a
+    /// test checks, so the fallback is never reached.
+    pub(crate) fn introducing(lists: impl Fn(Self) -> bool) -> Self {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|&version| lists(version))
+            .unwrap_or(Self::LATEST)
+    }
+
+    /// Every feature that a stream of this version can use.
+    #[must_use]
+    pub fn features(self) -> FormatFeatures {
+        FormatFeatures(
+            FormatFeatures::INTRODUCED
+                .iter()
+                .filter(|&&(_, since)| since <= self)
+                .fold(0, |bits, &(feature, _)| bits | feature.0),
+        )
+    }
+
+    /// Fails if a stream needing version `needed` is not readable at version `self`.
+    #[inline]
+    pub(crate) fn ensure_supports(self, needed: Self) -> Result<()> {
+        pivco_ensure!(
+            needed <= self,
+            "PIVCO stream needs format version {}, but only version {} is allowed",
+            needed.to_byte(),
+            self.to_byte()
+        );
+        Ok(())
+    }
+}
+
+impl Default for FormatVersion {
+    fn default() -> Self {
+        Self::LATEST
+    }
+}
+
+impl fmt::Display for FormatVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.to_byte())
+    }
+}
 
 /// Set of optional wire-format features a PIVCO stream uses.
 ///
@@ -58,6 +240,9 @@ impl FormatFeatures {
 
     /// Every feature this version of the crate can decode.
     pub const SUPPORTED: Self = Self::SUPPORTED_BYTES;
+
+    /// Each assigned feature bit and the format version that introduced it.
+    const INTRODUCED: [(Self, FormatVersion); 1] = [(Self::SEGMENT_TREES, FormatVersion::V1)];
 
     /// Returns the raw feature bits, as stored on the wire.
     #[inline]
@@ -109,6 +294,17 @@ impl FormatFeatures {
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    /// The oldest format version that can use every feature in `self`.
+    #[must_use]
+    pub fn since(self) -> FormatVersion {
+        Self::INTRODUCED
+            .iter()
+            .filter(|&&(feature, _)| self.contains(feature))
+            .map(|&(_, since)| since)
+            .max()
+            .unwrap_or(FormatVersion::OLDEST)
     }
 }
 

@@ -830,6 +830,47 @@ fn merge_cst_cst_scalar(bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8])
     }
 }
 
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+pub(crate) fn try_unpack_vertical(depth: u8, src: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
+    #[inline]
+    fn unpack<const D: usize, const K: usize>(src: &[u8], lut: &[u8; 256], out: &mut [u8]) -> bool {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            if neon_disabled_for_tests() {
+                return false;
+            }
+            neon::unpack_vertical::<D>(src, lut, out);
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            let features = x86::features();
+            if features.avx512 {
+                // SAFETY: Runtime CPUID verified AVX-512F, BW and VBMI.
+                unsafe { x86_512::unpack_vertical::<D>(src, lut, out) };
+            } else if features.avx2 {
+                // SAFETY: Runtime CPUID verified AVX2.
+                unsafe { x86::unpack_vertical::<D, K>(src, lut, out) };
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+    // The AVX2 lookup broadcasts K rows of 16 symbols for D-bit codes.
+    match depth {
+        2 => unpack::<2, 1>(src, lut, out),
+        3 => unpack::<3, 1>(src, lut, out),
+        4 => unpack::<4, 1>(src, lut, out),
+        5 => unpack::<5, 2>(src, lut, out),
+        6 => unpack::<6, 4>(src, lut, out),
+        7 => unpack::<7, 8>(src, lut, out),
+        _ => false,
+    }
+}
+
 /// Unpacks `n` packed `d`-bit codes (`d in 2..=8`) from `packed` through `c2s[0..(1 << d)]` into
 /// `out[..n]`.
 #[inline]
@@ -1279,17 +1320,25 @@ pub(crate) fn accumulate_histogram_simd(bytes: &[u8], counts: &mut [u64; 256]) -
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= 1024 && bytes[0] <= 1 && x86::features().avx2 {
+        if bytes.len() < 1024 {
+            return false;
+        }
+        let features = x86::features();
+        if features.avx2 {
             // SAFETY: Runtime dispatch verifies AVX2. The kernel checks the entire
             // alphabet and commits saturating counts only after successful validation.
-            if unsafe { x86::accumulate_boolean(bytes, counts) } {
+            if bytes[0] <= 1 && unsafe { x86::accumulate_boolean(bytes, counts) } {
+                return true;
+            }
+            // SAFETY: Both required features have been checked.
+            if features.popcnt && unsafe { x86::accumulate_dominant(bytes, counts) } {
                 return true;
             }
         }
         // The vector fold uses ordinary additions. Preserve the public accumulator's
         // saturating semantics by using its scalar path when any bin could overflow.
         if bytes.len() >= HIST_SIMD_MIN_BYTES
-            && x86::features().avx512_hist
+            && features.avx512_hist
             && counts
                 .iter()
                 .all(|&count| count <= u64::MAX - bytes.len() as u64)

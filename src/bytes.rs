@@ -42,6 +42,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::format::FormatFeatures;
+use crate::format::FormatVersion;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 use crate::joint::JointEffort;
@@ -111,6 +112,9 @@ pub struct ByteOptions {
     /// Use `256 × 16 B` stratified segment sampling with SIMD unseen-byte patching instead of
     /// exact full-input histograms (`+29–60%` faster encode for `~0.38%` average size overhead).
     pub sampled_histograms: bool,
+    /// Newest wire format version the output may need. Encoding fails rather than write a
+    /// value newer than this, which only a caller-supplied tree can require.
+    pub version: FormatVersion,
 }
 
 impl Default for ByteOptions {
@@ -120,6 +124,29 @@ impl Default for ByteOptions {
 }
 
 impl ByteOptions {
+    fn fit_byte_tree(
+        self,
+        counts: &[u64; MAX_SYMBOLS],
+        max_depth: u8,
+        block_size: usize,
+    ) -> Result<PivcoTree> {
+        // Keep the tree in its result slot. Moving it out and back copies
+        // the inline node and rank tables on the fitting path.
+        let mut fitted = PivcoTree::from_histogram_with_options(
+            counts,
+            self.tree_mode,
+            self.allow_flat,
+            max_depth,
+            self.joint_effort,
+            self.pha_enabled,
+            block_size,
+        );
+        if let Ok(tree) = &mut fitted {
+            tree.choose_layouts(counts, block_size);
+        }
+        fitted
+    }
+
     /// Raw wavelet-tree bitmaps + flat subtrees (`PH` mode: peak decode bandwidth, zero rANS).
     #[must_use]
     pub const fn ph() -> Self {
@@ -132,6 +159,7 @@ impl ByteOptions {
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
             sampled_histograms: false,
+            version: FormatVersion::LATEST,
         }
     }
 
@@ -165,6 +193,7 @@ impl ByteOptions {
             max_depth: MAX_TREE_DEPTH,
             joint_effort: JointEffort::Plain,
             sampled_histograms: false,
+            version: FormatVersion::LATEST,
         }
     }
 
@@ -231,6 +260,30 @@ impl ByteOptions {
         self
     }
 
+    /// Overrides `version`, the newest wire format version the output may need.
+    ///
+    /// Choose the version that the stream's readers support. Every stream this crate writes
+    /// records its own version, the oldest that can read it, which may be older than this.
+    #[must_use]
+    pub const fn with_version(mut self, version: FormatVersion) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Fails if `plan` needs a newer format version than these options allow.
+    fn ensure_writable(self, plan: TreePlanRef<'_>) -> Result<()> {
+        self.version.ensure_supports(plan.version())
+    }
+
+    /// Joint length and shape fitting only applies to Huffman trees with flat nodes.
+    fn effective_effort(self) -> JointEffort {
+        if self.allow_flat && self.tree_mode == PivcoTreeMode::Huffman {
+            self.joint_effort
+        } else {
+            JointEffort::Plain
+        }
+    }
+
     fn resolved_block_size(self) -> Result<usize> {
         let bs = if self.block_size == 0 {
             DEFAULT_BYTE_BLOCK_SIZE
@@ -271,7 +324,7 @@ pub struct TreeCache {
     entries: Vec<CachedTreeEntry>,
     active: usize,
     tick: u64,
-    config: Option<(PivcoTreeMode, bool, u8)>,
+    config: Option<ByteOptions>,
 }
 
 #[derive(Clone, Debug)]
@@ -640,15 +693,7 @@ impl ByteEncoder {
                 }
             }
         }
-        PivcoTree::from_histogram_with_options(
-            &counts,
-            opts.tree_mode,
-            opts.allow_flat,
-            max_depth,
-            opts.joint_effort,
-            opts.pha_enabled,
-            block_size,
-        )
+        opts.fit_byte_tree(&counts, max_depth, block_size)
     }
 
     /// Compresses `input` into a [`compress_bytes`] container appended to `out` using a
@@ -732,15 +777,7 @@ impl ByteEncoder {
                         counts[sym] = 1;
                     }
                 }
-                let expanded = PivcoTree::from_histogram_with_options(
-                    &counts,
-                    opts.tree_mode,
-                    opts.allow_flat,
-                    max_depth,
-                    opts.joint_effort,
-                    opts.pha_enabled,
-                    block_size,
-                )?;
+                let expanded = opts.fit_byte_tree(&counts, max_depth, block_size)?;
                 if let Err(e) = self.write_container_with_tree(input, &expanded, opts, out) {
                     out.truncate(start);
                     return Err(e);
@@ -760,8 +797,11 @@ impl ByteEncoder {
     ///   either switches to a better cached tree, expands the active tree in place (for rare new
     ///   symbols in the same regime), or inserts a fresh regime tree into the LRU cache.
     ///
-    /// Returns `Ok(true)` if an existing cached tree was used without building a new tree, or
-    /// `Ok(false)` if a new/expanded tree was built.
+    /// The cache fits one sampled tree at a time, ignoring `segment_blocks` and
+    /// `sampled_histograms`. A change in effective fitting options clears all entries.
+    ///
+    /// Returns `Ok(false)` when a tree was built or expanded, and `Ok(true)` otherwise.
+    /// Empty input leaves the cache untouched and returns `Ok(true)`.
     pub fn compress_with_tree_cache_into(
         &mut self,
         input: &[u8],
@@ -777,22 +817,21 @@ impl ByteEncoder {
 
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
-        let cfg = (opts.tree_mode, opts.allow_flat, max_depth);
+        // This path fits a single sampled tree. Only the resolved fitting
+        // options affect whether the cached tree can be reused.
+        let cfg = ByteOptions {
+            block_size,
+            max_depth,
+            joint_effort: opts.effective_effort(),
+            segment_blocks: 0,
+            sampled_histograms: true,
+            ..opts
+        };
         if cache.config != Some(cfg) {
             cache.clear();
             cache.config = Some(cfg);
         }
-        let build = |counts: &[u64; MAX_SYMBOLS]| {
-            PivcoTree::from_histogram_with_options(
-                counts,
-                opts.tree_mode,
-                opts.allow_flat,
-                max_depth,
-                opts.joint_effort,
-                opts.pha_enabled,
-                block_size,
-            )
-        };
+        let build = |counts: &[u64; MAX_SYMBOLS]| cfg.fit_byte_tree(counts, max_depth, block_size);
 
         // Cold start: fit initial tree and record its baseline bits/byte.
         if cache.entries.is_empty() {
@@ -819,11 +858,11 @@ impl ByteEncoder {
         );
 
         let est_fresh_bits = |counts: &[u64; MAX_SYMBOLS], raw_bits: u64| -> u64 {
-            if opts.joint_effort.is_shallow_flat() {
+            if cfg.joint_effort.is_shallow_flat() {
                 let cand_lens = huffman_code_lens(
                     counts,
                     max_depth,
-                    opts.joint_effort,
+                    cfg.joint_effort,
                     opts.pha_enabled,
                     block_size,
                 );
@@ -1103,6 +1142,7 @@ impl ByteEncoder {
             trees: core::slice::from_ref(tree),
             block_trees: &[],
         };
+        opts.ensure_writable(plan)?;
         self.write_container_framed(
             input,
             plan,
@@ -1128,6 +1168,7 @@ impl ByteEncoder {
             return Ok(());
         }
         let plan = plan_trees(input, opts, block_size, max_depth, &mut self.seg_hists)?;
+        opts.ensure_writable(plan.as_ref())?;
         self.write_container_framed(
             input,
             plan.as_ref(),
@@ -1181,6 +1222,7 @@ impl ByteEncoder {
                 .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
             plan.write_section_to(out)?;
             let header = ContainerHeader {
+                version: plan.version(),
                 features: plan.features(),
                 block_size: block_size_u16,
                 len: len as u64,
@@ -1783,6 +1825,7 @@ impl EncodedBytes {
     ) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
         let _ = opts.resolved_max_depth()?;
+        opts.ensure_writable(plan.as_ref())?;
         let len = input.len();
         let mut bodies = parts.bodies;
         bodies.clear();
@@ -1824,6 +1867,12 @@ impl EncodedBytes {
     #[must_use]
     pub fn into_parts(self) -> ByteParts {
         self.parts
+    }
+
+    /// The oldest format version that can read this stream. See [`BytesView::version`].
+    #[must_use]
+    pub fn version(&self) -> FormatVersion {
+        self.as_view().version()
     }
 
     /// Borrows this stream without allocating or revalidating the directory.
@@ -1940,6 +1989,9 @@ impl EncodedBytes {
     }
 
     /// Decodes the full byte stream into `out` (`out.len()` must equal [`Self::len`]).
+    ///
+    /// To reuse scratch across calls, use [`Self::as_view`] followed by
+    /// [`BytesView::decode_into_with_workspace`].
     pub fn decode_into(&self, out: &mut [u8]) -> Result<()> {
         self.as_view().decode_into(out)
     }
@@ -2025,6 +2077,7 @@ impl EncodedBytes {
             .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
         plan.write_section_to(&mut out)?;
         let header = ContainerHeader {
+            version: plan.version(),
             features: plan.features(),
             block_size: block_size_u16,
             len: self.parts.len as u64,
@@ -2243,6 +2296,29 @@ impl<'a> BytesView<'a> {
         self.offsets
     }
 
+    /// The oldest format version that can read this stream: the newest version among the
+    /// opcodes of its trees and the features it uses.
+    ///
+    /// [`Self::try_new`] accepts every version this crate reads. A host that stores the
+    /// independent buffers records no version of its own, so it compares this with the version
+    /// it promises its readers:
+    ///
+    /// ```
+    /// use pivco::{ByteOptions, EncodedBytes, FormatVersion};
+    ///
+    /// let encoded = EncodedBytes::encode(b"banana", ByteOptions::pha())?;
+    /// assert!(encoded.as_view().version() <= FormatVersion::V1);
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
+    #[must_use]
+    pub fn version(&self) -> FormatVersion {
+        TreePlanRef {
+            trees: self.trees,
+            block_trees: self.block_trees,
+        }
+        .version()
+    }
+
     /// The borrowed node header buffer.
     #[must_use]
     pub const fn headers(&self) -> &'a [u8] {
@@ -2319,12 +2395,34 @@ impl<'a> BytesView<'a> {
     }
 
     /// Decodes the full byte stream into `out` (`out.len()` must equal [`Self::len`]).
+    ///
+    /// This creates one workspace per call and reuses it across all blocks.
+    /// Use [`Self::decode_into_with_workspace`] to reuse it across calls.
     pub fn decode_into(&self, out: &mut [u8]) -> Result<()> {
         self.decode_into_with_workspace(&mut DecodeWorkspace::empty(), out)
     }
 
-    /// Decodes into caller storage using reusable scratch. The directory is
-    /// already validated and the trees and compressed buffers stay borrowed.
+    /// Decodes the full byte stream into `out` (`out.len()` must equal [`Self::len`]).
+    ///
+    /// Reuse one [`DecodeWorkspace`] across sequential calls, even for views with
+    /// different trees or block sizes. It retains scratch buffers and grows them
+    /// as needed. The view borrows the trees and compressed buffers. Each
+    /// concurrent decode needs its own workspace.
+    ///
+    /// ```
+    /// use pivco::{ByteOptions, DecodeWorkspace, EncodedBytes};
+    ///
+    /// let mut workspace = DecodeWorkspace::empty();
+    /// let mut out = Vec::new();
+    /// for input in [b"abc".repeat(1024), b"xyzzy".repeat(1024)] {
+    ///     let encoded = EncodedBytes::encode(&input, ByteOptions::ph())?;
+    ///     let view = encoded.as_view();
+    ///     out.resize(view.len(), 0);
+    ///     view.decode_into_with_workspace(&mut workspace, &mut out)?;
+    ///     assert_eq!(out, input);
+    /// }
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
     pub fn decode_into_with_workspace(
         &self,
         ws: &mut DecodeWorkspace,
@@ -2692,6 +2790,14 @@ impl<'a> TreePlanRef<'a> {
         }
     }
 
+    /// The oldest format version that can read every tree and feature of the stream.
+    fn version(self) -> FormatVersion {
+        self.trees
+            .iter()
+            .map(PivcoTree::version)
+            .fold(self.features().since(), FormatVersion::max)
+    }
+
     /// Exact byte length that [`Self::write_section_to`] appends, without allocating.
     fn section_len(self) -> usize {
         if self.trees.len() <= 1 {
@@ -2754,16 +2860,17 @@ fn plan_trees(
             opts.joint_effort = JointEffort::Plain;
         }
     }
-    let build = |counts: &[u64; MAX_SYMBOLS]| {
-        PivcoTree::from_histogram_with_options(
-            counts,
-            opts.tree_mode,
-            opts.allow_flat,
-            max_depth,
-            opts.joint_effort,
-            opts.pha_enabled,
-            block_size,
-        )
+    let build = |counts: &[u64; MAX_SYMBOLS]| opts.fit_byte_tree(counts, max_depth, block_size);
+    // Joint fitting can supply the lengths directly. Use the same layout policy
+    // as the histogram path, including for trees local to one segment.
+    let from_lens = |lens: &[u8; MAX_SYMBOLS], counts: &[u64; MAX_SYMBOLS]| -> Result<PivcoTree> {
+        let mut fitted = PivcoTree::from_code_lens(lens, opts.allow_flat);
+        let Ok(tree) = &mut fitted else {
+            return build(counts);
+        };
+        tree.choose_layouts(counts, block_size);
+        debug_assert_eq!(tree.to_bytes(), build(counts)?.to_bytes());
+        fitted
     };
     let seg_len = opts.segment_blocks.saturating_mul(block_size);
     // A segment codes at most `max_depth` bits per byte, so when even that cannot clear the
@@ -2817,11 +2924,7 @@ fn plan_trees(
         (false, total)
     };
     let total_sum: u64 = total.iter().sum();
-    let effective_effort = if opts.allow_flat && opts.tree_mode == PivcoTreeMode::Huffman {
-        opts.joint_effort
-    } else {
-        JointEffort::Plain
-    };
+    let effective_effort = opts.effective_effort();
     let (first_tree, baseline_lens) = if effective_effort == JointEffort::Plain
         || effective_effort == JointEffort::Fast
         || effective_effort.is_shallow_flat()
@@ -2845,12 +2948,7 @@ fn plan_trees(
             opts.pha_enabled,
             block_size,
         );
-        let t0 = match PivcoTree::from_code_lens(&joint, opts.allow_flat) {
-            Ok(tree) => tree,
-            Err(_) => build(&total)?,
-        };
-        debug_assert_eq!(t0.to_bytes(), build(&total)?.to_bytes());
-        (t0, base)
+        (from_lens(&joint, &total)?, base)
     };
     let mut trees = vec![first_tree];
     let first_tree_bits = 8 * trees[0].serialized_len() as u64;
@@ -2995,11 +3093,7 @@ fn plan_trees(
                     if let Some(own_lens) = candidate_lens {
                         let own_bits = coded_bits(own_counts, &own_lens);
                         if own_bits.saturating_add(switch_margin) < best_bits {
-                            let own = match PivcoTree::from_code_lens(&own_lens, opts.allow_flat) {
-                                Ok(tree) => tree,
-                                Err(_) => build(own_counts)?,
-                            };
-                            debug_assert_eq!(own.to_bytes(), build(own_counts)?.to_bytes());
+                            let own = from_lens(&own_lens, own_counts)?;
                             let total_own = own_bits.saturating_add(
                                 8 * own.serialized_len() as u64
                                     + SEGMENT_TREE_MIN_GAIN_BITS
@@ -3186,6 +3280,17 @@ impl<'a> ContainerView<'a> {
         if let Some(s) = spans.as_deref_mut() {
             s.push((tree_start, tree_end));
         }
+        // Every opcode this crate parses is in the latest version, so only a container that
+        // declares an older version needs its trees checked against it.
+        let check_tree = |tree: &[u8]| -> Result<()> {
+            if header.version < FormatVersion::LATEST {
+                header
+                    .version
+                    .ensure_supports(crate::tree::validate_tree_bytes(tree)?)?;
+            }
+            Ok(())
+        };
+        check_tree(&bytes[tree_start..tree_end])?;
         let mut num_trees = 1usize;
         let num_blocks = len.div_ceil(block_size);
 
@@ -3234,6 +3339,7 @@ impl<'a> ContainerView<'a> {
                 if let Some(s) = spans.as_deref_mut() {
                     s.push((pos, end));
                 }
+                check_tree(&bytes[pos..end])?;
                 num_trees += 1;
                 pos = end;
             }

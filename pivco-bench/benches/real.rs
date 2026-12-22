@@ -233,6 +233,50 @@ fn dickens_flat_decode_into(bencher: Bencher, layout: &str) {
         });
 }
 
+// These prefixes exercise the Flat4 single merge and Flat3 two-level
+// merge with automatically fitted trees. Keep them out of the mode sweep.
+fn root_inputs() -> Vec<&'static str> {
+    ["hits.URL", "silesia.dickens"]
+        .into_iter()
+        .filter(|name| {
+            option_env!("PIVCO_BENCH_CI").is_some()
+                || pivco_bench::data_dir().join("bytes").join(name).is_file()
+        })
+        .collect()
+}
+
+#[divan::bench(args = root_inputs(), consts = [16384, 32768], name = concat!("fast_root_decode_into", env!("PIVCO_BENCH_SUFFIX")))]
+fn fast_root_decode_into<const BLOCK: usize>(bencher: Bencher, name: &str) {
+    let path = pivco_bench::data_dir().join("bytes").join(name);
+    let mut data = std::fs::read(path).unwrap();
+    data.truncate(pivco_bench::DEFAULT_MAX_BYTES);
+    let opts = ByteOptions::pha()
+        .with_joint_effort(JointEffort::Fast)
+        .with_segment_blocks(0)
+        .with_block_size(BLOCK);
+    let encoded = EncodedBytes::encode(&data, opts).unwrap();
+    let tree = encoded.tree().to_bytes();
+    assert_eq!(tree[0], TreeOpcode::Internal.to_byte());
+    if name == "hits.URL" {
+        assert_eq!(tree[1], TreeOpcode::Flat { depth: 4 }.to_byte());
+    } else {
+        assert!(matches!(
+            TreeOpcode::from_byte(tree[1]).unwrap(),
+            TreeOpcode::Flat { depth: 3 } | TreeOpcode::VerticalFlat { depth: 3 }
+        ));
+        assert_eq!(tree[10], TreeOpcode::Internal.to_byte());
+    }
+    let mut out = vec![0; data.len()];
+    encoded.decode_into(&mut out).unwrap();
+    assert!(out == data);
+    bencher
+        .counter(BytesCount::new(data.len()))
+        .bench_local(|| {
+            divan::black_box(&encoded).decode_into(&mut out).unwrap();
+            divan::black_box(&out);
+        });
+}
+
 // Exercise the already-parsed view used by array readers. AdvEngineID combines
 // sparse constant merges and a flat subtree in PH D3.
 fn d3_inputs() -> Vec<&'static Input<u8>> {

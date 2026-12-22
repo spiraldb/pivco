@@ -401,18 +401,46 @@ pub(crate) fn estimate_node_bitmap_bits(
     both_leaves: bool,
     pha_enabled: bool,
 ) -> usize {
-    if len == 0 {
-        return 0;
-    }
+    let estimate = estimate_node_bitmap(len, k_right, depth, both_leaves, pha_enabled);
+    8 * (estimate.header_bytes + estimate.body_bytes)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BitmapKind {
+    Constant,
+    Raw,
+    Sparse,
+    Rans,
+}
+
+pub(crate) struct BitmapEstimate {
+    pub kind: BitmapKind,
+    pub header_bytes: usize,
+    pub body_bytes: usize,
+}
+
+/// Project the bitmap kernel and both wire streams with the same PHA gates.
+pub(crate) fn estimate_node_bitmap(
+    len: usize,
+    k_right: usize,
+    depth: usize,
+    both_leaves: bool,
+    pha_enabled: bool,
+) -> BitmapEstimate {
+    let estimate = |kind, header_bytes, body_bytes| BitmapEstimate {
+        kind,
+        header_bytes,
+        body_bytes,
+    };
     if k_right == 0 || k_right == len {
-        return 8;
+        return estimate(BitmapKind::Constant, usize::from(len != 0), 0);
     }
 
-    let nr_bits = if both_leaves { 0 } else { 16 };
+    let header = if both_leaves { 1 } else { 3 };
     let nbytes = len.div_ceil(8);
-    let raw_bits = 8 + nr_bits + nbytes * 8;
+    let raw = estimate(BitmapKind::Raw, header, nbytes);
     if !pha_enabled || nbytes < BM_PHA_MIN_BYTES {
-        return raw_bits;
+        return raw;
     }
 
     let n_minor = k_right.min(len - k_right);
@@ -420,7 +448,7 @@ pub(crate) fn estimate_node_bitmap_bits(
     // Expected alignment pad in `body` for sparse indices is 0..=1 byte (conservatively use 1).
     let sparse_after_marker = sparse_hdr_extra + 1 + n_minor * 2;
     if sparse_mode_eligible(len, n_minor, sparse_after_marker, nbytes) {
-        return 8 + nr_bits + sparse_after_marker * 8;
+        return estimate(BitmapKind::Sparse, 3, 1 + n_minor * 2);
     }
 
     if rans_mode_eligible(nbytes, len, n_minor) {
@@ -435,11 +463,11 @@ pub(crate) fn estimate_node_bitmap_bits(
         // `coded_len: u16` (2B in `node_headers`) + expected 0..=3 pad bytes (2B) + `coded_len`.
         let total_after_marker = 2 + 2 + coded_len;
         if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
-            return 8 + nr_bits + total_after_marker * 8;
+            return estimate(BitmapKind::Rans, header + 2, 2 + coded_len);
         }
     }
 
-    raw_bits
+    raw
 }
 
 /// Emits `n_minor` strictly increasing `u16` minority bit positions `< len` via word-wise

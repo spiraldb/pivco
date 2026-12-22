@@ -1,0 +1,110 @@
+name: Byte cost model
+
+on:
+  pull_request:
+    types: [labeled, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed for the generated blocks
+        default: "210"
+        type: string
+      start:
+        description: First of 90 consecutive positions
+        default: "0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # An unrelated label must not cancel a running measurement.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/byte-cost'
+        && format('label-{0}', github.run_id)
+        || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    if: >-
+      github.repository == 'spiraldb/pivco' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'bench/byte-cost') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'bench/byte-cost')))
+    name: Byte cost (${{ matrix.host }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: intel
+            family: c7i.2xlarge
+            image: ubuntu24-full-x64
+          - host: graviton
+            family: c7g.2xlarge
+            image: ubuntu24-full-arm64
+    runs-on: >-
+      runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=${{ matrix.image }}/spot=false/tag=byte-cost-${{ matrix.host }}
+    timeout-minutes: 20
+    env:
+      PIVCO_COST_SEED: ${{ inputs.seed || '210' }}
+      PIVCO_COST_START: ${{ inputs.start || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/setup-rust
+      - name: Build and measure matched blocks
+        run: bash scripts/byte_cost_runs.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: byte-cost-${{ matrix.host }}
+          path: results/
+          retention-days: 14
+
+  comment:
+    needs: measure
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: byte-cost-*
+          path: reports
+      - name: Combine host results
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: |
+          {
+            echo '## Byte cost model'
+            echo
+            echo "90 synthetic blocks per build · 8 rounds · [Full results and CSVs]($RUN_URL)"
+            echo
+            echo 'Layout picks within 5% of the faster decode, plus median absolute prediction errors.'
+            echo
+            echo '| Build | Picks within 5% | Size error | Encode error | Decode error |'
+            echo '|---|---:|---:|---:|---:|'
+            cat reports/byte-cost-{intel,graviton}/accuracy.md
+            echo
+            if [[ -s reports/byte-cost-intel/speedups.md ]]; then
+              echo "Decode throughput for \`${HEAD_SHA:0:7}\` vs \`${BASE_SHA:0:7}\`. Higher than 1× is faster. V2–V7 are vertical bit widths."
+              echo
+              echo '| Build | Horizontal | V2 | V3 | V4 | V5 | V6 | V7 |'
+              echo '|---|---:|---:|---:|---:|---:|---:|---:|'
+              cat reports/byte-cost-{intel,graviton}/speedups.md
+            else
+              echo "Measured \`${HEAD_SHA:0:7}\` only. The base revision lacks this benchmark."
+            fi
+          } > comment.md
+      - name: Update PR comment
+        uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b # v3.0.1
+        with:
+          file-path: comment.md
+          comment-tag: pivco-byte-cost
+          mode: upsert

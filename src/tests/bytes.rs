@@ -713,7 +713,7 @@ fn byte_container_rejects_unknown_versions_and_reserved_features() -> Result<()>
     let mut container = crate::compress_bytes(b"coconut papaya", ByteOptions::ph())?;
     assert_eq!(crate::decompress_bytes(&container)?, b"coconut papaya");
     for version in 0..=u8::MAX {
-        if version != crate::ContainerHeader::VERSION {
+        if version != crate::FormatVersion::V1.to_byte() {
             container[4] = version;
             assert!(
                 crate::decompress_bytes(&container).is_err(),
@@ -721,7 +721,7 @@ fn byte_container_rejects_unknown_versions_and_reserved_features() -> Result<()>
             );
         }
     }
-    container[4] = crate::ContainerHeader::VERSION;
+    container[4] = crate::FormatVersion::V1.to_byte();
 
     // Only bit 0 (segment trees) is assigned.
     for bit in 1..32 {
@@ -760,6 +760,7 @@ fn test_decompress_rejects_lengths_the_container_cannot_hold() -> Result<()> {
     // Header claiming 2^62 bytes with a single-leaf tree and no block offsets: must fail before
     // allocating anything that size.
     let header = crate::ContainerHeader {
+        version: crate::FormatVersion::V1,
         features: crate::FormatFeatures::NONE,
         block_size: 32_768,
         len: 1 << 62,
@@ -813,6 +814,7 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     //    `decompress_bytes` and `decompress_bytes_into`, matching `EncodedBytes::from_bytes`,
     //    both when `len > 0` (block 0 uses tree 0) and when `len == 0`.
     let header_nonempty = crate::ContainerHeader {
+        version: crate::FormatVersion::V1,
         features: crate::FormatFeatures::SEGMENT_TREES,
         block_size: 32_768,
         len: 4,
@@ -839,6 +841,7 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
     }
 
     let header_empty = crate::ContainerHeader {
+        version: crate::FormatVersion::V1,
         features: crate::FormatFeatures::SEGMENT_TREES,
         block_size: 32_768,
         len: 0,
@@ -1544,14 +1547,15 @@ fn vertical_flat_tiles_and_tails() -> Result<()> {
         let opts = ByteOptions::pha().with_block_size(1024);
         for (d, tile) in [(2u8, 256), (3, 512), (4, 128), (5, 512), (6, 256), (7, 512)] {
             let mut meta = vec![d];
-            meta.extend(0..1u8 << d);
+            // Distinct odd symbols exercise the lookup, including ranks above 63.
+            meta.extend((0..1u8 << d).map(|rank| rank * 2 + 1));
             let horizontal = PivcoTree::from_bytes(&meta)?;
             meta[0] |= 0x10;
             let tree = PivcoTree::from_bytes(&meta)?;
             assert_eq!(tree.to_bytes(), meta);
             for n in [tile - 1, tile, tile + 1, 2 * tile - 1, 1024 + tile + 3] {
                 let x: Vec<u8> = (0..n)
-                    .map(|i| ((i * 71 + i / 17) % (1 << d)) as u8)
+                    .map(|i| meta[1 + (i * 71 + i / 17) % (1 << d)])
                     .collect();
                 let h = EncodedBytes::encode_with_tree(&x, horizontal.clone(), opts)?;
                 let v = EncodedBytes::encode_with_tree(&x, tree.clone(), opts)?;
@@ -1604,6 +1608,269 @@ fn vertical_three_bit_wire_order() -> Result<()> {
 }
 
 #[test]
+fn vertical_pack_appends_tiles_at_a_nonzero_rank() {
+    let mut rng = StdRng::seed_from_u64(3);
+    for (depth, rows) in [(2, 4), (3, 8), (4, 2), (5, 8), (6, 4), (7, 8)] {
+        let base = u8::MAX - ((1 << depth) - 1);
+        let tile = rows * 64;
+        let ranks: Vec<u8> = (0..2 * tile + 13)
+            .map(|_| rng.random_range(base..=255))
+            .collect();
+        let mut actual = vec![0xa5; 3];
+        let mut expected = actual.clone();
+        let mut tiles = ranks.chunks_exact(tile);
+        for values in tiles.by_ref() {
+            // Build each lane as one little-endian word, then interleave its bytes.
+            let start = expected.len();
+            let size = rows * usize::from(depth) / 8;
+            expected.resize(start + size * 64, 0);
+            for lane in 0..64 {
+                let word = values[lane..]
+                    .iter()
+                    .step_by(64)
+                    .rev()
+                    .fold(0_u64, |word, &rank| word << depth | u64::from(rank - base));
+                for (row, &byte) in word.to_le_bytes()[..size].iter().enumerate() {
+                    expected[start + row * 64 + lane] = byte;
+                }
+            }
+        }
+        crate::simd::test_only::pack_flat_codes_scalar(
+            depth,
+            tiles.remainder(),
+            base,
+            &mut expected,
+        );
+        crate::vertical::pack_flat_codes(true, depth, &ranks, base, &mut actual);
+        assert_eq!(actual, expected, "depth {depth}");
+    }
+}
+
+#[test]
+fn tree_cache_uses_resolved_fitting_options() -> Result<()> {
+    let input = b"abracadabra".repeat(1024);
+    let mut encoder = ByteEncoder::new();
+    let mut cache = crate::TreeCache::new();
+    let mut wire = Vec::new();
+    let opts = ByteOptions::ph().with_block_size(0).with_max_depth(0);
+    let resolved = opts
+        .with_block_size(crate::DEFAULT_BYTE_BLOCK_SIZE)
+        .with_max_depth(crate::tree::MAX_TREE_DEPTH);
+    for (options, hit) in [
+        (opts, false),
+        (resolved, true),
+        (
+            resolved
+                .with_segment_blocks(1)
+                .with_sampled_histograms(true),
+            true,
+        ),
+        (resolved.with_block_size(4096), false),
+        (resolved, false),
+        (resolved.with_pha(true), false),
+        (
+            resolved
+                .with_pha(true)
+                .with_joint_effort(crate::JointEffort::Fast),
+            false,
+        ),
+    ] {
+        wire.clear();
+        assert_eq!(
+            encoder.compress_with_tree_cache_into(&input, &mut cache, options, &mut wire)?,
+            hit
+        );
+        assert_eq!(crate::decompress_bytes(&wire)?, input);
+    }
+    Ok(())
+}
+
+#[test]
+fn tree_cache_ignores_effort_when_joint_fitting_is_disabled() -> Result<()> {
+    let input = b"abracadabra".repeat(1024);
+    let mut encoder = ByteEncoder::new();
+    for opts in [
+        ByteOptions::op_ph(),
+        ByteOptions::ph().with_allow_flat(false),
+    ] {
+        let mut cache = crate::TreeCache::new();
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        assert!(!encoder.compress_with_tree_cache_into(&input, &mut cache, opts, &mut first)?);
+        let fast = opts.with_joint_effort(crate::JointEffort::Fast);
+        assert!(encoder.compress_with_tree_cache_into(&input, &mut cache, fast, &mut second)?);
+        assert_eq!(second, first);
+    }
+    Ok(())
+}
+
+#[test]
+fn tree_cache_refits_like_a_cold_cache_when_effort_matters() -> Result<()> {
+    // Plain and Fast fit different trees to this histogram.
+    let input: Vec<_> = [1, 10, 4, 14, 8, 2, 12, 6, 16]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(sym, count)| core::iter::repeat_n(sym as u8, count * 16))
+        .collect();
+    let mut encoder = ByteEncoder::new();
+    let mut cache = crate::TreeCache::new();
+    let mut plain = Vec::new();
+    let mut warm = Vec::new();
+    let mut cold = Vec::new();
+    let opts = ByteOptions::ph();
+    let fast = opts.with_joint_effort(crate::JointEffort::Fast);
+    encoder.compress_with_tree_cache_into(&input, &mut cache, opts, &mut plain)?;
+    assert!(!encoder.compress_with_tree_cache_into(&input, &mut cache, fast, &mut warm)?);
+    encoder.compress_with_tree_cache_into(&input, &mut crate::TreeCache::new(), fast, &mut cold)?;
+    assert_eq!(warm, cold);
+    assert_ne!(plain, cold);
+    Ok(())
+}
+
+#[test]
+fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
+    // The right subtree receives half the rows. Its eight equally frequent
+    // symbols form a three-bit flat node.
+    let input: Vec<u8> = (0..8192)
+        .map(|i| {
+            if i % 2 == 0 {
+                0
+            } else {
+                1 + ((i / 2) % 8) as u8
+            }
+        })
+        .collect();
+    let opts = ByteOptions::pha().with_segment_blocks(0);
+    let large = EncodedBytes::encode(&input, opts.with_block_size(4096))?;
+    let small = EncodedBytes::encode(&input, opts.with_block_size(2048))?;
+    assert_eq!(large.tree().code_lens(), small.tree().code_lens());
+    assert_eq!(large.tree().to_bytes()[3], 0x13);
+    assert_eq!(small.tree().to_bytes()[3], 3);
+    with_each_simd_level(|| {
+        assert_eq!(crate::decompress_bytes(&large.to_bytes()?)?, input);
+        assert_eq!(crate::decompress_bytes(&small.to_bytes()?)?, input);
+        Ok(())
+    })?;
+    let fixed = PivcoTree::from_bytes(&small.tree().to_bytes())?;
+    let forced = EncodedBytes::encode_with_tree(&input, fixed, opts.with_block_size(4096))?;
+    assert_eq!(forced.tree(), small.tree());
+    assert_eq!(large.serialized_len(), forced.serialized_len());
+    assert!(large.bodies() != forced.bodies());
+
+    // Give the second segment a disjoint alphabet so it needs a local tree.
+    let mut segments = input.clone();
+    segments.extend(input.iter().map(|s| s + 16));
+    let segmented =
+        EncodedBytes::encode(&segments, opts.with_block_size(4096).with_segment_blocks(2))?;
+    assert!(segmented.trees().len() > 1);
+    assert!(
+        segmented.trees()[1..]
+            .iter()
+            .any(|tree| tree == large.tree())
+    );
+    assert_eq!(segmented.decode()?, segments);
+
+    // Equal encoded lengths cannot tell the cache that the tile budget changed.
+    let mut encoder = ByteEncoder::new();
+    let mut cache = crate::TreeCache::new();
+    for (size, expected) in [(4096, &large), (2048, &small), (4096, &large)] {
+        let mut wire = Vec::new();
+        let opts = opts.with_block_size(size);
+        assert!(!encoder.compress_with_tree_cache_into(&input, &mut cache, opts, &mut wire)?);
+        assert_eq!(EncodedBytes::from_bytes(&wire)?.tree(), expected.tree());
+        wire.clear();
+        assert!(encoder.compress_with_tree_cache_into(&input, &mut cache, opts, &mut wire)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn vertical_layout_requires_both_full_tiles_and_projected_traffic() -> Result<()> {
+    // Two Flat3 children, one nested. A short final block must not be
+    // extrapolated to the configured block size.
+    let mut wire = vec![1, 3];
+    wire.extend(0..8);
+    wire.extend([1, 3]);
+    wire.extend(8..16);
+    wire.extend([0, 16]);
+    for (block_size, expected) in [(8192, 0x13), (4096, 3)] {
+        let mut tree = PivcoTree::from_bytes(&wire)?;
+        let mut counts = [0; 256];
+        counts[..16].fill(256);
+        counts[0] -= 1;
+        counts[16] = 2;
+        // 2,047 values on the left and 2,048 of 4,097 on the right.
+        tree.choose_layouts(&counts, block_size);
+        let mut wanted = wire.clone();
+        wanted[11] = expected;
+        assert_eq!(tree.to_bytes(), wanted);
+    }
+    Ok(())
+}
+
+#[test]
+fn flat_root_stays_horizontal() -> Result<()> {
+    let wire = [3, 0, 1, 2, 3, 4, 5, 6, 7];
+    let mut tree = PivcoTree::from_bytes(&wire)?;
+    let mut counts = [0; 256];
+    counts[..8].fill(512);
+    tree.choose_layouts(&counts, 8192);
+    assert_eq!(tree.to_bytes(), wire);
+    Ok(())
+}
+
+#[test]
+fn vertical_layout_uses_four_tiles_at_each_eligible_width() -> Result<()> {
+    for (depth, threshold) in [(3u8, 2048), (4, 512), (5, 2048), (6, 1024), (7, 2048)] {
+        // A single leaf takes half the block. The other half reaches a flat
+        // child with a nonzero base rank.
+        let mut wire = vec![1, 0, 0, depth];
+        wire.extend(1..=1u8 << depth);
+        let mut counts = [0; 256];
+        counts[0] = threshold as u64;
+        counts[1..=1 << depth].fill((threshold >> depth) as u64);
+        for (block_size, opcode) in [(2 * threshold - 1, depth), (2 * threshold, 0x10 | depth)] {
+            let mut tree = PivcoTree::from_bytes(&wire)?;
+            tree.choose_layouts(&counts, block_size);
+            let mut expected = wire.clone();
+            expected[3] = opcode;
+            assert_eq!(tree.to_bytes(), expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn two_bit_child_stays_horizontal_even_with_full_tiles() -> Result<()> {
+    let wire = [1, 0, 0, 2, 1, 2, 3, 4];
+    let mut tree = PivcoTree::from_bytes(&wire)?;
+    let mut counts = [0; 256];
+    counts[..5].fill(2048);
+    tree.choose_layouts(&counts, 8192);
+    assert_eq!(tree.to_bytes(), wire);
+    Ok(())
+}
+
+#[test]
+fn preserve_packed_nibbles_for_fused_root_merge() -> Result<()> {
+    let mut wire = vec![1, 4];
+    wire.extend(0..16);
+    wire.push(4);
+    wire.extend(16..32);
+    let mut counts = [0; 256];
+    counts[..32].fill(512);
+    for (block_size, left) in [(8192, 0x14), (16_384, 4)] {
+        let mut tree = PivcoTree::from_bytes(&wire)?;
+        tree.choose_layouts(&counts, block_size);
+        let mut expected = wire.clone();
+        expected[1] = left;
+        expected[18] = 0x14;
+        assert_eq!(tree.to_bytes(), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_horizontal_and_vertical_children() -> Result<()> {
     // The two children have equal depth and different packing. The right child
     // starts at a nonzero rank and receives a partial tile after a full one.
@@ -1625,6 +1892,63 @@ fn mixed_horizontal_and_vertical_children() -> Result<()> {
     Ok(())
 }
 
+fn check_root_merge(
+    tree: &PivcoTree,
+    input: &[u8],
+    headers: &[u8],
+    body: &[u8],
+    masks: &[usize],
+    can_fuse: bool,
+) -> Result<()> {
+    with_each_simd_level(|| {
+        let mut decoder = ByteDecoder::new();
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        crate::simd::x86_512::fused::USED_FUSION.set(false);
+        let check_dispatch = || {
+            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+            let _ = can_fuse;
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            assert_eq!(
+                crate::simd::x86_512::fused::USED_FUSION.take(),
+                crate::simd::test_only::has_avx512() && can_fuse
+            );
+        };
+        assert_eq!(
+            decoder.decode_block_slice(tree, block(headers, body), input.len())?,
+            input
+        );
+        check_dispatch();
+
+        // Force an unaligned caller buffer with a full guard vector on either side.
+        let mut storage = vec![0xa5; input.len() + 192];
+        let start = 65 + storage.as_ptr().align_offset(64);
+        let end = start + input.len();
+        let mut check_exact = |decoder: &mut ByteDecoder, payload: &[u8]| {
+            let out = &mut storage[start..end];
+            let result = decoder.decode_block(tree, block(headers, payload), input.len(), out);
+            if result.is_ok() {
+                assert_eq!(out, input);
+            }
+            assert!(storage[..start].iter().all(|&b| b == 0xa5));
+            assert!(storage[end..].iter().all(|&b| b == 0xa5));
+            result
+        };
+        check_exact(&mut decoder, body)?;
+        check_dispatch();
+        for &offset in masks {
+            let mut corrupt = body.to_vec();
+            corrupt[offset] ^= 1;
+            assert!(
+                decoder
+                    .decode_block_slice(tree, block(headers, &corrupt), input.len())
+                    .is_err()
+            );
+            assert!(check_exact(&mut decoder, &corrupt).is_err());
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
     for (flat4, flat3) in [(4, 3), (0x14, 0x13)] {
@@ -1641,38 +1965,97 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
         let mut body = Vec::new();
         ByteEncoder::new().encode_block(&tree, &input, false, &mut headers, &mut body)?;
         assert_eq!(headers[0], 0);
-        with_each_simd_level(|| {
-            let mut decoder = ByteDecoder::new();
-            assert_eq!(
-                decoder.decode_block_slice(&tree, block(&headers, &body), input.len())?,
-                input
-            );
-            // Exercise the final merge with an unaligned, exact-length destination.
-            let mut storage = vec![0xa5; input.len() + 192];
-            let start = 65 + storage.as_ptr().align_offset(64);
-            let end = start + input.len();
-            let mut check_exact = |decoder: &mut ByteDecoder, payload: &[u8]| {
-                let out = &mut storage[start..end];
-                let result =
-                    decoder.decode_block(&tree, block(&headers, payload), input.len(), out);
-                if result.is_ok() {
-                    assert_eq!(out, input);
-                }
-                assert!(storage[..start].iter().all(|&b| b == 0xa5));
-                assert!(storage[end..].iter().all(|&b| b == 0xa5));
-                result
-            };
-            check_exact(&mut decoder, &body)?;
-            let mut corrupt = body.clone();
-            corrupt[0] ^= 1;
-            assert!(
-                decoder
-                    .decode_block_slice(&tree, block(&headers, &corrupt), input.len())
-                    .is_err()
-            );
-            assert!(check_exact(&mut decoder, &corrupt).is_err());
-            Ok(())
-        })?;
+        check_root_merge(&tree, &input, &headers, &body, &[0], flat4 == 4)?;
     }
+    Ok(())
+}
+
+#[test]
+fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
+    // Flat3 + (Flat3 + (Flat2 + Flat2)).
+    // The fused merge takes a right share from three eighths to three quarters.
+    for (flat3, flat2, right_fifths, can_fuse) in [
+        (3, 2, 1, false),
+        (3, 2, 2, true),
+        (3, 2, 3, true),
+        (0x13, 0x12, 3, true),
+        (3, 2, 4, false),
+    ] {
+        let mut wire = vec![1, flat3];
+        wire.extend(0..8);
+        wire.extend([1, flat3]);
+        wire.extend(16..24);
+        wire.extend([1, flat2]);
+        wire.extend(24..28);
+        wire.push(flat2);
+        wire.extend(28..32);
+        let tree = PivcoTree::from_bytes(&wire)?;
+        let mut rng = StdRng::seed_from_u64(142);
+        let mut input: Vec<u8> = (0..32_768)
+            .map(|_| {
+                if rng.random_ratio(right_fifths, 5) {
+                    rng.random_range(16..32)
+                } else {
+                    rng.random_range(0..8)
+                }
+            })
+            .collect();
+        // Include complete words from one side and an unaligned final child word.
+        input[..64].fill(0);
+        input[64..128].fill(16);
+        input[128..192].fill(31);
+        let mut headers = Vec::new();
+        let mut body = Vec::new();
+        ByteEncoder::new().encode_block(&tree, &input, false, &mut headers, &mut body)?;
+        assert_eq!((headers[0], headers[3]), (0, 0));
+        let n_right = usize::from(u16::from_le_bytes([headers[1], headers[2]]));
+        let child = input.len() / 8 + ((input.len() - n_right) * 3).div_ceil(8);
+        check_root_merge(&tree, &input, &headers, &body, &[0, child], can_fuse)?;
+        // A saturated or empty bitmap drives the merge cursors as far as they can go.
+        for (start, end) in [(0, input.len() / 8), (child, child + n_right / 8)] {
+            for fill in [0x00, 0xff] {
+                let mut corrupt = body.clone();
+                corrupt[start..end].fill(fill);
+                with_each_simd_level(|| {
+                    let mut decoder = ByteDecoder::new();
+                    let decoded =
+                        decoder.decode_block_slice(&tree, block(&headers, &corrupt), input.len());
+                    assert!(decoded.is_err());
+                    Ok(())
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writers targeting version 1 record it, and every read path accepts it: containers through
+/// the header, independent buffers through `BytesView::version`.
+#[test]
+fn format_version_round_trips_through_every_writer() -> Result<()> {
+    let v1 = crate::FormatVersion::V1;
+    let input: Vec<u8> = (0..40_000u32).map(|i| (i * 7 % 13) as u8).collect();
+    let vertical = PivcoTree::from_bytes(&[
+        0x01, 0x00, 0xF0, 0x14, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    ])?;
+    let opts = ByteOptions::pha()
+        .with_block_size(4_096)
+        .with_segment_blocks(2)
+        .with_version(v1);
+    for encoded in [
+        EncodedBytes::encode(&input, opts)?,
+        EncodedBytes::encode(&[], opts)?,
+        EncodedBytes::encode_with_tree(&input, vertical, opts)?,
+    ] {
+        assert_eq!(encoded.version(), v1);
+        assert!(encoded.as_view().version() <= v1);
+        let container = encoded.to_bytes()?;
+        assert_eq!(container[4], v1.to_byte());
+        assert_eq!(crate::ContainerHeader::parse(&container)?.version, v1);
+        assert_eq!(EncodedBytes::from_bytes(&container)?, encoded);
+    }
+    let container = crate::compress_bytes(&input, opts)?;
+    assert_eq!(container[4], v1.to_byte());
+    assert_eq!(crate::decompress_bytes(&container)?, input);
     Ok(())
 }

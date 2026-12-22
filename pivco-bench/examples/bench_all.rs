@@ -14,7 +14,7 @@
 //! Environment knobs:
 //! - `PIVCO_BENCH_ALL_SAMPLES`: median over this many batches (default `11`).
 //! - `PIVCO_BENCH_ALL_BATCH_MS`: target duration of one batch in ms (default `2`).
-//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-1024,bytes-16k,bytes-32k,view-32k,view-256k,bytes-bool`).
+//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-1024,bytes-16k,bytes-32k,view-32k,view-256k,flat3-32k,bytes-bool`).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -30,7 +30,9 @@ use pivco::ByteOptions;
 use pivco::DecodeWorkspace;
 use pivco::EncodedBytes;
 use pivco::JointEffort;
+use pivco::PivcoTree;
 use pivco::ShallowDepth;
+use pivco::TreeOpcode;
 use pivco_bench::byte_inputs;
 
 fn main() {
@@ -132,6 +134,11 @@ fn main() {
             }
         }
     }
+    if run_suite("flat3-32k") {
+        let data = std::fs::read(pivco_bench::data_dir().join("bytes/silesia.dickens"))
+            .expect("run scripts/fetch-bench-data.sh");
+        bench_flat3(&data[..pivco_bench::DEFAULT_MAX_BYTES], samples, batch_ns);
+    }
     if run_suite("bytes-bool") {
         let synth = synthetic_bool_inputs();
         let mut inputs: Vec<_> = inputs
@@ -181,6 +188,53 @@ fn synthetic_bool_inputs() -> Vec<(&'static str, Vec<u8>)> {
         ("bool.random-5pct", lcg_bools(262_144, 0.05)),
         ("bool.random-10pct", lcg_bools(262_144, 0.10)),
     ]
+}
+
+// Pin the tree on the same Dickens prefix as fast_root_decode_into. Only
+// the root's left child changes layout, even if the writer policy changes.
+fn bench_flat3(data: &[u8], samples: usize, batch_ns: f64) {
+    let opts = ByteOptions::pha()
+        .with_joint_effort(JointEffort::Fast)
+        .with_segment_blocks(0)
+        .with_block_size(32_768);
+    let fitted = EncodedBytes::encode(data, opts).unwrap();
+    let mut bytes = fitted.tree().to_bytes();
+    assert_eq!(bytes[0], TreeOpcode::Internal.to_byte());
+    let layouts = [
+        ("horizontal", TreeOpcode::Flat { depth: 3 }.to_byte()),
+        ("vertical", TreeOpcode::VerticalFlat { depth: 3 }.to_byte()),
+    ];
+    assert!(layouts.iter().any(|&(_, opcode)| bytes[1] == opcode));
+    let [horizontal, vertical] = layouts.map(|(mode, opcode)| {
+        bytes[1] = opcode;
+        let tree = PivcoTree::from_bytes(&bytes).unwrap();
+        let encode =
+            || EncodedBytes::encode_with_tree(black_box(data), tree.clone(), opts).unwrap();
+        let encoded = encode();
+        let mut out = vec![0; data.len()];
+        encoded.decode_into(&mut out).unwrap();
+        assert!(out == data, "Dickens {mode} roundtrip mismatch");
+        let encode_ns = time_one(samples, batch_ns, || {
+            black_box(encode());
+        });
+        let decode_ns = time_one(samples, batch_ns, || {
+            black_box(&encoded).decode_into(&mut out).unwrap();
+            black_box(&out);
+        });
+        println!(
+            "flat3-32k\tsilesia.dickens\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}\t{}",
+            data.len(),
+            encoded.serialized_len(),
+            encoded.compressed_bytes(),
+            encoded.block_size(),
+        );
+        encoded
+    });
+    assert_eq!(horizontal.serialized_len(), vertical.serialized_len());
+    assert!(
+        horizontal.bodies() != vertical.bodies(),
+        "no full Flat3 tile"
+    );
 }
 
 fn bench_byte_suite(

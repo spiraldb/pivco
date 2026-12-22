@@ -1,6 +1,6 @@
 [package]
 name = "pivco"
-version = "0.1.0-unstable.7"
+version = "0.1.0-unstable.8"
 description = "Rust implementation of the PIVCO-Huffman wavelet-tree compression codec"
 license = "Apache-2.0"
 repository = "https://github.com/spiraldb/pivco"
@@ -28,6 +28,14 @@ rand = "0.9"
 name = "bytes"
 harness = false
 
+[[bench]]
+name = "kernels"
+harness = false
+
+[[bench]]
+name = "encode_kernels"
+harness = false
+
 [profile.bench]
 codegen-units = 1
 
@@ -37,7 +45,7 @@ all-features = true
 [lints.rust]
 warnings = "deny"
 unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "deny", check-cfg = ['cfg(codspeed)'] }
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(codspeed)', 'cfg(pivco_bless)'] }
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

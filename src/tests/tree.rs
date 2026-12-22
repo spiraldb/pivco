@@ -1180,3 +1180,49 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_dominant_histogram_saturation_and_dense_fallback() -> Result<()> {
+    super::with_each_simd_level(|| {
+        for len in [1024, 1025, 4095, 4096, 32768, 32799] {
+            for dominant in [0u8, 77, 255] {
+                let mut bytes = vec![dominant; len];
+                for (i, b) in bytes.iter_mut().step_by(43).enumerate() {
+                    *b = i as u8;
+                }
+                for dense in [false, true] {
+                    if dense {
+                        // The probes at odd sixteenths still see a sparse input.
+                        // A fallback after counting exceptions must not double count.
+                        let stride = len / 64 / 16;
+                        for (i, b) in bytes.chunks_mut(64).enumerate() {
+                            if i != len / 128 && (i / stride) % 2 == 0 {
+                                b.fill(dominant ^ 0x80);
+                            }
+                        }
+                    }
+                    // Near-full bins check saturation. Small ones check the exact counts,
+                    // including the dominant byte's, which saturates in the first pass.
+                    for saturated in [true, false] {
+                        let mut got = [13u64; 256];
+                        if saturated {
+                            got[usize::from(dominant)] = u64::MAX - 15;
+                            got[0] = u64::MAX;
+                        }
+                        let mut expected = got;
+                        for &b in &bytes {
+                            let c = &mut expected[usize::from(b)];
+                            *c = c.saturating_add(1);
+                        }
+                        crate::tree::accumulate_histogram(&bytes, &mut got);
+                        assert_eq!(
+                            got, expected,
+                            "len={len} dominant={dominant} dense={dense} saturated={saturated}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
