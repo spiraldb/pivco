@@ -504,7 +504,12 @@ fn sparse_one_vector_merges_validate_positions_on_both_sides() -> Result<()> {
                     let mut input = vec![0; len];
                     let mut rank = 0;
                     for (i, sym) in input.iter_mut().enumerate() {
-                        let rare = i < count / 2 || i >= len - count / 2;
+                        // Interior exceptions force several overlapping moves
+                        // in addition to the adjacent exceptions at both ends.
+                        let rare = i < count / 2 - 1
+                            || i > len - count / 2
+                            || i == len / 3
+                            || i == 2 * len / 3;
                         if rare == common_leaf {
                             *sym = 1 + rank % 4;
                             rank = (rank + 1) % 4;
@@ -528,9 +533,11 @@ fn sparse_one_vector_merges_validate_positions_on_both_sides() -> Result<()> {
                     assert_eq!(dec.decode_block_slice(&tree, block, len)?, input);
                     dec.decode_block(&tree, block, len, &mut out[1..=len])?;
                     assert_eq!(&out[1..=len], input);
-                    // Duplicate, too few positions left for the rest, out of range.
-                    for bad in [0, len - 1, len] {
-                        body[2..4].copy_from_slice(&(bad as u16).to_le_bytes());
+                    // Decreasing final index after several successful moves,
+                    // duplicate, too few positions left and out of range.
+                    for (slot, bad) in [(count - 1, 0), (1, 0), (1, len - 1), (1, len)] {
+                        let mut body = body.clone();
+                        body[2 * slot..2 * slot + 2].copy_from_slice(&(bad as u16).to_le_bytes());
                         let block = ByteBlock {
                             headers: &hdr,
                             body: &body,
