@@ -325,7 +325,7 @@ fn measure_size_budgets_per_family() {
         })
         .collect();
     std::fs::write(&input, &data).unwrap();
-    let target = pivco::cost::oracle::host_target();
+    let target = pivco::cost::Target::detect();
     for (mode, base) in [
         ("ph", pivco::ByteOptions::ph()),
         ("pha", pivco::ByteOptions::pha()),
