@@ -76,7 +76,7 @@ fn read_dir(sub: &str) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// The byte inputs every run uses unless `PIVCO_BENCH_INPUTS=all`, CodSpeed included. They are
+/// The byte inputs used by default, including on CodSpeed. They are
 /// chosen to span the compression ratios of the whole set rather than its file types: the text
 /// inputs all compress 1.4-1.8x, so one stands for them.
 ///
@@ -96,21 +96,23 @@ pub const DEFAULT_BYTE_INPUTS: &[&str] = &[
 ];
 
 /// Byte streams: the C repository's datasets (`ref.*`), Silesia (`silesia.*`), ClickBench
-/// strings (`hits.*`), and ClickBench byte columns (`hits.*.u8`). Only
-/// [`DEFAULT_BYTE_INPUTS`] unless `PIVCO_BENCH_INPUTS=all`.
+/// strings and byte columns (`hits.*`), and JPEG, PNG and Zstd entropy streams.
+/// Set `PIVCO_BENCH_INPUTS` to `entropy` or `all` to override [`DEFAULT_BYTE_INPUTS`].
 pub fn byte_inputs() -> &'static [Input<u8>] {
     static INPUTS: OnceLock<Vec<Input<u8>>> = OnceLock::new();
     INPUTS.get_or_init(|| {
         let max = cap("PIVCO_BENCH_MAX_BYTES", DEFAULT_MAX_BYTES);
-        let all = match env::var("PIVCO_BENCH_INPUTS") {
-            Ok(v) if v == "all" => true,
-            Ok(v) if v == "default" => false,
-            Ok(v) => panic!("PIVCO_BENCH_INPUTS={v} is not `all` or `default`"),
-            Err(_) => false,
+        let include: fn(&str) -> bool = match env::var("PIVCO_BENCH_INPUTS").as_deref() {
+            Ok("all") => |_| true,
+            Ok("entropy") => |name| {
+                name.starts_with("jpeg.") || name.starts_with("png.") || name.starts_with("zstd.")
+            },
+            Ok("default") | Err(_) => |name| DEFAULT_BYTE_INPUTS.contains(&name),
+            Ok(v) => panic!("PIVCO_BENCH_INPUTS={v} must be `default`, `entropy` or `all`"),
         };
         read_dir("bytes")
             .into_iter()
-            .filter(|(name, _)| all || DEFAULT_BYTE_INPUTS.contains(&name.as_str()))
+            .filter(|(name, _)| include(name))
             .map(|(name, mut data)| {
                 data.truncate(max);
                 Input { name, data }
