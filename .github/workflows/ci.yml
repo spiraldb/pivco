@@ -44,6 +44,7 @@ jobs:
         run: |
             cargo clippy --all-features --all-targets
             cargo clippy --all-targets
+            cargo clippy -p pivco-oracle --all-targets
       - name: Rust Lint - No file-wide lint attributes
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -63,14 +64,14 @@ jobs:
       - name: Rust Test
         run: |
             cargo test --workspace --all-features
-            cargo test --workspace
+            cargo test --workspace --exclude pivco-oracle
       - name: Rust Test (x86_64 AVX2 + POPCNT)
         if: matrix.os == 'ubuntu-latest'
         env:
           RUSTFLAGS: "-C target-feature=+avx2,+popcnt"
         run: |
             cargo test --workspace --all-features
-            cargo test --workspace
+            cargo test --workspace --exclude pivco-oracle
 
   docs:
     name: Docs
