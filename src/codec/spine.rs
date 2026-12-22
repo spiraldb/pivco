@@ -185,7 +185,7 @@ impl DecodeWorkspace {
 
 /// Returns `Some(invert)` if `pred` is 100% answered by the root node's bitmap (`false` => `bit == 1`
 /// is true, `true` => `bit == 0` is true), or `None` if deeper nodes are required.
-pub(crate) fn root_only_decision(tree: &PivcoTree, pred: RankPredicate) -> Option<bool> {
+fn root_only_decision(tree: &PivcoTree, pred: RankPredicate) -> Option<bool> {
     let PivcoNode::Internal {
         pivot_rank,
         left_child,
