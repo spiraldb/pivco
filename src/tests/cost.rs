@@ -145,6 +145,28 @@ fn vertical_decode_reads_packed_bytes_and_writes_symbols_once() -> Result<()> {
 }
 
 #[test]
+fn neon_ranks_vertical_splits_with_equal_payloads() -> Result<()> {
+    // Both children cover 16 KiB. Moving one bit to the left child
+    // avoids the second table lookup needed for seven-bit symbols.
+    let mut counts = [0; 256];
+    counts[..16].fill(1024);
+    counts[128..192].fill(256);
+    let split = |left: u8, right: u8| {
+        let mut wire = vec![1, 0x10 + left];
+        wire.extend(0..1u8 << left);
+        wire.push(0x10 + right);
+        wire.extend((0..1u8 << right).map(|rank| 128 + rank));
+        let tree = PivcoTree::from_bytes(&wire)?;
+        Model::new(Target::Neon).estimate(&tree, &counts, 32768, false)
+    };
+    let wide = split(4, 7)?;
+    let balanced = split(5, 6)?;
+    assert_eq!(wide.bytes(), balanced.bytes());
+    assert!(balanced.decode_ns() < wide.decode_ns());
+    Ok(())
+}
+
+#[test]
 fn detect_names_the_dispatched_backend() {
     #[cfg(target_arch = "x86_64")]
     {
