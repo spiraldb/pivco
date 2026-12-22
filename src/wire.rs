@@ -389,14 +389,13 @@ impl ContainerHeader {
             0,
             "Non-zero reserved bytes 22..24 ({reserved_hi:#x}) in Pivco byte container header"
         );
-        let header = Self {
+        Ok(Self {
             version,
             features,
             block_size,
             len,
             tree_len,
-        };
-        Ok(header)
+        })
     }
 
     /// Serializes the header.

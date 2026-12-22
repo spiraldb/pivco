@@ -74,8 +74,8 @@ mod x86_encode_spine;
 /// (up to 64 bytes) never read out of bounds or drop out of the fast loop.
 pub(crate) const MERGE_OVERREAD: usize = 64;
 
-/// Bytes past `len` reserved in [`partition_ranks_by_pivot`]'s left and right outputs so 64-wide
-/// SIMD kernels can store whole vectors.
+/// Bytes past `len` reserved in [`partition_ranks_for_children`]'s left and right outputs so
+/// 64-wide SIMD kernels can store whole vectors.
 pub(crate) const PARTITION_SLACK: usize = 64;
 
 #[repr(align(16))]
@@ -1243,6 +1243,7 @@ pub(crate) fn dp_trace_packed(
     }
     picked
 }
+
 /// Runs one destination row of the `solve_slot_dp` doubling transition with a SIMD kernel,
 /// returning `false` without touching `cost` when none applies. With `TRI` the cost rows are a
 /// triangle (row `t` has `t / 2 + 1` entries, see [`DP_TRIANGULAR_ROWS`]) and `w` is unused.
@@ -1279,60 +1280,8 @@ pub(crate) unsafe fn dp_double_row_simd<const TRI: bool>(
     unsafe { arch::dp_double_row::<TRI>(lvl, cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, dp0) }
 }
 
-/// One symbol of a static byte-rANS encode model, from which each arch builds its
-/// [`RansEncTables`] layout.
-#[derive(Clone, Copy)]
-#[allow(
-    dead_code,
-    reason = "each arch's tables read a different subset, some none"
-)]
-pub(crate) struct RansEncSym {
-    pub(crate) x_max: u32,
-    pub(crate) freq: u32,
-    pub(crate) cumfreq: u32,
-}
-
-#[allow(dead_code, reason = "the scalar arch keeps no encode tables")]
-impl RansEncSym {
-    /// 32-bit reciprocal `(mul32, shift)` with `s / freq == (s * mul32) >> shift` for every state
-    /// `s < x_max`.
-    pub(crate) fn recip32(self) -> (u32, u32) {
-        let freq = self.freq;
-        if freq.is_power_of_two() {
-            (1u32 << 31, 31 + freq.trailing_zeros())
-        } else {
-            let l = 32 - (freq - 1).leading_zeros();
-            ((((1u64 << (31 + l)) / u64::from(freq)) + 1) as u32, 31 + l)
-        }
-    }
-}
-
 /// Static byte-rANS encode tables in the layout this arch's kernels read.
 pub(crate) use arch::RansEncTables;
-
-/// Reserves room for one word per lane per stripe plus a 16-word store overhang, runs `encode`
-/// on it and keeps the words it reports written.
-///
-/// # Safety
-/// `encode` writes only inside that room and initializes the words it reports.
-#[inline]
-#[allow(dead_code, reason = "only the SIMD arches have rANS kernels")]
-unsafe fn run_rans_encode(
-    bm_len: usize,
-    emitted_rev: &mut Vec<u16>,
-    encode: impl FnOnce(*mut u16) -> usize,
-) -> bool {
-    let n_stripes = bm_len.div_ceil(32);
-    emitted_rev.reserve(n_stripes * 32 + 16);
-    let base = emitted_rev.len();
-    // SAFETY: `emitted_rev` has room for `n_stripes * 32 + 16` words after `base`, and `encode`
-    // initializes `written` words.
-    unsafe {
-        let written = encode(emitted_rev.as_mut_ptr().add(base));
-        emitted_rev.set_len(base + written);
-    }
-    true
-}
 
 /// Runs the 32-lane static byte-rANS encoder over `bm` with a SIMD kernel, pushing renormalization
 /// words to `emitted_rev` in the exact same order as the scalar encoder. Returns `false` without
@@ -1367,14 +1316,6 @@ pub(crate) fn decode_byte_rans(
     out: &mut [MaybeUninit<u8>],
 ) -> Option<crate::error::Result<usize>> {
     arch::decode_byte_rans(lvl, states, table, words, xor_mask, rans_l, out)
-}
-
-/// The words a byte-rANS decode kernel read, or an error when it ran out of them.
-#[allow(dead_code, reason = "only the SIMD arches have rANS kernels")]
-fn rans_words_read(read: Option<usize>) -> crate::error::Result<usize> {
-    read.ok_or_else(|| {
-        crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
-    })
 }
 
 /// Reverses `words_rev` (`u16` words) and writes them in little-endian byte order to `dst_bytes`.
@@ -1447,7 +1388,8 @@ pub(crate) fn partition_mapped_root(
     keep_right: bool,
 ) -> usize {
     assert!(bm.len() >= symbols.len().div_ceil(8));
-    assert!(left.len() >= symbols.len() + 64 && right.len() >= symbols.len() + 64);
+    let side_len = symbols.len() + PARTITION_SLACK;
+    assert!(left.len() >= side_len && right.len() >= side_len);
     let (s, m, p) = (symbols, max_sym, pivot);
     match (keep_left, keep_right) {
         (true, true) => {

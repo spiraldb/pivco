@@ -99,6 +99,7 @@ fn sweep() -> Result<(), Box<dyn std::error::Error>> {
     crate::simd::test_only::with_level(lvl, || sweep_at(&target, &Model::new(model_target)))
 }
 
+#[expect(clippy::similar_names)]
 fn sweep_at(target: &str, model: &Model) -> Result<(), Box<dyn std::error::Error>> {
     let seed = env::var("PIVCO_COST_SEED")
         .unwrap_or_else(|_| "210".into())

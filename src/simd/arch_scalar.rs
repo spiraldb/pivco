@@ -253,7 +253,11 @@ impl RansEncTables {
         clippy::unnecessary_box_returns,
         reason = "same signature as the SIMD arches' large tables"
     )]
-    pub(crate) fn new(_syms: &[super::RansEncSym; 256]) -> alloc::boxed::Box<Self> {
+    pub(crate) fn new(
+        _x_max: &[u32; 256],
+        _freq: &[u32; 256],
+        _cumfreq: &[u32; 256],
+    ) -> alloc::boxed::Box<Self> {
         alloc::boxed::Box::new(Self)
     }
 }

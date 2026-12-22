@@ -127,7 +127,7 @@ fn test_code_lens_rejects_long_lone_symbol() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn verify_kraft_and_depth(
+fn verify_kraft_and_depth(
     tree: &PivcoTree,
     counts: &[u64; crate::MAX_SYMBOLS],
     max_syms: usize,
@@ -289,7 +289,7 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     assert_eq!(shaped_256.flat_leaf_count(), 256);
     assert_eq!(shaped_256.internal_node_count(), 0);
 
-    // 3. Bounded-alphabet test: 149 and 150 active symbols (< BOUNDED_SYMS = 150) under grouped
+    // 3. Bounded-alphabet test: 149 and 150 active symbols (<= BOUNDED_SYMS = 150) under grouped
     //    efforts must never emit ghost symbols >= 150.
     for active_n in [149usize, BOUNDED_SYMS] {
         let mut full = [0u64; MAX_SYMBOLS];

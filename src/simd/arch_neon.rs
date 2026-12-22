@@ -555,17 +555,17 @@ pub(crate) struct RansEncTables {
 }
 
 impl RansEncTables {
-    pub(crate) fn new(syms: &[super::RansEncSym; 256]) -> Box<Self> {
+    pub(crate) fn new(x_max: &[u32; 256], freq: &[u32; 256], cumfreq: &[u32; 256]) -> Box<Self> {
         let mut t = Box::new(Self {
             slots16: [RansEncSlot16::default(); 256],
         });
-        for (slot, sym) in t.slots16.iter_mut().zip(syms) {
-            let (mul32, shift) = sym.recip32();
+        for (i, slot) in t.slots16.iter_mut().enumerate() {
+            let (mul32, shift) = super::tables::recip32(freq[i]);
             *slot = RansEncSlot16 {
-                x_max: sym.x_max,
+                x_max: x_max[i],
                 mul32,
                 neg_sh: -(shift as i32),
-                freq_cum: sym.freq | (sym.cumfreq << 16),
+                freq_cum: freq[i] | (cumfreq[i] << 16),
             };
         }
         t
@@ -585,7 +585,7 @@ pub(super) fn encode_byte_rans(
         // SAFETY: see the module docs, and the kernel stores inside the room
         // `run_rans_encode` reserves.
         Kind::Neon => unsafe {
-            super::run_rans_encode(bm.len(), emitted_rev, |out| {
+            super::tables::run_rans_encode(bm.len(), emitted_rev, |out| {
                 neon::encode_byte_rans_neon(bm, flip, tail_mask, &tables.slots16, states, out)
             })
         },
@@ -605,7 +605,7 @@ pub(super) fn decode_byte_rans(
     let (dst, len) = (out.as_mut_ptr().cast(), out.len());
     match lvl.get() {
         // SAFETY: see the module docs; `dst` holds `len` bytes.
-        Kind::Neon => Some(super::rans_words_read(unsafe {
+        Kind::Neon => Some(super::tables::rans_words_read(unsafe {
             neon::decode_byte_rans_neon(states, table, words, xor_mask, rans_l, dst, len)
         })),
         Kind::Scalar => None,

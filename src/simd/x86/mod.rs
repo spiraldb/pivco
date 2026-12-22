@@ -5,12 +5,6 @@
 
 //! `x86_64` runtime-dispatched AVX2 + POPCNT SIMD kernels and CPUID feature detection.
 
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss
-)]
-
 mod dp;
 mod encode;
 mod flat;

@@ -512,8 +512,8 @@ fn inspect_bytes_into(
                 is_raw: true,
                 headers,
                 body,
-                visits: alloc::vec::Vec::new(),
-                bitmaps: alloc::vec::Vec::new(),
+                visits: Vec::new(),
+                bitmaps: Vec::new(),
                 symbols: wire[..block_len].to_vec(),
             });
             continue;

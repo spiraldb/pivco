@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Lookup tables shared by the `x86_64` and NEON kernels.
+//! Lookup tables and byte-rANS helpers shared by the `x86_64` and NEON kernels.
 
 use super::AlignedU8Table8;
 
@@ -84,4 +84,82 @@ const fn build_compress_tab(want_one: bool) -> AlignedU8Table8 {
         mask += 1;
     }
     AlignedU8Table8(tab)
+}
+
+/// 32-bit reciprocal `(mul32, shift)` with `s / freq == (s * mul32) >> shift` for every byte-rANS
+/// state `s < x_max`.
+pub(in crate::simd) fn recip32(freq: u32) -> (u32, u32) {
+    if freq.is_power_of_two() {
+        (1u32 << 31, 31 + freq.trailing_zeros())
+    } else {
+        let l = 32 - (freq - 1).leading_zeros();
+        ((((1u64 << (31 + l)) / u64::from(freq)) + 1) as u32, 31 + l)
+    }
+}
+
+/// Reserves room for one word per lane per stripe plus a 16-word store overhang, runs `encode`
+/// on it and keeps the words it reports written.
+///
+/// # Safety
+/// `encode` writes only inside that room and initializes the words it reports.
+#[inline]
+pub(in crate::simd) unsafe fn run_rans_encode(
+    bm_len: usize,
+    emitted_rev: &mut alloc::vec::Vec<u16>,
+    encode: impl FnOnce(*mut u16) -> usize,
+) -> bool {
+    let n_stripes = bm_len.div_ceil(32);
+    emitted_rev.reserve(n_stripes * 32 + 16);
+    let base = emitted_rev.len();
+    // SAFETY: `emitted_rev` has room for `n_stripes * 32 + 16` words after `base`, and `encode`
+    // initializes `written` words.
+    unsafe {
+        let written = encode(emitted_rev.as_mut_ptr().add(base));
+        emitted_rev.set_len(base + written);
+    }
+    true
+}
+
+/// The words a byte-rANS decode kernel read, or an error when it ran out of them.
+pub(in crate::simd) fn rans_words_read(read: Option<usize>) -> crate::error::Result<usize> {
+    read.ok_or_else(|| {
+        crate::error::pivco_err!("Truncated PIVCO byte-rANS renormalization word stream")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    /// `recip32` matches exact integer division `s / freq` across all 16 static Bernoulli tables
+    /// at every boundary state `s < x_max`.
+    #[test]
+    fn recip32_divides_exactly() {
+        use crate::bitmap_rans::BM_RANS_L;
+        use crate::bitmap_rans::static_enc_model;
+
+        for table_idx in 0..16usize {
+            let (x_max, freq, _) = static_enc_model(table_idx);
+            for (sym, (&x_max, &freq)) in x_max.iter().zip(&freq).enumerate() {
+                let (mul32, rshift) = super::recip32(freq);
+                for s in [
+                    0u32,
+                    1,
+                    freq.saturating_sub(1),
+                    freq,
+                    freq + 1,
+                    BM_RANS_L,
+                    x_max - freq,
+                    x_max - 1,
+                ] {
+                    if s < x_max {
+                        let got = ((u64::from(s) * u64::from(mul32)) >> rshift) as u32;
+                        assert_eq!(
+                            got,
+                            s / freq,
+                            "table={table_idx} sym={sym} freq={freq} s={s}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

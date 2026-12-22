@@ -8,14 +8,12 @@
 //! 1. **Constant (`AllZero` / `AllOne`)**: 1 marker byte in `node_headers`, 0 bytes in `body`.
 //! 2. **Sparse minority bit positions (`SparseOnes` / `SparseZeros`)**: `count * 64 <= n`,
 //!    `b & 1` zero pad byte + `count` strictly ascending `u16` positions `< n` in `body`, scanned
-//!    directly in `O(count)` for point lookups and prefix sums or scattered into a reusable L1
+//!    directly in `O(count)` for point lookups or scattered into a reusable L1
 //!    bitmap buffer right before SIMD merges.
 //! 3. **32-lane static Bernoulli byte-rANS (`Rans`)**: 16 static byte-alphabet tables built with
 //!    exact integer arithmetic at rational minority-bit probabilities `p_k = (k + 1) / 64` for
 //!    `k in 0..16`, `(4 - (b & 3)) & 3` zero pad bytes + `32` `u32` lane states + `u16`
 //!    renormalization words in `body`.
-
-#![expect(clippy::cast_possible_truncation)]
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -34,7 +32,6 @@ use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::inspect::Trace;
 use crate::simd::Level;
-use crate::simd::RansEncSym;
 use crate::simd::RansEncTables;
 use crate::simd::count_pop01238_bytes;
 use crate::simd::decode_byte_rans;
@@ -181,18 +178,21 @@ fn static_tables() -> &'static [StaticByteTable; NUM_STATIC_TABLES] {
     &static_catalog().tables
 }
 
-/// The encode model of static table `table_idx`.
+/// The encode model of static table `table_idx`: `x_max`, `freq` and `cumfreq` per symbol.
 #[cfg(test)]
-pub(crate) fn static_enc_syms(table_idx: usize) -> [RansEncSym; 256] {
-    enc_syms(&static_tables()[table_idx].enc)
+pub(crate) fn static_enc_model(table_idx: usize) -> EncModel {
+    enc_model(&static_tables()[table_idx].enc)
 }
 
-fn enc_syms(enc: &[ByteEncodeInfo; 256]) -> [RansEncSym; 256] {
-    core::array::from_fn(|i| RansEncSym {
-        x_max: enc[i].x_max,
-        freq: u32::from(enc[i].freq),
-        cumfreq: u32::from(enc[i].cumfreq),
-    })
+/// `x_max`, `freq` and `cumfreq` per symbol, the encode model each arch's tables are built from.
+type EncModel = ([u32; 256], [u32; 256], [u32; 256]);
+
+fn enc_model(enc: &[ByteEncodeInfo; 256]) -> EncModel {
+    (
+        core::array::from_fn(|i| enc[i].x_max),
+        core::array::from_fn(|i| u32::from(enc[i].freq)),
+        core::array::from_fn(|i| u32::from(enc[i].cumfreq)),
+    )
 }
 
 #[cfg(test)]
@@ -298,7 +298,8 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
         *slot = FloatCore::round(bits * f64::from(1u32 << COST_FRAC_BITS)) as u32;
     }
 
-    let enc_soa = RansEncTables::new(&enc_syms(&enc));
+    let (x_max, freq, cumfreq) = enc_model(&enc);
+    let enc_soa = RansEncTables::new(&x_max, &freq, &cumfreq);
     (
         StaticByteTable {
             enc,
@@ -665,7 +666,7 @@ fn min_possible_rans_bits(nbytes: usize, n_minor: usize) -> u64 {
 /// Bitmask for the valid low bits of the final byte of a `len`-bit bitmap (`0xFF` when byte-aligned).
 #[inline]
 const fn tail_mask(len: usize) -> u8 {
-    if len.trailing_zeros() >= 3 {
+    if len.is_multiple_of(8) {
         0xFFu8
     } else {
         (1u8 << (len & 7)) - 1
@@ -847,9 +848,8 @@ pub(crate) fn encode_static_byte_rans_into(
 ) -> [u32; BM_LANES] {
     emitted_rev.clear();
     let table = &static_tables()[table_idx];
-    let nbytes = bm.len();
     let mut states = [BM_RANS_L; BM_LANES];
-    if nbytes == 0 {
+    if bm.is_empty() {
         return states;
     }
     let mask = tail_mask(len);
@@ -857,7 +857,7 @@ pub(crate) fn encode_static_byte_rans_into(
     let flip = if xor_flip { 0xFFu8 } else { 0 };
     if encode_byte_rans_simd(
         lvl,
-        &bm[..nbytes],
+        bm,
         flip,
         mask,
         &table.enc_soa,
@@ -951,8 +951,7 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
         "Invalid PIVCO byte-rANS payload length {}",
         payload.len()
     );
-    let table = &static_tables()[table_idx];
-    let dec_packed = &table.dec_packed;
+    let dec_packed = &static_tables()[table_idx].dec_packed;
     let mut states = [0u32; BM_LANES];
     let mut bad_init = false;
     for (lane_state, chunk) in states
@@ -978,7 +977,7 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
         decode_byte_rans(
             lvl,
             &mut states,
-            &table.dec_packed,
+            dec_packed,
             words,
             xor_mask,
             BM_RANS_L,
@@ -1075,8 +1074,8 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
 
     // SAFETY: Every element in `0..nbytes` was written above across `0..n_stripes`.
     let init = unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), nbytes) };
-    if (len & 7) != 0 && nbytes > 0 {
-        init[nbytes - 1] &= (1u8 << (len & 7)) - 1;
+    if let Some(last) = init.last_mut() {
+        *last &= tail_mask(len);
     }
     Ok(init)
 }
@@ -1086,7 +1085,6 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
 fn validate_sparse_count(count: usize, len: usize) -> Result<()> {
     pivco_ensure!(
         count >= 1
-            && count <= len
             && count
                 .checked_mul(BM_SPARSE_MAX_RATIO_INV)
                 .is_some_and(|v| v <= len),
@@ -1217,8 +1215,8 @@ pub(crate) fn scatter_sparse_indices<'s>(
             dense[idx >> 3] |= 1u8 << (idx & 7);
         }
     })?;
-    if invert && (len & 7) != 0 && nbytes > 0 {
-        dense[nbytes - 1] &= (1u8 << (len & 7)) - 1;
+    if invert && let Some(last) = dense.last_mut() {
+        *last &= tail_mask(len);
     }
     Ok(dense)
 }

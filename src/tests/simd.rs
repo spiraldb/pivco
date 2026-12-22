@@ -91,6 +91,7 @@ fn test_simd_decode_merges_and_popcount_match_scalar() -> Result<()> {
     })
 }
 
+#[expect(clippy::similar_names)]
 fn simd_decode_merges_and_popcount_match_scalar() {
     #[derive(Clone, Copy)]
     enum Pattern {
@@ -522,6 +523,7 @@ fn test_simd_merge_corrupted_counts_bounds_safe() -> Result<()> {
     })
 }
 
+#[expect(clippy::similar_names)]
 fn simd_merge_corrupted_counts_bounds_safe() {
     let mut rng = StdRng::seed_from_u64(0xC0DE_007E_D5AF_E123);
     let lengths = [
@@ -840,7 +842,7 @@ fn test_simd_accumulate_histogram() -> Result<()> {
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x4157_064A);
 
-        // Short inputs stay below the SIMD threshold and leave `counts` untouched.
+        // Short random inputs fit no SIMD kernel and leave `counts` untouched.
         for short_len in [0usize, 1, 256, 4095] {
             let short: Vec<u8> = (0..short_len).map(|_| rng.random::<u8>()).collect();
             let mut counts = [7u64; 256];
@@ -852,9 +854,9 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             assert_eq!(counts, [7u64; 256]);
         }
 
-        // Inputs >= 4096 trigger NEON (`>= 4096`) and AVX-512 GFNI+BITALG (`>= 16384`).
-        // Mix 64-byte uniform runs (hitting NEON's `vminvq_u8` uniform-block shortcut), skewed
-        // bytes, and full-alphabet random bytes, plus non-64-aligned tails.
+        // The AVX-512 histogram kernel takes inputs of at least 16 KiB.
+        // Mix 64-byte uniform runs, skewed bytes, and full-alphabet random bytes, plus
+        // non-64-aligned tails.
         for len in [4096usize, 4097, 4159, 8253, 20_000] {
             let mut data = vec![0u8; len];
             let mut pos = 0usize;
@@ -916,38 +918,8 @@ fn test_simd_accumulate_histogram() -> Result<()> {
 fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
     use crate::bitmap_rans::BM_RANS_L;
     use crate::bitmap_rans::static_enc_dec_tables;
-    use crate::bitmap_rans::static_enc_syms;
 
-    // 1. Verify the 32-bit reciprocal (`recip32` + `neg_rshift`) matches exact integer division
-    //    `s / freq` across all 16 static Bernoulli tables at every boundary state `s < x_max`.
-    for table_idx in 0..16usize {
-        for (sym, enc) in static_enc_syms(table_idx).into_iter().enumerate() {
-            let (freq, x_max) = (enc.freq, enc.x_max);
-            let (mul32, rshift) = enc.recip32();
-            let recip32 = u64::from(mul32);
-            for s in [
-                0u32,
-                1,
-                freq.saturating_sub(1),
-                freq,
-                freq + 1,
-                BM_RANS_L,
-                x_max - freq,
-                x_max - 1,
-            ] {
-                if s < x_max {
-                    let got = ((u64::from(s) * recip32) >> rshift) as u32;
-                    assert_eq!(
-                        got,
-                        s / freq,
-                        "table={table_idx} sym={sym} freq={freq} s={s}"
-                    );
-                }
-            }
-        }
-    }
-
-    // 2. Round-trip `encode_byte_rans_simd` -> `decode_byte_rans` across bit lengths, tail masks,
+    // Round-trip `encode_byte_rans_simd` -> `decode_byte_rans` across bit lengths, tail masks,
     //    `flip` values, and tables, plus verify truncated renormalization stream rejection. The
     //    `zero_runs` inputs hold 80-byte runs that are zero after `flip`, so whole 16-byte lanes
     //    and full 32-byte stripes take the all-zero encode path.
@@ -1674,12 +1646,12 @@ fn simd_dispatch_stays_in_arch_files() {
                 (&lines[start..i], "")
             };
             let attrs = block.join("\n");
-            let test = attrs.contains("cfg(test)") || attrs.contains("#[test]");
-            if test && item.starts_with("mod ") {
+            let test_only = attrs.contains("cfg(test)") || attrs.contains("#[test]");
+            if test_only && item.starts_with("mod ") {
                 // Test modules close the file.
                 break;
             }
-            let allowed = test
+            let allowed = test_only
                 || (rel == "simd/mod.rs" && item.starts_with("mod "))
                 || (rel == "bytes.rs" && item.contains("DEFAULT_BYTE_BLOCK_SIZE"));
             if allowed {

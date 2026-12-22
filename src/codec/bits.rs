@@ -3,8 +3,6 @@
 
 //! LSB-first bit packing into an uninitialized output slice, one `u64` word at a time.
 
-#![expect(clippy::cast_possible_truncation)]
-
 use core::mem::MaybeUninit;
 
 use crate::error::Result;

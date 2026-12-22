@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! `x86_64` AVX-512 wavelet-tree kernels (`F`, `BW`, `VL`, `VBMI`, `VBMI2`, plus `BMI2` and
-//! `POPCNT`).
+//! `x86_64` AVX-512 wavelet-tree kernels (`F`, `BW`, `DQ`, `VL`, `VBMI`, `VBMI2`, plus `BMI2`
+//! and `POPCNT`).
 //!
 //! Merges move 64 symbols per step with `VPEXPANDB`, reading each bitmap word straight from
 //! memory. Flat subtrees unpack 64 codes per step with `VPMULTISHIFTQB`, rank partitions compress

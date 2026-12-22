@@ -807,21 +807,18 @@ pub(crate) struct RansEncTables {
 }
 
 impl RansEncTables {
-    pub(crate) fn new(syms: &[super::RansEncSym; 256]) -> Box<Self> {
+    pub(crate) fn new(x_max: &[u32; 256], freq: &[u32; 256], cumfreq: &[u32; 256]) -> Box<Self> {
         let mut t = Box::new(Self {
-            x_max: [0; 256],
-            freq: [0; 256],
-            cumfreq: [0; 256],
+            x_max: *x_max,
+            freq: *freq,
+            cumfreq: *cumfreq,
             avx2_pack: [0; 256],
         });
-        for (i, sym) in syms.iter().enumerate() {
-            let (mul32, shift) = sym.recip32();
-            t.x_max[i] = sym.x_max;
-            t.freq[i] = sym.freq;
-            t.cumfreq[i] = sym.cumfreq;
-            debug_assert!(sym.freq <= 2048 && sym.cumfreq < 2048 && (31..=42).contains(&shift));
-            let meta = sym.freq | (sym.cumfreq << 12) | (shift << 23);
-            t.avx2_pack[i] = u64::from(mul32) | (u64::from(meta) << 32);
+        for (i, pack) in t.avx2_pack.iter_mut().enumerate() {
+            let (mul32, shift) = super::tables::recip32(freq[i]);
+            debug_assert!(freq[i] <= 2048 && cumfreq[i] < 2048 && (31..=42).contains(&shift));
+            let meta = freq[i] | (cumfreq[i] << 12) | (shift << 23);
+            *pack = u64::from(mul32) | (u64::from(meta) << 32);
         }
         t
     }
@@ -836,7 +833,7 @@ pub(super) fn encode_byte_rans(
     states: &mut [u32; 32],
     emitted_rev: &mut Vec<u16>,
 ) -> bool {
-    use super::run_rans_encode as run;
+    use super::tables::run_rans_encode as run;
     // SAFETY: see the module docs; each kernel stores one word per lane per stripe plus at most a
     // 16-word overhang, the room `run_rans_encode` reserves.
     unsafe {
@@ -865,10 +862,10 @@ pub(super) fn decode_byte_rans(
     // SAFETY: see the module docs; `dst` holds `len` bytes.
     unsafe {
         match lvl.get() {
-            Kind::Avx512 | Kind::Avx512Ice => Some(super::rans_words_read(
+            Kind::Avx512 | Kind::Avx512Ice => Some(super::tables::rans_words_read(
                 x86_512::decode_byte_rans_avx512(states, table, words, xor_mask, rans_l, dst, len),
             )),
-            Kind::Avx2 => Some(super::rans_words_read(x86::decode_byte_rans_avx2(
+            Kind::Avx2 => Some(super::tables::rans_words_read(x86::decode_byte_rans_avx2(
                 states, table, words, xor_mask, rans_l, dst, len,
             ))),
             Kind::Scalar => None,

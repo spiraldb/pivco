@@ -621,8 +621,8 @@ unsafe fn histogram_blocks_ice<'a>(
     counts: &mut [u64; 256],
     scratch: &mut [MaybeUninit<u8>],
 ) {
-    debug_assert!(scratch.len() >= 4 * HIST_BIN_BYTES);
-    let (bins, _) = scratch.split_at_mut(4 * HIST_BIN_BYTES);
+    debug_assert!(scratch.len() >= HIST_SCRATCH_BYTES);
+    let (bins, _) = scratch.split_at_mut(HIST_SCRATCH_BYTES);
     let (b0, rest) = bins.split_at_mut(HIST_BIN_BYTES);
     let (b1, rest) = rest.split_at_mut(HIST_BIN_BYTES);
     let (b2, b3) = rest.split_at_mut(HIST_BIN_BYTES);
@@ -707,18 +707,12 @@ fn with_hist_scratch(f: impl FnOnce(&mut [MaybeUninit<u8>])) {
         use core::cell::RefCell;
         std::thread_local! {
             static SCRATCH: RefCell<Box<[MaybeUninit<u8>]>> = RefCell::new(
-                alloc::vec::Vec::with_capacity(HIST_SCRATCH_BYTES).into_boxed_slice(),
+                Box::new_uninit_slice(HIST_SCRATCH_BYTES),
             );
         }
         let ran = SCRATCH
             .try_with(|cell| {
                 if let Ok(mut buf) = cell.try_borrow_mut() {
-                    if buf.len() < HIST_SCRATCH_BYTES {
-                        let mut v = alloc::vec::Vec::with_capacity(HIST_SCRATCH_BYTES);
-                        // SAFETY: `MaybeUninit<u8>` requires no initialization.
-                        unsafe { v.set_len(HIST_SCRATCH_BYTES) };
-                        *buf = v.into_boxed_slice();
-                    }
                     if let Some(f) = f.take() {
                         f(&mut buf[..HIST_SCRATCH_BYTES]);
                     }

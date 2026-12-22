@@ -104,16 +104,18 @@ pub(crate) unsafe fn encode_spine_bits_fast<const ROOT_RIGHT: bool>(
 #[inline(never)]
 pub(super) fn detect_fast_pext() -> bool {
     use core::arch::x86_64::__cpuid_count;
-    #[allow(unused_unsafe, reason = "CPUID is unsafe before Rust 1.94")]
+    use core::arch::x86_64::CpuidResult;
+
+    // `__cpuid_count` is safe from Rust 1.94 on, but unsafe at the crate's MSRV.
+    let cpuid: unsafe fn(u32, u32) -> CpuidResult = __cpuid_count;
     // SAFETY: CPUID is available on every x86_64 CPU. Leaf 0 determines whether
     // leaf 7's BMI2 bit is meaningful before querying leaf 7.
-    let (root, leaf1) = unsafe { (__cpuid_count(0, 0), __cpuid_count(1, 0)) };
+    let (root, leaf1) = unsafe { (cpuid(0, 0), cpuid(1, 0)) };
     if root.eax < 7 {
         return false;
     }
-    #[allow(unused_unsafe, reason = "CPUID is unsafe before Rust 1.94")]
     // SAFETY: `root.eax >= 7` guarantees leaf 7 is supported.
-    let leaf7 = unsafe { __cpuid_count(7, 0) };
+    let leaf7 = unsafe { cpuid(7, 0) };
     leaf7.ebx & (1 << 8) != 0 && pdep_cpu_policy([root.ebx, root.edx, root.ecx], leaf1.eax)
 }
 

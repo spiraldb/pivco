@@ -776,8 +776,8 @@ unsafe fn part64_full_p16rev(
 }
 
 /// 1-iter software-pipelined 64-wide `p16rev` NEON encoder partition (`neon.h:1046-1120`).
-/// Requires `left_out.len() >= ranks.len() + 64` and `right_out.len() >= ranks.len() + 64` when
-/// `ranks.len() >= 64` (falls back to 16-wide `vtbl1_u8` for `16..64`).
+/// Both outputs must hold `ranks.len() + 8` bytes. The 64-wide loop runs only when both hold
+/// `ranks.len() + 64`; shorter outputs and the last `16..64` ranks use 2x8-wide `vtbl1_u8`.
 #[target_feature(enable = "neon")]
 pub(in crate::simd) unsafe fn partition_ranks_neon(
     ranks: &[u8],
