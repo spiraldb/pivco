@@ -93,6 +93,20 @@ and block size. The driver matches the filename, input SHA-256, block size,
 mode and backend. A wire-format change that makes a saved tree unreadable
 requires a fresh search.
 
+## Measured Pareto frontier
+
+Each new search, check and refresh report stores a `frontier` of tree hex
+strings in increasing size order. Look them up in `measurements` for encoded
+bytes, raw timings and the held-out decode result. A point survives only if
+its screening time improves on every smaller point. Equal-size ties prefer
+the fastest screening time, then the lexicographically first tree.
+Confirmation times never affect membership.
+
+The frontier covers the measured candidates for that run. Noise, sampling
+and kernel changes can move it. Checks replay both the saved frontier and
+the frozen budget targets. Refresh also competes them against fresh trees.
+Older pins without a frontier still replay their targets.
+
 ## What is optimal?
 
 * For a fixed symbol order, the solver searches every binary split up to
