@@ -43,33 +43,28 @@ python3 -B tools/oracle/ranking.py "$run/budgets" --policy keep_3pct --jsonl "$r
 python3 -B tools/oracle/ranking.py "$run/budgets" --model column --jsonl "$run/column-ranking.jsonl"
 ```
 
-Use budget reports from a single backend and build. The default policy is
-`keep_3pct`. Both comparisons use the same fixed trees under the byte limit
-and exclude the segmented default, which has no single-tree projection.
-Each comparison uses the first half of the selection schedule to pick the
-fastest measured tree. It scores that tree and the model pick on the same
-held-out second half.
+Use budget reports from one backend and build. For each size limit, the
+budget run nominates the lowest-cost fixed tree under each model alongside
+the fastest screened trees. Both reports compare the same jointly timed
+nominees within that limit. The segmented default sets a size reference
+but has no single-tree projection, so it cannot win this comparison.
 
-* `--model projected` (the default) picks by the estimate for one representative block.
-* `--model column` picks by the sum of the estimates for the actual encoded blocks.
-  This requires fresh budget reports with `column_ns`.
+* The default `--model projected` ranks trees by the estimated cost of one
+  representative block. For the error calculation it scales that estimate by
+  the number of blocks, including a fractional tail.
+* `--model column` sums the cost of the actual blocks in order. Each coded
+  block uses its own histogram. Raw blocks pay the copy cost, and the last
+  block pays for its actual length. This mode requires fresh budget reports.
 
-With `--summary`, the report pools columns into one Markdown table.
-The CI job adds both tables to the PR comment.
+Each report compares the model pick with the fastest tree in the first
+half of the selection schedule. The second half supplies the held-out
+timings. A positive throughput difference favors the timing-based pick.
+The later winner-only replay may omit a model pick.
 
-A positive throughput difference favors the timing-based pick. A negative
-one means it lost on confirmation. The model picks from every screened
-tree, but the pairwise and error columns cover only the nominees. The later winner-only replay cannot
-score every model pick, so it is excluded from this comparison.
-
-Pairwise accuracy counts correctly ordered pairs after removing prediction
-ties and measured differences below 2%. Median absolute relative error
-scales the representative block estimate by the number of blocks, including
-a fractional tail. The column estimate already includes the final block
-at its actual length. Pairwise accuracy and the penalty for picking the
-wrong winner can differ substantially. Only shortlisted trees were timed
-together. This does not quantify the effect
-of pruning or generalization to new columns.
+Pairwise accuracy excludes prediction ties and measured differences below
+2%. The two models can therefore have different pair counts. Accuracy and
+median absolute relative error cover only the nominees. `--summary` pools
+results over columns for the PR comment.
 
 ## Stored results
 

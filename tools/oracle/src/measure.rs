@@ -100,7 +100,7 @@ impl Column {
         let mut trees = Vec::new();
         let view = BytesView::parse(encoded, &mut trees)?;
         let mut ns = 0.;
-        for (b, block) in self.input.chunks(self.block).enumerate() {
+        for (b, block) in self.input.chunks(view.block_size()).enumerate() {
             ns += if view.block_is_raw(b) {
                 self.model.raw_decode_ns(block.len())?
             } else {
@@ -342,6 +342,36 @@ mod tests {
             .estimate(view.block_tree(1), &histogram(&input[4096..]), 3600, true)
             .unwrap();
         let expected = model.raw_decode_ns(4096).unwrap() + tail.decode_ns();
+        let column = Column::new(input, model, 4096, true).unwrap();
+        assert_eq!(
+            column.column_ns(&buf).unwrap().to_bits(),
+            expected.to_bits()
+        );
+    }
+
+    #[test]
+    fn column_estimate_follows_encoded_blocks_in_order() {
+        let mut input = b"abbcccccdddddddd".repeat(1500);
+        input.extend_from_slice(b"abcd");
+        let opts = ByteOptions::pha()
+            .with_block_size(400)
+            .with_segment_blocks(0);
+        let buf = compress_bytes(&input, opts).unwrap();
+        let mut trees = Vec::new();
+        let view = BytesView::parse(&buf, &mut trees).unwrap();
+        assert_eq!(view.num_blocks(), 61);
+        assert!(!view.block_is_raw(0) && view.block_is_raw(60));
+        let model = Model::new(Target::Neon);
+        let coded = model
+            .estimate(view.block_tree(0), &histogram(&input[..400]), 400, true)
+            .unwrap()
+            .decode_ns();
+        // Sum in stream order so rounding preserves exact ties.
+        let mut expected = 0.;
+        for _ in 0..60 {
+            expected += coded;
+        }
+        expected += model.raw_decode_ns(4).unwrap();
         let column = Column::new(input, model, 4096, true).unwrap();
         assert_eq!(
             column.column_ns(&buf).unwrap().to_bits(),
