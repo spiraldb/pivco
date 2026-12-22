@@ -66,6 +66,12 @@ fn naive_merge(bm: &[u8], k: usize, left: &[u8], right: &[u8]) -> (Vec<u8>, usiz
     (out, rc)
 }
 
+/// Every length in `0..=max`. Miri interprets each step, so it runs only the short lengths, both
+/// sides of each 64-byte boundary and a spread of tails.
+fn sweep_lengths(max: usize) -> impl Iterator<Item = usize> {
+    (0..=max).filter(|n| !cfg!(miri) || *n <= 33 || matches!(n % 64, 0 | 1 | 63) || n % 37 == 0)
+}
+
 #[test]
 fn rank_before_matches_every_prefix() {
     let bm = core::array::from_fn::<_, 81, _>(|i| (i * 37 + 19) as u8);
@@ -145,7 +151,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
     for (pat_i, pat) in patterns.into_iter().enumerate() {
         let sweep_all_550 = matches!(pat, Pattern::Uniform | Pattern::SkewLow | Pattern::SkewHigh);
         let lengths: Vec<usize> = if sweep_all_550 {
-            (0..=550)
+            sweep_lengths(550)
                 .chain([767usize, 768, 769, 1_023, 1_024, 1_025, 2_047, 2_048, 2_049])
                 .collect()
         } else {
@@ -264,7 +270,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
 
         // Depth 1 (`2` leaf symbols) packs via `partition_ranks_for_children(..., false, false)`
         // and unpacks via `merge_cst_cst`; sweep every length `0..=550`.
-        for n in 0..=550usize {
+        for n in sweep_lengths(550) {
             let base = 11u8;
             let s0 = 37u8;
             let s1 = 211u8;
@@ -315,7 +321,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                 if depth < 8 && usize::from(base) + cardinality > 256 {
                     continue;
                 }
-                for n in 0..=550usize {
+                for n in sweep_lengths(550) {
                     let ranks: Vec<u8> = (0..n)
                         .map(|_| base.wrapping_add(rng.random_range(0..cardinality) as u8))
                         .collect();
@@ -375,7 +381,7 @@ fn simd_merge_exhaustive_16bit() {
     let mut actual = [0u8; 16];
     let mut expected = [0u8; 16];
     let mut ip_buf = [0u8; 16];
-    for mask in 0u32..=0xFFFF {
+    for mask in (0u32..=0xFFFF).step_by(if cfg!(miri) { 97 } else { 1 }) {
         let bm = [(mask & 0xFF) as u8, (mask >> 8) as u8];
         let ones = mask.count_ones() as usize;
         let zeros = 16 - ones;
@@ -473,6 +479,9 @@ fn simd_merge_corrupted_counts_bounds_safe() {
     ];
 
     for &k in &lengths {
+        if cfg!(miri) && k > 257 {
+            continue;
+        }
         let nbytes = k.div_ceil(8);
         // Resume consuming vector symbols after two all-constant bitmap words.
         let sparse: Vec<u8> = (0..nbytes).map(|i| u8::from(i % 24 == 0)).collect();
@@ -606,7 +615,7 @@ fn test_simd_partition_ranks_matches_scalar() -> Result<()> {
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x9A71_7100);
         for pivot in [0u8, 1, 16, 127, 128, 255] {
-            for n in 0..=550usize {
+            for n in sweep_lengths(550) {
                 let ranks: Vec<u8> = (0..n).map(|_| rng.random::<u8>()).collect();
                 let bm_bytes = n.div_ceil(8);
 
@@ -1168,7 +1177,7 @@ fn test_mapped_root_partition_matches_scalar() -> Result<()> {
 #[test]
 fn test_leaf_pair_merge_output_alignment() -> Result<()> {
     with_each_simd_level(|| {
-        for offset in 0..64 {
+        for offset in (0..64).step_by(if cfg!(miri) { 21 } else { 1 }) {
             for bitmap_offset in 0..4 {
                 for n in [
                     0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 191, 255, 256, 257,
@@ -1203,7 +1212,7 @@ fn test_leaf_pair_merge_output_alignment() -> Result<()> {
 #[test]
 fn test_vector_merge_output_alignment() -> Result<()> {
     with_each_simd_level(|| {
-        for offset in 0..64 {
+        for offset in (0..64).step_by(if cfg!(miri) { 21 } else { 1 }) {
             for n in [1023usize, 1024, 1025, 2047, 4097] {
                 for pattern in [0u8, 255, 0x5D, 1, 254] {
                     let bm: Vec<u8> = (0..n.div_ceil(8))

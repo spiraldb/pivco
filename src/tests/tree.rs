@@ -55,6 +55,9 @@ fn test_histogram_repeated_tails_accumulate_and_saturate() {
     for symbol in [0u8, 127, 255] {
         for prefix in [0usize, 1, 63, 64, 65, 257, 1023, 1024, 1025, 65_535] {
             for suffix in [0usize, 1, 63, 64, 65, 4096, 65_536] {
+                if cfg!(miri) && prefix + suffix > 8192 {
+                    continue;
+                }
                 let mut data: Vec<u8> = (0..prefix)
                     .map(|i| (i as u8).wrapping_mul(73).wrapping_add(19))
                     .collect();
@@ -1059,11 +1062,17 @@ fn test_validate_tree_bytes_matches_materializing_parser() {
 #[test]
 fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
     super::with_each_simd_level(|| {
-        for offset in [0usize, 1, 7, 15, 16, 31] {
+        for offset in [0usize, 1, 7, 15, 16, 31]
+            .into_iter()
+            .step_by(if cfg!(miri) { 5 } else { 1 })
+        {
             for n in [
                 0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 16383, 16384,
                 16385, 32769, 65537,
             ] {
+                if cfg!(miri) && n > 16385 {
+                    continue;
+                }
                 for pattern in 0..5 {
                     let mut storage = vec![0xA7u8; offset + n];
                     for (i, b) in storage[offset..].iter_mut().enumerate() {
@@ -1090,7 +1099,7 @@ fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
                         assert_eq!(got, want, "offset={offset} n={n} pattern={pattern}");
                     };
                     check(&storage[offset..]);
-                    if n == 1024 || n == 16385 || n == 65537 {
+                    if n == 1024 || (!cfg!(miri) && (n == 16385 || n == 65537)) {
                         for pos in [0, 31, 32, 63, 127, 128, n / 2, n - 1] {
                             let old = storage[offset + pos];
                             for bad in [2u8, 3, 127, 128, 255] {
@@ -1114,7 +1123,7 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
     for bound in [
         9, 15, 16, 17, 31, 63, 64, 65, 127, 128, 129, 223, 224, 225, 255, 256,
     ] {
-        for shape in 0..12 {
+        for shape in 0..if cfg!(miri) { 5 } else { 12 } {
             let mut counts = [0u64; 256];
             for (i, n) in counts[..bound].iter_mut().enumerate() {
                 *n = match shape {

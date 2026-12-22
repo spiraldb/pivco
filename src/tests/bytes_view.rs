@@ -177,6 +177,10 @@ fn test_view_from_parts_matches_encoded_bytes() -> Result<()> {
         for block_size in [7, 13, 0] {
             let opts = opts.with_block_size(block_size);
             for input in &inputs {
+                // Thousands of tiny blocks take Miri too long.
+                if cfg!(miri) && block_size != 0 && input.len() > 1000 {
+                    continue;
+                }
                 let enc = EncodedBytes::encode(input, opts)?;
                 let parts = enc.clone().into_parts();
                 assert_view_matches(&parts.try_view()?, &enc, input)?;
@@ -226,7 +230,10 @@ fn test_view_over_segmented_trees() -> Result<()> {
         ByteOptions::pha(),
         ByteOptions::op_ph(),
         ByteOptions::op_pha(),
-    ] {
+    ]
+    .into_iter()
+    .step_by(if cfg!(miri) { 3 } else { 1 })
+    {
         let opts = opts.with_block_size(block_size).with_segment_blocks(4);
         let enc = EncodedBytes::encode(&input, opts)?;
         assert!(enc.trees().len() > 1, "{} trees", enc.trees().len());

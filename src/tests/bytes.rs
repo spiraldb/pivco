@@ -269,7 +269,11 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
 
         // Range pushdown works in OrderPreserving mode, and rejects non-OP trees cleanly.
         if reloaded.tree().is_order_preserving() {
-            for target in [0u8, 1, 128, 254, 255] {
+            for target in
+                [0u8, 1, 128, 254, 255]
+                    .into_iter()
+                    .step_by(if cfg!(miri) { 4 } else { 1 })
+            {
                 for pred in [
                     BytePredicate::Lt(target),
                     BytePredicate::Lte(target),
@@ -584,7 +588,10 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
         ByteOptions::pha(),
         ByteOptions::op_ph(),
         ByteOptions::op_pha(),
-    ] {
+    ]
+    .into_iter()
+    .step_by(if cfg!(miri) { 3 } else { 1 })
+    {
         let opts = opts.with_block_size(block_size).with_segment_blocks(4);
         let enc = EncodedBytes::encode(&input, opts)?;
         assert!(enc.trees().len() > 2, "{} trees", enc.trees().len());
@@ -1383,6 +1390,9 @@ fn test_fast_sampled_segments_and_rare_symbols() -> Result<()> {
         data[131_001 + usize::from(symbol) * 67] = symbol;
     }
     for len in [262_144, data.len()] {
+        if cfg!(miri) && len > 262_144 {
+            continue;
+        }
         for pha in [false, true] {
             let opts = ByteOptions::fast().with_pha(pha);
             let encoded = crate::compress_bytes(&data[..len], opts)?;
