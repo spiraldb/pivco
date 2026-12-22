@@ -31,29 +31,11 @@ Its results serve three purposes:
 Kernel and CPU changes move the answer, so repeat the search after either.
 
 ```sh
-cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8
+cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --measure
 ```
 
-Run it with `--help` for its options. The model frontier it searches is a starting set of
-candidates under an additive cost model, with no guarantee of hardware optimality.
-
-Add `--measure` to compress the column, check round trips and time full
-decode. The backend must be available on the host. The first half of the
-rounds selects a tree at each size budget and the second half reports
-throughput. The speed pick has no size constraint.
-
-```sh
-target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure
-target/release/pivco-oracle .bench-data/bytes/hits.AdvEngineID.u8 --measure \
-    --trees target/trees.jsonl --rounds 32 --output target/times.jsonl
-```
-
-Automatic search samples up to `--limit 32` new trees alongside Fast and
-Exact. Use `--limit 0` for every model candidate. `--trees` replays every
-row of a saved search, or JSON Lines objects with a hex `tree` and an optional
-`label`. All encoded streams must fit in memory. Each measurement row holds
-`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
-and `times_ns`, one whole-column latency in nanoseconds per round.
+[`tools/oracle/README.md`](tools/oracle/README.md) covers the binary's options, its JSON Lines
+output, and the Python driver for cached searches, batch comparisons and replayable targets.
 
 ## Byte cost model
 
