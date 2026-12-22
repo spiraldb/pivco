@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::ArgMatches;
+use pivco::cost::Target;
 use pivco::{
-    ByteEncoder, ByteOptions, PivcoTree, compress_bytes, decompress_bytes_into, histogram,
+    ByteEncoder, ByteOptions, JointEffort, PivcoTree, compress_bytes, decompress_bytes_into,
+    histogram,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -19,6 +21,52 @@ use rand::seq::SliceRandom;
 use super::{Column, Result, hex, options};
 
 type Candidates = BTreeMap<String, Vec<String>>;
+
+/// Segmented encoder presets that `--presets` can time next to the single-tree candidates, with
+/// their bitmap family: `true` codes adaptive bitmaps (pha), `false` does not (ph). A run only
+/// times presets of its own `--mode` family, so its pool, floor and reference stay in one family.
+pub(super) const PRESETS: [(&str, bool); 5] = [
+    ("ph", false),
+    ("fast", false),
+    ("pha", true),
+    ("fast-pha", true),
+    ("pha-exact", true),
+];
+
+/// Options for a [`PRESETS`] name. Each keeps its own segmentation and bitmap mode; only the
+/// block size comes from the command line.
+fn preset(name: &str) -> Option<ByteOptions> {
+    Some(match name {
+        "ph" => ByteOptions::ph(),
+        "fast" => ByteOptions::fast(),
+        "pha" => ByteOptions::pha(),
+        "fast-pha" => ByteOptions::fast().with_pha(true),
+        "pha-exact" => ByteOptions::pha().with_joint_effort(JointEffort::Exact),
+        _ => return None,
+    })
+}
+
+/// A segmented encoder policy and the slot of its stream in the timed schedule.
+struct Policy {
+    name: String,
+    index: usize,
+}
+
+/// Median over rounds of `reference[r] / stream[r]`: a speedup that cancels drift shared by both
+/// streams within a round.
+fn paired(reference: &[f64], stream: &[f64]) -> f64 {
+    let ratios: Vec<_> = reference.iter().zip(stream).map(|(r, s)| r / s).collect();
+    median(&ratios)
+}
+
+/// FNV-1a over the running binary, so rows from different builds cannot be mixed by accident.
+fn build_id() -> Result<String> {
+    let exe = fs::read(std::env::current_exe()?)?;
+    let hash = exe.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    Ok(format!("{hash:016x}"))
+}
 
 fn unhex(s: &str) -> Result<Vec<u8>> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_hexdigit()) || !s.len().is_multiple_of(2) {
@@ -111,11 +159,18 @@ impl Column {
                 let label = match row.get("label") {
                     None => "candidate",
                     Some(name) => match name.as_str() {
-                        Some(name) if !name.is_empty() && !matches!(name, "fast" | "exact") => name,
+                        Some(name)
+                            if !name.is_empty()
+                                && !name.starts_with('@')
+                                && !matches!(name, "fast" | "exact" | "default")
+                                && preset(name).is_none() =>
+                        {
+                            name
+                        }
                         _ => {
-                            return Err(
-                                "expected a non-empty `label` other than fast or exact".into()
-                            );
+                            return Err("expected a non-empty `label` that does not start \
+                                 with @ or name fast, exact, default or a preset"
+                                .into());
                         }
                     },
                 };
@@ -160,28 +215,18 @@ impl Column {
             }
             inputs.push(buf);
         }
-        // The segmented default cannot be represented by a single tree.
-        // If its bytes already occur in the schedule, share that timing.
-        let default = if args.get_flag("include-default") {
-            let opts = ByteOptions::default()
-                .with_block_size(self.block)
-                .with_pha(self.pha);
-            let buf = compress_bytes(&self.input, opts)?;
-            verify_decode(&self.input, &mut decoded, |out| {
-                decompress_bytes_into(&buf, out)
-            })?;
-            Some(
-                inputs
-                    .iter()
-                    .position(|other| *other == buf)
-                    .unwrap_or_else(|| {
-                        inputs.push(buf);
-                        inputs.len() - 1
-                    }),
-            )
-        } else {
-            None
-        };
+        let policies = self.policies(args, &mut inputs, &mut decoded)?;
+        // The reference the preset table pairs with: the family's base preset, else the
+        // default encoder, else Exact.
+        let exact = candidates
+            .values()
+            .position(|names| names.iter().any(|x| x == "exact"))
+            .unwrap();
+        let base_name = if self.pha { "pha" } else { "ph" };
+        let reference = [base_name, "default"]
+            .iter()
+            .find_map(|want| policies.iter().find(|p| p.name == *want))
+            .map_or(("exact", exact), |p| (p.name.as_str(), p.index));
         let rounds = *args.get_one::<u32>("rounds").unwrap() as usize;
         let min_ns = *args.get_one::<f64>("min-sample-ms").unwrap() * 1e6;
         let base = 512_000usize.div_ceil(self.input.len());
@@ -223,38 +268,8 @@ impl Column {
                 times[i].push(now.elapsed().as_nanos() as f64 / batch[i] as f64);
             }
         }
-        if let Some(mut file) = super::output(args)? {
-            let counts = histogram(&self.input);
-            for (i, (wire, labels)) in candidates.iter().enumerate() {
-                let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
-                let model = self.model.estimate(
-                    &tree,
-                    &counts,
-                    self.input.len().min(self.block),
-                    self.pha,
-                )?;
-                let row = serde_json::json!({
-                    "labels": labels,
-                    "tree": wire,
-                    "bytes": inputs[i].len(),
-                    "model_decode_ns": model.decode_ns(),
-                    "times_ns": times[i],
-                    "batch": batch[i],
-                });
-                writeln!(file, "{row}")?;
-            }
-            if let Some(i) = default {
-                let row = serde_json::json!({
-                    "labels": ["default"],
-                    "tree": "@default",
-                    "bytes": inputs[i].len(),
-                    "model_decode_ns": null,
-                    "times_ns": times[i],
-                    "batch": batch[i],
-                });
-                writeln!(file, "{row}")?;
-            }
-            file.flush()?;
+        if let Some(file) = super::output(args)? {
+            self.write_rows(file, &candidates, &policies, &inputs, &times, &batch)?;
         }
         let half = rounds / 2;
         let latency: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
@@ -291,18 +306,202 @@ impl Column {
             show(label, i);
             show(&format!("pick at {label} size"), winner(inputs[i].len()));
         }
-        if let Some(i) = default {
-            show("default", i);
+        if let Some(p) = policies.iter().find(|p| p.name == "default") {
+            show("default", p.index);
         }
         show("smallest", winner(min_size));
         show("speed pick", winner(usize::MAX));
+        if args.contains_id("presets") {
+            self.tiers(&inputs, &times, &policies, reference, half);
+        }
         Ok(())
+    }
+
+    /// Encode the default encoder (`--include-default`) and the requested presets of this run's
+    /// family, check their round trips and give each a schedule slot. A stream whose bytes
+    /// already occur in the schedule shares that slot.
+    fn policies(
+        &self,
+        args: &ArgMatches,
+        inputs: &mut Vec<Vec<u8>>,
+        decoded: &mut [u8],
+    ) -> Result<Vec<Policy>> {
+        let mut requested = Vec::new();
+        if args.get_flag("include-default") {
+            requested.push(("default", ByteOptions::default().with_pha(self.pha)));
+        }
+        if args.contains_id("presets") {
+            let named: Vec<&str> = args
+                .get_many::<String>("presets")
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            for &(name, pha) in &PRESETS {
+                if named.contains(&name) && pha != self.pha {
+                    return Err(format!(
+                        "preset {name} is outside the --mode {} family",
+                        if self.pha { "pha" } else { "ph" }
+                    )
+                    .into());
+                }
+                if pha == self.pha && (named.is_empty() || named.contains(&name)) {
+                    requested.push((name, preset(name).unwrap()));
+                }
+            }
+        }
+        let mut policies: Vec<Policy> = Vec::new();
+        for (name, opts) in requested {
+            let buf = compress_bytes(&self.input, opts.with_block_size(self.block))?;
+            verify_decode(&self.input, decoded, |out| decompress_bytes_into(&buf, out))?;
+            let index = inputs
+                .iter()
+                .position(|other| *other == buf)
+                .unwrap_or_else(|| {
+                    inputs.push(buf);
+                    inputs.len() - 1
+                });
+            policies.push(Policy {
+                name: name.into(),
+                index,
+            });
+        }
+        Ok(policies)
+    }
+
+    /// One JSON object per timed stream. Every row names the family, backend, block size and
+    /// build it was measured with.
+    fn write_rows(
+        &self,
+        mut file: impl Write,
+        candidates: &Candidates,
+        policies: &[Policy],
+        inputs: &[Vec<u8>],
+        times: &[Vec<f64>],
+        batch: &[usize],
+    ) -> Result<()> {
+        let identity = serde_json::json!({
+            "mode": if self.pha { "pha" } else { "ph" },
+            "backend": match self.model.target {
+                Target::Avx512 => "avx512",
+                Target::Avx2 => "avx2",
+                Target::Neon => "neon",
+            },
+            "block": self.block,
+            "input_bytes": self.input.len(),
+            "build": build_id()?,
+        });
+        let mut write = |mut row: serde_json::Value| -> Result<()> {
+            if let (Some(row), Some(identity)) = (row.as_object_mut(), identity.as_object()) {
+                row.extend(identity.clone());
+            }
+            writeln!(file, "{row}")?;
+            Ok(())
+        };
+        let counts = histogram(&self.input);
+        for (i, (wire, labels)) in candidates.iter().enumerate() {
+            let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
+            let model =
+                self.model
+                    .estimate(&tree, &counts, self.input.len().min(self.block), self.pha)?;
+            write(serde_json::json!({
+                "labels": labels,
+                "tree": wire,
+                "bytes": inputs[i].len(),
+                "model_decode_ns": model.decode_ns(),
+                "times_ns": times[i],
+                "batch": batch[i],
+            }))?;
+        }
+        for p in policies {
+            write(serde_json::json!({
+                "labels": [p.name],
+                "tree": format!("@{}", p.name),
+                "bytes": inputs[p.index].len(),
+                "model_decode_ns": null,
+                "times_ns": times[p.index],
+                "batch": batch[p.index],
+            }))?;
+        }
+        file.flush()?;
+        Ok(())
+    }
+
+    /// Print the fastest stream within +1/+5/+20/+50% of the smallest timed stream, and each
+    /// policy's gap to the fastest stream no larger than itself. Every stream is in this run's
+    /// family. Picks use the screening rounds; speeds are reported on the rest, paired within
+    /// each round with the reference.
+    fn tiers(
+        &self,
+        inputs: &[Vec<u8>],
+        times: &[Vec<f64>],
+        policies: &[Policy],
+        (name, reference): (&str, usize),
+        half: usize,
+    ) {
+        let floor = inputs.iter().map(Vec::len).min().unwrap();
+        let screen: Vec<_> = times.iter().map(|t| median(&t[..half])).collect();
+        let pick = |cap: usize| {
+            (0..inputs.len())
+                .filter(|&i| inputs[i].len() <= cap)
+                .min_by(|&a, &b| screen[a].total_cmp(&screen[b]))
+                .unwrap()
+        };
+        let report = |i: usize| &times[i][half..];
+        println!(
+            "\n{} family, floor {floor} bytes, ref {name}",
+            if self.pha { "pha" } else { "ph" }
+        );
+        let line = |label: &str, i: usize, gap: String| {
+            println!(
+                "{label:<12} {:>11.4} {:>12.3} {:>9.3} {gap:>6}",
+                inputs[i].len() as f64 / floor as f64,
+                self.input.len() as f64 / median(report(i)),
+                paired(report(reference), report(i)),
+            );
+        };
+        println!(
+            "{:<12} {:>11} {:>12} {:>9}",
+            "Budget", "Bytes/floor", "Decode GB/s", "x vs ref"
+        );
+        for t in [1, 5, 20, 50] {
+            line(
+                &format!("+{t}%"),
+                pick(floor * (100 + t) / 100),
+                String::new(),
+            );
+        }
+        println!(
+            "{:<12} {:>11} {:>12} {:>9} {:>6}",
+            "Policy", "Bytes/floor", "Decode GB/s", "x vs ref", "gap"
+        );
+        for p in policies {
+            let gap = paired(report(p.index), report(pick(inputs[p.index].len())));
+            line(&p.name, p.index, format!("{gap:.3}"));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_BATCH, batch_for, verify_decode};
+    use super::{MAX_BATCH, PRESETS, batch_for, preset, verify_decode};
+    use pivco::{ByteOptions, JointEffort};
+
+    #[test]
+    fn presets_are_the_library_presets_in_their_family() {
+        let expected = [
+            ByteOptions::ph(),
+            ByteOptions::fast(),
+            ByteOptions::pha(),
+            ByteOptions::fast().with_pha(true),
+            ByteOptions::pha().with_joint_effort(JointEffort::Exact),
+        ];
+        for (&(name, pha), want) in PRESETS.iter().zip(expected) {
+            let opts = preset(name).unwrap();
+            assert_eq!(opts, want, "{name}");
+            assert_eq!(opts.pha_enabled, pha, "{name}");
+        }
+    }
 
     #[test]
     fn batch_for_meets_minimum() {
