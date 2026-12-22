@@ -8,8 +8,6 @@
 //! cargo run --release -p pivco-bench --example ratios
 //! ```
 
-#![allow(clippy::cast_precision_loss, clippy::unwrap_used)]
-
 use pivco::ByteOptions;
 use pivco_bench::byte_inputs;
 
@@ -33,21 +31,22 @@ fn main() {
         let ours_pha = pivco::compress_bytes(&input.data, ByteOptions::pha())
             .unwrap()
             .len();
-        #[cfg_attr(not(pivco_c), allow(unused_mut))]
-        let mut row = format!(
+        let row = format!(
             "| {} | {n} | {} | {} ",
             input.name,
             ratio(n, ours_ph),
             ratio(n, ours_pha)
         );
         #[cfg(pivco_c)]
-        {
+        let row = {
             use pivco_bench::c;
+            let mut row = row;
             let mut out = vec![0u8; c::compress_bound(n)];
             for pha in [false, true] {
                 row += &format!("| {} ", ratio(n, c::compress(&input.data, pha, &mut out)));
             }
-        }
+            row
+        };
         println!("{row}|");
     }
 }

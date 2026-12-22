@@ -8,8 +8,6 @@
 //! AdvEngineID. A matched pair compares flat layouts on Dickens. Local runs include every
 //! mode and the C reference when available.
 
-#![allow(clippy::unwrap_used)]
-
 use std::fmt::Display;
 use std::fmt::Formatter;
 

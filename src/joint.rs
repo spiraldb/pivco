@@ -9,8 +9,6 @@
 //! favor larger `2^d` (`d in 2..=8`) flat subtrees and fewer internal wavelet-tree merges while
 //! guarding compressed size within `+1.5%` and requiring at least a `10%` modeled decode speedup.
 
-#![expect(clippy::cast_possible_truncation)]
-
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 

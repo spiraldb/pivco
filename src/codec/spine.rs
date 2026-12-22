@@ -5,8 +5,6 @@
 
 //! Direct spine-walking bitmap predicate pushdown (`Eq` / `NotEq` and `Lt`..`Gte`).
 
-#![expect(clippy::cast_possible_truncation)]
-
 use core::mem::MaybeUninit;
 
 use crate::error::Result;

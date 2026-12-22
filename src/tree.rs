@@ -6,8 +6,6 @@
 //! Wavelet-tree builders (`Huffman` and `OrderPreserving`) + maximal flat-subtree detection +
 //! compact wire serialization for `pivco`.
 
-#![expect(clippy::cast_possible_truncation)]
-
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 

@@ -305,6 +305,7 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::similar_names)]
 fn test_reusable_encoder_decoder_and_estimator() -> Result<()> {
     // 1. Empty, 1-byte, and constant streams.
     for sample in [vec![], vec![0xAB], vec![0x42; 10_000]] {
@@ -1970,6 +1971,7 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::similar_names)]
 fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
     // Flat3 + (Flat3 + (Flat2 + Flat2)).
     // The fused merge takes a right share from three eighths to three quarters.

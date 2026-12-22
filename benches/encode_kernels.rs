@@ -18,8 +18,6 @@
 //! Setup checks, outside the timed region, that every encoded output round-trips, and that each
 //! cell takes the path it is named for (see `BENCHMARKING.md`, "Encode matrix").
 
-#![allow(clippy::unwrap_used)]
-
 use std::fmt::Display;
 use std::fmt::Formatter;
 
@@ -98,8 +96,28 @@ fn uniform(n: usize) -> Vec<u8> {
     (0..n).map(|_| r.next() as u8).collect()
 }
 
+/// `hits.IsRefresh` shape: 0/1, the previous value repeats with probability 0.28, so about half
+/// ones (48.8% in the real column).
 fn boolean(n: usize) -> Vec<u8> {
-    common::boolean(&mut Rng(0x51C0_2004), n)
+    let r = &mut Rng(0x51C0_2004);
+    let mut b = 0u8;
+    (0..n)
+        .map(|_| {
+            if !r.chance(287) {
+                b ^= 1;
+            }
+            b
+        })
+        .collect()
+}
+
+/// `hits.CounterID` shape: one value, with 15 other bytes at the start.
+fn constant(n: usize) -> Vec<u8> {
+    let mut v = vec![21u8; n];
+    for (i, b) in v.iter_mut().take(15).enumerate() {
+        *b = if i < 9 { 0 } else { 3 };
+    }
+    v
 }
 
 /// `hits.AdvEngineID` shape (`common::ADV_ENGINE`) with `one` in the bursts.
@@ -355,6 +373,44 @@ const fn block(
     }
 }
 
+/// Share of `B`-byte blocks that hold one repeated byte.
+fn constant_share<const B: usize>(data: &[u8]) -> f64 {
+    let (blocks, _) = data.as_chunks::<B>();
+    let constant = blocks
+        .iter()
+        .filter(|b| b.iter().all(|&x| x == b[0]))
+        .count();
+    constant as f64 / blocks.len() as f64
+}
+
+/// Bytes that start on a 4 KiB page boundary, so a streaming cell's timing does not depend on
+/// where the allocator placed its input.
+struct PageAligned {
+    buf: Vec<u8>,
+    start: usize,
+    len: usize,
+}
+
+fn page_aligned(data: &[u8]) -> PageAligned {
+    const PAGE: usize = 4096;
+    let mut buf = vec![0u8; data.len() + PAGE];
+    let start = buf.as_ptr().align_offset(PAGE);
+    buf[start..start + data.len()].copy_from_slice(data);
+    PageAligned {
+        buf,
+        start,
+        len: data.len(),
+    }
+}
+
+impl std::ops::Deref for PageAligned {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.buf[self.start..self.start + self.len]
+    }
+}
+
 /// Share of the blocks that this target's scalar histogram coalesces when constant, and the share
 /// above which `hist/skewed` counts as coalescing: 256-byte blocks on non-Apple `aarch64`
 /// (Graviton), 64-byte blocks elsewhere.
@@ -362,13 +418,13 @@ const fn block(
 const COALESCED_SHARE: f64 = 0.04;
 #[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
 fn coalesced_share(data: &[u8]) -> f64 {
-    common::constant_share::<256>(data)
+    constant_share::<256>(data)
 }
 #[cfg(not(all(target_arch = "aarch64", not(target_vendor = "apple"))))]
 const COALESCED_SHARE: f64 = 0.4;
 #[cfg(not(all(target_arch = "aarch64", not(target_vendor = "apple"))))]
 fn coalesced_share(data: &[u8]) -> f64 {
-    common::constant_share::<64>(data)
+    constant_share::<64>(data)
 }
 
 // BENCHMARKING.md gives each cell's reason and the patterns left out.
@@ -415,7 +471,7 @@ const CELLS: &[Cell] = &[
     // best case.
     histogram(
         "runs",
-        || common::constant(512 * KIB),
+        || constant(512 * KIB),
         usize::MAX,
         |d| d[16..].iter().all(|&b| b == d[16]),
     ),
@@ -598,6 +654,7 @@ fn check_fit(cell: &Cell, tree: &PivcoTree, counts: &[u64; MAX_SYMBOLS]) {
     assert_eq!(kraft, 1 << MAX_CODE_LEN, "{cell}: incomplete code");
 }
 
+#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn fit_tree(counts: &[u64; MAX_SYMBOLS], mode: PivcoTreeMode, effort: JointEffort) -> PivcoTree {
     PivcoTree::from_histogram_with_options(counts, mode, true, MAX_CODE_LEN, effort, true, 32 * KIB)
         .unwrap()
@@ -605,6 +662,7 @@ fn fit_tree(counts: &[u64; MAX_SYMBOLS], mode: PivcoTreeMode, effort: JointEffor
 
 /// Encodes every block once, decodes it back and checks its root, and checks that the container
 /// keeps the forced tree for every block.
+#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn check_blocks(cell: &Cell, tree: &PivcoTree, input: &[u8], block: usize, pha: bool, root: Root) {
     let mut enc = ByteEncoder::with_capacity(block);
     let mut dec = ByteDecoder::new();
@@ -640,10 +698,11 @@ fn check_blocks(cell: &Cell, tree: &PivcoTree, input: &[u8], block: usize, pha: 
 }
 
 #[divan::bench(args = CELLS, name = concat!("encode_kernels", env!("PIVCO_BENCH_SUFFIX")))]
+#[expect(clippy::unwrap_used, reason = "benchmark setup and inputs are valid")]
 fn encode_kernels(bencher: Bencher, cell: &Cell) {
     match cell.work {
         Work::Histogram { data, chunk, claim } => {
-            let input = common::page_aligned(&data());
+            let input = page_aligned(&data());
             assert!(claim(&input), "{cell}: input does not take the named path");
             let mut counts = [0u64; MAX_SYMBOLS];
             for piece in input.chunks(chunk) {
@@ -661,7 +720,7 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
                 });
         }
         Work::Sampled { data } => {
-            let input = common::page_aligned(&data());
+            let input = page_aligned(&data());
             let tree = ByteEncoder::fit_tree(&input, ByteOptions::ph(), false).unwrap();
             // The patch gives every byte of the input a code, including bytes the sample missed.
             let lens = tree.code_lens();
@@ -683,7 +742,7 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
                 });
         }
         Work::Plan { data } => {
-            let input = common::page_aligned(&data());
+            let input = page_aligned(&data());
             let opts = ByteOptions::ph()
                 .with_block_size(KIB)
                 .with_segment_blocks(4);
@@ -759,7 +818,7 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
         } => {
             let tree = PivcoTree::from_bytes(&tree()).unwrap();
             assert_eq!(tree.rank_to_sym().len() == 256, all_bytes, "{cell}");
-            let input = common::page_aligned(&data(block * blocks));
+            let input = page_aligned(&data(block * blocks));
             check_blocks(cell, &tree, &input, block, pha, root);
             let mut enc = ByteEncoder::with_capacity(block);
             let (mut headers, mut body) = (Vec::new(), Vec::new());

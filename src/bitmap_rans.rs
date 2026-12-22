@@ -15,8 +15,6 @@
 //!    `k in 0..16`, `(4 - (b & 3)) & 3` zero pad bytes + `32` `u32` lane states + `u16`
 //!    renormalization words in `body`.
 
-#![expect(clippy::cast_possible_truncation)]
-
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;

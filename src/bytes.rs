@@ -18,8 +18,6 @@
 //!
 //! [`pivco-huffman`]: https://github.com/MarcinZukowski/pivco-huffman
 
-#![expect(clippy::cast_possible_truncation)]
-
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
@@ -1929,7 +1927,6 @@ impl EncodedBytes {
     /// Pairs of header and body offsets, including the end sentinel. The high bit of
     /// a block's ending body offset marks uncompressed bytes.
     #[inline]
-    #[allow(clippy::must_use_candidate)]
     pub fn block_offsets(&self) -> impl ExactSizeIterator<Item = (u32, u32)> + Clone + '_ {
         directory_entries(&self.parts.offsets)
     }

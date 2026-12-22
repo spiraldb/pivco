@@ -87,6 +87,7 @@ fn test_simd_decode_merges_and_popcount_match_scalar() -> Result<()> {
     })
 }
 
+#[expect(clippy::similar_names)]
 fn simd_decode_merges_and_popcount_match_scalar() {
     #[derive(Clone, Copy)]
     enum Pattern {
@@ -466,6 +467,7 @@ fn test_simd_merge_corrupted_counts_bounds_safe() -> Result<()> {
     })
 }
 
+#[expect(clippy::similar_names)]
 fn simd_merge_corrupted_counts_bounds_safe() {
     let mut rng = StdRng::seed_from_u64(0xC0DE_007E_D5AF_E123);
     let lengths = [
