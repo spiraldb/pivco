@@ -1172,10 +1172,10 @@ fn test_leaf_pair_merge_output_alignment() -> Result<()> {
     with_each_simd_level(|| {
         for offset in 0..64 {
             for bitmap_offset in 0..4 {
-                for n in [
-                    0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 191, 255, 256, 257,
-                    511, 1023, 1024, 1025, 2047,
-                ] {
+                // Cover every short tail alone and following a full vector.
+                for n in (0usize..=32).chain([
+                    63, 64, 65, 127, 128, 129, 191, 255, 256, 257, 511, 1023, 1024, 1025, 2047,
+                ]) {
                     let bits: Vec<u8> = (0..bitmap_offset + n.div_ceil(8))
                         .map(|i| (i * 73 + i / 3 + offset * 11) as u8)
                         .collect();
