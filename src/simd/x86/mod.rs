@@ -55,25 +55,102 @@ pub(super) use rans::decode_byte_rans_avx2;
 pub(super) use rans::encode_byte_rans_avx2;
 pub(super) use rans::reverse_copy_u16_le_avx2;
 
+/// The feature sets the CPU has, as detected at run time.
 #[derive(Clone, Copy)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "one flag per runtime-detected feature set"
 )]
-pub(crate) struct X86Features {
-    pub(crate) popcnt: bool,
-    pub(crate) avx2: bool,
+struct Detected {
+    popcnt: bool,
+    avx2: bool,
+    avx512: bool,
+    avx512_vpopcnt: bool,
+    avx512_hist: bool,
+}
+
+/// Unit tests with `std` turn feature sets off at run time (`DISABLE_AVX512`, `DISABLE_AVX2`) to
+/// cover the weaker kernels, so they never take a set as fixed by the build.
+const TEST_SWITCHES: bool = cfg!(all(test, feature = "std"));
+
+/// The build enables `POPCNT`.
+const STATIC_POPCNT: bool = !TEST_SWITCHES && cfg!(target_feature = "popcnt");
+
+/// The build enables `AVX2`.
+const STATIC_AVX2: bool = !TEST_SWITCHES && cfg!(target_feature = "avx2");
+
+/// The build enables every feature of [`X86Features::avx512`].
+///
+/// `-C target-cpu=icelake-server`, `sapphirerapids` or `znver4` (and newer) qualify;
+/// `x86-64-v4` does not, as it lacks `VBMI` and `VBMI2`. A `-C target-feature` list needs
+/// `+avx512f,+avx512bw,+avx512dq,+avx512vl,+avx512vbmi,+avx512vbmi2,+bmi2,+popcnt`.
+const STATIC_AVX512: bool = !TEST_SWITCHES
+    && cfg!(all(
+        target_feature = "avx512f",
+        target_feature = "avx512bw",
+        target_feature = "avx512dq",
+        target_feature = "avx512vl",
+        target_feature = "avx512vbmi",
+        target_feature = "avx512vbmi2",
+        target_feature = "bmi2",
+        target_feature = "popcnt"
+    ));
+
+/// The build enables every feature of [`X86Features::avx512_vpopcnt`].
+const STATIC_AVX512_VPOPCNT: bool = STATIC_AVX512 && cfg!(target_feature = "avx512vpopcntdq");
+
+/// The build enables every feature of [`X86Features::avx512_hist`].
+const STATIC_AVX512_HIST: bool = STATIC_AVX512
+    && cfg!(all(
+        target_feature = "gfni",
+        target_feature = "avx512bitalg"
+    ));
+
+/// The kernels' feature sets. Each method answers `true` without detecting anything when the
+/// build enables its set (`-C target-cpu` or `-C target-feature`), so the check folds away;
+/// otherwise it reads the cached run-time detection.
+#[derive(Clone, Copy)]
+pub(crate) struct X86Features(());
+
+#[expect(
+    clippy::unused_self,
+    reason = "a handle, so call sites read `features().avx2()` as they read the fields before"
+)]
+impl X86Features {
+    /// `POPCNT`.
+    #[inline]
+    pub(crate) fn popcnt(self) -> bool {
+        STATIC_POPCNT || detected().popcnt
+    }
+
+    /// `AVX2`.
+    #[inline]
+    pub(crate) fn avx2(self) -> bool {
+        STATIC_AVX2 || detected().avx2
+    }
+
     /// `AVX-512` `F`, `BW`, `DQ`, `VL`, `VBMI` and `VBMI2`, plus `BMI2` and `POPCNT`: everything
     /// the kernels in `x86_512` use.
-    pub(crate) avx512: bool,
-    /// `avx512` plus `AVX512_VPOPCNTDQ`.
-    pub(crate) avx512_vpopcnt: bool,
-    /// `avx512` plus `GFNI` and `AVX512_BITALG`, for the positional histogram.
-    pub(crate) avx512_hist: bool,
+    #[inline]
+    pub(crate) fn avx512(self) -> bool {
+        STATIC_AVX512 || detected().avx512
+    }
+
+    /// [`Self::avx512`] plus `AVX512_VPOPCNTDQ`.
+    #[inline]
+    pub(crate) fn avx512_vpopcnt(self) -> bool {
+        STATIC_AVX512_VPOPCNT || detected().avx512_vpopcnt
+    }
+
+    /// [`Self::avx512`] plus `GFNI` and `AVX512_BITALG`, for the positional histogram.
+    #[inline]
+    pub(crate) fn avx512_hist(self) -> bool {
+        STATIC_AVX512_HIST || detected().avx512_hist
+    }
 }
 
 #[cfg(feature = "std")]
-static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
+static X86_FEATURES: LazyLock<Detected> = LazyLock::new(|| {
     let popcnt = std::arch::is_x86_feature_detected!("popcnt");
     let avx2 = std::arch::is_x86_feature_detected!("avx2");
     let avx512 = std::arch::is_x86_feature_detected!("avx512f")
@@ -84,7 +161,7 @@ static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
         && std::arch::is_x86_feature_detected!("avx512dq")
         && std::arch::is_x86_feature_detected!("bmi2")
         && popcnt;
-    X86Features {
+    Detected {
         popcnt,
         avx2,
         avx512,
@@ -103,8 +180,14 @@ std::thread_local! {
     pub(super) static DISABLE_AVX2: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
+/// The kernels' feature sets.
 #[inline]
 pub(crate) fn features() -> X86Features {
+    X86Features(())
+}
+
+#[inline]
+fn detected() -> Detected {
     #[cfg(feature = "std")]
     {
         #[cfg(test)]
@@ -133,7 +216,7 @@ pub(crate) fn features() -> X86Features {
 /// `is_x86_feature_detected!` is unavailable. The result is cached after the first call.
 #[cfg(not(feature = "std"))]
 #[inline]
-fn cpuid_features() -> X86Features {
+fn cpuid_features() -> Detected {
     use core::sync::atomic::AtomicUsize;
     use core::sync::atomic::Ordering;
 
@@ -144,7 +227,7 @@ fn cpuid_features() -> X86Features {
         BITS.store(bits, Ordering::Relaxed);
     }
     let has = |b: usize| bits & b != 0;
-    X86Features {
+    Detected {
         popcnt: has(POPCNT),
         avx2: has(AVX2),
         avx512: has(AVX512),

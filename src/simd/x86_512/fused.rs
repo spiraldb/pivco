@@ -59,7 +59,7 @@ pub(crate) fn merge_flat4(
     right: &[u8],
     out: &mut [u8],
 ) -> usize {
-    assert!(crate::simd::x86::features().avx512);
+    assert!(crate::simd::x86::features().avx512());
     assert!(out.len().is_multiple_of(64) && bitmap.len() == out.len() / 8);
     assert!(right.len() <= out.len());
     assert!(packed.len() >= (out.len() - right.len()).div_ceil(2) + 64);
@@ -115,7 +115,7 @@ pub(crate) fn merge_stacked(
     last_len: usize,
     out: &mut [u8],
 ) -> Result<(), (usize, usize)> {
-    assert!(crate::simd::x86::features().avx512);
+    assert!(crate::simd::x86::features().avx512());
     assert!(out.len().is_multiple_of(64) && root.len() == out.len() / 8);
     assert!(last_len <= right_len && right_len <= out.len());
     assert!(streams.len() >= 2 * out.len() + 64);
