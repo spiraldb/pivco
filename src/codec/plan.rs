@@ -554,9 +554,6 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         let count = indices.len() / 2;
         match (common, rare) {
             (ChildSpec::Node(child), ChildSpec::Leaf(sym)) => {
-                // Validate first. Strict ordering leaves at least one position
-                // for each remaining index, so end + remaining cannot exceed len.
-                for_each_sparse_index(indices, len, |_| {})?;
                 if !self.decode_node(child, len - count, &mut out[count..], scratch) {
                     return Err(self.take_err());
                 }
@@ -564,6 +561,12 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                 for (i, &bytes) in indices.as_chunks::<2>().0.iter().enumerate() {
                     let end = usize::from(u16::from_le_bytes(bytes));
                     let remaining = count - i;
+                    // Require increasing positions and room for the rest of
+                    // the exceptions. This also bounds the source of the copy.
+                    pivco_ensure!(
+                        start <= end && end <= len - remaining,
+                        "Invalid PIVCO sparse index {end} for length {len}"
+                    );
                     if start != end {
                         out.copy_within(start + remaining..end + remaining, start);
                     }
