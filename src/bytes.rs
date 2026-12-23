@@ -45,9 +45,11 @@ use crate::format::FormatVersion;
 use crate::inspect::Field;
 use crate::inspect::Trace;
 use crate::joint::JointEffort;
+use crate::simd::Level;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::all_bytes_covered;
 use crate::simd::all_bytes_eq;
+use crate::simd::level;
 use crate::simd::map_bytes_lut_bounded;
 use crate::simd::map_bytes_lut_checked;
 use crate::simd::map_bytes_lut_unchecked;
@@ -59,7 +61,7 @@ use crate::tree::MAX_TREE_DEPTH;
 use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 use crate::tree::PivcoTreeMode;
-use crate::tree::accumulate_histogram;
+use crate::tree::accumulate_histogram_at;
 use crate::tree::apply_joint_code_lens;
 use crate::tree::huffman_code_lens;
 use crate::tree::sample_histogram_stratified;
@@ -78,8 +80,8 @@ pub const DEFAULT_BYTE_BLOCK_SIZE: usize = 16_384;
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub const DEFAULT_BYTE_BLOCK_SIZE: usize = 32_768;
 
-/// Default blocks per tree segment: `128 KiB` segments with the default block size (`8` on Apple
-/// Silicon `16 KiB` blocks, `4` on `32 KiB` targets), matching `pivco-huffman`.
+/// Default blocks per tree segment: `128 KiB` segments with the default block size (`8` with
+/// `16 KiB` blocks, `4` with `32 KiB` blocks), matching `pivco-huffman`.
 pub(crate) const DEFAULT_SEGMENT_BLOCKS: usize = (128 * 1024) / DEFAULT_BYTE_BLOCK_SIZE;
 
 /// Maximum per-block byte count supported by the byte codec (`32,768`).
@@ -125,13 +127,15 @@ impl Default for ByteOptions {
 impl ByteOptions {
     fn fit_byte_tree(
         self,
+        lvl: crate::simd::Level,
         counts: &[u64; MAX_SYMBOLS],
         max_depth: u8,
         block_size: usize,
     ) -> Result<PivcoTree> {
         // Keep the tree in its result slot. Moving it out and back copies
         // the inline node and rank tables on the fitting path.
-        let mut fitted = PivcoTree::from_histogram_with_options(
+        let mut fitted = PivcoTree::from_histogram_bounded(
+            lvl,
             counts,
             self.tree_mode,
             self.allow_flat,
@@ -139,6 +143,7 @@ impl ByteOptions {
             self.joint_effort,
             self.pha_enabled,
             block_size,
+            MAX_SYMBOLS,
         );
         if let Ok(tree) = &mut fitted {
             tree.choose_layouts(counts, block_size);
@@ -478,9 +483,9 @@ impl TreeCache {
         };
     }
 
-    fn covers(&self, idx: usize, input: &[u8]) -> bool {
+    fn covers(&self, lvl: Level, idx: usize, input: &[u8]) -> bool {
         let entry = &self.entries[idx];
-        entry.tree.has_all_256 || all_bytes_covered(input, &entry.lens)
+        entry.tree.has_all_256 || all_bytes_covered(lvl, input, &entry.lens)
     }
 
     fn best_other_entry(
@@ -588,6 +593,7 @@ impl ByteEncoder {
     #[expect(clippy::too_many_arguments)]
     fn encode_payload(
         &mut self,
+        lvl: Level,
         input: &[u8],
         plan: TreePlanRef<'_>,
         block_size: usize,
@@ -612,7 +618,7 @@ impl ByteEncoder {
             let raw_len = chunk.len().next_multiple_of(4);
             let mut raw = force_raw(i) || matches!(tree.nodes[0], PivcoNode::Flat { depth: 8, .. });
             if !raw {
-                self.encode_block_inner(tree, chunk, pha_enabled, trusted_symbols, bodies)?;
+                self.encode_block_inner(lvl, tree, chunk, pha_enabled, trusted_symbols, bodies)?;
                 let encoded = (self.headers.len() - header_start) + (bodies.len() - body_start);
                 raw = encoded >= raw_len;
             }
@@ -653,8 +659,9 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<()> {
+        let lvl = level();
         let start = out.len();
-        let result = self.write_container(input, opts, out);
+        let result = self.write_container(lvl, input, opts, out);
         if result.is_err() {
             out.truncate(start);
         }
@@ -671,16 +678,17 @@ impl ByteEncoder {
     /// (`ph`/`pha`) trees; keep `false` for `Shallow(D0..=D2)` where forcing 256 symbols
     /// would widen the flat alphabet.
     pub fn fit_tree(input: &[u8], opts: ByteOptions, cover_all_256: bool) -> Result<PivcoTree> {
+        let lvl = level();
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
         let mut counts = [0u64; MAX_SYMBOLS];
-        sample_histogram_stratified(input, &mut counts);
+        sample_histogram_stratified(lvl, input, &mut counts);
         if cover_all_256 {
             for c in &mut counts {
                 *c = (*c).max(1);
             }
         }
-        opts.fit_byte_tree(&counts, max_depth, block_size)
+        opts.fit_byte_tree(lvl, &counts, max_depth, block_size)
     }
 
     /// Compresses `input` into a [`compress_bytes`] container appended to `out` using a
@@ -697,7 +705,7 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        self.write_container_with_tree(input, tree, opts, out)
+        self.write_container_with_tree(level(), input, tree, opts, out)
     }
 
     /// Compresses `input` into a [`compress_bytes`] container appended to `out`, trying `tree`
@@ -712,15 +720,20 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<bool> {
-        match self.write_container_with_tree(input, tree, opts, out) {
+        let lvl = level();
+        match self.write_container_with_tree(lvl, input, tree, opts, out) {
             Ok(()) => return Ok(true),
             Err(e) => {
-                if tree.has_all_256 || all_bytes_covered(input, &tree.code_lens()) {
+                if tree.has_all_256 || all_bytes_covered(lvl, input, &tree.code_lens()) {
                     return Err(e);
                 }
             }
         }
-        self.compress_into(input, opts, out)?;
+        let start = out.len();
+        if let Err(e) = self.write_container(lvl, input, opts, out) {
+            out.truncate(start);
+            return Err(e);
+        }
         Ok(false)
     }
 
@@ -735,25 +748,26 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<bool> {
-        match self.write_container_with_tree(input, tree, opts, out) {
+        let lvl = level();
+        match self.write_container_with_tree(lvl, input, tree, opts, out) {
             Ok(()) => Ok(true),
             Err(e) => {
                 let prev_lens = tree.code_lens();
-                if tree.has_all_256 || all_bytes_covered(input, &prev_lens) {
+                if tree.has_all_256 || all_bytes_covered(lvl, input, &prev_lens) {
                     return Err(e);
                 }
                 let block_size = opts.resolved_block_size()?;
                 let max_depth = opts.resolved_max_depth()?;
                 let mut counts = [0u64; MAX_SYMBOLS];
-                sample_histogram_stratified(input, &mut counts);
+                sample_histogram_stratified(lvl, input, &mut counts);
                 // Keep all previously-seen symbols from `tree` present so future chunks stay covered.
                 for (sym, &l) in prev_lens.iter().enumerate() {
                     if l != 0 && counts[sym] == 0 {
                         counts[sym] = 1;
                     }
                 }
-                let expanded = opts.fit_byte_tree(&counts, max_depth, block_size)?;
-                self.write_container_with_tree(input, &expanded, opts, out)?;
+                let expanded = opts.fit_byte_tree(lvl, &counts, max_depth, block_size)?;
+                self.write_container_with_tree(lvl, input, &expanded, opts, out)?;
                 *tree = expanded;
                 Ok(false)
             }
@@ -781,9 +795,12 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<bool> {
+        let lvl = level();
         let start = out.len();
         if input.is_empty() {
-            out.extend_from_slice(&EncodedBytes::encode(input, opts)?.to_bytes()?);
+            out.extend_from_slice(
+                &EncodedBytes::encode_in_at(lvl, input, opts, ByteParts::default())?.to_bytes()?,
+            );
             return Ok(true);
         }
 
@@ -803,14 +820,15 @@ impl ByteEncoder {
             cache.clear();
             cache.config = Some(cfg);
         }
-        let build = |counts: &[u64; MAX_SYMBOLS]| cfg.fit_byte_tree(counts, max_depth, block_size);
+        let build =
+            |counts: &[u64; MAX_SYMBOLS]| cfg.fit_byte_tree(lvl, counts, max_depth, block_size);
 
         // Cold start: fit initial tree and record its baseline bits/byte.
         if cache.entries.is_empty() {
             let mut counts = [0u64; MAX_SYMBOLS];
-            sample_histogram_stratified(input, &mut counts);
+            sample_histogram_stratified(lvl, input, &mut counts);
             let tree = build(&counts)?;
-            self.encode_and_insert_tree(input, tree, &counts, cache, opts, start, out)?;
+            self.encode_and_insert_tree(lvl, input, tree, &counts, cache, opts, start, out)?;
             return Ok(false);
         }
 
@@ -822,6 +840,7 @@ impl ByteEncoder {
         let severe_max_bpb = ref_bpb.saturating_add(TreeCache::SEVERE_DRIFT_X256);
         let canary_max_bpb = ref_bpb.saturating_add(TreeCache::CANARY_DRIFT_X256);
         let try_outcome = self.write_container_with_tree_inner(
+            lvl,
             input,
             &cache.entries[active_idx].tree,
             opts,
@@ -832,6 +851,7 @@ impl ByteEncoder {
         let est_fresh_bits = |counts: &[u64; MAX_SYMBOLS], raw_bits: u64| -> u64 {
             if cfg.joint_effort.is_shallow_flat() {
                 let cand_lens = huffman_code_lens(
+                    lvl,
                     counts,
                     max_depth,
                     cfg.joint_effort,
@@ -859,7 +879,7 @@ impl ByteEncoder {
                 // re-encodes `input` so hard regime boundaries stay tight.
                 let eager_reencode = bpb > severe_max_bpb;
                 let mut counts = [0u64; MAX_SYMBOLS];
-                let sampled = sample_histogram_unpatched(input, &mut counts);
+                let sampled = sample_histogram_unpatched(lvl, input, &mut counts);
                 let exact = sampled == input.len();
                 let seg_sum: u64 = counts.iter().sum();
                 let raw_bits = 8 * seg_sum;
@@ -877,8 +897,8 @@ impl ByteEncoder {
                         cache.activate(best_i);
                         return Ok(true);
                     }
-                    if exact || cache.covers(best_i, input) {
-                        self.switch_and_encode_cached(input, cache, best_i, opts, start, out)?;
+                    if exact || cache.covers(lvl, best_i, input) {
+                        self.switch_and_encode_cached(lvl, input, cache, best_i, opts, start, out)?;
                         return Ok(true);
                     }
                 }
@@ -888,7 +908,7 @@ impl ByteEncoder {
                 let est_new = est_fresh_bits(&counts, raw_bits);
                 if active_bits > est_new.saturating_add(min_gain_bits + mm_bias) {
                     if !exact {
-                        patch_unseen_counts(input, &mut counts);
+                        patch_unseen_counts(lvl, input, &mut counts);
                     }
                     let new_tree = build(&counts)?;
                     let new_lens = new_tree.code_lens();
@@ -896,7 +916,7 @@ impl ByteEncoder {
                     if new_bits.saturating_add(min_gain_bits) < active_bits {
                         if eager_reencode {
                             self.encode_and_insert_tree(
-                                input, new_tree, &counts, cache, opts, start, out,
+                                lvl, input, new_tree, &counts, cache, opts, start, out,
                             )?;
                         } else {
                             // Lazy update: keep current output, install fresh tree for next chunk.
@@ -918,7 +938,7 @@ impl ByteEncoder {
                 // tree before encoding blocks `1..N-1`.
                 out.truncate(start);
                 let mut counts = [0u64; MAX_SYMBOLS];
-                let sampled = sample_histogram_unpatched(input, &mut counts);
+                let sampled = sample_histogram_unpatched(lvl, input, &mut counts);
                 let exact = sampled == input.len();
                 let seg_sum: u64 = counts.iter().sum();
                 let raw_bits = 8 * seg_sum;
@@ -931,9 +951,9 @@ impl ByteEncoder {
                 if let Some((best_i, best_bits)) =
                     cache.best_other_entry(active_idx, &counts, raw_bits)
                     && best_bits.saturating_add(min_gain_bits) < active_bits
-                    && (exact || cache.covers(best_i, input))
+                    && (exact || cache.covers(lvl, best_i, input))
                 {
-                    self.switch_and_encode_cached(input, cache, best_i, opts, start, out)?;
+                    self.switch_and_encode_cached(lvl, input, cache, best_i, opts, start, out)?;
                     return Ok(true);
                 }
 
@@ -942,17 +962,25 @@ impl ByteEncoder {
                 let est_new = est_fresh_bits(&counts, raw_bits);
                 if active_bits > est_new.saturating_add(min_gain_bits + mm_bias) {
                     if !exact {
-                        patch_unseen_counts(input, &mut counts);
+                        patch_unseen_counts(lvl, input, &mut counts);
                     }
                     let new_tree = build(&counts)?;
-                    self.encode_and_insert_tree(input, new_tree, &counts, cache, opts, start, out)?;
+                    self.encode_and_insert_tree(
+                        lvl, input, new_tree, &counts, cache, opts, start, out,
+                    )?;
                     return Ok(false);
                 }
 
                 // Canary fired on a noisy/incompressible chunk: finish with active tree (or raw
                 // fallback inside `write_container_with_tree`) and nudge baseline.
                 if self
-                    .write_container_with_tree(input, &cache.entries[active_idx].tree, opts, out)
+                    .write_container_with_tree(
+                        lvl,
+                        input,
+                        &cache.entries[active_idx].tree,
+                        opts,
+                        out,
+                    )
                     .is_ok()
                 {
                     let bpb = TreeCache::bpb_x256(out.len() - start, input.len());
@@ -961,20 +989,22 @@ impl ByteEncoder {
                 }
                 // Rare: block 1+ had an unseen byte after canary abort; fall through to rebuild.
                 if !exact {
-                    patch_unseen_counts(input, &mut counts);
+                    patch_unseen_counts(lvl, input, &mut counts);
                 }
                 let new_tree = build(&counts)?;
-                self.encode_and_insert_tree(input, new_tree, &counts, cache, opts, start, out)?;
+                self.encode_and_insert_tree(
+                    lvl, input, new_tree, &counts, cache, opts, start, out,
+                )?;
                 Ok(false)
             }
             Err(e) => {
                 // Roll back partial output; propagate non-coverage errors (e.g. 2 GiB payload limit).
                 out.truncate(start);
-                if cache.covers(active_idx, input) {
+                if cache.covers(lvl, active_idx, input) {
                     return Err(e);
                 }
                 let mut counts = [0u64; MAX_SYMBOLS];
-                sample_histogram_stratified(input, &mut counts);
+                sample_histogram_stratified(lvl, input, &mut counts);
                 let seg_sum: u64 = counts.iter().sum();
                 let raw_bits = 8 * seg_sum;
                 let min_gain_bits =
@@ -986,7 +1016,7 @@ impl ByteEncoder {
                     cache.best_other_entry(active_idx, &counts, raw_bits)
                     && best_bits <= est_new.saturating_add(min_gain_bits * 2)
                 {
-                    self.switch_and_encode_cached(input, cache, best_i, opts, start, out)?;
+                    self.switch_and_encode_cached(lvl, input, cache, best_i, opts, start, out)?;
                     return Ok(true);
                 }
 
@@ -1029,20 +1059,24 @@ impl ByteEncoder {
                         merged[sym] = scaled_old.saturating_add(nc);
                     }
                     let expanded = build(&merged)?;
-                    self.write_container_with_tree(input, &expanded, opts, out)?;
+                    self.write_container_with_tree(lvl, input, &expanded, opts, out)?;
                     let new_bpb = TreeCache::bpb_x256(out.len() - start, input.len());
                     cache.replace_entry(active_idx, expanded, &merged, new_bpb);
                 } else {
                     let new_tree = build(&counts)?;
-                    self.encode_and_insert_tree(input, new_tree, &counts, cache, opts, start, out)?;
+                    self.encode_and_insert_tree(
+                        lvl, input, new_tree, &counts, cache, opts, start, out,
+                    )?;
                 }
                 Ok(false)
             }
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn switch_and_encode_cached(
         &mut self,
+        lvl: Level,
         input: &[u8],
         cache: &mut TreeCache,
         entry_idx: usize,
@@ -1051,7 +1085,7 @@ impl ByteEncoder {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         out.truncate(start);
-        self.write_container_with_tree(input, &cache.entries[entry_idx].tree, opts, out)?;
+        self.write_container_with_tree(lvl, input, &cache.entries[entry_idx].tree, opts, out)?;
         let new_bpb = TreeCache::bpb_x256(out.len() - start, input.len());
         cache.touch_and_nudge(entry_idx, new_bpb, false);
         Ok(())
@@ -1060,6 +1094,7 @@ impl ByteEncoder {
     #[expect(clippy::too_many_arguments)]
     fn encode_and_insert_tree(
         &mut self,
+        lvl: Level,
         input: &[u8],
         tree: PivcoTree,
         counts: &[u64; MAX_SYMBOLS],
@@ -1069,7 +1104,7 @@ impl ByteEncoder {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         out.truncate(start);
-        self.write_container_with_tree(input, &tree, opts, out)?;
+        self.write_container_with_tree(lvl, input, &tree, opts, out)?;
         let bpb = TreeCache::bpb_x256(out.len() - start, input.len());
         cache.insert_or_evict(tree, counts, bpb);
         Ok(())
@@ -1077,13 +1112,14 @@ impl ByteEncoder {
 
     fn write_container_with_tree(
         &mut self,
+        lvl: Level,
         input: &[u8],
         tree: &PivcoTree,
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<()> {
         let start = out.len();
-        if let Err(e) = self.write_container_with_tree_inner(input, tree, opts, None, out) {
+        if let Err(e) = self.write_container_with_tree_inner(lvl, input, tree, opts, None, out) {
             out.truncate(start);
             return Err(e);
         }
@@ -1096,6 +1132,7 @@ impl ByteEncoder {
     /// `1..N-1`). On error, `out` is truncated back to its original length.
     fn write_container_with_tree_inner(
         &mut self,
+        lvl: Level,
         input: &[u8],
         tree: &PivcoTree,
         opts: ByteOptions,
@@ -1106,7 +1143,7 @@ impl ByteEncoder {
         let _ = opts.resolved_max_depth()?;
         if input.is_empty() {
             out.extend_from_slice(
-                &EncodedBytes::encode_with_tree(input, tree.clone(), opts)?.to_bytes()?,
+                &EncodedBytes::encode_with_tree_at(lvl, input, tree.clone(), opts)?.to_bytes()?,
             );
             return Ok(true);
         }
@@ -1116,6 +1153,7 @@ impl ByteEncoder {
         };
         opts.ensure_writable(plan)?;
         self.write_container_framed(
+            lvl,
             input,
             plan,
             block_size,
@@ -1129,6 +1167,7 @@ impl ByteEncoder {
 
     fn write_container(
         &mut self,
+        lvl: Level,
         input: &[u8],
         opts: ByteOptions,
         out: &mut Vec<u8>,
@@ -1136,12 +1175,15 @@ impl ByteEncoder {
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
         if input.is_empty() {
-            out.extend_from_slice(&EncodedBytes::encode(input, opts)?.to_bytes()?);
+            out.extend_from_slice(
+                &EncodedBytes::encode_in_at(lvl, input, opts, ByteParts::default())?.to_bytes()?,
+            );
             return Ok(());
         }
-        let plan = plan_trees(input, opts, block_size, max_depth, &mut self.seg_hists)?;
+        let plan = plan_trees(lvl, input, opts, block_size, max_depth, &mut self.seg_hists)?;
         opts.ensure_writable(plan.as_ref())?;
         self.write_container_framed(
+            lvl,
             input,
             plan.as_ref(),
             block_size,
@@ -1163,6 +1205,7 @@ impl ByteEncoder {
     #[expect(clippy::too_many_arguments)]
     fn write_container_framed(
         &mut self,
+        lvl: Level,
         input: &[u8],
         plan: TreePlanRef<'_>,
         block_size: usize,
@@ -1212,6 +1255,7 @@ impl ByteEncoder {
             let body_start = directory_start + directory_len;
             out.resize(body_start, 0);
             if !self.encode_payload(
+                lvl,
                 input,
                 plan,
                 block_size,
@@ -1247,9 +1291,10 @@ impl ByteEncoder {
         headers: &mut Vec<u8>,
         body: &mut Vec<u8>,
     ) -> Result<()> {
+        let lvl = level();
         let start = body.len();
         self.headers.clear();
-        if let Err(error) = self.encode_block_inner(tree, symbols, pha_enabled, false, body) {
+        if let Err(error) = self.encode_block_inner(lvl, tree, symbols, pha_enabled, false, body) {
             body.truncate(start);
             return Err(error);
         }
@@ -1259,6 +1304,7 @@ impl ByteEncoder {
 
     fn encode_block_inner(
         &mut self,
+        lvl: Level,
         tree: &PivcoTree,
         symbols: &[u8],
         pha_enabled: bool,
@@ -1289,7 +1335,12 @@ impl ByteEncoder {
             } => {
                 let start = out.len();
                 out.resize(start + n.next_multiple_of(4), 0);
-                map_bytes_lut_unchecked(symbols, &tree.sym_to_rank, &mut out[start..start + n]);
+                map_bytes_lut_unchecked(
+                    lvl,
+                    symbols,
+                    &tree.sym_to_rank,
+                    &mut out[start..start + n],
+                );
                 return Ok(());
             }
             PivcoNode::Flat {
@@ -1299,6 +1350,7 @@ impl ByteEncoder {
             } => {
                 let start = out.len();
                 if let Some(missing) = try_encode_flat_root(
+                    lvl,
                     d,
                     symbols,
                     &tree.sym_to_rank,
@@ -1315,7 +1367,7 @@ impl ByteEncoder {
                 }
             }
             PivcoNode::SingleLeaf { sym } => {
-                if !trusted_symbols && !all_bytes_eq(symbols, sym) {
+                if !trusted_symbols && !all_bytes_eq(lvl, symbols, sym) {
                     let bad = symbols
                         .iter()
                         .copied()
@@ -1335,6 +1387,7 @@ impl ByteEncoder {
                     self.bm_scratch.resize(needed_bm, 0);
                 }
                 return encode_two_leaf_block_trusted(
+                    lvl,
                     symbols,
                     right_sym,
                     pha_enabled,
@@ -1347,10 +1400,10 @@ impl ByteEncoder {
             PivcoNode::Flat { .. } | PivcoNode::Internal { .. } => {}
         }
 
-        if cfg!(target_arch = "x86_64")
-            && trusted_symbols
+        if trusted_symbols
             && tree.rank_to_sym.len() == 3
             && encode_block_symbols_spine(
+                lvl,
                 tree,
                 symbols,
                 pha_enabled,
@@ -1368,16 +1421,18 @@ impl ByteEncoder {
         let fused = (trusted_symbols || tree.has_all_256)
             && n >= 128
             && matches!(tree.nodes[0], PivcoNode::Internal { .. })
-            && crate::simd::mapped_partition_available();
+            && crate::simd::mapped_partition_available(lvl);
         if !fused {
             if trusted_symbols || tree.has_all_256 {
                 map_bytes_lut_bounded(
+                    lvl,
                     symbols,
                     &tree.sym_to_rank,
                     tree.max_sym,
                     &mut self.ranks_root[..n],
                 );
             } else if map_bytes_lut_checked(
+                lvl,
                 symbols,
                 &tree.sym_to_rank,
                 tree.max_sym,
@@ -1388,6 +1443,7 @@ impl ByteEncoder {
         }
 
         encode_block_ranks(
+            lvl,
             tree,
             if fused {
                 symbols
@@ -1459,12 +1515,14 @@ impl ByteDecoder {
     /// decoder has warmed up, and each block's last merge writes directly into `out`. `out` must
     /// be at least [`decompressed_len`] bytes long.
     pub fn decompress_into(&mut self, encoded: &[u8], out: &mut [u8]) -> Result<usize> {
+        let lvl = level();
         let view = ContainerView::parse(encoded, Some(&mut self.tree_spans), &mut ())?;
-        self.decompress_view(encoded, &view, out)
+        self.decompress_view(lvl, encoded, &view, out)
     }
 
     fn decompress_view(
         &mut self,
+        lvl: Level,
         encoded: &[u8],
         view: &ContainerView<'_>,
         out: &mut [u8],
@@ -1500,6 +1558,7 @@ impl ByteDecoder {
                     current = t;
                 }
                 decode_block_at(
+                    lvl,
                     &mut self.ws,
                     &self.tree,
                     b,
@@ -1527,6 +1586,17 @@ impl ByteDecoder {
         block_len: usize,
         out: &mut [u8],
     ) -> Result<()> {
+        self.decode_block_lvl(level(), tree, block, block_len, out)
+    }
+
+    fn decode_block_lvl(
+        &mut self,
+        lvl: Level,
+        tree: &PivcoTree,
+        block: ByteBlock<'_>,
+        block_len: usize,
+        out: &mut [u8],
+    ) -> Result<()> {
         pivco_ensure_eq!(
             out.len(),
             block_len,
@@ -1538,7 +1608,7 @@ impl ByteDecoder {
             "Pivco byte block length {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
         self.ws
-            .decode_block_symbols_into(tree, block_len, block, out)
+            .decode_block_symbols_into(lvl, tree, block_len, block, out)
     }
 
     /// Decodes a single encoded block of `block_len` bytes and returns a borrowed slice into the
@@ -1549,11 +1619,21 @@ impl ByteDecoder {
         block: ByteBlock<'_>,
         block_len: usize,
     ) -> Result<&[u8]> {
+        self.decode_block_slice_lvl(level(), tree, block, block_len)
+    }
+
+    fn decode_block_slice_lvl(
+        &mut self,
+        lvl: Level,
+        tree: &PivcoTree,
+        block: ByteBlock<'_>,
+        block_len: usize,
+    ) -> Result<&[u8]> {
         pivco_ensure!(
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
             "Pivco byte block length {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
         );
-        self.ws.decode_block_symbols(tree, block_len, block)
+        self.ws.decode_block_symbols(lvl, tree, block_len, block)
     }
 }
 
@@ -1565,12 +1645,13 @@ pub fn decode_symbol_at(
     block_len: usize,
     pos: usize,
 ) -> Result<u8> {
+    let lvl = level();
     pivco_ensure!(
         (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
         "Pivco byte block length {block_len} must be in 1..={MAX_BYTE_BLOCK_SIZE}"
     );
     let mut bm_scratch = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-    decode_symbol_at_block(tree, block, block_len, pos, &mut bm_scratch)
+    decode_symbol_at_block(lvl, tree, block, block_len, pos, &mut bm_scratch)
 }
 
 /// Byte comparison predicate for direct spine-walking pushdown on [`EncodedBytes`].
@@ -1761,16 +1842,30 @@ impl EncodedBytes {
     /// # Ok::<(), pivco::Error>(())
     /// ```
     pub fn encode_in(input: &[u8], opts: ByteOptions, parts: ByteParts) -> Result<Self> {
+        Self::encode_in_at(level(), input, opts, parts)
+    }
+
+    fn encode_in_at(lvl: Level, input: &[u8], opts: ByteOptions, parts: ByteParts) -> Result<Self> {
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
-        let plan = plan_trees(input, opts, block_size, max_depth, &mut Vec::new())?;
-        Self::encode_with_plan(input, plan, opts, true, parts)
+        let plan = plan_trees(lvl, input, opts, block_size, max_depth, &mut Vec::new())?;
+        Self::encode_with_plan(lvl, input, plan, opts, true, parts)
     }
 
     /// Encodes `input` using a caller-supplied [`PivcoTree`] (for example, built from a sample
     /// histogram or [`PivcoTree::from_code_lens`]).
     pub fn encode_with_tree(input: &[u8], tree: PivcoTree, opts: ByteOptions) -> Result<Self> {
+        Self::encode_with_tree_at(level(), input, tree, opts)
+    }
+
+    fn encode_with_tree_at(
+        lvl: Level,
+        input: &[u8],
+        tree: PivcoTree,
+        opts: ByteOptions,
+    ) -> Result<Self> {
         Self::encode_with_plan(
+            lvl,
             input,
             TreePlan::unsegmented(vec![tree]),
             opts,
@@ -1780,6 +1875,7 @@ impl EncodedBytes {
     }
 
     fn encode_with_plan(
+        lvl: Level,
         input: &[u8],
         plan: TreePlan,
         opts: ByteOptions,
@@ -1803,6 +1899,7 @@ impl EncodedBytes {
         } else {
             bodies.reserve(payload_capacity(len, block_size));
             encoder.encode_payload(
+                lvl,
                 input,
                 plan.as_ref(),
                 block_size,
@@ -2389,6 +2486,10 @@ impl<'a> BytesView<'a> {
         ws: &mut DecodeWorkspace,
         out: &mut [u8],
     ) -> Result<()> {
+        self.decode_into_ws(level(), ws, out)
+    }
+
+    fn decode_into_ws(&self, lvl: Level, ws: &mut DecodeWorkspace, out: &mut [u8]) -> Result<()> {
         pivco_ensure_eq!(
             out.len(),
             self.len,
@@ -2403,6 +2504,7 @@ impl<'a> BytesView<'a> {
                 out[start..start + block_len].copy_from_slice(&self.block(b).body[..block_len]);
             } else {
                 decode_block_at(
+                    lvl,
                     ws,
                     self.block_tree(b),
                     b,
@@ -2458,8 +2560,9 @@ impl<'a> BytesView<'a> {
         if start == end {
             return Ok(());
         }
+        let lvl = level();
         if start == 0 && end == self.len {
-            return self.decode_into_with_workspace(&mut decoder.ws, &mut out[..end]);
+            return self.decode_into_ws(lvl, &mut decoder.ws, &mut out[..end]);
         }
         let first_block = start / self.block_size;
         let last_block = (end - 1) / self.block_size;
@@ -2474,10 +2577,14 @@ impl<'a> BytesView<'a> {
             if self.block_is_raw(block_idx) {
                 dst.copy_from_slice(&block.body[lo..hi]);
             } else if lo == 0 && hi == block_len {
-                decoder.decode_block(self.block_tree(block_idx), block, block_len, dst)?;
+                decoder.decode_block_lvl(lvl, self.block_tree(block_idx), block, block_len, dst)?;
             } else {
-                let symbols =
-                    decoder.decode_block_slice(self.block_tree(block_idx), block, block_len)?;
+                let symbols = decoder.decode_block_slice_lvl(
+                    lvl,
+                    self.block_tree(block_idx),
+                    block,
+                    block_len,
+                )?;
                 dst.copy_from_slice(&symbols[lo..hi]);
             }
             w += hi - lo;
@@ -2487,6 +2594,7 @@ impl<'a> BytesView<'a> {
 
     /// Decodes a single byte at `index` in `O(depth)` time without decoding the surrounding block.
     pub fn get(&self, index: usize) -> Result<u8> {
+        let lvl = level();
         pivco_ensure!(
             index < self.len,
             "Pivco byte index {index} out of bounds for len {}",
@@ -2499,6 +2607,7 @@ impl<'a> BytesView<'a> {
             return Ok(self.bodies[start + pos_in_block]);
         }
         decode_symbol_at_block(
+            lvl,
             self.block_tree(block_idx),
             self.block(block_idx),
             self.block_len(block_idx),
@@ -2513,6 +2622,7 @@ impl<'a> BytesView<'a> {
     /// Returns an LSB-first packed bitmask of length `self.len().div_ceil(8)` with trailing bits
     /// above `self.len()` cleared to zero.
     pub fn evaluate_predicate(&self, pred: BytePredicate) -> Result<Vec<u8>> {
+        let lvl = level();
         for tree in self.trees {
             resolve_byte_predicate(tree, pred)?;
         }
@@ -2521,6 +2631,7 @@ impl<'a> BytesView<'a> {
         if self.len > 0 {
             let mut ws = DecodeWorkspace::empty();
             self.evaluate_predicate_uninit(
+                lvl,
                 pred,
                 &mut ws,
                 &mut out.spare_capacity_mut()[..out_bytes],
@@ -2544,6 +2655,7 @@ impl<'a> BytesView<'a> {
         ws: &mut DecodeWorkspace,
         out: &mut [u8],
     ) -> Result<()> {
+        let lvl = level();
         let out_bytes = self.len.div_ceil(8);
         pivco_ensure!(
             out.len() >= out_bytes,
@@ -2557,13 +2669,14 @@ impl<'a> BytesView<'a> {
         // initialized bytes, so `out` stays initialized.
         let out =
             unsafe { &mut *(core::ptr::from_mut(&mut out[..out_bytes]) as *mut [MaybeUninit<u8>]) };
-        self.evaluate_predicate_uninit(pred, ws, out)
+        self.evaluate_predicate_uninit(lvl, pred, ws, out)
     }
 
     /// Writes the packed predicate bitmask into all of `out`, which must be exactly
     /// `self.len.div_ceil(8)` bytes long. Returns `Ok` only once every byte is written.
     fn evaluate_predicate_uninit(
         &self,
+        lvl: Level,
         pred: BytePredicate,
         ws: &mut DecodeWorkspace,
         out: &mut [MaybeUninit<u8>],
@@ -2596,6 +2709,7 @@ impl<'a> BytesView<'a> {
                 ResolvedBytePred::Const(val) => bits.push_const(block_len, val),
                 ResolvedBytePred::Spine { pred, negate } => {
                     ws.eval_spine_block_into_bits(
+                        lvl,
                         &self.trees[t],
                         block_len,
                         pred,
@@ -2811,6 +2925,7 @@ const MIN_SEGMENT_LEN_FOR_ONE_PASS: usize = 4096;
 /// its own for any `segment_blocks`-block segment where that tree saves more than it costs to
 /// store. Costs use each tree's code lengths, as `pivco-huffman` does.
 fn plan_trees(
+    lvl: Level,
     input: &[u8],
     mut opts: ByteOptions,
     block_size: usize,
@@ -2819,7 +2934,7 @@ fn plan_trees(
 ) -> Result<TreePlan> {
     if opts.joint_effort == JointEffort::Fast && opts.sampled_histograms && input.len() <= 524_288 {
         let mut sample = [0u64; MAX_SYMBOLS];
-        sample_histogram_unpatched(input, &mut sample);
+        sample_histogram_unpatched(lvl, input, &mut sample);
         let total: u64 = sample.iter().sum();
         // A short skewed input can hide many rare symbols from 4 KiB of samples. Exact
         // counting and plain Huffman avoid both sampling inflation and unamortized DP work.
@@ -2830,7 +2945,8 @@ fn plan_trees(
             opts.joint_effort = JointEffort::Plain;
         }
     }
-    let build = |counts: &[u64; MAX_SYMBOLS]| opts.fit_byte_tree(counts, max_depth, block_size);
+    let build =
+        |counts: &[u64; MAX_SYMBOLS]| opts.fit_byte_tree(lvl, counts, max_depth, block_size);
     // Joint fitting can supply the lengths directly. Use the same layout policy
     // as the histogram path, including for trees local to one segment.
     let from_lens = |lens: &[u8; MAX_SYMBOLS], counts: &[u64; MAX_SYMBOLS]| -> Result<PivcoTree> {
@@ -2849,9 +2965,9 @@ fn plan_trees(
     if seg_len == 0 || input.len() <= seg_len || max_seg_bits <= SEGMENT_TREE_MIN_GAIN_BITS {
         let mut counts = [0u64; MAX_SYMBOLS];
         if opts.sampled_histograms {
-            sample_histogram_stratified(input, &mut counts);
+            sample_histogram_stratified(lvl, input, &mut counts);
         } else {
-            accumulate_histogram(input, &mut counts);
+            accumulate_histogram_at(lvl, input, &mut counts);
         }
         return Ok(TreePlan::unsegmented(vec![build(&counts)?]));
     }
@@ -2866,25 +2982,25 @@ fn plan_trees(
         for (seg_idx, seg_bytes) in input.chunks(seg_len).enumerate() {
             let counts = &mut seg_hists_scratch[seg_idx];
             if opts.sampled_histograms {
-                exact &= sample_histogram_unpatched(seg_bytes, counts) == seg_bytes.len();
+                exact &= sample_histogram_unpatched(lvl, seg_bytes, counts) == seg_bytes.len();
             } else {
                 counts.fill(0);
-                accumulate_histogram(seg_bytes, counts);
+                accumulate_histogram_at(lvl, seg_bytes, counts);
             }
             for (t, &c) in total.iter_mut().zip(counts.iter()) {
                 *t += c;
             }
         }
         if !exact {
-            patch_unseen_counts(input, &mut total);
+            patch_unseen_counts(lvl, input, &mut total);
         }
         (true, total)
     } else {
         let mut total = [0u64; MAX_SYMBOLS];
         if opts.sampled_histograms {
-            sample_histogram_stratified(input, &mut total);
+            sample_histogram_stratified(lvl, input, &mut total);
         } else {
-            accumulate_histogram(input, &mut total);
+            accumulate_histogram_at(lvl, input, &mut total);
         }
         (false, total)
     };
@@ -2899,6 +3015,7 @@ fn plan_trees(
         (t0, l0)
     } else {
         let base = huffman_code_lens(
+            lvl,
             &total,
             max_depth,
             JointEffort::Plain,
@@ -2906,6 +3023,7 @@ fn plan_trees(
             block_size,
         );
         let joint = apply_joint_code_lens(
+            lvl,
             &total,
             &base,
             max_depth,
@@ -2939,10 +3057,10 @@ fn plan_trees(
             &seg_hists_scratch[seg_idx]
         } else {
             if opts.sampled_histograms {
-                sample_histogram_stratified(seg_bytes, &mut scratch_counts);
+                sample_histogram_stratified(lvl, seg_bytes, &mut scratch_counts);
             } else {
                 scratch_counts.fill(0);
-                accumulate_histogram(seg_bytes, &mut scratch_counts);
+                accumulate_histogram_at(lvl, seg_bytes, &mut scratch_counts);
             }
             &scratch_counts
         };
@@ -2981,7 +3099,10 @@ fn plan_trees(
         }
         cands[..n_cands].sort_unstable_by_key(|&(cand, bits)| (bits, cand != current));
         for &(cand, cand_bits) in &cands[..n_cands] {
-            if seg_exact || trees[cand].has_all_256 || all_bytes_covered(seg_bytes, &lens[cand]) {
+            if seg_exact
+                || trees[cand].has_all_256
+                || all_bytes_covered(lvl, seg_bytes, &lens[cand])
+            {
                 best = cand;
                 best_bits = cand_bits;
                 break;
@@ -3009,7 +3130,7 @@ fn plan_trees(
                 counts
             } else {
                 patched_counts = *counts;
-                patch_unseen_counts(seg_bytes, &mut patched_counts);
+                patch_unseen_counts(lvl, seg_bytes, &mut patched_counts);
                 &patched_counts
             };
             // Price plain Huffman lengths before running joint optimization, and keep an
@@ -3020,6 +3141,7 @@ fn plan_trees(
                         || effective_effort.is_shallow_flat()
                     {
                         Some(huffman_code_lens(
+                            lvl,
                             own_counts,
                             max_depth,
                             effective_effort,
@@ -3028,6 +3150,7 @@ fn plan_trees(
                         ))
                     } else {
                         let plain_lens = huffman_code_lens(
+                            lvl,
                             own_counts,
                             max_depth,
                             JointEffort::Plain,
@@ -3040,6 +3163,7 @@ fn plan_trees(
                                 plain_lens
                             } else {
                                 apply_joint_code_lens(
+                                    lvl,
                                     own_counts,
                                     &plain_lens,
                                     max_depth,
@@ -3440,7 +3564,9 @@ fn decompress_raw_container(
 ///
 /// Decode directly at the final offset, including the last block.
 #[inline]
+#[expect(clippy::too_many_arguments)]
 fn decode_block_at(
+    lvl: Level,
     ws: &mut DecodeWorkspace,
     tree: &PivcoTree,
     block_idx: usize,
@@ -3455,7 +3581,7 @@ fn decode_block_at(
         out[start..start + block_len].fill(sym);
         return Ok(());
     }
-    ws.decode_block_symbols_into(tree, block_len, wire, &mut out[start..])
+    ws.decode_block_symbols_into(lvl, tree, block_len, wire, &mut out[start..])
 }
 
 /// Returns the decompressed length of a [`compress_bytes`] container.
@@ -3495,7 +3621,7 @@ pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>> {
     let mut decoder = ByteDecoder::new();
     let view = ContainerView::parse(encoded, Some(&mut decoder.tree_spans), &mut ())?;
     let mut out = vec![0u8; view.len];
-    decoder.decompress_view(encoded, &view, &mut out)?;
+    decoder.decompress_view(level(), encoded, &view, &mut out)?;
     Ok(out)
 }
 

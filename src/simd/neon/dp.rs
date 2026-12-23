@@ -22,7 +22,6 @@ use core::arch::aarch64::vdupq_n_f32;
 use core::arch::aarch64::vdupq_n_u16;
 use core::arch::aarch64::vext_u16;
 use core::arch::aarch64::vextq_f32;
-use core::arch::aarch64::vfmaq_f32;
 use core::arch::aarch64::vld1_u16;
 use core::arch::aarch64::vld1q_f32;
 #[cfg(not(target_endian = "little"))]
@@ -36,6 +35,16 @@ use core::arch::aarch64::vst1_u16;
 use core::arch::aarch64::vst1q_f32;
 #[cfg(not(target_endian = "little"))]
 use core::arch::aarch64::vst1q_u16;
+
+/// The candidates `r + a * dp + tc` with the scalar loop's rounding (no FMA), or `+inf` where `r`
+/// is `-inf` or NaN, which the scalar loop skips.
+#[target_feature(enable = "neon")]
+#[inline]
+fn dp_cand4(r: float32x4_t, dp: float32x4_t, va: float32x4_t, vtc: float32x4_t) -> float32x4_t {
+    let cand = vaddq_f32(vaddq_f32(r, vmulq_f32(va, dp)), vtc);
+    let live = vcgtq_f32(r, vdupq_n_f32(f32::NEG_INFINITY));
+    vbslq_f32(live, cand, vdupq_n_f32(f32::INFINITY))
+}
 
 #[target_feature(enable = "neon")]
 #[inline]
@@ -101,11 +110,11 @@ pub(in crate::simd) unsafe fn dp_sweep_row_neon(
             // SAFETY: `dpt_stride >= 36 >= 20`.
             let (c0, c1, c2, c3, c4) = unsafe {
                 (
-                    vaddq_f32(vfmaq_f32(r0, vld1q_f32(dpb), va), vtc),
-                    vaddq_f32(vfmaq_f32(r1, vld1q_f32(dpb.add(4)), va), vtc),
-                    vaddq_f32(vfmaq_f32(r2, vld1q_f32(dpb.add(8)), va), vtc),
-                    vaddq_f32(vfmaq_f32(r3, vld1q_f32(dpb.add(12)), va), vtc),
-                    vaddq_f32(vfmaq_f32(r4, vld1q_f32(dpb.add(16)), va), vtc),
+                    dp_cand4(r0, vld1q_f32(dpb), va, vtc),
+                    dp_cand4(r1, vld1q_f32(dpb.add(4)), va, vtc),
+                    dp_cand4(r2, vld1q_f32(dpb.add(8)), va, vtc),
+                    dp_cand4(r3, vld1q_f32(dpb.add(12)), va, vtc),
+                    dp_cand4(r4, vld1q_f32(dpb.add(16)), va, vtc),
                 )
             };
             let (q0, q1, q2, q3, q4) = (
@@ -250,16 +259,10 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
 
         macro_rules! ext_sweep {
             ($lane:literal) => {{
-                let mut chi = vaddq_f32(
-                    vfmaq_f32(r[NG - 1], vld1q_f32(dpb.add(4 * (NG - 1))), va),
-                    vtc,
-                );
+                let mut chi = dp_cand4(r[NG - 1], vld1q_f32(dpb.add(4 * (NG - 1))), va, vtc);
                 let mut khi = vorr_u16(pk[NG - 1], vbit);
                 for g in (1..NG).rev() {
-                    let clo = vaddq_f32(
-                        vfmaq_f32(r[g - 1], vld1q_f32(dpb.add(4 * (g - 1))), va),
-                        vtc,
-                    );
+                    let clo = dp_cand4(r[g - 1], vld1q_f32(dpb.add(4 * (g - 1))), va, vtc);
                     let klo = vorr_u16(pk[g - 1], vbit);
                     dp_take4(
                         &mut r[g],
@@ -281,10 +284,7 @@ unsafe fn dp_sweep_reg_neon<const NG: usize>(
         macro_rules! shift_sweep {
             ($step:literal) => {{
                 for g in ($step..NG).rev() {
-                    let c = vaddq_f32(
-                        vfmaq_f32(r[g - $step], vld1q_f32(dpb.add(4 * (g - $step))), va),
-                        vtc,
-                    );
+                    let c = dp_cand4(r[g - $step], vld1q_f32(dpb.add(4 * (g - $step))), va, vtc);
                     let kq = vorr_u16(pk[g - $step], vbit);
                     dp_take4(&mut r[g], &mut pk[g], c, kq);
                 }

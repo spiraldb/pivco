@@ -44,11 +44,11 @@ use core::arch::x86_64::_mm256_testz_si256;
 use core::arch::x86_64::_popcnt64;
 use core::mem::MaybeUninit;
 
-use super::super::COMPRESS_LEFT_TAB;
-use super::super::COMPRESS_RIGHT_TAB;
-use super::super::P16REV_TABA;
-use super::super::P16REV_TABB0;
 use super::super::POPCNT8;
+use super::super::tables::COMPRESS_LEFT_TAB;
+use super::super::tables::COMPRESS_RIGHT_TAB;
+use super::super::tables::P16REV_TABA;
+use super::super::tables::P16REV_TABB0;
 use super::lut_avx2;
 use super::lut_rows_avx2;
 
@@ -165,7 +165,7 @@ pub(in crate::simd) unsafe fn pack_bytes01_words_avx2(
 }
 
 #[target_feature(enable = "avx2")]
-pub(in crate::simd) unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
+unsafe fn pack_64_bytes01_avx2(chunk64: &[u8]) -> u64 {
     let one = _mm256_set1_epi8(1);
     let ptr = chunk64.as_ptr();
     let v0 = unsafe { _mm256_loadu_si256(ptr.cast()) };
@@ -745,7 +745,7 @@ pub(in crate::simd) unsafe fn accumulate_dominant(bytes: &[u8], counts: &mut [u6
 
     // The existing run coalescer and AVX-512 constant-tail scan are
     // cheaper on long inputs with no observed exceptions.
-    if misses == 0 && bytes.len() >= super::super::HIST_SIMD_MIN_BYTES {
+    if misses == 0 && bytes.len() >= super::super::arch::HIST_SIMD_MIN_BYTES {
         return false;
     }
 
