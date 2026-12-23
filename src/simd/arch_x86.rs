@@ -1096,7 +1096,7 @@ pub(crate) mod level_caps {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(all(feature = "std", not(miri)))]
+    #[cfg(feature = "std")]
     /// Cross-check the levels exercised by tests against an independent detector.
     /// Otherwise a regression in detection can silently skip every vector test.
     #[test]

@@ -201,7 +201,6 @@ fn candidates_keep_the_family() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "too slow under Miri")]
 fn budgets_bound_size_and_nest() -> Result<()> {
     for base in BASES {
         for input in inputs() {
@@ -231,7 +230,6 @@ fn budgets_bound_size_and_nest() -> Result<()> {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "too slow under Miri")]
 fn budget_keeps_the_base_family() -> Result<()> {
     let bases = [
         ByteOptions::ph(),
@@ -253,7 +251,6 @@ fn budget_keeps_the_base_family() -> Result<()> {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "too slow under Miri")]
 fn budget_keeps_order_preserving_trees() -> Result<()> {
     let input = geometric_enum(48 << 10);
     for base in [ByteOptions::op_ph(), ByteOptions::op_pha()] {
@@ -277,7 +274,7 @@ fn budget_keeps_order_preserving_trees() -> Result<()> {
 
 #[test]
 fn budget_skips_candidates_that_fail() -> Result<()> {
-    let input = text(if cfg!(miri) { 3000 } else { 20 << 10 });
+    let input = text(20 << 10);
     for base in BASES {
         let base = base.with_block_size(4096);
         let encode = |opts: ByteOptions, buf: &mut Vec<u8>| {
@@ -323,7 +320,6 @@ fn budget_skips_candidates_that_fail() -> Result<()> {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "too slow under Miri")]
 fn budget_appends_and_matches_runtime_target() -> Result<()> {
     let input = text(20 << 10);
     for base in BASES {
