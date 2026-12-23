@@ -114,7 +114,7 @@ impl DecodeWorkspace {
         // finish constant-plus-vector merges a bitmap word at a time.
         let tight = out.len() - block_len < MERGE_OVERREAD;
         #[cfg(target_arch = "x86_64")]
-        let tight = tight && tree.has_vec_vec && !crate::simd::x86::features().avx512();
+        let tight = tight && tree.has_vec_vec && !crate::simd::x86::features().avx512;
         self.ensure_for_tree(tree, block_len, tight && !tree.has_vec_vec);
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
@@ -404,7 +404,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         else {
             return Ok(false);
         };
-        if (depth == 4 && vertical) || !crate::simd::x86::features().avx512() {
+        if (depth == 4 && vertical) || !crate::simd::x86::features().avx512 {
             return Ok(false);
         }
         let (mut header_pos, mut body_pos) = (0, 0);
