@@ -13,7 +13,6 @@ use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::isa::Isa;
-use crate::simd::isa::Runtime;
 use crate::simd::isa::with_isa;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec_in_place;
@@ -150,8 +149,8 @@ impl DecodeWorkspace {
                 root[..block_len].fill(cst);
                 return Ok(&root[..block_len]);
             }
-            eval_flat(
-                Runtime,
+            with_isa!(isa => eval_flat(
+                isa,
                 *vertical,
                 *depth,
                 *base_rank,
@@ -159,7 +158,7 @@ impl DecodeWorkspace {
                 pred,
                 &block.body[..nbytes],
                 &mut root[..block_len],
-            );
+            ));
             return Ok(&root[..block_len]);
         }
 

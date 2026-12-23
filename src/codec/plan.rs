@@ -21,7 +21,7 @@ use crate::inspect::Field;
 use crate::inspect::Trace;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::isa::Isa;
-use crate::simd::isa::Runtime;
+use crate::simd::isa::Portable;
 use crate::simd::isa::with_isa;
 use crate::simd::map_bytes_lut_unchecked;
 use crate::simd::merge_cst_cst;
@@ -215,15 +215,15 @@ fn try_decode_trivial_root(
                 map_bytes_lut_unchecked(&wire[..block_len], c2s, &mut out[..block_len]);
             } else {
                 let c2s = tree.flat_c2s(*base_rank);
-                unpack_flat_codes(
-                    Runtime,
+                with_isa!(isa => unpack_flat_codes(
+                    isa,
                     *vertical,
                     *depth,
                     block_len,
                     &wire[..nbytes],
                     c2s,
                     &mut out[..block_len],
-                );
+                ));
             }
             Some(Ok(()))
         }
@@ -253,7 +253,8 @@ fn decode_leaf_pair_root<T: Trace>(
     trace.node(0, len);
     let (hdr, body) = (block.headers, block.body);
     let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-    let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, trace, Runtime);
+    // `dec` only tracks the cursors here. The one merge picks its own token.
+    let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, trace, Portable);
     match parse_internal_node_traced(
         true,
         len,
@@ -278,7 +279,7 @@ fn decode_leaf_pair_root<T: Trace>(
         ParsedNode::Coded { bm, .. } => {
             let dense = bm.materialize(len, dec.bm_buf, dec.trace)?;
             dec.trace.bitmap(0, dense);
-            merge_cst_cst(Runtime, dense, len, left, right, &mut out[..len]);
+            with_isa!(isa => merge_cst_cst(isa, dense, len, left, right, &mut out[..len]));
         }
     }
     dec.finish()

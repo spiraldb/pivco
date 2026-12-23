@@ -6,8 +6,7 @@
 //! The block decoder and the predicate walk pick a token once per block with [`with_isa!`] and
 //! pass it to every merge and flat unpack, which branch on the token instead of checking the CPU
 //! per call. A token's answers are constants, so a walk generic over it compiles to direct kernel
-//! calls. [`Runtime`] answers by checking the CPU, for callers that do not hold a token. rANS
-//! bitmap decoding and the popcounts check the CPU themselves, once per bitmap.
+//! calls. rANS bitmap decoding and the popcounts check the CPU themselves, once per bitmap.
 //!
 //! Only this module can make the x86 tokens, and only after checking the CPU (or when the build
 //! enables their features, see [`super::x86::features`]): holding one is the proof the `unsafe`
@@ -33,11 +32,13 @@ pub(crate) unsafe trait Isa: Copy {
     fn popcnt(self) -> bool;
 }
 
-/// Checks the CPU on every call: the level for callers that do not hold a token.
+/// Checks the CPU on every call, so kernel tests follow the switches that turn levels off.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct Runtime;
 
 // SAFETY: every answer is a check of the CPU.
+#[cfg(test)]
 unsafe impl Isa for Runtime {
     #[cfg(target_arch = "x86_64")]
     #[inline]
