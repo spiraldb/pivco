@@ -121,29 +121,35 @@ pub(crate) fn candidates(base: ByteOptions) -> Vec<ByteOptions> {
     out
 }
 
-/// Modeled decode time of `container`, encoded with PHA bitmaps if `pha`, from the exact
+/// Modeled decode time of `view`, encoded with PHA bitmaps if `pha`, from the exact
 /// histogram of each of its blocks.
 fn model_ns(
     model: &Model,
-    container: &[u8],
+    view: &BytesView<'_>,
+    input: &[u8],
     hists: &[[u64; 256]],
     pha: bool,
-    trees: &mut Vec<crate::PivcoTree>,
-) -> Result<f64> {
-    let view = BytesView::parse(container, trees)?;
+) -> f64 {
     let mut ns = 0.0;
-    for (b, hist) in hists.iter().enumerate() {
-        let len = view.block_len(b);
+    for (b, block) in input.chunks(view.block_size()).enumerate() {
+        let len = block.len();
         ns += if view.block_is_raw(b) {
             model.raw_decode_ns(len)
         } else {
+            let counts;
+            let hist = if let Some(hist) = hists.get(b) {
+                hist
+            } else {
+                counts = histogram(block);
+                &counts
+            };
             match model.estimate(view.block_tree(b), hist, len, pha) {
                 Ok(est) => est.decode_ns(),
                 Err(_) => len as f64 * UNKNOWN_NS_PER_BYTE,
             }
         };
     }
-    Ok(ns)
+    ns
 }
 
 /// Compresses `input` within `budget` for readers on `target`, appending the container to `out`.
@@ -195,7 +201,7 @@ pub(crate) fn budgeted_into_with(
             candidates: 1,
         });
     }
-    let mut encoded: Vec<(ByteOptions, Vec<u8>)> = Vec::with_capacity(cands.len());
+    let mut encoded: Vec<(ByteOptions, Vec<u8>, f64)> = Vec::with_capacity(cands.len());
     let mut buf = Vec::new();
     let mut successful = 0;
     let mut smallest = usize::MAX;
@@ -214,47 +220,42 @@ pub(crate) fn budgeted_into_with(
             // The limit only tightens as smaller containers arrive.
             smallest = buf.len();
             limit = budget.limit(smallest);
-            encoded.retain(|(_, prev)| prev.len() <= limit);
+            encoded.retain(|(_, prev, _)| prev.len() <= limit);
         }
         // Identical containers have the same model score within this bitmap
         // family. Keep the earliest options to preserve tie breaking.
-        if buf.len() <= limit && !encoded.iter().any(|(_, prev)| *prev == buf) {
-            encoded.push((opts, core::mem::take(&mut buf)));
+        if buf.len() <= limit && !encoded.iter().any(|(_, prev, _)| *prev == buf) {
+            encoded.push((opts, core::mem::take(&mut buf), 0.0));
         }
     }
 
-    // Model each container within the limit from its own block trees and exact block histograms.
-    let mut trees = Vec::new();
-    let first = BytesView::parse(&encoded[0].1, &mut trees)?;
-    let mut hists = Vec::new();
-    let mut start = 0;
-    while start < input.len() {
-        let len = first.block_len(hists.len());
-        hists.push(histogram(&input[start..start + len]));
-        start += len;
-    }
+    // Parse each survivor once. Cache exact histograms only when another
+    // candidate will reuse them. A single survivor still needs its score.
     let model = Model::new(target);
-    let mut scored: Vec<(usize, f64)> = Vec::with_capacity(encoded.len());
-    for (i, (opts, buf)) in encoded.iter().enumerate() {
-        let ns = model_ns(&model, buf, &hists, opts.pha_enabled, &mut trees)?;
-        scored.push((i, ns));
+    let mut trees = Vec::new();
+    let mut hists = Vec::new();
+    let share = encoded.len() > 1;
+    let mut best = f64::INFINITY;
+    for (opts, buf, ns) in &mut encoded {
+        let view = BytesView::parse(buf, &mut trees)?;
+        if share && hists.is_empty() {
+            hists = input.chunks(view.block_size()).map(histogram).collect();
+        }
+        *ns = model_ns(&model, &view, input, &hists, opts.pha_enabled);
+        best = best.min(*ns);
     }
-    let best = scored
+    // min_by_key keeps the first stream on equal sizes.
+    let (options, buf, ns) = encoded
         .iter()
-        .map(|&(_, ns)| ns)
-        .fold(f64::INFINITY, f64::min);
-    let &(pick, ns) = scored
-        .iter()
-        .filter(|&&(_, ns)| ns <= best * TIE_BAND)
-        .min_by_key(|&&(i, _)| (encoded[i].1.len(), i))
-        .unwrap_or(&scored[0]);
-    let (options, buf) = &encoded[pick];
+        .filter(|(_, _, ns)| *ns <= best * TIE_BAND)
+        .min_by_key(|(_, buf, _)| buf.len())
+        .unwrap_or(&encoded[0]);
     out.extend_from_slice(buf);
     Ok(BudgetChoice {
         options: *options,
         bytes: buf.len(),
         smallest_bytes: smallest,
-        model_decode_ns: ns,
+        model_decode_ns: *ns,
         candidates: successful,
     })
 }
