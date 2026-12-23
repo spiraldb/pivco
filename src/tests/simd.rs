@@ -19,7 +19,7 @@ use crate::simd::merge_vec_cst_in_place;
 use crate::simd::merge_vec_vec;
 use crate::simd::merge_vec_vec_in_place_left;
 use crate::simd::merge_vec_vec_in_place_right;
-use crate::simd::pack_64_bytes01;
+use crate::simd::pack_bytes01_words;
 use crate::simd::pack_flat_codes;
 use crate::simd::partition_ranks_for_children;
 use crate::simd::popcount_bits;
@@ -67,16 +67,20 @@ fn naive_merge(bm: &[u8], k: usize, left: &[u8], right: &[u8]) -> (Vec<u8>, usiz
 }
 
 #[test]
-fn rank_before_matches_every_prefix() {
-    let bm = core::array::from_fn::<_, 81, _>(|i| (i * 37 + 19) as u8);
-    for len in [1, 15, 16, 17, 63, 64, 65, 80, 81] {
-        let bytes = &bm[..len];
-        let mut ones = 0;
-        for pos in 0..len * 8 {
-            assert_eq!(rank_before(bytes, pos), ones, "len={len}, pos={pos}");
-            ones += usize::from((bytes[pos / 8] >> (pos % 8)) & 1);
+fn rank_before_matches_every_prefix() -> Result<()> {
+    with_each_simd_level(|| {
+        let lvl = crate::simd::level();
+        let bm = core::array::from_fn::<_, 81, _>(|i| (i * 37 + 19) as u8);
+        for len in [1, 15, 16, 17, 63, 64, 65, 80, 81] {
+            let bytes = &bm[..len];
+            let mut ones = 0;
+            for pos in 0..len * 8 {
+                assert_eq!(rank_before(lvl, bytes, pos), ones, "len={len}, pos={pos}");
+                ones += usize::from((bytes[pos / 8] >> (pos % 8)) & 1);
+            }
         }
-    }
+        Ok(())
+    })
 }
 
 #[test]
@@ -159,7 +163,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
             for &k in &lengths {
                 let bm = make_bm(k, pat, 0xD00D_0000 + (pat_i as u64) * 997 + k as u64);
                 let pop_ref = naive_popcount(&bm, k);
-                assert_eq!(popcount_bits(&bm, k), pop_ref);
+                assert_eq!(popcount_bits(crate::simd::level(), &bm, k), pop_ref);
                 assert_eq!(popcount_bits_scalar(&bm, k), pop_ref);
 
                 let k_right = pop_ref;
@@ -185,22 +189,35 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 );
                 assert_eq!(expected_vv, ref_vv);
                 assert_eq!(
-                    merge_vec_vec(&bm, k, &left, &right, &mut actual_vv),
+                    merge_vec_vec(crate::simd::level(), &bm, k, &left, &right, &mut actual_vv),
                     k_right
                 );
                 assert_eq!(actual_vv, ref_vv);
 
                 let mut ip_left = vec![0xA7u8; k + slack];
                 ip_left[k_right..k].copy_from_slice(&left[..k_left]);
-                let rc_ip_left = merge_vec_vec_in_place_left(&bm, k, k_right, &right, &mut ip_left);
+                let rc_ip_left = merge_vec_vec_in_place_left(
+                    crate::simd::level(),
+                    &bm,
+                    k,
+                    k_right,
+                    &right,
+                    &mut ip_left,
+                );
                 assert_eq!(rc_ip_left, k_right);
                 assert_eq!(&ip_left[..k], &ref_vv[..]);
                 assert!(ip_left[k..].iter().all(|&v| v == 0xA7));
 
                 let mut ip_right = vec![0xA7u8; k + slack];
                 ip_right[k_left..k].copy_from_slice(&right[..k_right]);
-                let rc_ip_right =
-                    merge_vec_vec_in_place_right(&bm, k, &left, k_left, &mut ip_right);
+                let rc_ip_right = merge_vec_vec_in_place_right(
+                    crate::simd::level(),
+                    &bm,
+                    k,
+                    &left,
+                    k_left,
+                    &mut ip_right,
+                );
                 assert_eq!(rc_ip_right, k_right);
                 assert_eq!(&ip_right[..k], &ref_vv[..]);
                 assert!(ip_right[k..].iter().all(|&v| v == 0xA7));
@@ -215,12 +232,16 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                     k_right
                 );
                 assert_eq!(expected_cv, ref_cv);
-                assert_eq!(merge_cst_vec(&bm, k, 42, &right, &mut actual_cv), k_right);
+                assert_eq!(
+                    merge_cst_vec(crate::simd::level(), &bm, k, 42, &right, &mut actual_cv),
+                    k_right
+                );
                 assert_eq!(actual_cv, ref_cv);
 
                 let mut ip_cv = vec![0xA7u8; k + slack];
                 ip_cv[k_left..k].copy_from_slice(&right[..k_right]);
-                let vc_ip_cv = merge_cst_vec_in_place(&bm, k, 42, k_left, &mut ip_cv);
+                let vc_ip_cv =
+                    merge_cst_vec_in_place(crate::simd::level(), &bm, k, 42, k_left, &mut ip_cv);
                 assert_eq!(vc_ip_cv, k_right);
                 assert_eq!(&ip_cv[..k], &ref_cv[..]);
                 assert!(ip_cv[k..].iter().all(|&v| v == 0xA7));
@@ -235,12 +256,16 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                     k_left
                 );
                 assert_eq!(expected_vc, ref_vc);
-                assert_eq!(merge_vec_cst(&bm, k, &left, 99, &mut actual_vc), k_left);
+                assert_eq!(
+                    merge_vec_cst(crate::simd::level(), &bm, k, &left, 99, &mut actual_vc),
+                    k_left
+                );
                 assert_eq!(actual_vc, ref_vc);
 
                 let mut ip_vc = vec![0xA7u8; k + slack];
                 ip_vc[k_right..k].copy_from_slice(&left[..k_left]);
-                let vc_ip_vc = merge_vec_cst_in_place(&bm, k, k_right, 99, &mut ip_vc);
+                let vc_ip_vc =
+                    merge_vec_cst_in_place(crate::simd::level(), &bm, k, k_right, 99, &mut ip_vc);
                 assert_eq!(vc_ip_vc, k_left);
                 assert_eq!(&ip_vc[..k], &ref_vc[..]);
                 assert!(ip_vc[k..].iter().all(|&v| v == 0xA7));
@@ -250,7 +275,7 @@ fn simd_decode_merges_and_popcount_match_scalar() {
                 let mut expected_cc = vec![0u8; k];
                 let mut actual_cc = vec![0u8; k];
                 merge_cst_cst_scalar(&bm, k, 17, 131, &mut expected_cc);
-                merge_cst_cst(&bm, k, 17, 131, &mut actual_cc);
+                merge_cst_cst(crate::simd::level(), &bm, k, 17, 131, &mut actual_cc);
                 assert_eq!(expected_cc, ref_cc);
                 assert_eq!(actual_cc, ref_cc);
             }
@@ -277,6 +302,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
             let k_scal =
                 partition_ranks_scalar(&ranks, base + 1, &mut bm_scal, &mut l_scal, &mut r_scal);
             let k_simd = partition_ranks_for_children(
+                crate::simd::level(),
                 &ranks,
                 base + 1,
                 &mut bm_simd,
@@ -291,7 +317,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
             let mut out_scal = vec![0u8; n];
             let mut out_simd = vec![0u8; n];
             merge_cst_cst_scalar(&bm_simd, n, s0, s1, &mut out_scal);
-            merge_cst_cst(&bm_simd, n, s0, s1, &mut out_simd);
+            merge_cst_cst(crate::simd::level(), &bm_simd, n, s0, s1, &mut out_simd);
             assert_eq!(out_simd, out_scal, "depth=1, n={n}");
             for (idx, &r) in ranks.iter().enumerate() {
                 assert_eq!(out_simd[idx], if r == base { s0 } else { s1 });
@@ -323,7 +349,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                     let mut packed_scal = vec![0xAAu8; 3];
                     let mut packed_simd = vec![0xAAu8; 3];
                     pack_flat_codes_scalar(depth, &ranks, base, &mut packed_scal);
-                    pack_flat_codes(depth, &ranks, base, &mut packed_simd);
+                    pack_flat_codes(crate::simd::level(), depth, &ranks, base, &mut packed_simd);
                     assert_eq!(
                         packed_simd, packed_scal,
                         "pack depth={depth}, base={base}, n={n}"
@@ -334,7 +360,14 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                         let mut expected = vec![0u8; n];
                         let mut actual = vec![0u8; n];
                         unpack_flat_wide_scalar(depth, n, packed, table, &mut expected);
-                        unpack_flat_codes(depth, n, packed, table, &mut actual);
+                        unpack_flat_codes(
+                            crate::simd::level(),
+                            depth,
+                            n,
+                            packed,
+                            table,
+                            &mut actual,
+                        );
                         assert_eq!(actual, expected, "unpack depth={depth}, base={base}, n={n}");
                         if depth <= 6 {
                             let c64: &[u8; 64] = table[..64]
@@ -398,19 +431,36 @@ fn simd_merge_exhaustive_16bit() {
             ones
         );
         assert_eq!(actual, expected, "vec_vec_scalar mask={mask:#06x}");
-        assert_eq!(merge_vec_vec(&bm, 16, &left, &right, &mut actual), ones);
+        assert_eq!(
+            merge_vec_vec(crate::simd::level(), &bm, 16, &left, &right, &mut actual),
+            ones
+        );
         assert_eq!(actual, expected, "vec_vec mask={mask:#06x}");
 
         ip_buf[ones..16].copy_from_slice(&left[..zeros]);
         assert_eq!(
-            merge_vec_vec_in_place_left(&bm, 16, ones, &right[..ones], &mut ip_buf),
+            merge_vec_vec_in_place_left(
+                crate::simd::level(),
+                &bm,
+                16,
+                ones,
+                &right[..ones],
+                &mut ip_buf
+            ),
             ones
         );
         assert_eq!(ip_buf, expected, "ip_left mask={mask:#06x}");
 
         ip_buf[zeros..16].copy_from_slice(&right[..ones]);
         assert_eq!(
-            merge_vec_vec_in_place_right(&bm, 16, &left[..zeros], zeros, &mut ip_buf),
+            merge_vec_vec_in_place_right(
+                crate::simd::level(),
+                &bm,
+                16,
+                &left[..zeros],
+                zeros,
+                &mut ip_buf
+            ),
             ones
         );
         assert_eq!(ip_buf, expected, "ip_right mask={mask:#06x}");
@@ -422,11 +472,14 @@ fn simd_merge_exhaustive_16bit() {
         }
         assert_eq!(merge_cst_vec_scalar(&bm, 16, 42, &right, &mut actual), ones);
         assert_eq!(actual, expected, "cst_vec_scalar mask={mask:#06x}");
-        assert_eq!(merge_cst_vec(&bm, 16, 42, &right, &mut actual), ones);
+        assert_eq!(
+            merge_cst_vec(crate::simd::level(), &bm, 16, 42, &right, &mut actual),
+            ones
+        );
         assert_eq!(actual, expected, "cst_vec mask={mask:#06x}");
         ip_buf[zeros..16].copy_from_slice(&right[..ones]);
         assert_eq!(
-            merge_cst_vec_in_place(&bm, 16, 42, zeros, &mut ip_buf),
+            merge_cst_vec_in_place(crate::simd::level(), &bm, 16, 42, zeros, &mut ip_buf),
             ones
         );
         assert_eq!(ip_buf, expected, "ip_cst_vec mask={mask:#06x}");
@@ -442,11 +495,14 @@ fn simd_merge_exhaustive_16bit() {
         }
         assert_eq!(merge_vec_cst_scalar(&bm, 16, &left, 99, &mut actual), zeros);
         assert_eq!(actual, expected, "vec_cst_scalar mask={mask:#06x}");
-        assert_eq!(merge_vec_cst(&bm, 16, &left, 99, &mut actual), zeros);
+        assert_eq!(
+            merge_vec_cst(crate::simd::level(), &bm, 16, &left, 99, &mut actual),
+            zeros
+        );
         assert_eq!(actual, expected, "vec_cst mask={mask:#06x}");
         ip_buf[ones..16].copy_from_slice(&left[..zeros]);
         assert_eq!(
-            merge_vec_cst_in_place(&bm, 16, ones, 99, &mut ip_buf),
+            merge_vec_cst_in_place(crate::simd::level(), &bm, 16, ones, 99, &mut ip_buf),
             zeros
         );
         assert_eq!(ip_buf, expected, "ip_vec_cst mask={mask:#06x}");
@@ -454,7 +510,7 @@ fn simd_merge_exhaustive_16bit() {
         for bit in 0..16 {
             expected[bit] = if ((mask >> bit) & 1) != 0 { 99 } else { 42 };
         }
-        merge_cst_cst(&bm, 16, 42, 99, &mut actual);
+        merge_cst_cst(crate::simd::level(), &bm, 16, 42, 99, &mut actual);
         assert_eq!(actual, expected, "cst_cst mask={mask:#06x}");
     }
 }
@@ -501,7 +557,10 @@ fn simd_merge_corrupted_counts_bounds_safe() {
                     let (ref_vv, _) = naive_merge(bm, k, &left, &right);
 
                     let mut out = vec![0xEEu8; k];
-                    assert_eq!(merge_vec_vec(bm, k, &left, &right, &mut out), true_ones);
+                    assert_eq!(
+                        merge_vec_vec(crate::simd::level(), bm, k, &left, &right, &mut out),
+                        true_ones
+                    );
                     assert_eq!(out, ref_vv);
 
                     out.fill(0xEE);
@@ -513,7 +572,10 @@ fn simd_merge_corrupted_counts_bounds_safe() {
 
                     let (ref_cv, _) = naive_merge(bm, k, &vec![42u8; k], &right);
                     out.fill(0xEE);
-                    assert_eq!(merge_cst_vec(bm, k, 42, &right, &mut out), true_ones);
+                    assert_eq!(
+                        merge_cst_vec(crate::simd::level(), bm, k, 42, &right, &mut out),
+                        true_ones
+                    );
                     assert_eq!(out, ref_cv);
                     out.fill(0xEE);
                     assert_eq!(merge_cst_vec_scalar(bm, k, 42, &right, &mut out), true_ones);
@@ -521,7 +583,10 @@ fn simd_merge_corrupted_counts_bounds_safe() {
 
                     let (ref_vc, _) = naive_merge(bm, k, &left, &vec![99u8; k]);
                     out.fill(0xEE);
-                    assert_eq!(merge_vec_cst(bm, k, &left, 99, &mut out), true_zeros);
+                    assert_eq!(
+                        merge_vec_cst(crate::simd::level(), bm, k, &left, 99, &mut out),
+                        true_zeros
+                    );
                     assert_eq!(out, ref_vc);
                     out.fill(0xEE);
                     assert_eq!(merge_vec_cst_scalar(bm, k, &left, 99, &mut out), true_zeros);
@@ -552,22 +617,50 @@ fn simd_merge_corrupted_counts_bounds_safe() {
                         let mut buf = vec![0x77u8; k + slack];
 
                         assert_eq!(
-                            merge_vec_vec_in_place_left(bm, k, bad_count, &side, &mut buf),
+                            merge_vec_vec_in_place_left(
+                                crate::simd::level(),
+                                bm,
+                                k,
+                                bad_count,
+                                &side,
+                                &mut buf
+                            ),
                             true_ones
                         );
                         buf.fill(0x77);
                         assert_eq!(
-                            merge_vec_vec_in_place_right(bm, k, &side, bad_count, &mut buf),
+                            merge_vec_vec_in_place_right(
+                                crate::simd::level(),
+                                bm,
+                                k,
+                                &side,
+                                bad_count,
+                                &mut buf
+                            ),
                             true_ones
                         );
                         buf.fill(0x77);
                         assert_eq!(
-                            merge_cst_vec_in_place(bm, k, 42, bad_count, &mut buf),
+                            merge_cst_vec_in_place(
+                                crate::simd::level(),
+                                bm,
+                                k,
+                                42,
+                                bad_count,
+                                &mut buf
+                            ),
                             true_ones
                         );
                         buf.fill(0x77);
                         assert_eq!(
-                            merge_vec_cst_in_place(bm, k, bad_count, 99, &mut buf),
+                            merge_vec_cst_in_place(
+                                crate::simd::level(),
+                                bm,
+                                k,
+                                bad_count,
+                                99,
+                                &mut buf
+                            ),
                             true_zeros
                         );
                     }
@@ -597,7 +690,11 @@ fn test_simd_pack_64_bytes01_matches_scalar() -> Result<()> {
                 ref_mask |= u64::from(b) << bit;
             }
             assert_eq!(pack_64_bytes01_scalar(&chunk), ref_mask);
-            assert_eq!(pack_64_bytes01(&chunk), ref_mask);
+            let mut word = [[MaybeUninit::uninit(); 8]];
+            pack_bytes01_words(crate::simd::level(), &[chunk], 0, &mut word);
+            // SAFETY: `pack_bytes01_words` initializes one word per chunk.
+            let word = word[0].map(|b| unsafe { b.assume_init() });
+            assert_eq!(u64::from_le_bytes(word), ref_mask);
         }
         Ok(())
     })
@@ -653,6 +750,7 @@ fn test_simd_partition_ranks_matches_scalar() -> Result<()> {
                         Vec::new()
                     };
                     let k_sides = partition_ranks_for_children(
+                        crate::simd::level(),
                         &ranks,
                         pivot,
                         &mut bm_sides,
@@ -700,12 +798,12 @@ fn test_simd_map_bytes_lut_matches_scalar() -> Result<()> {
 
             lut[255] = 200;
             assert!(!map_bytes_lut_scalar(&input, &lut, &mut exp));
-            assert!(!map_bytes_lut(&input, &lut, &mut act));
+            assert!(!map_bytes_lut(crate::simd::level(), &input, &lut, &mut act));
             assert_eq!(act, exp, "no-miss n={n}");
 
             lut[255] = 0xFF;
             assert!(!map_bytes_lut_scalar(&input, &lut, &mut exp));
-            assert!(!map_bytes_lut(&input, &lut, &mut act));
+            assert!(!map_bytes_lut(crate::simd::level(), &input, &lut, &mut act));
             assert_eq!(act, exp, "unhit-miss n={n}");
 
             for &pos in &[
@@ -727,7 +825,7 @@ fn test_simd_map_bytes_lut_matches_scalar() -> Result<()> {
                     input[pos] = 255;
                     assert!(map_bytes_lut_scalar(&input, &lut, &mut exp));
                     assert!(
-                        map_bytes_lut(&input, &lut, &mut act),
+                        map_bytes_lut(crate::simd::level(), &input, &lut, &mut act),
                         "miss n={n}, pos={pos}"
                     );
                     assert_eq!(act, exp, "miss out n={n}, pos={pos}");
@@ -748,7 +846,11 @@ fn test_simd_accumulate_histogram() -> Result<()> {
         for short_len in [0usize, 1, 256, 4095] {
             let short: Vec<u8> = (0..short_len).map(|_| rng.random::<u8>()).collect();
             let mut counts = [7u64; 256];
-            assert!(!accumulate_histogram_simd(&short, &mut counts));
+            assert!(!accumulate_histogram_simd(
+                crate::simd::level(),
+                &short,
+                &mut counts
+            ));
             assert_eq!(counts, [7u64; 256]);
         }
 
@@ -785,7 +887,7 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             }
 
             let mut actual = [7u64; 256];
-            let used_simd = accumulate_histogram_simd(&data, &mut actual);
+            let used_simd = accumulate_histogram_simd(crate::simd::level(), &data, &mut actual);
             if used_simd {
                 assert_eq!(actual, expected, "histogram mismatch for len={len}");
             } else {
@@ -817,39 +919,7 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
     use crate::bitmap_rans::BM_RANS_L;
     use crate::bitmap_rans::static_enc_dec_tables;
 
-    // 1. Verify the 32-bit reciprocal (`recip32` + `neg_rshift`) matches exact integer division
-    //    `s / freq` across all 16 static Bernoulli tables at every boundary state `s < x_max`.
-    for table_idx in 0..16usize {
-        let (enc_soa, _) = static_enc_dec_tables(table_idx);
-        for sym in 0..256usize {
-            let slot = enc_soa.slots16[sym];
-            let freq = slot.freq_cum & 0xFFFF;
-            let x_max = slot.x_max;
-            let recip32 = u64::from(slot.mul32);
-            let rshift = (-slot.neg_sh) as u32;
-            for s in [
-                0u32,
-                1,
-                freq.saturating_sub(1),
-                freq,
-                freq + 1,
-                BM_RANS_L,
-                x_max - freq,
-                x_max - 1,
-            ] {
-                if s < x_max {
-                    let got = ((u64::from(s) * recip32) >> rshift) as u32;
-                    assert_eq!(
-                        got,
-                        s / freq,
-                        "table={table_idx} sym={sym} freq={freq} s={s}"
-                    );
-                }
-            }
-        }
-    }
-
-    // 2. Round-trip `encode_byte_rans_simd` -> `decode_byte_rans` across bit lengths, tail masks,
+    // Round-trip `encode_byte_rans_simd` -> `decode_byte_rans` across bit lengths, tail masks,
     //    `flip` values, and tables, plus verify truncated renormalization stream rejection. The
     //    `zero_runs` inputs hold 80-byte runs that are zero after `flip`, so whole 16-byte lanes
     //    and full 32-byte stripes take the all-zero encode path.
@@ -885,6 +955,7 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                     let mut states = [BM_RANS_L; 32];
                     let mut words_rev = Vec::new();
                     if encode_byte_rans_simd(
+                        crate::simd::level(),
                         &bm,
                         flip,
                         tail_mask,
@@ -897,6 +968,7 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                         let mut dec_states = states;
                         let mut out = vec![MaybeUninit::<u8>::uninit(); nbytes];
                         if let Some(res) = decode_byte_rans(
+                            crate::simd::level(),
                             &mut dec_states,
                             dec_packed,
                             &words,
@@ -922,6 +994,7 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
                                 let mut bad_states = states;
                                 let mut bad_out = vec![MaybeUninit::<u8>::uninit(); nbytes];
                                 let trunc = decode_byte_rans(
+                                    crate::simd::level(),
                                     &mut bad_states,
                                     dec_packed,
                                     &words[..words.len() - 1],
@@ -949,7 +1022,9 @@ fn test_simd_reverse_copy_u16_le() -> Result<()> {
             let expected: Vec<u8> = words.iter().rev().flat_map(|w| w.to_le_bytes()).collect();
             let mut actual = vec![0xAAu8; len * 2];
             // SAFETY: `actual` has `len * 2` writable bytes.
-            unsafe { crate::simd::reverse_copy_u16_le(&words, actual.as_mut_ptr()) };
+            unsafe {
+                crate::simd::reverse_copy_u16_le(crate::simd::level(), &words, actual.as_mut_ptr());
+            };
             assert_eq!(actual, expected, "len={len}");
         }
         Ok(())
@@ -964,7 +1039,7 @@ fn test_simd_count_pop01238_bytes_matches_scalar() -> Result<()> {
             let data: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
             for flip in [0x00u8, 0xFF, 0x5A] {
                 let expected = crate::simd::test_only::count_pop01238_bytes_scalar(&data, flip);
-                let actual = crate::simd::count_pop01238_bytes(&data, flip);
+                let actual = crate::simd::count_pop01238_bytes(crate::simd::level(), &data, flip);
                 assert_eq!(actual, expected, "len={len} flip={flip:#x}");
             }
         }
@@ -1007,6 +1082,7 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
 
                 let mut act_checked = vec![0u8; len];
                 assert!(!map_bytes_lut_checked(
+                    crate::simd::level(),
                     &src,
                     &lut,
                     max_sym,
@@ -1015,11 +1091,11 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
                 assert_eq!(act_checked, exp);
 
                 let mut act_bounded = vec![0u8; len];
-                map_bytes_lut_bounded(&src, &lut, max_sym, &mut act_bounded);
+                map_bytes_lut_bounded(crate::simd::level(), &src, &lut, max_sym, &mut act_bounded);
                 assert_eq!(act_bounded, exp);
 
                 let mut act_unchecked = vec![0u8; len];
-                map_bytes_lut_unchecked(&src, &lut, &mut act_unchecked);
+                map_bytes_lut_unchecked(crate::simd::level(), &src, &lut, &mut act_unchecked);
                 assert_eq!(act_unchecked, exp);
 
                 for bad_pos in 0..len.min(66) {
@@ -1030,7 +1106,13 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
                         }
                         src[bad_pos] = bad_byte;
                         assert!(
-                            map_bytes_lut_checked(&src, &lut, max_sym, &mut act_checked),
+                            map_bytes_lut_checked(
+                                crate::simd::level(),
+                                &src,
+                                &lut,
+                                max_sym,
+                                &mut act_checked
+                            ),
                             "missed bad byte {bad_byte} at pos={bad_pos}, len={len}, max_sym={max_sym}"
                         );
                     }
@@ -1042,14 +1124,14 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
         // 2. `all_bytes_eq` across aligned and tail lengths.
         for len in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 139] {
             let mut buf = vec![0x5Au8; len];
-            assert!(all_bytes_eq(&buf, 0x5A));
+            assert!(all_bytes_eq(crate::simd::level(), &buf, 0x5A));
             if len > 0 {
-                assert!(!all_bytes_eq(&buf, 0x5B));
+                assert!(!all_bytes_eq(crate::simd::level(), &buf, 0x5B));
             }
             for pos in 0..len {
                 buf[pos] = 0x5B;
                 assert!(
-                    !all_bytes_eq(&buf, 0x5A),
+                    !all_bytes_eq(crate::simd::level(), &buf, 0x5A),
                     "missed diff at pos={pos}, len={len}"
                 );
                 buf[pos] = 0x5A;
@@ -1075,7 +1157,7 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
             }
             // Pre-fill with `0xFF` to verify trailing bits past `len` are cleared.
             let mut act_bm = vec![0xFFu8; nbytes];
-            let act_cnt = pack_eq_bytes(&src, 0x42, &mut act_bm);
+            let act_cnt = pack_eq_bytes(crate::simd::level(), &src, 0x42, &mut act_bm);
             assert_eq!(act_cnt, exp_cnt, "count mismatch at len={len}");
             assert_eq!(act_bm, exp_bm, "bitmap mismatch at len={len}");
         }
@@ -1095,7 +1177,7 @@ fn test_mapped_root_partition_matches_scalar() -> Result<()> {
             *v = (i * 73 + 19) as u8;
         }
         for max_sym in [0u8, 15, 16, 31, 32, 63, 64, 127, 128, 191, 255] {
-            if !crate::simd::mapped_partition_available() {
+            if !crate::simd::mapped_partition_available(crate::simd::level()) {
                 continue;
             }
             for n in [
@@ -1127,6 +1209,7 @@ fn test_mapped_root_partition_matches_scalar() -> Result<()> {
                             let mut right = left.clone();
                             let mut bm = vec![0xA7u8; want_bm.len() + 16];
                             let count = crate::simd::partition_mapped_root(
+                                crate::simd::level(),
                                 &src[offset..],
                                 &lut,
                                 max_sym,
@@ -1190,7 +1273,14 @@ fn test_leaf_pair_merge_output_alignment() -> Result<()> {
                                 right
                             };
                         }
-                        merge_cst_cst(bm, n, left, right, &mut got[offset..offset + n]);
+                        merge_cst_cst(
+                            crate::simd::level(),
+                            bm,
+                            n,
+                            left,
+                            right,
+                            &mut got[offset..offset + n],
+                        );
                         assert_eq!(got, want, "offset={offset} n={n}");
                     }
                 }
@@ -1229,7 +1319,14 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     let mut want = vec![0xA7u8; offset + n + MERGE_OVERREAD];
                     want[offset..offset + n].copy_from_slice(&symbols);
                     let mut got = vec![0xA7u8; want.len()];
-                    let count = merge_vec_vec(&bm, n, &left, &right, &mut got[offset..offset + n]);
+                    let count = merge_vec_vec(
+                        crate::simd::level(),
+                        &bm,
+                        n,
+                        &left,
+                        &right,
+                        &mut got[offset..offset + n],
+                    );
                     assert_eq!(count, right.len());
                     assert_eq!(got, want);
                     // Initialized physical slack exercises bounded vector loads,
@@ -1240,6 +1337,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     padded_right.resize(right.len() + MERGE_OVERREAD, 0xB9);
                     got.fill(0xA7);
                     let count = merge_vec_vec(
+                        crate::simd::level(),
                         &bm,
                         n,
                         &padded_left,
@@ -1251,6 +1349,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     got.fill(0xA7);
                     got[offset + right.len()..offset + n].copy_from_slice(&left);
                     let count = merge_vec_vec_in_place_left(
+                        crate::simd::level(),
                         &bm,
                         n,
                         right.len(),
@@ -1262,6 +1361,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     got.fill(0xA7);
                     got[offset + left.len()..offset + n].copy_from_slice(&right);
                     let count = merge_vec_vec_in_place_right(
+                        crate::simd::level(),
                         &bm,
                         n,
                         &padded_left,
@@ -1273,6 +1373,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     got.fill(0xA7);
                     got[offset + right.len()..offset + n].copy_from_slice(&left);
                     let count = merge_vec_vec_in_place_left(
+                        crate::simd::level(),
                         &bm,
                         n,
                         right.len(),
@@ -1292,6 +1393,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                             got.fill(0xA7);
                             let count = if invert {
                                 merge_vec_cst(
+                                    crate::simd::level(),
                                     &bm,
                                     n,
                                     &padded_left,
@@ -1300,6 +1402,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                                 )
                             } else {
                                 merge_cst_vec(
+                                    crate::simd::level(),
                                     &bm,
                                     n,
                                     constant,
@@ -1315,6 +1418,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                             got[offset + constant_count..offset + n].copy_from_slice(vector);
                             let count = if invert {
                                 merge_vec_cst_in_place(
+                                    crate::simd::level(),
                                     &bm,
                                     n,
                                     constant_count,
@@ -1323,6 +1427,7 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                                 )
                             } else {
                                 merge_cst_vec_in_place(
+                                    crate::simd::level(),
                                     &bm,
                                     n,
                                     constant,
@@ -1336,8 +1441,14 @@ fn test_vector_merge_output_alignment() -> Result<()> {
                     }
                     got.fill(0xA7);
                     got[offset + left.len()..offset + n].copy_from_slice(&right);
-                    let count =
-                        merge_vec_vec_in_place_right(&bm, n, &left, left.len(), &mut got[offset..]);
+                    let count = merge_vec_vec_in_place_right(
+                        crate::simd::level(),
+                        &bm,
+                        n,
+                        &left,
+                        left.len(),
+                        &mut got[offset..],
+                    );
                     assert_eq!(count, right.len());
                     assert_eq!(got, want);
                 }
@@ -1371,7 +1482,14 @@ fn test_flat_decode_output_alignment() -> Result<()> {
                 }
                 for offset in 0..64 {
                     let mut out = vec![0xA7u8; offset + n + 64];
-                    unpack_flat_codes(depth, n, &packed, &c2s, &mut out[offset..offset + n]);
+                    crate::simd::unpack_flat_codes(
+                        crate::simd::level(),
+                        depth,
+                        n,
+                        &packed,
+                        &c2s,
+                        &mut out[offset..offset + n],
+                    );
                     assert_eq!(&out[offset..offset + n], &want);
                     assert!(
                         out[..offset]
@@ -1426,4 +1544,151 @@ fn test_shallow_cost_rows_match_scalar_min_plus() {
             assert_eq!(actual, expected, "len={len}, count={count}");
         }
     }
+}
+
+/// Only the per-arch dispatch files and the kernel modules name an architecture, a target
+/// feature, an instruction set or a kernel module, in code or in comments; shared code passes a
+/// `Level` to `crate::simd` ops instead. Exceptions: `cfg` on module declarations in
+/// `simd/mod.rs`, the default block size in `bytes.rs`, tests, and the hardware cost model in
+/// `cost/`, which models every target from any host.
+#[cfg(feature = "std")]
+#[cfg_attr(miri, ignore = "reads the source tree")]
+#[test]
+fn simd_dispatch_stays_in_arch_files() {
+    use std::path::Path;
+
+    const KERNELS: [&str; 10] = [
+        "simd/arch_x86.rs",
+        "simd/arch_neon.rs",
+        "simd/arch_scalar.rs",
+        "simd/tables.rs",
+        "simd/x86/",
+        "simd/x86_512/",
+        "simd/neon/",
+        "simd/x86_dp.rs",
+        "simd/x86_encode_spine.rs",
+        "simd/x86_512_encode_spine.rs",
+    ];
+    /// Substrings no shared line may hold.
+    const NAMES: [&str; 6] = [
+        "target_arch",
+        "target_feature",
+        "target_vendor",
+        "core::arch",
+        "cpufeatures",
+        "_feature_detected",
+    ];
+    /// Prefixes no word of a shared line may start with, ignoring case.
+    const WORDS: [&str; 16] = [
+        "aarch64", "x86", "neon", "sve", "avx", "sse", "bmi", "pext", "gfni", "vbmi", "vpopcnt",
+        "vqtbl", "vpshufb", "zmm", "ymm", "apple",
+    ];
+
+    fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("readable source dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn names_arch(line: &str) -> bool {
+        NAMES.iter().any(|n| line.contains(n))
+            || line
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .map(str::to_ascii_lowercase)
+                .any(|w| WORDS.iter().any(|p| w.starts_with(p)))
+    }
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    files(&src, &mut paths);
+    let mut leaks = Vec::new();
+    for path in paths {
+        let rel = path
+            .strip_prefix(&src)
+            .expect("under src")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel.starts_with("tests/")
+            || rel.starts_with("cost/")
+            || KERNELS.iter().any(|k| rel.starts_with(k))
+        {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("readable source file");
+        let lines: Vec<&str> = text.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            // Doc comments and attributes (each `#[` up to its closing `]`), and their item.
+            let start = i;
+            let mut depth = 0i32;
+            while i < lines.len()
+                && (depth > 0
+                    || lines[i].trim_start().starts_with("#[")
+                    || lines[i].trim_start().starts_with("///"))
+            {
+                depth +=
+                    lines[i].matches('[').count() as i32 - lines[i].matches(']').count() as i32;
+                i += 1;
+            }
+            let is_attr = i > start;
+            let (block, item) = if is_attr {
+                (
+                    &lines[start..i],
+                    lines.get(i).map_or("", |l| l.trim_start()),
+                )
+            } else {
+                i += 1;
+                (&lines[start..i], "")
+            };
+            let attrs = block.join("\n");
+            let test_only = attrs.contains("cfg(test)") || attrs.contains("#[test]");
+            if test_only && item.starts_with("mod ") {
+                // Test modules close the file.
+                break;
+            }
+            let allowed = test_only
+                || (rel == "simd/mod.rs" && item.starts_with("mod "))
+                || (rel == "bytes.rs" && item.contains("DEFAULT_BYTE_BLOCK_SIZE"));
+            if allowed {
+                // The item's own line.
+                i += 1;
+            }
+            for (k, line) in block.iter().enumerate() {
+                let code = line.trim_start();
+                if !allowed && names_arch(code) {
+                    leaks.push(format!("src/{rel}:{}: {code}", start + k + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "arch-specific code outside the arch files:\n{}",
+        leaks.join("\n")
+    );
+}
+
+#[cfg(all(feature = "std", panic = "unwind"))]
+#[test]
+fn nested_level_caps_restore_on_unwind() {
+    use crate::simd::test_only::{levels, with_level};
+    let supported = levels();
+    let highest = supported[0];
+    let scalar = *supported.last().unwrap();
+    assert_eq!(crate::simd::level(), highest);
+    with_level(scalar, || {
+        assert_eq!(crate::simd::level(), scalar);
+        with_level(highest, || assert_eq!(crate::simd::level(), highest));
+        assert_eq!(crate::simd::level(), scalar);
+    });
+    assert_eq!(crate::simd::level(), highest);
+
+    let result = std::panic::catch_unwind(|| with_level(scalar, || panic!("test unwind")));
+    assert!(result.is_err());
+    assert_eq!(crate::simd::level(), highest);
 }

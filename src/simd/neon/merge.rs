@@ -40,8 +40,6 @@ use core::arch::aarch64::vtstq_u8;
 
 use super::BIT_WEIGHTS_16;
 
-use super::super::G_MERGE_SHUF0;
-use super::super::G_MERGE_SHUF1;
 use super::super::POPCNT8;
 use super::super::merge_cst_side_tail_raw;
 use super::super::merge_vec_vec_tail_raw;
@@ -689,4 +687,60 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
         out[pos] = if mb != 0 { right_sym } else { left_sym };
         pos += 1;
     }
+}
+
+#[repr(align(16))]
+struct AlignedI8Table([[i8; 16]; 256]);
+
+/// Low-byte shuffle table for NEON 2-source 16-byte merge (`src = {R16, L16}`), folded with
+/// [`G_MERGE_SHUF1`] via `vabdq_s8(|shuf0 - shuf1|)`.
+static G_MERGE_SHUF0: AlignedI8Table = build_merge_shuf0();
+
+/// High-byte shuffle table for NEON 2-source 16-byte merge (`src = {R16, L16}`).
+static G_MERGE_SHUF1: AlignedI8Table = build_merge_shuf1();
+
+const fn build_merge_shuf0() -> AlignedI8Table {
+    let mut tab = [[0i8; 16]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut pop = 0i8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit] = pop;
+                pop += 1;
+            } else {
+                tab[mask][bit] = -16 - (bit as i8) + pop;
+            }
+            bit += 1;
+        }
+        let mut hi = 8usize;
+        while hi < 16 {
+            tab[mask][hi] = pop;
+            hi += 1;
+        }
+        mask += 1;
+    }
+    AlignedI8Table(tab)
+}
+
+const fn build_merge_shuf1() -> AlignedI8Table {
+    let mut tab = [[0i8; 16]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut pop = 0i8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit + 8] = -pop;
+                pop += 1;
+            } else {
+                let val = -16 - (bit as i8) + pop;
+                tab[mask][bit + 8] = 8 - val;
+            }
+            bit += 1;
+        }
+        mask += 1;
+    }
+    AlignedI8Table(tab)
 }

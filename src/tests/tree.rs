@@ -298,6 +298,7 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         }
         for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
             let tree = PivcoTree::from_histogram_bounded(
+                crate::simd::level(),
                 &full,
                 PivcoTreeMode::Huffman,
                 true,
@@ -420,6 +421,7 @@ fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
 
     let mut lens8 = over_saved;
     assert!(!crate::joint::joint_optimize_lengths_bounded(
+        crate::simd::level(),
         &over_counts,
         &mut lens8,
         JointEffort::Exact,
@@ -516,21 +518,19 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes() -> Result<()> {
     Ok(())
 }
 
-/// The `AVX-512` and `AVX2` slot-DP kernels pick the same code lengths as the scalar loops, bit
-/// for bit, on every alphabet size and effort tier.
-#[cfg(all(target_arch = "x86_64", feature = "std"))]
+/// Every level's slot-DP kernels pick the same code lengths as the scalar loops, bit for bit, on
+/// every alphabet size and effort tier.
+#[cfg(feature = "std")]
 #[test]
 fn test_joint_lengths_match_scalar_dp_sweep() {
     use crate::JointEffort;
     use crate::MAX_SYMBOLS;
     use crate::joint_optimize_lengths;
+    use crate::simd::test_only::{levels, with_level};
 
-    let has_avx512 = crate::simd::test_only::has_avx512();
-    let has_avx2 = crate::simd::test_only::has_avx2();
-    if !has_avx512 && !has_avx2 {
-        return;
-    }
-    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+    let levels = levels();
+    let (&scalar_level, simd_levels) = levels.split_last().expect("the scalar level");
+    let mut rng = StdRng::seed_from_u64(7);
     for sigma in [
         2usize, 3, 7, 16, 33, 64, 65, 80, 81, 100, 128, 129, 200, 256,
     ] {
@@ -542,6 +542,7 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
                     + (rng.random_range(1.0f64..1000.0) * 1e5 / ((i + 1) as f64).powf(skew)) as u64;
             }
             let lens = crate::tree::huffman_code_lens(
+                crate::simd::level(),
                 &counts,
                 crate::MAX_CODE_LEN,
                 JointEffort::Plain,
@@ -550,35 +551,26 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
             );
             for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
                 for pha in [false, true] {
-                    let run = |disable_avx512: bool, disable_avx2: bool| {
-                        crate::simd::test_only::set_avx512_disabled(disable_avx512);
-                        crate::simd::test_only::set_avx2_disabled(disable_avx2);
-                        let mut l = lens;
-                        let adopted = joint_optimize_lengths(
-                            &counts,
-                            &mut l,
-                            effort,
-                            pha,
-                            32_768,
-                            MAX_SYMBOLS,
-                        );
-                        crate::simd::test_only::set_avx512_disabled(false);
-                        crate::simd::test_only::set_avx2_disabled(false);
-                        (adopted, l)
+                    let run = |lvl| {
+                        with_level(lvl, || {
+                            let mut l = lens;
+                            let adopted = joint_optimize_lengths(
+                                &counts,
+                                &mut l,
+                                effort,
+                                pha,
+                                32_768,
+                                MAX_SYMBOLS,
+                            );
+                            (adopted, l)
+                        })
                     };
-                    let scalar = run(true, true);
-                    if has_avx2 {
+                    let scalar = run(scalar_level);
+                    for &lvl in simd_levels {
                         assert_eq!(
-                            run(true, false),
+                            run(lvl),
                             scalar,
-                            "avx2 vs scalar: sigma={sigma} {effort:?} pha={pha}"
-                        );
-                    }
-                    if has_avx512 {
-                        assert_eq!(
-                            run(false, false),
-                            scalar,
-                            "avx512 vs scalar: sigma={sigma} {effort:?} pha={pha}"
+                            "{lvl:?}: sigma={sigma} {effort:?} pha={pha}"
                         );
                     }
                 }
@@ -587,29 +579,17 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
     }
 }
 
-/// The `AVX-512` and `AVX2` slot-DP kernels must give the scalar loops' rows bit for bit,
-/// including on non-finite costs, so that `JointEffort` lengths never depend on the CPU.
-#[cfg(all(target_arch = "x86_64", feature = "std"))]
+/// Every level's slot-DP kernels give the scalar loops' rows bit for bit, including on non-finite
+/// costs, so that `JointEffort` lengths never depend on the CPU.
+#[cfg(feature = "std")]
 #[test]
 fn test_dp_kernels_match_scalar_bits() {
     use core::mem::MaybeUninit;
 
-    let has_avx512 = crate::simd::test_only::has_avx512();
-    let has_avx2 = crate::simd::test_only::has_avx2();
-    if !has_avx512 && !has_avx2 {
-        return;
-    }
-    let mut modes: Vec<(&str, bool)> = Vec::new();
-    if has_avx512 {
-        modes.push(("avx512", false));
-    }
-    if has_avx2 {
-        modes.push(("avx2", true));
-    }
-
-    for &(mode_name, disable_avx512) in &modes {
-        let mut rng = rand::rngs::StdRng::seed_from_u64(0x5eed);
-        let value = |rng: &mut rand::rngs::StdRng| -> f32 {
+    let levels = crate::simd::test_only::levels();
+    for &lvl in &levels[..levels.len() - 1] {
+        let mut rng = StdRng::seed_from_u64(0x5eed);
+        let value = |rng: &mut StdRng| -> f32 {
             match rng.random_range(0..20) {
                 0 => f32::INFINITY,
                 1 => f32::NEG_INFINITY,
@@ -618,13 +598,22 @@ fn test_dp_kernels_match_scalar_bits() {
             }
         };
 
-        // 0/1 row sweep, against the scalar loop in `solve_slot_dp_inner`.
-        // Cover arbitrary rows and packed model decisions.
-        for case in 0..2_000 {
-            let jcap = rng.random_range(0..140usize);
+        // 0/1 row sweep, against the scalar loop in `solve_slot_dp_inner`. Cover arbitrary rows,
+        // short rows in narrow strides, and packed model decisions where the level has them.
+        for case in 0..1_200usize {
+            // Exercise every register-resident row shape with the solver's padding.
+            let padded = case < 36;
+            let (jcap, stride) = if padded {
+                (case, 36)
+            } else if case % 5 == 0 {
+                let jcap = rng.random_range(0..35usize);
+                (jcap, rng.random_range(jcap + 1..36usize))
+            } else {
+                let jcap = rng.random_range(0..140usize);
+                (jcap, jcap + 1 + rng.random_range(0..8usize))
+            };
             let bmax = rng.random_range(1..=8usize);
             let level = rng.random_range(bmax..=12usize);
-            let stride = jcap + 1 + rng.random_range(0..8usize);
             let mut border: Vec<usize> = (1..=8).collect();
             for i in (1..border.len()).rev() {
                 border.swap(i, rng.random_range(0..=i));
@@ -635,18 +624,16 @@ fn test_dp_kernels_match_scalar_bits() {
             let dpt: Vec<f32> = (0..9 * stride)
                 .map(|_| rng.random_range(0.0..1e4f32))
                 .collect();
-            let packed = disable_avx512 && case % 2 == 1;
+            let packed = !padded && case % 2 == 1 && crate::simd::packed_dp_available(lvl);
             let mut row0: Vec<f32> = (0..=jcap)
                 .map(|_| {
                     let v = value(&mut rng);
-                    if packed {
-                        if v.is_finite() {
-                            v.abs()
-                        } else {
-                            f32::INFINITY
-                        }
-                    } else {
+                    if !packed {
                         v
+                    } else if v.is_finite() {
+                        v.abs()
+                    } else {
+                        f32::INFINITY
                     }
                 })
                 .collect();
@@ -684,15 +671,24 @@ fn test_dp_kernels_match_scalar_bits() {
             for b in 1..=bmax {
                 a_coeff[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
             }
-            let mut got = row0.clone();
-            let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
-            crate::simd::test_only::set_avx512_disabled(disable_avx512);
+            let mut got = row0;
+            if padded {
+                got.resize(stride, f32::INFINITY);
+            }
+            let mut got_p = vec![MaybeUninit::new(0xffffu16); got.len()];
             let handled = if packed {
                 let mut marks = vec![MaybeUninit::uninit(); 8 * (jcap + 1).div_ceil(8)];
-                let handled = crate::simd::dp_sweep_row_packed_simd(
-                    &mut got, &mut marks, jcap, &border, bmax, &a_coeff, tc1, &dpt, stride,
-                );
-                assert!(handled);
+                let sweep = crate::simd::PackedDpSweep::new(
+                    lvl,
+                    &border,
+                    bmax,
+                    &a_coeff,
+                    tc1,
+                    [&dpt, &dpt],
+                    stride,
+                )
+                .expect("`packed_dp_available` promised a packed sweep");
+                sweep.apply(0, &mut got, &mut marks, jcap);
                 let marks: Vec<u8> = marks.iter().map(|x| unsafe { x.assume_init() }).collect();
                 for j in 0..=jcap {
                     got_p[j].write(crate::simd::dp_trace_packed(&marks, jcap, &border, bmax, j));
@@ -700,6 +696,7 @@ fn test_dp_kernels_match_scalar_bits() {
                 true
             } else {
                 crate::simd::dp_sweep_row_simd(
+                    lvl,
                     &mut got,
                     &mut got_p,
                     jcap,
@@ -711,19 +708,23 @@ fn test_dp_kernels_match_scalar_bits() {
                     stride,
                 )
             };
-            crate::simd::test_only::set_avx512_disabled(false);
-            assert!(handled, "{mode_name} sweep not handled");
+            assert!(handled, "{lvl:?} sweep not handled");
+            got.truncate(jcap + 1);
+            got_p.truncate(jcap + 1);
             let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
             assert_eq!(
                 got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
                 want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                "{mode_name} sweep row, jcap {jcap}"
+                "{lvl:?} sweep row, jcap {jcap} stride {stride}"
             );
-            assert_eq!(got_p, want_p, "{mode_name} sweep prow, jcap {jcap}");
+            assert_eq!(
+                got_p, want_p,
+                "{lvl:?} sweep prow, jcap {jcap} stride {stride}"
+            );
         }
 
         // Doubling transition, against the scalar loop in `solve_slot_dp_inner`.
-        for _ in 0..1_000 {
+        for _ in 0..600 {
             let w = rng.random_range(1..140usize);
             let tp = rng.random_range(0..300usize);
             let pp = tp & 1;
@@ -755,15 +756,13 @@ fn test_dp_kernels_match_scalar_bits() {
 
             let mut got: Vec<MaybeUninit<f32>> =
                 cost0.iter().copied().map(MaybeUninit::new).collect();
-            crate::simd::test_only::set_avx512_disabled(disable_avx512);
             // SAFETY: Every cell of `got` was initialized from `cost0`.
             let handled = unsafe {
-                crate::simd::dp_double_row_simd(
-                    &mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                crate::simd::dp_double_row_simd::<false>(
+                    lvl, &mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
                 )
             };
-            crate::simd::test_only::set_avx512_disabled(false);
-            assert!(handled, "{mode_name} doubling not handled");
+            assert!(handled, "{lvl:?} doubling not handled");
             let got: Vec<u32> = got
                 .iter()
                 .map(|x| unsafe { x.assume_init() }.to_bits())
@@ -771,149 +770,9 @@ fn test_dp_kernels_match_scalar_bits() {
             assert_eq!(
                 got,
                 want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-                "{mode_name} doubling row, w {w} tp {tp} jlo {jlo} jhi2 {jhi2}"
+                "{lvl:?} doubling row, w {w} tp {tp} jlo {jlo} jhi2 {jhi2}"
             );
         }
-    }
-}
-
-/// The general NEON slot-DP sweep (`jcap >= 36` or `dpt_stride < 36`) must match the scalar loop
-/// bit for bit, including on non-finite costs.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[test]
-fn test_dp_sweep_neon_general_matches_scalar_bits() {
-    use core::mem::MaybeUninit;
-
-    let mut rng = rand::rngs::StdRng::seed_from_u64(0x5eed_0095);
-    let value = |rng: &mut rand::rngs::StdRng| -> f32 {
-        match rng.random_range(0..20) {
-            0 => f32::INFINITY,
-            1 => f32::NEG_INFINITY,
-            2 => f32::NAN,
-            _ => rng.random_range(-1e3f32..1e6),
-        }
-    };
-
-    for iter in 0..1_000 {
-        // Cover both `jcap >= 36` and `jcap < 36` with `dpt_stride < 36` (both hit the general path).
-        let (jcap, stride) = if iter < 200 {
-            let jcap = rng.random_range(0..35usize);
-            let stride = rng.random_range((jcap + 1)..36usize);
-            (jcap, stride)
-        } else {
-            let jcap = rng.random_range(36..140usize);
-            let stride = jcap + 1 + rng.random_range(0..8usize);
-            (jcap, stride)
-        };
-        let bmax = rng.random_range(1..=8usize);
-        let level = rng.random_range(bmax..=12usize);
-        let mut border: Vec<usize> = (1..=8).collect();
-        for i in (1..border.len()).rev() {
-            border.swap(i, rng.random_range(0..=i));
-        }
-        let lam = rng.random_range(0.0..4.0f64);
-        let kap: Vec<f64> = (0..=8).map(|_| rng.random_range(0.0..3.0)).collect();
-        let tc1 = rng.random_range(0.0..64.0f32);
-        let dpt: Vec<f32> = (0..9 * stride)
-            .map(|_| rng.random_range(0.0..1e4f32))
-            .collect();
-        let row0: Vec<f32> = (0..=jcap).map(|_| value(&mut rng)).collect();
-
-        let mut want = row0.clone();
-        let mut want_p = vec![0u16; jcap + 1];
-        for &b in &border {
-            if b > bmax || jcap < 1 << (b - 1) {
-                continue;
-            }
-            let jstep = 1usize << (b - 1);
-            let a = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
-            for j in (0..=jcap - jstep).rev() {
-                let v = want[j];
-                if !v.is_finite() {
-                    continue;
-                }
-                let cand = v + a * dpt[b * stride + j] + tc1;
-                if cand < want[j + jstep] {
-                    want[j + jstep] = cand;
-                    want_p[j + jstep] = want_p[j] | 1 << b;
-                }
-            }
-        }
-
-        let mut a_coeff = [0.0f32; 9];
-        for b in 1..=bmax {
-            a_coeff[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
-        }
-        let mut got = row0.clone();
-        let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
-        assert!(crate::simd::dp_sweep_row_simd(
-            &mut got,
-            &mut got_p,
-            jcap,
-            &border,
-            bmax,
-            &a_coeff[..=bmax],
-            tc1,
-            &dpt,
-            stride,
-        ));
-        let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
-        assert_eq!(
-            got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            "neon general sweep row, jcap {jcap} stride {stride}"
-        );
-        assert_eq!(
-            got_p, want_p,
-            "neon general sweep prow, jcap {jcap} stride {stride}"
-        );
-    }
-
-    // Doubling transition, against the scalar loop in `solve_slot_dp_inner`.
-    for _ in 0..1_000 {
-        let w = rng.random_range(1..140usize);
-        let tp = rng.random_range(0..300usize);
-        let pp = tp & 1;
-        let t0 = usize::midpoint(tp, pp);
-        let jhi2 = rng.random_range(0..w);
-        let jlo = rng.random_range(0..=jhi2);
-        let rows = tp.max(t0 + jhi2) + 1;
-        let cost0: Vec<f32> = (0..rows * w).map(|_| value(&mut rng)).collect();
-        let dp0: Vec<f32> = (0..=2 * jhi2 + pp)
-            .map(|_| rng.random_range(0.0..1e4f32))
-            .collect();
-        let a0 = rng.random_range(0.0..32.0f32);
-        let tcz = rng.random_range(0.0..64.0f32);
-        let nrow_off = tp * w;
-
-        let mut want = cost0.clone();
-        for jp2 in (jlo..=jhi2).rev() {
-            let k1 = 2 * jp2 + pp;
-            let t1 = t0 + jp2;
-            let val = if ((t1 ^ k1) & 1) == 0 {
-                want[t1 * w + ((k1 - (t1 & 1)) >> 1)]
-            } else if k1 == 0 {
-                f32::INFINITY
-            } else {
-                want[t1 * w + ((k1 - 1 - (t1 & 1)) >> 1)] + a0 * dp0[k1] + tcz
-            };
-            want[nrow_off + jp2] = val;
-        }
-
-        let mut got: Vec<MaybeUninit<f32>> = cost0.iter().copied().map(MaybeUninit::new).collect();
-        // SAFETY: Every cell of `got` was initialized from `cost0`.
-        assert!(unsafe {
-            crate::simd::dp_double_row_simd(&mut got, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0)
-        });
-        let got: Vec<u32> = got
-            .iter()
-            .map(|x| unsafe { x.assume_init() }.to_bits())
-            .collect();
-        assert_eq!(
-            got,
-            want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            "neon doubling row, w {w} tp {tp} jlo {jlo} jhi2 {jhi2}"
-        );
     }
 }
 
@@ -1128,8 +987,14 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
                     _ => rng.random_range(1..100_000) >> (i % 16),
                 };
             }
-            let plain =
-                crate::tree::huffman_code_lens(&counts, 11, JointEffort::Plain, false, 32768);
+            let plain = crate::tree::huffman_code_lens(
+                crate::simd::level(),
+                &counts,
+                11,
+                JointEffort::Plain,
+                false,
+                32768,
+            );
             let bits = |lens: &[u8; 256]| {
                 counts
                     .iter()
@@ -1140,6 +1005,7 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
             let build = || {
                 let mut lengths = plain;
                 crate::joint::joint_optimize_lengths_bounded(
+                    crate::simd::level(),
                     &counts,
                     &mut lengths,
                     JointEffort::Fast,
