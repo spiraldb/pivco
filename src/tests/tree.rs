@@ -90,7 +90,7 @@ fn test_tree_rejects_reserved_opcodes() {
 /// Counts near `u64::MAX` must neither overflow the order-preserving DP sums nor collide in
 /// leaf sort keys.
 #[test]
-fn test_tree_handles_huge_counts() -> Result<()> {
+fn test_tree_handles_huge_counts_miri() -> Result<()> {
     let mut saturated = [1u64; 256];
     saturated[0] = u64::MAX;
     saturated[255] = u64::MAX;
@@ -179,7 +179,7 @@ fn verify_kraft_and_depth(
 }
 
 #[test]
-fn test_tree_rejects_invalid_max_depth() {
+fn test_tree_max_depth_miri() {
     let mut counts = [0u64; crate::MAX_SYMBOLS];
     counts[0] = 10;
     counts[1] = 20;
@@ -193,6 +193,13 @@ fn test_tree_rejects_invalid_max_depth() {
     assert!(
         crate::compress_bytes(b"hello world", crate::ByteOptions::ph().with_max_depth(12)).is_err()
     );
+    // Doubling counts want a deeper tree than allowed.
+    let counts = core::array::from_fn(|i| if i < 12 { 1 << i } else { 0 });
+    let tree =
+        PivcoTree::from_histogram_with_max_depth(&counts, PivcoTreeMode::OrderPreserving, false, 5)
+            .unwrap();
+    assert!(tree.is_order_preserving());
+    assert_eq!(tree.code_lens().iter().max(), Some(&5));
 }
 
 #[test]
@@ -451,12 +458,15 @@ fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
 }
 
 #[test]
-fn test_zero_alloc_pivco_tree_roundtrips_all_modes() -> Result<()> {
+fn test_zero_alloc_pivco_tree_roundtrips_all_modes_miri() -> Result<()> {
     use super::with_each_simd_level;
     use crate::JointEffort;
 
     let mut rng = StdRng::seed_from_u64(0x72EE_0A11);
-    for n_syms in [1usize, 2, 3, 4, 16, 63, 64, 65, 128, 150, 255, 256] {
+    for n_syms in super::sizes(
+        [1usize, 2, 3, 4, 16, 63, 64, 65, 128, 150, 255, 256],
+        &[3, 40, 130],
+    ) {
         let mut counts = [0u64; 256];
         for i in 0..n_syms {
             let sym = (i * 199 + 11) & 0xFF;
@@ -486,7 +496,10 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes() -> Result<()> {
                 }
             }
         }
-        for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
+        for effort in super::sizes(
+            [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact],
+            &[JointEffort::Exact],
+        ) {
             let simd_tree = PivcoTree::from_histogram_with_effort(
                 &counts,
                 PivcoTreeMode::Huffman,
@@ -583,7 +596,7 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
 /// costs, so that `JointEffort` lengths never depend on the CPU.
 #[cfg(feature = "std")]
 #[test]
-fn test_dp_kernels_match_scalar_bits() {
+fn test_dp_kernels_match_scalar_bits_miri() {
     use core::mem::MaybeUninit;
 
     let levels = crate::simd::test_only::levels();
@@ -600,7 +613,7 @@ fn test_dp_kernels_match_scalar_bits() {
 
         // 0/1 row sweep, against the scalar loop in `solve_slot_dp_inner`. Cover arbitrary rows,
         // short rows in narrow strides, and packed model decisions where the level has them.
-        for case in 0..1_200usize {
+        for case in super::sizes(0..1_200usize, &[0, 9, 18, 27, 36, 37, 38, 39, 40, 41]) {
             // Exercise every register-resident row shape with the solver's padding.
             let padded = case < 36;
             let (jcap, stride) = if padded {
@@ -724,7 +737,7 @@ fn test_dp_kernels_match_scalar_bits() {
         }
 
         // Doubling transition, against the scalar loop in `solve_slot_dp_inner`.
-        for _ in 0..600 {
+        for _ in super::sizes(0..600, &[0, 1]) {
             let w = rng.random_range(1..140usize);
             let tp = rng.random_range(0..300usize);
             let pp = tp & 1;
@@ -844,8 +857,7 @@ fn test_validate_tree_bytes_matches_materializing_parser() {
             v
         }),
     ];
-    let cases = if cfg!(miri) { 3 } else { 12 };
-    for case in 0..cases {
+    for case in 0..12 {
         let mut counts = [0u64; 256];
         for (i, c) in counts.iter_mut().enumerate() {
             if i < 2 + case * 21 {
@@ -858,17 +870,13 @@ fn test_validate_tree_bytes_matches_materializing_parser() {
             }
         }
     }
-    let step = if cfg!(miri) { 32 } else { 1 };
     for bytes in valid {
         assert!(crate::tree::validate_tree_bytes(&bytes).is_ok());
-        for cut in (0..=bytes.len()).step_by(step) {
+        for cut in 0..=bytes.len() {
             check(&bytes[..cut]);
         }
-        if !bytes.is_empty() && !bytes.len().is_multiple_of(step) {
-            check(&bytes);
-        }
         let mut mutated = bytes.clone();
-        for pos in (0..bytes.len()).step_by(step) {
+        for pos in 0..bytes.len() {
             for byte in [0, 1, 2, 8, 9, 255, bytes[pos] ^ 1, bytes[pos] ^ 128] {
                 mutated[pos] = byte;
                 check(&mutated);
@@ -896,8 +904,7 @@ fn test_validate_tree_bytes_matches_materializing_parser() {
         }
         check(&flat);
     }
-    let random_cases = if cfg!(miri) { 64 } else { 4096 };
-    for _ in 0..random_cases {
+    for _ in 0..4096 {
         let len = rng.random_range(0..128);
         let bytes: Vec<u8> = (0..len).map(|_| rng.random()).collect();
         check(&bytes);
@@ -907,14 +914,17 @@ fn test_validate_tree_bytes_matches_materializing_parser() {
 /// Boolean SIMD must validate every vector and tail before committing counts, and
 /// rejected alphabets must reach the ordinary histogram without a partial update.
 #[test]
-fn test_boolean_histogram_bounds_fallback_and_saturation() -> Result<()> {
+fn test_boolean_histogram_bounds_fallback_and_saturation_miri() -> Result<()> {
     super::with_each_simd_level(|| {
-        for offset in [0usize, 1, 7, 15, 16, 31] {
-            for n in [
-                0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 16383, 16384,
-                16385, 32769, 65537,
-            ] {
-                for pattern in 0..5 {
+        for offset in super::sizes([0usize, 1, 7, 15, 16, 31], &[1]) {
+            for n in super::sizes(
+                [
+                    0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 16383, 16384,
+                    16385, 32769, 65537,
+                ],
+                &[1025],
+            ) {
+                for pattern in super::sizes(0..5, &[4]) {
                     let mut storage = vec![0xA7u8; offset + n];
                     for (i, b) in storage[offset..].iter_mut().enumerate() {
                         *b = match pattern {
@@ -1039,10 +1049,10 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
 }
 
 #[test]
-fn test_dominant_histogram_saturation_and_dense_fallback() -> Result<()> {
+fn test_dominant_histogram_saturation_and_dense_fallback_miri() -> Result<()> {
     super::with_each_simd_level(|| {
-        for len in [1024, 1025, 4095, 4096, 32768, 32799] {
-            for dominant in [0u8, 77, 255] {
+        for len in super::sizes([1024, 1025, 4095, 4096, 32768, 32799], &[1025]) {
+            for dominant in super::sizes([0u8, 77, 255], &[77]) {
                 let mut bytes = vec![dominant; len];
                 for (i, b) in bytes.iter_mut().step_by(43).enumerate() {
                     *b = i as u8;

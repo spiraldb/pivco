@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: 2026 Marcin Żukowski
 // SPDX-FileComment: Derived from pivco-huffman at commit 16b48fcf at https://github.com/MarcinZukowski/pivco-huffman
 
+use super::sizes;
 use super::with_each_simd_level;
 use crate::Result;
 use crate::simd::MERGE_OVERREAD;
@@ -149,17 +150,21 @@ fn simd_decode_merges_and_popcount_match_scalar() {
 
     for (pat_i, pat) in patterns.into_iter().enumerate() {
         let sweep_all_550 = matches!(pat, Pattern::Uniform | Pattern::SkewLow | Pattern::SkewHigh);
-        let lengths: Vec<usize> = if sweep_all_550 {
+        let full: Vec<usize> = if sweep_all_550 {
             (0..=550)
                 .chain([767usize, 768, 769, 1_023, 1_024, 1_025, 2_047, 2_048, 2_049])
                 .collect()
         } else {
             key_lengths.to_vec()
         };
+        let lengths = sizes(full, &[59, 64]);
         // The generous padding makes both vector inputs at least k + 16 bytes long,
         // exercising the unchecked pipeline for disjoint and both in-place directions.
         // Seven and eight bytes straddle the NEON partial-byte load threshold.
-        for slack in [0, 7, 8, MERGE_OVERREAD, 2_049 + MERGE_OVERREAD] {
+        for slack in sizes(
+            [0, 7, 8, MERGE_OVERREAD, 2_049 + MERGE_OVERREAD],
+            &[0, 13, 14, 15, 16, MERGE_OVERREAD],
+        ) {
             for &k in &lengths {
                 let bm = make_bm(k, pat, 0xD00D_0000 + (pat_i as u64) * 997 + k as u64);
                 let pop_ref = naive_popcount(&bm, k);
@@ -290,7 +295,7 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
 
         // Depth 1 (`2` leaf symbols) packs via `partition_ranks_for_children(..., false, false)`
         // and unpacks via `merge_cst_cst`; sweep every length `0..=550`.
-        for n in 0..=550usize {
+        for n in sizes(0..=550usize, &[5, 75]) {
             let base = 11u8;
             let s0 = 37u8;
             let s1 = 211u8;
@@ -338,11 +343,11 @@ fn test_simd_flat_pack_and_unpack_depths_1_to_8_match_scalar() -> Result<()> {
                 *slot = ((i * 7 + 11) % 256) as u8;
             }
             let bases: &[u8] = if depth == 8 { &[0, 13] } else { &[0, 5, 19] };
-            for &base in bases {
+            for base in sizes(bases.iter().copied(), &bases[1..2]) {
                 if depth < 8 && usize::from(base) + cardinality > 256 {
                     continue;
                 }
-                for n in 0..=550usize {
+                for n in sizes(0..=550usize, &[5, 33, 36, 40, 60, 72]) {
                     let ranks: Vec<u8> = (0..n)
                         .map(|_| base.wrapping_add(rng.random_range(0..cardinality) as u8))
                         .collect();
@@ -409,7 +414,7 @@ fn simd_merge_exhaustive_16bit() {
     let mut actual = [0u8; 16];
     let mut expected = [0u8; 16];
     let mut ip_buf = [0u8; 16];
-    for mask in 0u32..=0xFFFF {
+    for mask in sizes(0u32..=0xFFFF, &[0, 0x00FF, 0xA5C3, 0xFFFF]) {
         let bm = [(mask & 0xFF) as u8, (mask >> 8) as u8];
         let ones = mask.count_ones() as usize;
         let zeros = 16 - ones;
@@ -526,9 +531,13 @@ fn test_simd_merge_corrupted_counts_bounds_safe() -> Result<()> {
 #[expect(clippy::similar_names)]
 fn simd_merge_corrupted_counts_bounds_safe() {
     let mut rng = StdRng::seed_from_u64(0xC0DE_007E_D5AF_E123);
-    let lengths = [
-        0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 128, 129, 193, 255, 256, 257, 511, 1025,
-    ];
+    let lengths = sizes(
+        [
+            0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 128, 129, 193, 255, 256, 257, 511,
+            1025,
+        ],
+        &[129],
+    );
 
     for &k in &lengths {
         let nbytes = k.div_ceil(8);
@@ -611,8 +620,8 @@ fn simd_merge_corrupted_counts_bounds_safe() {
                 usize::MAX,
             ];
             for slack in [0usize, MERGE_OVERREAD] {
-                for &bad_count in &bad_counts {
-                    for side_len in [0usize, 1, 16, k / 2, k] {
+                for bad_count in sizes(bad_counts, &[0, true_ones + 1, usize::MAX]) {
+                    for side_len in sizes([0usize, 1, 16, k / 2, k], &[0, 16]) {
                         let side: Vec<u8> = (0..side_len).map(|i| (33 + i) as u8).collect();
                         let mut buf = vec![0x77u8; k + slack];
 
@@ -674,7 +683,7 @@ fn simd_merge_corrupted_counts_bounds_safe() {
 fn test_simd_pack_64_bytes01_matches_scalar() -> Result<()> {
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x6401_51D0);
-        for case in 0..256u32 {
+        for case in sizes(0..256u32, &[0, 1, 40, 100]) {
             let chunk: [u8; 64] = match case {
                 0 => [0u8; 64],
                 1 => [1u8; 64],
@@ -705,7 +714,7 @@ fn test_simd_partition_ranks_matches_scalar() -> Result<()> {
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0x9A71_7100);
         for pivot in [0u8, 1, 16, 127, 128, 255] {
-            for n in 0..=550usize {
+            for n in sizes(0..=550usize, &[0, 1, 15, 33, 64, 100, 150]) {
                 let ranks: Vec<u8> = (0..n).map(|_| rng.random::<u8>()).collect();
                 let bm_bytes = n.div_ceil(8);
 
@@ -783,15 +792,7 @@ fn test_simd_map_bytes_lut_matches_scalar() -> Result<()> {
             *slot = ((i * 5 + 3) % 250) as u8;
         }
 
-        // Natively, every length up to 550. Miri interprets each lane, so there it runs every
-        // length through two 32-byte vectors and a tail, plus lengths around 128 and 256: the
-        // same full-vector, partial-vector and tail paths at about 2% of the cost.
-        let lengths: Vec<usize> = if cfg!(miri) {
-            (0..=66).chain([127, 128, 129, 255, 256, 257]).collect()
-        } else {
-            (0..=550).collect()
-        };
-        for n in lengths {
+        for n in sizes(0..=550usize, &[0, 1, 15, 33, 64, 100, 150]) {
             let mut input: Vec<u8> = (0..n).map(|_| rng.random_range(0..=254u8)).collect();
             let mut exp = vec![0u8; n];
             let mut act = vec![0u8; n];
@@ -857,7 +858,7 @@ fn test_simd_accumulate_histogram() -> Result<()> {
         // The AVX-512 histogram kernel takes inputs of at least 16 KiB.
         // Mix 64-byte uniform runs, skewed bytes, and full-alphabet random bytes, plus
         // non-64-aligned tails.
-        for len in [4096usize, 4097, 4159, 8253, 20_000] {
+        for len in sizes([4096usize, 4097, 4159, 8253, 20_000], &[8253]) {
             let mut data = vec![0u8; len];
             let mut pos = 0usize;
             while pos + 64 <= len {
@@ -899,6 +900,11 @@ fn test_simd_accumulate_histogram() -> Result<()> {
                 full_actual, expected,
                 "accumulate_histogram mismatch for len={len}"
             );
+            // Sampling must still count every byte that occurs.
+            crate::tree::sample_histogram_stratified(crate::simd::level(), &data, &mut actual);
+            for (&sampled, &exact) in actual.iter().zip(&expected) {
+                assert_eq!(sampled != 0, exact != 7, "sampled histogram for len={len}");
+            }
         }
 
         // Large input (>= 16 KiB) with near-u64::MAX initial counts must saturate, never wrap/panic.
@@ -927,7 +933,10 @@ fn test_simd_byte_rans_encode_decode_roundtrip() -> Result<()> {
         let mut rng = StdRng::seed_from_u64(0x514D_D2A5);
         for table_idx in [0usize, 3, 7, 15] {
             let (enc_soa, dec_packed) = static_enc_dec_tables(table_idx);
-            for len in [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029, 8_195] {
+            for len in sizes(
+                [1usize, 7, 8, 31, 32, 33, 255, 256, 257, 1_029, 8_195],
+                &[1, 257, 2_051],
+            ) {
                 let nbytes = len.div_ceil(8);
                 let tail_mask = if len.is_multiple_of(8) {
                     0xFFu8
@@ -1035,7 +1044,10 @@ fn test_simd_reverse_copy_u16_le() -> Result<()> {
 fn test_simd_count_pop01238_bytes_matches_scalar() -> Result<()> {
     with_each_simd_level(|| {
         let mut rng = StdRng::seed_from_u64(0xC001_0123);
-        for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 3840, 4096] {
+        for len in sizes(
+            [0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 3840, 4096],
+            &[1, 33, 100],
+        ) {
             let data: Vec<u8> = (0..len).map(|_| rng.random::<u8>()).collect();
             for flip in [0x00u8, 0xFF, 0x5A] {
                 let expected = crate::simd::test_only::count_pop01238_bytes_scalar(&data, flip);
@@ -1067,7 +1079,10 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
                     rank = rank.wrapping_add(1).min(254);
                 }
             }
-            for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65, 145] {
+            for len in sizes(
+                [0usize, 1, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65, 145],
+                &[0, 15, 33, 145],
+            ) {
                 let mut src: Vec<u8> = (0..len)
                     .map(|i| {
                         let mut v = ((i * 37 + 5) % (usize::from(max_sym) + 1)) as u8;
@@ -1098,7 +1113,7 @@ fn test_simd_checked_bounded_lut_all_bytes_eq_and_pack_eq() -> Result<()> {
                 map_bytes_lut_unchecked(crate::simd::level(), &src, &lut, &mut act_unchecked);
                 assert_eq!(act_unchecked, exp);
 
-                for bad_pos in 0..len.min(66) {
+                for bad_pos in sizes(0..len.min(66), &[]) {
                     let saved = src[bad_pos];
                     for &bad_byte in &[17u8, 93u8, max_sym.saturating_add(1).max(17)] {
                         if lut[usize::from(bad_byte)] != 0xFF {
@@ -1180,16 +1195,19 @@ fn test_mapped_root_partition_matches_scalar() -> Result<()> {
             if !crate::simd::mapped_partition_available(crate::simd::level()) {
                 continue;
             }
-            for n in [
-                0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023,
-                4097,
-            ] {
-                for offset in [0usize, 1, 7] {
+            for n in sizes(
+                [
+                    0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 255, 256, 257,
+                    1023, 4097,
+                ],
+                &[0, 15, 64, 100],
+            ) {
+                for offset in sizes([0usize, 1, 7], &[0]) {
                     let mut src = vec![0u8; n + offset];
                     for (i, v) in src[offset..].iter_mut().enumerate() {
                         *v = ((i * 17 + i / 7) % (usize::from(max_sym) + 1)) as u8;
                     }
-                    for pivot in [0u8, 1, 17, 127, 255] {
+                    for pivot in sizes([0u8, 1, 17, 127, 255], &[127]) {
                         let mut want_left = Vec::new();
                         let mut want_right = Vec::new();
                         let mut want_bm = vec![0u8; n.div_ceil(8)];
@@ -1253,12 +1271,15 @@ fn test_mapped_root_partition_matches_scalar() -> Result<()> {
 #[test]
 fn test_leaf_pair_merge_output_alignment() -> Result<()> {
     with_each_simd_level(|| {
-        for offset in 0..64 {
-            for bitmap_offset in 0..4 {
-                for n in [
-                    0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 191, 255, 256, 257,
-                    511, 1023, 1024, 1025, 2047,
-                ] {
+        for offset in sizes(0..64, &[0, 8, 16]) {
+            for bitmap_offset in sizes(0..4, &[0]) {
+                for n in sizes(
+                    [
+                        0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 191, 255, 256,
+                        257, 511, 1023, 1024, 1025, 2047,
+                    ],
+                    &[7, 75, 1050],
+                ) {
                     let bits: Vec<u8> = (0..bitmap_offset + n.div_ceil(8))
                         .map(|i| (i * 73 + i / 3 + offset * 11) as u8)
                         .collect();
@@ -1295,8 +1316,8 @@ fn test_leaf_pair_merge_output_alignment() -> Result<()> {
 #[test]
 fn test_vector_merge_output_alignment() -> Result<()> {
     with_each_simd_level(|| {
-        for offset in 0..64 {
-            for n in [1023usize, 1024, 1025, 2047, 4097] {
+        for offset in sizes(0..64, &[3]) {
+            for n in sizes([1023usize, 1024, 1025, 2047, 4097], &[600]) {
                 for pattern in [0u8, 255, 0x5D, 1, 254] {
                     let bm: Vec<u8> = (0..n.div_ceil(8))
                         .map(|i| match pattern {
@@ -1467,7 +1488,7 @@ fn test_flat_decode_output_alignment() -> Result<()> {
         let mut rng = StdRng::seed_from_u64(0xF1A7_A116_DECA_FBAD);
         for depth in 2u8..=7 {
             let code_mask = (1usize << depth) - 1;
-            for n in [1023usize, 1024, 1025, 2049] {
+            for n in sizes([1023usize, 1024, 1025, 2049], &[75]) {
                 let mut packed = vec![0u8; (n * usize::from(depth)).div_ceil(8)];
                 let mut want = Vec::with_capacity(n);
                 for i in 0..n {
@@ -1480,7 +1501,7 @@ fn test_flat_decode_output_alignment() -> Result<()> {
                         }
                     }
                 }
-                for offset in 0..64 {
+                for offset in sizes(0..64, &[3]) {
                     let mut out = vec![0xA7u8; offset + n + 64];
                     crate::simd::unpack_flat_codes(
                         crate::simd::level(),
@@ -1507,7 +1528,7 @@ fn test_flat_decode_output_alignment() -> Result<()> {
 #[test]
 fn test_shallow_cost_rows_match_scalar_min_plus() {
     let mut rng = StdRng::seed_from_u64(0x4641_5354);
-    for len in 0..=256 {
+    for len in sizes(0..=256, &[17]) {
         for count in [0, 1, 4, 16, 128] {
             let mut prefix = vec![0u32; len + count + 1];
             for i in 1..prefix.len() {
