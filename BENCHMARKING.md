@@ -31,11 +31,21 @@ Its results serve three purposes:
 Kernel and CPU changes move the answer, so repeat the search after either.
 
 ```sh
-cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8
+cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --measure
 ```
 
-Run it with `--help` for its options. The model frontier it searches is a starting set of
-candidates under an additive cost model, with no guarantee of hardware optimality.
+[`tools/oracle/README.md`](tools/oracle/README.md) covers the binary's options, its JSON Lines
+output, and the Python driver for cached searches, batch comparisons and replayable targets.
+
+### Tree oracle in a pull request
+
+Add the `bench/oracle` label to a same-repository PR to run `.github/workflows/oracle.yml` on
+an Intel AVX-512 and a Graviton NEON host. For each bitmap family (ph and pha) and block size
+(16 and 32 KiB) it searches, refines and replays trees for six real columns with the PR's build
+(`tools/oracle/ci.sh`), then posts one comment with a table per family, block size and host.
+Each row compares the fastest measured stream within a byte limit to the default encoder of the
+same family: total bytes, decode geomean and the worst column. Per-column results and replay
+data are Actions artifacts. The comment updates on each later push while the label stays.
 
 ## Byte cost model
 
