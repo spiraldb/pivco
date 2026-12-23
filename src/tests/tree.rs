@@ -600,8 +600,12 @@ fn test_dp_kernels_match_scalar_bits() {
 
         // 0/1 row sweep, against the scalar loop in `solve_slot_dp_inner`. Cover arbitrary rows,
         // short rows in narrow strides, and packed model decisions where the level has them.
-        for case in 0..1_200 {
-            let (jcap, stride) = if case % 5 == 0 {
+        for case in 0..1_200usize {
+            // Exercise every register-resident row shape with the solver's padding.
+            let padded = case < 36;
+            let (jcap, stride) = if padded {
+                (case, 36)
+            } else if case % 5 == 0 {
                 let jcap = rng.random_range(0..35usize);
                 (jcap, rng.random_range(jcap + 1..36usize))
             } else {
@@ -620,7 +624,7 @@ fn test_dp_kernels_match_scalar_bits() {
             let dpt: Vec<f32> = (0..9 * stride)
                 .map(|_| rng.random_range(0.0..1e4f32))
                 .collect();
-            let packed = case % 2 == 1 && crate::simd::packed_dp_available(lvl);
+            let packed = !padded && case % 2 == 1 && crate::simd::packed_dp_available(lvl);
             let mut row0: Vec<f32> = (0..=jcap)
                 .map(|_| {
                     let v = value(&mut rng);
@@ -667,8 +671,11 @@ fn test_dp_kernels_match_scalar_bits() {
             for b in 1..=bmax {
                 a_coeff[b] = ((level as f64) + lam * (((level - b) as f64) + kap[b])) as f32;
             }
-            let mut got = row0.clone();
-            let mut got_p = vec![MaybeUninit::new(0xffffu16); jcap + 1];
+            let mut got = row0;
+            if padded {
+                got.resize(stride, f32::INFINITY);
+            }
+            let mut got_p = vec![MaybeUninit::new(0xffffu16); got.len()];
             let handled = if packed {
                 let mut marks = vec![MaybeUninit::uninit(); 8 * (jcap + 1).div_ceil(8)];
                 let sweep = crate::simd::PackedDpSweep::new(
@@ -702,6 +709,8 @@ fn test_dp_kernels_match_scalar_bits() {
                 )
             };
             assert!(handled, "{lvl:?} sweep not handled");
+            got.truncate(jcap + 1);
+            got_p.truncate(jcap + 1);
             let got_p: Vec<u16> = got_p.iter().map(|p| unsafe { p.assume_init() }).collect();
             assert_eq!(
                 got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),

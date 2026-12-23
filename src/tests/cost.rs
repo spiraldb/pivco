@@ -330,9 +330,16 @@ fn vertical_decode_reads_packed_bytes_and_writes_symbols_once() -> Result<()> {
 #[test]
 fn detect_names_the_dispatched_backend() {
     use crate::simd::test_only::{levels, with_level};
-    for lvl in levels() {
-        let target = with_level(lvl, Target::detect);
-        assert_eq!(target, crate::simd::cost_target(lvl), "{lvl:?}");
+    // In ascending order, x86 has scalar, AVX2, then the two AVX-512 levels.
+    for (index, lvl) in levels().into_iter().rev().enumerate() {
+        let expected = if cfg!(target_arch = "aarch64") {
+            Target::Neon
+        } else if index >= 2 {
+            Target::Avx512
+        } else {
+            Target::Avx2
+        };
+        assert_eq!(with_level(lvl, Target::detect), expected, "{lvl:?}");
     }
 }
 

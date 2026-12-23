@@ -24,8 +24,8 @@ use core::mem::MaybeUninit;
 pub(crate) use arch::Level;
 pub(crate) use arch::level;
 
-// A `Level` is read once per public call and passed down; each `arch` function `match`es on it
-// with no wildcard arm.
+// Each codec operation reads a `Level` once and passes it down. Budgeted compression
+// composes several such operations. Each `arch` function matches without a wildcard arm.
 //
 // Follow-up: kernels can't inline into the baseline-compiled codec. A zero-sized token type per
 // level (`match S::LEVEL`), with one feature-enabled entry per level at each public function
@@ -828,10 +828,10 @@ pub(crate) fn level_for_target(target: crate::cost::Target) -> Option<Level> {
     simd.iter().copied().find(|&lvl| cost_target(lvl) == target)
 }
 
-/// Caps [`level`] on this thread at `lvl`, returning the previous cap.
-#[cfg(all(feature = "oracle", feature = "std"))]
-pub(crate) fn set_level_cap(lvl: Level) -> Level {
-    arch::level_caps::set_cap(lvl)
+/// Caps [`level`] on this thread at `lvl`.
+#[cfg(feature = "oracle")]
+pub(crate) fn set_level_cap(lvl: Level) {
+    arch::level_caps::set_cap(lvl);
 }
 
 /// The cost model calibrated for the kernels `lvl` runs (see [`crate::cost::Target::detect`]).
@@ -1436,7 +1436,6 @@ pub(crate) fn partition_mapped_root(
 pub(crate) const DP_TRIANGULAR_ROWS: bool = arch::DP_TRIANGULAR_ROWS;
 
 /// Returns `true` when [`encode_spine_bits`] has a kernel at `lvl`.
-#[cfg(test)]
 pub(crate) fn encode_spine_available(lvl: Level) -> bool {
     arch::encode_spine_available(lvl)
 }
@@ -1704,14 +1703,22 @@ pub(crate) mod test_only {
     }
 
     #[cfg(feature = "std")]
-    pub(crate) use super::arch::level_caps::*;
+    pub(crate) use super::arch::level_caps::{levels, take_used_fusion};
 
     /// Runs `f` with [`level`](super::level) capped at `lvl`.
     #[cfg(feature = "std")]
     pub(crate) fn with_level<R>(lvl: super::Level, f: impl FnOnce() -> R) -> R {
-        let prev = set_cap(lvl);
-        let out = f();
-        set_cap(prev);
-        out
+        use super::arch::level_caps::set_cap;
+
+        struct Restore(super::Level);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_cap(self.0);
+            }
+        }
+
+        let _restore = Restore(super::level());
+        set_cap(lvl);
+        f()
     }
 }

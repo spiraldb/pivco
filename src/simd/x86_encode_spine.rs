@@ -106,9 +106,20 @@ pub(super) fn detect_fast_pext() -> bool {
     use core::arch::x86_64::__cpuid_count;
     use core::arch::x86_64::CpuidResult;
 
+    // A compile-time vector baseline can select a SIMD level even where runtime
+    // feature detection is disabled. Keep the shuffle fallback on those targets.
+    if cfg!(any(
+        target_env = "sgx",
+        miri,
+        target_os = "none",
+        target_os = "uefi"
+    )) {
+        return false;
+    }
+
     // `__cpuid_count` is safe from Rust 1.94 on, but unsafe at the crate's MSRV.
     let cpuid: unsafe fn(u32, u32) -> CpuidResult = __cpuid_count;
-    // SAFETY: CPUID is available on every x86_64 CPU. Leaf 0 determines whether
+    // SAFETY: The guard above excludes environments without CPUID. Leaf 0 determines whether
     // leaf 7's BMI2 bit is meaningful before querying leaf 7.
     let (root, leaf1) = unsafe { (cpuid(0, 0), cpuid(1, 0)) };
     if root.eax < 7 {

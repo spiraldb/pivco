@@ -26,7 +26,7 @@ pub(crate) fn encode_block_symbols_spine(
     body: &mut Vec<u8>,
 ) -> Result<bool> {
     let n = symbols.len();
-    if n == 0 {
+    if n == 0 || !crate::simd::encode_spine_available(lvl) {
         return Ok(false);
     }
     let PivcoNode::Internal {

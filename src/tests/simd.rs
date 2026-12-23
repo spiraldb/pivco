@@ -67,20 +67,20 @@ fn naive_merge(bm: &[u8], k: usize, left: &[u8], right: &[u8]) -> (Vec<u8>, usiz
 }
 
 #[test]
-fn rank_before_matches_every_prefix() {
-    let bm = core::array::from_fn::<_, 81, _>(|i| (i * 37 + 19) as u8);
-    for len in [1, 15, 16, 17, 63, 64, 65, 80, 81] {
-        let bytes = &bm[..len];
-        let mut ones = 0;
-        for pos in 0..len * 8 {
-            assert_eq!(
-                rank_before(crate::simd::level(), bytes, pos),
-                ones,
-                "len={len}, pos={pos}"
-            );
-            ones += usize::from((bytes[pos / 8] >> (pos % 8)) & 1);
+fn rank_before_matches_every_prefix() -> Result<()> {
+    with_each_simd_level(|| {
+        let lvl = crate::simd::level();
+        let bm = core::array::from_fn::<_, 81, _>(|i| (i * 37 + 19) as u8);
+        for len in [1, 15, 16, 17, 63, 64, 65, 80, 81] {
+            let bytes = &bm[..len];
+            let mut ones = 0;
+            for pos in 0..len * 8 {
+                assert_eq!(rank_before(lvl, bytes, pos), ones, "len={len}, pos={pos}");
+                ones += usize::from((bytes[pos / 8] >> (pos % 8)) & 1);
+            }
         }
-    }
+        Ok(())
+    })
 }
 
 #[test]
@@ -1671,4 +1671,24 @@ fn simd_dispatch_stays_in_arch_files() {
         "arch-specific code outside the arch files:\n{}",
         leaks.join("\n")
     );
+}
+
+#[cfg(all(feature = "std", panic = "unwind"))]
+#[test]
+fn nested_level_caps_restore_on_unwind() {
+    use crate::simd::test_only::{levels, with_level};
+    let supported = levels();
+    let highest = supported[0];
+    let scalar = *supported.last().unwrap();
+    assert_eq!(crate::simd::level(), highest);
+    with_level(scalar, || {
+        assert_eq!(crate::simd::level(), scalar);
+        with_level(highest, || assert_eq!(crate::simd::level(), highest));
+        assert_eq!(crate::simd::level(), scalar);
+    });
+    assert_eq!(crate::simd::level(), highest);
+
+    let result = std::panic::catch_unwind(|| with_level(scalar, || panic!("test unwind")));
+    assert!(result.is_err());
+    assert_eq!(crate::simd::level(), highest);
 }

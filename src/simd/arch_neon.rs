@@ -101,7 +101,6 @@ pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8
     }
 }
 
-#[cfg(test)]
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
     match lvl.get() {
         Kind::Scalar | Kind::Neon => false,
@@ -753,10 +752,8 @@ pub(crate) mod level_caps {
         vec![Level(Kind::Neon), Level(Kind::Scalar)]
     }
 
-    /// Caps [`level`](super::level) on this thread at `lvl`, returning the previous cap.
-    pub(crate) fn set_cap(lvl: Level) -> Level {
-        let was_scalar = SCALAR_ONLY.with(|c| c.replace(lvl.0 == Kind::Scalar));
-        Level(if was_scalar { Kind::Scalar } else { Kind::Neon })
+    pub(in crate::simd) fn set_cap(lvl: Level) {
+        SCALAR_ONLY.set(lvl.0 == Kind::Scalar);
     }
 
     /// Whether a fused root merge ran since the last call: never, on this arch.

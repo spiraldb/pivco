@@ -29,7 +29,6 @@ pub(super) fn pack_eq_bytes(_: Level, src: &[u8], target_sym: u8, bm: &mut [u8])
     super::pack_eq_bytes_scalar(src, target_sym, bm)
 }
 
-#[cfg(test)]
 pub(super) fn encode_spine_available(_: Level) -> bool {
     false
 }
@@ -382,10 +381,7 @@ pub(crate) mod level_caps {
         vec![super::level()]
     }
 
-    /// Caps [`level`](super::level) at `lvl`, the only level, returning the previous cap.
-    pub(crate) fn set_cap(lvl: Level) -> Level {
-        lvl
-    }
+    pub(in crate::simd) fn set_cap(_: Level) {}
 
     /// Whether a fused root merge ran since the last call: never, on this arch.
     #[cfg(test)]

@@ -313,7 +313,6 @@ pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8
     }
 }
 
-#[cfg(test)]
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
     match lvl.get() {
         Kind::Scalar => false,
@@ -1083,12 +1082,9 @@ pub(crate) mod level_caps {
             .collect()
     }
 
-    /// Caps [`level`](super::level) on this thread at `lvl`, returning the previous cap.
-    pub(crate) fn set_cap(lvl: Level) -> Level {
-        Level {
-            kind: CAP.with(|c| c.replace(lvl.kind)),
-            ..lvl
-        }
+    /// The unrestricted cap may exceed hardware support. Never expose it as a `Level`.
+    pub(in crate::simd) fn set_cap(lvl: Level) {
+        CAP.set(lvl.kind);
     }
 
     /// Whether a fused root merge ran since the last call.
@@ -1096,4 +1092,35 @@ pub(crate) mod level_caps {
     pub(crate) fn take_used_fusion() -> bool {
         super::x86_512::fused::USED_FUSION.take()
     }
+}
+
+/// Cross-check the levels exercised by tests against an independent detector.
+/// Otherwise a regression in detection can silently skip every vector test.
+#[cfg(all(test, feature = "std", not(miri)))]
+#[test]
+fn levels_match_host_features() {
+    use std::is_x86_feature_detected as has;
+
+    let avx2 = has!("avx2") && has!("popcnt");
+    let avx512 = avx2
+        && has!("avx512f")
+        && has!("avx512bw")
+        && has!("avx512vl")
+        && has!("avx512vbmi")
+        && has!("avx512vbmi2")
+        && has!("avx512dq")
+        && has!("bmi2");
+    let ice = avx512 && has!("avx512vpopcntdq") && has!("gfni") && has!("avx512bitalg");
+    let mut levels = level_caps::levels().into_iter().rev().map(Level::get);
+    assert_eq!(levels.next(), Some(Kind::Scalar));
+    if avx2 {
+        assert_eq!(levels.next(), Some(Kind::Avx2));
+    }
+    if avx512 {
+        assert_eq!(levels.next(), Some(Kind::Avx512));
+    }
+    if ice {
+        assert_eq!(levels.next(), Some(Kind::Avx512Ice));
+    }
+    assert_eq!(levels.next(), None);
 }

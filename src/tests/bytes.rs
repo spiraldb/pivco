@@ -1301,7 +1301,22 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
         }
     }
     with_each_simd_level(|| {
-        if !crate::simd::encode_spine_available(crate::simd::level()) {
+        let lvl = crate::simd::level();
+        if !crate::simd::encode_spine_available(lvl) {
+            // Fallback reuses a single bitmap plane. Declining the fast path must
+            // leave its length and contents alone.
+            let mut bm = vec![0xa7; 8];
+            assert!(!crate::codec::encode_block_symbols_spine(
+                lvl,
+                &cases[0],
+                &[alphabet[0]; 64],
+                false,
+                &mut bm,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )?);
+            assert_eq!(bm, [0xa7; 8]);
             return Ok(());
         }
         for tree in &cases {
@@ -2084,14 +2099,12 @@ fn every_simd_level_writes_the_same_bytes() -> Result<()> {
         (0..=255).cycle().take(70_000).collect(),
     ];
     for (len, alphabet) in [(1000, 2), (40_000, 3), (70_000, 12), (100_000, 256)] {
-        // Skewed draws reach rANS bitmaps, flat subtrees and deep trees.
-        inputs.push(
-            (0..len)
-                .map(|_| {
-                    (rng.random_range(0..alphabet) * rng.random_range(0..alphabet) / alphabet) as u8
-                })
-                .collect(),
-        );
+        // Include every symbol, then skew the rest toward short codes.
+        let mut input: Vec<u8> = (0..alphabet).map(|symbol| symbol as u8).collect();
+        input.resize_with(len, || {
+            (rng.random_range(0..alphabet) * rng.random_range(0..alphabet) / (alphabet - 1)) as u8
+        });
+        inputs.push(input);
     }
     let presets = [
         ByteOptions::ph(),

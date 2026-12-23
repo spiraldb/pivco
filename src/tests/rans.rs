@@ -48,6 +48,8 @@ fn byte_rans_payload(bm: &[u8], len: usize, xor_flip: bool, table_idx: usize) ->
 fn test_static_bernoulli_table_invariants() {
     for p_num in 1u64..=16 {
         let freqs = compute_bernoulli_freqs(p_num);
+        let (_, model_freqs, _) = crate::bitmap_rans::static_enc_model(p_num as usize - 1);
+        assert_eq!(model_freqs, freqs.map(u32::from));
         let sum: u32 = freqs.iter().map(|&f| u32::from(f)).sum();
         assert_eq!(sum, BM_PROB_SCALE, "p_num={p_num}");
         assert!(freqs.iter().all(|&f| f >= 1), "p_num={p_num}");
