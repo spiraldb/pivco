@@ -187,6 +187,119 @@ static uint4 native_node(const Node& node) {
     return make_uint4(node.src, kind ? node.aux : node.left, vertical_end, node.n | (kind << 16));
 }
 
+// Decode four small-alphabet symbols with register byte permutations.
+// Byte loads keep this valid for any alphabet alignment.
+template<unsigned DEPTH>
+__device__ __forceinline__ uint32_t small_flat4(uint32_t codes, uint4 alphabet) {
+    if constexpr (DEPTH == 2) {
+        uint32_t selectors = codes & 255;
+        selectors = (selectors | (selectors << 4)) & 0x0f0f;
+        selectors = (selectors | (selectors << 2)) & 0x3333;
+        return __byte_perm(alphabet.x, alphabet.x, selectors);
+    } else if constexpr (DEPTH == 3) {
+        uint32_t selectors = (codes & 63) | ((codes & 4032) << 2);
+        selectors = (selectors & 0x0707) | ((selectors & 0x3838) << 1);
+        return __byte_perm(alphabet.x, alphabet.y, selectors);
+    } else {
+        const uint32_t selectors = codes & 0x7777;
+        const uint32_t lo = __byte_perm(alphabet.x, alphabet.y, selectors);
+        const uint32_t hi = __byte_perm(alphabet.z, alphabet.w, selectors);
+        return __byte_perm(lo, hi, 0x3210 | ((codes >> 1) & 0x4444));
+    }
+}
+template<unsigned DEPTH>
+__device__ __forceinline__ uint4 small_alphabet(const uint8_t* alphabet) {
+    uint4 result = make_uint4(u32le(alphabet), 0, 0, 0);
+    if constexpr (DEPTH >= 3) result.y = u32le(alphabet + 4);
+    if constexpr (DEPTH == 4) { result.z = u32le(alphabet + 8); result.w = u32le(alphabet + 12); }
+    return result;
+}
+template<unsigned DEPTH>
+__device__ __forceinline__ uint4 decode_flat16(const uint8_t* wire, uint32_t src, uint32_t i,
+                                               const uint8_t* alphabet) {
+    const uint32_t bit = i * DEPTH;
+    const uintptr_t address = reinterpret_cast<uintptr_t>(wire + src + bit / 8);
+    const uint32_t shift = (address & 3) * 8 + (bit & 7);
+    const uint32_t* p = reinterpret_cast<const uint32_t*>(address & ~uintptr_t(3));
+    constexpr unsigned WORDS = (16 * DEPTH + 31) / 32;
+    uint32_t input[WORDS + 1], stream[WORDS + 1];
+    #pragma unroll
+    for (unsigned j = 0; j <= WORDS; ++j)
+        input[j] = (j == 0 || 16 * DEPTH + shift > 32 * j) ? p[j] : 0;
+    #pragma unroll
+    for (unsigned j = 0; j < WORDS; ++j)
+        stream[j] = __funnelshift_r(input[j], input[j + 1], shift);
+    stream[WORDS] = 0;
+    if constexpr (DEPTH >= 2 && DEPTH <= 4) {
+        const uint4 symbols = small_alphabet<DEPTH>(alphabet);
+        uint4 result = make_uint4(0, 0, 0, 0);
+        #pragma unroll
+        for (uint32_t k = 0; k < 4; ++k) {
+            const uint32_t bit = k * 4 * DEPTH, word = bit / 32, offset = bit & 31;
+            const uint32_t codes = offset + 4 * DEPTH > 32
+                ? __funnelshift_r(stream[word], stream[word + 1], offset) : stream[word] >> offset;
+            const uint32_t value = small_flat4<DEPTH>(codes, symbols);
+            if (k == 0) result.x = value;
+            else if (k == 1) result.y = value;
+            else if (k == 2) result.z = value;
+            else result.w = value;
+        }
+        return result;
+    }
+    uint4 packed = make_uint4(0, 0, 0, 0);
+    #pragma unroll
+    for (unsigned k = 0; k < 16; ++k) {
+        constexpr uint32_t mask = (1u << DEPTH) - 1;
+        const unsigned word = k * DEPTH / 32, offset = k * DEPTH % 32;
+        const uint32_t code = offset + DEPTH > 32
+            ? __funnelshift_r(stream[word], stream[word + 1], offset)
+            : stream[word] >> offset;
+        const uint32_t value = uint32_t(alphabet[code & mask]) << (8 * (k & 3));
+        if (k < 4) packed.x |= value;
+        else if (k < 8) packed.y |= value;
+        else if (k < 12) packed.z |= value;
+        else packed.w |= value;
+    }
+    return packed;
+}
+
+// Tail loads may consume the zero guard after the body.
+__device__ __forceinline__ void store_window(uint8_t* dst, uint4 v, unsigned valid) {
+    if (valid == 16 && !(reinterpret_cast<uintptr_t>(dst) & 15)) {
+        *reinterpret_cast<uint4*>(dst) = v;
+        return;
+    }
+    #pragma unroll
+    for (unsigned k = 0; k < 16; ++k) if (k < valid) {
+        const unsigned word = k < 4 ? v.x : k < 8 ? v.y : k < 12 ? v.z : v.w;
+        dst[k] = uint8_t(word >> ((k & 3) * 8));
+    }
+}
+
+__device__ void unpack_root(const uint4 root, const Tile tile, const uint8_t* wire,
+                            const uint8_t* symbols, uint8_t* out) {
+    const unsigned depth = root.w >> 16;
+    for (unsigned i = threadIdx.x * 16; i < tile.n; i += 16 * blockDim.x) {
+        uint4 v;
+        switch (depth) {
+            case 0: {
+                const unsigned fill = root.y * 0x01010101u;
+                v = make_uint4(fill, fill, fill, fill);
+                break;
+            }
+#define FLAT(D) case D: v = decode_flat16<D>(wire, root.x, i, symbols + root.y); break
+            FLAT(2); FLAT(3); FLAT(4); FLAT(5); FLAT(6); FLAT(7); FLAT(8);
+#undef FLAT
+            default: return;
+        }
+        store_window(out + tile.out + i, v, min(16u, tile.n - i));
+    }
+}
+
+static bool packed_root(const Node& n) {
+    return !n.kind || (n.kind >= 2 && n.kind <= 8);
+}
+
 __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
                               const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
                               const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
@@ -197,7 +310,12 @@ __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __res
     // block lengths or sliced outputs with unaligned addresses.
     if (!(tile.root & LEAF)) {
         const uint4 root = __ldg(nodes + tile.root);
-        if ((root.w >> 16) == 9) {
+        const unsigned kind = root.w >> 16;
+        if (kind == 0 || (kind >= 2 && kind <= 8)) {
+            unpack_root(root, tile, wire, symbols, out);
+            return;
+        }
+        if (kind == 9) {
             const uint8_t* src = wire + root.x + tile.pos;
             uint8_t* dst = out + tile.out;
             if (((root.x | tile.pos | tile.out | tile.n) & 3) == 0) {
@@ -250,6 +368,8 @@ __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __res
 
 struct Context {
     uint4* compact = nullptr;
+    Tile* fast_tiles = nullptr;
+    uint32_t nfast = 0;
     cudaStream_t stream = nullptr;
     Node* nodes = nullptr;
     Tile* tiles = nullptr;
@@ -260,7 +380,7 @@ struct Context {
     size_t len = 0;
     ~Context() {
         if (stream) cudaStreamDestroy(stream);
-        cudaFree(compact);
+        cudaFree(fast_tiles); cudaFree(compact);
         cudaFree(nodes); cudaFree(tiles); cudaFree(jobs); cudaFree(tables);
         cudaFree(packed_ranks); cudaFree(wire); cudaFree(symbols); cudaFree(out); cudaFree(error);
     }
@@ -292,6 +412,19 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     std::unique_ptr<uint4[]> compact(new (std::nothrow) uint4[nnodes]);
     if (!compact) return int(cudaErrorMemoryAllocation);
     for (size_t i = 0; i < nnodes; ++i) compact[i] = native_node(nodes[i]);
+    // Direct unpackers handle all tiles of a block in one CTA.
+    // General traversal retains the original list.
+    std::unique_ptr<Tile[]> fast(new (std::nothrow) Tile[ntiles]);
+    if (!fast) return int(cudaErrorMemoryAllocation);
+    for (size_t i = 0; i < ntiles; ++i) {
+        Tile tile = tiles[i];
+        if (!(tile.root & LEAF) && packed_root(nodes[tile.root])) {
+            if (tile.pos) continue;
+            tile.n = nodes[tile.root].n;
+        }
+        fast[ctx->nfast++] = tile;
+    }
+    CHECK(upload(ctx->fast_tiles, fast.get(), ctx->nfast));
     CHECK(upload(ctx->compact, compact.get(), nnodes));
     CHECK(upload(ctx->nodes, nodes, nnodes)); CHECK(upload(ctx->tiles, tiles, ntiles));
     CHECK(upload(ctx->jobs, jobs, njobs));
@@ -314,8 +447,8 @@ static int launch(Context* ctx, bool specialized) {
     CHECK(cudaMemsetAsync(ctx->error, 0, sizeof(uint32_t), ctx->stream));
     if (ctx->njobs) prepare<<<(ctx->njobs + 3) / 4, 128, 0, ctx->stream>>>(
         ctx->nodes, ctx->jobs, ctx->njobs, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
-    if (specialized && ctx->ntiles) decode_native<<<ctx->ntiles, 256, 0, ctx->stream>>>(
-        ctx->compact, ctx->tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
+    if (specialized && ctx->nfast) decode_native<<<ctx->nfast, 256, 0, ctx->stream>>>(
+        ctx->compact, ctx->fast_tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     else if (ctx->ntiles) decode<<<ctx->ntiles, 256, 0, ctx->stream>>>(
         ctx->nodes, ctx->tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     return int(cudaGetLastError());
