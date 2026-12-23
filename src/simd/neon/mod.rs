@@ -18,8 +18,8 @@ use core::arch::aarch64::vorrq_u8;
 use core::arch::aarch64::vqtbl4q_u8;
 use core::arch::aarch64::vsubq_u8;
 
-use super::AlignedU8Table16;
-use super::AlignedU8Table32;
+use super::tables::AlignedU8Table16;
+use super::tables::AlignedU8Table32;
 
 pub(super) use dp::dp_double_row_neon;
 pub(super) use dp::dp_sweep_row_neon;
@@ -35,6 +35,7 @@ pub(super) use encode::pack_eq_bytes_neon;
 pub(super) use encode::partition_one_side_neon;
 pub(super) use encode::partition_ranks_neon;
 pub(super) use encode::popcount_bits_neon;
+pub(super) use encode::rank_before_neon;
 pub(super) use flat::encode_flat_root_neon;
 pub(super) use flat::pack_flat_codes_neon;
 pub(super) use flat::unpack_flat_d2_neon;

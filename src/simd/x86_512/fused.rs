@@ -50,31 +50,14 @@ impl Flat4 {
     }
 }
 
-/// The packed slice includes the rest of the block body for vector load slack.
-/// Return the number of right slots. A mismatch leaves the output untouched.
-pub(crate) fn merge_flat4(
-    bitmap: &[u8],
-    packed: &[u8],
-    symbols: &[u8; 256],
-    right: &[u8],
-    out: &mut [u8],
-) -> usize {
-    assert!(crate::simd::x86::features().avx512);
-    assert!(out.len().is_multiple_of(64) && bitmap.len() == out.len() / 8);
-    assert!(right.len() <= out.len());
-    assert!(packed.len() >= (out.len() - right.len()).div_ceil(2) + 64);
-    let count = crate::simd::popcount_bits(bitmap, out.len());
-    if count != right.len() {
-        return count;
-    }
-    // SAFETY: The feature check covers all intrinsics. The bitmap consumes
-    // exactly right.len() bytes and the remaining positions are packed codes.
-    unsafe { merge_flat4_avx512(bitmap, packed, symbols, right, out) }
-    count
-}
-
+/// Merges a packed four-bit left child and the `right` bytes into `out` under `bitmap`.
+///
+/// # Safety
+/// The CPU must support the kernel's features. `bitmap` must have exactly `right.len()` set bits
+/// over `out.len()` positions, `out.len()` must be a multiple of 64, and `packed` must hold the
+/// left codes plus 64 readable bytes of slack.
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi,avx512vbmi2,popcnt")]
-unsafe fn merge_flat4_avx512(
+pub(in crate::simd) unsafe fn merge_flat4_avx512(
     bitmap: &[u8],
     packed: &[u8],
     symbols: &[u8; 256],
@@ -107,7 +90,10 @@ unsafe fn merge_flat4_avx512(
 /// root word, so the slack required of `streams` and `child` keeps every
 /// read in bounds for any bitmap. The counts are known after the merge.
 /// A mismatch returns the actual and expected count and leaves garbage in `out`.
-pub(crate) fn merge_stacked(
+///
+/// # Safety
+/// The CPU supports the kernel's features, and the bounds `simd::merge_stacked` asserts hold.
+pub(in crate::simd) unsafe fn merge_stacked(
     root: &[u8],
     child: &[u8],
     streams: &[u8],
@@ -115,13 +101,8 @@ pub(crate) fn merge_stacked(
     last_len: usize,
     out: &mut [u8],
 ) -> Result<(), (usize, usize)> {
-    assert!(crate::simd::x86::features().avx512);
-    assert!(out.len().is_multiple_of(64) && root.len() == out.len() / 8);
-    assert!(last_len <= right_len && right_len <= out.len());
-    assert!(streams.len() >= 2 * out.len() + 64);
-    assert!(child.len() >= out.len() / 8 + 16);
-    // SAFETY: The feature check covers every instruction. The asserts give
-    // the stream and child slack that the kernel requires.
+    // SAFETY: the caller's contract gives the features and the stream and child slack that the
+    // kernel requires.
     let (right, last) =
         unsafe { merge_stacked_avx512(root, child, streams, right_len, last_len, out) };
     for (actual, expected) in [(right, right_len), (last, last_len)] {
