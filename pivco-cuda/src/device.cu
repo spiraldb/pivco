@@ -469,6 +469,9 @@ struct Context {
     uint2 *rans = nullptr, *sparse = nullptr;
     uint32_t *other = nullptr;
     uint32_t nrans = 0, nsparse = 0, nother = 0;
+#ifdef PIVCO_COST
+    uint64_t rank_words = 0, fast_words = 0;
+#endif
     uint4* compact = nullptr;
     Tile* fast_tiles = nullptr;
     uint32_t nfast = 0;
@@ -548,6 +551,12 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     }
     for (size_t i = 0; i < njobs; ++i)
         if (!direct[jobs[i]]) other[ctx->nother++] = jobs[i];
+#ifdef PIVCO_COST
+    for (size_t i = 0; i < njobs; ++i)
+        ctx->rank_words += (nodes[jobs[i]].n + 31) / 32;
+    for (size_t i = 0; i < ctx->nother; ++i)
+        ctx->fast_words += (nodes[other[i]].n + 31) / 32;
+#endif
     if (ctx->nrans) CHECK(upload(ctx->rans, rans.get(), ctx->nrans));
     if (ctx->nsparse) CHECK(upload(ctx->sparse, sparse.get(), ctx->nsparse));
     if (ctx->nother) CHECK(upload(ctx->other, other.get(), ctx->nother));
@@ -569,6 +578,16 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     CHECK(cudaStreamSynchronize(nullptr));
     return 0;
 }
+
+#ifdef PIVCO_COST
+// Mirror launch() below. Include the reset and count each rank word once.
+extern "C" void pivco_cuda_work(const Context* ctx, bool specialized, uint64_t* work) {
+    work[0] = 1 + (specialized
+        ? bool(ctx->nrans) + bool(ctx->nsparse) + bool(ctx->nother) + bool(ctx->nfast)
+        : bool(ctx->njobs) + bool(ctx->ntiles));
+    work[1] = specialized ? ctx->fast_words : ctx->rank_words;
+}
+#endif
 
 static int launch(Context* ctx, bool specialized) {
     CHECK(cudaMemsetAsync(ctx->error, 0, sizeof(uint32_t), ctx->stream));

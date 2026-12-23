@@ -11,6 +11,7 @@ publish = false
 [features]
 default = []
 cuda = ["dep:pivco"]
+cost = ["cuda","pivco/gpu-cost"]
 
 [dependencies]
 pivco = { path = "..", features = ["gpu", "std"], optional = true }
