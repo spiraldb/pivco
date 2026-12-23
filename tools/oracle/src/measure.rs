@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::hint::black_box;
 use std::io::Write;
@@ -577,10 +577,11 @@ impl Column {
         Ok(())
     }
 
-    fn breakdown(&self, buf: &[u8], pha: bool) -> Result<Breakdown> {
+    fn breakdown(&self, buf: &[u8]) -> Result<Breakdown> {
         let mut trees = Vec::new();
         let view = BytesView::parse(buf, &mut trees)?;
-        let mut cache: BTreeMap<Vec<u8>, Vec<String>> = BTreeMap::new();
+        let mut cache = BTreeMap::new();
+        let mut distinct = BTreeSet::new();
         let mut out = Breakdown::default();
         for b in 0..view.num_blocks() {
             if view.block_is_raw(b) {
@@ -589,29 +590,28 @@ impl Column {
                 continue;
             }
             let tree = view.block_tree(b);
-            let labels = cache
-                .entry(tree.to_bytes())
-                .or_insert_with(|| contexts(tree));
+            // The parsed trees stay in place. Serialize each used tree only once,
+            // preserving the distinct-wire count even if two slots are identical.
+            let labels = cache.entry(std::ptr::from_ref(tree)).or_insert_with(|| {
+                distinct.insert(tree.to_bytes());
+                contexts(tree)
+            });
             out.root.get_or_insert_with(|| labels[0].clone());
-            let start = b * view.block_size();
-            let data = &self.input[start..start + view.block_len(b)];
-            let estimate = self
-                .model
-                .estimate(tree, &histogram(data), data.len(), pha)?;
+            let estimate = self.model.estimate_block(&view, b)?;
             out.column_ns += estimate.decode_ns();
+            let mut vertical = None;
             for step in &estimate.steps {
+                // The model emits complete vertical tiles before any horizontal
+                // remainder at the same node. A short block may have only the latter.
+                if matches!(step.op, Op::Vertical(_)) {
+                    vertical = Some(step.node);
+                }
                 let work = step.decode;
                 if work.ns == 0. {
                     continue;
                 }
                 let mut op = op_name(step.op);
-                // A vertical Flat also charges its horizontal tail to the same node.
-                if matches!(step.op, Op::Flat(_))
-                    && estimate
-                        .steps
-                        .iter()
-                        .any(|s| s.node == step.node && matches!(s.op, Op::Vertical(_)))
-                {
+                if matches!(step.op, Op::Flat(_)) && vertical == Some(step.node) {
                     op.push_str("tail");
                 }
                 let entry = out
@@ -625,7 +625,7 @@ impl Column {
                 out.model_ns += work.ns;
             }
         }
-        out.trees_used = cache.len();
+        out.trees_used = distinct.len();
         Ok(out)
     }
 
@@ -656,9 +656,23 @@ impl Column {
             "input_bytes": self.input.len(),
             "build": build_id()?,
         });
-        let mut write = |mut row: serde_json::Value, breakdown: Breakdown| -> Result<()> {
+        // A preset may share a candidate slot, and A/A copies the reference
+        // bytes. Keep only those breakdowns which can recur across rows.
+        let mut shared = BTreeMap::new();
+        for i in policies.iter().map(|p| p.index).chain(aa.map(|(i, _)| i)) {
+            let buf = inputs[i].as_slice();
+            if let std::collections::btree_map::Entry::Vacant(slot) = shared.entry(buf) {
+                slot.insert(self.breakdown(buf)?);
+            }
+        }
+        let mut write = |mut row: serde_json::Value, i: usize| -> Result<()> {
+            let buf = inputs[i].as_slice();
+            let extra = match shared.get(buf) {
+                Some(breakdown) => breakdown.json(),
+                None => self.breakdown(buf)?.json(),
+            };
             if let (Some(row), Some(identity), serde_json::Value::Object(extra)) =
-                (row.as_object_mut(), identity.as_object(), breakdown.json())
+                (row.as_object_mut(), identity.as_object(), extra)
             {
                 row.extend(identity.clone());
                 row.extend(extra);
@@ -681,7 +695,7 @@ impl Column {
                     "times_ns": times[i],
                     "batch": batch[i],
                 }),
-                self.breakdown(&inputs[i], self.pha)?,
+                i,
             )?;
         }
         for p in policies {
@@ -697,7 +711,7 @@ impl Column {
             if let Some(t) = p.tier {
                 row["tier_pct"] = t.into();
             }
-            write(row, self.breakdown(&inputs[p.index], self.pha)?)?;
+            write(row, p.index)?;
         }
         if let Some((i, of)) = aa {
             write(
@@ -710,7 +724,7 @@ impl Column {
                     "times_ns": times[i],
                     "batch": batch[i],
                 }),
-                self.breakdown(&inputs[i], self.pha)?,
+                i,
             )?;
         }
         file.flush()?;
@@ -860,7 +874,7 @@ mod tests {
         let mut trees = Vec::new();
         let view = BytesView::parse(&buf, &mut trees).unwrap();
         assert!(view.block_is_raw(0) && !view.block_is_raw(1));
-        let breakdown = column.breakdown(&buf, true).unwrap();
+        let breakdown = column.breakdown(&buf).unwrap();
         assert_eq!(breakdown.raw_blocks, 1);
         assert_eq!(breakdown.trees_used, 1);
         let tree = view.block_tree(1);
@@ -890,7 +904,7 @@ mod tests {
             .unwrap();
         let expected = raw_decode_ns(model, 4096).unwrap() + tail.decode_ns();
         let column = Column::new(input, model, 4096, true).unwrap();
-        let breakdown = column.breakdown(&buf, true).unwrap();
+        let breakdown = column.breakdown(&buf).unwrap();
         assert_eq!(breakdown.column_ns.to_bits(), expected.to_bits());
         assert!(breakdown.model_ns < breakdown.column_ns);
     }
@@ -920,8 +934,66 @@ mod tests {
         expected += raw_decode_ns(model, 4).unwrap();
         // The column's own block size differs from the stream's.
         let column = Column::new(input, model, 4096, true).unwrap();
-        let breakdown = column.breakdown(&buf, true).unwrap();
+        let breakdown = column.breakdown(&buf).unwrap();
         assert_eq!(breakdown.column_ns.to_bits(), expected.to_bits());
+    }
+
+    #[test]
+    fn breakdown_follows_the_encoded_bitmap_marker() {
+        // The same tree and histogram can use either a sparse or raw bitmap.
+        let mut input = vec![0; 4096];
+        input[17] = 1;
+        let tree = PivcoTree::from_bytes(&[1, 0, 0, 0, 1]).unwrap();
+        let column = Column::new(
+            input,
+            pivco::cost::Model::new(pivco::cost::Target::Avx2),
+            4096,
+            true,
+        )
+        .unwrap();
+        for (pha, expected, absent) in [(true, "Sparse", "Pair"), (false, "Pair", "Sparse")] {
+            let mut buf = Vec::new();
+            pivco::ByteEncoder::new()
+                .compress_with_tree_into(
+                    &column.input,
+                    &tree,
+                    super::options(false, 4096, pha),
+                    &mut buf,
+                )
+                .unwrap();
+            let breakdown = column.breakdown(&buf).unwrap();
+            assert!(breakdown.ops.contains_key(expected), "{:?}", breakdown.ops);
+            assert!(!breakdown.ops.contains_key(absent));
+        }
+    }
+
+    #[test]
+    fn breakdown_marks_tails_only_after_full_vertical_tiles_in_the_same_block() {
+        // First block has four 256-code tiles and a tail. The final block is
+        // entirely horizontal, even though it shares the same vertical tree.
+        let input = [0, 1, 2, 3].repeat(280);
+        let tree = PivcoTree::from_bytes(&[0x12, 0, 1, 2, 3]).unwrap();
+        let column = Column::new(
+            input,
+            pivco::cost::Model::new(pivco::cost::Target::Avx2),
+            1056,
+            false,
+        )
+        .unwrap();
+        let mut buf = Vec::new();
+        pivco::ByteEncoder::new()
+            .compress_with_tree_into(
+                &column.input,
+                &tree,
+                super::options(false, 1056, false),
+                &mut buf,
+            )
+            .unwrap();
+        let breakdown = column.breakdown(&buf).unwrap();
+        assert_eq!(breakdown.trees_used, 1);
+        for op in ["V2", "H2tail", "H2"] {
+            assert!(breakdown.ops.contains_key(op), "{:?}", breakdown.ops);
+        }
     }
 
     #[test]
