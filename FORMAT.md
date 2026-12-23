@@ -267,8 +267,7 @@ Framing and validation:
     framing/terminal states are checked.
   - For every `!both_leaves` node whose bitmap is materialized, readers verify that its `1`-bit
     count in `0..n` equals `n_right`.
-- **Path-local partial-walk checks** (`decode_symbol_at`, `prefix_weight_sum`,
-  `evaluate_predicate`):
+- **Path-local partial-walk checks** (`decode_symbol_at`, `evaluate_predicate`):
   - Partial walks validate the nodes along the traversed paths, including markers, counts,
     alignment pads and the framing of decoded bitmaps.
   - Because each node's `body` byte length is determined by `(n, marker)` and its `node_headers`
@@ -431,7 +430,8 @@ With `SEGMENT_TREES` set, the first tree is followed by:
 
 A reader rejects an index above `k`. Without the bit, every block uses the first tree.
 
-The encoder groups `segment_blocks` blocks per segment (default `4`). Each segment keeps the
+The encoder groups `segment_blocks` blocks per segment (default `4`, or `8` on
+Apple Silicon, where blocks default to 16 KiB). Each segment keeps the
 current tree, goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
 counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
 lengths. Inputs of one segment or less never set the bit.

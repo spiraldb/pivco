@@ -6,8 +6,6 @@
 //! Wavelet-tree builders (`Huffman` and `OrderPreserving`) + maximal flat-subtree detection +
 //! compact wire serialization for `pivco`.
 
-#![expect(clippy::cast_possible_truncation)]
-
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
@@ -792,7 +790,7 @@ impl PivcoTree {
     }
 
     /// Builds a [`PivcoTree`] over symbols `< max_syms` (`1..=MAX_SYMBOLS`), restricting any
-    /// grouped-DP ghost symbols to `< max_syms` so bounded alphabets stay within their symbol range.
+    /// grouped-DP ghost symbols to `< max_syms` so bounded-alphabet trees remain
     /// valid under [`Self::from_bytes_bounded`].
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn from_histogram_bounded(
@@ -1396,7 +1394,7 @@ fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
             depth[idx] = 1 + l_depth.max(r_depth);
         }
     }
-    depth.first().copied().unwrap_or(0)
+    depth[0]
 }
 
 #[inline]
@@ -1963,7 +1961,7 @@ impl<T: Trace> TreeParser<'_, T> {
                 );
                 *self.max_internal_depth = (*self.max_internal_depth).max(tree_depth + 1);
                 let idx = self.nodes.len() as u16;
-                self.nodes.push(PivcoNode::SingleLeaf { sym: 0 }); // placeholder
+                self.nodes.push(EMPTY_NODE);
                 let left_child = self.deserialize_child(tree_depth + 1)?;
                 let pivot_rank = self.rank_to_sym.len() as u8;
                 let right_child = self.deserialize_child(tree_depth + 1)?;
@@ -2112,9 +2110,7 @@ pub(crate) fn apply_joint_code_lens(
     out
 }
 
-/// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
-/// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
-/// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
+/// Counts symbols per non-zero code length, returning `(sym_count_by_len, max_len)`.
 #[inline]
 fn count_code_lens(code_lens: &[u8; MAX_SYMBOLS]) -> ([usize; MAX_TREE_DEPTH as usize + 1], usize) {
     let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
@@ -2129,6 +2125,9 @@ fn count_code_lens(code_lens: &[u8; MAX_SYMBOLS]) -> ([usize; MAX_TREE_DEPTH as 
     (sym_count, max_len)
 }
 
+/// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
+/// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
+/// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
 #[expect(clippy::too_many_arguments)]
 fn build_huffman_raw(
     counts: &[u64; MAX_SYMBOLS],
@@ -2350,9 +2349,7 @@ fn compute_huffman_lengths(
         let l = usize::from(len);
         code_lens[sym] = len;
         sym_count[l] += 1;
-        if l > max_len {
-            max_len = l;
-        }
+        max_len = max_len.max(l);
     }
     (sym_count, max_len)
 }
@@ -2449,15 +2446,14 @@ fn build_flat_aware_from_code_lens(
     max_len: usize,
     arena: &mut RawNodeArena,
 ) -> u16 {
-    let mut per_len_start = [0usize; MAX_TREE_DEPTH as usize + 2];
-    let mut cursor = [0usize; MAX_TREE_DEPTH as usize + 2];
+    let mut per_len_start = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut cursor = [0usize; MAX_TREE_DEPTH as usize + 1];
     let mut acc = 0usize;
     for len in 1..=max_len {
         per_len_start[len] = acc;
         cursor[len] = acc;
         acc += sym_count[len];
     }
-    per_len_start[max_len + 1] = acc;
     for (sym, &len) in code_lens.iter().enumerate() {
         if len > 0 {
             let len_usize = usize::from(len);
@@ -2476,22 +2472,12 @@ fn build_flat_aware_from_code_lens(
             continue;
         }
         let mut cur = per_len_start[len];
-        for bit in (0..=usize::from(MAX_TREE_DEPTH)).rev() {
+        // `count <= MAX_SYMBOLS == 1 << MAX_FLAT_DEPTH`, so no higher bit can be set.
+        for bit in (0..=usize::from(MAX_FLAT_DEPTH)).rev() {
             if (count & (1usize << bit)) == 0 {
                 continue;
             }
-            if bit > usize::from(MAX_FLAT_DEPTH) {
-                let chunk_bits = usize::from(MAX_FLAT_DEPTH);
-                let chunk_syms = 1usize << chunk_bits;
-                let num_subchunks = 1usize << (bit - chunk_bits);
-                let d = len - chunk_bits;
-                for _ in 0..num_subchunks {
-                    let node = arena.push_complete(cur as u16, chunk_bits as u8);
-                    buckets[d][bucket_len[d]] = node;
-                    bucket_len[d] += 1;
-                    cur += chunk_syms;
-                }
-            } else if bit == 0 {
+            if bit == 0 {
                 let sym = arena.complete_syms[cur];
                 let node = arena.push_leaf(sym);
                 buckets[len][bucket_len[len]] = node;
@@ -2634,12 +2620,8 @@ fn build_order_preserving_raw(
     let mut total_u128 = 0u128;
     for &(_, raw_w) in active_sorted {
         let w = raw_w.max(1);
-        if w < min_w {
-            min_w = w;
-        }
-        if w > max_w {
-            max_w = w;
-        }
+        min_w = min_w.min(w);
+        max_w = max_w.max(w);
         total_u128 += u128::from(w);
     }
 

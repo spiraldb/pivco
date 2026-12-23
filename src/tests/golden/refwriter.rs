@@ -291,7 +291,7 @@ fn pack_flat(codes: &[u8], d: usize, vertical: bool, out: &mut Vec<u8>) {
     }
 }
 
-const fn gcd(a: usize, b: usize) -> usize {
+pub(super) const fn gcd(a: usize, b: usize) -> usize {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 

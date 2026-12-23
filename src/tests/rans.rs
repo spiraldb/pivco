@@ -68,8 +68,7 @@ fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
             bm[i >> 3] |= 1 << (i & 7);
         }
         let payload = byte_rans_payload(&bm, len, xor_flip, table_idx);
-        let mut truncated = payload.clone();
-        truncated.truncate(payload.len() - 2);
+        let truncated = &payload[..payload.len() - 2];
         let mut corrupt = payload.clone();
         let mid = usize::midpoint(payload.len(), 128).min(payload.len() - 1);
         corrupt[mid] ^= 0x5A;
@@ -80,7 +79,7 @@ fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
         };
         let simd = (
             decode(&payload)?,
-            decode(&truncated).ok(),
+            decode(truncated).ok(),
             decode(&corrupt).ok(),
         );
         assert_eq!(simd.0, bm, "len={len}");
@@ -88,7 +87,7 @@ fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
         with_each_simd_level(|| {
             let level = (
                 decode(&payload)?,
-                decode(&truncated).ok(),
+                decode(truncated).ok(),
                 decode(&corrupt).ok(),
             );
             assert_eq!(level, simd, "len={len}");

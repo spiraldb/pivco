@@ -352,6 +352,10 @@ fn budget_appends_and_matches_runtime_target() -> Result<()> {
 #[cfg(feature = "std")]
 #[test]
 #[ignore = "slow: encodes every corpus column seven times per base and block size"]
+#[expect(
+    clippy::use_debug,
+    reason = "the local corpus report names each budget and effort"
+)]
 fn budget_corpus() -> Result<()> {
     extern crate std;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".bench-data/bytes");
