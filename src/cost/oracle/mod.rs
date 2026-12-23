@@ -120,14 +120,18 @@ struct Point {
 struct Frontier(Vec<Point>);
 
 impl Frontier {
-    fn insert(&mut self, cost: Cost, node: Node) {
+    /// Return the latency of a point that dominates this one, if any.
+    fn insert(&mut self, cost: Cost, node: Node) -> Option<f64> {
         let v = &mut self.0;
-        let at = v.partition_point(|p| p.cost.bytes < cost.bytes);
-        if at > 0 && v[at - 1].cost.ns <= cost.ns {
-            return;
-        }
-        if at < v.len() && v[at].cost.bytes == cost.bytes && v[at].cost.ns <= cost.ns {
-            return;
+        let mut at = v.partition_point(|p| p.cost.bytes <= cost.bytes);
+        if at > 0 {
+            let prev = v[at - 1].cost;
+            if prev.ns <= cost.ns {
+                return Some(prev.ns);
+            }
+            if prev.bytes == cost.bytes {
+                at -= 1;
+            }
         }
         let count = v[at..].partition_point(|p| p.cost.ns >= cost.ns);
         if count == 0 {
@@ -138,26 +142,41 @@ impl Frontier {
                 v.drain(at + 1..at + count);
             }
         }
+        None
     }
 
     fn combine(&mut self, left: Span, right: Span, local: Cost, pool: &[Point]) {
         let l = &pool[left.start..left.end];
         let r = &pool[right.start..right.end];
-        // A single incumbent dominating the rectangle of all child
-        // combinations lets us skip the entire Cartesian product.
-        let min_bytes = local.bytes + l[0].cost.bytes + r[0].cost.bytes;
-        let min_ns = local.ns + l[l.len() - 1].cost.ns + r[r.len() - 1].cost.ns;
-        let at = self.0.partition_point(|p| p.cost.bytes <= min_bytes);
-        if at != 0 && self.0[at - 1].cost.ns <= min_ns {
-            return;
-        }
-        for (i, a) in l.iter().enumerate() {
-            for (j, b) in r.iter().enumerate() {
-                self.insert(
-                    local + a.cost + b.cost,
-                    Node::Split(left.start + i, right.start + j),
-                );
+        let fastest_right = r[r.len() - 1].cost.ns;
+        // Each row is sorted by increasing size and decreasing latency.
+        // A predecessor that beats the current pair on both axes also
+        // beats every later pair until its latency is strictly lower.
+        let mut i = 0;
+        while i < l.len() {
+            let base = local + l[i].cost;
+            let mut j = 0;
+            while j < r.len() {
+                let cost = base + r[j].cost;
+                let node = Node::Split(left.start + i, right.start + j);
+                j += 1;
+                if let Some(bound) = self.insert(cost, node) {
+                    if base.ns + fastest_right >= bound {
+                        if j == 1 {
+                            // The first pair has minimum size across the remaining
+                            // rows. Skip rows whose fastest pair is still dominated.
+                            if local.ns + l[l.len() - 1].cost.ns + fastest_right >= bound {
+                                return;
+                            }
+                            i += l[i + 1..]
+                                .partition_point(|p| local.ns + p.cost.ns + fastest_right >= bound);
+                        }
+                        break;
+                    }
+                    j += r[j..].partition_point(|p| base.ns + p.cost.ns >= bound);
+                }
             }
+            i += 1;
         }
     }
 }
