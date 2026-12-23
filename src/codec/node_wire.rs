@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! Shared internal-node wire framing parser and deferred bitmap materializer used across block
-//! decoding, point access, subtree skipping, prefix weight sums, and spine predicate evaluation.
+//! decoding, point access, subtree skipping, and spine predicate evaluation.
 
 use core::mem::MaybeUninit;
 
@@ -45,6 +45,7 @@ impl<'a> EncodedBitmap<'a> {
     )]
     pub(super) fn materialize<'s>(
         self,
+        lvl: crate::simd::Level,
         len: usize,
         bm_scratch: &'s mut [MaybeUninit<u8>],
         trace: &mut impl Trace,
@@ -55,12 +56,13 @@ impl<'a> EncodedBitmap<'a> {
         if let Self::Raw(slice) = self {
             return Ok(slice);
         }
-        self.materialize_coded(len, bm_scratch, trace)
+        self.materialize_coded(lvl, len, bm_scratch, trace)
     }
 
     #[inline(never)]
     fn materialize_coded<'s>(
         self,
+        lvl: crate::simd::Level,
         len: usize,
         bm_scratch: &'s mut [MaybeUninit<u8>],
         trace: &mut impl Trace,
@@ -68,17 +70,10 @@ impl<'a> EncodedBitmap<'a> {
     where
         'a: 's,
     {
-        let nbytes = len.div_ceil(8);
         match self {
             Self::Raw(slice) => Ok(slice),
             Self::Sparse { idx_bytes, invert } => {
-                pivco_ensure!(
-                    bm_scratch.len() >= nbytes,
-                    "PIVCO bitmap scratch too small ({} < {nbytes})",
-                    bm_scratch.len()
-                );
-                let dense =
-                    scatter_sparse_indices(idx_bytes, len, invert, &mut bm_scratch[..nbytes])?;
+                let dense = scatter_sparse_indices(idx_bytes, len, invert, bm_scratch)?;
                 Ok(dense)
             }
             Self::Rans {
@@ -86,12 +81,14 @@ impl<'a> EncodedBitmap<'a> {
                 flip,
                 table,
             } => {
+                let nbytes = len.div_ceil(8);
                 pivco_ensure!(
                     bm_scratch.len() >= nbytes,
                     "PIVCO bitmap scratch too small ({} < {nbytes})",
                     bm_scratch.len()
                 );
                 let dense = decode_static_byte_rans_traced(
+                    lvl,
                     payload,
                     len,
                     flip,
@@ -121,7 +118,7 @@ pub(super) enum ParsedNode<'a> {
     },
 }
 
-const _: () = assert!(core::mem::size_of::<ParsedNode<'_>>() <= 32);
+const _: () = assert!(size_of::<ParsedNode<'_>>() <= 32);
 
 #[cold]
 #[inline(never)]

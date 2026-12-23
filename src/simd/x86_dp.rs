@@ -142,6 +142,7 @@ pub(super) unsafe fn sweep_avx2(
         }
     }
 }
+
 /// Keeps the descending 0/1 row sweep in registers across chunk powers.
 ///
 /// # Safety
@@ -267,6 +268,7 @@ unsafe fn dp_sweep_registers_avx2<const N: usize>(
         }
     }
 }
+
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 #[expect(clippy::too_many_arguments)]
 pub(super) unsafe fn sweep_avx512(
@@ -346,6 +348,7 @@ pub(super) unsafe fn sweep_avx512(
         }
     }
 }
+
 /// AVX-512 register sweep; literal group indices keep row/path state in registers.
 ///
 /// # Safety
@@ -457,6 +460,17 @@ unsafe fn dp_sweep_registers_avx512<const N: usize>(
     }
 }
 
+/// Fixed model inputs of the packed DP sweep. `arch::PackedDpSweep` holds one only at AVX2.
+#[derive(Clone, Copy)]
+pub(super) struct PackedDpModel<'a> {
+    pub(super) border: &'a [usize],
+    pub(super) bmax: usize,
+    pub(super) a_row: &'a [f32; 9],
+    pub(super) tc1: f32,
+    pub(super) dpt: [&'a [f32]; 2],
+    pub(super) stride: usize,
+}
+
 /// Store one decision bit per item/state instead of propagating a full traceback
 /// word at every improvement. Padding each plane at its low end makes every
 /// descending eight-lane decision mask a single byte store.
@@ -467,13 +481,13 @@ unsafe fn dp_sweep_registers_avx512<const N: usize>(
 /// with `stride > jcap`), and `marks` holds eight planes of `(jcap + 1).div_ceil(8)` bytes.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn sweep_packed_avx2(
-    model: &super::PackedDpSweep<'_>,
+    model: &PackedDpModel<'_>,
     parity: usize,
     row: *mut f32,
     marks: *mut u8,
     jcap: usize,
 ) {
-    let super::PackedDpSweep {
+    let PackedDpModel {
         border,
         bmax,
         a_row,

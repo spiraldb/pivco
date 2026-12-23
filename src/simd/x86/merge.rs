@@ -40,10 +40,10 @@ use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_xor_si256;
 use core::arch::x86_64::_popcnt64;
 
-use super::super::X86_MERGE_SHUF0;
-use super::super::X86_MERGE_SHUF1;
+use super::super::AlignedU8Table8;
 use super::super::merge_cst_side_tail_raw;
 use super::super::merge_vec_vec_tail_raw;
+use super::super::tables::AlignedU8Table16;
 
 /// 16B PSHUFB-complement + OR residue merge (`x86.h:200-217`).
 #[target_feature(enable = "avx2")]
@@ -541,4 +541,63 @@ pub(in crate::simd) unsafe fn merge_cst_cst_avx2(
         out[pos] = if mb != 0 { right_sym } else { left_sym };
         pos += 1;
     }
+}
+
+/// Low-byte shuffle table for `x86_64` AVX2 PSHUFB-complement + OR merge (`x86.h:120`):
+/// bytes `0..8` hold `r_idx` (for bit=1) or `255 - l_idx` (for bit=0, MSB=1 zeroes in `pshufb`);
+/// bytes `8..16` replicate `popcnt(m_lo)`.
+static X86_MERGE_SHUF0: AlignedU8Table16 = build_x86_merge_shuf0();
+
+/// High-byte shuffle table for `x86_64` AVX2 PSHUFB-complement + OR merge (`x86.h:121`):
+/// bytes `0..8` hold `r_idx` (for bit=1) or `247 - l_idx` (for bit=0); adding `popcnt(m_lo)` yields
+/// `pop + r_idx` for bit=1 and `255 - ((8 - pop) + l_idx)` for bit=0 so `^ 0xFF` indexes `L16`.
+static X86_MERGE_SHUF1: AlignedU8Table8 = build_x86_merge_shuf1();
+
+const fn build_x86_merge_shuf0() -> AlignedU8Table16 {
+    let mut tab = [[0u8; 16]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut rset = 0u8;
+        let mut rclr = 0u8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit] = rset;
+                rset += 1;
+            } else {
+                tab[mask][bit] = 255u8 - rclr;
+                rclr += 1;
+            }
+            bit += 1;
+        }
+        let mut hi = 8usize;
+        while hi < 16 {
+            tab[mask][hi] = rset;
+            hi += 1;
+        }
+        mask += 1;
+    }
+    AlignedU8Table16(tab)
+}
+
+const fn build_x86_merge_shuf1() -> AlignedU8Table8 {
+    let mut tab = [[0u8; 8]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut rset = 0u8;
+        let mut rclr = 0u8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit] = rset;
+                rset += 1;
+            } else {
+                tab[mask][bit] = 247u8 - rclr;
+                rclr += 1;
+            }
+            bit += 1;
+        }
+        mask += 1;
+    }
+    AlignedU8Table8(tab)
 }

@@ -6,8 +6,6 @@
 //! Wavelet-tree builders (`Huffman` and `OrderPreserving`) + maximal flat-subtree detection +
 //! compact wire serialization for `pivco`.
 
-#![expect(clippy::cast_possible_truncation)]
-
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
@@ -49,7 +47,16 @@ const HIST_STRIDE: usize = MAX_SYMBOLS + 16;
 /// that) to avoid halfword store-to-load forwarding stalls and 1 KiB / 4 KiB cache-bank / LSQ
 /// aliasing, plus a short-circuiting 64-byte repeated-word run coalescer for zero/constant runs.
 pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
-    if crate::simd::accumulate_histogram_simd(bytes, counts) {
+    accumulate_histogram_at(crate::simd::level(), bytes, counts);
+}
+
+/// [`accumulate_histogram`] at a CPU level the caller already read.
+pub(crate) fn accumulate_histogram_at(
+    lvl: crate::simd::Level,
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+) {
+    if crate::simd::accumulate_histogram_simd(lvl, bytes, counts) {
         return;
     }
     if bytes.len() < 256 {
@@ -70,56 +77,48 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
         return;
     }
 
-    // On non-Apple `aarch64` (e.g. Neoverse V1 / Graviton3 with 64 KiB L1D and 2 shift pipes),
-    // 4-stripe `ldrb` (4 KiB L1-resident, zero `ubfx`) outperforms 8-stripe `u64` + `ubfx` by
-    // ~20–30% on 128 KiB segments while keeping a coarse 256B repeated-word coalescer.
-    #[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
-    {
-        for sub in bytes.chunks(1usize << 30) {
-            let mut h = [[0u32; MAX_SYMBOLS]; 4];
-            let (blocks256, rem256) = sub.as_chunks::<256>();
-            let mut blk_idx = 0usize;
-            while blk_idx < blocks256.len() {
-                let blk = &blocks256[blk_idx];
-                let qw = blk.as_chunks::<8>().0;
-                let w0 = u64::from_le_bytes(qw[0]);
-                if w0 == u64::from_le_bytes(qw[1])
-                    && qw[2..].iter().all(|q| u64::from_le_bytes(*q) == w0)
-                {
-                    let mut run = 32u32;
-                    blk_idx += 1;
-                    while blk_idx < blocks256.len()
-                        && blocks256[blk_idx]
-                            .as_chunks::<8>()
-                            .0
-                            .iter()
-                            .all(|q| u64::from_le_bytes(*q) == w0)
-                    {
-                        run += 32;
-                        blk_idx += 1;
-                    }
-                    // SAFETY: Every `qw[0][i]` is `< 256 == MAX_SYMBOLS`.
-                    unsafe {
-                        for lane in 0..4 {
-                            *h[lane].get_unchecked_mut(usize::from(qw[0][lane])) += run;
-                            *h[lane].get_unchecked_mut(usize::from(qw[0][lane + 4])) += run;
-                        }
-                    }
-                    continue;
-                }
-                for c in blk.as_chunks::<4>().0 {
-                    // SAFETY: Every `u8` index is `< 256 == MAX_SYMBOLS`.
-                    unsafe {
-                        *h[0].get_unchecked_mut(usize::from(c[0])) += 1;
-                        *h[1].get_unchecked_mut(usize::from(c[1])) += 1;
-                        *h[2].get_unchecked_mut(usize::from(c[2])) += 1;
-                        *h[3].get_unchecked_mut(usize::from(c[3])) += 1;
-                    }
-                }
+    if crate::simd::HISTOGRAM_FOUR_STRIPES {
+        accumulate_4stripe_large(bytes, counts);
+    } else {
+        accumulate_8stripe_large(bytes, counts);
+    }
+}
+
+/// Four `u32` stripes with a 256-byte repeated-word coalescer, for inputs over 8 KiB.
+fn accumulate_4stripe_large(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
+    for sub in bytes.chunks(1usize << 30) {
+        let mut h = [[0u32; MAX_SYMBOLS]; 4];
+        let (blocks256, rem256) = sub.as_chunks::<256>();
+        let mut blk_idx = 0usize;
+        while blk_idx < blocks256.len() {
+            let blk = &blocks256[blk_idx];
+            let qw = blk.as_chunks::<8>().0;
+            let w0 = u64::from_le_bytes(qw[0]);
+            if w0 == u64::from_le_bytes(qw[1])
+                && qw[2..].iter().all(|q| u64::from_le_bytes(*q) == w0)
+            {
+                let mut run = 32u32;
                 blk_idx += 1;
+                while blk_idx < blocks256.len()
+                    && blocks256[blk_idx]
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .all(|q| u64::from_le_bytes(*q) == w0)
+                {
+                    run += 32;
+                    blk_idx += 1;
+                }
+                // SAFETY: Every `qw[0][i]` is `< 256 == MAX_SYMBOLS`.
+                unsafe {
+                    for lane in 0..4 {
+                        *h[lane].get_unchecked_mut(usize::from(qw[0][lane])) += run;
+                        *h[lane].get_unchecked_mut(usize::from(qw[0][lane + 4])) += run;
+                    }
+                }
+                continue;
             }
-            let (chunks4, tail) = rem256.as_chunks::<4>();
-            for c in chunks4 {
+            for c in blk.as_chunks::<4>().0 {
                 // SAFETY: Every `u8` index is `< 256 == MAX_SYMBOLS`.
                 unsafe {
                     *h[0].get_unchecked_mut(usize::from(c[0])) += 1;
@@ -128,21 +127,32 @@ pub fn accumulate_histogram(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
                     *h[3].get_unchecked_mut(usize::from(c[3])) += 1;
                 }
             }
-            for &b in tail {
-                h[0][usize::from(b)] += 1;
-            }
-            for i in 0..MAX_SYMBOLS {
-                let sum = u64::from(h[0][i])
-                    + u64::from(h[1][i])
-                    + u64::from(h[2][i])
-                    + u64::from(h[3][i]);
-                counts[i] = counts[i].saturating_add(sum);
+            blk_idx += 1;
+        }
+        let (chunks4, tail) = rem256.as_chunks::<4>();
+        for c in chunks4 {
+            // SAFETY: Every `u8` index is `< 256 == MAX_SYMBOLS`.
+            unsafe {
+                *h[0].get_unchecked_mut(usize::from(c[0])) += 1;
+                *h[1].get_unchecked_mut(usize::from(c[1])) += 1;
+                *h[2].get_unchecked_mut(usize::from(c[2])) += 1;
+                *h[3].get_unchecked_mut(usize::from(c[3])) += 1;
             }
         }
+        for &b in tail {
+            h[0][usize::from(b)] += 1;
+        }
+        for i in 0..MAX_SYMBOLS {
+            let sum =
+                u64::from(h[0][i]) + u64::from(h[1][i]) + u64::from(h[2][i]) + u64::from(h[3][i]);
+            counts[i] = counts[i].saturating_add(sum);
+        }
     }
+}
 
+/// Eight padded `u32` stripes with a 64-byte repeated-word coalescer, for inputs over 8 KiB.
+fn accumulate_8stripe_large(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
     // Chunk by `2^30` bytes so no `u32` bin can ever overflow before folding into `u64`.
-    #[cfg(not(all(target_arch = "aarch64", not(target_vendor = "apple"))))]
     for sub in bytes.chunks(1usize << 30) {
         let mut h = [[0u32; HIST_STRIDE]; 8];
 
@@ -282,12 +292,16 @@ fn accumulate_4stripe_u32(bytes: &[u8], h: &mut [[u32; HIST_STRIDE]; 4]) {
 /// slice to defeat run-clustered data) into a compact 4-stripe `u16` table and scales non-zero
 /// bins proportionally to `bytes.len()`. Returns the number of bytes actually counted
 /// (`bytes.len()` when exact, `4_096` when sampled).
-pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) -> usize {
+pub(crate) fn sample_histogram_unpatched(
+    lvl: crate::simd::Level,
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+) -> usize {
     const NUM_SLICES: usize = 256;
     const SLICE_LEN: usize = 16;
     counts.fill(0);
     if bytes.len() <= 8_192 {
-        accumulate_histogram(bytes, counts);
+        accumulate_histogram_at(lvl, bytes, counts);
         return bytes.len();
     }
     let mut h = [[0u16; HIST_STRIDE]; 4];
@@ -341,9 +355,13 @@ pub(crate) fn sample_histogram_unpatched(bytes: &[u8], counts: &mut [u64; MAX_SY
 }
 
 /// Stratified byte histogram with guaranteed coverage of every byte occurring in `bytes`.
-pub(crate) fn sample_histogram_stratified(bytes: &[u8], counts: &mut [u64; MAX_SYMBOLS]) {
-    if sample_histogram_unpatched(bytes, counts) < bytes.len() {
-        crate::simd::patch_unseen_counts(bytes, counts);
+pub(crate) fn sample_histogram_stratified(
+    lvl: crate::simd::Level,
+    bytes: &[u8],
+    counts: &mut [u64; MAX_SYMBOLS],
+) {
+    if sample_histogram_unpatched(lvl, bytes, counts) < bytes.len() {
+        crate::simd::patch_unseen_counts(lvl, bytes, counts);
     }
 }
 
@@ -710,6 +728,7 @@ impl PivcoTree {
         allow_flat: bool,
     ) -> Self {
         Self::from_histogram_inner(
+            crate::simd::level(),
             counts,
             mode,
             allow_flat,
@@ -757,6 +776,7 @@ impl PivcoTree {
         block_size: usize,
     ) -> Self {
         Self::from_histogram_inner(
+            crate::simd::level(),
             counts,
             mode,
             allow_flat,
@@ -780,6 +800,7 @@ impl PivcoTree {
         block_size: usize,
     ) -> Result<Self> {
         Self::from_histogram_bounded(
+            crate::simd::level(),
             counts,
             mode,
             allow_flat,
@@ -792,10 +813,11 @@ impl PivcoTree {
     }
 
     /// Builds a [`PivcoTree`] over symbols `< max_syms` (`1..=MAX_SYMBOLS`), restricting any
-    /// grouped-DP ghost symbols to `< max_syms` so bounded alphabets stay within their symbol range.
+    /// grouped-DP ghost symbols to `< max_syms` so bounded-alphabet trees remain
     /// valid under [`Self::from_bytes_bounded`].
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn from_histogram_bounded(
+        lvl: crate::simd::Level,
         counts: &[u64; MAX_SYMBOLS],
         mode: PivcoTreeMode,
         allow_flat: bool,
@@ -810,6 +832,7 @@ impl PivcoTree {
             "PivcoTree max_depth {max_depth} must be in 1..={MAX_CODE_LEN}"
         );
         Ok(Self::from_histogram_inner(
+            lvl,
             counts,
             mode,
             allow_flat,
@@ -823,6 +846,7 @@ impl PivcoTree {
 
     #[expect(clippy::too_many_arguments)]
     fn from_histogram_inner(
+        lvl: crate::simd::Level,
         counts: &[u64; MAX_SYMBOLS],
         mode: PivcoTreeMode,
         allow_flat: bool,
@@ -859,6 +883,7 @@ impl PivcoTree {
                     JointEffort::Plain
                 };
                 build_huffman_raw(
+                    lvl,
                     counts,
                     active,
                     effective_max_depth,
@@ -1075,7 +1100,7 @@ impl PivcoTree {
     /// For children, require four full tiles both in the input and per projected block.
     pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
         const MIN_TILES: usize = 4;
-        // The AVX-512 root merge can consume the left child's packed nibbles
+        // A root merge kernel can consume the left child's packed nibbles
         // directly. In DFS order the left child immediately follows the root.
         let children = match &mut self.nodes[..] {
             [
@@ -1092,7 +1117,7 @@ impl PivcoTree {
         };
         let mut total = None;
         for node in children {
-            // Two-bit codes already have a fast horizontal NEON path that
+            // Two-bit codes already have a fast horizontal path that
             // looks up two symbols per nibble and writes them interleaved.
             let PivcoNode::Flat {
                 depth: depth @ 3..=7,
@@ -1396,7 +1421,7 @@ fn compute_max_internal_depth(nodes: &[PivcoNode]) -> u8 {
             depth[idx] = 1 + l_depth.max(r_depth);
         }
     }
-    depth.first().copied().unwrap_or(0)
+    depth[0]
 }
 
 #[inline]
@@ -1963,7 +1988,7 @@ impl<T: Trace> TreeParser<'_, T> {
                 );
                 *self.max_internal_depth = (*self.max_internal_depth).max(tree_depth + 1);
                 let idx = self.nodes.len() as u16;
-                self.nodes.push(PivcoNode::SingleLeaf { sym: 0 }); // placeholder
+                self.nodes.push(EMPTY_NODE);
                 let left_child = self.deserialize_child(tree_depth + 1)?;
                 let pivot_rank = self.rank_to_sym.len() as u8;
                 let right_child = self.deserialize_child(tree_depth + 1)?;
@@ -2034,6 +2059,7 @@ impl<T: Trace> TreeParser<'_, T> {
 /// The code lengths [`PivcoTree::from_histogram_with_options`] gives `counts` in Huffman mode,
 /// without building the tree: what a tree would cost before deciding to build it.
 pub(crate) fn huffman_code_lens(
+    lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     max_depth: u8,
     effort: JointEffort,
@@ -2057,6 +2083,7 @@ pub(crate) fn huffman_code_lens(
             let eff_max_depth = max_depth.max(min_depth_for_leaves(active.len()));
             if effort.is_shallow_flat()
                 && joint_optimize_lengths_bounded(
+                    lvl,
                     counts,
                     &mut out,
                     effort,
@@ -2071,6 +2098,7 @@ pub(crate) fn huffman_code_lens(
             let _ = compute_huffman_lengths(active, eff_max_depth, &mut out);
             if effort != JointEffort::Plain {
                 let _ = joint_optimize_lengths_bounded(
+                    lvl,
                     counts,
                     &mut out,
                     effort,
@@ -2088,6 +2116,7 @@ pub(crate) fn huffman_code_lens(
 /// Applies joint flat-shape optimization directly to precomputed `plain_lens`, avoiding a second
 /// two-queue Huffman length build when the caller already priced `plain_lens`.
 pub(crate) fn apply_joint_code_lens(
+    lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     plain_lens: &[u8; MAX_SYMBOLS],
     max_depth: u8,
@@ -2100,6 +2129,7 @@ pub(crate) fn apply_joint_code_lens(
     if n_active >= 2 && effort != JointEffort::Plain {
         let eff_max_depth = max_depth.max(min_depth_for_leaves(n_active));
         let _ = joint_optimize_lengths_bounded(
+            lvl,
             counts,
             &mut out,
             effort,
@@ -2112,9 +2142,7 @@ pub(crate) fn apply_joint_code_lens(
     out
 }
 
-/// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
-/// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
-/// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
+/// Counts symbols per non-zero code length, returning `(sym_count_by_len, max_len)`.
 #[inline]
 fn count_code_lens(code_lens: &[u8; MAX_SYMBOLS]) -> ([usize; MAX_TREE_DEPTH as usize + 1], usize) {
     let mut sym_count = [0usize; MAX_TREE_DEPTH as usize + 1];
@@ -2129,8 +2157,12 @@ fn count_code_lens(code_lens: &[u8; MAX_SYMBOLS]) -> ([usize; MAX_TREE_DEPTH as 
     (sym_count, max_len)
 }
 
+/// Builds a length-limited (`<= max_depth`) flat-aware Huffman tree using van Leeuwen's `O(n)`
+/// two-queue length builder, optional joint length/shape optimization, and Marcin Żukowski's
+/// set-bit chunk decomposition (`PIVCO_TREE_MODE_OPTIMIZED`).
 #[expect(clippy::too_many_arguments)]
 fn build_huffman_raw(
+    lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     active: &[(u8, u64)],
     max_depth: u8,
@@ -2143,6 +2175,7 @@ fn build_huffman_raw(
     if effort.is_shallow_flat() {
         let mut code_lens = [0u8; MAX_SYMBOLS];
         if joint_optimize_lengths_bounded(
+            lvl,
             counts,
             &mut code_lens,
             effort,
@@ -2159,6 +2192,7 @@ fn build_huffman_raw(
     let (mut sym_count, mut max_len) = compute_huffman_lengths(active, max_depth, &mut code_lens);
     if effort != JointEffort::Plain
         && joint_optimize_lengths_bounded(
+            lvl,
             counts,
             &mut code_lens,
             effort,
@@ -2350,9 +2384,7 @@ fn compute_huffman_lengths(
         let l = usize::from(len);
         code_lens[sym] = len;
         sym_count[l] += 1;
-        if l > max_len {
-            max_len = l;
-        }
+        max_len = max_len.max(l);
     }
     (sym_count, max_len)
 }
@@ -2449,15 +2481,14 @@ fn build_flat_aware_from_code_lens(
     max_len: usize,
     arena: &mut RawNodeArena,
 ) -> u16 {
-    let mut per_len_start = [0usize; MAX_TREE_DEPTH as usize + 2];
-    let mut cursor = [0usize; MAX_TREE_DEPTH as usize + 2];
+    let mut per_len_start = [0usize; MAX_TREE_DEPTH as usize + 1];
+    let mut cursor = [0usize; MAX_TREE_DEPTH as usize + 1];
     let mut acc = 0usize;
     for len in 1..=max_len {
         per_len_start[len] = acc;
         cursor[len] = acc;
         acc += sym_count[len];
     }
-    per_len_start[max_len + 1] = acc;
     for (sym, &len) in code_lens.iter().enumerate() {
         if len > 0 {
             let len_usize = usize::from(len);
@@ -2476,22 +2507,12 @@ fn build_flat_aware_from_code_lens(
             continue;
         }
         let mut cur = per_len_start[len];
-        for bit in (0..=usize::from(MAX_TREE_DEPTH)).rev() {
+        // `count <= MAX_SYMBOLS == 1 << MAX_FLAT_DEPTH`, so no higher bit can be set.
+        for bit in (0..=usize::from(MAX_FLAT_DEPTH)).rev() {
             if (count & (1usize << bit)) == 0 {
                 continue;
             }
-            if bit > usize::from(MAX_FLAT_DEPTH) {
-                let chunk_bits = usize::from(MAX_FLAT_DEPTH);
-                let chunk_syms = 1usize << chunk_bits;
-                let num_subchunks = 1usize << (bit - chunk_bits);
-                let d = len - chunk_bits;
-                for _ in 0..num_subchunks {
-                    let node = arena.push_complete(cur as u16, chunk_bits as u8);
-                    buckets[d][bucket_len[d]] = node;
-                    bucket_len[d] += 1;
-                    cur += chunk_syms;
-                }
-            } else if bit == 0 {
+            if bit == 0 {
                 let sym = arena.complete_syms[cur];
                 let node = arena.push_leaf(sym);
                 buckets[len][bucket_len[len]] = node;
@@ -2634,12 +2655,8 @@ fn build_order_preserving_raw(
     let mut total_u128 = 0u128;
     for &(_, raw_w) in active_sorted {
         let w = raw_w.max(1);
-        if w < min_w {
-            min_w = w;
-        }
-        if w > max_w {
-            max_w = w;
-        }
+        min_w = min_w.min(w);
+        max_w = max_w.max(w);
         total_u128 += u128::from(w);
     }
 

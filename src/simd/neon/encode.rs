@@ -56,11 +56,31 @@ use super::P16_COMPACT_B0;
 use super::load_lut64_neon;
 use super::lut256_lookup_16;
 
-use super::super::COMPRESS_LEFT_TAB;
-use super::super::COMPRESS_RIGHT_TAB;
-use super::super::P16REV_TABA;
-use super::super::P16REV_TABB0;
 use super::super::POPCNT8;
+use super::super::tables::COMPRESS_LEFT_TAB;
+use super::super::tables::COMPRESS_RIGHT_TAB;
+use super::super::tables::P16REV_TABA;
+use super::super::tables::P16REV_TABB0;
+
+/// Rank of bit `pos` in `bm`, excluding the bit itself. Counts the whole vectors below `pos` with
+/// [`popcount_bits_neon`], then masks the vector holding `pos` instead of counting its bytes one
+/// by one.
+///
+/// # Safety
+/// The CPU must support NEON. `bm` must hold the whole 16-byte vector containing bit `pos`, and
+/// `pos < 524_288` (the `u16` lane counters' limit).
+#[inline]
+pub(in crate::simd) unsafe fn rank_before_neon(bm: &[u8], pos: usize) -> usize {
+    let full = pos & !127;
+    let head = if full == 0 {
+        0
+    } else {
+        // SAFETY: the caller's contract covers `full < pos` bits.
+        unsafe { popcount_bits_neon(bm, full) }
+    };
+    let mask = (1u128 << (pos % 128)) - 1;
+    head + (u128::from_le_bytes(bm.as_chunks::<16>().0[pos / 128]) & mask).count_ones() as usize
+}
 
 /// 64B/iter NEON popcount (`pivco-huffman/src/prims/neon.h:53-89`).
 ///
@@ -756,8 +776,8 @@ unsafe fn part64_full_p16rev(
 }
 
 /// 1-iter software-pipelined 64-wide `p16rev` NEON encoder partition (`neon.h:1046-1120`).
-/// Requires `left_out.len() >= ranks.len() + 64` and `right_out.len() >= ranks.len() + 64` when
-/// `ranks.len() >= 64` (falls back to 16-wide `vtbl1_u8` for `16..64`).
+/// Both outputs must hold `ranks.len() + 8` bytes. The 64-wide loop runs only when both hold
+/// `ranks.len() + 64`; shorter outputs and the last `16..64` ranks use 2x8-wide `vtbl1_u8`.
 #[target_feature(enable = "neon")]
 pub(in crate::simd) unsafe fn partition_ranks_neon(
     ranks: &[u8],

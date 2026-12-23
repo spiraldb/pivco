@@ -99,34 +99,34 @@ pub(crate) unsafe fn encode_spine_bits_fast<const ROOT_RIGHT: bool>(
     (child_len, child_ones)
 }
 
-/// Cache the three-symbol encoder's PEXT policy independently of decode dispatch.
-#[inline]
-pub(super) fn fast_pext_available() -> bool {
-    use core::sync::atomic::{AtomicU8, Ordering};
-    static AVAILABLE: AtomicU8 = AtomicU8::new(0);
-    let cached = AVAILABLE.load(Ordering::Relaxed);
-    if cached != 0 {
-        return cached == 2;
-    }
-    let fast = detect_fast_pext();
-    AVAILABLE.store(if fast { 2 } else { 1 }, Ordering::Relaxed);
-    fast
-}
-
+/// Whether the CPU has `BMI2` and runs `PEXT` at full speed. `arch::level` caches the answer.
 #[cold]
 #[inline(never)]
-fn detect_fast_pext() -> bool {
+pub(super) fn detect_fast_pext() -> bool {
     use core::arch::x86_64::__cpuid_count;
-    #[allow(unused_unsafe, reason = "CPUID is unsafe before Rust 1.94")]
-    // SAFETY: CPUID is available on every x86_64 CPU. Leaf 0 determines whether
+    use core::arch::x86_64::CpuidResult;
+
+    // A compile-time vector baseline can select a SIMD level even where runtime
+    // feature detection is disabled. Keep the shuffle fallback on those targets.
+    if cfg!(any(
+        target_env = "sgx",
+        miri,
+        target_os = "none",
+        target_os = "uefi"
+    )) {
+        return false;
+    }
+
+    // `__cpuid_count` is safe from Rust 1.94 on, but unsafe at the crate's MSRV.
+    let cpuid: unsafe fn(u32, u32) -> CpuidResult = __cpuid_count;
+    // SAFETY: The guard above excludes environments without CPUID. Leaf 0 determines whether
     // leaf 7's BMI2 bit is meaningful before querying leaf 7.
-    let (root, leaf1) = unsafe { (__cpuid_count(0, 0), __cpuid_count(1, 0)) };
+    let (root, leaf1) = unsafe { (cpuid(0, 0), cpuid(1, 0)) };
     if root.eax < 7 {
         return false;
     }
-    #[allow(unused_unsafe, reason = "CPUID is unsafe before Rust 1.94")]
     // SAFETY: `root.eax >= 7` guarantees leaf 7 is supported.
-    let leaf7 = unsafe { __cpuid_count(7, 0) };
+    let leaf7 = unsafe { cpuid(7, 0) };
     leaf7.ebx & (1 << 8) != 0 && pdep_cpu_policy([root.ebx, root.edx, root.ecx], leaf1.eax)
 }
 

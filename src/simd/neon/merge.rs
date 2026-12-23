@@ -38,8 +38,8 @@ use core::arch::aarch64::vst1_u8;
 use core::arch::aarch64::vst1q_u8;
 use core::arch::aarch64::vtstq_u8;
 
-use super::super::G_MERGE_SHUF0;
-use super::super::G_MERGE_SHUF1;
+use super::BIT_WEIGHTS_16;
+
 use super::super::POPCNT8;
 use super::super::merge_cst_side_tail_raw;
 use super::super::merge_vec_vec_tail_raw;
@@ -612,10 +612,6 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
     static DUP1: [u8; 16] = [2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3];
     static DUP2: [u8; 16] = [4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5];
     static DUP3: [u8; 16] = [6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7];
-    static BIT_MASK: [u8; 16] = [
-        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
-        0x80,
-    ];
 
     let l_vec = vdupq_n_u8(left_sym);
     let r_vec = vdupq_n_u8(right_sym);
@@ -623,7 +619,7 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
     let dup1 = unsafe { vld1q_u8(DUP1.as_ptr()) };
     let dup2 = unsafe { vld1q_u8(DUP2.as_ptr()) };
     let dup3 = unsafe { vld1q_u8(DUP3.as_ptr()) };
-    let bit_mask = unsafe { vld1q_u8(BIT_MASK.as_ptr()) };
+    let bit_mask = unsafe { vld1q_u8(BIT_WEIGHTS_16.as_ptr()) };
     let bm_ptr = bm.as_ptr();
     let out_ptr = out.as_mut_ptr();
     let mut pos = 0usize;
@@ -691,4 +687,60 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
         out[pos] = if mb != 0 { right_sym } else { left_sym };
         pos += 1;
     }
+}
+
+#[repr(align(16))]
+struct AlignedI8Table([[i8; 16]; 256]);
+
+/// Low-byte shuffle table for NEON 2-source 16-byte merge (`src = {R16, L16}`), folded with
+/// [`G_MERGE_SHUF1`] via `vabdq_s8(|shuf0 - shuf1|)`.
+static G_MERGE_SHUF0: AlignedI8Table = build_merge_shuf0();
+
+/// High-byte shuffle table for NEON 2-source 16-byte merge (`src = {R16, L16}`).
+static G_MERGE_SHUF1: AlignedI8Table = build_merge_shuf1();
+
+const fn build_merge_shuf0() -> AlignedI8Table {
+    let mut tab = [[0i8; 16]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut pop = 0i8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit] = pop;
+                pop += 1;
+            } else {
+                tab[mask][bit] = -16 - (bit as i8) + pop;
+            }
+            bit += 1;
+        }
+        let mut hi = 8usize;
+        while hi < 16 {
+            tab[mask][hi] = pop;
+            hi += 1;
+        }
+        mask += 1;
+    }
+    AlignedI8Table(tab)
+}
+
+const fn build_merge_shuf1() -> AlignedI8Table {
+    let mut tab = [[0i8; 16]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut pop = 0i8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit + 8] = -pop;
+                pop += 1;
+            } else {
+                let val = -16 - (bit as i8) + pop;
+                tab[mask][bit + 8] = 8 - val;
+            }
+            bit += 1;
+        }
+        mask += 1;
+    }
+    AlignedI8Table(tab)
 }

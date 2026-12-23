@@ -50,6 +50,7 @@ use core::arch::aarch64::vpaddlq_u8;
 use core::arch::aarch64::vpaddq_u8;
 use core::arch::aarch64::vqtbl1q_u8;
 use core::arch::aarch64::vreinterpret_u64_u8;
+use core::arch::aarch64::vreinterpretq_s32_u32;
 use core::arch::aarch64::vreinterpretq_s32_u64;
 use core::arch::aarch64::vreinterpretq_u8_u16;
 use core::arch::aarch64::vreinterpretq_u8_u32;
@@ -60,6 +61,7 @@ use core::arch::aarch64::vreinterpretq_u64_u32;
 use core::arch::aarch64::vrev64q_u16;
 use core::arch::aarch64::vrev64q_u32;
 use core::arch::aarch64::vshlq_n_u32;
+use core::arch::aarch64::vshlq_u32;
 use core::arch::aarch64::vshlq_u64;
 use core::arch::aarch64::vshrq_n_u32;
 use core::arch::aarch64::vst1_u8;
@@ -74,7 +76,7 @@ use core::arch::aarch64::vuzp1q_u32;
 use core::arch::aarch64::vzip1q_u64;
 use core::arch::aarch64::vzip2q_u64;
 
-use super::super::RansEncSlot16;
+use super::super::arch::RansEncSlot16;
 
 #[cfg(target_endian = "little")]
 #[repr(align(16))]
@@ -187,8 +189,8 @@ unsafe fn rans_renorm4_at(
     let words32 = vreinterpretq_u32_u8(vqtbl1q_u8(raw_w, shuf));
     // Unselected words are zero. Shifting only selected states avoids a dependent select
     // after the shift/OR; both paths retain exactly the same 32-bit state arithmetic.
-    let shifts = core::arch::aarch64::vreinterpretq_s32_u32(vandq_u32(need, vdupq_n_u32(16)));
-    vorrq_u32(core::arch::aarch64::vshlq_u32(next, shifts), words32)
+    let shifts = vreinterpretq_s32_u32(vandq_u32(need, vdupq_n_u32(16)));
+    vorrq_u32(vshlq_u32(next, shifts), words32)
 }
 
 #[cfg(target_endian = "little")]
@@ -311,7 +313,7 @@ pub(in crate::simd) unsafe fn decode_byte_rans_neon(
             let masks = vget_low_u8(vpaddq_u8(pairs, pairs));
             let m = vget_lane_u64::<0>(vreinterpret_u64_u8(masks));
             let pfx = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(masks)))
-                .wrapping_mul(0x0101010101010101);
+                .wrapping_mul(0x0101_0101_0101_0101);
             unsafe {
                 $a = rans_renorm4_at(n0, need0, (m & 15) as usize, zero8, w_bytes, word_pos);
                 $b = rans_renorm4_at(
@@ -913,8 +915,8 @@ pub(in crate::simd) unsafe fn count_pop01238_bytes_neon(bytes: &[u8], flip: u8) 
     // combining each pair of `-1` (`0xFF`) equality masks via `vaddq_u8` before `vsubq_u8` to
     // halve accumulator dependency chains.
     while pos + 32 <= len {
-        let round_end = (len - pos).min(120 * 32) & !31;
-        let stop = pos + round_end;
+        let round_len = (len - pos).min(120 * 32) & !31;
+        let stop = pos + round_len;
         let mut c0 = zero;
         let mut c1 = zero;
         let mut c2 = zero;

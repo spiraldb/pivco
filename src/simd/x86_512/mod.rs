@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! `x86_64` AVX-512 wavelet-tree kernels (`F`, `BW`, `VL`, `VBMI`, `VBMI2`, plus `BMI2` and
-//! `POPCNT`).
+//! `x86_64` AVX-512 wavelet-tree kernels (`F`, `BW`, `DQ`, `VL`, `VBMI`, `VBMI2`, plus `BMI2`
+//! and `POPCNT`).
 //!
 //! Merges move 64 symbols per step with `VPEXPANDB`, reading each bitmap word straight from
 //! memory. Flat subtrees unpack 64 codes per step with `VPMULTISHIFTQB`, rank partitions compress
@@ -20,15 +20,15 @@ use core::arch::x86_64::_bzhi_u64;
 
 pub(super) use dp::{dp_double_row_avx512, dp_sweep_row_avx512};
 pub(super) use encode::{
-    all_bytes_eq_avx512, histogram_tail_avx512, map_bytes_lut_avx512, map_bytes_lut_bounded_avx512,
-    mapped_partition, pack_eq_bytes_avx512, partition_ranks_sides_avx512, popcount_bits_avx512,
+    all_bytes_eq_avx512, histogram_tail_ice, map_bytes_lut_avx512, map_bytes_lut_bounded_avx512,
+    mapped_partition, pack_eq_bytes_avx512, partition_ranks_sides_avx512, popcount_bits_ice,
 };
 pub(super) use flat::{
     pack_flat_codes_avx512, unpack_flat_avx512, unpack_flat_d4_avx512, unpack_vertical,
 };
 pub(super) use merge::{merge_cst_cst_avx512, merge_cst_side_avx512, merge_vec_vec_avx512};
 pub(super) use rans::{
-    count_pop01238_bytes_avx512, decode_byte_rans_avx512, encode_byte_rans_avx512,
+    count_pop01238_bytes_ice, decode_byte_rans_avx512, encode_byte_rans_avx512,
     reverse_copy_u16_le_avx512,
 };
 

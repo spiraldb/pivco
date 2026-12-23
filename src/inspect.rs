@@ -467,6 +467,7 @@ fn inspect_bytes_into(
     rec: &mut Recorder,
     layout: &mut Layout,
 ) -> Result<()> {
+    let lvl = crate::simd::level();
     let mut spans = Vec::new();
     let view = ContainerView::parse(bytes, Some(&mut spans), rec)?;
     pivco_ensure!(
@@ -511,15 +512,15 @@ fn inspect_bytes_into(
                 is_raw: true,
                 headers,
                 body,
-                visits: alloc::vec::Vec::new(),
-                bitmaps: alloc::vec::Vec::new(),
+                visits: Vec::new(),
+                bitmaps: Vec::new(),
                 symbols: wire[..block_len].to_vec(),
             });
             continue;
         }
         rec.header_base = header_start;
         let decoded = ws
-            .decode_block_symbols_traced(tree, block_len, block, rec)
+            .decode_block_symbols_traced(lvl, tree, block_len, block, rec)
             .map(<[u8]>::to_vec);
         rec.rans_steps.clear();
         layout.blocks.push(BlockLayout {

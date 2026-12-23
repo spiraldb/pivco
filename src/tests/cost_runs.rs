@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! Reproducible block measurements. Running inside a test lets the AVX2 leg
-//! use the same dispatch override as the codec's cross-backend tests.
+//! cap the SIMD level the same way the codec's cross-level tests do.
 
 use std::env;
 use std::fs::File;
@@ -16,29 +16,22 @@ use rand::{RngCore, SeedableRng};
 use crate::cost::{Model, Target};
 use crate::{ByteBlock, ByteDecoder, ByteEncoder, PivcoTree, histogram};
 
-fn backend(name: &str) -> Target {
-    match name {
-        #[cfg(target_arch = "x86_64")]
-        "avx2" | "avx512" => {
-            use crate::simd::test_only;
-            test_only::set_avx512_disabled(name == "avx2");
-            assert!(test_only::has_avx2());
-            assert_eq!(test_only::has_avx512(), name == "avx512");
-            if name == "avx2" {
-                Target::Avx2
-            } else {
-                Target::Avx512
-            }
-        }
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+/// The cost model `name` and the highest SIMD level it describes on this host.
+fn backend(name: &str) -> (Target, crate::simd::Level) {
+    let target = match name {
+        "avx2" => Target::Avx2,
+        "avx512" => Target::Avx512,
         "neon" | "neon-sve" => {
             // Both use the NEON cost model. The second build allows LLVM
             // to use SVE in addition to the explicit NEON kernels.
             assert_eq!(cfg!(target_feature = "sve"), name == "neon-sve");
             Target::Neon
         }
-        _ => panic!("Unsupported cost target {name} on this host"),
-    }
+        _ => panic!("Unknown cost target {name}"),
+    };
+    let lvl = crate::simd::level_for_target(target)
+        .unwrap_or_else(|| panic!("Unsupported cost target {name} on this host"));
+    (target, lvl)
 }
 
 // Each group of 90 positions covers all widths, sizes and distributions.
@@ -98,7 +91,12 @@ fn measure(n: usize, mut run: impl FnMut()) -> f64 {
 #[ignore = "release timing sweep, see BENCHMARKING.md"]
 fn sweep() -> Result<(), Box<dyn std::error::Error>> {
     let target = env::var("PIVCO_COST_TARGET")?;
-    let model = Model::new(backend(&target));
+    let (model_target, lvl) = backend(&target);
+    crate::simd::test_only::with_level(lvl, || sweep_at(&target, &Model::new(model_target)))
+}
+
+#[expect(clippy::similar_names)]
+fn sweep_at(target: &str, model: &Model) -> Result<(), Box<dyn std::error::Error>> {
     let seed = env::var("PIVCO_COST_SEED")
         .unwrap_or_else(|_| "210".into())
         .parse()?;
