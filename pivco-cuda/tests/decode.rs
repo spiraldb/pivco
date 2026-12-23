@@ -362,3 +362,19 @@ fn packed_small_alphabets_exhaust_four_symbol_codes() {
         }
     }
 }
+
+#[test]
+fn raw_pairs_exhaust_nibbles_and_short_windows() {
+    let mut input = Vec::new();
+    for byte in 0..=255 {
+        for bit in 0..8 {
+            input.push(if byte & (1 << bit) != 0 { 231 } else { 47 });
+        }
+    }
+    for tail in 0..16 {
+        check(
+            &input[..input.len() - tail],
+            ByteOptions::ph().with_block_size(1025),
+        );
+    }
+}
