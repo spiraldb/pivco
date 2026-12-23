@@ -623,17 +623,6 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
     let bit_mask = unsafe { vld1q_u8(BIT_WEIGHTS_16.as_ptr()) };
     let bm_ptr = bm.as_ptr();
     let out_ptr = out.as_mut_ptr();
-    if (1..16).contains(&k) {
-        // Expand a short pair in a single vector. For k <= 8 the two
-        // loads read the same byte and the high lanes are discarded.
-        let bits = vcombine_u8(vdup_n_u8(bm[0]), vdup_n_u8(bm[(k - 1) >> 3]));
-        let symbols = vbslq_u8(vtstq_u8(bits, bit_mask), r_vec, l_vec);
-        let mut buf = [0; 16];
-        // SAFETY: the local array holds all 16 lanes.
-        unsafe { vst1q_u8(buf.as_mut_ptr(), symbols) };
-        out[..k].copy_from_slice(&buf[..k]);
-        return;
-    }
     let mut pos = 0usize;
 
     // 64B/iter D=1 decode: 1 SIMD 8B load -> 4x (tbl + cmtst + bsl + st1), zero GPR->SIMD moves.
@@ -688,16 +677,15 @@ pub(in crate::simd) unsafe fn merge_cst_cst_neon(
         unsafe { vst1q_u8(out_ptr.add(pos), vbslq_u8(m, r_vec, l_vec)) };
         pos += 16;
     }
-    if pos + 8 <= k {
-        let bm_vec = vdupq_n_u8(bm[pos >> 3]);
-        let m = vtstq_u8(bm_vec, bit_mask);
-        unsafe { vst1_u8(out_ptr.add(pos), vget_low_u8(vbslq_u8(m, r_vec, l_vec))) };
-        pos += 8;
-    }
-    while pos < k {
-        let mb = (bm[pos >> 3] >> (pos & 7)) & 1;
-        out[pos] = if mb != 0 { right_sym } else { left_sym };
-        pos += 1;
+    if pos < k {
+        // Expand the final 1..=15 symbols in one vector. For up to eight symbols both
+        // loads read the same byte and the high lanes are discarded.
+        let bits = vcombine_u8(vdup_n_u8(bm[pos >> 3]), vdup_n_u8(bm[(k - 1) >> 3]));
+        let symbols = vbslq_u8(vtstq_u8(bits, bit_mask), r_vec, l_vec);
+        let mut buf = [0; 16];
+        // SAFETY: the local array holds all 16 lanes.
+        unsafe { vst1q_u8(buf.as_mut_ptr(), symbols) };
+        out[pos..k].copy_from_slice(&buf[..k - pos]);
     }
 }
 
