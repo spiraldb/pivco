@@ -109,6 +109,18 @@ fn cli() -> Command {
                 .help("Also time a copy of the reference stream and print the A/A ratio"),
         )
         .arg(
+            Arg::new("size-budgets")
+                .long("size-budgets")
+                .requires("presets")
+                .num_args(0..)
+                .value_delimiter(',')
+                .value_parser(measure::SIZE_BUDGETS.map(|(value, ..)| value))
+                .help(
+                    "Also time the size-budget modes, encoded from the --mode family's base \
+                     preset for the measured backend; no value times all four",
+                ),
+        )
+        .arg(
             Arg::new("schedule")
                 .long("schedule")
                 .requires("measure")
