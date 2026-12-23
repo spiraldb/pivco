@@ -39,6 +39,14 @@ file-wide `#![allow(...)]`. Fix the code first. If a lint has to be silenced:
 - Exceptions for the whole crate go in `[lints]` in `Cargo.toml`, and those for tests in
   `clippy.toml`.
 
+# Miri tests
+
+Nightly Miri runs `tests::simd` and every test with `miri` in its name, with AVX2 enabled. It is
+thousands of times slower than native code, so these tests take their sizes from `tests::sizes`:
+the full sweep natively, a few sizes under Miri. A change that adds or alters `unsafe` code needs
+one of them to enter each new loop and tail and to land on its bounds checks. For a test elsewhere,
+add `_miri` to its name.
+
 # Golden files
 
 `tests/golden/` holds encoded containers that every reader must decode (see

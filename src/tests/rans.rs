@@ -145,12 +145,15 @@ fn byte_rans_short_word_tail_checks_every_consumed_word() -> Result<()> {
 }
 
 #[test]
-fn test_byte_rans_encode_is_identical_at_every_simd_level() -> Result<()> {
+fn test_byte_rans_encode_is_identical_at_every_simd_level_miri() -> Result<()> {
     let mut rng = StdRng::seed_from_u64(0x7261_6e73);
     let mut cases = Vec::new();
-    for len in [
-        0usize, 1, 7, 8, 9, 31, 32, 33, 63, 64, 65, 255, 256, 257, 511, 512, 1000, 4096, 32_768,
-    ] {
+    for len in super::sizes(
+        [
+            0usize, 1, 7, 8, 9, 31, 32, 33, 63, 64, 65, 255, 256, 257, 511, 512, 1000, 4096, 32_768,
+        ],
+        &[9, 2500],
+    ) {
         for density in [2u32, 10, 30] {
             let nbytes = len.div_ceil(8);
             let bm: Vec<u8> = (0..nbytes)
