@@ -369,6 +369,7 @@ const MIN_SIMD_DPT_STRIDE: usize = 36;
 /// `J = sum_s n_s * (L_s + lam * (L_s - b_s + kap[b_s])) + tc`.
 #[expect(clippy::too_many_arguments)]
 fn solve_slot_dp(
+    lvl: crate::simd::Level,
     p_prefix: &[f64],
     sigma: usize,
     lam: f64,
@@ -380,6 +381,7 @@ fn solve_slot_dp(
     out_bl: &mut [u16; MAX_TREE_DEPTH as usize + 1],
 ) -> Option<f64> {
     solve_slot_dp_with_layout(
+        lvl,
         p_prefix,
         sigma,
         lam,
@@ -389,12 +391,13 @@ fn solve_slot_dp(
         tc0,
         tc1,
         out_bl,
-        cfg!(target_arch = "x86_64"),
+        crate::simd::DP_TRIANGULAR_ROWS,
     )
 }
 
 #[expect(clippy::too_many_arguments, clippy::large_stack_arrays)]
 fn solve_slot_dp_with_layout(
+    lvl: crate::simd::Level,
     p_prefix: &[f64],
     sigma: usize,
     lam: f64,
@@ -422,7 +425,7 @@ fn solve_slot_dp_with_layout(
     };
     let dpt_stride = w.max(MIN_SIMD_DPT_STRIDE);
     // Reachable column j never exceeds t/2. Compacting both cost and traceback
-    // halves the wide Exact working set; non-x86 retains its padded SIMD rows.
+    // halves the wide Exact working set where the row kernels take triangular rows.
     let mut row_offsets = [0usize; MAX_SYMBOLS + 2];
     for t in 0..=sigma {
         row_offsets[t + 1] = row_offsets[t] + if triangular { t / 2 + 1 } else { w };
@@ -438,6 +441,7 @@ fn solve_slot_dp_with_layout(
         let mut arch =
             [MaybeUninit::<u16>::uninit(); (MAX_TREE_DEPTH as usize) * MAX_STACK_DP_PLANE];
         solve_slot_dp_inner(
+            lvl,
             p_prefix,
             sigma,
             lam,
@@ -467,6 +471,7 @@ fn solve_slot_dp_with_layout(
             arch.set_len(lmax * plane);
         }
         solve_slot_dp_inner(
+            lvl,
             p_prefix,
             sigma,
             lam,
@@ -504,6 +509,7 @@ const fn dp_simd_row_len(jcap: usize, triangular: bool) -> usize {
 
 #[expect(clippy::too_many_arguments, clippy::many_single_char_names)]
 fn solve_slot_dp_inner(
+    lvl: crate::simd::Level,
     p_prefix: &[f64],
     sigma: usize,
     lam: f64,
@@ -547,7 +553,7 @@ fn solve_slot_dp_inner(
     }
     // SAFETY: Every element of `dpt[..2 * (bcap + 1) * dpt_stride]` was initialized above.
     let dpt = unsafe { core::slice::from_raw_parts(dpt.as_ptr().cast::<f32>(), dpt.len()) };
-    let wide_avx2 = sigma >= 128 && crate::simd::packed_dp_available();
+    let packed_rows = sigma >= 128 && crate::simd::packed_dp_available(lvl);
     let mut dp0 = [0.0f32; MAX_SYMBOLS + 1];
     for k in 1..=sigma {
         dp0[k] = (p_prefix[k] - p_prefix[k - 1]) as f32;
@@ -579,9 +585,10 @@ fn solve_slot_dp_inner(
                 a_row[b] = ((l as f64) + lam * (((l - b) as f64) + kap[b])) as f32;
             }
         }
-        let packed_sweep = if wide_avx2 {
+        let packed_sweep = if packed_rows {
             let parity_len = (bcap + 1) * dpt_stride;
             Some(crate::simd::PackedDpSweep::new(
+                lvl,
                 border,
                 bmax,
                 &a_row,
@@ -612,7 +619,7 @@ fn solve_slot_dp_inner(
                 )
             };
             let simd_picks = &mut arch[prow_off..prow_off + simd_len];
-            if wide_avx2 && jcap >= 32 {
+            if packed_rows && jcap >= 32 {
                 let packed_len = 8 * (jcap + 1).div_ceil(8);
                 // SAFETY: At jcap >= 32 the packed planes take at most jcap+8
                 // bytes, fitting the 2*(jcap+1) bytes of this archived u16 row.
@@ -627,6 +634,7 @@ fn solve_slot_dp_inner(
                 continue;
             }
             if crate::simd::dp_sweep_row_simd(
+                lvl,
                 simd_row,
                 simd_picks,
                 jcap,
@@ -712,12 +720,12 @@ fn solve_slot_dp_inner(
             if jlo <= jhi2
                 && unsafe {
                     if triangular {
-                        crate::simd::dp_double_row_triangular_simd(
-                            cost, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                        crate::simd::dp_double_row_simd::<true>(
+                            lvl, cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
                         )
                     } else {
-                        crate::simd::dp_double_row_simd(
-                            cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
+                        crate::simd::dp_double_row_simd::<false>(
+                            lvl, cost, w, nrow_off, jlo, jhi2, t0, pp, a0, tcz, &dp0,
                         )
                     }
                 }
@@ -763,7 +771,7 @@ fn solve_slot_dp_inner(
         let odd = ((k ^ t) & 1) != 0;
         let j = if odd { (k - 1 - p) >> 1 } else { (k - p) >> 1 };
         let jcap = dp_row_cap(t, lmax - l, sigma)?;
-        let picked = if wide_avx2 && jcap >= 32 {
+        let picked = if packed_rows && jcap >= 32 {
             // SAFETY: This level/row used the packed kernel, which initialized
             // all eight decision planes before returning.
             let marks = unsafe {
@@ -1333,6 +1341,7 @@ pub fn joint_optimize_lengths(
     max_syms: usize,
 ) -> bool {
     joint_optimize_lengths_bounded(
+        crate::simd::level(),
         counts,
         code_lens,
         effort,
@@ -1344,7 +1353,9 @@ pub fn joint_optimize_lengths(
 }
 
 /// [`joint_optimize_lengths`] with an explicit leaf-depth bound `max_depth`.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn joint_optimize_lengths_bounded(
+    lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
     effort: JointEffort,
@@ -1536,6 +1547,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
         }
         let mut bl_c = [0u16; MAX_TREE_DEPTH as usize + 1];
         if solve_slot_dp(
+            lvl,
             &pg[..=sp],
             sp,
             JL_LAMBDA,
@@ -1554,6 +1566,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
             bl[l + glog] = bl_c[l] << glog;
         }
     } else if solve_slot_dp(
+        lvl,
         &p_prefix[..=sigma],
         sigma,
         JL_LAMBDA,
@@ -1650,7 +1663,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
 }
 
 #[cfg(test)]
-#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[cfg(feature = "std")]
 mod slot_layout_tests {
     use super::{JL_KAPPA_EFF, JL_LAMBDA, MAX_TREE_DEPTH, solve_slot_dp_with_layout};
     use alloc::vec;
@@ -1660,12 +1673,9 @@ mod slot_layout_tests {
     #[test]
     fn triangular_matches_rectangular_cost_and_traceback() {
         let mut rng = rand::rngs::StdRng::seed_from_u64(0x51_07_7A);
-        // Miri detects no AVX-512, so both settings take the same path there, and it runs fewer
-        // trials because it interprets every step of the solver.
-        let avx512_settings: &[bool] = if cfg!(miri) { &[true] } else { &[false, true] };
+        // Miri runs fewer trials because it interprets every step of the solver.
         let trials = if cfg!(miri) { 2 } else { 8 };
-        for &disable_avx512 in avx512_settings {
-            crate::simd::test_only::set_avx512_disabled(disable_avx512);
+        for lvl in crate::simd::test_only::levels() {
             let mut solved = 0;
             for sigma in [
                 2usize, 3, 7, 8, 15, 16, 31, 32, 63, 64, 65, 79, 80, 81, 127, 128, 129, 255, 256,
@@ -1690,6 +1700,7 @@ mod slot_layout_tests {
                     let mut rect = [0u16; MAX_TREE_DEPTH as usize + 1];
                     let mut tri = rect;
                     let want = solve_slot_dp_with_layout(
+                        lvl,
                         &prefix,
                         sigma,
                         lam,
@@ -1702,6 +1713,7 @@ mod slot_layout_tests {
                         false,
                     );
                     let got = solve_slot_dp_with_layout(
+                        lvl,
                         &prefix,
                         sigma,
                         lam,
@@ -1726,7 +1738,6 @@ mod slot_layout_tests {
                 solved >= 19,
                 "the comparison must include successful solves"
             );
-            crate::simd::test_only::set_avx512_disabled(false);
         }
     }
 }

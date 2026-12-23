@@ -60,22 +60,7 @@ impl Target {
     /// target where the result must not depend on the host.
     #[must_use]
     pub fn detect() -> Self {
-        #[cfg(target_arch = "x86_64")]
-        {
-            if crate::simd::x86::features().avx512 {
-                Self::Avx512
-            } else {
-                Self::Avx2
-            }
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            Self::Neon
-        }
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        {
-            Self::Avx2
-        }
+        crate::simd::cost_target(crate::simd::level())
     }
 
     const fn width(self) -> usize {

@@ -1123,7 +1123,7 @@ fn test_packed_bits_push_packed_bits_alignment_and_inverted_tails() -> Result<()
                     &mut *(core::ptr::from_mut(out.as_mut_slice()) as *mut [MaybeUninit<u8>])
                 };
                 let mut bits = crate::bytes::PackedBits::new(uninit);
-                bits.push_bytes01(&prefix_bits, false);
+                bits.push_bytes01(crate::simd::level(), &prefix_bits, false);
                 bits.push_packed_bits(&bm, n, invert);
                 bits.finish()?;
 
@@ -1271,6 +1271,7 @@ fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
                 &mut expected_body,
             )?;
             crate::codec::encode_two_leaf_block_trusted(
+                crate::simd::level(),
                 &input,
                 241,
                 false,
@@ -1300,7 +1301,22 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
         }
     }
     with_each_simd_level(|| {
-        if !crate::simd::encode_spine_available() {
+        let lvl = crate::simd::level();
+        if !crate::simd::encode_spine_available(lvl) {
+            // Fallback reuses a single bitmap plane. Declining the fast path must
+            // leave its length and contents alone.
+            let mut bm = vec![0xa7; 8];
+            assert!(!crate::codec::encode_block_symbols_spine(
+                lvl,
+                &cases[0],
+                &[alphabet[0]; 64],
+                false,
+                &mut bm,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )?);
+            assert_eq!(bm, [0xa7; 8]);
             return Ok(());
         }
         for tree in &cases {
@@ -1343,6 +1359,7 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
                             let mut bm = vec![0xA7u8; plane_bytes + 31];
                             let mut rans = Vec::new();
                             assert!(crate::codec::encode_block_symbols_spine(
+                                crate::simd::level(),
                                 tree,
                                 input,
                                 pha,
@@ -1641,7 +1658,14 @@ fn vertical_pack_appends_tiles_at_a_nonzero_rank() {
             base,
             &mut expected,
         );
-        crate::vertical::pack_flat_codes(true, depth, &ranks, base, &mut actual);
+        crate::vertical::pack_flat_codes(
+            crate::simd::level(),
+            true,
+            depth,
+            &ranks,
+            base,
+            &mut actual,
+        );
         assert_eq!(actual, expected, "depth {depth}");
     }
 }
@@ -1911,15 +1935,15 @@ fn check_root_merge(
 ) -> Result<()> {
     with_each_simd_level(|| {
         let mut decoder = ByteDecoder::new();
-        #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        crate::simd::x86_512::fused::USED_FUSION.set(false);
+        #[cfg(feature = "std")]
+        crate::simd::test_only::take_used_fusion();
         let check_dispatch = || {
-            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+            #[cfg(not(feature = "std"))]
             let _ = can_fuse;
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            #[cfg(feature = "std")]
             assert_eq!(
-                crate::simd::x86_512::fused::USED_FUSION.take(),
-                crate::simd::test_only::has_avx512() && can_fuse
+                crate::simd::test_only::take_used_fusion(),
+                crate::simd::fused_root_available(crate::simd::level()) && can_fuse
             );
         };
         assert_eq!(
@@ -2068,4 +2092,52 @@ fn format_version_round_trips_through_every_writer() -> Result<()> {
     assert_eq!(container[4], v1.to_byte());
     assert_eq!(crate::decompress_bytes(&container)?, input);
     Ok(())
+}
+
+/// Every SIMD level writes the same container, so the wire format never depends on the CPU.
+#[cfg_attr(
+    miri,
+    ignore = "compares outputs of kernels the other tests already run under Miri"
+)]
+#[test]
+fn every_simd_level_writes_the_same_bytes() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x1e7e1);
+    let mut inputs: Vec<Vec<u8>> = vec![
+        vec![],
+        vec![7; 5000],
+        (0..=255).cycle().take(70_000).collect(),
+    ];
+    for (len, alphabet) in [(1000, 2), (40_000, 3), (70_000, 12), (100_000, 256)] {
+        // Include every symbol, then skew the rest toward short codes.
+        let mut input: Vec<u8> = (0..alphabet).map(|symbol| symbol as u8).collect();
+        input.resize_with(len, || {
+            (rng.random_range(0..alphabet) * rng.random_range(0..alphabet) / (alphabet - 1)) as u8
+        });
+        inputs.push(input);
+    }
+    let presets = [
+        ByteOptions::ph(),
+        ByteOptions::pha(),
+        ByteOptions::fast(),
+        ByteOptions::op_ph(),
+        ByteOptions::op_pha(),
+        ByteOptions::pha().with_joint_effort(crate::JointEffort::Exact),
+    ];
+    let mut want = Vec::new();
+    for input in &inputs {
+        for &opts in &presets {
+            want.push(crate::compress_bytes(input, opts)?);
+        }
+    }
+    with_each_simd_level(|| {
+        let mut want = want.iter();
+        for input in &inputs {
+            for &opts in &presets {
+                let got = crate::compress_bytes(input, opts)?;
+                assert_eq!(Some(&got), want.next(), "len={} {opts:?}", input.len());
+                assert_eq!(&crate::decompress_bytes(&got)?, input);
+            }
+        }
+        Ok(())
+    })
 }

@@ -325,27 +325,22 @@ fn vertical_decode_reads_packed_bytes_and_writes_symbols_once() -> Result<()> {
     Ok(())
 }
 
+/// `detect` follows the level the decoder runs, including a level that tests cap.
+#[cfg(feature = "std")]
 #[test]
 fn detect_names_the_dispatched_backend() {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let dispatched = if crate::simd::x86::features().avx512 {
+    use crate::simd::test_only::{levels, with_level};
+    // In ascending order, x86 has scalar, AVX2, then the two AVX-512 levels.
+    for (index, lvl) in levels().into_iter().rev().enumerate() {
+        let expected = if cfg!(target_arch = "aarch64") {
+            Target::Neon
+        } else if index >= 2 {
             Target::Avx512
         } else {
             Target::Avx2
         };
-        assert_eq!(Target::detect(), dispatched);
-        #[cfg(feature = "std")]
-        {
-            crate::simd::test_only::set_avx512_disabled(true);
-            let forced = Target::detect();
-            crate::simd::test_only::set_avx512_disabled(false);
-            assert_eq!(forced, Target::Avx2);
-            assert_eq!(Target::detect(), dispatched);
-        }
+        assert_eq!(with_level(lvl, Target::detect), expected, "{lvl:?}");
     }
-    #[cfg(target_arch = "aarch64")]
-    assert_eq!(Target::detect(), Target::Neon);
 }
 
 #[test]

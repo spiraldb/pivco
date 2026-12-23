@@ -13,26 +13,14 @@ use super::{Model, Op};
 use crate::{MAX_CODE_LEN, MAX_SYMBOLS, PivcoTree, TreeOpcode};
 use price::Prices;
 
-/// Select the worker thread's backend before fitting or measuring trees.
-/// Only allow disabling instructions the CPU supports.
+/// Select the worker thread's backend before fitting or measuring trees: the highest SIMD level
+/// this CPU runs whose kernels `target` models.
 pub fn select_backend(target: super::Target) -> crate::Result<()> {
-    match target {
-        #[cfg(target_arch = "x86_64")]
-        super::Target::Avx512 | super::Target::Avx2 => {
-            use crate::simd::x86;
-            x86::DISABLE_AVX512.set(target == super::Target::Avx2);
-            let features = x86::features();
-            if features.avx2 && features.avx512 == (target == super::Target::Avx512) {
-                return Ok(());
-            }
-        }
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-        super::Target::Neon => return Ok(()),
-        _ => {}
-    }
-    Err(crate::Error::new(
-        "cannot measure the requested SIMD backend on this machine",
-    ))
+    let lvl = crate::simd::level_for_target(target).ok_or_else(|| {
+        crate::Error::new("cannot measure the requested SIMD backend on this machine")
+    })?;
+    crate::simd::set_level_cap(lvl);
+    Ok(())
 }
 
 /// Estimated decode time in nanoseconds of a block of `rows` bytes stored raw: the block
