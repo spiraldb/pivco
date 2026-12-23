@@ -12,6 +12,41 @@ with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). C
 benchmarks on CodSpeed, and compares with C only on request (see [Comparing with C in a pull
 request](#comparing-with-c-in-a-pull-request)).
 
+## Limited tree oracle
+
+The oracle answers one question: with today's wire format and decode kernels,
+which tree decodes a column fastest within a byte limit? Both stay fixed, so any
+faster tree it finds is speed the encoder could reach by choosing differently.
+Its results serve three purposes:
+
+- Measure the encoder. The gap between a preset's tree and the best tree at the
+  same size shows how much the preset's choice leaves behind, and why.
+- Check the cost model. `pivco::cost` predicts decode time from a tree's shape,
+  and the oracle uses it to propose candidates. Measured times show where its
+  rankings are wrong and provide the data to refit it.
+- Steer kernel work. The operations and shapes that dominate the best trees are
+  the ones worth optimizing. A kernel for a shape that no best tree uses cannot
+  help real data.
+
+Kernel and CPU changes move the answer, so repeat the search after either.
+
+```sh
+cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --measure
+```
+
+[`tools/oracle/README.md`](tools/oracle/README.md) covers the binary's options, its JSON Lines
+output, and the Python driver for cached searches, batch comparisons and replayable targets.
+
+### Tree oracle in a pull request
+
+Add the `bench/oracle` label to a same-repository PR to run `.github/workflows/oracle.yml` on
+an Intel AVX-512 and a Graviton NEON host. For each bitmap family (ph and pha) and block size
+(16 and 32 KiB) it searches, refines and replays trees for six real columns with the PR's build
+(`tools/oracle/ci.sh`), then posts one comment with a table per family, block size and host.
+Each row compares the fastest measured stream within a byte limit to the default encoder of the
+same family: total bytes, decode geomean and the worst column. Per-column results and replay
+data are Actions artifacts. The comment updates on each later push while the label stays.
+
 ## Byte cost model
 
 Add the `bench/byte-cost` label to a same-repository PR to run the Intel and
