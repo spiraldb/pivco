@@ -342,6 +342,32 @@ fn separate_buffers_allow_independent_origins_and_alignment() -> Result<()> {
 }
 
 #[test]
+fn raw_leaf_pairs_preserve_block_boundaries() -> Result<()> {
+    let opts = ByteOptions::ph().with_block_size(128);
+    let input: Vec<_> = (0..544).map(|i| if i % 7 < 3 { 17 } else { 231 }).collect();
+    let enc = EncodedBytes::encode(&input, opts)?;
+    assert_eq!(enc.headers(), &[0; 5]);
+    assert_eq!(enc.block_trees_le(), []);
+    super::with_each_simd_level(|| {
+        let view = enc.as_view();
+        assert_eq!(view.decode()?, input);
+        assert_eq!(view.slice_blocks(1..5)?.decode()?, input[128..]);
+        assert_eq!(view.slice_blocks(1..4)?.decode()?, input[128..512]);
+        Ok(())
+    })?;
+
+    // Keep the aggregate byte count and all markers intact while moving
+    // an interior boundary. Both malformed blocks must stay detectable.
+    let mut parts = enc.into_parts();
+    parts.offsets[20..24].copy_from_slice(&28u32.to_le_bytes());
+    assert!(parts.try_view()?.decode().is_err());
+    parts.offsets[20..24].copy_from_slice(&32u32.to_le_bytes());
+    parts.headers[2] = 1;
+    assert!(parts.try_view()?.decode().is_err());
+    Ok(())
+}
+
+#[test]
 fn test_view_rejects_malformed_parts() -> Result<()> {
     // Each block contributes one header and four body bytes.
     let input = b"ab".repeat(52);
