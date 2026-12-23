@@ -10,4 +10,7 @@ publish = false
 
 [features]
 default = []
-cuda = []
+cuda = ["dep:pivco"]
+
+[dependencies]
+pivco = { path = "..", features = ["gpu", "std"], optional = true }
