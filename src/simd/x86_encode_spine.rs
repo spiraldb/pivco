@@ -106,11 +106,14 @@ pub(super) fn detect_fast_pext() -> bool {
     use core::arch::x86_64::__cpuid_count;
     use core::arch::x86_64::CpuidResult;
 
+    // Miri has no `CPUID`; it runs the features the build enables.
+    if cfg!(miri) {
+        return cfg!(target_feature = "bmi2");
+    }
     // A compile-time vector baseline can select a SIMD level even where runtime
     // feature detection is disabled. Keep the shuffle fallback on those targets.
     if cfg!(any(
         target_env = "sgx",
-        miri,
         target_os = "none",
         target_os = "uefi"
     )) {

@@ -163,10 +163,6 @@ fn each_case(check: impl Fn(FormatVersion, &Case) -> Result<()>) {
 
 #[cfg(not(pivco_bless))]
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "too slow under Miri; `golden_files_decode_under_miri` runs instead"
-)]
 fn golden_files_decode_through_every_read_path() {
     each_case(|version, case| {
         let input = (case.input)();
@@ -333,7 +329,7 @@ fn check_view(view: &BytesView<'_>, input: &[u8]) -> Result<()> {
         );
     }
 
-    let step = if cfg!(miri) { len / 7 } else { len / 211 }.max(1);
+    let step = (len / 211).max(1);
     let positions = (0..len)
         .step_by(step)
         .chain((block_size..len).step_by(block_size))
@@ -384,7 +380,6 @@ fn check_view(view: &BytesView<'_>, input: &[u8]) -> Result<()> {
 /// Natural files are allowed to differ from what today's encoder writes.
 #[cfg(not(pivco_bless))]
 #[test]
-#[cfg_attr(miri, ignore = "runs the reference writer, which Miri need not check")]
 fn forced_golden_files_regenerate() {
     each_case(|_, case| {
         if case.kind == Kind::Forced {
@@ -402,10 +397,6 @@ fn forced_golden_files_regenerate() {
 /// the optional fields and pads, and vertical flat nodes with whole tiles and with tails.
 #[cfg(not(pivco_bless))]
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "decodes every file once more; the decode test covers miri"
-)]
 fn golden_files_cover_the_format() {
     for v in &VERSIONS {
         let mut seen = Seen::default();
@@ -652,7 +643,6 @@ fn golden_files_are_listed() {
 /// With `Choice::Canonical` everywhere, the reference writer writes what the encoder writes
 /// without adaptive bitmaps, so the two agree on the layout of every node and flat code.
 #[test]
-#[cfg_attr(miri, ignore = "runs the reference writer, which Miri need not check")]
 fn reference_writer_matches_the_encoder() -> Result<()> {
     let inputs: [(&[u8], Vec<u8>, usize); 4] = [
         (v1::MIXED_TREE, v1::mixed_input(), v1::MIXED_BLOCK),
