@@ -16,3 +16,6 @@ large as the original input. The decoder owns the uploaded stream and
 workspace. Keep the same CUDA device selected until the decoder is dropped.
 `time_device_graph` measures repeated GPU work with setup and readback
 outside the CUDA events. Verify the returned bytes against CPU decode.
+
+Enable `cost` to inspect logical GPU work, or `oracle` to compare candidate
+streams on replay. See [GPU oracle](../tools/oracle/GPU.md) for usage.

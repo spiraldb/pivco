@@ -8,6 +8,9 @@ on:
       - 'src/**'
       - 'tests/golden/**'
       - 'Cargo.toml'
+      - 'tools/oracle/gpu*.py'
+      - 'tools/oracle/test_gpu.py'
+      - 'tools/oracle/refit.py'
   push:
     branches: [develop]
     paths: ['pivco-cuda/**', 'src/**', '.github/workflows/cuda.yml']
@@ -30,6 +33,8 @@ jobs:
       - run: cargo test --locked --manifest-path pivco-cuda/Cargo.toml --no-default-features
         env:
           CUDA_HOME: /no-cuda
+
+      - run: python3 -B -m unittest discover -s tools/oracle -p test_gpu.py
 
   device:
     if: >-

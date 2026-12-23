@@ -107,7 +107,7 @@ def lstsq(gram, rhs, idx):
     return [m[r][k] / m[r][r] if m[r][r] else 0.0 for r in range(k)]
 
 
-def solve(gram, rhs):
+def solve(gram, rhs, terms=TERMS):
     """Non-negative least squares on the normal equations (Lawson-Hanson active set)."""
     n = len(rhs)
     d = [math.sqrt(gram[i][i]) or 1.0 for i in range(n)]
@@ -136,7 +136,7 @@ def solve(gram, rhs):
                 x[i] = 0.0
                 active.remove(i)
                 free.append(i)
-    return dict(zip(TERMS, (x[i] / d[i] for i in range(n))))
+    return dict(zip(terms, (x[i] / d[i] for i in range(n))))
 
 
 def configs(runs):
