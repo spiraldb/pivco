@@ -122,8 +122,13 @@ fn byte_rans_short_word_tail_checks_every_consumed_word() -> Result<()> {
     // keep running even after all real words have been consumed.
     for count in 0..=32 {
         let mut bitmap = [0u8; 32 * 6 + 7];
-        bitmap[..count].fill(0xff);
-        bitmap[32..32 + count].fill(0xff);
+        // Visit every lane in a noncontiguous order. Distinct rare symbols
+        // catch shuffled words landing in the wrong lanes.
+        for i in 0..count {
+            let lane = (i * 9) % 32;
+            bitmap[lane] = 0xff;
+            bitmap[32 + lane] = 0xe0 | lane as u8;
+        }
         let len = bitmap.len() * 8;
         let payload = byte_rans_payload(&bitmap, len, false, 0);
         assert_eq!(payload.len(), BM_RANS_STATE_BYTES + count * 2);
