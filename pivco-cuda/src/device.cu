@@ -276,6 +276,12 @@ __device__ __forceinline__ void store_window(uint8_t* dst, uint4 v, unsigned val
     }
 }
 
+__device__ __forceinline__ uint32_t expand_binary4(uint32_t nibble, uint32_t left, uint32_t right) {
+    // Four copies seven bits apart put one successive bit in each byte.
+    const uint32_t spread = (nibble * 0x204081u) & 0x01010101u;
+    return left ^ (spread * 255 & (left ^ right));
+}
+
 __device__ void unpack_root(const uint4 root, const Tile tile, const uint8_t* wire,
                             const uint8_t* symbols, uint8_t* out) {
     const unsigned depth = root.w >> 16;
@@ -285,6 +291,17 @@ __device__ void unpack_root(const uint4 root, const Tile tile, const uint8_t* wi
             case 0: {
                 const unsigned fill = root.y * 0x01010101u;
                 v = make_uint4(fill, fill, fill, fill);
+                break;
+            }
+            case 1: {
+                // The last two-byte load may read into the zero guard.
+                const uint32_t bits = u16le(wire + root.x + i / 8);
+                const uint32_t left = uint8_t(root.y) * 0x01010101u;
+                const uint32_t right = uint8_t(root.z) * 0x01010101u;
+                v = make_uint4(expand_binary4(bits & 15, left, right),
+                               expand_binary4((bits >> 4) & 15, left, right),
+                               expand_binary4((bits >> 8) & 15, left, right),
+                               expand_binary4(bits >> 12, left, right));
                 break;
             }
 #define FLAT(D) case D: v = decode_flat16<D>(wire, root.x, i, symbols + root.y); break
@@ -297,7 +314,10 @@ __device__ void unpack_root(const uint4 root, const Tile tile, const uint8_t* wi
 }
 
 static bool packed_root(const Node& n) {
-    return !n.kind || (n.kind >= 2 && n.kind <= 8);
+    // Collapsed children can still have a stored population. In that
+    // case prepare() continues to validate it before this unpacker.
+    return !n.kind || (n.kind >= 2 && n.kind <= 8)
+        || (n.kind == 16 && (n.left & n.right & LEAF));
 }
 
 __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
@@ -311,7 +331,7 @@ __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __res
     if (!(tile.root & LEAF)) {
         const uint4 root = __ldg(nodes + tile.root);
         const unsigned kind = root.w >> 16;
-        if (kind == 0 || (kind >= 2 && kind <= 8)) {
+        if (kind <= 8) {
             unpack_root(root, tile, wire, symbols, out);
             return;
         }
