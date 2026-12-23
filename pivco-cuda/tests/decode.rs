@@ -170,16 +170,13 @@ fn sparse_and_rans_both_polarities_and_corruption() {
         let bad = EncodedBytes::from_bytes(&wire).unwrap();
         assert!(bad.decode().is_err());
         let mut decoder = CudaDecoder::new(bad.as_view()).unwrap();
-        assert!(
-            decoder
-                .decode_into(&mut vec![0; input.len()], Kernel::General)
-                .is_err()
-        );
-        assert!(
-            decoder
-                .time_device_graph(Kernel::General, 2, &mut vec![0; input.len()])
-                .is_err()
-        );
+        for &kernel in KERNELS {
+            let mut out = vec![0xa5; input.len()];
+            assert!(decoder.decode_into(&mut out, kernel).is_err());
+            assert!(out.iter().all(|&b| b == 0xa5));
+            assert!(decoder.time_device_graph(kernel, 2, &mut out).is_err());
+            assert!(out.iter().all(|&b| b == 0xa5));
+        }
     }
 
     // The left subtree collapses to a literal, so the root takes the packed raw
@@ -377,4 +374,23 @@ fn raw_pairs_exhaust_nibbles_and_short_windows() {
             ByteOptions::ph().with_block_size(1025),
         );
     }
+}
+
+#[test]
+fn mixed_binary_entropy_blocks_and_unaligned_tail() {
+    let block = 32767;
+    let input: Vec<u8> = (0..block * 4 + 23)
+        .map(|i| {
+            let stride = [2, 17, 1024, 1, 3][i / block];
+            if i % stride == 0 { 249 } else { 17 }
+        })
+        .collect();
+    let opts = ByteOptions::pha()
+        .with_block_size(block)
+        .with_segment_blocks(0);
+    let encoded = EncodedBytes::encode(&input, opts).unwrap();
+    let plan = pivco::gpu::DecodePlan::new(encoded.as_view()).unwrap();
+    assert!(plan.nodes.iter().any(|n| (17..=18).contains(&n.kind)));
+    assert!(plan.nodes.iter().any(|n| (32..64).contains(&n.kind)));
+    check(&input, opts);
 }

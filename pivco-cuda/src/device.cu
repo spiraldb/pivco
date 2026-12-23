@@ -282,6 +282,85 @@ __device__ __forceinline__ uint32_t expand_binary4(uint32_t nibble, uint32_t lef
     return left ^ (spread * 255 & (left ^ right));
 }
 
+__global__ void decode_binary_rans(const Node* nodes, const uint2* jobs, uint32_t njobs,
+                                   const uint8_t* wire, const uint32_t* tables,
+                                   uint8_t* output, uint32_t* error) {
+    const uint32_t job = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    if (job >= njobs) return;
+    const uint32_t lane = threadIdx.x & 31;
+    const uint2 task = jobs[job];
+    const Node node = nodes[task.x];
+    const uint8_t* src = wire + node.src;
+    const uint32_t nb = (node.n + 7) / 8;
+    const uint32_t left = uint8_t(node.left) * 0x01010101u;
+    const uint32_t right = uint8_t(node.right) * 0x01010101u;
+    uint32_t state = u32le(src + 4 * lane), cursor = 128, ones = 0;
+    if (__any_sync(FULL, state < (1u << 15))) { fail(error); return; }
+    const uint32_t* table = tables + ((node.kind - 32) & 15) * 2048;
+    for (uint32_t base = 0; base < nb; base += 32) {
+        const uint32_t entry = table[state & 2047];
+        uint32_t value = entry & 255;
+        if (node.kind >= 48) value ^= 255;
+        const uint32_t pos = (base + lane) * 8;
+        if (pos < node.n) {
+            const uint32_t valid = min(8u, node.n - pos);
+            ones += __popc(value & ((1u << valid) - 1));
+            const uint32_t lo = expand_binary4(value & 15, left, right);
+            const uint32_t hi = expand_binary4(value >> 4, left, right);
+            const uint64_t packed = uint64_t(lo) | (uint64_t(hi) << 32);
+            if (valid == 8 && ((task.y + pos) & 7) == 0)
+                *reinterpret_cast<uint64_t*>(output + task.y + pos) = packed;
+            else for (uint32_t k = 0; k < valid; ++k)
+                output[task.y + pos + k] = uint8_t(packed >> (8 * k));
+        }
+        state = (entry >> 19) * (state >> 11) + ((entry >> 8) & 2047);
+        const uint32_t mask = __ballot_sync(FULL, state < (1u << 15));
+        const uint32_t consumed = 2 * __popc(mask);
+        if (cursor + consumed > node.aux) { fail(error); return; }
+        if (state < (1u << 15)) {
+            const uint32_t offset = 2 * __popc(mask & ((1u << lane) - 1));
+            state = (state << 16) | u16le(src + cursor + offset);
+        }
+        cursor += consumed;
+    }
+    if (__any_sync(FULL, state != (1u << 15)) || cursor != node.aux) fail(error);
+    for (int step = 16; step; step >>= 1)
+        ones += __shfl_down_sync(FULL, ones, step);
+    const uint32_t total = ones;
+    if (lane == 0 && node.expected_right != FULL && total != node.expected_right) fail(error);
+}
+
+// Sparse binary roots are a fill plus validated exceptions, avoiding a dense bitmap.
+__global__ void decode_binary_sparse(const Node* nodes, const uint2* jobs, const uint8_t* wire,
+                                     uint8_t* output, uint32_t* error) {
+    __shared__ uint32_t invalid;
+    const uint2 task = jobs[blockIdx.x];
+    const Node node = nodes[task.x];
+    const uint8_t* src = wire + node.src;
+    if (threadIdx.x == 0) {
+        const uint32_t ones = node.kind == 17 ? node.aux : node.n - node.aux;
+        invalid = node.aux > node.n || (node.expected_right != FULL && ones != node.expected_right);
+    }
+    __syncthreads();
+    for (uint32_t i = threadIdx.x; i < node.aux; i += blockDim.x) {
+        const uint32_t pos = u16le(src + 2 * i);
+        if (pos >= node.n || (i && pos <= u16le(src + 2 * (i - 1)))) atomicExch(&invalid, 1u);
+    }
+    __syncthreads();
+    if (invalid) { if (threadIdx.x == 0) fail(error); return; }
+    const uint8_t common = uint8_t(node.kind == 17 ? node.left : node.right);
+    const uint8_t rare = uint8_t(node.kind == 17 ? node.right : node.left);
+    const uint64_t fill = common * 0x0101010101010101ull;
+    for (uint32_t pos = 8 * threadIdx.x; pos < node.n; pos += 8 * blockDim.x) {
+        if ((task.y & 7) == 0 && node.n - pos >= 8)
+            *reinterpret_cast<uint64_t*>(output + task.y + pos) = fill;
+        else for (uint32_t k = 0; k < 8 && pos + k < node.n; ++k) output[task.y + pos + k] = common;
+    }
+    __syncthreads();
+    for (uint32_t i = threadIdx.x; i < node.aux; i += blockDim.x)
+        output[task.y + u16le(src + 2 * i)] = rare;
+}
+
 __device__ void unpack_root(const uint4 root, const Tile tile, const uint8_t* wire,
                             const uint8_t* symbols, uint8_t* out) {
     const unsigned depth = root.w >> 16;
@@ -387,6 +466,9 @@ __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __res
 }
 
 struct Context {
+    uint2 *rans = nullptr, *sparse = nullptr;
+    uint32_t *other = nullptr;
+    uint32_t nrans = 0, nsparse = 0, nother = 0;
     uint4* compact = nullptr;
     Tile* fast_tiles = nullptr;
     uint32_t nfast = 0;
@@ -400,6 +482,7 @@ struct Context {
     size_t len = 0;
     ~Context() {
         if (stream) cudaStreamDestroy(stream);
+        cudaFree(rans); cudaFree(sparse); cudaFree(other);
         cudaFree(fast_tiles); cudaFree(compact);
         cudaFree(nodes); cudaFree(tiles); cudaFree(jobs); cudaFree(tables);
         cudaFree(packed_ranks); cudaFree(wire); cudaFree(symbols); cudaFree(out); cudaFree(error);
@@ -436,14 +519,38 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     // General traversal retains the original list.
     std::unique_ptr<Tile[]> fast(new (std::nothrow) Tile[ntiles]);
     if (!fast) return int(cudaErrorMemoryAllocation);
+    std::unique_ptr<uint2[]> rans(new (std::nothrow) uint2[njobs]);
+    std::unique_ptr<uint2[]> sparse(new (std::nothrow) uint2[njobs]);
+    std::unique_ptr<uint32_t[]> other(new (std::nothrow) uint32_t[njobs]);
+    std::unique_ptr<bool[]> direct(new (std::nothrow) bool[nnodes]());
+    if (!rans || !sparse || !other || !direct) return int(cudaErrorMemoryAllocation);
     for (size_t i = 0; i < ntiles; ++i) {
         Tile tile = tiles[i];
+        // A leaf pair below a deeper split still needs its ranks.
+        // Mark only whole-block roots for direct expansion.
+        if (!(tile.root & LEAF)) {
+            const Node& root = nodes[tile.root];
+            if (root.kind >= 17 && root.kind < 64 && (root.left & root.right & LEAF)) {
+                if (!tile.pos) {
+                    const uint2 job = make_uint2(tile.root, tile.out);
+                    if (root.kind < 32) sparse[ctx->nsparse++] = job;
+                    else rans[ctx->nrans++] = job;
+                    direct[tile.root] = true;
+                }
+                continue;
+            }
+        }
         if (!(tile.root & LEAF) && packed_root(nodes[tile.root])) {
             if (tile.pos) continue;
             tile.n = nodes[tile.root].n;
         }
         fast[ctx->nfast++] = tile;
     }
+    for (size_t i = 0; i < njobs; ++i)
+        if (!direct[jobs[i]]) other[ctx->nother++] = jobs[i];
+    if (ctx->nrans) CHECK(upload(ctx->rans, rans.get(), ctx->nrans));
+    if (ctx->nsparse) CHECK(upload(ctx->sparse, sparse.get(), ctx->nsparse));
+    if (ctx->nother) CHECK(upload(ctx->other, other.get(), ctx->nother));
     CHECK(upload(ctx->fast_tiles, fast.get(), ctx->nfast));
     CHECK(upload(ctx->compact, compact.get(), nnodes));
     CHECK(upload(ctx->nodes, nodes, nnodes)); CHECK(upload(ctx->tiles, tiles, ntiles));
@@ -465,11 +572,19 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
 
 static int launch(Context* ctx, bool specialized) {
     CHECK(cudaMemsetAsync(ctx->error, 0, sizeof(uint32_t), ctx->stream));
-    if (ctx->njobs) prepare<<<(ctx->njobs + 3) / 4, 128, 0, ctx->stream>>>(
-        ctx->nodes, ctx->jobs, ctx->njobs, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
+    if (specialized && ctx->nrans)
+        decode_binary_rans<<<(ctx->nrans + 3) / 4, 128, 0, ctx->stream>>>(
+            ctx->nodes, ctx->rans, ctx->nrans, ctx->wire, ctx->tables, ctx->out, ctx->error);
+    if (specialized && ctx->nsparse)
+        decode_binary_sparse<<<ctx->nsparse, 256, 0, ctx->stream>>>(
+            ctx->nodes, ctx->sparse, ctx->wire, ctx->out, ctx->error);
+    const auto count = specialized ? ctx->nother : ctx->njobs;
+    const auto jobs = specialized ? ctx->other : ctx->jobs;
+    if (count) prepare<<<(count + 3) / 4, 128, 0, ctx->stream>>>(
+        ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
     if (specialized && ctx->nfast) decode_native<<<ctx->nfast, 256, 0, ctx->stream>>>(
         ctx->compact, ctx->fast_tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
-    else if (ctx->ntiles) decode<<<ctx->ntiles, 256, 0, ctx->stream>>>(
+    else if (!specialized && ctx->ntiles) decode<<<ctx->ntiles, 256, 0, ctx->stream>>>(
         ctx->nodes, ctx->tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     return int(cudaGetLastError());
 }
