@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use crate::bitmap_rans::write_split_node_bitmap;
 use crate::error::Result;
 use crate::error::pivco_err;
+use crate::simd::Level;
 use crate::simd::PARTITION_SLACK;
 use crate::simd::pack_eq_bytes;
 use crate::simd::partition_ranks_for_children;
@@ -34,7 +35,9 @@ fn pad_body(body: &mut Vec<u8>, start: usize) {
 }
 
 /// Pack a trusted two-leaf block directly from symbols, bypassing rank mapping and partitioning.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn encode_two_leaf_block_trusted(
+    lvl: Level,
     symbols: &[u8],
     right_sym: u8,
     pha_enabled: bool,
@@ -52,7 +55,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
     if !pha_enabled {
         // PH only needs the raw bitmap unless every symbol goes to the same leaf.
         body.resize(start + nbytes.next_multiple_of(4), 0);
-        let k_right = pack_eq_bytes(symbols, right_sym, &mut body[start..start + nbytes]);
+        let k_right = pack_eq_bytes(lvl, symbols, right_sym, &mut body[start..start + nbytes]);
         let marker = if k_right == 0 {
             BitmapMarker::AllZero
         } else if k_right == n {
@@ -66,8 +69,9 @@ pub(crate) fn encode_two_leaf_block_trusted(
         headers.push(marker.to_byte());
         return Ok(());
     }
-    let k_right = pack_eq_bytes(symbols, right_sym, &mut bm_scratch[..nbytes]);
+    let k_right = pack_eq_bytes(lvl, symbols, right_sym, &mut bm_scratch[..nbytes]);
     write_split_node_bitmap(
+        lvl,
         &bm_scratch[..nbytes],
         n,
         k_right,
@@ -86,6 +90,7 @@ pub(crate) fn encode_two_leaf_block_trusted(
 /// Append one block of leaf ranks, padding only the body to a multiple of four bytes.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn encode_block_ranks(
+    lvl: Level,
     tree: &PivcoTree,
     ranks: &[u8],
     root_mapping: Option<(&[u8; 256], u8)>,
@@ -98,6 +103,7 @@ pub(crate) fn encode_block_ranks(
 ) -> Result<()> {
     let start = body.len();
     encode_node(
+        lvl,
         tree,
         0,
         ranks,
@@ -116,6 +122,7 @@ pub(crate) fn encode_block_ranks(
 
 #[expect(clippy::too_many_arguments)]
 fn encode_node(
+    lvl: Level,
     tree: &PivcoTree,
     node_idx: u16,
     ranks: &[u8],
@@ -140,7 +147,7 @@ fn encode_node(
             base_rank,
             vertical,
         } => {
-            pack_flat_codes(*vertical, *depth, ranks, *base_rank, body);
+            pack_flat_codes(lvl, *vertical, *depth, ranks, *base_rank, body);
             Ok(())
         }
         PivcoNode::Internal {
@@ -164,6 +171,7 @@ fn encode_node(
             let (left_buf, right_buf) = level.split_at_mut(stride);
             let k_right = if let Some((lut, max_sym)) = root_mapping {
                 crate::simd::partition_mapped_root(
+                    lvl,
                     ranks,
                     lut,
                     max_sym,
@@ -176,6 +184,7 @@ fn encode_node(
                 )
             } else {
                 partition_ranks_for_children(
+                    lvl,
                     ranks,
                     *pivot_rank,
                     &mut bm_scratch[..nbytes],
@@ -190,6 +199,7 @@ fn encode_node(
             }
 
             write_split_node_bitmap(
+                lvl,
                 &bm_scratch[..nbytes],
                 n,
                 k_right,
@@ -207,6 +217,7 @@ fn encode_node(
                 && let ChildSpec::Node(l_idx) = *left_child
             {
                 encode_node(
+                    lvl,
                     tree,
                     l_idx,
                     &left_buf[..k_left],
@@ -224,6 +235,7 @@ fn encode_node(
                 && let ChildSpec::Node(r_idx) = *right_child
             {
                 encode_node(
+                    lvl,
                     tree,
                     r_idx,
                     &right_buf[..k_right],

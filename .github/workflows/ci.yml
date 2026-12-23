@@ -44,6 +44,7 @@ jobs:
         run: |
             cargo clippy --all-features --all-targets
             cargo clippy --all-targets
+            cargo clippy -p pivco-oracle --all-targets
       - name: Rust Lint - No file-wide lint attributes
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -57,20 +58,23 @@ jobs:
             rustup target add wasm32-unknown-unknown
             cargo clippy --target wasm32-unknown-unknown --lib
             cargo clippy --target wasm32-unknown-unknown --lib --all-features
+      - name: Test the offline tree oracle driver
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 -B -m unittest discover -s tools/oracle
       - name: Test the report scripts
         if: matrix.os == 'ubuntu-latest'
         run: python3 -B -m unittest discover -s scripts
       - name: Rust Test
         run: |
             cargo test --workspace --all-features
-            cargo test --workspace
+            cargo test --workspace --exclude pivco-oracle
       - name: Rust Test (x86_64 AVX2 + POPCNT)
         if: matrix.os == 'ubuntu-latest'
         env:
           RUSTFLAGS: "-C target-feature=+avx2,+popcnt"
         run: |
             cargo test --workspace --all-features
-            cargo test --workspace
+            cargo test --workspace --exclude pivco-oracle
 
   docs:
     name: Docs

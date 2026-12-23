@@ -32,7 +32,14 @@ use crate::bitmap_rans::write_split_node_bitmap;
 /// Encodes `bm` (`len` bits) as a byte-rANS payload: initial states, then words in read order.
 fn byte_rans_payload(bm: &[u8], len: usize, xor_flip: bool, table_idx: usize) -> Vec<u8> {
     let mut words_rev = Vec::new();
-    let states = encode_static_byte_rans_into(bm, len, xor_flip, table_idx, &mut words_rev);
+    let states = encode_static_byte_rans_into(
+        crate::simd::level(),
+        bm,
+        len,
+        xor_flip,
+        table_idx,
+        &mut words_rev,
+    );
     let mut payload: Vec<u8> = states.iter().flat_map(|s| s.to_le_bytes()).collect();
     payload.extend(words_rev.iter().rev().flat_map(|w| w.to_le_bytes()));
     payload
@@ -42,6 +49,8 @@ fn byte_rans_payload(bm: &[u8], len: usize, xor_flip: bool, table_idx: usize) ->
 fn test_static_bernoulli_table_invariants() {
     for p_num in 1u64..=16 {
         let freqs = compute_bernoulli_freqs(p_num);
+        let (_, model_freqs, _) = crate::bitmap_rans::static_enc_model(p_num as usize - 1);
+        assert_eq!(model_freqs, freqs.map(u32::from));
         let sum: u32 = freqs.iter().map(|&f| u32::from(f)).sum();
         assert_eq!(sum, BM_PROB_SCALE, "p_num={p_num}");
         assert!(freqs.iter().all(|&f| f >= 1), "p_num={p_num}");
@@ -76,7 +85,15 @@ fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
 
         let decode = |payload: &[u8]| -> Result<Vec<u8>> {
             let mut out = vec![MaybeUninit::uninit(); bm.len()];
-            Ok(decode_static_byte_rans(payload, len, xor_flip, table_idx, &mut out)?.to_vec())
+            Ok(decode_static_byte_rans(
+                crate::simd::level(),
+                payload,
+                len,
+                xor_flip,
+                table_idx,
+                &mut out,
+            )?
+            .to_vec())
         };
         let simd = (
             decode(&payload)?,
@@ -111,14 +128,15 @@ fn byte_rans_short_word_tail_checks_every_consumed_word() -> Result<()> {
         let payload = byte_rans_payload(&bitmap, len, false, 0);
         assert_eq!(payload.len(), BM_RANS_STATE_BYTES + count * 2);
         with_each_simd_level(|| {
+            let lvl = crate::simd::level();
             let mut out = [MaybeUninit::uninit(); 32 * 6 + 7];
             assert_eq!(
-                decode_static_byte_rans(&payload, len, false, 0, &mut out)?,
+                decode_static_byte_rans(lvl, &payload, len, false, 0, &mut out)?,
                 bitmap
             );
             if count != 0 {
                 let short = &payload[..payload.len() - 2];
-                assert!(decode_static_byte_rans(short, len, false, 0, &mut out).is_err());
+                assert!(decode_static_byte_rans(lvl, short, len, false, 0, &mut out).is_err());
             }
             Ok(())
         })?;
@@ -164,7 +182,14 @@ fn test_byte_rans_encode_is_identical_at_every_simd_level() -> Result<()> {
     with_each_simd_level(|| {
         for ((bm, len, xor_flip, table_idx), expected) in cases.iter().zip(&scalar) {
             let mut words = Vec::new();
-            let states = encode_static_byte_rans_into(bm, *len, *xor_flip, *table_idx, &mut words);
+            let states = encode_static_byte_rans_into(
+                crate::simd::level(),
+                bm,
+                *len,
+                *xor_flip,
+                *table_idx,
+                &mut words,
+            );
             assert_eq!(
                 (states, words),
                 *expected,
@@ -204,9 +229,15 @@ fn test_byte_rans_all_16_tables_and_xor_flip_bit_exact() -> Result<()> {
                 let payload = byte_rans_payload(&bm, len, xor_flip, table_idx);
                 with_each_simd_level(|| {
                     let mut out = vec![MaybeUninit::uninit(); nbytes];
-                    let decoded =
-                        decode_static_byte_rans(&payload, len, xor_flip, table_idx, &mut out)?
-                            .to_vec();
+                    let decoded = decode_static_byte_rans(
+                        crate::simd::level(),
+                        &payload,
+                        len,
+                        xor_flip,
+                        table_idx,
+                        &mut out,
+                    )?
+                    .to_vec();
                     assert_eq!(
                         decoded, bm,
                         "mismatch for table={table_idx}, xor_flip={xor_flip}, len={len}"
@@ -241,7 +272,17 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
     let mut hdr = Vec::new();
     let mut body = Vec::new();
     write_split_node_bitmap(
-        &bm, len, k_right, 0, true, true, &mut words, &mut hdr, &mut body, 0,
+        crate::simd::level(),
+        &bm,
+        len,
+        k_right,
+        0,
+        true,
+        true,
+        &mut words,
+        &mut hdr,
+        &mut body,
+        0,
     )?;
     let BitmapMarker::Rans { table, .. } = BitmapMarker::from_byte(hdr[0])? else {
         panic!("expected a rANS bitmap");
@@ -252,9 +293,23 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
         .saturating_sub(1)
         .min(15);
     let mut chosen_words = Vec::new();
-    encode_static_byte_rans_into(&bm, len, false, chosen, &mut chosen_words);
+    encode_static_byte_rans_into(
+        crate::simd::level(),
+        &bm,
+        len,
+        false,
+        chosen,
+        &mut chosen_words,
+    );
     let mut density_words = Vec::new();
-    encode_static_byte_rans_into(&bm, len, false, density_idx, &mut density_words);
+    encode_static_byte_rans_into(
+        crate::simd::level(),
+        &bm,
+        len,
+        false,
+        density_idx,
+        &mut density_words,
+    );
     assert_ne!(chosen, density_idx);
     assert!(
         chosen_words.len() < density_words.len(),

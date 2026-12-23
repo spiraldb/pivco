@@ -45,6 +45,7 @@ impl<'a> EncodedBitmap<'a> {
     )]
     pub(super) fn materialize<'s>(
         self,
+        lvl: crate::simd::Level,
         len: usize,
         bm_scratch: &'s mut [MaybeUninit<u8>],
         trace: &mut impl Trace,
@@ -55,12 +56,13 @@ impl<'a> EncodedBitmap<'a> {
         if let Self::Raw(slice) = self {
             return Ok(slice);
         }
-        self.materialize_coded(len, bm_scratch, trace)
+        self.materialize_coded(lvl, len, bm_scratch, trace)
     }
 
     #[inline(never)]
     fn materialize_coded<'s>(
         self,
+        lvl: crate::simd::Level,
         len: usize,
         bm_scratch: &'s mut [MaybeUninit<u8>],
         trace: &mut impl Trace,
@@ -86,6 +88,7 @@ impl<'a> EncodedBitmap<'a> {
                     bm_scratch.len()
                 );
                 let dense = decode_static_byte_rans_traced(
+                    lvl,
                     payload,
                     len,
                     flip,

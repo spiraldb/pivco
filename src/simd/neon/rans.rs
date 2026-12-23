@@ -78,8 +78,8 @@ use core::arch::aarch64::vuzp1q_u32;
 use core::arch::aarch64::vzip1q_u64;
 use core::arch::aarch64::vzip2q_u64;
 
-use super::super::AlignedU8Table16;
-use super::super::RansEncSlot16;
+use super::super::arch::RansEncSlot16;
+use super::super::tables::AlignedU8Table16;
 
 /// Expand packed little-endian words into eight lanes in one table lookup. Unselected
 /// lanes get zero because 0xff is outside the 16-byte source register.

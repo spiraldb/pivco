@@ -9,6 +9,21 @@ short `## Summary` describing only what the PR changes:
 - Do not reference draft or source PRs (`Extracted from #...`, `Split out of #...`).
 - Do not list excluded changes, LOC counts, or `## Verification` command/test-count checklists.
 
+# Judging tree choice and kernels
+
+- A kernel changes speed only: identical encoded bytes and decoded values. Kernels every tree
+  passes through (histograms, rANS, partitions) are judged on throughput.
+- A fast path for one tree shape needs evidence that real data uses the shape: the
+  [tree oracle](tools/oracle/README.md) must show the shape in the fastest measured trees for
+  real columns.
+- An encoder preset is judged by its decode gap to the fastest measured tree of its own bitmap
+  family (ph or pha) at the same encoded size, and by its encode time. The fastest measured
+  tree is the best of the oracle's pool, not a proven optimum.
+- The cost model is judged by how well it orders trees against measured decode times on
+  held-out rounds.
+- Add the `bench/oracle` label to a PR that changes tree choice or the cost model; see
+  [BENCHMARKING.md](BENCHMARKING.md#tree-oracle-in-a-pull-request).
+
 # Lint exceptions
 
 These rules cover everything except the benchmarks (`benches/` and `pivco-bench/`), which may use
