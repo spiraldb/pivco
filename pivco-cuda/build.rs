@@ -16,6 +16,9 @@ fn main() {
     if env::var_os("CARGO_FEATURE_COST").is_some() {
         nvcc.arg("-DPIVCO_COST");
     }
+    if env::var_os("CARGO_FEATURE_ORACLE").is_some() {
+        nvcc.arg("-DPIVCO_ORACLE");
+    }
     let status = nvcc
         .args([
             "-O3",

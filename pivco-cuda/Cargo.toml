@@ -11,7 +11,14 @@ publish = false
 [features]
 default = []
 cuda = ["dep:pivco"]
-cost = ["cuda","pivco/gpu-cost"]
+cost = ["cuda", "pivco/gpu-cost"]
+
+oracle = ["cost", "dep:serde_json"]
 
 [dependencies]
+serde_json = { version = "1", optional = true }
 pivco = { path = "..", features = ["gpu", "std"], optional = true }
+
+[[bin]]
+name = "oracle"
+required-features = ["oracle"]
