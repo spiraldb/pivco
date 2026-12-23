@@ -139,6 +139,13 @@ fn unpack_vertical<K: Isa>(
     }
 }
 
+#[cfg_attr(
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )),
+    expect(unused_variables, reason = "the token steers only the SIMD kernels")
+)]
 fn unpack_tiles<K: Isa>(isa: K, depth: u8, src: &[u8], lut: &[u8; 256], full: &mut [u8]) {
     #[cfg(any(
         target_arch = "x86_64",
@@ -147,11 +154,6 @@ fn unpack_tiles<K: Isa>(isa: K, depth: u8, src: &[u8], lut: &[u8; 256], full: &m
     if simd::try_unpack_vertical(isa, depth, src, lut, full) {
         return;
     }
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    )))]
-    let _ = isa;
     let d = usize::from(depth);
     let tile = tile_len(d);
     let size = tile * d / 8;

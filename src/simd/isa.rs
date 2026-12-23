@@ -3,21 +3,23 @@
 
 //! Instruction-set tokens: the SIMD level a caller has proved the CPU supports.
 //!
-//! The block decoder picks a token once per block with [`with_isa!`] and passes it to every
-//! kernel, so the kernels branch on the token instead of checking the CPU per call. A token's
-//! answers are constants, so a decoder generic over it compiles to direct kernel calls.
-//! [`Runtime`] answers by checking the CPU, for callers that do not hold a token.
+//! The block decoder and the predicate walk pick a token once per block with [`with_isa!`] and
+//! pass it to every merge and flat unpack, which branch on the token instead of checking the CPU
+//! per call. A token's answers are constants, so a walk generic over it compiles to direct kernel
+//! calls. [`Runtime`] answers by checking the CPU, for callers that do not hold a token. rANS
+//! bitmap decoding and the popcounts check the CPU themselves, once per bitmap.
 //!
 //! Only this module can make the x86 tokens, and only after checking the CPU (or when the build
 //! enables their features, see [`super::x86::features`]): holding one is the proof the `unsafe`
-//! kernel calls rely on. [`Isa`] is sealed, so no other module can implement it.
-
-mod sealed {
-    pub(crate) trait Sealed {}
-}
+//! kernel calls rely on.
 
 /// A SIMD level the CPU is known to support. See the module docs.
-pub(crate) trait Isa: sealed::Sealed + Copy {
+///
+/// # Safety
+///
+/// `unsafe` code calls kernels on the strength of these answers: a method may return `true` only
+/// if the CPU has the features it names.
+pub(crate) unsafe trait Isa: Copy {
     /// The CPU has every feature of [`super::x86::X86Features::avx512`], `AVX2` and `POPCNT`.
     #[cfg(target_arch = "x86_64")]
     fn avx512(self) -> bool;
@@ -35,25 +37,24 @@ pub(crate) trait Isa: sealed::Sealed + Copy {
 #[derive(Clone, Copy)]
 pub(crate) struct Runtime;
 
-impl sealed::Sealed for Runtime {}
-
-impl Isa for Runtime {
+// SAFETY: every answer is a check of the CPU.
+unsafe impl Isa for Runtime {
     #[cfg(target_arch = "x86_64")]
     #[inline]
     fn avx512(self) -> bool {
-        super::x86::features().avx512()
+        super::x86::features().avx512
     }
 
     #[cfg(target_arch = "x86_64")]
     #[inline]
     fn avx2(self) -> bool {
-        super::x86::features().avx2()
+        super::x86::features().avx2
     }
 
     #[cfg(target_arch = "x86_64")]
     #[inline]
     fn popcnt(self) -> bool {
-        super::x86::features().popcnt()
+        super::x86::features().popcnt
     }
 }
 
@@ -61,9 +62,8 @@ impl Isa for Runtime {
 #[derive(Clone, Copy)]
 pub(crate) struct Portable;
 
-impl sealed::Sealed for Portable {}
-
-impl Isa for Portable {
+// SAFETY: it never answers `true`.
+unsafe impl Isa for Portable {
     #[cfg(target_arch = "x86_64")]
     #[inline]
     fn avx512(self) -> bool {
@@ -94,15 +94,13 @@ impl Avx512 {
     #[inline]
     pub(crate) fn detect() -> Option<Self> {
         let feats = super::x86::features();
-        (feats.avx512() && feats.avx2() && feats.popcnt()).then_some(Self(()))
+        (feats.avx512 && feats.avx2 && feats.popcnt).then_some(Self(()))
     }
 }
 
+// SAFETY: `detect` is the only constructor and checks every feature.
 #[cfg(target_arch = "x86_64")]
-impl sealed::Sealed for Avx512 {}
-
-#[cfg(target_arch = "x86_64")]
-impl Isa for Avx512 {
+unsafe impl Isa for Avx512 {
     #[inline]
     fn avx512(self) -> bool {
         true
@@ -130,15 +128,13 @@ impl Avx2 {
     #[inline]
     pub(crate) fn detect() -> Option<Self> {
         let feats = super::x86::features();
-        (feats.avx2() && feats.popcnt()).then_some(Self(()))
+        (feats.avx2 && feats.popcnt).then_some(Self(()))
     }
 }
 
+// SAFETY: `detect` is the only constructor and checks both features.
 #[cfg(target_arch = "x86_64")]
-impl sealed::Sealed for Avx2 {}
-
-#[cfg(target_arch = "x86_64")]
-impl Isa for Avx2 {
+unsafe impl Isa for Avx2 {
     #[inline]
     fn avx512(self) -> bool {
         false

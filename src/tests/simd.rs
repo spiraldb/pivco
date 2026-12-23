@@ -10,7 +10,11 @@ use crate::simd::PARTITION_SLACK;
 use crate::simd::accumulate_histogram_simd;
 use crate::simd::decode_byte_rans;
 use crate::simd::encode_byte_rans_simd;
+#[cfg(target_arch = "x86_64")]
+use crate::simd::isa::Isa;
 use crate::simd::isa::Runtime;
+#[cfg(target_arch = "x86_64")]
+use crate::simd::isa::with_isa;
 use crate::simd::map_bytes_lut;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec;
@@ -65,6 +69,19 @@ fn naive_merge(bm: &[u8], k: usize, left: &[u8], right: &[u8]) -> (Vec<u8>, usiz
         }
     }
     (out, rc)
+}
+
+/// A token that is weaker than the CPU would only show as a slower decode.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn block_token_is_the_best_level_the_cpu_has() -> Result<()> {
+    with_each_simd_level(|| {
+        let cpu = crate::simd::x86::features();
+        let avx2 = cpu.avx2 && cpu.popcnt;
+        let token = with_isa!(isa => (isa.avx512(), isa.avx2(), isa.popcnt()));
+        assert_eq!(token, (avx2 && cpu.avx512, avx2, avx2));
+        Ok(())
+    })
 }
 
 #[test]
