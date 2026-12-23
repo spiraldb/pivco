@@ -896,6 +896,35 @@ mod tests {
     }
 
     #[test]
+    fn column_estimate_follows_encoded_blocks_in_order() {
+        let mut input = b"abbcccccdddddddd".repeat(1500);
+        input.extend_from_slice(b"abcd");
+        let opts = ByteOptions::pha()
+            .with_block_size(400)
+            .with_segment_blocks(0);
+        let buf = compress_bytes(&input, opts).unwrap();
+        let mut trees = Vec::new();
+        let view = BytesView::parse(&buf, &mut trees).unwrap();
+        assert_eq!(view.num_blocks(), 61);
+        assert!(!view.block_is_raw(0) && view.block_is_raw(60));
+        let model = Model::new(Target::Neon);
+        let coded = model
+            .estimate(view.block_tree(0), &histogram(&input[..400]), 400, true)
+            .unwrap()
+            .decode_ns();
+        // Sum in stream order so rounding preserves exact ties.
+        let mut expected = 0.;
+        for _ in 0..60 {
+            expected += coded;
+        }
+        expected += raw_decode_ns(model, 4).unwrap();
+        // The column's own block size differs from the stream's.
+        let column = Column::new(input, model, 4096, true).unwrap();
+        let breakdown = column.breakdown(&buf, true).unwrap();
+        assert_eq!(breakdown.column_ns.to_bits(), expected.to_bits());
+    }
+
+    #[test]
     fn presets_are_the_library_presets_in_their_family() {
         let expected = [
             ByteOptions::ph(),
