@@ -17,8 +17,8 @@
 //! The encoder measures each candidate's real size and estimates its decode time from its own
 //! per-block trees and exact block histograms. Since the sizes are measured, the bound holds by
 //! construction, and the output is byte-identical to [`compress_bytes`](crate::compress_bytes)
-//! with [`BudgetChoice::options`]: no new stream shape and no new decode path. Encoding costs
-//! about seven encodes of the input, two of them exact slot DPs.
+//! with [`BudgetChoice::options`]. Up to seven tree fits run. When two options yield the same
+//! single-tree plan, the encoder writes its payload only once.
 
 use alloc::vec::Vec;
 
@@ -165,20 +165,22 @@ pub fn compress_bytes_budgeted_into(
     out: &mut Vec<u8>,
 ) -> Result<BudgetChoice> {
     let mut enc = ByteEncoder::new();
+    let mut seen = Vec::new();
+    let lvl = crate::simd::level();
     budgeted_into_with(input, base, budget, target, out, |opts, buf| {
-        enc.compress_into(input, opts, buf)
+        enc.write_candidate(lvl, input, opts, buf, Some(&mut seen))
     })
 }
 
 /// [`compress_bytes_budgeted_into`] with `encode` appending the container of `input` for the
-/// given options to the buffer.
+/// given options to the buffer, returning false for a duplicate plan.
 pub(crate) fn budgeted_into_with(
     input: &[u8],
     base: ByteOptions,
     budget: SizeBudget,
     target: Target,
     out: &mut Vec<u8>,
-    mut encode: impl FnMut(ByteOptions, &mut Vec<u8>) -> Result<()>,
+    mut encode: impl FnMut(ByteOptions, &mut Vec<u8>) -> Result<bool>,
 ) -> Result<BudgetChoice> {
     let cands = candidates(base);
     if input.is_empty() {
@@ -195,11 +197,17 @@ pub(crate) fn budgeted_into_with(
             candidates: 1,
         });
     }
+    let mut successful = 0;
     let mut encoded: Vec<(ByteOptions, Vec<u8>)> = Vec::with_capacity(cands.len());
     for (i, &opts) in cands.iter().enumerate() {
         let mut buf = Vec::new();
         match encode(opts, &mut buf) {
-            Ok(()) => encoded.push((opts, buf)),
+            Ok(wrote) => {
+                successful += 1;
+                if wrote {
+                    encoded.push((opts, buf));
+                }
+            }
             // The first candidate must succeed; the others may hit a limit the first does not.
             Err(e) if i == 0 => return Err(e),
             Err(_) => {}
@@ -242,7 +250,7 @@ pub(crate) fn budgeted_into_with(
         bytes: buf.len(),
         smallest_bytes: smallest,
         model_decode_ns: ns,
-        candidates: encoded.len(),
+        candidates: successful,
     })
 }
 

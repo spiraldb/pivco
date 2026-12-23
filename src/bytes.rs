@@ -1172,16 +1172,36 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<()> {
+        self.write_candidate(lvl, input, opts, out, None)
+            .map(|_| ())
+    }
+
+    /// Return false for a plan already written in this budget search. Only
+    /// share plans for the same input, block size, bitmap family and version.
+    pub(crate) fn write_candidate(
+        &mut self,
+        lvl: Level,
+        input: &[u8],
+        opts: ByteOptions,
+        out: &mut Vec<u8>,
+        seen: Option<&mut Vec<TreePlan>>,
+    ) -> Result<bool> {
         let block_size = opts.resolved_block_size()?;
         let max_depth = opts.resolved_max_depth()?;
         if input.is_empty() {
             out.extend_from_slice(
                 &EncodedBytes::encode_in_at(lvl, input, opts, ByteParts::default())?.to_bytes()?,
             );
-            return Ok(());
+            return Ok(true);
         }
         let plan = plan_trees(lvl, input, opts, block_size, max_depth, &mut self.seg_hists)?;
         opts.ensure_writable(plan.as_ref())?;
+        // A single tree may still have per-segment raw overrides. Compare
+        // the complete plan, and retain only single-tree plans to bound memory.
+        let cache = seen.filter(|_| plan.trees.len() == 1);
+        if cache.as_ref().is_some_and(|plans| plans.contains(&plan)) {
+            return Ok(false);
+        }
         self.write_container_framed(
             lvl,
             input,
@@ -1193,7 +1213,10 @@ impl ByteEncoder {
             None,
             out,
         )?;
-        Ok(())
+        if let Some(plans) = cache {
+            plans.push(plan);
+        }
+        Ok(true)
     }
 
     /// Writes a non-empty container into `out` (reserving header, writing `plan`'s first tree and
@@ -2816,7 +2839,8 @@ fn le_u32_at(words: &[u8], i: usize) -> u32 {
 }
 
 /// The trees a container codes its blocks with, and which tree each block uses.
-struct TreePlan {
+#[derive(PartialEq, Eq)]
+pub(crate) struct TreePlan {
     trees: Vec<PivcoTree>,
     /// Little-endian `u16` tree index per block, or empty when there is one tree.
     block_trees: Vec<u8>,

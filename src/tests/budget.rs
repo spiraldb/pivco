@@ -276,6 +276,42 @@ fn budget_keeps_order_preserving_trees() -> Result<()> {
 }
 
 #[test]
+fn duplicate_budget_streams_keep_first_options_and_candidate_count() -> Result<()> {
+    // All efforts produce the same two-leaf stream, including at the short tail.
+    let input: Vec<_> = (0..259).map(|i| (i % 2) as u8).collect();
+    for block in [0, 1, 64] {
+        let base = ByteOptions::pha().with_block_size(block);
+        let options = candidates(base);
+        let expected = compress_bytes(&input, options[0])?;
+        let mut encoder = crate::ByteEncoder::new();
+        let mut plans = Vec::new();
+        for (i, &opts) in options.iter().enumerate() {
+            assert_eq!(compress_bytes(&input, opts)?, expected);
+            let mut out = vec![0x55];
+            let wrote = encoder.write_candidate(
+                crate::simd::level(),
+                &input,
+                opts,
+                &mut out,
+                Some(&mut plans),
+            )?;
+            assert_eq!(wrote, i == 0);
+            assert_eq!(&out[1..], if wrote { expected.as_slice() } else { &[] });
+        }
+        let choice = check(
+            &input,
+            base,
+            SizeBudget::Regular,
+            Target::Avx512,
+            expected.len(),
+        )?;
+        assert_eq!(choice.options, options[0]);
+        assert_eq!(choice.candidates, options.len());
+    }
+    Ok(())
+}
+
+#[test]
 fn budget_skips_candidates_that_fail() -> Result<()> {
     let input = text(if cfg!(miri) { 3000 } else { 20 << 10 });
     for base in BASES {
@@ -285,7 +321,7 @@ fn budget_skips_candidates_that_fail() -> Result<()> {
                 return Err(Error::new("refused"));
             }
             buf.extend(compress_bytes(&input, opts)?);
-            Ok(())
+            Ok(true)
         };
         let mut out = vec![1];
         let choice = budgeted_into_with(
