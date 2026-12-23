@@ -52,6 +52,13 @@ jobs:
               echo "::error::Use #[expect] on the item that needs it (see AGENTS.md)"
               exit 1
             fi
+      - name: Rust Lint - Clippy (x86_64 AVX-512 fixed at build time)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          RUSTFLAGS: "-C target-cpu=icelake-server"
+        run: |
+            cargo clippy --all-features --all-targets
+            cargo clippy --all-targets
       - name: Rust Lint - Clippy (wasm32, scalar kernels)
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -75,6 +82,18 @@ jobs:
         run: |
             cargo test --workspace --all-features
             cargo test --workspace --exclude pivco-oracle
+      # Unit tests take feature sets as fixed only without `std`, which pivco-oracle turns on. The
+      # hosted runners that forks use may lack AVX-512.
+      - name: Rust Test (x86_64 AVX-512 fixed at build time)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          RUSTFLAGS: "-C target-feature=+avx2,+popcnt,+bmi2,+gfni,+avx512f,+avx512bw,+avx512dq,+avx512vl,+avx512vbmi,+avx512vbmi2,+avx512vpopcntdq,+avx512bitalg"
+        run: |
+            if grep -q avx512_vbmi2 /proc/cpuinfo; then
+              cargo test --workspace --exclude pivco-oracle
+            else
+              echo "::notice::This runner has no AVX-512 VBMI2, skipping"
+            fi
 
   docs:
     name: Docs

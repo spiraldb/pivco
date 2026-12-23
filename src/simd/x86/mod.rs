@@ -58,7 +58,7 @@ pub(super) use rans::reverse_copy_u16_le_avx2;
 #[derive(Clone, Copy)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "one flag per runtime-detected feature set"
+    reason = "one flag per detected feature set"
 )]
 pub(crate) struct X86Features {
     pub(crate) popcnt: bool,
@@ -71,6 +71,40 @@ pub(crate) struct X86Features {
     /// `avx512` plus `GFNI` and `AVX512_BITALG`, for the positional histogram.
     pub(crate) avx512_hist: bool,
 }
+
+/// Tests and the offline oracle turn feature sets off at run time (`DISABLE_AVX512`,
+/// `DISABLE_AVX2`), so builds with those switches never take a set as fixed.
+const SWITCHABLE: bool = cfg!(all(any(test, feature = "oracle"), feature = "std"));
+
+/// The feature sets that the build enables (`-C target-cpu` or `-C target-feature`), so checks for
+/// them fold away.
+///
+/// `-C target-cpu=icelake-server`, `sapphirerapids`, `znver4` and newer fix every set.
+/// `x86-64-v4` fixes only `AVX2` and `POPCNT`, as it lacks `VBMI` and `VBMI2`.
+const BUILD: X86Features = {
+    let avx512 = !SWITCHABLE
+        && cfg!(all(
+            target_feature = "avx512f",
+            target_feature = "avx512bw",
+            target_feature = "avx512dq",
+            target_feature = "avx512vl",
+            target_feature = "avx512vbmi",
+            target_feature = "avx512vbmi2",
+            target_feature = "bmi2",
+            target_feature = "popcnt"
+        ));
+    X86Features {
+        popcnt: !SWITCHABLE && cfg!(target_feature = "popcnt"),
+        avx2: !SWITCHABLE && cfg!(target_feature = "avx2"),
+        avx512,
+        avx512_vpopcnt: avx512 && cfg!(target_feature = "avx512vpopcntdq"),
+        avx512_hist: avx512
+            && cfg!(all(
+                target_feature = "gfni",
+                target_feature = "avx512bitalg"
+            )),
+    }
+};
 
 #[cfg(feature = "std")]
 static X86_FEATURES: LazyLock<X86Features> = LazyLock::new(|| {
@@ -104,8 +138,25 @@ std::thread_local! {
     pub(super) static DISABLE_AVX2: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
+/// The feature sets the CPU has: those the build enables as constants, the rest as detected at run
+/// time. A build that enables every set never runs the detection.
 #[inline]
 pub(crate) fn features() -> X86Features {
+    if BUILD.avx2 && BUILD.avx512_vpopcnt && BUILD.avx512_hist {
+        return BUILD;
+    }
+    let cpu = detected();
+    X86Features {
+        popcnt: BUILD.popcnt || cpu.popcnt,
+        avx2: BUILD.avx2 || cpu.avx2,
+        avx512: BUILD.avx512 || cpu.avx512,
+        avx512_vpopcnt: BUILD.avx512_vpopcnt || cpu.avx512_vpopcnt,
+        avx512_hist: BUILD.avx512_hist || cpu.avx512_hist,
+    }
+}
+
+#[inline]
+fn detected() -> X86Features {
     #[cfg(feature = "std")]
     {
         #[cfg(any(test, feature = "oracle"))]
