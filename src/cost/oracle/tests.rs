@@ -5,6 +5,54 @@ use super::super::{NONE, fixed};
 use super::*;
 use crate::cost::{OpScale, Target};
 
+#[test]
+fn skipping_dominated_pairs_preserves_the_first_tree_on_ties() {
+    // Equal sums along each diagonal give several distinct trees at one
+    // price. Sweep an incumbent through every prefix of dominated rows.
+    let pool: Vec<_> = (0..12)
+        .map(|id| {
+            let bytes = id % 6;
+            Point {
+                cost: Cost {
+                    bytes,
+                    ns: (5 - bytes) as f64,
+                },
+                node: Node::Leaf(id as u8),
+            }
+        })
+        .collect();
+    let left = Span { start: 0, end: 6 };
+    let right = Span { start: 6, end: 12 };
+    let local = Cost { bytes: 1, ns: 1.5 };
+    for bound in 0..=12 {
+        let mut actual = Frontier::default();
+        let mut expected = Frontier::default();
+        let incumbent = Cost {
+            bytes: 0,
+            ns: f64::from(bound) + 0.5,
+        };
+        actual.insert(incumbent, Node::Leaf(0));
+        expected.insert(incumbent, Node::Leaf(0));
+        actual.combine(left, right, local, &pool);
+        for i in left.start..left.end {
+            for j in right.start..right.end {
+                expected.insert(local + pool[i].cost + pool[j].cost, Node::Split(i, j));
+            }
+        }
+        let key = |p: &Point| {
+            let split = match p.node {
+                Node::Split(i, j) => Some((i, j)),
+                _ => None,
+            };
+            (p.cost.bytes, p.cost.ns.to_bits(), split)
+        };
+        assert!(
+            actual.0.iter().map(key).eq(expected.0.iter().map(key)),
+            "bound={bound}"
+        );
+    }
+}
+
 // Independent enumeration over *serialized* trees. In particular this
 // tries both packed layouts even when a split has exactly the same depth.
 fn enumerate(symbols: &[u8], levels: usize) -> Vec<Vec<u8>> {
