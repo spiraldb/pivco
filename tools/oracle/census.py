@@ -41,8 +41,45 @@ def paired(reference, row):
 
 
 def pool(rows):
-    """Streams eligible for a pick: every row except the A/A copy of the reference."""
-    return [r for r in rows if r["tree"] != "@aa"]
+    """Streams eligible for a pick: no A/A copy and no size-budget mode, which are judged."""
+    return [r for r in rows if r["tree"] != "@aa" and "tier_pct" not in r]
+
+
+def encoder_floor(rows):
+    """The smallest stream among the family's presets: not a mode, the default or the copy."""
+    sizes = [
+        r["bytes"]
+        for r in pool(rows)
+        if r["tree"].startswith("@") and r["tree"] != "@default"
+    ]
+    if not sizes:
+        raise ValueError("size-budget modes need the family's preset rows; pass --presets")
+    return min(sizes)
+
+
+def modes(columns, family):
+    """Per tier: each mode against the fastest pool stream within that tier of the pool floor."""
+    table = {}
+    for rows in columns.values():
+        eligible = pool(rows)
+        floor = min(r["bytes"] for r in eligible)
+        encoder = encoder_floor(rows) if any("tier_pct" in r for r in rows) else None
+        base = reference(eligible, family)
+        for row in (r for r in rows if "tier_pct" in r):
+            pct = row["tier_pct"]
+            best = budget_pick(eligible, pct)
+            table.setdefault((row["tree"][1:], pct), []).append(
+                dict(
+                    speed=paired(best, row),
+                    size=row["bytes"] / floor,
+                    pool_ok=row["bytes"] <= floor * (100 + pct) // 100,
+                    encoder_ok=row["bytes"] <= encoder * (100 + pct) // 100,
+                    encode=row["encode_ns"] / base["encode_ns"]
+                    if base.get("encode_ns")
+                    else None,
+                )
+            )
+    return dict(sorted(table.items(), key=lambda kv: kv[0][1]))
 
 
 def budget_pick(rows, pct):
@@ -103,6 +140,7 @@ def summarize(columns, family):
         ref = reference(rows, family)
         picks = [(f"+{pct}%", budget_pick(rows, pct)) for pct in BUDGETS]
         picks += [(r["tree"][1:], r) for r in rows if r["tree"].startswith("@")]
+        # `rows` is already the pool, so modes and the A/A copy are not listed here.
         for name, row in picks:
             table.setdefault(name, []).append(
                 (row["bytes"] / floor, size / report(row), paired(ref, row))
@@ -142,6 +180,23 @@ def print_family(family, columns, top):
     print(f"| pick | size / floor | GB/s | x vs {family} |\n|---|---|---|---|")
     for name, (size, gbps, speed) in summarize(columns, family).items():
         print(f"| {name} | {size:.4f} | {gbps:.2f} | {speed:.3f} |")
+    table = modes(columns, family)
+    if table:
+        print(
+            f"\n| {family} mode | tier | size / pool floor | x vs pool best (geomean) | worst "
+            f"| in pool limit | in encoder limit | encode x {family} |\n"
+            "|---|---|---|---|---|---|---|---|"
+        )
+        for (name, pct), cells in table.items():
+            encode = [c["encode"] for c in cells if c["encode"]]
+            print(
+                f"| {name} | +{pct}% | {geomean(c['size'] for c in cells):.4f} "
+                f"| {geomean(c['speed'] for c in cells):.3f} "
+                f"| {min(c['speed'] for c in cells):.3f} "
+                f"| {sum(c['pool_ok'] for c in cells)}/{len(cells)} "
+                f"| {sum(c['encoder_ok'] for c in cells)}/{len(cells)} "
+                f"| {f'{geomean(encode):.2f}' if encode else 'n/a'} |"
+            )
     aa = noise(columns)
     if aa:
         print(f"\nA/A |ln ratio| median {aa[0]:.4f}, max {aa[1]:.4f} over {aa[2]} runs")
