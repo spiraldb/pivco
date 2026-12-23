@@ -311,3 +311,54 @@ fn golden_streams_match_cpu() -> pivco::Result<()> {
     assert!(checked > 0);
     Ok(())
 }
+
+#[test]
+fn packed_small_alphabets_exhaust_four_symbol_codes() {
+    // Every packed selector combination, including high-bit symbol values. A raw
+    // parent also exercises eight-symbol windows at arbitrary bit positions.
+    for depth in 2..=4u8 {
+        let symbols: Vec<u8> = (0..1u32 << depth)
+            .map(|rank| (rank as u8).wrapping_mul(197).wrapping_add(83))
+            .collect();
+        let mut flat = vec![depth];
+        flat.extend_from_slice(&symbols);
+        let input: Vec<u8> = (0..1u32 << (4 * depth))
+            .flat_map(|codes| {
+                (0..4).map({
+                    let symbols = &symbols;
+                    move |i| symbols[((codes >> (i * depth)) & ((1 << depth) - 1)) as usize]
+                })
+            })
+            .collect();
+        for raw_parent in [false, true] {
+            let (tree, data) = if raw_parent {
+                let mut wire = vec![1, 0, 251];
+                wire.extend_from_slice(&flat);
+                let mut data = Vec::new();
+                for chunk in input.chunks(11) {
+                    data.push(251);
+                    data.extend_from_slice(chunk);
+                }
+                (PivcoTree::from_bytes(&wire).unwrap(), data)
+            } else {
+                (PivcoTree::from_bytes(&flat).unwrap(), input.clone())
+            };
+            for block_size in [257, 32768] {
+                let encoded = cpu_reference::encode(
+                    &data,
+                    tree.clone(),
+                    ByteOptions::ph().with_block_size(block_size),
+                )
+                .unwrap();
+                assert_eq!(encoded.decode().unwrap(), data);
+                let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
+                for kernel in [Kernel::General, Kernel::Specialized] {
+                    let mut output = vec![0xa5; data.len() + 19];
+                    decoder.decode_into(&mut output, kernel).unwrap();
+                    assert_eq!(&output[..data.len()], data);
+                    assert_eq!(&output[data.len()..], &[0xa5; 19]);
+                }
+            }
+        }
+    }
+}
