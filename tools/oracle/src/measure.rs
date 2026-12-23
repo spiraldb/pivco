@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::ArgMatches;
+use pivco::cost::oracle::raw_decode_ns;
 use pivco::cost::{Op, Target};
 use pivco::inspect::{NodeRef, TreeNode, tree_nodes};
 use pivco::{
@@ -134,6 +135,9 @@ fn contexts(tree: &PivcoTree) -> Vec<String> {
 /// and histogram. Shares follow the unrefit cost model; they are not profiled.
 #[derive(Default)]
 struct Breakdown {
+    /// Every block in stream order, raw blocks included, at its actual length.
+    column_ns: f64,
+    /// Coded blocks only, as the sum of `steps`.
     model_ns: f64,
     /// `<op>@<context>` to decode `[ns, instructions, bytes]`.
     steps: BTreeMap<String, [f64; 3]>,
@@ -156,6 +160,7 @@ impl Breakdown {
             })
             .collect();
         serde_json::json!({
+            "column_ns": self.column_ns,
             "model_ns": self.model_ns,
             "steps": steps,
             "ops": self.ops,
@@ -580,6 +585,7 @@ impl Column {
         for b in 0..view.num_blocks() {
             if view.block_is_raw(b) {
                 out.raw_blocks += 1;
+                out.column_ns += raw_decode_ns(self.model, view.block_len(b))?;
                 continue;
             }
             let tree = view.block_tree(b);
@@ -592,6 +598,7 @@ impl Column {
             let estimate = self
                 .model
                 .estimate(tree, &histogram(data), data.len(), pha)?;
+            out.column_ns += estimate.decode_ns();
             for step in &estimate.steps {
                 let work = step.decode;
                 if work.ns == 0. {
@@ -812,6 +819,8 @@ impl Column {
 #[cfg(test)]
 mod tests {
     use super::{Column, MAX_BATCH, PRESETS, batch_for, contexts, preset, verify_decode};
+    use pivco::cost::oracle::raw_decode_ns;
+    use pivco::cost::{Model, Target};
     use pivco::{ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes, histogram};
 
     #[test]
@@ -863,6 +872,27 @@ mod tests {
         assert!((breakdown.model_ns - expected).abs() <= 1e-9 * expected);
         let ops: f64 = breakdown.ops.values().sum();
         assert!((ops - expected).abs() <= 1e-9 * expected);
+    }
+
+    #[test]
+    fn column_estimate_prices_raw_fallback_and_short_coded_tail() {
+        let mut input: Vec<u8> = (0..4096u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        input.extend(b"aaab".repeat(900));
+        let buf = compress_bytes(&input, ByteOptions::pha().with_block_size(4096)).unwrap();
+        let mut trees = Vec::new();
+        let view = BytesView::parse(&buf, &mut trees).unwrap();
+        assert!(view.block_is_raw(0) && !view.block_is_raw(1));
+        let model = Model::new(Target::Neon);
+        let tail = model
+            .estimate(view.block_tree(1), &histogram(&input[4096..]), 3600, true)
+            .unwrap();
+        let expected = raw_decode_ns(model, 4096).unwrap() + tail.decode_ns();
+        let column = Column::new(input, model, 4096, true).unwrap();
+        let breakdown = column.breakdown(&buf, true).unwrap();
+        assert_eq!(breakdown.column_ns.to_bits(), expected.to_bits());
+        assert!(breakdown.model_ns < breakdown.column_ns);
     }
 
     #[test]

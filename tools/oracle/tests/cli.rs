@@ -164,6 +164,7 @@ fn measure_and_replay() {
     assert_eq!(base["bytes"].as_u64(), Some(default.len() as u64));
     assert!(base["model_decode_ns"].is_null());
     for row in &rows {
+        assert!(row["column_ns"].as_f64().is_some_and(|ns| ns > 0.));
         assert_eq!(row["times_ns"].as_array().unwrap().len(), 4);
         assert!(row["bytes"].as_u64().is_some() && row["tree"].as_str().is_some());
         assert!(row["batch"].as_u64().is_some_and(|batch| batch >= 1));

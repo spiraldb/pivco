@@ -188,6 +188,7 @@ def measure(worker, settings, candidates, rounds):
                     names=row["labels"],
                     tree=row["tree"],
                     bytes=int(row["bytes"]),
+                    column_ns=float(row["column_ns"]),
                     # The default encoder's row has no single tree to project.
                     projected_ns=(
                         None
