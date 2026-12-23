@@ -1094,33 +1094,37 @@ pub(crate) mod level_caps {
     }
 }
 
-/// Cross-check the levels exercised by tests against an independent detector.
-/// Otherwise a regression in detection can silently skip every vector test.
-#[cfg(all(test, feature = "std", not(miri)))]
-#[test]
-fn levels_match_host_features() {
-    use std::is_x86_feature_detected as has;
+#[cfg(test)]
+mod tests {
+    #[cfg(all(feature = "std", not(miri)))]
+    /// Cross-check the levels exercised by tests against an independent detector.
+    /// Otherwise a regression in detection can silently skip every vector test.
+    #[test]
+    fn levels_match_host_features() {
+        use super::{Kind, Level, level_caps};
+        use std::is_x86_feature_detected as has;
 
-    let avx2 = has!("avx2") && has!("popcnt");
-    let avx512 = avx2
-        && has!("avx512f")
-        && has!("avx512bw")
-        && has!("avx512vl")
-        && has!("avx512vbmi")
-        && has!("avx512vbmi2")
-        && has!("avx512dq")
-        && has!("bmi2");
-    let ice = avx512 && has!("avx512vpopcntdq") && has!("gfni") && has!("avx512bitalg");
-    let mut levels = level_caps::levels().into_iter().rev().map(Level::get);
-    assert_eq!(levels.next(), Some(Kind::Scalar));
-    if avx2 {
-        assert_eq!(levels.next(), Some(Kind::Avx2));
+        let avx2 = has!("avx2") && has!("popcnt");
+        let avx512 = avx2
+            && has!("avx512f")
+            && has!("avx512bw")
+            && has!("avx512vl")
+            && has!("avx512vbmi")
+            && has!("avx512vbmi2")
+            && has!("avx512dq")
+            && has!("bmi2");
+        let ice = avx512 && has!("avx512vpopcntdq") && has!("gfni") && has!("avx512bitalg");
+        let mut levels = level_caps::levels().into_iter().rev().map(Level::get);
+        assert_eq!(levels.next(), Some(Kind::Scalar));
+        if avx2 {
+            assert_eq!(levels.next(), Some(Kind::Avx2));
+        }
+        if avx512 {
+            assert_eq!(levels.next(), Some(Kind::Avx512));
+        }
+        if ice {
+            assert_eq!(levels.next(), Some(Kind::Avx512Ice));
+        }
+        assert_eq!(levels.next(), None);
     }
-    if avx512 {
-        assert_eq!(levels.next(), Some(Kind::Avx512));
-    }
-    if ice {
-        assert_eq!(levels.next(), Some(Kind::Avx512Ice));
-    }
-    assert_eq!(levels.next(), None);
 }
