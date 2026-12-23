@@ -166,7 +166,7 @@ fn raw_selection_compares_padded_bodies_plus_exact_headers() -> Result<()> {
 }
 
 #[test]
-fn golden_sparse_and_rans_blocks() -> Result<()> {
+fn golden_sparse_and_rans_blocks_miri() -> Result<()> {
     let mut sparse = vec![b'a'; 128];
     sparse[64] = b'b';
     let rans: Vec<u8> = (0..2048)
@@ -193,8 +193,8 @@ fn golden_sparse_and_rans_blocks() -> Result<()> {
             assert_eq!(&data.body[176..], &[0x78, 0x17, 0x5a, 0x5a]);
         }
         assert_eq!(encoded.decode()?, input);
-        for (i, &b) in input.iter().enumerate() {
-            assert_eq!(encoded.get(i)?, b);
+        for i in super::sizes(0..input.len(), &[0, 64, 127]) {
+            assert_eq!(encoded.get(i)?, input[i]);
         }
     }
     Ok(())
@@ -489,9 +489,7 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
             let data = enc.as_view().block(0);
             let mut decoder = ByteDecoder::for_tree(block_tree, block_len);
 
-            // Limit the number of cuts under Miri.
-            let step = |n: usize| if cfg!(miri) { (n / 16).max(1) } else { 1 };
-            for cut in (0..container.len()).step_by(step(container.len())) {
+            for cut in 0..container.len() {
                 assert!(
                     crate::decompress_bytes(&container[..cut]).is_err(),
                     "truncated container at {cut}/{} unexpectedly succeeded",
@@ -499,12 +497,8 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
                 );
             }
             // Truncate each stream independently, including cuts within the body padding.
-            let headers = (0..data.headers.len())
-                .step_by(step(data.headers.len()))
-                .map(|cut| block(&data.headers[..cut], data.body));
-            let bodies = (0..data.body.len())
-                .step_by(step(data.body.len()))
-                .map(|cut| block(data.headers, &data.body[..cut]));
+            let headers = (0..data.headers.len()).map(|cut| block(&data.headers[..cut], data.body));
+            let bodies = (0..data.body.len()).map(|cut| block(data.headers, &data.body[..cut]));
             for truncated in headers.chain(bodies) {
                 let _ = decoder.decode_block_slice(block_tree, truncated, block_len);
                 let _ = crate::decode_symbol_at(block_tree, truncated, block_len, 0);
@@ -512,8 +506,7 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
 
             let mut bytes = [data.body, data.headers].concat();
             // Alternate header and body mutations so short headers get equal coverage.
-            let fuzz_iters = if cfg!(miri) { 20usize } else { 2_000usize };
-            for iter in 0..fuzz_iters {
+            for iter in 0..2_000usize {
                 let mut bad_container = container.clone();
                 let num_flips = rng.random_range(1..=3usize);
                 for _ in 0..num_flips {
@@ -910,7 +903,7 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
 }
 
 #[test]
-fn test_unaligned_blocks_packed_bits_and_into_bounds() -> Result<()> {
+fn test_unaligned_blocks_packed_bits_and_into_bounds_miri() -> Result<()> {
     // Non-byte/non-word-aligned `block_size` (`7` and `13`) with segments mixing constant (`'a'`)
     // and multi-symbol blocks so `PackedBits::push_const` and `push_bytes01` cross block boundaries
     // at every `acc_bits != 0` residue (`0..64`).
@@ -1288,7 +1281,7 @@ fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
 }
 
 #[test]
-fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
+fn test_direct_three_symbol_spine_wire_parity_miri() -> Result<()> {
     check_direct_three_symbol_spine_wire_parity([7, 79, 240])?;
     check_direct_three_symbol_spine_wire_parity([0, 1, 255])
 }
@@ -1324,12 +1317,15 @@ fn check_direct_three_symbol_spine_wire_parity(alphabet: [u8; 3]) -> Result<()> 
             return Ok(());
         }
         for tree in &cases {
-            for n in [
-                1usize, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256,
-                257, 511, 512, 513, 1023, 1024, 1025, 8191, 16384, 32767, 32768,
-            ] {
-                for pattern in 0..6 {
-                    for alignment in [0usize, 1, 15, 31] {
+            for n in super::sizes(
+                [
+                    1usize, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255,
+                    256, 257, 511, 512, 513, 1023, 1024, 1025, 8191, 16384, 32767, 32768,
+                ],
+                &[1, 64, 300],
+            ) {
+                for pattern in super::sizes(0..6, &[5]) {
+                    for alignment in super::sizes([0usize, 1, 15, 31], &[0]) {
                         let mut backing = vec![0xA7u8; alignment + n];
                         for (i, b) in backing[alignment..].iter_mut().enumerate() {
                             let rank = match pattern {
@@ -2099,10 +2095,6 @@ fn format_version_round_trips_through_every_writer() -> Result<()> {
 }
 
 /// Every SIMD level writes the same container, so the wire format never depends on the CPU.
-#[cfg_attr(
-    miri,
-    ignore = "compares outputs of kernels the other tests already run under Miri"
-)]
 #[test]
 fn every_simd_level_writes_the_same_bytes() -> Result<()> {
     let mut rng = StdRng::seed_from_u64(0x1e7e1);

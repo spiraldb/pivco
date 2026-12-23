@@ -79,20 +79,26 @@ unsafe fn build_shuf32_avx2(m0: usize, m1: usize, m2: usize, m3: usize) -> __m25
             X86_MERGE_SHUF0.0[m2].as_ptr(),
         )
     };
-    let mut shuf1 =
+    let shuf1 =
         _mm256_broadcastq_epi64(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[m1].as_ptr().cast()) });
-    let mut shuf3 =
+    let shuf3 =
         _mm256_broadcastq_epi64(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[m3].as_ptr().cast()) });
     // Keep `vpbroadcastq ymm` + `vpblendd(0xF0)` on p015 instead of letting LLVM fold them into
-    // `vpbroadcastq xmm` + a cross-lane `vinserti128` on port 5 (llvm#203132).
-    unsafe {
-        core::arch::asm!(
-            "/* {0} {1} */",
-            inout(ymm_reg) shuf1,
-            inout(ymm_reg) shuf3,
-            options(pure, nomem, preserves_flags, nostack),
-        );
-    }
+    // `vpbroadcastq xmm` + a cross-lane `vinserti128` on port 5 (llvm#203132). Miri has no inline
+    // assembly, and this one emits no instructions.
+    #[cfg(not(miri))]
+    let (shuf1, shuf3) = {
+        let (mut shuf1, mut shuf3) = (shuf1, shuf3);
+        unsafe {
+            core::arch::asm!(
+                "/* {0} {1} */",
+                inout(ymm_reg) shuf1,
+                inout(ymm_reg) shuf3,
+                options(pure, nomem, preserves_flags, nostack),
+            );
+        }
+        (shuf1, shuf3)
+    };
     let shuf_hi = _mm256_blend_epi32::<0xF0>(shuf1, shuf3);
     let shuf_hi_masked = _mm256_blend_epi32::<0xCC>(zeros, shuf_hi);
     _mm256_add_epi8(shuf02, shuf_hi_masked)

@@ -561,9 +561,7 @@ mod tests {
     #[test]
     fn test_byte_container_fields_tile_the_container() -> Result<()> {
         // Covers raw, constant, sparse and rANS bitmaps, `n_right`, flats and segment trees.
-        // Miri interprets every step, so it runs the same three regions at a smaller size. Below
-        // 32,768 values the encoder no longer picks a second segment tree.
-        let n: u32 = if cfg!(miri) { 32_768 } else { 200_000 };
+        let n: u32 = 200_000;
         let mut input = alloc::vec::Vec::new();
         for i in 0..n {
             let b = match i {
