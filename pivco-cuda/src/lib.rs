@@ -40,6 +40,8 @@ unsafe extern "C" {
         out: *mut u8,
         ms: *mut f32,
     ) -> i32;
+    #[cfg(feature = "cost")]
+    fn pivco_cuda_work(ctx: *const c_void, specialized: bool, work: *mut u64);
     fn pivco_cuda_destroy(ctx: *mut c_void);
     fn pivco_cuda_error(status: i32) -> *const c_char;
 }
@@ -66,6 +68,8 @@ pub enum Kernel {
 /// Construction validates framing; each decode validates bitmap contents on the device.
 /// Kept on its creating thread because CUDA device selection is thread-local.
 pub struct CudaDecoder {
+    #[cfg(feature = "cost")]
+    work: pivco::gpu::cost::Work,
     ctx: *mut c_void,
     len: usize,
     _thread: PhantomData<Rc<()>>,
@@ -79,6 +83,27 @@ impl CudaDecoder {
         static TABLES: OnceLock<Vec<u32>> = OnceLock::new();
         let tables = TABLES.get_or_init(rans_tables);
         let mut decoder = Self {
+            #[cfg(feature = "cost")]
+            work: pivco::gpu::cost::Work {
+                read_bytes: plan.symbols.len() as u64
+                    + (0..view.num_blocks())
+                        .map(|b| view.block(b).body.len() as u64)
+                        .sum::<u64>(),
+                write_bytes: plan.len as u64 + 4,
+                lookup_values: plan
+                    .nodes
+                    .iter()
+                    .filter(|n| (2..=8).contains(&n.kind) || (130..=136).contains(&n.kind))
+                    .map(|n| u64::from(n.n))
+                    .sum(),
+                entropy_bytes: plan
+                    .nodes
+                    .iter()
+                    .filter(|n| (32..64).contains(&n.kind))
+                    .map(|n| u64::from(n.n.div_ceil(8)))
+                    .sum(),
+                ..pivco::gpu::cost::Work::default()
+            },
             ctx: std::ptr::null_mut(),
             len: plan.len,
             _thread: PhantomData,
@@ -148,6 +173,31 @@ impl CudaDecoder {
             )
         })?;
         Ok(f64::from(ms) / f64::from(repeats))
+    }
+    #[cfg(feature = "cost")]
+    /// Work predictors for a complete decode with cached host framing. Launch counts
+    /// follow the selected device dispatch, including the validation reset. Traffic
+    /// counts the body, alphabets, output and each materialized bitmap/rank word once;
+    /// it excludes descriptor loads, repeated traversal reads and shared-memory work.
+    /// These are calibration predictors, not profiler counters or transfer costs.
+    pub fn work(&self, kernel: Kernel) -> pivco::gpu::cost::Work {
+        let mut counters = [0u64; 2];
+        // SAFETY: the live immutable context is only inspected, and the output has two words.
+        unsafe {
+            pivco_cuda_work(
+                self.ctx,
+                matches!(kernel, Kernel::Specialized),
+                counters.as_mut_ptr(),
+            )
+        };
+        let rank_bytes = counters[1] * 8;
+        pivco::gpu::cost::Work {
+            launches: counters[0],
+            read_bytes: self.work.read_bytes + rank_bytes,
+            write_bytes: self.work.write_bytes + rank_bytes,
+            scan_values: counters[1] * 32,
+            ..self.work
+        }
     }
 }
 

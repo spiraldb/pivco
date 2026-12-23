@@ -17,6 +17,7 @@ default = []
 std = []
 # Host-side byte decode plans, without a GPU runtime dependency.
 gpu = []
+gpu-cost = ["gpu"]
 # Private hooks for the unpublished offline search binary.
 oracle = ["std"]
 

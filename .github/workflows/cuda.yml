@@ -45,6 +45,6 @@ jobs:
       - run: |
           nvidia-smi
           nvcc --version
-          cargo test --locked --release --manifest-path pivco-cuda/Cargo.toml --features cuda
+          cargo test --locked --release --manifest-path pivco-cuda/Cargo.toml --all-features
         env:
           PIVCO_CUDA_ARCH: native
