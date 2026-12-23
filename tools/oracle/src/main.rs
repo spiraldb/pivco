@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
+mod measure;
+
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
@@ -59,11 +61,94 @@ fn cli() -> Command {
                 .value_parser(["full", "horizontal"]),
         )
         .arg(
+            Arg::new("measure")
+                .long("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Time checked whole-column decode against Fast and Exact"),
+        )
+        .arg(
+            Arg::new("trees")
+                .long("trees")
+                .requires("measure")
+                .value_parser(value_parser!(PathBuf))
+                .help("Replay search output or {label, tree} JSON Lines instead of searching"),
+        )
+        .arg(
+            Arg::new("limit")
+                .long("limit")
+                .default_value("32")
+                .value_parser(value_parser!(usize))
+                .requires("measure")
+                .conflicts_with("trees")
+                .help("Maximum new candidates to time (0 for all)"),
+        )
+        .arg(
+            Arg::new("include-default")
+                .long("include-default")
+                .requires("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Also time the default encoder with segment selection enabled"),
+        )
+        .arg(
+            Arg::new("presets")
+                .long("presets")
+                .requires("measure")
+                .num_args(0..)
+                .value_delimiter(',')
+                .value_parser(measure::PRESETS.map(|(name, _)| name))
+                .help(
+                    "Also time encoder presets of the --mode family \
+                     (ph: ph,fast; pha: pha,fast-pha,pha-exact); no value times all of them",
+                ),
+        )
+        .arg(
+            Arg::new("aa")
+                .long("aa")
+                .requires("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Also time a copy of the reference stream and print the A/A ratio"),
+        )
+        .arg(
+            Arg::new("size-budgets")
+                .long("size-budgets")
+                .requires("presets")
+                .num_args(0..)
+                .value_delimiter(',')
+                .value_parser(measure::SIZE_BUDGETS.map(|(value, ..)| value))
+                .help(
+                    "Also time the size-budget modes, encoded from the --mode family's base \
+                     preset for the measured backend; no value times all four",
+                ),
+        )
+        .arg(
+            Arg::new("schedule")
+                .long("schedule")
+                .requires("measure")
+                .value_parser(value_parser!(u64))
+                .help("Seed for shuffling the timed decode order"),
+        )
+        .arg(
+            Arg::new("rounds")
+                .long("rounds")
+                .requires("measure")
+                .default_value("16")
+                .value_parser(value_parser!(u32).range(4..))
+                .help("Timing rounds (multiple of four)"),
+        )
+        .arg(
+            Arg::new("min-sample-ms")
+                .long("min-sample-ms")
+                .requires("measure")
+                .default_value("2")
+                .value_parser(value_parser!(f64))
+                .help("Shortest timed sample per stream in milliseconds (0 for a fixed batch)"),
+        )
+        .arg(
             Arg::new("output")
                 .long("output")
                 .short('o')
                 .value_parser(value_parser!(PathBuf))
-                .help("Write the full frontier to a new JSON Lines file"),
+                .help("Save candidate trees or timings in a new JSON Lines file"),
         )
 }
 
@@ -80,16 +165,34 @@ fn main() -> Result<()> {
     });
     let block = *args.get_one::<u32>("block").unwrap() as usize;
     let pha = args.get_one::<String>("mode").unwrap() == "pha";
+    let measure = args.get_flag("measure");
+    if measure {
+        oracle::select_backend(model.target)?;
+        if !args.get_one::<u32>("rounds").unwrap().is_multiple_of(4) {
+            return Err("--rounds must be a multiple of four".into());
+        }
+        let min = *args.get_one::<f64>("min-sample-ms").unwrap();
+        if !(min.is_finite() && min >= 0.) {
+            return Err("--min-sample-ms must be finite and at least 0".into());
+        }
+    }
     let column = Column::new(input, model, block, pha)?;
-    let mut out = match args.get_one::<PathBuf>("output") {
-        Some(path) => Some(BufWriter::new(fs::File::create_new(path)?)),
-        None => None,
-    };
+    if measure {
+        return column.measure(&args);
+    }
+    let mut out = output(&args)?;
     column.search(&args, &mut out)?;
     if let Some(mut file) = out {
         file.flush()?;
     }
     Ok(())
+}
+
+fn output(args: &ArgMatches) -> Result<Option<BufWriter<fs::File>>> {
+    Ok(match args.get_one::<PathBuf>("output") {
+        Some(path) => Some(BufWriter::new(fs::File::create_new(path)?)),
+        None => None,
+    })
 }
 
 struct Column {
@@ -137,7 +240,12 @@ impl Column {
         })
     }
 
-    fn search(&self, args: &ArgMatches, out: &mut Option<impl Write>) -> Result<()> {
+    fn search(
+        &self,
+        args: &ArgMatches,
+        out: &mut Option<BufWriter<fs::File>>,
+    ) -> Result<Vec<Vec<String>>> {
+        let mut groups = Vec::new();
         let counts = histogram(&self.input);
         let rows = self.input.len().min(self.block);
         let mut seen = std::collections::HashSet::new();
@@ -182,7 +290,9 @@ impl Column {
                     smallest.bytes,
                     fastest.decode_ns
                 )?;
-                if let Some(file) = out {
+                if args.get_flag("measure") {
+                    groups.push(frontier.iter().map(|c| hex(&c.tree.to_bytes())).collect());
+                } else if let Some(file) = out {
                     for c in frontier {
                         let estimate = self.model.estimate(&c.tree, &counts, rows, self.pha)?;
                         let row = serde_json::json!({
@@ -199,6 +309,6 @@ impl Column {
                 }
             }
         }
-        Ok(())
+        Ok(groups)
     }
 }

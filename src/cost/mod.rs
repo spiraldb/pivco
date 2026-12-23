@@ -5,6 +5,10 @@
 //! The target is independent of the host. Compare trees by weighting the number
 //! of writes, reads and the transfer time per compressed byte.
 //!
+//! Measured decode times are the reference: a good model orders trees the way
+//! timings of the real decoder do. The rates were fitted to measured block
+//! timings, so a kernel change makes them stale until they are refitted.
+//!
 //! ```
 //! use pivco::{ByteEncoder, ByteOptions, histogram, cost::{Model, Target}};
 //! let data = b"abbcabbcabbc";
