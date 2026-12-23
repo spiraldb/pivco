@@ -406,7 +406,7 @@ fn raw_gpu_blocks_skip_tree_storage() -> Result<()> {
     let view = encoded.as_view();
     assert!((0..view.num_blocks()).all(|i| view.block_is_raw(i)));
     let plan = DecodePlan::new(view)?;
-    assert!(plan.symbols.is_empty());
+    assert_eq!(plan.symbols, []);
     assert_eq!(plan.nodes.len(), view.num_blocks());
     Ok(())
 }
