@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! End-to-end benchmark across all `pivco` byte block sizes (`bytes-1024`, `bytes-16k`,
-//! `bytes-32k`, `bytes-bool`), printing one TSV row per `(suite, input, mode)`.
+//! End-to-end benchmark across `pivco` byte block sizes, pre-parsed views, flat layouts and
+//! boolean inputs, printing one TSV row per `(suite, input, mode)`.
 //! `scripts/bench_all_report.py` turns head and base TSVs into the Markdown comment posted by the
 //! `bench/all` pull request label.
 //!
