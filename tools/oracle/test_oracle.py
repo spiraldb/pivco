@@ -103,8 +103,22 @@ class OracleTests(unittest.TestCase):
             "[possible values: neon, avx2, avx512]\n"
         )
         self.assertEqual(oracle.default_backend(help_text), "avx512")
+        wrapped = help_text.replace("    SIMD", "\n          SIMD")
+        self.assertEqual(oracle.default_backend(wrapped), "avx512")
+        narrow = (
+            "      --backend <backend>\n          SIMD cost profile\n"
+            "          [default:\n          avx2]\n"
+        )
+        self.assertEqual(oracle.default_backend(narrow), "avx2")
         with self.assertRaises(RuntimeError):
             oracle.default_backend("      --mode <mode>    [default: pha]\n")
+
+    def test_default_backend_stops_at_next_option(self):
+        for flag in ("--other", "-o, --other"):
+            with self.subTest(flag=flag), self.assertRaises(RuntimeError):
+                oracle.default_backend(
+                    f"      --backend <backend>\n      {flag} <other> [default: neon]\n"
+                )
 
     def test_holdout_never_selects_winner(self):
         rows = [
