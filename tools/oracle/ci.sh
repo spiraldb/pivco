@@ -20,4 +20,6 @@ python3 -B tools/oracle/gaps.py "$out/budgets" --jsonl "$out/gaps.jsonl" | tee "
 {
     echo
     python3 -B tools/oracle/ranking.py "$out/budgets" --jsonl "$out/ranking.jsonl" --summary
+    echo
+    python3 -B tools/oracle/ranking.py "$out/budgets" --model column --jsonl "$out/column-ranking.jsonl" --summary
 } | tee -a "$out/table.md"

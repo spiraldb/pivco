@@ -73,6 +73,7 @@ jobs:
             results/table.md
             results/gaps.jsonl
             results/ranking.jsonl
+            results/column-ranking.jsonl
             results/budgets/
             results/refined/trials/
           if-no-files-found: error
@@ -120,7 +121,7 @@ jobs:
               done
             done
             echo
-            echo 'The second table in each group scores picking by the cost model instead of by timing, on held-out rounds: a positive geomean is decode speed the model pick gives up. Ranked pairs and median error cover only the jointly timed nominees.'
+            echo 'The ranking tables compare one projected block and the sum over actual blocks on the same fixed trees. A positive geomean shows how much faster the timing pick decoded on held-out rounds. Ranked pairs and median error cover only the jointly timed nominees.'
             echo 'Strict +3% uses the smallest observed stream. The last policy keeps the default eligible when it exceeds that limit. Decode timing excludes planning and encoding.'
           } > comment.md
       - name: Update PR comment

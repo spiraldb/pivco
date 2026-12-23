@@ -35,6 +35,17 @@ pub fn select_backend(target: super::Target) -> crate::Result<()> {
     ))
 }
 
+/// Estimated decode time in nanoseconds of a block of `rows` bytes stored raw: the block
+/// overhead and the copy an identity `Flat8` root would do. `rows` must be in
+/// `1..=MAX_BYTE_BLOCK_SIZE`.
+pub fn raw_decode_ns(model: Model, rows: usize) -> crate::Result<f64> {
+    crate::error::pivco_ensure!(
+        (1..=crate::MAX_BYTE_BLOCK_SIZE).contains(&rows),
+        "Invalid block length {rows}"
+    );
+    Ok(model.raw_decode_ns(rows))
+}
+
 /// One representative for an unpadded size and estimated decode time.
 pub struct Candidate {
     pub bytes: usize,

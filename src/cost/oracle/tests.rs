@@ -251,3 +251,20 @@ fn a_scale_moves_search_prices_like_estimates() -> crate::Result<()> {
     assert!(moved > 0);
     Ok(())
 }
+
+#[test]
+fn raw_decode_ns_checks_the_block_length() -> crate::Result<()> {
+    for target in [Target::Neon, Target::Avx2, Target::Avx512] {
+        let model = Model::new(target);
+        for rows in [0, crate::MAX_BYTE_BLOCK_SIZE + 1, usize::MAX] {
+            assert!(raw_decode_ns(model, rows).is_err());
+        }
+        for rows in [1, 4096, crate::MAX_BYTE_BLOCK_SIZE] {
+            assert_eq!(
+                raw_decode_ns(model, rows)?.to_bits(),
+                model.raw_decode_ns(rows).to_bits()
+            );
+        }
+    }
+    Ok(())
+}

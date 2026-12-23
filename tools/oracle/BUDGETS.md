@@ -14,9 +14,9 @@ The driver checks the input digest and configuration, then remeasures the
 trees on the current build. It includes Fast and Exact with one tree and
 the default encoder with segment selection enabled. All three use the
 requested block size and bitmap mode. The binary's `--include-default`
-row uses `@default` in place of a single tree and `null` in place of a model
-estimate. If the default produces identical bytes to a trial it shares
-that trial's timings.
+row uses `@default` in place of a single tree and `null` for the projected
+block estimate. It still has a whole-column estimate. If the default produces
+identical bytes to a trial it shares that trial's timings.
 
 Each policy minimizes screening latency within its own byte limit.
 
@@ -28,8 +28,8 @@ Each policy minimizes screening latency within its own byte limit.
   strict limit would force a slower decode. It can exceed the strict limit.
 
 Screen in batches of at most 96 candidates with eight rounds normalized
-to Fast. Retime up to ten nominees per limit together, plus the tree the
-cost model prefers within each limit, and select from the
+to Fast. Retime up to ten nominees per limit together, plus the trees
+preferred by each model estimate within that limit. Select from the
 measured frontier using the first half of that schedule. Freeze all picks
 before a fresh replay with twice as many rounds. Speedup is the median
 paired throughput ratio relative to the default over the second half of
@@ -40,21 +40,23 @@ encoding and search. The result estimates headroom within the search pool.
 
 ```sh
 python3 -B tools/oracle/ranking.py "$run/budgets" --policy keep_3pct --jsonl "$run/ranking.jsonl"
+python3 -B tools/oracle/ranking.py "$run/budgets" --model column --jsonl "$run/column-ranking.jsonl"
 ```
 
-It scores the single-tree nominees in budget reports, such as the ones the CI job writes, not
-`--measure` rows. `--summary` prints one Markdown table pooled over columns, which `ci.sh`
-adds to the PR comment.
+Use budget reports from a single backend and build. The default policy is
+`keep_3pct`. Both comparisons use the same fixed trees under the byte limit
+and exclude the segmented default, which has no single-tree projection.
+Each comparison uses the first half of the selection schedule to pick the
+fastest measured tree. It scores that tree and the model pick on the same
+held-out second half.
 
-Use a single backend and build. For each column the report filters the
-jointly timed nominees to the actual byte limit, excluding the segmented
-default because it has no single-tree cost. It compares two ways to pick
-a tree from that same pool.
+* `--model projected` (the default) picks by the estimate for one representative block.
+* `--model column` picks by the sum of the estimates for the actual encoded blocks.
+  This requires fresh budget reports with `column_ns`.
 
-* Pick the lowest model estimate for a representative block.
-* Pick the lowest measured screening time.
+With `--summary`, the report pools columns into one Markdown table.
+The CI job adds both tables to the PR comment.
 
-Evaluate both on the untouched second half of the selection schedule.
 A positive throughput difference favors the timing-based pick. A negative
 one means it lost on confirmation. The model picks from every screened
 tree, but the pairwise and error columns cover only the nominees. The later winner-only replay cannot
@@ -63,9 +65,10 @@ score every model pick, so it is excluded from this comparison.
 Pairwise accuracy counts correctly ordered pairs after removing prediction
 ties and measured differences below 2%. Median absolute relative error
 scales the representative block estimate by the number of blocks, including
-a fractional tail. This approximates column time. Pairwise accuracy and
-the penalty for picking the wrong winner can differ substantially. Only
-shortlisted trees were timed together. This does not quantify the effect
+a fractional tail. The column estimate already includes the final block
+at its actual length. Pairwise accuracy and the penalty for picking the
+wrong winner can differ substantially. Only shortlisted trees were timed
+together. This does not quantify the effect
 of pruning or generalization to new columns.
 
 ## Stored results

@@ -44,9 +44,15 @@ Automatic search samples up to `--limit 32` new trees alongside Fast and
 Exact. Use `--limit 0` for every model candidate. `--trees` replays every
 row of a saved search, or JSON Lines objects with a hex `tree` and an optional
 `label`. All encoded streams must fit in memory. Each measurement row holds
-`labels`, the `tree` in hex, container `bytes`, projected block `model_decode_ns`,
-`times_ns`, one whole-column latency in nanoseconds per round, and `batch`, the decodes
-averaged into each of those times.
+`labels`, the `tree` in hex, container `bytes`, `times_ns` with one whole-column
+latency in nanoseconds per round, and `batch`, the decodes averaged into each time.
+
+The worker reports two decode estimates after timing. `model_decode_ns` projects
+the column histogram onto one representative block. `column_ns` sums the costs
+of the actual blocks, using their own histograms, trees and lengths. Each raw
+block contributes the block overhead and a copy.
+The [ranking report](BUDGETS.md#check-the-models-ranking) compares both
+estimates on the same fixed trees and held-out rounds.
 
 `--presets` also times the existing encoder presets of the `--mode` family in the same
 schedule, each with its own segmentation: `ph` and `fast` for ph, `pha`, `fast-pha` and
@@ -66,7 +72,7 @@ floor, which includes layout effects between two copies of identical bytes.
 
 Every measurement row also carries the cost model's view of its stream, summed over coded
 blocks with each block's own tree and histogram; raw blocks are skipped and counted. `model_ns`
-is the modelled decode time, `ops` splits it by operation (`H4`, `V3`, `TwoVectors`, ...),
+is the modelled decode time of the coded blocks, unlike `column_ns`, `ops` splits it by operation (`H4`, `V3`, `TwoVectors`, ...),
 `steps` by `<op>@<node context>` (for example `TwoVectors@root[twovec]`) with `ns`, `inst` and
 `bytes`, and `trees_used`, `raw_blocks` and `root` describe the stream. These shares are
 model-attributed from the unrefit rates, not profiled; treat them as where the model thinks

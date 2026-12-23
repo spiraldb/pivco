@@ -13,12 +13,12 @@ import oracle
 from report import write_jsonl
 
 
-def agreement(rows):
+def agreement(rows, field="projected_ns"):
     # Model ties make no prediction. Ignore measured differences below 2%.
     correct = total = 0
     for a, b in combinations(rows, 2):
         first, second = a["confirm_ns"], b["confirm_ns"]
-        delta = a["projected_ns"] - b["projected_ns"]
+        delta = a[field] - b[field]
         if not delta or max(first, second) < 1.02 * min(first, second):
             continue
         correct += (delta < 0) == (first < second)
@@ -26,10 +26,11 @@ def agreement(rows):
     return correct, total
 
 
-def assess(run, policy):
+def assess(run, policy, model="projected"):
     case = run["case"]
     limit = run["limits"][policy]
-    # A single representative block has no estimate for a segmented stream.
+    field = model + "_ns"
+    # Both comparisons use the same fixed trees. Segmented presets have no projection.
     rows = [
         r
         for r in run["measurements"]
@@ -41,6 +42,7 @@ def assess(run, policy):
         mode=case.get("mode"),
         block=case["block"],
         policy=policy,
+        model=model,
         candidates=len(rows),
     )
     if not rows:
@@ -53,11 +55,13 @@ def assess(run, policy):
             predicted=None,
             timed=None,
         )
-    estimated = min(rows, key=lambda r: (r["projected_ns"], r["bytes"], r["tree"]))
+    estimated = min(rows, key=lambda r: (r[field], r["bytes"], r["tree"]))
     timed = oracle.winner(rows, limit)
-    blocks = run["input_bytes"] / min(case["block"], run["input_bytes"])
-    errors = [abs(blocks * r["projected_ns"] / r["confirm_ns"] - 1) for r in rows]
-    correct, pairs = agreement(rows)
+    scale = 1
+    if model == "projected":
+        scale = run["input_bytes"] / min(case["block"], run["input_bytes"])
+    errors = [abs(scale * r[field] / r["confirm_ns"] - 1) for r in rows]
+    correct, pairs = agreement(rows, field)
     return dict(
         result,
         correct=correct,
@@ -94,6 +98,12 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--policy", default="keep_3pct")
     parser.add_argument(
+        "--model",
+        choices=("projected", "column"),
+        default="projected",
+        help="use one representative block or sum estimates over the encoded column",
+    )
+    parser.add_argument(
         "--jsonl", type=Path, required=True, help="new file for one JSON object per column"
     )
     parser.add_argument(
@@ -122,10 +132,14 @@ def main():
         != 1
     ):
         parser.error("compare one build, driver and configuration at a time")
-    rows = [assess(run, args.policy) for run in runs]
+    if args.model == "column" and any(
+        row.get("column_ns") is None for run in runs for row in run["measurements"]
+    ):
+        parser.error("column estimates require fresh budget measurements")
+    rows = [assess(run, args.policy, args.model) for run in runs]
     write_jsonl(args.jsonl, rows)
     if args.summary:
-        print(summary(rows, args.policy))
+        print(summary(rows, f"{args.policy} ({args.model})"))
         return
     for r in rows:
         if r["speedup"] is None:

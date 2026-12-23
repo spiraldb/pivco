@@ -51,7 +51,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(result["limits"]["keep_3pct"], 110)
         self.assertTrue(all(len(r["times"]) == 16 for r in result["replay"]))
 
-    def test_model_pick_is_timed_even_when_slow(self):
+    def test_both_model_picks_are_timed_even_when_slow(self):
         def measure(wires, rounds, schedule):
             rows = [("fast", 100, 1, None)]
             rows += [(t, 100, 2 + int(t[1:]), 50 - int(t[1:])) for t in wires if t != "fast"]
@@ -63,6 +63,7 @@ class BudgetTests(unittest.TestCase):
                     times=[ns] * rounds,
                     screen_ns=ns,
                     projected_ns=projected,
+                    column_ns=1 if tree == "t28" else 100,
                 )
                 for tree, size, ns, projected in rows
             ]
@@ -70,7 +71,8 @@ class BudgetTests(unittest.TestCase):
         result = budgets.experiment([f"t{i}" for i in range(30)], measure, 40, 8)
         timed = {r["tree"] for r in result["measurements"]}
         self.assertIn("t29", timed)
-        self.assertNotIn("t28", timed)
+        self.assertIn("t28", timed)
+        self.assertNotIn("t27", timed)
         self.assertEqual(result["winners"]["plus_0pct"], "fast")
 
     def test_size_drift_stops_before_replay(self):

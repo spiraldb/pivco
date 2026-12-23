@@ -51,6 +51,7 @@ def experiment(trees, measure, width, rounds):
                     bytes=row["bytes"],
                     relative=relative,
                     projected_ns=row.get("projected_ns"),
+                    column_ns=row.get("column_ns"),
                 ),
             )
     caps = limits(list(feedback.values()))
@@ -61,11 +62,13 @@ def experiment(trees, measure, width, rounds):
     for cap in set(caps.values()):
         eligible = [r["tree"] for r in ranked if r["bytes"] <= cap]
         nominees.update(eligible[:10])
-        # Time the model's own pick too, however slow it screened, so ranking.py can score it.
+        # Time both model picks on the same fixed trees, even if they screened poorly.
         modeled = [r for r in ranked if r["bytes"] <= cap and r["projected_ns"] is not None]
-        if modeled:
-            pick = min(modeled, key=lambda r: (r["projected_ns"], r["bytes"], r["tree"]))
-            nominees.add(pick["tree"])
+        for field in ("projected_ns", "column_ns"):
+            scored = [r for r in modeled if r[field] is not None]
+            if scored:
+                pick = min(scored, key=lambda r: (r[field], r["bytes"], r["tree"]))
+                nominees.add(pick["tree"])
 
     def checked(wires, count, schedule):
         rows = measure(sorted(wires), count, schedule)
