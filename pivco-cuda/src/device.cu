@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <new>
+#include <memory>
 
 #include "timing.cuh"
 
@@ -169,7 +170,86 @@ __global__ void decode(const Node* nodes, const Tile* tiles, const uint8_t* wire
     }
 }
 
+// Native plans use one aligned load per node. Keep the population in the
+// descriptor so a bad rank can never index a neighboring node's data.
+static uint4 native_node(const Node& node) {
+    const uint32_t kind = node.kind;
+    if (kind == 16 && (node.left & node.right & LEAF))
+        return make_uint4(node.src, node.left, node.right, node.n | (1u << 16));
+    if (kind >= 16 && kind < 128)
+        return make_uint4(node.rank, node.left, node.right, node.n | (16u << 16));
+    uint32_t vertical_end = 0;
+    if (kind >= 128) {
+        const uint32_t d = kind - 128;
+        const uint32_t rows = d == 4 ? 2 : (d == 2 || d == 6 ? 4 : 8);
+        vertical_end = node.n & ~(64 * rows - 1);
+    }
+    return make_uint4(node.src, kind ? node.aux : node.left, vertical_end, node.n | (kind << 16));
+}
+
+__global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
+                              const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
+                              const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
+                              uint32_t* error) {
+    const Tile tile = tiles[blockIdx.x];
+    if (cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(*error).load(cuda::memory_order_relaxed)) return;
+    // Raw bypass blocks have no tree to walk. Keep a scalar tail for odd
+    // block lengths or sliced outputs with unaligned addresses.
+    if (!(tile.root & LEAF)) {
+        const uint4 root = __ldg(nodes + tile.root);
+        if ((root.w >> 16) == 9) {
+            const uint8_t* src = wire + root.x + tile.pos;
+            uint8_t* dst = out + tile.out;
+            if (((root.x | tile.pos | tile.out | tile.n) & 3) == 0) {
+                if (threadIdx.x * 4 < tile.n)
+                    reinterpret_cast<uint32_t*>(dst)[threadIdx.x] =
+                        reinterpret_cast<const uint32_t*>(src)[threadIdx.x];
+            } else {
+                for (uint32_t i = threadIdx.x; i < tile.n; i += blockDim.x) dst[i] = src[i];
+            }
+            return;
+        }
+    }
+    // Consecutive lanes follow consecutive positions, sharing rank words.
+    for (uint32_t i = threadIdx.x; i < tile.n; i += blockDim.x) {
+        uint32_t ref = tile.root, pos = tile.pos + i;
+        while (!(ref & LEAF)) {
+            const uint4 node = __ldg(nodes + ref);
+            if (pos >= (node.w & 65535)) { fail(error); return; }
+            const uint32_t kind = node.w >> 16;
+            if (kind == 16) {
+                const uint64_t entry = __ldg(ranks + node.x + pos / 32);
+                const uint32_t bitmap = uint32_t(entry);
+                const uint32_t bit = (bitmap >> (pos & 31)) & 1;
+                const uint32_t before = uint32_t(entry >> 32) + __popc(bitmap & ((1u << (pos & 31)) - 1));
+                pos = bit ? before : pos - before;
+                ref = bit ? node.z : node.y;
+                continue;
+            }
+            if (kind == 0) { ref = node.y; break; }
+            if (kind == 1) {
+                ref = ((wire[node.x + pos / 8] >> (pos & 7)) & 1) ? node.z : node.y;
+                break;
+            }
+            // Full vertical tiles concatenate 64 independent bit streams.
+            // The final partial tile uses ordinary horizontal packing.
+            const uint32_t d = kind & 127;
+            const bool vertical = pos < node.z;
+            const uint32_t bit = (vertical ? pos / 64 : pos) * d;
+            const uint32_t byte = vertical ? (bit / 8) * 64 + pos % 64 : bit / 8;
+            const uint32_t shift = bit & 7;
+            const uint8_t* src = wire + node.x + byte;
+            uint32_t code = src[0];
+            if (shift + d > 8) code |= uint32_t(src[vertical ? 64 : 1]) << 8;
+            ref = symbols[node.y + ((code >> shift) & ((1u << d) - 1))];
+            break;
+        }
+        out[tile.out + i] = uint8_t(ref);
+    }
+}
+
 struct Context {
+    uint4* compact = nullptr;
     cudaStream_t stream = nullptr;
     Node* nodes = nullptr;
     Tile* tiles = nullptr;
@@ -180,6 +260,7 @@ struct Context {
     size_t len = 0;
     ~Context() {
         if (stream) cudaStreamDestroy(stream);
+        cudaFree(compact);
         cudaFree(nodes); cudaFree(tiles); cudaFree(jobs); cudaFree(tables);
         cudaFree(packed_ranks); cudaFree(wire); cudaFree(symbols); cudaFree(out); cudaFree(error);
     }
@@ -207,6 +288,11 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     ctx->njobs = uint32_t(njobs); ctx->ntiles = uint32_t(ntiles);
     ctx->len = len;
     CHECK(cudaStreamCreateWithFlags(&ctx->stream, cudaStreamNonBlocking));
+    // Avoid exceptions across the C ABI on large plans.
+    std::unique_ptr<uint4[]> compact(new (std::nothrow) uint4[nnodes]);
+    if (!compact) return int(cudaErrorMemoryAllocation);
+    for (size_t i = 0; i < nnodes; ++i) compact[i] = native_node(nodes[i]);
+    CHECK(upload(ctx->compact, compact.get(), nnodes));
     CHECK(upload(ctx->nodes, nodes, nnodes)); CHECK(upload(ctx->tiles, tiles, ntiles));
     CHECK(upload(ctx->jobs, jobs, njobs));
     CHECK(allocate(ctx->wire, nwire + 16));
@@ -228,7 +314,9 @@ static int launch(Context* ctx, bool specialized) {
     CHECK(cudaMemsetAsync(ctx->error, 0, sizeof(uint32_t), ctx->stream));
     if (ctx->njobs) prepare<<<(ctx->njobs + 3) / 4, 128, 0, ctx->stream>>>(
         ctx->nodes, ctx->jobs, ctx->njobs, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
-    if (ctx->ntiles) decode<<<ctx->ntiles, 256, 0, ctx->stream>>>(
+    if (specialized && ctx->ntiles) decode_native<<<ctx->ntiles, 256, 0, ctx->stream>>>(
+        ctx->compact, ctx->tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
+    else if (ctx->ntiles) decode<<<ctx->ntiles, 256, 0, ctx->stream>>>(
         ctx->nodes, ctx->tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     return int(cudaGetLastError());
 }

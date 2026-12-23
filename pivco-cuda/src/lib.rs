@@ -58,6 +58,8 @@ fn check(status: i32) -> Result<()> {
 pub enum Kernel {
     /// General traversal for every tile.
     General,
+    /// Adjacent positions traverse compact nodes together.
+    Specialized,
 }
 
 /// Uploaded compressed stream with reusable device allocations and a private CUDA stream.
@@ -114,9 +116,7 @@ impl CudaDecoder {
             pivco_cuda_decode(
                 self.ctx,
                 out.as_mut_ptr(),
-                match kernel {
-                    Kernel::General => false,
-                },
+                matches!(kernel, Kernel::Specialized),
             )
         })
     }
@@ -141,9 +141,7 @@ impl CudaDecoder {
         check(unsafe {
             pivco_cuda_time_graph(
                 self.ctx,
-                match kernel {
-                    Kernel::General => false,
-                },
+                matches!(kernel, Kernel::Specialized),
                 repeats,
                 out.as_mut_ptr(),
                 &mut ms,

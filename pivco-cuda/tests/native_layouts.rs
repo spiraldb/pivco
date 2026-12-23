@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright the Vortex contributors
+#![cfg(feature = "cuda")]
+use pivco::{ByteOptions, BytesView, PivcoTree, Result, gpu::DecodePlan};
+use pivco_cuda::{CudaDecoder, Kernel};
+
+fn verify(view: BytesView<'_>, expected: &[u8]) -> Result<()> {
+    assert_eq!(view.decode()?, expected);
+    let mut decoder = CudaDecoder::new(view)?;
+    for kernel in [Kernel::General, Kernel::Specialized] {
+        let mut output = vec![0xa5; expected.len() + 17];
+        decoder.decode_into(&mut output, kernel)?;
+        assert_eq!(&output[..expected.len()], expected);
+        assert_eq!(&output[expected.len()..], &[0xa5; 17]);
+        output.fill(0xa5);
+        decoder.time_device_graph(kernel, 2, &mut output)?;
+        assert_eq!(&output[..expected.len()], expected);
+        assert_eq!(&output[expected.len()..], &[0xa5; 17]);
+    }
+    Ok(())
+}
+
+#[test]
+fn vertical_roots_children_and_horizontal_tails() -> Result<()> {
+    for depth in 2..=7u8 {
+        let symbols: Vec<u8> = (0..1u16 << depth)
+            .map(|i| (i as u8).wrapping_mul(197))
+            .collect();
+        let flat: Vec<u8> = std::iter::once(0x10 | depth)
+            .chain(symbols.iter().copied())
+            .collect();
+        for parent in [false, true] {
+            let mut wire = if parent { vec![1, 0, 255] } else { Vec::new() };
+            wire.extend_from_slice(&flat);
+            let tree = PivcoTree::from_bytes(&wire)?;
+            for n in [1, 127, 128, 255, 256, 511, 512, 513, 32767, 32768, 65539] {
+                let input: Vec<_> = (0..n)
+                    .map(|i| {
+                        if parent && i % 7 == 0 {
+                            255
+                        } else {
+                            symbols[(i * 13 + i / 17) % symbols.len()]
+                        }
+                    })
+                    .collect();
+                let encoded = cpu_reference::encode(&input, tree.clone(), ByteOptions::ph())?;
+                assert!(
+                    DecodePlan::new(encoded.as_view())?
+                        .nodes
+                        .iter()
+                        .any(|node| node.kind == 128 + u32::from(depth))
+                );
+                verify(encoded.as_view(), &input)?;
+                if encoded.num_blocks() > 1 {
+                    let slice = encoded.as_view().slice_blocks(1..encoded.num_blocks())?;
+                    verify(slice, &input[encoded.block_size()..])?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_raw_blocks_nonzero_offsets_and_corruption() -> Result<()> {
+    let tree = [PivcoTree::single_symbol(3)];
+    let input: Vec<u8> = (0..257).map(|i| (i as u8).wrapping_mul(197)).collect();
+    let mut body = vec![0xcc; 12];
+    body.extend_from_slice(&input);
+    body.resize(body.len().next_multiple_of(4), 0);
+    let end = body.len();
+    let offsets: Vec<_> = [0u32, 12, 0, end as u32 | (1 << 31)]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    body.extend_from_slice(&[0xcc; 16]);
+    let view = BytesView::try_new(input.len(), 32768, &tree, &[], &offsets, &[], &body)?;
+    assert_eq!(DecodePlan::new(view)?.nodes[0].kind, 9);
+    verify(view, &input)?;
+    body[end - 1] = 1;
+    assert!(BytesView::try_new(input.len(), 32768, &tree, &[], &offsets, &[], &body).is_err());
+    Ok(())
+}
+
+#[path = "support/cpu_reference.rs"]
+mod cpu_reference;
+
+#[test]
+fn mixed_native_and_deep_blocks_share_checked_traversal() -> Result<()> {
+    let trees = [
+        PivcoTree::from_bytes(&[1, 0, 251, 1, 0, 250, 1, 0, 249, 2, 0, 1, 2, 3])?,
+        PivcoTree::from_bytes(&[0x13, 0, 1, 2, 3, 4, 5, 6, 7])?,
+    ];
+    let mut encoder = pivco::ByteEncoder::new();
+    let (mut input, mut headers, mut bodies, mut segments) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut offsets = vec![0; 8];
+    for b in 0..9 {
+        let values: Vec<u8> = (0..32768)
+            .map(|i| match b % 3 {
+                0 => match i % 31 {
+                    0 => 251,
+                    1 => 250,
+                    2 => 249,
+                    _ => (i % 4) as u8,
+                },
+                1 => (i % 8) as u8,
+                _ => (i as u8).wrapping_mul(197),
+            })
+            .collect();
+        let t = usize::from(b % 3 == 1);
+        segments.extend_from_slice(&(t as u16).to_le_bytes());
+        if b % 3 == 2 {
+            bodies.extend_from_slice(&values);
+        } else {
+            encoder.encode_block(&trees[t], &values, false, &mut headers, &mut bodies)?;
+        }
+        offsets.extend_from_slice(&(headers.len() as u32).to_le_bytes());
+        offsets.extend_from_slice(
+            &((bodies.len() as u32) | if b % 3 == 2 { 1 << 31 } else { 0 }).to_le_bytes(),
+        );
+        input.extend_from_slice(&values);
+    }
+    let view = BytesView::try_new(
+        input.len(),
+        32768,
+        &trees,
+        &segments,
+        &offsets,
+        &headers,
+        &bodies,
+    )?;
+    let plan = DecodePlan::new(view)?;
+    assert!(!plan.tiles.is_empty() && !plan.shallow_tiles.is_empty());
+    verify(view, &input)?;
+    verify(view.slice_blocks(1..8)?, &input[32768..8 * 32768])?;
+    Ok(())
+}
+
+#[test]
+fn vertical_sibling_and_collapsed_binary_validate_population() -> Result<()> {
+    // The unused symbol 12 collapses a branch. Its parent becomes a direct
+    // binary lookup, but the encoded population must still be validated.
+    let tree = PivcoTree::from_bytes(&[1, 1, 1, 0, 11, 0, 12, 0, 23, 0x12, 37, 38, 39, 40])?;
+    let input: Vec<u8> = (0..65539)
+        .map(|i| [11, 37, 23, 38, 11, 39, 23, 40][i % 8])
+        .collect();
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32767))?;
+    verify(encoded.as_view(), &input)?;
+    let plan = DecodePlan::new(encoded.as_view())?;
+    let root = &plan.nodes[0];
+    assert_eq!(plan.nodes[root.right as usize].kind, 130);
+    let binary = &plan.nodes[root.left as usize];
+    assert_eq!(binary.kind, 16);
+    assert_ne!(binary.left & binary.right & (1 << 31), 0);
+    assert!(binary.expected_right <= binary.n);
+    let mut wire = encoded.to_bytes()?;
+    let index = wire.len() - encoded.headers().len() - encoded.bodies().len() + binary.src as usize;
+    wire[index] ^= 1;
+    let corrupt = pivco::EncodedBytes::from_bytes(&wire)?;
+    assert!(corrupt.decode().is_err());
+    let mut decoder = CudaDecoder::new(corrupt.as_view())?;
+    for kernel in [Kernel::General, Kernel::Specialized] {
+        let mut output = vec![0xa5; input.len()];
+        assert!(decoder.time_device_graph(kernel, 2, &mut output).is_err());
+        assert!(output.iter().all(|&byte| byte == 0xa5));
+    }
+    Ok(())
+}
