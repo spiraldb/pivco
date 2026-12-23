@@ -52,6 +52,7 @@ use core::arch::aarch64::vshlq_u16;
 use core::arch::aarch64::vshlq_u32;
 use core::arch::aarch64::vshrq_n_u8;
 use core::arch::aarch64::vshrq_n_u64;
+use core::arch::aarch64::vsliq_n_u8;
 use core::arch::aarch64::vst1_u8;
 use core::arch::aarch64::vst1q_u8;
 use core::arch::aarch64::vst2q_u8;
@@ -879,7 +880,7 @@ pub(in crate::simd) fn unpack_vertical<const D: usize>(
         } else {
             vld1q_u8(lut.as_ptr())
         };
-        let doubled = core::arch::aarch64::vzip1q_u8(small, small);
+        let doubled = vzip1q_u8(small, small);
         let pair = vld1q_u8_x2(lut.as_ptr());
         let low = vld1q_u8_x4(lut.as_ptr());
         let high = vld1q_u8_x4(lut.as_ptr().add(64));
@@ -887,8 +888,10 @@ pub(in crate::simd) fn unpack_vertical<const D: usize>(
             .chunks_exact(tile / 8 * D)
             .zip(out.chunks_exact_mut(tile))
         {
-            for lane in [0, 16, 32, 48] {
-                for row in 0..rows {
+            // Finish each 64-byte output row before starting the next so
+            // adjacent 16-byte lane stores can be paired.
+            for row in 0..rows {
+                for lane in [0, 16, 32, 48] {
                     let bit = row * D;
                     let offset = bit / 8 * 64 + lane;
                     let shift = (bit % 8) as i8;
@@ -898,7 +901,17 @@ pub(in crate::simd) fn unpack_vertical<const D: usize>(
                     let mut codes = vshlq_u8(first, vdupq_n_s8(-shift));
                     if bit % 8 + D > 8 {
                         let next = vld1q_u8(src.as_ptr().add(offset + 64));
-                        codes = vorrq_u8(codes, vshlq_u8(next, vdupq_n_s8(8 - shift)));
+                        // A crossing code retains 1..D bits from the first
+                        // byte. Insert the next byte above those bits.
+                        codes = match 8 - shift {
+                            1 => vsliq_n_u8::<1>(codes, next),
+                            2 => vsliq_n_u8::<2>(codes, next),
+                            3 => vsliq_n_u8::<3>(codes, next),
+                            4 => vsliq_n_u8::<4>(codes, next),
+                            5 => vsliq_n_u8::<5>(codes, next),
+                            6 => vsliq_n_u8::<6>(codes, next),
+                            _ => unreachable!(),
+                        };
                     }
                     let idx = vandq_u8(codes, mask);
                     let symbols = match D {

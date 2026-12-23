@@ -90,6 +90,37 @@ fn cli() -> Command {
                 .help("Also time the default encoder with segment selection enabled"),
         )
         .arg(
+            Arg::new("presets")
+                .long("presets")
+                .requires("measure")
+                .num_args(0..)
+                .value_delimiter(',')
+                .value_parser(measure::PRESETS.map(|(name, _)| name))
+                .help(
+                    "Also time encoder presets of the --mode family \
+                     (ph: ph,fast; pha: pha,fast-pha,pha-exact); no value times all of them",
+                ),
+        )
+        .arg(
+            Arg::new("aa")
+                .long("aa")
+                .requires("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Also time a copy of the reference stream and print the A/A ratio"),
+        )
+        .arg(
+            Arg::new("size-budgets")
+                .long("size-budgets")
+                .requires("presets")
+                .num_args(0..)
+                .value_delimiter(',')
+                .value_parser(measure::SIZE_BUDGETS.map(|(value, ..)| value))
+                .help(
+                    "Also time the size-budget modes, encoded from the --mode family's base \
+                     preset for the measured backend; no value times all four",
+                ),
+        )
+        .arg(
             Arg::new("schedule")
                 .long("schedule")
                 .requires("measure")

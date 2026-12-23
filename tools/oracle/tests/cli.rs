@@ -168,6 +168,15 @@ fn measure_and_replay() {
         assert_eq!(row["times_ns"].as_array().unwrap().len(), 4);
         assert!(row["bytes"].as_u64().is_some() && row["tree"].as_str().is_some());
         assert!(row["batch"].as_u64().is_some_and(|batch| batch >= 1));
+        let ops: f64 = row["ops"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_f64().unwrap())
+            .sum();
+        let model_ns = row["model_ns"].as_f64().unwrap();
+        assert!((ops - model_ns).abs() <= 1e-9 * model_ns.max(1.0), "{row}");
+        assert!(row["steps"].is_object() && row["trees_used"].as_u64().is_some());
     }
     let run = oracle()
         .arg(&input)
@@ -176,5 +185,339 @@ fn measure_and_replay() {
         .unwrap();
     assert!(run.status.success());
     assert!(String::from_utf8_lossy(&run.stdout).contains("Decode GB/s"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Measure `input` with `--presets` and return the JSON Lines rows and stdout.
+fn measure_presets_run(
+    input: &std::path::Path,
+    out: &std::path::Path,
+    mode: &str,
+    presets: &[&str],
+) -> std::process::Output {
+    let mut cmd = oracle();
+    cmd.arg(input)
+        .args(["--measure", "--mode", mode, "--limit", "2", "--rounds", "4"])
+        .args(["--min-sample-ms", "0", "--block", "4096", "--output"])
+        .arg(out)
+        .arg("--presets");
+    cmd.args(presets);
+    cmd.output().unwrap()
+}
+
+#[test]
+fn measure_presets() {
+    if !cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pivco-oracle-presets-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    // Runs of one byte between noisy stretches, so adaptive bitmaps change the size.
+    let data: Vec<u8> = (0..20_000u32)
+        .map(|i| {
+            if (i / 512) % 2 == 0 {
+                (i / 2048) as u8
+            } else {
+                (i.wrapping_mul(2_654_435_761) >> 26) as u8
+            }
+        })
+        .collect();
+    std::fs::write(&input, &data).unwrap();
+    let rows = |path: &std::path::Path| -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let size = |opts: pivco::ByteOptions| {
+        pivco::compress_bytes(&data, opts.with_block_size(4096))
+            .unwrap()
+            .len() as u64
+    };
+
+    // A ph run times only ph-family streams, and never takes a pha preset as floor or reference.
+    let ph = dir.join("ph.jsonl");
+    let run = measure_presets_run(&input, &ph, "ph", &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("ph family") && stdout.contains("ref ph"),
+        "{stdout}"
+    );
+    let ph_rows = rows(&ph);
+    let trees: Vec<_> = ph_rows
+        .iter()
+        .map(|r| r["tree"].as_str().unwrap())
+        .collect();
+    assert!(
+        trees.contains(&"@ph") && trees.contains(&"@fast"),
+        "{trees:?}"
+    );
+    for row in &ph_rows {
+        assert_eq!(row["mode"], "ph");
+        assert_eq!(row["block"], 4096);
+        assert_eq!(row["input_bytes"], data.len());
+        assert!(row["backend"].as_str().is_some() && row["build"].as_str().is_some());
+        assert!(!matches!(
+            row["tree"].as_str(),
+            Some("@pha" | "@fast-pha" | "@pha-exact")
+        ));
+    }
+    let bytes = |rows: &[serde_json::Value], tree: &str| {
+        rows.iter().find(|r| r["tree"] == tree).unwrap()["bytes"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(bytes(&ph_rows, "@ph"), size(pivco::ByteOptions::ph()));
+    assert_eq!(bytes(&ph_rows, "@fast"), size(pivco::ByteOptions::fast()));
+    let pha_size = size(pivco::ByteOptions::pha());
+    assert_ne!(pha_size, size(pivco::ByteOptions::ph()));
+
+    // Naming a preset from the other family is an error, not a silent mix.
+    let run = measure_presets_run(&input, &dir.join("mixed.jsonl"), "ph", &["pha"]);
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("outside the --mode ph family"));
+
+    let pha = dir.join("pha.jsonl");
+    let run = measure_presets_run(&input, &pha, "pha", &["pha,pha-exact"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let pha_rows = rows(&pha);
+    assert!(pha_rows.iter().all(|r| r["mode"] == "pha"));
+    assert_eq!(bytes(&pha_rows, "@pha"), pha_size);
+    assert_eq!(
+        bytes(&pha_rows, "@pha-exact"),
+        size(pivco::ByteOptions::pha().with_joint_effort(pivco::JointEffort::Exact))
+    );
+    assert!(!pha_rows.iter().any(|r| r["tree"] == "@fast-pha"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn measure_size_budgets_per_family() {
+    if !cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pivco-modes-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    let data: Vec<u8> = (0..24_000u32)
+        .map(|i| {
+            if (i / 512) % 2 == 0 {
+                (i / 2048) as u8
+            } else {
+                (i.wrapping_mul(2_654_435_761) >> 26) as u8
+            }
+        })
+        .collect();
+    std::fs::write(&input, &data).unwrap();
+    let target = pivco::cost::Target::detect();
+    for (mode, base) in [
+        ("ph", pivco::ByteOptions::ph()),
+        ("pha", pivco::ByteOptions::pha()),
+    ] {
+        let out = dir.join(format!("{mode}.jsonl"));
+        let run = oracle()
+            .arg(&input)
+            .args(["--measure", "--mode", mode, "--limit", "2", "--rounds", "4"])
+            .args([
+                "--min-sample-ms",
+                "0",
+                "--block",
+                "4096",
+                "--presets",
+                "--size-budgets",
+            ])
+            .arg("--aa")
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stdout.contains("x vs pool best"), "{stdout}");
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        for (budget, name, pct) in [
+            (pivco::SizeBudget::XSmall, "@xsmall", 1),
+            (pivco::SizeBudget::Small, "@small", 5),
+            (pivco::SizeBudget::Regular, "@regular", 20),
+            (pivco::SizeBudget::Fast, "@budget-fast", 50),
+        ] {
+            let row = rows.iter().find(|r| r["tree"] == name).unwrap();
+            assert_eq!(row["tier_pct"], pct);
+            assert_eq!(row["mode"], mode);
+            assert!(row["encode_ns"].as_f64().unwrap() > 0.);
+            let mut buf = Vec::new();
+            let choice = pivco::compress_bytes_budgeted_into(
+                &data,
+                base.with_block_size(4096),
+                budget,
+                target,
+                &mut buf,
+            )
+            .unwrap();
+            assert_eq!(choice.options.pha_enabled, mode == "pha");
+            assert_eq!(row["bytes"].as_u64(), Some(buf.len() as u64));
+            assert_eq!(pivco::decompress_bytes(&buf).unwrap(), data);
+        }
+        // The A/A copy is of the family's base preset, next to the modes.
+        let copy = rows.iter().find(|r| r["tree"] == "@aa").unwrap();
+        assert_eq!(copy["aa_of"], mode);
+        assert!(copy.get("tier_pct").is_none());
+        // Only the run's own family appears among the presets.
+        let presets: Vec<_> = rows
+            .iter()
+            .filter(|r| r.get("tier_pct").is_none() && r["tree"].as_str().unwrap().starts_with('@'))
+            .filter(|r| r["tree"] != "@aa")
+            .map(|r| r["tree"].as_str().unwrap().to_string())
+            .collect();
+        let want: &[&str] = if mode == "ph" {
+            &["@ph", "@fast"]
+        } else {
+            &["@pha", "@fast-pha", "@pha-exact"]
+        };
+        assert_eq!(presets, want);
+    }
+    // Without presets there is no encoder floor to compare against.
+    let run = oracle()
+        .arg(&input)
+        .args(["--measure", "--size-budgets"])
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn measure_rows(
+    input: &std::path::Path,
+    out: &std::path::Path,
+    args: &[&str],
+) -> (String, Vec<serde_json::Value>) {
+    let run = oracle()
+        .arg(input)
+        .args([
+            "--measure",
+            "--limit",
+            "2",
+            "--rounds",
+            "4",
+            "--schedule",
+            "5",
+        ])
+        .args(args)
+        .arg("-o")
+        .arg(out)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let rows = std::fs::read_to_string(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    std::fs::remove_file(out).unwrap();
+    (String::from_utf8_lossy(&run.stdout).into_owned(), rows)
+}
+
+fn budget_line(stdout: &str, prefix: &str) -> String {
+    let line = stdout.lines().find(|l| l.starts_with(prefix)).unwrap();
+    line.split_whitespace().nth(1).unwrap().to_string()
+}
+
+#[test]
+fn measure_aa_and_batches() {
+    if !cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pivco-aa-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    let times = dir.join("times.jsonl");
+    let data = b"abbcccccdddddddd".repeat(1024);
+    std::fs::write(&input, &data).unwrap();
+    let base = 512_000u64.div_ceil(data.len() as u64);
+    let presets = ["--mode", "pha", "--presets", "pha,fast-pha"];
+    let mut with_aa = presets.to_vec();
+    with_aa.extend(["--aa", "--min-sample-ms", "0.2"]);
+    let (stdout, rows) = measure_rows(&input, &times, &with_aa);
+    for row in &rows {
+        assert!(row["batch"].as_u64().unwrap() >= base, "{row}");
+    }
+    let copies: Vec<_> = rows.iter().filter(|r| r["tree"] == "@aa").collect();
+    assert_eq!(copies.len(), 1);
+    let pha = rows.iter().find(|r| r["tree"] == "@pha").unwrap();
+    assert_eq!(copies[0]["bytes"], pha["bytes"]);
+    assert_eq!(copies[0]["aa_of"], "pha");
+    assert_eq!(copies[0]["mode"], "pha");
+    assert_eq!(copies[0]["labels"], serde_json::json!(["@aa"]));
+    // The copy holds the same bytes, so the model's breakdown matches the reference's.
+    assert!(copies[0]["model_ns"].as_f64().is_some());
+    assert_eq!(copies[0]["model_ns"], pha["model_ns"]);
+    assert_eq!(copies[0]["ops"], pha["ops"]);
+    let lines: Vec<_> = stdout
+        .lines()
+        .filter(|l| l.starts_with("A/A pha vs copy "))
+        .collect();
+    assert_eq!(lines.len(), 1, "{stdout}");
+    let words: Vec<_> = lines[0].split_whitespace().collect();
+    let rounds: Vec<_> = words[6].split("..").collect();
+    for x in [words[4], rounds[0], rounds[1]] {
+        let x: f64 = x.parse().unwrap();
+        assert!(x.is_finite() && x > 0., "{}", lines[0]);
+    }
+    // The copy never enters a pick or the floor: the tier sizes match a run without it.
+    let (plain, rows) = measure_rows(&input, &times, &presets);
+    assert!(!plain.contains("A/A"));
+    assert!(
+        rows.iter()
+            .all(|r| r["tree"] != "@aa" && r.get("aa_of").is_none())
+    );
+    for t in ["+1%", "+5%", "+20%", "+50%"] {
+        assert_eq!(budget_line(&stdout, t), budget_line(&plain, t), "{t}");
+    }
+    // Without presets the reference falls back to Exact.
+    let (_, rows) = measure_rows(&input, &times, &["--min-sample-ms", "0", "--aa"]);
+    assert!(rows.iter().any(|r| r["aa_of"] == "exact"));
+    for row in &rows {
+        assert_eq!(row["batch"].as_u64(), Some(base));
+    }
+    for bad in ["-1", "inf", "NaN"] {
+        let run = oracle()
+            .arg(&input)
+            .args(["--measure", "--min-sample-ms", bad])
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "{bad}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

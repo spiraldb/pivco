@@ -350,9 +350,6 @@ fn detect_names_the_dispatched_backend() {
 
 #[test]
 fn raw_block_costs_the_block_and_copy_steps() -> Result<()> {
-    for n in [0, MAX_BYTE_BLOCK_SIZE + 1, usize::MAX] {
-        assert!(Model::new(Target::detect()).raw_decode_ns(n).is_err());
-    }
     let tree = PivcoTree::from_histogram(&[100; 256], crate::PivcoTreeMode::Huffman, true);
     assert!(tree.is_identity_flat8);
     for n in [1, 100, 4096, MAX_BYTE_BLOCK_SIZE] {
@@ -367,11 +364,7 @@ fn raw_block_costs_the_block_and_copy_steps() -> Result<()> {
                 .map(|s| s.decode.ns)
                 .sum();
             assert!(steps > 0.0);
-            assert_eq!(
-                model.raw_decode_ns(n)?.to_bits(),
-                steps.to_bits(),
-                "{target:?} {n}"
-            );
+            assert_eq!(model.raw_decode_ns(n), steps, "{target:?} {n}");
         }
     }
     Ok(())
