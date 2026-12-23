@@ -78,6 +78,24 @@ per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB b
 longer sample has not been shown to narrow how far a stream's paired speedup moves between
 schedule seeds, and it does not remove layout effects between two copies of the same stream.
 
+To summarize many `--presets` runs, write one JSON Lines file per column and run into a
+directory and pass it to `census.py`:
+
+```sh
+for f in .bench-data/bytes/*; do
+    for mode in ph pha; do
+        target/release/pivco-oracle "$f" --measure --mode "$mode" --block 32768 --presets --aa \
+            --output "$runs/$(basename "$f")-$mode.jsonl"
+    done
+done
+python3 -B tools/oracle/census.py "$runs"
+```
+
+It groups the runs by each row's `mode` and prints, per family, the tier and preset table
+against that family's base preset, the A/A median and maximum when `@aa` rows are present, and
+the model-attributed operation and step shares of the tier picks. It refuses a directory whose
+runs differ in backend, block size or build, and reads each column's length from its rows.
+
 ## Python driver
 
 How much faster could a column decode with a different tree and the same byte
