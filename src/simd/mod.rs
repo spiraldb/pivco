@@ -10,6 +10,13 @@
 //! Each op here checks the bounds its kernels rely on, then calls the op of the same name in the
 //! target's `arch` file, which matches once on the [`Level`] and names the kernel each level runs.
 //! Portable scalar versions live here and run on every other target.
+//!
+//! Kernels change speed only. Encode kernels write the same bytes as the scalar
+//! path, and decode kernels return the same values. Kernels that speed up every
+//! tree, such as histograms, rANS and partitions, are judged on throughput. A
+//! fast path for one tree shape helps only if encoders choose that shape for real
+//! data; before adding one, show with the tree oracle that the fastest measured
+//! trees for real columns contain the shape.
 
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;

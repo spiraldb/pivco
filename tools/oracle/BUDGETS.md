@@ -28,14 +28,92 @@ Each policy minimizes screening latency within its own byte limit.
   strict limit would force a slower decode. It can exceed the strict limit.
 
 Screen in batches of at most 96 candidates with eight rounds normalized
-to Fast. Retime up to ten nominees per limit together and select from the
+to Fast. Retime up to ten nominees per limit together, plus the tree the
+cost model prefers within each limit, and select from the
 measured frontier using the first half of that schedule. Freeze all picks
 before a fresh replay with twice as many rounds. Speedup is the median
 paired throughput ratio relative to the default over the second half of
 replay. An observed slowdown is possible. All candidate timings exclude
 encoding and search. The result estimates headroom within the search pool.
 
+## Check the model's ranking
+
+```sh
+python3 -B tools/oracle/ranking.py "$run/budgets" --policy keep_3pct --jsonl "$run/ranking.jsonl"
+```
+
+It scores the single-tree nominees in budget reports, such as the ones the CI job writes, not
+`--measure` rows. `--summary` prints one Markdown table pooled over columns, which `ci.sh`
+adds to the PR comment.
+
+Use a single backend and build. For each column the report filters the
+jointly timed nominees to the actual byte limit, excluding the segmented
+default because it has no single-tree cost. It compares two ways to pick
+a tree from that same pool.
+
+* Pick the lowest model estimate for a representative block.
+* Pick the lowest measured screening time.
+
+Evaluate both on the untouched second half of the selection schedule.
+A positive throughput difference favors the timing-based pick. A negative
+one means it lost on confirmation. The model picks from every screened
+tree, but the pairwise and error columns cover only the nominees. The later winner-only replay cannot
+score every model pick, so it is excluded from this comparison.
+
+Pairwise accuracy counts correctly ordered pairs after removing prediction
+ties and measured differences below 2%. Median absolute relative error
+scales the representative block estimate by the number of blocks, including
+a fractional tail. This approximates column time. Pairwise accuracy and
+the penalty for picking the wrong winner can differ substantially. Only
+shortlisted trees were timed together. This does not quantify the effect
+of pruning or generalization to new columns.
+
+## Stored results
+
 Each JSON file includes input, build and host identities, screening results,
 nominee timings, policy limits, choices and replay. Use a fresh output
 directory after changing kernels. Memory scales with the number of
 compressed streams in a batch or the joint nominee schedule.
+
+## On-demand CI report
+
+Add the `bench/oracle` label to a same-repository PR. Intel AVX-512 and
+Graviton NEON each search six real columns for ph and pha at 16 and 32 KiB
+blocks, one job per family and block size. The jobs combine ordered search
+candidates with both arms of the short refinement experiment. The workflow
+publishes per-column JSON Lines, trial histories and budget replays, then
+updates one PR comment with a table per family, block size and host.
+
+The comparison is between trees on the same build. It measures the
+remaining opportunity for tree selection. A larger gap can mean the
+default encoder is worse. Use paired revision benchmarks to evaluate a
+production change. The percentage for total bytes weights by encoded
+bytes, while decode geomean and worst case treat each column equally.
+
+To reproduce after fetching benchmark data, run
+`bash tools/oracle/ci.sh neon /tmp/new-oracle-results 16384 pha` on ARM, or
+substitute `avx512` or `avx2` on a compatible x86 host, `32768` for the block
+size and `ph` for the family. Choose a new directory.
+
+## Judge the size-budgeted encoder
+
+`SizeBudget` (`XSmall`, `Small`, `Regular`, `Fast`) admits 1%, 5%, 20% or 50% over the
+smallest container its own candidates reach, within the base options' bitmap family, and picks
+the candidate the cost model expects to decode fastest. Judge each mode within its family:
+its decode time relative to the fastest measured stream of the same family at the same byte
+limit, its size relative to the smallest stream the oracle observes and to the smallest stream
+the family's presets build, and its encode time relative to the family's base preset.
+
+```sh
+target/release/pivco-oracle "$input" --measure --mode ph --presets --size-budgets --aa -o "$runs/col-ph.jsonl"
+python3 -B tools/oracle/census.py "$runs"
+```
+
+`--size-budgets` encodes each mode with `compress_bytes_budgeted_into` from `ByteOptions::ph()`
+or `ByteOptions::pha()`, following `--mode`, and models the measured backend. A mode row
+carries `tier_pct` and every preset and mode row carries `encode_ns`, the faster of two
+whole-column encodes. Modes get their own timing slots and never enter the pool, so the floor
+and the picks are the same as without them. The mode table's "x vs pool best" is the median
+per-round speed of the mode over the fastest pool stream within its tier of the pool floor;
+"encoder limit" checks the tier against the smallest preset stream instead. `census.py`
+groups the modes by family and tier.
