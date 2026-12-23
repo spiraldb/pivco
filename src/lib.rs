@@ -107,6 +107,8 @@ mod error;
 mod format;
 pub mod inspect;
 mod joint;
+#[cfg(feature = "radix")]
+pub mod radix;
 mod simd;
 mod tree;
 mod vertical;
