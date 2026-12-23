@@ -21,3 +21,6 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[lints.clippy]
+allow_attributes = "deny"

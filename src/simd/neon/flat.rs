@@ -879,7 +879,7 @@ pub(in crate::simd) fn unpack_vertical<const D: usize>(
         } else {
             vld1q_u8(lut.as_ptr())
         };
-        let doubled = core::arch::aarch64::vzip1q_u8(small, small);
+        let doubled = vzip1q_u8(small, small);
         let pair = vld1q_u8_x2(lut.as_ptr());
         let low = vld1q_u8_x4(lut.as_ptr());
         let high = vld1q_u8_x4(lut.as_ptr().add(64));

@@ -99,6 +99,7 @@
 extern crate alloc;
 
 mod bitmap_rans;
+mod budget;
 mod bytes;
 mod codec;
 pub mod cost;
@@ -111,6 +112,10 @@ mod tree;
 mod vertical;
 mod wire;
 
+pub use budget::BudgetChoice;
+pub use budget::SizeBudget;
+pub use budget::compress_bytes_budgeted;
+pub use budget::compress_bytes_budgeted_into;
 pub use bytes::ByteDecoder;
 pub use bytes::ByteEncoder;
 pub use bytes::ByteOptions;
