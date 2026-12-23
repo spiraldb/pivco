@@ -148,7 +148,8 @@ impl DecodeWorkspace {
     }
 }
 
-/// Fast-path for leaf-only root trees, decoding straight into `out[..block_len]`
+/// Fast path for roots without internal children (single leaf, flat, or leaf pair), decoding
+/// straight into `out[..block_len]`
 /// without touching `DecodeWorkspace` buffers while preserving all wire framing and zero-pad
 /// checks.
 #[inline]
