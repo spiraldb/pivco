@@ -1917,6 +1917,17 @@ fn neon_disabled_for_tests() -> bool {
     }
 }
 
+/// Whether a vertical Flat3 root child benefits from aligned scratch.
+#[inline]
+pub(crate) fn prefer_aligned_flat3() -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        !neon_disabled_for_tests()
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    false
+}
+
 /// Whether wide model rows can record packed item decisions on this CPU.
 #[inline]
 pub(crate) fn packed_dp_available() -> bool {

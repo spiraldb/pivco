@@ -1932,6 +1932,19 @@ fn check_root_merge(
         let mut storage = vec![0xa5; input.len() + 192];
         let start = 65 + storage.as_ptr().align_offset(64);
         let end = start + input.len();
+        // Interior blocks have room for vector loads beyond the output.
+        // Check the padded path separately from the exact final block.
+        crate::DecodeWorkspace::empty().decode_block_symbols_into(
+            tree,
+            input.len(),
+            block(headers, body),
+            &mut storage[start..],
+        )?;
+        check_dispatch();
+        assert_eq!(&storage[start..end], input);
+        assert!(storage[..start].iter().all(|&b| b == 0xa5));
+        assert!(storage[end..].iter().all(|&b| b == 0xa5));
+        storage[start..end].fill(0xa5);
         let mut check_exact = |decoder: &mut ByteDecoder, payload: &[u8]| {
             let out = &mut storage[start..end];
             let result = decoder.decode_block(tree, block(headers, payload), input.len(), out);
@@ -1988,6 +2001,7 @@ fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
         (3, 2, 1, false),
         (3, 2, 2, true),
         (3, 2, 3, true),
+        (0x13, 0x12, 2, true), // larger vertical left child in aligned scratch
         (0x13, 0x12, 3, true),
         (3, 2, 4, false),
     ] {

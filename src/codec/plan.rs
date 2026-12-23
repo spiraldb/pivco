@@ -120,7 +120,19 @@ impl DecodeWorkspace {
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut no_trace = ();
         let mut dec = DirectDec::new(tree, hdr, body, &mut bm_buf, &mut no_trace);
-        if tight {
+        // A vertical Flat3 child expands in 64-byte rows. Reuse the
+        // exact-output path to align both children in scratch, even when
+        // the caller provides enough padding for an in-place merge.
+        let align_children = block_len == MAX_BYTE_BLOCK_SIZE
+            && crate::simd::prefer_aligned_flat3()
+            && matches!(tree.nodes[0], PivcoNode::Internal {
+                left_child: ChildSpec::Node(left),
+                right_child: ChildSpec::Node(_),
+                ..
+            } if matches!(tree.nodes[usize::from(left)], PivcoNode::Flat {
+                depth: 3, vertical: true, ..
+            }));
+        if tight || align_children {
             let (root_buf, scratch) = if tree.has_vec_vec {
                 // Scratch already holds two blocks and one padded tail. Use two
                 // cache lines of its prefix for a second tail and up to 63 bytes
