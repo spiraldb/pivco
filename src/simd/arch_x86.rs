@@ -676,7 +676,9 @@ pub(super) fn partition_ranks<const KL: bool, const KR: bool>(
     // SAFETY: see the module docs; each kept output holds the kernel's trailing slack.
     unsafe {
         match lvl.get() {
-            Kind::Avx512 | Kind::Avx512Ice if len >= 64 && slack_512 => {
+            // The masked tail handles the entire partition for short nodes.
+            // Kept outputs still need room for a full vector store.
+            Kind::Avx512 | Kind::Avx512Ice if slack_512 => {
                 x86_512::partition_ranks_sides_avx512::<KL, KR>(ranks, pivot, bm, left, right)
             }
             Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice if len >= 16 && slack_avx2 => {

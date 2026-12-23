@@ -131,8 +131,11 @@ pub(in crate::simd) unsafe fn partition_ranks_sides_avx512<const LEFT: bool, con
         unsafe {
             let v = _mm512_maskz_loadu_epi8(live, src.add(idx).cast());
             let m = _mm512_cmpge_epu8_mask(v, vpivot) & live;
-            let bytes = m.to_le_bytes();
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), bm.add(idx >> 3), rem.div_ceil(8));
+            _mm_mask_storeu_epi8(
+                bm.add(idx >> 3).cast(),
+                (1u16 << rem.div_ceil(8)) - 1,
+                _mm_cvtsi64_si128(m as i64),
+            );
             if RIGHT {
                 _mm512_storeu_si512(r_dst.add(rc).cast(), _mm512_mask_compress_epi8(v, m, v));
             }

@@ -738,7 +738,9 @@ fn test_simd_partition_ranks_matches_scalar() -> Result<()> {
                 for (keep_left, keep_right) in
                     [(true, true), (true, false), (false, true), (false, false)]
                 {
-                    let mut bm_sides = vec![0xFFu8; bm_bytes];
+                    // An unaligned bitmap, with a guard on each side of its exact span.
+                    let mut guarded = vec![0xFFu8; 1 + bm_bytes + 16];
+                    let bm_sides = &mut guarded[1..=bm_bytes];
                     let mut l_sides = if keep_left {
                         vec![0u8; n + PARTITION_SLACK]
                     } else {
@@ -753,7 +755,7 @@ fn test_simd_partition_ranks_matches_scalar() -> Result<()> {
                         crate::simd::level(),
                         &ranks,
                         pivot,
-                        &mut bm_sides,
+                        bm_sides,
                         &mut l_sides,
                         &mut r_sides,
                         keep_left,
@@ -761,6 +763,8 @@ fn test_simd_partition_ranks_matches_scalar() -> Result<()> {
                     );
                     assert_eq!(k_sides, k_exp);
                     assert_eq!(bm_sides, bm_exp);
+                    assert_eq!(guarded[0], 0xFF);
+                    assert_eq!(&guarded[1 + bm_bytes..], &[0xFF; 16]);
                     if keep_left {
                         assert_eq!(&l_sides[..l_count], &l_exp[..l_count]);
                     }
