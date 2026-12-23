@@ -15,7 +15,7 @@
 //! flat subtrees enabled.
 //!
 //! The encoder measures each candidate's real size and estimates its decode time from its own
-//! per-block trees and exact block histograms. Since the sizes are measured, the bound holds by
+//! per-block trees, bitmap markers and routing counts. Measured sizes enforce the bound by
 //! construction, and the output is byte-identical to [`compress_bytes`](crate::compress_bytes)
 //! with [`BudgetChoice::options`]: no new stream shape and no new decode path. Encoding costs
 //! about seven encodes of the input, two of them exact slot DPs.
@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 
 use crate::bytes::{ByteEncoder, ByteOptions, BytesView};
 use crate::cost::{Model, Target};
-use crate::tree::{PivcoTreeMode, histogram};
+use crate::tree::PivcoTreeMode;
 use crate::{JointEffort, Result, ShallowDepth};
 
 /// Size tolerance over the smallest container the encoder finds for an input.
@@ -121,31 +121,6 @@ pub(crate) fn candidates(base: ByteOptions) -> Vec<ByteOptions> {
     out
 }
 
-/// Modeled decode time of `container`, encoded with PHA bitmaps if `pha`, from the exact
-/// histogram of each of its blocks.
-fn model_ns(
-    model: &Model,
-    container: &[u8],
-    hists: &[[u64; 256]],
-    pha: bool,
-    trees: &mut Vec<crate::PivcoTree>,
-) -> Result<f64> {
-    let view = BytesView::parse(container, trees)?;
-    let mut ns = 0.0;
-    for (b, hist) in hists.iter().enumerate() {
-        let len = view.block_len(b);
-        ns += if view.block_is_raw(b) {
-            model.raw_decode_ns(len)
-        } else {
-            match model.estimate(view.block_tree(b), hist, len, pha) {
-                Ok(est) => est.decode_ns(),
-                Err(_) => len as f64 * UNKNOWN_NS_PER_BYTE,
-            }
-        };
-    }
-    Ok(ns)
-}
-
 /// Compresses `input` within `budget` for readers on `target`, appending the container to `out`.
 ///
 /// `base` supplies the bitmap family (PH or PHA), block size, segmentation, depth limit, version
@@ -208,23 +183,28 @@ pub(crate) fn budgeted_into_with(
     let smallest = encoded.iter().map(|(_, b)| b.len()).min().unwrap_or(0);
     let limit = budget.limit(smallest);
 
-    // Model each container within the limit from its own block trees and exact block histograms.
+    // Score each eligible container from its stored block layout.
     let mut trees = Vec::new();
-    let first = BytesView::parse(&encoded[0].1, &mut trees)?;
-    let mut hists = Vec::new();
-    let mut start = 0;
-    while start < input.len() {
-        let len = first.block_len(hists.len());
-        hists.push(histogram(&input[start..start + len]));
-        start += len;
-    }
     let model = Model::new(target);
-    let mut scored: Vec<(usize, f64)> = Vec::with_capacity(encoded.len());
-    for (i, (opts, buf)) in encoded.iter().enumerate() {
-        if buf.len() <= limit {
-            let ns = model_ns(&model, buf, &hists, opts.pha_enabled, &mut trees)?;
-            scored.push((i, ns));
+    let mut scored = Vec::with_capacity(encoded.len());
+    for (i, (_, buf)) in encoded.iter().enumerate() {
+        if buf.len() > limit {
+            continue;
         }
+        let view = BytesView::parse(buf, &mut trees)?;
+        let mut ns = 0.0;
+        for b in 0..view.num_blocks() {
+            let len = view.block_len(b);
+            ns += if view.block_is_raw(b) {
+                model.raw_decode_ns(len)
+            } else {
+                match model.estimate_block(&view, b) {
+                    Ok(est) => est.decode_ns(),
+                    Err(_) => len as f64 * UNKNOWN_NS_PER_BYTE,
+                }
+            };
+        }
+        scored.push((i, ns));
     }
     let best = scored
         .iter()
