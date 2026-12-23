@@ -24,15 +24,18 @@
 //! ratios measured on the reader. The oracle search prices trees with the same model.
 //!
 //! Size covers the two streams of [`crate::ByteEncoder::encode_block`]. Tree fitting,
-//! serialization and container fallback are outside this estimate. Adaptive bitmap
-//! sizes are approximate because a histogram loses symbol order. Use the estimates
-//! for comparing candidates on similar inputs. Measure close calls on the target.
+//! serialization and container fallback are outside the histogram projection. Use
+//! [`Model::estimate_block`] on an encoded stream to include raw fallback and the
+//! encoder's actual bitmap choices. Measure close calls on the target.
 
 use alloc::vec::Vec;
 
 use crate::bitmap_rans::{BitmapEstimate, BitmapKind, estimate_node_bitmap};
+use crate::codec::node_wire::{EncodedBitmap, ParsedNode, parse_internal_node_traced};
+use crate::codec::verify_zero_tail_pad;
 use crate::error::pivco_ensure;
 use crate::tree::{ChildSpec, PivcoNode};
+use crate::{ByteBlock, BytesView};
 use crate::{MAX_BYTE_BLOCK_SIZE, MAX_SYMBOLS, PivcoTree, Result, vertical};
 
 mod rates;
@@ -301,25 +304,67 @@ impl Model {
             prefix[i + 1] = ((mass * rows as u128 + total / 2) / total) as usize;
         }
         pivco_ensure!(mass == total, "Sample contains symbols missing from tree");
+        self.walk(
+            tree,
+            rows,
+            &Source::Projected {
+                prefix: &prefix,
+                pha,
+            },
+        )
+    }
+
+    /// Price one stored block, including raw fallback, without decoding it.
+    /// Unlike [`Self::estimate`], this uses the actual bitmap markers, routing
+    /// counts and payload sizes. It checks framing only. Use the decoder to validate bitmap contents.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid index or inconsistent block framing.
+    pub fn estimate_block(&self, view: &BytesView<'_>, block: usize) -> Result<Estimate> {
+        pivco_ensure!(block < view.num_blocks(), "Invalid block index {block}");
+        let rows = view.block_len(block);
+        let wire = view.block(block);
+        if view.block_is_raw(block) {
+            return Ok(Estimate {
+                header_bytes: 0,
+                body_bytes: wire.body.len(),
+                steps: self.raw_steps(rows).into(),
+            });
+        }
+        self.walk(view.block_tree(block), rows, &Source::Encoded(wire))
+    }
+
+    fn walk(&self, tree: &PivcoTree, rows: usize, source: &Source<'_>) -> Result<Estimate> {
         let mut walk = Walk {
             model: *self,
             tree,
-            prefix,
-            pha,
             cost: Estimate::default(),
         };
         walk.add(0, Op::Block, rows, fixed(120), fixed(95));
-        walk.visit(0, 0, rows);
+        walk.visit(0, 0, rows, source)?;
+        if let Source::Encoded(wire) = source {
+            pivco_ensure!(
+                walk.cost.header_bytes == wire.headers.len(),
+                "Trailing PIVCO node headers"
+            );
+            verify_zero_tail_pad(wire.body, walk.cost.body_bytes)?;
+        }
         walk.cost.body_bytes = walk.cost.body_bytes.next_multiple_of(4);
         Ok(walk.cost)
+    }
+
+    fn raw_steps(&self, rows: usize) -> [Step; 2] {
+        let copy = self.kernel(rows, [10, 6, 4], 2 * rows, 0);
+        [
+            self.step(0, Op::Block, rows, NONE, fixed(95)),
+            self.step(0, Op::Copy, rows, NONE, copy),
+        ]
     }
 
     /// Modeled decode time of a block of `rows` bytes stored raw: the block overhead and the
     /// copy an identity `Flat8` root would do.
     pub(crate) fn raw_decode_ns(&self, rows: usize) -> f64 {
-        let copy = self.kernel(rows, [10, 6, 4], 2 * rows, 0);
-        self.step(0, Op::Block, rows, NONE, fixed(95)).decode.ns
-            + self.step(0, Op::Copy, rows, NONE, copy).decode.ns
+        self.raw_steps(rows).iter().map(|s| s.decode.ns).sum()
     }
 
     fn step(&self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {
@@ -374,11 +419,54 @@ const fn fixed(instructions: usize) -> Work {
     }
 }
 
+enum Source<'a> {
+    Projected {
+        prefix: &'a [usize; MAX_SYMBOLS + 1],
+        pha: bool,
+    },
+    Encoded(ByteBlock<'a>),
+}
+
+/// Reuse the checked decoder's framing parser without materializing any bitmaps.
+fn stored_split(
+    wire: ByteBlock<'_>,
+    cost: &Estimate,
+    n: usize,
+    pair: bool,
+) -> Result<(usize, BitmapEstimate)> {
+    let (mut h, mut b) = (cost.header_bytes, cost.body_bytes);
+    let parsed =
+        parse_internal_node_traced(pair, n, wire.headers, &mut h, wire.body, &mut b, &mut ())?;
+    let (right, kind) = match parsed {
+        ParsedNode::AllZero => (0, BitmapKind::Constant),
+        ParsedNode::AllOne => (n, BitmapKind::Constant),
+        ParsedNode::Coded { n_right, bm } => {
+            // Leaf pairs omit the split count. Only a sparse pair needs its
+            // minority size, which is explicit in the index stream.
+            let right = usize::from(n_right);
+            match bm {
+                EncodedBitmap::Raw(_) => (right, BitmapKind::Raw),
+                EncodedBitmap::Rans { .. } => (right, BitmapKind::Rans),
+                EncodedBitmap::Sparse { idx_bytes, invert } => {
+                    let count = idx_bytes.len() / 2;
+                    (if invert { n - count } else { count }, BitmapKind::Sparse)
+                }
+            }
+        }
+    };
+    Ok((
+        right,
+        BitmapEstimate {
+            kind,
+            header_bytes: h - cost.header_bytes,
+            body_bytes: b - cost.body_bytes,
+        },
+    ))
+}
+
 struct Walk<'a> {
     model: Model,
     tree: &'a PivcoTree,
-    prefix: [usize; MAX_SYMBOLS + 1],
-    pha: bool,
     cost: Estimate,
 }
 
@@ -408,17 +496,18 @@ impl Walk<'_> {
         );
     }
 
-    fn visit(&mut self, id: usize, start: usize, n: usize) {
+    fn visit(&mut self, id: usize, start: usize, n: usize, source: &Source<'_>) -> Result<()> {
         if n == 0 {
-            return;
+            return Ok(());
         }
         let model = self.model;
         let target = model.target;
         self.add(id, Op::Node, n, fixed(85), fixed(75));
-        let (depth, pivot, left, right) = match self.tree.nodes[id] {
+        let (depth, pivot_rank, left, right) = match self.tree.nodes[id] {
             PivcoNode::SingleLeaf { .. } => {
                 self.add(id, Op::Pair, n, model.kernel(n, [12, 8, 5], n, 0), NONE);
-                return self.fill(id, n);
+                self.fill(id, n);
+                return Ok(());
             }
             PivcoNode::Flat { depth: 8, .. } => {
                 let (op, inst) = if self.tree.is_identity_flat8 {
@@ -429,7 +518,7 @@ impl Walk<'_> {
                 let work = model.kernel(n, inst, 2 * n, 0);
                 self.add(id, op, n, work, work);
                 self.cost.body_bytes += n;
-                return;
+                return Ok(());
             }
             PivcoNode::Flat {
                 depth, vertical, ..
@@ -437,7 +526,8 @@ impl Walk<'_> {
                 if id == 0 {
                     self.map(n, !vertical && target == Target::Neon && n >= 32);
                 }
-                return self.flat(id, n, usize::from(depth), vertical);
+                self.flat(id, n, usize::from(depth), vertical);
+                return Ok(());
             }
             PivcoNode::Internal {
                 tree_depth,
@@ -446,19 +536,28 @@ impl Walk<'_> {
                 right_child,
             } => (
                 usize::from(tree_depth),
-                self.prefix[usize::from(pivot_rank)],
+                usize::from(pivot_rank),
                 left_child,
                 right_child,
             ),
         };
-        let left_rows = pivot - start;
-        let right_rows = n - left_rows;
         let left_vector = matches!(left, ChildSpec::Node(_));
         let right_vector = matches!(right, ChildSpec::Node(_));
         let vectors = usize::from(left_vector) + usize::from(right_vector);
+        let (right_rows, estimate) = match source {
+            Source::Projected { prefix, pha } => {
+                let right = n - (prefix[pivot_rank] - start);
+                (
+                    right,
+                    estimate_node_bitmap(n, right, depth, vectors == 0, *pha),
+                )
+            }
+            Source::Encoded(wire) => stored_split(*wire, &self.cost, n, vectors == 0)?,
+        };
+        let left_rows = n - right_rows;
+        let pivot = start + left_rows;
         let kept = usize::from(left_vector) * left_rows + usize::from(right_vector) * right_rows;
         let bitmap = n.div_ceil(8);
-        let estimate = estimate_node_bitmap(n, right_rows, depth, vectors == 0, self.pha);
         let kind = estimate.kind;
         self.cost.header_bytes += estimate.header_bytes;
         self.cost.body_bytes += estimate.body_bytes;
@@ -507,15 +606,15 @@ impl Walk<'_> {
             && flat4_left;
         let first = self.cost.steps.len();
         if let ChildSpec::Node(child) = left {
-            self.visit(usize::from(child), start, left_rows);
+            self.visit(usize::from(child), start, left_rows, source)?;
         }
         let after_left = self.cost.body_bytes;
         let last = self.cost.steps.len();
         if let ChildSpec::Node(child) = right {
-            self.visit(usize::from(child), pivot, right_rows);
+            self.visit(usize::from(child), pivot, right_rows, source)?;
         }
         if kind == BitmapKind::Constant || direct_sparse {
-            return;
+            return Ok(());
         }
         if candidate
             && self.cost.body_bytes.next_multiple_of(4) - after_left >= crate::simd::MERGE_OVERREAD
@@ -535,9 +634,10 @@ impl Walk<'_> {
                     64,
                 ),
             );
-            return;
+            return Ok(());
         }
         self.merge(id, n, vectors, kept, op, merge);
+        Ok(())
     }
 
     fn merge(

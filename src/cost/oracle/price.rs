@@ -11,6 +11,8 @@ use crate::error::pivco_ensure;
 
 pub(super) struct Prices<'a> {
     pub(super) walk: Walk<'a>,
+    pub(super) prefix: [usize; MAX_SYMBOLS + 1],
+    pha: bool,
     identity: bool,
     rows: usize,
 }
@@ -51,17 +53,17 @@ impl<'a> Prices<'a> {
             walk: Walk {
                 model,
                 tree,
-                prefix,
-                pha,
                 cost: Estimate::default(),
             },
+            prefix,
+            pha,
             identity: order.iter().copied().eq(0..=255),
             rows,
         })
     }
 
     pub(super) fn rows(&self, lo: usize, hi: usize) -> usize {
-        self.walk.prefix[hi] - self.walk.prefix[lo]
+        self.prefix[hi] - self.prefix[lo]
     }
 
     // Keep the estimator's step allocation across millions of split prices.
@@ -117,7 +119,7 @@ impl<'a> Prices<'a> {
         let l = n - r;
         let vectors = usize::from(lv) + usize::from(rv);
         let kept = usize::from(lv) * l + usize::from(rv) * r;
-        let bm = estimate_node_bitmap(n, r, usize::from(depth), vectors == 0, self.walk.pha);
+        let bm = estimate_node_bitmap(n, r, usize::from(depth), vectors == 0, self.pha);
         let direct = depth == 0 && vectors == 0 && bm.kind == BitmapKind::Sparse;
         let w = self.reset();
         w.add(0, Op::Node, n, NONE, fixed(75));
