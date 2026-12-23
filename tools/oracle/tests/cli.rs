@@ -167,6 +167,15 @@ fn measure_and_replay() {
         assert_eq!(row["times_ns"].as_array().unwrap().len(), 4);
         assert!(row["bytes"].as_u64().is_some() && row["tree"].as_str().is_some());
         assert!(row["batch"].as_u64().is_some_and(|batch| batch >= 1));
+        let ops: f64 = row["ops"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_f64().unwrap())
+            .sum();
+        let model_ns = row["model_ns"].as_f64().unwrap();
+        assert!((ops - model_ns).abs() <= 1e-9 * model_ns.max(1.0), "{row}");
+        assert!(row["steps"].is_object() && row["trees_used"].as_u64().is_some());
     }
     let run = oracle()
         .arg(&input)
@@ -364,6 +373,10 @@ fn measure_aa_and_batches() {
     assert_eq!(copies[0]["aa_of"], "pha");
     assert_eq!(copies[0]["mode"], "pha");
     assert_eq!(copies[0]["labels"], serde_json::json!(["@aa"]));
+    // The copy holds the same bytes, so the model's breakdown matches the reference's.
+    assert!(copies[0]["model_ns"].as_f64().is_some());
+    assert_eq!(copies[0]["model_ns"], pha["model_ns"]);
+    assert_eq!(copies[0]["ops"], pha["ops"]);
     let lines: Vec<_> = stdout
         .lines()
         .filter(|l| l.starts_with("A/A pha vs copy "))

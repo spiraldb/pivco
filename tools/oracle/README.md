@@ -64,6 +64,14 @@ original. The copy is never picked and does not set the floor. Stdout gets one l
 `A/A <ref> vs copy <paired ratio> rounds <q1>..<q3> batch <min>..<max>`: the run's own noise
 floor, which includes layout effects between two copies of identical bytes.
 
+Every measurement row also carries the cost model's view of its stream, summed over coded
+blocks with each block's own tree and histogram; raw blocks are skipped and counted. `model_ns`
+is the modelled decode time, `ops` splits it by operation (`H4`, `V3`, `TwoVectors`, ...),
+`steps` by `<op>@<node context>` (for example `TwoVectors@root[twovec]`) with `ns`, `inst` and
+`bytes`, and `trees_used`, `raw_blocks` and `root` describe the stream. These shares are
+model-attributed from the unrefit rates, not profiled; treat them as where the model thinks
+the time goes.
+
 Every stream is decoded once untimed before round 0. Each sample then repeats the decode
 until it covers about 512 KB of output and at least `--min-sample-ms` (default 2 ms), sized
 per stream from one more warm pass; `--min-sample-ms 0` keeps the fixed 512 KB batch. The
