@@ -4,7 +4,7 @@
 //! Divan microbenchmarks for the `pivco` byte container's encode, decode, predicate pushdown, and
 //! point access.
 
-#![allow(clippy::cast_possible_truncation, clippy::unwrap_used)]
+#![allow(clippy::unwrap_used)]
 
 use std::fmt::Display;
 use std::fmt::Formatter;

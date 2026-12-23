@@ -7,8 +7,6 @@
 //! Test case count defaults to `30` for fast local/PR runs and can be raised via
 //! `HEGEL_TEST_CASES` (e.g. `HEGEL_TEST_CASES=500` in nightly Miri/ASan CI).
 
-#![expect(clippy::tests_outside_test_module, reason = "integration test crate")]
-
 use std::cmp::Reverse;
 
 use hegel::Settings;
@@ -131,11 +129,7 @@ fn draw_byte_input(tc: &TestCase) -> Vec<u8> {
         3 => {
             let len = tc.draw(gs::integers::<usize>().min_value(1).max_value(40_000));
             let mut rng = SplitMix64::new(tc.draw(gs::integers::<u64>()));
-            let mut out = Vec::with_capacity(len);
-            for _ in 0..len {
-                out.push(rng.next_u8());
-            }
-            out
+            (0..len).map(|_| rng.next_u8()).collect()
         }
         // Multi-regime stream (exercises segment-tree switching across blocks).
         _ => {
@@ -193,6 +187,7 @@ fn assert_layout_tiles(layout: &inspect::Layout, len: usize) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_roundtrip_view_predicates_and_inspect(tc: TestCase) {
     let input = draw_byte_input(&tc);
     let opts = draw_byte_options(&tc);
@@ -296,6 +291,7 @@ fn prop_bytes_roundtrip_view_predicates_and_inspect(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_malformed_containers_never_panic(tc: TestCase) {
     let raw_mode = tc.draw(gs::booleans());
     let data = if raw_mode {
@@ -391,6 +387,7 @@ fn prop_bytes_malformed_containers_never_panic(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_compress_into_preserves_prefix(tc: TestCase) {
     let input = draw_byte_input(&tc);
     let opts = draw_byte_options(&tc);
@@ -416,6 +413,7 @@ fn prop_bytes_compress_into_preserves_prefix(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_decompress_into_block_edges_and_slack(tc: TestCase) {
     let block_size = tc.draw(gs::sampled_from(&[64usize, 256, 512, 1_024, 4_096][..]));
     let blocks = tc.draw(gs::integers::<usize>().min_value(0).max_value(4));
@@ -470,6 +468,7 @@ fn prop_bytes_decompress_into_block_edges_and_slack(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_flat_root_depths_roundtrip_and_reject_absent(tc: TestCase) {
     let depth = tc.draw(gs::integers::<u8>().min_value(2).max_value(7));
     let cardinality = 1usize << depth;
@@ -538,6 +537,7 @@ fn prop_bytes_flat_root_depths_roundtrip_and_reject_absent(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_root_only_predicate_unaligned_blocks_and_tails(tc: TestCase) {
     let raw_bs = tc.draw(gs::integers::<usize>().min_value(17).max_value(512));
     // Bias toward unaligned block sizes (`% 8 != 0`) while still allowing aligned sizes.
@@ -616,6 +616,7 @@ fn prop_bytes_root_only_predicate_unaligned_blocks_and_tails(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_shallow_modes_respect_depth_and_roundtrip(tc: TestCase) {
     let depth_idx = tc.draw(gs::integers::<u8>().min_value(0).max_value(3));
     let (shallow, max_int_depth) = match depth_idx {
@@ -658,6 +659,7 @@ fn prop_bytes_shallow_modes_respect_depth_and_roundtrip(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_reusable_tree_fallback_and_tree_cache(tc: TestCase) {
     let chunk_len = tc.draw(gs::integers::<usize>().min_value(256).max_value(8_192));
     let alpha_a = tc.draw(gs::integers::<u8>().min_value(2).max_value(12));
@@ -1037,12 +1039,13 @@ fn reference_huffman_lens(counts: &[u64; 256], max_depth: u8) -> [u8; 256] {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_tree_histogram_matches_naive(tc: TestCase) {
     let kind = tc.draw(gs::integers::<u8>().min_value(0).max_value(3));
     let bytes = match kind {
         0 => tc.draw(gs::binary().max_size(1_024)),
         1 => {
-            // Exercise past `u16::MAX` (65_536) bin round boundaries.
+            // Exercise past `u16::MAX` (65_535) bin round boundaries.
             let len = tc.draw(gs::integers::<usize>().min_value(65_400).max_value(75_000));
             let val = tc.draw(gs::integers::<u8>());
             vec![val; len]
@@ -1088,6 +1091,7 @@ fn prop_tree_histogram_matches_naive(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_tree_order_preserving_dp_optimal_and_beats_greedy(tc: TestCase) {
     // 1. Exact brute-force DP optimality for `n <= 48` across uniform, skewed, Fibonacci-like,
     //    and `u64::MAX`-scale weights.
@@ -1203,6 +1207,7 @@ fn prop_tree_order_preserving_dp_optimal_and_beats_greedy(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_tree_order_preserving_pow2_and_uniform_shortcuts(tc: TestCase) {
     // 1. Power-of-two `n = 2^k` with `2 * min_w >= max_w`: optimal cost is `k * sum(counts)`,
     //    and `allow_flat = true` collapses into a single `Flat(k)` root.
@@ -1266,6 +1271,7 @@ fn prop_tree_order_preserving_pow2_and_uniform_shortcuts(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_tree_order_preserving_large_alphabet_skips_unconstrained(tc: TestCase) {
     // `n > 2^(max_depth - 2)` goes straight to height-limited DP; verify exact optimality for
     // `n <= 64` and Kraft/depth/greedy-dominance for `n` up to `256`.
@@ -1317,6 +1323,7 @@ fn prop_tree_order_preserving_large_alphabet_skips_unconstrained(tc: TestCase) {
 }
 
 #[hegel::test(prop_settings())]
+#[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_tree_huffman_radix_sort_and_kraft_clamping(tc: TestCase) {
     let n_syms = tc.draw(gs::integers::<usize>().min_value(1).max_value(256));
     let weight_kind = tc.draw(gs::integers::<u8>().min_value(0).max_value(2));

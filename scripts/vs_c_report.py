@@ -155,7 +155,7 @@ def main():
 
     metrics = ("ratio", "encode", "decode")
     std_mode_order = ("ph", "pha", "pha-auto", "pha-exact")
-    extra_mode_order = ("ph-sampled", "pha-sampled", "swift", "turbo", "hyper", "flat")
+    extra_mode_order = ("ph-sampled", "pha-sampled")
     modes = [m for m in std_mode_order if any(k[1] == m for k in head)]
     extra_modes = [m for m in extra_mode_order if any(k[1] == m for k in head)]
     known = set(std_mode_order) | set(extra_mode_order)
