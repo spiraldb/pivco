@@ -28,12 +28,47 @@ Each policy minimizes screening latency within its own byte limit.
   strict limit would force a slower decode. It can exceed the strict limit.
 
 Screen in batches of at most 96 candidates with eight rounds normalized
-to Fast. Retime up to ten nominees per limit together and select from the
+to Fast. Retime up to ten nominees per limit together, plus the tree the
+cost model prefers within each limit, and select from the
 measured frontier using the first half of that schedule. Freeze all picks
 before a fresh replay with twice as many rounds. Speedup is the median
 paired throughput ratio relative to the default over the second half of
 replay. An observed slowdown is possible. All candidate timings exclude
 encoding and search. The result estimates headroom within the search pool.
+
+## Check the model's ranking
+
+```sh
+python3 -B tools/oracle/ranking.py "$run/budgets" --policy keep_3pct --jsonl "$run/ranking.jsonl"
+```
+
+It scores the single-tree nominees in budget reports, such as the ones the CI job writes, not
+`--measure` rows. `--summary` prints one Markdown table pooled over columns, which `ci.sh`
+adds to the PR comment.
+
+Use a single backend and build. For each column the report filters the
+jointly timed nominees to the actual byte limit, excluding the segmented
+default because it has no single-tree cost. It compares two ways to pick
+a tree from that same pool.
+
+* Pick the lowest model estimate for a representative block.
+* Pick the lowest measured screening time.
+
+Evaluate both on the untouched second half of the selection schedule.
+A positive throughput difference favors the timing-based pick. A negative
+one means it lost on confirmation. The model picks from every screened
+tree, but the pairwise and error columns cover only the nominees. The later winner-only replay cannot
+score every model pick, so it is excluded from this comparison.
+
+Pairwise accuracy counts correctly ordered pairs after removing prediction
+ties and measured differences below 2%. Median absolute relative error
+scales the representative block estimate by the number of blocks, including
+a fractional tail. This approximates column time. Pairwise accuracy and
+the penalty for picking the wrong winner can differ substantially. Only
+shortlisted trees were timed together. This does not quantify the effect
+of pruning or generalization to new columns.
+
+## Stored results
 
 Each JSON file includes input, build and host identities, screening results,
 nominee timings, policy limits, choices and replay. Use a fresh output

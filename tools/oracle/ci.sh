@@ -17,3 +17,7 @@ python3 -B tools/oracle/oracle.py search "${args[@]}" --pin "$out/pins" --store 
 python3 -B tools/oracle/refine.py "${args[@]}" --against "$out/pins" --out "$out/refined"
 python3 -B tools/oracle/budgets.py "${args[@]}" --against "$out/refined/trials" --out "$out/budgets"
 python3 -B tools/oracle/gaps.py "$out/budgets" --jsonl "$out/gaps.jsonl" | tee "$out/table.md"
+{
+    echo
+    python3 -B tools/oracle/ranking.py "$out/budgets" --jsonl "$out/ranking.jsonl" --summary
+} | tee -a "$out/table.md"
