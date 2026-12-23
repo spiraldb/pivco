@@ -5,6 +5,10 @@
 //! The target is independent of the host. Compare trees by weighting the number
 //! of writes, reads and the transfer time per compressed byte.
 //!
+//! Measured decode times are the reference: a good model orders trees the way
+//! timings of the real decoder do. The rates were fitted to measured block
+//! timings, so a kernel change makes them stale until they are refitted.
+//!
 //! ```
 //! use pivco::{ByteEncoder, ByteOptions, histogram, cost::{Model, Target}};
 //! let data = b"abbcabbcabbc";
@@ -308,6 +312,14 @@ impl Model {
         walk.visit(0, 0, rows);
         walk.cost.body_bytes = walk.cost.body_bytes.next_multiple_of(4);
         Ok(walk.cost)
+    }
+
+    /// Modeled decode time of a block of `rows` bytes stored raw: the block overhead and the
+    /// copy an identity `Flat8` root would do.
+    pub(crate) fn raw_decode_ns(&self, rows: usize) -> f64 {
+        let copy = self.kernel(rows, [10, 6, 4], 2 * rows, 0);
+        self.step(0, Op::Block, rows, NONE, fixed(95)).decode.ns
+            + self.step(0, Op::Copy, rows, NONE, copy).decode.ns
     }
 
     fn step(&self, node: usize, op: Op, rows: usize, mut encode: Work, mut decode: Work) -> Step {

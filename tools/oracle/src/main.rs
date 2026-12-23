@@ -83,12 +83,65 @@ fn cli() -> Command {
                 .help("Maximum new candidates to time (0 for all)"),
         )
         .arg(
+            Arg::new("include-default")
+                .long("include-default")
+                .requires("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Also time the default encoder with segment selection enabled"),
+        )
+        .arg(
+            Arg::new("presets")
+                .long("presets")
+                .requires("measure")
+                .num_args(0..)
+                .value_delimiter(',')
+                .value_parser(measure::PRESETS.map(|(name, _)| name))
+                .help(
+                    "Also time encoder presets of the --mode family \
+                     (ph: ph,fast; pha: pha,fast-pha,pha-exact); no value times all of them",
+                ),
+        )
+        .arg(
+            Arg::new("aa")
+                .long("aa")
+                .requires("measure")
+                .action(clap::ArgAction::SetTrue)
+                .help("Also time a copy of the reference stream and print the A/A ratio"),
+        )
+        .arg(
+            Arg::new("size-budgets")
+                .long("size-budgets")
+                .requires("presets")
+                .num_args(0..)
+                .value_delimiter(',')
+                .value_parser(measure::SIZE_BUDGETS.map(|(value, ..)| value))
+                .help(
+                    "Also time the size-budget modes, encoded from the --mode family's base \
+                     preset for the measured backend; no value times all four",
+                ),
+        )
+        .arg(
+            Arg::new("schedule")
+                .long("schedule")
+                .requires("measure")
+                .value_parser(value_parser!(u64))
+                .help("Seed for shuffling the timed decode order"),
+        )
+        .arg(
             Arg::new("rounds")
                 .long("rounds")
                 .requires("measure")
                 .default_value("16")
                 .value_parser(value_parser!(u32).range(4..))
                 .help("Timing rounds (multiple of four)"),
+        )
+        .arg(
+            Arg::new("min-sample-ms")
+                .long("min-sample-ms")
+                .requires("measure")
+                .default_value("2")
+                .value_parser(value_parser!(f64))
+                .help("Shortest timed sample per stream in milliseconds (0 for a fixed batch)"),
         )
         .arg(
             Arg::new("output")
@@ -117,6 +170,10 @@ fn main() -> Result<()> {
         oracle::select_backend(model.target)?;
         if !args.get_one::<u32>("rounds").unwrap().is_multiple_of(4) {
             return Err("--rounds must be a multiple of four".into());
+        }
+        let min = *args.get_one::<f64>("min-sample-ms").unwrap();
+        if !(min.is_finite() && min >= 0.) {
+            return Err("--min-sample-ms must be finite and at least 0".into());
         }
     }
     let column = Column::new(input, model, block, pha)?;
