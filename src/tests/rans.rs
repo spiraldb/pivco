@@ -22,6 +22,7 @@ use crate::EncodedBytes;
 use crate::PivcoTree;
 use crate::Result;
 use crate::bitmap_rans::BM_PROB_SCALE;
+use crate::bitmap_rans::BM_RANS_STATE_BYTES;
 use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::encode_static_byte_rans_into;
@@ -108,6 +109,35 @@ fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
                 decode(&corrupt).ok(),
             );
             assert_eq!(level, simd, "len={len}");
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn byte_rans_short_word_tail_checks_every_consumed_word() -> Result<()> {
+    // Two rare symbols in the same lane force one word. Follow them with
+    // several stripes of zeroes and a partial output stripe, so vector loads
+    // keep running even after all real words have been consumed.
+    for count in 0..=32 {
+        let mut bitmap = [0u8; 32 * 6 + 7];
+        bitmap[..count].fill(0xff);
+        bitmap[32..32 + count].fill(0xff);
+        let len = bitmap.len() * 8;
+        let payload = byte_rans_payload(&bitmap, len, false, 0);
+        assert_eq!(payload.len(), BM_RANS_STATE_BYTES + count * 2);
+        with_each_simd_level(|| {
+            let lvl = crate::simd::level();
+            let mut out = [MaybeUninit::uninit(); 32 * 6 + 7];
+            assert_eq!(
+                decode_static_byte_rans(lvl, &payload, len, false, 0, &mut out)?,
+                bitmap
+            );
+            if count != 0 {
+                let short = &payload[..payload.len() - 2];
+                assert!(decode_static_byte_rans(lvl, short, len, false, 0, &mut out).is_err());
+            }
             Ok(())
         })?;
     }
