@@ -5,12 +5,13 @@
 //!
 //! [`DirectDec`] walks `node_headers` and `body` in pre-order recursion over two ping-pong
 //! buffers (`out` and `scr`), decoding larger children in place into `out`'s tail and smaller
-//! children into `scr`. Sparse leaf pairs can scatter directly. Other coded bitmaps
+//! children into `scr`. Sparse splits with a leaf can scatter directly. Other coded bitmaps
 //! share one scratch buffer (`<= 4,096` B). Each merge with a vector child checks the
 //! right-child count recorded in `node_headers`.
 
 use core::mem::MaybeUninit;
 
+use crate::bitmap_rans::BM_SPARSE_MAX_RATIO_INV;
 use crate::bitmap_rans::for_each_sparse_index;
 use crate::bytes::MAX_BYTE_BLOCK_SIZE;
 use crate::error::Result;
@@ -532,6 +533,78 @@ impl<'a, T: Trace> DirectDec<'a, T> {
         Ok(())
     }
 
+    /// A sparse split with a leaf can place the exceptions straight
+    /// into the result. The parser has already derived the number of indices
+    /// from `n_right` and checked the sparse limit. Inspection needs the bitmap.
+    #[inline]
+    fn sparse_leaf(
+        bm: EncodedBitmap<'a>,
+        left: ChildSpec,
+        right: ChildSpec,
+    ) -> Option<(ChildSpec, ChildSpec, &'a [u8])> {
+        if !T::WANTS_BITMAP
+            && let EncodedBitmap::Sparse { idx_bytes, invert } = bm
+        {
+            let (common, rare) = if invert { (right, left) } else { (left, right) };
+            if !matches!((common, rare), (ChildSpec::Node(_), ChildSpec::Node(_))) {
+                return Some((common, rare, idx_bytes));
+            }
+        }
+        None
+    }
+
+    // Keep the small, padded minority vector out of the recursive decoder's stack frame.
+    #[inline(never)]
+    fn scatter_sparse(
+        &mut self,
+        common: ChildSpec,
+        rare: ChildSpec,
+        indices: &[u8],
+        len: usize,
+        out: &mut [u8],
+        scratch: &mut [u8],
+    ) -> Result<()> {
+        let count = indices.len() / 2;
+        match (common, rare) {
+            (ChildSpec::Node(child), ChildSpec::Leaf(sym)) => {
+                // Validate first. Strict ordering leaves at least one position
+                // for each remaining index, so end + remaining cannot exceed len.
+                for_each_sparse_index(indices, len, |_| {})?;
+                if !self.decode_node(child, len - count, &mut out[count..], scratch) {
+                    return Err(self.take_err());
+                }
+                let mut start = 0;
+                for (i, &bytes) in indices.as_chunks::<2>().0.iter().enumerate() {
+                    let end = usize::from(u16::from_le_bytes(bytes));
+                    let remaining = count - i;
+                    if start != end {
+                        out.copy_within(start + remaining..end + remaining, start);
+                    }
+                    out[end] = sym;
+                    start = end + 1;
+                }
+                // After the last gap the tail is already in place.
+                Ok(())
+            }
+            (ChildSpec::Leaf(_), ChildSpec::Leaf(_)) | (ChildSpec::Node(_), ChildSpec::Node(_)) => {
+                unreachable!("sparse scatter requires one leaf and one vector")
+            }
+            (ChildSpec::Leaf(common), ChildSpec::Node(child)) => {
+                let mut values =
+                    [0; MAX_BYTE_BLOCK_SIZE / BM_SPARSE_MAX_RATIO_INV + MERGE_OVERREAD];
+                if !self.decode_node(child, count, &mut values, scratch) {
+                    return Err(self.take_err());
+                }
+                out[..len].fill(common);
+                let mut next = 0;
+                for_each_sparse_index(indices, len, |i| {
+                    out[i] = values[next];
+                    next += 1;
+                })
+            }
+        }
+    }
+
     /// Decodes the root internal node directly into exact-length `caller_out` while executing
     /// subtrees inside padded `(root_buf, scratch)`.
     fn decode_root_exact(
@@ -582,6 +655,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             }
             ParsedNode::Coded { n_right, bm, .. } => (usize::from(n_right), bm),
         };
+        if let Some((common, rare, indices)) = Self::sparse_leaf(bm, left_child, right_child) {
+            return self.scatter_sparse(common, rare, indices, block_len, caller_out, scratch);
+        }
         let k_left = block_len - k_right;
         match (left_child, right_child) {
             (ChildSpec::Leaf(_), ChildSpec::Leaf(_)) => {
@@ -714,6 +790,14 @@ impl<'a, T: Trace> DirectDec<'a, T> {
                     }
                     ParsedNode::Coded { n_right, bm, .. } => (usize::from(n_right), bm),
                 };
+                if let Some((common, rare, indices)) =
+                    Self::sparse_leaf(bm, left_child, right_child)
+                {
+                    return match self.scatter_sparse(common, rare, indices, len, out, scr) {
+                        Ok(()) => true,
+                        Err(e) => self.fail(e),
+                    };
+                }
                 let k_left = len - k_right;
                 match (left_child, right_child) {
                     (ChildSpec::Leaf(_), ChildSpec::Leaf(_)) => {
