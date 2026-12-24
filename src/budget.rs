@@ -196,17 +196,32 @@ pub(crate) fn budgeted_into_with(
         });
     }
     let mut encoded: Vec<(ByteOptions, Vec<u8>)> = Vec::with_capacity(cands.len());
+    let mut buf = Vec::new();
+    let mut successful = 0;
+    let mut smallest = usize::MAX;
+    let mut limit = usize::MAX;
     for (i, &opts) in cands.iter().enumerate() {
-        let mut buf = Vec::new();
-        match encode(opts, &mut buf) {
-            Ok(()) => encoded.push((opts, buf)),
+        buf.clear();
+        if let Err(e) = encode(opts, &mut buf) {
             // The first candidate must succeed; the others may hit a limit the first does not.
-            Err(e) if i == 0 => return Err(e),
-            Err(_) => {}
+            if i == 0 {
+                return Err(e);
+            }
+            continue;
+        }
+        successful += 1;
+        if buf.len() < smallest {
+            // The limit only tightens as smaller containers arrive.
+            smallest = buf.len();
+            limit = budget.limit(smallest);
+            encoded.retain(|(_, prev)| prev.len() <= limit);
+        }
+        // Identical containers have the same model score within this bitmap
+        // family. Keep the earliest options to preserve tie breaking.
+        if buf.len() <= limit && !encoded.iter().any(|(_, prev)| *prev == buf) {
+            encoded.push((opts, core::mem::take(&mut buf)));
         }
     }
-    let smallest = encoded.iter().map(|(_, b)| b.len()).min().unwrap_or(0);
-    let limit = budget.limit(smallest);
 
     // Model each container within the limit from its own block trees and exact block histograms.
     let mut trees = Vec::new();
@@ -221,10 +236,8 @@ pub(crate) fn budgeted_into_with(
     let model = Model::new(target);
     let mut scored: Vec<(usize, f64)> = Vec::with_capacity(encoded.len());
     for (i, (opts, buf)) in encoded.iter().enumerate() {
-        if buf.len() <= limit {
-            let ns = model_ns(&model, buf, &hists, opts.pha_enabled, &mut trees)?;
-            scored.push((i, ns));
-        }
+        let ns = model_ns(&model, buf, &hists, opts.pha_enabled, &mut trees)?;
+        scored.push((i, ns));
     }
     let best = scored
         .iter()
@@ -242,7 +255,7 @@ pub(crate) fn budgeted_into_with(
         bytes: buf.len(),
         smallest_bytes: smallest,
         model_decode_ns: ns,
-        candidates: encoded.len(),
+        candidates: successful,
     })
 }
 

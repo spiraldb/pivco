@@ -1273,11 +1273,11 @@ fn test_leaf_pair_merge_output_alignment() -> Result<()> {
     with_each_simd_level(|| {
         for offset in sizes(0..64, &[0, 8, 16]) {
             for bitmap_offset in sizes(0..4, &[0]) {
+                // Cover every short tail alone and following a full vector.
                 for n in sizes(
-                    [
-                        0usize, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 191, 255, 256,
-                        257, 511, 1023, 1024, 1025, 2047,
-                    ],
+                    (0usize..=32).chain([
+                        63, 64, 65, 127, 128, 129, 191, 255, 256, 257, 511, 1023, 1024, 1025, 2047,
+                    ]),
                     &[7, 75, 1050],
                 ) {
                     let bits: Vec<u8> = (0..bitmap_offset + n.div_ceil(8))
@@ -1556,12 +1556,7 @@ fn test_shallow_cost_rows_match_scalar_min_plus() {
                 expected[i] = expected[i]
                     .min(source[i].saturating_add((prefix[i + count] - prefix[i]) * unit));
             }
-            let done = crate::simd::shallow_cost_row(&source, &prefix, count, unit, &mut actual);
-            assert_eq!(done, len / 8 * 8);
-            for i in done..len {
-                actual[i] =
-                    actual[i].min(source[i].saturating_add((prefix[i + count] - prefix[i]) * unit));
-            }
+            crate::simd::shallow_cost_row(&source, &prefix, count, unit, &mut actual);
             assert_eq!(actual, expected, "len={len}, count={count}");
         }
     }

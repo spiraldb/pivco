@@ -22,6 +22,7 @@ use crate::EncodedBytes;
 use crate::PivcoTree;
 use crate::Result;
 use crate::bitmap_rans::BM_PROB_SCALE;
+use crate::bitmap_rans::BM_RANS_STATE_BYTES;
 use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::encode_static_byte_rans_into;
@@ -108,6 +109,35 @@ fn test_byte_rans_decode_matches_across_simd_levels() -> Result<()> {
                 decode(&corrupt).ok(),
             );
             assert_eq!(level, simd, "len={len}");
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn byte_rans_short_word_tail_checks_every_consumed_word() -> Result<()> {
+    // Two rare symbols in the same lane force one word. Follow them with
+    // several stripes of zeroes and a partial output stripe, so vector loads
+    // keep running even after all real words have been consumed.
+    for count in 0..=32 {
+        let mut bitmap = [0u8; 32 * 6 + 7];
+        bitmap[..count].fill(0xff);
+        bitmap[32..32 + count].fill(0xff);
+        let len = bitmap.len() * 8;
+        let payload = byte_rans_payload(&bitmap, len, false, 0);
+        assert_eq!(payload.len(), BM_RANS_STATE_BYTES + count * 2);
+        with_each_simd_level(|| {
+            let lvl = crate::simd::level();
+            let mut out = [MaybeUninit::uninit(); 32 * 6 + 7];
+            assert_eq!(
+                decode_static_byte_rans(lvl, &payload, len, false, 0, &mut out)?,
+                bitmap
+            );
+            if count != 0 {
+                let short = &payload[..payload.len() - 2];
+                assert!(decode_static_byte_rans(lvl, short, len, false, 0, &mut out).is_err());
+            }
             Ok(())
         })?;
     }
@@ -414,9 +444,25 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
             }
         }
 
-        // Predicate pushdown (including Range `Lt`/`Gte` since `'a' < 'b' < 'c' < 'd'` is OP!).
         let enc_container =
             EncodedBytes::encode_with_tree(block, tree.clone(), ByteOptions::op_pha())?;
+        // Each nested pair has its own dense bitmap in inspection, even
+        // when ordinary decoding places its sparse exceptions directly.
+        let layout = crate::inspect::inspect_bytes(&enc_container.to_bytes()?);
+        assert!(layout.error.is_none());
+        for (node, left, right) in [(1, b'a', b'b'), (2, b'c', b'd')] {
+            let pair = layout.blocks[0]
+                .bitmaps
+                .iter()
+                .find(|bm| bm.node == node)
+                .unwrap();
+            let values = block.iter().filter(|&&b| b == left || b == right);
+            for (i, &b) in values.enumerate() {
+                assert_eq!((pair.bits[i / 8] >> (i % 8)) & 1, u8::from(b == right));
+            }
+        }
+
+        // Predicate pushdown (including Range `Lt`/`Gte` since `'a' < 'b' < 'c' < 'd'` is OP!).
         for pred in [
             BytePredicate::Eq(b'a'),
             BytePredicate::Eq(b'd'),
@@ -449,6 +495,17 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
         assert!(dec.decode_block_slice(&tree, bad, block_c.len()).is_err());
         assert!(crate::decode_symbol_at(&tree, bad, block_c.len(), right_pos_in_c).is_err());
     }
+
+    // This index fits in the full block but falls just outside the left pair.
+    body_c[452..454].copy_from_slice(&(l_cnt as u16).to_le_bytes());
+    let bad_pair = ByteBlock {
+        headers: &headers_c,
+        body: &body_c,
+    };
+    assert!(
+        dec.decode_block_slice(&tree, bad_pair, block_c.len())
+            .is_err()
+    );
 
     // Corrupt the right count of the rANS root.
     headers_b[1] ^= 1;

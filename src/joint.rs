@@ -1036,37 +1036,36 @@ fn build_flat_skeleton_lens<const SLOTS: usize, const PENALTY: u32, const MAJORI
                 let packed_meta = ((s as u32) << 23) | (u32::from(code_len) << 9) | (cnt as u32);
                 let limit = (max_k_total + 1).min(sigma);
                 let terminal = sigma.saturating_sub(cnt);
-                let tail_start = if ns == SLOTS {
-                    // The final slot must cover all remaining symbols.
-                    terminal
-                } else if dense && terminal != 0 {
+                if dense {
+                    // Keep regular updates separate from the final, possibly
+                    // padded subtree. Only a terminal can use the last slot.
                     let end = terminal.min(limit);
-                    let (source, destination) = dp.split_at_mut(ns);
-                    crate::simd::shallow_cost_row(
-                        &source[s][..end],
-                        &pf[..=sigma],
-                        cnt,
-                        unit_cost,
-                        &mut destination[0][cnt..cnt + end],
-                    )
-                } else {
-                    0
-                };
-                let range = if dense { tail_start..limit } else { 0..n_reach };
-                for index in range {
-                    let k = if dense {
-                        index
-                    } else {
-                        usize::from(reachable[index])
-                    };
+                    if ns < SLOTS && end != 0 {
+                        let (source, destination) = dp.split_at_mut(ns);
+                        crate::simd::shallow_cost_row(
+                            &source[s][..end],
+                            &pf[..=sigma],
+                            cnt,
+                            unit_cost,
+                            &mut destination[0][cnt..cnt + end],
+                        );
+                    }
+                    for k in end..limit {
+                        let cost = dp[s][k].saturating_add((total - pf[k]) * unit_cost);
+                        if cost < best_bits {
+                            best_bits = cost;
+                            best_end = Some((ns, k + cnt, packed_meta | ((k as u32) << 14)));
+                        }
+                    }
+                    continue;
+                }
+                for &index in &reachable[..n_reach] {
+                    let k = usize::from(index);
                     if k >= limit {
                         break;
                     }
-                    let base = dp[s][k];
                     let nk = k + cnt;
-                    let w_lo = pf[k];
-                    let w_hi = pf[nk.min(sigma)];
-                    let cost = base.saturating_add((w_hi - w_lo).saturating_mul(unit_cost));
+                    let cost = dp[s][k].saturating_add((pf[nk.min(sigma)] - pf[k]) * unit_cost);
                     if nk >= sigma {
                         if cost < best_bits {
                             best_bits = cost;
