@@ -8,6 +8,7 @@
 mod dp;
 mod encode;
 mod flat;
+mod mask;
 mod merge;
 mod rans;
 
@@ -45,6 +46,8 @@ pub(super) use flat::unpack_flat_d5_neon;
 pub(super) use flat::unpack_flat_d6_neon;
 pub(super) use flat::unpack_flat_d7_neon;
 pub(super) use flat::unpack_vertical;
+pub(super) use mask::compress_masked_neon;
+pub(super) use mask::expand_pairs_neon;
 pub(super) use merge::merge_cst_cst_neon;
 pub(super) use merge::merge_cst_side_neon;
 pub(super) use merge::merge_vec_vec_neon;

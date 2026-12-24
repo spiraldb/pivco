@@ -150,7 +150,10 @@ impl TreeOpcode {
 /// | `0x02` | [`AllOne`](Self::AllOne) | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
 /// | `0x03` | [`SparseOnes`](Self::SparseOnes) | `count: u16` if `both_leaves` (else `count = n_right`) | `b & 1` zero pad byte, then `count` ascending `u16` positions of the one bits |
 /// | `0x04` | [`SparseZeros`](Self::SparseZeros) | `count: u16` if `both_leaves` (else `count = n - n_right`) | As `0x03`, listing the zero bits |
-/// | `0x05..=0x7F` | Reserved | — | — |
+/// | `0x05` | [`MaskedZeros`](Self::MaskedZeros) | `count: u16` | `ceil(B / 8)` mask bytes for the `B = ceil(n / 8)` bitmap bytes, then the `count` bytes whose mask bit is `1`; the others are `0x00` |
+/// | `0x06` | [`MaskedOnes`](Self::MaskedOnes) | `count: u16` | As `0x05`; the other bytes are `0xFF` |
+/// | `0x07` | [`MaskedRepeat`](Self::MaskedRepeat) | `count: u16` | As `0x05`; the other bytes repeat the byte before them |
+/// | `0x08..=0x7F` | Reserved | — | — |
 /// | `0x80..=0xFF` | [`Rans`](Self::Rans) | `coded_len: u16` | `(4 - (b & 3)) & 3` zero pad bytes, 32 `u32` lane states, then `u16` renormalization words |
 ///
 /// A rANS marker packs its parameters into the byte:
@@ -193,6 +196,13 @@ pub enum BitmapMarker {
     SparseOnes,
     /// `0x04`: the positions of the zero bits, as a sorted `u16` list in `body`.
     SparseZeros,
+    /// `0x05`: a mask of the stored bitmap bytes, then those bytes. The others are `0x00`.
+    MaskedZeros,
+    /// `0x06`: as [`Self::MaskedZeros`], but the bytes not stored are `0xFF`.
+    MaskedOnes,
+    /// `0x07`: as [`Self::MaskedZeros`], but each byte not stored equals the byte before it, or
+    /// `0x00` at the start of the bitmap.
+    MaskedRepeat,
     /// `0x80 | flip << 6 | variant << 4 | table`: interleaved byte-rANS. Only variant `0`, 32
     /// lanes with `u32` states, is defined.
     Rans {
@@ -216,7 +226,7 @@ impl BitmapMarker {
     ///
     /// # Errors
     ///
-    /// Returns an error for `0x05..=0x7F` and for rANS markers with a nonzero variant, all of
+    /// Returns an error for `0x08..=0x7F` and for rANS markers with a nonzero variant, all of
     /// which are reserved.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
@@ -226,6 +236,9 @@ impl BitmapMarker {
             0x02 => Ok(Self::AllOne),
             0x03 => Ok(Self::SparseOnes),
             0x04 => Ok(Self::SparseZeros),
+            0x05 => Ok(Self::MaskedZeros),
+            0x06 => Ok(Self::MaskedOnes),
+            0x07 => Ok(Self::MaskedRepeat),
             _ if byte & Self::RANS_BIT != 0 => {
                 pivco_ensure!(
                     byte & Self::RANS_VARIANT_MASK == 0,
@@ -250,6 +263,9 @@ impl BitmapMarker {
             Self::AllOne => 0x02,
             Self::SparseOnes => 0x03,
             Self::SparseZeros => 0x04,
+            Self::MaskedZeros => 0x05,
+            Self::MaskedOnes => 0x06,
+            Self::MaskedRepeat => 0x07,
             Self::Rans { flip, table } => {
                 let flip_bit = if flip { Self::RANS_FLIP_BIT } else { 0 };
                 Self::RANS_BIT | flip_bit | (table & Self::RANS_TABLE_MASK)
@@ -452,7 +468,7 @@ mod tests {
     #[test]
     fn test_bitmap_markers_accept_only_listed_values() -> Result<()> {
         for byte in 0..=u8::MAX {
-            let listed = byte <= 0x04 || (byte & 0x80 != 0 && byte & 0x30 == 0);
+            let listed = byte <= 0x07 || (byte & 0x80 != 0 && byte & 0x30 == 0);
             let parsed = BitmapMarker::from_byte(byte);
             assert_eq!(parsed.is_ok(), listed, "marker {byte:#x}");
             if let Ok(marker) = parsed {

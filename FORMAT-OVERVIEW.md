@@ -209,6 +209,7 @@ See [Bitmaps](FORMAT.md#bitmaps).
 | `0x02` | All one | Nothing; every value goes right |
 | `0x03` | Sparse ones | `b & 1` pad, then `count` ascending `u16` positions of the 1 bits. Needs `1 ≤ count` and `64 * count ≤ n` |
 | `0x04` | Sparse zeros | As `0x03`, listing the 0 bits |
+| `0x05`, `0x06`, `0x07` | Masked | One mask bit per raw bitmap byte, then the `count: u16` bytes whose mask bit is 1. The other bytes are `0x00`, are `0xFF`, or repeat the byte before them |
 | `0x80`–`0x8F`, `0xC0`–`0xCF` | rANS | Pad to 4, 32 `u32` lane states (128 B), then `u16` renormalization words, so `coded_len = 128 + 2w` |
 
 The [rANS marker byte](FORMAT.md#rans-bitmaps) is laid out as follows:
@@ -224,7 +225,7 @@ The [rANS marker byte](FORMAT.md#rans-bitmaps) is laid out as follows:
   Its frequencies sum to 2048.
 - **`flip`:** inverts the bits before coding.
 - **Variant:** must be 0. Variant 0 codes bitmap bytes in stripes of 32, one byte per lane.
-- **Reserved:** variants 1–3 and markers `0x05`–`0x7F`.
+- **Reserved:** variants 1–3 and markers `0x08`–`0x7F`.
 
 ## Flat codes
 

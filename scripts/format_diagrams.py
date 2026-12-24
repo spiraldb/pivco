@@ -49,14 +49,31 @@ EXAMPLES = {
     "zero-block": hx("01"),
     # EncodedBytes::encode(input, ByteOptions::pha()): headers(), then bodies().
     "sparse": hx("03 01 00 40 00 00 00"),
+    "masked": hx(
+        "05 67 00"
+        + " 29 a5 94 52 4a" * 6
+        + " 29 a5"
+        + " 80 08" * 51
+        + " 80 00"
+    ),
     "rans": hx(
-        "83 b4 00"
-        + " 3c 37 02 00 ae 4c 26 00 9d 2b 2a 22 bb c5 24 00 69 44 02 00" * 6
-        + " 3c 37 02 00 ae 4c 26 00"
-        + " 85 54" * 7
-        + " 4c a1" * 6
-        + " 5a 5a 78 17" * 6
-        + " 5a 5a"
+        "83 8c 01 6e 8f 29 0d fe 01 51 0d 23 b8 c9 00 ca e5 00 00 cf eb c9 00 6e"
+        " 8f 29 0d fe 01 51 0d 23 b8 c9 00 ca e5 00 00 cf eb c9 00 6e 8f 29 0d fe"
+        " 01 51 0d 23 b8 c9 00 ca e5 00 00 cf eb c9 00 6e 8f 29 0d fe 01 51 0d 23"
+        " b8 c9 00 ca e5 00 00 cf eb c9 00 6e 8f 29 0d fe 01 51 0d 23 b8 c9 00 ca"
+        " e5 00 00 cf eb c9 00 6e 8f 29 0d fe 01 51 0d 23 b8 c9 00 ca e5 00 00 cf"
+        " eb c9 00 6e 8f 29 0d fe 01 51 0d 75 e7 75 e7 75 e7 75 e7 75 e7 75 e7 b4"
+        " 71 b4 71 b4 71 b4 71 b4 71 b4 71 32 e3 32 e3 32 e3 32 e3 32 e3 32 e3 0a"
+        " 7a 0a 7a 0a 7a 0a 7a 0a 7a 0a 7a 0a 7a 53 f7 ae 64 53 f7 ae 64 53 f7 ae"
+        " 64 53 f7 ae 64 53 f7 ae 64 53 f7 ae 64 53 f7 b5 91 6e 8f 9b e8 b3 43 b8"
+        " 95 b5 91 6e 8f 9b e8 b3 43 b8 95 b5 91 6e 8f 9b e8 b3 43 b8 95 b5 91 6e"
+        " 8f 9b e8 b3 43 b8 95 b5 91 6e 8f 9b e8 b3 43 b8 95 b5 91 6e 8f 9b e8 b3"
+        " 43 b8 95 b5 91 6e 8f 48 28 50 3f 48 28 50 3f 48 28 50 3f 48 28 50 3f 48"
+        " 28 50 3f 48 28 50 3f 48 28 45 c7 45 c7 45 c7 45 c7 45 c7 45 c7 4a 2f 4a"
+        " 2f 4a 2f 4a 2f 4a 2f 4a 2f 4a 2f 7f 0f 7f 0f 7f 0f 7f 0f 7f 0f 7f 0f 9d"
+        " 2b 9d 2b 9d 2b 9d 2b 9d 2b 9d 2b 85 54 85 54 85 54 85 54 85 54 85 54 4c"
+        " a1 4c a1 4c a1 4c a1 4c a1 4c a1 4c a1 78 17 5a 5a 78 17 5a 5a 78 17 5a"
+        " 5a 78 17 5a 5a 78 17 5a 5a 78 17 5a 5a 78 17"
     ),
 }
 
@@ -435,6 +452,13 @@ def marker_fig() -> str:
             "p-sparse",
             "03, count 1; position 64, pad to 4",
         ),
+        (
+            "masked: 103 ones in 2,048",
+            EXAMPLES["masked"][:3],
+            EXAMPLES["masked"][3:],
+            "p-sparse",
+            "05, count 103",
+        ),
     ]
     y = 40
     b.append(text(250, y - 14, "node headers", "hd"))
@@ -446,13 +470,23 @@ def marker_fig() -> str:
             cls = [bcls] * len(body)
             if label.startswith("sparse"):
                 cls = [bcls, bcls, "pad", "pad"][: len(body)]
+            if label.startswith("masked"):
+                b += byte_row(470, y, body[:3] + ["…"], [bcls] * 3 + ["cell"], w=34, gap=3)
+                b += byte_row(
+                    630, y, body[32:35] + ["…"], [bcls] * 3 + ["cell"], w=34, gap=3
+                )
+                b.append(bracket(472, 616, y + 42, "32 mask bytes"))
+                b.append(bracket(632, 776, y + 42, "the 103 bytes with a one"))
+                b.append(bracket(252, 360, y + 42, note))
+                y += 74
+                continue
             b += byte_row(470, y, body, cls, w=34, gap=3)
         else:
             b.append(text(470, y + 21, "nothing", "small"))
         b.append(text(640, y + 21, note, "small"))
         y += 48
     data = EXAMPLES["rans"]
-    b.append(text(20, y + 22, "rANS: 103 ones in 2,048", "lab"))
+    b.append(text(20, y + 22, "rANS: 410 ones in 8,192", "lab"))
     b += byte_row(250, y, data[:3], ["p-nh"] * 3, w=34, gap=3)
     body = data[3:]
     b += byte_row(470, y, body[:3] + ["…"], ["p-rans"] * 3 + ["cell"], w=34, gap=3)
@@ -461,7 +495,7 @@ def marker_fig() -> str:
     )
     b.append(bracket(472, 616, y + 42, "32 u32 lane states"))
     b.append(bracket(632, 776, y + 42, "u16 words"))
-    b.append(bracket(252, 360, y + 42, "83, coded_len 180", ly=y + 80))
+    b.append(bracket(252, 360, y + 42, "83, coded_len 396", ly=y + 80))
     y += 100
     b.append(text(20, y + 10, "the rANS marker 83, bit 7 to bit 0", "hd"))
     bits = [1, 0, 0, 0, 0, 0, 1, 1]
@@ -473,12 +507,13 @@ def marker_fig() -> str:
     b.append(bracket(206, 382, y + 68, "table 3: p = 4/64", ly=y + 106))
     return (
         fig(
-            "The node header and body bytes of a raw, an all-zero, a sparse and a rANS bitmap, and the rANS marker by bits",
+            "The node header and body bytes of a raw, an all-zero, a sparse, a masked and a rANS bitmap, and the rANS marker by bits",
             b,
             h=y + 118,
         )
         + fig_check("zero-block")
         + fig_check("sparse")
+        + fig_check("masked")
         + fig_check("rans")
     )
 
@@ -765,7 +800,7 @@ def grid_fig() -> str:
         return "p-tree" if v <= 0x08 or 0x12 <= v <= 0x17 else "cell"
 
     def marker(v: int) -> str:
-        if v <= 0x04:
+        if v <= 0x07:
             return "p-nh"
         if 0x80 <= v <= 0x8F or 0xC0 <= v <= 0xCF:
             return "p-rans"
@@ -906,12 +941,13 @@ header entries. """
 section(
     "bitmaps",
     TREE,
-    "Each bitmap is coded the cheapest of five ways",
+    "Each bitmap is coded one of six ways",
     marker_fig()
     + """<div class="scroll"><table><tr><th>Marker</th><th>Bitmap</th><th>Body</th></tr>
 <tr><td><code>00</code></td><td>raw</td><td><code>ceil(n / 8)</code> bytes, low bit first</td></tr>
 <tr><td><code>01</code>, <code>02</code></td><td>all zero, all one</td><td>nothing</td></tr>
 <tr><td><code>03</code>, <code>04</code></td><td>sparse ones, sparse zeros</td><td>a pad to 2, then ascending <code>u16</code> positions; needs <code>64·count ≤ n</code></td></tr>
+<tr><td><code>05</code>, <code>06</code>, <code>07</code></td><td>masked: other bytes are <code>00</code>, are <code>ff</code>, or repeat</td><td>a bit per bitmap byte saying whether it is stored, then the <code>count</code> stored bytes</td></tr>
 <tr><td><code>80</code> to <code>8f</code>, <code>c0</code> to <code>cf</code></td><td>rANS, table 0 to 15, flip 0 or 1</td><td>a pad to 4, 32 <code>u32</code> lane states, then <code>u16</code> renormalization words</td></tr></table></div>
 <p>rANS codes the bitmap's bytes in stripes of 32, one byte per lane, with a static table for a
 minority-bit probability of (table + 1) / 64; <code>flip</code> inverts the bits first. """

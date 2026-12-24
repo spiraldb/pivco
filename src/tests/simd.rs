@@ -6,11 +6,15 @@
 use super::sizes;
 use super::with_each_simd_level;
 use crate::Result;
+use crate::simd::COMPRESS_SLACK;
 use crate::simd::MERGE_OVERREAD;
 use crate::simd::PARTITION_SLACK;
+use crate::simd::Unmasked;
 use crate::simd::accumulate_histogram_simd;
+use crate::simd::compress_masked_bytes;
 use crate::simd::decode_byte_rans;
 use crate::simd::encode_byte_rans_simd;
+use crate::simd::expand_masked_bytes;
 use crate::simd::map_bytes_lut;
 use crate::simd::merge_cst_cst;
 use crate::simd::merge_cst_vec;
@@ -38,6 +42,7 @@ use crate::simd::test_only::popcount_bits_scalar;
 use crate::simd::test_only::unpack_flat_codes_scalar;
 use crate::simd::test_only::unpack_flat_wide_scalar;
 use crate::simd::unpack_flat_codes;
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
@@ -1707,4 +1712,67 @@ fn nested_level_caps_restore_on_unwind() {
     let result = std::panic::catch_unwind(|| with_level(scalar, || panic!("test unwind")));
     assert!(result.is_err());
     assert_eq!(crate::simd::level(), highest);
+}
+
+/// Every level expands masks of every density like a byte loop, reads no literal past the slice,
+/// and rejects masks that do not match it.
+#[test]
+fn test_simd_expand_masked_bytes() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x3A5C);
+    let lens = sizes(
+        (1..=200usize).chain([255, 256, 257, 511, 1024, 4095, 4096]),
+        &[1, 7, 16, 63, 65, 127, 150],
+    );
+    for nbytes in lens {
+        for density in [0.0, 0.02, 0.3, 0.9, 1.0] {
+            let mut mask = vec![0u8; nbytes.div_ceil(8)];
+            for i in 0..nbytes {
+                mask[i / 8] |= u8::from(rng.random_bool(density)) << (i % 8);
+            }
+            let count = naive_popcount(&mask, nbytes);
+            // An exact allocation, so that Miri catches an overread.
+            let lits: Box<[u8]> = (0..count).map(|_| rng.random()).collect();
+            for unmasked in [Unmasked::Fill(0), Unmasked::Fill(0xFF), Unmasked::Repeat] {
+                let mut next = lits.iter().copied();
+                let mut prev = 0u8;
+                let want: Vec<u8> = (0..nbytes)
+                    .map(|i| {
+                        if mask[i / 8] >> (i % 8) & 1 != 0 {
+                            prev = next.next().unwrap();
+                            prev
+                        } else if let Unmasked::Fill(fill) = unmasked {
+                            fill
+                        } else {
+                            prev
+                        }
+                    })
+                    .collect();
+                with_each_simd_level(|| {
+                    let lvl = crate::simd::level();
+                    let mut out = vec![MaybeUninit::uninit(); nbytes];
+                    let got = expand_masked_bytes(lvl, &mask, &lits, unmasked, &mut out);
+                    assert_eq!(got.as_deref(), Some(&want[..]), "{nbytes} {density}");
+
+                    // The filled bytes are not selected, so compressing gives the literals back.
+                    let mut packed = vec![0u8; count + COMPRESS_SLACK].into_boxed_slice();
+                    assert_eq!(compress_masked_bytes(lvl, &mask, &want, &mut packed), count);
+                    assert_eq!(&packed[..count], &lits[..]);
+
+                    let mut expand = |mask: &[u8], lits: &[u8]| {
+                        expand_masked_bytes(lvl, mask, lits, unmasked, &mut out).is_some()
+                    };
+                    let more: Vec<u8> = lits.iter().copied().chain([1]).collect();
+                    assert!(!expand(&mask, &more));
+                    assert!(count == 0 || !expand(&mask, &lits[1..]));
+                    if nbytes % 8 != 0 {
+                        let mut stray = mask.clone();
+                        stray[nbytes / 8] |= 0x80;
+                        assert!(!expand(&stray, &more));
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+    }
+    Ok(())
 }

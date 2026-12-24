@@ -90,6 +90,6 @@ fn test_version_lists_match_the_parsers() {
 #[test]
 fn test_version_1_values_are_frozen() {
     assert_eq!(FormatVersion::V1.tree_opcodes().len(), 15);
-    assert_eq!(FormatVersion::V1.bitmap_markers().len(), 37);
+    assert_eq!(FormatVersion::V1.bitmap_markers().len(), 40);
     assert_eq!(FormatVersion::V1.features(), FormatFeatures::SEGMENT_TREES);
 }

@@ -8,6 +8,7 @@
 mod dp;
 mod encode;
 mod flat;
+mod mask;
 mod merge;
 mod rans;
 
@@ -43,6 +44,8 @@ pub(super) use flat::unpack_flat_d5_avx2;
 pub(super) use flat::unpack_flat_d6_avx2;
 pub(super) use flat::unpack_flat_d7_avx2;
 pub(super) use flat::unpack_vertical;
+pub(super) use mask::compress_masked_avx2;
+pub(super) use mask::expand_pairs_avx2;
 pub(super) use merge::merge_cst_cst_avx2;
 pub(super) use merge::merge_cst_side_avx2;
 pub(super) use merge::merge_cst_side_sparse_avx2;

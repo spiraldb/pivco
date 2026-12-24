@@ -285,6 +285,45 @@ pub(super) fn decode_byte_rans(
     None
 }
 
+/// Copies the selected bytes of whole groups of `src` to `out`. Returns the bytes of `src` read,
+/// a multiple of 8, and the bytes written.
+///
+/// # Safety
+/// `mask` covers `src`, and `out` holds `COMPRESS_SLACK` bytes more than it selects.
+pub(super) const unsafe fn compress_masked(
+    _: Level,
+    _mask: &[u8],
+    _src: &[u8],
+    _out: &mut [u8],
+) -> (usize, usize) {
+    (0, 0)
+}
+
+/// No kernel here.
+///
+/// # Safety
+/// None; `unsafe` matches the other targets.
+pub(super) const unsafe fn expand_filled(
+    _: Level,
+    _mask: &[u8],
+    _lits: &[u8],
+    _fill: u8,
+    _out: &mut [core::mem::MaybeUninit<u8>],
+) -> bool {
+    false
+}
+
+pub(super) const fn expand_pairs(
+    _: Level,
+    _mask: &[u8],
+    _lits: &[u8],
+    _used: usize,
+    _unmasked: super::Unmasked,
+    _out: &mut [core::mem::MaybeUninit<u8>],
+) -> (usize, usize) {
+    (0, 0)
+}
+
 /// # Safety
 /// `dst_bytes` must be valid for `words_rev.len() * 2` byte writes.
 pub(super) unsafe fn reverse_copy_u16_le(_: Level, words_rev: &[u16], dst_bytes: *mut u8) {

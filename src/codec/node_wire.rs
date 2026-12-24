@@ -6,6 +6,8 @@
 
 use core::mem::MaybeUninit;
 
+use crate::bitmap_mask::decode_masked;
+use crate::bitmap_mask::parse_masked_body;
 use crate::bitmap_rans::BM_RANS_STATE_BYTES;
 use crate::bitmap_rans::decode_static_byte_rans_traced;
 use crate::bitmap_rans::parse_rans_body;
@@ -16,6 +18,7 @@ use crate::error::pivco_ensure;
 use crate::error::pivco_err;
 use crate::inspect::Field;
 use crate::inspect::Trace;
+use crate::simd::Unmasked;
 use crate::wire::BitmapMarker;
 
 use super::read_hdr_u16;
@@ -27,6 +30,11 @@ pub(super) enum EncodedBitmap<'a> {
     Raw(&'a [u8]),
     /// Sorted `u16` bit positions (`invert = false` for `SparseOnes`, `true` for `SparseZeros`).
     Sparse { idx_bytes: &'a [u8], invert: bool },
+    /// A mask of the stored bitmap bytes, then those bytes.
+    Masked {
+        payload: &'a [u8],
+        unmasked: Unmasked,
+    },
     /// 32-lane static byte-rANS payload (states + renormalization words).
     Rans {
         payload: &'a [u8],
@@ -37,11 +45,11 @@ pub(super) enum EncodedBitmap<'a> {
 
 impl<'a> EncodedBitmap<'a> {
     /// Materializes this bitmap into a dense `ceil(len / 8)`-byte slice: zero-copy for [`Self::Raw`],
-    /// otherwise scattering or rANS-decoding into `bm_scratch[..len.div_ceil(8)]`.
+    /// otherwise scattering, expanding or rANS-decoding into `bm_scratch[..len.div_ceil(8)]`.
     #[inline(always)]
     #[expect(
         clippy::inline_always,
-        reason = "hot Raw fast-path check; Sparse/Rans materialize out of line"
+        reason = "hot Raw fast-path check; coded bitmaps materialize out of line"
     )]
     pub(super) fn materialize<'s>(
         self,
@@ -76,6 +84,9 @@ impl<'a> EncodedBitmap<'a> {
                 let dense = scatter_sparse_indices(idx_bytes, len, invert, bm_scratch)?;
                 Ok(dense)
             }
+            Self::Masked { payload, unmasked } => {
+                decode_masked(lvl, payload, len, unmasked, bm_scratch)
+            }
             Self::Rans {
                 payload,
                 flip,
@@ -109,7 +120,7 @@ pub(super) enum ParsedNode<'a> {
     AllZero,
     /// `0x02`: every value routes right (`n_right = n`).
     AllOne,
-    /// Non-constant bitmap (`Raw`, `SparseOnes`, `SparseZeros`, or `Rans`).
+    /// Non-constant bitmap (`Raw`, `Sparse*`, `Masked*`, or `Rans`).
     Coded {
         /// Right-child count from `node_headers` (`0` when `both_leaves`).
         n_right: u16,
@@ -139,7 +150,7 @@ fn err_truncated_raw_bm(nbytes: usize) -> crate::Error {
 }
 
 /// Parses one internal node's `node_headers` entry and advances `hcur` and `bcur` past its
-/// framing and `body` slice without materializing `Sparse*` or `Rans` bitmaps.
+/// framing and `body` slice without materializing coded bitmaps.
 ///
 /// Reports every wire field to `trace` (monomorphized; zero overhead for `&mut ()`).
 #[inline(always)]
@@ -175,6 +186,9 @@ pub(super) fn parse_internal_node_traced<'a>(
         BitmapMarker::Raw
         | BitmapMarker::SparseOnes
         | BitmapMarker::SparseZeros
+        | BitmapMarker::MaskedZeros
+        | BitmapMarker::MaskedOnes
+        | BitmapMarker::MaskedRepeat
         | BitmapMarker::Rans { .. } => {}
     }
 
@@ -220,6 +234,25 @@ pub(super) fn parse_internal_node_traced<'a>(
             }
             trace.field(idx_start, *bcur, Field::SparsePositions);
             EncodedBitmap::Sparse { idx_bytes, invert }
+        }
+        masked @ (BitmapMarker::MaskedZeros
+        | BitmapMarker::MaskedOnes
+        | BitmapMarker::MaskedRepeat) => {
+            let count = read_hdr_u16(hdr, hcur)?;
+            trace.header_field(*hcur - 2, *hcur, Field::MaskedCount(count));
+            let start = *bcur;
+            let payload = parse_masked_body(body, bcur, usize::from(count), n)?;
+            let lits_start = *bcur - usize::from(count);
+            trace.field(start, lits_start, Field::MaskedMask);
+            if count > 0 {
+                trace.field(lits_start, *bcur, Field::MaskedBytes);
+            }
+            let unmasked = match masked {
+                BitmapMarker::MaskedZeros => Unmasked::Fill(0x00),
+                BitmapMarker::MaskedOnes => Unmasked::Fill(0xFF),
+                _ => Unmasked::Repeat,
+            };
+            EncodedBitmap::Masked { payload, unmasked }
         }
         BitmapMarker::Rans { flip, table } => {
             let coded_len_u16 = read_hdr_u16(hdr, hcur)?;

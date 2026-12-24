@@ -260,6 +260,7 @@ All bitmap alignment is relative to the start of that block’s body.
 | `02` | All one (`n_right = n`) | Nothing (`n_right` omitted) | Nothing |
 | `03` | Sparse ones | `count: u16` if `both_leaves` (else `count = n_right`) | `b & 1` zero pad byte, `count` ascending `u16` positions |
 | `04` | Sparse zeros | `count: u16` if `both_leaves` (else `count = n - n_right`) | As `03`, listing the `0` positions |
+| `05`, `06`, `07` | Masked zeros, ones, repeat | `count: u16` | `ceil(B / 8)` mask bytes for the `B = ceil(n / 8)` bitmap bytes, then the `count` stored bytes |
 | `80`–`ff` | rANS | `coded_len: u16` | `(4 - (b & 3)) & 3` zero pad bytes, 32 `u32` lane states, `u16` renorm words |
 
 In every representation, `node_headers` alone determines how many bytes the bitmap occupies in
@@ -299,31 +300,52 @@ so `count` is not repeated (`count = n_right` for `03`,
 byte (`b & 1`) precedes the `u16` position list so every `u16` is 2-byte aligned. Marker `04` uses
 the identical layout for rare `0` bits.
 
+#### Masked
+
+A masked bitmap stores the bitmap bytes that a second bitmap, the mask, selects. Encoding 2,048
+bytes where index `i` is `'b'` when `i % 20 == 7` and `'a'` otherwise builds the tree
+`01 00 61 00 62`. The 2,048-bit bitmap has 256 bytes, and 103 of them hold a one. Marker `05` says
+that the others are `00`, so `pha()` writes three header bytes and 136 body bytes, compared with
+one marker and 256 body bytes for a raw bitmap.
+
+```text
+ span     offset     bytes          meaning
+ headers  0          05             masked zeros
+          1..3       67 00          count = 103
+ body     0..32      29 a5 94 52    mask: bitmap bytes 0, 3, 5, 8, 10, ... are stored
+          32..135    80 08 80 08    the stored bytes: byte 0 = 80, byte 3 = 08, ...
+          135..136   00             body padding
+```
+
+Marker `06` suits a mostly-one bitmap: its other bytes are `ff`. With marker `07` each other byte
+repeats the one before it, which suits rows that come in runs or in a short pattern. `n_right`
+would again appear between the marker and `count` had `!both_leaves` been true.
+
 #### rANS
 
 When a bitmap is skewed (`<= 34%` minority bits) yet too dense for a sparse position list, `pha()`
-can entropy-code its bytes with 32-lane static Bernoulli byte-rANS. Encoding 2,048 bytes where index
-`i` is `'b'` when `i % 20 == 7` and `'a'` otherwise (`103` ones out of `2,048` bits) builds the tree
-`01 00 61 00 62` (`both_leaves = true`). The encoder uses three header bytes and 180 body
-bytes, compared with one marker and 256 body bytes for a raw bitmap. The table shows the
+can entropy-code its bytes with 32-lane static Bernoulli byte-rANS. The encoder does so when that is
+smaller than masking. Encoding 8,192 bytes of the pattern above (`410` ones out of `8,192` bits)
+builds the same tree and uses three header bytes and 396 body bytes, compared with one marker
+and 1,024 body bytes for a raw bitmap. The table shows the
 first few bytes of each body field.
 
 ```text
  span     offset     bytes          meaning
  headers  0          83             rANS, flip = 0, variant = 0, table = 3
-          1..3       b4 00          coded_len = 180 = 128 + 2 * 26
- body     0..128     3c 37 02 00    32 initial u32 states, lane 0 = 0x0002373c
-                     ae 4c 26 00    lane 1 = 0x00264cae
-          128..180   85 54 85 54    26 u16 renormalization words, ending in 78 17 5a 5a
+          1..3       8c 01          coded_len = 396 = 128 + 2 * 134
+ body     0..128     6e 8f 29 0d    32 initial u32 states, lane 0 = 0x0d298f6e
+                     fe 01 51 0d    lane 1 = 0x0d5101fe
+          128..396   75 e7 75 e7    134 u16 renormalization words, ending in 5a 5a 78 17
 ```
 
-Had `!both_leaves` been true, `n_right: u16` (`67 00`) would appear between `83` and `b4 00` in
+Had `!both_leaves` been true, `n_right: u16` (`9a 01`) would appear between `83` and `8c 01` in
 `node_headers`; had an earlier node left `body` at a non-multiple-of-`4` offset `b`,
 `(4 - (b & 3)) & 3` zero pad bytes would align `lane states` to `s = (b + 3) & !3`.
 
-The 2,048-bit bitmap is 256 bytes, or `8` stripes of `32` bytes. Each of the 32 lanes decodes one
+The 8,192-bit bitmap is 1,024 bytes, or `32` stripes of `32` bytes. Each of the 32 lanes decodes one
 bitmap byte (8 bits) per stripe using static Bernoulli table `3` (`p = 4/64`), pulling the next
-`u16` from `renorm words` whenever a lane's state drops below `0x8000`. After all 8 stripes, all 26
+`u16` from `renorm words` whenever a lane's state drops below `0x8000`. After all 32 stripes, all 134
 words have been consumed and all 32 lanes sit at the terminal state `0x8000`. If `'b'` were the
 majority symbol instead, the encoder would invert every byte and set `flip = 1` (marker `c3`).
 
@@ -334,7 +356,7 @@ Reading marker bytes by hand (`0x80 | flip << 6 | variant << 4 | table`):
 | `0x86` | rANS, `flip = 0`, `variant = 0`, `table = 6` (`p = 7/64`) |
 | `0xc7` | rANS, `flip = 1`, `variant = 0`, `table = 7` (`p = 8/64`) |
 | `0x96` | Rejected: `variant = 1` is reserved |
-| `0x05` | Rejected: unlisted bitmap marker (`0x05..=0x7f` are reserved) |
+| `0x08` | Rejected: unlisted bitmap marker (`0x08..=0x7f` are reserved) |
 
 The rejected rows illustrate the [extension rules](FORMAT.md#extension-rules): unlisted values fail
 immediately so future versions can assign them meanings without silent misreads.
