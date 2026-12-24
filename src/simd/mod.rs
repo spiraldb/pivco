@@ -1516,8 +1516,8 @@ pub(crate) fn shallow_cost_row(
     count: usize,
     unit: u32,
     destination: &mut [u32],
-) -> usize {
-    let n = source.len() & !7;
+) {
+    let n = source.len();
     let low = &prefix[..n];
     let high = &prefix[count..][..n];
     let dst = &mut destination[..n];
@@ -1527,7 +1527,6 @@ pub(crate) fn shallow_cost_row(
         let cost = source[k].saturating_add((high[k] - low[k]) * unit);
         dst[k] = dst[k].min(cost);
     }
-    n
 }
 
 #[cfg(test)]

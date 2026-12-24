@@ -1556,12 +1556,7 @@ fn test_shallow_cost_rows_match_scalar_min_plus() {
                 expected[i] = expected[i]
                     .min(source[i].saturating_add((prefix[i + count] - prefix[i]) * unit));
             }
-            let done = crate::simd::shallow_cost_row(&source, &prefix, count, unit, &mut actual);
-            assert_eq!(done, len / 8 * 8);
-            for i in done..len {
-                actual[i] =
-                    actual[i].min(source[i].saturating_add((prefix[i + count] - prefix[i]) * unit));
-            }
+            crate::simd::shallow_cost_row(&source, &prefix, count, unit, &mut actual);
             assert_eq!(actual, expected, "len={len}, count={count}");
         }
     }
