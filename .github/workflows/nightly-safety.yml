@@ -13,6 +13,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/nightly-safety.yml"
+      - "src/tests/simd.rs"
       - "tests/hegel_props.rs"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -22,20 +23,16 @@ permissions:
 
 jobs:
   miri:
-    name: Miri (UB & Stacked Borrows, ${{ matrix.shard }}/4)
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
+    name: Miri (UB & Stacked Borrows)
     runs-on: >-
       ${{ github.repository == 'spiraldb/pivco'
           && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
           && format('runs-on={0}/family=c7i.2xlarge/image=ubuntu24-full-x64/tag=nightly-miri', github.run_id)
           || 'ubuntu-latest' }}
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly
           components: miri, rust-src
@@ -46,12 +43,16 @@ jobs:
         uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf # v2
         with:
           tool: cargo-nextest
-      # Nextest runs each test in its own Miri process, using every core of the runner, and each
-      # shard runs a quarter of the tests.
-      - name: Run unit tests under Miri
+      # Miri runs the kernel tests and those with `miri` in their name, at the small sizes they pass
+      # to `tests::sizes`; the full sweeps run under ASan below. The target features turn on the AVX2 kernels, which Miri otherwise
+      # skips because it has no CPUID. It lacks many of the AVX-512 and NEON intrinsics, so those
+      # kernels run only under ASan. Nextest runs each test in its own Miri process, on every core.
+      - name: Run the Miri tests
+        env:
+          RUSTFLAGS: "-C target-feature=+avx2,+popcnt,+bmi2"
         run: >-
           cargo +nightly miri nextest run -p pivco --lib --features std --no-fail-fast
-          --partition hash:${{ matrix.shard }}/4
+          -E 'test(/^tests::simd::|miri/)'
 
   asan:
     name: ASan + Hegel (${{ matrix.name }})
@@ -81,7 +82,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly
           targets: ${{ matrix.target }}

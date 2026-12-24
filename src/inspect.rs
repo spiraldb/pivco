@@ -467,6 +467,7 @@ fn inspect_bytes_into(
     rec: &mut Recorder,
     layout: &mut Layout,
 ) -> Result<()> {
+    let lvl = crate::simd::level();
     let mut spans = Vec::new();
     let view = ContainerView::parse(bytes, Some(&mut spans), rec)?;
     pivco_ensure!(
@@ -511,15 +512,15 @@ fn inspect_bytes_into(
                 is_raw: true,
                 headers,
                 body,
-                visits: alloc::vec::Vec::new(),
-                bitmaps: alloc::vec::Vec::new(),
+                visits: Vec::new(),
+                bitmaps: Vec::new(),
                 symbols: wire[..block_len].to_vec(),
             });
             continue;
         }
         rec.header_base = header_start;
         let decoded = ws
-            .decode_block_symbols_traced(tree, block_len, block, rec)
+            .decode_block_symbols_traced(lvl, tree, block_len, block, rec)
             .map(<[u8]>::to_vec);
         rec.rans_steps.clear();
         layout.blocks.push(BlockLayout {
@@ -560,9 +561,7 @@ mod tests {
     #[test]
     fn test_byte_container_fields_tile_the_container() -> Result<()> {
         // Covers raw, constant, sparse and rANS bitmaps, `n_right`, flats and segment trees.
-        // Miri interprets every step, so it runs the same three regions at a smaller size. Below
-        // 32,768 values the encoder no longer picks a second segment tree.
-        let n: u32 = if cfg!(miri) { 32_768 } else { 200_000 };
+        let n: u32 = 200_000;
         let mut input = alloc::vec::Vec::new();
         for i in 0..n {
             let b = match i {

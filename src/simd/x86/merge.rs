@@ -40,10 +40,10 @@ use core::arch::x86_64::_mm256_storeu_si256;
 use core::arch::x86_64::_mm256_xor_si256;
 use core::arch::x86_64::_popcnt64;
 
-use super::super::X86_MERGE_SHUF0;
-use super::super::X86_MERGE_SHUF1;
+use super::super::AlignedU8Table8;
 use super::super::merge_cst_side_tail_raw;
 use super::super::merge_vec_vec_tail_raw;
+use super::super::tables::AlignedU8Table16;
 
 /// 16B PSHUFB-complement + OR residue merge (`x86.h:200-217`).
 #[target_feature(enable = "avx2")]
@@ -79,20 +79,26 @@ unsafe fn build_shuf32_avx2(m0: usize, m1: usize, m2: usize, m3: usize) -> __m25
             X86_MERGE_SHUF0.0[m2].as_ptr(),
         )
     };
-    let mut shuf1 =
+    let shuf1 =
         _mm256_broadcastq_epi64(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[m1].as_ptr().cast()) });
-    let mut shuf3 =
+    let shuf3 =
         _mm256_broadcastq_epi64(unsafe { _mm_loadl_epi64(X86_MERGE_SHUF1.0[m3].as_ptr().cast()) });
     // Keep `vpbroadcastq ymm` + `vpblendd(0xF0)` on p015 instead of letting LLVM fold them into
-    // `vpbroadcastq xmm` + a cross-lane `vinserti128` on port 5 (llvm#203132).
-    unsafe {
-        core::arch::asm!(
-            "/* {0} {1} */",
-            inout(ymm_reg) shuf1,
-            inout(ymm_reg) shuf3,
-            options(pure, nomem, preserves_flags, nostack),
-        );
-    }
+    // `vpbroadcastq xmm` + a cross-lane `vinserti128` on port 5 (llvm#203132). Miri has no inline
+    // assembly, and this one emits no instructions.
+    #[cfg(not(miri))]
+    let (shuf1, shuf3) = {
+        let (mut shuf1, mut shuf3) = (shuf1, shuf3);
+        unsafe {
+            core::arch::asm!(
+                "/* {0} {1} */",
+                inout(ymm_reg) shuf1,
+                inout(ymm_reg) shuf3,
+                options(pure, nomem, preserves_flags, nostack),
+            );
+        }
+        (shuf1, shuf3)
+    };
     let shuf_hi = _mm256_blend_epi32::<0xF0>(shuf1, shuf3);
     let shuf_hi_masked = _mm256_blend_epi32::<0xCC>(zeros, shuf_hi);
     _mm256_add_epi8(shuf02, shuf_hi_masked)
@@ -541,4 +547,63 @@ pub(in crate::simd) unsafe fn merge_cst_cst_avx2(
         out[pos] = if mb != 0 { right_sym } else { left_sym };
         pos += 1;
     }
+}
+
+/// Low-byte shuffle table for `x86_64` AVX2 PSHUFB-complement + OR merge (`x86.h:120`):
+/// bytes `0..8` hold `r_idx` (for bit=1) or `255 - l_idx` (for bit=0, MSB=1 zeroes in `pshufb`);
+/// bytes `8..16` replicate `popcnt(m_lo)`.
+static X86_MERGE_SHUF0: AlignedU8Table16 = build_x86_merge_shuf0();
+
+/// High-byte shuffle table for `x86_64` AVX2 PSHUFB-complement + OR merge (`x86.h:121`):
+/// bytes `0..8` hold `r_idx` (for bit=1) or `247 - l_idx` (for bit=0); adding `popcnt(m_lo)` yields
+/// `pop + r_idx` for bit=1 and `255 - ((8 - pop) + l_idx)` for bit=0 so `^ 0xFF` indexes `L16`.
+static X86_MERGE_SHUF1: AlignedU8Table8 = build_x86_merge_shuf1();
+
+const fn build_x86_merge_shuf0() -> AlignedU8Table16 {
+    let mut tab = [[0u8; 16]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut rset = 0u8;
+        let mut rclr = 0u8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit] = rset;
+                rset += 1;
+            } else {
+                tab[mask][bit] = 255u8 - rclr;
+                rclr += 1;
+            }
+            bit += 1;
+        }
+        let mut hi = 8usize;
+        while hi < 16 {
+            tab[mask][hi] = rset;
+            hi += 1;
+        }
+        mask += 1;
+    }
+    AlignedU8Table16(tab)
+}
+
+const fn build_x86_merge_shuf1() -> AlignedU8Table8 {
+    let mut tab = [[0u8; 8]; 256];
+    let mut mask = 0usize;
+    while mask < 256 {
+        let mut rset = 0u8;
+        let mut rclr = 0u8;
+        let mut bit = 0usize;
+        while bit < 8 {
+            if ((mask >> bit) & 1) != 0 {
+                tab[mask][bit] = rset;
+                rset += 1;
+            } else {
+                tab[mask][bit] = 247u8 - rclr;
+                rclr += 1;
+            }
+            bit += 1;
+        }
+        mask += 1;
+    }
+    AlignedU8Table8(tab)
 }

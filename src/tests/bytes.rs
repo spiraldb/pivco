@@ -166,7 +166,7 @@ fn raw_selection_compares_padded_bodies_plus_exact_headers() -> Result<()> {
 }
 
 #[test]
-fn golden_sparse_and_rans_blocks() -> Result<()> {
+fn golden_sparse_and_rans_blocks_miri() -> Result<()> {
     let mut sparse = vec![b'a'; 128];
     sparse[64] = b'b';
     let rans: Vec<u8> = (0..2048)
@@ -193,8 +193,8 @@ fn golden_sparse_and_rans_blocks() -> Result<()> {
             assert_eq!(&data.body[176..], &[0x78, 0x17, 0x5a, 0x5a]);
         }
         assert_eq!(encoded.decode()?, input);
-        for (i, &b) in input.iter().enumerate() {
-            assert_eq!(encoded.get(i)?, b);
+        for i in super::sizes(0..input.len(), &[0, 64, 127]) {
+            assert_eq!(encoded.get(i)?, input[i]);
         }
     }
     Ok(())
@@ -225,10 +225,7 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
         ByteOptions::op_pha()
             .with_allow_flat(false)
             .with_block_size(crate::MAX_BYTE_BLOCK_SIZE),
-    ]
-    .into_iter()
-    .step_by(if cfg!(miri) { 2 } else { 1 })
-    {
+    ] {
         let encoded = EncodedBytes::encode(&input, opts)?;
         assert_eq!(encoded.tree().rank_to_sym().len(), crate::MAX_SYMBOLS);
         assert_eq!(encoded.len(), input.len());
@@ -272,11 +269,7 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
 
         // Range pushdown works in OrderPreserving mode, and rejects non-OP trees cleanly.
         if reloaded.tree().is_order_preserving() {
-            for target in
-                [0u8, 1, 128, 254, 255]
-                    .into_iter()
-                    .step_by(if cfg!(miri) { 4 } else { 1 })
-            {
+            for target in [0u8, 1, 128, 254, 255] {
                 for pred in [
                     BytePredicate::Lt(target),
                     BytePredicate::Lte(target),
@@ -312,6 +305,7 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::similar_names)]
 fn test_reusable_encoder_decoder_and_estimator() -> Result<()> {
     // 1. Empty, 1-byte, and constant streams.
     for sample in [vec![], vec![0xAB], vec![0x42; 10_000]] {
@@ -453,8 +447,8 @@ fn flat_and_leaf_blocks_reject_headers_and_bad_padding() -> Result<()> {
 }
 
 /// Fuzz all prefix truncations and 2,000+ random byte mutations across `decompress_bytes`,
-/// `decode_block_slice`, `get` (`decode_symbol_at`), and `evaluate_predicate` across `PH`, `PHA`,
-/// and `OP-PHA` containers and blocks with zero panics.
+/// `decode_block_slice`, `get` (`decode_symbol_at`), and `evaluate_predicate` across `OP-PH`,
+/// `PHA`, and `OP-PHA` containers and blocks with zero panics.
 #[test]
 fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
     with_each_simd_level(|| {
@@ -495,9 +489,7 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
             let data = enc.as_view().block(0);
             let mut decoder = ByteDecoder::for_tree(block_tree, block_len);
 
-            // Limit the number of cuts under Miri.
-            let step = |n: usize| if cfg!(miri) { (n / 16).max(1) } else { 1 };
-            for cut in (0..container.len()).step_by(step(container.len())) {
+            for cut in 0..container.len() {
                 assert!(
                     crate::decompress_bytes(&container[..cut]).is_err(),
                     "truncated container at {cut}/{} unexpectedly succeeded",
@@ -505,12 +497,8 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
                 );
             }
             // Truncate each stream independently, including cuts within the body padding.
-            let headers = (0..data.headers.len())
-                .step_by(step(data.headers.len()))
-                .map(|cut| block(&data.headers[..cut], data.body));
-            let bodies = (0..data.body.len())
-                .step_by(step(data.body.len()))
-                .map(|cut| block(data.headers, &data.body[..cut]));
+            let headers = (0..data.headers.len()).map(|cut| block(&data.headers[..cut], data.body));
+            let bodies = (0..data.body.len()).map(|cut| block(data.headers, &data.body[..cut]));
             for truncated in headers.chain(bodies) {
                 let _ = decoder.decode_block_slice(block_tree, truncated, block_len);
                 let _ = crate::decode_symbol_at(block_tree, truncated, block_len, 0);
@@ -518,8 +506,7 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
 
             let mut bytes = [data.body, data.headers].concat();
             // Alternate header and body mutations so short headers get equal coverage.
-            let fuzz_iters = if cfg!(miri) { 20usize } else { 2_000usize };
-            for iter in 0..fuzz_iters {
+            for iter in 0..2_000usize {
                 let mut bad_container = container.clone();
                 let num_flips = rng.random_range(1..=3usize);
                 for _ in 0..num_flips {
@@ -591,10 +578,7 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
         ByteOptions::pha(),
         ByteOptions::op_ph(),
         ByteOptions::op_pha(),
-    ]
-    .into_iter()
-    .step_by(if cfg!(miri) { 3 } else { 1 })
-    {
+    ] {
         let opts = opts.with_block_size(block_size).with_segment_blocks(4);
         let enc = EncodedBytes::encode(&input, opts)?;
         assert!(enc.trees().len() > 2, "{} trees", enc.trees().len());
@@ -919,7 +903,7 @@ fn test_decompress_validates_unused_segment_trees_and_huge_estimator_counts() ->
 }
 
 #[test]
-fn test_unaligned_blocks_packed_bits_and_into_bounds() -> Result<()> {
+fn test_unaligned_blocks_packed_bits_and_into_bounds_miri() -> Result<()> {
     // Non-byte/non-word-aligned `block_size` (`7` and `13`) with segments mixing constant (`'a'`)
     // and multi-symbol blocks so `PackedBits::push_const` and `push_bytes01` cross block boundaries
     // at every `acc_bits != 0` residue (`0..64`).
@@ -997,7 +981,7 @@ fn test_unaligned_blocks_packed_bits_and_into_bounds() -> Result<()> {
         }
     }
 
-    // Empty container `evaluate_predicate_into` and `decode_range_into` (including non-OP rejection).
+    // Empty container `evaluate_predicate_into` and `decode_range_into`.
     let empty_ph = EncodedBytes::encode(&[], ByteOptions::ph())?;
     let mut ws = crate::DecodeWorkspace::for_tree(empty_ph.tree(), 1);
     empty_ph.evaluate_predicate_into(BytePredicate::Eq(0), &mut ws, &mut [])?;
@@ -1017,9 +1001,7 @@ fn test_flat8_identity_vs_permuted_and_direct_decode_block() -> Result<()> {
     // 2. Permuted `Flat(8)`: wire opcode `0x08` followed by reversed symbol table `255..=0`.
     let mut perm_tree_bytes = Vec::with_capacity(257);
     perm_tree_bytes.push(crate::TreeOpcode::Flat { depth: 8 }.to_byte());
-    for s in (0..=255u8).rev() {
-        perm_tree_bytes.push(s);
-    }
+    perm_tree_bytes.extend((0..=255u8).rev());
     let perm_tree = PivcoTree::from_bytes(&perm_tree_bytes)?;
     assert!(!perm_tree.is_identity_flat8);
     assert!(perm_tree.has_all_256);
@@ -1134,7 +1116,7 @@ fn test_packed_bits_push_packed_bits_alignment_and_inverted_tails() -> Result<()
                     &mut *(core::ptr::from_mut(out.as_mut_slice()) as *mut [MaybeUninit<u8>])
                 };
                 let mut bits = crate::bytes::PackedBits::new(uninit);
-                bits.push_bytes01(&prefix_bits, false);
+                bits.push_bytes01(crate::simd::level(), &prefix_bits, false);
                 bits.push_packed_bits(&bm, n, invert);
                 bits.finish()?;
 
@@ -1259,6 +1241,7 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
     }
     Ok(())
 }
+
 #[test]
 fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
     let tree = PivcoTree::from_bytes(&[1, 0, 7, 0, 241])?;
@@ -1281,6 +1264,7 @@ fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
                 &mut expected_body,
             )?;
             crate::codec::encode_two_leaf_block_trusted(
+                crate::simd::level(),
                 &input,
                 241,
                 false,
@@ -1297,7 +1281,7 @@ fn trusted_ph_leaf_pair_matches_checked_encoder() -> Result<()> {
 }
 
 #[test]
-fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
+fn test_direct_three_symbol_spine_wire_parity_miri() -> Result<()> {
     let alphabet = [7u8, 79, 240];
     let mut cases = Vec::new();
     for dominant in 0..3 {
@@ -1310,16 +1294,34 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
         }
     }
     with_each_simd_level(|| {
-        if !crate::simd::encode_spine_available() {
+        let lvl = crate::simd::level();
+        if !crate::simd::encode_spine_available(lvl) {
+            // Fallback reuses a single bitmap plane. Declining the fast path must
+            // leave its length and contents alone.
+            let mut bm = vec![0xa7; 8];
+            assert!(!crate::codec::encode_block_symbols_spine(
+                lvl,
+                &cases[0],
+                &[alphabet[0]; 64],
+                false,
+                &mut bm,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )?);
+            assert_eq!(bm, [0xa7; 8]);
             return Ok(());
         }
         for tree in &cases {
-            for n in [
-                1usize, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256,
-                257, 511, 512, 513, 1023, 1024, 1025, 8191, 16384, 32767, 32768,
-            ] {
-                for pattern in 0..6 {
-                    for alignment in [0usize, 1, 15, 31] {
+            for n in super::sizes(
+                [
+                    1usize, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255,
+                    256, 257, 511, 512, 513, 1023, 1024, 1025, 8191, 16384, 32767, 32768,
+                ],
+                &[1, 64, 300],
+            ) {
+                for pattern in super::sizes(0..6, &[5]) {
+                    for alignment in super::sizes([0usize, 1, 15, 31], &[0]) {
                         let mut backing = vec![0xA7u8; alignment + n];
                         for (i, b) in backing[alignment..].iter_mut().enumerate() {
                             let rank = match pattern {
@@ -1353,6 +1355,7 @@ fn test_direct_three_symbol_spine_wire_parity() -> Result<()> {
                             let mut bm = vec![0xA7u8; plane_bytes + 31];
                             let mut rans = Vec::new();
                             assert!(crate::codec::encode_block_symbols_spine(
+                                crate::simd::level(),
                                 tree,
                                 input,
                                 pha,
@@ -1393,9 +1396,6 @@ fn test_fast_sampled_segments_and_rare_symbols() -> Result<()> {
         data[131_001 + usize::from(symbol) * 67] = symbol;
     }
     for len in [262_144, data.len()] {
-        if cfg!(miri) && len > 262_144 {
-            continue;
-        }
         for pha in [false, true] {
             let opts = ByteOptions::fast().with_pha(pha);
             let encoded = crate::compress_bytes(&data[..len], opts)?;
@@ -1654,7 +1654,14 @@ fn vertical_pack_appends_tiles_at_a_nonzero_rank() {
             base,
             &mut expected,
         );
-        crate::vertical::pack_flat_codes(true, depth, &ranks, base, &mut actual);
+        crate::vertical::pack_flat_codes(
+            crate::simd::level(),
+            true,
+            depth,
+            &ranks,
+            base,
+            &mut actual,
+        );
         assert_eq!(actual, expected, "depth {depth}");
     }
 }
@@ -1768,7 +1775,16 @@ fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
     let forced = EncodedBytes::encode_with_tree(&input, fixed, opts.with_block_size(4096))?;
     assert_eq!(forced.tree(), small.tree());
     assert_eq!(large.serialized_len(), forced.serialized_len());
-    assert!(large.bodies() != forced.bodies());
+    assert_eq!(large.block_offsets_le(), forced.block_offsets_le());
+    assert_eq!(large.headers(), forced.headers());
+    for b in 0..large.num_blocks() {
+        assert_ne!(
+            large.as_view().block(b).body,
+            forced.as_view().block(b).body,
+            "identical vertical and horizontal payloads in block {b}"
+        );
+    }
+    assert_eq!(forced.decode()?, input);
 
     // Give the second segment a disjoint alphabet so it needs a local tree.
     let mut segments = input.clone();
@@ -1915,15 +1931,15 @@ fn check_root_merge(
 ) -> Result<()> {
     with_each_simd_level(|| {
         let mut decoder = ByteDecoder::new();
-        #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        crate::simd::x86_512::fused::USED_FUSION.set(false);
+        #[cfg(feature = "std")]
+        crate::simd::test_only::take_used_fusion();
         let check_dispatch = || {
-            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+            #[cfg(not(feature = "std"))]
             let _ = can_fuse;
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            #[cfg(feature = "std")]
             assert_eq!(
-                crate::simd::x86_512::fused::USED_FUSION.take(),
-                crate::simd::test_only::has_avx512() && can_fuse
+                crate::simd::test_only::take_used_fusion(),
+                crate::simd::fused_root_available(crate::simd::level()) && can_fuse
             );
         };
         assert_eq!(
@@ -1984,6 +2000,7 @@ fn flat4_root_merge_checks_counts_and_odd_nibble_offsets() -> Result<()> {
 }
 
 #[test]
+#[expect(clippy::similar_names)]
 fn stacked_merge_checks_both_bitmap_counts() -> Result<()> {
     // Flat3 + (Flat3 + (Flat2 + Flat2)).
     // The fused merge takes a right share from three eighths to three quarters.
@@ -2071,4 +2088,48 @@ fn format_version_round_trips_through_every_writer() -> Result<()> {
     assert_eq!(container[4], v1.to_byte());
     assert_eq!(crate::decompress_bytes(&container)?, input);
     Ok(())
+}
+
+/// Every SIMD level writes the same container, so the wire format never depends on the CPU.
+#[test]
+fn every_simd_level_writes_the_same_bytes() -> Result<()> {
+    let mut rng = StdRng::seed_from_u64(0x1e7e1);
+    let mut inputs: Vec<Vec<u8>> = vec![
+        vec![],
+        vec![7; 5000],
+        (0..=255).cycle().take(70_000).collect(),
+    ];
+    for (len, alphabet) in [(1000, 2), (40_000, 3), (70_000, 12), (100_000, 256)] {
+        // Include every symbol, then skew the rest toward short codes.
+        let mut input: Vec<u8> = (0..alphabet).map(|symbol| symbol as u8).collect();
+        input.resize_with(len, || {
+            (rng.random_range(0..alphabet) * rng.random_range(0..alphabet) / (alphabet - 1)) as u8
+        });
+        inputs.push(input);
+    }
+    let presets = [
+        ByteOptions::ph(),
+        ByteOptions::pha(),
+        ByteOptions::fast(),
+        ByteOptions::op_ph(),
+        ByteOptions::op_pha(),
+        ByteOptions::pha().with_joint_effort(crate::JointEffort::Exact),
+    ];
+    let mut want = Vec::new();
+    for input in &inputs {
+        for &opts in &presets {
+            want.push(crate::compress_bytes(input, opts)?);
+        }
+    }
+    with_each_simd_level(|| {
+        let mut want = want.iter();
+        for input in &inputs {
+            for &opts in &presets {
+                let got = crate::compress_bytes(input, opts)?;
+                assert_eq!(Some(&got), want.next(), "len={} {opts:?}", input.len());
+                assert_eq!(&crate::decompress_bytes(&got)?, input);
+            }
+        }
+        Ok(())
+    })
 }

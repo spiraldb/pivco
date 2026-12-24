@@ -6,12 +6,15 @@
 //! NEON 32-lane static byte-rANS decode, encode, and byte-histogram kernels.
 
 use core::arch::aarch64::int32x4_t;
-use core::arch::aarch64::uint8x8_t;
 use core::arch::aarch64::uint8x16_t;
 use core::arch::aarch64::uint32x4_t;
 use core::arch::aarch64::vaddlvq_u16;
 use core::arch::aarch64::vaddq_u8;
 use core::arch::aarch64::vaddq_u32;
+use core::arch::aarch64::vaddv_u8;
+use core::arch::aarch64::vaddw_high_u16;
+use core::arch::aarch64::vaddw_u16;
+use core::arch::aarch64::vand_u8;
 use core::arch::aarch64::vandq_u8;
 use core::arch::aarch64::vandq_u32;
 use core::arch::aarch64::vbslq_u32;
@@ -20,9 +23,8 @@ use core::arch::aarch64::vcgeq_u32;
 use core::arch::aarch64::vcltq_u32;
 use core::arch::aarch64::vcnt_u8;
 use core::arch::aarch64::vcntq_u8;
-use core::arch::aarch64::vcombine_u8;
 use core::arch::aarch64::vcombine_u32;
-use core::arch::aarch64::vdup_n_u8;
+use core::arch::aarch64::vcreate_u8;
 use core::arch::aarch64::vdupq_n_u8;
 use core::arch::aarch64::vdupq_n_u32;
 use core::arch::aarch64::veorq_u8;
@@ -31,11 +33,11 @@ use core::arch::aarch64::vextq_u32;
 use core::arch::aarch64::vget_lane_u64;
 use core::arch::aarch64::vget_low_s32;
 use core::arch::aarch64::vget_low_u8;
+use core::arch::aarch64::vget_low_u16;
 use core::arch::aarch64::vget_low_u32;
 use core::arch::aarch64::vgetq_lane_u64;
 use core::arch::aarch64::vld1_dup_u32;
 use core::arch::aarch64::vld1_lane_u32;
-use core::arch::aarch64::vld1_u8;
 use core::arch::aarch64::vld1q_u8;
 use core::arch::aarch64::vld1q_u16;
 use core::arch::aarch64::vld1q_u32;
@@ -43,23 +45,25 @@ use core::arch::aarch64::vmlaq_u32;
 use core::arch::aarch64::vmlsq_u32;
 use core::arch::aarch64::vmovl_high_s32;
 use core::arch::aarch64::vmovl_s32;
+use core::arch::aarch64::vmovn_u16;
 use core::arch::aarch64::vmull_high_u32;
 use core::arch::aarch64::vmull_u32;
-use core::arch::aarch64::vorrq_u32;
 use core::arch::aarch64::vpaddlq_u8;
 use core::arch::aarch64::vpaddq_u8;
 use core::arch::aarch64::vqtbl1q_u8;
 use core::arch::aarch64::vreinterpret_u64_u8;
+use core::arch::aarch64::vreinterpretq_s32_u32;
 use core::arch::aarch64::vreinterpretq_s32_u64;
 use core::arch::aarch64::vreinterpretq_u8_u16;
 use core::arch::aarch64::vreinterpretq_u8_u32;
+use core::arch::aarch64::vreinterpretq_u16_u8;
 use core::arch::aarch64::vreinterpretq_u16_u32;
-use core::arch::aarch64::vreinterpretq_u32_u8;
 use core::arch::aarch64::vreinterpretq_u32_u64;
 use core::arch::aarch64::vreinterpretq_u64_u32;
 use core::arch::aarch64::vrev64q_u16;
 use core::arch::aarch64::vrev64q_u32;
 use core::arch::aarch64::vshlq_n_u32;
+use core::arch::aarch64::vshlq_u32;
 use core::arch::aarch64::vshlq_u64;
 use core::arch::aarch64::vshrq_n_u32;
 use core::arch::aarch64::vst1_u8;
@@ -74,33 +78,67 @@ use core::arch::aarch64::vuzp1q_u32;
 use core::arch::aarch64::vzip1q_u64;
 use core::arch::aarch64::vzip2q_u64;
 
-use super::super::RansEncSlot16;
+use super::super::arch::RansEncSlot16;
+use super::super::tables::AlignedU8Table16;
 
+/// Expand packed little-endian words into eight lanes in one table lookup. Unselected
+/// lanes get zero because 0xff is outside the 16-byte source register.
 #[cfg(target_endian = "little")]
-#[repr(align(16))]
-struct RenormShuf4([[u8; 16]; 16]);
-
-/// Expands 0..=4 packed little-endian `u16` words from an 8-byte load into the 4 `u32` lanes
-/// selected by 4-bit mask `m4` (`0xFF` zeroes unselected bytes via `vqtbl1q_u8`).
-#[cfg(target_endian = "little")]
-static RENORM_SHUF4: RenormShuf4 = {
-    let mut tab = [[0xFFu8; 16]; 16];
-    let mut mask = 0usize;
-    while mask < 16 {
-        let mut rank = 0u8;
-        let mut lane = 0usize;
-        while lane < 4 {
-            if ((mask >> lane) & 1) != 0 {
-                tab[mask][lane * 4] = rank * 2;
-                tab[mask][lane * 4 + 1] = rank * 2 + 1;
-                rank += 1;
+static RENORM_SHUF8: AlignedU8Table16 = {
+    let mut tab = [[0xff; 16]; 256];
+    let mut mask = 0;
+    while mask < 256 {
+        let mut offset = 0;
+        let mut lane = 0;
+        while lane < 8 {
+            if mask & (1 << lane) != 0 {
+                tab[mask][lane * 2] = offset;
+                tab[mask][lane * 2 + 1] = offset + 1;
+                offset += 2;
             }
             lane += 1;
         }
         mask += 1;
     }
-    RenormShuf4(tab)
+    AlignedU8Table16(tab)
 };
+
+/// # Safety
+/// `words` has at least eight readable words starting at `*pos`.
+#[cfg(target_endian = "little")]
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn rans_renorm8(
+    lo: uint32x4_t,
+    hi: uint32x4_t,
+    rans_l: uint32x4_t,
+    words: *const u8,
+    pos: &mut usize,
+) -> (uint32x4_t, uint32x4_t) {
+    let need_lo = vcltq_u32(lo, rans_l);
+    let need_hi = vcltq_u32(hi, rans_l);
+    let flags = vmovn_u16(vuzp1q_u16(
+        vreinterpretq_u16_u32(need_lo),
+        vreinterpretq_u16_u32(need_hi),
+    ));
+    // Each flag is 0 or -1. Reduce with bit weights for the mask and without
+    // weights for the negative count, so the next load needn't wait on the mask.
+    let mask = vaddv_u8(vand_u8(flags, vcreate_u8(0x8040_2010_0804_0201)));
+    // SAFETY: The caller reserved eight words and a table row holds 16 bytes.
+    let raw = unsafe { vld1q_u8(words.add(*pos * 2)) };
+    *pos += usize::from(vaddv_u8(flags).wrapping_neg());
+    let indices = unsafe { vld1q_u8(RENORM_SHUF8.0[usize::from(mask)].as_ptr()) };
+    let unpack = vreinterpretq_u16_u8(vqtbl1q_u8(raw, indices));
+
+    // In each lane either the state shifts left by 16 or the new word is zero.
+    // Widening add therefore gives exactly the same bits as shift and OR.
+    let shifts_lo = vreinterpretq_s32_u32(vandq_u32(need_lo, vdupq_n_u32(16)));
+    let shifts_hi = vreinterpretq_s32_u32(vandq_u32(need_hi, vdupq_n_u32(16)));
+    (
+        vaddw_u16(vshlq_u32(lo, shifts_lo), vget_low_u16(unpack)),
+        vaddw_high_u16(vshlq_u32(hi, shifts_hi), unpack),
+    )
+}
 
 #[cfg(target_endian = "little")]
 static WEIGHTS4_U8: [u8; 16] = [1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8, 1, 2, 4, 8];
@@ -168,58 +206,6 @@ fn pack_8_masks4_neon(
 #[cfg(target_endian = "little")]
 #[target_feature(enable = "neon")]
 #[inline]
-unsafe fn rans_renorm4_at(
-    next: uint32x4_t,
-    need: uint32x4_t,
-    m4: usize,
-    zero8: uint8x8_t,
-    w_bytes: *const u8,
-    word_off: usize,
-) -> uint32x4_t {
-    // SAFETY: Caller verified `word_off + 4 <= words.len()`, so 8 bytes are readable at `word_off * 2`,
-    // and `m4 < 16` indexes `RENORM_SHUF4`.
-    let (raw_w, shuf) = unsafe {
-        (
-            vcombine_u8(vld1_u8(w_bytes.add(word_off * 2)), zero8),
-            vld1q_u8(RENORM_SHUF4.0[m4].as_ptr()),
-        )
-    };
-    let words32 = vreinterpretq_u32_u8(vqtbl1q_u8(raw_w, shuf));
-    // Unselected words are zero. Shifting only selected states avoids a dependent select
-    // after the shift/OR; both paths retain exactly the same 32-bit state arithmetic.
-    let shifts = core::arch::aarch64::vreinterpretq_s32_u32(vandq_u32(need, vdupq_n_u32(16)));
-    vorrq_u32(core::arch::aarch64::vshlq_u32(next, shifts), words32)
-}
-
-#[cfg(target_endian = "little")]
-#[target_feature(enable = "neon")]
-#[inline]
-unsafe fn rans_renorm4_checked(
-    next: uint32x4_t,
-    rans_l: u32,
-    words: &[[u8; 2]],
-    word_pos: &mut usize,
-) -> Option<uint32x4_t> {
-    let mut arr = [0u32; 4];
-    // SAFETY: `arr` is a local 4-element `u32` array.
-    unsafe { vst1q_u32(arr.as_mut_ptr(), next) };
-    for st in &mut arr {
-        if *st < rans_l {
-            if *word_pos >= words.len() {
-                return None;
-            }
-            let w = u32::from(u16::from_le_bytes(words[*word_pos]));
-            *word_pos += 1;
-            *st = (*st << 16) | w;
-        }
-    }
-    // SAFETY: `arr` is a local 4-element `u32` array.
-    Some(unsafe { vld1q_u32(arr.as_ptr()) })
-}
-
-#[cfg(target_endian = "little")]
-#[target_feature(enable = "neon")]
-#[inline]
 fn pack_syms16(
     e0: uint32x4_t,
     e1: uint32x4_t,
@@ -245,6 +231,7 @@ fn pack_syms16(
 /// `out` must be valid for `nbytes` byte writes.
 #[cfg(target_endian = "little")]
 #[target_feature(enable = "neon")]
+#[inline(never)]
 pub(in crate::simd) unsafe fn decode_byte_rans_neon(
     states: &mut [u32; 32],
     table: &[u32; 2048],
@@ -255,8 +242,8 @@ pub(in crate::simd) unsafe fn decode_byte_rans_neon(
     nbytes: usize,
 ) -> Option<usize> {
     let sp = states.as_ptr();
-    // SAFETY: `states` has 32 `u32` elements and `WEIGHTS4_U8` has 16 `u8` elements.
-    let (mut s0, mut s1, mut s2, mut s3, mut s4, mut s5, mut s6, mut s7, vweights4) = unsafe {
+    // SAFETY: `states` has 32 `u32` elements.
+    let (mut s0, mut s1, mut s2, mut s3, mut s4, mut s5, mut s6, mut s7) = unsafe {
         (
             vld1q_u32(sp),
             vld1q_u32(sp.add(4)),
@@ -266,25 +253,23 @@ pub(in crate::simd) unsafe fn decode_byte_rans_neon(
             vld1q_u32(sp.add(20)),
             vld1q_u32(sp.add(24)),
             vld1q_u32(sp.add(28)),
-            vld1q_u8(WEIGHTS4_U8.as_ptr()),
         )
     };
     let mask_2047 = vdupq_n_u32(2047);
     let v_rans_l = vdupq_n_u32(rans_l);
     let vflip = vdupq_n_u8(xor_mask);
-    let zero8 = vdup_n_u8(0);
-    let t_ptr = table.as_ptr();
-    let w_bytes = words.as_ptr().cast::<u8>();
 
+    let t_ptr = table.as_ptr();
     let mut word_pos = 0usize;
     let mut base = 0usize;
+    let mut dst = out;
+    let mut w_bytes = words.as_ptr().cast::<u8>();
 
     // Renormalize each half before looking up the next one. This shortens the mask/count
     // dependency chain and keeps fewer lookup results live than the 32-state schedule.
     macro_rules! decode16 {
         ($a:ident, $b:ident, $c:ident, $d:ident, $offset:expr) => {{
-            // SAFETY: The caller has room for 32 output bytes and at least 32 words.
-            // Each half consumes at most 16 words; each 4-lane load stays within that bound.
+            // SAFETY: Each slot index is masked to fit the 2048-entry table.
             let ((e0, n0), (e1, n1), (e2, n2), (e3, n3)) = unsafe {
                 (
                     rans_lookup_step4($a, t_ptr, mask_2047),
@@ -294,181 +279,58 @@ pub(in crate::simd) unsafe fn decode_byte_rans_neon(
                 )
             };
             let symbols = pack_syms16(e0, e1, e2, e3, vflip);
+            // SAFETY: Both loops provide 32 writable bytes and 32 readable words
+            // per stripe. Each group of eight advances word_pos by at most eight.
             unsafe {
-                vst1q_u8(out.add(base + $offset), symbols);
+                vst1q_u8(dst.add($offset), symbols);
+                ($a, $b) = rans_renorm8(n0, n1, v_rans_l, w_bytes, &mut word_pos);
+                ($c, $d) = rans_renorm8(n2, n3, v_rans_l, w_bytes, &mut word_pos);
             }
-            let need0 = vcltq_u32(n0, v_rans_l);
-            let need1 = vcltq_u32(n1, v_rans_l);
-            let need2 = vcltq_u32(n2, v_rans_l);
-            let need3 = vcltq_u32(n3, v_rans_l);
-            let a = vuzp1q_u16(vreinterpretq_u16_u32(need0), vreinterpretq_u16_u32(need1));
-            let b = vuzp1q_u16(vreinterpretq_u16_u32(need2), vreinterpretq_u16_u32(need3));
-            let bytes = vandq_u8(
-                vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)),
-                vweights4,
-            );
-            let pairs = vpaddq_u8(bytes, bytes);
-            let masks = vget_low_u8(vpaddq_u8(pairs, pairs));
-            let m = vget_lane_u64::<0>(vreinterpret_u64_u8(masks));
-            let pfx = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(masks)))
-                .wrapping_mul(0x0101010101010101);
-            unsafe {
-                $a = rans_renorm4_at(n0, need0, (m & 15) as usize, zero8, w_bytes, word_pos);
-                $b = rans_renorm4_at(
-                    n1,
-                    need1,
-                    ((m >> 8) & 15) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + (pfx & 255) as usize,
-                );
-                $c = rans_renorm4_at(
-                    n2,
-                    need2,
-                    ((m >> 16) & 15) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + ((pfx >> 8) & 255) as usize,
-                );
-                $d = rans_renorm4_at(
-                    n3,
-                    need3,
-                    ((m >> 24) & 15) as usize,
-                    zero8,
-                    w_bytes,
-                    word_pos + ((pfx >> 16) & 255) as usize,
-                );
-            }
-            word_pos += ((pfx >> 24) & 255) as usize;
         }};
     }
 
-    while base < nbytes {
-        if base + 32 <= nbytes && word_pos + 32 <= words.len() {
+    while base + 32 <= nbytes && word_pos + 32 <= words.len() {
+        decode16!(s0, s1, s2, s3, 0);
+        decode16!(s4, s5, s6, s7, 16);
+        // SAFETY: This full stripe fits the output.
+        dst = unsafe { dst.add(32) };
+        base += 32;
+    }
+
+    if base < nbytes {
+        // Either only a partial stripe remains or fewer than 32 words remain.
+        // Copy at most a stripe's worth once. A further 32 words cover speculative
+        // loads even when many stripes consume no more words. Reject any actual
+        // use of padding before decoding another stripe.
+        let mut tail_words = [[0u8; 2]; 64];
+        let tail = &words[word_pos..];
+        let count = tail.len().min(32);
+        tail_words[..count].copy_from_slice(&tail[..count]);
+        w_bytes = tail_words.as_ptr().cast();
+        let word_base = word_pos;
+        word_pos = 0;
+        let mut tail_out = [0u8; 32];
+        while base < nbytes {
+            if base + 32 > nbytes {
+                dst = tail_out.as_mut_ptr();
+            }
             decode16!(s0, s1, s2, s3, 0);
             decode16!(s4, s5, s6, s7, 16);
-        } else {
-            // SAFETY: `t_ptr` points to 2048 `u32`s.
-            let ((e0, n0), (e1, n1), (e2, n2), (e3, n3), (e4, n4), (e5, n5), (e6, n6), (e7, n7)) = unsafe {
-                (
-                    rans_lookup_step4(s0, t_ptr, mask_2047),
-                    rans_lookup_step4(s1, t_ptr, mask_2047),
-                    rans_lookup_step4(s2, t_ptr, mask_2047),
-                    rans_lookup_step4(s3, t_ptr, mask_2047),
-                    rans_lookup_step4(s4, t_ptr, mask_2047),
-                    rans_lookup_step4(s5, t_ptr, mask_2047),
-                    rans_lookup_step4(s6, t_ptr, mask_2047),
-                    rans_lookup_step4(s7, t_ptr, mask_2047),
-                )
-            };
-
-            let syms_lo = pack_syms16(e0, e1, e2, e3, vflip);
-            let syms_hi = pack_syms16(e4, e5, e6, e7, vflip);
-            if base + 32 <= nbytes {
-                // SAFETY: `base + 32 <= nbytes`.
-                unsafe {
-                    vst1q_u8(out.add(base), syms_lo);
-                    vst1q_u8(out.add(base + 16), syms_hi);
-                }
-            } else {
-                let mut tmp = [0u8; 32];
-                // SAFETY: `tmp` holds 32 bytes and `nbytes - base < 32` is within `out[..nbytes]`.
-                unsafe {
-                    vst1q_u8(tmp.as_mut_ptr(), syms_lo);
-                    vst1q_u8(tmp.as_mut_ptr().add(16), syms_hi);
-                    core::ptr::copy_nonoverlapping(tmp.as_ptr(), out.add(base), nbytes - base);
-                }
+            if word_pos > count {
+                return None;
             }
-
-            if word_pos + 32 <= words.len() {
-                let need0 = vcltq_u32(n0, v_rans_l);
-                let need1 = vcltq_u32(n1, v_rans_l);
-                let need2 = vcltq_u32(n2, v_rans_l);
-                let need3 = vcltq_u32(n3, v_rans_l);
-                let need4 = vcltq_u32(n4, v_rans_l);
-                let need5 = vcltq_u32(n5, v_rans_l);
-                let need6 = vcltq_u32(n6, v_rans_l);
-                let need7 = vcltq_u32(n7, v_rans_l);
-                let (m8, pfx) = pack_8_masks4_neon(
-                    need0, need1, need2, need3, need4, need5, need6, need7, vweights4,
-                );
-                // SAFETY: `word_pos + 32 <= words.len()`, and each group's prefix offset is `<= 28`,
-                // so `word_off + 4 <= words.len()` holds for all 8 independent calls.
+            if base + 32 > nbytes {
+                // SAFETY: Both halves wrote tail_out and the remaining output fits.
                 unsafe {
-                    s0 = rans_renorm4_at(n0, need0, (m8 & 0xF) as usize, zero8, w_bytes, word_pos);
-                    s1 = rans_renorm4_at(
-                        n1,
-                        need1,
-                        ((m8 >> 8) & 0xF) as usize,
-                        zero8,
-                        w_bytes,
-                        word_pos + ((pfx & 0xFF) as usize),
-                    );
-                    s2 = rans_renorm4_at(
-                        n2,
-                        need2,
-                        ((m8 >> 16) & 0xF) as usize,
-                        zero8,
-                        w_bytes,
-                        word_pos + (((pfx >> 8) & 0xFF) as usize),
-                    );
-                    s3 = rans_renorm4_at(
-                        n3,
-                        need3,
-                        ((m8 >> 24) & 0xF) as usize,
-                        zero8,
-                        w_bytes,
-                        word_pos + (((pfx >> 16) & 0xFF) as usize),
-                    );
-                    s4 = rans_renorm4_at(
-                        n4,
-                        need4,
-                        ((m8 >> 32) & 0xF) as usize,
-                        zero8,
-                        w_bytes,
-                        word_pos + (((pfx >> 24) & 0xFF) as usize),
-                    );
-                    s5 = rans_renorm4_at(
-                        n5,
-                        need5,
-                        ((m8 >> 40) & 0xF) as usize,
-                        zero8,
-                        w_bytes,
-                        word_pos + (((pfx >> 32) & 0xFF) as usize),
-                    );
-                    s6 = rans_renorm4_at(
-                        n6,
-                        need6,
-                        ((m8 >> 48) & 0xF) as usize,
-                        zero8,
-                        w_bytes,
-                        word_pos + (((pfx >> 40) & 0xFF) as usize),
-                    );
-                    s7 = rans_renorm4_at(
-                        n7,
-                        need7,
-                        ((m8 >> 56) & 0xF) as usize,
-                        zero8,
-                        w_bytes,
-                        word_pos + (((pfx >> 48) & 0xFF) as usize),
-                    );
-                }
-                word_pos += (pfx >> 56) as usize;
-            } else {
-                // SAFETY: `rans_renorm4_checked` bounds-checks `word_pos < words.len()`.
-                unsafe {
-                    s0 = rans_renorm4_checked(n0, rans_l, words, &mut word_pos)?;
-                    s1 = rans_renorm4_checked(n1, rans_l, words, &mut word_pos)?;
-                    s2 = rans_renorm4_checked(n2, rans_l, words, &mut word_pos)?;
-                    s3 = rans_renorm4_checked(n3, rans_l, words, &mut word_pos)?;
-                    s4 = rans_renorm4_checked(n4, rans_l, words, &mut word_pos)?;
-                    s5 = rans_renorm4_checked(n5, rans_l, words, &mut word_pos)?;
-                    s6 = rans_renorm4_checked(n6, rans_l, words, &mut word_pos)?;
-                    s7 = rans_renorm4_checked(n7, rans_l, words, &mut word_pos)?;
-                }
+                    core::ptr::copy_nonoverlapping(tail_out.as_ptr(), out.add(base), nbytes - base);
+                };
+                break;
             }
+            // SAFETY: This full stripe fits the output.
+            dst = unsafe { dst.add(32) };
+            base += 32;
         }
-        base += 32;
+        word_pos += word_base;
     }
 
     let sp_mut = states.as_mut_ptr();
@@ -913,8 +775,8 @@ pub(in crate::simd) unsafe fn count_pop01238_bytes_neon(bytes: &[u8], flip: u8) 
     // combining each pair of `-1` (`0xFF`) equality masks via `vaddq_u8` before `vsubq_u8` to
     // halve accumulator dependency chains.
     while pos + 32 <= len {
-        let round_end = (len - pos).min(120 * 32) & !31;
-        let stop = pos + round_end;
+        let round_len = (len - pos).min(120 * 32) & !31;
+        let stop = pos + round_len;
         let mut c0 = zero;
         let mut c1 = zero;
         let mut c2 = zero;

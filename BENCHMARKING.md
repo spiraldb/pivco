@@ -12,6 +12,41 @@ with the C [`pivco-huffman`](https://github.com/MarcinZukowski/pivco-huffman). C
 benchmarks on CodSpeed, and compares with C only on request (see [Comparing with C in a pull
 request](#comparing-with-c-in-a-pull-request)).
 
+## Limited tree oracle
+
+The oracle answers one question: with today's wire format and decode kernels,
+which tree decodes a column fastest within a byte limit? Both stay fixed, so any
+faster tree it finds is speed the encoder could reach by choosing differently.
+Its results serve three purposes:
+
+- Measure the encoder. The gap between a preset's tree and the best tree at the
+  same size shows how much the preset's choice leaves behind, and why.
+- Check the cost model. `pivco::cost` predicts decode time from a tree's shape,
+  and the oracle uses it to propose candidates. Measured times show where its
+  rankings are wrong and provide the data to refit it.
+- Steer kernel work. The operations and shapes that dominate the best trees are
+  the ones worth optimizing. A kernel for a shape that no best tree uses cannot
+  help real data.
+
+Kernel and CPU changes move the answer, so repeat the search after either.
+
+```sh
+cargo run --release -p pivco-oracle -- .bench-data/bytes/hits.AdvEngineID.u8 --measure
+```
+
+[`tools/oracle/README.md`](tools/oracle/README.md) covers the binary's options, its JSON Lines
+output, and the Python driver for cached searches, batch comparisons and replayable targets.
+
+### Tree oracle in a pull request
+
+Add the `bench/oracle` label to a same-repository PR to run `.github/workflows/oracle.yml` on
+an Intel AVX-512 and a Graviton NEON host. For each bitmap family (ph and pha) and block size
+(16 and 32 KiB) it searches, refines and replays trees for six real columns with the PR's build
+(`tools/oracle/ci.sh`), then posts one comment with a table per family, block size and host.
+Each row compares the fastest measured stream within a byte limit to the default encoder of the
+same family: total bytes, decode geomean and the worst column. Per-column results and replay
+data are Actions artifacts. The comment updates on each later push while the label stays.
+
 ## Byte cost model
 
 Add the `bench/byte-cost` label to a same-repository PR to run the Intel and
@@ -185,7 +220,7 @@ provisional; a dash means not measured.
 | `one-vector/zero` | Constant 0 beside AdvEngineID's bursts, 3% | AVX2 zero-constant kernel and NEON sparse merge between its gates; forced-tree twin of ph-d3 AdvEngineID, so an encoder change cannot remove this coverage |
 | `pair/raw` | Leaf-pair merge of a raw bitmap, 49% minority | `merge_cst_cst`; forced-tree twin of IsRefresh/ph, so an encoder change cannot remove this coverage |
 | `fused4/32k` | Fused four-bit root merge | AVX-512 `merge_flat4`; H4 unpack, two-vector merge and H2 on AVX2 and NEON |
-| `fused3/stacked` | Flat3 left child beside a raw node over a flat and another node, 50% then 25% and 25% | Two stacked raw two-vector merges under a Flat3 sibling: the tree shape a fused three-stream root merge targets. About 2,900 block roots of the 28 real inputs have it (Dickens, x-ray, XML, samba, mozilla, URL and cat-wiki under fast, exact and auto presets), sending 41 to 62% of rows right. Today every target decodes it as an H3 unpack and two two-vector merges |
+| `fused3/stacked` | Flat3 left child beside a raw node over a flat and another node, 50% then 25% and 25% | Two stacked raw two-vector merges under a Flat3 sibling: the tree shape the AVX-512 fused three-stream root merge targets (`merge_stacked`). About 2,900 block roots of the 28 real inputs have it (Dickens, x-ray, XML, samba, mozilla, URL and cat-wiki under fast, exact and auto presets), sending 41 to 62% of rows right. AVX2 and NEON decode it as an H3 unpack and two two-vector merges |
 | `rans/p03` | rANS root bitmap of AdvEngineID's bursts, 3% | AdvEngineID's rows under the cheapest consumer, a leaf pair |
 | `rans/one-vector` | rANS root bitmap under a zero-constant one-vector merge, AdvEngineID's bursts | AdvEngineID's root; forced-tree twin of AdvEngineID/pha, so an encoder change cannot remove this coverage |
 | `fill/32k` | All-zero root bitmap, each block one fill | `memset` of a constant block on CounterID's tree; forced-tree twin of CounterID/pha, so an encoder change cannot remove this coverage |
@@ -340,7 +375,7 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | `fast_root_decode_into` | Fast PHA on fixed 512 KiB prefixes of URL and Dickens at 16 and 32 KiB per block, with automatic layout selection |
 | `dickens_flat_decode_into` | Pre-parsed Dickens PHA decode on the same tree with horizontal or vertical flat codes and 32 KiB blocks |
 | `ph_d3_decode_into` | `EncodedBytes::decode_into` on a pre-parsed PH Shallow D3 array, one tree with 32 KiB blocks |
-| `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_ex` / `pivcohuf_decompress` on the same input |
+| `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_cfg` / `pivcohuf_decompress` on the same input |
 
 The `bench/all` report includes the matching `bytes-32k/ph-d3` container size and encode
 and decode throughput. To run just that suite locally, use

@@ -17,9 +17,6 @@
 //! To add a case, append it to its version's `CASES` and write its file with the ignored
 //! `bless` test (see `tests/golden/README.md`).
 
-// Blessing compiles the cases without their files, and so without the tests that read them.
-#![cfg_attr(pivco_bless, allow(dead_code, unused_imports))]
-
 mod refwriter;
 
 /// A [`Case`] whose file is `tests/golden/v1/<name>.pvco`. With `--cfg pivco_bless` the file is
@@ -55,7 +52,10 @@ use alloc::vec::Vec;
 use self::refwriter::Block;
 use self::refwriter::Choice;
 use self::refwriter::Node;
+use self::refwriter::gcd;
+#[cfg(not(pivco_bless))]
 use super::with_each_simd_level;
+#[cfg(not(pivco_bless))]
 use crate::BitmapMarker;
 use crate::ByteDecoder;
 use crate::ByteEncoder;
@@ -84,6 +84,10 @@ pub(super) enum Kind {
 
 /// One golden file.
 pub(super) struct Case {
+    #[cfg_attr(
+        pivco_bless,
+        expect(dead_code, reason = "only the golden file tests use it")
+    )]
     pub kind: Kind,
     /// File stem.
     pub name: &'static str,
@@ -123,11 +127,26 @@ fn checksum(bytes: &[u8]) -> u64 {
     })
 }
 
+// Blessing compiles the cases without their files, and so without the tests that read them: the
+// items only those tests use expect `dead_code` then.
+
 /// Most bytes one golden file may take, and all of them together: they are in every checkout.
+#[cfg_attr(
+    pivco_bless,
+    expect(dead_code, reason = "only the golden file tests use it")
+)]
 const FILE_BUDGET: usize = 16 * 1024;
+#[cfg_attr(
+    pivco_bless,
+    expect(dead_code, reason = "only the golden file tests use it")
+)]
 const TOTAL_BUDGET: usize = 64 * 1024;
 
 /// Runs `check` on every case, naming the case that failed.
+#[cfg_attr(
+    pivco_bless,
+    expect(dead_code, reason = "only the golden file tests use it")
+)]
 fn each_case(check: impl Fn(FormatVersion, &Case) -> Result<()>) {
     for v in &VERSIONS {
         for case in v.cases {
@@ -144,10 +163,6 @@ fn each_case(check: impl Fn(FormatVersion, &Case) -> Result<()>) {
 
 #[cfg(not(pivco_bless))]
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "too slow under Miri; `golden_files_decode_under_miri` runs instead"
-)]
 fn golden_files_decode_through_every_read_path() {
     each_case(|version, case| {
         let input = (case.input)();
@@ -158,6 +173,10 @@ fn golden_files_decode_through_every_read_path() {
 /// The cases Miri decodes, in about a minute: every bitmap marker kind, a flipped rANS table,
 /// vertical tiles of every depth, segment trees and raw blocks.
 /// [`miri_cases_cover_every_kind_of_payload`] checks that they still do.
+#[cfg_attr(
+    pivco_bless,
+    expect(dead_code, reason = "only the golden file tests use it")
+)]
 const MIRI_CASES: [&str; 7] = [
     "block_size_1",
     "raw_mixed",
@@ -218,6 +237,10 @@ fn miri_cases_cover_every_kind_of_payload() {
 }
 
 /// Reads `bytes` every way the crate offers and compares each answer with `input`.
+#[cfg_attr(
+    pivco_bless,
+    expect(dead_code, reason = "only the golden file tests use it")
+)]
 fn check_reads(version: FormatVersion, bytes: &[u8], input: &[u8]) -> Result<()> {
     let len = input.len();
     assert_eq!(ContainerHeader::parse(bytes)?.version, version);
@@ -306,7 +329,7 @@ fn check_view(view: &BytesView<'_>, input: &[u8]) -> Result<()> {
         );
     }
 
-    let step = if cfg!(miri) { len / 7 } else { len / 211 }.max(1);
+    let step = (len / 211).max(1);
     let positions = (0..len)
         .step_by(step)
         .chain((block_size..len).step_by(block_size))
@@ -357,7 +380,6 @@ fn check_view(view: &BytesView<'_>, input: &[u8]) -> Result<()> {
 /// Natural files are allowed to differ from what today's encoder writes.
 #[cfg(not(pivco_bless))]
 #[test]
-#[cfg_attr(miri, ignore = "runs the reference writer, which Miri need not check")]
 fn forced_golden_files_regenerate() {
     each_case(|_, case| {
         if case.kind == Kind::Forced {
@@ -375,10 +397,6 @@ fn forced_golden_files_regenerate() {
 /// the optional fields and pads, and vertical flat nodes with whole tiles and with tails.
 #[cfg(not(pivco_bless))]
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "decodes every file once more; the decode test covers miri"
-)]
 fn golden_files_cover_the_format() {
     for v in &VERSIONS {
         let mut seen = Seen::default();
@@ -389,6 +407,10 @@ fn golden_files_cover_the_format() {
     }
 }
 
+#[cfg_attr(
+    pivco_bless,
+    expect(dead_code, reason = "only the golden file tests use it")
+)]
 #[derive(Default)]
 struct Seen {
     opcodes: BTreeSet<u8>,
@@ -405,6 +427,10 @@ struct Seen {
 }
 
 impl Seen {
+    #[cfg_attr(
+        pivco_bless,
+        expect(dead_code, reason = "only the golden file tests use it")
+    )]
     fn record(&mut self, case: &Case) {
         let layout = inspect_bytes(case.bytes);
         assert!(layout.error.is_none(), "{}: {:?}", case.name, layout.error);
@@ -502,6 +528,10 @@ impl Seen {
     }
 
     /// Checks that the files of `version` hold every value it and earlier versions list.
+    #[cfg_attr(
+        pivco_bless,
+        expect(dead_code, reason = "only the golden file tests use it")
+    )]
     fn check(&self, version: FormatVersion) {
         let upto = || FormatVersion::ALL.iter().filter(move |&&v| v <= version);
         let opcodes: BTreeSet<u8> = upto()
@@ -559,10 +589,6 @@ impl Seen {
     }
 }
 
-const fn gcd(a: usize, b: usize) -> usize {
-    if b == 0 { a } else { gcd(b, a % b) }
-}
-
 #[cfg(not(pivco_bless))]
 #[test]
 fn golden_files_stay_small() {
@@ -617,7 +643,6 @@ fn golden_files_are_listed() {
 /// With `Choice::Canonical` everywhere, the reference writer writes what the encoder writes
 /// without adaptive bitmaps, so the two agree on the layout of every node and flat code.
 #[test]
-#[cfg_attr(miri, ignore = "runs the reference writer, which Miri need not check")]
 fn reference_writer_matches_the_encoder() -> Result<()> {
     let inputs: [(&[u8], Vec<u8>, usize); 4] = [
         (v1::MIXED_TREE, v1::mixed_input(), v1::MIXED_BLOCK),
