@@ -5,6 +5,14 @@
 //!
 //! Fit against complete CUDA event measurements on the intended device and build.
 //! Excludes setup, transfers, model learning and synchronized API latency.
+//!
+//! This is the device counterpart of [`crate::cost`], and deliberately not the same shape. The
+//! CPU model ships fitted rates per SIMD target and prices a tree from a histogram, before
+//! anything is encoded. A device decode depends on the dispatch chosen for a whole column, so
+//! this model has no built-in rates: the caller supplies [`Coefficients`] fitted on its own
+//! device, and [`Work`] is counted from a planned stream. This module only holds the two
+//! vectors and their dot product; `pivco-cuda` fills in [`Work`], partly from the plan and
+//! partly from the launches its device code selects.
 
 use crate::Result;
 use crate::error::pivco_ensure;

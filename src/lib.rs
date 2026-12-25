@@ -94,6 +94,30 @@
 //!
 //! [`pivco-huffman`]: https://github.com/MarcinZukowski/pivco-huffman
 
+// Crate structure, bottom up. Everything is `no_std` + `alloc` unless `std` is enabled.
+//
+//   wire, format, error   Field parsers and feature bits for the container (FORMAT.md).
+//   tree, joint, vertical Tree fitting and serialization; flat-subtree packing layouts.
+//   bitmap_rans           Node bitmap codecs: raw, sparse and static rANS, with size estimates.
+//   simd                  Kernels, one `arch_*` file per target, selected by a runtime `Level`.
+//   codec                 One block of symbols <-> one wavelet-tree payload. Safe code only.
+//   bytes, budget         The public byte container: blocks, segments, views, size budgets.
+//   cost, inspect         CPU cost model, and the byte-level layout as the decoder reads it.
+//   candidates (feature)  Offline pools of whole encodings for the CPU and GPU selectors.
+//   gpu (feature)         Device decode plans built from a `BytesView`; no device code.
+//
+// CPU and GPU read the same streams. There is one encoder and one wire format; a GPU reader is
+// another consumer of `BytesView`, never a second format. The two sides meet in `codec::plan`:
+// one recursive traversal parses and checks a block's framing, and a fold decides what to do at
+// each node. The CPU fold decodes symbols with the `simd` kernels. The `gpu` fold decodes
+// nothing and records flat descriptors, which the separate `pivco-cuda` crate uploads and
+// executes. So a framing rule is implemented once, and a stream the CPU rejects for its framing
+// cannot be planned for a device either.
+//
+// Gating is by Cargo feature for optional API (`candidates`, `gpu`, `gpu-cost`, `oracle`), by
+// target architecture inside `simd` only (a test keeps it out of every other file), and by the
+// custom cfgs declared in `[lints.rust]` (`codspeed`, `pivco_bless`) for benches and golden
+// files. Nothing in this crate is gated on a GPU toolchain.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
@@ -107,6 +131,7 @@ mod codec;
 pub mod cost;
 mod error;
 mod format;
+// Host-side planning only, so it builds on any target, including ones with no GPU.
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod inspect;

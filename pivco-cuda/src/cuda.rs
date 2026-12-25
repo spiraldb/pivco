@@ -2,6 +2,21 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! CUDA execution of existing Pivco byte streams.
+//!
+//! The Rust side of the boundary. All planning happens on the host in
+//! [`pivco::gpu::DecodePlan`]; this module hands the plan's arrays and the stream's body bytes
+//! to `device.cu` through a small C ABI and owns the opaque handles that come back.
+//!
+//! | Rust | C++ (`device.cu`) | Lifetime |
+//! | --- | --- | --- |
+//! | [`CudaDecoder`] | `Context` | one uploaded column: stream, descriptors, workspace, output |
+//! | [`CudaBatch`] | `Batch` | one captured graph over several borrowed contexts |
+//! | [`Kernel`] | the `specialized` flag | chosen per decode call |
+//!
+//! The device copies everything during construction, so no host borrow outlives a call. Every
+//! entry point returns a status: zero, a CUDA error code, or `-1` when the device rejected the
+//! stream's contents. The same streams decode on the CPU with `EncodedBytes::decode`, which the
+//! tests use as the reference for both kernels.
 use alloc::{boxed::Box, format, rc::Rc, vec::Vec};
 use core::{
     ffi::{CStr, c_char, c_void},
@@ -13,6 +28,8 @@ use pivco::{
     gpu::{DecodePlan, Node, Tile, rans_tables},
 };
 
+// Declarations for `device.cu`, in the order a decoder uses them. The pointer types are the
+// plan's own: `Node` and `Tile` are `#[repr(C)]` in `pivco::gpu` and redeclared in C++.
 unsafe extern "C" {
     fn pivco_cuda_create(
         ctx: *mut *mut c_void,
@@ -38,6 +55,7 @@ unsafe extern "C" {
         out: *mut u8,
         ms: *mut f32,
     ) -> i32;
+    // Defined only when `build.rs` passes `-DPIVCO_COST`, which the same feature controls.
     #[cfg(feature = "cost")]
     fn pivco_cuda_work(ctx: *const c_void, specialized: bool, work: *mut u64);
     fn pivco_cuda_batch_create(
@@ -67,6 +85,11 @@ fn check(status: i32) -> Result<()> {
 }
 
 /// Device implementation to use when decoding.
+///
+/// Both read the same uploaded stream and must produce the same bytes; they differ only in
+/// speed, like the SIMD levels of the CPU decoder. `General` is the reference traversal that
+/// handles every plan. `Specialized` regroups the plan at construction into whole-block and
+/// fused kernels where its shape allows, and falls back to traversal for the rest.
 #[derive(Clone, Copy, Debug)]
 pub enum Kernel {
     /// General traversal for every tile.
@@ -89,7 +112,9 @@ pub struct CudaDecoder {
 impl CudaDecoder {
     /// Plans and uploads a borrowed encoded byte view, retaining no borrow of host data.
     pub fn new(view: BytesView<'_>) -> Result<Self> {
+        // Host work: parse and check the framing, build descriptors. No device call yet.
         let mut plan = DecodePlan::new(view)?;
+        // The device takes one tile list, deep tiles first. Its own planner regroups them.
         plan.tiles.append(&mut plan.shallow_tiles);
         // Racing initializers produce identical tables. OnceBox drops the losing copies.
         static TABLES: OnceBox<Vec<u32>> = OnceBox::new();

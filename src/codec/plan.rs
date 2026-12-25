@@ -271,9 +271,19 @@ fn err_popcount_mismatch(got: usize, expected: usize) -> crate::Error {
     pivco_err!("Corrupt PIVCO bitmap popcount mismatch ({got} != {expected})")
 }
 
+/// What [`DirectDec`] does at each node it parses. The traversal owns everything about the
+/// wire: preorder, header and body cursors, markers, counts and padding. A fold owns only what
+/// happens to the symbols, so CPU decoding and GPU planning cannot disagree on framing.
+///
 /// Fold in wire order. The CPU writes into two borrowed symbol buffers.
 /// The GPU planner records wire fields via Trace and folds child heights
 /// into the number of device node visits, without expanding any bitmap.
+///
+/// | | [`Cpu`] | `DeviceDepth` (`gpu` feature) |
+/// | --- | --- | --- |
+/// | `Buffer` | symbol slice | zero-sized |
+/// | `Value` | symbols produced | node visits below this point |
+/// | bitmap contents | decoded and population-checked | not read; the device checks them |
 trait DecodeFold {
     type Buffer: ?Sized;
     type Value;
@@ -324,6 +334,7 @@ enum Merge<V> {
     RightInPlace(usize, V, V),
 }
 
+/// The decoding fold: runs the `simd` kernels of `lvl` and materializes symbols.
 struct Cpu<'a> {
     lvl: Level,
     bm_buf: &'a mut [MaybeUninit<u8>; MAX_BM_BYTES],
@@ -439,6 +450,9 @@ impl DecodeFold for Cpu<'_> {
     }
 }
 
+/// The planning fold. It touches no symbol and no bitmap byte: each node folds to the longest
+/// chain of descriptors a device thread walks from it to a symbol. The wire fields themselves
+/// reach the planner through the [`Trace`] that runs alongside.
 #[cfg(feature = "gpu")]
 struct DeviceDepth;
 

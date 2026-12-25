@@ -6,14 +6,29 @@ rust-version = "1.91"
 license = "Apache-2.0"
 publish = false
 
+# An empty table makes this crate its own workspace root. The repository workspace excludes it,
+# so nothing there ever needs `nvcc`, and this crate keeps its own `Cargo.lock`.
 [workspace]
 
+# Two independent halves, each usable without the other:
+#
+#   portable (no toolkit)   candidates -> selector        builds for `no_std` targets
+#   device (needs CUDA)     cuda -> cost
+#   both                    oracle = cost + selector
+#
+# With no features the library is empty. Only `cuda` makes `build.rs` run `nvcc` and link the
+# runtime; `cost` and `oracle` also compile extra C++ (`PIVCO_COST`, `PIVCO_ORACLE`).
 [features]
 default = []
+# Compile the kernels and expose `CudaDecoder` and `CudaBatch`. Uses `pivco::gpu` plans.
 cuda = ["dep:once_cell", "dep:pivco", "pivco/gpu"]
+# `CudaDecoder::work`: the work counts that `pivco::gpu::cost` prices.
 cost = ["cuda", "pivco/gpu-cost"]
+# The `oracle` binary: time candidate streams on the device.
 oracle = ["cost", "selector"]
+# Re-export `pivco::candidates`, the pool of encodings both selectors search.
 candidates = ["dep:pivco", "pivco/candidates"]
+# Rank candidates for CPU, GPU or both from a calibration file, on the host.
 selector = ["candidates", "pivco/gpu-cost", "dep:serde_json"]
 
 [dependencies]

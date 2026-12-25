@@ -26,6 +26,8 @@ pub(crate) use encode::MAX_STACK_DEPTH;
 pub(crate) use encode::encode_block_ranks;
 pub(crate) use encode::encode_block_symbols_spine;
 pub(crate) use encode::encode_two_leaf_block_trusted;
+// The GPU planner's only entry into the codec: the CPU block traversal with a fold that
+// measures instead of decoding.
 #[cfg(feature = "gpu")]
 pub(crate) use plan::trace_block_framing;
 pub use spine::RankPredicate;

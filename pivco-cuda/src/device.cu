@@ -1,6 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
+// Device execution of pivco::gpu::DecodePlan. Everything that runs on the GPU, the host code
+// that picks kernels for a plan, and the C ABI that pivco-cuda/src/cuda.rs calls.
+//
+// What the host has already done (Rust, src/gpu/mod.rs): parsed and checked the framing with
+// the CPU decoder's traversal and flattened each block into Node descriptors, 1024-byte Tiles
+// and a list of bitmaps to expand. The encoded body bytes arrive untouched; kernels read
+// bitmaps and flat codes from them at Node::src. Nothing here knows the container format.
+//
+// A decode is two stages, both launched by launch():
+//
+//   1. prepare   Expand each listed bitmap (raw, sparse or rANS) into rank words: the bitmap
+//                word in the low half and the count of ones before it in the high half. This
+//                is where bitmap contents are validated: populations, sparse positions, rANS
+//                end states and consumed length. The CPU makes the same checks as it decodes.
+//   2. decode    Produce output bytes. Each thread routes its position down from a tile root,
+//                using a rank word per split, until it reaches a symbol.
+//
+// The CPU decoder works the other way round, bottom up: decode both children, then merge them
+// through the bitmap. The top-down walk needs no ordering between threads, which is what makes
+// tiles independent. Where a block's shape allows, the specialized kernels below do merge
+// bottom up in shared memory, like the CPU.
+//
+// Two implementations decode the same Context and must agree byte for byte:
+//
+//   general      prepare + decode: step() walks plan Nodes for every tile. Handles every plan.
+//   specialized  pivco_cuda_create() regroups tiles and bitmap jobs once, by shape:
+//                  decode_binary_rans/_sparse  whole-block symbol pairs, no rank words
+//                  head::decode   (head.cuh)   rANS root fused with its merge
+//                  groups::decode (groups.cuh) whole-block merges staged in shared memory
+//                  skew::decode_* (skew.cuh)   one dominant symbol: chains and rare branches
+//                  broad::decode_cached (broad.cuh)  a block's nodes and ranks cached locally
+//                  decode_native               everything else, per tile, walk() as fallback
+//                The thresholds in that planner are device tuning, not format rules.
+//
+// Errors: corrupt input is reported, never trusted. Kernels set Context::error and check each
+// position against its node's length; download() reads the flag before copying anything back.
+//
+// Layout of this file: ABI structs and helpers, bitmap preparation, the general walker, the
+// specialized building blocks and headers, Context and its planner, launch and readback, batch
+// graphs, then the extern "C" entry points.
+
 #include <cuda_runtime.h>
 #include <cuda/atomic>
 
@@ -11,11 +52,14 @@
 
 #include "timing.cuh"
 
+// Mirrors of the #[repr(C)] structs in src/gpu/mod.rs, which documents each field and the
+// values of `kind`. Change both files together.
 struct Node {
     uint32_t kind, n, src, aux, left, right, rank, expected_right;
 };
 struct Tile { uint32_t root, pos, out, n; };
 static_assert(sizeof(Node) == 32 && sizeof(Tile) == 16, "Rust/CUDA ABI");
+// A reference with this bit holds a symbol in its low byte instead of a node index.
 constexpr uint32_t LEAF = 1u << 31;
 constexpr uint32_t FULL = 0xffffffffu;
 
@@ -23,7 +67,10 @@ __device__ uint32_t u16le(const uint8_t* p) { return p[0] | uint32_t(p[1]) << 8;
 __device__ uint32_t u32le(const uint8_t* p) {
     return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
 }
+// The only way a kernel reports corrupt input. One flag per Context, reset before each decode.
 __device__ void fail(uint32_t* error) { atomicExch(error, 1u); }
+
+// ---- Stage 1: bitmaps to rank words ------------------------------------------------------
 
 template<unsigned THREADS>
 __device__ __forceinline__ unsigned block_exclusive_sum(unsigned count) {
@@ -245,6 +292,11 @@ __global__ void prepare(const Node* nodes, const uint32_t* jobs, uint32_t njobs,
     }
     if (lane == 0 && node.expected_right != FULL && carry != node.expected_right) fail(error);
 }
+
+// ---- Stage 2, general: walk plan nodes for every output byte -----------------------------
+
+// One node visit: either produce the symbol at `pos` (true) or move `ref` and `pos` into the
+// child that holds it (false). This is the reference reading of every Node kind.
 __device__ __forceinline__ bool step(const Node* nodes, const uint8_t* wire,
                                    const uint8_t* symbols, const uint64_t* ranks, uint32_t& ref,
                                    uint32_t& pos, uint8_t& value, uint32_t* error) {
@@ -307,6 +359,12 @@ __global__ void decode(const Node* nodes, const Tile* tiles, const uint8_t* wire
     }
 }
 
+// ---- Stage 2, specialized: building blocks -----------------------------------------------
+
+// The specialized kernels read a 16-byte form of each Node, built once on the host:
+//   x = rank offset (splits) or wire offset, y/z = children (or alphabet offset and the end
+//   of the vertical tiles), w = n | kind << 16, with kind folded to 0 fill, 1 raw symbol
+//   pair, 16 any other split, 9 raw block, or the flat depth (plus 128 if vertical).
 // Native plans use one aligned load per node. Keep the population in the
 // descriptor so a bad rank can never index a neighboring node's data.
 static uint4 native_node(const Node& node) {
@@ -629,6 +687,8 @@ __device__ __forceinline__ uint2 gather8(unsigned ref, unsigned pos, const uint4
     return make_uint2(expand_binary4(bits & 15, l, r), expand_binary4((bits >> 4) & 15, l, r));
 }
 
+// step() for compact nodes, run to completion. LOCAL reads nodes and ranks that a kernel
+// has copied into shared memory.
 template<bool LOCAL = false>
 __device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsigned pos,
         const uint8_t* wire, const uint8_t* symbols, const uint64_t* ranks, uint32_t* error) {
@@ -667,11 +727,14 @@ __device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsign
     return uint8_t(ref);
 }
 
+// Whole-block kernels, one namespace per header. They use the helpers above, and head.cuh
+// uses groups and skew, so the order matters.
 #include "broad.cuh"
 #include "skew.cuh"
 #include "groups.cuh"
 #include "head.cuh"
 
+// The specialized catch-all, one tile per thread block.
 __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
                               const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
                               const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
@@ -730,8 +793,13 @@ __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __res
     }
 }
 
+// ---- Host side: one uploaded column ------------------------------------------------------
+
 constexpr uint32_t SMALL_BATCH = 2048;
 
+// Everything a column needs on the device, owned by a Rust CudaDecoder. The last group of
+// fields is the plan as uploaded and serves the general path. The fields above it are the
+// specialized regrouping of the same plan: one queue (pointer and count) per kernel family.
 struct Context {
     broad::Block* broad_blocks = nullptr;
     uint32_t nbroad = 0;
@@ -790,6 +858,8 @@ template<class T> cudaError_t upload(T*& ptr, const T* src, size_t n) {
 
 #define CHECK(call) do { auto status = (call); if (status != cudaSuccess) return int(status); } while (0)
 
+// Upload a plan and sort its tiles and bitmap jobs into the specialized queues. Runs once
+// per column on the host; no kernel is launched here.
 extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nnodes,
     const Tile* tiles, size_t ntiles,
     const uint32_t* jobs, size_t njobs, const uint8_t* wire, size_t nwire,
@@ -1074,6 +1144,7 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     return 0;
 }
 
+// Compiled for the Cargo feature `cost` (see build.rs).
 #ifdef PIVCO_COST
 // Mirror launch() below. Include the reset and count each rank word once.
 extern "C" void pivco_cuda_work(const Context* ctx, bool specialized, uint64_t* work) {
@@ -1085,6 +1156,8 @@ extern "C" void pivco_cuda_work(const Context* ctx, bool specialized, uint64_t* 
 }
 #endif
 
+// Enqueue one complete decode on `stream` without synchronizing, so it can also be captured
+// into a graph. Order within a stream gives stage 1 before stage 2.
 static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
     CHECK(cudaMemsetAsync(ctx->error, 0, sizeof(uint32_t), stream));
     constexpr unsigned threads = BITMAP_WARPS * 32;
@@ -1157,6 +1230,7 @@ static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
     return int(cudaGetLastError());
 }
 
+// Wait, check the error flag, then copy the result to the host.
 static int download(Context* ctx, uint8_t* out) {
     uint32_t error = 0;
     CHECK(cudaMemcpyAsync(&error, ctx->error, sizeof(error), cudaMemcpyDeviceToHost, ctx->stream));
@@ -1170,6 +1244,8 @@ static int download(Context* ctx, uint8_t* out) {
     }
     return 0;
 }
+
+// ---- Host side: several columns in one graph ---------------------------------------------
 
 // A captured batch borrows all decoder contexts. Fork from one stream and
 // join every branch before ending capture. Each column owns its workspace.
@@ -1256,6 +1332,8 @@ extern "C" int pivco_cuda_batch_decode(Batch* batch, uint8_t* const* out, unsign
     return 0;
 }
 
+// ---- C ABI, declared in pivco-cuda/src/cuda.rs -------------------------------------------
+
 extern "C" int pivco_cuda_decode(Context* ctx, uint8_t* out, bool specialized) {
     const int status = launch(ctx, specialized, ctx->stream);
     return status ? status : download(ctx, out);
@@ -1269,6 +1347,7 @@ extern "C" int pivco_cuda_time_graph(Context* ctx, bool specialized, uint32_t re
     return status ? status : download(ctx, out);
 }
 
+// Compiled for the Cargo feature `oracle` (see build.rs).
 #ifdef PIVCO_ORACLE
 extern "C" int pivco_cuda_uuid(uint8_t* uuid) {
     int device = 0;

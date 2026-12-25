@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
+//! Work counts read off a [`DecodePlan`] on the host. One walk over the plan's nodes feeds two
+//! consumers, which is why both device and portable builds compile this module:
+//!
+//! - `cost`: the plan-derived terms of [`Work`]. `CudaDecoder::work` adds the launches and rank
+//!   words that only the device's dispatch knows.
+//! - `selector`: named features for the paired CPU and GPU models, with no device at all.
+
 use alloc::vec;
 use pivco::{
     BytesView,
     gpu::{DecodePlan, cost::Work},
 };
 
+/// Split counts that only the selector's features use; [`Work`] has no terms for them.
 #[derive(Default)]
 struct Splits {
     count: u64,
@@ -39,6 +47,7 @@ fn profile(plan: &DecodePlan, view: BytesView<'_>) -> (Work, Splits) {
             continue;
         }
         let n = u64::from(node.n);
+        // Kinds as documented on `pivco::gpu::Node`.
         match node.kind {
             9 => work.copy_values += n,
             2..=8 | 130..=136 => {

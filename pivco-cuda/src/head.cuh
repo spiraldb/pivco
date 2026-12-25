@@ -2,6 +2,9 @@
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
 #pragma once
 
+// A root split with a rANS bitmap, one symbol on the left and a packed group or symbol pair
+// on the right. One kernel decodes the bitmap, unpacks the right child and merges, so the
+// root needs no global rank words.
 namespace head {
 constexpr unsigned THREADS = 128;
 

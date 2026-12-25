@@ -3,6 +3,14 @@
 
 //! Offline selection of complete streams with an optional GPU timing pass.
 //! CPU and GPU share the search space and size constraint with independent weights.
+//!
+//! Both targets are scored the same way: encode each candidate with the ordinary encoder, take
+//! one feature vector from its plan (`crate::features`), and weight it with that target's row
+//! of the calibration. Only the weights differ, so the CPU and GPU predictions are comparable
+//! and [`Target::Shared`] can trade one against the other.
+//!
+//! Selection is host-only. The items marked `cfg(feature = "cuda")` are the optional second
+//! pass, which times finalists on a real device.
 
 #[cfg(feature = "cuda")]
 use alloc::vec;
