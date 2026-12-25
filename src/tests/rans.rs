@@ -23,11 +23,11 @@ use crate::PivcoTree;
 use crate::Result;
 use crate::bitmap_rans::BM_PROB_SCALE;
 use crate::bitmap_rans::BM_RANS_STATE_BYTES;
+use crate::bitmap_rans::cheapest_static_table;
 use crate::bitmap_rans::compute_bernoulli_freqs;
 use crate::bitmap_rans::decode_static_byte_rans;
 use crate::bitmap_rans::encode_static_byte_rans_into;
 use crate::bitmap_rans::encode_static_byte_rans_scalar_into;
-use crate::bitmap_rans::write_split_node_bitmap;
 
 /// Encodes `bm` (`len` bits) as a byte-rANS payload: initial states, then words in read order.
 fn byte_rans_payload(bm: &[u8], len: usize, xor_flip: bool, table_idx: usize) -> Vec<u8> {
@@ -257,7 +257,7 @@ fn test_byte_rans_all_16_tables_and_xor_flip_bit_exact() -> Result<()> {
 /// low-density table than under the table matching the bit density. The encoder must pick a table
 /// no worse than the density-matched one.
 #[test]
-fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> {
+fn test_rans_table_choice_beats_density_table_on_clustered_bits() {
     let len = 4096usize;
     let mut rng = StdRng::seed_from_u64(0x91A5_0002);
     let bm: Vec<u8> = (0..len / 8)
@@ -271,26 +271,8 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
         .collect();
     let k_right: usize = bm.iter().map(|b| b.count_ones() as usize).sum();
 
-    let mut words = Vec::new();
-    let mut hdr = Vec::new();
-    let mut body = Vec::new();
-    write_split_node_bitmap(
-        crate::simd::level(),
-        &bm,
-        len,
-        k_right,
-        0,
-        true,
-        true,
-        &mut words,
-        &mut hdr,
-        &mut body,
-        0,
-    )?;
-    let BitmapMarker::Rans { table, .. } = BitmapMarker::from_byte(hdr[0])? else {
-        panic!("expected a rANS bitmap");
-    };
-    let chosen = usize::from(table);
+    // The encoder would mask such a bitmap, so ask for the table directly.
+    let (chosen, _) = cheapest_static_table(crate::simd::level(), &bm, len, k_right, false);
 
     let density_idx = ((k_right * 128 + len) / (2 * len))
         .saturating_sub(1)
@@ -320,7 +302,6 @@ fn test_rans_table_choice_beats_density_table_on_clustered_bits() -> Result<()> 
         chosen_words.len(),
         density_words.len()
     );
-    Ok(())
 }
 
 /// Exercise sparse and rANS bitmaps at root and below it, including both flip directions,
@@ -333,12 +314,12 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
     ])?;
 
     let mut enc = ByteEncoder::new();
-    let mut dec = ByteDecoder::for_tree(&tree, 4_096);
+    let mut dec = ByteDecoder::for_tree(&tree, 32_768);
 
-    // Case A: Root `SparseOnes` (`!both_leaves`, `n = 2048`, `k_right = 5`), Left `Rans` (`flip = true`,
+    // Case A: Root `SparseOnes` (`!both_leaves`, `n = 8192`, `k_right = 5`), Left `Rans` (`flip = true`,
     // mostly `'b'` with ~6% `'a'`), Right `Raw` (`5` items -> `1` byte).
-    let mut block_a = Vec::with_capacity(2_048);
-    for i in 0..2_048usize {
+    let mut block_a = Vec::with_capacity(8_192);
+    for i in 0..8_192usize {
         if matches!(i, 17 | 400 | 999 | 1500 | 2040) {
             block_a.push(if i % 2 == 0 { b'c' } else { b'd' });
         } else if i % 17 == 3 {
@@ -359,10 +340,10 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
     ));
 
     // Case B: rANS root, then SparseZeros and SparseOnes leaf pairs.
-    let mut block_b = Vec::with_capacity(2_200);
+    let mut block_b = Vec::with_capacity(8_800);
     let mut left_seen = 0usize;
     let mut right_seen = 0usize;
-    for i in 0..2_200usize {
+    for i in 0..8_800usize {
         if i % 12 == 5 {
             block_b.push(if right_seen == 77 { b'd' } else { b'c' });
             right_seen += 1;
@@ -383,13 +364,15 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
         BitmapMarker::Rans { flip: false, .. }
     ));
 
-    // Case C: the raw root occupies 451 bytes. The left child adds one pad byte and
+    // Case C: the raw root occupies 1803 bytes. The left child adds one pad byte and
     // one sparse index, then the right child needs two pad bytes for its rANS states.
-    let mut block_c = Vec::with_capacity(3_608);
+    let mut block_c = Vec::with_capacity(14_424);
     let mut l_cnt = 0usize;
     let mut r_cnt = 0usize;
-    for i in 0..3_608usize {
-        if (i % 2 == 0 && r_cnt < 1_808) || l_cnt >= 1_800 {
+    for i in 0..14_424u32 {
+        // Irregular bits near one half, which no other encoding shrinks.
+        let right = i.wrapping_mul(0x9E37_79B9) >> 13 & 1 == 0;
+        if (right && r_cnt < 7_216) || l_cnt >= 7_208 {
             block_c.push(if r_cnt % 19 == 4 { b'd' } else { b'c' });
             r_cnt += 1;
         } else {
@@ -397,8 +380,8 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
             l_cnt += 1;
         }
     }
-    assert_eq!(l_cnt, 1_800);
-    assert_eq!(r_cnt, 1_808);
+    assert_eq!(l_cnt, 7_208);
+    assert_eq!(r_cnt, 7_216);
     let mut headers_c = Vec::new();
     let mut body_c = Vec::new();
     enc.encode_block(&tree, &block_c, true, &mut headers_c, &mut body_c)?;
@@ -409,8 +392,8 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
         BitmapMarker::from_byte(headers_c[6])?,
         BitmapMarker::Rans { flip: false, .. }
     ));
-    assert_eq!(body_c[451], 0);
-    assert_eq!(&body_c[454..456], &[0, 0]);
+    assert_eq!(body_c[1803], 0);
+    assert_eq!(&body_c[1806..1808], &[0, 0]);
 
     for (block, headers, body) in [
         (&block_a, &headers_a, &body_a),
@@ -485,7 +468,7 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
 
     // Skipping the left subtree to reach the right child must still validate all pad bytes.
     let right_pos_in_c = block_c.iter().position(|&b| b >= b'c').unwrap();
-    for bad_pad_off in [451, 454, 455] {
+    for bad_pad_off in [1803, 1806, 1807] {
         let mut bad_body = body_c.clone();
         bad_body[bad_pad_off] = 0x80;
         let bad = ByteBlock {
@@ -497,7 +480,7 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
     }
 
     // This index fits in the full block but falls just outside the left pair.
-    body_c[452..454].copy_from_slice(&(l_cnt as u16).to_le_bytes());
+    body_c[1804..1806].copy_from_slice(&(l_cnt as u16).to_le_bytes());
     let bad_pair = ByteBlock {
         headers: &headers_c,
         body: &body_c,
@@ -591,6 +574,71 @@ fn sparse_leaf_pairs_keep_dense_inspection_and_validate_indices() -> Result<()> 
                     .decode_block_slice(&tree, corrupt, len)
                     .is_err()
             );
+        }
+    }
+    Ok(())
+}
+
+/// Rows in runs of `run`, mostly `common`, over a leaf pair.
+fn clustered(len: usize, run: usize, every: usize, common: u8, rare: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| {
+            if i / run % every == every - 1 {
+                rare
+            } else {
+                common
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn clustered_rows_use_masked_bitmaps_miri() -> Result<()> {
+    let tree = PivcoTree::from_bytes(&[1, 0, 7, 0, 241])?;
+    for len in super::sizes([513, 2051, 32_768], &[2051]) {
+        for (input, marker) in [
+            (clustered(len, 16, 3, 7, 241), BitmapMarker::MaskedZeros),
+            (clustered(len, 16, 3, 241, 7), BitmapMarker::MaskedOnes),
+            (clustered(len, 77, 2, 7, 241), BitmapMarker::MaskedRepeat),
+        ] {
+            let opts = ByteOptions::op_pha().with_block_size(len);
+            let enc = EncodedBytes::encode_with_tree(&input, tree.clone(), opts)?;
+            let block = enc.as_view().block(0);
+            assert_eq!(block.headers[0], marker.to_byte(), "{len}");
+            assert!(block.body.len() * 100 <= len.div_ceil(8) * 94 + 400);
+            super::with_each_simd_level(|| {
+                assert_eq!(enc.decode()?, input);
+                for i in [0, 1, len / 2, len - 1] {
+                    assert_eq!(enc.get(i)?, input[i]);
+                }
+                Ok(())
+            })?;
+            // `ph` keeps raw bitmaps.
+            let raw = EncodedBytes::encode_with_tree(&input, tree.clone(), opts.with_pha(false))?;
+            assert_eq!(
+                raw.as_view().block(0).headers[0],
+                BitmapMarker::Raw.to_byte()
+            );
+
+            // Wrong counts, a mask that selects another number of bytes, and truncation.
+            let check = |headers: &[u8], body: &[u8]| {
+                let bad = ByteBlock { headers, body };
+                assert!(
+                    ByteDecoder::new()
+                        .decode_block_slice(&tree, bad, len)
+                        .is_err()
+                );
+                assert!(crate::decode_symbol_at(&tree, bad, len, 0).is_err());
+            };
+            for count in [0, 1, len.div_ceil(8) as u16 + 1, u16::MAX] {
+                let [lo, hi] = count.to_le_bytes();
+                check(&[marker.to_byte(), lo, hi], block.body);
+            }
+            let mut body = block.body.to_vec();
+            body[1] ^= 1;
+            check(block.headers, &body);
+            check(block.headers, &block.body[..block.body.len() - 4]);
+            check(&block.headers[..2], block.body);
         }
     }
     Ok(())

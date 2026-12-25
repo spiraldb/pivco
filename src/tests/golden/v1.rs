@@ -193,6 +193,13 @@ pub(super) const CASES: &[Case] = &[
         raw_mixed_input,
         forced_raw_mixed
     ),
+    case!(
+        Forced,
+        "masked_bitmaps",
+        "Masked bitmaps of each kind, with and without `n_right`, and a short block",
+        masked_input,
+        forced_masked_bitmaps
+    ),
 ];
 
 /// A small deterministic generator, copied here so inputs never change with a dependency.
@@ -482,6 +489,18 @@ pub(super) fn markers_input() -> Vec<u8> {
     out
 }
 
+/// One block for each masked marker, and a short one. Each has runs of `a`, then sprinkled values.
+pub(super) fn masked_input() -> Vec<u8> {
+    let mut out = Vec::new();
+    for (seed, len) in [(20, 2048), (21, 2048), (22, 2048), (23, 1001)] {
+        let mut block = vec![b'a'; len / 2];
+        block[100..300].fill(b'e');
+        block.extend(sprinkle(len - len / 2, b'e', b"abcd", 9, seed));
+        out.extend(block);
+    }
+    out
+}
+
 const RANS_BLOCK: usize = 1024;
 
 fn rans_bits(b: usize, flip: bool) -> Vec<u8> {
@@ -735,6 +754,14 @@ fn forced_bitmap_markers(input: &[u8]) -> Result<Vec<u8>> {
             4 if ctx.depth == 1 && sparse_ok(ctx.n_right) => Choice::SparseOnes,
             _ => Choice::Canonical,
         }
+    })
+}
+
+fn forced_masked_bitmaps(input: &[u8]) -> Result<Vec<u8>> {
+    single_tree(input, MARKERS_BLOCK, MARKERS_TREE, &|ctx| match ctx.block {
+        0 => Choice::MaskedZeros,
+        1 => Choice::MaskedOnes,
+        _ => Choice::MaskedRepeat,
     })
 }
 

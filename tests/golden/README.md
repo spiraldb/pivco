@@ -95,6 +95,7 @@ Written by the reference writer (`Forced`), for encodings the encoder does not c
 | `flat_roots_vertical` | A vertical flat root of each depth 2-7: tiles and a tail |
 | `mixed_h_v` | Horizontal and vertical flat children: no values, tail only, tile only, both |
 | `bitmap_markers` | Raw, constant and sparse bitmaps, with and without `n_right`, and a sparse pad |
+| `masked_bitmaps` | Masked bitmaps of each kind, with and without `n_right`, and a short block |
 | `rans_tables_flip0` | rANS tables 0-15 without flip, one block each |
 | `rans_tables_flip1` | rANS tables 0-15 with flip, one block each |
 | `rans_edges` | rANS pads 0-3, `n_right`, nodes of 1 and 7 values |

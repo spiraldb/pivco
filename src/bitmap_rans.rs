@@ -10,7 +10,9 @@
 //!    `b & 1` zero pad byte + `count` strictly ascending `u16` positions `< n` in `body`, scanned
 //!    directly in `O(count)` for point lookups or scattered into a reusable L1
 //!    bitmap buffer right before SIMD merges.
-//! 3. **32-lane static Bernoulli byte-rANS (`Rans`)**: 16 static byte-alphabet tables built with
+//! 3. **Masked bytes (`Masked*`)**: a second bitmap of the stored bitmap bytes, see
+//!    [`bitmap_mask`](crate::bitmap_mask).
+//! 4. **32-lane static Bernoulli byte-rANS (`Rans`)**: 16 static byte-alphabet tables built with
 //!    exact integer arithmetic at rational minority-bit probabilities `p_k = (k + 1) / 64` for
 //!    `k in 0..16`, `(4 - (b & 3)) & 3` zero pad bytes + `32` `u32` lane states + `u16`
 //!    renormalization words in `body`.
@@ -25,6 +27,10 @@ use core::sync::atomic::Ordering;
 
 use num_traits::float::FloatCore;
 
+use crate::bitmap_mask::mask_passes_gate;
+use crate::bitmap_mask::masked_sizes;
+use crate::bitmap_mask::plan_masked;
+use crate::bitmap_mask::write_masked;
 use crate::bytes::log2_f64;
 use crate::error::Result;
 use crate::error::pivco_ensure;
@@ -52,6 +58,11 @@ const BM_RANS_MIN_BYTES: usize = BM_RANS_STATE_BYTES + 16;
 const BM_RANS_MAX_MINOR_PCT: usize = 34;
 const BM_RANS_MIN_SAVINGS_BYTES: usize = 2;
 const BM_RANS_SPEED_GATE_PCT: usize = 94;
+/// rANS decodes several times slower than a masked bitmap, so a masked one replaces it at up to
+/// this percentage of its size.
+const BM_MASKED_MAX_RANS_PCT: usize = 100;
+/// A masked bitmap must beat a sparse one, which a leaf pair decodes directly, by these bytes.
+const BM_MASKED_OVER_SPARSE_BYTES: usize = 8;
 
 const BM_PROB_BITS: u32 = 11;
 pub(crate) const BM_PROB_SCALE: u32 = 1 << BM_PROB_BITS;
@@ -354,6 +365,13 @@ fn rans_passes_commit_gate(
     (total_after_marker as u64) * 800 <= (budget_pct as u64) * (len as u64)
 }
 
+/// Whether a masked bitmap passes its gate and is close enough in size to rANS to replace it.
+#[inline]
+fn masked_beats_rans(masked_after_marker: usize, rans_after_marker: usize, nbytes: usize) -> bool {
+    mask_passes_gate(masked_after_marker, nbytes)
+        && masked_after_marker * 100 <= rans_after_marker * BM_MASKED_MAX_RANS_PCT
+}
+
 /// Estimates the bit cost of one internal wavelet-tree node (`len` values, `k_right` ones) under
 /// the header and body streams, using the shared `PHA` gating rules.
 pub(crate) fn estimate_node_bitmap_bits(
@@ -372,6 +390,7 @@ pub(crate) enum BitmapKind {
     Constant,
     Raw,
     Sparse,
+    Masked,
     Rans,
 }
 
@@ -413,6 +432,14 @@ pub(crate) fn estimate_node_bitmap(
         return estimate(BitmapKind::Sparse, 3, 1 + n_minor * 2);
     }
 
+    // Without row order, assume independent bits: a byte is all majority with probability
+    // `(1 - p)^8`. Clustered rows make the real bitmap smaller.
+    let major = (len - n_minor) as f64 / len as f64;
+    let major8 = FloatCore::powi(major, 8);
+    let count = FloatCore::ceil(nbytes as f64 * (1.0 - major8)) as usize;
+    let (masked_header, masked_body) = masked_sizes(nbytes, count);
+    let masked_after_marker = masked_header + masked_body;
+
     if rans_mode_eligible(nbytes, len, n_minor) {
         let p = (n_minor as f64) / (len as f64);
         let h2 = if p > 0.0 && p < 1.0 {
@@ -424,11 +451,16 @@ pub(crate) fn estimate_node_bitmap(
         let coded_len = BM_RANS_STATE_BYTES + entropy_bytes;
         // `coded_len: u16` (2B in `node_headers`) + expected 0..=3 pad bytes (2B) + `coded_len`.
         let total_after_marker = 2 + 2 + coded_len;
-        if rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes) {
+        if !masked_beats_rans(masked_after_marker, total_after_marker, nbytes)
+            && rans_passes_commit_gate(len, depth, coded_len, total_after_marker, nbytes)
+        {
             return estimate(BitmapKind::Rans, header + 2, 2 + coded_len);
         }
     }
 
+    if mask_passes_gate(masked_after_marker, nbytes) {
+        return estimate(BitmapKind::Masked, header + masked_header, masked_body);
+    }
     raw
 }
 
@@ -524,6 +556,7 @@ pub(crate) fn write_split_node_bitmap(
             (k_left, true)
         };
         let body_pos = body_out.len() - body_start;
+        let masked = plan_masked(&bm[..nbytes], len, xor_flip);
 
         // 1. Sparse minority bit list (`count * 64 <= len`): in `node_headers`, `count: u16` is written
         //    only when `both_leaves` (when `!both_leaves`, `n_right` already determines `count`). In
@@ -531,7 +564,10 @@ pub(crate) fn write_split_node_bitmap(
         let sparse_pad = body_pos & 1;
         let sparse_body_bytes = sparse_pad + n_minor * 2;
         let sparse_hdr_extra = if both_leaves { 2 } else { 0 };
-        if sparse_mode_eligible(len, n_minor, sparse_hdr_extra + sparse_body_bytes, nbytes) {
+        let sparse_after_marker = sparse_hdr_extra + sparse_body_bytes;
+        if sparse_mode_eligible(len, n_minor, sparse_after_marker, nbytes)
+            && masked.after_marker + BM_MASKED_OVER_SPARSE_BYTES >= sparse_after_marker
+        {
             let marker = if xor_flip {
                 BitmapMarker::SparseZeros
             } else {
@@ -574,6 +610,7 @@ pub(crate) fn write_split_node_bitmap(
                 usize::MAX
             };
             if state_gate
+                && !masked_beats_rans(masked.after_marker, 2 + rans_pad + min_coded, nbytes)
                 && rans_passes_commit_gate(len, depth, min_coded, 2 + rans_pad + min_coded, nbytes)
             {
                 let (table_idx, cost_bits) =
@@ -581,7 +618,14 @@ pub(crate) fn write_split_node_bitmap(
                 let est_coded = (BM_RANS_STATE_BYTES + (cost_bits as usize).div_ceil(8))
                     .saturating_sub(RANS_ESTIMATE_SLACK_BYTES)
                     .max(BM_RANS_STATE_BYTES);
-                if rans_passes_commit_gate(len, depth, est_coded, 2 + rans_pad + est_coded, nbytes)
+                if !masked_beats_rans(masked.after_marker, 2 + rans_pad + est_coded, nbytes)
+                    && rans_passes_commit_gate(
+                        len,
+                        depth,
+                        est_coded,
+                        2 + rans_pad + est_coded,
+                        nbytes,
+                    )
                 {
                     let states = encode_static_byte_rans_into(
                         lvl,
@@ -636,6 +680,13 @@ pub(crate) fn write_split_node_bitmap(
                 }
             }
         }
+
+        // 3. Masked bytes, unless raw is about as small.
+        if mask_passes_gate(masked.after_marker, nbytes) {
+            let n_right = (!both_leaves).then_some(kr_u16);
+            write_masked(lvl, masked, &bm[..nbytes], len, n_right, hdr_out, body_out);
+            return Ok(());
+        }
     }
 
     hdr_out.push(BitmapMarker::Raw.to_byte());
@@ -680,7 +731,7 @@ const fn tail_mask(len: usize) -> u8 {
 /// the same popcount `w in 0..=8`, counting exact popcount bins `{0, 1, 2, 3, 8}` in SIMD registers
 /// and bracketing any remaining `4..=7`-bit bytes using the already-known `n_minor` total matches
 /// the full 256-bin byte histogram on both Bernoulli and clustered bitmaps.
-fn cheapest_static_table(
+pub(crate) fn cheapest_static_table(
     lvl: Level,
     bm: &[u8],
     len: usize,

@@ -17,6 +17,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
+use super::Unmasked;
 use super::neon;
 
 /// The kernel set a call may use. Only [`level`] makes one, so holding one proves the CPU
@@ -608,6 +609,67 @@ pub(super) fn decode_byte_rans(
             neon::decode_byte_rans_neon(states, table, words, xor_mask, rans_l, dst, len)
         })),
         Kind::Scalar => None,
+    }
+}
+
+/// Copies the selected bytes of whole groups of `src` to `out`. Returns the bytes of `src` read,
+/// a multiple of 8, and the bytes written.
+///
+/// # Safety
+/// `mask` covers `src`, and `out` holds `COMPRESS_SLACK` bytes more than it selects.
+pub(super) unsafe fn compress_masked(
+    lvl: Level,
+    mask: &[u8],
+    src: &[u8],
+    out: &mut [u8],
+) -> (usize, usize) {
+    match lvl.get() {
+        // SAFETY: see the module docs, plus the caller's contract.
+        Kind::Neon => unsafe { neon::compress_masked_neon(mask, src, out) },
+        Kind::Scalar => (0, 0),
+    }
+}
+
+/// NEON expands by [`expand_words`] alone.
+pub(super) const fn expand_checked(
+    _: Level,
+    _mask: &[u8],
+    _lits: &[u8],
+    _unmasked: Unmasked,
+    _out: &mut [MaybeUninit<u8>],
+) -> Option<bool> {
+    None
+}
+
+/// Whether [`expand_words`] has a kernel at this level.
+pub(super) fn expands_words(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Neon => true,
+        Kind::Scalar => false,
+    }
+}
+
+/// Expands 64-byte words from `lits[used..]` while 64 literals are left. Returns the words written
+/// and the literals read. A repeat needs `used > 0`.
+pub(super) fn expand_words(
+    lvl: Level,
+    mask: &[[u8; 8]],
+    lits: &[u8],
+    used: usize,
+    unmasked: Unmasked,
+    out: &mut [[MaybeUninit<u8>; 64]],
+) -> (usize, usize) {
+    match lvl.get() {
+        // SAFETY: see the module docs.
+        Kind::Neon => unsafe {
+            match unmasked {
+                Unmasked::Fill(fill) => {
+                    neon::expand_words_neon::<false>(mask, lits, used, fill, out)
+                }
+                Unmasked::Repeat => neon::expand_words_neon::<true>(mask, lits, used, 0, out),
+            }
+        },
+        Kind::Scalar => (0, 0),
     }
 }
 

@@ -142,7 +142,7 @@ main.split{grid-template-columns:minmax(0,2fr) minmax(320px,1fr)}
 .k-marker{background:light-dark(#ffd8b5,#5a3417)}
 .k-n_right{background:light-dark(#ffe9a8,#4d3c10)}
 .k-raw_bitmap{background:light-dark(#fff4cf,#3f3613)}
-.k-sparse_count,.k-sparse_positions{background:light-dark(#e2f5c7,#2f4419)}
+.k-sparse_count,.k-sparse_positions,.k-masked_count,.k-masked_mask,.k-masked_bytes{background:light-dark(#e2f5c7,#2f4419)}
 .k-rans_coded_len{background:light-dark(#ffd6e3,#55203a)}
 .k-rans_states{background:light-dark(#ffe1ea,#47192f)}
 .k-rans_words{background:light-dark(#fff0f4,#341522)}
@@ -227,12 +227,12 @@ function compress(b, o) { const r = call(b, p => W.pv_compress_bytes(p, b.length
 const NAMES = {magic:"Magic", version:"Version", header_reserved:"Reserved header", features:"Feature bits", block_size:"Block size", len:"Decoded length", tree_len:"Tree length",
   opcode:"Tree opcode", symbol:"Leaf symbol", flat_symbols:"Flat subtree symbols", extra_trees:"Extra tree count", extra_tree_len:"Extra tree length",
   block_tree:"Block tree index", offsets_pad:"Offsets pad", header_offset:"Node header offset", block_offset:"Body offset", raw_block:"Raw block", marker:"Bitmap marker", n_right:"n_right",
-  raw_bitmap:"Raw bitmap", sparse_pad:"Sparse pad", sparse_count:"Sparse count", sparse_positions:"Sparse positions", rans_pad:"rANS pad",
+  raw_bitmap:"Raw bitmap", sparse_pad:"Sparse pad", sparse_count:"Sparse count", sparse_positions:"Sparse positions", masked_count:"Masked count", masked_mask:"Bitmap mask", masked_bytes:"Stored bitmap bytes", rans_pad:"rANS pad",
   rans_coded_len:"rANS coded_len", rans_states:"rANS lane states", rans_words:"rANS renorm words", flat_codes:"Flat codes", block_pad:"Block padding"};
 const SECTION = {magic:"byte-container", version:"byte-container", header_reserved:"byte-container", features:"feature-bits", block_size:"byte-container", len:"byte-container", tree_len:"byte-container",
   opcode:"tree", symbol:"tree", flat_symbols:"tree", extra_trees:"segment-trees", extra_tree_len:"segment-trees", block_tree:"segment-trees",
   offsets_pad:"byte-container", header_offset:"block-directory", block_offset:"block-directory", raw_block:"block-directory", marker:"bitmaps", n_right:"block-payload", raw_bitmap:"bitmaps",
-  sparse_pad:"bitmaps", sparse_count:"bitmaps", sparse_positions:"bitmaps", rans_pad:"rans-bitmaps", rans_coded_len:"rans-bitmaps", rans_states:"rans-bitmaps",
+  sparse_pad:"bitmaps", sparse_count:"bitmaps", sparse_positions:"bitmaps", masked_count:"masked-bitmaps", masked_mask:"masked-bitmaps", masked_bytes:"masked-bitmaps", rans_pad:"rans-bitmaps", rans_coded_len:"rans-bitmaps", rans_states:"rans-bitmaps",
   rans_words:"rans-bitmaps", flat_codes:"block-payload", block_pad:"block-payload"};
 const MARKERS = {
   raw: "Raw: ceil(n / 8) bitmap bytes in body, LSB-first. The merge kernels read these bits in place.",
@@ -269,6 +269,9 @@ function why(r) {
     case "raw_bitmap": return "n bits, LSB-first: bit i is (byte[i / 8] >> (i % 8)) & 1. Bit 0 sends value i of this node left, 1 sends it right, keeping their order. The right child gets the 1s, the left the 0s.";
     case "sparse_pad": return "One zero byte so that the u16 positions start at an even body offset, for aligned loads.";
     case "sparse_count": return "Number of positions listed, written in node_headers only when both children are leaves; otherwise n_right already gives it. A reader checks count × 64 ≤ n.";
+    case "masked_count": return "Number of bitmap bytes stored, which must equal the number of ones in the mask.";
+    case "masked_mask": return "One bit per bitmap byte, lowest bit first: 1 if the byte is stored. The marker gives the others: 00, ff, or a repeat of the byte before.";
+    case "masked_bytes": return "The bitmap bytes whose mask bit is 1, in order.";
     case "sparse_positions": return "Strictly ascending u16 positions of the minority bits, all below n. A point lookup counts the listed positions before p instead of decoding the bitmap.";
     case "rans_pad": return "0–3 zero bytes so the lane states start 4-byte aligned in body.";
     case "rans_coded_len": return "Byte length of the lane states plus the renorm words (128 + 2w), in node_headers, so a reader can step over the bitmap in body without decoding it.";
@@ -560,7 +563,7 @@ function detail(r, a) {
   if (e) kv.push(["Node", `n${r.node} with n = ${e.n} value${e.n === 1 ? "" : "s"}` + (e.bits ? `: ${e.nRight} go right, ${e.n - e.nRight} left` : "")]);
   switch (r.kind) {
     case "magic": kv.push(["Reads", `"${String.fromCharCode(...b.slice(r.s, r.e))}"`]); break;
-    case "version": case "block_size": case "tree_len": case "extra_trees": case "rans_coded_len": case "sparse_count": case "n_right": kv.push(["Value", Number(i.value).toLocaleString()]); break;
+    case "version": case "block_size": case "tree_len": case "extra_trees": case "rans_coded_len": case "sparse_count": case "masked_count": case "n_right": kv.push(["Value", Number(i.value).toLocaleString()]); break;
     case "len": kv.push(["Value", BigInt(i.value).toLocaleString()]); break;
     case "features": kv.push(["Bits", `0x${Number(i.value).toString(16).padStart(8, "0")} (0b${Number(i.value).toString(2).padStart(8, "0")})`], ["Set", i.value & 1 ? "SEGMENT_TREES" : "none"]); break;
     case "opcode": kv.push(["Node", i.ref.startsWith("n") ? `node ${i.ref}` : `leaf ${symLabel(+i.ref.slice(1))}`], ["Depth", i.depth]); break;
@@ -652,7 +655,7 @@ function drawBitmap(hl) {
   const m = e.marker || {type: "?"}, L = symsUnder(t, nd.l), R = symsUnder(t, nd.r);
   const show = a => a.length > 8 ? a.slice(0, 8).map(symShort).join(" ") + ` +${a.length - 8}` : a.map(symShort).join(" ");
   let cost = m.type === "all_zero" || m.type === "all_one" ? "1 marker byte, nothing in body" : "";
-  if (!cost) { const bodyRegs = S.regs.filter(r => r.block === cur.block && r.node === e.node && r.kind !== "marker" && r.kind !== "n_right" && r.kind !== "rans_coded_len" && r.kind !== "sparse_count"); const nb = bodyRegs.reduce((a, r) => a + r.e - r.s, 0); cost = `${nb} body bytes for ${Math.ceil(e.n / 8)} raw (${(nb * 8 / e.n).toFixed(2)} bits per value)`; }
+  if (!cost) { const bodyRegs = S.regs.filter(r => r.block === cur.block && r.node === e.node && r.kind !== "marker" && r.kind !== "n_right" && r.kind !== "rans_coded_len" && r.kind !== "sparse_count" && r.kind !== "masked_count"); const nb = bodyRegs.reduce((a, r) => a + r.e - r.s, 0); cost = `${nb} body bytes for ${Math.ceil(e.n / 8)} raw (${(nb * 8 / e.n).toFixed(2)} bits per value)`; }
   head.innerHTML = `<h3>Node n${e.node} in block ${cur.block} · ${esc(m.type.replace("_", " "))} · n = ${e.n.toLocaleString()}</h3>0 → left {${esc(show(L))}} <b>${(e.n - e.nRight).toLocaleString()}</b> · 1 → right {${esc(show(R))}} <b>${e.nRight.toLocaleString()}</b> · ${esc(cost)}`;
   const W = Math.max(200, host.clientWidth - 14), big = e.n <= 384;
   const cell = big ? 22 : e.n <= 4096 ? 9 : 6, gap = big ? 2 : 1;
@@ -916,7 +919,7 @@ const PRESETS = [
 $("presets").innerHTML = PRESETS.map((p, i) => `<button class="chip" data-i="${i}">${esc(p[0])}</button>`).join(" ");
 $("presets").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) PRESETS[+b.dataset.i][1](); });
 const LEGEND = [["magic", "Container header"], ["opcode", "Tree opcode"], ["symbol", "Leaf and flat symbols"], ["extra_trees", "Segment-tree section"], ["header_offset", "Node header offset"], ["block_offset", "Body offset"],
-  ["raw_block", "Raw block"], ["marker", "Bitmap marker"], ["n_right", "n_right"], ["offsets_pad", "Pad (directory, sparse, rANS)"], ["raw_bitmap", "Raw bitmap"], ["sparse_positions", "Sparse count and positions"],
+  ["raw_block", "Raw block"], ["marker", "Bitmap marker"], ["n_right", "n_right"], ["offsets_pad", "Pad (directory, sparse, rANS)"], ["raw_bitmap", "Raw bitmap"], ["sparse_positions", "Sparse count and positions"], ["masked_bytes", "Masked count, mask and bytes"],
   ["rans_coded_len", "rANS coded_len"], ["rans_states", "rANS lane states"], ["rans_words", "rANS renorm words"], ["flat_codes", "Flat codes"], ["block_pad", "Block padding"]];
 $("legend").innerHTML = LEGEND.map(([k, n]) => `<span><i class="k-${k}"></i>${esc(n)}</span>`).join("") + `<span><i class="gap" style="background:repeating-linear-gradient(135deg,transparent 0 3px,var(--line) 3px 5px)"></i>Not reached</span>`;
 new ResizeObserver(() => render()).observe($("dumps"));

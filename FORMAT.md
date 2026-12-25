@@ -246,8 +246,8 @@ nothing to `node_headers` and nothing to `body`:
      `node_headers` and nothing is written to `body`. For `AllZero` (`n_right = 0`, `n_left = n`),
      only the left child is visited (with `n` values); for `AllOne` (`n_right = n`, `n_left = 0`),
      only the right child is visited (with `n` values).
-  3. **When `marker` is `0x00` (`Raw`), `0x03` (`SparseOnes`), `0x04` (`SparseZeros`) or
-     `0x80`–`0xFF` (`Rans`)**:
+  3. **When `marker` is `0x00` (`Raw`), `0x03` (`SparseOnes`), `0x04` (`SparseZeros`),
+     `0x05`–`0x07` (`Masked*`) or `0x80`–`0xFF` (`Rans`)**:
      - **In `node_headers`**: if `!both_leaves` (at least one child is an internal node or a flat
        subtree), `n_right: u16` (`0 <= n_right <= n`) follows immediately (writers emit `AllZero` or
        `AllOne` when `n_right == 0` or `n_right == n`; readers accept any `0 <= n_right <= n`
@@ -263,8 +263,8 @@ Framing and validation:
 - **Full-block decode checks** (performed when decoding an entire block):
   - The walk must consume all of `node_headers`.
   - Only `0`–`3` zero bytes may remain at the end of the body after decoding its contents.
-  - Every visited node's marker, alignment padding, sparse index bounds/strict ordering, and rANS
-    framing/terminal states are checked.
+  - Every visited node's marker, alignment padding, sparse index bounds/strict ordering, masked
+    bitmap counts and rANS framing/terminal states are checked.
   - For every `!both_leaves` node whose bitmap is materialized, readers verify that its `1`-bit
     count in `0..n` equals `n_right`.
 - **Path-local partial-walk checks** (`decode_symbol_at`, `evaluate_predicate`):
@@ -294,8 +294,28 @@ iff both tree children are `0x00`):
 | `0x02` | All one | Nothing (`n_right` omitted; `n_right = n`) | Nothing |
 | `0x03` | Sparse ones | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n_right`, so no second `u16` is written); requires `1 <= count` and `count * 64 <= n` | `b & 1` (`0` or `1`) zero pad byte to 2-byte alignment, then `count` strictly ascending `u16` positions (`< n`) of the `1` bits |
 | `0x04` | Sparse zeros | `count: u16` if `both_leaves` (if `!both_leaves`, `count = n - n_right`, so no second `u16` is written); requires `1 <= count` and `count * 64 <= n` | As `0x03`, listing the `0` bits |
+| `0x05` | Masked zeros | `count: u16` | A mask and `count` bytes (see [below](#masked-bitmaps)); the other bitmap bytes are `0x00` |
+| `0x06` | Masked ones | `count: u16` | As `0x05`; the other bitmap bytes are `0xFF` |
+| `0x07` | Masked repeat | `count: u16` | As `0x05`; each other bitmap byte equals the one before it, or `0x00` for the first |
 | `0x80`–`0xFF` | rANS | `coded_len: u16` (`>= 128` and even) | `(4 - (b & 3)) & 3` (`0`–`3`) zero pad bytes to 4-byte alignment, then `coded_len` bytes (see below) |
 | Others | Reserved | — | — |
+
+### Masked bitmaps
+
+A masked bitmap stores only some of the `B = ceil(n / 8)` bytes of the raw bitmap. The body holds,
+with no alignment padding:
+
+```text
+ ┌────────────────────────────┬────────────────────────────┐
+ │ mask: ceil(B / 8) bytes    │ stored bytes: count bytes  │
+ └────────────────────────────┴────────────────────────────┘
+```
+
+Bit `i` of `mask` (LSB-first) is `1` if bitmap byte `i` is the next stored byte. The marker gives
+the value of every other byte: `0x00` (`0x05`), `0xFF` (`0x06`), or the value of bitmap byte
+`i - 1`, taking byte `-1` as `0x00` (`0x07`). Any unused high bits of bitmap byte `B - 1` are then
+cleared to `0`. Readers reject a bitmap unless `count <= B`, the mask has exactly `count` ones, and
+the unused high bits of its last byte are `0`.
 
 ### rANS bitmaps
 
@@ -360,7 +380,7 @@ lane `l` (`0..32`) codes byte `32s + l` of stripe `s`. On decode:
 3. Every word in `renorm words` must be consumed, and all 32 lanes must finish at `state[l] == L`.
    Any unused high bits of output byte `B - 1` are cleared to `0`.
 
-See [Bitmaps](EXAMPLES.md#bitmaps) in the examples for constant, sparse and rANS bitmaps.
+See [Bitmaps](EXAMPLES.md#bitmaps) in the examples for constant, sparse, masked and rANS bitmaps.
 
 ## Byte container
 
