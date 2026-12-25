@@ -733,7 +733,6 @@ __device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsign
 #include "groups.cuh"
 #include "head.cuh"
 
-
 __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
                               const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
                               const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
