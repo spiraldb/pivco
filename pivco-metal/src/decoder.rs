@@ -66,7 +66,7 @@ impl MetalDecoder {
                 tiles,
                 ctx.upload(view.bodies())?,
                 ctx.upload(&plan.symbols)?,
-                ctx.buffer(plan.words as usize * 8)?,
+                ctx.buffer((plan.words as usize * 8).max(8))?,
                 ctx.buffer(4)?,
                 ctx.upload(&words(counts))?,
                 ctx.buffer(plan.len.next_multiple_of(4))?,
@@ -91,9 +91,10 @@ impl MetalDecoder {
     /// Return mean GPU seconds per decode from one command buffer with repeated
     /// preparation and traversal. Excludes staging, submission and readback.
     /// Checks the output of that command buffer before returning its timestamp.
+    /// Empty columns return zero without submitting work.
     pub fn time_device(&mut self, repeats: u32, output: &mut [u8]) -> Result<f64> {
         let seconds = self.run(repeats, output)?;
-        if !seconds.is_finite() || seconds <= 0. {
+        if self.counts[6] != 0 && (!seconds.is_finite() || seconds <= 0.) {
             return Err(Error::new("Metal did not report a positive GPU duration"));
         }
         Ok(seconds)
@@ -104,6 +105,9 @@ impl MetalDecoder {
             return Err(Error::new(
                 "Metal needs positive repeats and a full output buffer",
             ));
+        }
+        if self.counts[6] == 0 {
+            return Ok(0.);
         }
         autoreleasepool(|_| {
             let command = self.device.0.command()?;

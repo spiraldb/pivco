@@ -25,7 +25,12 @@ fn verify(device: &MetalDevice, view: BytesView<'_>, expected: &[u8]) -> Result<
         assert!(decoder.decode_into(&mut out[..expected.len() - 1]).is_err());
     }
     assert!(decoder.time_device(0, &mut out).is_err());
-    assert!(decoder.time_device(2, &mut out)? > 0.);
+    let seconds = decoder.time_device(2, &mut out)?;
+    if expected.is_empty() {
+        assert_eq!(seconds, 0.);
+    } else {
+        assert!(seconds > 0.);
+    }
     assert_eq!(&out[..expected.len()], expected);
     assert_eq!(&out[expected.len()..], &[0xa5; 19]);
     Ok(())
@@ -159,6 +164,39 @@ fn corrupt_bitmaps_leave_output_untouched() -> Result<()> {
             assert!(out.iter().all(|&v| v == 0xa5));
         }
         verify(&device, bytes.as_view(), &data)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a Metal device"]
+fn truncated_rans_refills_leave_output_untouched() -> Result<()> {
+    let device = device();
+    let tree = PivcoTree::from_bytes(&[1, 0, 11, 0, 239])?;
+    for len in [128u16, 130, 254, 256, 258] {
+        let [lo, hi] = len.to_le_bytes();
+        let headers = [0x80, lo, hi];
+        let mut body: Vec<_> = (0..32).flat_map(|_| (1u32 << 15).to_le_bytes()).collect();
+        body.resize(usize::from(len).next_multiple_of(4), 0);
+        let offsets: Vec<_> = [0u32, 0, 3, body.len() as u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let view = BytesView::try_new(
+            32768,
+            32768,
+            std::slice::from_ref(&tree),
+            &[],
+            &offsets,
+            &headers,
+            &body,
+        )?;
+        assert!(view.decode().is_err());
+        let mut decoder = MetalDecoder::new(&device, view)?;
+        let mut out = vec![0xa5; 32768];
+        assert!(decoder.decode_into(&mut out).is_err());
+        assert!(decoder.time_device(2, &mut out).is_err());
+        assert!(out.iter().all(|&v| v == 0xa5));
     }
     Ok(())
 }
