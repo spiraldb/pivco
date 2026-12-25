@@ -169,3 +169,15 @@ are predictions, so validate the choice on independent replay rounds.
 For shared picks, `predicted_ns` is the sum for one sequential decode on
 each device. The ranking uses the ratios. Each device continues to use
 its own native decoder on the same ordinary Pivco bytes.
+
+On horizontal 4/6/7-bit and 5/6/7-bit trees, the two-level CUDA kernel
+can assign twelve warps to the first group, three to the second and one
+to the last. It chooses this per block when the first group covers at
+least half the rows and the last covers at most one sixteenth. The three
+groups unpack concurrently before the two bottom-up merges. Other blocks
+in the same launch retain the general merge. This changes neither the
+file layout nor the graph launch count.
+
+The CUDA group decoder can stage three or five merges for deeper trees
+by alternating two shared-memory buffers. The dispatch uses resolved
+subtree populations and checks the device's shared-memory limit.

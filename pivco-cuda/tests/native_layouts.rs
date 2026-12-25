@@ -363,6 +363,103 @@ fn broad_tree_cache_and_global_fallback() -> Result<()> {
 }
 
 #[test]
+fn packed_groups_with_partial_tiles_and_one_sided_windows() -> Result<()> {
+    // Both children need a merge. Vary the child populations modulo 16,
+    // including long runs where one side ends before the final window.
+    // Exceed the small-batch threshold and leave a scalar tail.
+    let block = 32768;
+    let input: Vec<u8> = (0..block * 257 + 37)
+        .map(|i| {
+            let j = i % block;
+            let k = i / block % 32;
+            match j {
+                _ if j < 4096 + k => (j % 4) as u8,
+                _ if j < 12288 + 2 * k => 4 + (j % 8) as u8,
+                _ if j < 24576 + 3 * k => 12 + (j % 16) as u8,
+                _ => 28 + (j % 128) as u8,
+            }
+        })
+        .collect();
+    for vertical in [0, 0x10] {
+        let mut wire = vec![1, 1, 2];
+        wire.extend(0..4);
+        wire.push(vertical | 3);
+        wire.extend(4..12);
+        wire.extend([1, vertical | 4]);
+        wire.extend(12..28);
+        wire.push(vertical | 7);
+        wire.extend(28..156);
+        let tree = PivcoTree::from_bytes(&wire)?;
+        let encoded =
+            cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(block))?;
+        verify(encoded.as_view(), &input)?;
+        // A damaged split must be rejected before its rank can address
+        // another child's shared buffer.
+        let plan = DecodePlan::new(encoded.as_view())?;
+        let root = &plan.nodes[plan.shallow_tiles[0].root as usize];
+        assert_eq!(root.kind, 16);
+        let mut wire = encoded.to_bytes()?;
+        let base = wire.len() - encoded.headers().len() - encoded.bodies().len();
+        wire[base + root.src as usize] ^= 1;
+        let corrupt = pivco::EncodedBytes::from_bytes(&wire)?;
+        let mut gpu = CudaDecoder::new(corrupt.as_view())?;
+        let mut output = vec![0xa5; input.len()];
+        assert!(gpu.decode_into(&mut output, Kernel::Specialized).is_err());
+        assert!(output.iter().all(|&b| b == 0xa5));
+    }
+    Ok(())
+}
+
+#[test]
+fn single_merge_validates_raw_roots_before_using_shared_ranks() -> Result<()> {
+    // Alternate balanced and skewed roots. PH keeps all bitmaps raw,
+    // while PHA interleaves raw and entropy-coded roots in the same grid.
+    // End the last bitmap on a partial word.
+    let block = 32768;
+    let input: Vec<u8> = (0..block * 258 - 8)
+        .map(|i| {
+            let j = i % block;
+            let mask = if i / block % 2 == 0 { 1 } else { 31 };
+            let side = u8::from(
+                (((j as u32).wrapping_mul(0x9e37_79b1) >> 16)
+                    ^ (j as u32).wrapping_mul(0x85eb_ca6b) >> 8)
+                    & mask
+                    == 0,
+            );
+            4 * side + (j % 4) as u8
+        })
+        .collect();
+    for opts in [ByteOptions::ph(), ByteOptions::pha()] {
+        let tree = PivcoTree::from_bytes(&[1, 2, 0, 1, 2, 3, 2, 4, 5, 6, 7])?;
+        let encoded = cpu_reference::encode(&input, tree, opts.with_block_size(block))?;
+        let plan = DecodePlan::new(encoded.as_view())?;
+        assert!(plan.nodes.iter().any(|n| n.kind == 16));
+        assert_eq!(plan.nodes.iter().any(|n| n.kind >= 32), opts.pha_enabled);
+        verify(encoded.as_view(), &input)?;
+        if opts.pha_enabled {
+            continue;
+        }
+        #[cfg(feature = "cost")]
+        {
+            let gpu = CudaDecoder::new(encoded.as_view())?;
+            let work = gpu.work(Kernel::Specialized);
+            assert_eq!(work.launches, 2);
+            assert_eq!(work.scan_values, 0);
+        }
+        let root = &plan.nodes[plan.shallow_tiles.last().unwrap().root as usize];
+        let mut wire = encoded.to_bytes()?;
+        let base = wire.len() - encoded.headers().len() - encoded.bodies().len();
+        wire[base + root.src as usize + (root.n / 8) as usize - 1] ^= 1;
+        let corrupt = pivco::EncodedBytes::from_bytes(&wire)?;
+        let mut gpu = CudaDecoder::new(corrupt.as_view())?;
+        let mut output = vec![0xa5; input.len()];
+        assert!(gpu.decode_into(&mut output, Kernel::Specialized).is_err());
+        assert!(output.iter().all(|&b| b == 0xa5));
+    }
+    Ok(())
+}
+
+#[test]
 fn coalesced_copy_or_fill_and_tails() -> Result<()> {
     for block in [4095usize, 4096, 4097, 8192, 16384, 32768] {
         let mut random = 71u32;
@@ -397,4 +494,120 @@ fn coalesced_copy_or_fill_and_tails() -> Result<()> {
         verify(encoded.as_view(), &literals)?;
     }
     Ok(())
+}
+
+#[test]
+fn alternating_merge_buffers_and_corrupt_child() -> Result<()> {
+    // A flat tail prevents the chain specialization. Changing the fourth
+    // level population selects the three- and five-level staged paths.
+    let block = 32768;
+    let mut wire = vec![];
+    for i in 0..5 {
+        wire.extend([1, 0, i]);
+    }
+    wire.extend([2, 5, 6, 7, 8]);
+    let tree = PivcoTree::from_bytes(&wire)?;
+    for fourth in [1100, 5111] {
+        let input: Vec<u8> = (0..block * 257 + 13)
+            .map(|i| {
+                let k = i / block % 32;
+                let pos = i % block;
+                match pos {
+                    0..=12000 => 0,
+                    12001..=22000 => 1,
+                    _ if pos < block - fourth - k => 2,
+                    _ if pos < block - 800 - k => 3,
+                    _ if pos < block - 400 - k => 4,
+                    _ => 5 + (pos % 4) as u8,
+                }
+            })
+            .collect();
+        let encoded = cpu_reference::encode(&input, tree.clone(), ByteOptions::ph())?;
+        let view = encoded.as_view();
+        verify(view, &input)?;
+        verify(view.slice_blocks(1..encoded.num_blocks())?, &input[block..])?;
+
+        // Changing a child population must fail before the merge can use
+        // a bad rank to address the adjacent scratch window.
+        let plan = DecodePlan::new(view)?;
+        let child = &plan.nodes[3];
+        assert_eq!(child.kind, 16);
+        let mut bytes = encoded.to_bytes()?;
+        let start = bytes.len() - encoded.headers().len() - encoded.bodies().len();
+        bytes[start + child.src as usize] ^= 1;
+        let bad = pivco::EncodedBytes::from_bytes(&bytes)?;
+        let mut gpu = CudaDecoder::new(bad.as_view())?;
+        let mut output = vec![0xa5; input.len()];
+        assert!(gpu.decode_into(&mut output, Kernel::Specialized).is_err());
+        assert!(output.iter().all(|&byte| byte == 0xa5));
+    }
+    Ok(())
+}
+
+#[test]
+fn parallel_frequency_groups_and_general_fallback() -> Result<()> {
+    let block = 32768;
+    for width in [4u8, 5] {
+        let head = 1u8 << width;
+        let tail = head + 64;
+        let mut wire = vec![1, width];
+        wire.extend(0..head);
+        wire.extend([1, 6]);
+        wire.extend(head..tail);
+        wire.push(7);
+        wire.extend(tail..tail + 128);
+        let tree = PivcoTree::from_bytes(&wire)?;
+        // Mix one-sided windows, all residues modulo 16, and larger tails
+        // that need the general merge within the same launch.
+        let input: Vec<_> = (0..block * 257 + 39)
+            .map(|i| {
+                let j = i % block;
+                let k = i / block % 17;
+                let (rare, right) = match (i / block, k) {
+                    (1, _) => (block / 16, block / 2),
+                    (_, 16) => (4096, 5800),
+                    _ => (1 + k, 5800 + 2 * k + (i / block / 17) % 2),
+                };
+                if j < rare {
+                    tail + (j % 128) as u8
+                } else if j < right {
+                    head + (j % 64) as u8
+                } else {
+                    (j % usize::from(head)) as u8
+                }
+            })
+            .collect();
+        for opts in [ByteOptions::ph(), ByteOptions::pha()] {
+            let encoded = cpu_reference::encode(&input, tree.clone(), opts.with_block_size(block))?;
+            verify(encoded.as_view(), &input)?;
+            if opts.pha_enabled {
+                continue;
+            }
+            let plan = DecodePlan::new(encoded.as_view())?;
+            let root = &plan.nodes[plan.shallow_tiles[0].root as usize];
+            let inner = &plan.nodes[root.right as usize];
+            assert_eq!(inner.kind, 16);
+            let mut bytes = encoded.to_bytes()?;
+            let base = bytes.len() - encoded.headers().len() - encoded.bodies().len();
+            bytes[base + inner.src as usize] ^= 1;
+            let corrupt = pivco::EncodedBytes::from_bytes(&bytes)?;
+            let mut gpu = CudaDecoder::new(corrupt.as_view())?;
+            let mut output = vec![0xa5; input.len()];
+            assert!(gpu.decode_into(&mut output, Kernel::Specialized).is_err());
+            assert!(output.iter().all(|&b| b == 0xa5));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn odd_final_group_writes_only_logical_bytes() -> Result<()> {
+    let block = 32768;
+    let options = ByteOptions::pha().with_block_size(block);
+    let input: Vec<u8> = (0..block * 257 + 16387)
+        .map(|i| if i % 7 == 0 { 0 } else { 1 + (i % 4) as u8 })
+        .collect();
+    let tree = pivco::PivcoTree::from_bytes(&[1, 0, 0, 2, 1, 2, 3, 4])?;
+    let encoded = pivco::EncodedBytes::encode_with_tree(&input, tree, options)?;
+    verify(encoded.as_view(), &input)
 }

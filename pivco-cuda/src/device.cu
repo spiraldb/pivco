@@ -661,6 +661,7 @@ __device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsign
 
 #include "broad.cuh"
 #include "skew.cuh"
+#include "groups.cuh"
 
 __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
                               const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
@@ -727,7 +728,12 @@ struct Context {
     uint32_t nbroad = 0;
     skew::Chain* chains = nullptr;
     Tile* rare = nullptr;
+    Tile* groups = nullptr;
+    unsigned levels = 1;
+    uint32_t ngroups = 0;
+    bool single_level = true, local_scan = false;
     uint32_t nchains = 0, nrare = 0;
+    bool literal = false;
     bool all_raw = true;
     bool grouped_rans = false;
     uint2 *rans = nullptr, *sparse = nullptr;
@@ -755,7 +761,7 @@ struct Context {
         if (fork) cudaEventDestroy(fork);
         if (join) cudaEventDestroy(join);
         cudaFree(broad_blocks);
-        cudaFree(chains); cudaFree(rare);
+        cudaFree(chains); cudaFree(rare); cudaFree(groups);
         cudaFree(rans); cudaFree(sparse); cudaFree(other);
         cudaFree(fast_tiles); cudaFree(compact);
         cudaFree(nodes); cudaFree(tiles); cudaFree(jobs); cudaFree(tables);
@@ -809,7 +815,37 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     std::unique_ptr<skew::Chain[]> chains(new (std::nothrow) skew::Chain[capacity]());
     std::unique_ptr<Tile[]> rare(new (std::nothrow) Tile[capacity]);
     std::unique_ptr<broad::Block[]> blocks(new (std::nothrow) broad::Block[capacity]);
-    if (!chains || !rare || !blocks) return int(cudaErrorMemoryAllocation);
+    int shared_limit = 0;
+    if (capacity) {
+        int device;
+        CHECK(cudaGetDevice(&device));
+        CHECK(cudaDeviceGetAttribute(&shared_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+    }
+    // With mostly flat roots, a handful of split blocks can share the
+    // native tile launch. Avoid a separate, underfilled whole-block grid.
+    const size_t target = std::min<size_t>(len / 2, 16u << 20);
+    size_t split_rows = 0;
+    if (shared_limit >= int(groups::SINGLE_BYTES)) {
+        for (size_t i = 0; i < ntiles && split_rows < target; ++i) {
+            const Tile& tile = tiles[i];
+            if (tile.pos || (tile.root & LEAF)) continue;
+            const Node& root = nodes[tile.root];
+            if (root.kind >= 16 && root.kind < 64 && !(root.left & root.right & LEAF))
+                split_rows += root.n;
+        }
+    }
+    const bool use_groups = capacity && split_rows >= target;
+    if (use_groups && shared_limit >= int(groups::DEEP_BYTES)) {
+        size_t third = 0, fourth = 0;
+        for (size_t i = 0; i < ntiles; ++i)
+            if (!tiles[i].pos) groups::count_deep(nodes, tiles[i].root, 0, third, fourth);
+        // GH200 crossover for paying the extra barriers and register
+        // pressure on the entire grid. Levels exclude the root merge.
+        if (third >= len / 16) ctx->levels = fourth >= len / 12 ? 4 : 2;
+    }
+    unsigned raw_groups = 0;
+    std::unique_ptr<Tile[]> group_tiles(new (std::nothrow) Tile[capacity]);
+    if (!group_tiles || !chains || !rare || !blocks) return int(cudaErrorMemoryAllocation);
     // The planner emits consecutive tiles per root in both lists.
     uint32_t dispatched = LEAF;
     for (size_t i = 0; i < ntiles; ++i) {
@@ -837,8 +873,24 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
                     dispatched = tile.root;
                     continue;
                 }
+                // On GH200, short chains with a raw root favor the
+                // register path. Stage longer chains with small tails.
                 auto& chain = chains[ctx->nchains];
                 const bool is_chain = skew::plan_chain(nodes, tile.root, tile.out, chain);
+                const bool prefer_chain = is_chain && root.kind == 16 && chain.depth <= 6;
+                if (use_groups && !prefer_chain && groups::plan(root, nodes, ctx->levels)) {
+                    const bool nested = groups::needs_merge(nodes, root.left) ||
+                                        groups::needs_merge(nodes, root.right);
+                    if (!nested || shared_limit >= int(groups::SHARED_BYTES)) {
+                        ctx->single_level &= !nested;
+                        raw_groups += root.kind == 16;
+                        tile.n = root.n;
+                        if (ctx->levels == 1) tile.pos = groups::parallel_width(root, nodes);
+                        group_tiles[ctx->ngroups++] = tile;
+                        dispatched = tile.root;
+                        continue;
+                    }
+                }
                 if (is_chain) {
                     ++ctx->nchains;
                     dispatched = tile.root;
@@ -892,6 +944,35 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
         }
         fast[ctx->nfast++] = tile;
     }
+    // A few rare branches underfill a second grid. Keep them in the
+    // existing nested merge launch when all their subtrees fit.
+    if (!ctx->single_level && ctx->nrare && ctx->nrare <= ctx->ngroups / 4) {
+        bool fits = true;
+        for (unsigned i = 0; i < ctx->nrare; ++i)
+            fits &= groups::plan(nodes[rare[i].root], nodes, ctx->levels);
+        if (fits) {
+            std::copy_n(rare.get(), ctx->nrare, group_tiles.get() + ctx->ngroups);
+            ctx->ngroups += ctx->nrare;
+            ctx->nrare = 0;
+        }
+    }
+    // With literal left children, only the right subtree needs staging.
+    // Check after folding rare branches into the same grid.
+    ctx->literal = ctx->levels == 1 && !ctx->single_level;
+    for (unsigned i = 0; ctx->literal && i < ctx->ngroups; ++i) {
+        const Node& root = nodes[group_tiles[i].root];
+        ctx->literal = (root.left & LEAF) && !(root.right & LEAF);
+    }
+    // All blocks in a launch reserve the same scratch space. The extra
+    // 8 KiB for ranks pays off when most roots can skip preparation.
+    // Entropy roots and child bitmaps still go through normal validation.
+    ctx->local_scan = ctx->single_level && raw_groups && raw_groups * 2 >= ctx->ngroups;
+    if (ctx->local_scan) {
+        for (unsigned i = 0; i < ctx->ngroups; ++i) {
+            const unsigned root = group_tiles[i].root;
+            if (nodes[root].kind == 16) direct[root] = true;
+        }
+    }
     for (size_t i = 0; i < njobs; ++i) {
         if (direct[jobs[i]]) continue;
         other[ctx->nother++] = jobs[i];
@@ -906,6 +987,14 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
 #endif
     if (ctx->nbroad) CHECK(upload(ctx->broad_blocks, blocks.get(), ctx->nbroad));
     if (ctx->nchains) CHECK(upload(ctx->chains, chains.get(), ctx->nchains));
+    if (ctx->ngroups) {
+        if (!ctx->single_level) {
+            const auto kernel = groups::nested_kernel(ctx->levels, ctx->all_raw, ctx->literal);
+            CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                       groups::nested_bytes(ctx->levels)));
+        }
+        CHECK(upload(ctx->groups, group_tiles.get(), ctx->ngroups));
+    }
     if (ctx->nrare) CHECK(upload(ctx->rare, rare.get(), ctx->nrare));
     if (ctx->nrans) CHECK(upload(ctx->rans, rans.get(), ctx->nrans));
     if (ctx->nsparse) CHECK(upload(ctx->sparse, sparse.get(), ctx->nsparse));
@@ -968,7 +1057,7 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
 extern "C" void pivco_cuda_work(const Context* ctx, bool specialized, uint64_t* work) {
     work[0] = 1 + (specialized
         ? bool(ctx->nrans) + bool(ctx->nsparse) + bool(ctx->nother) +
-          bool(ctx->nrare) + bool(ctx->nchains) + bool(ctx->nbroad) + bool(ctx->nfast)
+          bool(ctx->ngroups) + bool(ctx->nrare) + bool(ctx->nchains) + bool(ctx->nbroad) + bool(ctx->nfast)
         : bool(ctx->njobs) + bool(ctx->ntiles));
     work[1] = specialized ? ctx->fast_words : ctx->rank_words;
 }
@@ -1006,6 +1095,24 @@ static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
             ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
     else if (count) prepare<TableCache::None><<<blocks, threads, 0, stream>>>(
         ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
+    if (specialized && ctx->ngroups) {
+        if (ctx->single_level) {
+            const auto bytes = ctx->local_scan ? groups::SINGLE_BYTES : groups::LEVEL * sizeof(uint4);
+            // scan_raw uses exactly eight warps and shared warp counts.
+            const unsigned threads = ctx->local_scan ? 256 : 384;
+            groups::decode<true><<<ctx->ngroups, threads, bytes, stream>>>(
+                ctx->compact, ctx->groups, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out,
+                ctx->error, ctx->local_scan ? ctx->nodes : nullptr);
+        } else {
+            const auto kernel = groups::nested_kernel(ctx->levels, ctx->all_raw, ctx->literal);
+            const unsigned bytes = groups::nested_bytes(ctx->levels);
+            const unsigned threads = ctx->levels == 4 && !ctx->all_raw
+                ? groups::DEEP_THREADS : groups::NESTED_THREADS;
+            kernel<<<ctx->ngroups, threads, bytes, stream>>>(
+                ctx->compact, ctx->groups, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out,
+                ctx->error, ctx->nodes);
+        }
+    }
     if (specialized && ctx->nrare) skew::decode_rare<<<ctx->nrare, 256, 0, stream>>>(
         ctx->compact, ctx->rare, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     if (specialized && ctx->nchains) skew::decode_chains<<<ctx->nchains, 256, 0, stream>>>(
