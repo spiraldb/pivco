@@ -58,6 +58,7 @@ jobs:
           xcrun -sdk macosx metal -std=macos-metal2.3 -c pivco-metal/src/decode.metal -o "$RUNNER_TEMP/decode.air"
       - run: cargo clippy --locked --manifest-path pivco-metal/Cargo.toml --all-features --all-targets -- -D warnings
       - name: Probe Metal execution
+        shell: bash
         env:
           BENCHMARK: ${{ inputs.benchmark || contains(github.event.pull_request.labels.*.name, 'bench/gpu') }}
           REQUIRE_DEVICE: ${{ inputs.require_device }}
