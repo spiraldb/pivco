@@ -8,14 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # An unrelated label must not cancel a running measurement.
-  group: >-
-    ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/gpu'
-        && format('label-{0}', github.run_id)
-        || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   measure:
     if: >-
@@ -24,6 +16,10 @@ jobs:
        (github.event.pull_request.head.repo.full_name == github.repository &&
         contains(github.event.pull_request.labels.*.name, 'bench/gpu') &&
         (github.event.action != 'labeled' || github.event.label.name == 'bench/gpu')))
+    # Skipped events must not cancel a label-triggered run on the same PR.
+    concurrency:
+      group: gpu-bench-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     runs-on: runs-on=${{ github.run_id }}/family=g5/cpu=8/image=ubuntu24-gpu-x64/tag=pivco-gpu-bench
     timeout-minutes: 30
     steps:
