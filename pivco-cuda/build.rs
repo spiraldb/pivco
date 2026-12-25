@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    if env::var_os("CARGO_FEATURE_CUDA").is_none() {
+        return;
+    }
+    println!("cargo:rerun-if-env-changed=CUDA_HOME");
+    println!("cargo:rerun-if-env-changed=PIVCO_CUDA_ARCH");
+    println!("cargo:rerun-if-changed=src");
+    let cuda = PathBuf::from(env::var_os("CUDA_HOME").unwrap_or_else(|| "/usr/local/cuda".into()));
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let arch = env::var("PIVCO_CUDA_ARCH").unwrap_or_else(|_| "native".into());
+    let status = Command::new(cuda.join("bin/nvcc"))
+        .args([
+            "-O3",
+            "-std=c++17",
+            "-lineinfo",
+            "-Xcompiler=-fPIC",
+            "-arch",
+        ])
+        .arg(arch)
+        .args(["--lib", "src/copy.cu", "-o"])
+        .arg(out.join("libpivco_cuda.a"))
+        .status()
+        .expect("the cuda feature requires nvcc in CUDA_HOME/bin");
+    assert!(status.success(), "CUDA compilation failed");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!(
+        "cargo:rustc-link-search=native={}",
+        cuda.join("lib64").display()
+    );
+    println!("cargo:rustc-link-lib=static=pivco_cuda");
+    println!("cargo:rustc-link-lib=dylib=cudart");
+    println!("cargo:rustc-link-lib=dylib=stdc++");
+}

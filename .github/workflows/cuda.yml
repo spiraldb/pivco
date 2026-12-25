@@ -1,0 +1,60 @@
+name: CUDA
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cuda.yml'
+      - 'pivco-cuda/**'
+      - 'src/**'
+      - 'tests/golden/**'
+      - 'Cargo.toml'
+      - 'tools/oracle/gpu*.py'
+      - 'tools/oracle/test_gpu.py'
+      - 'tools/oracle/paired.py'
+      - 'tools/oracle/test_paired.py'
+      - 'tools/oracle/refit.py'
+  push:
+    branches: [develop]
+    paths: ['pivco-cuda/**', 'src/**', '.github/workflows/cuda.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cuda-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    env:
+      CUDA_HOME: /no-cuda
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo fmt --manifest-path pivco-cuda/Cargo.toml --check
+      - run: cargo test --locked --manifest-path pivco-cuda/Cargo.toml --no-default-features
+      - run: cargo test --locked --manifest-path pivco-cuda/Cargo.toml --features selector
+      - run: python3 -B -m unittest discover -s tools/oracle -p test_gpu.py
+      - run: python3 -B -m unittest discover -s tools/oracle -p test_paired.py
+
+  device:
+    if: >-
+      github.repository == 'spiraldb/pivco' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: runs-on=${{ github.run_id }}/family=g5/cpu=8/image=ubuntu24-gpu-x64/tag=pivco-cuda
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - run: |
+          nvidia-smi
+          nvcc --version
+          cargo test --locked --release --manifest-path pivco-cuda/Cargo.toml --features cuda
+          cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --bench copy
+        env:
+          PIVCO_CUDA_ARCH: native
