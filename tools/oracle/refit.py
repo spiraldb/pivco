@@ -62,22 +62,31 @@ def features(row, size):
     return [x[t] for t in TERMS]
 
 
+def normal_equations(n, samples):
+    """Accumulate relative-error normal equations from (features, screening time) pairs."""
+    gram, rhs = [[0.0] * n for _ in range(n)], [0.0] * n
+    for values, time in samples:
+        x = [v / time for v in values]
+        for i, a in enumerate(x):
+            rhs[i] += a
+            for j, b in enumerate(x):
+                gram[i][j] += a * b
+    return gram, rhs
+
+
 def normal(rows, size, within=False):
     """Normal equations of sum(((x . c) - y) / y)^2 over one column's pool, y = screen.
 
     `within` adds a free per-column intercept and eliminates it, so only differences between
     streams of the same column are fitted: the level cannot change a pick."""
-    n = len(TERMS) + within
-    gram, rhs = [[0.0] * n for _ in range(n)], [0.0] * n
-    for row in pool(rows):
-        y = census.screen(row)
-        a = [v / y for v in features(row, size)] + [1 / y] * within
+    def sample(row):
+        x = features(row, size)
         if within:
-            a[TERMS.index("output")] = 0.0
-        for i in range(n):
-            rhs[i] += a[i]
-            for j in range(n):
-                gram[i][j] += a[i] * a[j]
+            x[TERMS.index("output")] = 0.0
+            x.append(1.0)
+        return x, census.screen(row)
+
+    gram, rhs = normal_equations(len(TERMS) + within, map(sample, pool(rows)))
     if within:
         u = gram.pop()
         hu = rhs.pop()

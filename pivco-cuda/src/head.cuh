@@ -35,9 +35,7 @@ template<unsigned ROWS>
 __device__ __forceinline__ bool scan(const unsigned* bitmap, unsigned* prefix, unsigned expected) {
     constexpr unsigned K = ROWS / (32 * THREADS);
     static_assert(K == 4 || K == 8);
-    __shared__ unsigned totals[THREADS / 32];
     const unsigned base = threadIdx.x * K;
-    const unsigned lane = threadIdx.x & 31, warp = threadIdx.x / 32;
     unsigned offsets[K], sum = 0;
     #pragma unroll
     for (unsigned j = 0; j < K; j += 4) {
@@ -48,17 +46,7 @@ __device__ __forceinline__ bool scan(const unsigned* bitmap, unsigned* prefix, u
         offsets[j + 3] = sum; sum += __popc(bits.w);
     }
     const unsigned count = sum;
-    #pragma unroll
-    for (int delta = 1; delta < 32; delta *= 2) {
-        const unsigned prev = __shfl_up_sync(FULL, sum, delta);
-        if (lane >= delta) sum += prev;
-    }
-    if (lane == 31) totals[warp] = sum;
-    __syncthreads();
-    unsigned carry = sum - count;
-    #pragma unroll
-    for (unsigned i = 0; i < THREADS / 32 - 1; ++i)
-        if (warp > i) carry += totals[i];
+    const unsigned carry = block_exclusive_sum<THREADS>(count);
     #pragma unroll
     for (unsigned j = 0; j < K; j += 4)
         reinterpret_cast<uint4*>(prefix)[(base + j) / 4] =
