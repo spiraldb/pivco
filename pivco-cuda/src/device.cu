@@ -659,6 +659,9 @@ __device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsign
     return uint8_t(ref);
 }
 
+#include "broad.cuh"
+#include "skew.cuh"
+
 __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
                               const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
                               const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
@@ -720,6 +723,11 @@ __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __res
 constexpr uint32_t SMALL_BATCH = 2048;
 
 struct Context {
+    broad::Block* broad_blocks = nullptr;
+    uint32_t nbroad = 0;
+    skew::Chain* chains = nullptr;
+    Tile* rare = nullptr;
+    uint32_t nchains = 0, nrare = 0;
     bool all_raw = true;
     bool grouped_rans = false;
     uint2 *rans = nullptr, *sparse = nullptr;
@@ -746,6 +754,8 @@ struct Context {
         if (binary) cudaStreamDestroy(binary);
         if (fork) cudaEventDestroy(fork);
         if (join) cudaEventDestroy(join);
+        cudaFree(broad_blocks);
+        cudaFree(chains); cudaFree(rare);
         cudaFree(rans); cudaFree(sparse); cudaFree(other);
         cudaFree(fast_tiles); cudaFree(compact);
         cudaFree(nodes); cudaFree(tiles); cudaFree(jobs); cudaFree(tables);
@@ -794,6 +804,14 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     std::unique_ptr<uint32_t[]> other(new (std::nothrow) uint32_t[njobs + padding]);
     std::unique_ptr<bool[]> direct(new (std::nothrow) bool[nnodes]());
     if (!rans || !sparse || !other || !direct) return int(cudaErrorMemoryAllocation);
+    // Whole-block paths need enough independent blocks to fill the device.
+    const size_t capacity = split_small ? 0 : len / skew::MIN_ROWS;
+    std::unique_ptr<skew::Chain[]> chains(new (std::nothrow) skew::Chain[capacity]());
+    std::unique_ptr<Tile[]> rare(new (std::nothrow) Tile[capacity]);
+    std::unique_ptr<broad::Block[]> blocks(new (std::nothrow) broad::Block[capacity]);
+    if (!chains || !rare || !blocks) return int(cudaErrorMemoryAllocation);
+    // The planner emits consecutive tiles per root in both lists.
+    uint32_t dispatched = LEAF;
     for (size_t i = 0; i < ntiles; ++i) {
         Tile tile = tiles[i];
         // A leaf pair below a deeper split still needs its ranks.
@@ -808,6 +826,29 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
                     direct[tile.root] = true;
                 }
                 continue;
+            }
+            if (tile.root == dispatched) continue;
+            if (capacity && !tile.pos && root.kind >= 16 && root.kind < 64 &&
+                root.n >= skew::MIN_ROWS && !(tile.out & 7) &&
+                (!(root.n & 7) || size_t(tile.out) + root.n == len)) {
+                if (skew::rare_branch(root, nodes) && !can_merge(nodes, tile.root, 3)) {
+                    tile.n = root.n;
+                    rare[ctx->nrare++] = tile;
+                    dispatched = tile.root;
+                    continue;
+                }
+                auto& chain = chains[ctx->nchains];
+                const bool is_chain = skew::plan_chain(nodes, tile.root, tile.out, chain);
+                if (is_chain) {
+                    ++ctx->nchains;
+                    dispatched = tile.root;
+                    continue;
+                }
+                if (broad::plan(blocks[ctx->nbroad], nodes, tile)) {
+                    ++ctx->nbroad;
+                    dispatched = tile.root;
+                    continue;
+                }
             }
             // Leaf pairs and packed roots have direct unpackers. For
             // shallow splits, pair adjacent 1024-byte tiles. Other shapes
@@ -863,6 +904,9 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     for (size_t i = 0; i < ctx->nother; ++i)
         ctx->fast_words += (nodes[other[i]].n + 31) / 32;
 #endif
+    if (ctx->nbroad) CHECK(upload(ctx->broad_blocks, blocks.get(), ctx->nbroad));
+    if (ctx->nchains) CHECK(upload(ctx->chains, chains.get(), ctx->nchains));
+    if (ctx->nrare) CHECK(upload(ctx->rare, rare.get(), ctx->nrare));
     if (ctx->nrans) CHECK(upload(ctx->rans, rans.get(), ctx->nrans));
     if (ctx->nsparse) CHECK(upload(ctx->sparse, sparse.get(), ctx->nsparse));
     // Group large batches by decreasing bitmap length and then by table.
@@ -900,7 +944,10 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
 
     CHECK(upload(ctx->tables, tables, 16 * 2048));
     CHECK(allocate(ctx->packed_ranks, words));
-    CHECK(allocate(ctx->out, len));
+    // The last aligned block may end with a partial eight-byte merge.
+    // Only the logical output bytes are exposed to callers.
+    if (len > SIZE_MAX - 7) return int(cudaErrorInvalidValue);
+    CHECK(allocate(ctx->out, (len + 7) & ~size_t(7)));
     CHECK(allocate(ctx->error, 1));
     // cudaMemcpy and cudaMemset above use the default stream. The decoder
     // runs on an independent nonblocking stream after construction.
@@ -920,7 +967,8 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
 // Mirror launch() below. Include the reset and count each rank word once.
 extern "C" void pivco_cuda_work(const Context* ctx, bool specialized, uint64_t* work) {
     work[0] = 1 + (specialized
-        ? bool(ctx->nrans) + bool(ctx->nsparse) + bool(ctx->nother) + bool(ctx->nfast)
+        ? bool(ctx->nrans) + bool(ctx->nsparse) + bool(ctx->nother) +
+          bool(ctx->nrare) + bool(ctx->nchains) + bool(ctx->nbroad) + bool(ctx->nfast)
         : bool(ctx->njobs) + bool(ctx->ntiles));
     work[1] = specialized ? ctx->fast_words : ctx->rank_words;
 }
@@ -958,6 +1006,12 @@ static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
             ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
     else if (count) prepare<TableCache::None><<<blocks, threads, 0, stream>>>(
         ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
+    if (specialized && ctx->nrare) skew::decode_rare<<<ctx->nrare, 256, 0, stream>>>(
+        ctx->compact, ctx->rare, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
+    if (specialized && ctx->nchains) skew::decode_chains<<<ctx->nchains, 256, 0, stream>>>(
+        ctx->chains, ctx->packed_ranks, ctx->wire, ctx->out, ctx->error);
+    if (specialized && ctx->nbroad) broad::decode_cached<<<ctx->nbroad, 512, 0, stream>>>(
+        ctx->compact, ctx->broad_blocks, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     if (specialized && ctx->nfast) decode_native<<<ctx->nfast, 256, 0, stream>>>(
         ctx->compact, ctx->fast_tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     else if (!specialized && ctx->ntiles) decode<<<ctx->ntiles, 256, 0, stream>>>(

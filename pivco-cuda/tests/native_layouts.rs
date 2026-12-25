@@ -269,6 +269,100 @@ fn grouped_rans_table_boundaries_and_partial_block() -> Result<()> {
 }
 
 #[test]
+fn deep_chains_and_rare_subtrees_share_a_batch() -> Result<()> {
+    // Alternate the literal side at every level. The first symbol is the
+    // common one in even blocks. Odd blocks exercise the full chain.
+    let mut tree = vec![0, 11];
+    for i in (0..11).rev() {
+        let mut parent = vec![1];
+        if i % 2 == 0 {
+            parent.extend_from_slice(&[0, i]);
+            parent.extend(tree);
+        } else {
+            parent.extend(tree);
+            parent.extend_from_slice(&[0, i]);
+        }
+        tree = parent;
+    }
+    let tree = PivcoTree::from_bytes(&tree)?;
+    let block = 32768;
+    let input: Vec<_> = (0..block * 257 + 123)
+        .map(|i| {
+            let j = i % block;
+            if i / block % 2 == 1 {
+                (j % 12) as u8
+            } else if j % 8 == 0 {
+                1 + ((j / 8) % 11) as u8
+            } else {
+                0
+            }
+        })
+        .collect();
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(block))?;
+    let view = encoded.as_view();
+    verify(view, &input)?;
+    verify(view.slice_blocks(1..view.num_blocks())?, &input[block..])?;
+    #[cfg(feature = "cost")]
+    {
+        // Reset, rank preparation, rare subtree, chain and scalar tail.
+        let gpu = CudaDecoder::new(view)?;
+        assert_eq!(gpu.work(Kernel::Specialized).launches, 5);
+    }
+    // Corrupt a counted root. A rejected bitmap must never expose output.
+    let plan = DecodePlan::new(view)?;
+    let root = &plan.nodes[plan.tiles[0].root as usize];
+    assert_eq!(root.kind, 16);
+    let mut bytes = encoded.to_bytes()?;
+    let base = bytes.len() - encoded.headers().len() - encoded.bodies().len();
+    bytes[base + root.src as usize] ^= 1;
+    let bad = pivco::EncodedBytes::from_bytes(&bytes)?;
+    let mut gpu = CudaDecoder::new(bad.as_view())?;
+    let mut output = vec![0xa5; input.len()];
+    assert!(gpu.decode_into(&mut output, Kernel::Specialized).is_err());
+    assert!(output.iter().all(|&byte| byte == 0xa5));
+    Ok(())
+}
+
+#[test]
+fn broad_tree_cache_and_global_fallback() -> Result<()> {
+    fn balanced(wire: &mut Vec<u8>, start: u8, size: u8) {
+        if size == 1 {
+            wire.extend_from_slice(&[0, start.wrapping_mul(53)]);
+        } else {
+            wire.push(1);
+            balanced(wire, start, size / 2);
+            balanced(wire, start + size / 2, size / 2);
+        }
+    }
+    // Six ranked levels below a literal root keep the tail larger
+    // than the staged merge budget. Alternating blocks route 7/16 or
+    // all rows to the balanced subtree. Only the first fits the cache.
+    let mut wire = vec![1, 0, 203]; // 203 is rank 255 under the permutation.
+    balanced(&mut wire, 0, 128);
+    let tree = PivcoTree::from_bytes(&wire)?;
+    let block = 32768;
+    let input: Vec<u8> = (0..block * 258)
+        .map(|i| {
+            if i / block % 2 == 0 && i % block < 9 * block / 16 {
+                203
+            } else {
+                ((i % 128) as u8).wrapping_mul(53)
+            }
+        })
+        .collect();
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(block))?;
+    let view = encoded.as_view();
+    verify(view, &input)?;
+    verify(view.slice_blocks(1..258)?, &input[block..])?;
+    #[cfg(feature = "cost")]
+    {
+        let gpu = CudaDecoder::new(view)?;
+        assert_eq!(gpu.work(Kernel::Specialized).launches, 4);
+    }
+    Ok(())
+}
+
+#[test]
 fn coalesced_copy_or_fill_and_tails() -> Result<()> {
     for block in [4095usize, 4096, 4097, 8192, 16384, 32768] {
         let mut random = 71u32;
