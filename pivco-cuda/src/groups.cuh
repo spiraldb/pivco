@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 #pragma once
 
+// Whole blocks merged in shared memory, the closest device analogue of the CPU decoder:
+// unpack or decode the children into scratch, then merge them through the parent's bitmap.
 // Decode one block bottom up. Each of the two levels holds at most one
 // block's worth of values. Round each child up to a uint4 and reserve
 // another uint4 for speculative loads at the end of the child.

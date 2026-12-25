@@ -3,7 +3,15 @@
 
 use std::{env, path::PathBuf, process::Command};
 
+// Compiles the device code with `nvcc` into a static library and links it with the CUDA
+// runtime. Cargo features reach the C++ as preprocessor defines, so a Rust `#[cfg(feature)]`
+// on an `extern "C"` declaration and the `#ifdef` around its definition stay in step:
+//
+//   feature `cost`   -> -DPIVCO_COST    (`pivco_cuda_work` and its counters)
+//   feature `oracle` -> -DPIVCO_ORACLE  (`pivco_cuda_uuid`)
 fn main() {
+    // Without `cuda` there is nothing to compile or link. The portable features must build on
+    // machines with no toolkit, which CI checks with `CUDA_HOME=/no-cuda`.
     if env::var_os("CARGO_FEATURE_CUDA").is_none() {
         return;
     }

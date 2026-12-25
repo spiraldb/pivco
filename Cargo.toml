@@ -12,12 +12,21 @@ edition = "2024"
 rust-version = "1.91"
 exclude = [".github/*", "release-plz.toml", "renovate.json", ".git/*", "tools/*", "pivco-cuda/*"]
 
+# Every feature is additive and none is on by default: the plain crate is the CPU codec, `no_std`
+# with `alloc`. No feature here pulls in a dependency or a device runtime; anything that links
+# CUDA lives in the separate `pivco-cuda` crate, which turns these features on.
 [features]
 default = []
+# Links Rust `std`. The codec needs only `alloc`; `std` adds a per-thread histogram scratch
+# buffer and the test helpers that need threads or files. The wire bytes do not depend on it.
 std = []
+# `pivco::candidates`: pools of complete encodings for offline tree searches, shared by the
+# CPU and GPU selectors.
 candidates = []
-# Host-only byte decode plans and explicit cost coefficients.
+# `pivco::gpu`: host-only byte decode plans for a device reader. Pure Rust, no CUDA: it folds
+# the CPU decoder's own traversal into flat descriptors that `pivco-cuda` uploads.
 gpu = []
+# `pivco::gpu::cost`: explicit cost coefficients for a complete device decode.
 gpu-cost = ["gpu"]
 # Private hooks for the unpublished offline search binary.
 oracle = ["std"]
@@ -80,6 +89,9 @@ unwrap_used = "deny"
 use_debug = "deny"
 
 # `pivco-bench` compares against the C reference, so it lives outside the published crate.
+# `pivco-cuda` is excluded: it is its own workspace with its own lockfile, so that building,
+# testing and linting this workspace never needs `nvcc` or a CUDA runtime. Its CI is
+# `.github/workflows/cuda.yml`.
 [workspace]
 members = [".", "pivco-bench", "tools/oracle"]
 exclude = ["pivco-cuda"]

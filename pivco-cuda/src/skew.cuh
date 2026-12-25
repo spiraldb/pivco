@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 #pragma once
 
+// Skewed blocks, where a split sends most values to a single symbol: chains of such splits,
+// and roots with one rare subtree.
 // Each block in either queue owns at least MIN_ROWS output bytes. Use these
 // whole-block kernels only for batches large enough to populate the GPU.
 namespace skew {

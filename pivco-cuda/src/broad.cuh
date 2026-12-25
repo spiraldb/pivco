@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 #pragma once
 
+// Broad trees, with 16 to 128 descriptors in a block. One thread block copies its block's node
+// descriptors and rank words into shared memory, then every thread walks them locally.
 namespace broad {
 constexpr unsigned MAX_NODES = 128;
 // Four levels of ranks for a 32768-row block plus per-node word rounding.

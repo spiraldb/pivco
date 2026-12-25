@@ -4,6 +4,46 @@
 //! Experimental device-independent byte decode plans. Planning folds the CPU decoder's
 //! traversal without materializing symbols or bitmaps. Device execution must validate sparse indices,
 //! rANS states/word consumption and bitmap populations before trusting decoded output.
+//!
+//! # Where this sits
+//!
+//! ```text
+//!  encoder (CPU only) ──▶ container bytes ──▶ BytesView ─┬─▶ CPU decode   (codec + simd kernels)
+//!                                                        └─▶ DecodePlan   (this module, host)
+//!                                                               │ nodes, tiles, bitmap jobs,
+//!                                                               │ symbols + the untouched bodies
+//!                                                               ▼
+//!                                                        pivco-cuda (upload, kernels, readback)
+//! ```
+//!
+//! This module is plain host Rust: `no_std` with `alloc`, no device API, no `unsafe`. It is the
+//! whole of the core crate's GPU support. Compiling, linking and launching kernels belongs to
+//! the `pivco-cuda` crate, which enables the `gpu` feature and builds on these types.
+//!
+//! # Symmetry with the CPU decoder
+//!
+//! - **Same streams.** A plan describes an ordinary [`BytesView`]. Bodies are uploaded as they
+//!   are and addressed by byte offset, so a device needs no re-encoding and no second format.
+//! - **Same traversal.** Each compressed block runs through the CPU block decoder's recursion
+//!   with a fold that decodes nothing, so marker, count and padding rules have one
+//!   implementation. A view whose framing the CPU rejects cannot be planned.
+//! - **Same tables.** [`rans_tables`] derives the device decode tables from the frequencies the
+//!   CPU rANS codec uses.
+//! - **Different shape of work.** The CPU decodes a block bottom-up: children first, then one
+//!   sequential merge per bitmap. A device wants independent threads, so the general plan is
+//!   top-down per output byte: a [`Tile`] names a root, and each thread walks [`Node`]s from it,
+//!   using a rank (ones before its position) to find its position in the chosen child. That is
+//!   the CPU's point access (`decode_symbol_at`) run for every position at once, which is why
+//!   bitmaps must first be expanded into rank words ([`DecodePlan::bitmaps`]).
+//! - **Split validation.** Planning checks everything visible in headers and framing. What only
+//!   decoding a bitmap reveals (its population, sparse positions, rANS end states) is left for
+//!   the device, which reports it through an error flag before any output is returned.
+//!
+//! # The descriptor ABI
+//!
+//! [`Node`] and [`Tile`] are `#[repr(C)]` and are mirrored field for field in
+//! `pivco-cuda/src/device.cu`, which asserts their sizes. A change to either struct, or to a
+//! `kind` number, is a change to both files.
 
 use alloc::vec::Vec;
 
@@ -16,12 +56,30 @@ use crate::{BitmapMarker, BytesView, Result};
 #[cfg(feature = "gpu-cost")]
 pub mod cost;
 
+/// Tag bit of a child or root reference: the low byte is a symbol, not an index into `nodes`.
+/// Node counts are capped below this, so an index never sets it.
 const LEAF: u32 = 1 << 31;
 
 /// Device ABI: 32 bytes. Kinds: fill=0, flat=depth (2..8), raw=16,
 /// sparse ones/zeros=17/18, rANS=32+table+16*flip, bypass=64,
 /// raw block copy=9, vertical flat=128+depth (2..7).
 /// Child references have bit 31 set for a leaf symbol, otherwise index `nodes`.
+///
+/// How the kinds line up with the tree and wire types the CPU decoder matches on:
+///
+/// | `kind` | Source | Device action |
+/// | --- | --- | --- |
+/// | `0` | single-leaf root | write the symbol in `left` |
+/// | `2..=8` | flat subtree, horizontal codes | unpack a code, look it up in `symbols` at `aux` |
+/// | `128 + 2..=7` | flat subtree, vertical codes | the same, from 64 interleaved lanes |
+/// | `9` | raw block (no tree) | copy body bytes |
+/// | `16` | split, raw bitmap | route by bit; rank from prepared words |
+/// | `17`, `18` | split, sparse ones / zeros | the same, after scattering `aux` positions |
+/// | `32..=63` | split, rANS bitmap | the same, after entropy decoding `aux` bytes |
+/// | `64` | split, constant bitmap | bypass: references are resolved past it to `left` |
+///
+/// The split kinds occupy `16..=64`, which is how code here and on the device tells a routing
+/// node from a terminal one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Node {
@@ -77,9 +135,14 @@ pub struct DecodePlan {
     pub len: usize,
 }
 
+/// The planner's half of the shared traversal. The block decoder reports each node and wire
+/// field through [`Trace`] as it parses them (decoding passes `()`, `inspect` passes its own
+/// recorder); this one writes them into the current block's [`Node`] descriptors.
 struct Recorder<'a> {
     nodes: &'a mut [Node],
     current: usize,
+    /// Where the block's body starts in the original body buffer. Field offsets arrive relative
+    /// to the block.
     payload_offset: u32,
 }
 
@@ -127,6 +190,8 @@ impl Trace for Recorder<'_> {
     }
 }
 
+/// A tree child as a device reference. Tree indices are per tree; `base` makes them indices
+/// into the plan's single node array, where every block has its own copy of its tree's nodes.
 fn child_ref(child: ChildSpec, base: u32) -> u32 {
     match child {
         ChildSpec::Leaf(sym) => LEAF | u32::from(sym),
@@ -134,6 +199,8 @@ fn child_ref(child: ChildSpec, base: u32) -> u32 {
     }
 }
 
+/// Follow bypass nodes to the first node that does work. A constant bitmap routes every value
+/// one way; the CPU handles that as a merge with an empty side, and the device never visits it.
 fn resolve(nodes: &[Node], mut root: u32) -> u32 {
     while root & LEAF == 0 && nodes[root as usize].kind == 64 {
         root = nodes[root as usize].left;
@@ -167,7 +234,11 @@ impl DecodePlan {
             words: 0,
             len: view.len(),
         };
+        // Despite the name, this counts decoded bytes: the output offset of block `b`.
         let mut payload_offset = 0;
+        // Blocks are planned one at a time and independently, as the CPU decodes them. Each
+        // gets its own descriptors, because the same tree node has a different length, source
+        // offset and bitmap coding in every block.
         for b in 0..view.num_blocks() {
             let base = plan.nodes.len() as u32;
             let block = view.block(b);
@@ -196,6 +267,8 @@ impl DecodePlan {
                 let symbols = plan.symbols.len() as u32;
                 plan.symbols.extend_from_slice(&tree.rank_to_sym);
                 plan.nodes.reserve(tree.nodes.len());
+                // First the static shape, from the tree alone. Nodes the block never reaches
+                // keep `n == 0`.
                 for node in &tree.nodes {
                     let mut desc = Node {
                         expected_right: u32::MAX,
@@ -222,6 +295,8 @@ impl DecodePlan {
                     }
                     plan.nodes.push(desc);
                 }
+                // Then the block's own fields, from the CPU traversal: lengths, body offsets,
+                // bitmap markers and stated populations. This is also the framing check.
                 let mut trace = Recorder {
                     nodes: &mut plan.nodes[base as usize..],
                     current: 0,
@@ -229,6 +304,8 @@ impl DecodePlan {
                 };
                 crate::codec::trace_block_framing(tree, view.block_len(b), block, &mut trace)?
             };
+            // Last, wire each split past its constant children and give every bitmap the
+            // device must expand a span of the rank arena.
             for i in base as usize..plan.nodes.len() {
                 if !(16..=64).contains(&plan.nodes[i].kind) {
                     continue;
@@ -236,6 +313,8 @@ impl DecodePlan {
                 plan.nodes[i].left = resolve(&plan.nodes, plan.nodes[i].left);
                 plan.nodes[i].right = resolve(&plan.nodes, plan.nodes[i].right);
                 let node = &mut plan.nodes[i];
+                // A raw bitmap over two symbols with no stated population is read straight
+                // from the body: no child needs a rank and there is nothing to validate.
                 let raw_leaves = node.kind == 16
                     && node.left & node.right & LEAF != 0
                     && node.expected_right == u32::MAX;
@@ -268,6 +347,8 @@ impl DecodePlan {
 }
 
 /// Canonical packed rANS decode tables, derived from the codec's exact integer frequencies.
+/// Sixteen tables of 2048 entries, each `symbol | bias << 8 | frequency << 19`. A test checks
+/// them against the tables the CPU decoder uses, so both readers decode the same bitmaps.
 #[must_use]
 pub fn rans_tables() -> Vec<u32> {
     let mut packed = Vec::with_capacity(16 * 2048);
