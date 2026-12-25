@@ -16,6 +16,8 @@ exclude = [".github/*", "release-plz.toml", "renovate.json", ".git/*", "tools/*"
 default = []
 std = []
 candidates = []
+# Host-only byte decode plans.
+gpu = []
 # Private hooks for the unpublished offline search binary.
 oracle = ["std"]
 

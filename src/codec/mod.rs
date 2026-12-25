@@ -10,7 +10,7 @@
 mod bits;
 mod decode;
 mod encode;
-mod node_wire;
+pub(crate) mod node_wire;
 mod plan;
 mod spine;
 
