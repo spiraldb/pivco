@@ -46,7 +46,7 @@ jobs:
           if ! xcrun -sdk macosx metal --version; then
             xcodebuild -downloadComponent MetalToolchain
           fi
-          xcrun -sdk macosx metal -std=metal2.3 -c pivco-metal/src/decode.metal -o "$RUNNER_TEMP/decode.air"
+          xcrun -sdk macosx metal -std=macos-metal2.3 -c pivco-metal/src/decode.metal -o "$RUNNER_TEMP/decode.air"
       - run: cargo clippy --locked --manifest-path pivco-metal/Cargo.toml --all-features --all-targets -- -D warnings
       - name: Probe Metal execution
         env:
