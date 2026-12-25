@@ -158,6 +158,33 @@ in output bytes, and rank words before dispatch. They exclude device launch
 counts and post-dispatch scan sizes. The existing GPU graph fit in
 `gpu.py` still uses those device-specific measurements.
 
+## Tuning a single GPU pick
+
+For a mixed model with one GPU pick, append `--tune` to measure additional
+layouts on the current device. From the repository root, use fresh output
+directories for each invocation.
+
+```sh
+cargo build --release --locked --manifest-path pivco-cuda/Cargo.toml --features selector,cuda --bin select
+pivco-cuda/target/release/select input.u8 model.json gpu out5 compact --tune
+pivco-cuda/target/release/select input.u8 model.json gpu out10 balanced --tune
+```
+
+The second pass tries shorter blocks, locally fitted flat trees, balanced
+partitions, frequent symbols paired with a packed tail and terminal pairs.
+Every candidate uses the existing Pivco format. Only files no larger than
+the original selection reach the timer. Each timing is the median of five
+samples, each averaging eight warmed specialized decodes. The tuner compares
+the output of each sample with the input and requires at least 1.03 times
+the original throughput to switch. This increases encoding cost. Benchmark
+the saved file again before estimating production throughput.
+
+In `selection.json`, `minimum_bytes` and `limit_bytes` refer to the first
+candidate pool. The second pass can find a smaller file than that minimum.
+The first pick records the original choice, tested count including the
+original, and timings in nanoseconds per decode. The Rust API is
+`pivco_cuda::selector::tune_layout(data, &selection.picks[0])`.
+
 ## One file for both devices
 
 Use `shared` or `Target::Shared` when the same column will be read on both
