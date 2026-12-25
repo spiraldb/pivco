@@ -69,7 +69,8 @@ jobs:
             rustflags: "-Zsanitizer=address -C target-feature=+avx2,+popcnt"
           - name: aarch64 NEON
             fallback: ubuntu-24.04-arm
-            family: c7g.2xlarge
+            # Graviton4: its SVE2 bit permutation runs every aarch64 kernel.
+            family: c8g.2xlarge
             image: ubuntu24-full-arm64
             tag: nightly-asan-arm64
             target: aarch64-unknown-linux-gnu

@@ -1,6 +1,6 @@
 name: Benchmark all codecs
 
-# Runs container and pre-parsed array benchmarks on x86_v4 (AVX-512), x86_v3 (AVX2), and NEON, comparing HEAD against
+# Runs container and pre-parsed array benchmarks on x86_v4 (AVX-512), x86_v3 (AVX2), NEON, and SVE2, comparing HEAD against
 # BASE on the same dedicated host and posting one sticky pull request comment.
 #
 # Runs when a pull request is labelled `bench/all`, and on every push to a pull request that
@@ -53,6 +53,12 @@ jobs:
             family: c7g.2xlarge
             image: ubuntu24-full-arm64
             rustflags: "-C target-feature=+neon"
+          # The benchmarks build pivco without `std`, so the SVE2 kernels need their features here.
+          - features: sve2
+            label: "sve2 (Graviton4)"
+            family: c8g.2xlarge
+            image: ubuntu24-full-arm64
+            rustflags: "-C target-feature=+neon,+sve2-bitperm"
     name: "bench/all — ${{ matrix.label }}"
     runs-on: >-
       runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=${{ matrix.image }}/spot=false/tag=bench-all-${{ matrix.features }}
@@ -177,10 +183,10 @@ jobs:
         id: combine
         run: |
           found=0
-          for f in reports/bench-all-report-x86_v4/report.md reports/bench-all-report-x86_v3/report.md reports/bench-all-report-neon/report.md; do
+          for f in reports/bench-all-report-x86_v4/report.md reports/bench-all-report-x86_v3/report.md reports/bench-all-report-neon/report.md reports/bench-all-report-sve2/report.md; do
             [[ -s "$f" ]] || continue
             if [[ $found == 1 ]]; then printf '\n---\n\n' >> comment.md; fi
-            # Three full reports exceed the PR comment limit. Keep the tables and
+            # The full reports exceed the PR comment limit. Keep the tables and
             # links here and the per-input breakdowns in the job summaries.
             sed '/^<details>$/,/^<\/details>$/d' "$f" >> comment.md
             found=1

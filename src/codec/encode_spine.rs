@@ -11,7 +11,7 @@ use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 
 /// Writes the two binary bitmaps of a trusted three-symbol tree directly from source
-/// bytes. The child bitmap is bit-extracted from the original source positions, so neither
+/// bytes. The child bitmap is compacted from the original source positions, so neither
 /// a mapped-rank buffer nor a compacted child-byte buffer is needed.
 #[inline(never)]
 #[expect(clippy::too_many_arguments)]

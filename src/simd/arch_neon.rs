@@ -5,7 +5,8 @@
 //!
 //! Each function here is called only from its op in `simd/mod.rs`, which checks the bounds the
 //! kernels rely on. Each `unsafe` block calls kernels that need only NEON, which the target
-//! enables at compile time.
+//! enables at compile time, except [`encode_spine_bits`], which first checks the CPU for
+//! `sve2-bitperm`.
 //!
 //! The kernels: 64B/iter `vcntq` popcount, 1-iter software-pipelined `SABD` two-table `vqtbl2q`
 //! merges, 64B/iter table-free `vqtbl1q` `merge_cst_cst`, `d in 2..=8` flat pack and unpack
@@ -103,19 +104,29 @@ pub(super) fn pack_eq_bytes(lvl: Level, src: &[u8], target_sym: u8, bm: &mut [u8
 
 pub(super) fn encode_spine_available(lvl: Level) -> bool {
     match lvl.get() {
-        Kind::Scalar | Kind::Neon => false,
+        Kind::Neon => neon::encode_spine_available(),
+        Kind::Scalar => false,
     }
 }
 
 pub(super) fn encode_spine_bits(
     lvl: Level,
-    _src: &[u8],
-    _leaves: [u8; 2],
-    _root_right: bool,
-    _out: &mut [u8],
+    src: &[u8],
+    leaves: [u8; 2],
+    root_right: bool,
+    out: &mut [u8],
     _stride: usize,
 ) -> Option<(usize, usize)> {
     match lvl.get() {
+        // SAFETY: the guard checks for `sve2-bitperm`, and the op in `simd/mod.rs` checks that
+        // `out` holds both bitmaps.
+        Kind::Neon if neon::encode_spine_available() => Some(unsafe {
+            if root_right {
+                neon::encode_spine_bits_sve2::<true>(src, leaves, out)
+            } else {
+                neon::encode_spine_bits_sve2::<false>(src, leaves, out)
+            }
+        }),
         Kind::Scalar | Kind::Neon => None,
     }
 }
