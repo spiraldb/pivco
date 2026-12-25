@@ -24,7 +24,7 @@ The copy benchmark checks device bandwidth using a warmed graph with
 counts both directions. CUDA events exclude setup and host transfers.
 The host checks all bytes after timing.
 
-## Reference decode
+## Decode a column
 
 Construct `CudaDecoder::new(encoded.as_view())` once, keep its device
 current and call `decode_into(&mut output, Kernel::General)` to materialize
@@ -37,7 +37,23 @@ cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --ben
 PIVCO_CUDA_INPUT=column.u8 cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --bench decode
 ```
 
-The default benchmark uses 64 MiB of skewed five-symbol data with a
+Both kernels decode the same compressed file. The default benchmark uses 64 MiB of skewed five-symbol data with a
 fixed PHA tree. The file option encodes all input bytes with PHA.
 Each sample averages eight warmed GPU decodes and checks the final
 output. The median of five samples excludes setup, upload and readback.
+
+Use `Kernel::Specialized` for automatic dispatch.
+
+## Choosing a tree for GPU decode
+
+For calibrated GPU selection, start with the default `balanced` policy.
+It caps each complete file at 110% of the smallest candidate. Use `compact`
+for a 105% cap or `0` to keep only minimum-size candidates. Among files
+within 1% of the best predicted GPU time under the cap, the smallest wins.
+These policies apply to the offline selector. Ordinary byte encoding and
+decoding keep their existing defaults.
+
+For large batches with rANS bitmaps, the decoder groups jobs by length
+and table. It aligns each group to four warps so all warps in a block
+can share a single lookup table. The padding lives in the GPU job list
+and leaves the encoded file unchanged.

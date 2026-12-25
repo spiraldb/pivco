@@ -4,7 +4,7 @@
 #![cfg(feature = "cuda")]
 use pivco::{ByteOptions, EncodedBytes, JointEffort, PivcoTree, PivcoTreeMode};
 use pivco_cuda::{CudaDecoder, Kernel};
-const KERNELS: &[Kernel] = &[Kernel::General];
+const KERNELS: &[Kernel] = &[Kernel::General, Kernel::Specialized];
 
 fn check(input: &[u8], opts: ByteOptions) {
     let encoded = EncodedBytes::encode(input, opts).unwrap();
