@@ -413,6 +413,92 @@ __device__ __forceinline__ uint32_t expand_binary4(uint32_t nibble, uint32_t lef
     return left ^ (spread * 255 & (left ^ right));
 }
 
+__global__ void decode_binary_rans(const Node* nodes, const uint2* jobs, uint32_t njobs,
+                                   const uint8_t* wire, const uint32_t* tables,
+                                   uint8_t* output, uint32_t* error) {
+    const uint32_t job = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    if (job >= njobs) return;
+    const uint32_t lane = threadIdx.x & 31;
+    const uint2 task = jobs[job];
+    const Node node = nodes[task.x];
+    const uint8_t* src = wire + node.src;
+    const uint32_t nb = (node.n + 7) / 8;
+    const uint32_t left = uint8_t(node.left) * 0x01010101u;
+    const uint32_t right = uint8_t(node.right) * 0x01010101u;
+    RansInput<true> input(src, node.aux, lane);
+    uint32_t state = u32le(src + 4 * lane), ones = 0;
+    if (__any_sync(FULL, state < (1u << 15))) { fail(error); return; }
+    const uint32_t* table = cache_table(tables + (node.kind & 15) * 2048, lane);
+    // Full stripes have no inactive lanes and every output is aligned.
+    if (((node.n & 255) | (task.y & 7)) == 0) {
+        auto* out = reinterpret_cast<uint64_t*>(output + task.y);
+        for (uint32_t base = 0; base < nb; base += 32) {
+            const uint32_t entry = table[state & 2047];
+            const uint32_t value = (entry & 255) ^ (node.kind >= 48 ? 255u : 0u);
+            ones += __popc(value);
+            const uint32_t lo = expand_binary4(value & 15, left, right);
+            const uint32_t hi = expand_binary4(value >> 4, left, right);
+            out[base + lane] = uint64_t(lo) | (uint64_t(hi) << 32);
+            state = input.advance(state, entry, src, node.aux, lane);
+        }
+    } else {
+        for (uint32_t base = 0; base < nb; base += 32) {
+            const uint32_t entry = table[state & 2047];
+            uint32_t value = entry & 255;
+            if (node.kind >= 48) value ^= 255;
+            const uint32_t pos = (base + lane) * 8;
+            if (pos < node.n) {
+                const uint32_t valid = min(8u, node.n - pos);
+                ones += __popc(value & ((1u << valid) - 1));
+                const uint32_t lo = expand_binary4(value & 15, left, right);
+                const uint32_t hi = expand_binary4(value >> 4, left, right);
+                const uint64_t packed = uint64_t(lo) | (uint64_t(hi) << 32);
+                if (valid == 8 && ((task.y + pos) & 7) == 0)
+                    *reinterpret_cast<uint64_t*>(output + task.y + pos) = packed;
+                else for (uint32_t k = 0; k < valid; ++k)
+                    output[task.y + pos + k] = uint8_t(packed >> (8 * k));
+            }
+            state = input.advance(state, entry, src, node.aux, lane);
+        }
+    }
+    if (__any_sync(FULL, state != (1u << 15)) || input.cursor != node.aux) fail(error);
+    for (int step = 16; step; step >>= 1)
+        ones += __shfl_down_sync(FULL, ones, step);
+    const uint32_t total = ones;
+    if (lane == 0 && node.expected_right != FULL && total != node.expected_right) fail(error);
+}
+
+// Sparse binary roots are a fill plus validated exceptions, avoiding a dense bitmap.
+__global__ void decode_binary_sparse(const Node* nodes, const uint2* jobs, const uint8_t* wire,
+                                     uint8_t* output, uint32_t* error) {
+    __shared__ uint32_t invalid;
+    const uint2 task = jobs[blockIdx.x];
+    const Node node = nodes[task.x];
+    const uint8_t* src = wire + node.src;
+    if (threadIdx.x == 0) {
+        const uint32_t ones = node.kind == 17 ? node.aux : node.n - node.aux;
+        invalid = node.aux > node.n || (node.expected_right != FULL && ones != node.expected_right);
+    }
+    __syncthreads();
+    for (uint32_t i = threadIdx.x; i < node.aux; i += blockDim.x) {
+        const uint32_t pos = u16le(src + 2 * i);
+        if (pos >= node.n || (i && pos <= u16le(src + 2 * (i - 1)))) atomicExch(&invalid, 1u);
+    }
+    __syncthreads();
+    if (invalid) { if (threadIdx.x == 0) fail(error); return; }
+    const uint8_t common = uint8_t(node.kind == 17 ? node.left : node.right);
+    const uint8_t rare = uint8_t(node.kind == 17 ? node.right : node.left);
+    const uint64_t fill = common * 0x0101010101010101ull;
+    for (uint32_t pos = 8 * threadIdx.x; pos < node.n; pos += 8 * blockDim.x) {
+        if ((task.y & 7) == 0 && node.n - pos >= 8)
+            *reinterpret_cast<uint64_t*>(output + task.y + pos) = fill;
+        else for (uint32_t k = 0; k < 8 && pos + k < node.n; ++k) output[task.y + pos + k] = common;
+    }
+    __syncthreads();
+    for (uint32_t i = threadIdx.x; i < node.aux; i += blockDim.x)
+        output[task.y + u16le(src + 2 * i)] = rare;
+}
+
 __device__ void unpack_root(const uint4 root, const Tile tile, const uint8_t* wire,
                             const uint8_t* symbols, uint8_t* out) {
     const unsigned depth = root.w >> 16;
@@ -636,15 +722,18 @@ constexpr uint32_t SMALL_BATCH = 2048;
 struct Context {
     bool all_raw = true;
     bool grouped_rans = false;
+    uint2 *rans = nullptr, *sparse = nullptr;
     uint32_t *other = nullptr;
-    uint32_t nother = 0;
+    uint32_t nrans = 0, nsparse = 0, nother = 0;
 #ifdef PIVCO_COST
-    uint64_t rank_words = 0;
+    uint64_t rank_words = 0, fast_words = 0;
 #endif
     uint4* compact = nullptr;
     Tile* fast_tiles = nullptr;
     uint32_t nfast = 0;
     cudaStream_t stream = nullptr;
+    cudaStream_t binary = nullptr;
+    cudaEvent_t fork = nullptr, join = nullptr;
     Node* nodes = nullptr;
     Tile* tiles = nullptr;
     uint32_t *jobs = nullptr, *tables = nullptr, *error = nullptr;
@@ -654,7 +743,10 @@ struct Context {
     size_t len = 0;
     ~Context() {
         if (stream) cudaStreamDestroy(stream);
-        cudaFree(other);
+        if (binary) cudaStreamDestroy(binary);
+        if (fork) cudaEventDestroy(fork);
+        if (join) cudaEventDestroy(join);
+        cudaFree(rans); cudaFree(sparse); cudaFree(other);
         cudaFree(fast_tiles); cudaFree(compact);
         cudaFree(nodes); cudaFree(tiles); cudaFree(jobs); cudaFree(tables);
         cudaFree(packed_ranks); cudaFree(wire); cudaFree(symbols); cudaFree(out); cudaFree(error);
@@ -694,15 +786,29 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     // General traversal retains the original list.
     std::unique_ptr<Tile[]> fast(new (std::nothrow) Tile[ntiles]);
     if (!fast) return int(cudaErrorMemoryAllocation);
+    std::unique_ptr<uint2[]> rans(new (std::nothrow) uint2[njobs]);
+    std::unique_ptr<uint2[]> sparse(new (std::nothrow) uint2[njobs]);
     // At most three unused warp slots per nonempty bucket. DecodePlan
     // emits at most one job per node and reserves the high bit for leaves.
     constexpr size_t padding = BITMAP_BUCKETS * (BITMAP_WARPS - 1);
     std::unique_ptr<uint32_t[]> other(new (std::nothrow) uint32_t[njobs + padding]);
-    if (!other) return int(cudaErrorMemoryAllocation);
+    std::unique_ptr<bool[]> direct(new (std::nothrow) bool[nnodes]());
+    if (!rans || !sparse || !other || !direct) return int(cudaErrorMemoryAllocation);
     for (size_t i = 0; i < ntiles; ++i) {
         Tile tile = tiles[i];
+        // A leaf pair below a deeper split still needs its ranks.
+        // Mark only whole-block roots for direct expansion.
         if (!(tile.root & LEAF)) {
             const Node& root = nodes[tile.root];
+            if (root.kind >= 17 && root.kind < 64 && (root.left & root.right & LEAF)) {
+                if (!tile.pos) {
+                    const uint2 job = make_uint2(tile.root, tile.out);
+                    if (root.kind < 32) sparse[ctx->nsparse++] = job;
+                    else rans[ctx->nrans++] = job;
+                    direct[tile.root] = true;
+                }
+                continue;
+            }
             // Leaf pairs and packed roots have direct unpackers. For
             // shallow splits, pair adjacent 1024-byte tiles. Other shapes
             // and unaligned outputs keep the scalar traversal.
@@ -746,6 +852,7 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
         fast[ctx->nfast++] = tile;
     }
     for (size_t i = 0; i < njobs; ++i) {
+        if (direct[jobs[i]]) continue;
         other[ctx->nother++] = jobs[i];
         ctx->all_raw &= nodes[jobs[i]].kind == 16;
         ctx->grouped_rans |= nodes[jobs[i]].kind >= 32;
@@ -753,7 +860,11 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
 #ifdef PIVCO_COST
     for (size_t i = 0; i < njobs; ++i)
         ctx->rank_words += (nodes[jobs[i]].n + 31) / 32;
+    for (size_t i = 0; i < ctx->nother; ++i)
+        ctx->fast_words += (nodes[other[i]].n + 31) / 32;
 #endif
+    if (ctx->nrans) CHECK(upload(ctx->rans, rans.get(), ctx->nrans));
+    if (ctx->nsparse) CHECK(upload(ctx->sparse, sparse.get(), ctx->nsparse));
     // Group large batches by decreasing bitmap length and then by table.
     // A stable counting sort keeps the original order inside each bucket.
     // Align bucket starts so every warp in a block uses the same
@@ -775,7 +886,7 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
         }
         ctx->nother = offset;
         for (size_t i = 0; i < njobs; ++i)
-            other[offsets[bucket(nodes[jobs[i]])]++] = jobs[i];
+            if (!direct[jobs[i]]) other[offsets[bucket(nodes[jobs[i]])]++] = jobs[i];
     }
     if (ctx->nother) CHECK(upload(ctx->other, other.get(), ctx->nother));
     CHECK(upload(ctx->fast_tiles, fast.get(), ctx->nfast));
@@ -794,20 +905,45 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     // cudaMemcpy and cudaMemset above use the default stream. The decoder
     // runs on an independent nonblocking stream after construction.
     CHECK(cudaStreamSynchronize(nullptr));
+    // Direct binary roots own disjoint output blocks and need no ranks.
+    // Leave native traversal on the same branch as its rank preparation.
+    if ((ctx->nrans && ctx->nsparse) ||
+        ((ctx->nrans || ctx->nsparse) && (ctx->nfast || ctx->nother))) {
+        CHECK(cudaStreamCreateWithFlags(&ctx->binary, cudaStreamNonBlocking));
+        CHECK(cudaEventCreateWithFlags(&ctx->fork, cudaEventDisableTiming));
+        CHECK(cudaEventCreateWithFlags(&ctx->join, cudaEventDisableTiming));
+    }
     return 0;
 }
 
 #ifdef PIVCO_COST
 // Mirror launch() below. Include the reset and count each rank word once.
 extern "C" void pivco_cuda_work(const Context* ctx, bool specialized, uint64_t* work) {
-    work[0] = 1 + bool(ctx->njobs) + bool(ctx->ntiles);
-    work[1] = ctx->rank_words;
+    work[0] = 1 + (specialized
+        ? bool(ctx->nrans) + bool(ctx->nsparse) + bool(ctx->nother) + bool(ctx->nfast)
+        : bool(ctx->njobs) + bool(ctx->ntiles));
+    work[1] = specialized ? ctx->fast_words : ctx->rank_words;
 }
 #endif
 
 static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
     CHECK(cudaMemsetAsync(ctx->error, 0, sizeof(uint32_t), stream));
     constexpr unsigned threads = BITMAP_WARPS * 32;
+    // Fork after resetting the shared error flag, then join before readback.
+    const auto binary = specialized ? ctx->binary : nullptr;
+    if (binary) {
+        CHECK(cudaEventRecord(ctx->fork, stream));
+        CHECK(cudaStreamWaitEvent(binary, ctx->fork));
+    }
+    if (specialized && ctx->nrans)
+        decode_binary_rans<<<(ctx->nrans + BITMAP_WARPS - 1) / BITMAP_WARPS, threads, 0, binary ? binary : stream>>>(
+            ctx->nodes, ctx->rans, ctx->nrans, ctx->wire, ctx->tables, ctx->out, ctx->error);
+    if (specialized && ctx->nsparse) {
+        // Short blocks with a few exceptions waste most lanes in a large CTA.
+        const unsigned sparse_threads = ctx->len <= size_t(ctx->nsparse) * 4096 ? 64 : 256;
+        decode_binary_sparse<<<ctx->nsparse, sparse_threads, 0, binary && !ctx->nrans ? binary : stream>>>(
+            ctx->nodes, ctx->sparse, ctx->wire, ctx->out, ctx->error);
+    }
     const auto count = specialized ? ctx->nother : ctx->njobs;
     const unsigned blocks = (count + BITMAP_WARPS - 1) / BITMAP_WARPS;
     const auto jobs = specialized ? ctx->other : ctx->jobs;
@@ -826,6 +962,10 @@ static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
         ctx->compact, ctx->fast_tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     else if (!specialized && ctx->ntiles) decode<<<ctx->ntiles, 256, 0, stream>>>(
         ctx->nodes, ctx->tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
+    if (binary) {
+        CHECK(cudaEventRecord(ctx->join, binary));
+        CHECK(cudaStreamWaitEvent(stream, ctx->join));
+    }
     return int(cudaGetLastError());
 }
 

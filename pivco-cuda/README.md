@@ -42,7 +42,10 @@ fixed PHA tree. The file option encodes all input bytes with PHA.
 Each sample averages eight warmed GPU decodes and checks the final
 output. The median of five samples excludes setup, upload and readback.
 
-Use `Kernel::Specialized` for automatic dispatch.
+Use `Kernel::Specialized` for automatic dispatch. Within one column, direct
+binary blocks can run on a second stream while the main stream handles
+other blocks. The decoder resets its error flag before the fork and joins
+before readback. This also works inside a captured graph.
 
 ## Choosing a tree for GPU decode
 
@@ -56,4 +59,5 @@ decoding keep their existing defaults.
 For large batches with rANS bitmaps, the decoder groups jobs by length
 and table. It aligns each group to four warps so all warps in a block
 can share a single lookup table. The padding lives in the GPU job list
-and leaves the encoded file unchanged.
+and leaves the encoded file unchanged. Binary roots expand directly
+using a warp-local table and the same buffered rANS reader.
