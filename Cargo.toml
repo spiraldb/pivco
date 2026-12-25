@@ -15,6 +15,7 @@ exclude = [".github/*", "release-plz.toml", "renovate.json", ".git/*", "tools/*"
 [features]
 default = []
 std = []
+candidates = []
 # Private hooks for the unpublished offline search binary.
 oracle = ["std"]
 
