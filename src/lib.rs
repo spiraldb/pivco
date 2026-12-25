@@ -107,6 +107,8 @@ mod codec;
 pub mod cost;
 mod error;
 mod format;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod inspect;
 mod joint;
 mod simd;

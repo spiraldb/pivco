@@ -22,7 +22,7 @@ use super::read_hdr_u16;
 
 /// Borrowed wire representation of a non-constant internal node's bitmap in `body`.
 #[derive(Clone, Copy)]
-pub(super) enum EncodedBitmap<'a> {
+pub(crate) enum EncodedBitmap<'a> {
     /// Raw `ceil(n / 8)` LSB-first bitmap bytes.
     Raw(&'a [u8]),
     /// Sorted `u16` bit positions (`invert = false` for `SparseOnes`, `true` for `SparseZeros`).
@@ -104,7 +104,7 @@ impl<'a> EncodedBitmap<'a> {
 
 /// Result of parsing one active internal node from `(node_headers, body)`.
 #[derive(Clone, Copy)]
-pub(super) enum ParsedNode<'a> {
+pub(crate) enum ParsedNode<'a> {
     /// `0x01`: every value routes left (`n_right = 0`).
     AllZero,
     /// `0x02`: every value routes right (`n_right = n`).
@@ -147,7 +147,7 @@ fn err_truncated_raw_bm(nbytes: usize) -> crate::Error {
     clippy::inline_always,
     reason = "hot per-node wire parser; inlining eliminates tracing overhead for &mut ()"
 )]
-pub(super) fn parse_internal_node_traced<'a>(
+pub(crate) fn parse_internal_node_traced<'a>(
     both_leaves: bool,
     n: usize,
     hdr: &[u8],
