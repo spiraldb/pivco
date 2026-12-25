@@ -217,6 +217,7 @@ pub(super) unsafe fn merge_cst_side<const INVERT: bool>(
     }
 }
 
+#[inline]
 pub(super) fn merge_cst_cst(lvl: Level, bm: &[u8], k: usize, cst0: u8, cst1: u8, out: &mut [u8]) {
     match lvl.get() {
         // SAFETY: see the module docs. `out.len() == k`.
@@ -246,6 +247,7 @@ pub(super) fn unpack_vertical_tiles(
     }
 }
 
+#[inline]
 pub(super) fn unpack_flat_codes(
     lvl: Level,
     d: u8,
