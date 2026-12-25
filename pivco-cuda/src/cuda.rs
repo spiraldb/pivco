@@ -2,15 +2,15 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! CUDA execution of existing Pivco byte streams.
+use alloc::{boxed::Box, format, rc::Rc, vec::Vec};
+use core::{
+    ffi::{CStr, c_char, c_void},
+    marker::PhantomData,
+};
+use once_cell::race::OnceBox;
 use pivco::{
     BytesView, Error, Result,
     gpu::{DecodePlan, Node, Tile, rans_tables},
-};
-use std::{
-    ffi::{CStr, c_char, c_void},
-    marker::PhantomData,
-    rc::Rc,
-    sync::OnceLock,
 };
 
 unsafe extern "C" {
@@ -91,12 +91,13 @@ impl CudaDecoder {
     pub fn new(view: BytesView<'_>) -> Result<Self> {
         let mut plan = DecodePlan::new(view)?;
         plan.tiles.append(&mut plan.shallow_tiles);
-        static TABLES: OnceLock<Vec<u32>> = OnceLock::new();
-        let tables = TABLES.get_or_init(rans_tables);
+        // Racing initializers produce identical tables. OnceBox drops the losing copies.
+        static TABLES: OnceBox<Vec<u32>> = OnceBox::new();
+        let tables = TABLES.get_or_init(|| Box::new(rans_tables()));
         let mut decoder = Self {
             #[cfg(feature = "cost")]
             work: crate::profile::logical_work(&plan, view),
-            ctx: std::ptr::null_mut(),
+            ctx: core::ptr::null_mut(),
             len: plan.len,
             _thread: PhantomData,
         };
@@ -219,7 +220,7 @@ impl<'a> CudaBatch<'a> {
             ));
         }
         let contexts: Vec<_> = columns.iter().map(|c| c.ctx).collect();
-        let mut graph = std::ptr::null_mut();
+        let mut graph = core::ptr::null_mut();
         // SAFETY: the graph copies the pointer array and borrows each distinct
         // live context. The exclusive Rust borrow outlives graph destruction.
         check(unsafe {
@@ -231,7 +232,7 @@ impl<'a> CudaBatch<'a> {
     /// Materialize every column, synchronizing and checking each result.
     /// As with CudaDecoder, discard outputs on any error.
     pub fn decode_into(&mut self, outputs: &mut [&mut [u8]]) -> Result<()> {
-        self.replay(outputs, 1, std::ptr::null_mut())
+        self.replay(outputs, 1, core::ptr::null_mut())
     }
 
     /// Return mean milliseconds per full batch. Timings include all forked

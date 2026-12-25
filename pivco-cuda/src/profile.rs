@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
+use alloc::vec;
 use pivco::{
     BytesView,
     gpu::{DecodePlan, cost::Work},
@@ -84,11 +85,11 @@ fn profile(plan: &DecodePlan, view: BytesView<'_>) -> (Work, Splits) {
 /// The feature names and units form the paired-v1 calibration format.
 pub fn features(
     view: BytesView<'_>,
-) -> pivco::Result<std::collections::BTreeMap<&'static str, u64>> {
+) -> pivco::Result<alloc::collections::BTreeMap<&'static str, u64>> {
     let plan = DecodePlan::new(view)?;
     let (w, splits) = profile(&plan, view);
     let general: u64 = plan.tiles.iter().map(|t| u64::from(t.n)).sum();
-    Ok(std::collections::BTreeMap::from([
+    Ok(alloc::collections::BTreeMap::from([
         ("streams", 1),
         ("output", plan.len as u64),
         ("read", w.read_bytes),
