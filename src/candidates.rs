@@ -53,6 +53,113 @@ fn group_leaf(symbols: &[u8], width: u8, tree: &mut Vec<u8>) {
     }
 }
 
+/// Extra mixed-pool PHA candidates for a second, size-capped search.
+/// These can change both block size and symbol order. Keep the parent
+/// selection as a fallback and compare complete files against its byte count.
+#[must_use]
+pub fn compression_layouts(data: &[u8]) -> Vec<Candidate> {
+    let hist = histogram(data);
+    let mut symbols: Vec<u8> = (0..=255).filter(|&v| hist[v as usize] != 0).collect();
+    let count = symbols.len();
+    if count < 2 {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    let mut add = |name, tree: Vec<u8>, block| {
+        result.push(Candidate {
+            name,
+            opts: ByteOptions::pha().with_block_size(block),
+            tree: Some(tree),
+        });
+    };
+    let natural = symbols.clone();
+    let mut ordered = Vec::new();
+    balanced_tree(&symbols, &mut ordered);
+    symbols.sort_by_key(|&v| Reverse(hist[v as usize]));
+    let mut ranked = Vec::new();
+    balanced_tree(&symbols, &mut ranked);
+    for block in [512, 1024, 2048, 4096, 8192, 16384] {
+        add(format!("pha-local-{block}"), ordered.clone(), block);
+        if ordered != ranked && count > 2 {
+            add(format!("pha-ranked-{block}"), ranked.clone(), block);
+        }
+    }
+
+    // With one symbol beyond a power of two, a single bitmap can
+    // route the most frequent symbol away from a flat tail.
+    if (count - 1).is_power_of_two() && count >= 5 {
+        for (order, sequence) in [("ranked", &symbols), ("local", &natural)] {
+            if order == "local" && natural == symbols {
+                continue;
+            }
+            let mut tree = vec![1, 0, sequence[0]];
+            group_leaf(
+                &sequence[1..],
+                (count - 1).trailing_zeros() as u8,
+                &mut tree,
+            );
+            for block in [16384, 32768] {
+                add(format!("pha-head-{order}-{block}"), tree.clone(), block);
+            }
+        }
+    }
+
+    // Pad only the final group with previously unused symbols.
+    symbols.extend((0..=255).filter(|&v| hist[v as usize] == 0));
+    // A frequent literal followed by a short chain of terminal pairs
+    // avoids unpacking a sparse tail as a full-width group.
+    if (6..=7).contains(&count) {
+        let mut tree = vec![1, 0, symbols[0]];
+        for i in [1, 3, 5] {
+            if i != 5 {
+                tree.push(1);
+            }
+            group_leaf(&symbols[i..i + 2], 1, &mut tree);
+        }
+        add("pha-pairs-16384".into(), tree, 16384);
+    }
+    // Split four groups as ((A,B),(C,D)) and three as (A,(B,C)).
+    // Only two routing levels precede the terminal groups.
+    for widths in [&[1u8, 2, 4][..], &[1, 1, 4], &[2, 3]] {
+        let start: usize = widths.iter().map(|w| 1usize << w).sum();
+        if count <= start || start + (count - start).next_power_of_two() > 256 {
+            continue;
+        }
+        let tail = (count - start).next_power_of_two().trailing_zeros() as u8;
+        if tail < widths[widths.len() - 1] {
+            continue;
+        }
+        let mut name = String::from("pha-partition-");
+        let mut tree = vec![1];
+        let mut offset = 0;
+        for (i, width) in widths.iter().copied().chain([tail]).enumerate() {
+            if (widths.len() == 3 && i % 2 == 0) || (widths.len() == 2 && i == 1) {
+                tree.push(1);
+            }
+            name.push(char::from(b'0' + width));
+            let end = offset + (1 << width);
+            group_leaf(&symbols[offset..end], width, &mut tree);
+            offset = end;
+        }
+        add(name, tree, 32768);
+    }
+    // Runs can leave a much smaller local alphabet than the global
+    // one. Fit each block separately to keep flat unpacking available.
+    if count >= 32 {
+        for block in [2048, 4096] {
+            result.push(Candidate {
+                name: format!("pha-local-d0-{block}"),
+                opts: ByteOptions::pha()
+                    .with_block_size(block)
+                    .with_joint_effort(JointEffort::Shallow(ShallowDepth::D0))
+                    .with_segment_blocks(1),
+                tree: None,
+            });
+        }
+    }
+    result
+}
+
 // A split emits a fixed-width group on the left and continues on the right.
 // Rank by raw code bits only to bound the search. Final eligibility and
 // ordering always use the measured, complete serialized file.
@@ -272,6 +379,23 @@ mod tests {
         assert_eq!(small_trees(&[0, 1]).len(), 2);
         assert_eq!(small_trees(&[0, 1, 2]).len(), 12);
         assert_eq!(small_trees(&[0, 1, 2, 3]).len(), 121);
+    }
+
+    #[test]
+    fn extra_layouts_round_trip_and_have_distinct_names() -> crate::Result<()> {
+        for count in [0u16, 1, 2, 3, 5, 7, 17, 23, 57, 91, 128, 129, 255, 256] {
+            let data: Vec<_> = (0..count)
+                .flat_map(|v| core::iter::repeat_n((v as u8).wrapping_mul(197), 1 + v as usize % 5))
+                .collect();
+            let candidates = compression_layouts(&data);
+            assert_eq!(candidates.is_empty(), count < 2);
+            let mut names = alloc::collections::BTreeSet::new();
+            for candidate in candidates {
+                assert!(names.insert(candidate.name.clone()));
+                assert_eq!(candidate.encode(&data)?.decode()?, data);
+            }
+        }
+        Ok(())
     }
 
     #[test]

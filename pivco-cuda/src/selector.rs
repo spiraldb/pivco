@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Offline selection of complete streams.
+//! Offline selection of complete streams with an optional GPU timing pass.
 //! CPU and GPU share the search space and size constraint with independent weights.
 
 use serde_json::Value;
@@ -176,6 +176,73 @@ pub fn select(
     })
 }
 
+/// A size-capped layout search on an actual GPU. Timings are median
+/// nanoseconds per resident decode, including all kernel launches.
+#[cfg(feature = "cuda")]
+pub struct LayoutTrial {
+    pub name: String,
+    pub wire: Vec<u8>,
+    pub original_ns: f64,
+    pub measured_ns: f64,
+    pub tested: usize,
+}
+
+/// Search additional mixed PHA layouts without increasing the selected
+/// file size. An unordered tree can win. Only use for full byte decode.
+/// Keep the original unless a new layout is at least 3% faster in screening.
+#[cfg(feature = "cuda")]
+pub fn tune_layout(data: &[u8], original: &Pick) -> Result<LayoutTrial> {
+    use crate::{CudaDecoder, Kernel};
+    use pivco::EncodedBytes;
+
+    let mut output = vec![0; data.len()];
+    let mut measure = |encoded: &EncodedBytes| -> Result<f64> {
+        if encoded.len() != data.len() {
+            return Err("layout length differs from input".into());
+        }
+        let mut decoder = CudaDecoder::new(encoded.as_view())?;
+        let mut samples = [0.; 5];
+        for sample in &mut samples {
+            *sample = decoder.time_device_graph(Kernel::Specialized, 8, &mut output)? * 1e6;
+            if !sample.is_finite() || *sample <= 0. || output != data {
+                return Err("invalid GPU layout replay".into());
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        Ok(samples[2])
+    };
+    let original_ns = measure(&EncodedBytes::from_bytes(&original.wire)?)?;
+    let mut best = LayoutTrial {
+        name: original.name.clone(),
+        wire: original.wire.clone(),
+        measured_ns: original_ns,
+        original_ns,
+        tested: 1,
+    };
+    for candidate in candidates::compression_layouts(data) {
+        let encoded = candidate.encode(data)?;
+        let bytes = encoded.serialized_len();
+        if bytes > original.wire.len() {
+            continue;
+        }
+        let wire = encoded.to_bytes()?;
+        if wire.len() != bytes {
+            return Err("layout size mismatch".into());
+        }
+        if wire == original.wire || wire == best.wire {
+            continue;
+        }
+        let ns = measure(&encoded)?;
+        best.tested += 1;
+        if ns * 1.03 <= original_ns && (ns, bytes) < (best.measured_ns, best.wire.len()) {
+            best.name = candidate.name;
+            best.wire = wire;
+            best.measured_ns = ns;
+        }
+    }
+    Ok(best)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +280,23 @@ mod tests {
             );
             assert_eq!(selection.picks[0].wire.len(), selection.minimum_bytes);
         }
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn layout_tuning_respects_size_and_speed_limits() -> Result<()> {
+        let (data, model) = fixture();
+        let selection = select(&data, &model, Target::Gpu, Some(10), 1)?;
+        let original = &selection.picks[0];
+        let trial = tune_layout(&data, original)?;
+        assert!(trial.wire.len() <= original.wire.len());
+        assert_eq!(EncodedBytes::from_bytes(&trial.wire)?.decode()?, data);
+        if trial.wire == original.wire {
+            assert_eq!(trial.measured_ns, trial.original_ns);
+        } else {
+            assert!(trial.measured_ns * 1.03 <= trial.original_ns);
+        }
+        Ok(())
     }
 
     fn fixture() -> (Vec<u8>, Value) {

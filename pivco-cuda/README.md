@@ -79,6 +79,9 @@ within 1% of the best predicted GPU time under the cap, the smallest wins.
 These policies apply to the offline selector. Ordinary byte encoding and
 decoding keep their existing defaults.
 
+For an optional second pass, [tune the layout on the GPU](../tools/oracle/GPU.md#tuning-a-single-gpu-pick).
+It can replace the selected file only with an equally small or smaller one.
+
 For large byte columns without a calibration, try `ByteOptions::pha().with_block_size(32768)
 .with_joint_effort(JointEffort::Shallow(ShallowDepth::D2))` alongside
 the normal encoder. Compare the serialized sizes and measure both streams.
