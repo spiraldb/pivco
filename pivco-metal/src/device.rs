@@ -31,6 +31,9 @@ pub struct MetalDevice(pub(crate) Rc<Context>);
 pub(crate) struct Context {
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
     pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    pub tables: Buffer,
+    pub prepare: Pipeline,
+    pub decode: Pipeline,
     pub library: Retained<ProtocolObject<dyn MTLLibrary>>,
 }
 
@@ -50,10 +53,30 @@ impl MetalDevice {
                     None,
                 )
                 .map_err(|e| Error::new(format!("Metal shader compilation failed: {e}")))?;
+            let prepare = pipeline(&device, &library, "prepare")?;
+            let decode = pipeline(&device, &library, "decode")?;
+            let tables = pivco::gpu::rans_tables()
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<alloc::vec::Vec<_>>();
+            let tables_buffer = device
+                .newBufferWithLength_options(tables.len(), MTLResourceOptions::StorageModeShared)
+                .ok_or_else(|| Error::new("Metal table allocation failed"))?;
+            // SAFETY: the fresh shared allocation covers the table and is not in flight.
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    tables.as_ptr(),
+                    tables_buffer.contents().cast::<u8>().as_ptr(),
+                    tables.len(),
+                )
+            };
             Ok(Some(Self(Rc::new(Context {
                 device,
                 queue,
                 library,
+                tables: tables_buffer,
+                prepare,
+                decode,
             }))))
         })
     }
@@ -135,13 +158,7 @@ impl MetalDevice {
 
 impl Context {
     pub fn pipeline(&self, name: &str) -> Result<Pipeline> {
-        let function = self
-            .library
-            .newFunctionWithName(&NSString::from_str(name))
-            .ok_or_else(|| Error::new(format!("Metal function missing: {name}")))?;
-        self.device
-            .newComputePipelineStateWithFunction_error(&function)
-            .map_err(|e| Error::new(format!("Metal pipeline creation failed: {e}")))
+        pipeline(&self.device, &self.library, name)
     }
 
     pub fn buffer(&self, bytes: usize) -> Result<Buffer> {
@@ -191,4 +208,17 @@ pub(crate) fn finish(command: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<(
         )));
     }
     Ok(())
+}
+
+fn pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    name: &str,
+) -> Result<Pipeline> {
+    let function = library
+        .newFunctionWithName(&NSString::from_str(name))
+        .ok_or_else(|| Error::new(format!("Metal function missing: {name}")))?;
+    device
+        .newComputePipelineStateWithFunction_error(&function)
+        .map_err(|e| Error::new(format!("Metal pipeline creation failed: {e}")))
 }
