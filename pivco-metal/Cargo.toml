@@ -21,3 +21,8 @@ objc2-metal = { version = "0.3", default-features = false, features = [
     "MTLBuffer", "MTLResource", "MTLLibrary", "MTLComputePipeline", "MTLComputeCommandEncoder",
     "MTLBlitCommandEncoder", "MTLTypes",
 ], optional = true }
+
+[[bench]]
+name = "decode"
+required-features = ["metal"]
+harness = false
