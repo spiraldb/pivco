@@ -28,8 +28,6 @@ fn main() {
     if env::var_os("CARGO_FEATURE_ORACLE").is_some() {
         nvcc.arg("-DPIVCO_ORACLE");
     }
-    // The two translation units. `device.cu` includes the `.cuh` kernel headers; `src` as a
-    // whole is watched above, so editing a header rebuilds.
     let status = nvcc
         .args([
             "-O3",

@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-// A plain device-to-device copy, timed like a decode. It gives the memory bandwidth that
-// decode throughput is compared against, and shares no code with the decoder but the timer.
-
 #include "timing.cuh"
 #include <cstdint>
 

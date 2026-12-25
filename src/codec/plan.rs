@@ -334,7 +334,6 @@ enum Merge<V> {
     RightInPlace(usize, V, V),
 }
 
-/// The decoding fold: runs the `simd` kernels of `lvl` and materializes symbols.
 struct Cpu<'a> {
     lvl: Level,
     bm_buf: &'a mut [MaybeUninit<u8>; MAX_BM_BYTES],

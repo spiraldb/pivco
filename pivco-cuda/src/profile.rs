@@ -47,7 +47,6 @@ fn profile(plan: &DecodePlan, view: BytesView<'_>) -> (Work, Splits) {
             continue;
         }
         let n = u64::from(node.n);
-        // Kinds as documented on `pivco::gpu::Node`.
         match node.kind {
             9 => work.copy_values += n,
             2..=8 | 130..=136 => {

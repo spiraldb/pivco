@@ -113,11 +113,6 @@
 // nothing and records flat descriptors, which the separate `pivco-cuda` crate uploads and
 // executes. So a framing rule is implemented once, and a stream the CPU rejects for its framing
 // cannot be planned for a device either.
-//
-// Gating is by Cargo feature for optional API (`candidates`, `gpu`, `gpu-cost`, `oracle`), by
-// target architecture inside `simd` only (a test keeps it out of every other file), and by the
-// custom cfgs declared in `[lints.rust]` (`codspeed`, `pivco_bless`) for benches and golden
-// files. Nothing in this crate is gated on a GPU toolchain.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
@@ -131,7 +126,6 @@ mod codec;
 pub mod cost;
 mod error;
 mod format;
-// Host-side planning only, so it builds on any target, including ones with no GPU.
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod inspect;

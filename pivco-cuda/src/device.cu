@@ -67,7 +67,6 @@ __device__ uint32_t u16le(const uint8_t* p) { return p[0] | uint32_t(p[1]) << 8;
 __device__ uint32_t u32le(const uint8_t* p) {
     return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
 }
-// The only way a kernel reports corrupt input. One flag per Context, reset before each decode.
 __device__ void fail(uint32_t* error) { atomicExch(error, 1u); }
 
 // ---- Stage 1: bitmaps to rank words ------------------------------------------------------
@@ -734,7 +733,7 @@ __device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsign
 #include "groups.cuh"
 #include "head.cuh"
 
-// The specialized catch-all, one tile per thread block.
+
 __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
                               const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
                               const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
@@ -1144,7 +1143,6 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     return 0;
 }
 
-// Compiled for the Cargo feature `cost` (see build.rs).
 #ifdef PIVCO_COST
 // Mirror launch() below. Include the reset and count each rank word once.
 extern "C" void pivco_cuda_work(const Context* ctx, bool specialized, uint64_t* work) {
@@ -1230,7 +1228,6 @@ static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
     return int(cudaGetLastError());
 }
 
-// Wait, check the error flag, then copy the result to the host.
 static int download(Context* ctx, uint8_t* out) {
     uint32_t error = 0;
     CHECK(cudaMemcpyAsync(&error, ctx->error, sizeof(error), cudaMemcpyDeviceToHost, ctx->stream));
@@ -1347,7 +1344,6 @@ extern "C" int pivco_cuda_time_graph(Context* ctx, bool specialized, uint32_t re
     return status ? status : download(ctx, out);
 }
 
-// Compiled for the Cargo feature `oracle` (see build.rs).
 #ifdef PIVCO_ORACLE
 extern "C" int pivco_cuda_uuid(uint8_t* uuid) {
     int device = 0;

@@ -55,7 +55,6 @@ unsafe extern "C" {
         out: *mut u8,
         ms: *mut f32,
     ) -> i32;
-    // Defined only when `build.rs` passes `-DPIVCO_COST`, which the same feature controls.
     #[cfg(feature = "cost")]
     fn pivco_cuda_work(ctx: *const c_void, specialized: bool, work: *mut u64);
     fn pivco_cuda_batch_create(
@@ -112,7 +111,6 @@ pub struct CudaDecoder {
 impl CudaDecoder {
     /// Plans and uploads a borrowed encoded byte view, retaining no borrow of host data.
     pub fn new(view: BytesView<'_>) -> Result<Self> {
-        // Host work: parse and check the framing, build descriptors. No device call yet.
         let mut plan = DecodePlan::new(view)?;
         // The device takes one tile list, deep tiles first. Its own planner regroups them.
         plan.tiles.append(&mut plan.shallow_tiles);

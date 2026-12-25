@@ -102,8 +102,6 @@ pub struct Node {
 }
 
 /// One independently schedulable tile of up to 1024 output bytes.
-/// A tile is the device's unit of parallel work, where the CPU's is a whole block: every output
-/// byte of a tile can be produced without any other tile's result.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Tile {
@@ -141,7 +139,6 @@ pub struct DecodePlan {
 /// field through [`Trace`] as it parses them (decoding passes `()`, `inspect` passes its own
 /// recorder); this one writes them into the current block's [`Node`] descriptors.
 struct Recorder<'a> {
-    /// This block's descriptors, indexed like its tree's nodes.
     nodes: &'a mut [Node],
     current: usize,
     /// Where the block's body starts in the original body buffer. Field offsets arrive relative
@@ -331,7 +328,6 @@ impl DecodePlan {
                 }
             }
             let root = resolve(&plan.nodes, base);
-            // `depth` is the fold's result: the longest walk any thread of this block makes.
             let tiles = if depth <= 3 {
                 &mut plan.shallow_tiles
             } else {

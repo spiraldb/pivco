@@ -40,7 +40,6 @@ mod cuda;
 #[cfg(feature = "cuda")]
 pub use cuda::*;
 
-// Shared by both halves: `cost` reads the device work counts, `selector` the host features.
 #[cfg(any(feature = "cost", feature = "selector"))]
 mod profile;
 #[cfg(feature = "selector")]
