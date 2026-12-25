@@ -17,7 +17,7 @@ pivco = { path = "..", default-features = false, features = ["gpu"], optional = 
 objc2 = { version = "0.6", default-features = false, features = ["alloc"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSString", "NSError"], optional = true }
 objc2-metal = { version = "0.3", default-features = false, features = [
-    "alloc", "MTLAllocation", "MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLCommandEncoder",
+    "alloc", "objc2-core-foundation", "MTLAllocation", "MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLCommandEncoder",
     "MTLBuffer", "MTLResource", "MTLLibrary", "MTLComputePipeline", "MTLComputeCommandEncoder",
     "MTLBlitCommandEncoder", "MTLTypes",
 ], optional = true }
