@@ -45,7 +45,30 @@ output. The median of five samples excludes setup, upload and readback.
 Use `Kernel::Specialized` for automatic dispatch. Within one column, direct
 binary blocks can run on a second stream while the main stream handles
 other blocks. The decoder resets its error flag before the fork and joins
-before readback. This also works inside a captured graph.
+before readback. This also works inside a captured graph. The stream count
+in `CudaBatch` controls the number of independent column queues. A single
+column queue may still overlap work within each column.
+
+## Decode independent columns together
+
+Use `CudaBatch` with the `cuda` feature to overlap specialized decodes on
+one GPU. Give it one decoder and one output slice per column, in the same
+order. Choose between one stream and the number of columns. Four streams
+worked well for large columns on GH200.
+
+```rust
+// decoders is a Vec<CudaDecoder> with at least four independent columns.
+// outputs is a Vec<&mut [u8]> with room for each complete column.
+let mut batch = pivco_cuda::CudaBatch::new(&mut decoders, 4)?;
+batch.decode_into(&mut outputs)?;
+let ms_per_batch = batch.time_device_graph(8, &mut outputs)?;
+```
+
+The batch borrows the decoders and reuses their device buffers. Each
+replay joins all streams before validating and copying results back.
+Discard the entire batch on any error. For decoded GB/s, divide the total
+uncompressed byte count by `ms_per_batch * 1_000_000.0`. The timer includes
+the join and excludes setup, warmup, validation and host transfers.
 
 ## Choosing a tree for GPU decode
 
