@@ -1,9 +1,10 @@
 # Metal for Pivco
 
 The standalone crate has no default features. Enable `metal` on macOS to
-compile the Apple bindings and link Metal and CoreGraphics. Core Pivco and
-the Rust backend library use `no_std` with `alloc`. The Apple runtime and
-an application allocator remain required.
+compile the Apple bindings and link Metal and CoreGraphics. Core Pivco remains `no_std` with `alloc`. The backend source also uses
+`core` and `alloc`, but the current `objc2` framework bindings enable Rust
+`std` transitively. Device execution requires those bindings and the Apple
+runtime. The disabled feature has no Apple dependencies.
 
 Create a `MetalDevice` once and reuse it across columns. Device discovery
 returns `None` if the host exposes no GPU. Shader compilation failures are

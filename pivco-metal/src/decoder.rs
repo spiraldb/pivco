@@ -69,7 +69,7 @@ impl MetalDecoder {
                 ctx.buffer(plan.words as usize * 8)?,
                 ctx.buffer(4)?,
                 ctx.upload(&words(counts))?,
-                ctx.buffer(plan.len)?,
+                ctx.buffer(plan.len.next_multiple_of(4))?,
             ];
             Ok(Self {
                 device: device.clone(),
