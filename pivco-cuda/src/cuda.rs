@@ -30,10 +30,29 @@ unsafe extern "C" {
         words: usize,
         len: usize,
     ) -> i32;
-    fn pivco_cuda_decode(ctx: *mut c_void, out: *mut u8) -> i32;
-    fn pivco_cuda_time_graph(ctx: *mut c_void, repeats: u32, out: *mut u8, ms: *mut f32) -> i32;
+    fn pivco_cuda_decode(ctx: *mut c_void, out: *mut u8, specialized: bool) -> i32;
+    fn pivco_cuda_time_graph(
+        ctx: *mut c_void,
+        specialized: bool,
+        repeats: u32,
+        out: *mut u8,
+        ms: *mut f32,
+    ) -> i32;
     #[cfg(feature = "cost")]
-    fn pivco_cuda_work(ctx: *const c_void, work: *mut u64);
+    fn pivco_cuda_work(ctx: *const c_void, specialized: bool, work: *mut u64);
+    fn pivco_cuda_batch_create(
+        graph: *mut *mut c_void,
+        contexts: *const *mut c_void,
+        count: usize,
+        streams: usize,
+    ) -> i32;
+    fn pivco_cuda_batch_decode(
+        graph: *mut c_void,
+        outputs: *const *mut u8,
+        repeats: u32,
+        ms: *mut f32,
+    ) -> i32;
+    fn pivco_cuda_batch_destroy(graph: *mut c_void);
     fn pivco_cuda_destroy(ctx: *mut c_void);
     fn pivco_cuda_error(status: i32) -> *const c_char;
 }
@@ -52,9 +71,11 @@ fn check(status: i32) -> Result<()> {
 pub enum Kernel {
     /// General traversal for every tile.
     General,
+    /// Adjacent positions traverse compact nodes together.
+    Specialized,
 }
 
-/// Uploaded compressed stream with reusable device allocations and a private CUDA stream.
+/// Uploaded compressed stream with reusable device allocations and private CUDA streams.
 /// Construction validates framing; each decode validates bitmap contents on the device.
 /// Kept on its creating thread because CUDA device selection is thread-local.
 pub struct CudaDecoder {
@@ -103,12 +124,18 @@ impl CudaDecoder {
     }
 
     /// Decodes into host memory and synchronizes. Output is unspecified on corruption errors.
-    pub fn decode_into(&mut self, out: &mut [u8], _kernel: Kernel) -> Result<()> {
+    pub fn decode_into(&mut self, out: &mut [u8], kernel: Kernel) -> Result<()> {
         if out.len() < self.len {
             return Err(Error::new("CUDA output buffer too short"));
         }
         // SAFETY: context is live and exclusively borrowed, and output covers the decoded size.
-        check(unsafe { pivco_cuda_decode(self.ctx, out.as_mut_ptr()) })
+        check(unsafe {
+            pivco_cuda_decode(
+                self.ctx,
+                out.as_mut_ptr(),
+                matches!(kernel, Kernel::Specialized),
+            )
+        })
     }
 
     /// Times a CUDA graph containing `repeats` complete decodes, excluding capture and
@@ -117,7 +144,7 @@ impl CudaDecoder {
     /// Both poison and download are outside the events. Returns milliseconds per decode.
     pub fn time_device_graph(
         &mut self,
-        _kernel: Kernel,
+        kernel: Kernel,
         repeats: u32,
         out: &mut [u8],
     ) -> Result<f64> {
@@ -128,20 +155,33 @@ impl CudaDecoder {
         }
         let mut ms = 0.0;
         // SAFETY: context is live and exclusively borrowed; output covers the decoded size.
-        check(unsafe { pivco_cuda_time_graph(self.ctx, repeats, out.as_mut_ptr(), &mut ms) })?;
+        check(unsafe {
+            pivco_cuda_time_graph(
+                self.ctx,
+                matches!(kernel, Kernel::Specialized),
+                repeats,
+                out.as_mut_ptr(),
+                &mut ms,
+            )
+        })?;
         Ok(f64::from(ms) / f64::from(repeats))
     }
-
     #[cfg(feature = "cost")]
     /// Work predictors for a complete decode with cached host framing. Launch counts
     /// follow the selected device dispatch, including the validation reset. Traffic
-    /// counts the body, alphabets, output and each materialized bitmap/rank word once.
-    /// It excludes descriptor loads, repeated traversal reads and shared-memory work.
-    /// Use these counts to calibrate the cost model.
-    pub fn work(&self, _kernel: Kernel) -> pivco::gpu::cost::Work {
+    /// counts the body, alphabets, output and each materialized bitmap/rank word once;
+    /// it excludes descriptor loads, repeated traversal reads and shared-memory work.
+    /// These are calibration predictors, not profiler counters or transfer costs.
+    pub fn work(&self, kernel: Kernel) -> pivco::gpu::cost::Work {
         let mut counters = [0u64; 2];
         // SAFETY: the live immutable context is only inspected, and the output has two words.
-        unsafe { pivco_cuda_work(self.ctx, counters.as_mut_ptr()) };
+        unsafe {
+            pivco_cuda_work(
+                self.ctx,
+                matches!(kernel, Kernel::Specialized),
+                counters.as_mut_ptr(),
+            )
+        };
         let rank_bytes = counters[1] * 8;
         pivco::gpu::cost::Work {
             launches: counters[0],
@@ -157,5 +197,74 @@ impl Drop for CudaDecoder {
     fn drop(&mut self) {
         // SAFETY: context is uniquely owned, or null after a failed allocation.
         unsafe { pivco_cuda_destroy(self.ctx) };
+    }
+}
+
+/// Reusable graph for concurrent, independent byte decodes on one device.
+/// Holds exclusive access to the decoders for the lifetime of the graph.
+pub struct CudaBatch<'a> {
+    graph: *mut c_void,
+    columns: &'a mut [CudaDecoder],
+}
+
+impl<'a> CudaBatch<'a> {
+    /// Capture specialized decodes in round-robin order across the requested
+    /// column streams. Direct binary blocks may also use an internal stream.
+    /// Start with four streams for large columns on GH200. Keep the
+    /// same device current for all decoders, graph replays and destruction.
+    pub fn new(columns: &'a mut [CudaDecoder], streams: usize) -> Result<Self> {
+        if streams == 0 || streams > columns.len() {
+            return Err(Error::new(
+                "need between one and the column count CUDA streams",
+            ));
+        }
+        let contexts: Vec<_> = columns.iter().map(|c| c.ctx).collect();
+        let mut graph = std::ptr::null_mut();
+        // SAFETY: the graph copies the pointer array and borrows each distinct
+        // live context. The exclusive Rust borrow outlives graph destruction.
+        check(unsafe {
+            pivco_cuda_batch_create(&mut graph, contexts.as_ptr(), contexts.len(), streams)
+        })?;
+        Ok(Self { graph, columns })
+    }
+
+    /// Materialize every column, synchronizing and checking each result.
+    /// As with CudaDecoder, discard outputs on any error.
+    pub fn decode_into(&mut self, outputs: &mut [&mut [u8]]) -> Result<()> {
+        self.replay(outputs, 1, std::ptr::null_mut())
+    }
+
+    /// Return mean milliseconds per full batch. Timings include all forked
+    /// work and the join, excluding setup, warmup, validation and readback.
+    pub fn time_device_graph(&mut self, repeats: u32, outputs: &mut [&mut [u8]]) -> Result<f64> {
+        let mut ms = 0.;
+        self.replay(outputs, repeats, &mut ms)?;
+        Ok(f64::from(ms) / f64::from(repeats))
+    }
+
+    fn replay(&mut self, outputs: &mut [&mut [u8]], repeats: u32, ms: *mut f32) -> Result<()> {
+        if repeats == 0
+            || outputs.len() != self.columns.len()
+            || outputs
+                .iter()
+                .zip(self.columns.iter())
+                .any(|(out, c)| out.len() < c.len)
+        {
+            return Err(Error::new(
+                "need positive repeats and one full output per column",
+            ));
+        }
+        let pointers: Vec<_> = outputs.iter_mut().map(|out| out.as_mut_ptr()).collect();
+        // SAFETY: the graph and contexts are exclusively borrowed. The output
+        // slices are disjoint and cover every column until readback completes.
+        // The timing pointer is null or refers to a live local in time_device_graph.
+        check(unsafe { pivco_cuda_batch_decode(self.graph, pointers.as_ptr(), repeats, ms) })
+    }
+}
+
+impl Drop for CudaBatch<'_> {
+    fn drop(&mut self) {
+        // SAFETY: graph creation succeeded, and the contexts are still live.
+        unsafe { pivco_cuda_batch_destroy(self.graph) };
     }
 }

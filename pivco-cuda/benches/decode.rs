@@ -8,7 +8,7 @@ use std::{env, fs};
 fn measure(name: &str, input: &[u8], encoded: &EncodedBytes) -> pivco::Result<()> {
     let mut decoder = CudaDecoder::new(encoded.as_view())?;
     let mut output = vec![0; input.len()];
-    for kernel in [Kernel::General] {
+    for kernel in [Kernel::General, Kernel::Specialized] {
         let mut times = [0.; 5];
         for ms in &mut times {
             *ms = decoder.time_device_graph(kernel, 8, &mut output)?;

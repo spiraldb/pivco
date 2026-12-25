@@ -50,8 +50,8 @@ own objective and cannot certify a minimum file size.
 
 Every preset has two CPU encode timings including serialization. For fixed
 trees these exclude candidate search. Identical containers share GPU timings.
-The executable checks the reference GPU path against the original bytes and verifies
-the output after each timed graph. Reference decode timings exclude host
+The executable checks both GPU paths against the original bytes and verifies
+the output after each timed graph. Specialized decode timings exclude host
 planning, transfers, setup, capture and verification. GB/s counts decoded bytes.
 
 The first half of the rounds selects the fastest median decode within
@@ -158,6 +158,33 @@ in output bytes, and rank words before dispatch. They exclude device launch
 counts and post-dispatch scan sizes. The existing GPU graph fit in
 `gpu.py` still uses those device-specific measurements.
 
+## Tuning a single GPU pick
+
+For a mixed model with one GPU pick, append `--tune` to measure additional
+layouts on the current device. From the repository root, use fresh output
+directories for each invocation.
+
+```sh
+cargo build --release --locked --manifest-path pivco-cuda/Cargo.toml --features selector,cuda --bin select
+pivco-cuda/target/release/select input.u8 model.json gpu out5 compact --tune
+pivco-cuda/target/release/select input.u8 model.json gpu out10 balanced --tune
+```
+
+The second pass tries shorter blocks, locally fitted flat trees, balanced
+partitions, frequent symbols paired with a packed tail and terminal pairs.
+Every candidate uses the existing Pivco format. Only files no larger than
+the original selection reach the timer. Each timing is the median of five
+samples, each averaging eight warmed specialized decodes. The tuner compares
+the output of each sample with the input and requires at least 1.03 times
+the original throughput to switch. This increases encoding cost. Benchmark
+the saved file again before estimating production throughput.
+
+In `selection.json`, `minimum_bytes` and `limit_bytes` refer to the first
+candidate pool. The second pass can find a smaller file than that minimum.
+The first pick records the original choice, tested count including the
+original, and timings in nanoseconds per decode. The Rust API is
+`pivco_cuda::selector::tune_layout(data, &selection.picks[0])`.
+
 ## One file for both devices
 
 Use `shared` or `Target::Shared` when the same column will be read on both
@@ -169,3 +196,15 @@ are predictions, so validate the choice on independent replay rounds.
 For shared picks, `predicted_ns` is the sum for one sequential decode on
 each device. The ranking uses the ratios. Each device continues to use
 its own native decoder on the same ordinary Pivco bytes.
+
+On horizontal 4/6/7-bit and 5/6/7-bit trees, the two-level CUDA kernel
+can assign twelve warps to the first group, three to the second and one
+to the last. It chooses this per block when the first group covers at
+least half the rows and the last covers at most one sixteenth. The three
+groups unpack concurrently before the two bottom-up merges. Other blocks
+in the same launch retain the general merge. This changes neither the
+file layout nor the graph launch count.
+
+The CUDA group decoder can stage three or five merges for deeper trees
+by alternating two shared-memory buffers. The dispatch uses resolved
+subtree populations and checks the device's shared-memory limit.
