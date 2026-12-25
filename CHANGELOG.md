@@ -7,6 +7,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-unstable.9](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.8...pivco-v0.1.0-unstable.9) - 2026-12-25
+
+### Added
+
+- *(cuda)* support no_std with alloc in the Rust library ([#370](https://github.com/spiraldb/pivco/pull/370))
+- *(oracle)* time alternative layouts within the selected file size ([#369](https://github.com/spiraldb/pivco/pull/369))
+- *(cuda)* replay independent column decodes in one graph ([#368](https://github.com/spiraldb/pivco/pull/368))
+- *(cuda)* decode Pivco byte streams with a reference kernel ([#354](https://github.com/spiraldb/pivco/pull/354))
+- *(oracle)* select CPU and GPU streams under one size budget ([#363](https://github.com/spiraldb/pivco/pull/363))
+- *(gpu)* fit decode costs and evaluate on held-out streams ([#352](https://github.com/spiraldb/pivco/pull/352))
+- *(gpu)* prepare host decode plans from byte views ([#359](https://github.com/spiraldb/pivco/pull/359))
+- *(oracle)* share byte candidate generation across CPU and GPU ([#358](https://github.com/spiraldb/pivco/pull/358))
+- *(bytes)* add size-budgeted encoder modes that keep the ph or pha family ([#304](https://github.com/spiraldb/pivco/pull/304))
+- *(cost)* report the SIMD target the decoder dispatches to ([#285](https://github.com/spiraldb/pivco/pull/285))
+
+### Fixed
+
+- *(oracle)* handle wrapped backend defaults in worker help ([#317](https://github.com/spiraldb/pivco/pull/317))
+
+### Other
+
+- *(decode)* share recursive traversal between CPU decode and GPU planning ([#357](https://github.com/spiraldb/pivco/pull/357))
+- *(cuda)* fuse rANS roots with packed tail decoding ([#355](https://github.com/spiraldb/pivco/pull/355))
+- *(cuda)* stage grouped tree merges in shared memory ([#367](https://github.com/spiraldb/pivco/pull/367))
+- *(cuda)* specialize rare branches, deep chains and broad trees ([#366](https://github.com/spiraldb/pivco/pull/366))
+- *(cuda)* fuse binary expansion with bitmap decoding ([#364](https://github.com/spiraldb/pivco/pull/364))
+- *(cuda)* unpack packed tiles and merge shallow trees in registers ([#361](https://github.com/spiraldb/pivco/pull/361))
+- *(cuda)* group bitmap preparation by length and rANS table ([#360](https://github.com/spiraldb/pivco/pull/360))
+- *(cuda)* record paired measurements for the tree oracle ([#365](https://github.com/spiraldb/pivco/pull/365))
+- *(cuda)* cover entropy tables, sparse bitmaps and corrupt streams ([#362](https://github.com/spiraldb/pivco/pull/362))
+- *(cuda)* isolate CUDA builds and test graph execution on GPU runners ([#353](https://github.com/spiraldb/pivco/pull/353))
+- *(oracle)* replay GPU measurements under size limits ([#351](https://github.com/spiraldb/pivco/pull/351))
+- *(decode)* specialize leaf-pair parsing and short NEON expansion ([#314](https://github.com/spiraldb/pivco/pull/314))
+- *(neon)* renormalize eight rANS lanes per table lookup ([#306](https://github.com/spiraldb/pivco/pull/306))
+- *(bytes)* skip duplicate and over-budget streams before scoring ([#309](https://github.com/spiraldb/pivco/pull/309))
+- *(encode)* separate dense rows from terminal updates in fast tree fitting ([#308](https://github.com/spiraldb/pivco/pull/308))
+- run Miri on the AVX2 kernels at small sizes ([#349](https://github.com/spiraldb/pivco/pull/349))
+- *(simd)* dispatch every SIMD op through per-arch files by CPU level ([#298](https://github.com/spiraldb/pivco/pull/298))
+- *(bytes)* check block layouts and raw copy costs at boundaries ([#318](https://github.com/spiraldb/pivco/pull/318))
+- *(oracle)* check that column estimates follow encoded block boundaries ([#324](https://github.com/spiraldb/pivco/pull/324))
+- *(oracle)* compare blockwise and projected model picks on held-out streams ([#312](https://github.com/spiraldb/pivco/pull/312))
+- *(oracle)* skip dominated rows when combining tree frontiers ([#323](https://github.com/spiraldb/pivco/pull/323))
+- *(oracle)* skip dominated ranges in sorted tree frontiers ([#307](https://github.com/spiraldb/pivco/pull/307))
+- state how tree choice and kernels are judged ([#288](https://github.com/spiraldb/pivco/pull/288))
+- *(neon)* decode vertical tiles in output row order at every bit width ([#310](https://github.com/spiraldb/pivco/pull/310))
+- *(oracle)* check cost-model rankings on held-out decode rounds ([#266](https://github.com/spiraldb/pivco/pull/266))
+- *(oracle)* show real-column decode headroom with bench/oracle ([#264](https://github.com/spiraldb/pivco/pull/264))
+- *(oracle)* refit per-op scales and score model picks per size tier ([#295](https://github.com/spiraldb/pivco/pull/295))
+- *(oracle)* time the size-budget modes against their family's fastest stream ([#293](https://github.com/spiraldb/pivco/pull/293))
+- *(oracle)* summarize preset measurements across columns per family ([#292](https://github.com/spiraldb/pivco/pull/292))
+- *(oracle)* export the model's per-op breakdown for each stream ([#291](https://github.com/spiraldb/pivco/pull/291))
+- *(oracle)* report A/A noise with --aa ([#290](https://github.com/spiraldb/pivco/pull/290))
+- *(oracle)* time encoder presets per bitmap family ([#289](https://github.com/spiraldb/pivco/pull/289))
+- *(oracle)* warm up and time each stream for a minimum sample ([#287](https://github.com/spiraldb/pivco/pull/287))
+- *(oracle)* measure decode under explicit size limits ([#263](https://github.com/spiraldb/pivco/pull/263))
+- *(oracle)* save and replay the measured Pareto frontier ([#261](https://github.com/spiraldb/pivco/pull/261))
+- *(oracle)* refine measured trees with a random control ([#256](https://github.com/spiraldb/pivco/pull/256))
+- *(oracle)* report repeated wins and inspect tree shapes ([#255](https://github.com/spiraldb/pivco/pull/255))
+- *(oracle)* cache searches and pin replayable tree targets ([#254](https://github.com/spiraldb/pivco/pull/254))
+- *(oracle)* measure checked decode with pivco-oracle --measure ([#253](https://github.com/spiraldb/pivco/pull/253))
+- *(oracle)* add a standalone pivco-oracle tree search binary ([#252](https://github.com/spiraldb/pivco/pull/252))
+- *(deps)* update dtolnay/rust-toolchain digest ([#300](https://github.com/spiraldb/pivco/pull/300))
+- *(deps)* update marcoieni/release-plz-action digest to 9e6a522 ([#301](https://github.com/spiraldb/pivco/pull/301))
+- remove redundant code and scope lint exceptions ([#305](https://github.com/spiraldb/pivco/pull/305))
+- *(avx512)* cut byte-rANS encode to 2 gathers with zero-byte fast path ([#148](https://github.com/spiraldb/pivco/pull/148))
+- add an encode matrix of kernel cells to CodSpeed ([#297](https://github.com/spiraldb/pivco/pull/297))
+- *(avx512)* fuse the stacked root merges under a Flat3 child ([#303](https://github.com/spiraldb/pivco/pull/303))
+- add a stacked two-merge cell under a Flat3 sibling to the kernel matrix ([#302](https://github.com/spiraldb/pivco/pull/302))
+- harden the kernel matrix inputs, checks and reading rules ([#299](https://github.com/spiraldb/pivco/pull/299))
+- *(x86)* count exceptions to a dominant byte with AVX2 ([#186](https://github.com/spiraldb/pivco/pull/186))
+- add a kernel matrix of decode cells to CodSpeed ([#296](https://github.com/spiraldb/pivco/pull/296))
+- add JPEG, PNG and Zstd entropy streams with a per-format vs-C table ([#212](https://github.com/spiraldb/pivco/pull/212))
+- *(vs-c)* alternate head and base runs ([#283](https://github.com/spiraldb/pivco/pull/283))
+- *(vs-c)* post a summary comment and link per-case tables ([#282](https://github.com/spiraldb/pivco/pull/282))
+- *(all)* colour a row only when it clears A/A noise ([#281](https://github.com/spiraldb/pivco/pull/281))
+- run the report script unit tests ([#280](https://github.com/spiraldb/pivco/pull/280))
+- *(bytes)* choose vertical packing for 3–7 bit children by tile count ([#250](https://github.com/spiraldb/pivco/pull/250))
+- *(neon)* compute bitmap prefix counts with intrinsics ([#223](https://github.com/spiraldb/pivco/pull/223))
+- show how to reuse decode scratch across byte arrays ([#233](https://github.com/spiraldb/pivco/pull/233))
+
 ## [0.1.0-unstable.8](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.7...pivco-v0.1.0-unstable.8) - 2026-12-19
 
 ### Added
