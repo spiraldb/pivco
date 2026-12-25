@@ -10,7 +10,7 @@
 mod bits;
 mod decode;
 mod encode;
-pub(crate) mod node_wire;
+mod node_wire;
 mod plan;
 mod spine;
 
@@ -26,6 +26,8 @@ pub(crate) use encode::MAX_STACK_DEPTH;
 pub(crate) use encode::encode_block_ranks;
 pub(crate) use encode::encode_block_symbols_spine;
 pub(crate) use encode::encode_two_leaf_block_trusted;
+#[cfg(feature = "gpu")]
+pub(crate) use plan::trace_block_framing;
 pub use spine::RankPredicate;
 
 use crate::bitmap_rans::estimate_node_bitmap_bits;

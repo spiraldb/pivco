@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Experimental device-independent byte decode plans. Planning uses the CPU decoder's
-//! header parser, without decoding any bitmap. Device execution must validate sparse indices,
+//! Experimental device-independent byte decode plans. Planning folds the CPU decoder's
+//! traversal without materializing symbols or bitmaps. Device execution must validate sparse indices,
 //! rANS states/word consumption and bitmap populations before trusting decoded output.
 
 use alloc::vec::Vec;
@@ -134,20 +134,6 @@ fn child_ref(child: ChildSpec, base: u32) -> u32 {
     }
 }
 
-fn visits(nodes: &[Node], root: u32) -> usize {
-    if root & LEAF != 0 {
-        return 0;
-    }
-    let node = nodes[root as usize];
-    if node.n == 0 || (node.kind < 16 || node.kind >= 128) {
-        1
-    } else if node.kind == 64 {
-        1 + visits(nodes, node.left)
-    } else {
-        1 + visits(nodes, node.left).max(visits(nodes, node.right))
-    }
-}
-
 fn resolve(nodes: &[Node], mut root: u32) -> u32 {
     while root & LEAF == 0 && nodes[root as usize].kind == 64 {
         root = nodes[root as usize].left;
@@ -155,75 +141,8 @@ fn resolve(nodes: &[Node], mut root: u32) -> u32 {
     root
 }
 
-fn check_tail(body: &[u8], used: usize) -> Result<()> {
-    pivco_ensure!(
-        used <= body.len() && body.len() - used < 4,
-        "GPU invalid body length"
-    );
-    pivco_ensure!(
-        body[used..].iter().all(|&b| b == 0),
-        "GPU nonzero body padding"
-    );
-    Ok(())
-}
-
-fn plan_node(
-    tree: &crate::PivcoTree,
-    index: u16,
-    n: usize,
-    block: crate::ByteBlock<'_>,
-    hcur: &mut usize,
-    bcur: &mut usize,
-    trace: &mut Recorder<'_>,
-) -> Result<()> {
-    use crate::codec::node_wire::{ParsedNode, parse_internal_node_traced};
-    if n == 0 {
-        return Ok(());
-    }
-    trace.node(index, n);
-    match tree.nodes[usize::from(index)] {
-        PivcoNode::SingleLeaf { .. } => {}
-        PivcoNode::Flat { depth, .. } => {
-            let end = *bcur + (n * usize::from(depth)).div_ceil(8);
-            pivco_ensure!(end <= block.body.len(), "GPU truncated flat codes");
-            trace.field(*bcur, end, Field::FlatCodes);
-            *bcur = end;
-        }
-        PivcoNode::Internal {
-            left_child,
-            right_child,
-            ..
-        } => {
-            let both = matches!(
-                (left_child, right_child),
-                (ChildSpec::Leaf(_), ChildSpec::Leaf(_))
-            );
-            let right = match parse_internal_node_traced(
-                both,
-                n,
-                block.headers,
-                hcur,
-                block.body,
-                bcur,
-                trace,
-            )? {
-                ParsedNode::AllZero => 0,
-                ParsedNode::AllOne => n,
-                ParsedNode::Coded { n_right, .. } => usize::from(n_right),
-            };
-            if let ChildSpec::Node(child) = left_child {
-                plan_node(tree, child, n - right, block, hcur, bcur, trace)?;
-            }
-            if let ChildSpec::Node(child) = right_child {
-                plan_node(tree, child, right, block, hcur, bcur, trace)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 impl DecodePlan {
-    /// Plans a byte stream using the same split-header parser as the CPU decoder.
+    /// Plans a byte stream using the CPU decoder's recursive traversal.
     /// Node sources address the original body buffer. Tile outputs are relative to the view.
     /// Entropy payloads still need validation during device execution.
     ///
@@ -253,9 +172,9 @@ impl DecodePlan {
             let base = plan.nodes.len() as u32;
             let block = view.block(b);
             let offset = view.block_body_offset(b);
-            if view.block_is_raw(b) {
+            let depth = if view.block_is_raw(b) {
                 pivco_ensure!(block.headers.is_empty(), "GPU raw block has headers");
-                check_tail(block.body, view.block_len(b))?;
+                crate::codec::verify_zero_tail_pad(block.body, view.block_len(b))?;
                 pivco_ensure!(base < LEAF, "GPU node index overflow");
                 plan.nodes.push(Node {
                     kind: 9,
@@ -263,6 +182,7 @@ impl DecodePlan {
                     src: offset,
                     ..Node::default()
                 });
+                1
             } else {
                 let tree = view.block_tree(b);
                 pivco_ensure!(
@@ -275,6 +195,7 @@ impl DecodePlan {
                 );
                 let symbols = plan.symbols.len() as u32;
                 plan.symbols.extend_from_slice(&tree.rank_to_sym);
+                plan.nodes.reserve(tree.nodes.len());
                 for node in &tree.nodes {
                     let mut desc = Node {
                         expected_right: u32::MAX,
@@ -306,54 +227,41 @@ impl DecodePlan {
                     current: 0,
                     payload_offset: offset,
                 };
-                let (mut hcur, mut bcur) = (0, 0);
-                plan_node(
-                    tree,
-                    0,
-                    view.block_len(b),
-                    block,
-                    &mut hcur,
-                    &mut bcur,
-                    &mut trace,
-                )?;
-                pivco_ensure!(hcur == block.headers.len(), "GPU trailing node headers");
-                check_tail(block.body, bcur)?;
-            }
+                crate::codec::trace_block_framing(tree, view.block_len(b), block, &mut trace)?
+            };
             for i in base as usize..plan.nodes.len() {
-                if (16..=64).contains(&plan.nodes[i].kind) {
-                    plan.nodes[i].left = resolve(&plan.nodes, plan.nodes[i].left);
-                    plan.nodes[i].right = resolve(&plan.nodes, plan.nodes[i].right);
+                if !(16..=64).contains(&plan.nodes[i].kind) {
+                    continue;
                 }
-            }
-            for (i, node) in plan.nodes[base as usize..].iter_mut().enumerate() {
+                plan.nodes[i].left = resolve(&plan.nodes, plan.nodes[i].left);
+                plan.nodes[i].right = resolve(&plan.nodes, plan.nodes[i].right);
+                let node = &mut plan.nodes[i];
                 let raw_leaves = node.kind == 16
                     && node.left & node.right & LEAF != 0
                     && node.expected_right == u32::MAX;
-                if node.n > 0 && (16..64).contains(&node.kind) && !raw_leaves {
+                if node.n > 0 && node.kind != 64 && !raw_leaves {
                     node.rank = plan.words;
                     plan.words = plan
                         .words
                         .checked_add(node.n.div_ceil(32))
                         .ok_or_else(|| crate::Error::new("GPU bitmap arena overflow"))?;
-                    plan.bitmaps.push(base + i as u32);
+                    plan.bitmaps.push(i as u32);
                 }
             }
             let root = resolve(&plan.nodes, base);
-            let shallow = visits(&plan.nodes, root) <= 3;
-            for pos in (0..view.block_len(b)).step_by(1024) {
-                let tile = Tile {
-                    root,
-                    pos: pos as u32,
-                    out: (payload_offset + pos) as u32,
-                    n: (view.block_len(b) - pos).min(1024) as u32,
-                };
-                if shallow {
-                    plan.shallow_tiles.push(tile);
-                } else {
-                    plan.tiles.push(tile);
-                }
-            }
-            payload_offset += view.block_len(b);
+            let tiles = if depth <= 3 {
+                &mut plan.shallow_tiles
+            } else {
+                &mut plan.tiles
+            };
+            let len = view.block_len(b);
+            tiles.extend((0..len).step_by(1024).map(|pos| Tile {
+                root,
+                pos: pos as u32,
+                out: (payload_offset + pos) as u32,
+                n: (len - pos).min(1024) as u32,
+            }));
+            payload_offset += len;
         }
         Ok(plan)
     }
@@ -411,5 +319,39 @@ fn raw_gpu_blocks_skip_tree_storage() -> Result<()> {
     let plan = DecodePlan::new(view)?;
     assert_eq!(plan.symbols, []);
     assert_eq!(plan.nodes.len(), view.num_blocks());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn gpu_tile_depth_excludes_bypassed_nodes() -> Result<()> {
+    use crate::{ByteOptions, EncodedBytes, PivcoTree};
+
+    // One chain of four splits. Skip the first split in block 1, the
+    // terminal pair in block 2, and every split in the partial block.
+    let tree = PivcoTree::from_bytes(&[1, 0, 0, 1, 0, 1, 1, 0, 2, 1, 0, 3, 0, 4])?;
+    let input: Vec<u8> = (0..=4)
+        .cycle()
+        .take(1024)
+        .chain((1..=4).cycle().take(1024))
+        .chain((0..=3).cycle().take(1024))
+        .chain([4; 71])
+        .collect();
+    for options in [ByteOptions::ph(), ByteOptions::pha()] {
+        let encoded =
+            EncodedBytes::encode_with_tree(&input, tree.clone(), options.with_block_size(1024))?;
+        assert_eq!(encoded.decode()?, input);
+        let plan = DecodePlan::new(encoded.as_view())?;
+        assert_eq!(plan.tiles.len(), 1);
+        assert_eq!(plan.tiles[0].out, 0);
+        assert_eq!(
+            plan.shallow_tiles
+                .iter()
+                .map(|tile| tile.out)
+                .collect::<Vec<_>>(),
+            [1024, 2048, 3072]
+        );
+        assert_eq!(plan.shallow_tiles[2].root, LEAF | 4);
+    }
     Ok(())
 }
