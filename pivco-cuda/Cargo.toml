@@ -11,6 +11,12 @@ publish = false
 [features]
 default = []
 candidates = ["dep:pivco"]
+selector = ["candidates", "pivco/gpu-cost", "dep:serde_json"]
 
 [dependencies]
 pivco = { path = "..", features = ["std"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[[bin]]
+name = "select"
+required-features = ["selector"]

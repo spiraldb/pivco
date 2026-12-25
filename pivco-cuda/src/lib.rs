@@ -5,3 +5,10 @@
 
 #[cfg(feature = "candidates")]
 pub mod candidates;
+
+#[cfg(feature = "selector")]
+mod profile;
+#[cfg(feature = "selector")]
+pub use profile::features;
+#[cfg(feature = "selector")]
+pub mod selector;

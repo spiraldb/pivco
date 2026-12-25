@@ -2403,6 +2403,12 @@ impl<'a> BytesView<'a> {
         (body_entry(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
     }
 
+    /// Offset into the original body buffer, including for a sliced view.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn block_body_offset(&self, block_idx: usize) -> u32 {
+        body_entry(self.offsets, block_idx) & BLOCK_OFFSET_MASK
+    }
+
     /// Borrow the header and body spans for one block. Check [`Self::block_is_raw`]
     /// before passing a block to a decoder.
     #[inline]

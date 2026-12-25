@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from statistics import median
 
@@ -31,7 +32,14 @@ def groups(rows):
     return out
 
 
-def picks(rows, tiers=TIERS):
+def compact_index(scores, pool):
+    """Mirror the first GPU pick in pivco-cuda/src/selector.rs."""
+    cutoff = min(scores) * 1.01
+    return min((i for i, t in enumerate(scores) if t <= cutoff),
+               key=lambda i: (pool[i]["bytes"], scores[i]))
+
+
+def picks(rows, coefficients=None, tiers=TIERS):
     out = {}
     for source, pool in groups(rows).items():
         floor = min(r["bytes"] for r in pool)
@@ -39,7 +47,12 @@ def picks(rows, tiers=TIERS):
         for tier in tiers:
             limit = floor * (100 + tier) // 100
             allowed = [r for r in pool if r["bytes"] <= limit]
-            best = min(allowed, key=lambda r: (median(r["screen_ns"]), r["bytes"], r["stream_sha256"]))
+            score = lambda r: gpu_cost.predict(coefficients, r["work"]) if coefficients else median(r["screen_ns"])
+            if coefficients:
+                best = allowed[compact_index(list(map(score, allowed)), allowed)]
+            else:
+                # Preserve measured optima and frozen screening files.
+                best = min(allowed, key=lambda r: (score(r), r["bytes"], r["stream_sha256"]))
             choices[str(tier)] = dict(name=best["name"], stream_sha256=best["stream_sha256"], limit=limit)
         out[source] = choices
     return out
@@ -83,15 +96,42 @@ def replay(row, floor):
                 overhead_pct=100 * (row["bytes"] - floor) / floor)
 
 
+def shortlist(pool, coefficients, limit):
+    """Nominate the smallest file and up to two different tree builders, without timings."""
+    allowed = [r for r in pool if r["bytes"] <= limit]
+    smallest = min(allowed, key=lambda r: (r["bytes"], r["stream_sha256"]))
+    selected = [smallest]
+    builders = set()
+    for row in sorted(allowed, key=lambda r: (
+            gpu_cost.predict(coefficients, r["work"]), r["bytes"], r["stream_sha256"])):
+        # Avoid spending both trials on segment lengths of the same builder.
+        name = row["name"].rsplit("/", 1)[-1]
+        builder = re.sub(r"-s[0-9]+$", "", re.sub(r"^(?:ph|pha|oppha)-", "", name))
+        if builder in builders:
+            continue
+        builders.add(builder)
+        if row is not smallest:
+            selected.append(row)
+        if len(builders) == 2:
+            break
+    return selected
+
+
+def paired_speed(reference, candidate):
+    return median(a / b for a, b in zip(reference["replay_ns"], candidate["replay_ns"]))
+
+
 def report(rows, frozen=None, target_gbs=1000.0):
     if not math.isfinite(target_gbs) or target_gbs <= 0:
         raise ValueError("speed target must be finite and positive")
     validate_rows(rows)
+    unique = [r for pool in groups(rows).values() for r in pool]
+    coefficients = gpu_cost.fit(unique)
     frozen = frozen if frozen is not None else picks(rows)
     if frozen != picks(rows):
         raise ValueError("frozen screening choices differ")
-    result = dict(boundary=gpu_cost.BOUNDARY, smallest={},
-                  target_GBs=target_gbs, smallest_at_target={}, tiers={})
+    result = dict(boundary=gpu_cost.BOUNDARY, coefficients=coefficients, smallest={},
+                  target_GBs=target_gbs, smallest_at_target={}, tiers={}, leave_input_out={})
     for source, pool in groups(rows).items():
         floor = min(r["bytes"] for r in pool)
         result["smallest"][source] = dict(bytes=floor, distinct_streams=len(pool),
@@ -104,10 +144,26 @@ def report(rows, frozen=None, target_gbs=1000.0):
             result["smallest_at_target"][source] = dict(
                 name=pick["name"], screen_GBs=pick["raw_bytes"] / median(pick["screen_ns"]),
                 **replay(pick, floor))
+        training = [r for r in unique if r["input_sha256"] != source]
+        held_out = gpu_cost.fit(training) if training else None
+        model_picks = picks(pool, held_out)[source] if held_out else None
         scored = {}
         for tier, selected in frozen[source].items():
             measured = next(r for r in pool if r["name"] == selected["name"])
             row = dict(selected, **replay(measured, floor))
+            if model_picks:
+                candidate = next(r for r in pool if r["name"] == model_picks[tier]["name"])
+                trials = shortlist(pool, held_out, selected["limit"])
+                winner = min(trials, key=lambda r: (median(r["screen_ns"]), r["bytes"], r["stream_sha256"]))
+                row.update(
+                    model_pick=candidate["name"],
+                    model_replay=replay(candidate, floor),
+                    model_vs_screen_pick=paired_speed(measured, candidate),
+                    shortlist=[r["name"] for r in trials],
+                    shortlist_pick=winner["name"],
+                    shortlist_replay=replay(winner, floor),
+                    shortlist_vs_screen_pick=paired_speed(measured, winner),
+                )
             scored[tier] = row
         # Compare the fastest screen pick among the k smallest distinct streams.
         ranked = sorted(pool, key=lambda r: (r["bytes"], r["stream_sha256"]))
@@ -116,6 +172,10 @@ def report(rows, frozen=None, target_gbs=1000.0):
                 pick = min(ranked[:k], key=lambda r: median(r["screen_ns"]))
                 scored[f"top-{k}"] = dict(name=pick["name"], **replay(pick, floor))
         result["tiers"][source] = scored
+        if held_out:
+            result["leave_input_out"][source] = dict(coefficients=held_out,
+                median_relative_error=median(abs(gpu_cost.predict(held_out, r["work"]) /
+                                                median(r["replay_ns"]) - 1) for r in pool))
     return result
 
 

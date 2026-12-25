@@ -170,6 +170,47 @@ fn golden_files_decode_through_every_read_path() {
     });
 }
 
+#[cfg(all(feature = "gpu", not(pivco_bless)))]
+#[test]
+fn gpu_plans_cover_golden_views() {
+    each_case(|_, case| {
+        let encoded = EncodedBytes::from_bytes(case.bytes)?;
+        let full = encoded.as_view();
+        for start in [0, full.num_blocks() / 2] {
+            let view = full.slice_blocks(start..full.num_blocks())?;
+            let plan = crate::gpu::DecodePlan::new(view)?;
+            let mut tiles = plan.tiles;
+            tiles.extend(plan.shallow_tiles);
+            tiles.sort_unstable_by_key(|tile| tile.out);
+            let mut out = 0;
+            for tile in tiles {
+                assert_eq!(tile.out as usize, out);
+                let block = out / view.block_size();
+                assert_eq!(tile.pos as usize, out % view.block_size());
+                let remaining = view.block_len(block) - tile.pos as usize;
+                assert_eq!(tile.n as usize, remaining.min(1024));
+                if view.block_is_raw(block) {
+                    let node = plan.nodes[tile.root as usize];
+                    assert_eq!(node.kind, 9);
+                    let src = node.src as usize;
+                    let body = view.block(block).body;
+                    assert_eq!(&full.bodies()[src..src + body.len()], body);
+                }
+                out += tile.n as usize;
+            }
+            assert_eq!(out, view.len());
+            let mut words = 0;
+            for index in plan.bitmaps {
+                let node = plan.nodes[index as usize];
+                assert_eq!(node.rank, words);
+                words += node.n.div_ceil(32);
+            }
+            assert_eq!(words, plan.words);
+        }
+        Ok(())
+    });
+}
+
 /// The cases Miri decodes, in about a minute: every bitmap marker kind, a flipped rANS table,
 /// vertical tiles of every depth, segment trees and raw blocks.
 /// [`miri_cases_cover_every_kind_of_payload`] checks that they still do.

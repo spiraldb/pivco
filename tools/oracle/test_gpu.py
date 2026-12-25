@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""GPU oracle selection tests; no CUDA installation required."""
+"""GPU oracle selection/calibration tests; no CUDA installation required."""
 import copy
 import json
 import tempfile
@@ -8,6 +8,14 @@ import unittest
 
 import gpu
 import gpu_cost
+
+
+class GpuCostTests(unittest.TestCase):
+    def test_bad_calibration_and_metadata(self):
+        for value in (-1, float("nan"), float("inf"), 0):
+            coefficients = dict.fromkeys(gpu_cost.TERMS, 0.0) | {"launches": value}
+            with self.assertRaises(ValueError):
+                gpu_cost.validate(coefficients)
 
 
 class GpuOracleTests(unittest.TestCase):
@@ -21,16 +29,30 @@ class GpuOracleTests(unittest.TestCase):
                                  alias=None, screen_ns=[time, time], replay_ns=[time, time], encode_ns=[100]))
         return rows
 
+    def test_prediction_ties_do_not_change_measured_oracle(self):
+        pool = [self.rows()[0] | dict(name=name, bytes=size, stream_sha256=name,
+                work=dict.fromkeys(gpu_cost.TERMS, 0) | {"read_bytes": cost},
+                screen_ns=[cost, cost])
+                for name, size, cost in [("fast", 110, 100), ("compact", 105, 101),
+                                         ("outside", 100, 102), ("oversized", 111, 10)]]
+        coefficients = dict.fromkeys(gpu_cost.TERMS, 0) | {"read_bytes": 1}
+        self.assertEqual(gpu.picks(pool, coefficients)["a"]["10"]["name"], "compact")
+        self.assertEqual(gpu.picks(pool)["a"]["10"]["name"], "fast")
+        self.assertEqual(gpu.compact_index([0, 0, 1], pool), 1)
+
     def test_budget_limit_and_replay_does_not_select(self):
         rows = self.rows()
         frozen = gpu.picks(rows)
         self.assertEqual(frozen["a"]["5"]["name"], "asmall")
         self.assertEqual(frozen["a"]["20"]["name"], "afast")
+        before = gpu_cost.fit(rows)
         rows[1]["replay_ns"] = [10000, 10000]
         self.assertEqual(gpu.picks(rows), frozen)
+        self.assertEqual(gpu_cost.fit(rows), before)
         report = gpu.report(rows, frozen)
         self.assertEqual(report["tiers"]["a"]["20"]["replay_ns"], 10000)
         self.assertAlmostEqual(report["tiers"]["a"]["20"]["replay_GBs"], 0.1)
+        self.assertEqual(set(report["leave_input_out"]), {"a", "b", "c"})
 
     def test_smallest_at_target_never_reselects_on_replay(self):
         rows = self.rows()
@@ -45,7 +67,7 @@ class GpuOracleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gpu.report(rows, target_gbs=bad)
 
-    def test_size_floor_includes_other_encoders(self):
+    def test_size_floor_includes_other_encoders_and_reports_model_bytes(self):
         rows = self.rows()
         for row in rows:
             row["name"] += "/pha" if row["bytes"] == 100 else "/ph"
@@ -57,6 +79,20 @@ class GpuOracleTests(unittest.TestCase):
         self.assertEqual(tiers["5"]["bytes"], 100)
         self.assertEqual(tiers["10"]["bytes"], 110)
         self.assertEqual(tiers["10"]["overhead_pct"], 10)
+        self.assertEqual(tiers["10"]["model_replay"]["overhead_pct"], 10)
+
+    def test_shortlist_respects_limit_and_ignores_timing(self):
+        rows = [self.rows()[0] | dict(name=name, bytes=size, stream_sha256=name,
+                work=dict.fromkeys(gpu_cost.TERMS, 0) | {"read_bytes": cost})
+                for name, size, cost in [
+                    ("pha-base", 100, 12), ("ph-d1-s4", 105, 2),
+                    ("pha-d1-s8", 105, 3), ("ph-d2-s4", 103, 4), ("ph-d0-s1", 106, 1),
+                ]]
+        coefficients = dict.fromkeys(gpu_cost.TERMS, 0) | {"read_bytes": 1}
+        names = [r["name"] for r in gpu.shortlist(rows, coefficients, 105)]
+        self.assertEqual(names, ["pha-base", "ph-d1-s4", "ph-d2-s4"])
+        rows[2].update(screen_ns=[0.1, 0.1], replay_ns=[0.1, 0.1])
+        self.assertEqual(names, [r["name"] for r in gpu.shortlist(rows, coefficients, 105)])
 
     def test_aliases_share_reader_pool(self):
         rows = self.rows()

@@ -15,6 +15,9 @@ exclude = [".github/*", "release-plz.toml", "renovate.json", ".git/*", "tools/*"
 [features]
 default = []
 std = []
+# Host-only byte decode plans and explicit cost coefficients.
+gpu = []
+gpu-cost = ["gpu"]
 # Private hooks for the unpublished offline search binary.
 oracle = ["std"]
 
