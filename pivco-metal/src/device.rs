@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
+
+use alloc::{
+    format,
+    rc::Rc,
+    string::{String, ToString},
+};
+use core::{ptr, slice};
+use objc2::{
+    rc::{Retained, autoreleasepool},
+    runtime::ProtocolObject,
+};
+use objc2_foundation::NSString;
+use objc2_metal::*;
+use pivco::{Error, Result};
+
+// Metal's default device discovery requires CoreGraphics on macOS.
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {}
+
+pub(crate) type Buffer = Retained<ProtocolObject<dyn MTLBuffer>>;
+pub(crate) type Pipeline = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
+pub(crate) type Command = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
+
+/// Reusable device, command queue and compiled shader library.
+/// Clone to share the cache across prepared columns on the same host thread.
+#[derive(Clone)]
+pub struct MetalDevice(pub(crate) Rc<Context>);
+
+pub(crate) struct Context {
+    pub device: Retained<ProtocolObject<dyn MTLDevice>>,
+    pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    pub library: Retained<ProtocolObject<dyn MTLLibrary>>,
+}
+
+impl MetalDevice {
+    /// Return None when Metal has no device. Shader or queue failures return an error.
+    pub fn system_default() -> Result<Option<Self>> {
+        autoreleasepool(|_| {
+            let Some(device) = MTLCreateSystemDefaultDevice() else {
+                return Ok(None);
+            };
+            let queue = device
+                .newCommandQueue()
+                .ok_or_else(|| Error::new("Metal queue allocation failed"))?;
+            let library = device
+                .newLibraryWithSource_options_error(
+                    &NSString::from_str(include_str!("decode.metal")),
+                    None,
+                )
+                .map_err(|e| Error::new(format!("Metal shader compilation failed: {e}")))?;
+            Ok(Some(Self(Rc::new(Context {
+                device,
+                queue,
+                library,
+            }))))
+        })
+    }
+
+    pub fn name(&self) -> String {
+        self.0.device.name().to_string()
+    }
+
+    /// Validate the node and tile ABI on the device.
+    pub fn check_abi(&self) -> Result<()> {
+        autoreleasepool(|_| {
+            let pipeline = self.0.pipeline("check_abi")?;
+            let mut bytes = [0u8; 48];
+            for (i, v) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                v.copy_from_slice(&(0x10203040u32 + i as u32).to_le_bytes());
+            }
+            let input = self.0.upload(&bytes)?;
+            let output = self.0.buffer(48)?;
+            let command = self.0.command()?;
+            let encoder = command
+                .computeCommandEncoder()
+                .ok_or_else(|| Error::new("Metal encoder allocation failed"))?;
+            encoder.setComputePipelineState(&pipeline);
+            // SAFETY: the shader reads one 48-byte ABI fixture and writes 48 initialized bytes.
+            unsafe {
+                encoder.setBuffer_offset_atIndex(Some(&input), 0, 0);
+                encoder.setBuffer_offset_atIndex(Some(&output), 0, 1);
+            }
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(size(1), size(1));
+            encoder.endEncoding();
+            finish(&command)?;
+            // SAFETY: dispatch has completed, initialized all bytes and no writer can access output.
+            let decoded =
+                unsafe { slice::from_raw_parts(output.contents().cast::<u8>().as_ptr(), 48) };
+            if decoded != bytes {
+                return Err(Error::new("Metal node/tile ABI mismatch"));
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Context {
+    pub fn pipeline(&self, name: &str) -> Result<Pipeline> {
+        let function = self
+            .library
+            .newFunctionWithName(&NSString::from_str(name))
+            .ok_or_else(|| Error::new(format!("Metal function missing: {name}")))?;
+        self.device
+            .newComputePipelineStateWithFunction_error(&function)
+            .map_err(|e| Error::new(format!("Metal pipeline creation failed: {e}")))
+    }
+
+    pub fn buffer(&self, bytes: usize) -> Result<Buffer> {
+        if bytes.max(4) > self.device.maxBufferLength() {
+            return Err(Error::new("Metal buffer exceeds device limit"));
+        }
+        self.device
+            .newBufferWithLength_options(bytes.max(4), MTLResourceOptions::StorageModeShared)
+            .ok_or_else(|| Error::new("Metal buffer allocation failed"))
+    }
+
+    pub fn upload(&self, bytes: &[u8]) -> Result<Buffer> {
+        let buffer = self.buffer(bytes.len())?;
+        // SAFETY: shared allocation covers the input, is CPU-accessible, and has not been submitted.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                buffer.contents().cast::<u8>().as_ptr(),
+                bytes.len(),
+            )
+        };
+        Ok(buffer)
+    }
+
+    pub fn command(&self) -> Result<Command> {
+        self.queue
+            .commandBuffer()
+            .ok_or_else(|| Error::new("Metal command allocation failed"))
+    }
+}
+
+pub(crate) fn size(width: usize) -> MTLSize {
+    MTLSize {
+        width,
+        height: 1,
+        depth: 1,
+    }
+}
+
+pub(crate) fn finish(command: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<()> {
+    command.commit();
+    command.waitUntilCompleted();
+    if command.status() != MTLCommandBufferStatus::Completed {
+        return Err(Error::new(format!(
+            "Metal command failed: {:?}",
+            command.error()
+        )));
+    }
+    Ok(())
+}

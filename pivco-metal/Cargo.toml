@@ -1,0 +1,23 @@
+[package]
+name = "pivco-metal"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[features]
+default = []
+metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:pivco"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+pivco = { path = "..", default-features = false, features = ["gpu"], optional = true }
+objc2 = { version = "0.6", default-features = false, features = ["alloc"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["alloc", "NSString", "NSError"], optional = true }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "alloc", "MTLAllocation", "MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLCommandEncoder",
+    "MTLBuffer", "MTLResource", "MTLLibrary", "MTLComputePipeline", "MTLComputeCommandEncoder",
+    "MTLBlitCommandEncoder", "MTLTypes",
+], optional = true }
