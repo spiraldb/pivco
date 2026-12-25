@@ -24,6 +24,9 @@ use crate::wire::BitmapMarker;
 
 /// Bitmaps above this percentage of their raw size stay raw.
 const MASK_MAX_RAW_PCT: usize = 94;
+/// Bytes a masked bitmap must save over a raw one: a short node decodes in about the time that
+/// expanding its bitmap takes.
+const MASK_MIN_SAVING: usize = 8;
 
 /// Bitmask of the bits a `len`-bit bitmap uses in its final byte.
 #[inline]
@@ -35,7 +38,7 @@ const fn last_byte_bits(len: usize) -> u8 {
 /// raw one of `nbytes`.
 #[inline]
 pub(crate) fn mask_passes_gate(after_marker: usize, nbytes: usize) -> bool {
-    after_marker * 100 <= nbytes * MASK_MAX_RAW_PCT
+    after_marker * 100 <= nbytes * MASK_MAX_RAW_PCT && after_marker + MASK_MIN_SAVING <= nbytes
 }
 
 /// Literal count and mask bytes, as `(header, body)` bytes.

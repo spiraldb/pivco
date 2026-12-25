@@ -149,6 +149,35 @@ fn err_truncated_raw_bm(nbytes: usize) -> crate::Error {
     pivco_err!("Truncated PIVCO raw bitmap ({nbytes} bytes)")
 }
 
+/// Parses the rest of a masked node's header entry, and its body. Out of line, so that short nodes
+/// with other bitmaps do not pay for it.
+#[inline(never)]
+fn parse_masked_node<'a>(
+    marker: BitmapMarker,
+    n: usize,
+    hdr: &[u8],
+    hcur: &mut usize,
+    body: &'a [u8],
+    bcur: &mut usize,
+    trace: &mut impl Trace,
+) -> Result<EncodedBitmap<'a>> {
+    let count = read_hdr_u16(hdr, hcur)?;
+    trace.header_field(*hcur - 2, *hcur, Field::MaskedCount(count));
+    let start = *bcur;
+    let payload = parse_masked_body(body, bcur, usize::from(count), n)?;
+    let lits_start = *bcur - usize::from(count);
+    trace.field(start, lits_start, Field::MaskedMask);
+    if count > 0 {
+        trace.field(lits_start, *bcur, Field::MaskedBytes);
+    }
+    let unmasked = match marker {
+        BitmapMarker::MaskedZeros => Unmasked::Fill(0x00),
+        BitmapMarker::MaskedOnes => Unmasked::Fill(0xFF),
+        _ => Unmasked::Repeat,
+    };
+    Ok(EncodedBitmap::Masked { payload, unmasked })
+}
+
 /// Parses one internal node's `node_headers` entry and advances `hcur` and `bcur` past its
 /// framing and `body` slice without materializing coded bitmaps.
 ///
@@ -170,7 +199,11 @@ pub(super) fn parse_internal_node_traced<'a>(
     if *hcur >= hdr.len() {
         return Err(err_truncated_hdr());
     }
-    let marker = BitmapMarker::from_byte(hdr[*hcur])?;
+    // Most short nodes are raw, so test for it before the jump over every marker.
+    let marker = match hdr[*hcur] {
+        0x00 => BitmapMarker::Raw,
+        byte => BitmapMarker::from_byte(byte)?,
+    };
     trace.header_field(*hcur, *hcur + 1, Field::BitmapMarker(marker));
     *hcur += 1;
 
@@ -238,21 +271,7 @@ pub(super) fn parse_internal_node_traced<'a>(
         masked @ (BitmapMarker::MaskedZeros
         | BitmapMarker::MaskedOnes
         | BitmapMarker::MaskedRepeat) => {
-            let count = read_hdr_u16(hdr, hcur)?;
-            trace.header_field(*hcur - 2, *hcur, Field::MaskedCount(count));
-            let start = *bcur;
-            let payload = parse_masked_body(body, bcur, usize::from(count), n)?;
-            let lits_start = *bcur - usize::from(count);
-            trace.field(start, lits_start, Field::MaskedMask);
-            if count > 0 {
-                trace.field(lits_start, *bcur, Field::MaskedBytes);
-            }
-            let unmasked = match masked {
-                BitmapMarker::MaskedZeros => Unmasked::Fill(0x00),
-                BitmapMarker::MaskedOnes => Unmasked::Fill(0xFF),
-                _ => Unmasked::Repeat,
-            };
-            EncodedBitmap::Masked { payload, unmasked }
+            parse_masked_node(masked, n, hdr, hcur, body, bcur, trace)?
         }
         BitmapMarker::Rans { flip, table } => {
             let coded_len_u16 = read_hdr_u16(hdr, hcur)?;
