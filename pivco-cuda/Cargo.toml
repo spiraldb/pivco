@@ -10,6 +10,7 @@ publish = false
 
 [features]
 default = []
+cuda = []
 candidates = ["dep:pivco", "pivco/candidates"]
 selector = ["candidates", "pivco/gpu-cost", "dep:serde_json"]
 
@@ -20,3 +21,8 @@ serde_json = { version = "1", optional = true }
 [[bin]]
 name = "select"
 required-features = ["selector"]
+
+[[bench]]
+name = "copy"
+required-features = ["cuda"]
+harness = false
