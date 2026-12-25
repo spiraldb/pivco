@@ -28,16 +28,13 @@ def predict(coefficients, work):
 
 def fit(rows):
     """Nonnegative relative-error least squares, on screening rounds only."""
-    from refit import solve
-    gram = [[0.0] * len(TERMS) for _ in TERMS]
-    rhs = [0.0] * len(TERMS)
-    for row in rows:
+    from refit import normal_equations, solve
+
+    def sample(row):
         y = median(row["screen_ns"])
         if not math.isfinite(y) or y <= 0:
             raise ValueError("nonpositive GPU screening time")
-        x = [row["work"][t] / y for t in TERMS]
-        for i in range(len(TERMS)):
-            rhs[i] += x[i]
-            for j in range(len(TERMS)):
-                gram[i][j] += x[i] * x[j]
+        return [row["work"][t] for t in TERMS], y
+
+    gram, rhs = normal_equations(len(TERMS), map(sample, rows))
     return validate(solve(gram, rhs, TERMS))

@@ -4,7 +4,7 @@
 //! Compare complete Pivco byte streams for GPU decoding.
 
 #[cfg(feature = "candidates")]
-pub mod candidates;
+pub use pivco::candidates;
 
 #[cfg(feature = "selector")]
 mod profile;

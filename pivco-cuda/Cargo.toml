@@ -11,7 +11,7 @@ publish = false
 [features]
 default = []
 cuda = []
-candidates = ["dep:pivco"]
+candidates = ["dep:pivco", "pivco/candidates"]
 selector = ["candidates", "pivco/gpu-cost", "dep:serde_json"]
 
 [dependencies]

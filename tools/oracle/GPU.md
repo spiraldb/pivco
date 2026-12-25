@@ -9,10 +9,10 @@ and requires the same device, binary and measurement settings across inputs.
 
 ```sh
 python3 tools/oracle/gpu.py /tmp/mixed-a /tmp/mixed-b
-cargo test --manifest-path pivco-cuda/Cargo.toml --locked --features candidates
+cargo test -p pivco --locked --features candidates candidates
 ```
 
-The standalone `pivco_cuda::candidates` module builds the candidate pool
+The optional `pivco::candidates` module builds the candidate pool
 without a device. Use `build(data, "mixed", 32768, true)` for a full sweep.
 
 ## Finding the size reference
