@@ -179,8 +179,8 @@ fn sparse_and_rans_both_polarities_and_corruption() {
         }
     }
 
-    // The left subtree collapses to a literal. The raw root still has a
-    // recorded population that must be checked before returning the output.
+    // The left subtree collapses to a literal, so the root takes the packed raw
+    // binary kernel. It still has a recorded population that must be checked.
     let tree = pivco::PivcoTree::from_bytes(&[1, 1, 0, 11, 0, 23, 0, 239]).unwrap();
     let input: Vec<u8> = (0..32768)
         .map(|i| if i % 3 == 0 { 239 } else { 11 })
@@ -310,6 +310,73 @@ fn golden_streams_match_cpu() -> pivco::Result<()> {
 }
 
 #[test]
+fn packed_small_alphabets_exhaust_four_symbol_codes() {
+    // Every packed selector combination, including high-bit symbol values. A raw
+    // parent also exercises eight-symbol windows at arbitrary bit positions.
+    for depth in 2..=4u8 {
+        let symbols: Vec<u8> = (0..1u32 << depth)
+            .map(|rank| (rank as u8).wrapping_mul(197).wrapping_add(83))
+            .collect();
+        let mut flat = vec![depth];
+        flat.extend_from_slice(&symbols);
+        let input: Vec<u8> = (0..1u32 << (4 * depth))
+            .flat_map(|codes| {
+                (0..4).map({
+                    let symbols = &symbols;
+                    move |i| symbols[((codes >> (i * depth)) & ((1 << depth) - 1)) as usize]
+                })
+            })
+            .collect();
+        for raw_parent in [false, true] {
+            let (tree, data) = if raw_parent {
+                let mut wire = vec![1, 0, 251];
+                wire.extend_from_slice(&flat);
+                let mut data = Vec::new();
+                for chunk in input.chunks(11) {
+                    data.push(251);
+                    data.extend_from_slice(chunk);
+                }
+                (PivcoTree::from_bytes(&wire).unwrap(), data)
+            } else {
+                (PivcoTree::from_bytes(&flat).unwrap(), input.clone())
+            };
+            for block_size in [257, 32768] {
+                let encoded = cpu_reference::encode(
+                    &data,
+                    tree.clone(),
+                    ByteOptions::ph().with_block_size(block_size),
+                )
+                .unwrap();
+                assert_eq!(encoded.decode().unwrap(), data);
+                let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
+                for kernel in [Kernel::General, Kernel::Specialized] {
+                    let mut output = vec![0xa5; data.len() + 19];
+                    decoder.decode_into(&mut output, kernel).unwrap();
+                    assert_eq!(&output[..data.len()], data);
+                    assert_eq!(&output[data.len()..], &[0xa5; 19]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn raw_pairs_exhaust_nibbles_and_short_windows() {
+    let mut input = Vec::new();
+    for byte in 0..=255 {
+        for bit in 0..8 {
+            input.push(if byte & (1 << bit) != 0 { 231 } else { 47 });
+        }
+    }
+    for tail in 0..16 {
+        check(
+            &input[..input.len() - tail],
+            ByteOptions::ph().with_block_size(1025),
+        );
+    }
+}
+
+#[test]
 fn mixed_binary_entropy_blocks_and_unaligned_tail() {
     let block = 32767;
     let input: Vec<u8> = (0..block * 4 + 23)
@@ -332,7 +399,7 @@ fn mixed_binary_entropy_blocks_and_unaligned_tail() {
 fn rans_refill_rejects_missing_words_at_the_end_of_the_wire() {
     // All states are legal, but the declared stream ends after the initial
     // states or in the first shuffle window. Neither can supply enough
-    // words for a full block.
+    // words for a full block. The general and binary paths share this reader.
     let tree = PivcoTree::from_bytes(&[1, 0, 11, 0, 239]).unwrap();
     for len in [128u16, 130, 254, 256, 258] {
         let [lo, hi] = len.to_le_bytes();
