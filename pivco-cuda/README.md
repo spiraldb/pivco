@@ -56,8 +56,46 @@ within 1% of the best predicted GPU time under the cap, the smallest wins.
 These policies apply to the offline selector. Ordinary byte encoding and
 decoding keep their existing defaults.
 
+For large byte columns without a calibration, try `ByteOptions::pha().with_block_size(32768)
+.with_joint_effort(JointEffort::Shallow(ShallowDepth::D2))` alongside
+the normal encoder. Compare the serialized sizes and measure both streams.
+D1 often favors throughput. D2 can retain more compression.
+
+`Kernel::Specialized` recognizes blocks with one or two routing levels above
+packed groups, symbol pairs or literals. It unpacks the groups in shared
+memory. On aligned blocks, each thread reuses one rank to merge two
+eight-byte windows into one 16-byte store. Deeper or unaligned merges
+use eight-byte windows. Both horizontal and vertical Pivco codes work.
+Two merge levels use 65,664 bytes of dynamic
+shared memory per thread block. One level uses 32,832 bytes and can
+reserve another 8 KiB to scan raw root bitmaps during decode. The fused
+scan runs when at least half the roots in the group launch are raw.
+
 For large batches with rANS bitmaps, the decoder groups jobs by length
 and table. It aligns each group to four warps so all warps in a block
 can share a single lookup table. The padding lives in the GPU job list
 and leaves the encoded file unchanged. Binary roots expand directly
 using a warp-local table and the same buffered rANS reader.
+
+For throughput, also try the following existing settings. PH stores
+raw bitmaps, so a single split over packed codes can run in one kernel.
+Measure the size increase before selecting it, especially for skewed data.
+
+```rust
+use pivco::{ByteOptions, JointEffort, ShallowDepth};
+
+let opts = ByteOptions::ph()
+    .with_block_size(32768)
+    .with_segment_blocks(16)
+    .with_joint_effort(JointEffort::Shallow(ShallowDepth::D1));
+```
+
+For an unordered column with a known histogram, another option is to
+build a tree with `PivcoTree::from_bytes` and use
+`EncodedBytes::encode_with_tree`. For example, sort the 256 possible
+bytes by descending frequency. Put the first eight in a 3-bit group,
+the next 16 in a 4-bit group and the next 128 in a 7-bit group. Use a
+root split between the first group and a split over the other two.
+This covers at most 152 distinct values. Unused slots must contain
+distinct unused symbols. Frequency order does not preserve symbol order,
+so use ordered trees for ordered range queries.
