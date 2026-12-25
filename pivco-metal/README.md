@@ -33,3 +33,25 @@ the timed path and verify output and sentinel bytes after completion.
 MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 cargo test --locked --release \
     --manifest-path pivco-metal/Cargo.toml --features metal -- --ignored --nocapture
 ```
+
+## Measure the reference decoder
+
+The local benchmark uses 64 MiB of skewed five-symbol values by default.
+Set `PIVCO_METAL_INPUT` to encode every byte of a real column with PHA and
+32 KiB blocks. CPU and GPU decode the same serialized file.
+
+```sh
+cargo bench --locked --manifest-path pivco-metal/Cargo.toml --features metal --bench decode
+PIVCO_METAL_INPUT=column.u8 cargo bench --locked --manifest-path pivco-metal/Cargo.toml --features metal --bench decode
+```
+
+Five samples report median decoded GB/s. Resident Metal timing covers three
+preparation and traversal passes per sample. End-to-end timing includes a
+fresh decoder's planning, allocation, staging, completion and readback.
+Pipeline compilation, encoding and file I/O precede all samples. CPU decode
+reuses its workspace. Output is checked after every measurement.
+
+The `bench/gpu` PR label or workflow `benchmark` input enables this run
+after device tests pass. Read the reported device name. A paravirtual
+runner can establish correctness and timing integration, but physical
+Apple-silicon throughput still needs measurement on the target Mac.
