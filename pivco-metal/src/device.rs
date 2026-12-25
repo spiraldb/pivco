@@ -66,9 +66,46 @@ impl MetalDevice {
     pub fn check_abi(&self) -> Result<()> {
         autoreleasepool(|_| {
             let pipeline = self.0.pipeline("check_abi")?;
+            use core::mem::{offset_of, size_of};
+            use pivco::gpu::{Node, Tile};
+            const {
+                assert!(size_of::<Node>() == 32 && size_of::<Tile>() == 16);
+            }
+            let node = Node {
+                kind: 0x10203040,
+                n: 0x10203041,
+                src: 0x10203042,
+                aux: 0x10203043,
+                left: 0x10203044,
+                right: 0x10203045,
+                rank: 0x10203046,
+                expected_right: 0x10203047,
+            };
+            let tile = Tile {
+                root: 0x10203048,
+                pos: 0x10203049,
+                out: 0x1020304a,
+                n: 0x1020304b,
+            };
+            let fields: [(usize, u32); 12] = [
+                (offset_of!(Node, kind), node.kind),
+                (offset_of!(Node, n), node.n),
+                (offset_of!(Node, src), node.src),
+                (offset_of!(Node, aux), node.aux),
+                (offset_of!(Node, left), node.left),
+                (offset_of!(Node, right), node.right),
+                (offset_of!(Node, rank), node.rank),
+                (offset_of!(Node, expected_right), node.expected_right),
+                (32 + offset_of!(Tile, root), tile.root),
+                (32 + offset_of!(Tile, pos), tile.pos),
+                (32 + offset_of!(Tile, out), tile.out),
+                (32 + offset_of!(Tile, n), tile.n),
+            ];
             let mut bytes = [0u8; 48];
-            for (i, v) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                v.copy_from_slice(&(0x10203040u32 + i as u32).to_le_bytes());
+            let mut expected = [0u8; 48];
+            for (i, (offset, value)) in fields.into_iter().enumerate() {
+                bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+                expected[4 * i..4 * i + 4].copy_from_slice(&value.to_le_bytes());
             }
             let input = self.0.upload(&bytes)?;
             let output = self.0.buffer(48)?;
@@ -88,7 +125,7 @@ impl MetalDevice {
             // SAFETY: dispatch has completed, initialized all bytes and no writer can access output.
             let decoded =
                 unsafe { slice::from_raw_parts(output.contents().cast::<u8>().as_ptr(), 48) };
-            if decoded != bytes {
+            if decoded != expected {
                 return Err(Error::new("Metal node/tile ABI mismatch"));
             }
             Ok(())
