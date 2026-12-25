@@ -299,6 +299,338 @@ __global__ void decode(const Node* nodes, const Tile* tiles, const uint8_t* wire
     }
 }
 
+// Native plans use one aligned load per node. Keep the population in the
+// descriptor so a bad rank can never index a neighboring node's data.
+static uint4 native_node(const Node& node) {
+    const uint32_t kind = node.kind;
+    if (kind == 16 && (node.left & node.right & LEAF))
+        return make_uint4(node.src, node.left, node.right, node.n | (1u << 16));
+    if (kind >= 16 && kind < 128)
+        return make_uint4(node.rank, node.left, node.right, node.n | (16u << 16));
+    uint32_t vertical_end = 0;
+    if (kind >= 128) {
+        const uint32_t d = kind - 128;
+        const uint32_t rows = d == 4 ? 2 : (d == 2 || d == 6 ? 4 : 8);
+        vertical_end = node.n & ~(64 * rows - 1);
+    }
+    return make_uint4(node.src, kind ? node.aux : node.left, vertical_end, node.n | (kind << 16));
+}
+
+// Decode four small-alphabet symbols with register byte permutations.
+// Byte loads keep this valid for any alphabet alignment.
+template<unsigned DEPTH>
+__device__ __forceinline__ uint32_t small_flat4(uint32_t codes, uint4 alphabet) {
+    if constexpr (DEPTH == 2) {
+        uint32_t selectors = codes & 255;
+        selectors = (selectors | (selectors << 4)) & 0x0f0f;
+        selectors = (selectors | (selectors << 2)) & 0x3333;
+        return __byte_perm(alphabet.x, alphabet.x, selectors);
+    } else if constexpr (DEPTH == 3) {
+        uint32_t selectors = (codes & 63) | ((codes & 4032) << 2);
+        selectors = (selectors & 0x0707) | ((selectors & 0x3838) << 1);
+        return __byte_perm(alphabet.x, alphabet.y, selectors);
+    } else {
+        const uint32_t selectors = codes & 0x7777;
+        const uint32_t lo = __byte_perm(alphabet.x, alphabet.y, selectors);
+        const uint32_t hi = __byte_perm(alphabet.z, alphabet.w, selectors);
+        return __byte_perm(lo, hi, 0x3210 | ((codes >> 1) & 0x4444));
+    }
+}
+template<unsigned DEPTH>
+__device__ __forceinline__ uint4 small_alphabet(const uint8_t* alphabet) {
+    uint4 result = make_uint4(u32le(alphabet), 0, 0, 0);
+    if constexpr (DEPTH >= 3) result.y = u32le(alphabet + 4);
+    if constexpr (DEPTH == 4) { result.z = u32le(alphabet + 8); result.w = u32le(alphabet + 12); }
+    return result;
+}
+template<unsigned DEPTH>
+__device__ __forceinline__ uint4 decode_flat16(const uint8_t* wire, uint32_t src, uint32_t i,
+                                               const uint8_t* alphabet) {
+    const uint32_t bit = i * DEPTH;
+    const uintptr_t address = reinterpret_cast<uintptr_t>(wire + src + bit / 8);
+    const uint32_t shift = (address & 3) * 8 + (bit & 7);
+    const uint32_t* p = reinterpret_cast<const uint32_t*>(address & ~uintptr_t(3));
+    constexpr unsigned WORDS = (16 * DEPTH + 31) / 32;
+    // Packed input and decoded windows are streamed once. Prefer evicting
+    // these lines over the descriptors and alphabets reused by other warps.
+    uint32_t input[WORDS + 1], stream[WORDS + 1];
+    #pragma unroll
+    for (unsigned j = 0; j <= WORDS; ++j)
+        input[j] = (j == 0 || 16 * DEPTH + shift > 32 * j) ? __ldcs(p + j) : 0;
+    #pragma unroll
+    for (unsigned j = 0; j < WORDS; ++j)
+        stream[j] = __funnelshift_r(input[j], input[j + 1], shift);
+    stream[WORDS] = 0;
+    if constexpr (DEPTH >= 2 && DEPTH <= 4) {
+        const uint4 symbols = small_alphabet<DEPTH>(alphabet);
+        uint4 result = make_uint4(0, 0, 0, 0);
+        #pragma unroll
+        for (uint32_t k = 0; k < 4; ++k) {
+            const uint32_t bit = k * 4 * DEPTH, word = bit / 32, offset = bit & 31;
+            const uint32_t codes = offset + 4 * DEPTH > 32
+                ? __funnelshift_r(stream[word], stream[word + 1], offset) : stream[word] >> offset;
+            const uint32_t value = small_flat4<DEPTH>(codes, symbols);
+            if (k == 0) result.x = value;
+            else if (k == 1) result.y = value;
+            else if (k == 2) result.z = value;
+            else result.w = value;
+        }
+        return result;
+    }
+    uint4 packed = make_uint4(0, 0, 0, 0);
+    #pragma unroll
+    for (unsigned k = 0; k < 16; ++k) {
+        constexpr uint32_t mask = (1u << DEPTH) - 1;
+        const unsigned word = k * DEPTH / 32, offset = k * DEPTH % 32;
+        const uint32_t code = offset + DEPTH > 32
+            ? __funnelshift_r(stream[word], stream[word + 1], offset)
+            : stream[word] >> offset;
+        const uint32_t value = uint32_t(alphabet[code & mask]) << (8 * (k & 3));
+        if (k < 4) packed.x |= value;
+        else if (k < 8) packed.y |= value;
+        else if (k < 12) packed.z |= value;
+        else packed.w |= value;
+    }
+    return packed;
+}
+
+// Tail loads may consume the zero guard after the body.
+__device__ __forceinline__ void store_window(uint8_t* dst, uint4 v, unsigned valid) {
+    if (valid == 16 && !(reinterpret_cast<uintptr_t>(dst) & 15)) {
+        __stcs(reinterpret_cast<uint4*>(dst), v);
+        return;
+    }
+    #pragma unroll
+    for (unsigned k = 0; k < 16; ++k) if (k < valid) {
+        const unsigned word = k < 4 ? v.x : k < 8 ? v.y : k < 12 ? v.z : v.w;
+        dst[k] = uint8_t(word >> ((k & 3) * 8));
+    }
+}
+
+__device__ __forceinline__ uint32_t expand_binary4(uint32_t nibble, uint32_t left, uint32_t right) {
+    // Four copies seven bits apart put one successive bit in each byte.
+    const uint32_t spread = (nibble * 0x204081u) & 0x01010101u;
+    return left ^ (spread * 255 & (left ^ right));
+}
+
+__device__ void unpack_root(const uint4 root, const Tile tile, const uint8_t* wire,
+                            const uint8_t* symbols, uint8_t* out) {
+    const unsigned depth = root.w >> 16;
+    for (unsigned i = threadIdx.x * 16; i < tile.n; i += 16 * blockDim.x) {
+        uint4 v;
+        switch (depth) {
+            case 0: {
+                const unsigned fill = root.y * 0x01010101u;
+                v = make_uint4(fill, fill, fill, fill);
+                break;
+            }
+            case 1: {
+                // The last two-byte load may read into the zero guard.
+                const uint32_t bits = u16le(wire + root.x + i / 8);
+                const uint32_t left = uint8_t(root.y) * 0x01010101u;
+                const uint32_t right = uint8_t(root.z) * 0x01010101u;
+                v = make_uint4(expand_binary4(bits & 15, left, right),
+                               expand_binary4((bits >> 4) & 15, left, right),
+                               expand_binary4((bits >> 8) & 15, left, right),
+                               expand_binary4(bits >> 12, left, right));
+                break;
+            }
+#define FLAT(D) case D: v = decode_flat16<D>(wire, root.x, tile.pos + i, symbols + root.y); break
+            FLAT(2); FLAT(3); FLAT(4); FLAT(5); FLAT(6); FLAT(7); FLAT(8);
+#undef FLAT
+            default: return;
+        }
+        store_window(out + tile.out + i, v, min(16u, tile.n - i));
+    }
+}
+
+static bool packed_root(const Node& n) {
+    // Collapsed children can still have a stored population. In that
+    // case prepare() continues to validate it before this unpacker.
+    return !n.kind || (n.kind >= 2 && n.kind <= 8)
+        || (n.kind == 16 && (n.left & n.right & LEAF));
+}
+
+// Only the specialized tile list uses these tags. DIRECT16 always spans
+// a full CTA. MERGE8 stores its output length in the low bits.
+constexpr uint32_t DIRECT16 = 1u << 30;
+constexpr unsigned DIRECT_BYTES = 256 * 16;
+constexpr uint32_t MERGE8 = 1u << 31;
+constexpr unsigned MERGE_BYTES = 256 * 8;
+
+// A child supplies a contiguous run of at most eight values. The two child
+// windows can each start at an arbitrary bit offset in their own stream.
+static bool can_merge(const Node* nodes, uint32_t ref, unsigned depth) {
+    if (ref & LEAF) return true;
+    if (!depth) return false;
+    const Node& n = nodes[ref];
+    return n.n && (n.kind == 2 || (n.kind >= 16 && n.kind < 64 &&
+        can_merge(nodes, n.left, depth - 1) && can_merge(nodes, n.right, depth - 1)));
+}
+
+__device__ __forceinline__ unsigned select4(unsigned ranks, unsigned mask, uint2 left, uint2 right) {
+    return __byte_perm(__byte_perm(left.x, left.y, ranks),
+                       __byte_perm(right.x, right.y, ranks), 0x3210u | (mask << 2));
+}
+
+__device__ __forceinline__ unsigned route_mask(unsigned bits) {
+    const unsigned halves = ((bits & 255) * 4097u) & 0x000f000fu;
+    const unsigned pairs = (halves * 65) & 0x03030303u;
+    return (pairs * 9) & 0x11111111u;
+}
+
+// Spread the eight routing bits into nibbles. Multiplication computes the
+// exclusive count of ones in each position (at most seven, so no carries).
+// Subtract from the position for the corresponding count of zeros. Each
+// nibble now selects a byte within the child chosen by that routing bit.
+__device__ __forceinline__ uint2 merge8(unsigned bits, uint2 left, uint2 right) {
+    const unsigned mask = route_mask(bits);
+    const unsigned ones = mask * 0x11111110u;
+    const unsigned zeros = 0x76543210u - ones;
+    const unsigned ranks = zeros ^ ((ones ^ zeros) & (mask * 15));
+    return make_uint2(select4(ranks, mask, left, right),
+                      select4(ranks >> 16, mask >> 16, left, right));
+}
+
+__device__ __forceinline__ unsigned right_before(uint64_t entry, unsigned pos) {
+    return unsigned(entry >> 32) + __popc(unsigned(entry) & ((1u << (pos & 31)) - 1));
+}
+
+template<unsigned DEPTH>
+__device__ __forceinline__ uint2 gather8(unsigned ref, unsigned pos, const uint4* nodes,
+        const uint8_t* wire, const uint8_t* symbols, const uint64_t* ranks) {
+    if (ref & LEAF) {
+        const unsigned fill = uint8_t(ref) * 0x01010101u;
+        return make_uint2(fill, fill);
+    }
+    const uint4 node = __ldg(nodes + ref);
+    const unsigned kind = node.w >> 16, last = (node.w & 65535u) - 1;
+    // A window may contribute zero bytes, including when pos is already
+    // one past the end. Clamp speculative rank loads to the node. Extra
+    // raw bytes land in the wire guard and are discarded by the parent.
+    pos = min(pos, last);
+    if (kind == 2) {
+        const unsigned bits = u32le(wire + node.x + pos / 4) >> ((pos & 3) * 2);
+        const auto table = small_alphabet<2>(symbols + node.y);
+        return make_uint2(small_flat4<2>(bits, table), small_flat4<2>(bits >> 8, table));
+    }
+    unsigned bits;
+    if (kind == 1) {
+        bits = u16le(wire + node.x + pos / 8) >> (pos & 7);
+    } else {
+        const unsigned w = pos / 32;
+        const auto entry = __ldg(ranks + node.x + w);
+        const unsigned hi = unsigned(__ldg(ranks + node.x + min(w + 1, last / 32)));
+        bits = __funnelshift_r(unsigned(entry), hi, pos & 31);
+        if constexpr (DEPTH > 1) {
+            if (!(node.y & node.z & LEAF)) {
+                const unsigned ones = right_before(entry, pos);
+                const auto a = gather8<DEPTH - 1>(node.y, pos - ones, nodes, wire, symbols, ranks);
+                const auto b = gather8<DEPTH - 1>(node.z, ones, nodes, wire, symbols, ranks);
+                return merge8(bits, a, b);
+            }
+        }
+    }
+    const unsigned l = uint8_t(node.y) * 0x01010101u, r = uint8_t(node.z) * 0x01010101u;
+    return make_uint2(expand_binary4(bits & 15, l, r), expand_binary4((bits >> 4) & 15, l, r));
+}
+
+template<bool LOCAL = false>
+__device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsigned pos,
+        const uint8_t* wire, const uint8_t* symbols, const uint64_t* ranks, uint32_t* error) {
+    while (!(ref & LEAF)) {
+        const uint4 node = LOCAL ? nodes[ref] : __ldg(nodes + ref);
+        if (pos >= (node.w & 65535)) { fail(error); return 0; }
+        const uint32_t kind = node.w >> 16;
+        if (kind == 16) {
+            const unsigned index = node.x + pos / 32;
+            const uint64_t entry = LOCAL ? ranks[index] : __ldg(ranks + index);
+            const uint32_t bitmap = uint32_t(entry);
+            const uint32_t bit = (bitmap >> (pos & 31)) & 1;
+            const uint32_t before = uint32_t(entry >> 32) + __popc(bitmap & ((1u << (pos & 31)) - 1));
+            pos = bit ? before : pos - before;
+            ref = bit ? node.z : node.y;
+            continue;
+        }
+        if (kind == 0) { ref = node.y; break; }
+        if (kind == 1) {
+            ref = ((wire[node.x + pos / 8] >> (pos & 7)) & 1) ? node.z : node.y;
+            break;
+        }
+        // Full vertical tiles concatenate 64 independent bit streams.
+        // The final partial tile uses ordinary horizontal packing.
+        const uint32_t d = kind & 127;
+        const bool vertical = pos < node.z;
+        const uint32_t bit = (vertical ? pos / 64 : pos) * d;
+        const uint32_t byte = vertical ? (bit / 8) * 64 + pos % 64 : bit / 8;
+        const uint32_t shift = bit & 7;
+        const uint8_t* src = wire + node.x + byte;
+        uint32_t code = src[0];
+        if (shift + d > 8) code |= uint32_t(src[vertical ? 64 : 1]) << 8;
+        ref = symbols[node.y + ((code >> shift) & ((1u << d) - 1))];
+        break;
+    }
+    return uint8_t(ref);
+}
+
+__global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
+                              const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
+                              const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
+                              uint32_t* error) {
+    const Tile tile = tiles[blockIdx.x];
+    if (cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(*error).load(cuda::memory_order_relaxed)) return;
+    // Full aligned literal and raw windows need neither node loads nor traversal.
+    if (tile.n == DIRECT16) {
+        const unsigned fill = uint8_t(tile.root) * 0x01010101u;
+        const uint4 v = (tile.root & LEAF) ? make_uint4(fill, fill, fill, fill)
+            : __ldcs(reinterpret_cast<const uint4*>(wire + tile.pos) + threadIdx.x);
+        __stcs(reinterpret_cast<uint4*>(out + tile.out) + threadIdx.x, v);
+        return;
+    }
+    // Raw bypass blocks have no tree to walk. Keep a scalar tail for odd
+    // block lengths or sliced outputs with unaligned addresses.
+    if (!(tile.root & LEAF)) {
+        const uint4 root = __ldg(nodes + tile.root);
+        const unsigned kind = root.w >> 16;
+        if (kind <= 8) {
+            unpack_root(root, tile, wire, symbols, out);
+            return;
+        }
+        if (kind == 9) {
+            const uint8_t* src = wire + root.x + tile.pos;
+            uint8_t* dst = out + tile.out;
+            if (((root.x | tile.pos | tile.out | tile.n) & 3) == 0) {
+                if (threadIdx.x * 4 < tile.n)
+                    reinterpret_cast<uint32_t*>(dst)[threadIdx.x] =
+                        reinterpret_cast<const uint32_t*>(src)[threadIdx.x];
+            } else {
+                for (uint32_t i = threadIdx.x; i < tile.n; i += blockDim.x) dst[i] = src[i];
+            }
+            return;
+        }
+    }
+    // Keep the merge separate from packed-root dispatch. Shorter live
+    // ranges here keep the combined kernel at 32 registers on sm_90.
+    if (tile.n & MERGE8) {
+        const unsigned i = 8 * threadIdx.x;
+        if (i >= (tile.n & ~MERGE8)) return;
+        // Aligned groups of eight never cross a root rank word.
+        const uint4 root = __ldg(nodes + tile.root);
+        const unsigned pos = tile.pos + i;
+        const uint64_t entry = __ldg(ranks + root.x + pos / 32);
+        const unsigned bits = unsigned(entry) >> (pos & 31);
+        const unsigned ones = right_before(entry, pos);
+        const auto a = gather8<2>(root.y, pos - ones, nodes, wire, symbols, ranks);
+        const auto b = gather8<2>(root.z, ones, nodes, wire, symbols, ranks);
+        reinterpret_cast<uint2*>(out + tile.out)[threadIdx.x] = merge8(bits, a, b);
+        return;
+    }
+    // Consecutive lanes follow consecutive positions, sharing rank words.
+    for (uint32_t i = threadIdx.x; i < tile.n; i += blockDim.x) {
+        out[tile.out + i] = walk(nodes, tile.root, tile.pos + i, wire, symbols, ranks, error);
+    }
+}
+
 constexpr uint32_t SMALL_BATCH = 2048;
 
 struct Context {
@@ -309,6 +641,9 @@ struct Context {
 #ifdef PIVCO_COST
     uint64_t rank_words = 0;
 #endif
+    uint4* compact = nullptr;
+    Tile* fast_tiles = nullptr;
+    uint32_t nfast = 0;
     cudaStream_t stream = nullptr;
     Node* nodes = nullptr;
     Tile* tiles = nullptr;
@@ -320,6 +655,7 @@ struct Context {
     ~Context() {
         if (stream) cudaStreamDestroy(stream);
         cudaFree(other);
+        cudaFree(fast_tiles); cudaFree(compact);
         cudaFree(nodes); cudaFree(tiles); cudaFree(jobs); cudaFree(tables);
         cudaFree(packed_ranks); cudaFree(wire); cudaFree(symbols); cudaFree(out); cudaFree(error);
     }
@@ -348,11 +684,67 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     ctx->len = len;
     CHECK(cudaStreamCreateWithFlags(&ctx->stream, cudaStreamNonBlocking));
     // Avoid exceptions across the C ABI on large plans.
+    std::unique_ptr<uint4[]> compact(new (std::nothrow) uint4[nnodes]);
+    if (!compact) return int(cudaErrorMemoryAllocation);
+    for (size_t i = 0; i < nnodes; ++i) compact[i] = native_node(nodes[i]);
+    // Direct unpackers normally coalesce all tiles of a block into one CTA.
+    // Short columns have too few blocks to keep the GPU busy. Use two
+    // 256-thread x 16-byte iterations per CTA for 2- and 3-bit roots there.
+    const bool split_small = len <= (8u << 20);
+    // General traversal retains the original list.
+    std::unique_ptr<Tile[]> fast(new (std::nothrow) Tile[ntiles]);
+    if (!fast) return int(cudaErrorMemoryAllocation);
     // At most three unused warp slots per nonempty bucket. DecodePlan
     // emits at most one job per node and reserves the high bit for leaves.
     constexpr size_t padding = BITMAP_BUCKETS * (BITMAP_WARPS - 1);
     std::unique_ptr<uint32_t[]> other(new (std::nothrow) uint32_t[njobs + padding]);
     if (!other) return int(cudaErrorMemoryAllocation);
+    for (size_t i = 0; i < ntiles; ++i) {
+        Tile tile = tiles[i];
+        if (!(tile.root & LEAF)) {
+            const Node& root = nodes[tile.root];
+            // Leaf pairs and packed roots have direct unpackers. For
+            // shallow splits, pair adjacent 1024-byte tiles. Other shapes
+            // and unaligned outputs keep the scalar traversal.
+            if (root.kind >= 16 && root.kind < 64 && !(root.left & root.right & LEAF) &&
+                !((tile.out | root.n) & 7) && can_merge(nodes, tile.root, 3)) {
+                if (tile.pos % MERGE_BYTES) continue;
+                tile.n = std::min(MERGE_BYTES, root.n - tile.pos) | MERGE8;
+            }
+        }
+        // Coalesce four full 1024-byte tiles into one vector copy or fill.
+        // Keep partial windows and misaligned slices on the original path.
+        // A literal root can recur across blocks, so check positions too.
+        const bool literal = tile.root & LEAF;
+        if ((literal || nodes[tile.root].kind == 9) && !(tile.out & 15)) {
+            const unsigned src = literal ? 0 : nodes[tile.root].src + tile.pos;
+            unsigned bytes = 0;
+            size_t end = i;
+            while (end < ntiles && bytes < DIRECT_BYTES &&
+                   tiles[end].root == tile.root && tiles[end].pos == tile.pos + bytes &&
+                   tiles[end].out == tile.out + bytes) {
+                bytes += tiles[end++].n;
+            }
+            if (bytes == DIRECT_BYTES && !(src & 15)) {
+                // DIRECT16 carries an absolute wire offset in pos.
+                fast[ctx->nfast++] = Tile{tile.root, src, tile.out, DIRECT16};
+                i = end - 1;
+                continue;
+            }
+        }
+        if (!(tile.root & LEAF) && packed_root(nodes[tile.root])) {
+            const Node& root = nodes[tile.root];
+            if (split_small && (root.kind == 2 || root.kind == 3)) {
+                constexpr uint32_t window = 8192;
+                if (tile.pos % window) continue;
+                tile.n = std::min(window, root.n - tile.pos);
+            } else {
+                if (tile.pos) continue;
+                tile.n = root.n;
+            }
+        }
+        fast[ctx->nfast++] = tile;
+    }
     for (size_t i = 0; i < njobs; ++i) {
         other[ctx->nother++] = jobs[i];
         ctx->all_raw &= nodes[jobs[i]].kind == 16;
@@ -386,6 +778,8 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
             other[offsets[bucket(nodes[jobs[i]])]++] = jobs[i];
     }
     if (ctx->nother) CHECK(upload(ctx->other, other.get(), ctx->nother));
+    CHECK(upload(ctx->fast_tiles, fast.get(), ctx->nfast));
+    CHECK(upload(ctx->compact, compact.get(), nnodes));
     CHECK(upload(ctx->nodes, nodes, nnodes)); CHECK(upload(ctx->tiles, tiles, ntiles));
     CHECK(upload(ctx->jobs, jobs, njobs));
     CHECK(allocate(ctx->wire, nwire + 16));
@@ -428,7 +822,9 @@ static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
             ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
     else if (count) prepare<TableCache::None><<<blocks, threads, 0, stream>>>(
         ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
-    if (ctx->ntiles) decode<<<ctx->ntiles, 256, 0, stream>>>(
+    if (specialized && ctx->nfast) decode_native<<<ctx->nfast, 256, 0, stream>>>(
+        ctx->compact, ctx->fast_tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
+    else if (!specialized && ctx->ntiles) decode<<<ctx->ntiles, 256, 0, stream>>>(
         ctx->nodes, ctx->tiles, ctx->wire, ctx->symbols, ctx->packed_ranks, ctx->out, ctx->error);
     return int(cudaGetLastError());
 }
