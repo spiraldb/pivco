@@ -53,6 +53,7 @@ use crate::simd::level;
 use crate::simd::map_bytes_lut_bounded;
 use crate::simd::map_bytes_lut_checked;
 use crate::simd::map_bytes_lut_unchecked;
+use crate::simd::merge_cst_cst;
 use crate::simd::patch_unseen_counts;
 use crate::simd::try_encode_flat_root;
 use crate::tree::ChildSpec;
@@ -67,6 +68,7 @@ use crate::tree::huffman_code_lens;
 use crate::tree::sample_histogram_stratified;
 use crate::tree::sample_histogram_unpatched;
 use crate::wire::BLOCK_OFFSET_MASK;
+use crate::wire::BitmapMarker;
 use crate::wire::ContainerHeader;
 use crate::wire::RAW_BLOCK_BIT;
 
@@ -2497,6 +2499,17 @@ impl<'a> BytesView<'a> {
             out.len(),
             self.len
         );
+        if self.block_trees.is_empty()
+            && let PivcoNode::Internal {
+                left_child: ChildSpec::Leaf(left),
+                right_child: ChildSpec::Leaf(right),
+                ..
+            } = self.tree().nodes[0]
+            && let Some(bitmap) = self.raw_pair_bitmap()
+        {
+            merge_cst_cst(lvl, bitmap, self.len, left, right, out);
+            return Ok(());
+        }
         for b in 0..self.num_blocks() {
             if self.block_is_raw(b) {
                 let start = b * self.block_size;
@@ -2516,6 +2529,25 @@ impl<'a> BytesView<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Full bitmap blocks with no intervening pad bytes form a single
+    /// bitmap. Check every boundary before expanding it in one pass.
+    fn raw_pair_bitmap(&self) -> Option<&[u8]> {
+        if self.len == 0 || !self.block_size.is_multiple_of(32) || !self.len.is_multiple_of(32) {
+            return None;
+        }
+        for i in 0..self.num_blocks() {
+            let block = self.block(i);
+            if self.block_is_raw(i)
+                || block.headers != [BitmapMarker::Raw.to_byte()]
+                || block.body.len() != self.block_len(i) / 8
+            {
+                return None;
+            }
+        }
+        let start = (body_entry(self.offsets, 0) & BLOCK_OFFSET_MASK) as usize;
+        Some(&self.bodies[start..start + self.len / 8])
     }
 
     /// Decodes only the blocks overlapping `start..end`, returning the sliced byte range.
