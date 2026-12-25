@@ -93,6 +93,15 @@ Compare speedups with this noise level.
 The workflow saves per-run CSVs, CPU identity, cache and build information
 for 14 days. The model needs no profiling on the reader.
 
+## GPU benchmarks
+
+Add `bench/gpu` to a same-repository PR to measure device throughput on a G5 runner.
+The **GPU benchmarks** workflow runs when the label is added and on subsequent pushes
+or reopens while the label remains. The Actions run summary shows the GPU, driver and
+throughput in decimal GB/s. CUDA correctness tests run independently of this label.
+
+See [CUDA for Pivco](pivco-cuda/README.md) for timing details and local commands.
+
 ## Microbenchmarks
 
 Run the benchmarks:
