@@ -30,10 +30,16 @@ unsafe extern "C" {
         words: usize,
         len: usize,
     ) -> i32;
-    fn pivco_cuda_decode(ctx: *mut c_void, out: *mut u8) -> i32;
-    fn pivco_cuda_time_graph(ctx: *mut c_void, repeats: u32, out: *mut u8, ms: *mut f32) -> i32;
+    fn pivco_cuda_decode(ctx: *mut c_void, out: *mut u8, specialized: bool) -> i32;
+    fn pivco_cuda_time_graph(
+        ctx: *mut c_void,
+        specialized: bool,
+        repeats: u32,
+        out: *mut u8,
+        ms: *mut f32,
+    ) -> i32;
     #[cfg(feature = "cost")]
-    fn pivco_cuda_work(ctx: *const c_void, work: *mut u64);
+    fn pivco_cuda_work(ctx: *const c_void, specialized: bool, work: *mut u64);
     fn pivco_cuda_destroy(ctx: *mut c_void);
     fn pivco_cuda_error(status: i32) -> *const c_char;
 }
@@ -52,9 +58,11 @@ fn check(status: i32) -> Result<()> {
 pub enum Kernel {
     /// General traversal for every tile.
     General,
+    /// Select optimized bitmap and traversal kernels for the uploaded plan.
+    Specialized,
 }
 
-/// Uploaded compressed stream with reusable device allocations and a private CUDA stream.
+/// Uploaded compressed stream with reusable device allocations and private CUDA streams.
 /// Construction validates framing; each decode validates bitmap contents on the device.
 /// Kept on its creating thread because CUDA device selection is thread-local.
 pub struct CudaDecoder {
@@ -103,12 +111,18 @@ impl CudaDecoder {
     }
 
     /// Decodes into host memory and synchronizes. Output is unspecified on corruption errors.
-    pub fn decode_into(&mut self, out: &mut [u8], _kernel: Kernel) -> Result<()> {
+    pub fn decode_into(&mut self, out: &mut [u8], kernel: Kernel) -> Result<()> {
         if out.len() < self.len {
             return Err(Error::new("CUDA output buffer too short"));
         }
         // SAFETY: context is live and exclusively borrowed, and output covers the decoded size.
-        check(unsafe { pivco_cuda_decode(self.ctx, out.as_mut_ptr()) })
+        check(unsafe {
+            pivco_cuda_decode(
+                self.ctx,
+                out.as_mut_ptr(),
+                matches!(kernel, Kernel::Specialized),
+            )
+        })
     }
 
     /// Times a CUDA graph containing `repeats` complete decodes, excluding capture and
@@ -117,7 +131,7 @@ impl CudaDecoder {
     /// Both poison and download are outside the events. Returns milliseconds per decode.
     pub fn time_device_graph(
         &mut self,
-        _kernel: Kernel,
+        kernel: Kernel,
         repeats: u32,
         out: &mut [u8],
     ) -> Result<f64> {
@@ -128,20 +142,33 @@ impl CudaDecoder {
         }
         let mut ms = 0.0;
         // SAFETY: context is live and exclusively borrowed; output covers the decoded size.
-        check(unsafe { pivco_cuda_time_graph(self.ctx, repeats, out.as_mut_ptr(), &mut ms) })?;
+        check(unsafe {
+            pivco_cuda_time_graph(
+                self.ctx,
+                matches!(kernel, Kernel::Specialized),
+                repeats,
+                out.as_mut_ptr(),
+                &mut ms,
+            )
+        })?;
         Ok(f64::from(ms) / f64::from(repeats))
     }
-
     #[cfg(feature = "cost")]
     /// Work predictors for a complete decode with cached host framing. Launch counts
     /// follow the selected device dispatch, including the validation reset. Traffic
-    /// counts the body, alphabets, output and each materialized bitmap/rank word once.
-    /// It excludes descriptor loads, repeated traversal reads and shared-memory work.
-    /// Use these counts to calibrate the cost model.
-    pub fn work(&self, _kernel: Kernel) -> pivco::gpu::cost::Work {
+    /// counts the body, alphabets, output and each materialized bitmap/rank word once;
+    /// it excludes descriptor loads, repeated traversal reads and shared-memory work.
+    /// These are calibration predictors, not profiler counters or transfer costs.
+    pub fn work(&self, kernel: Kernel) -> pivco::gpu::cost::Work {
         let mut counters = [0u64; 2];
         // SAFETY: the live immutable context is only inspected, and the output has two words.
-        unsafe { pivco_cuda_work(self.ctx, counters.as_mut_ptr()) };
+        unsafe {
+            pivco_cuda_work(
+                self.ctx,
+                matches!(kernel, Kernel::Specialized),
+                counters.as_mut_ptr(),
+            )
+        };
         let rank_bytes = counters[1] * 8;
         pivco::gpu::cost::Work {
             launches: counters[0],

@@ -50,8 +50,8 @@ own objective and cannot certify a minimum file size.
 
 Every preset has two CPU encode timings including serialization. For fixed
 trees these exclude candidate search. Identical containers share GPU timings.
-The executable checks the reference GPU path against the original bytes and verifies
-the output after each timed graph. Reference decode timings exclude host
+The executable checks both GPU paths against the original bytes and verifies
+the output after each timed graph. Specialized decode timings exclude host
 planning, transfers, setup, capture and verification. GB/s counts decoded bytes.
 
 The first half of the rounds selects the fastest median decode within

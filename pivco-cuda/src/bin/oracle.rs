@@ -207,7 +207,7 @@ fn main() -> Result<()> {
         &out.join("identity.json"),
         &json!({
             "paired_cpu": cpu, "schema": 2, "boundary": "gpu-resident-graph", "codec": "pivco-bytes",
-            "framing": "cached-host-plan", "kernel": "general", "family": family,
+            "framing": "cached-host-plan", "kernel": "specialized", "family": family,
             "device_uuid": uuid, "raw_bytes": data.len(),
             "gpu": gpu, "cuda_visible_devices": env::var("CUDA_VISIBLE_DEVICES").ok(),
             "binary_sha256": binary_hash, "input_sha256": source,
@@ -243,14 +243,16 @@ fn main() -> Result<()> {
             let path = out.join(format!("stream-{index}.bin"));
             fs::write(&path, &wire)?;
             let mut gpu = CudaDecoder::new(encoded.as_view())?;
-            gpu.decode_into(&mut decoded, Kernel::General)?;
-            if decoded != data {
-                return Err(format!("GPU round-trip failed for {name}").into());
+            for kernel in [Kernel::General, Kernel::Specialized] {
+                gpu.decode_into(&mut decoded, kernel)?;
+                if decoded != data {
+                    return Err(format!("GPU round-trip failed for {name}").into());
+                }
             }
             streams.push(Stream {
                 wire,
                 hash: sha256(&path)?,
-                work: gpu.work(Kernel::General),
+                work: gpu.work(Kernel::Specialized),
                 paired: if paired {
                     Some(Paired {
                         features: pivco_cuda::features(encoded.as_view())?,
@@ -308,7 +310,7 @@ fn main() -> Result<()> {
                 decoded.fill(0xa5);
             }
             let mut gpu = CudaDecoder::new(encoded.as_view())?;
-            let ns = gpu.time_device_graph(Kernel::General, repeats, &mut decoded)? * 1e6;
+            let ns = gpu.time_device_graph(Kernel::Specialized, repeats, &mut decoded)? * 1e6;
             if !ns.is_finite() || ns <= 0.0 || decoded != data {
                 return Err("invalid GPU timing or timed output".into());
             }
