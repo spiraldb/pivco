@@ -1171,6 +1171,91 @@ static int download(Context* ctx, uint8_t* out) {
     return 0;
 }
 
+// A captured batch borrows all decoder contexts. Fork from one stream and
+// join every branch before ending capture. Each column owns its workspace.
+struct Batch {
+    cudaGraph_t graph = nullptr;
+    cudaGraphExec_t exec = nullptr;
+    cudaEvent_t start = nullptr, stop = nullptr;
+    std::unique_ptr<Context*[]> columns;
+    size_t count;
+    ~Batch() {
+        if (exec) cudaGraphExecDestroy(exec);
+        if (graph) cudaGraphDestroy(graph);
+        if (start) cudaEventDestroy(start);
+        if (stop) cudaEventDestroy(stop);
+    }
+};
+
+extern "C" void pivco_cuda_batch_destroy(Batch* batch) { delete batch; }
+
+extern "C" int pivco_cuda_batch_create(Batch** result, Context* const* columns, size_t count,
+                                       size_t streams) {
+    if (!streams || streams > count) return int(cudaErrorInvalidValue);
+    std::unique_ptr<Batch> batch(new (std::nothrow) Batch);
+    if (!batch) return int(cudaErrorMemoryAllocation);
+    batch->columns.reset(new (std::nothrow) Context*[count]);
+    if (!batch->columns) return int(cudaErrorMemoryAllocation);
+    std::copy_n(columns, count, batch->columns.get());
+    batch->count = count;
+    CHECK(cudaEventCreate(&batch->start));
+    CHECK(cudaEventCreate(&batch->stop));
+    struct Link {
+        cudaEvent_t event = nullptr;
+        ~Link() { if (event) cudaEventDestroy(event); }
+    };
+    std::unique_ptr<Link[]> links(new (std::nothrow) Link[streams]);
+    if (!links) return int(cudaErrorMemoryAllocation);
+    for (size_t i = 0; i < streams; ++i)
+        CHECK(cudaEventCreateWithFlags(&links[i].event, cudaEventDisableTiming));
+    const auto main = columns[0]->stream;
+    auto capture = [&]() -> int {
+        CHECK(cudaEventRecord(links[0].event, main));
+        for (size_t i = 1; i < streams; ++i)
+            CHECK(cudaStreamWaitEvent(columns[i]->stream, links[0].event));
+        for (size_t i = 0; i < count; ++i) {
+            int status = launch(columns[i], true, columns[i % streams]->stream);
+            if (status) return status;
+        }
+        for (size_t i = 1; i < streams; ++i) {
+            CHECK(cudaEventRecord(links[i].event, columns[i]->stream));
+            CHECK(cudaStreamWaitEvent(main, links[i].event));
+        }
+        return 0;
+    };
+    CHECK(cudaStreamBeginCapture(main, cudaStreamCaptureModeThreadLocal));
+    const int status = capture();
+    const auto end = cudaStreamEndCapture(main, &batch->graph);
+    if (status) return status;
+    CHECK(end);
+    CHECK(cudaGraphInstantiate(&batch->exec, batch->graph, 0));
+    *result = batch.release();
+    return 0;
+}
+
+extern "C" int pivco_cuda_batch_decode(Batch* batch, uint8_t* const* out, unsigned repeats, float* ms) {
+    const auto stream = batch->columns[0]->stream;
+    if (ms) {
+        CHECK(cudaGraphLaunch(batch->exec, stream));
+        for (size_t i = 0; i < batch->count; ++i) {
+            const auto c = batch->columns[i];
+            CHECK(cudaMemsetAsync(c->out, 0xa5, c->len, stream));
+        }
+        CHECK(cudaEventRecord(batch->start, stream));
+    }
+    for (unsigned i = 0; i < repeats; ++i) CHECK(cudaGraphLaunch(batch->exec, stream));
+    if (ms) CHECK(cudaEventRecord(batch->stop, stream));
+    // The join makes every output ready, even for contexts whose own stream
+    // was not used. Always validate the results of the actual graph replay.
+    CHECK(cudaStreamSynchronize(stream));
+    if (ms) CHECK(cudaEventElapsedTime(ms, batch->start, batch->stop));
+    for (size_t i = 0; i < batch->count; ++i) {
+        const int result = download(batch->columns[i], out[i]);
+        if (result) return result;
+    }
+    return 0;
+}
+
 extern "C" int pivco_cuda_decode(Context* ctx, uint8_t* out, bool specialized) {
     const int status = launch(ctx, specialized, ctx->stream);
     return status ? status : download(ctx, out);
