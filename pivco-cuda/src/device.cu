@@ -273,6 +273,18 @@ extern "C" int pivco_cuda_time_graph(Context* ctx, uint32_t repeats,
     return status ? status : download(ctx, out);
 }
 
+#ifdef PIVCO_ORACLE
+extern "C" int pivco_cuda_uuid(uint8_t* uuid) {
+    int device = 0;
+    cudaDeviceProp properties{};
+    CHECK(cudaGetDevice(&device));
+    CHECK(cudaGetDeviceProperties(&properties, device));
+    static_assert(sizeof(properties.uuid.bytes) == 16);
+    std::copy_n(properties.uuid.bytes, 16, uuid);
+    return 0;
+}
+#endif
+
 extern "C" void pivco_cuda_destroy(Context* ctx) { delete ctx; }
 extern "C" const char* pivco_cuda_error(int status) {
     return status == -1 ? "corrupt PIVCO bitmap (population, sparse indices, or rANS state/words)"

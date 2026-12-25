@@ -29,7 +29,8 @@ The host checks all bytes after timing.
 Construct `CudaDecoder::new(encoded.as_view())` once, keep its device
 current and call `decode_into(&mut output, Kernel::General)` to materialize
 the column. The decoder owns the uploaded stream and workspace. The
-`cost` feature exposes work counts.
+`cost` feature exposes work counts. Use the `oracle` feature to
+[time candidate trees on the device](../tools/oracle/GPU.md).
 
 ```sh
 cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --bench decode
