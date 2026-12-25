@@ -55,6 +55,5 @@ jobs:
           nvidia-smi
           nvcc --version
           cargo test --locked --release --manifest-path pivco-cuda/Cargo.toml --features cuda
-          cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --bench copy
         env:
           PIVCO_CUDA_ARCH: native
