@@ -198,6 +198,7 @@ pub(in crate::simd) unsafe fn unpack_flat_d3_neon(
 }
 
 #[target_feature(enable = "neon")]
+#[inline]
 pub(in crate::simd) unsafe fn unpack_flat_d4_neon(
     len: usize,
     packed: &[u8],

@@ -247,20 +247,7 @@ fn decode_leaf_pair_root<T: Trace>(
     let (hdr, body) = (block.headers, block.body);
     let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
     let mut dec = DirectDec::new(lvl, tree, hdr, body, &mut bm_buf, trace);
-    match dec.parse(true, len)? {
-        ParsedNode::AllZero => out.fill(left),
-        ParsedNode::AllOne => out.fill(right),
-        ParsedNode::Coded { bm, .. } => dec.fold.pair(
-            out,
-            (left, right),
-            Bitmap {
-                node: 0,
-                len,
-                encoded: bm,
-            },
-            dec.trace,
-        )?,
-    }
+    dec.leaf_pair(0, len, out, left, right)?;
     dec.finish()
 }
 
@@ -409,7 +396,11 @@ impl DecodeFold for Cpu<'_> {
         Ok(())
     }
 
-    #[inline]
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "specialize the in-place kernel for each child combination"
+    )]
     fn merge(
         &mut self,
         out: &mut [u8],
@@ -801,7 +792,11 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
         verify_zero_tail_pad(self.body, self.bcur)
     }
 
-    #[inline]
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "propagate the leaf-pair flag to the wire parser"
+    )]
     fn parse(&mut self, pair: bool, len: usize) -> Result<ParsedNode<'a>> {
         parse_internal_node_traced(
             pair,
@@ -823,8 +818,54 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
         out: &mut F::Buffer,
         scratch: &mut F::Buffer,
     ) -> Result<F::Value> {
-        self.decode_node(index, len, out, scratch)
+        self.child(index, len, out, scratch)
             .ok_or_else(|| self.take_err())
+    }
+
+    #[inline]
+    fn child(
+        &mut self,
+        index: u16,
+        len: usize,
+        out: &mut F::Buffer,
+        scr: &mut F::Buffer,
+    ) -> Option<F::Value> {
+        if len == 0 {
+            Some(F::TERMINAL)
+        } else {
+            self.decode_node(index, len, out, scr)
+        }
+    }
+
+    // Specializing the parser here removes the right-count checks on
+    // terminal pairs, which dominate balanced trees with small nodes.
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "keep leaf pair parsing specialized at both call sites"
+    )]
+    fn leaf_pair(
+        &mut self,
+        node: u16,
+        len: usize,
+        out: &mut F::Buffer,
+        left: u8,
+        right: u8,
+    ) -> Result<F::Value> {
+        match self.parse(true, len)? {
+            ParsedNode::AllZero => Ok(F::fill(out, len, left)),
+            ParsedNode::AllOne => Ok(F::fill(out, len, right)),
+            ParsedNode::Coded { bm, .. } => self.fold.pair(
+                out,
+                (left, right),
+                Bitmap {
+                    node,
+                    len,
+                    encoded: bm,
+                },
+                self.trace,
+            ),
+        }
     }
 
     /// None carries failure through the recursion without a Result out-pointer.
@@ -836,9 +877,6 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
         out: &mut F::Buffer,
         scr: &mut F::Buffer,
     ) -> Option<F::Value> {
-        if len == 0 {
-            return Some(F::TERMINAL);
-        }
         self.trace.node(node_idx, len);
         let (left, right) = match self.tree.nodes[usize::from(node_idx)] {
             PivcoNode::SingleLeaf { sym } => {
@@ -875,8 +913,13 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
                 ..
             } => (left_child, right_child),
         };
-        let pair = matches!((left, right), (ChildSpec::Leaf(_), ChildSpec::Leaf(_)));
-        let parsed = match self.parse(pair, len) {
+        if let (ChildSpec::Leaf(l), ChildSpec::Leaf(r)) = (left, right) {
+            return match self.leaf_pair(node_idx, len, out, l, r) {
+                Ok(value) => Some(value),
+                Err(e) => self.fail(e),
+            };
+        }
+        let parsed = match self.parse(false, len) {
             Ok(p) => p,
             Err(e) => return self.fail(e),
         };
@@ -900,20 +943,27 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
         let n_left = len - n_right;
         // Read the left payload first even when the right vector is larger.
         // Put the larger vector in the output tail and the smaller in scratch.
-        let merge = match (left, right) {
-            (ChildSpec::Leaf(left_sym), ChildSpec::Leaf(right_sym)) => {
-                return match self.fold.pair(out, (left_sym, right_sym), bits, self.trace) {
-                    Ok(value) => Some(value),
-                    Err(e) => self.fail(e),
-                };
-            }
+        let result = match (left, right) {
+            (ChildSpec::Leaf(_), ChildSpec::Leaf(_)) => unreachable!("leaf pair handled above"),
             (ChildSpec::Leaf(sym), ChildSpec::Node(idx)) => {
-                let value = self.decode_node(idx, n_right, F::suffix(out, n_left), scr)?;
-                Merge::LeftConstant(sym, n_left, value)
+                let value = self.child(idx, n_right, F::suffix(out, n_left), scr)?;
+                self.fold.merge(
+                    out,
+                    scr,
+                    Merge::LeftConstant(sym, n_left, value),
+                    bits,
+                    self.trace,
+                )
             }
             (ChildSpec::Node(idx), ChildSpec::Leaf(sym)) => {
-                let value = self.decode_node(idx, n_left, F::suffix(out, n_right), scr)?;
-                Merge::RightConstant(sym, n_right, value)
+                let value = self.child(idx, n_left, F::suffix(out, n_right), scr)?;
+                self.fold.merge(
+                    out,
+                    scr,
+                    Merge::RightConstant(sym, n_right, value),
+                    bits,
+                    self.trace,
+                )
             }
             (ChildSpec::Node(left_idx), ChildSpec::Node(right_idx)) if n_left >= n_right => {
                 let left_value = self.decode_node(
@@ -922,21 +972,33 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
                     F::suffix(out, n_right),
                     F::suffix(scr, n_right),
                 )?;
-                let right_value = self.decode_node(right_idx, n_right, scr, out)?;
-                Merge::LeftInPlace(n_right, left_value, right_value)
+                let right_value = self.child(right_idx, n_right, scr, out)?;
+                self.fold.merge(
+                    out,
+                    scr,
+                    Merge::LeftInPlace(n_right, left_value, right_value),
+                    bits,
+                    self.trace,
+                )
             }
             (ChildSpec::Node(left_idx), ChildSpec::Node(right_idx)) => {
-                let left_value = self.decode_node(left_idx, n_left, scr, out)?;
+                let left_value = self.child(left_idx, n_left, scr, out)?;
                 let right_value = self.decode_node(
                     right_idx,
                     n_right,
                     F::suffix(out, n_left),
                     F::suffix(scr, n_left),
                 )?;
-                Merge::RightInPlace(n_left, left_value, right_value)
+                self.fold.merge(
+                    out,
+                    scr,
+                    Merge::RightInPlace(n_left, left_value, right_value),
+                    bits,
+                    self.trace,
+                )
             }
         };
-        match self.fold.merge(out, scr, merge, bits, self.trace) {
+        match result {
             Ok(value) => Some(value),
             Err(e) => self.fail(e),
         }
