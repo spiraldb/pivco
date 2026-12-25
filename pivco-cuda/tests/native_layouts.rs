@@ -601,6 +601,75 @@ fn parallel_frequency_groups_and_general_fallback() -> Result<()> {
 }
 
 #[test]
+fn entropy_root_fuses_with_horizontal_tail_and_checks_population() -> Result<()> {
+    // Exceed the whole-block threshold. Exercise rare pairs as well as
+    // packed tails with a different population in each block.
+    for (block, depth) in [(32768, 1), (32768, 7), (16384, 3)] {
+        let mut seed = 91u32;
+        let input: Vec<u8> = (0..block * (1 + (8 << 20) / block))
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                if seed.is_multiple_of(10) {
+                    1 + ((seed >> 10) & ((1 << depth) - 1)) as u8
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let mut layout = vec![1, 0, 0, depth];
+        if depth == 1 {
+            layout.extend([0, 1, 0, 2]);
+        } else {
+            layout.extend(1..=1 << depth);
+        }
+        let encoded = pivco::EncodedBytes::encode_with_tree(
+            &input,
+            PivcoTree::from_bytes(&layout)?,
+            ByteOptions::pha().with_block_size(block),
+        )?;
+        let plan = DecodePlan::new(encoded.as_view())?;
+        let root = &plan.nodes[0];
+        assert!((32..64).contains(&root.kind));
+        let mut gpu = CudaDecoder::new(encoded.as_view())?;
+        #[cfg(feature = "cost")]
+        {
+            let work = gpu.work(Kernel::Specialized);
+            assert_eq!(work.launches, 2);
+            assert_eq!(work.scan_values, 0);
+        }
+        let mut out = vec![0xa5; input.len() + 7];
+        gpu.decode_into(&mut out, Kernel::Specialized)?;
+        assert_eq!(&out[..input.len()], input);
+        assert_eq!(&out[input.len()..], &[0xa5; 7]);
+        // A flipped marker leaves the entropy stream valid but reverses
+        // the population. Also test a malformed initial rANS state.
+        for flip in [true, false] {
+            let mut wire = encoded.to_bytes()?;
+            let headers = wire.len() - encoded.headers().len();
+            let body = headers - encoded.bodies().len();
+            if flip {
+                wire[headers] ^= 0x40;
+            } else {
+                let start = body + root.src as usize;
+                wire[start..start + 4].fill(0);
+            }
+            let bad = pivco::EncodedBytes::from_bytes(&wire)?;
+            assert!(bad.decode().is_err());
+            let mut gpu = CudaDecoder::new(bad.as_view())?;
+            out.fill(0xa5);
+            assert!(
+                gpu.time_device_graph(Kernel::Specialized, 2, &mut out)
+                    .is_err()
+            );
+            assert!(out.iter().all(|&v| v == 0xa5));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn odd_final_group_writes_only_logical_bytes() -> Result<()> {
     let block = 32768;
     let options = ByteOptions::pha().with_block_size(block);

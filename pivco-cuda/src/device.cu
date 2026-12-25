@@ -25,11 +25,31 @@ __device__ uint32_t u32le(const uint8_t* p) {
 }
 __device__ void fail(uint32_t* error) { atomicExch(error, 1u); }
 
+template<unsigned THREADS>
+__device__ __forceinline__ unsigned block_exclusive_sum(unsigned count) {
+    static_assert(THREADS % 32 == 0);
+    const unsigned lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    unsigned sum = count;
+    #pragma unroll
+    for (unsigned offset = 1; offset < 32; offset *= 2) {
+        const unsigned prev = __shfl_up_sync(FULL, sum, offset);
+        if (lane >= offset) sum += prev;
+    }
+    __shared__ unsigned totals[THREADS / 32];
+    if (lane == 31) totals[warp] = sum;
+    __syncthreads();
+    unsigned carry = sum - count;
+    #pragma unroll
+    for (unsigned i = 0; i < THREADS / 32 - 1; ++i)
+        if (warp > i) carry += totals[i];
+    return carry;
+}
+
 // One 256-thread block scans up to 32768 bits. The final thread reports
 // a population mismatch. Callers must reject it before using any ranks.
 __device__ __forceinline__ bool scan_raw(Node node, const uint8_t* wire, uint64_t* ranks) {
     const uint32_t nw = (node.n + 31) / 32;
-    const unsigned w = threadIdx.x * 4, lane = threadIdx.x % 32;
+    const unsigned w = threadIdx.x * 4;
     const uintptr_t addr = reinterpret_cast<uintptr_t>(wire + node.src);
     const uint32_t* src = reinterpret_cast<const uint32_t*>(addr & ~uintptr_t(3));
     uint32_t values[4], local[4], scan = 0;
@@ -47,19 +67,7 @@ __device__ __forceinline__ bool scan_raw(Node node, const uint8_t* wire, uint64_
         scan += __popc(bits);
     }
     const uint32_t count = scan;
-    #pragma unroll
-    for (int offset = 1; offset < 32; offset *= 2) {
-        const uint32_t prev = __shfl_up_sync(FULL, scan, offset);
-        if (lane >= offset) scan += prev;
-    }
-    __shared__ uint32_t warp_counts[8];
-    const unsigned warp = threadIdx.x / 32;
-    if (lane == 31) warp_counts[warp] = scan;
-    __syncthreads();
-    uint32_t carry = scan - count;
-    #pragma unroll
-    for (unsigned i = 0; i < 7; ++i)
-        if (warp > i) carry += warp_counts[i];
+    const unsigned carry = block_exclusive_sum<256>(count);
     #pragma unroll
     for (unsigned j = 0; j < 4; ++j)
         if (w + j < nw)
@@ -662,6 +670,7 @@ __device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsign
 #include "broad.cuh"
 #include "skew.cuh"
 #include "groups.cuh"
+#include "head.cuh"
 
 __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
                               const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
@@ -729,6 +738,7 @@ struct Context {
     skew::Chain* chains = nullptr;
     Tile* rare = nullptr;
     Tile* groups = nullptr;
+    unsigned head_rows = 0, head_bytes = 0;
     unsigned levels = 1;
     uint32_t ngroups = 0;
     bool single_level = true, local_scan = false;
@@ -944,6 +954,18 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
         }
         fast[ctx->nfast++] = tile;
     }
+    // A homogeneous literal/packed split can fuse the entropy pass
+    // with unpacking, including the small tails from the rare queue.
+    if (ctx->single_level) {
+        ctx->head_rows = head::plan(nodes, group_tiles.get(), ctx->ngroups,
+                                    rare.get(), ctx->nrare, ctx->head_bytes);
+        if (ctx->head_rows) {
+            std::copy_n(rare.get(), ctx->nrare, group_tiles.get() + ctx->ngroups);
+            ctx->ngroups += ctx->nrare;
+            ctx->nrare = 0;
+            for (unsigned i = 0; i < ctx->ngroups; ++i) direct[group_tiles[i].root] = true;
+        }
+    }
     // A few rare branches underfill a second grid. Keep them in the
     // existing nested merge launch when all their subtrees fit.
     if (!ctx->single_level && ctx->nrare && ctx->nrare <= ctx->ngroups / 4) {
@@ -1096,7 +1118,12 @@ static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
     else if (count) prepare<TableCache::None><<<blocks, threads, 0, stream>>>(
         ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
     if (specialized && ctx->ngroups) {
-        if (ctx->single_level) {
+        if (ctx->head_rows) {
+            const auto kernel = ctx->head_rows == 32768 ? head::decode<32768> : head::decode<16384>;
+            kernel<<<ctx->ngroups, head::THREADS, ctx->head_bytes, stream>>>(
+                ctx->nodes, ctx->compact, ctx->groups, ctx->wire, ctx->symbols, ctx->tables,
+                ctx->out, ctx->error);
+        } else if (ctx->single_level) {
             const auto bytes = ctx->local_scan ? groups::SINGLE_BYTES : groups::LEVEL * sizeof(uint4);
             // scan_raw uses exactly eight warps and shared warp counts.
             const unsigned threads = ctx->local_scan ? 256 : 384;

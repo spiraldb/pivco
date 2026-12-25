@@ -71,6 +71,15 @@ shared memory per thread block. One level uses 32,832 bytes and can
 reserve another 8 KiB to scan raw root bitmaps during decode. The fused
 scan runs when at least half the roots in the group launch are raw.
 
+For a group of 16,384- or 32,768-value blocks with a literal on the left
+and a horizontal group or raw pair on the right, the decoder can fuse
+rANS with the merge. One warp expands the bitmap in parallel with three
+warps unpacking the right child. The block reuses its lookup table for
+prefix counts, validates the total and writes the result directly. These
+root ranks stay in shared memory and do not count toward the global rank
+traffic reported by `work()`. The whole group must share a block size and
+meet the alignment and layout requirements.
+
 For large batches with rANS bitmaps, the decoder groups jobs by length
 and table. It aligns each group to four warps so all warps in a block
 can share a single lookup table. The padding lives in the GPU job list
