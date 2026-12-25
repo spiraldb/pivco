@@ -10,15 +10,16 @@ publish = false
 
 [features]
 default = []
-cuda = ["dep:pivco", "pivco/gpu"]
+cuda = ["dep:once_cell", "dep:pivco", "pivco/gpu"]
 cost = ["cuda", "pivco/gpu-cost"]
 oracle = ["cost", "selector"]
 candidates = ["dep:pivco", "pivco/candidates"]
 selector = ["candidates", "pivco/gpu-cost", "dep:serde_json"]
 
 [dependencies]
-pivco = { path = "..", features = ["std"], optional = true }
-serde_json = { version = "1", optional = true }
+pivco = { path = "..", default-features = false, optional = true }
+serde_json = { version = "1", default-features = false, features = ["alloc"], optional = true }
+once_cell = { version = "1", optional = true, default-features = false, features = ["alloc"] }
 
 [[bin]]
 name = "select"

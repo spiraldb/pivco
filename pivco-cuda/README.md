@@ -4,6 +4,13 @@ This standalone crate has no default features. Use `candidates` to build
 tree candidates or `selector` to rank them with a [calibration](../tools/oracle/GPU.md).
 Both run without the CUDA toolkit.
 
+The Rust library uses `no_std` with `alloc`, including the CUDA bindings,
+cost counters and selector. The application supplies a global allocator.
+Device execution still requires a CUDA host with the driver, CUDA runtime
+and C++ runtime. The build script, command-line tools and benches use Rust
+`std`. CI checks the portable selector and its Pivco dependencies on
+`aarch64-unknown-none` without linking a device runtime.
+
 The `cuda` feature enables CUDA compilation and links the runtime. Set
 `CUDA_HOME` to the toolkit directory (default `/usr/local/cuda`). Builds
 target the installed device by default. For cross-compilation set

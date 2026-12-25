@@ -3,6 +3,10 @@
 
 //! Compare complete Pivco byte streams for GPU decoding.
 
+#![no_std]
+
+extern crate alloc;
+
 #[cfg(feature = "candidates")]
 pub use pivco::candidates;
 

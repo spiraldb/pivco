@@ -4,12 +4,14 @@
 //! Offline selection of complete streams with an optional GPU timing pass.
 //! CPU and GPU share the search space and size constraint with independent weights.
 
+#[cfg(feature = "cuda")]
+use alloc::vec;
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 use crate::candidates;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = core::result::Result<T, Box<dyn core::error::Error>>;
 
 /// Default GPU allowance above the smallest complete file in the pool.
 pub const BALANCED_BUDGET_PCT: u32 = 10;
