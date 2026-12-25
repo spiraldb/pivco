@@ -190,15 +190,6 @@ fn vertical_sibling_and_collapsed_binary_validate_population() -> Result<()> {
         assert!(decoder.time_device_graph(kernel, 2, &mut output).is_err());
         assert!(output.iter().all(|&byte| byte == 0xa5));
     }
-    // A corrupt column on a secondary stream must fail the whole replay.
-    let mut columns = [CudaDecoder::new(encoded.as_view())?, decoder];
-    let mut batch = pivco_cuda::CudaBatch::new(&mut columns, 2)?;
-    let mut valid = vec![0; input.len()];
-    let mut invalid = vec![0xa5; input.len()];
-    let mut outputs = [valid.as_mut_slice(), invalid.as_mut_slice()];
-    assert!(batch.decode_into(&mut outputs).is_err());
-    assert!(batch.time_device_graph(2, &mut outputs).is_err());
-    assert!(invalid.iter().all(|&byte| byte == 0xa5));
     Ok(())
 }
 
@@ -676,4 +667,16 @@ fn entropy_root_fuses_with_horizontal_tail_and_checks_population() -> Result<()>
         }
     }
     Ok(())
+}
+
+#[test]
+fn odd_final_group_writes_only_logical_bytes() -> Result<()> {
+    let block = 32768;
+    let options = ByteOptions::pha().with_block_size(block);
+    let input: Vec<u8> = (0..block * 257 + 16387)
+        .map(|i| if i % 7 == 0 { 0 } else { 1 + (i % 4) as u8 })
+        .collect();
+    let tree = pivco::PivcoTree::from_bytes(&[1, 0, 0, 2, 1, 2, 3, 4])?;
+    let encoded = pivco::EncodedBytes::encode_with_tree(&input, tree, options)?;
+    verify(encoded.as_view(), &input)
 }

@@ -13,7 +13,7 @@ default = []
 cuda = ["dep:pivco", "pivco/gpu"]
 cost = ["cuda", "pivco/gpu-cost"]
 oracle = ["cost", "selector"]
-candidates = ["dep:pivco"]
+candidates = ["dep:pivco", "pivco/candidates"]
 selector = ["candidates", "pivco/gpu-cost", "dep:serde_json"]
 
 [dependencies]

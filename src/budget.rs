@@ -88,6 +88,13 @@ const TIE_BAND: f64 = 1.02;
 /// Pessimistic per-byte cost for a block the model cannot estimate.
 const UNKNOWN_NS_PER_BYTE: f64 = 1.0;
 
+/// Both the budgeted encoder and offline search sample only the fast preset.
+pub(crate) fn preset(base: ByteOptions, effort: JointEffort) -> ByteOptions {
+    base.with_allow_flat(true)
+        .with_joint_effort(effort)
+        .with_sampled_histograms(effort == JointEffort::Fast)
+}
+
 /// The candidate option sets for `base`, deduplicated. The first is `base` with flat subtrees,
 /// plain joint effort and exact histograms.
 ///
@@ -95,29 +102,21 @@ const UNKNOWN_NS_PER_BYTE: f64 = 1.0;
 /// the last keep its segmentation; the last builds one tree for the whole input. Order-preserving
 /// trees have no joint effort, so they have the first candidate only.
 pub(crate) fn candidates(base: ByteOptions) -> Vec<ByteOptions> {
-    let anchor = base
-        .with_allow_flat(true)
-        .with_joint_effort(JointEffort::Plain)
-        .with_sampled_histograms(false);
-    let mut out: Vec<ByteOptions> = Vec::new();
-    let mut add = |o: ByteOptions| {
-        if !out.contains(&o) {
-            out.push(o);
-        }
-    };
-    add(anchor);
+    let anchor = preset(base, JointEffort::Plain);
+    let mut out = Vec::with_capacity(7);
+    out.push(anchor);
     if base.tree_mode == PivcoTreeMode::OrderPreserving {
         return out;
     }
-    let exact = anchor.with_joint_effort(JointEffort::Exact);
-    add(exact);
-    add(anchor
-        .with_joint_effort(JointEffort::Fast)
-        .with_sampled_histograms(true));
+    let exact = preset(base, JointEffort::Exact);
+    out.push(exact);
+    out.push(preset(base, JointEffort::Fast));
     for depth in [ShallowDepth::D3, ShallowDepth::D2, ShallowDepth::D0] {
-        add(anchor.with_joint_effort(JointEffort::Shallow(depth)));
+        out.push(preset(base, JointEffort::Shallow(depth)));
     }
-    add(exact.with_segment_blocks(0));
+    if exact.segment_blocks != 0 {
+        out.push(exact.with_segment_blocks(0));
+    }
     out
 }
 
