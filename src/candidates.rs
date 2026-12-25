@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-use pivco::{ByteOptions, EncodedBytes, JointEffort, PivcoTree, ShallowDepth};
+//! Offline tree searches for CPU and GPU readers. Every candidate uses the
+//! standard byte encoder, regardless of where its stream will be decoded.
 
+use crate::budget::preset;
+use crate::{ByteOptions, EncodedBytes, JointEffort, PivcoTree, ShallowDepth, histogram};
+use alloc::{format, string::String, vec, vec::Vec};
+use core::cmp::Reverse;
+
+const MODES: [(&str, ByteOptions); 2] = [("ph", ByteOptions::ph()), ("pha", ByteOptions::pha())];
+const SEGMENTS: &[usize] = &[1, 2, 4, 8, 16, 0];
+
+/// An encoder preset with an optional fixed tree.
 pub struct Candidate {
     pub name: String,
     opts: ByteOptions,
@@ -10,7 +20,8 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    pub fn encode(&self, input: &[u8]) -> pivco::Result<EncodedBytes> {
+    /// Encode the input used to build this pool.
+    pub fn encode(&self, input: &[u8]) -> crate::Result<EncodedBytes> {
         match &self.tree {
             Some(tree) => {
                 EncodedBytes::encode_with_tree(input, PivcoTree::from_bytes(tree)?, self.opts)
@@ -42,125 +53,12 @@ fn group_leaf(symbols: &[u8], width: u8, tree: &mut Vec<u8>) {
     }
 }
 
-/// Extra mixed-pool PHA candidates for a second, size-capped GPU search.
-/// These can change both block size and symbol order. Keep the parent
-/// selection as a fallback and compare complete files against its byte count.
-pub fn compression_layouts(data: &[u8]) -> Vec<Candidate> {
-    let mut hist = [0u64; 256];
-    for &v in data {
-        hist[v as usize] += 1;
-    }
-    let mut symbols: Vec<u8> = (0..=255).filter(|&v| hist[v as usize] != 0).collect();
-    let count = symbols.len();
-    if count < 2 {
-        return Vec::new();
-    }
-    let mut result = Vec::new();
-    let mut add = |name, tree: Vec<u8>, block| {
-        result.push(Candidate {
-            name,
-            opts: ByteOptions::pha().with_block_size(block),
-            tree: Some(tree),
-        });
-    };
-    let natural = symbols.clone();
-    let mut ordered = Vec::new();
-    balanced_tree(&symbols, &mut ordered);
-    symbols.sort_by_key(|&v| std::cmp::Reverse(hist[v as usize]));
-    let mut ranked = Vec::new();
-    balanced_tree(&symbols, &mut ranked);
-    for block in [512, 1024, 2048, 4096, 8192, 16384] {
-        add(format!("pha-local-{block}"), ordered.clone(), block);
-        if ordered != ranked && count > 2 {
-            add(format!("pha-ranked-{block}"), ranked.clone(), block);
-        }
-    }
-
-    // With one symbol beyond a power of two, a single bitmap can
-    // route the most frequent symbol away from a flat tail.
-    if (count - 1).is_power_of_two() && count >= 5 {
-        for (order, sequence) in [("ranked", &symbols), ("local", &natural)] {
-            if order == "local" && natural == symbols {
-                continue;
-            }
-            let mut tree = vec![1, 0, sequence[0]];
-            group_leaf(
-                &sequence[1..],
-                (count - 1).trailing_zeros() as u8,
-                &mut tree,
-            );
-            for block in [16384, 32768] {
-                add(format!("pha-head-{order}-{block}"), tree.clone(), block);
-            }
-        }
-    }
-
-    // Pad only the final group with previously unused symbols.
-    symbols.extend((0..=255).filter(|&v| hist[v as usize] == 0));
-    // A frequent literal followed by a short chain of terminal pairs
-    // avoids unpacking a sparse tail as a full-width group.
-    if (6..=7).contains(&count) {
-        let mut tree = vec![1, 0, symbols[0]];
-        for i in [1, 3, 5] {
-            if i != 5 {
-                tree.push(1);
-            }
-            group_leaf(&symbols[i..i + 2], 1, &mut tree);
-        }
-        add("pha-pairs-16384".into(), tree, 16384);
-    }
-    // Split four groups as ((A,B),(C,D)) and three as (A,(B,C)).
-    // Only two routing levels precede the terminal groups.
-    for widths in [&[1u8, 2, 4][..], &[1, 1, 4], &[2, 3]] {
-        let start: usize = widths.iter().map(|w| 1usize << w).sum();
-        if count <= start || start + (count - start).next_power_of_two() > 256 {
-            continue;
-        }
-        let tail = (count - start).next_power_of_two().trailing_zeros() as u8;
-        if tail < widths[widths.len() - 1] {
-            continue;
-        }
-        let mut name = String::from("pha-partition-");
-        let mut tree = vec![1];
-        let mut offset = 0;
-        for (i, width) in widths.iter().copied().chain([tail]).enumerate() {
-            if (widths.len() == 3 && i % 2 == 0) || (widths.len() == 2 && i == 1) {
-                tree.push(1);
-            }
-            name.push(char::from(b'0' + width));
-            let end = offset + (1 << width);
-            group_leaf(&symbols[offset..end], width, &mut tree);
-            offset = end;
-        }
-        add(name, tree, 32768);
-    }
-    // Runs can leave a much smaller local alphabet than the global
-    // one. Fit each block separately to keep flat unpacking available.
-    if count >= 32 {
-        for block in [2048, 4096] {
-            result.push(Candidate {
-                name: format!("pha-local-d0-{block}"),
-                opts: ByteOptions::pha()
-                    .with_block_size(block)
-                    .with_joint_effort(JointEffort::Shallow(ShallowDepth::D0))
-                    .with_segment_blocks(1),
-                tree: None,
-            });
-        }
-    }
-    result
-}
-
 // A split emits a fixed-width group on the left and continues on the right.
 // Rank by raw code bits only to bound the search. Final eligibility and
 // ordering always use the measured, complete serialized file.
-fn groups(data: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let mut hist = [0u64; 256];
-    for &v in data {
-        hist[v as usize] += 1;
-    }
+fn groups(hist: &[u64; 256]) -> Vec<(String, Vec<u8>)> {
     let mut symbols: Vec<u8> = (0..=255).collect();
-    symbols.sort_by_key(|&v| std::cmp::Reverse(hist[v as usize]));
+    symbols.sort_by_key(|&v| Reverse(hist[v as usize]));
     let count = hist.iter().filter(|&&n| n > 0).count();
     let mut result = Vec::new();
     for levels in [2, 3] {
@@ -236,21 +134,20 @@ fn small_trees(symbols: &[u8]) -> Vec<Vec<u8>> {
     trees
 }
 
-// CPU-only search. Send just the smallest fixed tree to the GPU to bound
-// device memory. Its encode timings exclude this nomination step.
-fn smallest_fixed(data: &[u8], block: usize) -> pivco::Result<Option<Candidate>> {
-    let mut seen = [false; 256];
-    for &v in data {
-        seen[v as usize] = true;
-    }
-    let symbols: Vec<_> = (0..=255u8).filter(|&v| seen[v as usize]).collect();
+// Only nominate one exhaustive-search winner so the replay pool stays small.
+fn smallest_fixed(
+    data: &[u8],
+    block: usize,
+    hist: &[u64; 256],
+) -> crate::Result<Option<Candidate>> {
+    let symbols: Vec<_> = (0..=255u8).filter(|&v| hist[v as usize] != 0).collect();
     if !(2..=4).contains(&symbols.len()) {
         return Ok(None);
     }
     let mut best = None;
     let mut size = usize::MAX;
     for (index, tree) in small_trees(&symbols).into_iter().enumerate() {
-        for (mode, opts) in [("ph", ByteOptions::ph()), ("pha", ByteOptions::pha())] {
+        for (mode, opts) in MODES {
             let candidate = Candidate {
                 name: format!("{mode}-enum-{index}"),
                 opts: opts.with_block_size(block),
@@ -266,16 +163,22 @@ fn smallest_fixed(data: &[u8], block: usize) -> pivco::Result<Option<Candidate>>
     Ok(best)
 }
 
+/// Build a PH, PHA or mixed candidate pool (`"ph"`, `"pha"` or `"mixed"`).
+/// A sweep varies the number of blocks per tree. Mixed pools also try
+/// fixed trees and the order-preserving PHA encoder.
 pub fn build(
     data: &[u8],
     family: &str,
     block: usize,
     sweep: bool,
-) -> pivco::Result<Vec<Candidate>> {
+) -> crate::Result<Vec<Candidate>> {
     let mut out = Vec::new();
     let mixed = family == "mixed";
-    let trees = if mixed { groups(data) } else { Vec::new() };
-    for (mode, base) in [("ph", ByteOptions::ph()), ("pha", ByteOptions::pha())] {
+    let hist = mixed.then(|| histogram(data));
+    let trees = hist.as_ref().map(groups).unwrap_or_default();
+    let default_segments = [ByteOptions::ph().segment_blocks];
+    let segments = if sweep { SEGMENTS } else { &default_segments };
+    for (mode, base) in MODES {
         if !mixed && family != mode {
             continue;
         }
@@ -290,7 +193,7 @@ pub fn build(
                 name: format!("{prefix}{name}"),
                 opts,
                 tree,
-            })
+            });
         };
         let efforts = [
             ("plain", JointEffort::Plain),
@@ -301,17 +204,9 @@ pub fn build(
             ("d2", JointEffort::Shallow(ShallowDepth::D2)),
             ("d3", JointEffort::Shallow(ShallowDepth::D3)),
         ];
-        let segments: &[usize] = if sweep {
-            &[1, 2, 4, 8, 16, 0]
-        } else {
-            &[base.segment_blocks]
-        };
         for &s in segments {
             for (name, effort) in efforts {
-                let opts = base
-                    .with_joint_effort(effort)
-                    .with_sampled_histograms(effort == JointEffort::Fast)
-                    .with_segment_blocks(s);
+                let opts = preset(base, effort).with_segment_blocks(s);
                 let name = if sweep {
                     format!("{name}-s{s}")
                 } else if name == "plain" {
@@ -332,8 +227,7 @@ pub fn build(
         if !sweep {
             add(
                 "exact-single".into(),
-                base.with_joint_effort(JointEffort::Exact)
-                    .with_segment_blocks(0),
+                preset(base, JointEffort::Exact).with_segment_blocks(0),
                 None,
             );
         }
@@ -343,11 +237,6 @@ pub fn build(
     }
     if mixed {
         let base = ByteOptions::op_pha().with_block_size(block);
-        let segments: &[usize] = if sweep {
-            &[1, 2, 4, 8, 16, 0]
-        } else {
-            &[base.segment_blocks]
-        };
         for &s in segments {
             out.push(Candidate {
                 name: format!("oppha-plain-s{s}"),
@@ -356,8 +245,8 @@ pub fn build(
             });
         }
     }
-    if mixed && sweep {
-        out.extend(smallest_fixed(data, block)?);
+    if sweep && let Some(hist) = &hist {
+        out.extend(smallest_fixed(data, block, hist)?);
     }
     Ok(out)
 }
@@ -365,6 +254,19 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_pool_contains_budgeted_presets() -> crate::Result<()> {
+        for (mode, base) in MODES {
+            let pool = build(&[], mode, 4096, false)?;
+            assert_eq!(pool.len(), 8);
+            for opts in crate::budget::candidates(base.with_block_size(4096)) {
+                assert!(pool.iter().any(|c| c.opts == opts && c.tree.is_none()));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn fixed_tree_search_counts_shapes_and_both_polarities() {
         assert_eq!(small_trees(&[0, 1]).len(), 2);
@@ -373,31 +275,15 @@ mod tests {
     }
 
     #[test]
-    fn extra_layouts_round_trip_and_have_distinct_names() {
-        for count in [0u16, 1, 2, 3, 5, 7, 17, 23, 57, 91, 128, 129, 255, 256] {
-            let data: Vec<_> = (0..count)
-                .flat_map(|v| std::iter::repeat_n((v as u8).wrapping_mul(197), 1 + v as usize % 5))
-                .collect();
-            let candidates = compression_layouts(&data);
-            assert_eq!(candidates.is_empty(), count < 2);
-            let mut names = std::collections::HashSet::new();
-            for candidate in candidates {
-                assert!(names.insert(candidate.name.clone()));
-                assert_eq!(candidate.encode(&data).unwrap().decode().unwrap(), data);
-            }
-        }
-    }
-
-    #[test]
-    fn grouped_trees_cover_the_observed_alphabet() {
+    fn grouped_trees_cover_the_observed_alphabet() -> crate::Result<()> {
         for n in 1..=256 {
             let data: Vec<u8> = (0..n).map(|v| (v as u8).wrapping_mul(197)).collect();
-            for (_, bytes) in groups(&data) {
-                let tree = PivcoTree::from_bytes(&bytes).unwrap();
-                let encoded =
-                    EncodedBytes::encode_with_tree(&data, tree, ByteOptions::pha()).unwrap();
-                assert_eq!(encoded.decode().unwrap(), data);
+            for (_, bytes) in groups(&histogram(&data)) {
+                let tree = PivcoTree::from_bytes(&bytes)?;
+                let encoded = EncodedBytes::encode_with_tree(&data, tree, ByteOptions::pha())?;
+                assert_eq!(encoded.decode()?, data);
             }
         }
+        Ok(())
     }
 }

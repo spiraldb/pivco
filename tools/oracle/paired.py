@@ -10,7 +10,7 @@ from pathlib import Path
 from statistics import median
 
 import gpu
-from refit import solve
+from refit import normal_equations, solve
 
 TARGETS = ("cpu", "gpu")
 
@@ -19,15 +19,12 @@ def fit(pool, target):
     """Nonnegative relative-error fit. Replay is never used to fit or rank."""
     terms = sorted(pool[0]["paired"]["features"])
     field = "cpu_screen_ns" if target == "cpu" else "screen_ns"
-    gram = [[0.0] * len(terms) for _ in terms]
-    rhs = [0.0] * len(terms)
-    for row in pool:
+
+    def sample(row):
         time = median((row["paired"] if target == "cpu" else row)[field])
-        x = [row["paired"]["features"][key] / time for key in terms]
-        for i, a in enumerate(x):
-            rhs[i] += a
-            for j, b in enumerate(x):
-                gram[i][j] += a * b
+        return [row["paired"]["features"][key] for key in terms], time
+
+    gram, rhs = normal_equations(len(terms), map(sample, pool))
     weights = solve(gram, rhs, terms)
     if not any(weights.values()) or not all(math.isfinite(w) and w >= 0 for w in weights.values()):
         raise ValueError("invalid paired calibration")

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 use std::{env, path::PathBuf, process::Command};
 
@@ -15,9 +16,6 @@ fn main() {
     let mut nvcc = Command::new(cuda.join("bin/nvcc"));
     if env::var_os("CARGO_FEATURE_COST").is_some() {
         nvcc.arg("-DPIVCO_COST");
-    }
-    if env::var_os("CARGO_FEATURE_ORACLE").is_some() {
-        nvcc.arg("-DPIVCO_ORACLE");
     }
     let status = nvcc
         .args([

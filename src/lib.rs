@@ -101,6 +101,8 @@ extern crate alloc;
 mod bitmap_rans;
 mod budget;
 mod bytes;
+#[cfg(feature = "candidates")]
+pub mod candidates;
 mod codec;
 pub mod cost;
 mod error;
