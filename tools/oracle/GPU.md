@@ -1,23 +1,27 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # GPU byte decode oracle
 
-Run the offline scorer on saved resident-graph measurements. Use one
-directory per input, each containing the run settings in `identity.json`,
-the timed candidates in `rows.json`, the screening picks in `frozen.json`
-and the named stream files. The scorer verifies stream lengths and hashes
-and requires the same device, binary and measurement settings across inputs.
+Use a quiet NVIDIA GPU, a CUDA toolkit, `sha256sum` and `nvidia-smi`. Set the
+architecture for your GPU and run from the repository root. Use a new output
+directory for each input. Each distinct serialized stream remains in host
+memory and on disk. Only one decoder needs to fit on the device at a time.
 
 ```sh
-python3 tools/oracle/gpu.py /tmp/mixed-a /tmp/mixed-b
-cargo test -p pivco --locked --features candidates candidates
+PIVCO_CUDA_ARCH=sm_90 cargo build --manifest-path pivco-cuda/Cargo.toml \
+    --release --features oracle --bin oracle
+bin=pivco-cuda/target/release/oracle
+"$bin" column-a /tmp/mixed-a mixed 32768 8 20 --sweep
+"$bin" column-b /tmp/mixed-b mixed 32768 8 20 --sweep
+python3 tools/oracle/gpu.py /tmp/mixed-a /tmp/mixed-b > report.json
 ```
 
-The optional `pivco::candidates` module builds the candidate pool
-without a device. Use `build(data, "mixed", 32768, true)` for a full sweep.
+Arguments after the input and directory are family (`ph`, `pha` or `mixed`),
+block size, even round count and CUDA graph repetitions per timing.
+Pool only runs with the same settings, device and binary.
 
 ## Finding the size reference
 
-Use a mixed sweep for a common size budget across PH and PHA. A family
+Use `mixed --sweep` for a common size budget across PH and PHA. A family
 run limits the search and its size reference to that family. Mixed results
 include unordered trees, so check compatibility before using a winner for
 an ordered range predicate.
@@ -44,9 +48,11 @@ own objective and cannot certify a minimum file size.
 
 ## Reading the results
 
-Saved runs include two CPU encode timings per preset, including serialization. For fixed
+Every preset has two CPU encode timings including serialization. For fixed
 trees these exclude candidate search. Identical containers share GPU timings.
-Throughput counts decoded bytes and excludes setup and transfers.
+The executable checks the reference GPU path against the original bytes and verifies
+the output after each timed graph. Reference decode timings exclude host
+planning, transfers, setup, capture and verification. GB/s counts decoded bytes.
 
 The first half of the rounds selects the fastest median decode within
 0, 1, 5, 10, 20 and 50 percent of the minimum byte count. The second
@@ -87,9 +93,16 @@ search that encodes the whole candidate pool and rebuilds the finalists.
 The model saves device trials. It does not eliminate the CPU encoding cost.
 
 Use two or more distinct training columns from the same machine and build.
-Run the offline selector from paired measurements with matching identities.
+Keep block size, family, sweep, repetitions and rounds fixed. Put
+`--paired` last. On Linux the oracle records CPU identification from
+`/proc/cpuinfo`. Choose a quiet CPU core for the single-threaded timings.
 
 ```sh
+PIVCO_CUDA_ARCH=sm_90 cargo build --manifest-path pivco-cuda/Cargo.toml \
+    --release --features oracle --bin oracle
+bin=pivco-cuda/target/release/oracle
+"$bin" column-a /tmp/pair-a mixed 32768 8 20 --sweep --paired
+"$bin" column-b /tmp/pair-b mixed 32768 8 20 --sweep --paired
 python3 -B tools/oracle/paired.py --budget 10 /tmp/pair-a /tmp/pair-b > model.json
 ```
 
