@@ -58,6 +58,22 @@ class GpuOracleTests(unittest.TestCase):
         self.assertEqual(tiers["10"]["bytes"], 110)
         self.assertEqual(tiers["10"]["overhead_pct"], 10)
 
+    def test_candidate_names_and_aliases_are_local_to_each_input(self):
+        rows = self.rows()
+        for row in rows:
+            row["name"] = row["name"][1:]
+        # The same alias can precede its canonical row in each run.
+        rows = [dict(row, name="base", alias="small") for row in rows[::2]] + rows
+        report = gpu.report(rows)
+        for source in ("a", "b", "c"):
+            self.assertEqual(report["smallest"][source]["distinct_streams"], 2)
+            self.assertEqual(report["tiers"][source]["0"]["stream_sha256"], source + "small")
+        with self.assertRaisesRegex(ValueError, "duplicate GPU candidate name"):
+            gpu.validate_rows(rows + [rows[0]])
+        rows[3]["name"] = "other"
+        with self.assertRaisesRegex(ValueError, "invalid stream alias"):
+            gpu.validate_rows(rows)
+
     def test_aliases_share_reader_pool(self):
         rows = self.rows()
         alias = copy.deepcopy(rows[0])

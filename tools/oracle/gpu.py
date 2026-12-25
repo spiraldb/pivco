@@ -46,12 +46,11 @@ def picks(rows, tiers=TIERS):
 
 
 def validate_rows(rows):
-    names = set()
+    by_name = {(row["input_sha256"], row["name"]): row for row in rows}
+    if len(by_name) != len(rows):
+        raise ValueError("duplicate GPU candidate name")
     seen = set()
     for row in rows:
-        if row["name"] in names:
-            raise ValueError("duplicate GPU candidate name")
-        names.add(row["name"])
         if row.get("alias") is None:
             key = row["input_sha256"], row["stream_sha256"]
             if key in seen:
@@ -67,7 +66,7 @@ def validate_rows(rows):
             if len(row[field]) < 2 or not all(math.isfinite(v) and v > 0 for v in row[field]):
                 raise ValueError("need at least two positive screening and replay timings")
         if row.get("alias") is not None:
-            canonical = next((r for r in rows if r["name"] == row["alias"]), None)
+            canonical = by_name.get((row["input_sha256"], row["alias"]))
             if canonical is None or canonical.get("alias") is not None or any(row[k] != canonical[k] for k in ("input_sha256", "stream_sha256", "bytes", "raw_bytes", "work", "screen_ns", "replay_ns")):
                 raise ValueError("invalid stream alias")
     for pool in groups(rows).values():
