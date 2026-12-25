@@ -37,6 +37,6 @@ jobs:
             echo '### GPU benchmarks'
             echo '```text'
             nvidia-smi --query-gpu=name,driver_version --format=csv
-            cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --bench copy
+            cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --bench copy --bench decode
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

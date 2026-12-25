@@ -14,6 +14,11 @@ struct Splits {
     sparse: u64,
 }
 
+#[cfg(feature = "cost")]
+pub(crate) fn logical_work(plan: &DecodePlan, view: BytesView<'_>) -> Work {
+    profile(plan, view).0
+}
+
 fn profile(plan: &DecodePlan, view: BytesView<'_>) -> (Work, Splits) {
     const LEAF: u32 = 1 << 31;
     let mut splits = Splits::default();

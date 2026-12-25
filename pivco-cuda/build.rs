@@ -13,7 +13,11 @@ fn main() {
     let cuda = PathBuf::from(env::var_os("CUDA_HOME").unwrap_or_else(|| "/usr/local/cuda".into()));
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let arch = env::var("PIVCO_CUDA_ARCH").unwrap_or_else(|_| "native".into());
-    let status = Command::new(cuda.join("bin/nvcc"))
+    let mut nvcc = Command::new(cuda.join("bin/nvcc"));
+    if env::var_os("CARGO_FEATURE_COST").is_some() {
+        nvcc.arg("-DPIVCO_COST");
+    }
+    let status = nvcc
         .args([
             "-O3",
             "-std=c++17",
@@ -22,7 +26,7 @@ fn main() {
             "-arch",
         ])
         .arg(arch)
-        .args(["--lib", "src/copy.cu", "-o"])
+        .args(["--lib", "src/copy.cu", "src/device.cu", "-o"])
         .arg(out.join("libpivco_cuda.a"))
         .status()
         .expect("the cuda feature requires nvcc in CUDA_HOME/bin");

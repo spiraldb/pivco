@@ -10,7 +10,8 @@ publish = false
 
 [features]
 default = []
-cuda = []
+cuda = ["dep:pivco", "pivco/gpu"]
+cost = ["cuda", "pivco/gpu-cost"]
 candidates = ["dep:pivco", "pivco/candidates"]
 selector = ["candidates", "pivco/gpu-cost", "dep:serde_json"]
 
@@ -24,5 +25,10 @@ required-features = ["selector"]
 
 [[bench]]
 name = "copy"
+required-features = ["cuda"]
+harness = false
+
+[[bench]]
+name = "decode"
 required-features = ["cuda"]
 harness = false

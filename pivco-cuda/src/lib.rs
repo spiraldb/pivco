@@ -6,7 +6,12 @@
 #[cfg(feature = "candidates")]
 pub use pivco::candidates;
 
-#[cfg(feature = "selector")]
+#[cfg(feature = "cuda")]
+mod cuda;
+#[cfg(feature = "cuda")]
+pub use cuda::*;
+
+#[cfg(any(feature = "cost", feature = "selector"))]
 mod profile;
 #[cfg(feature = "selector")]
 pub use profile::features;
