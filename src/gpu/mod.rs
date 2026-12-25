@@ -13,6 +13,9 @@ use crate::inspect::{Field, Trace};
 use crate::tree::{ChildSpec, PivcoNode};
 use crate::{BitmapMarker, BytesView, Result};
 
+#[cfg(feature = "gpu-cost")]
+pub mod cost;
+
 const LEAF: u32 = 1 << 31;
 
 /// Device ABI: 32 bytes. Kinds: fill=0, flat=depth (2..8), raw=16,

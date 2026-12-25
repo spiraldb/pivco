@@ -59,3 +59,46 @@ For a throughput target, pass `--target-gbs 1000` (the default) to
 `gpu.py`. Each `smallest_at_target` entry is the smallest file meeting
 the threshold in screening, or null when none qualified. Check its
 `replay_GBs` for confirmation. Replay never replaces a missed pick.
+
+The fit uses nonnegative relative-error least squares on screening times.
+The eleven coefficients are nanoseconds per unit of `pivco::gpu::cost::Work`.
+Version 2 adds copy, vertical lookup, merge and two deep bitmap visit counts.
+These overlap with other counts. Refit after changing the device, executable
+or execution boundary. No calibration is installed automatically. Update
+Rust struct literals for the new fields. The reader accepts homogeneous v1
+runs with missing predictors set to zero and reconstructs the 10% tier from
+screening after validating the original frozen choices.
+
+With multiple inputs the report holds each input out of training in turn.
+It compares the model pick with a shortlist containing the smallest file
+and the top predictions from up to two different builders within the same
+limit. The shortlist uses existing screening times to simulate testing
+only these nominees. All candidates still need encoding and scoring.
+`model_vs_screen_pick` and `shortlist_vs_screen_pick` give median paired
+replay speed ratios to the full screening pick. A value below one means
+the alternative was slower.
+
+## Choosing CPU or GPU decode before upload
+
+The optional paired oracle measures each distinct container on both devices.
+It fits two nonnegative weight vectors on the same host-visible plan counts.
+The selector runs without a CUDA toolkit, driver or device. It is an offline
+search that encodes the whole candidate pool and rebuilds the finalists.
+The model saves device trials. It does not eliminate the CPU encoding cost.
+
+Use two or more distinct training columns from the same machine and build.
+Run the offline selector from paired measurements with matching identities.
+
+```sh
+python3 -B tools/oracle/paired.py --budget 10 /tmp/pair-a /tmp/pair-b > model.json
+```
+
+For an independent comparison, inspect `leave_input_out` in the model.
+Each input's CPU, GPU and shared choices use weights fitted to the other inputs only.
+The reported CPU and GPU times are medians from separate replay rounds.
+CPU timing covers one warmed decode with a reusable output and workspace.
+GPU timing covers a resident graph. Both paths verify the decoded bytes
+outside the timed region. Calibration excludes aliases and streams above
+each input's inclusive serialized size limit. The exported `weights` use
+all eligible training inputs. Refit when changing devices, kernel builds
+or the data distribution.
