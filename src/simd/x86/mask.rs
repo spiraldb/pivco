@@ -3,76 +3,118 @@
 
 //! AVX2 masked-bitmap expansion and compression.
 
-use core::arch::x86_64::__m128i;
 use core::arch::x86_64::_mm_loadl_epi64;
 use core::arch::x86_64::_mm_loadu_si128;
 use core::arch::x86_64::_mm_shuffle_epi8;
 use core::arch::x86_64::_mm_storel_epi64;
-use core::arch::x86_64::_mm_storeu_si128;
+use core::arch::x86_64::_mm256_add_epi8;
+use core::arch::x86_64::_mm256_and_si256;
 use core::arch::x86_64::_mm256_blendv_epi8;
 use core::arch::x86_64::_mm256_castsi128_si256;
-use core::arch::x86_64::_mm256_castsi256_si128;
+use core::arch::x86_64::_mm256_cmpeq_epi8;
 use core::arch::x86_64::_mm256_inserti128_si256;
-use core::arch::x86_64::_mm256_permute4x64_epi64;
 use core::arch::x86_64::_mm256_set1_epi8;
+use core::arch::x86_64::_mm256_set1_epi64x;
+use core::arch::x86_64::_mm256_setr_epi8;
+use core::arch::x86_64::_mm256_setr_epi64x;
 use core::arch::x86_64::_mm256_shuffle_epi8;
+use core::arch::x86_64::_mm256_slli_epi16;
+use core::arch::x86_64::_mm256_srli_epi16;
+use core::arch::x86_64::_mm256_storeu_si256;
 use core::mem::MaybeUninit;
 
-use crate::simd::EXPAND_OVERREAD;
+use crate::simd::EXPAND_WORD;
 use crate::simd::tables::COMPRESS_RIGHT_TAB;
-use crate::simd::tables::EXPAND_FILL_TAB;
-use crate::simd::tables::EXPAND_REPEAT_TAB;
+use crate::simd::tables::byte_counts;
 
-/// Expands two 8-byte groups per step with a `VPSHUFB` in each lane. Unselected bytes take `fill`,
+/// Expands 64 bytes per mask word, 16 per lane with one `VPSHUFB`. Unselected bytes take `fill`,
 /// or with `REPEAT` the literal before them, which needs `used > 0`.
 #[target_feature(enable = "avx2,popcnt")]
-pub(in crate::simd) fn expand_pairs_avx2<const REPEAT: bool>(
-    mask: &[u8],
+pub(in crate::simd) fn expand_words_avx2<const REPEAT: bool>(
+    mask: &[[u8; 8]],
     lits: &[u8],
     used: usize,
     fill: u8,
-    out: &mut [MaybeUninit<u8>],
+    out: &mut [[MaybeUninit<u8>; EXPAND_WORD]],
 ) -> (usize, usize) {
-    // The repeat table counts from the literal before the group.
-    let back = usize::from(REPEAT);
-    assert!(used >= back, "a repeat needs a literal before its position");
-    let table = if REPEAT {
-        &EXPAND_REPEAT_TAB.0
-    } else {
-        &EXPAND_FILL_TAB.0
-    };
+    const fn splat(byte: u8) -> i64 {
+        i64::from_le_bytes([byte; 8])
+    }
+    assert!(
+        !REPEAT || used > 0,
+        "a repeat needs a literal before its position"
+    );
     let fill = _mm256_set1_epi8(fill as i8);
+    // Byte `i` of a group copies its mask byte. Bits `0..=i` count towards its rank.
+    let own_group = [
+        _mm256_setr_epi64x(splat(0), splat(1), splat(2), splat(3)),
+        _mm256_setr_epi64x(splat(4), splat(5), splat(6), splat(7)),
+    ];
+    let up_to = _mm256_set1_epi64x(i64::from_le_bytes([1, 3, 7, 15, 31, 63, 127, 255]));
+    let own_bit = _mm256_set1_epi64x(i64::from_le_bytes([1, 2, 4, 8, 16, 32, 64, 128]));
+    // The second group of a lane also counts the whole first group.
+    let first_group = [
+        _mm256_setr_epi64x(splat(0xFF), splat(0), splat(0xFF), splat(2)),
+        _mm256_setr_epi64x(splat(0xFF), splat(4), splat(0xFF), splat(6)),
+    ];
+    let nibble = _mm256_set1_epi8(15);
+    #[rustfmt::skip]
+    let ones = _mm256_setr_epi8(
+        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4,
+        0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4,
+    );
     let mut pos = used;
-    let mut pairs = 0usize;
-    for (&[m0, m1], dst) in mask
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(out.as_chunks_mut::<16>().0)
-    {
-        if pos + EXPAND_OVERREAD > lits.len() {
+    let mut words = 0usize;
+    for (groups, dst) in mask.iter().zip(out) {
+        if pos + EXPAND_WORD > lits.len() {
             break;
         }
-        let next = pos + m0.count_ones() as usize;
-        // SAFETY: a group reads 16 bytes from at most 8 past `pos`, all below
-        // `pos + EXPAND_OVERREAD`, and `pos >= back`. Table rows hold 8 bytes, `dst` 16.
-        unsafe {
-            let load = |at: usize| _mm_loadu_si128(lits.as_ptr().add(at - back).cast());
-            let row = |m: u8| -> __m128i { _mm_loadl_epi64(table[usize::from(m)].as_ptr().cast()) };
-            let src = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(load(pos)), load(next));
-            let idx = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(row(m0)), row(m1));
-            let mut bytes = _mm256_shuffle_epi8(src, idx);
-            if !REPEAT {
-                // Indices of unselected bytes have their sign bit set.
-                bytes = _mm256_blendv_epi8(bytes, fill, idx);
-            }
-            let bytes = _mm256_permute4x64_epi64::<0b1000>(bytes);
-            _mm_storeu_si128(dst.as_mut_ptr().cast(), _mm256_castsi256_si128(bytes));
+        let word = u64::from_le_bytes(*groups);
+        let (counts, before) = byte_counts(word);
+        let group_counts = _mm256_set1_epi64x(counts as i64);
+        let word = _mm256_set1_epi64x(word as i64);
+        for (half, dst) in dst.as_chunks_mut::<32>().0.iter_mut().enumerate() {
+            let bits = _mm256_shuffle_epi8(word, own_group[half]);
+            let ranked = _mm256_and_si256(bits, up_to);
+            let low = _mm256_and_si256(ranked, nibble);
+            let high = _mm256_and_si256(_mm256_srli_epi16::<4>(ranked), nibble);
+            let rank = _mm256_add_epi8(
+                _mm256_add_epi8(
+                    _mm256_shuffle_epi8(ones, low),
+                    _mm256_shuffle_epi8(ones, high),
+                ),
+                _mm256_shuffle_epi8(group_counts, first_group[half]),
+            );
+            // The 16 literals from each lane's position, less `back`.
+            let load = |back: usize| {
+                let at = |g: usize| pos + usize::from(before[g]) - back;
+                // SAFETY: at most 8 literals per group come before group `g <= 6`, so 16 bytes
+                // from there are below `pos + 64`. `back` is 1 only with `REPEAT`, and `pos > 0`.
+                unsafe {
+                    let lane = |g: usize| _mm_loadu_si128(lits.as_ptr().add(at(g)).cast());
+                    _mm256_inserti128_si256::<1>(
+                        _mm256_castsi128_si256(lane(4 * half)),
+                        lane(4 * half + 2),
+                    )
+                }
+            };
+            let bytes = if REPEAT {
+                // Ranks count from the literal before the lane. The last one is 16, past the
+                // shuffle, when the lane is all literals: byte 15 of the lane's load.
+                let past = _mm256_slli_epi16::<3>(rank);
+                _mm256_blendv_epi8(_mm256_shuffle_epi8(load(1), rank), load(0), past)
+            } else {
+                let index = _mm256_add_epi8(rank, _mm256_set1_epi8(-1));
+                let selected = _mm256_cmpeq_epi8(_mm256_and_si256(bits, own_bit), own_bit);
+                _mm256_blendv_epi8(fill, _mm256_shuffle_epi8(load(0), index), selected)
+            };
+            // SAFETY: `dst` holds 32 bytes.
+            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), bytes) };
         }
-        pos = next + m1.count_ones() as usize;
-        pairs += 1;
+        pos += usize::from(before[7]) + usize::from(counts.to_le_bytes()[7]);
+        words += 1;
     }
-    (pairs, pos - used)
+    (words, pos - used)
 }
 
 /// Packs the selected bytes of each 8-byte group with a table lookup.

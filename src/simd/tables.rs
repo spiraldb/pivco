@@ -23,35 +23,15 @@ pub(in crate::simd) static COMPRESS_LEFT_TAB: AlignedU8Table8 = build_compress_t
 /// Compresses the indices `0..8` where `(mask >> j) & 1 == 1` (right partition).
 pub(in crate::simd) static COMPRESS_RIGHT_TAB: AlignedU8Table8 = build_compress_tab(true);
 
-/// Shuffle of an 8-byte group from the next 8 literals: the rank of each set bit of the mask, or
-/// `0xFF` where the bit is clear.
-pub(in crate::simd) static EXPAND_FILL_TAB: AlignedU8Table8 = build_expand_tab(false);
-
-/// As [`EXPAND_FILL_TAB`], from the literal before the group and the next 8: a clear bit takes the
-/// last literal at or before it.
-pub(in crate::simd) static EXPAND_REPEAT_TAB: AlignedU8Table8 = build_expand_tab(true);
-
-const fn build_expand_tab(repeat: bool) -> AlignedU8Table8 {
-    let mut tab = [[0u8; 8]; 256];
-    let mut mask = 0usize;
-    while mask < 256 {
-        let mut rank = 0u8;
-        let mut k = 0usize;
-        while k < 8 {
-            let set = (mask >> k) & 1 != 0;
-            rank += set as u8;
-            tab[mask][k] = if repeat {
-                rank
-            } else if set {
-                rank - 1
-            } else {
-                0xFF
-            };
-            k += 1;
-        }
-        mask += 1;
-    }
-    AlignedU8Table8(tab)
+/// Set bits in each byte of `word`, and in all bytes before each.
+#[inline]
+pub(in crate::simd) const fn byte_counts(word: u64) -> (u64, [u8; 8]) {
+    let pairs = word - (word >> 1 & 0x5555_5555_5555_5555);
+    let nibbles = (pairs & 0x3333_3333_3333_3333) + (pairs >> 2 & 0x3333_3333_3333_3333);
+    let counts = (nibbles + (nibbles >> 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+    // Byte `i` of the product sums bytes `0..=i`, at most 64.
+    let before = counts.wrapping_mul(0x0101_0101_0101_0101) << 8;
+    (counts, before.to_le_bytes())
 }
 
 const fn build_p16rev_taba() -> AlignedU8Table16 {

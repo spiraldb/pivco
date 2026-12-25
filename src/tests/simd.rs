@@ -1721,7 +1721,7 @@ fn test_simd_expand_masked_bytes() -> Result<()> {
     let mut rng = StdRng::seed_from_u64(0x3A5C);
     let lens = sizes(
         (1..=200usize).chain([255, 256, 257, 511, 1024, 4095, 4096]),
-        &[1, 7, 16, 63, 65, 127, 150],
+        &[1, 7, 63, 64, 65, 150, 200],
     );
     for nbytes in lens {
         for density in [0.0, 0.02, 0.3, 0.9, 1.0] {

@@ -630,38 +630,43 @@ pub(super) unsafe fn compress_masked(
     }
 }
 
-/// NEON expands by [`expand_pairs`] alone.
-///
-/// # Safety
-/// None; `unsafe` matches the other targets.
-pub(super) const unsafe fn expand_filled(
+/// NEON expands by [`expand_words`] alone.
+pub(super) const fn expand_checked(
     _: Level,
     _mask: &[u8],
     _lits: &[u8],
-    _fill: u8,
+    _unmasked: Unmasked,
     _out: &mut [MaybeUninit<u8>],
-) -> bool {
-    false
+) -> Option<bool> {
+    None
 }
 
-/// Expands pairs of 8-byte groups from `lits[used..]` while [`EXPAND_OVERREAD`](super::EXPAND_OVERREAD)
-/// literals are left. Returns the pairs written and the literals read.
-pub(super) fn expand_pairs(
+/// Whether [`expand_words`] has a kernel at this level.
+pub(super) fn expands_words(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Neon => true,
+        Kind::Scalar => false,
+    }
+}
+
+/// Expands 64-byte words from `lits[used..]` while 64 literals are left. Returns the words written
+/// and the literals read. A repeat needs `used > 0`.
+pub(super) fn expand_words(
     lvl: Level,
-    mask: &[u8],
+    mask: &[[u8; 8]],
     lits: &[u8],
     used: usize,
     unmasked: Unmasked,
-    out: &mut [MaybeUninit<u8>],
+    out: &mut [[MaybeUninit<u8>; 64]],
 ) -> (usize, usize) {
     match lvl.get() {
         // SAFETY: see the module docs.
         Kind::Neon => unsafe {
             match unmasked {
                 Unmasked::Fill(fill) => {
-                    neon::expand_pairs_neon::<false>(mask, lits, used, fill, out)
+                    neon::expand_words_neon::<false>(mask, lits, used, fill, out)
                 }
-                Unmasked::Repeat => neon::expand_pairs_neon::<true>(mask, lits, used, 0, out),
+                Unmasked::Repeat => neon::expand_words_neon::<true>(mask, lits, used, 0, out),
             }
         },
         Kind::Scalar => (0, 0),

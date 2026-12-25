@@ -894,45 +894,55 @@ pub(super) unsafe fn compress_masked(
     }
 }
 
-/// Expands all of `out` in one kernel, or returns `false` if this level has none.
-///
-/// # Safety
-/// `mask` holds one bit per byte of `out`, clear past its end, and selects `lits.len()` of them.
-pub(super) unsafe fn expand_filled(
+/// Checks `mask` against `lits` and `out` while expanding all of `out` in one kernel. Returns
+/// whether they match, or `None` if this level has no such kernel.
+pub(super) fn expand_checked(
     lvl: Level,
     mask: &[u8],
     lits: &[u8],
-    fill: u8,
+    unmasked: Unmasked,
     out: &mut [MaybeUninit<u8>],
-) -> bool {
-    match lvl.get() {
-        Kind::Avx512 | Kind::Avx512Ice => {
-            // SAFETY: see the module docs, plus the caller's contract.
-            unsafe { x86_512::expand_filled_avx512(mask, lits, fill, out) };
-            true
+) -> Option<bool> {
+    // SAFETY: see the module docs.
+    unsafe {
+        match (lvl.get(), unmasked) {
+            (Kind::Avx512 | Kind::Avx512Ice, Unmasked::Fill(fill)) => {
+                Some(x86_512::expand_filled_avx512(mask, lits, fill, out))
+            }
+            (Kind::Avx512Ice, Unmasked::Repeat) => {
+                Some(x86_512::expand_repeated_ice(mask, lits, out))
+            }
+            (Kind::Scalar | Kind::Avx2 | Kind::Avx512, _) => None,
         }
-        Kind::Scalar | Kind::Avx2 => false,
     }
 }
 
-/// Expands pairs of 8-byte groups from `lits[used..]` while [`EXPAND_OVERREAD`](super::EXPAND_OVERREAD)
-/// literals are left. Returns the pairs written and the literals read.
-pub(super) fn expand_pairs(
+/// Whether [`expand_words`] has a kernel at this level.
+pub(super) fn expands_words(lvl: Level) -> bool {
+    match lvl.get() {
+        Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => true,
+        Kind::Scalar => false,
+    }
+}
+
+/// Expands 64-byte words from `lits[used..]` while 64 literals are left. Returns the words written
+/// and the literals read. A repeat needs `used > 0`.
+pub(super) fn expand_words(
     lvl: Level,
-    mask: &[u8],
+    mask: &[[u8; 8]],
     lits: &[u8],
     used: usize,
     unmasked: Unmasked,
-    out: &mut [MaybeUninit<u8>],
+    out: &mut [[MaybeUninit<u8>; 64]],
 ) -> (usize, usize) {
     match lvl.get() {
         // SAFETY: see the module docs.
         Kind::Avx2 | Kind::Avx512 | Kind::Avx512Ice => unsafe {
             match unmasked {
                 Unmasked::Fill(fill) => {
-                    x86::expand_pairs_avx2::<false>(mask, lits, used, fill, out)
+                    x86::expand_words_avx2::<false>(mask, lits, used, fill, out)
                 }
-                Unmasked::Repeat => x86::expand_pairs_avx2::<true>(mask, lits, used, 0, out),
+                Unmasked::Repeat => x86::expand_words_avx2::<true>(mask, lits, used, 0, out),
             }
         },
         Kind::Scalar => (0, 0),

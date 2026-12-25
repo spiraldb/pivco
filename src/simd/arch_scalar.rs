@@ -300,26 +300,27 @@ pub(super) const unsafe fn compress_masked(
 }
 
 /// No kernel here.
-///
-/// # Safety
-/// None; `unsafe` matches the other targets.
-pub(super) const unsafe fn expand_filled(
+pub(super) const fn expand_checked(
     _: Level,
     _mask: &[u8],
     _lits: &[u8],
-    _fill: u8,
+    _unmasked: super::Unmasked,
     _out: &mut [core::mem::MaybeUninit<u8>],
-) -> bool {
+) -> Option<bool> {
+    None
+}
+
+pub(super) const fn expands_words(_: Level) -> bool {
     false
 }
 
-pub(super) const fn expand_pairs(
+pub(super) const fn expand_words(
     _: Level,
-    _mask: &[u8],
+    _mask: &[[u8; 8]],
     _lits: &[u8],
     _used: usize,
     _unmasked: super::Unmasked,
-    _out: &mut [core::mem::MaybeUninit<u8>],
+    _out: &mut [[core::mem::MaybeUninit<u8>; 64]],
 ) -> (usize, usize) {
     (0, 0)
 }

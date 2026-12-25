@@ -141,7 +141,8 @@ children that should cost as little as possible are leaf pairs whose second symb
 each decodes as one fill. Setup checks the round trip, that no block is stored raw, each block's
 root bitmap marker, that every fill child is a lone all-zero marker, and that the cost model puts
 the cell's op in every block's decode plan on AVX-512, AVX2 and NEON (on AVX2 and NEON,
-`fused4/32k` decodes as a four-bit flat unpack and a two-vector merge instead). The AdvEngineID
+`fused4/32k` decodes as a four-bit flat unpack and a two-vector merge instead; the model sees only
+bit density, so the `masked` cells check their leaf-pair op). The AdvEngineID
 cells use a burst and gap generator fitted to the real column, shared with the encode matrix in
 `benches/common/mod.rs`, so their row order matches as well as their density. Streams are 8 blocks
 of 32 KiB unless the table says otherwise. The cells run in every CI
@@ -200,6 +201,7 @@ provisional; a dash means not measured.
 | `fused3/stacked` | - | - | - |
 | `rans/p03` | 36% (rANS 21%) | 1.7% or less | under 4% |
 | `rans/one-vector` | 48% | - | under 4% |
+| `masked/repeat`, `masked/zeros` | - | - | - |
 | `fill/32k` | 50% | 1.7% or less | under 4% |
 | `flat/h2` | 22% | 7.1% | under 4% |
 | `flat/h3` ... `flat/h7` | 26%, 16%, 31%, 33%, 43% | 3.0 to 4.4% | under 4% |
@@ -223,6 +225,8 @@ provisional; a dash means not measured.
 | `fused3/stacked` | Flat3 left child beside a raw node over a flat and another node, 50% then 25% and 25% | Two stacked raw two-vector merges under a Flat3 sibling: the tree shape the AVX-512 fused three-stream root merge targets (`merge_stacked`). About 2,900 block roots of the 28 real inputs have it (Dickens, x-ray, XML, samba, mozilla, URL and cat-wiki under fast, exact and auto presets), sending 41 to 62% of rows right. AVX2 and NEON decode it as an H3 unpack and two two-vector merges |
 | `rans/p03` | rANS root bitmap of AdvEngineID's bursts, 3% | AdvEngineID's rows under the cheapest consumer, a leaf pair |
 | `rans/one-vector` | rANS root bitmap under a zero-constant one-vector merge, AdvEngineID's bursts | AdvEngineID's root; forced-tree twin of AdvEngineID/pha, so an encoder change cannot remove this coverage |
+| `masked/repeat` | Masked root bitmap whose other bytes repeat, runs of 51 rows, under a leaf pair | The byte-repeat expansion: `VPERMB` on AVX-512, a shuffle per 16 bytes on AVX2 and NEON. The leaf-pair merge is most of the cell, so compare it with `pair/raw` |
+| `masked/zeros` | Masked root bitmap whose other bytes are zero, noisy bursts | The fill expansion, a separate kernel on AVX-512 (`VPEXPANDB`) and a separate variant on AVX2 and NEON |
 | `fill/32k` | All-zero root bitmap, each block one fill | `memset` of a constant block on CounterID's tree; forced-tree twin of CounterID/pha, so an encoder change cannot remove this coverage |
 | `flat/h2` ... `flat/h7` | Horizontal flat root | One hand-written kernel per width on AVX2 and NEON; no end-to-end case has a flat tile above 11% |
 | `flat/v3` ... `flat/v7` | Vertical flat root | One NEON lookup class per width; v6 and v3 are the largest tiles in real trees |
@@ -609,8 +613,8 @@ many positions per iteration, as `bytes_get` does.
 
 ### Keep incompatible benchmarks out of automatic runs
 
-Simulation excludes system-call time and measures one cold iteration. CI measures the 73 Rust
-workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases, 24 decode kernel cells and 20
+Simulation excludes system-call time and measures one cold iteration. CI measures the 75 Rust
+workloads listed in [AGENTS.md](AGENTS.md): 29 end-to-end cases, 26 decode kernel cells and 20
 encode kernel cells. Use the same cases in simulation and on each metal host so architecture-specific regressions remain visible.
 Keep additional mode/input combinations available for local diagnosis. Use `bench/vs-c` for
 paired reference measurements.
