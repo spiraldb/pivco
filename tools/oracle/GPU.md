@@ -9,10 +9,10 @@ and requires the same device, binary and measurement settings across inputs.
 
 ```sh
 python3 tools/oracle/gpu.py /tmp/mixed-a /tmp/mixed-b
-cargo test --manifest-path pivco-cuda/Cargo.toml --locked --features candidates
+cargo test -p pivco --locked --features candidates candidates
 ```
 
-The standalone `pivco_cuda::candidates` module builds the candidate pool
+The optional `pivco::candidates` module builds the candidate pool
 without a device. Use `build(data, "mixed", 32768, true)` for a full sweep.
 
 ## Finding the size reference
@@ -102,57 +102,3 @@ outside the timed region. Calibration excludes aliases and streams above
 each input's inclusive serialized size limit. The exported `weights` use
 all eligible training inputs. Refit when changing devices, kernel builds
 or the data distribution.
-
-```sh
-cargo build --manifest-path pivco-cuda/Cargo.toml --release --features selector --bin select
-bin=pivco-cuda/target/release/select
-"$bin" column-c model.json cpu /tmp/cpu-pick
-"$bin" column-c model.json gpu /tmp/gpu-default
-"$bin" column-c model.json gpu /tmp/gpu-compact compact
-"$bin" column-c model.json gpu /tmp/gpu-picks balanced 3
-"$bin" column-c model.json shared /tmp/shared-pick
-```
-
-The optional last two arguments choose the size allowance and number of
-distinct streams to return. GPU selection defaults to `balanced` (+10%).
-Use `compact` (+5%) when storage matters more. Integer percentages work
-too, including `0` for the minimum. The cap includes all serialized bytes
-and rounds down. It applies independently to each input file. The search
-pool defines the minimum. CPU and shared selection still default to the
-model's training budget.
-
-The GPU selector groups eligible predictions within 1% of the fastest
-remaining time. Within each group, it prefers fewer bytes, then faster
-predictions, then generation order. Anchoring to the group's fastest
-prediction prevents a chain of near ties from exceeding the tolerance.
-The Python held-out scorer uses the same rule for the first GPU pick.
-Measured oracle winners continue to use strict screening times.
-
-A new directory receives `selection.json` with the budget, minimum and
-limit in addition to the predictions, and ordinary Pivco containers
-starting at `0.piv`. For Rust, use
-`pivco_cuda::selector::select(data, &model, Target::Gpu, None, 1)`
-or pass `Some(COMPACT_BUDGET_PCT)` for the tighter cap. The default
-number of CLI picks is one. To reproduce a custom `paired.py --budget`
-evaluation, explicitly pass that same percentage to the GPU selector.
-
-An unordered tree may win a
-mixed search. Do not assume its ranks support ordered range predicates.
-
-The feature counts include resolved splits, terminal pairs, raw and sparse
-bitmap visits, entropy bytes, flat and vertical lookups, general-path tiles
-in output bytes, and rank words before dispatch. They exclude device launch
-counts and post-dispatch scan sizes. The existing GPU graph fit in
-`gpu.py` still uses those device-specific measurements.
-
-## One file for both devices
-
-Use `shared` or `Target::Shared` when the same column will be read on both
-devices. Within the serialized size cap, divide each predicted CPU time by
-the fastest eligible CPU prediction and do the same for GPU. The shared
-selector minimizes the larger of those two ratios. A one-nanosecond floor
-on each denominator handles zero estimates. Ratios in `selection.json`
-are predictions, so validate the choice on independent replay rounds.
-For shared picks, `predicted_ns` is the sum for one sequential decode on
-each device. The ranking uses the ratios. Each device continues to use
-its own native decoder on the same ordinary Pivco bytes.
