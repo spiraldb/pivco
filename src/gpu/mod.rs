@@ -60,6 +60,7 @@ pub struct Tile {
 /// Transport metadata without expanded bitmaps or decoded bytes.
 /// Device wrappers should build this plan directly from the view and keep it
 /// paired with its original body buffer. Public fields can be modified by callers.
+#[derive(Default)]
 pub struct DecodePlan {
     /// Per-block node descriptors.
     pub nodes: Vec<Node>,
@@ -151,27 +152,56 @@ impl DecodePlan {
     /// 31-bit node indices or 32-bit output, body, symbol and rank offsets.
     pub fn new(view: BytesView<'_>) -> Result<Self> {
         pivco_ensure!(
-            u32::try_from(view.len()).is_ok(),
-            "GPU output exceeds 4 GiB"
-        );
-        pivco_ensure!(
             u32::try_from(view.bodies().len()).is_ok(),
             "GPU payload exceeds 4 GiB"
         );
-        let mut plan = Self {
-            nodes: Vec::new(),
-            bitmaps: Vec::new(),
-            tiles: Vec::new(),
-            shallow_tiles: Vec::new(),
-            symbols: Vec::new(),
-            words: 0,
-            len: view.len(),
-        };
-        let mut payload_offset = 0;
+        let mut plan = Self::default();
+        plan.append(view, 0, 0)?;
+        Ok(plan)
+    }
+
+    /// Plan independent views for one GPU batch. Concatenate the returned spans in
+    /// order for the device payload. A sliced view contributes only its blocks.
+    /// Decoded bytes are concatenated in input order. Empty views contribute
+    /// no span and no output. As with [`Self::new`], the device must still
+    /// validate entropy streams and bitmap populations.
+    ///
+    /// # Errors
+    /// Rejects invalid framing and batches exceeding the limits of [`Self::new`].
+    pub fn batch<'a>(views: &[BytesView<'a>]) -> Result<(Self, Vec<&'a [u8]>)> {
+        let mut plan = Self::default();
+        let mut spans = Vec::with_capacity(views.len());
+        let mut body_base = 0u32;
+        for &view in views {
+            if view.is_empty() {
+                continue;
+            }
+            let first = view.block_body_offset(0);
+            let end = view.block_body_offset(view.num_blocks());
+            let next = body_base
+                .checked_add(end - first)
+                .ok_or_else(|| crate::Error::new("GPU batch payload exceeds 4 GiB"))?;
+            spans.push(&view.bodies()[first as usize..end as usize]);
+            plan.append(view, first, body_base)?;
+            body_base = next;
+        }
+        Ok((plan, spans))
+    }
+
+    fn append(&mut self, view: BytesView<'_>, first: u32, body_base: u32) -> Result<()> {
+        // Preserve absolute offsets for new(). In a batch, first is the
+        // view's source origin and body_base is its destination in the upload.
+        let plan = self;
+        let mut payload_offset = plan.len;
+        plan.len = plan
+            .len
+            .checked_add(view.len())
+            .filter(|&n| u32::try_from(n).is_ok())
+            .ok_or_else(|| crate::Error::new("GPU output exceeds 4 GiB"))?;
         for b in 0..view.num_blocks() {
             let base = plan.nodes.len() as u32;
             let block = view.block(b);
-            let offset = view.block_body_offset(b);
+            let offset = body_base + (view.block_body_offset(b) - first);
             let depth = if view.block_is_raw(b) {
                 pivco_ensure!(block.headers.is_empty(), "GPU raw block has headers");
                 crate::codec::verify_zero_tail_pad(block.body, view.block_len(b))?;
@@ -263,7 +293,7 @@ impl DecodePlan {
             }));
             payload_offset += len;
         }
-        Ok(plan)
+        Ok(())
     }
 }
 
@@ -353,5 +383,56 @@ fn gpu_tile_depth_excludes_bypassed_nodes() -> Result<()> {
         );
         assert_eq!(plan.shallow_tiles[2].root, LEAF | 4);
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn gpu_batch_compacts_slices_and_rebases_jobs() -> Result<()> {
+    use crate::{ByteOptions, EncodedBytes};
+
+    let data: Vec<_> = (0..12289).map(|i| (i % 3) as u8).collect();
+    let encoded = EncodedBytes::encode(
+        &data,
+        ByteOptions::ph()
+            .with_block_size(4096)
+            .with_allow_flat(false),
+    )?;
+    let view = encoded.as_view();
+    let one = DecodePlan::new(view.slice_blocks(1..2)?)?;
+    let (plan, spans) = DecodePlan::batch(&[
+        view.slice_blocks(1..2)?,
+        view.slice_blocks(2..2)?,
+        view.slice_blocks(2..3)?,
+    ])?;
+    assert_eq!(spans, [view.block(1).body, view.block(2).body]);
+    assert_ne!(one.words, 0);
+    assert_eq!(plan.words, 2 * one.words);
+    assert_eq!(plan.len, 8192);
+    let id = plan.bitmaps[one.bitmaps.len()];
+    assert_eq!(id as usize, one.nodes.len());
+    let root = plan.nodes[id as usize];
+    assert_eq!(root.rank, one.words);
+    assert_eq!(root.src, plan.nodes[0].src + spans[0].len() as u32);
+    assert_eq!(root.expected_right, one.nodes[0].expected_right);
+    assert!(
+        plan.tiles
+            .iter()
+            .chain(&plan.shallow_tiles)
+            .any(|t| t.root == id && t.out == 4096 && t.pos == 0)
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn gpu_batch_rejects_bad_padding_after_valid_input() -> Result<()> {
+    use crate::{ByteOptions, EncodedBytes};
+
+    let data: Vec<_> = (0..1025).map(|i| (i % 3) as u8).collect();
+    let encoded = EncodedBytes::encode(&data, ByteOptions::ph().with_allow_flat(false))?;
+    let mut bad = encoded.clone().into_parts();
+    *bad.bodies.last_mut().unwrap() = 1;
+    assert!(DecodePlan::batch(&[encoded.as_view(), bad.try_view()?]).is_err());
     Ok(())
 }

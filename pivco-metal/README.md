@@ -1,0 +1,82 @@
+# Metal byte decoding
+
+`pivco-metal` is a standalone crate for macOS. Enable the `metal` feature in an
+application that depends on both local crates. The default build has no Metal
+dependencies. The library uses `alloc` and the Apple bindings can pull in `std`.
+
+## Decode a batch
+
+Reuse one `MetalDevice` across calls on the same thread. Creating it compiles
+the shader library and builds the pipelines. A machine without an exposed
+Metal device returns `Ok(None)`, so the application can choose the CPU decoder.
+
+```rust
+use pivco::{ByteOptions, EncodedBytes, Result};
+use pivco_metal::MetalDevice;
+
+fn example() -> Result<()> {
+    let Some(device) = MetalDevice::system_default()? else {
+        return Ok(());
+    };
+    let a = EncodedBytes::encode(b"banana", ByteOptions::pha())?;
+    let b = EncodedBytes::encode(b"apple", ByteOptions::ph())?;
+    let mut batch = device.prepare_batch(&[a.as_view(), b.as_view()])?;
+    assert_eq!(batch.decode_shared()?, b"bananaapple");
+
+    batch = batch.restage_batch(&[b.as_view()])?;
+    let mut out = [0; 5];
+    batch.decode_into(&mut out)?;
+    assert_eq!(&out, b"apple");
+    Ok(())
+}
+```
+
+`prepare` handles one view. `prepare_batch` accepts slices, empty views and
+independent columns. It validates framing and copies the selected bodies.
+The decoder owns its buffers and retains no input borrow. Decoded output
+and combined payload each need to fit in 32-bit offsets and individual
+allocations must fit the device limit.
+
+* `decode_shared` waits for completion and returns a borrowed slice in input
+  order. Its lifetime prevents reusing that storage while the slice is live.
+* `decode_into` also copies the result into caller storage. It leaves that
+  storage unchanged on error. A bad input invalidates the whole batch.
+* `restage_batch` consumes a decoder, rebuilds its plan and reuses buffers
+  with sufficient capacity. This avoids repeated Metal allocation for a
+  stream of batches.
+* For a GPU consumer, unsafe `encode` returns a submission bound to the
+  supplied command buffer. Follow the method's safety requirements. The
+  consumer must tolerate arbitrary bytes until `Submission::validate`
+  succeeds. Discard all derived results on error.
+
+## How execution works
+
+The CPU traversal behind `pivco::gpu::DecodePlan` supplies the same node
+and tile descriptors used by CUDA. Both backends use `pivco::gpu::rans_tables`.
+`DecodePlan::batch` rebases sliced inputs and output offsets as it walks
+the blocks. Metal groups contiguous tiles by split depth. The original descriptors remain available for a
+scalar Metal reference decode.
+
+On Apple silicon the fast path uses 32-lane SIMD groups. Preparation checks
+sparse positions, entropy states, stream consumption and bitmap counts.
+Raw bitmaps stay in the compressed input. Deeper subtrees can write
+temporary runs for later merges. Independent queues can overlap within a
+pass, with buffer barriers between dependent passes. The scalar pipelines
+also handle devices without suitable SIMD pipelines. Check
+`simd_unavailable_reason` to diagnose this fallback.
+
+## Checks
+
+From this directory, run host tests with `cargo test --locked --features metal`.
+On a Mac with a device, run the ABI probe and validation suite.
+
+```sh
+cargo run --locked --release --features metal --example probe
+MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 cargo test --locked --release --features metal -- --include-ignored --test-threads=1
+```
+
+The device tests exercise the accelerated and scalar paths against CPU
+results, including golden streams, malformed input and partial tiles.
+`time_device` reports average GPU seconds for repeated decodes of a prepared
+batch. For end-to-end timing include parsing, staging, submission, validation
+and any output copy required by the caller.
