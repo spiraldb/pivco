@@ -27,7 +27,8 @@ cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --ben
 ```
 
 The copy benchmark checks device bandwidth using a warmed graph with
-256 MiB per copy. Output GB/s counts bytes written. Read plus write GB/s
+256 MiB per copy. It reports the median of five samples of 32 copies.
+Output GB/s counts bytes written. Read plus write GB/s
 counts both directions. CUDA events exclude setup and host transfers.
 The host checks all bytes after timing.
 

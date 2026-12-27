@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   measure:
+    permissions:
+      contents: read
+      id-token: write
     if: >-
       github.repository == 'spiraldb/pivco' &&
       (github.event_name == 'workflow_dispatch' ||
@@ -28,15 +31,12 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
-      - name: Measure device throughput
+      - name: Identify CUDA device
+        shell: bash
+        run: nvidia-smi --query-gpu=name,driver_version --format=csv | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure device throughput in CodSpeed
+        uses: ./.github/actions/bench-gpu
+        with:
+          backend: cuda
         env:
           PIVCO_CUDA_ARCH: native
-        shell: bash
-        run: |
-          {
-            echo '### GPU benchmarks'
-            echo '```text'
-            nvidia-smi --query-gpu=name,driver_version --format=csv
-            cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --bench copy --bench decode
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"

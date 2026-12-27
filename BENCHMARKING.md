@@ -95,12 +95,26 @@ for 14 days. The model needs no profiling on the reader.
 
 ## GPU benchmarks
 
-Add `bench/gpu` to a same-repository PR to measure device throughput on a G5 runner.
-The **GPU benchmarks** workflow runs when the label is added and on subsequent pushes
-or reopens while the label remains. The Actions run summary shows the GPU, driver and
-throughput in decimal GB/s. CUDA correctness tests run independently of this label.
+Metal and CUDA report latency per operation to CodSpeed in walltime mode.
+Both decode the same 64 MiB five-symbol column with a fixed tree. Compare
+`decode_metal_resident` with `decode_cuda_general` and `decode_cuda_specialized`
+for device time. Each sample averages eight decodes measured with GPU timestamps
+or CUDA events. Output checks and readback are outside the timer.
 
-See [CUDA for Pivco](pivco-cuda/README.md) for timing details and local commands.
+The **Metal** workflow also reports `decode_cpu_macos`, `decode_metal_fresh`
+and `decode_metal_reuse` from serialized input to usable output. It runs on
+relevant PRs and pushes to `develop` when macOS exposes a device. Forks keep
+the Actions summary only. Check the device name and timing spread in the summary
+before interpreting changes on a virtual GPU.
+
+For CUDA, add `bench/gpu` to a same-repository PR. The **GPU benchmarks**
+workflow runs on G5 when the label is added and on subsequent pushes or reopens
+while the label remains. Run it manually on `develop` to refresh the baseline.
+It also reports `copy_cuda` per 256 MiB copy. CUDA correctness tests run
+independently of the label.
+
+See [Metal](pivco-metal/README.md#measure-throughput-and-noise) and
+[CUDA](pivco-cuda/README.md) for local commands and timing details.
 
 ## Microbenchmarks
 

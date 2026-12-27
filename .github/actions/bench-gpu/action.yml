@@ -1,0 +1,35 @@
+name: Benchmark GPU with CodSpeed
+description: Report the device benchmark samples and keep the throughput summary in Actions.
+
+inputs:
+  backend:
+    description: Standalone crate and feature (cuda or metal)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # These workspaces have their own lockfiles, independent of the CPU benchmarks.
+    - name: Match cargo-codspeed to the GPU workspace
+      id: version
+      working-directory: pivco-${{ inputs.backend }}
+      shell: bash
+      run: |
+        version=$(cargo metadata --locked --format-version=1 | jq -er '.packages[] | select(.name == "codspeed") | .version')
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+    - uses: taiki-e/cache-cargo-install-action@66c9585ef5ca780ee69399975a5e911f47905995 # v3
+      with:
+        tool: cargo-codspeed@${{ steps.version.outputs.version }}
+    - name: Build GPU benchmarks
+      working-directory: pivco-${{ inputs.backend }}
+      shell: bash
+      env:
+        BACKEND: ${{ inputs.backend }}
+      run: cargo codspeed build --locked -m walltime --features "$BACKEND"
+    - name: Measure and publish GPU benchmarks
+      uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
+      with:
+        working-directory: pivco-${{ inputs.backend }}
+        mode: walltime
+        cache-instruments: "false"
+        run: bash -o pipefail -c 'cargo codspeed run | tee -a "$GITHUB_STEP_SUMMARY"'

@@ -5,6 +5,10 @@
 #[path = "../../pivco-cuda/benches/support/input.rs"]
 mod input;
 
+#[cfg(all(target_os = "macos", codspeed_build))]
+#[path = "../../pivco-cuda/benches/support/report.rs"]
+mod report;
+
 #[cfg(not(target_os = "macos"))]
 fn main() {
     eprintln!("Metal decoding requires macOS");
@@ -16,6 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use pivco_metal::MetalDevice;
     use std::time::Instant;
 
+    const REPEATS: u32 = 8;
     const WARMUP: usize = 3;
     const SAMPLES: usize = 21;
     let device = MetalDevice::system_default()?.ok_or("No Metal device")?;
@@ -61,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     elapsed
                 }
                 _ => {
-                    let seconds = decoder.time_device(8, &mut output)?;
+                    let seconds = decoder.time_device(REPEATS, &mut output)?;
                     assert!(output == input);
                     seconds
                 }
@@ -71,6 +76,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 times[path][round - WARMUP] = seconds * 1000.;
             }
         }
+    }
+
+    #[cfg(codspeed_build)]
+    {
+        report::report_ms("decode_cpu_macos", &times[0], 1);
+        report::report_ms("decode_metal_fresh", &times[1], 1);
+        report::report_ms("decode_metal_reuse", &times[2], 1);
+        report::report_ms("decode_metal_resident", &times[3], REPEATS);
     }
 
     println!("### Metal decode on {}\n", device.name());
