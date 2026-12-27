@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-use pivco::{ByteOptions, EncodedBytes, PivcoTree};
+use pivco::EncodedBytes;
 use pivco_cuda::{CudaDecoder, Kernel};
-use std::{env, fs};
+
+#[path = "support/input.rs"]
+mod input;
 
 fn measure(name: &str, input: &[u8], encoded: &EncodedBytes) -> pivco::Result<()> {
     let mut decoder = CudaDecoder::new(encoded.as_view())?;
@@ -27,32 +29,6 @@ fn measure(name: &str, input: &[u8], encoded: &EncodedBytes) -> pivco::Result<()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let opts = ByteOptions::pha().with_block_size(32768);
-    if let Some(path) = env::var_os("PIVCO_CUDA_INPUT") {
-        let input = fs::read(path)?;
-        if input.is_empty() {
-            return Err("empty benchmark input".into());
-        }
-        let encoded = EncodedBytes::encode(&input, opts)?;
-        return Ok(measure("column", &input, &encoded)?);
-    }
-
-    // Keep the output larger than L2. Force the layout so encoder changes
-    // cannot silently remove the entropy split from the benchmark.
-    let mut state = 73u32;
-    let input: Vec<_> = (0..64 * 1024 * 1024)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            if state.is_multiple_of(10) {
-                1 + ((state >> 16) & 3) as u8
-            } else {
-                0
-            }
-        })
-        .collect();
-    let tree = PivcoTree::from_bytes(&[1, 0, 0, 2, 1, 2, 3, 4])?;
-    let encoded = EncodedBytes::encode_with_tree(&input, tree, opts)?;
-    Ok(measure("skew-5", &input, &encoded)?)
+    let (name, input, encoded) = input::load("PIVCO_CUDA_INPUT")?;
+    Ok(measure(name, &input, &encoded)?)
 }

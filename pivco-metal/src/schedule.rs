@@ -810,6 +810,33 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_literal_blocks_keep_separate_tails_miri() {
+        // Adjacent blocks can resolve to the same leaf. A run ends at
+        // the position reset, even when the root descriptor is unchanged.
+        let literal = LEAF | 42;
+        let mut plan = DecodePlan::default();
+        for (pos, out, n) in [(0, 0, 1024), (1024, 1024, 3), (0, 1027, 7)] {
+            plan.shallow_tiles.push(Tile {
+                root: literal,
+                pos,
+                out,
+                n,
+            });
+        }
+        plan.len = 1034;
+        let dispatch = schedule(&mut plan, usize::MAX, 0);
+        assert_eq!(dispatch.queues[0], [3, 0, 0, 0]);
+        assert_eq!(dispatch.first, 0);
+        assert_eq!(dispatch.tiles.len(), plan.shallow_tiles.len());
+        for (actual, expected) in dispatch.tiles.iter().zip(&plan.shallow_tiles) {
+            assert_eq!(
+                (actual.root, actual.pos, actual.out, actual.n),
+                (expected.root, expected.pos, expected.out, expected.n)
+            );
+        }
+    }
+
+    #[test]
     fn staging_limits_miri() {
         // The original descriptors fit, but the new ones would not.
         for limit in [256, 287] {

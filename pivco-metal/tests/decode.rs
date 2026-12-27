@@ -6,6 +6,10 @@ use pivco_metal::{MetalDecoder, MetalDevice};
 
 #[path = "../../pivco-cuda/tests/support/cpu_reference.rs"]
 mod cpu_reference;
+#[path = "../../pivco-cuda/tests/support/golden.rs"]
+mod golden;
+#[path = "../../pivco-cuda/tests/support/layouts.rs"]
+mod layouts;
 #[path = "../../pivco-cuda/tests/support/rans.rs"]
 mod rans;
 
@@ -42,33 +46,77 @@ fn verify(device: &MetalDevice, view: BytesView<'_>, expected: &[u8]) -> Result<
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn golden_streams_match_cpu() -> Result<()> {
-    let device = device();
-    device.check_abi()?;
-    if cfg!(target_arch = "aarch64") && device.name().starts_with("Apple M") {
-        assert_eq!(device.simd_unavailable_reason(), None);
-    }
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/golden/v1");
-    let mut checked = 0;
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|ext| ext != "pvco") {
-            continue;
-        }
-        let bytes = EncodedBytes::from_bytes(&std::fs::read(&path).unwrap())?;
-        verify(&device, bytes.as_view(), &bytes.decode()?)?;
-        checked += 1;
-    }
-    assert!(checked > 20);
-    Ok(())
+// Reuse a device per group to amortize pipeline compilation on virtual Macs.
+// The test harness captures the last case name even if an assertion panics.
+macro_rules! cases {
+    ($($case:expr),+ $(,)?) => {{
+        $(
+            eprintln!("running {}", stringify!($case));
+            $case?;
+        )+
+        Ok(())
+    }};
 }
 
 #[test]
 #[ignore = "requires a Metal device"]
-fn modes_tails_and_sliced_columns() -> Result<()> {
+fn shared_decoder_parity() -> Result<()> {
     let device = device();
+    let check = |view: BytesView<'_>, expected: &[u8]| verify(&device, view, expected);
+    cases!(
+        golden_streams_match_cpu(&device),
+        layouts::horizontal_windows_with_unaligned_blocks_and_short_tails(check),
+        layouts::vertical_roots_children_and_horizontal_tails(1, check),
+        layouts::vertical_roots_children_and_horizontal_tails(197, check),
+        layouts::native_raw_blocks_nonzero_offsets_and_corruption(check),
+        layouts::shallow_merges_cover_all_routing_bytes(check),
+        every_rans_table_flip_and_partial_stripe(&device),
+    )
+}
+
+#[test]
+#[ignore = "requires a Metal device"]
+fn validation_and_recovery() -> Result<()> {
+    let device = device();
+    cases!(
+        corrupt_bitmaps_leave_output_untouched(&device),
+        rans::truncated_refills(|view| reject(&device, view)),
+        rank_limits_and_inactive_child(&device),
+        malformed_sparse_indices_states_and_population(&device),
+        rans_requires_exact_word_consumption_and_terminal_states(&device),
+    )
+}
+
+#[test]
+#[ignore = "requires a Metal device"]
+fn layouts_and_batch_reuse() -> Result<()> {
+    let device = device();
+    cases!(
+        modes_tails_and_sliced_columns(&device),
+        flat_roots_children_and_unaligned_block_tails(&device),
+        shallow_merge_stripes_and_tails(&device),
+        shallow_child_windows_and_partial_words(&device),
+        two_packed_children(&device),
+        packed_left_windows(&device),
+        raw_pair_and_staged_sibling(&device),
+        exhausted_packed_terminal(&device),
+        batch_includes_empty_literal_entropy_and_deep_splits(&device),
+        restage_batches_can_grow_shrink_and_change_routes(&device),
+    )
+}
+
+fn golden_streams_match_cpu(device: &MetalDevice) -> Result<()> {
+    device.check_abi()?;
+    if cfg!(target_arch = "aarch64") && device.name().starts_with("Apple M") {
+        assert_eq!(device.simd_unavailable_reason(), None);
+    }
+    golden::streams(|view, expected, path| {
+        eprintln!("golden stream {}", path.display());
+        verify(device, view, expected)
+    })
+}
+
+fn modes_tails_and_sliced_columns(device: &MetalDevice) -> Result<()> {
     for opts in [
         ByteOptions::ph(),
         ByteOptions::pha(),
@@ -83,10 +131,10 @@ fn modes_tails_and_sliced_columns() -> Result<()> {
                 .collect();
             let bytes =
                 EncodedBytes::encode(&data, opts.with_block_size(1024).with_segment_blocks(2))?;
-            verify(&device, bytes.as_view(), &data)?;
+            verify(device, bytes.as_view(), &data)?;
             if bytes.num_blocks() > 1 {
                 verify(
-                    &device,
+                    device,
                     bytes.as_view().slice_blocks(1..bytes.num_blocks())?,
                     &data[1024..],
                 )?;
@@ -96,39 +144,7 @@ fn modes_tails_and_sliced_columns() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn vertical_roots_and_children() -> Result<()> {
-    let device = device();
-    for depth in 2..=7u8 {
-        let symbols: Vec<_> = (0..1u16 << depth).map(|i| i as u8).collect();
-        for parent in [false, true] {
-            let mut wire = if parent { vec![1, 0, 255] } else { Vec::new() };
-            wire.push(0x10 | depth);
-            wire.extend_from_slice(&symbols);
-            let tree = PivcoTree::from_bytes(&wire)?;
-            for n in [1, 127, 128, 255, 256, 511, 512, 513, 32767, 65539] {
-                let data: Vec<_> = (0..n)
-                    .map(|i| {
-                        if parent && i % 7 == 0 {
-                            255
-                        } else {
-                            symbols[(i * 13 + i / 17) % symbols.len()]
-                        }
-                    })
-                    .collect();
-                let bytes = cpu_reference::encode(&data, tree.clone(), ByteOptions::ph())?;
-                verify(&device, bytes.as_view(), &data)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires a Metal device"]
-fn corrupt_bitmaps_leave_output_untouched() -> Result<()> {
-    let device = device();
+fn corrupt_bitmaps_leave_output_untouched(device: &MetalDevice) -> Result<()> {
     for (stride, opts, kind) in [
         (1000, ByteOptions::op_pha(), 17),
         (20, ByteOptions::op_pha(), 32),
@@ -165,66 +181,41 @@ fn corrupt_bitmaps_leave_output_untouched() -> Result<()> {
         }
         let bad = EncodedBytes::from_bytes(&wire)?;
         assert!(bad.decode().is_err());
-        let mut decoder = MetalDecoder::new(&device, bad.as_view())?;
+        let mut decoder = MetalDecoder::new(device, bytes.as_view())?;
         let mut out = vec![0xa5; data.len() + 19];
-        for _ in 0..2 {
-            assert!(decoder.decode_into(&mut out).is_err());
-            assert!(decoder.time_device(2, &mut out).is_err());
-            assert!(out.iter().all(|&v| v == 0xa5));
+        // Exercise both paths on the same buffers. An invalid decode must
+        // leave the caller's bytes alone, and its status must not poison a
+        // subsequent valid submission or hide a later error.
+        for reference in [false, true] {
+            eprintln!("corrupt bitmap kind={kind}, reference={reference}");
+            decoder = decoder.restage_batch(&[bad.as_view()])?;
+            decoder.set_reference(reference);
+            for _ in 0..2 {
+                assert!(decoder.decode_into(&mut out).is_err());
+                assert!(decoder.time_device(2, &mut out).is_err());
+                assert!(out.iter().all(|&v| v == 0xa5));
+            }
+            decoder = decoder.restage_batch(&[bytes.as_view()])?;
+            decoder.set_reference(reference);
+            decoder.time_device(2, &mut out)?;
+            assert_eq!(&out[..data.len()], data);
+            assert_eq!(&out[data.len()..], &[0xa5; 19]);
+            out.fill(0xa5);
         }
-        verify(&device, bytes.as_view(), &data)?;
+        verify(device, bytes.as_view(), &data)?;
     }
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn truncated_rans_refills_leave_output_untouched() -> Result<()> {
-    let device = device();
-    let tree = PivcoTree::from_bytes(&[1, 0, 11, 0, 239])?;
-    for len in [128u16, 130, 254, 256, 258] {
-        let [lo, hi] = len.to_le_bytes();
-        let headers = [0x80, lo, hi];
-        let mut body: Vec<_> = (0..32).flat_map(|_| (1u32 << 15).to_le_bytes()).collect();
-        body.resize(usize::from(len).next_multiple_of(4), 0);
-        let offsets: Vec<_> = [0u32, 0, 3, body.len() as u32]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        let view = BytesView::try_new(
-            32768,
-            32768,
-            std::slice::from_ref(&tree),
-            &[],
-            &offsets,
-            &headers,
-            &body,
-        )?;
-        assert!(view.decode().is_err());
-        let mut decoder = MetalDecoder::new(&device, view)?;
-        let mut out = vec![0xa5; 32768];
-        assert!(decoder.decode_into(&mut out).is_err());
-        assert!(decoder.time_device(2, &mut out).is_err());
-        assert!(out.iter().all(|&v| v == 0xa5));
-    }
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires a Metal device"]
-fn every_rans_table_flip_and_partial_stripe() -> Result<()> {
-    let device = device();
+fn every_rans_table_flip_and_partial_stripe(device: &MetalDevice) -> Result<()> {
     rans::every_table(|view, expected, table, flip| {
-        verify(&device, view, expected)
+        verify(device, view, expected)
             .unwrap_or_else(|e| panic!("table={table}, flip={flip}, n={}: {e}", view.len()));
     });
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn flat_roots_children_and_unaligned_block_tails() -> Result<()> {
-    let device = device();
+fn flat_roots_children_and_unaligned_block_tails(device: &MetalDevice) -> Result<()> {
     for marker in (2..=8u8).chain(0x12..=0x17) {
         let depth = marker & 15;
         let symbols: Vec<_> = (0..1u16 << depth)
@@ -249,9 +240,9 @@ fn flat_roots_children_and_unaligned_block_tails() -> Result<()> {
                 .collect();
             let opts = ByteOptions::ph().with_block_size(32767);
             let encoded = cpu_reference::encode(&input, tree, opts)?;
-            verify(&device, encoded.as_view(), &input)?;
+            verify(device, encoded.as_view(), &input)?;
             verify(
-                &device,
+                device,
                 encoded.as_view().slice_blocks(1..3)?,
                 &input[32767..],
             )?;
@@ -260,10 +251,7 @@ fn flat_roots_children_and_unaligned_block_tails() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn shallow_merge_stripes_and_tails() -> Result<()> {
-    let device = device();
+fn shallow_merge_stripes_and_tails(device: &MetalDevice) -> Result<()> {
     // Force the two-split queue. Each 32-tile column ends partway
     // through a stripe and changes the next column's alignment.
     let tree = PivcoTree::from_bytes(&[1, 0, 11, 1, 0, 23, 0, 239])?;
@@ -280,10 +268,7 @@ fn shallow_merge_stripes_and_tails() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn shallow_child_windows_and_partial_words() -> Result<()> {
-    let device = device();
+fn shallow_child_windows_and_partial_words(device: &MetalDevice) -> Result<()> {
     // A raw literal pair on the left and a literal/vertical split on the right.
     let tree =
         PivcoTree::from_bytes(&[1, 1, 0, 11, 0, 239, 1, 0, 251, 0x13, 0, 1, 2, 3, 4, 5, 6, 7])?;
@@ -319,10 +304,7 @@ fn shallow_child_windows_and_partial_words() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn two_packed_children() -> Result<()> {
-    let device = device();
+fn two_packed_children(device: &MetalDevice) -> Result<()> {
     // Visit every eight-bit selection mask, including empty and full
     // children. Varying populations cross vertical rows and packed tails.
     for (left, right) in [(2, 7), (0x16, 0x17), (0x13, 4), (5, 0x14)] {
@@ -346,7 +328,7 @@ fn two_packed_children() -> Result<()> {
         let encoded =
             cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
         let view = encoded.as_view();
-        verify(&device, view, &input)?;
+        verify(device, view, &input)?;
         // Enough tiles to switch from 128 threads to a single SIMD group.
         let mut decoder = device.prepare_batch(&[view; 384])?;
         assert_eq!(decoder.decode_shared()?, input.repeat(384));
@@ -364,10 +346,7 @@ fn two_packed_children() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn packed_left_windows() -> Result<()> {
-    let device = device();
+fn packed_left_windows(device: &MetalDevice) -> Result<()> {
     let mut columns = Vec::new();
     let mut expected = Vec::new();
     for depth in 2..=7u8 {
@@ -403,10 +382,7 @@ fn packed_left_windows() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn raw_pair_and_staged_sibling() -> Result<()> {
-    let device = device();
+fn raw_pair_and_staged_sibling(device: &MetalDevice) -> Result<()> {
     // The left grandchild is a raw pair. The right subtree still
     // needs staging, and its addresses must follow the pair tables.
     let tree = PivcoTree::from_bytes(&[
@@ -432,10 +408,7 @@ fn raw_pair_and_staged_sibling() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn exhausted_packed_terminal() -> Result<()> {
-    let device = device();
+fn exhausted_packed_terminal(device: &MetalDevice) -> Result<()> {
     // The last terminal is a two-bit group. After the first few rows
     // the inner split still receives input, but none for this group.
     // An unmasked packed load at its end must stay in the wire guard.
@@ -458,7 +431,7 @@ fn exhausted_packed_terminal() -> Result<()> {
         let plan = DecodePlan::new(view)?;
         let packed = plan.nodes.iter().find(|n| n.kind == 2).unwrap();
         assert_eq!(packed.n, used);
-        verify(&device, view, &input)?;
+        verify(device, view, &input)?;
         if used == 7 {
             // Also exhaust the terminal during the first of four steps
             // in a window, with a partial word at the end of the tile.
@@ -469,10 +442,7 @@ fn exhausted_packed_terminal() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn rank_limits_and_inactive_child() -> Result<()> {
-    let device = device();
+fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
     // A literal on the left, a pair on the right. Both the complete and
     // empty right subtree are legal even with an explicit raw bitmap.
     let tree = [PivcoTree::from_bytes(&[1, 0, 11, 1, 0, 23, 0, 239])?];
@@ -512,7 +482,7 @@ fn rank_limits_and_inactive_child() -> Result<()> {
         &[0; 3],
         &[1, 0, 0, 0],
     )?;
-    reject(&device, bad)?;
+    reject(device, bad)?;
     let mut decoder = device.prepare_batch(&[bad, full])?;
     let mut output = vec![0xa5; expected.len()];
     for reference in [false, true] {
@@ -540,17 +510,14 @@ fn reject(device: &MetalDevice, view: BytesView<'_>) -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn malformed_sparse_indices_states_and_population() -> Result<()> {
-    let device = device();
+fn malformed_sparse_indices_states_and_population(device: &MetalDevice) -> Result<()> {
     for (stride, invert, kind) in [(1000, false, 17), (1000, true, 18), (20, false, 32)] {
         let input: Vec<_> = (0..32763)
             .map(|i| u8::from((i % stride == 1) ^ invert))
             .collect();
         let tree = PivcoTree::from_bytes(&[1, 0, 0, 0, 1])?;
         let encoded = cpu_reference::encode(&input, tree, ByteOptions::pha())?;
-        verify(&device, encoded.as_view(), &input)?;
+        verify(device, encoded.as_view(), &input)?;
         let root = DecodePlan::new(encoded.as_view())?.nodes[0];
         let start = root.src as usize;
         let mut parts = encoded.into_parts();
@@ -560,10 +527,10 @@ fn malformed_sparse_indices_states_and_population() -> Result<()> {
         } else {
             assert_eq!(root.kind, kind);
             parts.bodies.copy_within(start..start + 2, start + 2);
-            reject(&device, parts.try_view()?)?;
+            reject(device, parts.try_view()?)?;
             parts.bodies[start..start + 2].fill(255);
         }
-        reject(&device, parts.try_view()?)?;
+        reject(device, parts.try_view()?)?;
     }
     // One branch collapses to a literal, but its parent still has a population.
     let tree = PivcoTree::from_bytes(&[1, 1, 0, 11, 0, 23, 0, 239])?;
@@ -571,19 +538,16 @@ fn malformed_sparse_indices_states_and_population() -> Result<()> {
         .map(|i| if i % 3 == 0 { 239 } else { 11 })
         .collect();
     let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
-    verify(&device, encoded.as_view(), &input)?;
+    verify(device, encoded.as_view(), &input)?;
     let root = DecodePlan::new(encoded.as_view())?.nodes[0];
     assert_eq!(root.kind, 16);
     assert!(root.expected_right <= root.n);
     let mut parts = encoded.into_parts();
     parts.bodies[root.src as usize] ^= 1;
-    reject(&device, parts.try_view()?)
+    reject(device, parts.try_view()?)
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn rans_requires_exact_word_consumption_and_terminal_states() -> Result<()> {
-    let device = device();
+fn rans_requires_exact_word_consumption_and_terminal_states(device: &MetalDevice) -> Result<()> {
     let tree = [PivcoTree::from_bytes(&[1, 0, 11, 0, 239])?];
     // Encode one stripe of the first symbol, whose cumulative frequency is zero.
     // No lane needs a refill, so either an extra word or one wrong terminal
@@ -601,18 +565,15 @@ fn rans_requires_exact_word_consumption_and_terminal_states() -> Result<()> {
             .collect();
         let view = BytesView::try_new(256, 32768, &tree, &[], &offsets, &headers, &body)?;
         if terminal == 32768 && len == 128 {
-            verify(&device, view, &view.decode()?)?;
+            verify(device, view, &view.decode()?)?;
         } else {
-            reject(&device, view)?;
+            reject(device, view)?;
         }
     }
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn batch_includes_empty_literal_entropy_and_deep_splits() -> Result<()> {
-    let device = device();
+fn batch_includes_empty_literal_entropy_and_deep_splits(device: &MetalDevice) -> Result<()> {
     let mut counts = [0u64; 256];
     let (mut a, mut b) = (1, 1);
     for item in &mut counts[..40] {
@@ -633,7 +594,7 @@ fn batch_includes_empty_literal_entropy_and_deep_splits() -> Result<()> {
     ];
     let views = columns.each_ref().map(EncodedBytes::as_view);
     for view in views {
-        verify(&device, view, &view.decode()?)?;
+        verify(device, view, &view.decode()?)?;
     }
     // Five 65-tile columns stage depth two. Restage into the larger
     // plan to exercise reuse across different pass counts.
@@ -659,10 +620,7 @@ fn batch_includes_empty_literal_entropy_and_deep_splits() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires a Metal device"]
-fn restage_batches_can_grow_shrink_and_change_routes() -> Result<()> {
-    let device = device();
+fn restage_batches_can_grow_shrink_and_change_routes(device: &MetalDevice) -> Result<()> {
     let flags: Vec<_> = (0..65541).map(|i| u8::from(i % 43 < 2)).collect();
     let text: Vec<_> = (0..42003).map(|i| (i % 7) as u8).collect();
     let a = EncodedBytes::encode(&flags, ByteOptions::pha())?;

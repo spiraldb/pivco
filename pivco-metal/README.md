@@ -80,3 +80,24 @@ results, including golden streams, malformed input and partial tiles.
 `time_device` reports average GPU seconds for repeated decodes of a prepared
 batch. For end-to-end timing include parsing, staging, submission, validation
 and any output copy required by the caller.
+
+## Measure throughput and noise
+
+Run `cargo bench --locked --features metal --bench decode` on macOS.
+The default input matches the CUDA decode benchmark's fixed 64 MiB
+five-symbol column. Both benchmarks share the generator and encoding.
+To supply a raw byte column instead, set `PIVCO_METAL_INPUT` to its path.
+
+The benchmark rotates four paths over three warmups and 21 measured rounds.
+It compares every output with the input outside the timer. CPU and Metal
+wall times start with the serialized container in memory. Fresh Metal uses
+new buffers. Reuse rebuilds the plan and payload in existing buffers. Both
+return shared output. The resident row measures GPU time per decode over
+eight repetitions on prepared data.
+
+Read the median alongside the 10th to 90th percentile latency range.
+Relative MAD is the median absolute deviation from the median latency
+divided by that median, expressed as a percentage. It describes variation
+within one run. Repeat on the same machine to check variation across runs.
+CI records the table in the Metal job summary when a device is available.
+Virtual GPU results are informational and have no performance threshold.

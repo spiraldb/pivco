@@ -74,3 +74,35 @@ pub fn every_table(mut check: impl FnMut(pivco::BytesView<'_>, &[u8], usize, boo
         }
     }
 }
+
+pub fn truncated_refills(
+    check: impl Fn(pivco::BytesView<'_>) -> pivco::Result<()>,
+) -> pivco::Result<()> {
+    // All states are legal, but the declared stream ends after the initial
+    // states or in the first shuffle window. Neither can supply enough
+    // words for a full block. The general and binary paths share this reader.
+    let tree = pivco::PivcoTree::from_bytes(&[1, 0, 11, 0, 239])?;
+    for len in [128u16, 130, 254, 256, 258] {
+        let [lo, hi] = len.to_le_bytes();
+        let headers = [0x80, lo, hi];
+        let mut body = (0..32)
+            .flat_map(|_| (1u32 << 15).to_le_bytes())
+            .collect::<Vec<_>>();
+        body.resize(usize::from(len).next_multiple_of(4), 0);
+        let offsets: Vec<_> = [0u32, 0, 3, body.len() as u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let view = pivco::BytesView::try_new(
+            32768,
+            32768,
+            std::slice::from_ref(&tree),
+            &[],
+            &offsets,
+            &headers,
+            &body,
+        )?;
+        check(view)?;
+    }
+    Ok(())
+}

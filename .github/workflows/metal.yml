@@ -2,10 +2,10 @@ name: Metal
 
 on:
   pull_request:
-    paths: ['pivco-metal/**', 'pivco-cuda/tests/support/**', 'src/**', 'tests/golden/**', 'Cargo.toml', '.github/workflows/metal.yml']
+    paths: ['pivco-metal/**', 'pivco-cuda/tests/support/**', 'pivco-cuda/benches/support/**', 'src/**', 'tests/golden/**', 'Cargo.toml', '.github/workflows/metal.yml']
   push:
     branches: [develop]
-    paths: ['pivco-metal/**', 'pivco-cuda/tests/support/**', 'src/**', 'tests/golden/**', 'Cargo.toml', '.github/workflows/metal.yml']
+    paths: ['pivco-metal/**', 'pivco-cuda/tests/support/**', 'pivco-cuda/benches/support/**', 'src/**', 'tests/golden/**', 'Cargo.toml', '.github/workflows/metal.yml']
   workflow_dispatch:
 
 permissions:
@@ -46,6 +46,7 @@ jobs:
           fi
           xcrun -sdk macosx metal -std=macos-metal2.3 -c src/decode.metal -o "$RUNNER_TEMP/decode.air"
       - name: Validate the device ABI and decodes when Metal is available
+        id: validate
         env:
           MTL_DEBUG_LAYER: '1'
           MTL_SHADER_VALIDATION: '1'
@@ -60,4 +61,10 @@ jobs:
             exit "$status"
           else
             cargo test --locked --release --features metal -- --ignored --test-threads=1
+            echo "device=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Measure decode throughput and noise
+        if: steps.validate.outputs.device == 'true'
+        shell: bash
+        run: |
+          cargo bench --locked --features metal --bench decode | tee -a "$GITHUB_STEP_SUMMARY"
