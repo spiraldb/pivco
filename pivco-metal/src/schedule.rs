@@ -96,6 +96,10 @@ struct Schedule {
     max_depth: usize,
     pair_base: Option<usize>,
     pairs: Vec<u8>,
+    identity: u32,
+    merge_limit: usize,
+    live_nodes: usize,
+    merges: Vec<Merge>,
 }
 
 // At a staging boundary a raw literal pair is already a packed
@@ -103,6 +107,27 @@ struct Schedule {
 const MIN_PAIR: usize = 2048;
 
 impl Schedule {
+    // Build two-split descriptors while the subtree is still hot. If the
+    // merge table is full, the three-split kernel can walk these roots too.
+    fn enqueue(&mut self, nodes: &[Node], pass: usize, mut run: Run) {
+        let mut k = queue(nodes, run.root);
+        if k == 1 {
+            if self.merges.len() < self.merge_limit {
+                let merge = Merge::new(nodes, run.root, self.identity);
+                run.root = self.merges.len() as u32;
+                self.merges.push(merge);
+            } else {
+                k = 2;
+            }
+        }
+        // Merges inline their terminals. Other queues still walk their
+        // roots, whose copied children precede them in the node array.
+        if k != 1 && run.root & LEAF == 0 {
+            self.live_nodes = self.live_nodes.max(run.root as usize + 1);
+        }
+        self.passes[pass][k].push(run);
+    }
+
     // Copy only changed paths. The original nodes and bitmap jobs stay intact
     // for preparation and for the independent scalar reference.
     fn lower(&mut self, nodes: &mut Vec<Node>, id: u32, depth: usize) -> u32 {
@@ -156,13 +181,17 @@ impl Schedule {
         }
         self.end = end;
         if node.n != 0 {
-            self.passes[depth / 2][queue(nodes, root)].push(Run {
-                root,
-                pos: 0,
-                out: start as u32,
-                len: node.n,
-                temporary: true,
-            });
+            self.enqueue(
+                nodes,
+                depth / 2,
+                Run {
+                    root,
+                    pos: 0,
+                    out: start as u32,
+                    len: node.n,
+                    temporary: true,
+                },
+            );
         }
 
         // A staged terminal supplies symbol addresses directly. Its
@@ -363,10 +392,16 @@ pub(crate) fn schedule(plan: &mut DecodePlan, max_buffer: usize, max_depth: usiz
     let start = pair_base + 2 * pairs;
     // A node can produce at most one copy and one synthetic flat. Fall
     // back to the original traversal when indices cannot represent them.
-    let room = max_depth != 0
-        && plan.nodes.len() < LEAF as usize / 3
-        && start <= max_buffer.min(u32::MAX as usize);
+    let tables_fit = start <= max_buffer.min(u32::MAX as usize);
+    let room = max_depth != 0 && plan.nodes.len() < LEAF as usize / 3 && tables_fit;
     let mut stages = Schedule {
+        identity: identity as u32,
+        live_nodes: original_nodes,
+        merge_limit: if tables_fit {
+            (max_buffer / size_of::<Merge>()).min(u32::MAX as usize)
+        } else {
+            0
+        },
         pair_base: (pairs != 0).then_some(pair_base),
         end: start,
         limit: if room {
@@ -382,51 +417,23 @@ pub(crate) fn schedule(plan: &mut DecodePlan, max_buffer: usize, max_depth: usiz
         // resolve to the same literal.
         for run in list.chunk_by(|_, b| b.pos != 0) {
             let root = stages.lower(&mut plan.nodes, run[0].root, 0);
-            let k = queue(&plan.nodes, root);
             let last = run[run.len() - 1];
-            stages.passes[0][k].push(Run {
-                root,
-                pos: 0,
-                out: run[0].out,
-                len: last.pos + last.n,
-                temporary: false,
-            });
+            stages.enqueue(
+                &plan.nodes,
+                0,
+                Run {
+                    root,
+                    pos: 0,
+                    out: run[0].out,
+                    len: last.pos + last.n,
+                    temporary: false,
+                },
+            );
+            plan.nodes.truncate(stages.live_nodes);
         }
     }
     let scratch = stages.end - start;
-    // Queue one can use a compact descriptor for a whole block. Keep
-    // original roots in a prefix for the scalar decoder. Fall back to
-    // the three-split kernel if the extra metadata would not fit.
-    let originals = plan.tiles.len() + plan.shallow_tiles.len();
-    let scheduled: usize = stages
-        .passes
-        .iter()
-        .flatten()
-        .map(|runs| tile_count(runs))
-        .sum();
-    let mut merges = Vec::new();
-    let descriptors: usize = stages.passes.iter().map(|pass| pass[1].len()).sum();
-    if descriptors != 0 {
-        let capacity = (max_buffer / size_of::<Merge>()).min(u32::MAX as usize);
-        let fits = start <= max_buffer.min(u32::MAX as usize)
-            && originals + scheduled <= max_buffer / size_of::<Tile>()
-            && descriptors <= capacity;
-        if fits {
-            merges.reserve_exact(descriptors);
-        }
-        for pass in &mut stages.passes {
-            if !fits {
-                let [_, two, three, _] = pass;
-                three.append(two);
-                continue;
-            }
-            for run in &mut pass[1] {
-                let index = merges.len() as u32;
-                merges.push(Merge::new(&plan.nodes, run.root, identity as u32));
-                run.root = index;
-            }
-        }
-    }
+    let merges = stages.merges;
     if scratch != 0 {
         // Direct tiles have no dependencies beyond preparation. They
         // can run alongside the deepest traversal in this plan.
@@ -445,26 +452,26 @@ pub(crate) fn schedule(plan: &mut DecodePlan, max_buffer: usize, max_depth: usiz
         let (later, earlier) = stages.passes.split_at_mut(i);
         promote_packed(&merges, &mut later[i - 1][1], &mut earlier[0][1]);
     }
-    let changed = scratch != 0 || !stages.pairs.is_empty();
-    let first = if !changed && merges.is_empty() {
+    // Preserve the scalar roots only when SIMD changes the descriptors.
+    let first = if scratch == 0 && stages.pairs.is_empty() && merges.is_empty() {
         0
     } else {
-        originals
+        plan.tiles.len() + plan.shallow_tiles.len()
     };
-    let count = first + scheduled;
-    if changed
-        && (count > max_buffer / size_of::<Tile>()
-            || plan.nodes.len() > max_buffer / size_of::<Node>())
-    {
-        plan.nodes.truncate(original_nodes);
-        drop(stages);
-        drop(merges);
-        return schedule(plan, 0, 0);
-    }
     let queues = stages
         .passes
         .each_ref()
         .map(|pass| pass.each_ref().map(|runs| tile_count(runs)));
+    let count = first + queues.iter().flatten().sum::<usize>();
+    if first != 0
+        && (count > max_buffer / size_of::<Tile>()
+            || plan.nodes.len() > max_buffer / size_of::<Node>())
+    {
+        plan.nodes.truncate(original_nodes);
+        drop(stages.passes);
+        drop(merges);
+        return schedule(plan, 0, 0);
+    }
     let mut tiles = Vec::with_capacity(count);
     if first != 0 {
         plan.symbols.extend(0..=255);
@@ -773,8 +780,11 @@ mod tests {
         assert_eq!(plan.nodes[1].left, 2);
         assert!(plan.symbols.iter().copied().eq(0..=255));
         assert_eq!(d.merges.len(), 2);
-        assert_eq!(d.merges[1].ends[0], [10, 0, 256, 0]);
-        assert_eq!(d.merges[0].ends[0], [10, 0, 1288, 0]);
+        // Both merges inline their inputs, so only the scalar nodes remain.
+        assert_eq!(plan.nodes.len(), lengths.len());
+        let merge = |tile: &Tile| &d.merges[tile.root as usize];
+        assert_eq!(merge(&d.tiles[6]).ends[0], [10, 0, 256, 0]);
+        assert_eq!(merge(&d.tiles[9]).ends[0], [10, 0, 1288, 0]);
         let mut end = 256usize;
         for (run, n) in [(&d.tiles[4..6], 1025), (&d.tiles[6..9], 2051)] {
             let start = end.next_multiple_of(8);
@@ -788,10 +798,60 @@ mod tests {
         assert!(d.tiles[9..].iter().all(|t| t.n == 1024 && t.out == t.pos));
 
         // The deeper run fits exactly. Its parent stays in the final traversal.
+        // A subsequent merge must preserve every copied ancestor.
         let mut plan = chain(lengths);
-        let d = schedule(&mut plan, 256 + 1025, 4);
-        assert_eq!(d.queues, [[0, 0, 0, 4], [0; 4], [2, 0, 0, 0], [0; 4]]);
-        assert_eq!(d.scratch, 1025);
+        plan.symbols.extend([1, 2, 3, 4]);
+        append_merge(&mut plan);
+        let start = (plan.symbols.len() + 256).next_multiple_of(8);
+        let d = schedule(&mut plan, start + 1025, 4);
+        assert_eq!(d.queues, [[0, 1, 0, 4], [0; 4], [2, 0, 0, 0], [0; 4]]);
+        assert_eq!(plan.symbols.len() + d.scratch, start + 1025);
+        let mut root = d.tiles.last().unwrap().root;
+        for _ in 0..4 {
+            let node = plan.nodes[root as usize];
+            assert!(node.is_split());
+            root = node.left;
+        }
+        let staged = plan.nodes[root as usize];
+        assert_eq!(
+            (staged.kind, staged.src, staged.n),
+            (10, start as u32, 1025)
+        );
+    }
+
+    // Add a shallow block with a flat child and one literal.
+    fn append_merge(plan: &mut DecodePlan) {
+        let root = plan.nodes.len() as u32;
+        plan.nodes.push(Node {
+            kind: 16,
+            n: 64,
+            left: root + 1,
+            right: LEAF | 5,
+            ..Node::default()
+        });
+        plan.nodes.push(Node {
+            kind: 2,
+            n: 32,
+            ..Node::default()
+        });
+        plan.shallow_tiles
+            .extend(Tile::run(root, 0, plan.len as u32, 64));
+        plan.len += 64;
+    }
+
+    #[test]
+    fn partial_merge_capacity_miri() {
+        let mut plan = DecodePlan::default();
+        plan.symbols.extend([1, 2, 3, 4]);
+        for _ in 0..3 {
+            append_merge(&mut plan);
+        }
+        // The identity table fits, but the last 96-byte descriptor does not.
+        let d = schedule(&mut plan, 260, 0);
+        assert_eq!(d.queues[0], [0, 2, 1, 0]);
+        assert_eq!((d.first, d.merges.len()), (3, 2));
+        assert_eq!(d.tiles[5].root, 4);
+        assert_eq!(d.tiles[5].out, 128);
     }
 
     #[test]
@@ -823,8 +883,9 @@ mod tests {
 
     #[test]
     fn staging_limits_miri() {
-        // The original descriptors fit, but the new ones would not.
-        for limit in [256, 287] {
+        // At 295 the deepest run fits but the copied nodes do not. Roll
+        // back to the original traversal even after lowering has started.
+        for limit in [256, 287, 295] {
             let mut plan = chain([4096, 3073, 110, 83, 39]);
             let d = schedule(&mut plan, limit, 4);
             assert_eq!((d.first, d.scratch, d.tiles.len()), (0, 0, 4));
