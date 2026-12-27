@@ -2024,7 +2024,6 @@ impl EncodedBytes {
     /// Pairs of header and body offsets, including the end sentinel. The high bit of
     /// a block's ending body offset marks uncompressed bytes.
     #[inline]
-    #[must_use]
     pub fn block_offsets(&self) -> impl ExactSizeIterator<Item = (u32, u32)> + Clone + '_ {
         directory_entries(&self.parts.offsets)
     }
