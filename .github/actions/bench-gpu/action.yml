@@ -28,6 +28,9 @@ runs:
       run: cargo codspeed build --locked -m walltime --features "$BACKEND"
     - name: Measure and publish GPU benchmarks
       uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
+      env:
+        # These benchmarks provide their own samples, without CPU profiling markers.
+        CODSPEED_PROFILER_ENABLED: "false"
       with:
         working-directory: pivco-${{ inputs.backend }}
         mode: walltime

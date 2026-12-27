@@ -1,9 +1,7 @@
 name: GPU benchmarks
 
 on:
-  pull_request:
-    types: [opened, labeled, synchronize, reopened]
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -13,12 +11,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    if: >-
-      github.repository == 'spiraldb/pivco' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.pull_request.head.repo.full_name == github.repository &&
-        contains(github.event.pull_request.labels.*.name, 'bench/gpu') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'bench/gpu')))
     # Skipped events must not cancel a label-triggered run on the same PR.
     concurrency:
       group: gpu-bench-${{ github.event.pull_request.number || github.ref }}

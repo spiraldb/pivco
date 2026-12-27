@@ -12,8 +12,8 @@ name: Codspeed Benchmarking
 # - Push to develop: every commit gets its own group, so baseline runs never cancel and never
 #   queue behind each other. Otherwise a burst of merges leaves later commits without a finished
 #   baseline, and CodSpeed falls back to an older comparison base.
-# - Adding any label other than `bench/codspeed` (such as `bench/vs-c`) runs nothing, so it gets a
-#   group of its own rather than cancelling the run in progress.
+# - Labels other than `bench/codspeed` get their own group so they cannot cancel CPU runs.
+#   The opt-in CUDA job has its own concurrency group for `bench/gpu` and subsequent pushes.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/codspeed'
@@ -27,7 +27,12 @@ on:
     branches: [develop]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled]
-  workflow_dispatch: { }
+  workflow_dispatch:
+    inputs:
+      cuda_only:
+        description: Run only CUDA benchmarks on a billed G5 runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,15 +45,16 @@ env:
 jobs:
   changes:
     name: "Detect benchmark changes"
-    # Adding any other label must not run the benchmarks again.
     if: >-
-      github.event.pull_request.draft != true
+      !inputs.cuda_only
       && (github.event.action != 'labeled' || github.event.label.name == 'bench/codspeed')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       pull-requests: read
     outputs:
+      # Metal device tests also cover drafts. Keep CPU runners off drafts.
+      run-metal: ${{ github.event_name != 'pull_request' || steps.filter.outputs.metal == 'true' }}
       # Simulation runs on every pull request that changes code.
       run-codspeed: >-
         ${{ github.event_name != 'pull_request'
@@ -82,6 +88,16 @@ jobs:
               - ".github/actions/setup-rust/**"
               - ".github/actions/system-info/**"
               - ".github/workflows/codspeed.yml"
+            metal:
+              - "pivco-metal/**"
+              - "pivco-cuda/tests/support/**"
+              - "pivco-cuda/benches/support/**"
+              - "src/**"
+              - "tests/golden/**"
+              - "Cargo.toml"
+              - ".github/workflows/metal.yml"
+              - ".github/workflows/codspeed.yml"
+              - ".github/actions/bench-gpu/**"
             code:
               - "**/*.rs"
               - "Cargo.toml"
@@ -91,7 +107,7 @@ jobs:
   bench-codspeed:
     name: "Benchmark with Codspeed (simulation)"
     needs: [changes]
-    if: needs.changes.outputs.run-codspeed == 'true'
+    if: github.event.pull_request.draft != true && needs.changes.outputs.run-codspeed == 'true'
     permissions:
       contents: read
       # Authenticates the upload to CodSpeed with OIDC instead of a stored token.
@@ -148,7 +164,8 @@ jobs:
     needs: [changes]
     # Pull requests from forks cannot hold metal hosts.
     if: >-
-      github.repository == 'spiraldb/pivco'
+      github.event.pull_request.draft != true
+      && github.repository == 'spiraldb/pivco'
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && needs.changes.outputs.run-codspeed-walltime == 'true'
     permissions:
@@ -216,3 +233,25 @@ jobs:
         with:
           run: bash scripts/bench-taskset.sh cargo codspeed run
           mode: "walltime"
+
+  # CodSpeed aggregates all uploads for a commit within one workflow run.
+  metal:
+    needs: changes
+    if: needs.changes.outputs.run-metal == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/metal.yml
+
+  cuda:
+    if: >-
+      github.repository == 'spiraldb/pivco' &&
+      (inputs.cuda_only ||
+       (github.event.action != 'ready_for_review' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'bench/gpu') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'bench/gpu')))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/gpu-bench.yml

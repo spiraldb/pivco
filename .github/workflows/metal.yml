@@ -1,19 +1,10 @@
 name: Metal
 
 on:
-  pull_request:
-    paths: ['pivco-metal/**', '.github/actions/bench-gpu/**', 'pivco-cuda/tests/support/**', 'pivco-cuda/benches/support/**', 'src/**', 'tests/golden/**', 'Cargo.toml', '.github/workflows/metal.yml']
-  push:
-    branches: [develop]
-    paths: ['pivco-metal/**', '.github/actions/bench-gpu/**', 'pivco-cuda/tests/support/**', 'pivco-cuda/benches/support/**', 'src/**', 'tests/golden/**', 'Cargo.toml', '.github/workflows/metal.yml']
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: metal-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 defaults:
   run:
