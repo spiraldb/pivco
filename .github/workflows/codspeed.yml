@@ -14,10 +14,13 @@ name: Codspeed Benchmarking
 #   baseline, and CodSpeed falls back to an older comparison base.
 # - Labels other than `bench/codspeed` get their own group so they cannot cancel CPU runs.
 #   The opt-in CUDA job has its own concurrency group for `bench/gpu` and subsequent pushes.
+# - A `cuda_only` dispatch runs no CPU or Metal job, so it also gets its own group. Otherwise a
+#   dispatch on a pull request's branch would cancel that branch's run without replacing it.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/codspeed'
         && format('label-{0}', github.run_id)
+        || inputs.cuda_only && format('cuda-{0}', github.run_id)
         || github.event_name == 'push' && format('{0}-{1}', github.ref, github.sha)
         || format('{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}

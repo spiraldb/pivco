@@ -616,7 +616,9 @@ A benchmark name identifies its history in CodSpeed. Renaming a benchmark starts
 
 ## CodSpeed
 
-[`.github/workflows/codspeed.yml`](.github/workflows/codspeed.yml) runs two kinds of job:
+[`.github/workflows/codspeed.yml`](.github/workflows/codspeed.yml) runs two kinds of CPU job. It also
+calls the Metal and opt-in CUDA jobs described under [GPU benchmarks](#gpu-benchmarks), so CodSpeed
+receives every upload for a commit from one workflow run.
 
 - **Simulation** builds with `-C target-feature=+avx2,+popcnt` and runs under
   [CPU simulation](https://codspeed.io/docs/instruments/cpu), which estimates cycles from one
