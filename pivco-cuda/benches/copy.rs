@@ -5,7 +5,7 @@
 mod copy;
 
 #[cfg(codspeed_build)]
-#[path = "support/report.rs"]
+#[path = "../../gpu-support/benches/report.rs"]
 mod report;
 
 fn main() {

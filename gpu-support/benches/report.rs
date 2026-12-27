@@ -4,7 +4,7 @@
 use codspeed::utils::{build_uri, caller_file_path, get_git_relative_path};
 use codspeed::walltime_results::WalltimeBenchmark;
 
-/// The device timers return milliseconds per operation. CodSpeed takes the
+/// Callers supply milliseconds per operation. CodSpeed takes the
 /// total nanoseconds and iteration count of each round, including graph replays.
 #[track_caller]
 pub fn report_ms(name: &str, samples: &[f64], repeats: u32) {

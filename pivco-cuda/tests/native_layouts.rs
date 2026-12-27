@@ -35,9 +35,9 @@ fn native_raw_blocks_nonzero_offsets_and_corruption() -> Result<()> {
     layouts::native_raw_blocks_nonzero_offsets_and_corruption(verify)
 }
 
-#[path = "support/cpu_reference.rs"]
+#[path = "../../gpu-support/tests/cpu_reference.rs"]
 mod cpu_reference;
-#[path = "support/layouts.rs"]
+#[path = "../../gpu-support/tests/layouts.rs"]
 mod layouts;
 
 #[test]
@@ -107,7 +107,7 @@ fn vertical_sibling_and_collapsed_binary_validate_population() -> Result<()> {
     assert_eq!(plan.nodes[root.right as usize].kind, 130);
     let binary = &plan.nodes[root.left as usize];
     assert_eq!(binary.kind, 16);
-    assert_ne!(binary.left & binary.right & (1 << 31), 0);
+    assert!(binary.has_leaf_children());
     assert!(binary.expected_right <= binary.n);
     let mut wire = encoded.to_bytes()?;
     let index = wire.len() - encoded.headers().len() - encoded.bodies().len() + binary.src as usize;

@@ -2,9 +2,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! Hand-encode every entropy table, including ones not selected by the encoder.
-pub fn every_table(mut check: impl FnMut(pivco::BytesView<'_>, &[u8], usize, bool)) {
+use pivco::{BytesView, PivcoTree, Result};
+
+pub fn every_table(mut check: impl FnMut(BytesView<'_>, &[u8], usize, bool)) {
     let tables = pivco::gpu::rans_tables();
-    let tree = pivco::PivcoTree::from_bytes(&[1, 0, 11, 0, 239]).unwrap();
+    let tree = PivcoTree::from_bytes(&[1, 0, 11, 0, 239]).unwrap();
     for table in 0..16 {
         let mut freqs = [0u32; 256];
         let mut cumulative = [0u32; 256];
@@ -49,7 +51,7 @@ pub fn every_table(mut check: impl FnMut(pivco::BytesView<'_>, &[u8], usize, boo
                     .flat_map(u32::to_le_bytes)
                     .collect();
                 payload.extend_from_slice(&[0xa5; 16]);
-                let view = pivco::BytesView::try_new(
+                let view = BytesView::try_new(
                     n,
                     32768,
                     std::slice::from_ref(&tree),
@@ -75,13 +77,11 @@ pub fn every_table(mut check: impl FnMut(pivco::BytesView<'_>, &[u8], usize, boo
     }
 }
 
-pub fn truncated_refills(
-    check: impl Fn(pivco::BytesView<'_>) -> pivco::Result<()>,
-) -> pivco::Result<()> {
+pub fn truncated_refills(check: impl Fn(BytesView<'_>) -> Result<()>) -> Result<()> {
     // All states are legal, but the declared stream ends after the initial
     // states or in the first shuffle window. Neither can supply enough
     // words for a full block. The general and binary paths share this reader.
-    let tree = pivco::PivcoTree::from_bytes(&[1, 0, 11, 0, 239])?;
+    let tree = PivcoTree::from_bytes(&[1, 0, 11, 0, 239])?;
     for len in [128u16, 130, 254, 256, 258] {
         let [lo, hi] = len.to_le_bytes();
         let headers = [0x80, lo, hi];
@@ -93,7 +93,7 @@ pub fn truncated_refills(
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect();
-        let view = pivco::BytesView::try_new(
+        let view = BytesView::try_new(
             32768,
             32768,
             std::slice::from_ref(&tree),
@@ -103,6 +103,35 @@ pub fn truncated_refills(
             &body,
         )?;
         check(view)?;
+    }
+    Ok(())
+}
+
+pub fn exact_word_consumption_and_terminal_states(
+    verify: impl Fn(BytesView<'_>, &[u8]) -> Result<()>,
+    reject: impl Fn(BytesView<'_>) -> Result<()>,
+) -> Result<()> {
+    let tree = [PivcoTree::from_bytes(&[1, 0, 11, 0, 239])?];
+    // Encode one stripe of the first symbol, whose cumulative frequency is zero.
+    // No lane needs a refill, so either an extra word or one wrong terminal
+    // state must independently fail validation.
+    let freq = pivco::gpu::rans_tables()[0] >> 19;
+    let initial = |terminal: u32| ((terminal / freq) * 2048 + terminal % freq).to_le_bytes();
+    for (terminal, len) in [(32768, 128u8), (32769, 128), (32768, 130)] {
+        let mut body = initial(32768).repeat(31);
+        body.extend_from_slice(&initial(terminal));
+        body.resize(usize::from(len).next_multiple_of(4), 0);
+        let headers = [0x80, len, 0];
+        let offsets: Vec<_> = [0u32, 0, 3, body.len() as u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let view = BytesView::try_new(256, 32768, &tree, &[], &offsets, &headers, &body)?;
+        if terminal == 32768 && len == 128 {
+            verify(view, &view.decode()?)?;
+        } else {
+            reject(view)?;
+        }
     }
     Ok(())
 }

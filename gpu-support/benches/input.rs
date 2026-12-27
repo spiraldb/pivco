@@ -7,8 +7,14 @@ use pivco::{ByteOptions, EncodedBytes, PivcoTree};
 type Input = (&'static str, Vec<u8>, EncodedBytes);
 
 pub fn load(input_var: &str) -> Result<Input, Box<dyn std::error::Error>> {
-    let opts = ByteOptions::pha().with_block_size(32768);
+    // Pin both dimensions so platform defaults cannot change the measured stream.
+    let opts = ByteOptions::pha()
+        .with_block_size(32768)
+        .with_segment_blocks(4);
     if let Some(path) = std::env::var_os(input_var) {
+        if cfg!(codspeed_build) {
+            return Err(format!("{input_var} is for local cargo bench runs only").into());
+        }
         let input = std::fs::read(path)?;
         if input.is_empty() {
             return Err("empty benchmark input".into());

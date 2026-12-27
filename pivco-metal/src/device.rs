@@ -92,11 +92,8 @@ impl MetalDevice {
     pub fn check_abi(&self) -> Result<()> {
         autoreleasepool(|_| {
             let pipeline = pipeline(&self.0.device, &self.0.library, "check_abi")?;
-            use core::mem::{offset_of, size_of};
+            use core::mem::offset_of;
             use pivco::gpu::{Node, Tile};
-            const {
-                assert!(size_of::<Node>() == 32 && size_of::<Tile>() == 16);
-            }
             let node = Node {
                 kind: 0x10203040,
                 n: 0x10203041,

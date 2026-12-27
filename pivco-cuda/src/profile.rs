@@ -4,7 +4,7 @@
 use alloc::vec;
 use pivco::{
     BytesView,
-    gpu::{DecodePlan, cost::Work},
+    gpu::{DecodePlan, LEAF, cost::Work},
 };
 
 #[derive(Default)]
@@ -21,13 +21,20 @@ pub(crate) fn logical_work(plan: &DecodePlan, view: BytesView<'_>) -> Work {
 }
 
 fn profile(plan: &DecodePlan, view: BytesView<'_>) -> (Work, Splits) {
-    const LEAF: u32 = 1 << 31;
     let mut splits = Splits::default();
     let mut work = Work {
-        read_bytes: plan.symbols.len() as u64
-            + (0..view.num_blocks())
-                .map(|b| view.block(b).body.len() as u64)
-                .sum::<u64>(),
+        // Charge each coded block for its logical reads even when adjacent
+        // blocks share one uploaded alphabet.
+        read_bytes: (0..view.num_blocks())
+            .map(|b| {
+                let symbols = if view.block_is_raw(b) {
+                    0
+                } else {
+                    view.block_tree(b).rank_to_sym().len()
+                };
+                (view.block(b).body.len() + symbols) as u64
+            })
+            .sum(),
         write_bytes: plan.len as u64 + 4,
         ..Default::default()
     };
@@ -55,7 +62,7 @@ fn profile(plan: &DecodePlan, view: BytesView<'_>) -> (Work, Splits) {
                     32..64 => work.entropy_bytes += u64::from(node.n.div_ceil(8)),
                     _ => {}
                 }
-                if node.left & node.right & LEAF != 0 {
+                if node.has_leaf_children() {
                     splits.pairs += n;
                 } else {
                     work.merge_values += n;
@@ -107,4 +114,23 @@ pub fn features(
         ("general", general),
         ("rank_words", u64::from(plan.words)),
     ]))
+}
+
+#[cfg(all(test, feature = "selector"))]
+#[test]
+fn read_feature_counts_shared_alphabet_per_coded_block() -> pivco::Result<()> {
+    use pivco::{ByteOptions, EncodedBytes, PivcoTree};
+
+    let mut input = [1, 2, 3, 4].repeat(512);
+    input.push(1); // A one-byte tail falls back to a raw block.
+    let stream = EncodedBytes::encode_with_tree(
+        &input,
+        PivcoTree::from_bytes(&[2, 1, 2, 3, 4])?,
+        ByteOptions::ph().with_block_size(1024),
+    )?;
+    let view = stream.as_view();
+    assert!(view.block_is_raw(2));
+    assert_eq!(DecodePlan::new(view)?.symbols.len(), 4);
+    assert_eq!(features(view)?["read"], view.bodies().len() as u64 + 2 * 4);
+    Ok(())
 }

@@ -4,7 +4,7 @@
 //! Lower the validated GPU plan into ordered Metal dispatches.
 //! Keep original descriptors for scalar execution whenever SIMD work diverges.
 use alloc::vec::Vec;
-use pivco::gpu::{DecodePlan, Node, Tile};
+use pivco::gpu::{DecodePlan, LEAF, Node, Tile};
 
 // Direct roots, two splits, three splits, general traversal, windows and packed merges.
 // Only the stack traversal needs multiple groups per tile.
@@ -25,8 +25,6 @@ pub(crate) fn launch(queue: usize, tiles: usize, has_children: bool) -> (usize, 
     }
 }
 
-const LEAF: u32 = 1 << 31;
-
 // Bypasses have already been resolved. Stop at four splits since deeper
 // subtrees all use the same kernel, independent of the actual tree depth.
 fn splits(nodes: &[Node], id: u32, remaining: usize) -> usize {
@@ -34,7 +32,7 @@ fn splits(nodes: &[Node], id: u32, remaining: usize) -> usize {
         return 0;
     }
     let node = &nodes[id as usize];
-    if !(16..64).contains(&node.kind) {
+    if !node.is_split() {
         return 0;
     }
     1 + splits(nodes, node.left, remaining - 1).max(splits(nodes, node.right, remaining - 1))
@@ -45,7 +43,7 @@ fn queue(nodes: &[Node], root: u32) -> usize {
         return 0;
     }
     let node = &nodes[root as usize];
-    if node.left & node.right & LEAF != 0 {
+    if node.has_leaf_children() {
         return 0;
     }
     match splits(nodes, root, 4) {
@@ -75,20 +73,19 @@ struct Run {
 impl Run {
     fn emit(self, tiles: &mut Vec<Tile>) {
         let flag = if self.temporary { TEMPORARY } else { 0 };
-        tiles.extend((0..self.len.div_ceil(1024)).map(|i| {
-            let offset = i * 1024;
-            Tile {
-                root: self.root,
-                pos: self.pos + offset,
-                out: self.out + offset,
-                n: flag | (self.len - offset).min(1024),
-            }
-        }));
+        tiles.extend(
+            Tile::run(self.root, self.pos, self.out, self.len).map(|mut tile| {
+                tile.n |= flag;
+                tile
+            }),
+        );
     }
 }
 
 fn tile_count(runs: &[Run]) -> usize {
-    runs.iter().map(|r| r.len.div_ceil(1024) as usize).sum()
+    runs.iter()
+        .map(|r| r.len.div_ceil(Tile::BYTES) as usize)
+        .sum()
 }
 
 #[derive(Default)]
@@ -113,7 +110,7 @@ impl Schedule {
             return id;
         }
         let mut node = nodes[id as usize];
-        if !(16..64).contains(&node.kind) {
+        if !node.is_split() {
             return id;
         }
 
@@ -134,7 +131,7 @@ impl Schedule {
 
         if let Some(base) = self.pair_base
             && node.kind == 16
-            && node.left & node.right & LEAF != 0
+            && node.has_leaf_children()
             && node.n as usize >= MIN_PAIR
         {
             // Only the SIMD copy uses kind 1. The original node remains
@@ -204,8 +201,8 @@ impl Merge {
         for (i, child) in [parent.left, parent.right].into_iter().enumerate() {
             if child & LEAF == 0 {
                 let node = nodes[child as usize];
-                if (16..64).contains(&node.kind) {
-                    let pair = node.kind == 16 && node.left & node.right & LEAF != 0;
+                if node.is_split() {
+                    let pair = node.kind == 16 && node.has_leaf_children();
                     merge.branches[i] = [node.src, if pair { u32::MAX } else { node.rank }];
                     if node.kind == 16 {
                         merge.root[3] |= 1 << i;
@@ -226,20 +223,8 @@ impl Merge {
             return [0, 0, 0, identity + (id & 255)];
         }
         let n = nodes[id as usize];
-        debug_assert!(!(16..64).contains(&n.kind));
-        // The merge kernel only needs the boundary between full
-        // vertical tiles and the packed tail. See src/vertical.rs.
-        let end = if n.kind >= 128 {
-            let tile = match n.kind & 127 {
-                4 => 128,
-                2 | 6 => 256,
-                _ => 512,
-            };
-            n.n & !(tile - 1)
-        } else {
-            0
-        };
-        [n.kind & 127, end, n.src, n.aux]
+        debug_assert!(!n.is_split());
+        [n.kind & 127, n.vertical_len(), n.src, n.aux]
     }
 }
 
@@ -332,16 +317,16 @@ fn promote_packed(merges: &[Merge], windows: &mut Vec<Run>, packed: &mut Vec<Run
         }
         // Only the last tile can have a partial group of eight.
         let eligible = if run.len & 7 == 0 {
-            run.len.div_ceil(1024)
+            run.len.div_ceil(Tile::BYTES)
         } else {
-            run.len / 1024
+            run.len / Tile::BYTES
         };
         let take = room.min(eligible as usize);
         if take == 0 {
             return true;
         }
         room -= take;
-        let len = run.len.min(take as u32 * 1024);
+        let len = run.len.min(take as u32 * Tile::BYTES);
         packed.push(Run { len, ..*run });
         if len == run.len {
             return false;

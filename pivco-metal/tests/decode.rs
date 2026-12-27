@@ -4,13 +4,15 @@
 use pivco::{ByteOptions, BytesView, EncodedBytes, PivcoTree, Result, gpu::DecodePlan};
 use pivco_metal::{MetalDecoder, MetalDevice};
 
-#[path = "../../pivco-cuda/tests/support/cpu_reference.rs"]
+#[path = "../../gpu-support/tests/cpu_reference.rs"]
 mod cpu_reference;
-#[path = "../../pivco-cuda/tests/support/golden.rs"]
+#[path = "../../gpu-support/tests/fixtures.rs"]
+mod fixtures;
+#[path = "../../gpu-support/tests/golden.rs"]
 mod golden;
-#[path = "../../pivco-cuda/tests/support/layouts.rs"]
+#[path = "../../gpu-support/tests/layouts.rs"]
 mod layouts;
-#[path = "../../pivco-cuda/tests/support/rans.rs"]
+#[path = "../../gpu-support/tests/rans.rs"]
 mod rans;
 
 fn device() -> MetalDevice {
@@ -78,12 +80,14 @@ fn shared_decoder_parity() -> Result<()> {
 #[ignore = "requires a Metal device"]
 fn validation_and_recovery() -> Result<()> {
     let device = device();
+    let check = |view: BytesView<'_>, expected: &[u8]| verify(&device, view, expected);
+    let invalid = |view: BytesView<'_>| reject(&device, view);
     cases!(
         corrupt_bitmaps_leave_output_untouched(&device),
-        rans::truncated_refills(|view| reject(&device, view)),
+        rans::truncated_refills(invalid),
         rank_limits_and_inactive_child(&device),
-        malformed_sparse_indices_states_and_population(&device),
-        rans_requires_exact_word_consumption_and_terminal_states(&device),
+        fixtures::malformed_sparse_indices_states_and_population(check, invalid),
+        rans::exact_word_consumption_and_terminal_states(check, invalid),
     )
 }
 
@@ -145,66 +149,32 @@ fn modes_tails_and_sliced_columns(device: &MetalDevice) -> Result<()> {
 }
 
 fn corrupt_bitmaps_leave_output_untouched(device: &MetalDevice) -> Result<()> {
-    for (stride, opts, kind) in [
-        (1000, ByteOptions::op_pha(), 17),
-        (20, ByteOptions::op_pha(), 32),
-        (3, ByteOptions::op_ph().with_allow_flat(false), 16),
-    ] {
-        let data: Vec<_> = (0..32768)
-            .map(|i| {
-                if kind == 16 {
-                    (i % 3) as u8
-                } else {
-                    u8::from(i % stride == 1)
-                }
-            })
-            .collect();
-        let bytes = EncodedBytes::encode(&data, opts)?;
-        let plan = DecodePlan::new(bytes.as_view())?;
-        let node = plan
-            .nodes
-            .iter()
-            .find(|n| {
-                if kind == 32 {
-                    (32..64).contains(&n.kind)
-                } else {
-                    n.kind == kind
-                }
-            })
-            .unwrap();
-        let mut wire = bytes.to_bytes()?;
-        let start = wire.len() - bytes.headers().len() - bytes.bodies().len() + node.src as usize;
-        match kind {
-            17 => wire[start..start + 2].fill(255),
-            32 => wire[start..start + 4].fill(0),
-            _ => wire[start] ^= 1,
-        }
-        let bad = EncodedBytes::from_bytes(&wire)?;
+    fixtures::corrupt_bitmaps(|good, bad, data| {
         assert!(bad.decode().is_err());
-        let mut decoder = MetalDecoder::new(device, bytes.as_view())?;
+        let mut decoder = MetalDecoder::new(device, good)?;
         let mut out = vec![0xa5; data.len() + 19];
         // Exercise both paths on the same buffers. An invalid decode must
         // leave the caller's bytes alone, and its status must not poison a
         // subsequent valid submission or hide a later error.
         for reference in [false, true] {
-            eprintln!("corrupt bitmap kind={kind}, reference={reference}");
-            decoder = decoder.restage_batch(&[bad.as_view()])?;
+            eprintln!("corrupt bitmap reference={reference}");
+            decoder = decoder.restage_batch(&[bad])?;
             decoder.set_reference(reference);
             for _ in 0..2 {
                 assert!(decoder.decode_into(&mut out).is_err());
+                assert!(out.iter().all(|&v| v == 0xa5));
                 assert!(decoder.time_device(2, &mut out).is_err());
                 assert!(out.iter().all(|&v| v == 0xa5));
             }
-            decoder = decoder.restage_batch(&[bytes.as_view()])?;
+            decoder = decoder.restage_batch(&[good])?;
             decoder.set_reference(reference);
             decoder.time_device(2, &mut out)?;
             assert_eq!(&out[..data.len()], data);
             assert_eq!(&out[data.len()..], &[0xa5; 19]);
             out.fill(0xa5);
         }
-        verify(device, bytes.as_view(), &data)?;
-    }
-    Ok(())
+        verify(device, good, data)
+    })
 }
 
 fn every_rans_table_flip_and_partial_stripe(device: &MetalDevice) -> Result<()> {
@@ -503,85 +473,19 @@ fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
 fn reject(device: &MetalDevice, view: BytesView<'_>) -> Result<()> {
     assert!(view.decode().is_err());
     let mut decoder = device.prepare(view)?;
-    let mut output = vec![0xa5; view.len()];
-    assert!(decoder.decode_into(&mut output).is_err());
-    assert!(decoder.time_device(2, &mut output).is_err());
-    assert!(output.iter().all(|&b| b == 0xa5));
-    Ok(())
-}
-
-fn malformed_sparse_indices_states_and_population(device: &MetalDevice) -> Result<()> {
-    for (stride, invert, kind) in [(1000, false, 17), (1000, true, 18), (20, false, 32)] {
-        let input: Vec<_> = (0..32763)
-            .map(|i| u8::from((i % stride == 1) ^ invert))
-            .collect();
-        let tree = PivcoTree::from_bytes(&[1, 0, 0, 0, 1])?;
-        let encoded = cpu_reference::encode(&input, tree, ByteOptions::pha())?;
-        verify(device, encoded.as_view(), &input)?;
-        let root = DecodePlan::new(encoded.as_view())?.nodes[0];
-        let start = root.src as usize;
-        let mut parts = encoded.into_parts();
-        if kind == 32 {
-            assert!((32..64).contains(&root.kind));
-            parts.bodies[start..start + 4].fill(0);
-        } else {
-            assert_eq!(root.kind, kind);
-            parts.bodies.copy_within(start..start + 2, start + 2);
-            reject(device, parts.try_view()?)?;
-            parts.bodies[start..start + 2].fill(255);
-        }
-        reject(device, parts.try_view()?)?;
-    }
-    // One branch collapses to a literal, but its parent still has a population.
-    let tree = PivcoTree::from_bytes(&[1, 1, 0, 11, 0, 23, 0, 239])?;
-    let input: Vec<_> = (0..32768)
-        .map(|i| if i % 3 == 0 { 239 } else { 11 })
-        .collect();
-    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
-    verify(device, encoded.as_view(), &input)?;
-    let root = DecodePlan::new(encoded.as_view())?.nodes[0];
-    assert_eq!(root.kind, 16);
-    assert!(root.expected_right <= root.n);
-    let mut parts = encoded.into_parts();
-    parts.bodies[root.src as usize] ^= 1;
-    reject(device, parts.try_view()?)
-}
-
-fn rans_requires_exact_word_consumption_and_terminal_states(device: &MetalDevice) -> Result<()> {
-    let tree = [PivcoTree::from_bytes(&[1, 0, 11, 0, 239])?];
-    // Encode one stripe of the first symbol, whose cumulative frequency is zero.
-    // No lane needs a refill, so either an extra word or one wrong terminal
-    // state must independently fail validation.
-    let freq = pivco::gpu::rans_tables()[0] >> 19;
-    let initial = |terminal: u32| ((terminal / freq) * 2048 + terminal % freq).to_le_bytes();
-    for (terminal, len) in [(32768, 128u8), (32769, 128), (32768, 130)] {
-        let mut body = initial(32768).repeat(31);
-        body.extend_from_slice(&initial(terminal));
-        body.resize(usize::from(len).next_multiple_of(4), 0);
-        let headers = [0x80, len, 0];
-        let offsets: Vec<_> = [0u32, 0, 3, body.len() as u32]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        let view = BytesView::try_new(256, 32768, &tree, &[], &offsets, &headers, &body)?;
-        if terminal == 32768 && len == 128 {
-            verify(device, view, &view.decode()?)?;
-        } else {
-            reject(device, view)?;
-        }
+    for reference in [false, true] {
+        decoder.set_reference(reference);
+        let mut output = vec![0xa5; view.len()];
+        assert!(decoder.decode_into(&mut output).is_err());
+        assert!(output.iter().all(|&b| b == 0xa5));
+        assert!(decoder.time_device(2, &mut output).is_err());
+        assert!(output.iter().all(|&b| b == 0xa5));
     }
     Ok(())
 }
 
 fn batch_includes_empty_literal_entropy_and_deep_splits(device: &MetalDevice) -> Result<()> {
-    let mut counts = [0u64; 256];
-    let (mut a, mut b) = (1, 1);
-    for item in &mut counts[..40] {
-        *item = a;
-        (a, b) = (b, a + b);
-    }
-    let tree = PivcoTree::from_histogram(&counts, pivco::PivcoTreeMode::Huffman, false);
-    assert!(tree.max_internal_depth() >= 10);
+    let tree = fixtures::deep_tree();
     let deep: Vec<_> = (0..65539).map(|i| (i % 40) as u8).collect();
     let flag: Vec<_> = (0..32768).map(|i| u8::from(i % 18 == 0)).collect();
     let flat: Vec<_> = (0..32768).map(|i| (i % 16) as u8).collect();

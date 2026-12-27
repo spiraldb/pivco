@@ -2,8 +2,18 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 #![cfg(feature = "cuda")]
-use pivco::{ByteOptions, EncodedBytes, JointEffort, PivcoTree, PivcoTreeMode};
+use pivco::{ByteOptions, BytesView, EncodedBytes, JointEffort, PivcoTree, Result};
 use pivco_cuda::{CudaDecoder, Kernel};
+
+#[path = "../../gpu-support/tests/cpu_reference.rs"]
+mod cpu_reference;
+#[path = "../../gpu-support/tests/fixtures.rs"]
+mod fixtures;
+#[path = "../../gpu-support/tests/golden.rs"]
+mod golden;
+#[path = "../../gpu-support/tests/rans.rs"]
+mod rans;
+
 const KERNELS: &[Kernel] = &[Kernel::General, Kernel::Specialized];
 
 fn check(input: &[u8], opts: ByteOptions) {
@@ -96,14 +106,7 @@ fn all_modes_tails_depths_and_segments() {
     }
     check(&vec![173; 65537], ByteOptions::pha());
     // Force the format's maximum depth while keeping every branch active in the data.
-    let mut counts = [0u64; 256];
-    let (mut a, mut b) = (1u64, 1u64);
-    for count in &mut counts[..40] {
-        *count = a;
-        (a, b) = (b, a + b);
-    }
-    let tree = PivcoTree::from_histogram(&counts, PivcoTreeMode::Huffman, false);
-    assert!(tree.max_internal_depth() >= 10);
+    let tree = fixtures::deep_tree();
     let input: Vec<u8> = (0..131077).map(|i| (i % 40) as u8).collect();
     let encoded = cpu_reference::encode(&input, tree, ByteOptions::pha()).unwrap();
     assert_eq!(encoded.decode().unwrap(), input);
@@ -114,8 +117,9 @@ fn all_modes_tails_depths_and_segments() {
         assert_eq!(output, input);
     }
 }
+
 #[test]
-fn sparse_and_rans_both_polarities_and_corruption() {
+fn sparse_and_rans_both_polarities_and_corruption() -> Result<()> {
     for stride in [3, 7, 20, 100, 1000] {
         for invert in [false, true] {
             let input: Vec<u8> = (0..32763)
@@ -124,88 +128,45 @@ fn sparse_and_rans_both_polarities_and_corruption() {
             check(&input, ByteOptions::op_pha());
         }
     }
-    // Corrupt the body, retaining structurally valid split headers. A GPU decoder must not
-    // silently accept out-of-range sparse indices, bad rANS states, or false populations.
-    for (input, opts, kind) in [
-        (
-            (0..32768)
-                .map(|i| u8::from(i % 1000 == 1))
-                .collect::<Vec<_>>(),
-            ByteOptions::op_pha(),
-            17,
-        ),
-        (
-            (0..32768).map(|i| u8::from(i % 20 == 7)).collect(),
-            ByteOptions::op_pha(),
-            32,
-        ),
-        (
-            (0..32768).map(|i| (i % 3) as u8).collect(),
-            ByteOptions::op_ph().with_allow_flat(false),
-            16,
-        ),
-    ] {
-        let enc = EncodedBytes::encode(&input, opts).unwrap();
-        let plan = pivco::gpu::DecodePlan::new(enc.as_view()).unwrap();
-        let node = plan
-            .nodes
-            .iter()
-            .find(|n| {
-                if kind == 32 {
-                    (32..64).contains(&n.kind)
-                } else {
-                    n.kind == kind
-                }
-            })
-            .unwrap();
-        let mut wire = enc.to_bytes().unwrap();
-        let body = wire.len() - enc.headers().len() - enc.bodies().len() + node.src as usize;
-        if kind == 17 {
-            wire[body..body + 2].fill(255);
-        } else if kind == 32 {
-            wire[body..body + 4].fill(0);
-        } else {
-            wire[body] ^= 1;
-        }
-        let bad = EncodedBytes::from_bytes(&wire).unwrap();
-        assert!(bad.decode().is_err());
-        let mut decoder = CudaDecoder::new(bad.as_view()).unwrap();
-        for &kernel in KERNELS {
-            let mut out = vec![0xa5; input.len()];
-            assert!(decoder.decode_into(&mut out, kernel).is_err());
-            assert!(out.iter().all(|&b| b == 0xa5));
-            assert!(decoder.time_device_graph(kernel, 2, &mut out).is_err());
-            assert!(out.iter().all(|&b| b == 0xa5));
-        }
-    }
-
-    // The left subtree collapses to a literal, so the root takes the packed raw
-    // binary kernel. It still has a recorded population that must be checked.
-    let tree = pivco::PivcoTree::from_bytes(&[1, 1, 0, 11, 0, 23, 0, 239]).unwrap();
-    let input: Vec<u8> = (0..32768)
-        .map(|i| if i % 3 == 0 { 239 } else { 11 })
-        .collect();
-    let enc = cpu_reference::encode(&input, tree, ByteOptions::ph()).unwrap();
-    let plan = pivco::gpu::DecodePlan::new(enc.as_view()).unwrap();
-    let root = &plan.nodes[plan.shallow_tiles[0].root as usize];
-    assert_eq!(root.kind, 16);
-    assert_ne!(root.left & root.right & (1 << 31), 0);
-    assert!(root.expected_right <= root.n);
-    let mut wire = enc.to_bytes().unwrap();
-    let body = wire.len() - enc.headers().len() - enc.bodies().len() + root.src as usize;
-    wire[body] ^= 1;
-    let bad = EncodedBytes::from_bytes(&wire).unwrap();
-    assert!(bad.decode().is_err());
-    let mut decoder = CudaDecoder::new(bad.as_view()).unwrap();
-    for &kernel in KERNELS {
-        let mut output = vec![0xa5; input.len()];
-        assert!(decoder.time_device_graph(kernel, 2, &mut output).is_err());
-        assert!(output.iter().all(|&byte| byte == 0xa5));
-    }
+    fixtures::corrupt_bitmaps(|good, bad, expected| {
+        verify(good, expected)?;
+        reject(bad)
+    })
 }
 
-#[path = "support/rans.rs"]
-mod rans;
+fn verify(view: BytesView<'_>, expected: &[u8]) -> Result<()> {
+    assert_eq!(view.decode()?, expected);
+    let mut decoder = CudaDecoder::new(view)?;
+    for &kernel in KERNELS {
+        let mut output = vec![0xa5; expected.len()];
+        decoder.decode_into(&mut output, kernel)?;
+        assert_eq!(output, expected, "{kernel:?}");
+    }
+    Ok(())
+}
+
+fn reject(view: BytesView<'_>) -> Result<()> {
+    assert!(view.decode().is_err());
+    let mut decoder = CudaDecoder::new(view)?;
+    for &kernel in KERNELS {
+        let mut output = vec![0xa5; view.len()];
+        assert!(decoder.decode_into(&mut output, kernel).is_err());
+        assert!(output.iter().all(|&b| b == 0xa5));
+        assert!(decoder.time_device_graph(kernel, 2, &mut output).is_err());
+        assert!(output.iter().all(|&b| b == 0xa5));
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_sparse_indices_states_and_population() -> Result<()> {
+    fixtures::malformed_sparse_indices_states_and_population(verify, reject)
+}
+
+#[test]
+fn rans_requires_exact_word_consumption_and_terminal_states() -> Result<()> {
+    rans::exact_word_consumption_and_terminal_states(verify, reject)
+}
 
 #[test]
 fn every_rans_table_flip_and_partial_stripe() {
@@ -220,21 +181,11 @@ fn every_rans_table_flip_and_partial_stripe() {
     });
 }
 
-#[path = "support/cpu_reference.rs"]
-mod cpu_reference;
-#[path = "support/golden.rs"]
-mod golden;
-
 #[test]
-fn golden_streams_match_cpu() -> pivco::Result<()> {
+fn golden_streams_match_cpu() -> Result<()> {
     golden::streams(|view, expected, path| {
-        let mut gpu = CudaDecoder::new(view)?;
-        for &kernel in KERNELS {
-            let mut output = vec![0xa5; expected.len()];
-            gpu.decode_into(&mut output, kernel)?;
-            assert_eq!(expected, output.as_slice(), "{path:?}");
-        }
-        Ok(())
+        eprintln!("golden stream {}", path.display());
+        verify(view, expected)
     })
 }
 
@@ -325,15 +276,6 @@ fn mixed_binary_entropy_blocks_and_unaligned_tail() {
 }
 
 #[test]
-fn rans_refill_rejects_missing_words_at_the_end_of_the_wire() -> pivco::Result<()> {
-    rans::truncated_refills(|view| {
-        assert!(view.decode().is_err());
-        let mut decoder = CudaDecoder::new(view)?;
-        for &kernel in KERNELS {
-            let mut out = vec![0xa5; view.len()];
-            assert!(decoder.decode_into(&mut out, kernel).is_err());
-            assert!(out.iter().all(|&v| v == 0xa5));
-        }
-        Ok(())
-    })
+fn rans_refill_rejects_missing_words_at_the_end_of_the_wire() -> Result<()> {
+    rans::truncated_refills(reject)
 }

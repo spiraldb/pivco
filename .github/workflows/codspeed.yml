@@ -90,8 +90,7 @@ jobs:
               - ".github/workflows/codspeed.yml"
             metal:
               - "pivco-metal/**"
-              - "pivco-cuda/tests/support/**"
-              - "pivco-cuda/benches/support/**"
+              - "gpu-support/**"
               - "src/**"
               - "tests/golden/**"
               - "Cargo.toml"

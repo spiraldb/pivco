@@ -96,7 +96,10 @@ for 14 days. The model needs no profiling on the reader.
 ## GPU benchmarks
 
 Metal and CUDA report latency per operation to CodSpeed in walltime mode.
-Both decode the same 64 MiB five-symbol column with a fixed tree. Compare
+Both use the fixtures and statistics in `gpu-support/`. They decode the same
+64 MiB five-symbol column with a fixed tree over 21 rounds after three warmups.
+Use plain `cargo bench` for custom columns. Both backends encode those with
+32 KiB blocks and four blocks per segment. Compare
 `decode_metal_resident` with `decode_cuda_general` and `decode_cuda_specialized`
 for device time. Each sample averages eight decodes measured with GPU timestamps
 or CUDA events. Output checks and readback are outside the timer.

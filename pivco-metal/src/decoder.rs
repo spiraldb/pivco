@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 use crate::{
-    MetalDevice,
+    MetalDevice, bulk,
     device::{Buffer, SHARED, allocate, size as grid, upload},
     schedule::{Dispatch, PACKED_TILES, PASSES, compact_bitmaps, launch, schedule, staging_depth},
 };
@@ -13,9 +13,6 @@ use pivco::{
     BytesView, Error, Result,
     gpu::{DecodePlan, Tile},
 };
-
-#[path = "bulk.rs"]
-mod bulk;
 
 type Command = ProtocolObject<dyn MTLCommandBuffer>;
 const PRIVATE: MTLResourceOptions = MTLResourceOptions::StorageModePrivate;
