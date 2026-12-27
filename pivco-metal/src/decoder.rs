@@ -46,11 +46,16 @@ impl MetalDevice {
         };
         // A slot always keeps the same storage mode. A consumed decoder
         // can donate its buffers without keeping a hidden device-wide pool.
-        let reserve = |slot: usize, bytes: usize, mode| {
-            if let Some(old) = &previous
-                && old[slot].length() >= bytes
+        // Move fitting buffers directly and release undersized ones before
+        // asking the driver for replacements, especially the output buffer.
+        let mut previous = previous
+            .map(|buffers| buffers.map(Some))
+            .unwrap_or_default();
+        let mut reserve = |slot: usize, bytes: usize, mode| {
+            if let Some(old) = previous[slot].take()
+                && old.length() >= bytes
             {
-                return Ok(old[slot].clone());
+                return Ok(old);
             }
             allocate(gpu, bytes, mode)
         };
@@ -371,6 +376,23 @@ impl MetalDecoder {
 mod tests {
     use super::*;
     use pivco::{ByteOptions, EncodedBytes};
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn restage_overwrites_every_byte_in_the_same_buffer() -> Result<()> {
+        let device = MetalDevice::system_default()?.unwrap();
+        let flags: alloc::vec::Vec<_> = (0..65541).map(|i| u8::from(i % 43 < 2)).collect();
+        let flipped: alloc::vec::Vec<_> = flags.iter().map(|v| v ^ 1).collect();
+        let first = EncodedBytes::encode(&flags, ByteOptions::pha())?;
+        let second = EncodedBytes::encode(&flipped, ByteOptions::pha())?;
+        let mut decoder = device.prepare(first.as_view())?;
+        assert_eq!(decoder.decode_shared()?, flags);
+        let output = decoder.buffers[8].clone();
+        decoder = decoder.restage_batch(&[second.as_view()])?;
+        assert!(core::ptr::eq(&*output, &*decoder.buffers[8]));
+        assert_eq!(decoder.decode_shared()?, flipped);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a Metal device"]
