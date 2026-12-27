@@ -88,57 +88,61 @@ impl MetalDevice {
         self.0.device.name().to_string()
     }
 
-    /// Validate the node and tile ABI on the device.
+    /// Validate node, tile and shallow merge layouts on the device.
     pub fn check_abi(&self) -> Result<()> {
+        use crate::schedule::Merge;
+        use pivco::gpu::{Node, Tile};
+
+        // Upload the same types as a decode. The shader reads each named
+        // field in order, so a field swap fails even if the size is unchanged.
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Probe {
+            node: Node,
+            tile: Tile,
+            merge: Merge,
+        }
+        const WORDS: usize = 36;
+        const _: () = assert!(size_of::<Probe>() == WORDS * size_of::<u32>());
+        let probe = Probe {
+            node: Node {
+                kind: 1,
+                n: 2,
+                src: 3,
+                aux: 4,
+                left: 5,
+                right: 6,
+                rank: 7,
+                expected_right: 8,
+            },
+            tile: Tile {
+                root: 9,
+                pos: 10,
+                out: 11,
+                n: 12,
+            },
+            merge: Merge {
+                root: [13, 14, 15, 16],
+                branches: [[17, 18], [19, 20]],
+                ends: [
+                    [21, 22, 23, 24],
+                    [25, 26, 27, 28],
+                    [29, 30, 31, 32],
+                    [33, 34, 35, 36],
+                ],
+            },
+        };
         autoreleasepool(|_| {
             let pipeline = pipeline(&self.0.device, &self.0.library, "check_abi")?;
-            use core::mem::offset_of;
-            use pivco::gpu::{Node, Tile};
-            let node = Node {
-                kind: 0x10203040,
-                n: 0x10203041,
-                src: 0x10203042,
-                aux: 0x10203043,
-                left: 0x10203044,
-                right: 0x10203045,
-                rank: 0x10203046,
-                expected_right: 0x10203047,
-            };
-            let tile = Tile {
-                root: 0x10203048,
-                pos: 0x10203049,
-                out: 0x1020304a,
-                n: 0x1020304b,
-            };
-            let fields: [(usize, u32); 12] = [
-                (offset_of!(Node, kind), node.kind),
-                (offset_of!(Node, n), node.n),
-                (offset_of!(Node, src), node.src),
-                (offset_of!(Node, aux), node.aux),
-                (offset_of!(Node, left), node.left),
-                (offset_of!(Node, right), node.right),
-                (offset_of!(Node, rank), node.rank),
-                (offset_of!(Node, expected_right), node.expected_right),
-                (32 + offset_of!(Tile, root), tile.root),
-                (32 + offset_of!(Tile, pos), tile.pos),
-                (32 + offset_of!(Tile, out), tile.out),
-                (32 + offset_of!(Tile, n), tile.n),
-            ];
-            let mut bytes = [0u8; 48];
-            let mut expected = [0u8; 48];
-            for (i, (offset, value)) in fields.into_iter().enumerate() {
-                bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-                expected[4 * i..4 * i + 4].copy_from_slice(&value.to_le_bytes());
-            }
-            let input = allocate(&self.0.device, bytes.len(), SHARED)?;
-            upload(&input, &bytes);
-            let output = allocate(&self.0.device, expected.len(), SHARED)?;
+            let input = allocate(&self.0.device, size_of::<Probe>(), SHARED)?;
+            upload(&input, &[probe]);
+            let output = allocate(&self.0.device, size_of::<Probe>(), SHARED)?;
             let command = self.0.command()?;
             let encoder = command
                 .computeCommandEncoder()
                 .ok_or_else(|| Error::new("Metal encoder allocation failed"))?;
             encoder.setComputePipelineState(&pipeline);
-            // SAFETY: the shader reads one 48-byte ABI fixture and writes 48 initialized bytes.
+            // SAFETY: the shader reads one Probe and writes WORDS initialized u32s.
             unsafe {
                 encoder.setBuffer_offset_atIndex(Some(&input), 0, 0);
                 encoder.setBuffer_offset_atIndex(Some(&output), 0, 1);
@@ -150,9 +154,9 @@ impl MetalDevice {
             check_completed(&command)?;
             // SAFETY: dispatch has completed, initialized all bytes and no writer can access output.
             let decoded =
-                unsafe { slice::from_raw_parts(output.contents().cast::<u8>().as_ptr(), 48) };
-            if decoded != expected {
-                return Err(Error::new("Metal node/tile ABI mismatch"));
+                unsafe { slice::from_raw_parts(output.contents().cast::<u32>().as_ptr(), WORDS) };
+            if !decoded.iter().copied().eq(1..=WORDS as u32) {
+                return Err(Error::new("Metal node/tile/merge ABI mismatch"));
             }
             Ok(())
         })

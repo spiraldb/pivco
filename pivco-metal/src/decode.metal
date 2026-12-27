@@ -7,15 +7,30 @@ struct Node { uint kind, n, src, aux, left, right, rank, expected_right; };
 struct Tile { uint root, pos, out, n; };
 static_assert(sizeof(Node) == 32 && sizeof(Tile) == 16, "Pivco descriptor ABI");
 
-kernel void check_abi(device const Node* node [[buffer(0)]],
-                      device uint* output [[buffer(1)]]) {
-    output[0] = node->kind; output[1] = node->n;
-    output[2] = node->src; output[3] = node->aux;
-    output[4] = node->left; output[5] = node->right;
-    output[6] = node->rank; output[7] = node->expected_right;
-    device const Tile* tile = reinterpret_cast<device const Tile*>(node + 1);
-    output[8] = tile->root; output[9] = tile->pos;
-    output[10] = tile->out; output[11] = tile->n;
+// One descriptor per shallow block. All four terminal addresses and both
+// branch descriptors are independent of the root's bitmap and ranks.
+struct Branch { uint src, rank; };
+struct Merge {
+    uint src, rank, kind, raw_children;
+    Branch left, right;
+    uint4 ll, lr, rl, rr;
+};
+static_assert(sizeof(Merge) == 96, "Pivco shallow merge ABI");
+
+struct Probe { Node node; Tile tile; Merge merge; };
+static_assert(sizeof(Probe) == 144, "Pivco probe ABI");
+
+kernel void check_abi(device const Probe& p [[buffer(0)]],
+                      device uint4* output [[buffer(1)]]) {
+    output[0] = uint4(p.node.kind, p.node.n, p.node.src, p.node.aux);
+    output[1] = uint4(p.node.left, p.node.right, p.node.rank, p.node.expected_right);
+    output[2] = uint4(p.tile.root, p.tile.pos, p.tile.out, p.tile.n);
+    output[3] = uint4(p.merge.src, p.merge.rank, p.merge.kind, p.merge.raw_children);
+    output[4] = uint4(p.merge.left.src, p.merge.left.rank, p.merge.right.src, p.merge.right.rank);
+    output[5] = p.merge.ll;
+    output[6] = p.merge.lr;
+    output[7] = p.merge.rl;
+    output[8] = p.merge.rr;
 }
 
 struct Counts { uint nodes, jobs, tiles, wire, symbols, words, output, expanded; };
@@ -785,16 +800,6 @@ static inline void merge_tile(thread const Context& c, Tile tile, uint i,
     if (g.flat) v |= lookup(c.symbols, g.lo, g.hi) & (byte_flags(g.flat) * 255u);
     store(out, at, count, v);
 }
-
-// One descriptor per shallow block. All four terminal addresses and both
-// branch descriptors are independent of the root's bitmap and ranks.
-struct Branch { uint src, rank; };
-struct Merge {
-    uint src, rank, kind, raw_children;
-    Branch left, right;
-    uint4 ll, lr, rl, rr;
-};
-static_assert(sizeof(Merge) == 96, "Pivco shallow merge ABI");
 
 static inline void branch(thread const Context& c, Branch p, bool raw, uint pos, uint mask,
                           thread Segment& l, thread Segment& r) {

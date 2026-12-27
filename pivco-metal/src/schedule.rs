@@ -213,9 +213,9 @@ impl Schedule {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Merge {
-    root: [u32; 4],
+    pub(crate) root: [u32; 4],
     pub(crate) branches: [[u32; 2]; 2],
-    ends: [[u32; 4]; 4],
+    pub(crate) ends: [[u32; 4]; 4],
 }
 
 const _: () = assert!(size_of::<Merge>() == 96);
