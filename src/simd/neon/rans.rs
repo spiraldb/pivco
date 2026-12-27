@@ -11,11 +11,11 @@ use core::arch::aarch64::uint32x4_t;
 use core::arch::aarch64::vaddlvq_u16;
 use core::arch::aarch64::vaddq_u8;
 use core::arch::aarch64::vaddq_u32;
-use core::arch::aarch64::vaddv_u8;
+use core::arch::aarch64::vaddvq_u16;
 use core::arch::aarch64::vaddw_high_u16;
 use core::arch::aarch64::vaddw_u16;
-use core::arch::aarch64::vand_u8;
 use core::arch::aarch64::vandq_u8;
+use core::arch::aarch64::vandq_u16;
 use core::arch::aarch64::vandq_u32;
 use core::arch::aarch64::vbslq_u32;
 use core::arch::aarch64::vceqq_u8;
@@ -24,7 +24,6 @@ use core::arch::aarch64::vcltq_u32;
 use core::arch::aarch64::vcnt_u8;
 use core::arch::aarch64::vcntq_u8;
 use core::arch::aarch64::vcombine_u32;
-use core::arch::aarch64::vcreate_u8;
 use core::arch::aarch64::vdupq_n_u8;
 use core::arch::aarch64::vdupq_n_u32;
 use core::arch::aarch64::veorq_u8;
@@ -45,7 +44,6 @@ use core::arch::aarch64::vmlaq_u32;
 use core::arch::aarch64::vmlsq_u32;
 use core::arch::aarch64::vmovl_high_s32;
 use core::arch::aarch64::vmovl_s32;
-use core::arch::aarch64::vmovn_u16;
 use core::arch::aarch64::vmull_high_u32;
 use core::arch::aarch64::vmull_u32;
 use core::arch::aarch64::vpaddlq_u8;
@@ -115,18 +113,21 @@ unsafe fn rans_renorm8(
     words: *const u8,
     pos: &mut usize,
 ) -> (uint32x4_t, uint32x4_t) {
+    const WEIGHTS: [u16; 8] = [0x101, 0x102, 0x104, 0x108, 0x110, 0x120, 0x140, 0x180];
     let need_lo = vcltq_u32(lo, rans_l);
     let need_hi = vcltq_u32(hi, rans_l);
-    let flags = vmovn_u16(vuzp1q_u16(
+    let flags = vuzp1q_u16(
         vreinterpretq_u16_u32(need_lo),
         vreinterpretq_u16_u32(need_hi),
-    ));
-    // Each flag is 0 or -1. Reduce with bit weights for the mask and without
-    // weights for the negative count, so the next load needn't wait on the mask.
-    let mask = vaddv_u8(vand_u8(flags, vcreate_u8(0x8040_2010_0804_0201)));
+    );
+    // Each selected lane contributes one distinct low bit and one to the
+    // high byte. The mask sums to at most 255, so it cannot carry into the count.
+    // SAFETY: WEIGHTS holds eight u16 lanes.
+    let weights = unsafe { vld1q_u16(WEIGHTS.as_ptr()) };
+    let [mask, count] = vaddvq_u16(vandq_u16(flags, weights)).to_le_bytes();
     // SAFETY: The caller reserved eight words and a table row holds 16 bytes.
     let raw = unsafe { vld1q_u8(words.add(*pos * 2)) };
-    *pos += usize::from(vaddv_u8(flags).wrapping_neg());
+    *pos += usize::from(count);
     let indices = unsafe { vld1q_u8(RENORM_SHUF8.0[usize::from(mask)].as_ptr()) };
     let unpack = vreinterpretq_u16_u8(vqtbl1q_u8(raw, indices));
 
