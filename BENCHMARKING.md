@@ -104,11 +104,18 @@ Use plain `cargo bench` for custom columns. Both backends encode those with
 for device time. Each sample averages eight decodes measured with GPU timestamps
 or CUDA events. Output checks and readback are outside the timer.
 
-The Metal job also reports `decode_cpu_macos`, `decode_metal_fresh` and
-`decode_metal_reuse` from serialized input to usable output. It runs on
-relevant PRs and pushes to `develop` when macOS exposes a device. Forks keep
-the Actions summary only. Check the device name and timing spread in the summary
-before interpreting changes on a virtual GPU.
+For wall time from serialized bytes to a caller buffer, compare
+`decode_cpu_macos` with `decode_metal_fresh_copy`. The `decode_metal_fresh`
+and `decode_metal_reuse` paths return shared output. The separate
+`decode_cpu_macos_preparsed` case reuses a workspace and excludes parsing.
+The standard input has just one split. `decode_metal_staged` measures GPU
+time for the same values encoded with four nested splits to catch regressions
+in staged execution and window merges. Compare it only with its own history.
+
+The Metal job runs on relevant PRs and pushes to `develop` when macOS exposes
+a device. Forks keep the Actions summary only. Check the device name, SIMD
+status and timing spread in the summary before interpreting changes on a
+virtual GPU.
 
 For CUDA, add `bench/gpu` to a same-repository PR. The G5 job runs when the
 label is added and on subsequent pushes or reopens while the label remains.

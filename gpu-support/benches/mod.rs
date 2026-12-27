@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! Matched decode measurements for Metal and CUDA.
-mod input;
+pub mod input;
 #[cfg(codspeed_build)]
 mod report;
 

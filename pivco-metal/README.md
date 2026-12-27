@@ -96,12 +96,25 @@ The default input matches the CUDA decode benchmark's fixed 64 MiB
 five-symbol column. Both benchmarks share the generator and encoding.
 To supply a raw byte column instead, set `PIVCO_METAL_INPUT` to its path.
 
-The benchmark rotates four paths over three warmups and 21 measured rounds.
-It compares every output with the input outside the timer. CPU and Metal
-wall times start with the serialized container in memory. Fresh Metal uses
-new buffers. Reuse rebuilds the plan and payload in existing buffers. Both
-return shared output. The resident row measures GPU time per decode over
-eight repetitions on prepared data.
+The benchmark rotates six paths over three warmups and 21 measured rounds.
+It checks every output against the input outside the timer.
+
+| Path | Starts with | Ends with |
+| --- | --- | --- |
+| CPU, one thread | Serialized bytes | Caller buffer |
+| CPU, pre-parsed | Parsed view and reusable workspace | Caller buffer |
+| Metal, fresh | Serialized bytes, new buffers | Validated shared output |
+| Metal, fresh + copy | Serialized bytes, new buffers | Caller buffer |
+| Metal, reuse | Serialized bytes, existing buffers | Validated shared output |
+| Metal, resident GPU | Prepared data | GPU completion, averaged over eight decodes |
+
+Compare the first and fourth rows for the same input and output contract.
+Compare the two fresh rows to see the cost of copying shared output. Reuse
+still includes parsing, rebuilding the plan, staging and waiting for completion.
+
+The default run also encodes the same values with four nested splits. This
+separate resident measurement exercises staging and the window merge kernel.
+Its compressed size differs from the single-split stream used above.
 
 Read the median alongside the 10th to 90th percentile latency range.
 Relative MAD is the median absolute deviation from the median latency
