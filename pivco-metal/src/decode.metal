@@ -285,7 +285,9 @@ kernel void prepare_simd(
         }
         if (simd_any(state != lower) || cursor != node.aux) fail(error);
     }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
+    // Only expanded maps exchange data through scratch. Raw words go
+    // straight from the wire into the lane's prefix calculation.
+    if (node.kind != 16) simdgroup_barrier(mem_flags::mem_threadgroup);
 
     // Each SIMD prefix covers 4096 bits. Packed vectors tolerate an
     // arbitrary byte offset in the payload and a word offset in each arena.
@@ -437,7 +439,7 @@ static inline uint2 vertical_codes(thread const Context& c, uint src, uint d, ui
 
 // Fetch count consecutive codes. Each result word holds four codes, spaced
 // stride bits apart. Vertical rows, their boundaries and tails are all handled.
-template<bool merged = false>
+template<bool merged = false, bool aligned = false>
 static inline uint2 flat_codes(thread const Context& c, thread const Node& node, uint pos,
                                uint count, thread uint& stride) {
     const uint d = merged ? node.kind : (node.kind & 127);
@@ -448,7 +450,7 @@ static inline uint2 flat_codes(thread const Context& c, thread const Node& node,
             stride = 8;
             uint2 v = vertical_codes(c, node.src, d, pos);
             const uint first = 64 - (pos & 63);
-            if (count > first) {
+            if (!aligned && count > first) {
                 const uint q = pos + first;
                 uint2 t;
                 if (q < end) {
@@ -658,7 +660,8 @@ void decode_direct(device const uint* wire [[buffer(0)]],
             const uint d = root.kind & 127;
             const uint m = (1u << d) - 1;
             uint stride;
-            const uint2 h = flat_codes(c, root, pos, count, stride);
+            // An aligned run of eight never straddles a 64-byte vertical row.
+            const uint2 h = flat_codes<false, true>(c, root, pos, count, stride);
             const uint4 s = uint4(0, 1, 2, 3) * stride;
             const uint4 a = (uint4(h.x) >> s) & m;
             const uint4 b = (uint4(h.y) >> s) & m;
@@ -700,6 +703,15 @@ static inline void finish_flat(thread const Context& c, Segment s, thread Gather
     gather_flat(c, node, s, g);
 }
 
+// A SIMD group starts on a 256-bit boundary. The tail can lose
+// trailing lanes, but every active lane has all of its predecessors.
+static inline uint stripe_rank(device const ushort* ranks, uint rank, uint pos, uint entry) {
+    if (!paired_ranks)
+        return ranks[rank + pos / 32] + popcount(entry & ((1u << (pos & 31)) - 1));
+    const uint flags = (entry >> (pos & 31)) & 255u;
+    return ranks[rank + (pos / 256) * 4] + simd_prefix_exclusive_sum(popcount(flags));
+}
+
 // Specialize away the deferred stack and the deeper node visits for
 // shallow trees. A four here denotes an arbitrary number of splits.
 template<uint levels>
@@ -712,8 +724,7 @@ static inline void merge_tile(thread const Context& c, Tile tile, uint i,
     const Node root = c.nodes[tile.root];
     // Eight consecutive positions never straddle a root bitmap word.
     const uint entry = read32(bitmap_bytes(c, root.kind == 16, root.src, root.rank) + 4 * (pos / 32));
-    const uint before = pair_rank(c, root.kind == 16, root.src, root.rank, pos / 32)
-                      + popcount(entry & ((1u << (pos & 31)) - 1));
+    const uint before = stripe_rank(c.ranks, root.rank, pos, entry);
     const uint flags = spread(entry >> (pos & 31));
     const uint live = ONES4 >> (4 * (8 - count));
     const uint right = flags & live;
@@ -824,15 +835,6 @@ static inline uint4 binary_addresses(uint2 l, uint2 r, uint4 left, uint4 right,
     const uint4 mask = select(uint4((1u << left.x) - 1), uint4((1u << right.x) - 1), take_right);
     const uint4 base = select(uint4(left.w), uint4(right.w), take_right);
     return base + ((codes >> shift) & mask);
-}
-
-// A SIMD group starts on a 256-bit boundary. The tail can lose
-// trailing lanes, but every active lane has all of its predecessors.
-static inline uint stripe_rank(device const ushort* ranks, uint rank, uint pos, uint entry) {
-    if (!paired_ranks)
-        return ranks[rank + pos / 32] + popcount(entry & ((1u << (pos & 31)) - 1));
-    const uint flags = (entry >> (pos & 31)) & 255u;
-    return ranks[rank + (pos / 256) * 4] + simd_prefix_exclusive_sum(popcount(flags));
 }
 
 template<bool packed>
@@ -1017,7 +1019,7 @@ void decode_windows(device const uint* wire [[buffer(0)]],
             device uchar* out [[buffer(8)]],
             device const uint* error [[buffer(9)]],
             uint group [[threadgroup_position_in_grid]],
-            uint thread_id [[thread_index_in_threadgroup]]) {
+            uint thread_id [[thread_index_in_simdgroup]]) {
     if (*error) return;
     Tile tile = tiles[group];
     out = destination(symbols, out, tile);
@@ -1028,7 +1030,16 @@ void decode_windows(device const uint* wire [[buffer(0)]],
     const Context c = {wire, symbols, nullptr, bitmap, ranks};
     const device Merge& m = merges[tile.root];
     const uint word = read32(bitmap_bytes(c, m.kind == 16, m.src, m.rank) + 4 * (pos / 32));
-    const uint before = pair_rank(c, m.kind == 16, m.src, m.rank, pos / 32);
+    // One lane owns each word. Odd lanes take their predecessor's word
+    // directly from the even lane instead of reloading it. A partial tile
+    // only loses trailing lanes, so every source is active.
+    uint before;
+    if (paired_ranks) {
+        const uint even = simd_shuffle(word, ushort(thread_id & ~1u));
+        before = ranks[m.rank + pos / 64] + ((thread_id & 1u) ? popcount(even) : 0u);
+    } else {
+        before = ranks[m.rank + pos / 32];
+    }
     const uint valid = FULL >> (32 - remaining);
     uint bits = word & valid;
     Window right = window(c, m.right, m.raw_children & 2, before, bits);
@@ -1096,7 +1107,9 @@ void decode_three(device const uint* wire [[buffer(0)]],
             device uchar* out [[buffer(8)]],
             device const uint* error [[buffer(9)]],
             uint group [[threadgroup_position_in_grid]],
-            uint thread_id [[thread_index_in_threadgroup]]) {
+            uint simd [[simdgroup_index_in_threadgroup]],
+            uint lane [[thread_index_in_simdgroup]]) {
+    const uint thread_id = simd * 32 + lane;
     const Context c = {wire, symbols, nodes, bitmap, ranks};
     Tile tile = tiles[group];
     out = destination(symbols, out, tile);
@@ -1113,7 +1126,7 @@ void decode_simd(device const uint* wire [[buffer(0)]],
             device uchar* out [[buffer(8)]],
             device const uint* error [[buffer(9)]],
             uint group [[threadgroup_position_in_grid]],
-            uint thread_id [[thread_index_in_threadgroup]]) {
+            uint thread_id [[thread_index_in_simdgroup]]) {
     const Context c = {wire, symbols, nodes, bitmap, ranks};
     // Each lane has eight private slots, striped across one SIMD group.
     // A quarter tile per group keeps the allocation at 3 KiB.

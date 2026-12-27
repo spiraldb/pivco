@@ -244,7 +244,7 @@ fn shallow_child_windows_and_partial_words(device: &MetalDevice) -> Result<()> {
         PivcoTree::from_bytes(&[1, 1, 0, 11, 0, 239, 1, 0, 251, 0x13, 0, 1, 2, 3, 4, 5, 6, 7])?;
     let mut columns = Vec::new();
     let mut expected = Vec::new();
-    for tail in 1..=32 {
+    for tail in (1..=32).chain([33, 63, 64, 65, 95, 96, 97]) {
         // Permute the lanes of each root word and vary its population from 0 to 32.
         let input: Vec<_> = (0..31 * 1024 + tail)
             .map(|i| {
@@ -264,8 +264,8 @@ fn shallow_child_windows_and_partial_words(device: &MetalDevice) -> Result<()> {
         )?);
         expected.extend_from_slice(&input);
     }
-    // Each column has 32 tiles. Thirty-two copies reach the 32,768-tile
-    // threshold for reusing child bitmap windows.
+    // Repeating these 32-tile columns crosses the 32,768-tile window
+    // threshold with both odd and even partial SIMD groups.
     let views: Vec<_> = columns.iter().map(EncodedBytes::as_view).collect();
     for copies in [1, 32] {
         let mut decoder = device.prepare_batch(&views.repeat(copies))?;

@@ -394,6 +394,14 @@ pub(crate) fn schedule(plan: &mut DecodePlan, max_buffer: usize, max_depth: usiz
     // back to the original traversal when indices cannot represent them.
     let tables_fit = start <= max_buffer.min(u32::MAX as usize);
     let room = max_depth != 0 && plan.nodes.len() < LEAF as usize / 3 && tables_fit;
+    // Staging at depths 2, 4 and 6 can exhaust a single output length
+    // before the last blocks. Leave those blocks room to use merges
+    // instead of stack traversal. Only actual temporary runs are allocated.
+    let budget = if max_depth == 6 {
+        plan.len + plan.len / 2
+    } else {
+        plan.len
+    };
     let mut stages = Schedule {
         identity: identity as u32,
         live_nodes: original_nodes,
@@ -405,7 +413,7 @@ pub(crate) fn schedule(plan: &mut DecodePlan, max_buffer: usize, max_depth: usiz
         pair_base: (pairs != 0).then_some(pair_base),
         end: start,
         limit: if room {
-            (start + plan.len).min(max_buffer).min(u32::MAX as usize)
+            (start + budget).min(max_buffer).min(u32::MAX as usize)
         } else {
             start
         },
@@ -878,6 +886,27 @@ mod tests {
                 (actual.root, actual.pos, actual.out, actual.n),
                 (expected.root, expected.pos, expected.out, expected.n)
             );
+        }
+    }
+
+    #[test]
+    fn deep_staging_budget_miri() {
+        // Two materialized children together exceed the output length.
+        // Only the deepest schedule with space for both can inline the root.
+        for (depth, limit, staged) in [
+            (6, usize::MAX, true),
+            (6, 256 + 4096, false),
+            (4, usize::MAX, false),
+        ] {
+            let mut plan = chain([4096, 3550, 2980, 2450, 2016]);
+            let d = schedule(&mut plan, limit, depth);
+            if staged {
+                assert_eq!(d.scratch, 2016 + 2980);
+                assert_eq!(d.queues[0], [0, 4, 0, 0]);
+            } else {
+                assert_eq!(d.scratch, 2016);
+                assert_eq!(d.queues[0], [0, 0, 0, 4]);
+            }
         }
     }
 
