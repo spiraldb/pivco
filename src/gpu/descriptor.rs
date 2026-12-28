@@ -19,7 +19,8 @@ pub struct Node {
     pub kind: u32,
     /// Number of values, zero for inactive nodes.
     pub n: u32,
-    /// Byte offset into the original payload.
+    /// Byte offset into the body buffer: the original payload for `DecodePlan::new`,
+    /// the concatenated spans for `DecodePlan::batch`.
     pub src: u32,
     /// Flat symbol offset, sparse count, or rANS coded byte length.
     pub aux: u32,
@@ -120,7 +121,7 @@ impl Tile {
     }
 }
 
-// Both shader implementations reserve 1024 bitmap words for one block.
+// Device implementations reserve 1024 bitmap words for one block.
 const _: () = {
     assert!(crate::MAX_BYTE_BLOCK_SIZE <= 1024 * 32);
     assert!(size_of::<Node>() == 32);

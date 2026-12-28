@@ -20,7 +20,7 @@ pub use descriptor::{LEAF, Node, Tile};
 
 /// Transport metadata without expanded bitmaps or decoded bytes.
 /// Device wrappers should build this plan directly from the view and keep it
-/// paired with its original body buffer. Public fields can be modified by callers.
+/// paired with the bodies its node sources address. Public fields can be modified by callers.
 #[derive(Default)]
 pub struct DecodePlan {
     /// Per-block node descriptors.
@@ -96,7 +96,7 @@ fn resolve(nodes: &[Node], mut root: u32) -> u32 {
     root
 }
 
-// Segments can alternate between two trees. Keep the most recent alphabets
+// Segments can alternate between two trees. Keep the two alphabets added last
 // across slices without allocating a lookup table for every tree in the column.
 #[derive(Default)]
 struct Alphabets<'a>([Option<(&'a PivcoTree, u32)>; 2]);
@@ -395,6 +395,9 @@ fn gpu_batch_compacts_slices_and_rebases_jobs() -> Result<()> {
         view.slice_blocks(2..3)?,
     ])?;
     assert_eq!(spans, [view.block(1).body, view.block(2).body]);
+    // A lone slice keeps absolute sources. The batch starts at its first span.
+    assert_ne!(one.nodes[0].src, 0);
+    assert_eq!(plan.nodes[0].src, 0);
     assert_ne!(one.words, 0);
     assert_eq!(plan.words, 2 * one.words);
     assert_eq!(plan.len, 8192);
