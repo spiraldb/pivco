@@ -1,0 +1,54 @@
+name: Metal
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: pivco-metal
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo test --locked --no-default-features
+      - run: cargo test --locked --all-features
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - run: cargo test --locked --all-features
+      - name: Compile shaders
+        run: |
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk macosx metal -std=macos-metal2.3 -c src/decode.metal -o "$RUNNER_TEMP/decode.air"
+      - name: Validate the device ABI and decodes when Metal is available
+        env:
+          MTL_DEBUG_LAYER: '1'
+          MTL_SHADER_VALIDATION: '1'
+        run: |
+          cargo build --locked --release --features metal --example probe
+          status=0
+          target/release/examples/probe || status=$?
+          if [ "$status" = 77 ]; then
+            echo "::warning::No Metal device exposed. Skipping device tests."
+            echo "Metal shaders and Rust compiled. Device tests skipped." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" != 0 ]; then
+            exit "$status"
+          else
+            cargo test --locked --release --features metal --no-fail-fast -- --ignored --test-threads=1
+          fi

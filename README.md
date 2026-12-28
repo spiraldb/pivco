@@ -15,6 +15,9 @@ PIVCO-Huffman applies PIVoted COding to Huffman coding: instead of decoding symb
 A columnar host can align each buffer independently and construct a `BytesView` from
 borrowed slices. Reuse that view for decoding, lookups, ranges and predicates.
 
+For GPU batch decoding, see the standalone [Metal](pivco-metal/README.md)
+and [CUDA](pivco-cuda/README.md) crates. Both accept the same byte views.
+
 ## Standalone byte containers
 
 This crate reads and writes [version 1](FORMAT.md#byte-container). Each nonempty container
