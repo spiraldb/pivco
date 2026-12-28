@@ -260,6 +260,12 @@ pub(crate) fn compute_bernoulli_freqs(p_num: u64) -> [u16; 256] {
     freqs
 }
 
+/// Packed decode entries for one symbol, in cumulative frequency order.
+pub(crate) fn decode_entries(symbol: usize, freq: u16) -> impl Iterator<Item = u32> {
+    let freq = u32::from(freq);
+    (0..freq).map(move |bias| symbol as u32 | (bias << 8) | (freq << 19))
+}
+
 fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
     let freqs = compute_bernoulli_freqs(p_num);
 
@@ -285,8 +291,8 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
             freq,
             cumfreq: cum as u16,
         };
-        for rem in 0..freq_u32 {
-            dec_packed[(cum + rem) as usize] = (byte_val as u32) | (rem << 8) | (freq_u32 << 19);
+        for (rem, entry) in decode_entries(byte_val, freq).enumerate() {
+            dec_packed[cum as usize + rem] = entry;
         }
         cum += freq_u32;
     }
