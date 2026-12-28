@@ -56,6 +56,7 @@ pub fn summarize<const N: usize>(paths: [Path; N], decoded: usize) {
         report::report_ms(path.series, &ms, path.repeats);
         ms.sort_by(f64::total_cmp);
         // With 21 observations p10, p50 and p90 land on exact indices.
+        const { assert!(SAMPLES == 21) };
         let (lo, median, hi) = (ms[2], ms[10], ms[18]);
         let mut deviations = ms.map(|x| (x - median).abs());
         deviations.sort_by(f64::total_cmp);

@@ -103,7 +103,9 @@ checks and readback are outside the timer. Use plain `cargo bench` for custom co
 which are encoded with 32 KiB blocks and four blocks per segment.
 
 Add `bench/gpu` to a same-repository PR. The G5 job runs when the
-label is added and on subsequent pushes or reopens while the label remains.
+label is added and on every later CodSpeed run for the PR while the label remains.
+Adding the label to an existing PR starts a workflow run of its own, so those results
+reach CodSpeed separately from that commit's CPU results. Later pushes upload both from one run.
 It also reports `copy_cuda` per 256 MiB copy. CUDA correctness tests run
 independently of the label. To refresh the CUDA baseline, dispatch
 **Codspeed Benchmarking** on `develop` with `cuda_only` checked.
@@ -608,8 +610,8 @@ A benchmark name identifies its history in CodSpeed. Renaming a benchmark starts
 ## CodSpeed
 
 [`.github/workflows/codspeed.yml`](.github/workflows/codspeed.yml) runs two kinds of CPU job. It also
-calls the opt-in CUDA job described under [GPU benchmarks](#gpu-benchmarks), so CodSpeed
-receives every upload for a commit from one workflow run.
+calls the opt-in CUDA job described under [GPU benchmarks](#gpu-benchmarks), so a push to a
+labelled pull request uploads its CPU and CUDA results from one workflow run.
 
 - **Simulation** builds with `-C target-feature=+avx2,+popcnt` and runs under
   [CPU simulation](https://codspeed.io/docs/instruments/cpu), which estimates cycles from one
