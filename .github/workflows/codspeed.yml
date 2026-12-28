@@ -12,12 +12,16 @@ name: Codspeed Benchmarking
 # - Push to develop: every commit gets its own group, so baseline runs never cancel and never
 #   queue behind each other. Otherwise a burst of merges leaves later commits without a finished
 #   baseline, and CodSpeed falls back to an older comparison base.
-# - Adding any label other than `bench/codspeed` (such as `bench/vs-c`) runs nothing, so it gets a
-#   group of its own rather than cancelling the run in progress.
+# - Labels other than `bench/codspeed` get their own group so they cannot cancel CPU runs.
+#   Adding `bench/gpu` therefore starts the opt-in CUDA job without touching a CPU run. The job
+#   has a group of its own, so a later measurement for the pull request replaces an older one.
+# - A `cuda_only` dispatch runs no CPU job, so it also gets its own group. Otherwise a
+#   dispatch on a pull request's branch would cancel that branch's run without replacing it.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.event.label.name != 'bench/codspeed'
         && format('label-{0}', github.run_id)
+        || inputs.cuda_only && format('cuda-{0}', github.run_id)
         || github.event_name == 'push' && format('{0}-{1}', github.ref, github.sha)
         || format('{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/develop' }}
@@ -27,7 +31,12 @@ on:
     branches: [develop]
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled]
-  workflow_dispatch: { }
+  workflow_dispatch:
+    inputs:
+      cuda_only:
+        description: Run only CUDA benchmarks on a billed G5 runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,7 +51,8 @@ jobs:
     name: "Detect benchmark changes"
     # Adding any other label must not run the benchmarks again.
     if: >-
-      github.event.pull_request.draft != true
+      !inputs.cuda_only
+      && github.event.pull_request.draft != true
       && (github.event.action != 'labeled' || github.event.label.name == 'bench/codspeed')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -216,3 +226,19 @@ jobs:
         with:
           run: bash scripts/bench-taskset.sh cargo codspeed run
           mode: "walltime"
+
+  # CodSpeed aggregates all uploads for a commit within one workflow run. Every event that
+  # shares the pull request's concurrency group reruns this job on a labelled pull request,
+  # so a run it cancels is always replaced.
+  cuda:
+    if: >-
+      github.repository == 'spiraldb/pivco' &&
+      (inputs.cuda_only ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'bench/gpu') &&
+        (github.event.action != 'labeled' ||
+         github.event.label.name == 'bench/gpu' || github.event.label.name == 'bench/codspeed')))
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/gpu-bench.yml

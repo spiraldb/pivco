@@ -27,7 +27,8 @@ cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --ben
 ```
 
 The copy benchmark checks device bandwidth using a warmed graph with
-256 MiB per copy. Output GB/s counts bytes written. Read plus write GB/s
+256 MiB per copy. It reports the median of five samples of 32 copies.
+Output GB/s counts bytes written. Read plus write GB/s
 counts both directions. CUDA events exclude setup and host transfers.
 The host checks all bytes after timing.
 
@@ -46,8 +47,9 @@ PIVCO_CUDA_INPUT=column.u8 cargo bench --locked --manifest-path pivco-cuda/Cargo
 
 Both kernels decode the same compressed file. The default benchmark uses 64 MiB of skewed five-symbol data with a
 fixed PHA tree. The file option encodes all input bytes with PHA.
-Each sample averages eight warmed GPU decodes and checks the final
-output. The median of five samples excludes setup, upload and readback.
+The benchmark rotates the two kernels over three warmups and 21 measured
+rounds. Each sample averages eight GPU decodes and checks the final output.
+The median, p10–p90 and relative MAD exclude setup, upload and readback.
 
 Use `Kernel::Specialized` for automatic dispatch. Within one column, direct
 binary blocks can run on a second stream while the main stream handles
