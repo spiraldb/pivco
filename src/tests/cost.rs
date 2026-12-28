@@ -374,3 +374,66 @@ fn raw_block_costs_the_block_and_copy_steps() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn stored_blocks_use_wire_bitmaps_and_exact_sizes() -> Result<()> {
+    use crate::{ByteOptions, EncodedBytes};
+    let tree = PivcoTree::from_bytes(&[1, 0, 0, 0, 1])?;
+    let n = 32768;
+    for (period, op) in [
+        (0, Op::Fill),
+        (128, Op::Sparse),
+        (32, Op::Rans),
+        (2, Op::Pair),
+    ] {
+        for flip in [false, true] {
+            let data: Vec<_> = (0..n)
+                .map(|i| u8::from((period != 0 && i % period == 0) ^ flip))
+                .collect();
+            let enc = EncodedBytes::encode_with_tree(
+                &data,
+                tree.clone(),
+                ByteOptions::pha().with_block_size(n),
+            )?;
+            let view = enc.as_view();
+            for target in TARGETS {
+                let model = Model::new(target);
+                let cost = model.estimate_block(&view, 0)?;
+                assert_eq!(cost.header_bytes, view.block(0).headers.len());
+                assert_eq!(cost.body_bytes, view.block(0).body.len());
+                assert!(
+                    cost.steps.iter().any(|s| s.op == op && s.decode.ns > 0.),
+                    "{period} {flip} {target:?}"
+                );
+                assert!(model.estimate_block(&view, 1).is_err());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_estimate_handles_raw_fallback_and_slices() -> Result<()> {
+    let mut data: Vec<_> = (0..4096u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    data.extend(b"aaab".repeat(1024));
+    let enc = crate::EncodedBytes::encode(&data, crate::ByteOptions::pha().with_block_size(4096))?;
+    let view = enc.as_view();
+    assert!(view.block_is_raw(0) && !view.block_is_raw(1));
+    let model = Model::new(Target::Avx512);
+    assert_eq!(
+        model.estimate_block(&view, 0)?.decode_ns(),
+        model.raw_decode_ns(4096)
+    );
+    let est = model.estimate_block(&view.slice_blocks(1..2)?, 0)?;
+    assert_eq!(est.decode_ns(), model.estimate_block(&view, 1)?.decode_ns());
+    assert_eq!(
+        est.bytes(),
+        view.block(1).headers.len() + view.block(1).body.len()
+    );
+    let mut parts = enc.into_parts();
+    parts.headers[0] = 0x7f;
+    assert!(model.estimate_block(&parts.try_view()?, 1).is_err());
+    Ok(())
+}

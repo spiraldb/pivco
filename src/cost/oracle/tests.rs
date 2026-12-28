@@ -84,11 +84,20 @@ fn enumerate(symbols: &[u8], levels: usize) -> Vec<Vec<u8>> {
 }
 
 fn cost(model: Model, tree: &PivcoTree, counts: &[u64; 256], rows: usize, pha: bool) -> Cost {
-    let mut walk = Prices::new(model, tree, counts, tree.rank_to_sym(), rows, pha)
-        .expect("valid test histogram")
-        .walk;
+    let prices = Prices::new(model, tree, counts, tree.rank_to_sym(), rows, pha)
+        .expect("valid test histogram");
+    let mut walk = prices.walk;
     walk.add(0, Op::Block, rows, NONE, fixed(95));
-    walk.visit(0, 0, rows);
+    walk.visit(
+        0,
+        0,
+        rows,
+        &super::super::Source::Projected {
+            prefix: &prices.prefix,
+            pha,
+        },
+    )
+    .unwrap();
     Cost {
         bytes: walk.cost.header_bytes + walk.cost.body_bytes,
         ns: walk.cost.decode_ns(),
