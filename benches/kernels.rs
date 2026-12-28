@@ -320,6 +320,20 @@ const CELLS: &[Cell] = &[
         fills: 0,
         measures: |op| matches!(op, Op::Node | Op::Tail),
     },
+    // 64 node visits per 4 KiB block down to the maximum depth, each chain node a one-vector
+    // merge of 16 to 64 rows nested 7 deep: walk depth and short in-place one-vector merges.
+    Cell {
+        op: "node",
+        variant: "deep",
+        tree: common::deep_nodes_tree,
+        data: |_, n| common::deep_nodes(n),
+        block: 4 * KIB,
+        blocks: 16,
+        pha: false,
+        root: Root::Raw,
+        fills: 0,
+        measures: |op| matches!(op, Op::Node | Op::OneVector | Op::Tail),
+    },
 ];
 
 fn encode(cell: &Cell, tree: &PivcoTree, data: &[u8]) -> EncodedBytes {
