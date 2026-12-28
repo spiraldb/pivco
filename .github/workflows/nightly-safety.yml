@@ -36,7 +36,7 @@ jobs:
         with:
           toolchain: nightly
           components: miri, rust-src
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "nightly-miri"
       - name: Install cargo-nextest
@@ -87,7 +87,7 @@ jobs:
           toolchain: nightly
           targets: ${{ matrix.target }}
           components: rust-src
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "nightly-asan-${{ matrix.target }}"
       - name: Run unit and Hegel property tests under ASan
