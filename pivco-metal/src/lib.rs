@@ -17,6 +17,8 @@ mod device;
 pub use device::MetalDevice;
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
+mod bulk;
+#[cfg(all(feature = "metal", target_os = "macos"))]
 mod decoder;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub use decoder::{MetalDecoder, Submission};

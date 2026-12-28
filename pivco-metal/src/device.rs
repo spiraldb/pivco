@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
+use crate::schedule::WIDTHS;
 use alloc::{
     format,
     rc::Rc,
@@ -28,18 +29,22 @@ pub(crate) type Command = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
 #[derive(Clone)]
 pub struct MetalDevice(pub(crate) Rc<Context>);
 
+type SimdPipelines = (Pipeline, [Pipeline; 6]);
+
 pub(crate) struct Context {
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
     pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pub tables: Buffer,
     pub prepare: Pipeline,
     pub decode: Pipeline,
+    pub simd: Result<[SimdPipelines; 2]>,
     pub library: Retained<ProtocolObject<dyn MTLLibrary>>,
 }
 
 impl MetalDevice {
     /// Return `None` when Metal has no device. Failure to compile the library
-    /// or create the queue or pipelines returns an error.
+    /// or create the queue or scalar pipelines returns an error. If only SIMD
+    /// specialization fails, the scalar pipelines remain available.
     pub fn system_default() -> Result<Option<Self>> {
         autoreleasepool(|_| {
             let Some(device) = MTLCreateSystemDefaultDevice() else {
@@ -56,6 +61,7 @@ impl MetalDevice {
                 .map_err(|e| Error::new(format!("Metal shader compilation failed: {e}")))?;
             let prepare = pipeline(&device, &library, "prepare")?;
             let decode = pipeline(&device, &library, "decode")?;
+            let simd = simd_pipelines(&device, &library);
             let tables = pivco::gpu::rans_tables();
             let tables_buffer = allocate(&device, size_of_val(tables.as_slice()), SHARED)?;
             upload(&tables_buffer, &tables);
@@ -64,10 +70,17 @@ impl MetalDevice {
                 queue,
                 library,
                 tables: tables_buffer,
+                simd,
                 prepare,
                 decode,
             }))))
         })
+    }
+
+    /// Why this device uses the scalar decoder, if SIMD specialization failed
+    /// or the pipeline lacks the required capabilities.
+    pub fn simd_unavailable_reason(&self) -> Option<&str> {
+        self.0.simd.as_ref().err().map(Error::message)
     }
 
     /// Name reported by the selected Metal device.
@@ -75,8 +88,9 @@ impl MetalDevice {
         self.0.device.name().to_string()
     }
 
-    /// Validate node and tile layouts on the device.
+    /// Validate node, tile and shallow merge layouts on the device.
     pub fn check_abi(&self) -> Result<()> {
+        use crate::schedule::Merge;
         use pivco::gpu::{Node, Tile};
 
         // Upload the same types as a decode. The shader reads each named
@@ -86,8 +100,9 @@ impl MetalDevice {
         struct Probe {
             node: Node,
             tile: Tile,
+            merge: Merge,
         }
-        const WORDS: usize = 12;
+        const WORDS: usize = 36;
         const _: () = assert!(size_of::<Probe>() == WORDS * size_of::<u32>());
         let probe = Probe {
             node: Node {
@@ -105,6 +120,16 @@ impl MetalDevice {
                 pos: 10,
                 out: 11,
                 n: 12,
+            },
+            merge: Merge {
+                root: [13, 14, 15, 16],
+                branches: [[17, 18], [19, 20]],
+                ends: [
+                    [21, 22, 23, 24],
+                    [25, 26, 27, 28],
+                    [29, 30, 31, 32],
+                    [33, 34, 35, 36],
+                ],
             },
         };
         autoreleasepool(|_| {
@@ -131,7 +156,7 @@ impl MetalDevice {
             let decoded =
                 unsafe { slice::from_raw_parts(output.contents().cast::<u32>().as_ptr(), WORDS) };
             if !decoded.iter().copied().eq(1..=WORDS as u32) {
-                return Err(Error::new("Metal node/tile ABI mismatch"));
+                return Err(Error::new("Metal node/tile/merge ABI mismatch"));
             }
             Ok(())
         })
@@ -201,4 +226,56 @@ fn pipeline(
     device
         .newComputePipelineStateWithFunction_error(&function)
         .map_err(|e| Error::new(format!("Metal pipeline creation failed: {e}")))
+}
+
+fn simd_pipelines(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+) -> Result<[SimdPipelines; 2]> {
+    if !cfg!(target_arch = "aarch64") {
+        return Err(Error::new("SIMD decoding requires Apple silicon"));
+    }
+    let direct = pipeline(device, library, "decode_direct")?;
+    let specialize = |paired: bool| -> Result<SimdPipelines> {
+        let constants = MTLFunctionConstantValues::new();
+        // SAFETY: constant 0 is a Metal bool. Metal copies this byte
+        // while the local value is still alive.
+        unsafe {
+            constants.setConstantValue_type_atIndex(
+                core::ptr::NonNull::from(&paired).cast(),
+                MTLDataType::Bool,
+                0,
+            );
+        }
+        let make = |name: &str| {
+            let function = library
+                .newFunctionWithName_constantValues_error(&NSString::from_str(name), &constants)
+                .map_err(|e| Error::new(format!("Metal specialization failed for {name}: {e}")))?;
+            device
+                .newComputePipelineStateWithFunction_error(&function)
+                .map_err(|e| Error::new(format!("Metal pipeline creation failed for {name}: {e}")))
+        };
+        Ok((
+            make("prepare_simd")?,
+            [
+                direct.clone(),
+                make("decode_two")?,
+                make("decode_three")?,
+                make("decode_simd")?,
+                make("decode_windows")?,
+                make("decode_packed")?,
+            ],
+        ))
+    };
+    let variants = [specialize(false)?, specialize(true)?];
+    let fits = |p: &Pipeline, threads| {
+        p.threadExecutionWidth() == 32
+            && p.maxTotalThreadsPerThreadgroup() >= threads
+            && p.staticThreadgroupMemoryLength() <= device.maxThreadgroupMemoryLength()
+    };
+    variants
+        .iter()
+        .all(|(prep, walk)| fits(prep, 32) && walk.iter().zip(WIDTHS).all(|(p, w)| fits(p, w)))
+        .then_some(variants)
+        .ok_or_else(|| Error::new("Metal pipeline limits do not support 32-lane SIMD decoding"))
 }

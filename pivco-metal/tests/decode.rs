@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 #![cfg(all(feature = "metal", target_os = "macos"))]
-use pivco::{ByteOptions, BytesView, EncodedBytes, PivcoTree, Result};
+use pivco::{ByteOptions, BytesView, EncodedBytes, PivcoTree, Result, gpu::DecodePlan};
 use pivco_metal::{MetalDecoder, MetalDevice};
 
 #[path = "../../gpu-support/tests/cpu_reference.rs"]
@@ -24,23 +24,27 @@ fn device() -> MetalDevice {
 fn verify(device: &MetalDevice, view: BytesView<'_>, expected: &[u8]) -> Result<()> {
     assert_eq!(view.decode()?, expected);
     let mut decoder = MetalDecoder::new(device, view)?;
-    let mut out = vec![0xa5; expected.len() + 19];
-    decoder.decode_into(&mut out)?;
-    assert_eq!(&out[..expected.len()], expected);
-    assert_eq!(&out[expected.len()..], &[0xa5; 19]);
-    out.fill(0xa5);
-    if !expected.is_empty() {
-        assert!(decoder.decode_into(&mut out[..expected.len() - 1]).is_err());
+    // Start on fresh buffers so the reference cannot mask missed SIMD jobs.
+    for reference in [false, true] {
+        decoder.set_reference(reference);
+        let mut out = vec![0xa5; expected.len() + 19];
+        decoder.decode_into(&mut out)?;
+        assert_eq!(&out[..expected.len()], expected);
+        assert_eq!(&out[expected.len()..], &[0xa5; 19]);
+        out.fill(0xa5);
+        if !expected.is_empty() {
+            assert!(decoder.decode_into(&mut out[..expected.len() - 1]).is_err());
+        }
+        assert!(decoder.time_device(0, &mut out).is_err());
+        let seconds = decoder.time_device(2, &mut out)?;
+        if expected.is_empty() {
+            assert_eq!(seconds, 0.);
+        } else {
+            assert!(seconds > 0.);
+        }
+        assert_eq!(&out[..expected.len()], expected);
+        assert_eq!(&out[expected.len()..], &[0xa5; 19]);
     }
-    assert!(decoder.time_device(0, &mut out).is_err());
-    let seconds = decoder.time_device(2, &mut out)?;
-    if expected.is_empty() {
-        assert_eq!(seconds, 0.);
-    } else {
-        assert!(seconds > 0.);
-    }
-    assert_eq!(&out[..expected.len()], expected);
-    assert_eq!(&out[expected.len()..], &[0xa5; 19]);
     Ok(())
 }
 
@@ -94,6 +98,12 @@ fn layouts_and_batch_reuse() -> Result<()> {
     cases!(
         modes_tails_and_sliced_columns(&device),
         flat_roots_children_and_unaligned_block_tails(&device),
+        shallow_merge_stripes_and_tails(&device),
+        shallow_child_windows_and_partial_words(&device),
+        two_packed_children(&device),
+        packed_left_windows(&device),
+        raw_pair_and_staged_sibling(&device),
+        exhausted_packed_terminal(&device),
         batch_includes_empty_literal_entropy_and_deep_splits(&device),
         restage_batches_can_grow_shrink_and_change_routes(&device),
     )
@@ -101,6 +111,11 @@ fn layouts_and_batch_reuse() -> Result<()> {
 
 fn golden_streams_match_cpu(device: &MetalDevice) -> Result<()> {
     device.check_abi()?;
+    // Covers the CI runner's Apple Paravirtual device, so losing the SIMD
+    // kernels there fails instead of comparing the scalar path with itself.
+    if cfg!(target_arch = "aarch64") && device.name().starts_with("Apple") {
+        assert_eq!(device.simd_unavailable_reason(), None);
+    }
     golden::streams(|view, expected, path| {
         eprintln!("golden stream {}", path.display());
         verify(device, view, expected)
@@ -140,11 +155,13 @@ fn corrupt_bitmaps_leave_output_untouched(device: &MetalDevice) -> Result<()> {
         assert!(bad.decode().is_err());
         let mut decoder = MetalDecoder::new(device, good)?;
         let mut out = vec![0xa5; data.len() + 19];
-        // Run twice on the same buffers. An invalid decode must
+        // Exercise both paths on the same buffers. An invalid decode must
         // leave the caller's bytes alone, and its status must not poison a
         // subsequent valid submission or hide a later error.
-        for _ in 0..2 {
+        for reference in [false, true] {
+            eprintln!("corrupt bitmap reference={reference}");
             decoder = decoder.restage_batch(&[bad])?;
+            decoder.set_reference(reference);
             for _ in 0..2 {
                 assert!(decoder.decode_into(&mut out).is_err());
                 assert!(out.iter().all(|&v| v == 0xa5));
@@ -152,6 +169,7 @@ fn corrupt_bitmaps_leave_output_untouched(device: &MetalDevice) -> Result<()> {
                 assert!(out.iter().all(|&v| v == 0xa5));
             }
             decoder = decoder.restage_batch(&[good])?;
+            decoder.set_reference(reference);
             decoder.time_device(2, &mut out)?;
             assert_eq!(&out[..data.len()], data);
             assert_eq!(&out[data.len()..], &[0xa5; 19]);
@@ -205,6 +223,197 @@ fn flat_roots_children_and_unaligned_block_tails(device: &MetalDevice) -> Result
     Ok(())
 }
 
+fn shallow_merge_stripes_and_tails(device: &MetalDevice) -> Result<()> {
+    // Force the two-split queue. Each 32-tile column ends partway
+    // through a stripe and changes the next column's alignment.
+    let tree = PivcoTree::from_bytes(&[1, 0, 11, 1, 0, 23, 0, 239])?;
+    let input: Vec<_> = (0..32513).map(|i| [11, 23, 239][i % 3]).collect();
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
+    let view = encoded.as_view();
+    let mut decoder = device.prepare_batch(&[view; 384])?;
+    for count in [384, 383, 385] {
+        if count != 384 {
+            decoder = decoder.restage_batch(&vec![view; count])?;
+        }
+        assert_eq!(decoder.decode_shared()?, input.repeat(count));
+    }
+    Ok(())
+}
+
+fn shallow_child_windows_and_partial_words(device: &MetalDevice) -> Result<()> {
+    // A raw literal pair on the left and a literal/vertical split on the right.
+    let tree =
+        PivcoTree::from_bytes(&[1, 1, 0, 11, 0, 239, 1, 0, 251, 0x13, 0, 1, 2, 3, 4, 5, 6, 7])?;
+    let mut columns = Vec::new();
+    let mut expected = Vec::new();
+    for tail in (1..=32).chain([33, 63, 64, 65, 95, 96, 97]) {
+        // Permute the lanes of each root word and vary its population from 0 to 32.
+        let input: Vec<_> = (0..31 * 1024 + tail)
+            .map(|i| {
+                if (i * 13) % 32 < (i / 32 + tail) % 33 {
+                    [11, 239][(i ^ (i / 11)) & 1]
+                } else if i % 5 == 0 {
+                    251
+                } else {
+                    ((i + i / 13) % 8) as u8
+                }
+            })
+            .collect();
+        columns.push(cpu_reference::encode(
+            &input,
+            tree.clone(),
+            ByteOptions::ph().with_block_size(32768),
+        )?);
+        expected.extend_from_slice(&input);
+    }
+    // Repeating these 32-tile columns crosses the 32,768-tile window
+    // threshold with both odd and even partial SIMD groups.
+    let views: Vec<_> = columns.iter().map(EncodedBytes::as_view).collect();
+    for copies in [1, 32] {
+        let mut decoder = device.prepare_batch(&views.repeat(copies))?;
+        assert_eq!(decoder.decode_shared()?, expected.repeat(copies));
+    }
+    Ok(())
+}
+
+fn two_packed_children(device: &MetalDevice) -> Result<()> {
+    // Visit every eight-bit selection mask, including empty and full
+    // children. Varying populations cross vertical rows and packed tails.
+    for (left, right) in [(2, 7), (0x16, 0x17), (0x13, 4), (5, 0x14)] {
+        let l = 1 << (left & 15);
+        let r = 1 << (right & 15);
+        let mut wire = vec![1, left];
+        wire.extend(0..l);
+        wire.push(right);
+        wire.extend(l..l + r);
+        let tree = PivcoTree::from_bytes(&wire)?;
+        let input: Vec<_> = (0..32761)
+            .map(|i| {
+                let code = (i * 13 + i / 8) as u8;
+                if (i / 8) & (1 << (i % 8)) == 0 {
+                    code % l
+                } else {
+                    l + code % r
+                }
+            })
+            .collect();
+        let encoded =
+            cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
+        let view = encoded.as_view();
+        verify(device, view, &input)?;
+        // Enough tiles to switch from 128 threads to a single SIMD group.
+        let mut decoder = device.prepare_batch(&[view; 384])?;
+        assert_eq!(decoder.decode_shared()?, input.repeat(384));
+        if left == 0x16 {
+            // Reuse the same buffers across the dense/paired rank boundary,
+            // with several decodes in each command buffer.
+            for copies in [383, 384] {
+                decoder = decoder.restage_batch(&vec![view; copies])?;
+                let mut out = vec![0xa5; input.len() * copies];
+                decoder.time_device(3, &mut out)?;
+                assert_eq!(out, input.repeat(copies));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn packed_left_windows(device: &MetalDevice) -> Result<()> {
+    let mut columns = Vec::new();
+    let mut expected = Vec::new();
+    for depth in 2..=7u8 {
+        let symbols: Vec<_> = (0..1u8 << depth).collect();
+        let mut wire = vec![1, depth];
+        wire.extend_from_slice(&symbols);
+        wire.extend_from_slice(&[1, 0, 201, 0, 255]);
+        let tree = PivcoTree::from_bytes(&wire)?;
+        // Each word consumes nine packed codes, cycling through all
+        // starting bit offsets for width seven. After the first code,
+        // the next eight can span both 32-bit loads. The right pair
+        // owns the rest of the word and the final partial word.
+        let input: Vec<_> = (0..32736 + usize::from(depth))
+            .map(|i| {
+                if i < 32736 && (i % 32 == 0 || (8..16).contains(&(i % 32))) {
+                    symbols[(i * 13 + i / 32) % symbols.len()]
+                } else {
+                    [201, 255][i % 2]
+                }
+            })
+            .collect();
+        columns.push(cpu_reference::encode(
+            &input,
+            tree,
+            ByteOptions::ph().with_block_size(32768),
+        )?);
+        expected.extend_from_slice(&input);
+    }
+    let views: Vec<_> = columns.iter().map(EncodedBytes::as_view).collect();
+    // Six columns of 32 tiles repeated 171 times cross the window threshold.
+    let mut decoder = device.prepare_batch(&views.repeat(171))?;
+    assert_eq!(decoder.decode_shared()?, expected.repeat(171));
+    Ok(())
+}
+
+fn raw_pair_and_staged_sibling(device: &MetalDevice) -> Result<()> {
+    // The left grandchild is a raw pair. The right subtree still
+    // needs staging, and its addresses must follow the pair tables.
+    let tree = PivcoTree::from_bytes(&[
+        1, 1, 1, 0, 239, 0, 11, 0, 51, 1, 0, 10, 1, 0, 21, 2, 0, 1, 2, 3,
+    ])?;
+    let input: Vec<_> = (0..32761)
+        .map(|i| [239, 11, 51, 10, 21, 0, 1, 2, 3][i % 9])
+        .collect();
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
+    let view = encoded.as_view();
+    assert_eq!(DecodePlan::new(view)?.tiles.len(), 32);
+    let mut decoder = device.prepare_batch(&[view; 1023])?;
+    let scratch = decoder.scratch_bytes();
+    assert_eq!(decoder.decode_shared()?, input.repeat(1023));
+    decoder = decoder.restage_batch(&[view; 1024])?;
+    if decoder.uses_simd() {
+        assert!(decoder.scratch_bytes() + 6_000_000 < scratch);
+    }
+    for reference in [false, true] {
+        decoder.set_reference(reference);
+        assert_eq!(decoder.decode_shared()?, input.repeat(1024));
+    }
+    Ok(())
+}
+
+fn exhausted_packed_terminal(device: &MetalDevice) -> Result<()> {
+    // The last terminal is a two-bit group. After the first few rows
+    // the inner split still receives input, but none for this group.
+    // An unmasked packed load at its end must stay in the wire guard.
+    for used in [1, 4, 7, 32] {
+        let tree = PivcoTree::from_bytes(&[1, 0, 11, 1, 0, 23, 2, 1, 2, 3, 4])?;
+        let input: Vec<_> = (0..32767)
+            .map(|i| {
+                if i < used {
+                    1 + (i % 4) as u8
+                } else if i % 3 == 0 {
+                    23
+                } else {
+                    11
+                }
+            })
+            .collect();
+        let encoded =
+            cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
+        let view = encoded.as_view();
+        let plan = DecodePlan::new(view)?;
+        let packed = plan.nodes.iter().find(|n| n.kind == 2).unwrap();
+        assert_eq!(packed.n, used);
+        verify(device, view, &input)?;
+        if used == 7 {
+            // Also exhaust the terminal during the first of four steps
+            // in a window, with a partial word at the end of the tile.
+            let mut decoder = device.prepare_batch(&[view; 1024])?;
+            assert_eq!(decoder.decode_shared()?, input.repeat(1024));
+        }
+    }
+    Ok(())
+}
+
 fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
     // A literal on the left, a pair on the right. Both the complete and
     // empty right subtree are legal even with an explicit raw bitmap.
@@ -229,9 +438,13 @@ fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
     let small_offsets = make_offsets(3, 4);
     let small = BytesView::try_new(31, 32768, &tree, &[], &small_offsets, &[0; 3], &[0; 4])?;
     let expected = [vec![11; 31], vec![239; 32768]].concat();
-    // The last exclusive rank of the full column is 32736.
+    // The single word in the first column puts the 1024-word scan at an
+    // odd ushort offset. Its last exclusive rank is 32736.
     let mut decoder = device.prepare_batch(&[small, full])?;
-    assert_eq!(decoder.decode_shared()?, expected);
+    for reference in [false, true] {
+        decoder.set_reference(reference);
+        assert_eq!(decoder.decode_shared()?, expected);
+    }
     let bad = BytesView::try_new(
         31,
         32768,
@@ -244,11 +457,12 @@ fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
     reject(device, bad)?;
     let mut decoder = device.prepare_batch(&[bad, full])?;
     let mut output = vec![0xa5; expected.len()];
-    for _ in 0..2 {
+    for reference in [false, true] {
+        decoder.set_reference(reference);
         assert!(decoder.time_device(3, &mut output).is_err());
         assert!(output.iter().all(|&b| b == 0xa5));
     }
-    // A bad column at the end of a large batch must still leave the output alone.
+    // Exercise the validation barrier before a large concurrent traversal.
     let mut views = vec![full; 384];
     views.push(bad);
     let mut decoder = device.prepare_batch(&views)?;
@@ -261,7 +475,8 @@ fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
 fn reject(device: &MetalDevice, view: BytesView<'_>) -> Result<()> {
     assert!(view.decode().is_err());
     let mut decoder = device.prepare(view)?;
-    for _ in 0..2 {
+    for reference in [false, true] {
+        decoder.set_reference(reference);
         let mut output = vec![0xa5; view.len()];
         assert!(decoder.decode_into(&mut output).is_err());
         assert!(output.iter().all(|&b| b == 0xa5));
@@ -287,16 +502,23 @@ fn batch_includes_empty_literal_entropy_and_deep_splits(device: &MetalDevice) ->
     for view in views {
         verify(device, view, &view.decode()?)?;
     }
-    // Restage into larger plans to exercise buffer reuse.
+    // Five 65-tile columns stage depth two. Restage into the larger
+    // plan to exercise reuse across different pass counts.
     let mut decoder = device.prepare_batch(&[views[3]; 5])?;
     assert_eq!(decoder.decode_shared()?, deep.repeat(5));
+    // Cross the staging threshold with unaligned columns, then switch
+    // between the independent scalar plan and repeated SIMD dispatches.
     let expected = [&[65; 1031][..], &flag, &deep, &flat].concat();
     decoder = decoder.restage_batch(&views.repeat(4))?;
     assert_eq!(decoder.decode_shared()?, expected.repeat(4));
+    // Above four MiB the dense batch also stages runs six edges down.
     decoder = decoder.restage_batch(&views.repeat(32))?;
     drop(columns);
     let expected = expected.repeat(32);
     assert_eq!(decoder.decode_shared()?, expected);
+    decoder.set_reference(true);
+    assert_eq!(decoder.decode_shared()?, expected);
+    decoder.set_reference(false);
     let mut actual = vec![0; expected.len()];
     decoder.decode_into(&mut actual)?;
     assert_eq!(actual, expected);
@@ -323,6 +545,8 @@ fn restage_batches_can_grow_shrink_and_change_routes(device: &MetalDevice) -> Re
         decoder.time_device(3, &mut dst)?;
         assert_eq!(&dst[..expected.len()], expected);
         assert_eq!(&dst[expected.len()..], &[31; 9]);
+        decoder.set_reference(true);
+        assert_eq!(decoder.decode_shared()?, expected);
     }
     Ok(())
 }
