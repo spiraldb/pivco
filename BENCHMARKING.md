@@ -95,12 +95,20 @@ for 14 days. The model needs no profiling on the reader.
 
 ## GPU benchmarks
 
-Add `bench/gpu` to a same-repository PR to measure device throughput on a G5 runner.
-The **GPU benchmarks** workflow runs when the label is added and on subsequent pushes
-or reopens while the label remains. The Actions run summary shows the GPU, driver and
-throughput in decimal GB/s. CUDA correctness tests run independently of this label.
+CUDA reports latency per operation to CodSpeed in walltime mode, using the fixtures
+and statistics in `gpu-support/`. It decodes a 64 MiB five-symbol column with a fixed
+tree over 21 rounds after three warmups. Each sample of `decode_cuda_general` and
+`decode_cuda_specialized` averages eight decodes measured with CUDA events. Output
+checks and readback are outside the timer. Use plain `cargo bench` for custom columns,
+which are encoded with 32 KiB blocks and four blocks per segment.
 
-See [CUDA for Pivco](pivco-cuda/README.md) for timing details and local commands.
+Add `bench/gpu` to a same-repository PR. The G5 job runs when the
+label is added and on subsequent pushes or reopens while the label remains.
+It also reports `copy_cuda` per 256 MiB copy. CUDA correctness tests run
+independently of the label. To refresh the CUDA baseline, dispatch
+**Codspeed Benchmarking** on `develop` with `cuda_only` checked.
+
+See [CUDA for Pivco](pivco-cuda/README.md) for local commands and timing details.
 
 ## Microbenchmarks
 
@@ -599,7 +607,9 @@ A benchmark name identifies its history in CodSpeed. Renaming a benchmark starts
 
 ## CodSpeed
 
-[`.github/workflows/codspeed.yml`](.github/workflows/codspeed.yml) runs two kinds of job:
+[`.github/workflows/codspeed.yml`](.github/workflows/codspeed.yml) runs two kinds of CPU job. It also
+calls the opt-in CUDA job described under [GPU benchmarks](#gpu-benchmarks), so CodSpeed
+receives every upload for a commit from one workflow run.
 
 - **Simulation** builds with `-C target-feature=+avx2,+popcnt` and runs under
   [CPU simulation](https://codspeed.io/docs/instruments/cpu), which estimates cycles from one
