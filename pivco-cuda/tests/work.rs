@@ -52,7 +52,7 @@ fn raw_native_layout_accounts_for_the_executed_fallback() -> Result<()> {
     Ok(())
 }
 
-#[path = "support/cpu_reference.rs"]
+#[path = "../../gpu-support/tests/cpu_reference.rs"]
 mod cpu_reference;
 
 #[test]
