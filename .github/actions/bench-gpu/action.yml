@@ -3,7 +3,7 @@ description: Report the device benchmark samples and keep the throughput summary
 
 inputs:
   backend:
-    description: Standalone crate and feature (cuda)
+    description: Standalone crate and feature (cuda or metal)
     required: true
 
 runs:
