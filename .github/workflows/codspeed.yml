@@ -15,7 +15,7 @@ name: Codspeed Benchmarking
 # - Labels other than `bench/codspeed` get their own group so they cannot cancel CPU runs.
 #   Adding `bench/gpu` therefore starts the opt-in CUDA job without touching a CPU run. The job
 #   has a group of its own, so a later measurement for the pull request replaces an older one.
-# - A `cuda_only` dispatch runs no CPU job, so it also gets its own group. Otherwise a
+# - A `cuda_only` dispatch runs no CPU or Metal job, so it also gets its own group. Otherwise a
 #   dispatch on a pull request's branch would cancel that branch's run without replacing it.
 concurrency:
   group: >-
@@ -49,16 +49,16 @@ env:
 jobs:
   changes:
     name: "Detect benchmark changes"
-    # Adding any other label must not run the benchmarks again.
     if: >-
       !inputs.cuda_only
-      && github.event.pull_request.draft != true
       && (github.event.action != 'labeled' || github.event.label.name == 'bench/codspeed')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       pull-requests: read
     outputs:
+      # Metal device tests also cover drafts. Keep CPU runners off drafts.
+      run-metal: ${{ github.event_name != 'pull_request' || steps.filter.outputs.metal == 'true' }}
       # Simulation runs on every pull request that changes code.
       run-codspeed: >-
         ${{ github.event_name != 'pull_request'
@@ -92,6 +92,14 @@ jobs:
               - ".github/actions/setup-rust/**"
               - ".github/actions/system-info/**"
               - ".github/workflows/codspeed.yml"
+            metal:
+              - "pivco-metal/**"
+              - "gpu-support/**"
+              - "src/**"
+              - "tests/golden/**"
+              - "Cargo.toml"
+              - ".github/workflows/metal.yml"
+              - ".github/workflows/codspeed.yml"
             code:
               - "**/*.rs"
               - "Cargo.toml"
@@ -101,7 +109,7 @@ jobs:
   bench-codspeed:
     name: "Benchmark with Codspeed (simulation)"
     needs: [changes]
-    if: needs.changes.outputs.run-codspeed == 'true'
+    if: github.event.pull_request.draft != true && needs.changes.outputs.run-codspeed == 'true'
     permissions:
       contents: read
       # Authenticates the upload to CodSpeed with OIDC instead of a stored token.
@@ -158,7 +166,8 @@ jobs:
     needs: [changes]
     # Pull requests from forks cannot hold metal hosts.
     if: >-
-      github.repository == 'spiraldb/pivco'
+      github.event.pull_request.draft != true
+      && github.repository == 'spiraldb/pivco'
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && needs.changes.outputs.run-codspeed-walltime == 'true'
     permissions:
@@ -226,6 +235,14 @@ jobs:
         with:
           run: bash scripts/bench-taskset.sh cargo codspeed run
           mode: "walltime"
+
+  # Metal tests need a macOS device. Run them when the decoder or its inputs change.
+  metal:
+    needs: changes
+    if: needs.changes.outputs.run-metal == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/metal.yml
 
   # CodSpeed aggregates all uploads for a commit within one workflow run. Every event that
   # shares the pull request's concurrency group reruns this job on a labelled pull request,
