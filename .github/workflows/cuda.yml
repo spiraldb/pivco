@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/cuda.yml'
       - 'pivco-cuda/**'
+      - 'gpu-support/**'
       - 'src/**'
       - 'tests/golden/**'
       - 'Cargo.toml'
@@ -15,7 +16,7 @@ on:
       - 'tools/oracle/refit.py'
   push:
     branches: [develop]
-    paths: ['pivco-cuda/**', 'src/**', '.github/workflows/cuda.yml']
+    paths: ['pivco-cuda/**', 'gpu-support/**', 'src/**', '.github/workflows/cuda.yml']
   workflow_dispatch:
 
 permissions:
