@@ -100,6 +100,7 @@ jobs:
               - "Cargo.toml"
               - ".github/workflows/metal.yml"
               - ".github/workflows/codspeed.yml"
+              - ".github/actions/bench-gpu/**"
             code:
               - "**/*.rs"
               - "Cargo.toml"
@@ -236,12 +237,14 @@ jobs:
           run: bash scripts/bench-taskset.sh cargo codspeed run
           mode: "walltime"
 
-  # Metal tests need a macOS device. Run them when the decoder or its inputs change.
+  # Metal tests need a macOS device. Run them from this workflow so their benchmarks
+  # upload with the rest of a commit's results.
   metal:
     needs: changes
     if: needs.changes.outputs.run-metal == 'true'
     permissions:
       contents: read
+      id-token: write
     uses: ./.github/workflows/metal.yml
 
   # CodSpeed aggregates all uploads for a commit within one workflow run. Every event that

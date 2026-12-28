@@ -8,6 +8,12 @@ publish = false
 
 [workspace]
 
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(codspeed_build)'] }
+
+[target.'cfg(codspeed_build)'.dev-dependencies]
+codspeed = "6.1"
+
 [features]
 default = []
 metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:pivco", "pivco/gpu"]
@@ -23,3 +29,8 @@ objc2-metal = { version = "0.3", default-features = false, features = [
     "MTLBuffer", "MTLResource", "MTLLibrary", "MTLComputePipeline", "MTLComputeCommandEncoder",
     "MTLBlitCommandEncoder", "MTLTypes", "MTLFunctionConstantValues", "MTLDataType",
 ], optional = true }
+
+[[bench]]
+name = "decode"
+required-features = ["metal"]
+harness = false

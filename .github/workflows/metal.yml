@@ -22,6 +22,11 @@ jobs:
       - run: cargo test --locked --all-features
 
   macos:
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      UPLOAD: ${{ github.repository == 'spiraldb/pivco' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -37,6 +42,7 @@ jobs:
           fi
           xcrun -sdk macosx metal -std=macos-metal2.3 -c src/decode.metal -o "$RUNNER_TEMP/decode.air"
       - name: Validate the device ABI and decodes when Metal is available
+        id: validate
         env:
           MTL_DEBUG_LAYER: '1'
           MTL_SHADER_VALIDATION: '1'
@@ -51,4 +57,15 @@ jobs:
             exit "$status"
           else
             cargo test --locked --release --features metal --no-fail-fast -- --ignored --test-threads=1
+            echo "device=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Measure decode throughput and noise in CodSpeed
+        if: steps.validate.outputs.device == 'true' && env.UPLOAD == 'true'
+        uses: ./.github/actions/bench-gpu
+        with:
+          backend: metal
+      - name: Measure decode throughput and noise on forks
+        if: steps.validate.outputs.device == 'true' && env.UPLOAD != 'true'
+        shell: bash
+        run: |
+          cargo bench --locked --features metal --bench decode | tee -a "$GITHUB_STEP_SUMMARY"

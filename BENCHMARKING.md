@@ -95,14 +95,29 @@ for 14 days. The model needs no profiling on the reader.
 
 ## GPU benchmarks
 
-CUDA reports latency per operation to CodSpeed in walltime mode, using the fixtures
-and statistics in `gpu-support/`. It decodes a 64 MiB five-symbol column with a fixed
-tree over 21 rounds after three warmups. Each sample of `decode_cuda_general` and
-`decode_cuda_specialized` averages eight decodes measured with CUDA events. Output
-checks and readback are outside the timer. Use plain `cargo bench` for custom columns,
-which are encoded with 32 KiB blocks and four blocks per segment.
+Metal and CUDA report latency per operation to CodSpeed in walltime mode.
+Both use the fixtures and statistics in `gpu-support/`. They decode the same
+64 MiB five-symbol column with a fixed tree over 21 rounds after three warmups.
+Use plain `cargo bench` for custom columns. Both backends encode those with
+32 KiB blocks and four blocks per segment. Compare
+`decode_metal_resident` with `decode_cuda_general` and `decode_cuda_specialized`
+for device time. Each sample averages eight decodes measured with GPU timestamps
+or CUDA events. Output checks and readback are outside the timer.
 
-Add `bench/gpu` to a same-repository PR. The G5 job runs when the
+For wall time from serialized bytes to a caller buffer, compare
+`decode_cpu_macos` with `decode_metal_fresh_copy`. The `decode_metal_fresh`
+and `decode_metal_reuse` paths return shared output. The separate
+`decode_cpu_macos_preparsed` case reuses a workspace and excludes parsing.
+The standard input has just one split. `decode_metal_staged` measures GPU
+time for the same values encoded with four nested splits to catch regressions
+in staged execution and window merges. Compare it only with its own history.
+
+The Metal job runs on relevant PRs and pushes to `develop` when macOS exposes
+a device. Forks keep the Actions summary only. Check the device name, SIMD
+status and timing spread in the summary before interpreting changes on a
+virtual GPU.
+
+For CUDA, add `bench/gpu` to a same-repository PR. The G5 job runs when the
 label is added and on every later CodSpeed run for the PR while the label remains.
 Adding the label to an existing PR starts a workflow run of its own, so those results
 reach CodSpeed separately from that commit's CPU results. Later pushes upload both from one run.
@@ -110,7 +125,8 @@ It also reports `copy_cuda` per 256 MiB copy. CUDA correctness tests run
 independently of the label. To refresh the CUDA baseline, dispatch
 **Codspeed Benchmarking** on `develop` with `cuda_only` checked.
 
-See [CUDA for Pivco](pivco-cuda/README.md) for local commands and timing details.
+See [Metal](pivco-metal/README.md#measure-throughput-and-noise) and
+[CUDA](pivco-cuda/README.md) for local commands and timing details.
 
 ## Microbenchmarks
 
@@ -610,8 +626,8 @@ A benchmark name identifies its history in CodSpeed. Renaming a benchmark starts
 ## CodSpeed
 
 [`.github/workflows/codspeed.yml`](.github/workflows/codspeed.yml) runs two kinds of CPU job. It also
-calls the opt-in CUDA job described under [GPU benchmarks](#gpu-benchmarks), so a push to a
-labelled pull request uploads its CPU and CUDA results from one workflow run.
+calls the Metal and opt-in CUDA jobs described under [GPU benchmarks](#gpu-benchmarks), so a push
+uploads its CPU, Metal and, on a labelled pull request, CUDA results from one workflow run.
 
 - **Simulation** builds with `-C target-feature=+avx2,+popcnt` and runs under
   [CPU simulation](https://codspeed.io/docs/instruments/cpu), which estimates cycles from one
