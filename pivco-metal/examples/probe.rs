@@ -6,6 +6,9 @@ fn main() -> pivco::Result<()> {
         std::process::exit(77);
     };
     device.check_abi()?;
+    if let Some(reason) = device.simd_unavailable_reason() {
+        eprintln!("Scalar Metal decoder selected ({reason})");
+    }
     println!(
         "Metal device and descriptor ABI verified on {}",
         device.name()

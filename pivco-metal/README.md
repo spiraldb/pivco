@@ -54,15 +54,24 @@ allocations must fit the device limit.
 The CPU traversal behind `pivco::gpu::DecodePlan` supplies the same node
 and tile descriptors used by CUDA. Both backends use `pivco::gpu::rans_tables`.
 `DecodePlan::batch` rebases sliced inputs and output offsets as it walks
-the blocks.
+the blocks. Metal groups contiguous tiles by split depth. The original
+descriptors remain available for a scalar Metal reference decode.
 
-Preparation runs one thread per bitmap. It checks sparse positions, entropy
-states, stream consumption and bitmap counts. Raw bitmaps stay in the
-compressed input. Sparse and rANS maps expand into a device buffer, and every
-bitmap gets one exclusive rank per word. Decoding runs one thread group per
-tile. Each thread walks the tree for its own output bytes and bounds-checks
-every read, so a malformed stream fails the batch instead of reading outside
-its buffers.
+On Apple silicon the fast path uses 32-lane SIMD groups. Preparation checks
+sparse positions, entropy states, stream consumption and bitmap counts.
+Raw bitmaps stay in the compressed input. Sparse and rANS maps expand in
+4 KiB of threadgroup memory per group, then pass through a device buffer
+to the merge kernels. Large batches store one exclusive rank per 64 bits.
+The window kernel shares each even lane's bitmap word with its odd neighbor.
+Other merge kernels use SIMD prefix sums for aligned 256-bit stripes.
+
+Deep subtrees can write temporary runs for later merges. The scheduler caps
+these runs at one output length, or 1.5 output lengths when staging three
+levels. It allocates only the space used, including alignment. Bitmap and
+rank arenas are separate. Independent queues can overlap within a pass, with
+buffer barriers between dependent passes. The scalar pipelines also handle
+devices without suitable SIMD pipelines. Check
+`simd_unavailable_reason` to diagnose this fallback.
 
 ## Checks
 
@@ -74,8 +83,8 @@ cargo run --locked --release --features metal --example probe
 MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 cargo test --locked --release --features metal -- --include-ignored --test-threads=1
 ```
 
-The device tests compare decodes against CPU results, including golden
-streams, malformed input and partial tiles.
+The device tests exercise the accelerated and scalar paths against CPU
+results, including golden streams, malformed input and partial tiles.
 `time_device` reports average GPU seconds for repeated decodes of a prepared
 batch. For end-to-end timing include parsing, staging, submission, validation
 and any output copy required by the caller.

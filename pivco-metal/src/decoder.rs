@@ -2,14 +2,17 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 use crate::{
-    MetalDevice,
+    MetalDevice, bulk,
     device::{Buffer, Pipeline, SHARED, allocate, size as grid, upload},
-    schedule::compact_bitmaps,
+    schedule::{Dispatch, PACKED_TILES, PASSES, compact_bitmaps, launch, schedule, staging_depth},
 };
 use core::ptr::NonNull;
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_metal::*;
-use pivco::{BytesView, Error, Result, gpu::DecodePlan};
+use pivco::{
+    BytesView, Error, Result,
+    gpu::{DecodePlan, Tile},
+};
 
 type Command = ProtocolObject<dyn MTLCommandBuffer>;
 const PRIVATE: MTLResourceOptions = MTLResourceOptions::StorageModePrivate;
@@ -22,7 +25,7 @@ impl MetalDevice {
     }
 
     /// Stage independent columns together. The output is their concatenation
-    /// in input order, validated as one unit.
+    /// in input order, validated as one unit. Dependent traversal passes run in GPU order.
     pub fn prepare_batch(&self, views: &[BytesView<'_>]) -> Result<MetalDecoder> {
         self.stage(views, None)
     }
@@ -30,11 +33,17 @@ impl MetalDevice {
     fn stage(
         &self,
         views: &[BytesView<'_>],
-        previous: Option<[Buffer; 10]>,
+        previous: Option<[Buffer; 11]>,
     ) -> Result<MetalDecoder> {
         let (mut plan, spans) = DecodePlan::batch(views)?;
         let gpu = &self.0.device;
         let body_len: usize = spans.iter().map(|s| s.len()).sum();
+        let original_tiles = plan.tiles.len() + plan.shallow_tiles.len();
+        let limit = if self.0.simd.is_ok() {
+            gpu.maxBufferLength()
+        } else {
+            0
+        };
         // A slot always keeps the same storage mode. A consumed decoder
         // can donate its buffers without keeping a hidden device-wide pool.
         // Move fitting buffers directly and release undersized ones before
@@ -55,18 +64,22 @@ impl MetalDevice {
         let dst = unsafe {
             core::slice::from_raw_parts_mut(bodies.contents().cast::<u8>().as_ptr(), body_len)
         };
-        let mut at = 0;
-        for span in &spans {
-            dst[at..at + span.len()].copy_from_slice(span);
-            at += span.len();
-        }
-        let expanded = compact_bitmaps(&mut plan);
+        let (expanded, dispatch) = bulk::copy_with(dst, &spans, || {
+            let expanded = compact_bitmaps(&mut plan);
+            let max_depth = staging_depth(&plan);
+            (expanded, schedule(&mut plan, limit, max_depth))
+        });
         let words = plan.words as usize;
-        let mut tiles = core::mem::take(&mut plan.tiles);
-        tiles.append(&mut plan.shallow_tiles);
+        let Dispatch {
+            merges,
+            tiles,
+            queues,
+            first,
+            scratch,
+        } = dispatch;
         let buffers = [
             bodies,
-            reserve(1, plan.symbols.len(), SHARED)?,
+            reserve(1, plan.symbols.len() + scratch, SHARED)?,
             reserve(2, size_of_val(plan.nodes.as_slice()), SHARED)?,
             reserve(3, size_of_val(plan.bitmaps.as_slice()), SHARED)?,
             reserve(4, size_of_val(tiles.as_slice()), SHARED)?,
@@ -75,26 +88,36 @@ impl MetalDevice {
             reserve(7, words * size_of::<u16>(), PRIVATE)?,
             reserve(8, plan.len + GUARD, SHARED)?,
             reserve(9, 4, SHARED)?,
+            reserve(10, size_of_val(merges.as_slice()), SHARED)?,
         ];
         upload(&buffers[1], &plan.symbols);
         upload(&buffers[2], &plan.nodes);
         upload(&buffers[3], &plan.bitmaps);
         upload(&buffers[4], &tiles);
+        upload(&buffers[10], &merges);
         Ok(MetalDecoder {
             device: self.clone(),
             buffers,
             jobs: plan.bitmaps.len(),
+            // A single split has no child routing bits to reuse.
+            has_children: merges
+                .iter()
+                .any(|m| m.branches.iter().any(|b| b[0] != u32::MAX)),
+            queues,
+            first,
+            scratch,
             len: plan.len,
             counts: [
                 plan.nodes.len() as u32,
                 plan.bitmaps.len() as u32,
-                tiles.len() as u32,
+                original_tiles as u32,
                 body_len as u32,
                 plan.symbols.len() as u32,
                 plan.words,
                 plan.len as u32,
                 expanded as u32,
             ],
+            reference: false,
         })
     }
 }
@@ -102,10 +125,15 @@ impl MetalDevice {
 /// A resident, reusable column. Repeated decodes recompute every bitmap and rank.
 pub struct MetalDecoder {
     device: MetalDevice,
-    buffers: [Buffer; 10],
+    buffers: [Buffer; 11],
     jobs: usize,
+    has_children: bool,
+    queues: [[usize; 4]; PASSES],
+    first: usize,
+    scratch: usize,
     len: usize,
     counts: [u32; 8],
+    reference: bool,
 }
 
 /// A decode recorded in a specific command buffer. Borrowing the decoder
@@ -137,19 +165,113 @@ impl MetalDecoder {
 
     /// Replace all columns while reusing allocations that still fit.
     /// Plans and payloads are rebuilt even for identical inputs. The new
-    /// decoder retains no host borrows.
+    /// decoder uses automatic kernel selection and retains no host borrows.
     pub fn restage_batch(self, views: &[BytesView<'_>]) -> Result<Self> {
         self.device.stage(views, Some(self.buffers))
     }
 
+    /// Force the checked scalar Metal kernels on the same resident buffers.
+    /// Passing false restores automatic selection.
+    pub fn set_reference(&mut self, reference: bool) {
+        self.reference = reference;
+    }
+
+    /// True if this decoder will use the SIMD-group implementation.
+    pub fn uses_simd(&self) -> bool {
+        !self.reference && self.device.0.simd.is_ok()
+    }
+
+    /// Bitmap and rank allocations plus active temporary runs, excluding driver overhead.
+    pub fn scratch_bytes(&self) -> usize {
+        self.buffers[6].length() + self.buffers[7].length() + self.scratch
+    }
+
     fn record(&mut self, command: &Command, repeats: u32) -> Result<()> {
+        let ctx = &self.device.0;
+        let large = self.counts[2] as usize >= PACKED_TILES;
+        let parallel = ctx
+            .simd
+            .as_ref()
+            .ok()
+            .filter(|_| !self.reference)
+            .map(|variants| &variants[usize::from(large)]);
+        let Some((prep, walk)) = parallel else {
+            return self.record_scalar(command, repeats);
+        };
+        // Only overlap independent queues in large batches.
+        let concurrent = large;
+        let encoder = if concurrent {
+            command.computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
+        } else {
+            command.computeCommandEncoder()
+        }
+        .ok_or_else(|| Error::new("Metal compute encoder unavailable"))?;
+        // SAFETY: the previous submission is complete. Shared status is sticky
+        // across timing repetitions so a later success can't hide an error.
+        unsafe { self.buffers[9].contents().cast::<u32>().write(0) };
+        for (index, buffer) in self.buffers.iter().enumerate() {
+            // SAFETY: buffers match the shader bindings in order, and remain
+            // live without host modification through command completion.
+            unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), 0, index) };
+        }
+        // SAFETY: Metal copies the eight u32 fields of Counts during encoding.
+        unsafe {
+            encoder.setBytes_length_atIndex(
+                NonNull::from(&self.counts).cast(),
+                size_of_val(&self.counts),
+                11,
+            )
+        };
+        for repeat in 0..repeats {
+            if concurrent && repeat != 0 {
+                // Finish all readers before reusing the rank and bitmap buffers.
+                encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+            }
+            if self.jobs != 0 {
+                // One SIMD group per bitmap.
+                encoder.setComputePipelineState(prep);
+                encoder.dispatchThreadgroups_threadsPerThreadgroup(grid(self.jobs), grid(32));
+            }
+            let mut offset = self.first;
+            let mut pending = self.jobs != 0;
+            for pass in self.queues.iter().rev() {
+                if *pass == [0; 4] {
+                    continue;
+                }
+                // Wait for validation and for any temporary runs produced
+                // by the previous pass. Within a pass all writes are disjoint.
+                if concurrent && pending {
+                    encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+                }
+                pending = true;
+                for (queue, &tiles) in pass.iter().enumerate() {
+                    if tiles == 0 {
+                        continue;
+                    }
+                    let (pipeline, groups, threads) = launch(queue, tiles, self.has_children);
+                    encoder.setComputePipelineState(&walk[pipeline]);
+                    // SAFETY: schedule concatenates these disjoint runs at
+                    // 16-byte tile boundaries. Reset the first offset on every pass.
+                    unsafe { encoder.setBufferOffset_atIndex(offset * size_of::<Tile>(), 4) };
+                    encoder.dispatchThreadgroups_threadsPerThreadgroup(grid(groups), grid(threads));
+                    offset += tiles;
+                }
+            }
+        }
+        encoder.endEncoding();
+        Ok(())
+    }
+
+    // The checked scalar kernels: one thread per bitmap, then one thread group per tile.
+    fn record_scalar(&self, command: &Command, repeats: u32) -> Result<()> {
         let ctx = &self.device.0;
         // SAFETY: the previous submission is complete. Shared status is sticky
         // across timing repetitions so a later success can't hide an error.
         unsafe { self.buffers[9].contents().cast::<u32>().write(0) };
         // One encoder per kernel dispatch. With shader validation on the Apple
         // Paravirtual device, `decode` dispatched after `prepare` in the same
-        // encoder wrote no output and set no error.
+        // encoder wrote no output and set no error. The SIMD kernels share one
+        // encoder on that device without this.
         let dispatch = |pipeline: &Pipeline, groups: usize, threads: usize| -> Result<()> {
             let encoder = command
                 .computeCommandEncoder()
@@ -172,7 +294,6 @@ impl MetalDecoder {
             encoder.endEncoding();
             Ok(())
         };
-        // One thread per bitmap, then one thread group per tile.
         let width = ctx.prepare.threadExecutionWidth();
         for _ in 0..repeats {
             if self.jobs != 0 {
@@ -231,7 +352,7 @@ impl MetalDecoder {
         let dst = output
             .get_mut(..self.len)
             .ok_or_else(|| Error::new("Metal output too short"))?;
-        dst.copy_from_slice(self.decode_shared()?);
+        bulk::copy(dst, &[self.decode_shared()?]);
         Ok(())
     }
 
@@ -244,7 +365,7 @@ impl MetalDecoder {
         if !bytes.is_empty() && (!elapsed.is_finite() || elapsed <= 0.) {
             return Err(Error::new("Metal did not report a positive GPU duration"));
         }
-        dst.copy_from_slice(bytes);
+        bulk::copy(dst, &[bytes]);
         Ok(elapsed)
     }
 
@@ -307,11 +428,14 @@ mod tests {
         for (data, opts) in cases {
             let data: alloc::vec::Vec<u8> = data;
             let encoded = EncodedBytes::encode(&data, opts)?;
-            let mut decoder = device.prepare(encoded.as_view())?;
-            assert_ne!(decoder.jobs, 0);
-            let mut out = alloc::vec![0x5a; data.len()];
-            decoder.time_device(1, &mut out)?;
-            assert_eq!(out, data);
+            for reference in [false, true] {
+                let mut decoder = device.prepare(encoded.as_view())?;
+                decoder.set_reference(reference);
+                assert_ne!(decoder.jobs, 0);
+                let mut out = alloc::vec![0x5a; data.len()];
+                decoder.time_device(1, &mut out)?;
+                assert_eq!(out, data);
+            }
         }
         Ok(())
     }
