@@ -81,18 +81,21 @@ const V1_OPCODES: [TreeOpcode; 15] = {
     all
 };
 
-/// Version 1's markers: raw, constant and sparse bitmaps, and rANS with each of the 16 tables,
+/// Version 1's markers: raw, constant, sparse and masked bitmaps, and rANS with each of the 16 tables,
 /// with and without flip.
-const V1_MARKERS: [BitmapMarker; 37] = {
-    let mut all = [BitmapMarker::Raw; 37];
+const V1_MARKERS: [BitmapMarker; 40] = {
+    let mut all = [BitmapMarker::Raw; 40];
     all[1] = BitmapMarker::AllZero;
     all[2] = BitmapMarker::AllOne;
     all[3] = BitmapMarker::SparseOnes;
     all[4] = BitmapMarker::SparseZeros;
+    all[5] = BitmapMarker::MaskedZeros;
+    all[6] = BitmapMarker::MaskedOnes;
+    all[7] = BitmapMarker::MaskedRepeat;
     let mut table = 0;
     while table < BitmapMarker::RANS_TABLES {
-        all[5 + table as usize] = BitmapMarker::Rans { flip: false, table };
-        all[21 + table as usize] = BitmapMarker::Rans { flip: true, table };
+        all[8 + table as usize] = BitmapMarker::Rans { flip: false, table };
+        all[24 + table as usize] = BitmapMarker::Rans { flip: true, table };
         table += 1;
     }
     all

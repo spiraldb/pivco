@@ -1342,6 +1342,155 @@ pub(crate) fn decode_byte_rans(
     arch::decode_byte_rans(lvl, states, table, words, xor_mask, rans_l, out)
 }
 
+/// Value of the bitmap bytes that a mask does not select.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unmasked {
+    /// This byte.
+    Fill(u8),
+    /// The byte before it, or `0` at the start.
+    Repeat,
+}
+
+/// Bytes that [`compress_masked_bytes`] may write past the last one it selects.
+pub(crate) const COMPRESS_SLACK: usize = 64;
+
+/// Copies the bytes of `src` whose `mask` bit is set to the front of `out` and returns their
+/// count. `out` needs [`COMPRESS_SLACK`] bytes more than that, whose contents are unspecified.
+pub(crate) fn compress_masked_bytes(lvl: Level, mask: &[u8], src: &[u8], out: &mut [u8]) -> usize {
+    assert!(
+        mask.len() == src.len().div_ceil(8)
+            && popcount_bits(lvl, mask, src.len()) + COMPRESS_SLACK <= out.len(),
+        "no room for the selected bytes"
+    );
+    // SAFETY: checked above: every store starts at most `COMPRESS_SLACK` before the end of `out`.
+    let (done, mut written) = unsafe { arch::compress_masked(lvl, mask, src, out) };
+    for (&m, group) in mask[done / 8..].iter().zip(src[done..].chunks(8)) {
+        for (i, &byte) in group.iter().enumerate() {
+            out[written] = byte;
+            written += usize::from(m >> i & 1);
+        }
+    }
+    written
+}
+
+/// Bytes of output per step of the word kernels, and the literals that must follow their position.
+const EXPAND_WORD: usize = 64;
+
+/// Expands `lits` into `out`: byte `i` takes the next literal if bit `i` of `mask` is set, else
+/// `unmasked`. Returns `None` unless `mask` covers exactly `out` and selects every literal.
+pub(crate) fn expand_masked_bytes<'o>(
+    lvl: Level,
+    mask: &[u8],
+    lits: &[u8],
+    unmasked: Unmasked,
+    out: &'o mut [MaybeUninit<u8>],
+) -> Option<&'o mut [u8]> {
+    let nbytes = out.len();
+    if mask.len() != nbytes.div_ceil(8) {
+        return None;
+    }
+    let matches = arch::expand_checked(lvl, mask, lits, unmasked, out).unwrap_or_else(|| {
+        let tail = nbytes % 8;
+        let matches = popcount_bits(lvl, mask, mask.len() * 8) == lits.len()
+            && (tail == 0 || mask[mask.len() - 1] >> tail == 0);
+        if matches && arch::expands_words(lvl) {
+            expand_by_words(lvl, mask, lits, unmasked, out);
+        } else if matches {
+            expand_scalar(mask, lits, unmasked, out);
+        }
+        matches
+    });
+    // SAFETY: every path writes all of `out` when the mask matches.
+    matches
+        .then(|| unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), nbytes) })
+}
+
+/// Expands 64-byte words with the target's kernel. The literals at each end go through a padded
+/// buffer, so the kernel can load them in full.
+/// The caller has checked that `mask` covers `out` and selects every byte of `lits`.
+fn expand_by_words(
+    lvl: Level,
+    mask: &[u8],
+    lits: &[u8],
+    unmasked: Unmasked,
+    out: &mut [MaybeUninit<u8>],
+) {
+    let (words, last_word) = mask.split_at(out.len() / EXPAND_WORD * 8);
+    let words = words.as_chunks::<8>().0;
+    let (blocks, tail) = out.as_chunks_mut::<EXPAND_WORD>();
+    // Words and literals consumed so far.
+    let (mut done, mut used) = (0usize, 0usize);
+    if lits.len() >= EXPAND_WORD {
+        if unmasked == Unmasked::Repeat {
+            // The kernel reads the literal before its position, which is 0 at the start. This
+            // buffer stops it after the first word that takes a literal.
+            let mut first = [0u8; 1 + EXPAND_WORD];
+            first[1..].copy_from_slice(&lits[..EXPAND_WORD]);
+            (done, used) = arch::expand_words(lvl, words, &first, 1, unmasked, blocks);
+        }
+        if done < words.len() {
+            let (n, read) = arch::expand_words(
+                lvl,
+                &words[done..],
+                lits,
+                used,
+                unmasked,
+                &mut blocks[done..],
+            );
+            done += n;
+            used += read;
+        }
+    }
+    if done == words.len() && tail.is_empty() {
+        return;
+    }
+    // Fewer than `EXPAND_WORD` literals are left: the loop stopped for them, or only `tail` is.
+    let mut padded = [0u8; 1 + 2 * EXPAND_WORD];
+    let rest = &lits[used..];
+    padded[1..=rest.len()].copy_from_slice(rest);
+    if used > 0 {
+        padded[0] = lits[used - 1];
+    }
+    let (_, read) = arch::expand_words(
+        lvl,
+        &words[done..],
+        &padded,
+        1,
+        unmasked,
+        &mut blocks[done..],
+    );
+    if !tail.is_empty() {
+        let mut word = [0u8; 8];
+        word[..last_word.len()].copy_from_slice(last_word);
+        let mut block = [[MaybeUninit::uninit(); EXPAND_WORD]];
+        arch::expand_words(lvl, &[word], &padded, 1 + read, unmasked, &mut block);
+        tail.copy_from_slice(&block[0][..tail.len()]);
+    }
+}
+
+/// Portable scalar implementation of [`expand_masked_bytes`], for a checked `mask`.
+fn expand_scalar(mask: &[u8], lits: &[u8], unmasked: Unmasked, out: &mut [MaybeUninit<u8>]) {
+    let mut rest = lits.iter();
+    let mut fill = match unmasked {
+        Unmasked::Fill(fill) => fill,
+        Unmasked::Repeat => 0,
+    };
+    for (&m, group) in mask.iter().zip(out.chunks_mut(8)) {
+        for (i, dst) in group.iter_mut().enumerate() {
+            let mut byte = fill;
+            if m >> i & 1 != 0
+                && let Some(&lit) = rest.next()
+            {
+                byte = lit;
+                if unmasked == Unmasked::Repeat {
+                    fill = lit;
+                }
+            }
+            dst.write(byte);
+        }
+    }
+}
+
 /// Reverses `words_rev` (`u16` words) and writes them in little-endian byte order to `dst_bytes`.
 ///
 /// # Safety

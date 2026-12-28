@@ -166,13 +166,19 @@ fn raw_selection_compares_padded_bodies_plus_exact_headers() -> Result<()> {
 }
 
 #[test]
-fn golden_sparse_and_rans_blocks_miri() -> Result<()> {
+fn golden_sparse_masked_and_rans_blocks_miri() -> Result<()> {
     let mut sparse = vec![b'a'; 128];
     sparse[64] = b'b';
-    let rans: Vec<u8> = (0..2048)
-        .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
-        .collect();
-    for (input, ph_bytes) in [(sparse, 17), (rans, 257)] {
+    let every_20th = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
+            .collect()
+    };
+    for (input, ph_bytes) in [
+        (sparse, 17),
+        (every_20th(2048), 257),
+        (every_20th(8192), 1025),
+    ] {
         let encoded = EncodedBytes::encode(&input, ByteOptions::pha())?;
         assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 0, b'b']);
         let ph = EncodedBytes::encode(&input, ByteOptions::ph())?;
@@ -183,14 +189,24 @@ fn golden_sparse_and_rans_blocks_miri() -> Result<()> {
             assert_eq!(data.body, [64, 0, 0, 0]);
             assert_eq!(encoded.headers(), data.headers);
             assert_eq!(encoded.bodies(), data.body);
+        } else if input.len() == 2048 {
+            // 103 of the 256 bitmap bytes hold a one, so 32 mask bytes and those 103.
+            assert_eq!(data.headers, [0x05, 103, 0]);
+            assert_eq!(data.body.len(), 136);
+            assert_eq!(&data.body[..4], &[0x29, 0xa5, 0x94, 0x52]);
+            assert_eq!(&data.body[32..36], &[0x80, 0x08, 0x80, 0x08]);
         } else {
-            assert_eq!(data.headers, [0x83, 180, 0]);
-            assert_eq!(data.body.len(), 180);
-            assert_eq!(encoded.compressed_bytes(), 183);
-            assert_eq!(&data.body[..8], &[0x3c, 0x37, 2, 0, 0xae, 0x4c, 0x26, 0]);
-            assert_eq!(&data.body[124..128], &[0xae, 0x4c, 0x26, 0]);
-            assert_eq!(&data.body[128..132], &[0x85, 0x54, 0x85, 0x54]);
-            assert_eq!(&data.body[176..], &[0x78, 0x17, 0x5a, 0x5a]);
+            // 396 = 0x018c
+            assert_eq!(data.headers, [0x83, 0x8c, 0x01]);
+            assert_eq!(data.body.len(), 396);
+            assert_eq!(encoded.compressed_bytes(), 399);
+            assert_eq!(
+                &data.body[..8],
+                &[0x6e, 0x8f, 0x29, 0x0d, 0xfe, 0x01, 0x51, 0x0d]
+            );
+            assert_eq!(&data.body[124..128], &[0xfe, 0x01, 0x51, 0x0d]);
+            assert_eq!(&data.body[128..132], &[0x75, 0xe7, 0x75, 0xe7]);
+            assert_eq!(&data.body[392..], &[0x5a, 0x5a, 0x78, 0x17]);
         }
         assert_eq!(encoded.decode()?, input);
         for i in super::sizes(0..input.len(), &[0, 64, 127]) {

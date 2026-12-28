@@ -169,6 +169,12 @@ pub enum Field {
     SparseCount(u16),
     /// Sparse bitmap: ascending `u16` positions of the minority bits.
     SparsePositions,
+    /// Masked bitmap: number of stored bitmap bytes.
+    MaskedCount(u16),
+    /// Masked bitmap: one bit per bitmap byte, LSB-first, set when the byte is stored.
+    MaskedMask,
+    /// Masked bitmap: the stored bitmap bytes.
+    MaskedBytes,
     /// rANS bitmap: pad bytes aligning the lane states to 4 bytes.
     RansPad,
     /// rANS bitmap: byte length of the states and words.
@@ -196,6 +202,9 @@ impl Field {
                 | Self::SparsePad
                 | Self::SparseCount(_)
                 | Self::SparsePositions
+                | Self::MaskedCount(_)
+                | Self::MaskedMask
+                | Self::MaskedBytes
                 | Self::RansPad
                 | Self::RansCodedLen(_)
                 | Self::RansStates

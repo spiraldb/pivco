@@ -35,6 +35,7 @@ mod common;
 
 use common::ADV_ENGINE;
 use common::KIB;
+use common::LONG_RUNS;
 use common::Rng;
 use common::Root;
 use common::SPARSE_BURSTS;
@@ -253,6 +254,39 @@ const CELLS: &[Cell] = &[
         root: Root::Rans,
         fills: 0,
         measures: is_rans,
+    },
+    // Masked root bitmaps under the cheapest consumer, a leaf pair: runs of 51 rows for the repeat
+    // kernel, and noisy bursts between long gaps for the fill kernel. The cost model sees only bit
+    // density, so it plans rANS for both; `encode` checks the marker.
+    Cell {
+        op: "masked",
+        variant: "repeat",
+        tree: pair_tree,
+        data: |r, n| bursty(r, n, 1, LONG_RUNS),
+        block: 32 * KIB,
+        blocks: 8,
+        pha: true,
+        root: Root::MaskedRepeat,
+        fills: 0,
+        measures: |op| op == Op::Pair,
+    },
+    Cell {
+        op: "masked",
+        variant: "zeros",
+        tree: pair_tree,
+        data: |r, n| {
+            let mut rows = bursty(r, n, 1, LONG_RUNS);
+            for row in &mut rows {
+                *row &= u8::from(r.chance(512));
+            }
+            rows
+        },
+        block: 32 * KIB,
+        blocks: 8,
+        pha: true,
+        root: Root::MaskedZeros,
+        fills: 0,
+        measures: |op| op == Op::Pair,
     },
     // rANS root bitmap under a zero-constant one-vector merge, AdvEngineID's root. Forced-tree
     // twin of bytes_decode[hits.AdvEngineID.u8/pha].

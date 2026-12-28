@@ -23,6 +23,17 @@ pub(in crate::simd) static COMPRESS_LEFT_TAB: AlignedU8Table8 = build_compress_t
 /// Compresses the indices `0..8` where `(mask >> j) & 1 == 1` (right partition).
 pub(in crate::simd) static COMPRESS_RIGHT_TAB: AlignedU8Table8 = build_compress_tab(true);
 
+/// Set bits in each byte of `word`, and in all bytes before each.
+#[inline]
+pub(in crate::simd) const fn byte_counts(word: u64) -> (u64, [u8; 8]) {
+    let pairs = word - (word >> 1 & 0x5555_5555_5555_5555);
+    let nibbles = (pairs & 0x3333_3333_3333_3333) + (pairs >> 2 & 0x3333_3333_3333_3333);
+    let counts = (nibbles + (nibbles >> 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+    // Byte `i` of the product sums bytes `0..=i`, at most 64.
+    let before = counts.wrapping_mul(0x0101_0101_0101_0101) << 8;
+    (counts, before.to_le_bytes())
+}
+
 const fn build_p16rev_taba() -> AlignedU8Table16 {
     let mut tab = [[0u8; 16]; 256];
     let mut m0 = 0usize;

@@ -610,6 +610,14 @@ impl Walk<'_> {
                     },
                 );
             }
+            // Counting, then storing, the literals; expanding them by table or `VPEXPANDB`.
+            BitmapKind::Masked => self.add(
+                id,
+                Op::RawBitmap,
+                n,
+                model.kernel(bitmap, [40, 80, 160], 2 * bitmap + payload, 0),
+                model.kernel(bitmap, [16, 28, 6], bitmap + payload, 4096),
+            ),
             BitmapKind::Rans => {
                 // 32 interleaved states. One packed 2048-entry u32 table on decode.
                 let groups = bitmap.div_ceil(32);

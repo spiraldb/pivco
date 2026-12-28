@@ -218,7 +218,7 @@ fn gpu_plans_cover_golden_views() {
     pivco_bless,
     expect(dead_code, reason = "only the golden file tests use it")
 )]
-const MIRI_CASES: [&str; 7] = [
+const MIRI_CASES: [&str; 8] = [
     "block_size_1",
     "raw_mixed",
     "segment_trees_forced",
@@ -226,6 +226,7 @@ const MIRI_CASES: [&str; 7] = [
     "flat_roots_vertical",
     "bitmap_markers",
     "rans_edges",
+    "masked_bitmaps",
 ];
 
 #[cfg(all(not(pivco_bless), miri))]
@@ -257,6 +258,9 @@ fn miri_cases_cover_every_kind_of_payload() {
         BitmapMarker::AllOne,
         BitmapMarker::SparseOnes,
         BitmapMarker::SparseZeros,
+        BitmapMarker::MaskedZeros,
+        BitmapMarker::MaskedOnes,
+        BitmapMarker::MaskedRepeat,
     ] {
         assert!(seen.markers.contains(&marker.to_byte()), "{marker:?}");
     }

@@ -224,6 +224,9 @@ fn field_json(f: Field) -> (&'static str, Value) {
                 BitmapMarker::AllOne => json!({ "type": "all_one" }),
                 BitmapMarker::SparseOnes => json!({ "type": "sparse_ones" }),
                 BitmapMarker::SparseZeros => json!({ "type": "sparse_zeros" }),
+                BitmapMarker::MaskedZeros => json!({ "type": "masked_zeros" }),
+                BitmapMarker::MaskedOnes => json!({ "type": "masked_ones" }),
+                BitmapMarker::MaskedRepeat => json!({ "type": "masked_repeat" }),
                 BitmapMarker::Rans { flip, table } => {
                     json!({ "type": "rans", "flip": flip, "table": table })
                 }
@@ -236,6 +239,9 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::SparsePad => ("sparse_pad", json!({})),
         Field::SparseCount(c) => ("sparse_count", json!({ "value": c })),
         Field::SparsePositions => ("sparse_positions", json!({})),
+        Field::MaskedCount(c) => ("masked_count", json!({ "value": c })),
+        Field::MaskedMask => ("masked_mask", json!({})),
+        Field::MaskedBytes => ("masked_bytes", json!({})),
         Field::RansPad => ("rans_pad", json!({})),
         Field::RansCodedLen(c) => ("rans_coded_len", json!({ "value": c })),
         Field::RansStates => ("rans_states", json!({})),

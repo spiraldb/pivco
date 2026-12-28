@@ -98,6 +98,7 @@
 
 extern crate alloc;
 
+mod bitmap_mask;
 mod bitmap_rans;
 mod budget;
 mod bytes;

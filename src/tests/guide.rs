@@ -67,10 +67,12 @@ fn format_guide_shows_real_bytes() -> Result<()> {
     three_blocks.extend_from_slice(b"fedc");
     let mut sparse = alloc::vec![b'a'; 128];
     sparse[64] = b'b';
-    let rans: Vec<u8> = (0..2048)
-        .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
-        .collect();
-    let expected: [(&str, Vec<u8>); 6] = [
+    let every_20th = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
+            .collect()
+    };
+    let expected: [(&str, Vec<u8>); 7] = [
         (
             "run",
             crate::compress_bytes(run, ByteOptions::ph().with_block_size(32_768))?,
@@ -87,7 +89,11 @@ fn format_guide_shows_real_bytes() -> Result<()> {
         ("run-block", spans(&tree, run)?),
         ("zero-block", spans(&tree, &[b'a'; 16])?),
         ("sparse", stream_spans(&sparse, ByteOptions::pha())?),
-        ("rans", stream_spans(&rans, ByteOptions::pha())?),
+        (
+            "masked",
+            stream_spans(&every_20th(2048), ByteOptions::pha())?,
+        ),
+        ("rans", stream_spans(&every_20th(8192), ByteOptions::pha())?),
     ];
     let drawn = drawn();
     for (name, bytes) in &expected {

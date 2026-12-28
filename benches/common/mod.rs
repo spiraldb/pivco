@@ -91,6 +91,10 @@ pub fn pair_tree() -> Vec<u8> {
 pub enum Root {
     Raw,
     Rans,
+    /// Masked bitmap whose other bytes are zero.
+    MaskedZeros,
+    /// Masked bitmap whose other bytes repeat.
+    MaskedRepeat,
     /// Every bit zero: the block is one fill of the left leaf.
     AllZero,
     /// A flat root has no bitmap header.
@@ -105,6 +109,8 @@ pub fn root_of(headers: &[u8]) -> Option<Root> {
         None => Some(Root::Flat),
         Some(BitmapMarker::Raw) => Some(Root::Raw),
         Some(BitmapMarker::Rans { .. }) => Some(Root::Rans),
+        Some(BitmapMarker::MaskedZeros) => Some(Root::MaskedZeros),
+        Some(BitmapMarker::MaskedRepeat) => Some(Root::MaskedRepeat),
         Some(BitmapMarker::AllZero) => Some(Root::AllZero),
         Some(_) => None,
     }
@@ -227,6 +233,14 @@ pub const ADV_ENGINE: Bursts = Bursts {
 pub const SPARSE_BURSTS: Bursts = Bursts {
     long_enter: 3,
     ..ADV_ENGINE
+};
+
+/// Runs of both values, mean 51 rows: columns sorted or grouped by another key.
+pub const LONG_RUNS: Bursts = Bursts {
+    exit: 20,
+    short: 0,
+    short_enter: 20,
+    long_enter: 20,
 };
 
 /// Rows are `one` inside a burst and 0 between bursts.

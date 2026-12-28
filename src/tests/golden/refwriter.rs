@@ -98,6 +98,9 @@ pub(super) enum Choice {
     Raw,
     SparseOnes,
     SparseZeros,
+    MaskedZeros,
+    MaskedOnes,
+    MaskedRepeat,
     Rans {
         flip: bool,
         table: u8,
@@ -187,6 +190,9 @@ fn write_node(
                 Choice::Canonical | Choice::Raw => BitmapMarker::Raw,
                 Choice::SparseOnes => BitmapMarker::SparseOnes,
                 Choice::SparseZeros => BitmapMarker::SparseZeros,
+                Choice::MaskedZeros => BitmapMarker::MaskedZeros,
+                Choice::MaskedOnes => BitmapMarker::MaskedOnes,
+                Choice::MaskedRepeat => BitmapMarker::MaskedRepeat,
                 Choice::Rans { flip, table } => BitmapMarker::Rans { flip, table },
             };
             out.headers.push(marker.to_byte());
@@ -233,6 +239,27 @@ fn write_bitmap(marker: BitmapMarker, bits: &[bool], both_leaves: bool, out: &mu
             for p in positions {
                 out.body.extend_from_slice(&p.to_le_bytes());
             }
+        }
+        BitmapMarker::MaskedZeros | BitmapMarker::MaskedOnes | BitmapMarker::MaskedRepeat => {
+            let mut mask = vec![0u8; packed.len().div_ceil(8)];
+            let mut stored = Vec::new();
+            for (i, &byte) in packed.iter().enumerate() {
+                let other = match marker {
+                    BitmapMarker::MaskedZeros => 0,
+                    BitmapMarker::MaskedOnes if i == n / 8 => (1 << (n % 8)) - 1,
+                    BitmapMarker::MaskedOnes => 0xFF,
+                    _ if i == 0 => 0,
+                    _ => packed[i - 1],
+                };
+                if byte != other {
+                    mask[i / 8] |= 1 << (i % 8);
+                    stored.push(byte);
+                }
+            }
+            out.headers
+                .extend_from_slice(&(stored.len() as u16).to_le_bytes());
+            out.body.extend_from_slice(&mask);
+            out.body.extend_from_slice(&stored);
         }
         BitmapMarker::Rans { flip, table } => {
             let mut words_rev = Vec::new();
