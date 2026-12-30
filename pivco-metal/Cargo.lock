@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "pivco"
-version = "0.1.0-unstable.10"
+version = "0.1.0-unstable.9"
 dependencies = [
  "cpufeatures",
  "num-traits",

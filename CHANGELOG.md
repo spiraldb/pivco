@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0-unstable.10](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.8...pivco-v0.1.0-unstable.10) - 2026-12-30
+## [0.1.0-unstable.9](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.8...pivco-v0.1.0-unstable.9) - 2026-12-30
 
 ### Added
 
