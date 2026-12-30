@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0-unstable.9](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.8...pivco-v0.1.0-unstable.9) - 2026-12-30
+## [0.1.0-unstable.10](https://github.com/spiraldb/pivco/compare/pivco-v0.1.0-unstable.8...pivco-v0.1.0-unstable.10) - 2026-12-30
 
 ### Added
 
-- *(bytes)* [**breaking**] fix the block size at 32 KiB ([#386](https://github.com/spiraldb/pivco/pull/386))
+- *(bytes)* [**breaking**] fix the block size at 32 KiB. Re-encode existing byte containers because the previous v1 header is incompatible ([#386](https://github.com/spiraldb/pivco/pull/386))
 - *(metal)* add a checked scalar Metal decoder ([#382](https://github.com/spiraldb/pivco/pull/382))
 - *(cuda)* support no_std with alloc in the Rust library ([#370](https://github.com/spiraldb/pivco/pull/370))
 - *(oracle)* time alternative layouts within the selected file size ([#369](https://github.com/spiraldb/pivco/pull/369))
