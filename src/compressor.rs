@@ -83,6 +83,23 @@ impl Compressor {
 
     /// Produce a single-tree stream and return its fitted tree. A single
     /// tree can give different output from ordinary segmented compression.
+    ///
+    /// ```
+    /// use pivco::{Compressor, Error, Strategy, decompress};
+    ///
+    /// let mut compressor = Compressor::new();
+    /// let (_, tree) = compressor.compress_and_fit(b"banana", Strategy::Balanced)?;
+    /// let mut out = Vec::new();
+    /// let next = b"bandana";
+    /// match compressor.compress_with_tree_into(next, &tree, &mut out) {
+    ///     Err(Error::MissingSymbol { .. }) => {
+    ///         compressor.compress_into(next, Strategy::Balanced, &mut out)?;
+    ///     }
+    ///     result => result?,
+    /// }
+    /// assert_eq!(decompress(&out)?, next);
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
     pub fn compress_and_fit(
         &mut self,
         input: &[u8],
