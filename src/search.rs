@@ -11,8 +11,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 
-/// Choose among candidates within this fraction of the fastest modeled decode the smallest one.
-/// Near-ties are common, so a small band trades no measurable speed for size.
+/// Prefer the smallest candidate within 2% of the fastest predicted decode time.
 const TIE_BAND: f64 = 1.02;
 
 /// Pessimistic per-byte cost for a block the model cannot estimate.
