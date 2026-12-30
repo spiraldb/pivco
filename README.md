@@ -130,20 +130,22 @@ to a reader's capabilities. V1 is currently the only supported wire version.
 
 ## Advanced API and migration
 
-Use `compress(input, strategy)` and `decompress(&wire)` for standalone containers.
-The former `decompress_bytes` is now `decompress`. `decompress_bytes_into`
-keeps its name. For explicit options, `compress_bytes` and
-`compress_bytes_budgeted` moved to `pivco::advanced`. The independent-buffer
-entry point `EncodedBytes::encode` now takes a strategy.
+Use `compress(input, strategy)` for standalone containers. For explicit settings,
+import `ByteOptions`, `ByteEncoder` and `JointEffort` from `pivco::advanced`.
 
-Encoder controls such as `ByteOptions`, `ByteEncoder`, `JointEffort` and
-`compress_bytes_budgeted_into` now live in `pivco::advanced`. The latter takes
-an explicit `cost::Target` for hardware-specific selection. Use
-`PivcoTree::from_histogram_with_options` for custom depth and effort,
-`EncodedBytes::encode_with_options` for a custom configuration and
-`EncodedBytes::encode_with_tree` for a hand-built tree. Move reads from
-`encoded.get(i)` to `encoded.as_view().get(i)`. `Error` is a closed enum,
-so callers can match every failure category.
+| Previous API | Current API |
+| --- | --- |
+| `compress_bytes(input, opts)` | `advanced::compress_bytes(input, opts)` |
+| `compress_bytes_budgeted` and `compress_bytes_budgeted_into` | Import both from `advanced`. The `_into` form takes a `cost::Target` for the intended reader. |
+| `decompress_bytes(&wire)` | `decompress(&wire)`. Use `decompress_bytes_into` for a caller-owned buffer. |
+| `EncodedBytes::encode(input, opts)` | `EncodedBytes::encode(input, strategy)` or `EncodedBytes::encode_with_options(input, opts)` |
+| `encoded.get(i)` and other reads | `encoded.as_view().get(i)`. Reuse the same view for ranges and predicates. |
+| `TreeCache` | Keep a `CompressionTree` and [decide when to refit](#reusing-a-tree). |
+| Error message checks | Match the closed `Error` enum. Only `MissingSymbol` indicates an alphabet miss. |
+
+For custom depth and effort, build a tree with
+`PivcoTree::from_histogram_with_options` and pass it to
+`EncodedBytes::encode_with_tree`.
 
 The [public method index](PUBLIC_API.md) lists the full API. [Extending Pivco](ARCHITECTURE.md) covers module boundaries and testing.
 

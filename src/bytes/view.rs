@@ -29,7 +29,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
-/// Byte comparison predicate for direct spine-walking pushdown on [`super::EncodedBytes`].
+/// Byte comparison evaluated directly on a [`BytesView`] with [`BytesView::evaluate_predicate`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BytePredicate {
     /// `byte == value` (supported in all tree modes).
