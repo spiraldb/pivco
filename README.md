@@ -143,6 +143,8 @@ an explicit `cost::Target` for hardware-specific selection. Use
 `encoded.get(i)` to `encoded.as_view().get(i)`. `Error` is a closed enum,
 so callers can match every failure category.
 
+The [public method index](PUBLIC_API.md) lists the full API. [Extending Pivco](ARCHITECTURE.md) covers module boundaries and testing.
+
 ## Stability & Versioning
 
 > [!WARNING]
