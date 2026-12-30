@@ -6,7 +6,7 @@ block encoder. A decoder needs only the encoded data.
 
 | Change | Where to implement it | Contract |
 | --- | --- | --- |
-| Preset | [strategy.rs](src/strategy.rs) | Lower an objective to `ByteOptions` and an optional search once per request. |
+| Preset | [strategy.rs](src/strategy.rs) | Translate each strategy into `ByteOptions` and an optional search once per request. |
 | Candidate family | [budget.rs](src/budget.rs) | Enumerate distinct options, preserving format limits and the requested bitmap family. |
 | Selection objective | [search.rs](src/search.rs) | Keep or discard actual trial outputs. `Trial` supplies size and a borrowed view for scoring. |
 | Hardware cost estimates | [cost](src/cost) | Score a tree and histogram for a `Target`. Keep throughput estimates separate from wire compatibility. |
@@ -33,12 +33,11 @@ fitting. Add the variant to [the strategy tests](tests/strategy.rs) and test its
 objective separately from round trips. Compare real encode time, size and decode
 time with the [benchmark suite](BENCHMARKING.md).
 
-A runtime strategy is resolved before block encoding. A constant preset can
-inline to the same encoder call as explicit options. The search uses generic
-`Trial` and `FnMut` parameters, so each representation gets a statically
-dispatched implementation. Search strategies still pay for candidate encodes
-and retention. The ordinary path has no cache, trial allocation or strategy
-callback in its block loop.
+The compressor resolves the strategy before encoding blocks. The compiler can
+inline a constant preset into the same call as explicit options. Generic
+`Trial` and `FnMut` parameters let the compiler specialize the search for each
+output type. Only search strategies encode and retain multiple candidates.
+The block loop has no cache or strategy callback.
 
 ## Adding a format
 

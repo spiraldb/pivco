@@ -36,6 +36,8 @@ for signatures. See the [examples](README.md) and [module guide](ARCHITECTURE.md
 
 ## `pivco::candidates`
 
+Requires the `candidates` feature.
+
 | Owner | Functions and methods |
 | --- | --- |
 | Module | `compression_layouts`, `build` |
@@ -51,6 +53,8 @@ for signatures. See the [examples](README.md) and [module guide](ARCHITECTURE.md
 
 ## `pivco::gpu`
 
+Requires the `gpu` feature.
+
 | Owner | Functions and methods |
 | --- | --- |
 | Module | `rans_tables` |
@@ -59,6 +63,8 @@ for signatures. See the [examples](README.md) and [module guide](ARCHITECTURE.md
 | `Tile` | `run` |
 
 ## `pivco::gpu::cost`
+
+Requires the `gpu-cost` feature.
 
 | Owner | Functions and methods |
 | --- | --- |
