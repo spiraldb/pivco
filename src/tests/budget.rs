@@ -273,7 +273,7 @@ fn budget_counts_identical_streams_and_keeps_first_options() -> Result<()> {
             Target::Neon,
             &mut out,
             |_, buf| {
-                assert!(buf.as_slice().is_empty());
+                assert_eq!(buf.as_slice(), [0_u8; 0]);
                 buf.extend_from_slice(&expected);
                 Ok(())
             },
@@ -290,7 +290,7 @@ fn budget_skips_only_later_candidates_that_exceed_limits() -> Result<()> {
     let input = text(20 << 10);
     for base in BASES {
         let encode = |opts: ByteOptions, buf: &mut Vec<u8>| {
-            assert!(buf.as_slice().is_empty());
+            assert_eq!(buf.as_slice(), [0_u8; 0]);
             if opts.joint_effort == JointEffort::Exact {
                 buf.push(0);
                 return Err(Error::LimitExceeded("too large".into()));
