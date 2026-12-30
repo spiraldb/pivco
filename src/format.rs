@@ -18,10 +18,9 @@
 use core::fmt;
 
 use crate::BitmapMarker;
+use crate::Error;
 use crate::Result;
 use crate::TreeOpcode;
-use crate::error::pivco_bail;
-use crate::error::pivco_ensure;
 
 /// A version of the PIVCO wire format.
 ///
@@ -117,11 +116,7 @@ impl FormatVersion {
     pub fn from_byte(byte: u8) -> Result<Self> {
         match byte {
             1 => Ok(Self::V1),
-            _ => pivco_bail!(
-                "Unsupported PIVCO format version {byte}; this pivco version reads versions {}..={}",
-                Self::OLDEST.to_byte(),
-                Self::LATEST.to_byte()
-            ),
+            _ => Err(Error::UnsupportedVersion { version: byte }),
         }
     }
 
@@ -177,12 +172,11 @@ impl FormatVersion {
     /// Fails if a stream needing version `needed` is not readable at version `self`.
     #[inline]
     pub(crate) fn ensure_supports(self, needed: Self) -> Result<()> {
-        pivco_ensure!(
-            needed <= self,
-            "PIVCO stream needs format version {}, but only version {} is allowed",
-            needed.to_byte(),
-            self.to_byte()
-        );
+        if needed > self {
+            return Err(Error::UnsupportedVersion {
+                version: needed.to_byte(),
+            });
+        }
         Ok(())
     }
 }
@@ -259,10 +253,9 @@ impl FormatFeatures {
     #[inline]
     pub fn from_bits(bits: u64) -> Result<Self> {
         let unsupported = bits & !Self::SUPPORTED.0;
-        pivco_ensure!(
-            unsupported == 0,
-            "Unsupported PIVCO format features {unsupported:#x}; a newer pivco version wrote this data"
-        );
+        if unsupported != 0 {
+            return Err(Error::UnsupportedFeatures { bits: unsupported });
+        }
         Ok(Self(bits))
     }
 
@@ -275,10 +268,9 @@ impl FormatFeatures {
     #[inline]
     pub fn from_bits_for_bytes(bits: u64) -> Result<Self> {
         let unsupported = bits & !Self::SUPPORTED_BYTES.0;
-        pivco_ensure!(
-            unsupported == 0,
-            "Unsupported PIVCO byte container format features {unsupported:#x}; a newer pivco version wrote this data"
-        );
+        if unsupported != 0 {
+            return Err(Error::UnsupportedFeatures { bits: unsupported });
+        }
         Ok(Self(bits))
     }
 

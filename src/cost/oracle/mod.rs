@@ -17,7 +17,7 @@ use price::Prices;
 /// this CPU runs whose kernels `target` models.
 pub fn select_backend(target: super::Target) -> crate::Result<()> {
     let lvl = crate::simd::level_for_target(target).ok_or_else(|| {
-        crate::Error::new("cannot measure the requested SIMD backend on this machine")
+        crate::Error::Backend("cannot measure the requested SIMD backend on this machine".into())
     })?;
     crate::simd::set_level_cap(lvl);
     Ok(())

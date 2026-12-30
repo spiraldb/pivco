@@ -820,7 +820,7 @@ impl PivcoTree {
         pha_enabled: bool,
         max_syms: usize,
     ) -> Result<Self> {
-        pivco_ensure!(
+        crate::error::ensure_argument!(
             (1..=MAX_CODE_LEN).contains(&max_depth),
             "PivcoTree max_depth {max_depth} must be in 1..={MAX_CODE_LEN}"
         );

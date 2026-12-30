@@ -205,7 +205,7 @@ impl MetalDecoder {
         } else {
             command.computeCommandEncoder()
         }
-        .ok_or_else(|| Error::new("Metal compute encoder unavailable"))?;
+        .ok_or_else(|| Error::Backend("Metal compute encoder unavailable".into()))?;
         // SAFETY: the previous submission is complete. Shared status is sticky
         // across timing repetitions so a later success can't hide an error.
         unsafe { self.buffers[9].contents().cast::<u32>().write(0) };
@@ -275,7 +275,7 @@ impl MetalDecoder {
         let dispatch = |pipeline: &Pipeline, groups: usize, threads: usize| -> Result<()> {
             let encoder = command
                 .computeCommandEncoder()
-                .ok_or_else(|| Error::new("Metal compute encoder unavailable"))?;
+                .ok_or_else(|| Error::Backend("Metal compute encoder unavailable".into()))?;
             for (index, buffer) in self.buffers.iter().enumerate() {
                 // SAFETY: buffers match the shader bindings in order, and remain
                 // live without host modification through command completion.
@@ -336,7 +336,9 @@ impl MetalDecoder {
         crate::device::check_completed(command)?;
         // SAFETY: synchronized by waitUntilCompleted or the encode caller's contract.
         if unsafe { self.buffers[9].contents().cast::<u32>().read() } != 0 {
-            return Err(Error::new("Invalid bitmap, rank population or rANS stream"));
+            return Err(Error::InvalidData(
+                "Invalid bitmap, rank population or rANS stream".into(),
+            ));
         }
         Ok(())
     }
@@ -349,21 +351,27 @@ impl MetalDecoder {
 
     /// Synchronously decode. On error the destination is unchanged.
     pub fn decode_into(&mut self, output: &mut [u8]) -> Result<()> {
-        let dst = output
-            .get_mut(..self.len)
-            .ok_or_else(|| Error::new("Metal output too short"))?;
+        let actual = output.len();
+        let dst = output.get_mut(..self.len).ok_or(Error::OutputLength {
+            required: self.len,
+            actual,
+        })?;
         bulk::copy(dst, &[self.decode_shared()?]);
         Ok(())
     }
 
     /// Average resident GPU seconds per decode, excluding submission and readback.
     pub fn time_device(&mut self, repetitions: u32, output: &mut [u8]) -> Result<f64> {
-        let dst = output
-            .get_mut(..self.len)
-            .ok_or_else(|| Error::new("Metal output too short"))?;
+        let actual = output.len();
+        let dst = output.get_mut(..self.len).ok_or(Error::OutputLength {
+            required: self.len,
+            actual,
+        })?;
         let (bytes, elapsed) = self.run(repetitions, true)?;
         if !bytes.is_empty() && (!elapsed.is_finite() || elapsed <= 0.) {
-            return Err(Error::new("Metal did not report a positive GPU duration"));
+            return Err(Error::Backend(
+                "Metal did not report a positive GPU duration".into(),
+            ));
         }
         bulk::copy(dst, &[bytes]);
         Ok(elapsed)
@@ -371,7 +379,7 @@ impl MetalDecoder {
 
     fn run(&mut self, repetitions: u32, timed: bool) -> Result<(&[u8], f64)> {
         if repetitions == 0 {
-            return Err(Error::new("Need positive repetitions"));
+            return Err(Error::InvalidArgument("Need positive repetitions".into()));
         }
         if self.len == 0 {
             return Ok((&[], 0.0));
@@ -390,7 +398,7 @@ impl MetalDecoder {
             // SAFETY: GPU writes are complete. The shared output covers len + GUARD.
             let bytes = unsafe { core::slice::from_raw_parts(ptr, self.len + GUARD) };
             if timed && bytes[self.len..] != [0xa5; GUARD] {
-                return Err(Error::new("Metal overran output"));
+                return Err(Error::Backend("Metal overran output".into()));
             }
             Ok((
                 &bytes[..self.len],

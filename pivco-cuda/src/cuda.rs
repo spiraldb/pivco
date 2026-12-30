@@ -63,7 +63,7 @@ fn check(status: i32) -> Result<()> {
     }
     // SAFETY: the C API returns a static NUL-terminated CUDA error string.
     let message = unsafe { CStr::from_ptr(pivco_cuda_error(status)) }.to_string_lossy();
-    Err(Error::new(format!("CUDA: {message}")))
+    Err(Error::Backend(format!("CUDA: {message}")))
 }
 
 /// Device implementation to use when decoding.
@@ -127,7 +127,10 @@ impl CudaDecoder {
     /// Decodes into host memory and synchronizes. Output is unspecified on corruption errors.
     pub fn decode_into(&mut self, out: &mut [u8], kernel: Kernel) -> Result<()> {
         if out.len() < self.len {
-            return Err(Error::new("CUDA output buffer too short"));
+            return Err(Error::OutputLength {
+                required: self.len,
+                actual: out.len(),
+            });
         }
         // SAFETY: context is live and exclusively borrowed, and output covers the decoded size.
         check(unsafe {
@@ -150,8 +153,8 @@ impl CudaDecoder {
         out: &mut [u8],
     ) -> Result<f64> {
         if repeats == 0 || out.len() < self.len {
-            return Err(Error::new(
-                "CUDA graph timing needs repeats > 0 and a full output buffer",
+            return Err(Error::InvalidArgument(
+                "CUDA graph timing needs repeats > 0 and a full output buffer".into(),
             ));
         }
         let mut ms = 0.0;
@@ -215,8 +218,8 @@ impl<'a> CudaBatch<'a> {
     /// same device current for all decoders, graph replays and destruction.
     pub fn new(columns: &'a mut [CudaDecoder], streams: usize) -> Result<Self> {
         if streams == 0 || streams > columns.len() {
-            return Err(Error::new(
-                "need between one and the column count CUDA streams",
+            return Err(Error::InvalidArgument(
+                "need between one and the column count CUDA streams".into(),
             ));
         }
         let contexts: Vec<_> = columns.iter().map(|c| c.ctx).collect();
@@ -251,8 +254,8 @@ impl<'a> CudaBatch<'a> {
                 .zip(self.columns.iter())
                 .any(|(out, c)| out.len() < c.len)
         {
-            return Err(Error::new(
-                "need positive repeats and one full output per column",
+            return Err(Error::InvalidArgument(
+                "need positive repeats and one full output per column".into(),
             ));
         }
         let pointers: Vec<_> = outputs.iter_mut().map(|out| out.as_mut_ptr()).collect();
