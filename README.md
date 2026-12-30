@@ -61,9 +61,11 @@ for the whole sample, so its output may differ from segmented compression.
 A size budget applies only while fitting. `covers` checks the alphabet separately
 when that is useful. Trying the tree directly avoids an extra scan.
 
-The [cache example](examples/support/tree_cache.rs) tries recent trees, checks the
-resulting size and chooses when to refit. Run `cargo run --example tree_cache` to
-exercise it. The streaming benchmark uses the same policy.
+The [cache example](examples/support/tree_cache.rs) samples up to 512 bytes to
+select recent trees for chunks of the same length. It refits when the encoded
+size grows too much. For large chunks with a broad alphabet, a missing symbol
+can trigger a refit that covers all 256 bytes. Run `cargo run --example tree_cache`
+to exercise the policy used by the streaming benchmark.
 
 ## Independent buffers
 
