@@ -297,7 +297,7 @@ const CELLS: &[Cell] = &[
     // codes, the tails of the SIMD unpackers and per-block setup, which only small blocks reach.
     Cell {
         op: "flat",
-        variant: "tails",
+        variant: "tails-1k",
         tree: common::short_tiles_tree,
         data: |_, n| common::short_tiles(n),
         block: KIB,
@@ -310,7 +310,7 @@ const CELLS: &[Cell] = &[
     // 128 node visits in a 4 KiB tail, most under 64 rows: per-node parse, dispatch and tails.
     Cell {
         op: "node",
-        variant: "small",
+        variant: "small-4k",
         tree: common::small_nodes_tree,
         data: |_, n| common::small_nodes(n),
         block: 4 * KIB,

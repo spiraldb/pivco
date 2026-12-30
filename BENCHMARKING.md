@@ -219,7 +219,7 @@ the `bench/codspeed` label (a change under `src/` alone runs simulation only). W
 with no code change. The bands below are the range of the median over 8 CI runs of unchanged cell
 code; a move inside its band is noise. Instruction shares are from callgrind with cache simulation
 on the AVX2 build (cold iteration, as CodSpeed measures). `one-vector/sparse`, `one-vector/zero` and
-the rANS cells had independent rows in those runs, and `flat/tails` is new, so their bands are
+the rANS cells had independent rows in those runs, and `flat/tails-1k` is new, so their bands are
 provisional; a dash means not measured.
 
 | Cell | Instructions in simulation | AVX-512 band | NEON band |
@@ -242,8 +242,8 @@ provisional; a dash means not measured.
 | `flat/v5` | 17% | 7.0% | under 4% |
 | `flat/v6` | 20% | 4.4% | under 4% |
 | `flat/v7` | 43% | 8.6% | under 4% |
-| `flat/tails` | - | - | - |
-| `node/small` | - | - | - |
+| `flat/tails-1k` | - | - | - |
+| `node/small-4k` | - | - | - |
 
 | Cell | Op | Reason |
 |---|---|---|
@@ -260,8 +260,8 @@ provisional; a dash means not measured.
 | `fill/32k` | All-zero root bitmap, each block one fill | `memset` of a constant block on CounterID's tree; forced-tree twin of CounterID/pha, so an encoder change cannot remove this coverage |
 | `flat/h2` ... `flat/h7` | Horizontal flat root | One hand-written kernel per width on AVX2 and NEON; no end-to-end case has a flat tile above 11% |
 | `flat/v3` ... `flat/v7` | Vertical flat root | One NEON lookup class per width; v6 and v3 are the largest tiles in real trees |
-| `flat/tails` | A 1 KiB tail with 16 horizontal flats of depth 2 to 4 beside one leaf | Scalar codes and the tails of SIMD unpackers |
-| `node/small` | 127 internal nodes in a 4 KiB tail | Per-node parse, dispatch and short tails; guards short nodes against merge changes that pay only on long ones |
+| `flat/tails-1k` | A 1 KiB tail with 16 horizontal flats of depth 2 to 4 beside one leaf | Scalar codes and the tails of SIMD unpackers |
+| `node/small-4k` | 127 internal nodes in a 4 KiB tail | Per-node parse, dispatch and short tails; guards short nodes against merge changes that pay only on long ones |
 
 Left out: variants that run the same kernel as a kept cell in the same time (merge orientation and
 density, other nested merges, rANS at other densities: the
@@ -285,7 +285,7 @@ different mix of fit functions. They fit with pha on and the 32 KiB block length
 choice. Setup checks the histogram against a scalar count, that every block decodes back with its expected root
 marker and that the container keeps the forced tree, that a fitted tree is a complete code within
 `MAX_CODE_LEN` (a joint fit must differ from the plain fit, an alphabetic one must keep byte
-order, a Fast fit on a majority symbol must be `fit/joint-fast-wide`), that `plan/segments` stores
+order, a Fast fit on a majority symbol must be `fit/joint-fast-wide`), that `plan/segments-256k` stores
 every block raw under one tree, and that each input takes the path the cell is named for. The
 `encode_block` cells run
 their timed body once during setup, so simulation's single measured iteration does not pay for the
@@ -325,7 +325,7 @@ cell so far, so they are provisional; a dash means not measured.
 | `hist/bool` | 14% | 2% | 5% |
 | `hist/runs` | 14% | - | - |
 | `hist/sampled` | 44% | 7.7% | - |
-| `plan/segments` | - | - | - |
+| `plan/segments-256k` | - | - | - |
 | `fit/huffman` | 68% | under 1% | - |
 | `fit/joint-fast` | 82% | 10.5% | 0.1% |
 | `fit/joint-fast-wide` | 90% | 5.1% | - |
@@ -355,7 +355,7 @@ local AVX-512 walltime, consistently across six alternating pairs.
 | `hist/bool` | 512 KiB IsRefresh-shaped 0/1 | Boolean path, a kernel of its own on AVX2 and NEON; IsRefresh/ph mixes it with the leaf-pair partition |
 | `hist/runs` | 512 KiB CounterID-shaped constant | AVX-512 constant-suffix shortcut and the coalescer's best case on every target; small and may be noisy |
 | `hist/sampled` | 256 KiB text, `fit_tree` with ph options | Sampled histogram and unseen-symbol search (`find_first_unseen`), used by fast presets (up to 71%); text has bytes rare enough for the sample to miss. The plain Huffman fit is the rest |
-| `plan/segments` | 256 KiB uniform bytes, PH, four blocks per segment | Per-segment bit estimates over a 256-symbol histogram. Every block is stored raw under one tree. |
+| `plan/segments-256k` | 256 KiB uniform bytes, PH, four blocks per segment | Per-segment bit estimates over a 256-symbol histogram. Every block is stored raw under one tree. |
 | `fit/huffman` | mozilla histogram, plain | The fit of ph and pha, and the only cell for it (up to 17%) |
 | `fit/joint-fast` | Dickens histogram as a fast preset samples it, Fast | Joint length and shape fit, the largest stage of fast presets (25% on average, up to 58%); no end-to-end case encodes with a fast preset. The sampled histogram takes the 8-slot skeleton, as `fast()` does on the 512 KiB prefix; the exact one also runs the 16-slot fallback, three times the cost |
 | `fit/joint-fast-wide` | `ref.calgary_pic` histogram as a fast preset samples it (159 symbols, one 87%), Fast | A majority symbol runs the majority skeleton and its cost rows instead of the text skeletons. Inputs of 512 KiB or less whose sample holds more than 64 symbols and a majority (`hits.Robotness`) get a plain fit instead, so this shape reaches the joint fit through a sparse sample or above 512 KiB |
@@ -365,9 +365,9 @@ local AVX-512 walltime, consistently across six alternating pairs.
 | `split/root` | All-256 tree, 37.5% of rows right, 4 x 32 KiB | Fused symbol map and root partition (`mapped_partition`, `partition_mapped_avx2`; the map and partition kernels on NEON). On x86 the symbol map never runs alone, so this is its cell |
 | `split/two-vector` | Four balanced levels, uniform rows, 2 x 32 KiB | Inner partition that keeps both sides, the largest per-block encode kernel on AVX2 (16% on average) |
 | `split/one-vector` | Spine keeping 80% per level, 2 x 32 KiB | Inner partition that keeps one side: 7 to 8% on average on AVX2, and a NEON kernel of its own |
-| `node/small` | 128 leaves under one leaf, 8 x 4 KiB | Per-node setup, short partitions, bitmap policy and emit; encode twin of `kernels[node/small]`, on the first half of its input |
+| `node/small` | 128 leaves under one leaf, 8 x 4 KiB | Per-node setup, short partitions, bitmap policy and emit; encode twin of `kernels[node/small-4k]`, using eight times as much input |
 | `pack/v6` | Vertical depth-6 root, uniform codes, 4 x 32 KiB | Vertical tile packing; one generic source serves every depth, so one depth stands for all |
-| `pack/tails` | 16 horizontal flats of depth 2 to 4 beside one leaf, about 32 rows each, 32 x 1 KiB | Scalar flat packer and the scalar tails of the SIMD packers, which only short tiles reach (12% of real log_apache ph encode at 1 KiB, `pack_flat_tail_raw` up to 10%); 30% of the cell's instructions, the small partitions most of the rest. Encode twin of `kernels[flat/tails]`, same input pattern |
+| `pack/tails` | 16 horizontal flats of depth 2 to 4 beside one leaf, about 32 rows each, 32 x 1 KiB | Scalar flat packer and the scalar tails of the SIMD packers, which only short tiles reach (12% of real log_apache ph encode at 1 KiB, `pack_flat_tail_raw` up to 10%); 30% of the cell's instructions, the small partitions most of the rest. Encode twin of `kernels[flat/tails-1k]`, same input pattern |
 | `rans/p03` | Leaf pair, AdvEngineID bursts, pha | rANS bitmap coding and static table choice (7% of every 32 KiB pha preset, up to 49%); AdvEngineID/pha mixes it with the histogram |
 
 Streams are 8 blocks of 32 KiB unless the table says otherwise. `hist/runs` and

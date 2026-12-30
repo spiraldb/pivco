@@ -110,7 +110,7 @@ pub fn root_of(headers: &[u8]) -> Option<Root> {
     }
 }
 
-// Small nodes: the `node/small` cells of both matrices.
+// Small nodes: the `node/small` encode and `node/small-4k` decode cells.
 
 /// One leaf beside 128 balanced leaves: 128 node visits per block, most under 64 rows.
 pub fn small_nodes_tree() -> Vec<u8> {
@@ -128,7 +128,7 @@ pub fn small_nodes(n: usize) -> Vec<u8> {
     })
 }
 
-// Short flat tiles: the `flat/tails` and `pack/tails` cells.
+// Short flat tiles: the `flat/tails-1k` and `pack/tails` cells.
 
 /// Flat depths of the short-tile tree, one per flat child.
 const TAIL_DEPTHS: [u8; 16] = [2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2];

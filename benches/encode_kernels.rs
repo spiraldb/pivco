@@ -432,7 +432,7 @@ const CELLS: &[Cell] = &[
     // bytes, because text spends most of this cell in the histogram.
     Cell {
         stage: "plan",
-        variant: "segments",
+        variant: "segments-256k",
         work: Work::Plan {
             data: || uniform(256 * KIB),
         },
@@ -523,7 +523,7 @@ const CELLS: &[Cell] = &[
         false,
     ),
     // 128 node visits per 4 KiB block, most under 64 rows: per-node setup, short partitions,
-    // bitmap policy and emit. Encode twin of the `kernels[node/small]` decode cell.
+    // bitmap policy and emit. Encode twin of the `kernels[node/small-4k]` decode cell.
     block(
         "node",
         "small",
@@ -547,7 +547,7 @@ const CELLS: &[Cell] = &[
     ),
     // 1 KiB blocks, 16 flat children of depth 2 to 4 with about 32 rows each: the scalar packer
     // and the scalar tails of the SIMD packers, which only short tiles reach. Encode twin of the
-    // `kernels[flat/tails]` decode cell.
+    // `kernels[flat/tails-1k]` decode cell.
     block(
         "pack",
         "tails",
