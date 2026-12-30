@@ -10,7 +10,7 @@ mod tests {
     };
     use pivco::{ByteOptions, compress_bytes, compress_bytes_budgeted};
 
-    const STRATEGIES: [Strategy; 5] = [
+    pub(super) const STRATEGIES: [Strategy; 5] = [
         Strategy::Fast,
         Strategy::Balanced,
         Strategy::Compact,
@@ -136,6 +136,56 @@ mod cache_tests {
         assert_eq!(
             out,
             compressor.compress_and_fit(&tail, Strategy::Balanced)?.0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rare_bytes_trigger_one_refit_then_reuse() -> Result<()> {
+        for strategy in super::tests::STRATEGIES {
+            let mut cache = TreeCache::new(strategy);
+            let mut compressor = Compressor::new();
+            let mut input: Vec<u8> = (0..61).cycle().take(65536).collect();
+            let mut out = vec![42];
+            for (last, hit) in [(0, false), (253, false), (254, true)] {
+                input[65535] = last;
+                out.truncate(1);
+                assert_eq!(cache.compress_into(&mut compressor, &input, &mut out)?, hit);
+                assert_eq!(out[0], 42);
+                assert_eq!(decompress(&out[1..])?, input);
+            }
+            // The widened tree covers zeros, but fitting a constant is cheaper.
+            out.clear();
+            let zeros = vec![0; input.len()];
+            assert!(!cache.compress_into(&mut compressor, &zeros, &mut out)?);
+            assert_eq!(out, compressor.compress_and_fit(&zeros, strategy)?.0);
+            out.clear();
+            assert!(cache.compress_into(&mut compressor, &input, &mut out)?);
+            assert_eq!(decompress(&out)?, input);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cost_increase_outside_sample_rolls_back_before_refit() -> Result<()> {
+        let mut cache = TreeCache::new(Strategy::Balanced);
+        let mut compressor = Compressor::new();
+        let mut input = vec![0; 65536];
+        input[65535] = 1;
+        let mut out = vec![42];
+        assert!(!cache.compress_into(&mut compressor, &input, &mut out)?);
+        // Keep the sample windows unchanged and increase the payload cost.
+        for stripe in input.as_chunks_mut::<2048>().0 {
+            for byte in stripe[16..].iter_mut().step_by(2) {
+                *byte = 1;
+            }
+        }
+        out.truncate(1);
+        assert!(!cache.compress_into(&mut compressor, &input, &mut out)?);
+        assert_eq!(out[0], 42);
+        assert_eq!(
+            out[1..],
+            compressor.compress_and_fit(&input, Strategy::Balanced)?.0
         );
         Ok(())
     }
