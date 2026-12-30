@@ -47,7 +47,7 @@ EXAMPLES = {
     # Under the tree of RUN, encode_block writes headers, then body, for RUN and for 16 × a.
     "run-block": hx("00 08 00 00 04 00 aa aa aa e4"),
     "zero-block": hx("01"),
-    # EncodedBytes::encode(input, ByteOptions::pha()): headers(), then bodies().
+    # EncodedBytes::encode(input, Strategy::Balanced) stores headers and bodies separately.
     "sparse": hx("03 01 00 40 00 00 00"),
     "rans": hx(
         "83 b4 00"
