@@ -313,9 +313,9 @@ fn moving_parts_and_slicing_views_preserves_allocations() -> Result<()> {
         .decode_into_with_workspace(&mut ws, &mut out)?;
     assert_eq!(out, input[..2 * BYTE_BLOCK_SIZE]);
     let empty = EncodedBytes::encode_in(&[], opts, next.into_parts())?;
-    assert!(empty.as_view().bodies().is_empty());
-    assert!(empty.as_view().headers().is_empty());
-    assert!(empty.as_view().block_offsets_le().is_empty());
+    assert_eq!(empty.as_view().bodies(), [0_u8; 0]);
+    assert_eq!(empty.as_view().headers(), [0_u8; 0]);
+    assert_eq!(empty.as_view().block_offsets_le(), [0_u8; 0]);
     Ok(())
 }
 

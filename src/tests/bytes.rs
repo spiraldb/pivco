@@ -1638,7 +1638,7 @@ fn vertical_three_bit_wire_order() -> Result<()> {
     expected[128] = 0x1f;
     expected[192..194].copy_from_slice(&[0xd1, 1]);
     let encoded = EncodedBytes::encode_with_tree(&input, tree, ByteOptions::ph())?;
-    assert!(encoded.as_view().headers().is_empty());
+    assert_eq!(encoded.as_view().headers(), [0_u8; 0]);
     assert_eq!(encoded.as_view().bodies(), expected);
     assert_eq!(encoded.as_view().decode()?, input);
     Ok(())
