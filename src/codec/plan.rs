@@ -39,16 +39,16 @@ use crate::vertical::unpack_flat_codes;
 use super::ByteBlock;
 use super::DecodeWorkspace;
 use super::MAX_BM_BYTES;
-use super::ROOT_SYM_OFFSET;
 use super::SCRATCH_SYM_OFFSET;
 use super::aligned_symbols;
 use super::node_wire::EncodedBitmap;
 use super::node_wire::ParsedNode;
 use super::node_wire::parse_internal_node_traced;
+use super::scratch_capacity;
 use super::verify_zero_tail_pad;
 
 impl DecodeWorkspace {
-    /// Decodes one block's symbols into `root_syms[..block_len]`.
+    /// Decodes one block into the workspace and borrows its symbols.
     pub(crate) fn decode_block_symbols(
         &mut self,
         lvl: Level,
@@ -73,8 +73,11 @@ impl DecodeWorkspace {
             (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
             "Invalid Pivco block length {block_len}"
         );
-        self.ensure_for_tree(tree, block_len, true);
-        let root_buf = aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET);
+        let (root_buf, scratch) = if tree.has_vec_vec {
+            self.pair(block_len)
+        } else {
+            (self.root(block_len), &mut [][..])
+        };
         if let Some(res) = try_decode_trivial_root(
             lvl,
             tree,
@@ -88,11 +91,6 @@ impl DecodeWorkspace {
         }
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
-        let scratch = if tree.has_vec_vec {
-            aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
-        } else {
-            &mut []
-        };
         DirectDec::new(lvl, tree, hdr, body, &mut bm_buf, trace)
             .decode_root(block_len, root_buf, scratch)?;
         Ok(&root_buf[..block_len])
@@ -121,31 +119,21 @@ impl DecodeWorkspace {
         }
         let tight = out.len() - block_len < MERGE_OVERREAD
             && crate::simd::merges_need_overread(lvl, tree.has_vec_vec);
-        self.ensure_for_tree(tree, block_len, tight && !tree.has_vec_vec);
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut no_trace = ();
         let mut dec = DirectDec::new(lvl, tree, hdr, body, &mut bm_buf, &mut no_trace);
         if tight {
             let (root_buf, scratch) = if tree.has_vec_vec {
-                // Scratch already holds two blocks and one padded tail. Use two
-                // cache lines of its prefix for a second tail and up to 63 bytes
-                // of rounding so both children start on a cache line.
-                let both = aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET - 2 * 64);
-                let split = block_len.next_multiple_of(64) + MERGE_OVERREAD;
-                debug_assert!(both.len() >= split + block_len + MERGE_OVERREAD);
-                both.split_at_mut(split)
+                self.pair(block_len)
             } else {
-                (
-                    aligned_symbols(&mut self.root_syms, ROOT_SYM_OFFSET),
-                    &mut [][..],
-                )
+                (self.root(block_len), &mut [][..])
             };
             dec.decode_root_exact(block_len, root_buf, scratch, &mut out[..block_len])?;
             dec.finish()
         } else {
             let scratch = if tree.has_vec_vec {
-                aligned_symbols(&mut self.scratch, SCRATCH_SYM_OFFSET)
+                aligned_symbols(self.buffer(scratch_capacity(block_len)), SCRATCH_SYM_OFFSET)
             } else {
                 &mut []
             };
@@ -619,9 +607,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             else {
                 return Ok(false);
             };
-            // The merge counts both bitmaps as it goes. It needs enough
-            // slack to stay in bounds whatever they hold.
-            if child.len() < len / 8 + 16 || scratch.len() < 2 * len + MERGE_OVERREAD {
+            // The three streams fit in one padded block. The merge checks
+            // the counts first when the output occupies the other block.
+            if child.len() < len / 8 + 16 || scratch.len() < len + MERGE_OVERREAD {
                 return Ok(false);
             }
             self.hcur = header_pos;

@@ -18,6 +18,29 @@ borrowed slices. Reuse that view for decoding, lookups, ranges and predicates.
 For GPU batch decoding, see the standalone [Metal](pivco-metal/README.md)
 and [CUDA](pivco-cuda/README.md) crates. Both accept the same byte views.
 
+## Preallocating CPU decode memory
+
+For a standalone container, prepare a decoder and an output buffer before decoding.
+The decoder allocates at most 68,096 bytes once, regardless of the number of trees.
+The segment index fits in the padding before the symbol buffers. A successful
+decode into this buffer needs no additional heap allocations, even on first use.
+
+```rust
+use pivco::{ByteDecoder, ByteOptions, compress_bytes, decompressed_len};
+
+let wire = compress_bytes(b"example", ByteOptions::pha())?;
+let mut decoder = ByteDecoder::for_container(&wire)?;
+let mut output = vec![0; decompressed_len(&wire)?];
+decoder.decompress_into(&wire, &mut output)?;
+assert_eq!(output, b"example");
+# Ok::<(), pivco::Error>(())
+```
+
+For a parsed `BytesView`, create one `DecodeWorkspace::default()` per worker and reuse it
+with `decode_into_with_workspace` or `evaluate_predicate_into`. Its 68,096 bytes (66.5 KiB)
+cover any tree, including a switch between trees at a block boundary.
+The rANS decoder shares 128 KiB of read-only tables across workers.
+
 ## Standalone byte containers
 
 This crate reads and writes [version 1](FORMAT.md#byte-container). Each nonempty container

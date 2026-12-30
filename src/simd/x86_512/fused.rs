@@ -86,9 +86,8 @@ pub(in crate::simd) unsafe fn merge_flat4_avx512(
 /// Merge C + (D + E) without writing the inner result. `streams` holds C,
 /// D and E back to back and `child` starts at the inner bitmap.
 ///
-/// Neither bitmap is counted first. A cursor moves at most one vector per
-/// root word, so the slack required of `streams` and `child` keeps every
-/// read in bounds for any bitmap. The counts are known after the merge.
+/// The caller checks both counts first when the streams have only one
+/// padded block. With two blocks the kernel can count during the merge.
 /// A mismatch returns the actual and expected count and leaves garbage in `out`.
 ///
 /// # Safety
@@ -125,8 +124,10 @@ pub(in crate::simd) unsafe fn merge_stacked(
 /// # Safety
 ///
 /// The CPU supports the declared features. `root` holds whole words and `out`
-/// has 64 writable bytes per word. `streams` has `2 * out.len() + 64` readable
-/// bytes and `child` has `out.len() / 8 + 16`. `last_len <= right_len <= out.len()`.
+/// has 64 writable bytes per word. `child` has `out.len() / 8 + 16` bytes and
+/// `last_len <= right_len <= out.len()`. `streams` has `2 * out.len() + 64`
+/// readable bytes, or `out.len() + 64` if the root has exactly `right_len`
+/// set bits and the first `right_len` child bits have exactly `last_len` set bits.
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi2,bmi2,popcnt")]
 unsafe fn merge_stacked_avx512(
     root: &[u8],
@@ -149,7 +150,9 @@ unsafe fn merge_stacked_avx512(
     // SAFETY: Each word moves the left cursor by its clear bits, the last
     // cursor by at most its set bits and the middle cursor by the rest, so
     // no cursor passes `out.len()` bytes beyond its start, and no start is
-    // beyond `out.len()`. A load reads at most 64 bytes. The child cursor
+    // beyond `out.len()`. With verified counts the three cursors advance by
+    // exactly their respective stream lengths, so none passes `out.len()`
+    // from the base. A load reads at most 64 bytes. The child cursor
     // counts the set bits, at most `8 * root.len()`, and reads 16 bytes.
     unsafe {
         core::arch::asm!(

@@ -249,14 +249,9 @@ pub(super) fn read_hdr_u16(hdr: &[u8], hcur: &mut usize) -> Result<u16> {
     Ok(val)
 }
 
-/// Reusable symbol buffers for block decoding and spine predicate pushdown.
-///
-/// When an exact-length destination cannot supply SIMD read padding, two vector
-/// children can share the scratch allocation and merge into the destination.
+/// A reusable, contiguous allocation for decoding blocks and evaluating predicates.
+/// Share the immutable view between workers, with one workspace per concurrent decode.
 pub struct DecodeWorkspace {
-    /// One output block with a staggered prefix and SIMD read padding.
-    pub(super) root_syms: Vec<u8>,
-    /// Two blocks with a staggered prefix and SIMD read padding.
     pub(super) scratch: Vec<u8>,
 }
 
@@ -279,8 +274,15 @@ const fn root_capacity(block_len: usize) -> usize {
 }
 
 #[inline]
-const fn scratch_capacity(block_len: usize) -> usize {
+pub(crate) const fn scratch_capacity(block_len: usize) -> usize {
     SCRATCH_SYM_OFFSET + block_len * 2 + MERGE_OVERREAD
+}
+
+impl Default for DecodeWorkspace {
+    /// Allocate once for any tree up to the maximum block size.
+    fn default() -> Self {
+        Self::with_bytes(scratch_capacity(crate::MAX_BYTE_BLOCK_SIZE))
+    }
 }
 
 impl DecodeWorkspace {
@@ -288,42 +290,59 @@ impl DecodeWorkspace {
     #[must_use]
     pub const fn empty() -> Self {
         Self {
-            root_syms: Vec::new(),
             scratch: Vec::new(),
         }
     }
 
-    /// Allocates a workspace sized to `tree` and `block_values`.
+    /// Reserves one allocation for this tree, omitting the second symbol region
+    /// when no merge has two non-leaf children.
     #[must_use]
     pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {
-        Self {
-            root_syms: vec![0u8; root_capacity(block_values)],
-            scratch: if tree.has_vec_vec {
-                vec![0u8; scratch_capacity(block_values)]
-            } else {
-                Vec::new()
-            },
+        let n = block_values.min(crate::MAX_BYTE_BLOCK_SIZE);
+        if tree.has_vec_vec {
+            Self::with_bytes(scratch_capacity(n))
+        } else {
+            Self::with_bytes(root_capacity(n))
         }
     }
 
-    /// Total heap bytes reserved across the ping-pong symbol scratch buffers.
+    pub(crate) fn with_bytes(bytes: usize) -> Self {
+        Self {
+            scratch: vec![0; bytes],
+        }
+    }
+
+    /// Heap bytes retained by the workspace, including any spare capacity.
     #[must_use]
     pub fn allocated_bytes(&self) -> usize {
-        self.root_syms.len() + self.scratch.len()
+        self.scratch.capacity()
     }
 
-    /// Grows the buffers a block of `block_len` values under `tree` needs: `root_syms` only when
-    /// the block decodes into it (`into_root`), and `scratch` only when the tree has a `VecVec`
-    /// internal node.
+    /// The standalone decoder keeps its segment index before the aligned symbols.
     #[inline]
-    pub(crate) fn ensure_for_tree(&mut self, tree: &PivcoTree, block_len: usize, into_root: bool) {
-        let root_cap = root_capacity(block_len);
-        if into_root && self.root_syms.len() < root_cap {
-            self.root_syms.resize(root_cap, 0);
+    pub(crate) fn buffer(&mut self, bytes: usize) -> &mut [u8] {
+        if self.scratch.len() < bytes {
+            self.scratch.resize(bytes, 0);
         }
-        let scratch_cap = scratch_capacity(block_len);
-        if tree.has_vec_vec && self.scratch.len() < scratch_cap {
-            self.scratch.resize(scratch_cap, 0);
-        }
+        &mut self.scratch[..bytes]
+    }
+
+    #[inline]
+    fn root(&mut self, n: usize) -> &mut [u8] {
+        aligned_symbols(self.buffer(root_capacity(n)), ROOT_SYM_OFFSET)
+    }
+
+    /// Both an exact-size final merge and a borrowed block need two padded
+    /// symbol slices. Stagger the cache-line aligned starts within the same
+    /// allocation used for direct merges.
+    #[inline]
+    fn pair(&mut self, n: usize) -> (&mut [u8], &mut [u8]) {
+        let (root, other) = self
+            .buffer(scratch_capacity(n))
+            .split_at_mut(root_capacity(n));
+        (
+            aligned_symbols(root, ROOT_SYM_OFFSET),
+            aligned_symbols(other, SCRATCH_SYM_OFFSET - ROOT_SYM_OFFSET - MERGE_OVERREAD),
+        )
     }
 }
