@@ -739,51 +739,6 @@ impl PivcoTree {
         )
     }
 
-    /// Builds a [`PivcoTree`] from a 256-entry byte frequency histogram with leaf depth bounded by
-    /// `max_depth` (`1..=MAX_CODE_LEN`).
-    ///
-    /// When the number of active symbols exceeds `2^max_depth`, the effective depth limit is
-    /// automatically floored to `ceil(log2(num_active_symbols))` (`<= 8`), producing the
-    /// shallowest valid binary tree for that alphabet.
-    pub fn from_histogram_with_max_depth(
-        counts: &[u64; MAX_SYMBOLS],
-        mode: PivcoTreeMode,
-        allow_flat: bool,
-        max_depth: u8,
-    ) -> Result<Self> {
-        Self::from_histogram_with_options(
-            counts,
-            mode,
-            allow_flat,
-            max_depth,
-            JointEffort::Plain,
-            false,
-        )
-    }
-
-    /// Builds a [`PivcoTree`] from a 256-entry byte frequency histogram with optional joint
-    /// length/shape optimization (`effort != JointEffort::Plain`, only active in
-    /// [`PivcoTreeMode::Huffman`] when `allow_flat` is `true`).
-    #[must_use]
-    pub fn from_histogram_with_effort(
-        counts: &[u64; MAX_SYMBOLS],
-        mode: PivcoTreeMode,
-        allow_flat: bool,
-        effort: JointEffort,
-        pha_enabled: bool,
-    ) -> Self {
-        Self::from_histogram_inner(
-            crate::simd::level(),
-            counts,
-            mode,
-            allow_flat,
-            MAX_CODE_LEN,
-            effort,
-            pha_enabled,
-            MAX_SYMBOLS,
-        )
-    }
-
     /// Builds a [`PivcoTree`] from a 256-entry byte frequency histogram with configurable
     /// `max_depth` (`1..=MAX_CODE_LEN`) and joint length/shape optimization (`effort`).
     pub fn from_histogram_with_options(

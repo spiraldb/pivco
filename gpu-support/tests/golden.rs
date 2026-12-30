@@ -14,7 +14,7 @@ pub fn streams(check: impl Fn(BytesView<'_>, &[u8], &Path) -> Result<()>) -> Res
             continue;
         }
         let encoded = EncodedBytes::from_bytes(&std::fs::read(&path).unwrap())?;
-        let expected = encoded.decode()?;
+        let expected = encoded.as_view().decode()?;
         check(encoded.as_view(), &expected, &path)?;
         checked += 1;
     }

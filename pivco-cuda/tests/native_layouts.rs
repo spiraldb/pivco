@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
 #![cfg(feature = "cuda")]
-use pivco::{ByteOptions, BytesView, PivcoTree, Result, gpu::DecodePlan};
+use pivco::{BytesView, PivcoTree, Result, advanced::ByteOptions, gpu::DecodePlan};
 use pivco_cuda::{CudaDecoder, Kernel};
 
 fn verify(view: BytesView<'_>, expected: &[u8]) -> Result<()> {
@@ -46,7 +46,7 @@ fn mixed_native_and_deep_blocks_share_checked_traversal() -> Result<()> {
         PivcoTree::from_bytes(&[1, 0, 251, 1, 0, 250, 1, 0, 249, 2, 0, 1, 2, 3])?,
         PivcoTree::from_bytes(&[0x13, 0, 1, 2, 3, 4, 5, 6, 7])?,
     ];
-    let mut encoder = pivco::ByteEncoder::new();
+    let mut encoder = pivco::advanced::ByteEncoder::new();
     let (mut input, mut headers, mut bodies, mut segments) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut offsets = vec![0; 8];
@@ -102,10 +102,11 @@ fn vertical_sibling_and_collapsed_binary_validate_population() -> Result<()> {
     assert!(binary.has_leaf_children());
     assert!(binary.expected_right <= binary.n);
     let mut wire = encoded.to_bytes()?;
-    let index = wire.len() - encoded.headers().len() - encoded.bodies().len() + binary.src as usize;
+    let index = wire.len() - encoded.as_view().headers().len() - encoded.as_view().bodies().len()
+        + binary.src as usize;
     wire[index] ^= 1;
     let corrupt = pivco::EncodedBytes::from_bytes(&wire)?;
-    assert!(corrupt.decode().is_err());
+    assert!(corrupt.as_view().decode().is_err());
     let mut decoder = CudaDecoder::new(corrupt.as_view())?;
     for kernel in [Kernel::General, Kernel::Specialized] {
         let mut output = vec![0xa5; input.len()];
@@ -160,10 +161,11 @@ fn grouped_rans_table_boundaries_and_partial_block() -> Result<()> {
     assert!(tables.count_ones() >= 2);
     verify(encoded.as_view(), &input)?;
     let mut wire = encoded.to_bytes()?;
-    let start = wire.len() - encoded.headers().len() - encoded.bodies().len() + last;
+    let start =
+        wire.len() - encoded.as_view().headers().len() - encoded.as_view().bodies().len() + last;
     wire[start..start + 4].fill(0);
     let bad = pivco::EncodedBytes::from_bytes(&wire)?;
-    assert!(bad.decode().is_err());
+    assert!(bad.as_view().decode().is_err());
     let mut gpu = CudaDecoder::new(bad.as_view())?;
     let mut output = vec![0xa5; input.len()];
     assert!(gpu.decode_into(&mut output, Kernel::Specialized).is_err());
@@ -216,7 +218,7 @@ fn deep_chains_and_rare_subtrees_share_a_batch() -> Result<()> {
     let root = &plan.nodes[plan.tiles[0].root as usize];
     assert_eq!(root.kind, 16);
     let mut bytes = encoded.to_bytes()?;
-    let base = bytes.len() - encoded.headers().len() - encoded.bodies().len();
+    let base = bytes.len() - encoded.as_view().headers().len() - encoded.as_view().bodies().len();
     bytes[base + root.src as usize] ^= 1;
     let bad = pivco::EncodedBytes::from_bytes(&bytes)?;
     let mut gpu = CudaDecoder::new(bad.as_view())?;
@@ -301,7 +303,8 @@ fn packed_groups_with_partial_tiles_and_one_sided_windows() -> Result<()> {
         let root = &plan.nodes[plan.shallow_tiles[0].root as usize];
         assert_eq!(root.kind, 16);
         let mut wire = encoded.to_bytes()?;
-        let base = wire.len() - encoded.headers().len() - encoded.bodies().len();
+        let base =
+            wire.len() - encoded.as_view().headers().len() - encoded.as_view().bodies().len();
         wire[base + root.src as usize] ^= 1;
         let corrupt = pivco::EncodedBytes::from_bytes(&wire)?;
         let mut gpu = CudaDecoder::new(corrupt.as_view())?;
@@ -336,9 +339,9 @@ fn single_merge_validates_raw_roots_before_using_shared_ranks() -> Result<()> {
         let encoded = cpu_reference::encode(&input, tree, opts)?;
         let plan = DecodePlan::new(encoded.as_view())?;
         assert!(plan.nodes.iter().any(|n| n.kind == 16));
-        assert_eq!(plan.nodes.iter().any(|n| n.kind >= 32), opts.pha_enabled);
+        assert_eq!(plan.nodes.iter().any(|n| n.kind >= 32), opts.pha_enabled());
         verify(encoded.as_view(), &input)?;
-        if opts.pha_enabled {
+        if opts.pha_enabled() {
             continue;
         }
         #[cfg(feature = "cost")]
@@ -350,7 +353,8 @@ fn single_merge_validates_raw_roots_before_using_shared_ranks() -> Result<()> {
         }
         let root = &plan.nodes[plan.shallow_tiles.last().unwrap().root as usize];
         let mut wire = encoded.to_bytes()?;
-        let base = wire.len() - encoded.headers().len() - encoded.bodies().len();
+        let base =
+            wire.len() - encoded.as_view().headers().len() - encoded.as_view().bodies().len();
         wire[base + root.src as usize + (root.n / 8) as usize - 1] ^= 1;
         let corrupt = pivco::EncodedBytes::from_bytes(&wire)?;
         let mut gpu = CudaDecoder::new(corrupt.as_view())?;
@@ -382,7 +386,9 @@ fn coalesced_copy_or_fill_and_tails() -> Result<()> {
         let encoded = pivco::EncodedBytes::encode_with_options(&input, opts)?;
         verify(encoded.as_view(), &input)?;
         verify(
-            encoded.as_view().slice_blocks(1..encoded.num_blocks())?,
+            encoded
+                .as_view()
+                .slice_blocks(1..encoded.as_view().num_blocks())?,
             &input[block..],
         )?;
 
@@ -426,7 +432,10 @@ fn alternating_merge_buffers_and_corrupt_child() -> Result<()> {
         let encoded = cpu_reference::encode(&input, tree.clone(), ByteOptions::ph())?;
         let view = encoded.as_view();
         verify(view, &input)?;
-        verify(view.slice_blocks(1..encoded.num_blocks())?, &input[block..])?;
+        verify(
+            view.slice_blocks(1..encoded.as_view().num_blocks())?,
+            &input[block..],
+        )?;
 
         // Changing a child population must fail before the merge can use
         // a bad rank to address the adjacent scratch window.
@@ -434,7 +443,8 @@ fn alternating_merge_buffers_and_corrupt_child() -> Result<()> {
         let child = &plan.nodes[3];
         assert_eq!(child.kind, 16);
         let mut bytes = encoded.to_bytes()?;
-        let start = bytes.len() - encoded.headers().len() - encoded.bodies().len();
+        let start =
+            bytes.len() - encoded.as_view().headers().len() - encoded.as_view().bodies().len();
         bytes[start + child.src as usize] ^= 1;
         let bad = pivco::EncodedBytes::from_bytes(&bytes)?;
         let mut gpu = CudaDecoder::new(bad.as_view())?;
@@ -481,7 +491,7 @@ fn parallel_frequency_groups_and_general_fallback() -> Result<()> {
         for opts in [ByteOptions::ph(), ByteOptions::pha()] {
             let encoded = cpu_reference::encode(&input, tree.clone(), opts)?;
             verify(encoded.as_view(), &input)?;
-            if opts.pha_enabled {
+            if opts.pha_enabled() {
                 continue;
             }
             let plan = DecodePlan::new(encoded.as_view())?;
@@ -489,7 +499,8 @@ fn parallel_frequency_groups_and_general_fallback() -> Result<()> {
             let inner = &plan.nodes[root.right as usize];
             assert_eq!(inner.kind, 16);
             let mut bytes = encoded.to_bytes()?;
-            let base = bytes.len() - encoded.headers().len() - encoded.bodies().len();
+            let base =
+                bytes.len() - encoded.as_view().headers().len() - encoded.as_view().bodies().len();
             bytes[base + inner.src as usize] ^= 1;
             let corrupt = pivco::EncodedBytes::from_bytes(&bytes)?;
             let mut gpu = CudaDecoder::new(corrupt.as_view())?;
@@ -549,8 +560,8 @@ fn entropy_root_fuses_with_horizontal_tail_and_checks_population() -> Result<()>
         // the population. Also test a malformed initial rANS state.
         for flip in [true, false] {
             let mut wire = encoded.to_bytes()?;
-            let headers = wire.len() - encoded.headers().len();
-            let body = headers - encoded.bodies().len();
+            let headers = wire.len() - encoded.as_view().headers().len();
+            let body = headers - encoded.as_view().bodies().len();
             if flip {
                 wire[headers] ^= 0x40;
             } else {
@@ -558,7 +569,7 @@ fn entropy_root_fuses_with_horizontal_tail_and_checks_population() -> Result<()>
                 wire[start..start + 4].fill(0);
             }
             let bad = pivco::EncodedBytes::from_bytes(&wire)?;
-            assert!(bad.decode().is_err());
+            assert!(bad.as_view().decode().is_err());
             let mut gpu = CudaDecoder::new(bad.as_view())?;
             out.fill(0xa5);
             assert!(

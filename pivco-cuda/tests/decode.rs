@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 #![cfg(feature = "cuda")]
-use pivco::{ByteOptions, BytesView, EncodedBytes, JointEffort, PivcoTree, Result};
+use pivco::{
+    BytesView, EncodedBytes, PivcoTree, Result, advanced::ByteOptions, advanced::JointEffort,
+};
 use pivco_cuda::{CudaDecoder, Kernel};
 
 #[path = "../../gpu-support/tests/cpu_reference.rs"]
@@ -18,7 +20,7 @@ const KERNELS: &[Kernel] = &[Kernel::General, Kernel::Specialized];
 
 fn check(input: &[u8], opts: ByteOptions) {
     let encoded = EncodedBytes::encode_with_options(input, opts).unwrap();
-    assert_eq!(encoded.decode().unwrap(), input);
+    assert_eq!(encoded.as_view().decode().unwrap(), input);
     let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
     for &kernel in KERNELS {
         let mut output = vec![0xa5; input.len() + 19];
@@ -109,7 +111,7 @@ fn all_modes_tails_depths_and_segments() {
     let tree = fixtures::deep_tree();
     let input: Vec<u8> = (0..131077).map(|i| (i % 40) as u8).collect();
     let encoded = cpu_reference::encode(&input, tree, ByteOptions::pha()).unwrap();
-    assert_eq!(encoded.decode().unwrap(), input);
+    assert_eq!(encoded.as_view().decode().unwrap(), input);
     let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
     for &kernel in KERNELS {
         let mut output = vec![0xa5; input.len()];
@@ -221,7 +223,7 @@ fn packed_small_alphabets_exhaust_four_symbol_codes() {
                 (PivcoTree::from_bytes(&flat).unwrap(), input.clone())
             };
             let encoded = cpu_reference::encode(&data, tree.clone(), ByteOptions::ph()).unwrap();
-            assert_eq!(encoded.decode().unwrap(), data);
+            assert_eq!(encoded.as_view().decode().unwrap(), data);
             let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
             for kernel in [Kernel::General, Kernel::Specialized] {
                 let mut output = vec![0xa5; data.len() + 19];

@@ -26,13 +26,13 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use pivco::ByteOptions;
 use pivco::DecodeWorkspace;
 use pivco::EncodedBytes;
-use pivco::JointEffort;
 use pivco::PivcoTree;
-use pivco::ShallowDepth;
 use pivco::TreeOpcode;
+use pivco::advanced::ByteOptions;
+use pivco::advanced::JointEffort;
+use pivco::advanced::ShallowDepth;
 use pivco_bench::byte_inputs;
 
 fn main() {
@@ -83,13 +83,13 @@ fn main() {
                 let chunk = &data[..data.len().min(limit)];
                 let encoded = EncodedBytes::encode_with_options(chunk, ph_d3).unwrap();
                 let mut out = vec![0; chunk.len()];
-                encoded.decode_into(&mut out).unwrap();
+                encoded.as_view().decode_into(&mut out).unwrap();
                 assert!(out == chunk, "{suite}/{name}: byte roundtrip mismatch");
                 let encode_ns = time_one(samples, batch_ns, || {
                     black_box(EncodedBytes::encode_with_options(black_box(chunk), ph_d3).unwrap());
                 });
                 let fresh_ns = time_one(samples, batch_ns, || {
-                    black_box(&encoded).decode_into(&mut out).unwrap();
+                    black_box(&encoded).as_view().decode_into(&mut out).unwrap();
                     black_box(&out);
                 });
 
@@ -112,7 +112,7 @@ fn main() {
                         "{suite}\t{name}\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}\t{}",
                         chunk.len(),
                         encoded.serialized_len(),
-                        encoded.compressed_bytes(),
+                        encoded.as_view().compressed_bytes(),
                         pivco::BYTE_BLOCK_SIZE,
                     );
                 }
@@ -182,7 +182,7 @@ fn bench_flat3(data: &[u8], samples: usize, batch_ns: f64) {
         .with_joint_effort(JointEffort::Fast)
         .with_segment_blocks(0);
     let fitted = EncodedBytes::encode_with_options(data, opts).unwrap();
-    let mut bytes = fitted.tree().to_bytes();
+    let mut bytes = fitted.as_view().tree().to_bytes();
     assert_eq!(bytes[0], TreeOpcode::Internal.to_byte());
     let layouts = [
         ("horizontal", TreeOpcode::Flat { depth: 3 }.to_byte()),
@@ -196,27 +196,27 @@ fn bench_flat3(data: &[u8], samples: usize, batch_ns: f64) {
             || EncodedBytes::encode_with_tree(black_box(data), tree.clone(), opts).unwrap();
         let encoded = encode();
         let mut out = vec![0; data.len()];
-        encoded.decode_into(&mut out).unwrap();
+        encoded.as_view().decode_into(&mut out).unwrap();
         assert!(out == data, "Dickens {mode} roundtrip mismatch");
         let encode_ns = time_one(samples, batch_ns, || {
             black_box(encode());
         });
         let decode_ns = time_one(samples, batch_ns, || {
-            black_box(&encoded).decode_into(&mut out).unwrap();
+            black_box(&encoded).as_view().decode_into(&mut out).unwrap();
             black_box(&out);
         });
         println!(
             "flat3-32k\tsilesia.dickens\t{mode}\t{}\t{}\t{}\t{encode_ns:.1}\t{decode_ns:.1}\t{}",
             data.len(),
             encoded.serialized_len(),
-            encoded.compressed_bytes(),
+            encoded.as_view().compressed_bytes(),
             pivco::BYTE_BLOCK_SIZE,
         );
         encoded
     });
     assert_eq!(horizontal.serialized_len(), vertical.serialized_len());
     assert!(
-        horizontal.bodies() != vertical.bodies(),
+        horizontal.as_view().bodies() != vertical.as_view().bodies(),
         "no full Flat3 tile"
     );
 }
@@ -235,7 +235,7 @@ fn bench_byte_suite(
 
     for &(name, data) in inputs {
         for &(mode, opts) in modes {
-            let encoded = pivco::compress_bytes(data, opts).unwrap();
+            let encoded = pivco::advanced::compress_bytes(data, opts).unwrap();
             let block_size = pivco::BYTE_BLOCK_SIZE;
             let mut dec = vec![0u8; data.len()];
             assert_eq!(
@@ -250,7 +250,7 @@ fn bench_byte_suite(
             let mut out = Vec::with_capacity(encoded.len());
             let encode_ns = time_one(samples, batch_ns, || {
                 out.clear();
-                pivco::compress_bytes_into(black_box(data), opts, &mut out).unwrap();
+                pivco::advanced::compress_bytes_into(black_box(data), opts, &mut out).unwrap();
                 black_box(&out);
             });
             let decode_ns = time_one(samples, batch_ns, || {

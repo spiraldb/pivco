@@ -119,7 +119,7 @@ pub fn features(
 #[cfg(all(test, feature = "selector"))]
 #[test]
 fn read_feature_counts_shared_alphabet_per_coded_block() -> pivco::Result<()> {
-    use pivco::{ByteOptions, EncodedBytes, PivcoTree};
+    use pivco::{EncodedBytes, PivcoTree, advanced::ByteOptions};
 
     let mut input = [1, 2, 3, 4].repeat(pivco::BYTE_BLOCK_SIZE / 2);
     input.push(1); // A one-byte tail falls back to a raw block.

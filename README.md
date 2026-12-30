@@ -126,6 +126,23 @@ walks through real encoder bytes.
 Use `Compressor::new().with_max_version(FormatVersion::V1)` to limit the writer
 to a reader's capabilities. V1 is currently the only supported wire version.
 
+## Advanced API and migration
+
+Use `compress(input, strategy)` and `decompress(&wire)` for standalone containers.
+The former `decompress_bytes` is now `decompress`. `decompress_bytes_into`
+keeps its name. For explicit options, `compress_bytes` and
+`compress_bytes_budgeted` moved to `pivco::advanced`. The independent-buffer
+entry point `EncodedBytes::encode` now takes a strategy.
+
+Encoder controls such as `ByteOptions`, `ByteEncoder`, `JointEffort` and
+`compress_bytes_budgeted_into` now live in `pivco::advanced`. The latter takes
+an explicit `cost::Target` for hardware-specific selection. Use
+`PivcoTree::from_histogram_with_options` for custom depth and effort,
+`EncodedBytes::encode_with_options` for a custom configuration and
+`EncodedBytes::encode_with_tree` for a hand-built tree. Move reads from
+`encoded.get(i)` to `encoded.as_view().get(i)`. `Error` is a closed enum,
+so callers can match every failure category.
+
 ## Stability & Versioning
 
 > [!WARNING]

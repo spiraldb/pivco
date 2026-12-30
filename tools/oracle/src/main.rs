@@ -9,7 +9,10 @@ use std::path::PathBuf;
 
 use clap::{Arg, ArgMatches, Command, value_parser};
 use pivco::cost::{Model, Target, oracle};
-use pivco::{ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes, histogram};
+use pivco::{
+    BytesView, PivcoTree, advanced::ByteOptions, advanced::JointEffort, advanced::compress_bytes,
+    histogram,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

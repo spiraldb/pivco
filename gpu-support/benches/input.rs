@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! Identical fixed corpus and encoding for GPU decode benchmarks.
-use pivco::{ByteOptions, EncodedBytes, PivcoTree};
+use pivco::{EncodedBytes, PivcoTree, advanced::ByteOptions};
 
 type Input = (&'static str, Vec<u8>, EncodedBytes);
 

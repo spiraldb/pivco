@@ -273,7 +273,7 @@ rANS decoders are branch-free on every target), vertical depth 2 (never written)
 
 `benches/encode_kernels.rs` times one encode stage per cell, so a change to an encode kernel shows
 in its own cell on every CodSpeed leg. Each cell calls one public entry point:
-`pivco::accumulate_histogram`, `ByteEncoder::fit_tree`, `pivco::compress_bytes_into`,
+`pivco::accumulate_histogram`, `ByteEncoder::fit_tree`, `pivco::advanced::compress_bytes_into`,
 `PivcoTree::from_histogram_with_options` on a fixed histogram, or `ByteEncoder::encode_block` under
 a tree forced with `PivcoTree::from_bytes`. Inputs are generated in process with the generators
 and tree builders of the kernel matrix (`benches/common/mod.rs`), shaped after the real column
@@ -408,7 +408,7 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 | `bytes_encode`, `bytes_decode` | `compress_bytes_into` / `decompress_bytes_into` |
 | `fast_root_decode_into` | Fast PHA on fixed 512 KiB prefixes of URL and Dickens at 32 KiB per block, with automatic layout selection |
 | `dickens_flat_decode_into` | Pre-parsed Dickens PHA decode on the same tree with horizontal or vertical flat codes and 32 KiB blocks |
-| `ph_d3_decode_into` | `EncodedBytes::decode_into` on a pre-parsed PH Shallow D3 array, one tree with 32 KiB blocks |
+| `ph_d3_decode_into` | `BytesView::decode_into` on a pre-parsed PH Shallow D3 array, one tree with 32 KiB blocks |
 | `c_bytes_encode`, `c_bytes_decode` | `pivcohuf_compress_cfg` / `pivcohuf_decompress` on the same input |
 
 The `bench/all` report includes the matching `bytes-32k/ph-d3` container size and encode

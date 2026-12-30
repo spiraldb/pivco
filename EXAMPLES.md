@@ -123,7 +123,7 @@ To encode a block directly, pass both output buffers to `encode_block`. The enco
 to them, so record both starting lengths if the buffers already contain earlier blocks.
 
 ```rust
-use pivco::{ByteBlock, ByteEncoder, ByteOptions, decode_symbol_at};
+use pivco::{ByteBlock, advanced::ByteEncoder, advanced::ByteOptions, decode_symbol_at};
 
 fn main() -> pivco::Result<()> {
     let tree = ByteEncoder::fit_tree(b"abac", ByteOptions::ph(), false)?;
@@ -381,7 +381,7 @@ and eight padded body bytes beat the 32 raw bytes.
  56      00 10 00 00               raw root marker, n_right = 16, raw right marker
 ```
 
-`EncodedBytes::block_offsets()` iterates the pairs, keeping the raw flag in the body word.
+`BytesView::block_offsets()` iterates the pairs, keeping the raw flag in the body word.
 `BytesView::block(0)` gives a `ByteBlock` borrowing bytes `56..60` for its headers and
 `48..56` for its body.
 Check `block_is_raw(0)` before interpreting a block’s body as compressed data.

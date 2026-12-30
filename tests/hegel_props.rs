@@ -15,23 +15,23 @@ use hegel::generators as gs;
 use pivco::BYTE_BLOCK_SIZE;
 use pivco::ByteBlock;
 use pivco::ByteDecoder;
-use pivco::ByteEncoder;
-use pivco::ByteOptions;
 use pivco::BytePredicate;
 use pivco::BytesView;
 use pivco::DecodeWorkspace;
 use pivco::EncodedBytes;
-use pivco::JointEffort;
 use pivco::MAX_CODE_LEN;
 use pivco::MAX_SYMBOLS;
 use pivco::PivcoTree;
-use pivco::PivcoTreeMode;
-use pivco::ShallowDepth;
+use pivco::advanced::ByteEncoder;
+use pivco::advanced::ByteOptions;
+use pivco::advanced::JointEffort;
+use pivco::advanced::PivcoTreeMode;
+use pivco::advanced::ShallowDepth;
 #[path = "../examples/support/tree_cache.rs"]
 mod tree_cache;
 use pivco::accumulate_histogram;
-use pivco::compress_bytes;
-use pivco::decompress_bytes;
+use pivco::advanced::compress_bytes;
+use pivco::decompress as decompress_bytes;
 use pivco::decompressed_len;
 use pivco::histogram;
 use pivco::inspect;
@@ -210,14 +210,17 @@ fn prop_bytes_roundtrip_view_predicates_and_inspect(tc: TestCase) {
     assert_eq!(view.len(), input.len());
     // Bodies tile the prefix, and headers occupy the exact remaining suffix.
     if !input.is_empty() {
-        let (first_header, first_body) = eb.block_offsets().next().expect("first block");
-        let (end_header, end_body) = eb.block_offsets().last().expect("sentinel");
+        let (first_header, first_body) = eb.as_view().block_offsets().next().expect("first block");
+        let (end_header, end_body) = eb.as_view().block_offsets().last().expect("sentinel");
         assert_eq!(first_body, 0);
         assert_eq!(first_header, 0);
-        assert_eq!((end_body & 0x7fff_ffff) as usize, eb.bodies().len());
-        assert_eq!(end_header as usize, eb.headers().len());
-        assert_eq!(view.headers(), eb.headers());
-        assert_eq!(view.bodies(), eb.bodies());
+        assert_eq!(
+            (end_body & 0x7fff_ffff) as usize,
+            eb.as_view().bodies().len()
+        );
+        assert_eq!(end_header as usize, eb.as_view().headers().len());
+        assert_eq!(view.headers(), eb.as_view().headers());
+        assert_eq!(view.bodies(), eb.as_view().bodies());
     }
 
     let mut full = vec![0u8; input.len()];
@@ -261,7 +264,7 @@ fn prop_bytes_roundtrip_view_predicates_and_inspect(tc: TestCase) {
     } else {
         tc.draw(gs::integers::<u8>())
     };
-    let is_op = opts.tree_mode == PivcoTreeMode::OrderPreserving;
+    let is_op = opts.tree_mode() == PivcoTreeMode::OrderPreserving;
     let max_pred_kind: u8 = if is_op { 5 } else { 1 };
     let pred_kind = tc.draw(gs::integers::<u8>().min_value(0).max_value(max_pred_kind));
     let pred = match pred_kind {
@@ -590,7 +593,12 @@ fn prop_bytes_root_only_predicate_and_unaligned_tails(tc: TestCase) {
     let mut buf = vec![0xFFu8; data.len().div_ceil(8)];
 
     let mut preds = vec![BytePredicate::Eq(0), BytePredicate::NotEq(0)];
-    if enc.trees().iter().all(PivcoTree::is_order_preserving) {
+    if enc
+        .as_view()
+        .trees()
+        .iter()
+        .all(PivcoTree::is_order_preserving)
+    {
         preds.extend([
             BytePredicate::Lt(1),
             BytePredicate::Gte(1),
@@ -601,11 +609,13 @@ fn prop_bytes_root_only_predicate_and_unaligned_tails(tc: TestCase) {
     for pred in preds {
         let expected = eval_byte_pred_ref(&data, pred);
         let got = enc
+            .as_view()
             .evaluate_predicate(pred)
             .expect("evaluate_predicate should succeed");
         assert_eq!(got, expected);
         buf.fill(0xFF);
-        enc.evaluate_predicate_into(pred, &mut ws, &mut buf)
+        enc.as_view()
+            .evaluate_predicate_into(pred, &mut ws, &mut buf)
             .expect("evaluate_predicate_into should succeed");
         assert_eq!(buf, expected);
     }
@@ -627,7 +637,7 @@ fn prop_bytes_shallow_modes_respect_depth_and_roundtrip(tc: TestCase) {
     } else {
         ByteOptions::pha()
     };
-    opts.joint_effort = JointEffort::Shallow(shallow);
+    opts = opts.with_joint_effort(JointEffort::Shallow(shallow));
 
     let mut enc = ByteEncoder::new();
     let mut dec = ByteDecoder::new();
@@ -1062,11 +1072,13 @@ fn prop_tree_order_preserving_dp_optimal_and_beats_greedy(tc: TestCase) {
         .collect();
     let eff_d = max_depth.max(min_depth_for_leaves(active.len()));
 
-    let tree = PivcoTree::from_histogram_with_max_depth(
+    let tree = PivcoTree::from_histogram_with_options(
         &counts,
         PivcoTreeMode::OrderPreserving,
         true,
         max_depth,
+        JointEffort::Plain,
+        false,
     )
     .expect("OP tree construction should succeed");
     assert!(tree.is_order_preserving());
@@ -1096,11 +1108,13 @@ fn prop_tree_order_preserving_dp_optimal_and_beats_greedy(tc: TestCase) {
     }
     let big_active: Vec<(u8, u64)> = (0..n_big).map(|s| (s as u8, big_counts[s])).collect();
     let big_eff_d = md_big.max(min_depth_for_leaves(n_big));
-    let big_tree = PivcoTree::from_histogram_with_max_depth(
+    let big_tree = PivcoTree::from_histogram_with_options(
         &big_counts,
         PivcoTreeMode::OrderPreserving,
         true,
         md_big,
+        JointEffort::Plain,
+        false,
     )
     .expect("OP tree should succeed");
     assert!(big_tree.is_order_preserving());
@@ -1136,7 +1150,7 @@ fn prop_tree_order_preserving_dp_optimal_and_beats_greedy(tc: TestCase) {
     );
     let enc = EncodedBytes::encode_with_options(&sample, opts)
         .expect("EncodedBytes::encode should succeed");
-    for t in enc.trees() {
+    for t in enc.as_view().trees() {
         let min_d = min_depth_for_leaves(t.rank_to_sym().len());
         let cap = md_opt.max(min_d);
         assert!(t.code_lens().iter().all(|&d| d <= cap));
@@ -1160,11 +1174,13 @@ fn prop_tree_order_preserving_pow2_and_uniform_shortcuts(tc: TestCase) {
         total_w += u128::from(w);
     }
     let allow_flat = tc.draw(gs::booleans());
-    let tree = PivcoTree::from_histogram_with_max_depth(
+    let tree = PivcoTree::from_histogram_with_options(
         &counts,
         PivcoTreeMode::OrderPreserving,
         allow_flat,
         9,
+        JointEffort::Plain,
+        false,
     )
     .expect("OP tree should succeed");
     assert!(tree.is_order_preserving());
@@ -1223,11 +1239,13 @@ fn prop_tree_order_preserving_large_alphabet_skips_unconstrained(tc: TestCase) {
         *slot = 1 + (rng.next_u64() % 100_000);
     }
     let active: Vec<(u8, u64)> = (0..n).map(|s| (s as u8, counts[s])).collect();
-    let tree = PivcoTree::from_histogram_with_max_depth(
+    let tree = PivcoTree::from_histogram_with_options(
         &counts,
         PivcoTreeMode::OrderPreserving,
         false,
         max_depth,
+        JointEffort::Plain,
+        false,
     )
     .expect("OP tree should succeed");
     assert!(tree.is_order_preserving());
@@ -1245,11 +1263,13 @@ fn prop_tree_order_preserving_large_alphabet_skips_unconstrained(tc: TestCase) {
         *slot = 500 + (rng.next_u64() % 80_000);
     }
     let wide_active: Vec<(u8, u64)> = (0..n_wide).map(|s| (s as u8, wide_counts[s])).collect();
-    let wide_tree = PivcoTree::from_histogram_with_max_depth(
+    let wide_tree = PivcoTree::from_histogram_with_options(
         &wide_counts,
         PivcoTreeMode::OrderPreserving,
         false,
         9,
+        JointEffort::Plain,
+        false,
     )
     .expect("OP wide tree should succeed");
     assert!(wide_tree.is_order_preserving());
@@ -1282,10 +1302,16 @@ fn prop_tree_huffman_radix_sort_and_kraft_clamping(tc: TestCase) {
         };
     }
 
-    let got =
-        PivcoTree::from_histogram_with_max_depth(&counts, PivcoTreeMode::Huffman, true, max_depth)
-            .expect("Huffman tree construction should succeed")
-            .code_lens();
+    let got = PivcoTree::from_histogram_with_options(
+        &counts,
+        PivcoTreeMode::Huffman,
+        true,
+        max_depth,
+        JointEffort::Plain,
+        false,
+    )
+    .expect("Huffman tree construction should succeed")
+    .code_lens();
     let expected = reference_huffman_lens(&counts, max_depth);
     assert_eq!(
         got, expected,

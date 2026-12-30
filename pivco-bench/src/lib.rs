@@ -132,7 +132,7 @@ pub mod c {
     use core::ffi::c_void;
 
     use pivco::BYTE_BLOCK_SIZE;
-    use pivco::JointEffort;
+    use pivco::advanced::JointEffort;
 
     const PIVCOHUF_OK: c_int = 0;
 

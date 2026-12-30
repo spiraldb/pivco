@@ -289,7 +289,7 @@ fn raw_gpu_blocks_skip_tree_storage() -> Result<()> {
     let view = encoded.as_view();
     assert!((0..view.num_blocks()).all(|i| view.block_is_raw(i)));
     let plan = DecodePlan::new(view)?;
-    assert_eq!(plan.symbols, []);
+    assert!(plan.symbols.is_empty());
     assert_eq!(plan.nodes.len(), view.num_blocks());
     Ok(())
 }
@@ -311,7 +311,7 @@ fn gpu_tile_depth_excludes_bypassed_nodes() -> Result<()> {
         .collect();
     for options in [ByteOptions::ph(), ByteOptions::pha()] {
         let encoded = EncodedBytes::encode_with_tree(&input, tree.clone(), options)?;
-        assert_eq!(encoded.decode()?, input);
+        assert_eq!(encoded.as_view().decode()?, input);
         let plan = DecodePlan::new(encoded.as_view())?;
         assert_eq!(plan.tiles.len(), 32);
         assert_eq!(plan.tiles[0].out, 0);
@@ -343,9 +343,9 @@ fn gpu_flat_alphabets_follow_tree_changes_and_slices() -> Result<()> {
         encoded.len(),
         &trees,
         &[0, 0, 0, 0, 1, 0],
-        encoded.block_offsets_le(),
-        encoded.headers(),
-        encoded.bodies(),
+        encoded.as_view().block_offsets_le(),
+        encoded.as_view().headers(),
+        encoded.as_view().bodies(),
     )?;
     let (plan, _) = DecodePlan::batch(&[
         view,

@@ -4,11 +4,11 @@
 //! Public API contracts. No access to private tree or scratch state.
 #[cfg(test)]
 mod tests {
+    use pivco::advanced::{ByteOptions, compress_bytes, compress_bytes_budgeted};
     use pivco::{
         BYTE_BLOCK_SIZE, BytePredicate, BytesView, CompressionTree, Compressor, EncodedBytes,
         Error, FormatVersion, Result, SizeBudget, Strategy, compress, decompress,
     };
-    use pivco::{ByteOptions, compress_bytes, compress_bytes_budgeted};
 
     const STRATEGIES: [Strategy; 5] = [
         Strategy::Fast,

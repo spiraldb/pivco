@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
 //! Force a chosen tree even for blocks which would otherwise be raw.
 use pivco::{
-    ByteEncoder, ByteOptions, BytesView, ContainerHeader, EncodedBytes, FormatFeatures, PivcoTree,
-    Result,
+    BytesView, ContainerHeader, EncodedBytes, FormatFeatures, PivcoTree, Result,
+    advanced::ByteEncoder, advanced::ByteOptions,
 };
 
 pub fn encode(input: &[u8], tree: PivcoTree, opts: ByteOptions) -> Result<EncodedBytes> {
@@ -13,7 +13,7 @@ pub fn encode(input: &[u8], tree: PivcoTree, opts: ByteOptions) -> Result<Encode
         offsets.resize(8, 0);
     }
     for block in input.chunks(pivco::BYTE_BLOCK_SIZE) {
-        encoder.encode_block(&tree, block, opts.pha_enabled, &mut headers, &mut bodies)?;
+        encoder.encode_block(&tree, block, opts.pha_enabled(), &mut headers, &mut bodies)?;
         offsets.extend_from_slice(&(headers.len() as u32).to_le_bytes());
         offsets.extend_from_slice(&(bodies.len() as u32).to_le_bytes());
     }

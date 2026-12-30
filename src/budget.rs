@@ -16,7 +16,7 @@
 //!
 //! The encoder measures each candidate's real size and estimates its decode time from its own
 //! per-block trees and exact block histograms. Since the sizes are measured, the bound holds by
-//! construction, and the output is byte-identical to [`compress_bytes`](crate::compress_bytes)
+//! construction, and the output is byte-identical to [`compress_bytes`](crate::advanced::compress_bytes)
 //! with [`BudgetChoice::options`]: no new stream shape and no new decode path. Encoding costs
 //! about seven encodes of the input, two of them exact slot DPs.
 
@@ -69,7 +69,7 @@ impl SizeBudget {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BudgetChoice {
-    /// Options that reproduce the output with [`compress_bytes`](crate::compress_bytes). They
+    /// Options that reproduce the output with [`compress_bytes`](crate::advanced::compress_bytes). They
     /// have the base options' bitmap family and tree mode.
     pub options: ByteOptions,
     /// Size of the chosen container.
@@ -121,7 +121,7 @@ pub(crate) fn candidates(base: ByteOptions) -> Vec<ByteOptions> {
 /// candidate allows flat subtrees and sets the other two itself, and one candidate builds a single
 /// tree whatever `segment_blocks` is.
 ///
-/// The output equals [`compress_bytes`](crate::compress_bytes) with the returned
+/// The output equals [`compress_bytes`](crate::advanced::compress_bytes) with the returned
 /// [`BudgetChoice::options`], and its length is at most `budget.limit(choice.smallest_bytes)`.
 /// The same arguments give the same bytes on every host. On error, `out` is truncated back to its
 /// original length.

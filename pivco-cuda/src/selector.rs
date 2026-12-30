@@ -156,7 +156,7 @@ pub fn select(
         if picks.iter().any(|p| p.wire == wire) {
             continue;
         }
-        if wire.len() != bytes || encoded.decode()? != data {
+        if wire.len() != bytes || encoded.as_view().decode()? != data {
             return Err("candidate replay failed".into());
         }
         picks.push(Pick {
@@ -291,7 +291,10 @@ mod tests {
         let original = &selection.picks[0];
         let trial = tune_layout(&data, original)?;
         assert!(trial.wire.len() <= original.wire.len());
-        assert_eq!(EncodedBytes::from_bytes(&trial.wire)?.decode()?, data);
+        assert_eq!(
+            EncodedBytes::from_bytes(&trial.wire)?.as_view().decode()?,
+            data
+        );
         if trial.wire == original.wire {
             assert_eq!(trial.measured_ns, trial.original_ns);
         } else {
@@ -304,7 +307,8 @@ mod tests {
         let data: Vec<_> = (0..14003)
             .map(|i| if i % 7 > 1 { 0 } else { (i % 19) as u8 })
             .collect();
-        let stream = EncodedBytes::encode_with_options(&data, pivco::ByteOptions::pha()).unwrap();
+        let stream =
+            EncodedBytes::encode_with_options(&data, pivco::advanced::ByteOptions::pha()).unwrap();
         let mut terms = crate::features(stream.as_view()).unwrap();
         for value in terms.values_mut() {
             *value = 0;
@@ -333,7 +337,7 @@ mod tests {
         for (i, pick) in other.picks.iter().enumerate() {
             assert!(pick.wire.len() <= other.limit_bytes);
             assert_eq!(pick.predicted_ns, data.len() as f64);
-            assert_eq!(pivco::decompress_bytes(&pick.wire).unwrap(), data);
+            assert_eq!(pivco::decompress(&pick.wire).unwrap(), data);
             assert!(other.picks[..i].iter().all(|p| p.wire != pick.wire));
         }
     }

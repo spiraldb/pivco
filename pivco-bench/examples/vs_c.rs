@@ -34,9 +34,9 @@ fn main() {
 fn main() {
     use std::hint::black_box;
 
-    use pivco::ByteOptions;
-    use pivco::JointEffort;
-    use pivco::ShallowDepth;
+    use pivco::advanced::ByteOptions;
+    use pivco::advanced::JointEffort;
+    use pivco::advanced::ShallowDepth;
     use pivco_bench::byte_inputs;
     use pivco_bench::c;
 
@@ -99,13 +99,14 @@ fn main() {
     for input in inputs {
         let data = &input.data[..];
         for (mode, opts) in modes {
-            let c_effort = match opts.joint_effort {
+            let c_effort = match opts.joint_effort() {
                 JointEffort::Shallow(_) => JointEffort::Plain,
                 other => other,
             };
-            let ours_encoded = pivco::compress_bytes(data, opts).unwrap();
+            let ours_encoded = pivco::advanced::compress_bytes(data, opts).unwrap();
             let mut c_encoded = vec![0u8; c::compress_bound(data.len())];
-            let c_size = c::compress_with_effort(data, opts.pha_enabled, c_effort, &mut c_encoded);
+            let c_size =
+                c::compress_with_effort(data, opts.pha_enabled(), c_effort, &mut c_encoded);
             c_encoded.truncate(c_size);
 
             let mut ours_out = Vec::new();
@@ -115,13 +116,14 @@ fn main() {
                 batch_ns,
                 || {
                     ours_out.clear();
-                    pivco::compress_bytes_into(black_box(data), opts, &mut ours_out).unwrap();
+                    pivco::advanced::compress_bytes_into(black_box(data), opts, &mut ours_out)
+                        .unwrap();
                     black_box(&ours_out);
                 },
                 || {
                     black_box(c::compress_with_effort(
                         black_box(data),
-                        opts.pha_enabled,
+                        opts.pha_enabled(),
                         c_effort,
                         &mut c_out,
                     ));

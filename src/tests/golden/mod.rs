@@ -296,7 +296,7 @@ fn check_reads(version: FormatVersion, bytes: &[u8], input: &[u8]) -> Result<()>
     assert_eq!(out, input);
 
     let owned = EncodedBytes::from_bytes(bytes)?;
-    assert_eq!(owned.decode()?, input);
+    assert_eq!(owned.as_view().decode()?, input);
     assert_eq!(
         owned.to_bytes()?,
         bytes,
@@ -311,15 +311,16 @@ fn check_reads(version: FormatVersion, bytes: &[u8], input: &[u8]) -> Result<()>
     // A host such as Vortex stores the trees and buffers apart, at addresses and alignments of
     // its own, and builds the view from them.
     let trees = owned
+        .as_view()
         .trees()
         .iter()
         .map(|tree| PivcoTree::from_bytes(&tree.to_bytes()))
         .collect::<Result<Vec<_>>>()?;
     let [block_trees, offsets, headers, bodies] = [
-        owned.block_trees_le(),
-        owned.block_offsets_le(),
-        owned.headers(),
-        owned.bodies(),
+        owned.as_view().block_trees_le(),
+        owned.as_view().block_offsets_le(),
+        owned.as_view().headers(),
+        owned.as_view().bodies(),
     ]
     .map(misaligned);
     let parts = BytesView::try_new(

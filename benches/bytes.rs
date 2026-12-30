@@ -10,10 +10,10 @@ use std::fmt::Display;
 use std::fmt::Formatter;
 
 use divan::Bencher;
-use pivco::ByteOptions;
 use pivco::BytePredicate;
 use pivco::EncodedBytes;
-use pivco::JointEffort;
+use pivco::advanced::ByteOptions;
+use pivco::advanced::JointEffort;
 use rand::Rng;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -138,7 +138,7 @@ fn bytes_encode(bencher: Bencher, mode: Mode) {
         .counter(divan::counter::BytesCount::new(input.len()))
         .bench_local(|| {
             out.clear();
-            pivco::compress_bytes_into(divan::black_box(&input), opts, &mut out).unwrap();
+            pivco::advanced::compress_bytes_into(divan::black_box(&input), opts, &mut out).unwrap();
             divan::black_box(&out);
         });
 }
@@ -149,7 +149,7 @@ fn bytes_encode(bencher: Bencher, mode: Mode) {
 )]
 fn bytes_decode(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
-    let encoded = pivco::compress_bytes(&input, mode.byte_options()).unwrap();
+    let encoded = pivco::advanced::compress_bytes(&input, mode.byte_options()).unwrap();
     let mut out = vec![0u8; input.len()];
     bencher
         .counter(divan::counter::BytesCount::new(input.len()))
@@ -170,6 +170,7 @@ fn bytes_predicate(bencher: Bencher, mode: Mode) {
         .counter(divan::counter::BytesCount::new(input.len()))
         .bench_local(|| {
             divan::black_box(&encoded)
+                .as_view()
                 .evaluate_predicate(divan::black_box(BytePredicate::Eq(b' ')))
                 .unwrap()
         });
@@ -186,6 +187,7 @@ fn bytes_range_predicate(bencher: Bencher, mode: Mode) {
         .counter(divan::counter::BytesCount::new(input.len()))
         .bench_local(|| {
             divan::black_box(&encoded)
+                .as_view()
                 .evaluate_predicate(divan::black_box(BytePredicate::Lt(b'm')))
                 .unwrap()
         });
@@ -205,7 +207,7 @@ fn bytes_get(bencher: Bencher, mode: Mode) {
         .bench_local(|| {
             let encoded = divan::black_box(&encoded);
             for &idx in divan::black_box(&indices) {
-                divan::black_box(encoded.get(idx).unwrap());
+                divan::black_box(encoded.as_view().get(idx).unwrap());
             }
         });
 }

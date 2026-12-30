@@ -28,7 +28,7 @@ use crate::codec::ByteBlock;
 use crate::codec::DecodeWorkspace;
 use crate::codec::MAX_BM_BYTES;
 use crate::codec::MAX_STACK_DEPTH;
-pub(crate) use crate::codec::PackedBits;
+use crate::codec::PackedBits;
 use crate::codec::RankPredicate;
 use crate::codec::decode_symbol_at_block;
 use crate::codec::encode_block_ranks;
@@ -81,28 +81,28 @@ pub(crate) const DEFAULT_SEGMENT_BLOCKS: usize = (128 * 1024) / BYTE_BLOCK_SIZE;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ByteOptions {
     /// Tree construction strategy (`Huffman` or `OrderPreserving`).
-    pub tree_mode: PivcoTreeMode,
+    pub(crate) tree_mode: PivcoTreeMode,
     /// Enable adaptive skewed per-node bitmap compression (`PHA`: sparse indices + 32-lane static
     /// byte-rANS). Disable (`PH`) for maximum decode throughput.
-    pub pha_enabled: bool,
+    pub(crate) pha_enabled: bool,
     /// Enable equal-depth flat-subtree (`D in 2..=8`) packing.
-    pub allow_flat: bool,
+    pub(crate) allow_flat: bool,
     /// Blocks per segment that may get a tree of its own (`0` builds one tree for the whole
     /// input). A segment switches tree only when its own tree saves more than it costs to
     /// store, as `pivco-huffman`'s per-128 KB tables do.
-    pub segment_blocks: usize,
+    pub(crate) segment_blocks: usize,
     /// Maximum wavelet-tree depth (`1..=MAX_CODE_LEN`, or `0` for `MAX_CODE_LEN = 11`).
     /// Automatically floored to `ceil(log2(num_active_symbols))` when the active alphabet
     /// requires more than `2^max_depth` leaves.
-    pub max_depth: u8,
+    pub(crate) max_depth: u8,
     /// Effort tier for joint Huffman code-length / flat-shape optimization (encoder-side only).
-    pub joint_effort: JointEffort,
+    pub(crate) joint_effort: JointEffort,
     /// Use `256 × 16 B` stratified segment sampling with SIMD unseen-byte patching instead of
     /// exact full-input histograms (`+29–60%` faster encode for `~0.38%` average size overhead).
-    pub sampled_histograms: bool,
+    pub(crate) sampled_histograms: bool,
     /// Newest wire format version the output may need. Encoding fails rather than write a
     /// value newer than this, which only a caller-supplied tree can require.
-    pub version: FormatVersion,
+    pub(crate) version: FormatVersion,
 }
 
 impl Default for ByteOptions {
@@ -112,6 +112,24 @@ impl Default for ByteOptions {
 }
 
 impl ByteOptions {
+    /// Tree ordering requested by this configuration.
+    #[must_use]
+    pub const fn tree_mode(self) -> PivcoTreeMode {
+        self.tree_mode
+    }
+
+    /// Whether adaptive bitmap compression is enabled.
+    #[must_use]
+    pub const fn pha_enabled(self) -> bool {
+        self.pha_enabled
+    }
+
+    /// Configured effort before resolving the tree mode.
+    #[must_use]
+    pub const fn joint_effort(self) -> JointEffort {
+        self.joint_effort
+    }
+
     fn fit_byte_tree(
         self,
         lvl: crate::simd::Level,
@@ -1215,141 +1233,6 @@ impl EncodedBytes {
         self.parts.len == 0
     }
 
-    /// Number of encoded blocks.
-    #[inline]
-    #[must_use]
-    pub fn num_blocks(&self) -> usize {
-        self.as_view().num_blocks()
-    }
-
-    /// The stream's first tree, which codes every block unless the stream is segmented.
-    #[inline]
-    #[must_use]
-    pub fn tree(&self) -> &PivcoTree {
-        &self.parts.trees[0]
-    }
-
-    /// Every tree in the stream, in the order the container stores them.
-    #[inline]
-    #[must_use]
-    pub fn trees(&self) -> &[PivcoTree] {
-        &self.parts.trees
-    }
-
-    /// The tree that codes block `block_idx`.
-    #[inline]
-    #[must_use]
-    pub fn block_tree(&self, block_idx: usize) -> &PivcoTree {
-        &self.parts.trees[block_tree_index(&self.parts.block_trees, block_idx)]
-    }
-
-    /// One little-endian `u16` index into [`Self::trees`] per block, or empty when the stream has
-    /// a single tree.
-    #[inline]
-    #[must_use]
-    pub fn block_trees_le(&self) -> &[u8] {
-        &self.parts.block_trees
-    }
-
-    /// Unpadded node headers in block order.
-    #[must_use]
-    pub fn headers(&self) -> &[u8] {
-        &self.parts.headers
-    }
-
-    /// Block bodies in block order.
-    #[inline]
-    #[must_use]
-    pub fn bodies(&self) -> &[u8] {
-        &self.parts.bodies
-    }
-
-    /// Pairs of header and body offsets, including the end sentinel. The high bit of
-    /// a block's ending body offset marks uncompressed bytes.
-    #[inline]
-    #[must_use = "iterate over the offsets to read the block directory"]
-    pub fn block_offsets(&self) -> impl ExactSizeIterator<Item = (u32, u32)> + Clone + '_ {
-        directory_entries(&self.parts.offsets)
-    }
-
-    /// Serialized directory for [`BytesView::try_new`], with two little-endian `u32`s per entry.
-    #[inline]
-    #[must_use]
-    pub fn block_offsets_le(&self) -> &[u8] {
-        &self.parts.offsets
-    }
-
-    /// Compressed payload size in bytes (excluding the tree and block offset table).
-    #[inline]
-    #[must_use]
-    pub fn compressed_bytes(&self) -> usize {
-        self.parts.headers.len() + self.parts.bodies.len()
-    }
-
-    /// Decodes the full byte stream into a newly allocated `Vec<u8>`.
-    pub fn decode(&self) -> Result<Vec<u8>> {
-        self.as_view().decode()
-    }
-
-    /// Decodes the full byte stream into `out` (`out.len()` must equal [`Self::len`]).
-    ///
-    /// To reuse scratch across calls, use [`Self::as_view`] followed by
-    /// [`BytesView::decode_into_with_workspace`].
-    pub fn decode_into(&self, out: &mut [u8]) -> Result<()> {
-        self.as_view().decode_into(out)
-    }
-
-    /// Decodes only the blocks overlapping `start..end`, returning the sliced byte range.
-    pub fn decode_range(&self, start: usize, end: usize) -> Result<Vec<u8>> {
-        self.as_view().decode_range(start, end)
-    }
-
-    /// Decodes bytes `start..end` into `out[..end - start]` through a reusable `decoder`, without
-    /// allocating once the decoder has grown to a full block.
-    ///
-    /// # Errors
-    /// Returns an error if the range is out of bounds, `out` is shorter than the range, or a
-    /// block is malformed.
-    pub fn decode_range_into(
-        &self,
-        start: usize,
-        end: usize,
-        decoder: &mut ByteDecoder,
-        out: &mut [u8],
-    ) -> Result<()> {
-        self.as_view().decode_range_into(start, end, decoder, out)
-    }
-
-    /// Decodes a single byte at `index` in `O(depth)` time without decoding the surrounding block.
-    pub fn get(&self, index: usize) -> Result<u8> {
-        self.as_view().get(index)
-    }
-
-    /// Evaluates `pred` across all bytes by walking only the `O(depth)` wavelet-tree spine of
-    /// each block (never decoding sibling subtrees).
-    ///
-    /// Returns an LSB-first packed bitmask of length `self.len().div_ceil(8)` with trailing bits
-    /// above `self.len()` cleared to zero.
-    pub fn evaluate_predicate(&self, pred: BytePredicate) -> Result<Vec<u8>> {
-        self.as_view().evaluate_predicate(pred)
-    }
-
-    /// Writes the packed bitmask of [`Self::evaluate_predicate`] into
-    /// `out[..self.len().div_ceil(8)]` through a reusable workspace, without allocating once `ws`
-    /// has grown to a full block.
-    ///
-    /// # Errors
-    /// Returns an error if `out` is shorter than `self.len().div_ceil(8)` bytes, the predicate
-    /// does not apply to a tree, or a block is malformed.
-    pub fn evaluate_predicate_into(
-        &self,
-        pred: BytePredicate,
-        ws: &mut DecodeWorkspace,
-        out: &mut [u8],
-    ) -> Result<()> {
-        self.as_view().evaluate_predicate_into(pred, ws, out)
-    }
-
     /// Returns the exact byte length that [`Self::to_bytes`] writes, without allocating.
     #[must_use]
     pub fn serialized_len(&self) -> usize {
@@ -1398,9 +1281,8 @@ impl EncodedBytes {
 /// A validated PIVCO byte stream that borrows its trees, directory, headers and bodies from buffers
 /// its host owns, such as the separate buffers of a columnar array.
 ///
-/// A view reads exactly as the [`EncodedBytes`] its parts came from: [`EncodedBytes`] serves every
-/// read through [`EncodedBytes::as_view`]. Build one from parts with [`Self::try_new`], or from a
-/// [`compress_bytes`] container with [`Self::parse`].
+/// Borrow an owned stream with [`EncodedBytes::as_view`], build a view from parts with
+/// [`Self::try_new`], or parse a standalone container with [`Self::parse`].
 ///
 /// Block `b` covers bytes `b * BYTE_BLOCK_SIZE..min((b + 1) * BYTE_BLOCK_SIZE, len)` and its encoded
 /// body and node headers are located through the directory. Offsets may span only part of
@@ -1419,16 +1301,37 @@ pub struct BytesView<'a> {
 }
 
 impl<'a> BytesView<'a> {
+    /// Pairs of header and body offsets, including the end sentinel. The high bit of
+    /// a block's ending body offset marks uncompressed bytes.
+    #[inline]
+    #[must_use = "iterate over the offsets to read the block directory"]
+    pub fn block_offsets(&self) -> impl ExactSizeIterator<Item = (u32, u32)> + Clone + '_ {
+        directory_entries(self.offsets)
+    }
+
+    /// Combined size of the headers and bodies spanned by this view.
+    #[must_use]
+    pub fn compressed_bytes(&self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        let n = self.num_blocks();
+        let headers = le_u32_at(self.offsets, 2 * n) - le_u32_at(self.offsets, 0);
+        let bodies = (body_entry(self.offsets, n) & BLOCK_OFFSET_MASK)
+            - (body_entry(self.offsets, 0) & BLOCK_OFFSET_MASK);
+        (headers + bodies) as usize
+    }
+
     /// Builds a view from whole encoded blocks. For a slice, offsets stay relative to
     /// their original buffers. Only the original final block can be short.
     ///
     /// - `trees`: the trees its blocks are coded with (at least one).
     /// - `block_trees`: one little-endian `u16` index into `trees` per block, or empty when every
-    ///   block uses `trees[0]` ([`EncodedBytes::block_trees_le`]).
+    ///   block uses `trees[0]` ([`BytesView::block_trees_le`]).
     /// - `block_offsets`: `ceil(len / BYTE_BLOCK_SIZE) + 1` pairs of little-endian `u32` offsets
-    ///   ([`EncodedBytes::block_offsets_le`]); may be empty when `len == 0`.
-    /// - `headers`: unpadded node headers ([`EncodedBytes::headers`]).
-    /// - `bodies`: block bodies ([`EncodedBytes::bodies`]).
+    ///   ([`BytesView::block_offsets_le`]); may be empty when `len == 0`.
+    /// - `headers`: unpadded node headers ([`BytesView::headers`]).
+    /// - `bodies`: block bodies ([`BytesView::bodies`]).
     ///
     /// Each offset is relative to its own buffer. The buffers may have unrelated
     /// addresses and alignments. Construction validates the directory once.
@@ -1485,7 +1388,7 @@ impl<'a> BytesView<'a> {
         })
     }
 
-    /// Parses a [`compress_bytes`] container into a view that borrows its block offsets and
+    /// Parses a [`crate::compress`] container into a view that borrows its block offsets and
     /// two streams, parsing its trees into `trees` (cleared first).
     pub fn parse(container: &'a [u8], trees: &'a mut Vec<PivcoTree>) -> Result<Self> {
         let view = ContainerView::parse(container, &mut ())?;
@@ -1554,7 +1457,7 @@ impl<'a> BytesView<'a> {
         self.block_trees
     }
 
-    /// The serialized directory. See [`EncodedBytes::block_offsets_le`].
+    /// The serialized directory of little-endian offset pairs.
     #[inline]
     #[must_use]
     pub const fn block_offsets_le(&self) -> &'a [u8] {
@@ -1569,9 +1472,9 @@ impl<'a> BytesView<'a> {
     /// it promises its readers:
     ///
     /// ```
-    /// use pivco::{ByteOptions, EncodedBytes, FormatVersion};
+    /// use pivco::{EncodedBytes, FormatVersion, Strategy};
     ///
-    /// let encoded = EncodedBytes::encode_with_options(b"banana", ByteOptions::pha())?;
+    /// let encoded = EncodedBytes::encode(b"banana", Strategy::Balanced)?;
     /// assert!(encoded.as_view().version() <= FormatVersion::V1);
     /// # Ok::<(), pivco::Error>(())
     /// ```
@@ -1682,7 +1585,7 @@ impl<'a> BytesView<'a> {
     /// concurrent decode needs its own workspace.
     ///
     /// ```
-    /// use pivco::{ByteOptions, DecodeWorkspace, EncodedBytes};
+    /// use pivco::{advanced::ByteOptions, DecodeWorkspace, EncodedBytes};
     ///
     /// let mut workspace = DecodeWorkspace::default();
     /// let mut out = Vec::new();

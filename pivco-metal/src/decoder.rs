@@ -415,7 +415,7 @@ impl MetalDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pivco::{ByteOptions, EncodedBytes};
+    use pivco::{EncodedBytes, advanced::ByteOptions};
 
     #[test]
     #[ignore = "requires a Metal device"]

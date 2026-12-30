@@ -10,7 +10,7 @@
 //! timings, so a kernel change makes them stale until they are refitted.
 //!
 //! ```
-//! use pivco::{ByteEncoder, ByteOptions, histogram, cost::{Model, Target}};
+//! use pivco::{advanced::ByteEncoder, advanced::ByteOptions, histogram, cost::{Model, Target}};
 //! let data = b"abbcabbcabbc";
 //! let tree = ByteEncoder::fit_tree(data, ByteOptions::pha(), false)?;
 //! let cost = Model::new(Target::Avx2).estimate(&tree, &histogram(data), data.len(), true)?;
@@ -23,7 +23,7 @@
 //! [`Model::with_scales`] multiplies the time of selected operations, for example by
 //! ratios measured on the reader. The oracle search prices trees with the same model.
 //!
-//! Size covers the two streams of [`crate::ByteEncoder::encode_block`]. Tree fitting,
+//! Size covers the two streams of [`crate::advanced::ByteEncoder::encode_block`]. Tree fitting,
 //! serialization and container fallback are outside this estimate. Adaptive bitmap
 //! sizes are approximate because a histogram loses symbol order. Use the estimates
 //! for comparing candidates on similar inputs. Measure close calls on the target.

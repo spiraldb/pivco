@@ -15,12 +15,12 @@ use std::fmt::Formatter;
 
 use divan::Bencher;
 use divan::counter::BytesCount;
-use pivco::ByteOptions;
 use pivco::EncodedBytes;
-use pivco::JointEffort;
 use pivco::PivcoTree;
-use pivco::ShallowDepth;
 use pivco::TreeOpcode;
+use pivco::advanced::ByteOptions;
+use pivco::advanced::JointEffort;
+use pivco::advanced::ShallowDepth;
 use pivco_bench::Input;
 use pivco_bench::byte_inputs;
 
@@ -141,7 +141,7 @@ fn bytes_encode(bencher: Bencher, case: Case<u8>) {
         .counter(BytesCount::new(input.len()))
         .bench_local(|| {
             out.clear();
-            pivco::compress_bytes_into(divan::black_box(input), opts, &mut out).unwrap();
+            pivco::advanced::compress_bytes_into(divan::black_box(input), opts, &mut out).unwrap();
             divan::black_box(&out);
         });
 }
@@ -149,7 +149,7 @@ fn bytes_encode(bencher: Bencher, case: Case<u8>) {
 #[divan::bench(args = byte_cases(false), name = concat!("bytes_decode", env!("PIVCO_BENCH_SUFFIX")))]
 fn bytes_decode(bencher: Bencher, case: Case<u8>) {
     let input = &case.input.data;
-    let encoded = pivco::compress_bytes(input, byte_options(case.mode)).unwrap();
+    let encoded = pivco::advanced::compress_bytes(input, byte_options(case.mode)).unwrap();
     let mut out = vec![0u8; input.len()];
     assert_eq!(
         pivco::decompress_bytes_into(&encoded, &mut out).unwrap(),
@@ -206,13 +206,14 @@ fn dickens_flat_decode_into(bencher: Bencher, layout: &str) {
     let opts = ByteOptions::pha().with_segment_blocks(0);
     let fitted = EncodedBytes::encode_with_options(data, opts).unwrap();
     let encode = |vertical| {
-        EncodedBytes::encode_with_tree(data, flat_layout(fitted.tree(), vertical), opts).unwrap()
+        EncodedBytes::encode_with_tree(data, flat_layout(fitted.as_view().tree(), vertical), opts)
+            .unwrap()
     };
     let horizontal = encode(false);
     let vertical = encode(true);
     assert_eq!(horizontal.serialized_len(), vertical.serialized_len());
     assert!(
-        horizontal.bodies() != vertical.bodies(),
+        horizontal.as_view().bodies() != vertical.as_view().bodies(),
         "no complete vertical tile"
     );
     let encoded = match layout {
@@ -221,12 +222,15 @@ fn dickens_flat_decode_into(bencher: Bencher, layout: &str) {
         _ => unreachable!(),
     };
     let mut out = vec![0u8; data.len()];
-    encoded.decode_into(&mut out).unwrap();
+    encoded.as_view().decode_into(&mut out).unwrap();
     assert!(&out == data, "{layout} round trip mismatch");
     bencher
         .counter(BytesCount::new(data.len()))
         .bench_local(|| {
-            divan::black_box(&encoded).decode_into(&mut out).unwrap();
+            divan::black_box(&encoded)
+                .as_view()
+                .decode_into(&mut out)
+                .unwrap();
             divan::black_box(&out);
         });
 }
@@ -252,7 +256,7 @@ fn fast_root_decode_into(bencher: Bencher, name: &str) {
         .with_joint_effort(JointEffort::Fast)
         .with_segment_blocks(0);
     let encoded = EncodedBytes::encode_with_options(&data, opts).unwrap();
-    let tree = encoded.tree().to_bytes();
+    let tree = encoded.as_view().tree().to_bytes();
     assert_eq!(tree[0], TreeOpcode::Internal.to_byte());
     if name == "hits.URL" {
         assert_eq!(tree[1], TreeOpcode::Flat { depth: 4 }.to_byte());
@@ -264,12 +268,15 @@ fn fast_root_decode_into(bencher: Bencher, name: &str) {
         assert_eq!(tree[10], TreeOpcode::Internal.to_byte());
     }
     let mut out = vec![0; data.len()];
-    encoded.decode_into(&mut out).unwrap();
+    encoded.as_view().decode_into(&mut out).unwrap();
     assert!(out == data);
     bencher
         .counter(BytesCount::new(data.len()))
         .bench_local(|| {
-            divan::black_box(&encoded).decode_into(&mut out).unwrap();
+            divan::black_box(&encoded)
+                .as_view()
+                .decode_into(&mut out)
+                .unwrap();
             divan::black_box(&out);
         });
 }
@@ -291,12 +298,15 @@ fn ph_d3_decode_into(bencher: Bencher, input: &Input<u8>) {
         .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
     let encoded = EncodedBytes::encode_with_options(&input.data, opts).unwrap();
     let mut out = vec![0u8; input.data.len()];
-    encoded.decode_into(&mut out).unwrap();
+    encoded.as_view().decode_into(&mut out).unwrap();
     assert!(out == input.data, "{input}: round trip mismatch");
     bencher
         .counter(BytesCount::new(input.data.len()))
         .bench_local(|| {
-            divan::black_box(&encoded).decode_into(&mut out).unwrap();
+            divan::black_box(&encoded)
+                .as_view()
+                .decode_into(&mut out)
+                .unwrap();
             divan::black_box(&out);
         });
 }
@@ -313,8 +323,8 @@ fn c_bytes_encode(bencher: Bencher, case: Case<u8>) {
         .bench_local(|| {
             divan::black_box(c::compress_with_effort(
                 divan::black_box(input),
-                opts.pha_enabled,
-                opts.joint_effort,
+                opts.pha_enabled(),
+                opts.joint_effort(),
                 &mut out,
             ))
         });
@@ -327,7 +337,7 @@ fn c_bytes_decode(bencher: Bencher, case: Case<u8>) {
     let input = &case.input.data;
     let opts = byte_options(case.mode);
     let mut encoded = vec![0u8; c::compress_bound(input.len())];
-    let len = c::compress_with_effort(input, opts.pha_enabled, opts.joint_effort, &mut encoded);
+    let len = c::compress_with_effort(input, opts.pha_enabled(), opts.joint_effort(), &mut encoded);
     encoded.truncate(len);
     let mut out = vec![0u8; input.len()];
     assert_eq!(c::decompress(&encoded, &mut out), input.len());

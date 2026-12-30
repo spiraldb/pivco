@@ -230,7 +230,7 @@ fn main() -> Result<()> {
         if replay != wire {
             return Err("encoder replay changed stream bytes".into());
         }
-        if pivco::decompress_bytes(&wire)? != data {
+        if pivco::decompress(&wire)? != data {
             return Err("CPU round-trip failed".into());
         }
         let index = if let Some(index) = streams.iter().position(|s| s.wire == wire) {
