@@ -1,96 +1,164 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! Example caller-owned policy for a stream of related chunks.
-//! Try the last successful tree first and retain up to eight alphabets.
+//! Example policy for streams of fixed-size chunks. All decisions about
+//! trying, replacing and retaining trees live with the caller.
 
-use pivco::{CompressionTree, Compressor, Error, Result, Strategy, histogram};
-use std::collections::VecDeque;
+use pivco::{CompressionTree, Compressor, Error, Result, Strategy};
+
+const MAX_TREES: usize = 8;
+const TRAINING_BYTES: usize = 64 * 1024;
+
+/// A bounded sample catches distribution changes even when a tree covers
+/// every byte and would encode the new distribution at the same size.
+struct Sample {
+    counts: [u16; 256],
+    len: u16,
+}
+
+impl Sample {
+    fn new(input: &[u8]) -> Self {
+        let mut sample = Self {
+            counts: [0; 256],
+            len: 0,
+        };
+        // At most 32 windows of 16 bytes, regardless of the chunk size.
+        for stripe in input.chunks(input.len().div_ceil(32)) {
+            for &byte in stripe.iter().take(16) {
+                sample.counts[usize::from(byte)] += 1;
+                sample.len += 1;
+            }
+        }
+        sample
+    }
+
+    fn similar(&self, other: &Self) -> bool {
+        // Each observation moving between buckets contributes two to the
+        // distance. Permit up to 40% of the sampled mass to move.
+        let distance: u16 = self
+            .counts
+            .iter()
+            .zip(&other.counts)
+            .map(|(a, b)| a.abs_diff(*b))
+            .sum();
+        distance * 5 <= self.len * 4
+    }
+}
 
 pub struct TreeCache {
     strategy: Strategy,
-    recent: VecDeque<Entry>,
+    recent: Vec<Entry>,
 }
 
 struct Entry {
-    tree: Box<CompressionTree>,
+    tree: CompressionTree,
     chunk_len: usize,
-    excess_per_byte: f64,
+    sample: Sample,
+    baseline: usize,
 }
 
 impl TreeCache {
     pub fn new(strategy: Strategy) -> Self {
         Self {
             strategy,
-            recent: VecDeque::new(),
+            recent: Vec::new(),
         }
     }
 
-    /// Return true when a previously fitted tree supplied the output.
+    /// Append one container. Return true if a cached tree supplied the output.
     pub fn compress_into(
         &mut self,
         compressor: &mut Compressor,
         input: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<bool> {
-        // Avoid learning a baseline from a short final chunk.
         if input.len() < 256 {
             compressor.compress_into(input, self.strategy, out)?;
             return Ok(false);
         }
         let start = out.len();
-        // Compare excess over the entropy of *this* chunk. A tree that
-        // worked on noisy data must not keep accepting raw runs of zeros.
-        let n = input.len() as f64;
-        let entropy_bits = histogram(input)
-            .into_iter()
-            .filter(|&count| count != 0)
-            .map(|count| count as f64 * (n / count as f64).log2())
-            .sum::<f64>();
-        let excess = |bytes: usize| (8.0 * bytes as f64 - entropy_bits) / n;
+        let sample = Sample::new(input);
+        let mut missing = false;
         let mut attempts = 0;
-        let mut i = 0;
-        while i < self.recent.len() && attempts < 2 {
-            let entry = &self.recent[i];
-            // Compare like-sized chunks so the same tree and directory
-            // contribute the same fixed cost. A short tail gets its own fit.
-            if entry.chunk_len != input.len() {
-                i += 1;
+        for (i, entry) in self.recent.iter().enumerate() {
+            if attempts == 2 {
+                break;
+            }
+            if entry.chunk_len != input.len() || !sample.similar(&entry.sample) {
                 continue;
             }
-            // The first try checks the alphabet while encoding. After a
-            // miss, screen the remaining entries before another full encode.
-            if attempts > 0 && !entry.tree.covers(input) {
-                i += 1;
+            // Try the first plausible tree without a separate coverage scan.
+            // After a miss, screen older trees before paying for another encode.
+            if attempts != 0 && !entry.tree.covers(input) {
                 continue;
             }
             attempts += 1;
             match compressor.compress_with_tree_into(input, &entry.tree, out) {
                 Err(Error::MissingSymbol { .. }) => {
-                    i += 1;
+                    missing = true;
                     continue;
                 }
                 Err(err) => return Err(err),
                 Ok(()) => {}
             }
-            // The fixed cost of the same tree cancels in the difference.
-            if excess(out.len() - start) <= entry.excess_per_byte + 0.30 {
-                self.recent.make_contiguous()[..=i].rotate_right(1);
-                return Ok(true);
+            let size = out.len() - start;
+            // Anchor the half-bit allowance to the fit, so gradual drift
+            // cannot keep raising the threshold.
+            if size > entry.baseline.saturating_add(input.len() / 16) {
+                out.truncate(start);
+                continue;
+            }
+            self.recent[..=i].rotate_right(1);
+            return Ok(true);
+        }
+
+        let tree = self.refit(compressor, input, out, &sample, missing)?;
+        let size = out.len() - start;
+        if size < input.len() {
+            self.recent.truncate(MAX_TREES - 1);
+            self.recent.insert(
+                0,
+                Entry {
+                    tree,
+                    chunk_len: input.len(),
+                    sample,
+                    baseline: size,
+                },
+            );
+        }
+        Ok(false)
+    }
+
+    fn refit(
+        &self,
+        compressor: &mut Compressor,
+        input: &[u8],
+        out: &mut Vec<u8>,
+        sample: &Sample,
+        missing: bool,
+    ) -> Result<CompressionTree> {
+        // Rare bytes can alternate between otherwise similar text chunks.
+        // After a coverage miss on a broad alphabet, include every possible
+        // byte once in the training data. Only the real input is encoded.
+        if missing
+            && input.len() >= TRAINING_BYTES
+            && sample.counts.iter().filter(|&&count| count != 0).count() > 32
+        {
+            let mut training = Vec::with_capacity(TRAINING_BYTES + 256);
+            for stripe in input.chunks(input.len().div_ceil(32)) {
+                training.extend_from_slice(&stripe[..stripe.len().min(TRAINING_BYTES / 32)]);
+            }
+            training.extend(0..=255);
+            let tree = compressor.fit_tree(&training, self.strategy)?;
+            let start = out.len();
+            compressor.compress_with_tree_into(input, &tree, out)?;
+            if out.len() - start < input.len() {
+                return Ok(tree);
             }
             out.truncate(start);
-            self.recent.remove(i);
         }
         let (wire, tree) = compressor.compress_and_fit(input, self.strategy)?;
-        if wire.len() < input.len() {
-            self.recent.truncate(7);
-            self.recent.push_front(Entry {
-                tree: Box::new(tree),
-                chunk_len: input.len(),
-                excess_per_byte: excess(wire.len()),
-            });
-        }
         out.extend_from_slice(&wire);
-        Ok(false)
+        Ok(tree)
     }
 }
