@@ -204,7 +204,7 @@ fn dickens_layouts() -> &'static [&'static str] {
 fn dickens_flat_decode_into(bencher: Bencher, layout: &str) {
     let data = &ci_input("silesia.dickens").data;
     let opts = ByteOptions::pha().with_segment_blocks(0);
-    let fitted = EncodedBytes::encode(data, opts).unwrap();
+    let fitted = EncodedBytes::encode_with_options(data, opts).unwrap();
     let encode = |vertical| {
         EncodedBytes::encode_with_tree(data, flat_layout(fitted.tree(), vertical), opts).unwrap()
     };
@@ -251,7 +251,7 @@ fn fast_root_decode_into(bencher: Bencher, name: &str) {
     let opts = ByteOptions::pha()
         .with_joint_effort(JointEffort::Fast)
         .with_segment_blocks(0);
-    let encoded = EncodedBytes::encode(&data, opts).unwrap();
+    let encoded = EncodedBytes::encode_with_options(&data, opts).unwrap();
     let tree = encoded.tree().to_bytes();
     assert_eq!(tree[0], TreeOpcode::Internal.to_byte());
     if name == "hits.URL" {
@@ -289,7 +289,7 @@ fn ph_d3_decode_into(bencher: Bencher, input: &Input<u8>) {
     let opts = ByteOptions::ph()
         .with_segment_blocks(0)
         .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
-    let encoded = EncodedBytes::encode(&input.data, opts).unwrap();
+    let encoded = EncodedBytes::encode_with_options(&input.data, opts).unwrap();
     let mut out = vec![0u8; input.data.len()];
     encoded.decode_into(&mut out).unwrap();
     assert!(out == input.data, "{input}: round trip mismatch");

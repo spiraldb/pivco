@@ -31,7 +31,7 @@ use crate::TreeOpcode;
 /// ([`FormatFeatures::since`]) records the version that introduced it. A stream's version is
 /// the newest version among the values it uses.
 ///
-/// - **Writers** target a version with [`ByteOptions::with_version`](crate::ByteOptions::with_version)
+/// - **Writers** target a version with [`crate::Compressor::with_max_version`]
 ///   (default [`Self::LATEST`]) and fail rather than write a value newer than it.
 /// - **Byte containers** store the stream's version in header byte `4`.
 /// - **Hosts of independent buffers**, which store no version, compare
@@ -43,16 +43,17 @@ use crate::TreeOpcode;
 /// # Examples
 ///
 /// ```
-/// use pivco::{ByteOptions, EncodedBytes, FormatVersion};
+/// use pivco::{Compressor, EncodedBytes, FormatVersion, Strategy};
 ///
-/// let opts = ByteOptions::pha().with_version(FormatVersion::V1);
-/// let encoded = EncodedBytes::encode(b"banana bandana", opts)?;
+/// let mut compressor = Compressor::new().with_max_version(FormatVersion::V1);
+/// let wire = compressor.compress(b"banana bandana", Strategy::Balanced)?;
+/// let encoded = EncodedBytes::from_bytes(&wire)?;
 ///
 /// // A host whose readers support only version 1 checks the stream before accepting it.
 /// assert!(encoded.as_view().version() <= FormatVersion::V1);
 ///
 /// // The container records the version in byte 4.
-/// assert_eq!(encoded.to_bytes()?[4], FormatVersion::V1.to_byte());
+/// assert_eq!(wire[4], FormatVersion::V1.to_byte());
 /// assert!(FormatVersion::from_byte(0).is_err());
 /// # Ok::<(), pivco::Error>(())
 /// ```

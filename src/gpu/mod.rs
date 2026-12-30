@@ -269,7 +269,7 @@ fn gpu_plan_rejects_invalid_framing() -> Result<()> {
     use crate::{ByteOptions, EncodedBytes};
     // A single binary split with a nine-byte raw bitmap, padded to twelve.
     let input = core::array::from_fn::<_, 65, _>(|i| (i % 2) as u8);
-    let mut parts = EncodedBytes::encode(&input, ByteOptions::ph())?.into_parts();
+    let mut parts = EncodedBytes::encode_with_options(&input, ByteOptions::ph())?.into_parts();
     DecodePlan::new(parts.try_view()?)?;
     assert_eq!(parts.bodies.len(), 12);
     parts.bodies[11] = 1;
@@ -285,7 +285,7 @@ fn gpu_plan_rejects_invalid_framing() -> Result<()> {
 fn raw_gpu_blocks_skip_tree_storage() -> Result<()> {
     use crate::{ByteOptions, EncodedBytes};
     let all: Vec<u8> = (0..=255).cycle().take(4096).collect();
-    let encoded = EncodedBytes::encode(&all, ByteOptions::ph())?;
+    let encoded = EncodedBytes::encode_with_options(&all, ByteOptions::ph())?;
     let view = encoded.as_view();
     assert!((0..view.num_blocks()).all(|i| view.block_is_raw(i)));
     let plan = DecodePlan::new(view)?;
@@ -370,7 +370,8 @@ fn gpu_batch_compacts_slices_and_rebases_jobs() -> Result<()> {
     let data: Vec<_> = (0..=3 * crate::BYTE_BLOCK_SIZE)
         .map(|i| (i % crate::BYTE_BLOCK_SIZE % 3) as u8)
         .collect();
-    let encoded = EncodedBytes::encode(&data, ByteOptions::ph().with_allow_flat(false))?;
+    let encoded =
+        EncodedBytes::encode_with_options(&data, ByteOptions::ph().with_allow_flat(false))?;
     let view = encoded.as_view();
     let one = DecodePlan::new(view.slice_blocks(1..2)?)?;
     let (plan, spans) = DecodePlan::batch(&[
@@ -406,7 +407,8 @@ fn gpu_batch_rejects_bad_padding_after_valid_input() -> Result<()> {
     use crate::{ByteOptions, EncodedBytes};
 
     let data: Vec<_> = (0..1025).map(|i| (i % 3) as u8).collect();
-    let encoded = EncodedBytes::encode(&data, ByteOptions::ph().with_allow_flat(false))?;
+    let encoded =
+        EncodedBytes::encode_with_options(&data, ByteOptions::ph().with_allow_flat(false))?;
     let mut bad = encoded.clone().into_parts();
     *bad.bodies.last_mut().unwrap() = 1;
     assert!(DecodePlan::batch(&[encoded.as_view(), bad.try_view()?]).is_err());

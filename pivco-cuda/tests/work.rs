@@ -11,7 +11,7 @@ fn terminal_entropy_fusion_removes_rank_traffic() -> Result<()> {
     let input: Vec<u8> = (0..32768)
         .map(|i| if i % 17 == 0 { 255 } else { 0 })
         .collect();
-    let encoded = EncodedBytes::encode(&input, ByteOptions::pha())?;
+    let encoded = EncodedBytes::encode_with_options(&input, ByteOptions::pha())?;
     let mut gpu = CudaDecoder::new(encoded.as_view())?;
     let general = gpu.work(Kernel::General);
     let fused = gpu.work(Kernel::Specialized);
@@ -38,7 +38,7 @@ fn raw_native_layout_accounts_for_the_executed_fallback() -> Result<()> {
     let input: Vec<u8> = (0..65539usize)
         .map(|i| ((i * 173 + i / 256) & 255) as u8)
         .collect();
-    let encoded = EncodedBytes::encode(&input, ByteOptions::ph())?;
+    let encoded = EncodedBytes::encode_with_options(&input, ByteOptions::ph())?;
     assert!(encoded.as_view().block_is_raw(0));
     let mut gpu = CudaDecoder::new(encoded.as_view())?;
     assert_eq!(gpu.work(Kernel::General), gpu.work(Kernel::Specialized));

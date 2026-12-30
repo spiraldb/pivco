@@ -35,7 +35,7 @@ pub fn corrupt_bitmaps(
                 }
             })
             .collect();
-        let bytes = EncodedBytes::encode(&data, opts)?;
+        let bytes = EncodedBytes::encode_with_options(&data, opts)?;
         let plan = DecodePlan::new(bytes.as_view())?;
         let node = plan
             .nodes

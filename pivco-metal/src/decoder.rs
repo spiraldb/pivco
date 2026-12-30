@@ -435,7 +435,7 @@ mod tests {
         ];
         for (data, opts) in cases {
             let data: alloc::vec::Vec<u8> = data;
-            let encoded = EncodedBytes::encode(&data, opts)?;
+            let encoded = EncodedBytes::encode_with_options(&data, opts)?;
             for reference in [false, true] {
                 let mut decoder = device.prepare(encoded.as_view())?;
                 decoder.set_reference(reference);
@@ -454,8 +454,8 @@ mod tests {
         let device = MetalDevice::system_default()?.unwrap();
         let flags: alloc::vec::Vec<_> = (0..65541).map(|i| u8::from(i % 43 < 2)).collect();
         let flipped: alloc::vec::Vec<_> = flags.iter().map(|v| v ^ 1).collect();
-        let first = EncodedBytes::encode(&flags, ByteOptions::pha())?;
-        let second = EncodedBytes::encode(&flipped, ByteOptions::pha())?;
+        let first = EncodedBytes::encode_with_options(&flags, ByteOptions::pha())?;
+        let second = EncodedBytes::encode_with_options(&flipped, ByteOptions::pha())?;
         let mut decoder = device.prepare(first.as_view())?;
         assert_eq!(decoder.decode_shared()?, flags);
         let output = decoder.buffers[8].clone();
@@ -469,7 +469,7 @@ mod tests {
     #[ignore = "requires a Metal device"]
     fn consume_resident_output_and_reuse_after_completion() -> Result<()> {
         let device = MetalDevice::system_default()?.unwrap();
-        let encoded = EncodedBytes::encode(&[3, 7, 3, 7], ByteOptions::ph())?;
+        let encoded = EncodedBytes::encode_with_options(&[3, 7, 3, 7], ByteOptions::ph())?;
         let mut decoder = device.prepare(encoded.as_view())?;
         let command = device.0.queue.commandBuffer().unwrap();
         let copy = allocate(&device.0.device, 4, SHARED)?;

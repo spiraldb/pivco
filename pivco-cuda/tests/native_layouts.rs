@@ -379,7 +379,7 @@ fn coalesced_copy_or_fill_and_tails() -> Result<()> {
             })
             .collect();
         let opts = ByteOptions::ph().with_segment_blocks(1);
-        let encoded = pivco::EncodedBytes::encode(&input, opts)?;
+        let encoded = pivco::EncodedBytes::encode_with_options(&input, opts)?;
         verify(encoded.as_view(), &input)?;
         verify(
             encoded.as_view().slice_blocks(1..encoded.num_blocks())?,

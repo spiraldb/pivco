@@ -304,7 +304,7 @@ mod tests {
         let data: Vec<_> = (0..14003)
             .map(|i| if i % 7 > 1 { 0 } else { (i % 19) as u8 })
             .collect();
-        let stream = EncodedBytes::encode(&data, pivco::ByteOptions::pha()).unwrap();
+        let stream = EncodedBytes::encode_with_options(&data, pivco::ByteOptions::pha()).unwrap();
         let mut terms = crate::features(stream.as_view()).unwrap();
         for value in terms.values_mut() {
             *value = 0;

@@ -22,9 +22,10 @@
 
 use alloc::vec::Vec;
 
-use crate::bytes::{ByteEncoder, ByteOptions, BytesView};
-use crate::cost::{Model, Target};
-use crate::tree::{PivcoTreeMode, histogram};
+use crate::bytes::{ByteEncoder, ByteOptions};
+use crate::cost::Target;
+use crate::search::Search;
+use crate::tree::PivcoTreeMode;
 use crate::{JointEffort, Result, ShallowDepth};
 
 /// Size tolerance over the smallest container the encoder finds for an input.
@@ -81,13 +82,6 @@ pub struct BudgetChoice {
     pub candidates: usize,
 }
 
-/// Choose among candidates within this fraction of the fastest modeled decode the smallest one.
-/// Near-ties are common, so a small band trades no measurable speed for size.
-const TIE_BAND: f64 = 1.02;
-
-/// Pessimistic per-byte cost for a block the model cannot estimate.
-const UNKNOWN_NS_PER_BYTE: f64 = 1.0;
-
 /// Both the budgeted encoder and offline search sample only the fast preset.
 pub(crate) fn preset(base: ByteOptions, effort: JointEffort) -> ByteOptions {
     base.with_allow_flat(true)
@@ -118,31 +112,6 @@ pub(crate) fn candidates(base: ByteOptions) -> Vec<ByteOptions> {
         out.push(exact.with_segment_blocks(0));
     }
     out
-}
-
-/// Modeled decode time of `container`, encoded with PHA bitmaps if `pha`, from the exact
-/// histogram of each of its blocks.
-fn model_ns(
-    model: &Model,
-    container: &[u8],
-    hists: &[[u64; 256]],
-    pha: bool,
-    trees: &mut Vec<crate::PivcoTree>,
-) -> Result<f64> {
-    let view = BytesView::parse(container, trees)?;
-    let mut ns = 0.0;
-    for (b, hist) in hists.iter().enumerate() {
-        let len = view.block_len(b);
-        ns += if view.block_is_raw(b) {
-            model.raw_decode_ns(len)
-        } else {
-            match model.estimate(view.block_tree(b), hist, len, pha) {
-                Ok(est) => est.decode_ns(),
-                Err(_) => len as f64 * UNKNOWN_NS_PER_BYTE,
-            }
-        };
-    }
-    Ok(ns)
 }
 
 /// Compresses `input` within `budget` for readers on `target`, appending the container to `out`.
@@ -177,85 +146,11 @@ pub(crate) fn budgeted_into_with(
     budget: SizeBudget,
     target: Target,
     out: &mut Vec<u8>,
-    mut encode: impl FnMut(ByteOptions, &mut Vec<u8>) -> Result<()>,
+    encode: impl FnMut(ByteOptions, &mut Vec<u8>) -> Result<()>,
 ) -> Result<BudgetChoice> {
-    let cands = candidates(base);
-    if input.is_empty() {
-        let start = out.len();
-        if let Err(e) = encode(cands[0], out) {
-            out.truncate(start);
-            return Err(e);
-        }
-        return Ok(BudgetChoice {
-            options: cands[0],
-            bytes: out.len() - start,
-            smallest_bytes: out.len() - start,
-            model_decode_ns: 0.0,
-            candidates: 1,
-        });
-    }
-    let mut encoded: Vec<(ByteOptions, Vec<u8>)> = Vec::with_capacity(cands.len());
-    let mut buf = Vec::new();
-    let mut successful = 0;
-    let mut smallest = usize::MAX;
-    let mut limit = usize::MAX;
-    for (i, &opts) in cands.iter().enumerate() {
-        buf.clear();
-        if let Err(e) = encode(opts, &mut buf) {
-            // The first candidate must succeed; the others may hit a limit the first does not.
-            if i == 0 {
-                return Err(e);
-            }
-            continue;
-        }
-        successful += 1;
-        if buf.len() < smallest {
-            // The limit only tightens as smaller containers arrive.
-            smallest = buf.len();
-            limit = budget.limit(smallest);
-            encoded.retain(|(_, prev)| prev.len() <= limit);
-        }
-        // Identical containers have the same model score within this bitmap
-        // family. Keep the earliest options to preserve tie breaking.
-        if buf.len() <= limit && !encoded.iter().any(|(_, prev)| *prev == buf) {
-            encoded.push((opts, core::mem::take(&mut buf)));
-        }
-    }
-
-    // Model each container within the limit from its own block trees and exact block histograms.
-    let mut trees = Vec::new();
-    let first = BytesView::parse(&encoded[0].1, &mut trees)?;
-    let mut hists = Vec::new();
-    let mut start = 0;
-    while start < input.len() {
-        let len = first.block_len(hists.len());
-        hists.push(histogram(&input[start..start + len]));
-        start += len;
-    }
-    let model = Model::new(target);
-    let mut scored: Vec<(usize, f64)> = Vec::with_capacity(encoded.len());
-    for (i, (opts, buf)) in encoded.iter().enumerate() {
-        let ns = model_ns(&model, buf, &hists, opts.pha_enabled, &mut trees)?;
-        scored.push((i, ns));
-    }
-    let best = scored
-        .iter()
-        .map(|&(_, ns)| ns)
-        .fold(f64::INFINITY, f64::min);
-    let &(pick, ns) = scored
-        .iter()
-        .filter(|&&(_, ns)| ns <= best * TIE_BAND)
-        .min_by_key(|&&(i, _)| (encoded[i].1.len(), i))
-        .unwrap_or(&scored[0]);
-    let (options, buf) = &encoded[pick];
-    out.extend_from_slice(buf);
-    Ok(BudgetChoice {
-        options: *options,
-        bytes: buf.len(),
-        smallest_bytes: smallest,
-        model_decode_ns: ns,
-        candidates: successful,
-    })
+    let (choice, wire) = Search::Budgeted(budget, target).wire(input, base, encode)?;
+    out.extend_from_slice(&wire);
+    Ok(choice)
 }
 
 /// Compresses `input` within `budget`, modeling decode on the SIMD target the decoder dispatches

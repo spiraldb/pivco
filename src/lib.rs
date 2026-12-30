@@ -6,13 +6,19 @@
 //! Rust implementation of the PIVCO-Huffman wavelet-tree compression codec for arbitrary byte
 //! streams (`0..=255`).
 //!
-//! - **General 256-symbol byte codec** ([`EncodedBytes`], [`ByteEncoder`], [`ByteDecoder`],
-//!   [`compress_bytes`], [`decompress_bytes`]): length-limited (`<= 11`) flat-aware Huffman trees
-//!   (`PH` raw bitmaps + equal-depth flat-subtree unpack) and optional `OrderPreserving` trees for direct `<` / `<=` / `>` / `>=` bitmap predicate
-//!   pushdown and `O(depth)` point random access ([`decode_symbol_at`]).
-//! - **Zero-copy borrowed view** ([`BytesView`]): every [`EncodedBytes`] read, served from trees,
-//!   block offsets, headers and bodies. [`EncodedBytes::into_parts`] transfers the buffers to a
-//!   host that chooses their alignment and physical placement.
+//! Use [`compress`] with a [`Strategy`] to write a standalone container, and
+//! [`decompress`] to read one. A [`Compressor`] reuses scratch across calls.
+//!
+//! ```
+//! use pivco::{compress, decompress, Strategy};
+//! let wire = compress(b"banana", Strategy::Balanced)?;
+//! assert_eq!(decompress(&wire)?, b"banana");
+//! # Ok::<(), pivco::Error>(())
+//! ```
+//!
+//! - **Zero-copy borrowed view** ([`BytesView`]): use [`EncodedBytes::as_view`] for
+//!   decoding, ranges, scalar access, and predicates. [`EncodedBytes::into_parts`]
+//!   transfers the buffers to a host that chooses their alignment and placement.
 //!
 //! `FORMAT.md` defines the wire format and its extension rules. [`FormatFeatures`] holds a
 //! stream's feature bits, and [`TreeOpcode`], [`BitmapMarker`] and [`ContainerHeader`] parse the
@@ -104,6 +110,7 @@ mod bytes;
 #[cfg(feature = "candidates")]
 pub mod candidates;
 mod codec;
+mod compressor;
 pub mod cost;
 mod error;
 mod format;
@@ -111,7 +118,9 @@ mod format;
 pub mod gpu;
 pub mod inspect;
 mod joint;
+mod search;
 mod simd;
+mod strategy;
 mod tree;
 mod vertical;
 mod wire;
@@ -132,6 +141,7 @@ pub use bytes::TreeCache;
 pub use bytes::compress_bytes;
 pub use bytes::compress_bytes_into;
 pub use bytes::decode_symbol_at;
+pub use bytes::decompress_bytes as decompress;
 pub use bytes::decompress_bytes;
 pub use bytes::decompress_bytes_into;
 pub use bytes::decompressed_len;
@@ -139,6 +149,7 @@ pub use bytes::estimate_byte_compressed_bits;
 pub use codec::ByteBlock;
 pub use codec::DecodeWorkspace;
 pub use codec::RankPredicate;
+pub use compressor::{Compressor, compress};
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
@@ -146,6 +157,7 @@ pub use format::FormatVersion;
 pub use joint::JointEffort;
 pub use joint::ShallowDepth;
 pub use joint::joint_optimize_lengths;
+pub use strategy::Strategy;
 pub use tree::EMPTY_TREE_BYTES;
 pub use tree::MAX_CODE_LEN;
 pub use tree::MAX_SYMBOLS;

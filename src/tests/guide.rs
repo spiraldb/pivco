@@ -33,7 +33,7 @@ fn spans(tree: &PivcoTree, block: &[u8]) -> Result<Vec<u8>> {
 
 /// The headers, then the bodies, of a whole stream.
 fn stream_spans(input: &[u8], opts: ByteOptions) -> Result<Vec<u8>> {
-    let encoded = EncodedBytes::encode(input, opts)?;
+    let encoded = EncodedBytes::encode_with_options(input, opts)?;
     let mut out = encoded.headers().to_vec();
     out.extend_from_slice(encoded.bodies());
     Ok(out)

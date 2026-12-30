@@ -17,7 +17,7 @@ mod rans;
 const KERNELS: &[Kernel] = &[Kernel::General, Kernel::Specialized];
 
 fn check(input: &[u8], opts: ByteOptions) {
-    let encoded = EncodedBytes::encode(input, opts).unwrap();
+    let encoded = EncodedBytes::encode_with_options(input, opts).unwrap();
     assert_eq!(encoded.decode().unwrap(), input);
     let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
     for &kernel in KERNELS {
@@ -256,7 +256,7 @@ fn mixed_binary_entropy_blocks_and_unaligned_tail() {
         })
         .collect();
     let opts = ByteOptions::pha().with_segment_blocks(0);
-    let encoded = EncodedBytes::encode(&input, opts).unwrap();
+    let encoded = EncodedBytes::encode_with_options(&input, opts).unwrap();
     let plan = pivco::gpu::DecodePlan::new(encoded.as_view()).unwrap();
     assert!(plan.nodes.iter().any(|n| (17..=18).contains(&n.kind)));
     assert!(plan.nodes.iter().any(|n| (32..64).contains(&n.kind)));

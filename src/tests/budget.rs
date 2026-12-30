@@ -286,14 +286,14 @@ fn budget_counts_identical_streams_and_keeps_first_options() -> Result<()> {
 }
 
 #[test]
-fn budget_skips_candidates_that_fail() -> Result<()> {
+fn budget_skips_only_later_candidates_that_exceed_limits() -> Result<()> {
     let input = text(20 << 10);
     for base in BASES {
         let encode = |opts: ByteOptions, buf: &mut Vec<u8>| {
             assert!(buf.as_slice().is_empty());
             if opts.joint_effort == JointEffort::Exact {
                 buf.push(0);
-                return Err(Error::Backend("refused".into()));
+                return Err(Error::LimitExceeded("too large".into()));
             }
             buf.extend(compress_bytes(&input, opts)?);
             Ok(())
@@ -310,6 +310,25 @@ fn budget_skips_candidates_that_fail() -> Result<()> {
         assert_eq!(choice.candidates, 5);
         assert_ne!(choice.options.joint_effort, JointEffort::Exact);
         assert_eq!(out[1..], compress_bytes(&input, choice.options)?);
+
+        // A later unexpected failure must not silently change the winner.
+        let mut prefix = vec![7];
+        let err = budgeted_into_with(
+            &input,
+            base,
+            SizeBudget::Fast,
+            Target::Avx2,
+            &mut prefix,
+            |opts, buf| {
+                if opts.joint_effort == JointEffort::Exact {
+                    return Err(Error::InvalidData("bad candidate".into()));
+                }
+                buf.extend(compress_bytes(&input, opts)?);
+                Ok(())
+            },
+        );
+        assert!(matches!(err, Err(Error::InvalidData(_))));
+        assert_eq!(prefix, [7]);
 
         // The first candidate must encode; when it does not, `out` is left as it was.
         for input in [&input[..], &[]] {

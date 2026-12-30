@@ -11,15 +11,15 @@ the shader library and builds the pipelines. A machine without an exposed
 Metal device returns `Ok(None)`, so the application can choose the CPU decoder.
 
 ```rust
-use pivco::{ByteOptions, EncodedBytes, Result};
+use pivco::{EncodedBytes, Result, Strategy};
 use pivco_metal::MetalDevice;
 
 fn example() -> Result<()> {
     let Some(device) = MetalDevice::system_default()? else {
         return Ok(());
     };
-    let a = EncodedBytes::encode(b"banana", ByteOptions::pha())?;
-    let b = EncodedBytes::encode(b"apple", ByteOptions::ph())?;
+    let a = EncodedBytes::encode(b"banana", Strategy::Balanced)?;
+    let b = EncodedBytes::encode(b"apple", Strategy::Fast)?;
     let mut batch = device.prepare_batch(&[a.as_view(), b.as_view()])?;
     assert_eq!(batch.decode_shared()?, b"bananaapple");
 

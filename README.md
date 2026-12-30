@@ -8,12 +8,50 @@ A Rust implementation of the [PIVCO-Huffman](https://github.com/MarcinZukowski/p
 
 PIVCO-Huffman applies PIVoted COding to Huffman coding: instead of decoding symbols one at a time via table lookup, it processes an entire block of symbols simultaneously using bottom-up SIMD wavelet-tree merges (`PH`), optional skewed-bitmap compression (`PHA`), and equal-depth flat-subtree SIMD unpacking.
 
+## Choosing a strategy
+
+Start with `Balanced`. Every strategy writes a standalone container that the same decoder reads.
+
+```rust
+use pivco::{Strategy, compress, decompress};
+
+let wire = compress(b"banana", Strategy::Balanced)?;
+assert_eq!(decompress(&wire)?, b"banana");
+# Ok::<(), pivco::Error>(())
+```
+
+| Strategy | When to use it |
+| --- | --- |
+| `Fast` | Prioritize encode speed with sampled histograms and raw bitmaps. |
+| `Balanced` (default) | Use Huffman coding with adaptive bitmap compression. |
+| `Compact` | Try several adaptive encodings and keep the smallest measured container. |
+| `OrderPreserving` | Evaluate ordered comparisons directly on the compressed data. |
+| `Budgeted(SizeBudget::Small)` | Favor fast modeled decode on this host within 5% of the smallest candidate. |
+
+`Compact` and `Budgeted` can run up to seven full encodes. `SizeBudget` sets the
+tolerance relative to the smallest candidate for this input. `XSmall` allows 1%,
+`Small` 5%, `Regular` 20% and `Fast` 50%. A budget is relative to the candidates
+tried, so it cannot guarantee an absolute byte limit.
+
 ## Independent buffers
 
 `EncodedBytes::encode` produces an owned stream. Use `as_view()` to read it, or
 `into_parts()` to take its trees, directory, node headers and bodies without copying.
 A columnar host can align each buffer independently and construct a `BytesView` from
 borrowed slices. Reuse that view for decoding, lookups, ranges and predicates.
+
+```rust
+use pivco::{BytePredicate, EncodedBytes, Strategy};
+
+let encoded = EncodedBytes::encode(b"banana", Strategy::OrderPreserving)?;
+let view = encoded.as_view();
+assert_eq!(view.get(0)?, b'b');
+assert_eq!(view.evaluate_predicate(BytePredicate::Lt(b'b'))?, [0b101010]);
+# Ok::<(), pivco::Error>(())
+```
+
+Equality works with every strategy. Range comparisons require ordered trees.
+Pass `encoded.into_parts()` to `EncodedBytes::encode_in` to reuse allocations.
 
 For GPU batch decoding, see the standalone [Metal](pivco-metal/README.md)
 and [CUDA](pivco-cuda/README.md) crates. Both accept the same byte views.
@@ -26,9 +64,9 @@ The segment index fits in the padding before the symbol buffers. A successful
 decode into this buffer needs no additional heap allocations, even on first use.
 
 ```rust
-use pivco::{ByteDecoder, ByteOptions, compress_bytes, decompressed_len};
+use pivco::{ByteDecoder, Strategy, compress, decompressed_len};
 
-let wire = compress_bytes(b"example", ByteOptions::pha())?;
+let wire = compress(b"example", Strategy::Balanced)?;
 let mut decoder = ByteDecoder::for_container(&wire)?;
 let mut output = vec![0; decompressed_len(&wire)?];
 decoder.decompress_into(&wire, &mut output)?;
@@ -52,6 +90,9 @@ offsets locates each block’s headers and body. See the [worked examples](EXAMP
 for the exact bytes. The [format overview](FORMAT-OVERVIEW.md) draws how
 the parts nest, and the [illustrated guide](https://spiraldb.github.io/pivco/format-v1.html)
 walks through real encoder bytes.
+
+Use `Compressor::new().with_max_version(FormatVersion::V1)` to limit the writer
+to a reader's capabilities. V1 is currently the only supported wire version.
 
 ## Stability & Versioning
 

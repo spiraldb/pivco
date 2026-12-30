@@ -21,7 +21,7 @@ pub fn load(input_var: &str) -> Result<Input, Box<dyn std::error::Error>> {
         if input.is_empty() {
             return Err("empty benchmark input".into());
         }
-        let encoded = EncodedBytes::encode(&input, opts)?;
+        let encoded = EncodedBytes::encode_with_options(&input, opts)?;
         return Ok(("column", input, encoded));
     }
 
