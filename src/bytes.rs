@@ -1477,8 +1477,6 @@ pub struct ByteDecoder {
     ws: DecodeWorkspace,
     /// Tree re-parsed in place by [`Self::decompress_into`].
     tree: PivcoTree,
-    /// Byte ranges of a segmented container's trees, reused across calls.
-    tree_spans: Vec<(usize, usize)>,
 }
 
 impl Default for ByteDecoder {
@@ -1494,7 +1492,6 @@ impl ByteDecoder {
         Self {
             ws: DecodeWorkspace::empty(),
             tree: PivcoTree::single_symbol(0),
-            tree_spans: Vec::new(),
         }
     }
 
@@ -1502,10 +1499,22 @@ impl ByteDecoder {
     #[must_use]
     pub fn for_tree(tree: &PivcoTree, max_block_len: usize) -> Self {
         Self {
-            ws: DecodeWorkspace::for_tree(tree, max_block_len.min(MAX_BYTE_BLOCK_SIZE)),
+            ws: DecodeWorkspace::for_tree(tree, max_block_len),
             tree: PivcoTree::single_symbol(0),
-            tree_spans: Vec::new(),
         }
+    }
+
+    /// Reserve one allocation for the largest block, up to 68,096 bytes
+    /// regardless of how many trees the container uses.
+    /// Successful [`Self::decompress_into`] calls with this container need no
+    /// further allocations, including the first call. This checks the framing,
+    /// leaving the trees and block payloads to be validated during decode.
+    pub fn for_container(encoded: &[u8]) -> Result<Self> {
+        let view = ContainerView::parse(encoded, &mut ())?;
+        Ok(Self {
+            ws: DecodeWorkspace::with_bytes(view.workspace_bytes()),
+            tree: PivcoTree::single_symbol(0),
+        })
     }
 
     /// Decompresses a [`compress_bytes`] container straight into `out`, returning the number of
@@ -1516,14 +1525,13 @@ impl ByteDecoder {
     /// be at least [`decompressed_len`] bytes long.
     pub fn decompress_into(&mut self, encoded: &[u8], out: &mut [u8]) -> Result<usize> {
         let lvl = level();
-        let view = ContainerView::parse(encoded, Some(&mut self.tree_spans), &mut ())?;
-        self.decompress_view(lvl, encoded, &view, out)
+        let view = ContainerView::parse(encoded, &mut ())?;
+        self.decompress_view(lvl, &view, out)
     }
 
     fn decompress_view(
         &mut self,
         lvl: Level,
-        encoded: &[u8],
         view: &ContainerView<'_>,
         out: &mut [u8],
     ) -> Result<usize> {
@@ -1535,11 +1543,11 @@ impl ByteDecoder {
         );
         let out = &mut out[..view.len];
         if view.all_blocks_raw() {
-            return decompress_raw_container(encoded, view, &self.tree_spans, out);
+            return decompress_raw_container(view, out);
         }
         let mut checked_lo = 0u64;
-        for &(lo, hi) in self.tree_spans.iter().skip(64) {
-            crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
+        if view.num_trees > 1 {
+            view.index_extra_trees(&mut self.ws)?;
         }
         let mut current = usize::MAX;
         for b in 0..view.num_blocks() {
@@ -1550,8 +1558,8 @@ impl ByteDecoder {
             } else {
                 let t = view.block_tree(b);
                 if t != current {
-                    let (lo, hi) = self.tree_spans[t];
-                    self.tree.parse_for_decode_into(&encoded[lo..hi])?;
+                    self.tree
+                        .parse_for_decode_into(view.tree_bytes(t, &self.ws))?;
                     if t < 64 {
                         checked_lo |= 1u64 << t;
                     }
@@ -1569,16 +1577,16 @@ impl ByteDecoder {
                 )?;
             }
         }
-        for (t, &(lo, hi)) in self.tree_spans.iter().take(64).enumerate() {
+        for t in 0..view.num_trees.min(64) {
             if (checked_lo >> t) & 1 == 0 {
-                crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
+                crate::tree::validate_tree_bytes(view.tree_bytes(t, &self.ws))?;
             }
         }
         Ok(view.len)
     }
 
     /// Decodes a single encoded block of `block_len` bytes directly into `out[..block_len]`
-    /// without copying `ws.root_syms -> out`.
+    /// without copying the decoded block through an intermediate buffer.
     pub fn decode_block(
         &mut self,
         tree: &PivcoTree,
@@ -2024,6 +2032,7 @@ impl EncodedBytes {
     /// Pairs of header and body offsets, including the end sentinel. The high bit of
     /// a block's ending body offset marks uncompressed bytes.
     #[inline]
+    #[must_use = "iterate over the offsets to read the block directory"]
     pub fn block_offsets(&self) -> impl ExactSizeIterator<Item = (u32, u32)> + Clone + '_ {
         directory_entries(&self.parts.offsets)
     }
@@ -2272,12 +2281,11 @@ impl<'a> BytesView<'a> {
     /// Parses a [`compress_bytes`] container into a view that borrows its block offsets and
     /// two streams, parsing its trees into `trees` (cleared first).
     pub fn parse(container: &'a [u8], trees: &'a mut Vec<PivcoTree>) -> Result<Self> {
-        let mut spans = Vec::new();
-        let view = ContainerView::parse(container, Some(&mut spans), &mut ())?;
+        let view = ContainerView::parse(container, &mut ())?;
         trees.clear();
-        trees.reserve(spans.len());
-        for &(lo, hi) in &spans {
-            trees.push(PivcoTree::from_bytes(&container[lo..hi])?);
+        trees.reserve(view.num_trees);
+        for tree in view.trees() {
+            trees.push(PivcoTree::from_bytes(tree)?);
         }
         let trees: &'a [PivcoTree] = trees;
         Ok(Self {
@@ -2476,7 +2484,7 @@ impl<'a> BytesView<'a> {
     /// ```
     /// use pivco::{ByteOptions, DecodeWorkspace, EncodedBytes};
     ///
-    /// let mut workspace = DecodeWorkspace::empty();
+    /// let mut workspace = DecodeWorkspace::default();
     /// let mut out = Vec::new();
     /// for input in [b"abc".repeat(1024), b"xyzzy".repeat(1024)] {
     ///     let encoded = EncodedBytes::encode(&input, ByteOptions::ph())?;
@@ -3320,6 +3328,10 @@ fn entropy_bits(counts: &[u64; MAX_SYMBOLS]) -> u64 {
 
 /// A validated [`compress_bytes`] container that borrows its block offsets and payload.
 pub(crate) struct ContainerView<'a> {
+    first_tree: &'a [u8],
+    /// Consecutive length-prefixed trees, excluding the tree count and block indices.
+    extra_trees: &'a [u8],
+    pub(crate) num_trees: usize,
     pub(crate) len: usize,
     pub(crate) block_size: usize,
     /// One little-endian `u16` tree index per block, or empty when the stream has one tree.
@@ -3342,17 +3354,8 @@ fn read_u16(bytes: &[u8], pos: &mut usize) -> Result<u16> {
 }
 
 impl<'a> ContainerView<'a> {
-    /// Parses and validates `bytes`, optionally writing the byte range of each of its trees into
-    /// `spans` (the first tree first). The trees themselves are parsed by the caller. Each field
-    /// read is reported to `trace`.
-    pub(crate) fn parse(
-        bytes: &'a [u8],
-        mut spans: Option<&mut Vec<(usize, usize)>>,
-        trace: &mut impl Trace,
-    ) -> Result<Self> {
-        if let Some(s) = spans.as_deref_mut() {
-            s.clear();
-        }
+    /// Validate the framing and tree lengths. Callers parse the trees they need.
+    pub(crate) fn parse(bytes: &'a [u8], trace: &mut impl Trace) -> Result<Self> {
         let header = ContainerHeader::parse_traced(bytes, trace)?;
         let block_size = usize::from(header.block_size);
         let len = usize::try_from(header.len)
@@ -3367,9 +3370,8 @@ impl<'a> ContainerView<'a> {
             tree_end <= bytes.len(),
             "Truncated Pivco byte container tree metadata"
         );
-        if let Some(s) = spans.as_deref_mut() {
-            s.push((tree_start, tree_end));
-        }
+        let first_tree = &bytes[tree_start..tree_end];
+        let mut extra_trees: &[u8] = &[];
         // Every opcode this crate parses is in the latest version, so only a container that
         // declares an older version needs its trees checked against it.
         let check_tree = |tree: &[u8]| -> Result<()> {
@@ -3380,7 +3382,7 @@ impl<'a> ContainerView<'a> {
             }
             Ok(())
         };
-        check_tree(&bytes[tree_start..tree_end])?;
+        check_tree(first_tree)?;
         let mut num_trees = 1usize;
         let num_blocks = len.div_ceil(block_size);
 
@@ -3396,6 +3398,9 @@ impl<'a> ContainerView<'a> {
                 "Empty Pivco byte container must not have trailing payload bytes"
             );
             return Ok(Self {
+                first_tree,
+                extra_trees,
+                num_trees,
                 len: 0,
                 block_size,
                 block_trees: &[],
@@ -3413,6 +3418,7 @@ impl<'a> ContainerView<'a> {
                 extra > 0,
                 "Segmented Pivco byte container has no extra trees"
             );
+            let extra_start = pos;
             for _ in 0..extra {
                 let n = usize::from(read_u16(bytes, &mut pos)?);
                 trace.field(
@@ -3426,13 +3432,11 @@ impl<'a> ContainerView<'a> {
                     .checked_add(n)
                     .filter(|&e| e <= bytes.len())
                     .ok_or_else(|| pivco_err!("Truncated Pivco byte container tree metadata"))?;
-                if let Some(s) = spans.as_deref_mut() {
-                    s.push((pos, end));
-                }
                 check_tree(&bytes[pos..end])?;
                 num_trees += 1;
                 pos = end;
             }
+            extra_trees = &bytes[extra_start..pos];
             let idx_end = num_blocks
                 .checked_mul(2)
                 .and_then(|n| n.checked_add(pos))
@@ -3505,6 +3509,9 @@ impl<'a> ContainerView<'a> {
             .ok_or_else(|| pivco_err!("Truncated Pivco block bodies"))?;
         validate_block_offsets(offsets, headers, bodies, len, block_size, true)?;
         Ok(Self {
+            first_tree,
+            extra_trees,
+            num_trees,
             len,
             block_size,
             block_trees,
@@ -3512,6 +3519,73 @@ impl<'a> ContainerView<'a> {
             headers,
             bodies,
         })
+    }
+
+    // These lengths and bounds have already been checked by parse.
+    fn extra_tree(&self, offset: usize) -> &'a [u8] {
+        let data = &self.extra_trees[offset..];
+        let len = u16::from_le_bytes([data[0], data[1]]);
+        &data[2..2 + usize::from(len)]
+    }
+
+    pub(crate) fn trees(&self) -> impl Iterator<Item = &'a [u8]> {
+        let mut offset = 0;
+        core::iter::once(self.first_tree).chain((1..self.num_trees).map(move |_| {
+            let tree = self.extra_tree(offset);
+            offset += 2 + tree.len();
+            tree
+        }))
+    }
+
+    fn workspace_bytes(&self) -> usize {
+        if self.len == 0 {
+            return 0;
+        }
+        crate::codec::scratch_capacity(self.block_size.min(self.len))
+    }
+
+    // The alignment prefix fits 256 offsets even after rounding down by 63 bytes.
+    // Both the number of extra trees and each tree's length are u16, so the
+    // entire length-prefixed region fits in u32 (65535 * 65537 bytes).
+    const INDEX_SLOTS: usize = 256;
+
+    fn index_stride(&self) -> usize {
+        (self.num_trees - 1).div_ceil(Self::INDEX_SLOTS)
+    }
+
+    fn index_extra_trees(&self, ws: &mut DecodeWorkspace) -> Result<()> {
+        const BYTES: usize = ContainerView::INDEX_SLOTS * size_of::<u32>();
+        const _: () = assert!(BYTES <= crate::codec::ROOT_SYM_OFFSET - 63);
+        let slots = ws.buffer(BYTES).as_chunks_mut::<4>().0;
+        let stride = self.index_stride();
+        let mut offset = 0usize;
+        for i in 0..self.num_trees - 1 {
+            if i.is_multiple_of(stride) {
+                slots[i / stride] = (offset as u32).to_ne_bytes();
+            }
+            let tree = self.extra_tree(offset);
+            // The decoder tracks validation of the first 64 trees in a bitset.
+            if i + 1 >= 64 {
+                crate::tree::validate_tree_bytes(tree)?;
+            }
+            offset += 2 + tree.len();
+        }
+        Ok(())
+    }
+
+    fn tree_bytes(&self, t: usize, ws: &DecodeWorkspace) -> &'a [u8] {
+        if t == 0 {
+            return self.first_tree;
+        }
+        // Direct lookup for up to 256 extra trees. For larger containers
+        // skip at most 255 length prefixes when switching trees.
+        let stride = self.index_stride();
+        let slot = ws.scratch.as_chunks::<4>().0[(t - 1) / stride];
+        let mut offset = u32::from_ne_bytes(slot) as usize;
+        for _ in 0..(t - 1) % stride {
+            offset += 2 + self.extra_tree(offset).len();
+        }
+        self.extra_tree(offset)
     }
 
     #[inline]
@@ -3543,14 +3617,9 @@ impl<'a> ContainerView<'a> {
 
 /// Copies an all-raw container after validating every tree, including unused segment trees.
 /// `ContainerView` already checked each raw span and its zero alignment padding.
-fn decompress_raw_container(
-    encoded: &[u8],
-    view: &ContainerView<'_>,
-    tree_spans: &[(usize, usize)],
-    out: &mut [u8],
-) -> Result<usize> {
-    for &(lo, hi) in tree_spans {
-        crate::tree::validate_tree_bytes(&encoded[lo..hi])?;
+fn decompress_raw_container(view: &ContainerView<'_>, out: &mut [u8]) -> Result<usize> {
+    for tree in view.trees() {
+        crate::tree::validate_tree_bytes(tree)?;
     }
     if view.block_size.is_multiple_of(4) || view.num_blocks() == 1 {
         // Full blocks have no padding; only the final block may have up to three pad bytes.
@@ -3596,7 +3665,7 @@ fn decode_block_at(
 /// so the returned length is at most [`MAX_BYTE_BLOCK_SIZE`] bytes per 8 bytes of `encoded`, and it
 /// is safe to allocate an output buffer of that size for untrusted input.
 pub fn decompressed_len(encoded: &[u8]) -> Result<usize> {
-    Ok(ContainerView::parse(encoded, None, &mut ())?.len)
+    Ok(ContainerView::parse(encoded, &mut ())?.len)
 }
 
 /// Compresses `input` bytes into a self-contained PIVCO-Huffman binary buffer.
@@ -3625,9 +3694,9 @@ fn payload_capacity(len: usize, block_size: usize) -> usize {
 /// Decompresses a self-contained PIVCO-Huffman binary buffer produced by [`compress_bytes`].
 pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>> {
     let mut decoder = ByteDecoder::new();
-    let view = ContainerView::parse(encoded, Some(&mut decoder.tree_spans), &mut ())?;
+    let view = ContainerView::parse(encoded, &mut ())?;
     let mut out = vec![0u8; view.len];
-    decoder.decompress_view(level(), encoded, &view, &mut out)?;
+    decoder.decompress_view(level(), &view, &mut out)?;
     Ok(out)
 }
 

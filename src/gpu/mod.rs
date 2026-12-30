@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use crate::bitmap_rans::{BM_PROB_SCALE, compute_bernoulli_freqs, decode_entries};
+use crate::bitmap_rans::DECODE_TABLES;
 use crate::error::pivco_ensure;
 use crate::inspect::{Field, Trace};
 use crate::{BitmapMarker, BytesView, PivcoTree, Result};
@@ -251,14 +251,7 @@ impl DecodePlan {
 /// Canonical packed rANS decode tables, derived from the codec's exact integer frequencies.
 #[must_use]
 pub fn rans_tables() -> Vec<u32> {
-    let mut packed =
-        Vec::with_capacity(usize::from(BitmapMarker::RANS_TABLES) * BM_PROB_SCALE as usize);
-    for t in 1..=u64::from(BitmapMarker::RANS_TABLES) {
-        for (sym, freq) in compute_bernoulli_freqs(t).into_iter().enumerate() {
-            packed.extend(decode_entries(sym, freq));
-        }
-    }
-    packed
+    DECODE_TABLES.as_flattened().to_vec()
 }
 
 #[cfg(test)]

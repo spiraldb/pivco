@@ -468,8 +468,7 @@ fn inspect_bytes_into(
     layout: &mut Layout,
 ) -> Result<()> {
     let lvl = crate::simd::level();
-    let mut spans = Vec::new();
-    let view = ContainerView::parse(bytes, Some(&mut spans), rec)?;
+    let view = ContainerView::parse(bytes, rec)?;
     pivco_ensure!(
         view.len <= limits.max_len,
         "Container decodes to {} bytes, over the inspect limit of {}",
@@ -477,15 +476,15 @@ fn inspect_bytes_into(
         limits.max_len
     );
     pivco_ensure!(
-        spans.len() <= limits.max_trees,
+        view.num_trees <= limits.max_trees,
         "Container has {} trees, over the inspect limit of {}",
-        spans.len(),
+        view.num_trees,
         limits.max_trees
     );
-    for (t, &(lo, hi)) in spans.iter().enumerate() {
-        rec.at(lo, Some(t as u16), None);
+    for (t, encoded) in view.trees().enumerate() {
+        rec.at(offset_in(bytes, encoded), Some(t as u16), None);
         let mut tree = PivcoTree::single_symbol(0);
-        tree.parse_traced(&bytes[lo..hi], MAX_SYMBOLS, rec)?;
+        tree.parse_traced(encoded, MAX_SYMBOLS, rec)?;
         layout.trees.push(tree);
     }
     let mut ws = DecodeWorkspace::for_tree(&layout.trees[0], view.block_size);

@@ -76,8 +76,6 @@ struct ByteEncodeInfo {
 
 struct StaticByteTable {
     enc: Box<[ByteEncodeInfo; 256]>,
-    /// Decode table packed as `byte_sym | bias << 8 | freq << 19` for both SIMD and scalar paths.
-    dec_packed: Box<[u32; BM_PROB_SCALE as usize]>,
     /// `enc` as separate arrays for the SIMD encoder's gathers.
     enc_soa: Box<RansEncTables>,
 }
@@ -117,7 +115,7 @@ fn static_catalog() -> &'static StaticByteCatalog {
 fn init_static_catalog() -> &'static StaticByteCatalog {
     let mut costs_per_table = [[0u32; 256]; NUM_STATIC_TABLES];
     let tables: [StaticByteTable; NUM_STATIC_TABLES] = core::array::from_fn(|table_idx| {
-        let (table, cost) = build_bernoulli_table((table_idx + 1) as u64);
+        let (table, cost) = build_bernoulli_table(&FREQUENCIES[table_idx]);
         costs_per_table[table_idx] = cost;
         table
     });
@@ -203,77 +201,105 @@ pub(crate) fn static_enc_dec_tables(
     &'static [u32; BM_PROB_SCALE as usize],
 ) {
     let t = &static_tables()[table_idx];
-    (&t.enc_soa, &t.dec_packed)
+    (&t.enc_soa, &DECODE_TABLES[table_idx])
 }
 
 /// Computes the exact quantized 256-entry frequency table (`sum == 2048`, each `>= 1`) for rational
 /// minority bit probability `p = p_num / 64` using pure integer arithmetic (zero `f64`).
-pub(crate) fn compute_bernoulli_freqs(p_num: u64) -> [u16; 256] {
-    debug_assert!((1..BERNOULLI_DENOM).contains(&p_num));
+pub(crate) const fn compute_bernoulli_freqs(p_num: u64) -> [u16; 256] {
+    debug_assert!(p_num >= 1 && p_num < BERNOULLI_DENOM);
     let p_zero = BERNOULLI_DENOM - p_num;
-
     let mut freqs = [1u16; 256];
-    let mut sum_f = 0i32;
-    let mut order: [(usize, i128); 256] = [(0, 0); 256];
-
-    for byte_val in 0..256usize {
-        let ones = (byte_val as u8).count_ones();
-        let zeros = 8 - ones;
-        let weight = p_num.pow(ones) * p_zero.pow(zeros);
-        let scaled_num = u128::from(weight) * u128::from(BM_PROB_SCALE);
-        let floor_q = (scaled_num / BERNOULLI_WEIGHT_SUM) as u16;
-        let quantized = floor_q.max(1);
-        freqs[byte_val] = quantized;
-        sum_f += i32::from(quantized);
-        let residual =
-            (scaled_num as i128) - (i128::from(quantized) * (BERNOULLI_WEIGHT_SUM as i128));
-        order[byte_val] = (byte_val, residual);
+    let mut sum = 0;
+    let mut residual = [0i128; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let ones = i.count_ones();
+        let weight = p_num.pow(ones) * p_zero.pow(8 - ones);
+        let scaled = weight as u128 * BM_PROB_SCALE as u128;
+        let floor = (scaled / BERNOULLI_WEIGHT_SUM) as u16;
+        if floor > 0 {
+            freqs[i] = floor;
+        }
+        sum += freqs[i] as u32;
+        residual[i] = scaled as i128 - freqs[i] as i128 * BERNOULLI_WEIGHT_SUM as i128;
+        i += 1;
     }
 
-    let target = BM_PROB_SCALE as i32;
-    if sum_f < target {
-        order.sort_by(|lhs, rhs| rhs.1.cmp(&lhs.1).then_with(|| lhs.0.cmp(&rhs.0)));
-        for &(sym, _) in order.iter().take((target - sum_f) as usize) {
-            freqs[sym] += 1;
-        }
-    } else if sum_f > target {
-        order.sort_by(|lhs, rhs| {
-            lhs.1
-                .cmp(&rhs.1)
-                .then_with(|| freqs[rhs.0].cmp(&freqs[lhs.0]))
-                .then_with(|| lhs.0.cmp(&rhs.0))
-        });
-        let mut surplus = (sum_f - target) as usize;
-        while surplus > 0 {
-            for &(sym, _) in &order {
-                if surplus == 0 {
-                    break;
-                }
-                if freqs[sym] > 1 {
-                    freqs[sym] -= 1;
-                    surplus -= 1;
-                }
+    // Stable insertion sort at compile time. Distribute a deficit by largest residual,
+    // or remove a surplus by smallest residual, breaking ties by largest frequency.
+    let mut order = [0usize; 256];
+    i = 0;
+    while i < 256 {
+        let mut j = i;
+        while j > 0 {
+            let prev = order[j - 1];
+            let before = if sum < BM_PROB_SCALE {
+                residual[i] > residual[prev]
+            } else {
+                residual[i] < residual[prev]
+                    || (residual[i] == residual[prev] && freqs[i] > freqs[prev])
+            };
+            if !before {
+                break;
             }
+            order[j] = prev;
+            j -= 1;
         }
+        order[j] = i;
+        i += 1;
     }
-
+    i = 0;
+    while sum != BM_PROB_SCALE {
+        let sym = order[i % 256];
+        if sum < BM_PROB_SCALE {
+            freqs[sym] += 1;
+            sum += 1;
+        } else if freqs[sym] > 1 {
+            freqs[sym] -= 1;
+            sum -= 1;
+        }
+        i += 1;
+    }
     freqs
 }
 
-/// Packed decode entries for one symbol, in cumulative frequency order.
-pub(crate) fn decode_entries(symbol: usize, freq: u16) -> impl Iterator<Item = u32> {
-    let freq = u32::from(freq);
-    (0..freq).map(move |bias| symbol as u32 | (bias << 8) | (freq << 19))
-}
+static FREQUENCIES: [[u16; 256]; NUM_STATIC_TABLES] = {
+    let mut freqs = [[0; 256]; NUM_STATIC_TABLES];
+    let mut t = 0;
+    while t < NUM_STATIC_TABLES {
+        freqs[t] = compute_bernoulli_freqs(t as u64 + 1);
+        t += 1;
+    }
+    freqs
+};
 
-fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
-    let freqs = compute_bernoulli_freqs(p_num);
+// Keep the read-only decode tables independent of the lazy encoder catalog. A first
+// rANS lookup must not allocate, run a table builder or race another decoder.
+pub(crate) static DECODE_TABLES: [[u32; BM_PROB_SCALE as usize]; NUM_STATIC_TABLES] = {
+    let mut tables = [[0; BM_PROB_SCALE as usize]; NUM_STATIC_TABLES];
+    let mut t = 0;
+    while t < NUM_STATIC_TABLES {
+        let freqs = &FREQUENCIES[t];
+        let mut sym = 0;
+        let mut slot = 0;
+        while sym < 256 {
+            let freq = freqs[sym] as u32;
+            let mut bias = 0;
+            while bias < freq {
+                tables[t][slot] = sym as u32 | (bias << 8) | (freq << 19);
+                slot += 1;
+                bias += 1;
+            }
+            sym += 1;
+        }
+        t += 1;
+    }
+    tables
+};
 
+fn build_bernoulli_table(freqs: &[u16; 256]) -> (StaticByteTable, [u32; 256]) {
     let mut enc: Box<[ByteEncodeInfo; 256]> = vec![ByteEncodeInfo::default(); 256]
-        .into_boxed_slice()
-        .try_into()
-        .unwrap_or_else(|_| unreachable!());
-    let mut dec_packed: Box<[u32; BM_PROB_SCALE as usize]> = vec![0u32; BM_PROB_SCALE as usize]
         .into_boxed_slice()
         .try_into()
         .unwrap_or_else(|_| unreachable!());
@@ -291,9 +317,6 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
             freq,
             cumfreq: cum as u16,
         };
-        for (rem, entry) in decode_entries(byte_val, freq).enumerate() {
-            dec_packed[cum as usize + rem] = entry;
-        }
         cum += freq_u32;
     }
     debug_assert_eq!(cum, BM_PROB_SCALE);
@@ -306,14 +329,7 @@ fn build_bernoulli_table(p_num: u64) -> (StaticByteTable, [u32; 256]) {
 
     let (x_max, freq, cumfreq) = enc_model(&enc);
     let enc_soa = RansEncTables::new(&x_max, &freq, &cumfreq);
-    (
-        StaticByteTable {
-            enc,
-            dec_packed,
-            enc_soa,
-        },
-        cost,
-    )
+    (StaticByteTable { enc, enc_soa }, cost)
 }
 
 /// Shared sparse-mode eligibility predicate used by both encoder and cost estimator.
@@ -957,7 +973,7 @@ pub(crate) fn decode_static_byte_rans_traced<'o>(
         "Invalid PIVCO byte-rANS payload length {}",
         payload.len()
     );
-    let dec_packed = &static_tables()[table_idx].dec_packed;
+    let dec_packed = &DECODE_TABLES[table_idx];
     let mut states = [0u32; BM_LANES];
     let mut bad_init = false;
     for (lane_state, chunk) in states
