@@ -7,7 +7,7 @@ mod tests {
     use pivco::{ByteOptions, Error, Result, compress_bytes, decompress_bytes};
 
     #[test]
-    fn callers_can_match_every_error() -> Result<()> {
+    fn callers_can_match_every_error() {
         fn category(err: &Error) -> &'static str {
             match err {
                 Error::MissingSymbol { .. } => "missing",
@@ -22,6 +22,20 @@ mod tests {
             }
         }
         assert_eq!(category(&decompress_bytes(b"bad").unwrap_err()), "corrupt");
+    }
+
+    #[test]
+    fn unsupported_features_report_only_unknown_bits() {
+        let unknown = 1_u64 << 63;
+        let bits = pivco::FormatFeatures::SEGMENT_TREES.bits() | unknown;
+        assert_eq!(
+            pivco::FormatFeatures::from_bits_for_bytes(bits),
+            Err(Error::UnsupportedFeatures { bits: unknown })
+        );
+    }
+
+    #[test]
+    fn decode_errors_preserve_lengths_and_version() -> Result<()> {
         let mut wire = compress_bytes(b"abc", ByteOptions::pha())?;
         assert_eq!(
             pivco::decompress_bytes_into(&wire, &mut []),
