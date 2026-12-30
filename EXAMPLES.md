@@ -123,7 +123,8 @@ To encode a block directly, pass both output buffers to `encode_block`. The enco
 to them, so record both starting lengths if the buffers already contain earlier blocks.
 
 ```rust
-use pivco::{ByteBlock, advanced::ByteEncoder, advanced::ByteOptions, decode_symbol_at};
+use pivco::advanced::{ByteEncoder, ByteOptions};
+use pivco::{ByteBlock, decode_symbol_at};
 
 fn main() -> pivco::Result<()> {
     let tree = ByteEncoder::fit_tree(b"abac", ByteOptions::ph(), false)?;

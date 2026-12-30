@@ -955,7 +955,7 @@ pub fn decode_symbol_at(
     decode_symbol_at_block(lvl, tree, block, block_len, pos, &mut bm_scratch)
 }
 
-/// Byte comparison predicate for direct spine-walking pushdown on [`EncodedBytes`].
+/// Byte comparison evaluated directly on a [`BytesView`] with [`BytesView::evaluate_predicate`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BytePredicate {
     /// `byte == value` (supported in all tree modes).
