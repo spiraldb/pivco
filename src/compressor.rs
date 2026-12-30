@@ -44,16 +44,8 @@ impl Compressor {
     /// Encode into a new self-contained container using this compressor's scratch.
     #[inline]
     pub fn compress(&mut self, input: &[u8], strategy: Strategy) -> Result<Vec<u8>> {
-        let plan = strategy.plan(self.version);
-        if let Some(search) = plan.search {
-            return search
-                .wire(input, plan.options, |opts, out| {
-                    self.encoder.compress_into(input, opts, out)
-                })
-                .map(|(_, wire)| wire);
-        }
         let mut out = Vec::new();
-        self.encoder.compress_into(input, plan.options, &mut out)?;
+        self.compress_into(input, strategy, &mut out)?;
         Ok(out)
     }
 
@@ -91,6 +83,15 @@ impl EncodedBytes {
 
     /// Reuse the supplied buffers for the first candidate. Search strategies
     /// may select a different allocation when another candidate wins.
+    ///
+    /// ```
+    /// use pivco::{EncodedBytes, Strategy};
+    ///
+    /// let first = EncodedBytes::encode(b"first", Strategy::Balanced)?;
+    /// let next = EncodedBytes::encode_in(b"second", Strategy::Balanced, first.into_parts())?;
+    /// assert_eq!(next.as_view().decode()?, b"second");
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
     pub fn encode_in(input: &[u8], strategy: Strategy, parts: ByteParts) -> Result<Self> {
         let plan = strategy.plan(FormatVersion::LATEST);
         if let Some(search) = plan.search {
