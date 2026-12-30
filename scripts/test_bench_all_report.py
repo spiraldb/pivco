@@ -27,7 +27,7 @@ class PairedReport(unittest.TestCase):
 
     def test_layout_noise_is_not_colored(self):
         # Paired encode speedups from a bench/all run whose head and base had the
-        # same codec code (AVX2, bytes-16k fast-pha). All six pairs agree.
+        # same codec code (AVX2, fast-pha). All six pairs agree.
         ratios = [1.0359, 1.0488, 1.0424, 1.0428, 1.0199, 1.0354]
         shown = fmt_speedup([100] * 6, [100 * r for r in ratios], value="1.70")
         self.assertEqual(shown, "1.70 (+3.9%)")

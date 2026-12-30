@@ -29,20 +29,20 @@ def hx(s: str) -> list[int]:
 # `abacabadabaeabaf`, whose PH tree has every kind of node: a leaf, non-leaf nodes and a flat node.
 RUN = "abacabadabaeabaf"
 EXAMPLES = {
-    # compress_bytes(RUN, ByteOptions::ph().with_block_size(32_768))
+    # compress_bytes(RUN, ByteOptions::ph())
     "run": hx(
-        "50 56 43 4f 01 00 00 80 10 00 00 00 00 00 00 00 00 00 00 00 0b 00 00 00"
+        "50 56 43 4f 01 00 00 00 10 00 00 00 00 00 00 00 00 00 00 00 0b 00 00 00"
         " 01 00 61 01 00 62 02 63 64 65 66 00"
         " 00 00 00 00 00 00 00 00 06 00 00 00 04 00 00 00"
         " aa aa aa e4 00 08 00 00 04 00"
     ),
-    # EncodedBytes::encode_with_tree(RUN + 16 × a + fedc, tree of RUN, PH, 16-value blocks)
+    # Two full constant blocks (a and b), then fedc, under the tree of RUN.
     "run3": hx(
-        "50 56 43 4f 01 00 10 00 24 00 00 00 00 00 00 00 00 00 00 00 0b 00 00 00"
+        "50 56 43 4f 01 00 00 00 04 00 01 00 00 00 00 00 00 00 00 00 0b 00 00 00"
         " 01 00 61 01 00 62 02 63 64 65 66 00"
-        " 00 00 00 00 00 00 00 00 06 00 00 00 04 00 00 00"
-        " 07 00 00 00 04 00 00 00 07 00 00 00 08 00 00 80"
-        " aa aa aa e4 66 65 64 63 00 08 00 00 04 00 01"
+        " 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00"
+        " 03 00 00 00 00 00 00 00 03 00 00 00 04 00 00 80"
+        " 66 65 64 63 01 02 01"
     ),
     # Under the tree of RUN, encode_block writes headers, then body, for RUN and for 16 × a.
     "run-block": hx("00 08 00 00 04 00 aa aa aa e4"),
@@ -168,7 +168,7 @@ def legend(x, y, items, step=None) -> list[str]:
 
 CONTAINER_SPANS = [
     (0, 24, "p-hdr"),
-    (5, 6, "pad"),
+    (5, 8, "pad"),
     (22, 24, "pad"),
     (24, 35, "p-tree"),
     (35, 36, "pad"),
@@ -597,14 +597,13 @@ def container_fig() -> str:
 
 def header_fig() -> str:
     data = EXAMPLES["run"][:24]
-    cls = classes_for(24, [(0, 24, "p-hdr"), (5, 6, "pad"), (22, 24, "pad")])
+    cls = classes_for(24, [(0, 24, "p-hdr"), (5, 8, "pad"), (22, 24, "pad")])
     w, g, x0 = 38, 2, 20
     b = byte_row(x0, 20, data, cls, w=w, gap=g)
     groups = [
         (0, 4, "magic PVCO"),
         (4, 5, "version 1"),
-        (5, 6, "reserved"),
-        (6, 8, "block_size 32,768"),
+        (5, 8, "reserved"),
         (8, 16, "len 16"),
         (16, 20, "features 0"),
         (20, 22, "tree_len 11"),
@@ -666,32 +665,26 @@ def tree_bytes_fig() -> str:
 
 def directory_fig() -> str:
     data = EXAMPLES["run3"]
-    nh, bodies = data[76:], data[68:76]
+    nh, bodies = data[72:], data[68:72]
     b = []
     hx0, bx, step = 150, 150, 44
     b.append(text(20, 44, "node headers", "hd"))
     b += byte_row(hx0, 22, nh, ["p-nh"] * len(nh), w=40, gap=4)
-    pairs = ["(0, 0)", "(6, 4)", "(7, 4)", "(7, 8 | RAW)"]
-    offsets = [(0, 0), (6, 4), (7, 4), (7, 8)]
+    pairs = ["(0, 0)", "(1, 0)", "(3, 0)", "(3, 4 | RAW)"]
+    offsets = [(0, 0), (1, 0), (3, 0), (3, 4)]
     px, pw = 150, 170
     b.append(text(20, 152, "directory", "hd"))
     for i, p in enumerate(pairs):
         b.append(cell(px + i * (pw + 10), 130, pw, 36, p, "p-dir"))
     b.append(text(20, 262, "bodies", "hd"))
-    b += byte_row(bx, 240, bodies, ["p-body"] * 4 + ["p-raw"] * 4, w=40, gap=4)
+    b += byte_row(bx, 240, bodies, ["p-raw"] * 4, w=40, gap=4)
     for i, (h, e) in enumerate(offsets):
         cx = px + i * (pw + 10) + pw / 2
         b.append(arrow(cx - 30, 128, hx0 + h * step + 1, 58, "ar thin acc-s"))
         b.append(arrow(cx + 30, 168, bx + e * step + 1, 236, "ar thin"))
-    b.append(bracket(hx0 + 2, hx0 + 6 * step - 6, 70, "block 0", ly=88))
-    b.append(text(hx0 + 7 * step + 12, 44, "block 1: 01, all zero", "small"))
-    b.append(bracket(bx + 2, bx + 4 * step - 6, 288, "block 0: abacabadabaeabaf"))
-    b.append(
-        bracket(bx + 4 * step + 2, bx + 8 * step - 6, 288, "block 2: fedc, raw", ly=324)
-    )
-    b.append(
-        text(bx + 8 * step + 16, 262, "block 1 (16 × a) has an empty body", "small")
-    )
+    b.append(text(hx0 + 4 * step, 44, "block 0 (a) uses 01. Block 1 (b) uses 02 01.", "small"))
+    b.append(bracket(bx + 2, bx + 4 * step - 6, 288, "block 2: fedc, raw"))
+    b.append(text(bx + 5 * step, 262, "The two constant blocks have empty bodies.", "small"))
     b.append(
         text(
             20,
@@ -704,7 +697,7 @@ def directory_fig() -> str:
         text(20, 380, "Bit 31 of a body offset marks the block before it raw.", "small")
     )
     return fig(
-        "Three 16-value blocks under the same tree: four directory pairs point into the node headers and bodies",
+        "Three blocks under the same tree: four directory pairs point into the node headers and bodies",
         b,
         h=392,
         example="run3",
@@ -869,8 +862,8 @@ section(
     "One tree, three kinds of node",
     tree_fig()
     + """<p>The encoder counts each byte value and builds a Huffman tree from the counts, so frequent
-symbols get short codes. A value's path from the root is its code. Values are cut into blocks of up to
-32,768, and every block walks the same tree. What a node stores for a block depends on its kind:</p>
+symbols get short codes. A value's path from the root is its code. Values are cut into blocks of 32,768 values.
+Only the final block may be shorter. What a node stores for a block depends on its kind:</p>
 <div class="scroll"><table><tr><th>Node</th><th>Stores for each block</th></tr>
 <tr><td><a href="#leaf">leaf</a></td><td>nothing</td></tr>
 <tr><td><a href="#node">non-leaf</a></td><td>one bit per value that reaches it</td></tr>
@@ -951,8 +944,8 @@ section(
     "The header: 24 bytes, every field aligned",
     header_fig()
     + """<p>Fields are little-endian and naturally aligned. Byte 4 is the oldest format version that can read
-the stream. Readers reject an unknown version, a non-zero reserved byte, a feature bit they do not
-support, and a block size outside 1 to 32,768. With <code>B = ceil(len / block_size)</code> blocks, only
+the stream. Readers reject an unknown version, a non-zero reserved byte, or a feature bit they do not
+support. With <code>B = ceil(len / 32768)</code> blocks, only
 the last can be short. """
     + spec("byte-container", "Byte container")
     + ".</p>",
@@ -981,8 +974,8 @@ section(
     directory_fig()
     + """<p>The directory holds <code>B + 1</code> pairs of <code>u32</code>: a node-header offset and a body offset,
 each counted from the start of its own buffer. Block b reads the bytes between pair b and pair b + 1.
-Here the second block is 16 × <code>a</code>, so its root bitmap is all zero: one header byte,
-<code>01</code>, and no body. A block whose coded form would not beat its raw bytes is stored <b>raw</b>: bit 31
+The first 32,768 values are <code>a</code>. The next 32,768 are <code>b</code>.
+Both blocks use constant markers and no body. A block whose coded form would not beat its raw bytes is stored <b>raw</b>: bit 31
 of the next body offset is set and its body is the values themselves, padded to 4. """
     + spec("block-directory", "Block directory")
     + ".</p>",

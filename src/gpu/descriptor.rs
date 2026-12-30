@@ -123,7 +123,7 @@ impl Tile {
 
 // Device implementations reserve 1024 bitmap words for one block.
 const _: () = {
-    assert!(crate::MAX_BYTE_BLOCK_SIZE <= 1024 * 32);
+    assert!(crate::BYTE_BLOCK_SIZE <= 1024 * 32);
     assert!(size_of::<Node>() == 32);
     assert!(size_of::<Tile>() == 16);
 };

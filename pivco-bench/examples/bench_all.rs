@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
-//! End-to-end benchmark across `pivco` byte block sizes, pre-parsed views, flat layouts and
+//! End-to-end benchmark across `pivco` byte streams, pre-parsed views, flat layouts and
 //! boolean inputs, printing one TSV row per `(suite, input, mode)`.
 //! `scripts/bench_all_report.py` turns head and base TSVs into the Markdown comment posted by the
 //! `bench/all` pull request label.
@@ -14,7 +14,7 @@
 //! Environment knobs:
 //! - `PIVCO_BENCH_ALL_SAMPLES`: median over this many batches (default `11`).
 //! - `PIVCO_BENCH_ALL_BATCH_MS`: target duration of one batch in ms (default `2`).
-//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-1024,bytes-16k,bytes-32k,view-32k,view-256k,flat3-32k,bytes-bool`).
+//! - `PIVCO_BENCH_ALL_SUITES`: optional comma-separated filter (`bytes-32k,view-32k,view-256k,flat3-32k,bytes-bool`).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -53,37 +53,22 @@ fn main() {
         .iter()
         .map(|i| (i.name.as_str(), i.data.as_slice()))
         .collect();
-    // Keep 128 KiB tree segments at both large block sizes. The 1 KiB
-    // benchmark retains its original four-block segments on CI.
-    for (suite, block_size, segment_blocks) in [
-        ("bytes-1024", 1024, 4),
-        ("bytes-16k", 16_384, 8),
-        ("bytes-32k", 32_768, 4),
-    ] {
-        if !run_suite(suite) {
-            continue;
-        }
-        let configure = |opts: ByteOptions| {
-            opts.with_block_size(block_size)
-                .with_segment_blocks(segment_blocks)
-        };
-        let mut modes = vec![
-            ("ph", configure(ByteOptions::ph())),
-            ("pha", configure(ByteOptions::pha())),
-            ("fast-ph", configure(ByteOptions::fast())),
-            ("fast-pha", configure(ByteOptions::fast().with_pha(true))),
-        ];
-        if block_size > 1024 {
-            modes.push(("op-pha", configure(ByteOptions::op_pha())));
-            modes.push((
+    let suite = "bytes-32k";
+    if run_suite(suite) {
+        let modes = [
+            ("ph", ByteOptions::ph()),
+            ("pha", ByteOptions::pha()),
+            ("fast-ph", ByteOptions::fast()),
+            ("fast-pha", ByteOptions::fast().with_pha(true)),
+            ("op-pha", ByteOptions::op_pha()),
+            (
                 "pha-auto",
-                configure(ByteOptions::pha().with_joint_effort(JointEffort::Auto)),
-            ));
-        }
+                ByteOptions::pha().with_joint_effort(JointEffort::Auto),
+            ),
+        ];
         bench_byte_suite(suite, &inputs, &modes, samples, batch_ns);
     }
     let ph_d3 = ByteOptions::ph()
-        .with_block_size(32_768)
         .with_segment_blocks(0)
         .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
     if run_suite("bytes-32k") {
@@ -128,7 +113,7 @@ fn main() {
                         chunk.len(),
                         encoded.serialized_len(),
                         encoded.compressed_bytes(),
-                        encoded.block_size(),
+                        pivco::BYTE_BLOCK_SIZE,
                     );
                 }
             }
@@ -195,8 +180,7 @@ fn synthetic_bool_inputs() -> Vec<(&'static str, Vec<u8>)> {
 fn bench_flat3(data: &[u8], samples: usize, batch_ns: f64) {
     let opts = ByteOptions::pha()
         .with_joint_effort(JointEffort::Fast)
-        .with_segment_blocks(0)
-        .with_block_size(32_768);
+        .with_segment_blocks(0);
     let fitted = EncodedBytes::encode(data, opts).unwrap();
     let mut bytes = fitted.tree().to_bytes();
     assert_eq!(bytes[0], TreeOpcode::Internal.to_byte());
@@ -226,7 +210,7 @@ fn bench_flat3(data: &[u8], samples: usize, batch_ns: f64) {
             data.len(),
             encoded.serialized_len(),
             encoded.compressed_bytes(),
-            encoded.block_size(),
+            pivco::BYTE_BLOCK_SIZE,
         );
         encoded
     });
@@ -252,10 +236,7 @@ fn bench_byte_suite(
     for &(name, data) in inputs {
         for &(mode, opts) in modes {
             let encoded = pivco::compress_bytes(data, opts).unwrap();
-            let block_size = pivco::BytesView::parse(&encoded, &mut Vec::new())
-                .unwrap()
-                .block_size();
-            assert_eq!(block_size, opts.block_size);
+            let block_size = pivco::BYTE_BLOCK_SIZE;
             let mut dec = vec![0u8; data.len()];
             assert_eq!(
                 pivco::decompress_bytes_into(&encoded, &mut dec).unwrap(),

@@ -568,7 +568,7 @@ fn sparse_leaf_pairs_keep_dense_inspection_and_validate_indices() -> Result<()> 
         for len in [128, 513, 32767] {
             let mut input = vec![common; len];
             input[len - 1] = rare;
-            let opts = ByteOptions::op_pha().with_block_size(len);
+            let opts = ByteOptions::op_pha();
             let enc = EncodedBytes::encode_with_tree(&input, tree.clone(), opts)?;
             let encoded = enc.as_view().block(0);
             assert_eq!(encoded.headers[0], marker.to_byte());

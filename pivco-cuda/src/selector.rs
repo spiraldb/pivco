@@ -106,15 +106,14 @@ pub fn select(
         .as_str()
         .filter(|s| matches!(*s, "ph" | "pha" | "mixed"))
         .ok_or("invalid model family")?;
-    let block = config["block"]
-        .as_u64()
-        .filter(|n| (1..=32768).contains(n))
-        .ok_or("invalid block size")? as usize;
+    if config["block"].as_u64() != Some(pivco::BYTE_BLOCK_SIZE as u64) {
+        return Err("model requires a different block size".into());
+    }
     let sweep = config["sweep"].as_bool().ok_or("missing sweep setting")?;
     let mut scored = Vec::new();
     // Keep only metadata while finding the actual minimum. Rebuild finalists
     // to avoid retaining a full column per candidate.
-    for candidate in candidates::build(data, family, block, sweep)? {
+    for candidate in candidates::build(data, family, sweep)? {
         let encoded = candidate.encode(data)?;
         let features = crate::features(encoded.as_view())?;
         let estimate = |key: &str| predict(&model["weights"][key], &features);
@@ -312,7 +311,7 @@ mod tests {
         }
         terms.insert("output", 1);
         let model = json!({"schema":"paired-v1","budget_pct":0,
-            "identity":{"family":"mixed","sweep":false,"block":4096},
+            "identity":{"family":"mixed","sweep":false,"block":32768},
             "weights":{"cpu":terms,"gpu":terms}});
         (data, model)
     }

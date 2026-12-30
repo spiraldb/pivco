@@ -117,10 +117,10 @@ class RefitTests(unittest.TestCase):
         def run(**kw):
             return [row(t, 100, {"Rans": 1.0}, 1, **kw) for t in ("@base", "t0")]
 
-        runs = {"c-ph": run(mode="ph"), "c-pha": run(), "c16-pha": run(block=16384)}
+        runs = {"c-ph": run(mode="ph"), "c-pha": run()}
         got, dropped = refit.configs(runs)
         self.assertEqual(dropped, {})
-        self.assertEqual(sorted(got), ["16384-avx512-pha", "32768-avx512-ph", "32768-avx512-pha"])
+        self.assertEqual(sorted(got), ["32768-avx512-ph", "32768-avx512-pha"])
         self.assertEqual(got["32768-avx512-ph"]["c-ph"][1], 400)
         mixed = {"c": [row("a", 1, {}, 1), row("b", 1, {}, 1, mode="ph")]}
         self.assertRaises(ValueError, refit.configs, mixed)
@@ -133,7 +133,7 @@ class RefitTests(unittest.TestCase):
 
         self.assertTrue(groups())
         refit.check_validation(groups(), groups())
-        for other in (groups(build="b2"), groups(block=16384)):
+        for other in (groups(build="b2"), groups(mode="ph")):
             with self.assertRaises(ValueError):
                 refit.check_validation(groups(), other)
 

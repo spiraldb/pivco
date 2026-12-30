@@ -12,7 +12,7 @@ the part of it that it summarizes.
 PIVCO compresses a byte column with a **wavelet tree**. The tree is written once, in pre-order,
 one opcode per node. A node is a leaf, an internal node, or a flat subtree whose symbols get
 fixed-width codes, packed horizontally or in 64-lane vertical tiles. The column is cut into
-**blocks** of 1–32,768 values. Each block is coded by walking the tree. Every internal node that
+**blocks** of 32,768 values, with a possible short final block. Each block is coded by walking the tree. Every internal node that
 receives values stores a bitmap saying which of them go right: raw, constant, sparse or
 rANS-coded, as its marker says. Each block keeps two byte spans: **headers** for the markers and
 counts, and a **body** for the bitmaps and codes.
@@ -34,7 +34,7 @@ buffers and keep the tree and lengths in its own metadata.
 ```text
  Byte container
  ┌─────────────────────────────────────────────────────────────────────┐
- │ Header (24 B)       magic, version, block size, length, features    │
+ │ Header (24 B)       magic, version, length, features, tree length   │
  │ Tree (tree_len B)   nodes in pre-order                              │
  │   └─ Node           opcode, then a symbol, 2^d symbols or children  │
  │ Segment trees       only with feature bit 0                         │
@@ -71,23 +71,22 @@ it is naturally aligned and little-endian. Readers reject:
 
 - an unknown version;
 - non-zero reserved bytes;
-- an unsupported feature bit;
-- a block size outside 1–32,768.
+- an unsupported feature bit.
 
 ```text
  byte offset
- 0          4     5    6          8                16         20         22   24
- ┌──────────┬─────┬────┬──────────┬────────────────┬──────────┬──────────┬────┐
- │ "PVCO"   │ ver │ 0  │ block_   │ len: u64       │ features │ tree_len │ 0  │
- │ magic    │ u8  │    │ size u16 │ decoded bytes  │ u32      │ u16      │    │
- └──────────┴─────┴────┴──────────┴────────────────┴──────────┴──────────┴────┘
+ 0          4     5               8                16         20         22   24
+ ┌──────────┬─────┬───────────────┬────────────────┬──────────┬──────────┬────┐
+ │ "PVCO"   │ ver │ reserved      │ len: u64       │ features │ tree_len │ 0  │
+ │ magic    │ u8  │ 3 zero bytes  │ decoded bytes  │ u32      │ u16      │    │
+ └──────────┴─────┴───────────────┴────────────────┴──────────┴──────────┴────┘
  ┌──────────┬─────────────────┬───────┬─────────────────┬──────────┬──────────┐
  │ tree     │ segment trees   │ pad   │ directory       │ bodies   │ headers  │
  │          │ if feature 0    │ 0–3 B │ 8 × (B + 1) B   │ off_B B  │ h_B B    │
  └──────────┴─────────────────┴───────┴─────────────────┴──────────┴──────────┘
 ```
 
-With `B = ceil(len / block_size)`, block `b` decodes to `min(block_size, len - b * block_size)`
+With `B = ceil(len / 32768)`, block `b` decodes to `min(32768, len - b * 32768)`
 bytes, so only the last block can be short. An empty stream (`len = 0`) ends after the tree. The
 default tree for it is `00 00`, which makes a 26-byte container.
 
@@ -259,7 +258,7 @@ version to 1.
  │ Metadata (protobuf)                                                  │
  │   1 offset into the first block   4 tree_bytes                       │
  │   2 last_block_len                5 has_validity                     │
- │   3 block_size                    6 features (must be 0)             │
+ │                                   6 features (must be 0)             │
  │ Buffer 0   directory                                                 │
  │ Buffer 1   headers                                                   │
  │ Buffer 2   bodies                                                    │

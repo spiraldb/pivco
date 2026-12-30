@@ -41,10 +41,10 @@ use crate::tree::PivcoNode;
 use crate::tree::PivcoTree;
 use crate::wire::BitmapMarker;
 
-const _: () = assert!(crate::bytes::MAX_BYTE_BLOCK_SIZE <= u16::MAX as usize);
+const _: () = assert!(crate::bytes::BYTE_BLOCK_SIZE <= u16::MAX as usize);
 
 /// Maximum bytes in one block's bitmap (`32,768 / 8 = 4,096`).
-pub(crate) const MAX_BM_BYTES: usize = crate::bytes::MAX_BYTE_BLOCK_SIZE / 8;
+pub(crate) const MAX_BM_BYTES: usize = crate::bytes::BYTE_BLOCK_SIZE / 8;
 
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn estimate_subtree_bits(
@@ -279,9 +279,9 @@ pub(crate) const fn scratch_capacity(block_len: usize) -> usize {
 }
 
 impl Default for DecodeWorkspace {
-    /// Allocate once for any tree up to the maximum block size.
+    /// Allocate once for any tree at the standard 32 KiB block size.
     fn default() -> Self {
-        Self::with_bytes(scratch_capacity(crate::MAX_BYTE_BLOCK_SIZE))
+        Self::with_bytes(scratch_capacity(crate::BYTE_BLOCK_SIZE))
     }
 }
 
@@ -298,7 +298,7 @@ impl DecodeWorkspace {
     /// when no merge has two non-leaf children.
     #[must_use]
     pub fn for_tree(tree: &PivcoTree, block_values: usize) -> Self {
-        let n = block_values.min(crate::MAX_BYTE_BLOCK_SIZE);
+        let n = block_values.min(crate::BYTE_BLOCK_SIZE);
         if tree.has_vec_vec {
             Self::with_bytes(scratch_capacity(n))
         } else {

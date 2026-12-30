@@ -300,7 +300,6 @@ pub(super) const fn gcd(a: usize, b: usize) -> usize {
 /// `block_trees` names the tree of each block and is empty for a single tree.
 pub(super) fn assemble(
     len: usize,
-    block_size: usize,
     trees: &[&[u8]],
     block_trees: &[u16],
     blocks: &[Block],
@@ -313,7 +312,7 @@ pub(super) fn assemble(
         } else {
             FormatFeatures::NONE
         },
-        block_size: block_size as u16,
+
         len: len as u64,
         tree_len: trees[0].len() as u16,
     };

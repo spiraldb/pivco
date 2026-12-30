@@ -54,7 +54,7 @@ fn group_leaf(symbols: &[u8], width: u8, tree: &mut Vec<u8>) {
 }
 
 /// Extra mixed-pool PHA candidates for a second, size-capped search.
-/// These can change both block size and symbol order. Keep the parent
+/// These can change symbol order and tree shape. Keep the parent
 /// selection as a fallback and compare complete files against its byte count.
 #[must_use]
 pub fn compression_layouts(data: &[u8]) -> Vec<Candidate> {
@@ -65,10 +65,10 @@ pub fn compression_layouts(data: &[u8]) -> Vec<Candidate> {
         return Vec::new();
     }
     let mut result = Vec::new();
-    let mut add = |name, tree: Vec<u8>, block| {
+    let mut add = |name, tree: Vec<u8>| {
         result.push(Candidate {
             name,
-            opts: ByteOptions::pha().with_block_size(block),
+            opts: ByteOptions::pha(),
             tree: Some(tree),
         });
     };
@@ -78,12 +78,10 @@ pub fn compression_layouts(data: &[u8]) -> Vec<Candidate> {
     symbols.sort_by_key(|&v| Reverse(hist[v as usize]));
     let mut ranked = Vec::new();
     balanced_tree(&symbols, &mut ranked);
-    for block in [512, 1024, 2048, 4096, 8192, 16384] {
-        add(format!("pha-local-{block}"), ordered.clone(), block);
-        if ordered != ranked && count > 2 {
-            add(format!("pha-ranked-{block}"), ranked.clone(), block);
-        }
+    if ordered != ranked && count > 2 {
+        add("pha-ranked".into(), ranked);
     }
+    add("pha-local".into(), ordered);
 
     // With one symbol beyond a power of two, a single bitmap can
     // route the most frequent symbol away from a flat tail.
@@ -98,9 +96,7 @@ pub fn compression_layouts(data: &[u8]) -> Vec<Candidate> {
                 (count - 1).trailing_zeros() as u8,
                 &mut tree,
             );
-            for block in [16384, 32768] {
-                add(format!("pha-head-{order}-{block}"), tree.clone(), block);
-            }
+            add(format!("pha-head-{order}"), tree);
         }
     }
 
@@ -116,7 +112,7 @@ pub fn compression_layouts(data: &[u8]) -> Vec<Candidate> {
             }
             group_leaf(&symbols[i..i + 2], 1, &mut tree);
         }
-        add("pha-pairs-16384".into(), tree, 16384);
+        add("pha-pairs".into(), tree);
     }
     // Split four groups as ((A,B),(C,D)) and three as (A,(B,C)).
     // Only two routing levels precede the terminal groups.
@@ -141,21 +137,18 @@ pub fn compression_layouts(data: &[u8]) -> Vec<Candidate> {
             group_leaf(&symbols[offset..end], width, &mut tree);
             offset = end;
         }
-        add(name, tree, 32768);
+        add(name, tree);
     }
     // Runs can leave a much smaller local alphabet than the global
     // one. Fit each block separately to keep flat unpacking available.
     if count >= 32 {
-        for block in [2048, 4096] {
-            result.push(Candidate {
-                name: format!("pha-local-d0-{block}"),
-                opts: ByteOptions::pha()
-                    .with_block_size(block)
-                    .with_joint_effort(JointEffort::Shallow(ShallowDepth::D0))
-                    .with_segment_blocks(1),
-                tree: None,
-            });
-        }
+        result.push(Candidate {
+            name: "pha-local-d0".into(),
+            opts: ByteOptions::pha()
+                .with_joint_effort(JointEffort::Shallow(ShallowDepth::D0))
+                .with_segment_blocks(1),
+            tree: None,
+        });
     }
     result
 }
@@ -242,11 +235,7 @@ fn small_trees(symbols: &[u8]) -> Vec<Vec<u8>> {
 }
 
 // Only nominate one exhaustive-search winner so the replay pool stays small.
-fn smallest_fixed(
-    data: &[u8],
-    block: usize,
-    hist: &[u64; 256],
-) -> crate::Result<Option<Candidate>> {
+fn smallest_fixed(data: &[u8], hist: &[u64; 256]) -> crate::Result<Option<Candidate>> {
     let symbols: Vec<_> = (0..=255u8).filter(|&v| hist[v as usize] != 0).collect();
     if !(2..=4).contains(&symbols.len()) {
         return Ok(None);
@@ -257,7 +246,7 @@ fn smallest_fixed(
         for (mode, opts) in MODES {
             let candidate = Candidate {
                 name: format!("{mode}-enum-{index}"),
-                opts: opts.with_block_size(block),
+                opts,
                 tree: Some(tree.clone()),
             };
             let bytes = candidate.encode(data)?.serialized_len();
@@ -273,12 +262,7 @@ fn smallest_fixed(
 /// Build a PH, PHA or mixed candidate pool (`"ph"`, `"pha"` or `"mixed"`).
 /// A sweep varies the number of blocks per tree. Mixed pools also try
 /// fixed trees and the order-preserving PHA encoder.
-pub fn build(
-    data: &[u8],
-    family: &str,
-    block: usize,
-    sweep: bool,
-) -> crate::Result<Vec<Candidate>> {
+pub fn build(data: &[u8], family: &str, sweep: bool) -> crate::Result<Vec<Candidate>> {
     let mut out = Vec::new();
     let mixed = family == "mixed";
     let hist = mixed.then(|| histogram(data));
@@ -289,7 +273,6 @@ pub fn build(
         if !mixed && family != mode {
             continue;
         }
-        let base = base.with_block_size(block);
         let prefix = if mixed {
             format!("{mode}-")
         } else {
@@ -343,7 +326,7 @@ pub fn build(
         }
     }
     if mixed {
-        let base = ByteOptions::op_pha().with_block_size(block);
+        let base = ByteOptions::op_pha();
         for &s in segments {
             out.push(Candidate {
                 name: format!("oppha-plain-s{s}"),
@@ -353,7 +336,7 @@ pub fn build(
         }
     }
     if sweep && let Some(hist) = &hist {
-        out.extend(smallest_fixed(data, block, hist)?);
+        out.extend(smallest_fixed(data, hist)?);
     }
     Ok(out)
 }
@@ -365,9 +348,9 @@ mod tests {
     #[test]
     fn default_pool_contains_budgeted_presets() -> crate::Result<()> {
         for (mode, base) in MODES {
-            let pool = build(&[], mode, 4096, false)?;
+            let pool = build(&[], mode, false)?;
             assert_eq!(pool.len(), 8);
-            for opts in crate::budget::candidates(base.with_block_size(4096)) {
+            for opts in crate::budget::candidates(base) {
                 assert!(pool.iter().any(|c| c.opts == opts && c.tree.is_none()));
             }
         }

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 use crate::cost::{Model, Op, Target};
-use crate::{ByteEncoder, MAX_BYTE_BLOCK_SIZE, PivcoTree, Result, histogram};
+use crate::{BYTE_BLOCK_SIZE, ByteEncoder, PivcoTree, Result, histogram};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -15,7 +15,7 @@ fn flat_tiles_and_tails_match_real_blocks() -> Result<()> {
         wire.extend(0..1u8 << d);
         let tree = PivcoTree::from_bytes(&wire)?;
         let tile = 64 * crate::vertical::rows(usize::from(d));
-        for n in [1, tile - 1, tile, tile + 5, MAX_BYTE_BLOCK_SIZE] {
+        for n in [1, tile - 1, tile, tile + 5, BYTE_BLOCK_SIZE] {
             let data: Vec<u8> = wire[1..].iter().copied().cycle().take(n).collect();
             let mut body = Vec::new();
             ByteEncoder::new().encode_block(&tree, &data, false, &mut Vec::new(), &mut body)?;
@@ -73,11 +73,11 @@ fn fused_root_replaces_only_left_unpack() -> Result<()> {
     wire.extend(16..24);
     let tree = PivcoTree::from_bytes(&wire)?;
     for target in TARGETS {
-        for right in [1, 4096, 12288] {
+        for right in [1, 4096, 24576] {
             let mut counts = [0; 256];
-            counts[0] = 16384 - right;
+            counts[0] = 32768 - right;
             counts[16] = right;
-            let c = Model::new(target).estimate(&tree, &counts, 16384, false)?;
+            let c = Model::new(target).estimate(&tree, &counts, 32768, false)?;
             let fused = target == Target::Avx512 && right == 4096;
             assert_eq!(c.steps.iter().any(|s| s.op == Op::Fused4), fused);
             let left = c.steps.iter().find(|s| s.op == Op::Flat(4)).unwrap();
@@ -121,7 +121,7 @@ fn projected_counts_preserve_odd_splits_and_skip_empty_children() -> Result<()> 
     assert!(model.estimate(&tree, &sample, 0, false).is_err());
     assert!(
         model
-            .estimate(&tree, &sample, MAX_BYTE_BLOCK_SIZE + 1, false)
+            .estimate(&tree, &sample, BYTE_BLOCK_SIZE + 1, false)
             .is_err()
     );
     assert!(model.estimate(&tree, &[0; 256], 5, false).is_err());
@@ -347,7 +347,7 @@ fn detect_names_the_dispatched_backend() {
 fn raw_block_costs_the_block_and_copy_steps() -> Result<()> {
     let tree = PivcoTree::from_histogram(&[100; 256], crate::PivcoTreeMode::Huffman, true);
     assert!(tree.is_identity_flat8);
-    for n in [1, 63, 64, 65, 100, 4096, MAX_BYTE_BLOCK_SIZE] {
+    for n in [1, 63, 64, 65, 100, 4096, BYTE_BLOCK_SIZE] {
         let data: Vec<u8> = (0..=255u8).cycle().take(n).collect();
         for target in TARGETS {
             let model = Model::new(target);

@@ -51,10 +51,10 @@ fn standalone_search() {
 }
 
 #[test]
-fn reject_invalid_block_size() {
-    let result = oracle().args(["input", "--block", "0"]).output().unwrap();
+fn reject_unknown_flag() {
+    let result = oracle().args(["input", "--unknown", "0"]).output().unwrap();
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("--block"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--unknown"));
 }
 
 #[test]
@@ -154,12 +154,11 @@ fn measure_and_replay() {
     );
     let default = pivco::compress_bytes(
         &std::fs::read(&input).unwrap(),
-        pivco::ByteOptions::default()
-            .with_block_size(16384)
-            .with_pha(true),
+        pivco::ByteOptions::default(),
     )
     .unwrap();
     let base = rows.iter().find(|r| r["tree"] == "@default").unwrap();
+    assert_eq!(base["block"], pivco::BYTE_BLOCK_SIZE);
     assert_eq!(base["labels"], serde_json::json!(["default"]));
     assert_eq!(base["bytes"].as_u64(), Some(default.len() as u64));
     assert!(base["model_decode_ns"].is_null());
@@ -198,7 +197,7 @@ fn measure_presets_run(
     let mut cmd = oracle();
     cmd.arg(input)
         .args(["--measure", "--mode", mode, "--limit", "2", "--rounds", "4"])
-        .args(["--min-sample-ms", "0", "--block", "4096", "--output"])
+        .args(["--min-sample-ms", "0", "--output"])
         .arg(out)
         .arg("--presets");
     cmd.args(presets);
@@ -219,8 +218,8 @@ fn measure_presets() {
     // Runs of one byte between noisy stretches, so adaptive bitmaps change the size.
     let data: Vec<u8> = (0..20_000u32)
         .map(|i| {
-            if (i / 512) % 2 == 0 {
-                (i / 2048) as u8
+            if (i / 512) % 8 != 0 {
+                0
             } else {
                 (i.wrapping_mul(2_654_435_761) >> 26) as u8
             }
@@ -234,11 +233,7 @@ fn measure_presets() {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     };
-    let size = |opts: pivco::ByteOptions| {
-        pivco::compress_bytes(&data, opts.with_block_size(4096))
-            .unwrap()
-            .len() as u64
-    };
+    let size = |opts: pivco::ByteOptions| pivco::compress_bytes(&data, opts).unwrap().len() as u64;
 
     // A ph run times only ph-family streams, and never takes a pha preset as floor or reference.
     let ph = dir.join("ph.jsonl");
@@ -264,7 +259,7 @@ fn measure_presets() {
     );
     for row in &ph_rows {
         assert_eq!(row["mode"], "ph");
-        assert_eq!(row["block"], 4096);
+        assert_eq!(row["block"], pivco::BYTE_BLOCK_SIZE);
         assert_eq!(row["input_bytes"], data.len());
         assert!(row["backend"].as_str().is_some() && row["build"].as_str().is_some());
         assert!(!matches!(
@@ -318,8 +313,8 @@ fn measure_size_budgets_per_family() {
     let input = dir.join("input");
     let data: Vec<u8> = (0..24_000u32)
         .map(|i| {
-            if (i / 512) % 2 == 0 {
-                (i / 2048) as u8
+            if (i / 512) % 8 != 0 {
+                0
             } else {
                 (i.wrapping_mul(2_654_435_761) >> 26) as u8
             }
@@ -335,14 +330,7 @@ fn measure_size_budgets_per_family() {
         let run = oracle()
             .arg(&input)
             .args(["--measure", "--mode", mode, "--limit", "2", "--rounds", "4"])
-            .args([
-                "--min-sample-ms",
-                "0",
-                "--block",
-                "4096",
-                "--presets",
-                "--size-budgets",
-            ])
+            .args(["--min-sample-ms", "0", "--presets", "--size-budgets"])
             .arg("--aa")
             .arg("-o")
             .arg(&out)
@@ -371,14 +359,8 @@ fn measure_size_budgets_per_family() {
             assert_eq!(row["mode"], mode);
             assert!(row["encode_ns"].as_f64().unwrap() > 0.);
             let mut buf = Vec::new();
-            let choice = pivco::compress_bytes_budgeted_into(
-                &data,
-                base.with_block_size(4096),
-                budget,
-                target,
-                &mut buf,
-            )
-            .unwrap();
+            let choice =
+                pivco::compress_bytes_budgeted_into(&data, base, budget, target, &mut buf).unwrap();
             assert_eq!(choice.options.pha_enabled, mode == "pha");
             assert_eq!(row["bytes"].as_u64(), Some(buf.len() as u64));
             assert_eq!(pivco::decompress_bytes(&buf).unwrap(), data);

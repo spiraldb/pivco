@@ -128,7 +128,7 @@ fn every_frontier_point_matches_brute_force() -> crate::Result<()> {
             for target in [Target::Neon, Target::Avx2, Target::Avx512] {
                 for (model, (rows, pha)) in [Model::new(target), skewed(target)]
                     .into_iter()
-                    .flat_map(|m| [(m, (257, false)), (m, (16384, true))])
+                    .flat_map(|m| [(m, (257, false)), (m, (crate::BYTE_BLOCK_SIZE, true))])
                 {
                     let mut expected = std::collections::BTreeMap::new();
                     for wire in &all {
@@ -206,7 +206,7 @@ fn a_scale_moves_search_prices_like_estimates() -> crate::Result<()> {
     let mut moved = 0;
     for target in [Target::Neon, Target::Avx2, Target::Avx512] {
         let base = Model::new(target);
-        for (rows, pha) in [(4099, false), (16384, true)] {
+        for (rows, pha) in [(4099, false), (crate::BYTE_BLOCK_SIZE, true)] {
             let leaf = PivcoTree::from_bytes(&[0, 0])?;
             let seed = &search(base, &leaf, &counts, &order, rows, pha, false)?[0].tree;
             let fitted = search(base, seed, &counts, &order, rows, pha, true)?;
@@ -256,10 +256,10 @@ fn a_scale_moves_search_prices_like_estimates() -> crate::Result<()> {
 fn raw_decode_ns_checks_the_block_length() -> crate::Result<()> {
     for target in [Target::Neon, Target::Avx2, Target::Avx512] {
         let model = Model::new(target);
-        for rows in [0, crate::MAX_BYTE_BLOCK_SIZE + 1, usize::MAX] {
+        for rows in [0, crate::BYTE_BLOCK_SIZE + 1, usize::MAX] {
             assert!(raw_decode_ns(model, rows).is_err());
         }
-        for rows in [1, 4096, crate::MAX_BYTE_BLOCK_SIZE] {
+        for rows in [1, 4096, crate::BYTE_BLOCK_SIZE] {
             assert_eq!(
                 raw_decode_ns(model, rows)?.to_bits(),
                 model.raw_decode_ns(rows).to_bits()

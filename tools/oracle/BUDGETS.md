@@ -13,7 +13,7 @@ python3 -B tools/oracle/budgets.py "$input" --against "$run/pins" --out "$run/bu
 The driver checks the input digest and configuration, then remeasures the
 trees on the current build. It includes Fast and Exact with one tree and
 the default encoder with segment selection enabled. All three use the
-requested block size and bitmap mode. The binary's `--include-default`
+requested bitmap mode. The binary's `--include-default`
 row uses `@default` in place of a single tree and `null` for the projected
 block estimate. It still has a whole-column estimate. If the default produces
 identical bytes to a trial it shares that trial's timings.
@@ -76,11 +76,11 @@ compressed streams in a batch or the joint nominee schedule.
 ## On-demand CI report
 
 Add the `bench/oracle` label to a same-repository PR. Intel AVX-512 and
-Graviton NEON each search six real columns for ph and pha at 16 and 32 KiB
-blocks, one job per family and block size. The jobs combine ordered search
+Graviton NEON each search six real columns for ph and pha at 32 KiB
+blocks, one job per family. The jobs combine ordered search
 candidates with both arms of the short refinement experiment. The workflow
 publishes per-column JSON Lines, trial histories and budget replays, then
-updates one PR comment with a table per family, block size and host.
+updates one PR comment with a table per family and host.
 
 The comparison is between trees on the same build. It measures the
 remaining opportunity for tree selection. A larger gap can mean the
@@ -89,9 +89,8 @@ production change. The percentage for total bytes weights by encoded
 bytes, while decode geomean and worst case treat each column equally.
 
 To reproduce after fetching benchmark data, run
-`bash tools/oracle/ci.sh neon /tmp/new-oracle-results 16384 pha` on ARM, or
-substitute `avx512` or `avx2` on a compatible x86 host, `32768` for the block
-size and `ph` for the family. Choose a new directory.
+`bash tools/oracle/ci.sh neon /tmp/new-oracle-results pha` on ARM, or
+substitute `avx512` or `avx2` on a compatible x86 host and `ph` for the family. Choose a new directory.
 
 ## Judge the size-budgeted encoder
 

@@ -12,13 +12,13 @@ use std::cmp::Reverse;
 use hegel::Settings;
 use hegel::TestCase;
 use hegel::generators as gs;
+use pivco::BYTE_BLOCK_SIZE;
 use pivco::ByteBlock;
 use pivco::ByteDecoder;
 use pivco::ByteEncoder;
 use pivco::ByteOptions;
 use pivco::BytePredicate;
 use pivco::BytesView;
-use pivco::DEFAULT_BYTE_BLOCK_SIZE;
 use pivco::DecodeWorkspace;
 use pivco::EncodedBytes;
 use pivco::JointEffort;
@@ -87,11 +87,9 @@ fn draw_byte_options(tc: &TestCase) -> ByteOptions {
         4 => ByteOptions::op_ph(),
         _ => ByteOptions::op_pha(),
     };
-    let block_size = tc.draw(gs::integers::<usize>().min_value(64).max_value(16_384));
     let allow_flat = tc.draw(gs::booleans());
     let segment_blocks = tc.draw(gs::sampled_from(&[0usize, 1, 2, 4][..]));
     opts = opts
-        .with_block_size(block_size)
         .with_allow_flat(allow_flat)
         .with_segment_blocks(segment_blocks);
     opts
@@ -314,8 +312,7 @@ fn prop_bytes_malformed_containers_never_panic(tc: TestCase) {
             1 => ByteOptions::pha(),
             2 => ByteOptions::op_ph(),
             _ => ByteOptions::op_pha(),
-        }
-        .with_block_size(tc.draw(gs::sampled_from(&[64usize, 256, 1024][..])));
+        };
         let mut wire = compress_bytes(&input, opts).expect("valid compression should succeed");
 
         let mutations = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
@@ -415,10 +412,11 @@ fn prop_bytes_compress_into_preserves_prefix(tc: TestCase) {
 #[hegel::test(prop_settings())]
 #[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
 fn prop_bytes_decompress_into_block_edges_and_slack(tc: TestCase) {
-    let block_size = tc.draw(gs::sampled_from(&[64usize, 256, 512, 1_024, 4_096][..]));
     let blocks = tc.draw(gs::integers::<usize>().min_value(0).max_value(4));
     let delta = tc.draw(gs::sampled_from(&[-1isize, 0, 1, 63, 64, 65, 200][..]));
-    let len = (blocks * block_size).saturating_add_signed(delta).max(1);
+    let len = (blocks * BYTE_BLOCK_SIZE)
+        .saturating_add_signed(delta)
+        .max(1);
 
     let mut rng = SplitMix64::new(tc.draw(gs::integers::<u64>()));
     let alphabet = tc.draw(gs::integers::<u8>().min_value(1).max_value(64));
@@ -432,8 +430,7 @@ fn prop_bytes_decompress_into_block_edges_and_slack(tc: TestCase) {
         1 => ByteOptions::pha(),
         2 => ByteOptions::op_ph(),
         _ => ByteOptions::op_pha(),
-    }
-    .with_block_size(block_size);
+    };
 
     let compressed = compress_bytes(&input, opts).expect("compress_bytes should succeed");
     assert_eq!(
@@ -538,38 +535,35 @@ fn prop_bytes_flat_root_depths_roundtrip_and_reject_absent(tc: TestCase) {
 
 #[hegel::test(prop_settings())]
 #[expect(clippy::tests_outside_test_module, reason = "integration test crate")]
-fn prop_bytes_root_only_predicate_unaligned_blocks_and_tails(tc: TestCase) {
-    let raw_bs = tc.draw(gs::integers::<usize>().min_value(17).max_value(512));
-    // Bias toward unaligned block sizes (`% 8 != 0`) while still allowing aligned sizes.
-    let block_size = if tc.draw(gs::booleans()) && raw_bs.is_multiple_of(8) {
-        raw_bs + 1
-    } else {
-        raw_bs
-    };
-    let tail_len = tc.draw(gs::integers::<usize>().min_value(1).max_value(block_size));
+fn prop_bytes_root_only_predicate_and_unaligned_tails(tc: TestCase) {
+    let tail_len = tc.draw(
+        gs::integers::<usize>()
+            .min_value(1)
+            .max_value(BYTE_BLOCK_SIZE),
+    );
     let mut rng = SplitMix64::new(tc.draw(gs::integers::<u64>()));
 
     // Build 6 blocks exercising AllZero, AllOne, SparseOnes, SparseZeros, Raw, and rANS on a
     // skewed alphabet where `0` is a root-only leaf, followed by an unaligned partial block.
-    let mut data = Vec::with_capacity(block_size * 6 + tail_len);
-    data.extend(std::iter::repeat_n(0u8, block_size));
-    for i in 0..block_size {
+    let mut data = Vec::with_capacity(BYTE_BLOCK_SIZE * 6 + tail_len);
+    data.extend(std::iter::repeat_n(0u8, BYTE_BLOCK_SIZE));
+    for i in 0..BYTE_BLOCK_SIZE {
         data.push(1 + (i % 5) as u8);
     }
-    for i in 0..block_size {
+    for i in 0..BYTE_BLOCK_SIZE {
         data.push(if i % 37 == 3 { 2 } else { 0 });
     }
-    for i in 0..block_size {
+    for i in 0..BYTE_BLOCK_SIZE {
         data.push(if i % 41 == 5 { 0 } else { 1 + (i % 4) as u8 });
     }
-    for _ in 0..block_size {
+    for _ in 0..BYTE_BLOCK_SIZE {
         data.push(if (rng.next_u8() & 1) == 0 {
             0
         } else {
             1 + (rng.next_u8() % 6)
         });
     }
-    for _ in 0..block_size {
+    for _ in 0..BYTE_BLOCK_SIZE {
         data.push(if (rng.next_u8() % 100) < 85 {
             0
         } else {
@@ -586,15 +580,14 @@ fn prop_bytes_root_only_predicate_unaligned_blocks_and_tails(tc: TestCase) {
         1 => ByteOptions::pha(),
         2 => ByteOptions::op_ph(),
         _ => ByteOptions::op_pha(),
-    }
-    .with_block_size(block_size);
+    };
 
     let enc = EncodedBytes::encode(&data, opts).expect("EncodedBytes::encode should succeed");
     let mut ws = DecodeWorkspace::empty();
     let mut buf = vec![0xFFu8; data.len().div_ceil(8)];
 
     let mut preds = vec![BytePredicate::Eq(0), BytePredicate::NotEq(0)];
-    if enc.tree().is_order_preserving() {
+    if enc.trees().iter().all(PivcoTree::is_order_preserving) {
         preds.extend([
             BytePredicate::Lt(1),
             BytePredicate::Gte(1),
@@ -1145,7 +1138,6 @@ fn prop_tree_order_preserving_dp_optimal_and_beats_greedy(tc: TestCase) {
         max_depth,
         JointEffort::Auto,
         true,
-        DEFAULT_BYTE_BLOCK_SIZE,
     )
     .expect("Huffman tree construction should succeed");
     verify_tree_kraft_and_depth(&huf, &counts, MAX_SYMBOLS, eff_d);
@@ -1190,7 +1182,6 @@ fn prop_tree_order_preserving_dp_optimal_and_beats_greedy(tc: TestCase) {
     } else {
         ByteOptions::op_ph()
     }
-    .with_block_size(512)
     .with_segment_blocks(2)
     .with_max_depth(md_opt);
     let wire = compress_bytes(&sample, opts).expect("compress_bytes should succeed");

@@ -27,13 +27,6 @@ fn cli() -> Command {
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(
-            Arg::new("block")
-                .long("block")
-                .default_value("16384")
-                .value_parser(value_parser!(u32).range(1..=32768))
-                .help("Bytes per block"),
-        )
-        .arg(
             Arg::new("mode")
                 .long("mode")
                 .default_value("pha")
@@ -163,7 +156,6 @@ fn main() -> Result<()> {
         "avx2" => Target::Avx2,
         _ => Target::Neon,
     });
-    let block = *args.get_one::<u32>("block").unwrap() as usize;
     let pha = args.get_one::<String>("mode").unwrap() == "pha";
     let measure = args.get_flag("measure");
     if measure {
@@ -176,7 +168,7 @@ fn main() -> Result<()> {
             return Err("--min-sample-ms must be finite and at least 0".into());
         }
     }
-    let column = Column::new(input, model, block, pha)?;
+    let column = Column::new(input, model, pha)?;
     if measure {
         return column.measure(&args);
     }
@@ -198,21 +190,18 @@ fn output(args: &ArgMatches) -> Result<Option<BufWriter<fs::File>>> {
 struct Column {
     input: Vec<u8>,
     model: Model,
-    block: usize,
     pha: bool,
     fast: PivcoTree,
     exact: PivcoTree,
 }
 
-fn options(fast: bool, block: usize, pha: bool) -> ByteOptions {
+fn options(fast: bool, pha: bool) -> ByteOptions {
     let opts = if fast {
         ByteOptions::fast()
     } else {
         ByteOptions::ph().with_joint_effort(JointEffort::Exact)
     };
-    opts.with_pha(pha)
-        .with_block_size(block)
-        .with_segment_blocks(0)
+    opts.with_pha(pha).with_segment_blocks(0)
 }
 
 fn hex(data: &[u8]) -> String {
@@ -225,9 +214,9 @@ fn hex(data: &[u8]) -> String {
 }
 
 impl Column {
-    fn new(input: Vec<u8>, model: Model, block: usize, pha: bool) -> Result<Self> {
+    fn new(input: Vec<u8>, model: Model, pha: bool) -> Result<Self> {
         let fit = |fast| -> pivco::Result<PivcoTree> {
-            let stream = compress_bytes(&input, options(fast, block, pha))?;
+            let stream = compress_bytes(&input, options(fast, pha))?;
             Ok(BytesView::parse(&stream, &mut Vec::new())?.tree().clone())
         };
         Ok(Self {
@@ -235,7 +224,6 @@ impl Column {
             exact: fit(false)?,
             input,
             model,
-            block,
             pha,
         })
     }
@@ -247,7 +235,7 @@ impl Column {
     ) -> Result<Vec<Vec<String>>> {
         let mut groups = Vec::new();
         let counts = histogram(&self.input);
-        let rows = self.input.len().min(self.block);
+        let rows = self.input.len().min(pivco::BYTE_BLOCK_SIZE);
         let mut seen = std::collections::HashSet::new();
         let mut summary = io::stdout().lock();
         writeln!(

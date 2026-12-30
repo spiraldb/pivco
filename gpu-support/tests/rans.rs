@@ -53,7 +53,6 @@ pub fn every_table(mut check: impl FnMut(BytesView<'_>, &[u8], usize, bool)) {
                 payload.extend_from_slice(&[0xa5; 16]);
                 let view = BytesView::try_new(
                     n,
-                    32768,
                     std::slice::from_ref(&tree),
                     &[],
                     &offsets,
@@ -95,7 +94,6 @@ pub fn truncated_refills(check: impl Fn(BytesView<'_>) -> Result<()>) -> Result<
             .collect();
         let view = BytesView::try_new(
             32768,
-            32768,
             std::slice::from_ref(&tree),
             &[],
             &offsets,
@@ -126,7 +124,7 @@ pub fn exact_word_consumption_and_terminal_states(
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect();
-        let view = BytesView::try_new(256, 32768, &tree, &[], &offsets, &headers, &body)?;
+        let view = BytesView::try_new(256, &tree, &[], &offsets, &headers, &body)?;
         if terminal == 32768 && len == 128 {
             verify(view, &view.decode()?)?;
         } else {

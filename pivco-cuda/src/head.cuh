@@ -4,37 +4,35 @@
 
 namespace head {
 constexpr unsigned THREADS = 128;
+constexpr unsigned ROWS = 32768;
 
 // Reuse the group launch only if every block is an entropy-coded split
-// between a literal and a horizontal group or raw pair. Mixing block sizes
-// would require a second launch or a variable-length block scan.
-static unsigned plan(const Node* nodes, const Tile* groups, unsigned count,
+// between a literal and a horizontal group or raw pair, with no short tail.
+static bool plan(const Node* nodes, const Tile* groups, unsigned count,
                      const Tile* rare, unsigned nrare, unsigned& bytes) {
-    unsigned rows = 0, tail = 0;
+    unsigned tail = 0;
     for (unsigned i = 0; i < count + nrare; ++i) {
         const auto& tile = i < count ? groups[i] : rare[i - count];
         const auto& root = nodes[tile.root];
-        if ((tile.out & 15) || (root.n != 16384 && root.n != 32768) ||
-            (rows && root.n != rows) || root.kind < 32 || root.kind >= 64 ||
-            !(root.left & LEAF) || (root.right & LEAF)) return 0;
+        if ((tile.out & 15) || root.n != ROWS ||
+            root.kind < 32 || root.kind >= 64 ||
+            !(root.left & LEAF) || (root.right & LEAF)) return false;
         const auto& child = nodes[root.right];
         if (!child.n || root.expected_right != child.n ||
             !((child.kind >= 2 && child.kind <= 7) ||
-              (child.kind == 16 && (child.left & child.right & LEAF)))) return 0;
-        rows = root.n;
+              (child.kind == 16 && (child.left & child.right & LEAF)))) return false;
         tail = std::max(tail, child.n);
     }
     // Round up for the last unpack, then allow one speculative window.
     bytes = ((tail + 15) / 16 + 1) * sizeof(uint4);
-    return rows;
+    return tail != 0;
 }
 
-// Each lane scans four or eight adjacent words. The block barrier publishes
+// Each lane scans eight adjacent words. The block barrier publishes
 // the per-warp totals before lanes write their exclusive word offsets.
-template<unsigned ROWS>
 __device__ __forceinline__ bool scan(const unsigned* bitmap, unsigned* prefix, unsigned expected) {
     constexpr unsigned K = ROWS / (32 * THREADS);
-    static_assert(K == 4 || K == 8);
+    static_assert(K == 8);
     const unsigned base = threadIdx.x * K;
     unsigned offsets[K], sum = 0;
     #pragma unroll
@@ -57,7 +55,6 @@ __device__ __forceinline__ bool scan(const unsigned* bitmap, unsigned* prefix, u
 
 // Warp zero decodes the root's 32 interleaved rANS states. The other
 // three warps independently unpack the child into shared memory.
-template<unsigned ROWS>
 __global__ void decode(const Node* nodes, const uint4* compact, const Tile* tiles,
                        const uint8_t* wire, const uint8_t* symbols, const uint32_t* tables,
                        uint8_t* out, uint32_t* error) {
@@ -95,7 +92,7 @@ __global__ void decode(const Node* nodes, const uint4* compact, const Tile* tile
     // Reuse the retired entropy table for local ranks. Reject a wrong
     // population before using any of these ranks as shared offsets.
     auto* prefix = table;
-    const bool mismatch = scan<ROWS>(bitmap, prefix, root.expected_right);
+    const bool mismatch = scan(bitmap, prefix, root.expected_right);
     if (__syncthreads_or(mismatch)) {
         if (!threadIdx.x) fail(error);
         return;

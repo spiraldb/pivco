@@ -18,7 +18,7 @@ fn graph_joins_each_column_and_reuses_decoders() -> Result<()> {
     let mut decoders = input
         .iter()
         .map(|data| {
-            let encoded = EncodedBytes::encode(data, ByteOptions::pha().with_block_size(32768))?;
+            let encoded = EncodedBytes::encode(data, ByteOptions::pha())?;
             CudaDecoder::new(encoded.as_view())
         })
         .collect::<Result<Vec<_>>>()?;
@@ -67,7 +67,7 @@ fn direct_roots_share_capture_with_independent_native_outputs() -> Result<()> {
     let e = EncodedBytes::encode_with_tree(
         &data,
         PivcoTree::from_bytes(&[1, 0, 0, 0, 1])?,
-        ByteOptions::pha().with_block_size(block),
+        ByteOptions::pha(),
     )?;
     let plan = pivco::gpu::DecodePlan::new(e.as_view())?;
     assert!(plan.nodes.iter().any(|n| (32..64).contains(&n.kind)));

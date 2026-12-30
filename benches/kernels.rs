@@ -293,7 +293,7 @@ const CELLS: &[Cell] = &[
     flat_root::<5, true>("v5"),
     flat_root::<6, true>("v6"),
     flat_root::<7, true>("v7"),
-    // 1 KiB blocks, 16 flat children of depth 2 to 4 with about 32 rows each: the scalar flat
+    // A 1 KiB tail, 16 flat children of depth 2 to 4 with about 32 rows each: the scalar flat
     // codes, the tails of the SIMD unpackers and per-block setup, which only small blocks reach.
     Cell {
         op: "flat",
@@ -301,20 +301,20 @@ const CELLS: &[Cell] = &[
         tree: common::short_tiles_tree,
         data: |_, n| common::short_tiles(n),
         block: KIB,
-        blocks: 32,
+        blocks: 1,
         pha: false,
         root: Root::Raw,
         fills: 0,
         measures: |op| matches!(op, Op::Flat(_) | Op::Tail | Op::Block),
     },
-    // 128 node visits per 4 KiB block, most under 64 rows: per-node parse, dispatch and tails.
+    // 128 node visits in a 4 KiB tail, most under 64 rows: per-node parse, dispatch and tails.
     Cell {
         op: "node",
         variant: "small",
         tree: common::small_nodes_tree,
         data: |_, n| common::small_nodes(n),
         block: 4 * KIB,
-        blocks: 16,
+        blocks: 1,
         pha: false,
         root: Root::Raw,
         fills: 0,
@@ -323,10 +323,7 @@ const CELLS: &[Cell] = &[
 ];
 
 fn encode(cell: &Cell, tree: &PivcoTree, data: &[u8]) -> EncodedBytes {
-    let opts = ByteOptions::ph()
-        .with_pha(cell.pha)
-        .with_block_size(cell.block)
-        .with_segment_blocks(0);
+    let opts = ByteOptions::ph().with_pha(cell.pha).with_segment_blocks(0);
     let encoded = EncodedBytes::encode_with_tree(data, tree.clone(), opts).unwrap();
     let view = encoded.as_view();
     assert_eq!(view.num_blocks(), cell.blocks, "{cell}");

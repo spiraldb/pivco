@@ -203,9 +203,7 @@ fn dickens_layouts() -> &'static [&'static str] {
 #[divan::bench(args = dickens_layouts(), name = concat!("dickens_flat_decode_into", env!("PIVCO_BENCH_SUFFIX")))]
 fn dickens_flat_decode_into(bencher: Bencher, layout: &str) {
     let data = &ci_input("silesia.dickens").data;
-    let opts = ByteOptions::pha()
-        .with_block_size(32_768)
-        .with_segment_blocks(0);
+    let opts = ByteOptions::pha().with_segment_blocks(0);
     let fitted = EncodedBytes::encode(data, opts).unwrap();
     let encode = |vertical| {
         EncodedBytes::encode_with_tree(data, flat_layout(fitted.tree(), vertical), opts).unwrap()
@@ -245,15 +243,14 @@ fn root_inputs() -> Vec<&'static str> {
         .collect()
 }
 
-#[divan::bench(args = root_inputs(), consts = [16384, 32768], name = concat!("fast_root_decode_into", env!("PIVCO_BENCH_SUFFIX")))]
-fn fast_root_decode_into<const BLOCK: usize>(bencher: Bencher, name: &str) {
+#[divan::bench(args = root_inputs(), name = concat!("fast_root_decode_into", env!("PIVCO_BENCH_SUFFIX")))]
+fn fast_root_decode_into(bencher: Bencher, name: &str) {
     let path = pivco_bench::data_dir().join("bytes").join(name);
     let mut data = std::fs::read(path).unwrap();
     data.truncate(pivco_bench::DEFAULT_MAX_BYTES);
     let opts = ByteOptions::pha()
         .with_joint_effort(JointEffort::Fast)
-        .with_segment_blocks(0)
-        .with_block_size(BLOCK);
+        .with_segment_blocks(0);
     let encoded = EncodedBytes::encode(&data, opts).unwrap();
     let tree = encoded.tree().to_bytes();
     assert_eq!(tree[0], TreeOpcode::Internal.to_byte());
@@ -290,7 +287,6 @@ fn d3_inputs() -> Vec<&'static Input<u8>> {
 #[divan::bench(args = d3_inputs(), name = concat!("ph_d3_decode_into", env!("PIVCO_BENCH_SUFFIX")))]
 fn ph_d3_decode_into(bencher: Bencher, input: &Input<u8>) {
     let opts = ByteOptions::ph()
-        .with_block_size(32_768)
         .with_segment_blocks(0)
         .with_joint_effort(JointEffort::Shallow(ShallowDepth::D3));
     let encoded = EncodedBytes::encode(&input.data, opts).unwrap();

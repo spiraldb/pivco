@@ -43,6 +43,9 @@ The rANS decoder shares 128 KiB of read-only tables across workers.
 
 ## Standalone byte containers
 
+Every full block holds 32,768 bytes (`BYTE_BLOCK_SIZE`). Only the last block can be
+shorter. By default, four blocks share a 128 KiB tree segment.
+
 This crate reads and writes [version 1](FORMAT.md#byte-container). Each nonempty container
 stores the aligned block bodies first, followed by all node headers without padding. A pair of
 offsets locates each block’s headers and body. See the [worked examples](EXAMPLES.md#byte-container)

@@ -112,7 +112,6 @@ pub unsafe extern "C" fn pv_compress_bytes(
     ptr: *const u8,
     len: usize,
     mode: u32,
-    block_size: u32,
     segment_blocks: u32,
     allow_flat: u32,
 ) -> u32 {
@@ -129,7 +128,6 @@ pub unsafe extern "C" fn pv_compress_bytes(
         2 => ByteOptions::op_pha(),
         _ => ByteOptions::pha(),
     }
-    .with_block_size(block_size as usize)
     .with_segment_blocks(segment_blocks as usize)
     .with_allow_flat(allow_flat != 0);
     finish(pivco::compress_bytes(bytes, opts).map_err(|e| e.to_string()))
@@ -177,7 +175,6 @@ fn field_json(f: Field) -> (&'static str, Value) {
         Field::Version(v) => ("version", json!({ "value": v })),
         Field::HeaderReserved => ("header_reserved", json!({})),
         Field::Features(v) => ("features", json!({ "value": v.bits() })),
-        Field::BlockSize(v) => ("block_size", json!({ "value": v })),
         Field::Len(v) => ("len", json!({ "value": v.to_string() })),
         Field::TreeLen(v) => ("tree_len", json!({ "value": v })),
         Field::TreeOpcode {
@@ -353,8 +350,8 @@ mod tests {
 
     #[test]
     fn two_padded_bodies_precede_unpadded_headers() {
-        let opts = pivco::ByteOptions::ph().with_block_size(32);
-        let enc = pivco::compress_bytes(&b"ab".repeat(32), opts).unwrap();
+        let opts = pivco::ByteOptions::ph();
+        let enc = pivco::compress_bytes(&b"ab".repeat(pivco::BYTE_BLOCK_SIZE), opts).unwrap();
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap();
         assert_eq!(v["error"], Value::Null);
         let fields: Vec<_> = v["regions"]
@@ -370,16 +367,16 @@ mod tests {
                 ("header_offset", 0),
                 ("block_offset", 0),
                 ("header_offset", 1),
-                ("block_offset", 4),
+                ("block_offset", 4096),
                 ("header_offset", 2),
-                ("block_offset", 8),
+                ("block_offset", 8192),
             ]
         );
-        assert_eq!(v["blocks"][0]["body"], serde_json::json!([56, 60]));
-        assert_eq!(v["blocks"][1]["body"], serde_json::json!([60, 64]));
-        assert_eq!(v["blocks"][0]["headers"], serde_json::json!([64, 65]));
-        assert_eq!(v["blocks"][1]["headers"], serde_json::json!([65, 66]));
-        assert_eq!(enc.len(), 66);
+        assert_eq!(v["blocks"][0]["body"], serde_json::json!([56, 4152]));
+        assert_eq!(v["blocks"][1]["body"], serde_json::json!([4152, 8248]));
+        assert_eq!(v["blocks"][0]["headers"], serde_json::json!([8248, 8249]));
+        assert_eq!(v["blocks"][1]["headers"], serde_json::json!([8249, 8250]));
+        assert_eq!(enc.len(), 8250);
     }
 
     #[test]

@@ -264,7 +264,7 @@ enum Work {
     /// `ByteEncoder::fit_tree` with `ph` options: a sampled histogram, the unseen-symbol patch
     /// and a plain Huffman fit.
     Sampled { data: fn() -> Vec<u8> },
-    /// `compress_bytes_into`, `ph` with 1 KiB blocks and 4-block segments.
+    /// `compress_bytes_into`, `ph` with 4-block segments.
     Plan { data: fn() -> Vec<u8> },
     /// `PivcoTree::from_histogram_with_options` on a real histogram.
     Fit {
@@ -428,13 +428,13 @@ const CELLS: &[Cell] = &[
             data: || text(256 * KIB),
         },
     },
-    // Segment planning at 1 KiB blocks (entropy estimates per block and segment). Uniform
+    // Segment planning at 32 KiB per block (entropy estimates per block and segment). Uniform
     // bytes, because text spends most of this cell in the histogram.
     Cell {
         stage: "plan",
         variant: "segments",
         work: Work::Plan {
-            data: || uniform(64 * KIB),
+            data: || uniform(256 * KIB),
         },
     },
     // Plain Huffman fit, the fit of ph and pha.
@@ -599,8 +599,7 @@ fn check_fit(cell: &Cell, tree: &PivcoTree, counts: &[u64; MAX_SYMBOLS]) {
 }
 
 fn fit_tree(counts: &[u64; MAX_SYMBOLS], mode: PivcoTreeMode, effort: JointEffort) -> PivcoTree {
-    PivcoTree::from_histogram_with_options(counts, mode, true, MAX_CODE_LEN, effort, true, 32 * KIB)
-        .unwrap()
+    PivcoTree::from_histogram_with_options(counts, mode, true, MAX_CODE_LEN, effort, true).unwrap()
 }
 
 /// Encodes every block once, decodes it back and checks its root, and checks that the container
@@ -628,10 +627,7 @@ fn check_blocks(cell: &Cell, tree: &PivcoTree, input: &[u8], block: usize, pha: 
         assert!(out[..chunk.len()] == *chunk, "{cell}: block {b} round trip");
     }
     assert!(size < input.len(), "{cell}: encoding does not compress");
-    let opts = ByteOptions::ph()
-        .with_pha(pha)
-        .with_block_size(block)
-        .with_segment_blocks(0);
+    let opts = ByteOptions::ph().with_pha(pha).with_segment_blocks(0);
     let encoded = EncodedBytes::encode_with_tree(input, tree.clone(), opts).unwrap();
     let view = encoded.as_view();
     for b in 0..view.num_blocks() {
@@ -684,9 +680,7 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
         }
         Work::Plan { data } => {
             let input = common::page_aligned(&data());
-            let opts = ByteOptions::ph()
-                .with_block_size(KIB)
-                .with_segment_blocks(4);
+            let opts = ByteOptions::ph().with_segment_blocks(4);
             let mut out = Vec::new();
             pivco::compress_bytes_into(&input, opts, &mut out).unwrap();
             assert!(
@@ -695,7 +689,11 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
             );
             let mut trees = Vec::new();
             let view = BytesView::parse(&out, &mut trees).unwrap();
-            assert_eq!(view.num_blocks(), input.len() / KIB, "{cell}");
+            assert_eq!(
+                view.num_blocks(),
+                input.len() / pivco::BYTE_BLOCK_SIZE,
+                "{cell}"
+            );
             // Uniform bytes cannot clear the coding gate, so every block is a raw copy under one
             // tree: the cell times the per-segment estimates, not block encoding or tree switching.
             assert!(

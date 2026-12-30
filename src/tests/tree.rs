@@ -206,7 +206,6 @@ fn test_tree_max_depth_miri() {
 fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     use crate::ByteOptions;
     use crate::BytePredicate;
-    use crate::DEFAULT_BYTE_BLOCK_SIZE;
     use crate::JointEffort;
     use crate::MAX_CODE_LEN;
     use crate::MAX_SYMBOLS;
@@ -265,7 +264,6 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
                 true,
                 effort,
                 pha,
-                DEFAULT_BYTE_BLOCK_SIZE,
             );
             verify_kraft_and_depth(&shaped, &prose, MAX_SYMBOLS, MAX_CODE_LEN)?;
             if shaped.internal_node_count() < plain_prose.internal_node_count()
@@ -290,7 +288,6 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         true,
         JointEffort::Auto,
         false,
-        DEFAULT_BYTE_BLOCK_SIZE,
     );
     verify_kraft_and_depth(&shaped_256, &near_flat256, MAX_SYMBOLS, MAX_CODE_LEN)?;
     assert_eq!(shaped_256.flat_leaf_count(), 256);
@@ -312,7 +309,6 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
                 MAX_CODE_LEN,
                 effort,
                 false,
-                4_096,
                 BOUNDED_SYMS,
             )?;
             verify_kraft_and_depth(&tree, &full, BOUNDED_SYMS, MAX_CODE_LEN)?;
@@ -331,7 +327,6 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
             true,
             effort,
             false,
-            DEFAULT_BYTE_BLOCK_SIZE,
         );
         verify_kraft_and_depth(&tree, &all256, MAX_SYMBOLS, MAX_CODE_LEN)?;
     }
@@ -340,20 +335,17 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     let mut mixed = b"The quick brown fox jumps over the lazy dog! \
         PIVCO-Huffman wavelet trees support joint code-length/shape optimization.\n"
         .repeat(200);
-    mixed.extend((0..16_384u32).map(|i| (0x80 + (i % 48)) as u8));
+    mixed.extend((0..32_768u32).map(|i| (0x80 + (i % 48)) as u8));
     let mixed_counts = crate::histogram(&mixed);
 
     for opts in [
         ByteOptions::ph()
-            .with_block_size(1_024)
             .with_segment_blocks(2)
             .with_joint_effort(JointEffort::Auto),
         ByteOptions::pha()
-            .with_block_size(1_024)
             .with_segment_blocks(2)
             .with_joint_effort(JointEffort::Auto),
         ByteOptions::ph()
-            .with_block_size(1_024)
             .with_segment_blocks(2)
             .with_joint_effort(JointEffort::Exact)
             .with_max_depth(9),
@@ -371,7 +363,7 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
 
         let enc = crate::EncodedBytes::encode(&mixed, opts)?;
         let (est_bits, is_op) =
-            crate::estimate_byte_compressed_bits(&mixed_counts, mixed.len(), 16_384, opts)?;
+            crate::estimate_byte_compressed_bits(&mixed_counts, mixed.len(), opts)?;
         assert_eq!(is_op, enc.tree().is_order_preserving());
         assert!(est_bits > 0);
         if is_op {
@@ -388,7 +380,6 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
 
 #[test]
 fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
-    use crate::DEFAULT_BYTE_BLOCK_SIZE;
     use crate::JointEffort;
     use crate::MAX_CODE_LEN;
     use crate::MAX_SYMBOLS;
@@ -403,7 +394,6 @@ fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
         &mut lens,
         JointEffort::Auto,
         false,
-        DEFAULT_BYTE_BLOCK_SIZE,
         MAX_SYMBOLS,
     ));
     assert_eq!(lens, sentinel_lens);
@@ -421,7 +411,6 @@ fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
         &mut over_lens,
         JointEffort::Exact,
         false,
-        DEFAULT_BYTE_BLOCK_SIZE,
         MAX_SYMBOLS,
     ));
     assert_eq!(over_lens, over_saved);
@@ -433,7 +422,6 @@ fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
         &mut lens8,
         JointEffort::Exact,
         false,
-        DEFAULT_BYTE_BLOCK_SIZE,
         MAX_SYMBOLS,
         2,
     ));
@@ -449,7 +437,6 @@ fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
         true,
         JointEffort::Exact,
         false,
-        DEFAULT_BYTE_BLOCK_SIZE,
     );
     verify_kraft_and_depth(&tree, &huge_prose, MAX_SYMBOLS, MAX_CODE_LEN)?;
     assert!(tree.code_lens()[0] < tree.code_lens()[39]);
@@ -506,7 +493,6 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes_miri() -> Result<()> {
                 true,
                 effort,
                 true,
-                crate::DEFAULT_BYTE_BLOCK_SIZE,
             );
             let parsed = PivcoTree::from_bytes(&simd_tree.to_bytes())?;
             assert_eq!(simd_tree, parsed, "n_syms={n_syms}, effort={effort:?}");
@@ -517,7 +503,6 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes_miri() -> Result<()> {
                     true,
                     effort,
                     true,
-                    crate::DEFAULT_BYTE_BLOCK_SIZE,
                 );
                 assert_eq!(
                     t.code_lens(),
@@ -560,21 +545,14 @@ fn test_joint_lengths_match_scalar_dp_sweep() {
                 crate::MAX_CODE_LEN,
                 JointEffort::Plain,
                 false,
-                32_768,
             );
             for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
                 for pha in [false, true] {
                     let run = |lvl| {
                         with_level(lvl, || {
                             let mut l = lens;
-                            let adopted = joint_optimize_lengths(
-                                &counts,
-                                &mut l,
-                                effort,
-                                pha,
-                                32_768,
-                                MAX_SYMBOLS,
-                            );
+                            let adopted =
+                                joint_optimize_lengths(&counts, &mut l, effort, pha, MAX_SYMBOLS);
                             (adopted, l)
                         })
                     };
@@ -919,8 +897,8 @@ fn test_boolean_histogram_bounds_fallback_and_saturation_miri() -> Result<()> {
         for offset in super::sizes([0usize, 1, 7, 15, 16, 31], &[1]) {
             for n in super::sizes(
                 [
-                    0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 16383, 16384,
-                    16385, 32769, 65537,
+                    0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 32767, 32768,
+                    32769, 65537,
                 ],
                 &[1025],
             ) {
@@ -950,7 +928,7 @@ fn test_boolean_histogram_bounds_fallback_and_saturation_miri() -> Result<()> {
                         assert_eq!(got, want, "offset={offset} n={n} pattern={pattern}");
                     };
                     check(&storage[offset..]);
-                    if n == 1024 || n == 16385 || n == 65537 {
+                    if n == 1024 || n == 32769 || n == 65537 {
                         for pos in [0, 31, 32, 63, 127, 128, n / 2, n - 1] {
                             let old = storage[offset + pos];
                             for bad in [2u8, 3, 127, 128, 255] {
@@ -1003,7 +981,6 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
                 11,
                 JointEffort::Plain,
                 false,
-                32768,
             );
             let bits = |lens: &[u8; 256]| {
                 counts
@@ -1020,7 +997,6 @@ fn test_fast_tree_budget_bounds_and_simd_consistency() -> Result<()> {
                     &mut lengths,
                     JointEffort::Fast,
                     false,
-                    32768,
                     bound,
                     11,
                 );

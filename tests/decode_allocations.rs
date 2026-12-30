@@ -87,7 +87,6 @@ fn segment_count_does_not_grow_the_workspace() -> Result<()> {
         let mut wire = pivco::ContainerHeader {
             version: pivco::FormatVersion::V1,
             features: pivco::FormatFeatures::SEGMENT_TREES,
-            block_size: 32_768,
             len: 4,
             tree_len: 2,
         }

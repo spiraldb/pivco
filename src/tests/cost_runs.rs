@@ -34,7 +34,7 @@ fn backend(name: &str) -> (Target, crate::simd::Level) {
     (target, lvl)
 }
 
-// Each group of 90 positions covers all widths, sizes and distributions.
+// Each group of 90 positions covers all widths and distributions with three seeds.
 // Seek directly to a position without generating the preceding inputs.
 const SHAPES: [&str; 5] = ["flat", "split", "sparse", "skew", "runs"];
 
@@ -117,8 +117,8 @@ fn sweep_at(target: &str, model: &Model) -> Result<(), Box<dyn std::error::Error
     let (mut headers, mut body) = (Vec::new(), Vec::new());
     for position in start..start.checked_add(90).ok_or("start too large")? {
         let width = 2 + (position % 6) as u8;
-        let n = [8192, 16384, 32768][(position / 6 % 3) as usize];
-        let shape = SHAPES[(position / 18 % 5) as usize];
+        let n = crate::BYTE_BLOCK_SIZE;
+        let shape = SHAPES[(position / 6 % 5) as usize];
         let data = sample(seed, position, shape, width, n);
         let counts = histogram(&data);
         let pha = !matches!(shape, "flat" | "split");

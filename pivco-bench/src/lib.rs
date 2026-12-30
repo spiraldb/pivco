@@ -131,7 +131,7 @@ pub mod c {
     use core::ffi::c_int;
     use core::ffi::c_void;
 
-    use pivco::DEFAULT_BYTE_BLOCK_SIZE;
+    use pivco::BYTE_BLOCK_SIZE;
     use pivco::JointEffort;
 
     const PIVCOHUF_OK: c_int = 0;
@@ -224,7 +224,7 @@ pub mod c {
                 out.as_mut_ptr(),
                 &raw mut len,
                 &raw const cfg,
-                DEFAULT_BYTE_BLOCK_SIZE,
+                BYTE_BLOCK_SIZE,
                 core::ptr::null_mut(),
             )
         };

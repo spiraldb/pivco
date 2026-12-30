@@ -96,8 +96,6 @@ pub enum Field {
     HeaderReserved,
     /// Byte container feature bits.
     Features(FormatFeatures),
-    /// Byte container block size in bytes.
-    BlockSize(u16),
     /// Byte container decoded length in bytes.
     Len(u64),
     /// Byte container length of the first tree.
@@ -487,14 +485,14 @@ fn inspect_bytes_into(
         tree.parse_traced(encoded, MAX_SYMBOLS, rec)?;
         layout.trees.push(tree);
     }
-    let mut ws = DecodeWorkspace::for_tree(&layout.trees[0], view.block_size);
+    let mut ws = DecodeWorkspace::for_tree(&layout.trees[0], crate::BYTE_BLOCK_SIZE);
     for b in 0..view.num_blocks() {
         let t = view.block_tree(b);
         let tree = &layout.trees[t];
         let block = view.block(b);
         let wire = block.body;
         let start = offset_in(bytes, wire);
-        let block_len = (view.len - b * view.block_size).min(view.block_size);
+        let block_len = (view.len - b * crate::BYTE_BLOCK_SIZE).min(crate::BYTE_BLOCK_SIZE);
         let header_start = offset_in(bytes, block.headers);
         let headers = (header_start, header_start + block.headers.len());
         let body = (start, start + wire.len());
@@ -577,7 +575,7 @@ mod tests {
         let mut seen = alloc::vec::Vec::new();
         let mut rans_bitmaps = 0;
         for opts in [ByteOptions::ph(), ByteOptions::pha(), ByteOptions::op_pha()] {
-            let encoded = compress_bytes(&input, opts.with_block_size(4096))?;
+            let encoded = compress_bytes(&input, opts)?;
             let layout = inspect_bytes(&encoded);
             assert_eq!(layout.error, None);
             assert_tiles(&layout, encoded.len());
@@ -632,7 +630,7 @@ mod tests {
     #[test]
     fn test_abac_matches_the_format_examples() -> Result<()> {
         // A 4-byte block bypasses to raw, tiling cleanly as `Field::RawBlock`.
-        let encoded_raw = compress_bytes(b"abac", ByteOptions::ph().with_block_size(4))?;
+        let encoded_raw = compress_bytes(b"abac", ByteOptions::ph())?;
         let raw_layout = inspect_bytes(&encoded_raw);
         assert_eq!(raw_layout.error, None);
         assert_tiles(&raw_layout, encoded_raw.len());
@@ -665,7 +663,7 @@ mod tests {
         // Repeating `"abac"` 8 times (32 bytes) compresses smaller than raw (`12 B < 32 B`),
         // exercising the split `node_headers` / `body` layout and dense node bitmaps.
         let input = b"abac".repeat(8);
-        let encoded = compress_bytes(&input, ByteOptions::ph().with_block_size(32))?;
+        let encoded = compress_bytes(&input, ByteOptions::ph())?;
         let layout = inspect_bytes(&encoded);
         assert_eq!(layout.error, None);
         assert_tiles(&layout, encoded.len());

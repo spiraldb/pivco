@@ -18,6 +18,7 @@ from statistics import median
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 1
+BLOCK_SIZE = 32768
 BUDGETS = (0, 25, 50, 100, 200, 500)  # basis points
 
 
@@ -291,32 +292,30 @@ def load_pin(path, case):
     return pin
 
 
-def check_pins(args, files, blocks):
+def check_pins(args, files):
     """Fail before starting a multi-column run if any input lacks a matching pin."""
     for source in files:
         checksum = digest(source.read_bytes())
-        for block in blocks:
-            name = f"{source.name}-{args.mode}-{block}-{args.backend}.json"
-            case = dict(name=source.name, sha256=checksum, block=block, mode=args.mode, backend=args.backend)
-            load_pin(args.against / name, case)
+        name = f"{source.name}-{args.mode}-{BLOCK_SIZE}-{args.backend}.json"
+        case = dict(name=source.name, sha256=checksum, block=BLOCK_SIZE, mode=args.mode, backend=args.backend)
+        load_pin(args.against / name, case)
 
 
-def evaluate(args, worker, system, source, block, run):
+def evaluate(args, worker, system, source, run):
     case = dict(
         name=source.name,
         sha256=digest(source.read_bytes()),
-        block=block,
+        block=BLOCK_SIZE,
         mode=args.mode,
         backend=args.backend,
     )
-    name = f"{source.name}-{args.mode}-{block}-{args.backend}.json"
+    name = f"{source.name}-{args.mode}-{BLOCK_SIZE}-{args.backend}.json"
     if source.stat().st_size == 0:
         raise ValueError(f"empty input {source}")
     prior = load_pin(args.against / name, case) if args.against else None
     settings = dict(
         file=source,
         mode=args.mode,
-        block=block,
         backend=args.backend,
         orders=args.orders,
         variants=args.variants,
@@ -385,7 +384,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["search", "check", "refresh"])
     parser.add_argument("inputs", nargs="+", type=Path, help="raw byte column files or directories")
-    parser.add_argument("--block", type=int, action="append", help="repeat for multiple sizes")
     parser.add_argument("--mode", choices=["ph", "pha"], default="pha")
     parser.add_argument(
         "--backend",
@@ -407,18 +405,16 @@ def main():
     )
     args = parser.parse_args()
     args.store = args.store.resolve()
-    args.block = args.block or [16384]
     if set(args.orders.split(",")) - {"frequency", "exact", "fast", "natural"}:
         parser.error("unknown symbol order")
     if set(args.variants.split(",")) - {"full", "horizontal"}:
         parser.error("unknown policy")
     if (
-        any(b < 1 or b > 32768 for b in args.block)
-        or args.rounds < 4
+        args.rounds < 4
         or args.rounds % 4
         or args.limit < 0
     ):
-        parser.error("invalid block size, rounds, or limit")
+        parser.error("invalid rounds or limit")
     if bool(args.against) != (args.action != "search") or (args.pin and args.action == "check"):
         parser.error("check and refresh require --against. Only search and refresh can create pins")
     if args.pin and args.pin.exists():
@@ -427,9 +423,8 @@ def main():
     if (
         not files
         or len({f.name for f in files}) != len(files)
-        or len(set(args.block)) != len(args.block)
     ):
-        parser.error("require distinct input filenames and block sizes")
+        parser.error("require distinct input filenames")
     worker = build()
     args.backend = args.backend or default_backend(
         subprocess.run([worker, "--help"], check=True, capture_output=True, text=True).stdout
@@ -442,8 +437,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             snapshot = Path(tmp) / source.name
             snapshot.write_bytes(source.read_bytes())
-            for block in args.block:
-                evaluate(args, worker, system, snapshot, block, run)
+            evaluate(args, worker, system, snapshot, run)
 
 
 if __name__ == "__main__":

@@ -133,8 +133,8 @@ fn presets_are_unchanged() {
         tree_mode: PivcoTreeMode::Huffman,
         pha_enabled: false,
         allow_flat: true,
-        block_size: crate::DEFAULT_BYTE_BLOCK_SIZE,
-        segment_blocks: (128 << 10) / crate::DEFAULT_BYTE_BLOCK_SIZE,
+
+        segment_blocks: 4,
         max_depth: crate::MAX_CODE_LEN,
         joint_effort: JointEffort::Plain,
         sampled_histograms: false,
@@ -172,7 +172,6 @@ fn presets_are_unchanged() {
 #[test]
 fn candidates_keep_the_family() {
     for base in [ByteOptions::ph(), ByteOptions::pha(), ByteOptions::fast()] {
-        let base = base.with_block_size(4096);
         let cands = candidates(base);
         let efforts: Vec<_> = cands.iter().map(|c| c.joint_effort).collect();
         assert_eq!(
@@ -190,7 +189,6 @@ fn candidates_keep_the_family() {
         for (i, c) in cands.iter().enumerate() {
             assert_eq!(c.pha_enabled, base.pha_enabled);
             assert_eq!(c.tree_mode, base.tree_mode);
-            assert_eq!(c.block_size, 4096);
             assert_eq!(c.sampled_histograms, i == 2);
             assert_eq!(c.segment_blocks == 0, i == 6);
         }
@@ -204,24 +202,15 @@ fn candidates_keep_the_family() {
 fn budgets_bound_size_and_nest() -> Result<()> {
     for base in BASES {
         for input in inputs() {
-            for block in [1024, 16 << 10, 32 << 10] {
-                let base = base.with_block_size(block);
-                let min = smallest(&input, base)?;
-                let targets: &[Target] = if block == 16 << 10 {
-                    &[Target::Avx512, Target::Avx2, Target::Neon]
-                } else {
-                    &[Target::Avx512]
-                };
-                for &target in targets {
-                    let mut prev: Option<BudgetChoice> = None;
-                    for budget in SizeBudget::ALL {
-                        let choice = check(&input, base, budget, target, min)?;
-                        assert_eq!(choice.options.block_size, block);
-                        if let Some(p) = prev {
-                            assert!(choice.model_decode_ns <= p.model_decode_ns * 1.02 + 1e-9);
-                        }
-                        prev = Some(choice);
+            let min = smallest(&input, base)?;
+            for target in [Target::Avx512, Target::Avx2, Target::Neon] {
+                let mut prev: Option<BudgetChoice> = None;
+                for budget in SizeBudget::ALL {
+                    let choice = check(&input, base, budget, target, min)?;
+                    if let Some(p) = prev {
+                        assert!(choice.model_decode_ns <= p.model_decode_ns * 1.02 + 1e-9);
                     }
+                    prev = Some(choice);
                 }
             }
         }
@@ -239,7 +228,6 @@ fn budget_keeps_the_base_family() -> Result<()> {
         ByteOptions::op_pha(),
     ];
     for base in bases {
-        let base = base.with_block_size(4096);
         for input in inputs() {
             let min = smallest(&input, base)?;
             for budget in SizeBudget::ALL {
@@ -254,7 +242,6 @@ fn budget_keeps_the_base_family() -> Result<()> {
 fn budget_keeps_order_preserving_trees() -> Result<()> {
     let input = geometric_enum(48 << 10);
     for base in [ByteOptions::op_ph(), ByteOptions::op_pha()] {
-        let base = base.with_block_size(4096);
         let min = smallest(&input, base)?;
         for budget in SizeBudget::ALL {
             let choice = check(&input, base, budget, Target::Avx2, min)?;
@@ -302,7 +289,6 @@ fn budget_counts_identical_streams_and_keeps_first_options() -> Result<()> {
 fn budget_skips_candidates_that_fail() -> Result<()> {
     let input = text(20 << 10);
     for base in BASES {
-        let base = base.with_block_size(4096);
         let encode = |opts: ByteOptions, buf: &mut Vec<u8>| {
             assert_eq!(buf.as_slice(), []);
             if opts.joint_effort == JointEffort::Exact {
@@ -351,7 +337,6 @@ fn budget_skips_candidates_that_fail() -> Result<()> {
 fn budget_appends_and_matches_runtime_target() -> Result<()> {
     let input = text(20 << 10);
     for base in BASES {
-        let base = base.with_block_size(4096);
         let mut out = vec![1, 2, 3];
         let target = Target::detect();
         let choice =
@@ -362,8 +347,8 @@ fn budget_appends_and_matches_runtime_target() -> Result<()> {
             out[3..],
             compress_bytes_budgeted(&input, base, SizeBudget::Small)?
         );
-        // An invalid block size fails without touching `out`.
-        let bad = base.with_block_size(usize::MAX);
+        // An invalid depth fails without touching `out`.
+        let bad = base.with_max_depth(255);
         let err =
             compress_bytes_budgeted_into(&input, bad, SizeBudget::Small, Target::Avx2, &mut out);
         assert!(err.is_err());
@@ -375,7 +360,7 @@ fn budget_appends_and_matches_runtime_target() -> Result<()> {
 /// Checks every corpus column: `cargo test --release --lib --features std budget -- --ignored`.
 #[cfg(feature = "std")]
 #[test]
-#[ignore = "slow: encodes every corpus column seven times per base and block size"]
+#[ignore = "slow: encodes every corpus column seven times per base"]
 #[expect(
     clippy::use_debug,
     reason = "the local corpus report names each budget and effort"
@@ -392,19 +377,16 @@ fn budget_corpus() -> Result<()> {
     for path in paths {
         let input = std::fs::read(&path).unwrap();
         for base in BASES {
-            for block in [16 << 10, 32 << 10] {
-                let base = base.with_block_size(block);
-                let min = smallest(&input, base)?;
-                for budget in SizeBudget::ALL {
-                    let choice = check(&input, base, budget, target, min)?;
-                    std::eprintln!(
-                        "{} pha={} {block} {budget:?}: {:.4} of min, {:?}",
-                        path.display(),
-                        base.pha_enabled,
-                        choice.bytes as f64 / min.max(1) as f64,
-                        choice.options.joint_effort,
-                    );
-                }
+            let min = smallest(&input, base)?;
+            for budget in SizeBudget::ALL {
+                let choice = check(&input, base, budget, target, min)?;
+                std::eprintln!(
+                    "{} pha={} {budget:?}: {:.4} of min, {:?}",
+                    path.display(),
+                    base.pha_enabled,
+                    choice.bytes as f64 / min.max(1) as f64,
+                    choice.options.joint_effort,
+                );
             }
         }
     }

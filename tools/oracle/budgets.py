@@ -95,11 +95,11 @@ def compare(args, worker, system, source):
     case = dict(
         name=source.name,
         sha256=oracle.digest(source.read_bytes()),
-        block=args.block,
+        block=oracle.BLOCK_SIZE,
         mode=args.mode,
         backend=args.backend,
     )
-    name = f"{source.name}-{args.mode}-{args.block}-{args.backend}.json"
+    name = f"{source.name}-{args.mode}-{oracle.BLOCK_SIZE}-{args.backend}.json"
     pin = oracle.load_pin(args.against / name, case)
 
     def measure(wires, rounds, schedule):
@@ -107,7 +107,6 @@ def compare(args, worker, system, source):
             file=source,
             mode=args.mode,
             backend=args.backend,
-            block=args.block,
             include_default=True,
             schedule=schedule,
         )
@@ -151,7 +150,6 @@ def main():
         "--against", required=True, type=Path, help="seed pins or refinement trials"
     )
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--block", type=int, default=16384)
     parser.add_argument("--mode", choices=["ph", "pha"], default="pha")
     parser.add_argument(
         "--backend",
@@ -167,15 +165,15 @@ def main():
         or any(not p.stat().st_size for p in sources)
     ):
         parser.error("expected non-empty inputs with distinct filenames")
-    if args.rounds < 4 or args.rounds % 4 or not 1 <= args.block <= 32768:
-        parser.error("require rounds divisible by four and a valid block size")
+    if args.rounds < 4 or args.rounds % 4:
+        parser.error("require rounds divisible by four")
     if args.out.exists():
         parser.error("choose a new output directory")
     worker = oracle.build()
     args.backend = args.backend or oracle.default_backend(
         subprocess.run([worker, "--help"], check=True, capture_output=True, text=True).stdout
     )
-    oracle.check_pins(args, sources, [args.block])
+    oracle.check_pins(args, sources)
     system = oracle.identity(worker)
     args.out.mkdir(parents=True)
     for path in sources:

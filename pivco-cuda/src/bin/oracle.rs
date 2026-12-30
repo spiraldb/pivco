@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! Actual-stream byte oracle with cached host framing and resident CUDA graph timing.
-//! Usage: oracle INPUT NEW_RUN_DIR [ph|pha|mixed] [BLOCK] [ROUNDS] [REPEATS] [--sweep] [--paired]
+//! Usage: oracle INPUT NEW_RUN_DIR [ph|pha|mixed] [ROUNDS] [REPEATS] [--sweep] [--paired]
 use pivco_cuda::candidates;
 use pivco_cuda::{CudaDecoder, Kernel};
 use serde_json::{Value, json};
@@ -129,26 +129,23 @@ fn main() -> Result<()> {
     }
     if args.get(1).is_some_and(|a| a == "--help" || a == "-h") {
         println!(
-            "oracle INPUT NEW_RUN_DIR [ph|pha|mixed] [BLOCK=32768] [ROUNDS=8] [REPEATS=20] [--sweep] [--paired]"
+            "oracle INPUT NEW_RUN_DIR [ph|pha|mixed] [ROUNDS=8] [REPEATS=20] [--sweep] [--paired]"
         );
         return Ok(());
     }
-    if !(3..=7).contains(&args.len()) {
+    if !(3..=6).contains(&args.len()) {
         return Err(
-            "usage: oracle INPUT NEW_RUN_DIR [ph|pha|mixed] [BLOCK] [ROUNDS] [REPEATS] [--sweep] [--paired]"
+            "usage: oracle INPUT NEW_RUN_DIR [ph|pha|mixed] [ROUNDS] [REPEATS] [--sweep] [--paired]"
                 .into(),
         );
     }
     let input = Path::new(&args[1]);
     let out = Path::new(&args[2]);
     let family = args.get(3).map_or("pha", String::as_str);
-    let block: usize = args.get(4).map_or("32768", String::as_str).parse()?;
-    let rounds: usize = args.get(5).map_or("8", String::as_str).parse()?;
-    let repeats: u32 = args.get(6).map_or("20", String::as_str).parse()?;
-    if rounds < 4 || !rounds.is_multiple_of(2) || repeats == 0 || !(1..=32768).contains(&block) {
-        return Err(
-            "need an even round count >=4, positive repeats, and block in 1..=32768".into(),
-        );
+    let rounds: usize = args.get(4).map_or("8", String::as_str).parse()?;
+    let repeats: u32 = args.get(5).map_or("20", String::as_str).parse()?;
+    if rounds < 4 || !rounds.is_multiple_of(2) || repeats == 0 {
+        return Err("need an even round count >=4 and positive repeats".into());
     }
     if !matches!(family, "ph" | "pha" | "mixed") {
         return Err("family must be ph, pha or mixed".into());
@@ -211,11 +208,11 @@ fn main() -> Result<()> {
             "device_uuid": uuid, "raw_bytes": data.len(),
             "gpu": gpu, "cuda_visible_devices": env::var("CUDA_VISIBLE_DEVICES").ok(),
             "binary_sha256": binary_hash, "input_sha256": source,
-            "rounds": rounds, "repeats": repeats, "block": block, "sweep": sweep,
+            "rounds": rounds, "repeats": repeats, "block": pivco::BYTE_BLOCK_SIZE, "sweep": sweep,
             "encode_boundary": "cpu-whole-container", "work_profile": "byte-logical-v2"
         }),
     )?;
-    let candidates = candidates::build(&data, family, block, sweep)?;
+    let candidates = candidates::build(&data, family, sweep)?;
     let mut streams: Vec<Stream> = Vec::new();
     let mut presets = Vec::new();
     let mut workspace = pivco::DecodeWorkspace::empty();
