@@ -33,6 +33,38 @@ tolerance relative to the smallest candidate for this input. `XSmall` allows 1%,
 `Small` 5%, `Regular` 20% and `Fast` 50%. A budget is relative to the candidates
 tried, so it cannot guarantee an absolute byte limit.
 
+## Reusing a tree
+
+Use one `Compressor` per worker to reuse scratch. A `CompressionTree` is immutable
+and shareable. `compress_and_fit` produces the first container and its tree.
+Use `CompressionTree::fit` if you only need a tree.
+
+```rust
+use pivco::{Compressor, Error, Strategy, decompress};
+
+let mut compressor = Compressor::new();
+let (first, tree) = compressor.compress_and_fit(b"banana", Strategy::Balanced)?;
+let next = b"bandana";
+let mut out = Vec::new();
+match compressor.compress_with_tree_into(next, &tree, &mut out) {
+    Err(Error::MissingSymbol { .. }) => compressor.compress_into(next, Strategy::Balanced, &mut out)?,
+    other => other?,
+}
+assert_eq!(decompress(&first)?, b"banana");
+assert_eq!(decompress(&out)?, next);
+# Ok::<(), pivco::Error>(())
+```
+
+The compression methods ending in `_into` append one container and preserve the
+existing bytes on error. Each container includes its tree. Fitting uses one tree
+for the whole sample, so its output may differ from segmented compression.
+A size budget applies only while fitting. `covers` checks the alphabet separately
+when that is useful. Trying the tree directly avoids an extra scan.
+
+The [cache example](examples/support/tree_cache.rs) tries recent trees, checks the
+resulting size and chooses when to refit. Run `cargo run --example tree_cache` to
+exercise it. The streaming benchmark uses the same policy.
+
 ## Independent buffers
 
 `EncodedBytes::encode` produces an owned stream. Use `as_view()` to read it, or

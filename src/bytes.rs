@@ -270,212 +270,6 @@ impl ByteOptions {
     }
 }
 
-/// Adaptive multi-regime cache of recently used [`PivcoTree`]s for streaming / multi-chunk
-/// encoding via [`ByteEncoder::compress_with_tree_cache_into`].
-///
-/// Holds up to 8 recently used trees alongside each tree's code lengths and baseline compressed
-/// bits-per-byte. Steady-state chunks encode directly with the active tree (zero histogram, zero
-/// tree planning). If a chunk hits an unseen byte or its compressed size drifts above the active
-/// tree's baseline, the cache checks other cached trees in `~2 us` and only builds a new tree when
-/// doing so genuinely saves bits.
-#[derive(Clone, Debug, Default)]
-pub struct TreeCache {
-    entries: Vec<CachedTreeEntry>,
-    active: usize,
-    tick: u64,
-    config: Option<ByteOptions>,
-}
-
-#[derive(Clone, Debug)]
-struct CachedTreeEntry {
-    tree: PivcoTree,
-    lens: [u8; MAX_SYMBOLS],
-    /// Running EWMA symbol counts (`[u32; 256]`, 1 KiB) so in-place alphabet expansion preserves
-    /// the real weights of previously seen symbols instead of flattening them to count `1`.
-    counts: [u32; MAX_SYMBOLS],
-    /// Anchored baseline compressed bits-per-byte in fixed-point `1/256` bpb (`(comp_len * 2048) / raw_len`).
-    /// Never drifts upward past `init_bpb_x256 + DRIFT_MARGIN_X256 / 2` so gradual regime drift
-    /// cannot "boil the frog".
-    ref_bpb_x256: u32,
-    init_bpb_x256: u32,
-    last_used: u64,
-}
-
-impl CachedTreeEntry {
-    fn new(
-        tree: PivcoTree,
-        counts: &[u64; MAX_SYMBOLS],
-        ref_bpb_x256: u32,
-        last_used: u64,
-    ) -> Self {
-        let lens = tree.code_lens();
-        Self {
-            tree,
-            lens,
-            counts: TreeCache::compress_counts_u32(counts),
-            ref_bpb_x256,
-            init_bpb_x256: ref_bpb_x256,
-            last_used,
-        }
-    }
-}
-
-impl TreeCache {
-    /// Maximum number of distinct regime trees retained in the LRU cache.
-    const MAX_ENTRIES: usize = 8;
-    /// Moderate drift trigger (`+0.30` bpb = `77 / 256`): triggers lazy refit for next chunk
-    /// without double-encoding the current chunk.
-    const DRIFT_MARGIN_X256: u32 = 77;
-    /// Severe drift trigger (`+0.75` bpb = `192 / 256`): triggers eager re-encode on full chunk.
-    const SEVERE_DRIFT_X256: u32 = 192;
-    /// Block-0 canary abort threshold (`+1.25` bpb = `320 / 256`): higher than full-chunk severe
-    /// drift so single-block variance doesn't trigger false canary aborts on 64-256 KiB chunks.
-    const CANARY_DRIFT_X256: u32 = 320;
-    /// Minimum expected saving (`0.25` bits/byte = `64 / 256` bpb) required to switch or rebuild.
-    const MIN_GAIN_X256: u32 = 64;
-
-    /// Creates an empty [`TreeCache`].
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            active: 0,
-            tick: 0,
-            config: None,
-        }
-    }
-
-    /// Clears all cached trees.
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.active = 0;
-        self.tick = 0;
-        self.config = None;
-    }
-
-    /// Number of trees currently cached (`0..=8`).
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Returns `true` if no trees are cached yet.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    #[inline]
-    fn bpb_x256(comp_bytes: usize, raw_bytes: usize) -> u32 {
-        if raw_bytes == 0 {
-            return 0;
-        }
-        ((comp_bytes as u64).saturating_mul(2048) / (raw_bytes as u64)).min(u64::from(u32::MAX))
-            as u32
-    }
-
-    #[inline]
-    fn compress_counts_u32(counts: &[u64; MAX_SYMBOLS]) -> [u32; MAX_SYMBOLS] {
-        let max_c = counts.iter().copied().max().unwrap_or(0);
-        let shift = (64 - max_c.leading_zeros()).saturating_sub(24);
-        let mut out = [0u32; MAX_SYMBOLS];
-        for (dst, &c) in out.iter_mut().zip(counts.iter()) {
-            if c != 0 {
-                *dst = ((c >> shift).max(1)) as u32;
-            }
-        }
-        out
-    }
-
-    fn insert_or_evict(
-        &mut self,
-        tree: PivcoTree,
-        counts: &[u64; MAX_SYMBOLS],
-        ref_bpb_x256: u32,
-    ) -> usize {
-        self.tick = self.tick.wrapping_add(1);
-        let entry = CachedTreeEntry::new(tree, counts, ref_bpb_x256, self.tick);
-        if self.entries.len() < Self::MAX_ENTRIES {
-            let idx = self.entries.len();
-            self.entries.push(entry);
-            self.active = idx;
-            return idx;
-        }
-        let lru = self
-            .entries
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, e)| e.last_used)
-            .map_or(0, |(i, _)| i);
-        self.entries[lru] = entry;
-        self.active = lru;
-        lru
-    }
-
-    fn replace_entry(
-        &mut self,
-        idx: usize,
-        tree: PivcoTree,
-        counts: &[u64; MAX_SYMBOLS],
-        ref_bpb_x256: u32,
-    ) {
-        self.tick = self.tick.wrapping_add(1);
-        self.entries[idx] = CachedTreeEntry::new(tree, counts, ref_bpb_x256, self.tick);
-    }
-
-    #[inline]
-    fn activate(&mut self, idx: usize) {
-        self.tick = self.tick.wrapping_add(1);
-        self.active = idx;
-        self.entries[idx].last_used = self.tick;
-    }
-
-    #[inline]
-    fn touch_and_nudge(&mut self, idx: usize, bpb: u32, capped: bool) {
-        self.tick = self.tick.wrapping_add(1);
-        self.active = idx;
-        let entry = &mut self.entries[idx];
-        entry.last_used = self.tick;
-        let ewma = (3 * entry.ref_bpb_x256 + bpb) / 4;
-        entry.ref_bpb_x256 = if capped {
-            ewma.min(
-                entry
-                    .init_bpb_x256
-                    .saturating_add(Self::DRIFT_MARGIN_X256 / 2),
-            )
-        } else {
-            ewma
-        };
-    }
-
-    fn covers(&self, lvl: Level, idx: usize, input: &[u8]) -> bool {
-        let entry = &self.entries[idx];
-        entry.tree.has_all_256 || all_bytes_covered(lvl, input, &entry.lens)
-    }
-
-    fn best_other_entry(
-        &self,
-        active_idx: usize,
-        counts: &[u64; MAX_SYMBOLS],
-        raw_bits: u64,
-    ) -> Option<(usize, u64)> {
-        let mut best: Option<(usize, u64)> = None;
-        for (i, entry) in self.entries.iter().enumerate() {
-            if i == active_idx {
-                continue;
-            }
-            let cb = coded_bits(counts, &entry.lens);
-            if cb != u64::MAX {
-                let capped = cb.min(raw_bits);
-                if best.is_none_or(|(_, b)| capped < b) {
-                    best = Some((i, capped));
-                }
-            }
-        }
-        best
-    }
-}
-
 /// Reusable single-threaded block encoder for 256-symbol byte streams (analogous to
 /// `pivco_encoder_t` in `pivco-huffman`).
 ///
@@ -500,6 +294,7 @@ impl Default for ByteEncoder {
 
 impl ByteEncoder {
     /// Creates an empty [`ByteEncoder`] that lazily allocates only the scratch needed by each tree.
+    #[inline]
     pub(crate) const fn empty() -> Self {
         Self {
             ranks_root: Vec::new(),
@@ -564,9 +359,8 @@ impl ByteEncoder {
         pha_enabled: bool,
         trusted_symbols: bool,
         force_raw: impl Fn(usize) -> bool,
-        canary: Option<u32>,
         bodies: &mut Vec<u8>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let directory_len = directory_size(input.len().div_ceil(BYTE_BLOCK_SIZE))?;
         self.headers.clear();
         self.offsets.clear();
@@ -599,49 +393,41 @@ impl ByteEncoder {
                     "Pivco byte payload exceeds 2 GiB offset limit".into(),
                 ));
             }
-            if i == 0
-                && input.len() > BYTE_BLOCK_SIZE
-                && let Some(limit) = canary
-                && TreeCache::bpb_x256(header_end + body_end, chunk.len()) > limit
-            {
-                return Ok(false);
-            }
             let entry = body_end as u32 | if raw { RAW_BLOCK_BIT } else { 0 };
             self.offsets
                 .extend_from_slice(&(header_end as u32).to_le_bytes());
             self.offsets.extend_from_slice(&entry.to_le_bytes());
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Compresses `input` into a [`compress_bytes`] container appended to `out`, reusing this
     /// encoder's scratch buffers.
     ///
     /// On error, `out` is truncated back to its original length.
+    #[inline]
     pub fn compress_into(
         &mut self,
         input: &[u8],
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        let lvl = level();
-        let start = out.len();
-        let result = self.write_container(lvl, input, opts, out);
-        if result.is_err() {
-            out.truncate(start);
-        }
-        result
+        self.write_container(level(), input, opts, out)
     }
 
-    /// Fits a single reusable [`PivcoTree`] to `input` under `opts` (using stratified sampling
-    /// with full unseen-symbol coverage) for subsequent [`Self::compress_with_tree_into`] or
-    /// [`Self::compress_with_tree_or_fallback_into`] calls across chunks `1..N`.
-    ///
-    /// When `cover_all_256` is `true`, every absent byte `0..=255` is given a minimum count of
-    /// `1` so the resulting tree covers all 256 byte values (`100%` reuse hit rate with zero
-    /// fallbacks and unchecked SIMD mapping across chunks `1..N`). Recommended for `Plain`
-    /// (`ph`/`pha`) trees; keep `false` for `Shallow(D0..=D2)` where forcing 256 symbols
-    /// would widen the flat alphabet.
+    pub(crate) fn fit_single(&mut self, input: &[u8], opts: ByteOptions) -> Result<PivcoTree> {
+        let mut plan = plan_trees(
+            level(),
+            input,
+            opts,
+            opts.resolved_max_depth()?,
+            &mut self.seg_hists,
+        )?;
+        opts.ensure_writable(plan.as_ref())?;
+        Ok(plan.trees.swap_remove(0))
+    }
+
+    /// Fits a sampled tree for reuse. Set `cover_all_256` to include every byte.
     pub fn fit_tree(input: &[u8], opts: ByteOptions, cover_all_256: bool) -> Result<PivcoTree> {
         let lvl = level();
         let max_depth = opts.resolved_max_depth()?;
@@ -669,437 +455,8 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        self.write_container_with_tree(level(), input, tree, opts, out)
-    }
-
-    /// Compresses `input` into a [`compress_bytes`] container appended to `out`, trying `tree`
-    /// first and transparently falling back to [`Self::compress_into`] (fitting a fresh tree to
-    /// `input`) if `input` contains any byte not present in `tree`.
-    ///
-    /// Returns `Ok(true)` if `tree` was reused, or `Ok(false)` if the fallback path ran.
-    pub fn compress_with_tree_or_fallback_into(
-        &mut self,
-        input: &[u8],
-        tree: &PivcoTree,
-        opts: ByteOptions,
-        out: &mut Vec<u8>,
-    ) -> Result<bool> {
         let lvl = level();
-        match self.write_container_with_tree(lvl, input, tree, opts, out) {
-            Ok(()) => return Ok(true),
-            Err(e) => {
-                if tree.has_all_256 || all_bytes_covered(lvl, input, &tree.code_lens()) {
-                    return Err(e);
-                }
-            }
-        }
-        let start = out.len();
-        if let Err(e) = self.write_container(lvl, input, opts, out) {
-            out.truncate(start);
-            return Err(e);
-        }
-        Ok(false)
-    }
-
-    /// Like [`Self::compress_with_tree_or_fallback_into`], but when `input` contains a byte
-    /// missing from `tree`, updates `*tree` in place (preserving previously-seen symbols via a
-    /// unit-count floor plus `input`'s histogram) so subsequent chunks reuse the expanded tree
-    /// instead of repeatedly missing.
-    pub fn compress_with_cached_tree_into(
-        &mut self,
-        input: &[u8],
-        tree: &mut PivcoTree,
-        opts: ByteOptions,
-        out: &mut Vec<u8>,
-    ) -> Result<bool> {
-        let lvl = level();
-        match self.write_container_with_tree(lvl, input, tree, opts, out) {
-            Ok(()) => Ok(true),
-            Err(e) => {
-                let prev_lens = tree.code_lens();
-                if tree.has_all_256 || all_bytes_covered(lvl, input, &prev_lens) {
-                    return Err(e);
-                }
-                let max_depth = opts.resolved_max_depth()?;
-                let mut counts = [0u64; MAX_SYMBOLS];
-                sample_histogram_stratified(lvl, input, &mut counts);
-                // Keep all previously-seen symbols from `tree` present so future chunks stay covered.
-                for (sym, &l) in prev_lens.iter().enumerate() {
-                    if l != 0 && counts[sym] == 0 {
-                        counts[sym] = 1;
-                    }
-                }
-                let expanded = opts.fit_byte_tree(lvl, &counts, max_depth)?;
-                self.write_container_with_tree(lvl, input, &expanded, opts, out)?;
-                *tree = expanded;
-                Ok(false)
-            }
-        }
-    }
-
-    /// Compresses `input` into a [`compress_bytes`] container appended to `out` using an adaptive
-    /// [`TreeCache`].
-    ///
-    /// - On steady-state chunks (covered by the active tree with compressed size within `+0.30`
-    ///   bits/byte of the tree's baseline), runs with zero histogramming and zero tree planning.
-    /// - On unseen bytes or compression-ratio drift, checks other cached trees in `~2 us` and
-    ///   either switches to a better cached tree, expands the active tree in place (for rare new
-    ///   symbols in the same regime), or inserts a fresh regime tree into the LRU cache.
-    ///
-    /// The cache fits one sampled tree at a time, ignoring `segment_blocks` and
-    /// `sampled_histograms`. A change in effective fitting options clears all entries.
-    ///
-    /// Returns `Ok(false)` when a tree was built or expanded, and `Ok(true)` otherwise.
-    /// Empty input leaves the cache untouched and returns `Ok(true)`.
-    pub fn compress_with_tree_cache_into(
-        &mut self,
-        input: &[u8],
-        cache: &mut TreeCache,
-        opts: ByteOptions,
-        out: &mut Vec<u8>,
-    ) -> Result<bool> {
-        let lvl = level();
-        let start = out.len();
-        if input.is_empty() {
-            out.extend_from_slice(
-                &EncodedBytes::encode_in_at(lvl, input, opts, ByteParts::default())?.to_bytes()?,
-            );
-            return Ok(true);
-        }
-
-        let max_depth = opts.resolved_max_depth()?;
-        // This path fits a single sampled tree. Only the resolved fitting
-        // options affect whether the cached tree can be reused.
-        let cfg = ByteOptions {
-            max_depth,
-            joint_effort: opts.effective_effort(),
-            segment_blocks: 0,
-            sampled_histograms: true,
-            ..opts
-        };
-        if cache.config != Some(cfg) {
-            cache.clear();
-            cache.config = Some(cfg);
-        }
-        let build = |counts: &[u64; MAX_SYMBOLS]| cfg.fit_byte_tree(lvl, counts, max_depth);
-
-        // Cold start: fit initial tree and record its baseline bits/byte.
-        if cache.entries.is_empty() {
-            let mut counts = [0u64; MAX_SYMBOLS];
-            sample_histogram_stratified(lvl, input, &mut counts);
-            let tree = build(&counts)?;
-            self.encode_and_insert_tree(lvl, input, tree, &counts, cache, opts, start, out)?;
-            return Ok(false);
-        }
-
-        // Fast path: try encoding directly with the active cached tree, using block 0 as a
-        // canary on multi-block chunks so severe regime shifts abort after 1 block instead of
-        // double-encoding the entire chunk.
-        let active_idx = cache.active;
-        let ref_bpb = cache.entries[active_idx].ref_bpb_x256;
-        let severe_max_bpb = ref_bpb.saturating_add(TreeCache::SEVERE_DRIFT_X256);
-        let canary_max_bpb = ref_bpb.saturating_add(TreeCache::CANARY_DRIFT_X256);
-        let try_outcome = self.write_container_with_tree_inner(
-            lvl,
-            input,
-            &cache.entries[active_idx].tree,
-            opts,
-            Some(canary_max_bpb),
-            out,
-        );
-
-        let est_fresh_bits = |counts: &[u64; MAX_SYMBOLS], raw_bits: u64| -> u64 {
-            if cfg.joint_effort.is_shallow_flat() {
-                let cand_lens =
-                    huffman_code_lens(lvl, counts, max_depth, cfg.joint_effort, opts.pha_enabled);
-                coded_bits(counts, &cand_lens).min(raw_bits)
-            } else {
-                entropy_bits(counts)
-            }
-        };
-
-        match try_outcome {
-            Ok(true) => {
-                // Encoded cleanly without hitting block-0 canary.
-                let comp_len = out.len() - start;
-                let bpb = TreeCache::bpb_x256(comp_len, input.len());
-                if bpb <= ref_bpb.saturating_add(TreeCache::DRIFT_MARGIN_X256) {
-                    cache.touch_and_nudge(active_idx, bpb, true);
-                    return Ok(true);
-                }
-
-                // Drift detected: moderate drift (`<= SEVERE_DRIFT_X256`) updates the cache
-                // lazily for the NEXT chunk without double-encoding `input`; severe drift eagerly
-                // re-encodes `input` so hard regime boundaries stay tight.
-                let eager_reencode = bpb > severe_max_bpb;
-                let mut counts = [0u64; MAX_SYMBOLS];
-                let sampled = sample_histogram_unpatched(lvl, input, &mut counts);
-                let exact = sampled == input.len();
-                let seg_sum: u64 = counts.iter().sum();
-                let raw_bits = 8 * seg_sum;
-                let active_bits =
-                    coded_bits(&counts, &cache.entries[active_idx].lens).min(raw_bits);
-                let min_gain_bits =
-                    (seg_sum.saturating_mul(u64::from(TreeCache::MIN_GAIN_X256))) >> 8;
-
-                // 1. Check other cached trees in the LRU before building anything new.
-                if let Some((best_i, best_bits)) =
-                    cache.best_other_entry(active_idx, &counts, raw_bits)
-                    && best_bits.saturating_add(min_gain_bits) < active_bits
-                {
-                    if !eager_reencode {
-                        cache.activate(best_i);
-                        return Ok(true);
-                    }
-                    if exact || cache.covers(lvl, best_i, input) {
-                        self.switch_and_encode_cached(lvl, input, cache, best_i, opts, start, out)?;
-                        return Ok(true);
-                    }
-                }
-
-                // 2. Check whether a fresh tree beats `active_bits` by `min_gain_bits`.
-                let mm_bias = miller_madow_bias_bits(&counts, seg_sum, sampled, exact);
-                let est_new = est_fresh_bits(&counts, raw_bits);
-                if active_bits > est_new.saturating_add(min_gain_bits + mm_bias) {
-                    if !exact {
-                        patch_unseen_counts(lvl, input, &mut counts);
-                    }
-                    let new_tree = build(&counts)?;
-                    let new_lens = new_tree.code_lens();
-                    let new_bits = coded_bits(&counts, &new_lens).min(raw_bits);
-                    if new_bits.saturating_add(min_gain_bits) < active_bits {
-                        if eager_reencode {
-                            self.encode_and_insert_tree(
-                                lvl, input, new_tree, &counts, cache, opts, start, out,
-                            )?;
-                        } else {
-                            // Lazy update: keep current output, install fresh tree for next chunk.
-                            let est_bpb = ((new_bits.saturating_mul(256)) / seg_sum.max(1))
-                                .min(u64::from(u32::MAX))
-                                as u32;
-                            cache.insert_or_evict(new_tree, &counts, est_bpb);
-                        }
-                        return Ok(false);
-                    }
-                }
-
-                // No better tree exists (noisy/higher-entropy chunk): keep output & nudge baseline.
-                cache.touch_and_nudge(active_idx, bpb, false);
-                Ok(true)
-            }
-            Ok(false) => {
-                // Block-0 canary aborted early on severe drift: sample & pick best cached or fresh
-                // tree before encoding blocks `1..N-1`.
-                out.truncate(start);
-                let mut counts = [0u64; MAX_SYMBOLS];
-                let sampled = sample_histogram_unpatched(lvl, input, &mut counts);
-                let exact = sampled == input.len();
-                let seg_sum: u64 = counts.iter().sum();
-                let raw_bits = 8 * seg_sum;
-                let active_bits =
-                    coded_bits(&counts, &cache.entries[active_idx].lens).min(raw_bits);
-                let min_gain_bits =
-                    (seg_sum.saturating_mul(u64::from(TreeCache::MIN_GAIN_X256))) >> 8;
-
-                // 1. Check other cached trees first.
-                if let Some((best_i, best_bits)) =
-                    cache.best_other_entry(active_idx, &counts, raw_bits)
-                    && best_bits.saturating_add(min_gain_bits) < active_bits
-                    && (exact || cache.covers(lvl, best_i, input))
-                {
-                    self.switch_and_encode_cached(lvl, input, cache, best_i, opts, start, out)?;
-                    return Ok(true);
-                }
-
-                // 2. Check fresh tree.
-                let mm_bias = miller_madow_bias_bits(&counts, seg_sum, sampled, exact);
-                let est_new = est_fresh_bits(&counts, raw_bits);
-                if active_bits > est_new.saturating_add(min_gain_bits + mm_bias) {
-                    if !exact {
-                        patch_unseen_counts(lvl, input, &mut counts);
-                    }
-                    let new_tree = build(&counts)?;
-                    self.encode_and_insert_tree(
-                        lvl, input, new_tree, &counts, cache, opts, start, out,
-                    )?;
-                    return Ok(false);
-                }
-
-                // Canary fired on a noisy/incompressible chunk: finish with active tree (or raw
-                // fallback inside `write_container_with_tree`) and nudge baseline.
-                if self
-                    .write_container_with_tree(
-                        lvl,
-                        input,
-                        &cache.entries[active_idx].tree,
-                        opts,
-                        out,
-                    )
-                    .is_ok()
-                {
-                    let bpb = TreeCache::bpb_x256(out.len() - start, input.len());
-                    cache.touch_and_nudge(active_idx, bpb, false);
-                    return Ok(true);
-                }
-                // Rare: block 1+ had an unseen byte after canary abort; fall through to rebuild.
-                if !exact {
-                    patch_unseen_counts(lvl, input, &mut counts);
-                }
-                let new_tree = build(&counts)?;
-                self.encode_and_insert_tree(
-                    lvl, input, new_tree, &counts, cache, opts, start, out,
-                )?;
-                Ok(false)
-            }
-            Err(e) => {
-                // Roll back partial output; propagate non-coverage errors (e.g. 2 GiB payload limit).
-                out.truncate(start);
-                if cache.covers(lvl, active_idx, input) {
-                    return Err(e);
-                }
-                let mut counts = [0u64; MAX_SYMBOLS];
-                sample_histogram_stratified(lvl, input, &mut counts);
-                let seg_sum: u64 = counts.iter().sum();
-                let raw_bits = 8 * seg_sum;
-                let min_gain_bits =
-                    (seg_sum.saturating_mul(u64::from(TreeCache::MIN_GAIN_X256))) >> 8;
-                let est_new = est_fresh_bits(&counts, raw_bits);
-
-                // 1. Check if another cached tree already covers `input` well.
-                if let Some((best_i, best_bits)) =
-                    cache.best_other_entry(active_idx, &counts, raw_bits)
-                    && best_bits <= est_new.saturating_add(min_gain_bits * 2)
-                {
-                    self.switch_and_encode_cached(lvl, input, cache, best_i, opts, start, out)?;
-                    return Ok(true);
-                }
-
-                // 2. Decide whether to expand the active tree in place (blending its EWMA
-                //    symbol counts so old symbols keep their real weights) or insert a new
-                //    regime tree (keeping the old regime tree in the LRU).
-                let active_lens = cache.entries[active_idx].lens;
-                let old_counts = cache.entries[active_idx].counts;
-                let mut overlap_weight = 0u64;
-                let mut overlap_bits = 0u64;
-                let mut new_syms = 0usize;
-                for (sym, &c) in counts.iter().enumerate() {
-                    if c != 0 {
-                        let l = active_lens[sym];
-                        if l != 0 {
-                            overlap_weight += c;
-                            overlap_bits += c * u64::from(l);
-                        } else {
-                            new_syms += 1;
-                        }
-                    }
-                }
-                let same_regime = overlap_weight * 10 >= seg_sum * 9
-                    && new_syms <= 16
-                    && overlap_bits <= est_new.saturating_add(min_gain_bits * 2);
-
-                if same_regime {
-                    // Blend EWMA counts: half old counts + new chunk counts (normalized to same
-                    // rough scale so neither dominates).
-                    let old_sum: u64 = old_counts.iter().map(|&c| u64::from(c)).sum();
-                    let mut merged = [0u64; MAX_SYMBOLS];
-                    for sym in 0..MAX_SYMBOLS {
-                        let oc = u64::from(old_counts[sym]);
-                        let nc = counts[sym];
-                        let scaled_old = if old_sum > 0 && oc > 0 {
-                            ((oc.saturating_mul(seg_sum)) / old_sum / 2).max(1)
-                        } else {
-                            0
-                        };
-                        merged[sym] = scaled_old.saturating_add(nc);
-                    }
-                    let expanded = build(&merged)?;
-                    self.write_container_with_tree(lvl, input, &expanded, opts, out)?;
-                    let new_bpb = TreeCache::bpb_x256(out.len() - start, input.len());
-                    cache.replace_entry(active_idx, expanded, &merged, new_bpb);
-                } else {
-                    let new_tree = build(&counts)?;
-                    self.encode_and_insert_tree(
-                        lvl, input, new_tree, &counts, cache, opts, start, out,
-                    )?;
-                }
-                Ok(false)
-            }
-        }
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn switch_and_encode_cached(
-        &mut self,
-        lvl: Level,
-        input: &[u8],
-        cache: &mut TreeCache,
-        entry_idx: usize,
-        opts: ByteOptions,
-        start: usize,
-        out: &mut Vec<u8>,
-    ) -> Result<()> {
-        out.truncate(start);
-        self.write_container_with_tree(lvl, input, &cache.entries[entry_idx].tree, opts, out)?;
-        let new_bpb = TreeCache::bpb_x256(out.len() - start, input.len());
-        cache.touch_and_nudge(entry_idx, new_bpb, false);
-        Ok(())
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn encode_and_insert_tree(
-        &mut self,
-        lvl: Level,
-        input: &[u8],
-        tree: PivcoTree,
-        counts: &[u64; MAX_SYMBOLS],
-        cache: &mut TreeCache,
-        opts: ByteOptions,
-        start: usize,
-        out: &mut Vec<u8>,
-    ) -> Result<()> {
-        out.truncate(start);
-        self.write_container_with_tree(lvl, input, &tree, opts, out)?;
-        let bpb = TreeCache::bpb_x256(out.len() - start, input.len());
-        cache.insert_or_evict(tree, counts, bpb);
-        Ok(())
-    }
-
-    fn write_container_with_tree(
-        &mut self,
-        lvl: Level,
-        input: &[u8],
-        tree: &PivcoTree,
-        opts: ByteOptions,
-        out: &mut Vec<u8>,
-    ) -> Result<()> {
-        let start = out.len();
-        if let Err(e) = self.write_container_with_tree_inner(lvl, input, tree, opts, None, out) {
-            out.truncate(start);
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    /// Writes a single-tree container into `out`. When `canary_max_bpb_x256` is `Some(max_bpb)`
-    /// on a multi-block input, returns `Ok(false)` after block 0 if its compressed bits-per-byte
-    /// exceeds `max_bpb` (so [`Self::compress_with_tree_cache_into`] can abort before blocks
-    /// `1..N-1`). On error, `out` is truncated back to its original length.
-    fn write_container_with_tree_inner(
-        &mut self,
-        lvl: Level,
-        input: &[u8],
-        tree: &PivcoTree,
-        opts: ByteOptions,
-        canary_max_bpb_x256: Option<u32>,
-        out: &mut Vec<u8>,
-    ) -> Result<bool> {
         let _ = opts.resolved_max_depth()?;
-        if input.is_empty() {
-            out.extend_from_slice(
-                &EncodedBytes::encode_with_tree_at(lvl, input, tree.clone(), opts)?.to_bytes()?,
-            );
-            return Ok(true);
-        }
         let plan = TreePlanRef {
             trees: core::slice::from_ref(tree),
             block_trees: &[],
@@ -1112,7 +469,6 @@ impl ByteEncoder {
             opts.pha_enabled,
             tree.has_all_256,
             |_| false,
-            canary_max_bpb_x256,
             out,
         )
     }
@@ -1125,12 +481,6 @@ impl ByteEncoder {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         let max_depth = opts.resolved_max_depth()?;
-        if input.is_empty() {
-            out.extend_from_slice(
-                &EncodedBytes::encode_in_at(lvl, input, opts, ByteParts::default())?.to_bytes()?,
-            );
-            return Ok(());
-        }
         let plan = plan_trees(lvl, input, opts, max_depth, &mut self.seg_hists)?;
         opts.ensure_writable(plan.as_ref())?;
         self.write_container_framed(
@@ -1140,18 +490,14 @@ impl ByteEncoder {
             opts.pha_enabled,
             true,
             |b| plan.block_force_raw(b),
-            None,
             out,
-        )?;
-        Ok(())
+        )
     }
 
-    /// Writes a non-empty container into `out` (reserving header, writing `plan`'s first tree and
+    /// Writes a container into `out` (reserving header, writing `plan`'s first tree and
     /// optional segment section, 4-byte aligning `block_offsets`, and encoding every block).
     ///
-    /// When `canary_max_bpb_x256` is `Some(max_bpb)` on a multi-block input, returns `Ok(false)`
-    /// after block 0 if its compressed bits-per-byte exceeds `max_bpb`. On error, `out` is
-    /// truncated back to its original length.
+    /// On error the output is restored to its original length.
     #[expect(clippy::too_many_arguments)]
     fn write_container_framed(
         &mut self,
@@ -1161,62 +507,43 @@ impl ByteEncoder {
         pha_enabled: bool,
         trusted_symbols: bool,
         force_raw_of: impl Fn(usize) -> bool,
-        canary_max_bpb_x256: Option<u32>,
         out: &mut Vec<u8>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let len = input.len();
-        let num_blocks = len.div_ceil(BYTE_BLOCK_SIZE);
-        let directory_len = directory_size(num_blocks)?;
-        out.try_reserve(
-            ContainerHeader::BYTES
-                + 512 * plan.trees.len()
-                + plan.block_trees.len()
-                + directory_len
-                + payload_capacity(len),
-        )
-        .map_err(|_| Error::LimitExceeded("Pivco container too large".into()))?;
         let header_start = out.len();
-        let res = (|| -> Result<bool> {
-            out.resize(header_start + ContainerHeader::BYTES, 0);
-            let tree_start = out.len();
-            plan.trees[0].write_to(out);
-            let tree_len = u16::try_from(out.len() - tree_start)
-                .map_err(|_| Error::LimitExceeded("PivcoTree metadata exceeds u16::MAX".into()))?;
-            plan.write_section_to(out)?;
-            let header = ContainerHeader {
-                version: plan.version(),
-                features: plan.features(),
-                len: len as u64,
-                tree_len,
-            };
-            out[header_start..header_start + ContainerHeader::BYTES]
-                .copy_from_slice(&header.to_bytes()?);
-
-            // Align `block_offsets` (and `payload`) to 4 bytes relative to `header_start`.
-            let unpadded_len = out.len() - header_start;
-            out.resize(header_start + unpadded_len.next_multiple_of(4), 0);
+        let res = (|| -> Result<()> {
+            if input.is_empty() {
+                return plan.write_prefix(len, out);
+            }
+            let directory_len = directory_size(len.div_ceil(BYTE_BLOCK_SIZE))?;
+            out.try_reserve(
+                ContainerHeader::BYTES
+                    + 512 * plan.trees.len()
+                    + plan.block_trees.len()
+                    + directory_len
+                    + payload_capacity(len),
+            )
+            .map_err(|_| Error::LimitExceeded("Pivco container too large".into()))?;
+            plan.write_prefix(len, out)?;
 
             // Leave room to backfill the directory without moving the payload.
             let directory_start = out.len();
             let body_start = directory_start + directory_len;
             out.resize(body_start, 0);
-            if !self.encode_payload(
+            self.encode_payload(
                 lvl,
                 input,
                 plan,
                 pha_enabled,
                 trusted_symbols,
                 force_raw_of,
-                canary_max_bpb_x256,
                 out,
-            )? {
-                return Ok(false);
-            }
+            )?;
             out[directory_start..body_start].copy_from_slice(&self.offsets);
             out.extend_from_slice(&self.headers);
-            Ok(true)
+            Ok(())
         })();
-        if !matches!(res, Ok(true)) {
+        if res.is_err() {
             out.truncate(header_start);
         }
         res
@@ -1782,10 +1109,7 @@ impl EncodedBytes {
         opts: ByteOptions,
         parts: ByteParts,
     ) -> Result<Self> {
-        Self::encode_in_at(level(), input, opts, parts)
-    }
-
-    fn encode_in_at(lvl: Level, input: &[u8], opts: ByteOptions, parts: ByteParts) -> Result<Self> {
+        let lvl = level();
         let max_depth = opts.resolved_max_depth()?;
         let plan = plan_trees(lvl, input, opts, max_depth, &mut Vec::new())?;
         Self::encode_with_plan(lvl, input, plan, opts, true, parts)
@@ -1794,15 +1118,7 @@ impl EncodedBytes {
     /// Encodes `input` using a caller-supplied [`PivcoTree`] (for example, built from a sample
     /// histogram or [`PivcoTree::from_code_lens`]).
     pub fn encode_with_tree(input: &[u8], tree: PivcoTree, opts: ByteOptions) -> Result<Self> {
-        Self::encode_with_tree_at(level(), input, tree, opts)
-    }
-
-    fn encode_with_tree_at(
-        lvl: Level,
-        input: &[u8],
-        tree: PivcoTree,
-        opts: ByteOptions,
-    ) -> Result<Self> {
+        let lvl = level();
         Self::encode_with_plan(
             lvl,
             input,
@@ -1843,7 +1159,6 @@ impl EncodedBytes {
                 opts.pha_enabled,
                 trusted_symbols,
                 |b| plan.block_force_raw(b),
-                None,
                 &mut bodies,
             )?;
         }
@@ -2042,11 +1357,10 @@ impl EncodedBytes {
             trees: &self.parts.trees,
             block_trees: &self.parts.block_trees,
         };
-        let mut len = ContainerHeader::BYTES + self.tree().serialized_len() + plan.section_len();
-        if self.parts.len > 0 {
-            len = len.next_multiple_of(4);
-        }
-        len + self.parts.offsets.len() + self.compressed_bytes()
+        plan.prefix_len(self.parts.len)
+            + self.parts.offsets.len()
+            + self.parts.headers.len()
+            + self.parts.bodies.len()
     }
 
     /// Serializes this [`EncodedBytes`] into a self-contained binary representation.
@@ -2056,25 +1370,10 @@ impl EncodedBytes {
             block_trees: &self.parts.block_trees,
         };
         let mut out = Vec::with_capacity(self.serialized_len());
-        out.resize(ContainerHeader::BYTES, 0);
-        let tree_start = out.len();
-        self.tree().write_to(&mut out);
-        let tree_len = u16::try_from(out.len() - tree_start)
-            .map_err(|_| Error::LimitExceeded("PivcoTree metadata exceeds u16::MAX".into()))?;
-        plan.write_section_to(&mut out)?;
-        let header = ContainerHeader {
-            version: plan.version(),
-            features: plan.features(),
-            len: self.parts.len as u64,
-            tree_len,
-        };
-        out[..ContainerHeader::BYTES].copy_from_slice(&header.to_bytes()?);
-        if self.parts.len > 0 {
-            out.resize(out.len().next_multiple_of(4), 0);
-        }
+        plan.write_prefix(self.parts.len, &mut out)?;
         out.extend_from_slice(&self.parts.offsets);
-        out.extend_from_slice(self.bodies());
-        out.extend_from_slice(self.headers());
+        out.extend_from_slice(&self.parts.bodies);
+        out.extend_from_slice(&self.parts.headers);
         Ok(out)
     }
 
@@ -2789,6 +2088,38 @@ impl<'a> TreePlanRef<'a> {
             .iter()
             .map(PivcoTree::version)
             .fold(self.features().since(), FormatVersion::max)
+    }
+
+    /// Header, trees and directory alignment. Empty streams omit the directory and padding.
+    fn prefix_len(self, len: usize) -> usize {
+        let bytes = ContainerHeader::BYTES + self.trees[0].serialized_len() + self.section_len();
+        if len == 0 {
+            bytes
+        } else {
+            bytes.next_multiple_of(4)
+        }
+    }
+
+    /// Both direct encoding and serialization of independent buffers use this framing.
+    fn write_prefix(self, len: usize, out: &mut Vec<u8>) -> Result<()> {
+        let start = out.len();
+        let tree_start = start + ContainerHeader::BYTES;
+        out.resize(tree_start, 0);
+        self.trees[0].write_to(out);
+        let tree_len = u16::try_from(out.len() - tree_start)
+            .map_err(|_| Error::LimitExceeded("PivcoTree metadata exceeds u16::MAX".into()))?;
+        self.write_section_to(out)?;
+        let header = ContainerHeader {
+            version: self.version(),
+            features: self.features(),
+            len: len as u64,
+            tree_len,
+        };
+        out[start..tree_start].copy_from_slice(&header.to_bytes()?);
+        if len != 0 {
+            out.resize(start + (out.len() - start).next_multiple_of(4), 0);
+        }
+        Ok(())
     }
 
     /// Exact byte length that [`Self::write_section_to`] appends, without allocating.
