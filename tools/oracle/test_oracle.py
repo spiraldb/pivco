@@ -139,7 +139,7 @@ class OracleTests(unittest.TestCase):
         self.assertFalse(oracle.describe(rows, targets)["fast"]["fits"])
 
     def test_search_depends_on_hardware_code_model_and_input(self):
-        case = dict(sha256="input", block=16384, backend="avx512", mode="ph")
+        case = dict(sha256="input", block=32768, backend="avx512", mode="ph")
         system = dict(cpu="A", worker="a", sources="b", driver="c", rustc="d")
         key = oracle.search_key(case, system, "frequency", "full")
         for value in (case, system):
@@ -223,7 +223,7 @@ class OracleTests(unittest.TestCase):
 
                 def evaluate(kernel, run):
                     return oracle.evaluate(
-                        args, None, dict(worker=kernel), source, 16384, root / run
+                        args, None, dict(worker=kernel), source, root / run
                     )
 
                 evaluate("v1", "original")

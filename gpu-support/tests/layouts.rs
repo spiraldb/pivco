@@ -16,17 +16,17 @@ pub fn horizontal_windows_with_unaligned_blocks_and_short_tails(
         let tree = PivcoTree::from_bytes(&wire)?;
         // Each window starts on a different code. A repeated first window
         // could otherwise go unnoticed for a periodic input.
-        for block in [8191, 8192, 8193, 32767, 32768] {
-            eprintln!("horizontal depth={depth}, block={block}");
-            let input: Vec<_> = (0..block * 2 + 8197)
+        for tail in [8191, 8192, 8193, 32767, 0] {
+            eprintln!("horizontal depth={depth}, tail={tail}");
+            let input: Vec<_> = (0..pivco::BYTE_BLOCK_SIZE * 2 + tail)
                 .map(|i| symbols[(i + i / 8192) % symbols.len()])
                 .collect();
-            let opts = ByteOptions::ph().with_block_size(block);
+            let opts = ByteOptions::ph();
             let encoded = cpu_reference::encode(&input, tree.clone(), opts)?;
             verify(encoded.as_view(), &input)?;
             verify(
                 encoded.as_view().slice_blocks(1..encoded.num_blocks())?,
-                &input[block..],
+                &input[pivco::BYTE_BLOCK_SIZE..],
             )?;
         }
     }
@@ -69,7 +69,7 @@ pub fn vertical_roots_children_and_horizontal_tails(
                 verify(encoded.as_view(), &input)?;
                 if encoded.num_blocks() > 1 {
                     let slice = encoded.as_view().slice_blocks(1..encoded.num_blocks())?;
-                    verify(slice, &input[encoded.block_size()..])?;
+                    verify(slice, &input[pivco::BYTE_BLOCK_SIZE..])?;
                 }
             }
         }
@@ -91,11 +91,11 @@ pub fn native_raw_blocks_nonzero_offsets_and_corruption(
         .flat_map(u32::to_le_bytes)
         .collect();
     body.extend_from_slice(&[0xcc; 16]);
-    let view = BytesView::try_new(input.len(), 32768, &tree, &[], &offsets, &[], &body)?;
+    let view = BytesView::try_new(input.len(), &tree, &[], &offsets, &[], &body)?;
     assert_eq!(DecodePlan::new(view)?.nodes[0].kind, 9);
     verify(view, &input)?;
     body[end - 1] = 1;
-    assert!(BytesView::try_new(input.len(), 32768, &tree, &[], &offsets, &[], &body).is_err());
+    assert!(BytesView::try_new(input.len(), &tree, &[], &offsets, &[], &body).is_err());
     Ok(())
 }
 
@@ -122,13 +122,14 @@ pub fn shallow_merges_cover_all_routing_bytes(
         }
     }
     for tree in trees {
-        for block in [2047, 2048, 2056, 32768] {
-            eprintln!("routing depth={}, block={block}", tree.max_internal_depth());
-            let opts = ByteOptions::ph().with_block_size(block);
-            let encoded = cpu_reference::encode(&input, tree.clone(), opts)?;
+        for tail in [2047, 2048, 2056, pivco::BYTE_BLOCK_SIZE] {
+            let input = &input[..tail];
+            eprintln!("routing depth={}, tail={tail}", tree.max_internal_depth());
+            let opts = ByteOptions::ph();
+            let encoded = cpu_reference::encode(input, tree.clone(), opts)?;
             let plan = DecodePlan::new(encoded.as_view())?;
             assert_eq!(plan.nodes[0].kind, 16);
-            verify(encoded.as_view(), &input)?;
+            verify(encoded.as_view(), input)?;
         }
     }
     Ok(())

@@ -10,13 +10,13 @@ memory and on disk. Only one decoder needs to fit on the device at a time.
 PIVCO_CUDA_ARCH=sm_90 cargo build --manifest-path pivco-cuda/Cargo.toml \
     --release --features oracle --bin oracle
 bin=pivco-cuda/target/release/oracle
-"$bin" column-a /tmp/mixed-a mixed 32768 8 20 --sweep
-"$bin" column-b /tmp/mixed-b mixed 32768 8 20 --sweep
+"$bin" column-a /tmp/mixed-a mixed 8 20 --sweep
+"$bin" column-b /tmp/mixed-b mixed 8 20 --sweep
 python3 tools/oracle/gpu.py /tmp/mixed-a /tmp/mixed-b > report.json
 ```
 
 Arguments after the input and directory are family (`ph`, `pha` or `mixed`),
-block size, even round count and CUDA graph repetitions per timing.
+even round count and CUDA graph repetitions per timing.
 Pool only runs with the same settings, device and binary.
 
 ## Finding the size reference
@@ -42,8 +42,8 @@ an ordered range predicate.
   smallest file from this enumeration enters the GPU pool.
 
 The reference is the smallest **complete serialized file found**. The
-enumeration is exhaustive only within the stated class. Other segmentations,
-padding or block sizes might be smaller. The exact builder optimizes its
+enumeration is exhaustive only within the stated class. Other segmentations or
+padding choices might be smaller. The exact builder optimizes its
 own objective and cannot certify a minimum file size.
 
 ## Reading the results
@@ -93,7 +93,7 @@ search that encodes the whole candidate pool and rebuilds the finalists.
 The model saves device trials. It does not eliminate the CPU encoding cost.
 
 Use two or more distinct training columns from the same machine and build.
-Keep block size, family, sweep, repetitions and rounds fixed. Put
+Keep family, sweep, repetitions and rounds fixed. Put
 `--paired` last. On Linux the oracle records CPU identification from
 `/proc/cpuinfo`. Choose a quiet CPU core for the single-threaded timings.
 
@@ -101,8 +101,8 @@ Keep block size, family, sweep, repetitions and rounds fixed. Put
 PIVCO_CUDA_ARCH=sm_90 cargo build --manifest-path pivco-cuda/Cargo.toml \
     --release --features oracle --bin oracle
 bin=pivco-cuda/target/release/oracle
-"$bin" column-a /tmp/pair-a mixed 32768 8 20 --sweep --paired
-"$bin" column-b /tmp/pair-b mixed 32768 8 20 --sweep --paired
+"$bin" column-a /tmp/pair-a mixed 8 20 --sweep --paired
+"$bin" column-b /tmp/pair-b mixed 8 20 --sweep --paired
 python3 -B tools/oracle/paired.py --budget 10 /tmp/pair-a /tmp/pair-b > model.json
 ```
 
@@ -170,7 +170,7 @@ pivco-cuda/target/release/select input.u8 model.json gpu out5 compact --tune
 pivco-cuda/target/release/select input.u8 model.json gpu out10 balanced --tune
 ```
 
-The second pass tries shorter blocks, locally fitted flat trees, balanced
+The second pass tries locally fitted flat trees, balanced
 partitions, frequent symbols paired with a packed tail and terminal pairs.
 Every candidate uses the existing Pivco format. Only files no larger than
 the original selection reach the timer. Each timing is the median of five

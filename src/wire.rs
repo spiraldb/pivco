@@ -17,7 +17,6 @@
 //! ```
 
 use crate::Result;
-use crate::bytes::MAX_BYTE_BLOCK_SIZE;
 use crate::error::pivco_bail;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -276,8 +275,7 @@ impl BitmapMarker {
 /// | --- | --- | --- |
 /// | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
 /// | `4` | `1` | [`FormatVersion`] the stream needs (`1`) |
-/// | `5` | `1` | Reserved (`0`) |
-/// | `6` | `2` | `block_size`: `u16` in `1..=32,768` |
+/// | `5` | `3` | Reserved (all zero) |
 /// | `8` | `8` | `len`: `u64`, decoded byte length |
 /// | `16` | `4` | `features`: `u32`, feature bits `0..=31` |
 /// | `20` | `2` | `tree_len`: `u16`, byte length of the serialized tree |
@@ -286,7 +284,7 @@ impl BitmapMarker {
 /// The serialized tree starts at byte `24` and runs for `tree_len` bytes. With
 /// [`SEGMENT_TREES`](FormatFeatures::SEGMENT_TREES) set, the extra trees and a tree index per block
 /// follow it. When `len > 0`, `0`–`3` zero pad bytes align to a multiple of `4`, followed by `B + 1`
-/// directory entries (where `B = ceil(len / block_size)`). Each entry is a pair
+/// directory entries (where `B = ceil(len / 32768)`). Each entry is a pair
 /// of offsets into the node headers and the aligned bodies that precede them.
 ///
 /// # Examples
@@ -299,7 +297,6 @@ impl BitmapMarker {
 /// let header = ContainerHeader {
 ///     version: FormatVersion::V1,
 ///     features: FormatFeatures::NONE,
-///     block_size: 32_768,
 ///     len: 5,
 ///     tree_len: 2,
 /// };
@@ -316,8 +313,6 @@ pub struct ContainerHeader {
     pub version: FormatVersion,
     /// Features the container uses. Only the low 32 bits fit in the header.
     pub features: FormatFeatures,
-    /// Block size in bytes.
-    pub block_size: u16,
     /// Total decoded length in bytes.
     pub len: u64,
     /// Length of the serialized tree that follows the header.
@@ -335,9 +330,8 @@ impl ContainerHeader {
     /// # Errors
     ///
     /// Returns an error if `bytes` is shorter than the header, the magic differs, the version is
-    /// not one this crate reads, any reserved header byte is non-zero, `block_size` is outside
-    /// `1..=MAX_BYTE_BLOCK_SIZE`, or the header sets a feature bit the byte container does not
-    /// support or that is newer than its version.
+    /// not one this crate reads, any reserved header byte is non-zero, or the header sets a feature bit
+    /// the byte container does not support or that is newer than its version.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Self::parse_traced(bytes, &mut ())
     }
@@ -356,18 +350,10 @@ impl ContainerHeader {
         trace.field(0, 4, Field::Magic);
         trace.field(4, 5, Field::Version(bytes[4]));
         let version = FormatVersion::from_byte(bytes[4])?;
-        trace.field(5, 6, Field::HeaderReserved);
-        pivco_ensure_eq!(
-            bytes[5],
-            0,
-            "Non-zero reserved byte 5 ({:#x}) in Pivco byte container header",
-            bytes[5]
-        );
-        let block_size = u16::from_le_bytes([bytes[6], bytes[7]]);
-        trace.field(6, 8, Field::BlockSize(block_size));
+        trace.field(5, 8, Field::HeaderReserved);
         pivco_ensure!(
-            (1..=MAX_BYTE_BLOCK_SIZE).contains(&usize::from(block_size)),
-            "Invalid Pivco byte block_size {block_size}"
+            bytes[5..8] == [0; 3],
+            "Non-zero reserved bytes 5..8 in Pivco byte container header"
         );
         let mut len = [0u8; 8];
         len.copy_from_slice(&bytes[8..16]);
@@ -392,7 +378,6 @@ impl ContainerHeader {
         Ok(Self {
             version,
             features,
-            block_size,
             len,
             tree_len,
         })
@@ -413,8 +398,6 @@ impl ContainerHeader {
         let mut out = [0u8; Self::BYTES];
         out[0..4].copy_from_slice(&Self::MAGIC);
         out[4] = self.version.to_byte();
-        out[5] = 0;
-        out[6..8].copy_from_slice(&self.block_size.to_le_bytes());
         out[8..16].copy_from_slice(&self.len.to_le_bytes());
         out[16..20].copy_from_slice(&features.to_le_bytes());
         out[20..22].copy_from_slice(&self.tree_len.to_le_bytes());
@@ -474,7 +457,6 @@ mod tests {
         let header = ContainerHeader {
             version: FormatVersion::V1,
             features: FormatFeatures::NONE,
-            block_size: 16_384,
             len: 1_000_003,
             tree_len: 42,
         };
@@ -487,6 +469,8 @@ mod tests {
             (0, b'X'),
             (4, 2),
             (5, 1),
+            (6, 1),
+            (7, 1),
             (16, 0x02),
             (16, 0x80),
             (19, 0x80),
@@ -499,11 +483,6 @@ mod tests {
                 ContainerHeader::parse(&bad).is_err(),
                 "byte {offset} = {value:#x}"
             );
-        }
-        for bad_bs in [0u16, 32_769, u16::MAX] {
-            let mut bad = bytes;
-            bad[6..8].copy_from_slice(&bad_bs.to_le_bytes());
-            assert!(ContainerHeader::parse(&bad).is_err(), "block_size {bad_bs}");
         }
         Ok(())
     }

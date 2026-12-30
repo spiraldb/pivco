@@ -286,7 +286,7 @@ fn gpu_plan_rejects_invalid_framing() -> Result<()> {
 fn raw_gpu_blocks_skip_tree_storage() -> Result<()> {
     use crate::{ByteOptions, EncodedBytes};
     let all: Vec<u8> = (0..=255).cycle().take(4096).collect();
-    let encoded = EncodedBytes::encode(&all, ByteOptions::ph().with_block_size(256))?;
+    let encoded = EncodedBytes::encode(&all, ByteOptions::ph())?;
     let view = encoded.as_view();
     assert!((0..view.num_blocks()).all(|i| view.block_is_raw(i)));
     let plan = DecodePlan::new(view)?;
@@ -305,26 +305,22 @@ fn gpu_tile_depth_excludes_bypassed_nodes() -> Result<()> {
     let tree = PivcoTree::from_bytes(&[1, 0, 0, 1, 0, 1, 1, 0, 2, 1, 0, 3, 0, 4])?;
     let input: Vec<u8> = (0..=4)
         .cycle()
-        .take(1024)
-        .chain((1..=4).cycle().take(1024))
-        .chain((0..=3).cycle().take(1024))
+        .take(crate::BYTE_BLOCK_SIZE)
+        .chain((1..=4).cycle().take(crate::BYTE_BLOCK_SIZE))
+        .chain((0..=3).cycle().take(crate::BYTE_BLOCK_SIZE))
         .chain([4; 71])
         .collect();
     for options in [ByteOptions::ph(), ByteOptions::pha()] {
-        let encoded =
-            EncodedBytes::encode_with_tree(&input, tree.clone(), options.with_block_size(1024))?;
+        let encoded = EncodedBytes::encode_with_tree(&input, tree.clone(), options)?;
         assert_eq!(encoded.decode()?, input);
         let plan = DecodePlan::new(encoded.as_view())?;
-        assert_eq!(plan.tiles.len(), 1);
+        assert_eq!(plan.tiles.len(), 32);
         assert_eq!(plan.tiles[0].out, 0);
-        assert_eq!(
-            plan.shallow_tiles
-                .iter()
-                .map(|tile| tile.out)
-                .collect::<Vec<_>>(),
-            [1024, 2048, 3072]
-        );
-        assert_eq!(plan.shallow_tiles[2].root, LEAF | 4);
+        assert_eq!(plan.shallow_tiles.len(), 65);
+        assert_eq!(plan.shallow_tiles[0].out, 32768);
+        assert_eq!(plan.shallow_tiles[32].out, 65536);
+        assert_eq!(plan.shallow_tiles[64].out, 98304);
+        assert_eq!(plan.shallow_tiles[64].root, LEAF | 4);
     }
     Ok(())
 }
@@ -339,14 +335,13 @@ fn gpu_flat_alphabets_follow_tree_changes_and_slices() -> Result<()> {
         PivcoTree::from_bytes(&[2, 5, 6, 7, 8])?,
     ];
     let encoded = EncodedBytes::encode_with_tree(
-        &[1, 2, 3, 4].repeat(768),
+        &[1, 2, 3, 4].repeat(3 * crate::BYTE_BLOCK_SIZE / 4),
         trees[0].clone(),
-        ByteOptions::ph().with_block_size(1024),
+        ByteOptions::ph(),
     )?;
     // Reinterpret the final block with the same code width but different symbols.
     let view = BytesView::try_new(
-        3072,
-        1024,
+        encoded.len(),
         &trees,
         &[0, 0, 0, 0, 1, 0],
         encoded.block_offsets_le(),
@@ -373,13 +368,10 @@ fn gpu_flat_alphabets_follow_tree_changes_and_slices() -> Result<()> {
 fn gpu_batch_compacts_slices_and_rebases_jobs() -> Result<()> {
     use crate::{ByteOptions, EncodedBytes};
 
-    let data: Vec<_> = (0..12289).map(|i| (i % 3) as u8).collect();
-    let encoded = EncodedBytes::encode(
-        &data,
-        ByteOptions::ph()
-            .with_block_size(4096)
-            .with_allow_flat(false),
-    )?;
+    let data: Vec<_> = (0..=3 * crate::BYTE_BLOCK_SIZE)
+        .map(|i| (i % crate::BYTE_BLOCK_SIZE % 3) as u8)
+        .collect();
+    let encoded = EncodedBytes::encode(&data, ByteOptions::ph().with_allow_flat(false))?;
     let view = encoded.as_view();
     let one = DecodePlan::new(view.slice_blocks(1..2)?)?;
     let (plan, spans) = DecodePlan::batch(&[
@@ -393,7 +385,7 @@ fn gpu_batch_compacts_slices_and_rebases_jobs() -> Result<()> {
     assert_eq!(plan.nodes[0].src, 0);
     assert_ne!(one.words, 0);
     assert_eq!(plan.words, 2 * one.words);
-    assert_eq!(plan.len, 8192);
+    assert_eq!(plan.len, 2 * 32768);
     let id = plan.bitmaps[one.bitmaps.len()];
     assert_eq!(id as usize, one.nodes.len());
     let root = plan.nodes[id as usize];
@@ -404,7 +396,7 @@ fn gpu_batch_compacts_slices_and_rebases_jobs() -> Result<()> {
         plan.tiles
             .iter()
             .chain(&plan.shallow_tiles)
-            .any(|t| t.root == id && t.out == 4096 && t.pos == 0)
+            .any(|t| t.root == id && t.out == 32768 && t.pos == 0)
     );
     Ok(())
 }

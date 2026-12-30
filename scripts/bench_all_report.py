@@ -29,11 +29,7 @@ def load(path: str) -> dict[tuple[str, str, str], dict]:
         rows = list(csv.DictReader(f, delimiter="\t"))
     out = {}
     for r in rows:
-        # Older drivers called the platform default "bytes-16k", even on
-        # Linux where it was 32 KiB. Keep these separate from fixed sizes.
         suite = r["suite"]
-        if suite == "bytes-16k" and "block_size" not in r:
-            suite = "bytes-default"
         key = (suite, r["input"], r["mode"])
         if key in out:
             raise ValueError(f"{path}: duplicate row {key}")

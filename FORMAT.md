@@ -35,7 +35,7 @@ tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte co
 
 ## Overview
 
-A host can store three independent byte buffers alongside the decoded length, block size,
+A host can store three independent byte buffers alongside the decoded length,
 trees and optional block tree indices. The buffers are the [directory](#block-directory),
 node headers and block bodies. The host chooses their addresses, alignment and physical
 order. A reader can borrow them directly with `BytesView::try_new`.
@@ -190,7 +190,7 @@ tiles to amortize setup. Four tiles require 512 values at depth 4, 1,024 at dept
 and 2,048 at depths 3, 5 and 7.
 
 Two-bit children stay horizontal to preserve the NEON decoder's paired symbol lookup.
-For blocks of at least 16 KiB where both root children are non-leaves, a four-bit left
+When both root children are non-leaves, a four-bit left
 child stays horizontal. This lets the AVX-512 decoder merge its packed nibbles directly
 at the root. Readers always follow the opcode.
 
@@ -371,8 +371,7 @@ integer field naturally aligned):
 | --- | --- | --- |
 | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
 | `4` | `1` | [Format version](#format-versions) the stream needs (`1`) |
-| `5` | `1` | Reserved (`0`; readers reject non-zero) |
-| `6` | `2` | `block_size: u16`, in `1..=32,768` |
+| `5` | `3` | Reserved (all zero) |
 | `8` | `8` | `len: u64`, total decoded byte length |
 | `16` | `4` | `features: u32`, feature bits `0`–`31` |
 | `20` | `2` | `tree_len: u16`, byte length of the serialized tree |
@@ -382,8 +381,9 @@ integer field naturally aligned):
 An empty stream has `len = 0`, no feature bits and nothing after the tree. The default encoder
 emits the tree `00 00`, producing a 26-byte container. An explicit tree is preserved.
 
-For nonempty input, let `B = ceil(len / block_size)`. Block `b` decodes to
-`n_b = min(block_size, len - b * block_size)` bytes for `0 <= b < B`. With `SEGMENT_TREES`
+Each full block holds 32,768 bytes. Only the last block can be short.
+For nonempty input, let `B = ceil(len / 32768)`. Block `b` decodes to
+`n_b = min(32768, len - b * 32768)` bytes for `0 <= b < B`. With `SEGMENT_TREES`
 set, the [segment-tree section](#segment-trees) follows the first tree. Then `0`–`3` zero bytes
 align the block directory to a multiple of four from the start of the container.
 
@@ -430,8 +430,7 @@ With `SEGMENT_TREES` set, the first tree is followed by:
 
 A reader rejects an index above `k`. Without the bit, every block uses the first tree.
 
-The encoder groups `segment_blocks` blocks per segment (default `4`, or `8` on
-Apple Silicon, where blocks default to 16 KiB). Each segment keeps the
+The encoder defaults to four blocks per tree segment (128 KiB). Each segment keeps the
 current tree, goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
 counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
 lengths. Inputs of one segment or less never set the bit.

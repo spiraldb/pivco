@@ -17,6 +17,7 @@ use super::refwriter::Choice;
 use super::refwriter::Node;
 use super::refwriter::NodeCtx;
 use super::refwriter::assemble;
+use crate::BYTE_BLOCK_SIZE;
 use crate::ByteOptions;
 use crate::EncodedBytes;
 use crate::PivcoTree;
@@ -48,15 +49,8 @@ pub(super) const CASES: &[Case] = &[
     ),
     case!(
         Natural,
-        "block_size_1",
-        "Block size 1: header-only blocks with constant markers",
-        three_symbols_37,
-        natural_block_size_1
-    ),
-    case!(
-        Natural,
         "raw_all",
-        "Every block raw, block size 6: raw pads 2 and 1",
+        "A short raw block with alignment padding",
         distinct_243,
         natural_raw_all
     ),
@@ -90,15 +84,8 @@ pub(super) const CASES: &[Case] = &[
     ),
     case!(
         Natural,
-        "block_16384",
-        "Vortex's 16 KiB blocks with a skewed three-symbol column",
-        skewed3_32773,
-        natural_block_16384
-    ),
-    case!(
-        Natural,
         "block_32768",
-        "The largest block: nodes of 32768 values",
+        "Two full blocks with 32768-value nodes",
         skewed3_65536,
         natural_block_32768
     ),
@@ -106,7 +93,7 @@ pub(super) const CASES: &[Case] = &[
         Natural,
         "segment_trees_natural",
         "Segment trees as the encoder writes them",
-        segmented_8192,
+        segmented,
         natural_segment_trees
     ),
     case!(
@@ -125,17 +112,94 @@ pub(super) const CASES: &[Case] = &[
     ),
     case!(
         Forced,
-        "flat_roots_horizontal",
-        "A horizontal flat root of each depth 2-8, one tree per block",
-        flat_h_input,
-        forced_flat_roots_h
+        "flat_horizontal_2",
+        "Horizontal flat root of depth 2",
+        || flat_values(2, 300, 2),
+        |input| single_tree(input, &flat_tree_bytes(2, false), &canonical)
     ),
     case!(
         Forced,
-        "flat_roots_vertical",
-        "A vertical flat root of each depth 2-7: tiles and a tail",
-        flat_v_input,
-        forced_flat_roots_v
+        "flat_horizontal_3",
+        "Horizontal flat root of depth 3",
+        || flat_values(3, 300, 3),
+        |input| single_tree(input, &flat_tree_bytes(3, false), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_horizontal_4",
+        "Horizontal flat root of depth 4",
+        || flat_values(4, 300, 4),
+        |input| single_tree(input, &flat_tree_bytes(4, false), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_horizontal_5",
+        "Horizontal flat root of depth 5",
+        || flat_values(5, 300, 5),
+        |input| single_tree(input, &flat_tree_bytes(5, false), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_horizontal_6",
+        "Horizontal flat root of depth 6",
+        || flat_values(6, 300, 6),
+        |input| single_tree(input, &flat_tree_bytes(6, false), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_horizontal_7",
+        "Horizontal flat root of depth 7",
+        || flat_values(7, 300, 7),
+        |input| single_tree(input, &flat_tree_bytes(7, false), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_horizontal_8",
+        "Horizontal flat root of depth 8",
+        || flat_values(8, 300, 8),
+        |input| single_tree(input, &flat_tree_bytes(8, false), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_vertical_2",
+        "Vertical flat root of depth 2 with full tiles and a tail",
+        || flat_values(2, 1100, 2),
+        |input| single_tree(input, &flat_tree_bytes(2, true), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_vertical_3",
+        "Vertical flat root of depth 3 with full tiles and a tail",
+        || flat_values(3, 1100, 3),
+        |input| single_tree(input, &flat_tree_bytes(3, true), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_vertical_4",
+        "Vertical flat root of depth 4 with full tiles and a tail",
+        || flat_values(4, 1100, 4),
+        |input| single_tree(input, &flat_tree_bytes(4, true), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_vertical_5",
+        "Vertical flat root of depth 5 with full tiles and a tail",
+        || flat_values(5, 1100, 5),
+        |input| single_tree(input, &flat_tree_bytes(5, true), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_vertical_6",
+        "Vertical flat root of depth 6 with full tiles and a tail",
+        || flat_values(6, 1100, 6),
+        |input| single_tree(input, &flat_tree_bytes(6, true), &canonical)
+    ),
+    case!(
+        Forced,
+        "flat_vertical_7",
+        "Vertical flat root of depth 7 with full tiles and a tail",
+        || flat_values(7, 1100, 7),
+        |input| single_tree(input, &flat_tree_bytes(7, true), &canonical)
     ),
     case!(
         Forced,
@@ -189,7 +253,7 @@ pub(super) const CASES: &[Case] = &[
     case!(
         Forced,
         "raw_mixed",
-        "Raw blocks of 7 bytes, each padded by 1, between coded blocks",
+        "A coded block between a full raw block and a padded raw tail",
         raw_mixed_input,
         forced_raw_mixed
     ),
@@ -225,10 +289,6 @@ fn shuffle(values: &mut [u8], seed: u64) {
     }
 }
 
-fn opts(base: ByteOptions, block_size: usize) -> ByteOptions {
-    base.with_block_size(block_size).with_segment_blocks(0)
-}
-
 fn tree(bytes: &[u8]) -> Result<PivcoTree> {
     PivcoTree::from_bytes(bytes)
 }
@@ -241,12 +301,6 @@ fn empty() -> Vec<u8> {
 
 fn single_symbol() -> Vec<u8> {
     vec![b'z'; 65_537]
-}
-
-fn three_symbols_37() -> Vec<u8> {
-    (0..37u32)
-        .map(|i| b"aab"[(i % 3) as usize] + u8::from(i % 7 == 0) * 2)
-        .collect()
 }
 
 fn distinct_243() -> Vec<u8> {
@@ -295,35 +349,28 @@ fn skewed3(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-/// Two 4096-byte blocks of mostly `a`: one with rare `b` and `c`, one with fewer.
+/// Two halves of one short block with different frequencies of `b` and `c`.
 fn rare_8192() -> Vec<u8> {
     let mut out = sprinkle(4096, b'a', b"bc", 200, 0x8192);
     out.extend(sprinkle(4096, b'a', b"bc", 12, 0x8193));
     out
 }
 
-fn skewed3_32773() -> Vec<u8> {
-    skewed3(32_773, 0x1_6384)
-}
-
 fn skewed3_65536() -> Vec<u8> {
     skewed3(65_536, 0x3_2768)
 }
 
-/// Four 2048-byte segments of letters, digits, punctuation and letters again. Mixing three
+/// Four single-block segments of letters, digits, punctuation and letters again. Mixing three
 /// disjoint alphabets costs the shared tree over a bit per byte, so each segment pays for a
 /// tree of its own, and the last reuses the first segment's.
-fn segmented_8192() -> Vec<u8> {
-    const ALPHABETS: [&[u8]; 4] = [
-        b"abcdefghijklmnopqrstuvwxyz",
-        b"0123456789",
-        b".,;:!?-'",
-        b"abcdefghijklmnopqrstuvwxyz",
-    ];
+fn segmented() -> Vec<u8> {
+    const ALPHABETS: [&[u8]; 4] = [b"abcd", b"0123", b".,;:", b"abcd"];
     let mut rng = SplitMix64(0x5E6);
-    let mut out = Vec::with_capacity(8192);
+    let mut out = Vec::with_capacity(4 * BYTE_BLOCK_SIZE);
     for alphabet in ALPHABETS {
-        out.extend((0..2048).map(|_| alphabet[rng.below(alphabet.len() as u64) as usize]));
+        out.extend(
+            (0..BYTE_BLOCK_SIZE).map(|_| alphabet[rng.below(alphabet.len() as u64) as usize]),
+        );
     }
     out
 }
@@ -390,26 +437,8 @@ fn flat_tree_bytes(d: u8, vertical: bool) -> Vec<u8> {
     bytes
 }
 
-const FLAT_H_BLOCK: usize = 300;
-pub(super) const FLAT_V_BLOCK: usize = 1100;
-
-fn flat_values(d: u8, len: usize, seed: u64) -> Vec<u8> {
+pub(super) fn flat_values(d: u8, len: usize, seed: u64) -> Vec<u8> {
     flat_values_of(&flat_symbols(d), len, seed)
-}
-
-fn flat_h_input() -> Vec<u8> {
-    (2..=8)
-        .flat_map(|d| flat_values(d, FLAT_H_BLOCK, u64::from(d)))
-        .collect()
-}
-
-pub(super) fn flat_v_input() -> Vec<u8> {
-    // The final block is a single tile of depth 7.
-    let mut out: Vec<u8> = (2..=7)
-        .flat_map(|d| flat_values(d, FLAT_V_BLOCK, 0x10 + u64::from(d)))
-        .collect();
-    out.extend(flat_values(7, 512, 0x27));
-    out
 }
 
 pub(super) const MIXED_TREE: &[u8] = &[
@@ -417,7 +446,6 @@ pub(super) const MIXED_TREE: &[u8] = &[
     0x01, 0x02, b'a', b'b', b'c', b'd', 0x12, b'e', b'f', b'g', b'h', //
     0x01, 0x00, b's', 0x13, b'i', b'j', b'k', b'l', b'm', b'n', b'o', b'p',
 ];
-pub(super) const MIXED_BLOCK: usize = 1024;
 
 /// Per block: values for the vertical depth-2 node, then for the vertical depth-3 node. The
 /// rest go to the horizontal node and the leaf.
@@ -427,10 +455,10 @@ pub(super) fn mixed_input() -> Vec<u8> {
     let mut out = Vec::new();
     for (b, &(v2, v3)) in MIXED_COUNTS.iter().enumerate() {
         let mut rng = SplitMix64(0x313 + b as u64);
-        let mut block = Vec::with_capacity(MIXED_BLOCK);
+        let mut block = Vec::with_capacity(BYTE_BLOCK_SIZE);
         block.extend((0..v2).map(|_| b"efgh"[rng.below(4) as usize]));
         block.extend((0..v3).map(|_| b"ijklmnop"[rng.below(8) as usize]));
-        while block.len() < MIXED_BLOCK {
+        while block.len() < BYTE_BLOCK_SIZE {
             block.push(b"abcds"[rng.below(5) as usize]);
         }
         shuffle(&mut block, 0x515 + b as u64);
@@ -443,7 +471,6 @@ pub(super) fn mixed_input() -> Vec<u8> {
 pub(super) const MARKERS_TREE: &[u8] = &[
     0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x01, 0x00, b'c', 0x01, 0x00, b'd', 0x00, b'e',
 ];
-pub(super) const MARKERS_BLOCK: usize = 2048;
 
 /// Mostly `common`, with a `1 / den` chance of each symbol in `rare`.
 fn sprinkle(len: usize, common: u8, rare: &[u8], den: u64, seed: u64) -> Vec<u8> {
@@ -463,30 +490,28 @@ fn sprinkle(len: usize, common: u8, rare: &[u8], den: u64, seed: u64) -> Vec<u8>
 pub(super) fn markers_input() -> Vec<u8> {
     let mut out = Vec::new();
     // 0: raw everywhere.
-    out.extend(sprinkle(MARKERS_BLOCK, b'a', b"bcde", 2, 1));
+    out.extend(sprinkle(BYTE_BLOCK_SIZE, b'a', b"bcde", 2, 1));
     // 1: sparse ones: rare right-hand values at every node.
-    out.extend(sprinkle(MARKERS_BLOCK, b'a', b"bcde", 100, 2));
+    out.extend(sprinkle(BYTE_BLOCK_SIZE, b'a', b"bcde", 100, 2));
     // 2: sparse zeros: mostly `e`, the rightmost leaf.
-    out.extend(sprinkle(MARKERS_BLOCK, b'e', b"adcb", 100, 3));
+    out.extend(sprinkle(BYTE_BLOCK_SIZE, b'e', b"adcb", 100, 3));
     // 3: only `a` and `c`: the `a`/`b` node is all zero, the `c` node all zero, written raw.
-    out.extend(sprinkle(MARKERS_BLOCK, b'a', b"c", 3, 4));
-    // 4: 1848 `a`/`b` values, whose raw bitmap of 231 bytes leaves the body at an odd offset,
+    out.extend(sprinkle(BYTE_BLOCK_SIZE, b'a', b"c", 3, 4));
+    // 4: 32568 `a`/`b` values, whose raw bitmap of 4071 bytes leaves the body at an odd offset,
     // then 200 values with 3 `d`/`e` among the `c`s: a sparse bitmap after a pad byte.
-    let mut block = sprinkle(1848, b'a', b"b", 2, 6);
+    let mut block = sprinkle(BYTE_BLOCK_SIZE - 200, b'a', b"b", 2, 6);
     block.extend([b'c'; 197]);
     block.extend_from_slice(b"ded");
     shuffle(&mut block, 7);
     out.extend(block);
-    // 5: only `a`: a constant root and a constant inner node. Short final block, 1001 values.
+    // 5: a constant root and a skewed pair in the short final block.
     out.extend(sprinkle(1001, b'a', b"b", 50, 5));
     out
 }
 
-const RANS_BLOCK: usize = 1024;
-
 fn rans_bits(b: usize, flip: bool) -> Vec<u8> {
     let mut rng = SplitMix64(0x5049_5643_4F00 + b as u64 + if flip { 0x100 } else { 0 });
-    (0..RANS_BLOCK)
+    (0..BYTE_BLOCK_SIZE)
         .map(|_| {
             let minority = rng.chance(b as u64 + 1, 64);
             if minority == flip { b'a' } else { b'b' }
@@ -506,9 +531,8 @@ fn rans_flip1_input() -> Vec<u8> {
 const RANS_EDGES_TREE: &[u8] = &[
     0x01, 0x01, 0x01, 0x00, b'a', 0x00, b'b', 0x00, b'c', 0x00, b'd',
 ];
-const RANS_EDGES_BLOCK: usize = 2048;
 
-/// Per block: values reaching `X` and `Y`. `X` writes `ceil(x / 8)` bytes after the root's 256,
+/// Per block: values reaching `X` and `Y`. `X` writes `ceil(x / 8)` bytes after the root's 4096,
 /// so `Y`'s pad is `(4 - ceil(x / 8)) & 3`.
 const RANS_EDGES_COUNTS: [(usize, usize); 6] = [
     (1024, 1000), // pad 0
@@ -523,10 +547,10 @@ fn rans_edges_input() -> Vec<u8> {
     let mut out = Vec::new();
     for (b, &(x, y)) in RANS_EDGES_COUNTS.iter().enumerate() {
         let mut rng = SplitMix64(0xED6E + b as u64);
-        let mut block = Vec::with_capacity(RANS_EDGES_BLOCK);
+        let mut block = Vec::with_capacity(BYTE_BLOCK_SIZE);
         block.extend((0..y).map(|_| if rng.chance(1, 8) { b'b' } else { b'a' }));
         block.extend((y..x).map(|_| b'c'));
-        block.resize(RANS_EDGES_BLOCK, b'd');
+        block.resize(BYTE_BLOCK_SIZE, b'd');
         shuffle(&mut block, 0xED6F + b as u64);
         out.extend(block);
     }
@@ -542,7 +566,6 @@ fn rans_full_input() -> Vec<u8> {
         .collect()
 }
 
-const SEG_BLOCK: usize = 300;
 const SEG_TREES: [&[u8]; 4] = [
     &[0x01, 0x00, b'a', 0x00, b'b'],
     &[0x00, b'c'],
@@ -553,9 +576,9 @@ const SEG_TREES: [&[u8]; 4] = [
 const SEG_BLOCK_TREES: [u16; 4] = [2, 1, 3, 2];
 
 fn segment_forced_input() -> Vec<u8> {
-    let mut out = flat_values_of(b"abcd", SEG_BLOCK, 0x5E61);
-    out.extend(vec![b'c'; SEG_BLOCK]);
-    out.extend((0..SEG_BLOCK).map(|i| if i % 3 == 0 { b'x' } else { b'y' }));
+    let mut out = flat_values_of(b"abcd", BYTE_BLOCK_SIZE, 0x5E61);
+    out.extend(vec![b'c'; BYTE_BLOCK_SIZE]);
+    out.extend((0..BYTE_BLOCK_SIZE).map(|i| if i % 3 == 0 { b'x' } else { b'y' }));
     out.extend(flat_values_of(b"abcd", 77, 0x5E62));
     out
 }
@@ -567,70 +590,58 @@ fn flat_values_of(syms: &[u8], len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-const RAW_MIXED_BLOCK: usize = 7;
-
 fn raw_mixed_input() -> Vec<u8> {
-    b"abbabaa_aaaaaab_babbbab_bbbba"
-        .iter()
-        .copied()
-        .filter(|&c| c != b'_')
-        .collect()
+    let mut out = vec![b'a'; BYTE_BLOCK_SIZE];
+    out.extend(vec![b'b'; BYTE_BLOCK_SIZE]);
+    out.extend_from_slice(b"bbbba");
+    out
 }
 
 // ---- Natural writers ----
 
 fn natural_empty(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::ph(), 4096))
+    compress_bytes(input, ByteOptions::ph().with_segment_blocks(0))
 }
 
 fn natural_empty_explicit_tree(input: &[u8]) -> Result<Vec<u8>> {
-    EncodedBytes::encode_with_tree(input, tree(SEG_TREES[0])?, opts(ByteOptions::ph(), 4096))?
-        .to_bytes()
+    EncodedBytes::encode_with_tree(
+        input,
+        tree(SEG_TREES[0])?,
+        ByteOptions::ph().with_segment_blocks(0),
+    )?
+    .to_bytes()
 }
 
 fn natural_single_symbol(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::ph(), 32_768))
-}
-
-fn natural_block_size_1(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::ph(), 1))
+    compress_bytes(input, ByteOptions::ph().with_segment_blocks(0))
 }
 
 fn natural_raw_all(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::ph(), 6))
+    compress_bytes(input, ByteOptions::ph().with_segment_blocks(0))
 }
 
 fn natural_ph(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::ph(), 1024))
+    compress_bytes(input, ByteOptions::ph().with_segment_blocks(0))
 }
 
 fn natural_pha(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::pha(), 4096))
+    compress_bytes(input, ByteOptions::pha().with_segment_blocks(0))
 }
 
 fn natural_op_pha(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::op_pha(), 1024))
+    compress_bytes(input, ByteOptions::op_pha().with_segment_blocks(0))
 }
 
 fn natural_huffman256(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::pha(), 4096))
-}
-
-fn natural_block_16384(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::pha(), 16_384))
+    compress_bytes(input, ByteOptions::pha().with_segment_blocks(0))
 }
 
 fn natural_block_32768(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(input, opts(ByteOptions::pha(), 32_768))
+    compress_bytes(input, ByteOptions::pha().with_segment_blocks(0))
 }
 
 fn natural_segment_trees(input: &[u8]) -> Result<Vec<u8>> {
-    compress_bytes(
-        input,
-        ByteOptions::pha()
-            .with_block_size(1024)
-            .with_segment_blocks(2),
-    )
+    compress_bytes(input, ByteOptions::pha().with_segment_blocks(1))
 }
 
 fn natural_depth11_comb(input: &[u8]) -> Result<Vec<u8>> {
@@ -639,7 +650,12 @@ fn natural_depth11_comb(input: &[u8]) -> Result<Vec<u8>> {
         bytes.extend_from_slice(&[0x01, 0x00, b'A' + k]);
     }
     bytes.extend_from_slice(&[0x00, b'A' + 11]);
-    EncodedBytes::encode_with_tree(input, tree(&bytes)?, opts(ByteOptions::ph(), 2048))?.to_bytes()
+    EncodedBytes::encode_with_tree(
+        input,
+        tree(&bytes)?,
+        ByteOptions::ph().with_segment_blocks(0),
+    )?
+    .to_bytes()
 }
 
 fn natural_depth11_flats(input: &[u8]) -> Result<Vec<u8>> {
@@ -665,7 +681,12 @@ fn natural_depth11_flats(input: &[u8]) -> Result<Vec<u8>> {
     bytes.extend_from_slice(&[0x01, 0x02]);
     bytes.extend_from_slice(&last[..4]);
     bytes.extend_from_slice(&[0x00, last[4]]);
-    EncodedBytes::encode_with_tree(input, tree(&bytes)?, opts(ByteOptions::pha(), 2048))?.to_bytes()
+    EncodedBytes::encode_with_tree(
+        input,
+        tree(&bytes)?,
+        ByteOptions::pha().with_segment_blocks(0),
+    )?
+    .to_bytes()
 }
 
 // ---- Forced writers ----
@@ -674,58 +695,26 @@ fn canonical(_: &NodeCtx) -> Choice {
     Choice::Canonical
 }
 
-/// One block per tree, block `b` coded with tree `b`.
-fn one_tree_per_block(input: &[u8], block_size: usize, trees: &[Vec<u8>]) -> Result<Vec<u8>> {
-    let blocks: Vec<Block> = input
-        .chunks(block_size)
-        .enumerate()
-        .map(|(b, values)| {
-            Block::coded(
-                &Node::parse(&trees[b.min(trees.len() - 1)]),
-                values,
-                b,
-                &canonical,
-            )
-        })
-        .collect();
-    let refs: Vec<&[u8]> = trees.iter().map(Vec::as_slice).collect();
-    let indices: Vec<u16> = (0..blocks.len())
-        .map(|b| b.min(trees.len() - 1) as u16)
-        .collect();
-    assemble(input.len(), block_size, &refs, &indices, &blocks)
-}
-
-fn forced_flat_roots_h(input: &[u8]) -> Result<Vec<u8>> {
-    let trees: Vec<Vec<u8>> = (2..=8).map(|d| flat_tree_bytes(d, false)).collect();
-    one_tree_per_block(input, FLAT_H_BLOCK, &trees)
-}
-
-fn forced_flat_roots_v(input: &[u8]) -> Result<Vec<u8>> {
-    let trees: Vec<Vec<u8>> = (2..=7).map(|d| flat_tree_bytes(d, true)).collect();
-    one_tree_per_block(input, FLAT_V_BLOCK, &trees)
-}
-
 fn single_tree(
     input: &[u8],
-    block_size: usize,
     tree_bytes: &[u8],
     policy: &dyn Fn(&NodeCtx) -> Choice,
 ) -> Result<Vec<u8>> {
     let tree = Node::parse(tree_bytes);
     let blocks: Vec<Block> = input
-        .chunks(block_size)
+        .chunks(BYTE_BLOCK_SIZE)
         .enumerate()
         .map(|(b, values)| Block::coded(&tree, values, b, policy))
         .collect();
-    assemble(input.len(), block_size, &[tree_bytes], &[], &blocks)
+    assemble(input.len(), &[tree_bytes], &[], &blocks)
 }
 
 fn forced_mixed_h_v(input: &[u8]) -> Result<Vec<u8>> {
-    single_tree(input, MIXED_BLOCK, MIXED_TREE, &canonical)
+    single_tree(input, MIXED_TREE, &canonical)
 }
 
 fn forced_bitmap_markers(input: &[u8]) -> Result<Vec<u8>> {
-    single_tree(input, MARKERS_BLOCK, MARKERS_TREE, &|ctx| {
+    single_tree(input, MARKERS_TREE, &|ctx| {
         let sparse_ok = |count: usize| count >= 1 && count * 64 <= ctx.n;
         match ctx.block {
             1 if sparse_ok(ctx.n_right) => Choice::SparseOnes,
@@ -739,7 +728,7 @@ fn forced_bitmap_markers(input: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn forced_rans(input: &[u8], flip: bool) -> Result<Vec<u8>> {
-    single_tree(input, RANS_BLOCK, SEG_TREES[0], &|ctx| Choice::Rans {
+    single_tree(input, SEG_TREES[0], &|ctx| Choice::Rans {
         flip,
         table: ctx.block as u8,
     })
@@ -756,7 +745,6 @@ fn forced_rans_flip1(input: &[u8]) -> Result<Vec<u8>> {
 fn forced_rans_edges(input: &[u8]) -> Result<Vec<u8>> {
     single_tree(
         input,
-        RANS_EDGES_BLOCK,
         RANS_EDGES_TREE,
         &|ctx| match (ctx.block, ctx.depth) {
             (5, 2) => Choice::Rans {
@@ -778,7 +766,7 @@ fn forced_rans_edges(input: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn forced_rans_full_block(input: &[u8]) -> Result<Vec<u8>> {
-    single_tree(input, 32_768, SEG_TREES[0], &|_| Choice::Rans {
+    single_tree(input, SEG_TREES[0], &|_| Choice::Rans {
         flip: false,
         table: 0,
     })
@@ -786,7 +774,7 @@ fn forced_rans_full_block(input: &[u8]) -> Result<Vec<u8>> {
 
 fn forced_segment_trees(input: &[u8]) -> Result<Vec<u8>> {
     let blocks: Vec<Block> = input
-        .chunks(SEG_BLOCK)
+        .chunks(BYTE_BLOCK_SIZE)
         .zip(SEG_BLOCK_TREES)
         .enumerate()
         .map(|(b, (values, t))| {
@@ -802,20 +790,14 @@ fn forced_segment_trees(input: &[u8]) -> Result<Vec<u8>> {
             }
         })
         .collect();
-    assemble(
-        input.len(),
-        SEG_BLOCK,
-        &SEG_TREES,
-        &SEG_BLOCK_TREES,
-        &blocks,
-    )
+    assemble(input.len(), &SEG_TREES, &SEG_BLOCK_TREES, &blocks)
 }
 
 fn forced_raw_mixed(input: &[u8]) -> Result<Vec<u8>> {
     let tree_bytes = SEG_TREES[0];
     let tree = Node::parse(tree_bytes);
     let blocks: Vec<Block> = input
-        .chunks(RAW_MIXED_BLOCK)
+        .chunks(BYTE_BLOCK_SIZE)
         .enumerate()
         .map(|(b, values)| {
             if b % 2 == 0 {
@@ -825,5 +807,5 @@ fn forced_raw_mixed(input: &[u8]) -> Result<Vec<u8>> {
             }
         })
         .collect();
-    assemble(input.len(), RAW_MIXED_BLOCK, &[tree_bytes], &[], &blocks)
+    assemble(input.len(), &[tree_bytes], &[], &blocks)
 }

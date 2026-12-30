@@ -135,14 +135,13 @@ fn modes_tails_and_sliced_columns(device: &MetalDevice) -> Result<()> {
             let data: Vec<u8> = (0..n)
                 .map(|i| if i % 13 == 0 { (i % 251) as u8 } else { 42 })
                 .collect();
-            let bytes =
-                EncodedBytes::encode(&data, opts.with_block_size(1024).with_segment_blocks(2))?;
+            let bytes = EncodedBytes::encode(&data, opts.with_segment_blocks(2))?;
             verify(device, bytes.as_view(), &data)?;
             if bytes.num_blocks() > 1 {
                 verify(
                     device,
                     bytes.as_view().slice_blocks(1..bytes.num_blocks())?,
-                    &data[1024..],
+                    &data[pivco::BYTE_BLOCK_SIZE..],
                 )?;
             }
         }
@@ -210,13 +209,13 @@ fn flat_roots_children_and_unaligned_block_tails(device: &MetalDevice) -> Result
                     }
                 })
                 .collect();
-            let opts = ByteOptions::ph().with_block_size(32767);
+            let opts = ByteOptions::ph();
             let encoded = cpu_reference::encode(&input, tree, opts)?;
             verify(device, encoded.as_view(), &input)?;
             verify(
                 device,
                 encoded.as_view().slice_blocks(1..3)?,
-                &input[32767..],
+                &input[pivco::BYTE_BLOCK_SIZE..],
             )?;
         }
     }
@@ -228,7 +227,7 @@ fn shallow_merge_stripes_and_tails(device: &MetalDevice) -> Result<()> {
     // through a stripe and changes the next column's alignment.
     let tree = PivcoTree::from_bytes(&[1, 0, 11, 1, 0, 23, 0, 239])?;
     let input: Vec<_> = (0..32513).map(|i| [11, 23, 239][i % 3]).collect();
-    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
     let view = encoded.as_view();
     let mut decoder = device.prepare_batch(&[view; 384])?;
     for count in [384, 383, 385] {
@@ -262,7 +261,7 @@ fn shallow_child_windows_and_partial_words(device: &MetalDevice) -> Result<()> {
         columns.push(cpu_reference::encode(
             &input,
             tree.clone(),
-            ByteOptions::ph().with_block_size(32768),
+            ByteOptions::ph(),
         )?);
         expected.extend_from_slice(&input);
     }
@@ -297,8 +296,7 @@ fn two_packed_children(device: &MetalDevice) -> Result<()> {
                 }
             })
             .collect();
-        let encoded =
-            cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
+        let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
         let view = encoded.as_view();
         verify(device, view, &input)?;
         // Enough tiles to switch from 128 threads to a single SIMD group.
@@ -340,11 +338,7 @@ fn packed_left_windows(device: &MetalDevice) -> Result<()> {
                 }
             })
             .collect();
-        columns.push(cpu_reference::encode(
-            &input,
-            tree,
-            ByteOptions::ph().with_block_size(32768),
-        )?);
+        columns.push(cpu_reference::encode(&input, tree, ByteOptions::ph())?);
         expected.extend_from_slice(&input);
     }
     let views: Vec<_> = columns.iter().map(EncodedBytes::as_view).collect();
@@ -363,7 +357,7 @@ fn raw_pair_and_staged_sibling(device: &MetalDevice) -> Result<()> {
     let input: Vec<_> = (0..32761)
         .map(|i| [239, 11, 51, 10, 21, 0, 1, 2, 3][i % 9])
         .collect();
-    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
     let view = encoded.as_view();
     assert_eq!(DecodePlan::new(view)?.tiles.len(), 32);
     let mut decoder = device.prepare_batch(&[view; 1023])?;
@@ -397,8 +391,7 @@ fn exhausted_packed_terminal(device: &MetalDevice) -> Result<()> {
                 }
             })
             .collect();
-        let encoded =
-            cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32768))?;
+        let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
         let view = encoded.as_view();
         let plan = DecodePlan::new(view)?;
         let packed = plan.nodes.iter().find(|n| n.kind == 2).unwrap();
@@ -428,7 +421,6 @@ fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
     let full_bits = vec![0xff; 8192];
     let full = BytesView::try_new(
         32768,
-        32768,
         &tree,
         &[],
         &full_offsets,
@@ -436,7 +428,7 @@ fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
         &full_bits,
     )?;
     let small_offsets = make_offsets(3, 4);
-    let small = BytesView::try_new(31, 32768, &tree, &[], &small_offsets, &[0; 3], &[0; 4])?;
+    let small = BytesView::try_new(31, &tree, &[], &small_offsets, &[0; 3], &[0; 4])?;
     let expected = [vec![11; 31], vec![239; 32768]].concat();
     // The single word in the first column puts the 1024-word scan at an
     // odd ushort offset. Its last exclusive rank is 32736.
@@ -445,15 +437,7 @@ fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
         decoder.set_reference(reference);
         assert_eq!(decoder.decode_shared()?, expected);
     }
-    let bad = BytesView::try_new(
-        31,
-        32768,
-        &tree,
-        &[],
-        &small_offsets,
-        &[0; 3],
-        &[1, 0, 0, 0],
-    )?;
+    let bad = BytesView::try_new(31, &tree, &[], &small_offsets, &[0; 3], &[1, 0, 0, 0])?;
     reject(device, bad)?;
     let mut decoder = device.prepare_batch(&[bad, full])?;
     let mut output = vec![0xa5; expected.len()];

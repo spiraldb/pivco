@@ -33,7 +33,7 @@ use alloc::vec::Vec;
 use crate::bitmap_rans::{BitmapEstimate, BitmapKind, estimate_node_bitmap};
 use crate::error::pivco_ensure;
 use crate::tree::{ChildSpec, PivcoNode};
-use crate::{MAX_BYTE_BLOCK_SIZE, MAX_SYMBOLS, PivcoTree, Result, vertical};
+use crate::{BYTE_BLOCK_SIZE, MAX_SYMBOLS, PivcoTree, Result, vertical};
 
 mod rates;
 
@@ -273,7 +273,7 @@ impl Model {
         pha: bool,
     ) -> Result<Estimate> {
         pivco_ensure!(
-            (1..=MAX_BYTE_BLOCK_SIZE).contains(&rows),
+            (1..=BYTE_BLOCK_SIZE).contains(&rows),
             "Invalid block length {rows}"
         );
         let total: u128 = counts.iter().map(|&v| u128::from(v)).sum();
@@ -484,8 +484,7 @@ impl Walk<'_> {
         ));
         let candidate = id == 0
             && target == Target::Avx512
-            && n >= 16384
-            && n.is_multiple_of(64)
+            && n == BYTE_BLOCK_SIZE
             && kind == BitmapKind::Raw
             && vectors == 2
             && right_rows <= left_rows

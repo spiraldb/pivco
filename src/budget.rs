@@ -98,7 +98,7 @@ pub(crate) fn preset(base: ByteOptions, effort: JointEffort) -> ByteOptions {
 /// The candidate option sets for `base`, deduplicated. The first is `base` with flat subtrees,
 /// plain joint effort and exact histograms.
 ///
-/// Each keeps `base`'s bitmap family, block size, depth limit, version and tree mode, and all but
+/// Each keeps `base`'s bitmap family, depth limit, version and tree mode, and all but
 /// the last keep its segmentation; the last builds one tree for the whole input. Order-preserving
 /// trees have no joint effort, so they have the first candidate only.
 pub(crate) fn candidates(base: ByteOptions) -> Vec<ByteOptions> {
@@ -147,7 +147,7 @@ fn model_ns(
 
 /// Compresses `input` within `budget` for readers on `target`, appending the container to `out`.
 ///
-/// `base` supplies the bitmap family (PH or PHA), block size, segmentation, depth limit, version
+/// `base` supplies the bitmap family (PH or PHA), segmentation, depth limit, version
 /// and tree mode. Its `allow_flat`, `joint_effort` and `sampled_histograms` are not used: every
 /// candidate allows flat subtrees and sets the other two itself, and one candidate builds a single
 /// tree whatever `segment_blocks` is.

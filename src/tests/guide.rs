@@ -62,8 +62,8 @@ fn format_guide_shows_real_bytes() -> Result<()> {
     // The running example: 16 values whose tree has a leaf, non-leaf nodes and a flat node.
     let run = b"abacabadabaeabaf";
     let tree = ByteEncoder::fit_tree(run, ByteOptions::ph(), false)?;
-    let mut three_blocks = run.to_vec();
-    three_blocks.extend_from_slice(&[b'a'; 16]);
+    let mut three_blocks = alloc::vec![b'a'; crate::BYTE_BLOCK_SIZE];
+    three_blocks.resize(2 * crate::BYTE_BLOCK_SIZE, b'b');
     three_blocks.extend_from_slice(b"fedc");
     let mut sparse = alloc::vec![b'a'; 128];
     sparse[64] = b'b';
@@ -71,18 +71,11 @@ fn format_guide_shows_real_bytes() -> Result<()> {
         .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
         .collect();
     let expected: [(&str, Vec<u8>); 6] = [
-        (
-            "run",
-            crate::compress_bytes(run, ByteOptions::ph().with_block_size(32_768))?,
-        ),
+        ("run", crate::compress_bytes(run, ByteOptions::ph())?),
         (
             "run3",
-            EncodedBytes::encode_with_tree(
-                &three_blocks,
-                tree.clone(),
-                ByteOptions::ph().with_block_size(16),
-            )?
-            .to_bytes()?,
+            EncodedBytes::encode_with_tree(&three_blocks, tree.clone(), ByteOptions::ph())?
+                .to_bytes()?,
         ),
         ("run-block", spans(&tree, run)?),
         ("zero-block", spans(&tree, &[b'a'; 16])?),

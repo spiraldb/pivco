@@ -76,15 +76,7 @@ fn mixed_native_and_deep_blocks_share_checked_traversal() -> Result<()> {
         );
         input.extend_from_slice(&values);
     }
-    let view = BytesView::try_new(
-        input.len(),
-        32768,
-        &trees,
-        &segments,
-        &offsets,
-        &headers,
-        &bodies,
-    )?;
+    let view = BytesView::try_new(input.len(), &trees, &segments, &offsets, &headers, &bodies)?;
     let plan = DecodePlan::new(view)?;
     assert!(!plan.tiles.is_empty() && !plan.shallow_tiles.is_empty());
     verify(view, &input)?;
@@ -100,7 +92,7 @@ fn vertical_sibling_and_collapsed_binary_validate_population() -> Result<()> {
     let input: Vec<u8> = (0..65539)
         .map(|i| [11, 37, 23, 38, 11, 39, 23, 40][i % 8])
         .collect();
-    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(32767))?;
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
     verify(encoded.as_view(), &input)?;
     let plan = DecodePlan::new(encoded.as_view())?;
     let root = &plan.nodes[0];
@@ -142,7 +134,7 @@ fn grouped_rans_table_boundaries_and_partial_block() -> Result<()> {
     // The root has one leaf and one flat child, so every bitmap goes through
     // rank preparation. Interleave tables and end with a partial warp group.
     let tree = PivcoTree::from_bytes(&[1, 0, 13, 2, 25, 54, 97, 210])?;
-    let block = 4096;
+    let block = pivco::BYTE_BLOCK_SIZE;
     let input: Vec<u8> = (0..2051 * block)
         .map(|i| {
             let stride = [5, 9, 17, 2][(i / block) % 4];
@@ -153,7 +145,7 @@ fn grouped_rans_table_boundaries_and_partial_block() -> Result<()> {
             }
         })
         .collect();
-    let encoded = cpu_reference::encode(&input, tree, ByteOptions::pha().with_block_size(block))?;
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::pha())?;
     let plan = DecodePlan::new(encoded.as_view())?;
     assert_eq!(plan.bitmaps.len(), 2051);
     let mut tables = 0u32;
@@ -209,7 +201,7 @@ fn deep_chains_and_rare_subtrees_share_a_batch() -> Result<()> {
             }
         })
         .collect();
-    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(block))?;
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
     let view = encoded.as_view();
     verify(view, &input)?;
     verify(view.slice_blocks(1..view.num_blocks())?, &input[block..])?;
@@ -261,7 +253,7 @@ fn broad_tree_cache_and_global_fallback() -> Result<()> {
             }
         })
         .collect();
-    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(block))?;
+    let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
     let view = encoded.as_view();
     verify(view, &input)?;
     verify(view.slice_blocks(1..258)?, &input[block..])?;
@@ -301,8 +293,7 @@ fn packed_groups_with_partial_tiles_and_one_sided_windows() -> Result<()> {
         wire.push(vertical | 7);
         wire.extend(28..156);
         let tree = PivcoTree::from_bytes(&wire)?;
-        let encoded =
-            cpu_reference::encode(&input, tree, ByteOptions::ph().with_block_size(block))?;
+        let encoded = cpu_reference::encode(&input, tree, ByteOptions::ph())?;
         verify(encoded.as_view(), &input)?;
         // A damaged split must be rejected before its rank can address
         // another child's shared buffer.
@@ -342,7 +333,7 @@ fn single_merge_validates_raw_roots_before_using_shared_ranks() -> Result<()> {
         .collect();
     for opts in [ByteOptions::ph(), ByteOptions::pha()] {
         let tree = PivcoTree::from_bytes(&[1, 2, 0, 1, 2, 3, 2, 4, 5, 6, 7])?;
-        let encoded = cpu_reference::encode(&input, tree, opts.with_block_size(block))?;
+        let encoded = cpu_reference::encode(&input, tree, opts)?;
         let plan = DecodePlan::new(encoded.as_view())?;
         assert!(plan.nodes.iter().any(|n| n.kind == 16));
         assert_eq!(plan.nodes.iter().any(|n| n.kind >= 32), opts.pha_enabled);
@@ -372,9 +363,10 @@ fn single_merge_validates_raw_roots_before_using_shared_ranks() -> Result<()> {
 
 #[test]
 fn coalesced_copy_or_fill_and_tails() -> Result<()> {
-    for block in [4095usize, 4096, 4097, 8192, 16384, 32768] {
+    let block = pivco::BYTE_BLOCK_SIZE;
+    for tail in [4095, 4096, 4097, 8192, 32767, 0] {
         let mut random = 71u32;
-        let input: Vec<_> = (0..block * 5 + 4093)
+        let input: Vec<_> = (0..block * 5 + tail)
             .map(|i| {
                 random ^= random << 13;
                 random ^= random >> 17;
@@ -386,9 +378,7 @@ fn coalesced_copy_or_fill_and_tails() -> Result<()> {
                 }
             })
             .collect();
-        let opts = ByteOptions::ph()
-            .with_block_size(block)
-            .with_segment_blocks(1);
+        let opts = ByteOptions::ph().with_segment_blocks(1);
         let encoded = pivco::EncodedBytes::encode(&input, opts)?;
         verify(encoded.as_view(), &input)?;
         verify(
@@ -399,7 +389,7 @@ fn coalesced_copy_or_fill_and_tails() -> Result<()> {
         // Force collapse to literal roots even when consecutive blocks
         // contain the same value. The last window must stay within its block.
         let tree = PivcoTree::from_bytes(&[1, 0, 20, 0, 200])?;
-        let mut literals = vec![20; block * 3 + 13];
+        let mut literals = vec![20; block * 3 + tail];
         literals[2 * block..3 * block].fill(200);
         let encoded = cpu_reference::encode(&literals, tree, opts)?;
         verify(encoded.as_view(), &literals)?;
@@ -489,7 +479,7 @@ fn parallel_frequency_groups_and_general_fallback() -> Result<()> {
             })
             .collect();
         for opts in [ByteOptions::ph(), ByteOptions::pha()] {
-            let encoded = cpu_reference::encode(&input, tree.clone(), opts.with_block_size(block))?;
+            let encoded = cpu_reference::encode(&input, tree.clone(), opts)?;
             verify(encoded.as_view(), &input)?;
             if opts.pha_enabled {
                 continue;
@@ -515,7 +505,8 @@ fn parallel_frequency_groups_and_general_fallback() -> Result<()> {
 fn entropy_root_fuses_with_horizontal_tail_and_checks_population() -> Result<()> {
     // Exceed the whole-block threshold. Exercise rare pairs as well as
     // packed tails with a different population in each block.
-    for (block, depth) in [(32768, 1), (32768, 7), (16384, 3)] {
+    let block = pivco::BYTE_BLOCK_SIZE;
+    for depth in [1, 7, 3] {
         let mut seed = 91u32;
         let input: Vec<u8> = (0..block * (1 + (8 << 20) / block))
             .map(|_| {
@@ -538,7 +529,7 @@ fn entropy_root_fuses_with_horizontal_tail_and_checks_population() -> Result<()>
         let encoded = pivco::EncodedBytes::encode_with_tree(
             &input,
             PivcoTree::from_bytes(&layout)?,
-            ByteOptions::pha().with_block_size(block),
+            ByteOptions::pha(),
         )?;
         let plan = DecodePlan::new(encoded.as_view())?;
         let root = &plan.nodes[0];
@@ -583,7 +574,7 @@ fn entropy_root_fuses_with_horizontal_tail_and_checks_population() -> Result<()>
 #[test]
 fn odd_final_group_writes_only_logical_bytes() -> Result<()> {
     let block = 32768;
-    let options = ByteOptions::pha().with_block_size(block);
+    let options = ByteOptions::pha();
     let input: Vec<u8> = (0..block * 257 + 16387)
         .map(|i| if i % 7 == 0 { 0 } else { 1 + (i % 4) as u8 })
         .collect();

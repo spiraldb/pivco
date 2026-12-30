@@ -24,14 +24,13 @@ jobs:
        (github.event.pull_request.head.repo.full_name == github.repository &&
         contains(github.event.pull_request.labels.*.name, 'bench/oracle') &&
         (github.event.action != 'labeled' || github.event.label.name == 'bench/oracle')))
-    name: Tree oracle (${{ matrix.host }}, ${{ matrix.mode }}, ${{ matrix.block }})
+    name: Tree oracle (${{ matrix.host }}, ${{ matrix.mode }})
     strategy:
       fail-fast: false
       matrix:
         host: [intel, graviton]
         # Each bitmap family is measured on its own; ph and pha results are never mixed.
         mode: [ph, pha]
-        block: [16384, 32768]
         include:
           - host: intel
             backend: avx512
@@ -42,12 +41,11 @@ jobs:
             family: c7g.2xlarge
             image: ubuntu24-full-arm64
     runs-on: >-
-      runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=${{ matrix.image }}/spot=false/tag=oracle-${{ matrix.host }}-${{ matrix.mode }}-${{ matrix.block }}
+      runs-on=${{ github.run_id }}/family=${{ matrix.family }}/image=${{ matrix.image }}/spot=false/tag=oracle-${{ matrix.host }}-${{ matrix.mode }}
     timeout-minutes: 20
     env:
       PIVCO_BENCH_DATA: ${{ github.workspace }}/.bench-data
       BACKEND: ${{ matrix.backend }}
-      BLOCK: ${{ matrix.block }}
       MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -64,11 +62,11 @@ jobs:
       - name: Search, select and replay
         run: |
           cargo build --release --locked -p pivco-oracle
-          taskset -c 3 bash tools/oracle/ci.sh "$BACKEND" results "$BLOCK" "$MODE"
+          taskset -c 3 bash tools/oracle/ci.sh "$BACKEND" results "$MODE"
           cat results/table.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: oracle-${{ matrix.host }}-${{ matrix.mode }}-${{ matrix.block }}
+          name: oracle-${{ matrix.host }}-${{ matrix.mode }}
           path: |
             results/table.md
             results/gaps.jsonl
@@ -106,18 +104,16 @@ jobs:
             echo "Both encodings use the tested build. Deltas compare frozen search picks with its default encoder of the same bitmap family."
             echo
             for mode in pha ph; do
-              for block in 16384 32768; do
-                echo "### ${mode^^} · $((block / 1024)) KiB blocks"
+              echo "### ${mode^^} · 32 KiB blocks"
+              echo
+              for host in intel graviton; do
+                file="reports/oracle-$host-$mode/table.md"
+                if [[ -s "$file" ]]; then
+                  cat "$file"
+                else
+                  echo "**$host** failed to report. [Check the workflow run]($RUN_URL)."
+                fi
                 echo
-                for host in intel graviton; do
-                  file="reports/oracle-$host-$mode-$block/table.md"
-                  if [[ -s "$file" ]]; then
-                    cat "$file"
-                  else
-                    echo "**$host** failed to report. [Check the workflow run]($RUN_URL)."
-                  fi
-                  echo
-                done
               done
             done
             echo

@@ -22,7 +22,7 @@ mod refwriter;
 /// A [`Case`] whose file is `tests/golden/v1/<name>.pvco`. With `--cfg pivco_bless` the file is
 /// not read, so that a new case compiles before its file exists.
 macro_rules! case {
-    ($kind:ident, $name:literal, $about:literal, $input:ident, $build:ident) => {
+    ($kind:ident, $name:literal, $about:literal, $input:expr, $build:expr) => {
         $crate::tests::golden::Case {
             kind: $crate::tests::golden::Kind::$kind,
             name: $name,
@@ -135,12 +135,12 @@ fn checksum(bytes: &[u8]) -> u64 {
     pivco_bless,
     expect(dead_code, reason = "only the golden file tests use it")
 )]
-const FILE_BUDGET: usize = 16 * 1024;
+const FILE_BUDGET: usize = 64 * 1024;
 #[cfg_attr(
     pivco_bless,
     expect(dead_code, reason = "only the golden file tests use it")
 )]
-const TOTAL_BUDGET: usize = 64 * 1024;
+const TOTAL_BUDGET: usize = 320 * 1024;
 
 /// Runs `check` on every case, naming the case that failed.
 #[cfg_attr(
@@ -185,8 +185,8 @@ fn gpu_plans_cover_golden_views() {
             let mut out = 0;
             for tile in tiles {
                 assert_eq!(tile.out as usize, out);
-                let block = out / view.block_size();
-                assert_eq!(tile.pos as usize, out % view.block_size());
+                let block = out / crate::BYTE_BLOCK_SIZE;
+                assert_eq!(tile.pos as usize, out % crate::BYTE_BLOCK_SIZE);
                 let remaining = view.block_len(block) - tile.pos as usize;
                 assert_eq!(tile.n as usize, remaining.min(1024));
                 if view.block_is_raw(block) {
@@ -218,12 +218,16 @@ fn gpu_plans_cover_golden_views() {
     pivco_bless,
     expect(dead_code, reason = "only the golden file tests use it")
 )]
-const MIRI_CASES: [&str; 7] = [
-    "block_size_1",
+const MIRI_CASES: [&str; 11] = [
     "raw_mixed",
     "segment_trees_forced",
     "mixed_h_v",
-    "flat_roots_vertical",
+    "flat_vertical_2",
+    "flat_vertical_3",
+    "flat_vertical_4",
+    "flat_vertical_5",
+    "flat_vertical_6",
+    "flat_vertical_7",
     "bitmap_markers",
     "rans_edges",
 ];
@@ -320,7 +324,6 @@ fn check_reads(version: FormatVersion, bytes: &[u8], input: &[u8]) -> Result<()>
     .map(misaligned);
     let parts = BytesView::try_new(
         len,
-        owned.as_view().block_size(),
         &trees,
         &block_trees[1..],
         &offsets[1..],
@@ -332,7 +335,7 @@ fn check_reads(version: FormatVersion, bytes: &[u8], input: &[u8]) -> Result<()>
 
     // A view of later blocks starts its directory at a non-zero offset.
     let blocks = view.num_blocks();
-    let block_size = view.block_size();
+    let block_size = crate::BYTE_BLOCK_SIZE;
     if blocks >= 2 {
         check_view(&view.slice_blocks(1..blocks)?, &input[block_size..])?;
         let end = (2 * block_size).min(len);
@@ -357,7 +360,7 @@ fn check_view(view: &BytesView<'_>, input: &[u8]) -> Result<()> {
     assert_eq!(view.len(), len);
     assert_eq!(view.decode()?, input);
 
-    let block_size = view.block_size();
+    let block_size = crate::BYTE_BLOCK_SIZE;
     let mut ranges = vec![(0, len), (len / 3, len - len / 3), (len, len)];
     if len > block_size {
         ranges.push((block_size - 1, block_size + 1));
@@ -448,10 +451,6 @@ fn golden_files_cover_the_format() {
     }
 }
 
-#[cfg_attr(
-    pivco_bless,
-    expect(dead_code, reason = "only the golden file tests use it")
-)]
 #[derive(Default)]
 struct Seen {
     opcodes: BTreeSet<u8>,
@@ -464,7 +463,6 @@ struct Seen {
     /// For each vertical depth, whether a node held whole tiles, and whether it held a tail.
     vertical: BTreeMap<u8, (bool, bool)>,
     empty: bool,
-    block_sizes: BTreeSet<usize>,
 }
 
 impl Seen {
@@ -501,9 +499,6 @@ impl Seen {
                             self.features.insert(1 << bit);
                         }
                     }
-                }
-                Field::BlockSize(size) => {
-                    self.block_sizes.insert(usize::from(size));
                 }
                 Field::Len(0) => self.empty = true,
                 Field::NRight(_) => {
@@ -617,16 +612,6 @@ impl Seen {
             );
         }
         assert!(self.empty, "empty stream missing");
-        for size in [
-            1,
-            crate::DEFAULT_BYTE_BLOCK_SIZE,
-            crate::MAX_BYTE_BLOCK_SIZE,
-        ] {
-            assert!(
-                self.block_sizes.contains(&size),
-                "block size {size} missing"
-            );
-        }
     }
 }
 
@@ -685,18 +670,18 @@ fn golden_files_are_listed() {
 /// without adaptive bitmaps, so the two agree on the layout of every node and flat code.
 #[test]
 fn reference_writer_matches_the_encoder() -> Result<()> {
-    let inputs: [(&[u8], Vec<u8>, usize); 4] = [
-        (v1::MIXED_TREE, v1::mixed_input(), v1::MIXED_BLOCK),
-        (v1::MARKERS_TREE, v1::markers_input(), v1::MARKERS_BLOCK),
-        (&[0x01, 0x17], v1::depth11_input(), 2048),
-        (&[0x15], v1::flat_v_input(), v1::FLAT_V_BLOCK),
+    let inputs: [(&[u8], Vec<u8>); 4] = [
+        (v1::MIXED_TREE, v1::mixed_input()),
+        (v1::MARKERS_TREE, v1::markers_input()),
+        (&[0x01, 0x17], v1::depth11_input()),
+        (&[0x15], v1::flat_values(5, 1100, 5)),
     ];
     let mut encoder = ByteEncoder::new();
-    for (tree_bytes, input, block_size) in inputs {
+    for (tree_bytes, input) in inputs {
         let (tree_bytes, input) = fit(tree_bytes, input);
         let tree = PivcoTree::from_bytes(&tree_bytes)?;
         let node = Node::parse(&tree_bytes);
-        for (b, values) in input.chunks(block_size).enumerate() {
+        for (b, values) in input.chunks(crate::BYTE_BLOCK_SIZE).enumerate() {
             let (mut headers, mut body) = (Vec::new(), Vec::new());
             encoder.encode_block(&tree, values, false, &mut headers, &mut body)?;
             let reference = Block::coded(&node, values, b, &|_| Choice::Canonical);

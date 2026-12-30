@@ -35,8 +35,7 @@ pub(super) const PRESETS: [(&str, bool); 5] = [
     ("pha-exact", true),
 ];
 
-/// Options for a [`PRESETS`] name. Each keeps its own segmentation and bitmap mode; only the
-/// block size comes from the command line.
+/// Options for a [`PRESETS`] name. Each keeps its own segmentation and bitmap mode.
 fn preset(name: &str) -> Option<ByteOptions> {
     Some(match name {
         "ph" => ByteOptions::ph(),
@@ -317,7 +316,7 @@ impl Column {
             encoder.compress_with_tree_into(
                 &self.input,
                 &tree,
-                options(false, self.block, self.pha),
+                options(false, self.pha),
                 &mut buf,
             )?;
             verify_decode(&self.input, &mut decoded, |out| {
@@ -325,11 +324,7 @@ impl Column {
             })?;
             for label in labels {
                 if matches!(label.as_str(), "fast" | "exact")
-                    && buf
-                        != compress_bytes(
-                            &self.input,
-                            options(label == "fast", self.block, self.pha),
-                        )?
+                    && buf != compress_bytes(&self.input, options(label == "fast", self.pha))?
                 {
                     return Err("replaying the preset changed the encoded stream".into());
                 }
@@ -496,7 +491,6 @@ impl Column {
         }
         let mut policies: Vec<Policy> = Vec::new();
         for (name, opts) in requested {
-            let opts = opts.with_block_size(self.block);
             let (buf, encode_ns) = timed(|| Ok(compress_bytes(&self.input, opts)?))?;
             verify_decode(&self.input, decoded, |out| decompress_bytes_into(&buf, out))?;
             let index = inputs
@@ -545,8 +539,7 @@ impl Column {
             ByteOptions::pha()
         } else {
             ByteOptions::ph()
-        }
-        .with_block_size(self.block);
+        };
         for &(value, name, budget) in &SIZE_BUDGETS {
             if !named.is_empty() && !named.contains(&value) {
                 continue;
@@ -593,7 +586,7 @@ impl Column {
                 .entry(tree.to_bytes())
                 .or_insert_with(|| contexts(tree));
             out.root.get_or_insert_with(|| labels[0].clone());
-            let start = b * view.block_size();
+            let start = b * pivco::BYTE_BLOCK_SIZE;
             let data = &self.input[start..start + view.block_len(b)];
             let estimate = self
                 .model
@@ -652,7 +645,7 @@ impl Column {
                 Target::Avx2 => "avx2",
                 Target::Neon => "neon",
             },
-            "block": self.block,
+            "block": pivco::BYTE_BLOCK_SIZE,
             "input_bytes": self.input.len(),
             "build": build_id()?,
         });
@@ -669,9 +662,12 @@ impl Column {
         let counts = histogram(&self.input);
         for (i, (wire, labels)) in candidates.iter().enumerate() {
             let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
-            let model =
-                self.model
-                    .estimate(&tree, &counts, self.input.len().min(self.block), self.pha)?;
+            let model = self.model.estimate(
+                &tree,
+                &counts,
+                self.input.len().min(pivco::BYTE_BLOCK_SIZE),
+                self.pha,
+            )?;
             write(
                 serde_json::json!({
                     "labels": labels,
@@ -845,18 +841,17 @@ mod tests {
 
     #[test]
     fn breakdown_skips_raw_blocks() {
-        let mut input: Vec<u8> = (0..4096u32)
+        let mut input: Vec<u8> = (0..32768u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
             .collect();
         input.extend(b"aaab".repeat(1024));
         let column = Column::new(
             input.clone(),
             pivco::cost::Model::new(pivco::cost::Target::Avx2),
-            4096,
             true,
         )
         .unwrap();
-        let buf = compress_bytes(&input, ByteOptions::pha().with_block_size(4096)).unwrap();
+        let buf = compress_bytes(&input, ByteOptions::pha()).unwrap();
         let mut trees = Vec::new();
         let view = BytesView::parse(&buf, &mut trees).unwrap();
         assert!(view.block_is_raw(0) && !view.block_is_raw(1));
@@ -866,7 +861,12 @@ mod tests {
         let tree = view.block_tree(1);
         let expected = column
             .model
-            .estimate(tree, &histogram(&input[4096..]), 4096, true)
+            .estimate(
+                tree,
+                &histogram(&input[pivco::BYTE_BLOCK_SIZE..]),
+                4096,
+                true,
+            )
             .unwrap()
             .decode_ns();
         assert!((breakdown.model_ns - expected).abs() <= 1e-9 * expected);
@@ -876,20 +876,25 @@ mod tests {
 
     #[test]
     fn column_estimate_prices_raw_fallback_and_short_coded_tail() {
-        let mut input: Vec<u8> = (0..4096u32)
+        let mut input: Vec<u8> = (0..32768u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
             .collect();
         input.extend(b"aaab".repeat(900));
-        let buf = compress_bytes(&input, ByteOptions::pha().with_block_size(4096)).unwrap();
+        let buf = compress_bytes(&input, ByteOptions::pha()).unwrap();
         let mut trees = Vec::new();
         let view = BytesView::parse(&buf, &mut trees).unwrap();
         assert!(view.block_is_raw(0) && !view.block_is_raw(1));
         let model = Model::new(Target::Neon);
         let tail = model
-            .estimate(view.block_tree(1), &histogram(&input[4096..]), 3600, true)
+            .estimate(
+                view.block_tree(1),
+                &histogram(&input[pivco::BYTE_BLOCK_SIZE..]),
+                3600,
+                true,
+            )
             .unwrap();
-        let expected = raw_decode_ns(model, 4096).unwrap() + tail.decode_ns();
-        let column = Column::new(input, model, 4096, true).unwrap();
+        let expected = raw_decode_ns(model, pivco::BYTE_BLOCK_SIZE).unwrap() + tail.decode_ns();
+        let column = Column::new(input, model, true).unwrap();
         let breakdown = column.breakdown(&buf, true).unwrap();
         assert_eq!(breakdown.column_ns.to_bits(), expected.to_bits());
         assert!(breakdown.model_ns < breakdown.column_ns);
@@ -897,11 +902,9 @@ mod tests {
 
     #[test]
     fn column_estimate_follows_encoded_blocks_in_order() {
-        let mut input = b"abbcccccdddddddd".repeat(1500);
+        let mut input = b"abbcccccdddddddd".repeat(2048 * 60);
         input.extend_from_slice(b"abcd");
-        let opts = ByteOptions::pha()
-            .with_block_size(400)
-            .with_segment_blocks(0);
+        let opts = ByteOptions::pha().with_segment_blocks(0);
         let buf = compress_bytes(&input, opts).unwrap();
         let mut trees = Vec::new();
         let view = BytesView::parse(&buf, &mut trees).unwrap();
@@ -909,7 +912,7 @@ mod tests {
         assert!(!view.block_is_raw(0) && view.block_is_raw(60));
         let model = Model::new(Target::Neon);
         let coded = model
-            .estimate(view.block_tree(0), &histogram(&input[..400]), 400, true)
+            .estimate(view.block_tree(0), &histogram(&input[..32768]), 32768, true)
             .unwrap()
             .decode_ns();
         // Sum in stream order so rounding preserves exact ties.
@@ -918,8 +921,7 @@ mod tests {
             expected += coded;
         }
         expected += raw_decode_ns(model, 4).unwrap();
-        // The column's own block size differs from the stream's.
-        let column = Column::new(input, model, 4096, true).unwrap();
+        let column = Column::new(input, model, true).unwrap();
         let breakdown = column.breakdown(&buf, true).unwrap();
         assert_eq!(breakdown.column_ns.to_bits(), expected.to_bits());
     }

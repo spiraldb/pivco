@@ -236,12 +236,7 @@ fn realized_chunks(
 }
 
 /// Kind-aware decode-time score for a realized chunk list.
-fn chunk_list_time(
-    chunks: &mut [JlChunk],
-    pha_enabled: bool,
-    block_size: usize,
-    total_weight: f64,
-) -> Option<f64> {
+fn chunk_list_time(chunks: &mut [JlChunk], pha_enabled: bool, total_weight: f64) -> Option<f64> {
     if chunks.is_empty() {
         return None;
     }
@@ -256,7 +251,7 @@ fn chunk_list_time(
         chunks[j] = cur;
     }
 
-    let bs = block_size.max(1) as f64;
+    let bs = crate::BYTE_BLOCK_SIZE as f64;
     let scale = if total_weight > 0.0 {
         bs / total_weight
     } else {
@@ -1336,7 +1331,6 @@ pub fn joint_optimize_lengths(
     code_lens: &mut [u8; MAX_SYMBOLS],
     effort: JointEffort,
     pha_enabled: bool,
-    block_size: usize,
     max_syms: usize,
 ) -> bool {
     joint_optimize_lengths_bounded(
@@ -1345,21 +1339,18 @@ pub fn joint_optimize_lengths(
         code_lens,
         effort,
         pha_enabled,
-        block_size,
         max_syms,
         MAX_TREE_DEPTH,
     )
 }
 
 /// [`joint_optimize_lengths`] with an explicit leaf-depth bound `max_depth`.
-#[expect(clippy::too_many_arguments)]
 pub(crate) fn joint_optimize_lengths_bounded(
     lvl: crate::simd::Level,
     counts: &[u64; MAX_SYMBOLS],
     code_lens: &mut [u8; MAX_SYMBOLS],
     effort: JointEffort,
     pha_enabled: bool,
-    block_size: usize,
     max_syms: usize,
     max_depth: u8,
 ) -> bool {
@@ -1438,7 +1429,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
     let bcap = JL_MAX_FLAT.min(lmax);
     let total_weight = total_w_u64 as f64;
     let base_bits_est = base_rbits_u64 as f64;
-    let bs = block_size.max(1) as f64;
+    let bs = crate::BYTE_BLOCK_SIZE as f64;
     let blocks = FloatCore::ceil(total_weight / bs).max(1.0);
 
     // O(1) `Flat(8)` shortcut for heuristic tiers (`Auto` / `Coarse`): when a wide byte alphabet
@@ -1452,7 +1443,7 @@ pub(crate) fn joint_optimize_lengths_bounded(
             let mut ch_base = [JlChunk::default(); JL_MAX_CHUNKS];
             if let Some((nb, _)) = realized_chunks(code_lens, counts, shift, &mut ch_base)
                 && let Some(base_time) =
-                    chunk_list_time(&mut ch_base[..nb], pha_enabled, block_size, total_weight)
+                    chunk_list_time(&mut ch_base[..nb], pha_enabled, total_weight)
             {
                 let flat8_time = JL_KAPPA_EFF[8] * total_weight + JL_GAMMA * blocks;
                 if flat8_time <= JL_GUARD_TIME * base_time {
@@ -1642,14 +1633,10 @@ pub(crate) fn joint_optimize_lengths_bounded(
         return false;
     };
 
-    let Some(base_time) =
-        chunk_list_time(&mut ch_base[..nb], pha_enabled, block_size, p_prefix[sigma])
-    else {
+    let Some(base_time) = chunk_list_time(&mut ch_base[..nb], pha_enabled, p_prefix[sigma]) else {
         return false;
     };
-    let Some(dp_time) =
-        chunk_list_time(&mut ch_cand[..nc], pha_enabled, block_size, p_prefix[sigma])
-    else {
+    let Some(dp_time) = chunk_list_time(&mut ch_cand[..nc], pha_enabled, p_prefix[sigma]) else {
         return false;
     };
 

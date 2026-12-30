@@ -735,7 +735,6 @@ impl PivcoTree {
             MAX_CODE_LEN,
             JointEffort::Plain,
             false,
-            0,
             MAX_SYMBOLS,
         )
     }
@@ -759,7 +758,6 @@ impl PivcoTree {
             max_depth,
             JointEffort::Plain,
             false,
-            0,
         )
     }
 
@@ -773,7 +771,6 @@ impl PivcoTree {
         allow_flat: bool,
         effort: JointEffort,
         pha_enabled: bool,
-        block_size: usize,
     ) -> Self {
         Self::from_histogram_inner(
             crate::simd::level(),
@@ -783,7 +780,6 @@ impl PivcoTree {
             MAX_CODE_LEN,
             effort,
             pha_enabled,
-            block_size,
             MAX_SYMBOLS,
         )
     }
@@ -797,7 +793,6 @@ impl PivcoTree {
         max_depth: u8,
         effort: JointEffort,
         pha_enabled: bool,
-        block_size: usize,
     ) -> Result<Self> {
         Self::from_histogram_bounded(
             crate::simd::level(),
@@ -807,7 +802,6 @@ impl PivcoTree {
             max_depth,
             effort,
             pha_enabled,
-            block_size,
             MAX_SYMBOLS,
         )
     }
@@ -824,7 +818,6 @@ impl PivcoTree {
         max_depth: u8,
         effort: JointEffort,
         pha_enabled: bool,
-        block_size: usize,
         max_syms: usize,
     ) -> Result<Self> {
         pivco_ensure!(
@@ -839,7 +832,6 @@ impl PivcoTree {
             max_depth,
             effort,
             pha_enabled,
-            block_size,
             max_syms,
         ))
     }
@@ -853,7 +845,6 @@ impl PivcoTree {
         max_depth: u8,
         effort: JointEffort,
         pha_enabled: bool,
-        block_size: usize,
         max_syms: usize,
     ) -> Self {
         let mut active_buf = [(0u8, 0u64); MAX_SYMBOLS];
@@ -889,7 +880,6 @@ impl PivcoTree {
                     effective_max_depth,
                     effective_effort,
                     pha_enabled,
-                    block_size,
                     max_syms,
                     &mut arena,
                 )
@@ -1098,22 +1088,22 @@ impl PivcoTree {
 
     /// Keep flat roots horizontal so the writer can map and pack in one pass.
     /// For children, require four full tiles both in the input and per projected block.
-    pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS], block_size: usize) {
+    pub(crate) fn choose_layouts(&mut self, counts: &[u64; MAX_SYMBOLS]) {
         const MIN_TILES: usize = 4;
         // A root merge kernel can consume the left child's packed nibbles
         // directly. In DFS order the left child immediately follows the root.
-        let children = match &mut self.nodes[..] {
-            [
-                PivcoNode::Internal {
-                    left_child: ChildSpec::Node(_),
-                    right_child: ChildSpec::Node(_),
-                    ..
-                },
-                PivcoNode::Flat { depth: 4, .. },
-                rest @ ..,
-            ] if block_size >= 16 * 1024 => rest,
-            [_, rest @ ..] => rest,
-            [] => return,
+        let ([
+            PivcoNode::Internal {
+                left_child: ChildSpec::Node(_),
+                right_child: ChildSpec::Node(_),
+                ..
+            },
+            PivcoNode::Flat { depth: 4, .. },
+            children @ ..,
+        ]
+        | [_, children @ ..]) = &mut self.nodes[..]
+        else {
+            return;
         };
         let mut total = None;
         for node in children {
@@ -1129,9 +1119,6 @@ impl PivcoTree {
             };
             let depth = usize::from(*depth);
             let min_rows = MIN_TILES * crate::vertical::tile_len(depth);
-            if block_size < min_rows {
-                continue;
-            }
             let start = usize::from(*base_rank);
             let mass: u64 = self.rank_to_sym[start..start + (1 << depth)]
                 .iter()
@@ -1140,7 +1127,7 @@ impl PivcoTree {
             if mass >= min_rows as u64 {
                 let total = *total.get_or_insert_with(|| counts.iter().sum::<u64>());
                 // Compare the projected count without rounding up a partial tile.
-                *vertical = mass * block_size as u64 >= total * min_rows as u64;
+                *vertical = mass * crate::BYTE_BLOCK_SIZE as u64 >= total * min_rows as u64;
             }
         }
         self.version = nodes_version(&self.nodes);
@@ -2064,7 +2051,6 @@ pub(crate) fn huffman_code_lens(
     max_depth: u8,
     effort: JointEffort,
     pha_enabled: bool,
-    block_size: usize,
 ) -> [u8; MAX_SYMBOLS] {
     let mut out = [0u8; MAX_SYMBOLS];
     let mut active_buf = [(0u8, 0u64); MAX_SYMBOLS];
@@ -2088,7 +2074,6 @@ pub(crate) fn huffman_code_lens(
                     &mut out,
                     effort,
                     pha_enabled,
-                    block_size,
                     MAX_SYMBOLS,
                     eff_max_depth,
                 )
@@ -2103,7 +2088,6 @@ pub(crate) fn huffman_code_lens(
                     &mut out,
                     effort,
                     pha_enabled,
-                    block_size,
                     MAX_SYMBOLS,
                     eff_max_depth,
                 );
@@ -2122,7 +2106,6 @@ pub(crate) fn apply_joint_code_lens(
     max_depth: u8,
     effort: JointEffort,
     pha_enabled: bool,
-    block_size: usize,
 ) -> [u8; MAX_SYMBOLS] {
     let mut out = *plain_lens;
     let n_active = counts.iter().filter(|&&c| c > 0).count();
@@ -2134,7 +2117,6 @@ pub(crate) fn apply_joint_code_lens(
             &mut out,
             effort,
             pha_enabled,
-            block_size,
             MAX_SYMBOLS,
             eff_max_depth,
         );
@@ -2168,7 +2150,6 @@ fn build_huffman_raw(
     max_depth: u8,
     effort: JointEffort,
     pha_enabled: bool,
-    block_size: usize,
     max_syms: usize,
     arena: &mut RawNodeArena,
 ) -> u16 {
@@ -2180,7 +2161,6 @@ fn build_huffman_raw(
             &mut code_lens,
             effort,
             pha_enabled,
-            block_size,
             max_syms,
             max_depth,
         ) {
@@ -2197,7 +2177,6 @@ fn build_huffman_raw(
             &mut code_lens,
             effort,
             pha_enabled,
-            block_size,
             max_syms,
             max_depth,
         )

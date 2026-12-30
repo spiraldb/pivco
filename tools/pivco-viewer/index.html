@@ -132,7 +132,7 @@ main.split{grid-template-columns:minmax(0,2fr) minmax(320px,1fr)}
 #loading{color:var(--mute);font-size:14px}
 @media(max-width:900px){.side{height:auto}.pane{height:70vh}}
 /* Field tints */
-.k-magic,.k-version,.k-features,.k-block_size,.k-len,.k-tree_len{background:light-dark(#dfe5ff,#262d4d)}
+.k-magic,.k-version,.k-features,.k-len,.k-tree_len{background:light-dark(#dfe5ff,#262d4d)}
 .k-opcode{background:light-dark(#ead9ff,#3a2a55)}
 .k-symbol,.k-flat_symbols{background:light-dark(#f4ecff,#2b2240)}
 .k-extra_trees,.k-extra_tree_len,.k-block_tree{background:light-dark(#d4f1ee,#163a37)}
@@ -167,7 +167,6 @@ main.split{grid-template-columns:minmax(0,2fr) minmax(320px,1fr)}
     <textarea id="t-bytes" spellcheck="false" aria-label="Text to encode as bytes">abac</textarea>
     <div class="opts">
       <label>Mode <select id="b-mode"><option value="0">PH</option><option value="1">PHA</option><option value="2">OP-PHA</option></select></label>
-      <label>Block size <input id="b-bs" type="number" min="1" max="32768" value="32768"></label>
       <label>Segment blocks <input id="b-seg" type="number" min="0" max="1024" value="4"></label>
       <label><input id="b-flat" type="checkbox" checked> Flat subtrees</label>
       <button class="btn" id="go-bytes">Encode</button>
@@ -221,15 +220,15 @@ function out() { return new Uint8Array(W.memory.buffer, W.pv_out_ptr(), W.pv_out
 const outText = () => new TextDecoder().decode(out());
 function call(bytes, f) { const p = put(bytes); try { return f(p); } finally { W.pv_free(p, bytes.length); } }
 const inspectBytes = b => call(b, p => (W.pv_inspect_bytes(p, b.length), JSON.parse(outText())));
-function compress(b, o) { const r = call(b, p => W.pv_compress_bytes(p, b.length, o.mode, o.bs, o.seg, o.flat ? 1 : 0)); if (r) throw new Error(outText()); return out(); }
+function compress(b, o) { const r = call(b, p => W.pv_compress_bytes(p, b.length, o.mode, o.seg, o.flat ? 1 : 0)); if (r) throw new Error(outText()); return out(); }
 
 /* ---- Field descriptions, from FORMAT.md and EXAMPLES.md ---- */
-const NAMES = {magic:"Magic", version:"Version", header_reserved:"Reserved header", features:"Feature bits", block_size:"Block size", len:"Decoded length", tree_len:"Tree length",
+const NAMES = {magic:"Magic", version:"Version", header_reserved:"Reserved header", features:"Feature bits", len:"Decoded length", tree_len:"Tree length",
   opcode:"Tree opcode", symbol:"Leaf symbol", flat_symbols:"Flat subtree symbols", extra_trees:"Extra tree count", extra_tree_len:"Extra tree length",
   block_tree:"Block tree index", offsets_pad:"Offsets pad", header_offset:"Node header offset", block_offset:"Body offset", raw_block:"Raw block", marker:"Bitmap marker", n_right:"n_right",
   raw_bitmap:"Raw bitmap", sparse_pad:"Sparse pad", sparse_count:"Sparse count", sparse_positions:"Sparse positions", rans_pad:"rANS pad",
   rans_coded_len:"rANS coded_len", rans_states:"rANS lane states", rans_words:"rANS renorm words", flat_codes:"Flat codes", block_pad:"Block padding"};
-const SECTION = {magic:"byte-container", version:"byte-container", header_reserved:"byte-container", features:"feature-bits", block_size:"byte-container", len:"byte-container", tree_len:"byte-container",
+const SECTION = {magic:"byte-container", version:"byte-container", header_reserved:"byte-container", features:"feature-bits", len:"byte-container", tree_len:"byte-container",
   opcode:"tree", symbol:"tree", flat_symbols:"tree", extra_trees:"segment-trees", extra_tree_len:"segment-trees", block_tree:"segment-trees",
   offsets_pad:"byte-container", header_offset:"block-directory", block_offset:"block-directory", raw_block:"block-directory", marker:"bitmaps", n_right:"block-payload", raw_bitmap:"bitmaps",
   sparse_pad:"bitmaps", sparse_count:"bitmaps", sparse_positions:"bitmaps", rans_pad:"rans-bitmaps", rans_coded_len:"rans-bitmaps", rans_states:"rans-bitmaps",
@@ -248,8 +247,7 @@ function why(r) {
     case "version": return "The viewer reads version 1 containers. Other versions are rejected.";
     case "header_reserved": return "Reserved header bytes, must be zero. They keep every integer field in the 24-byte header naturally aligned; a reader rejects non-zero values.";
     case "features": return "Feature bits 0–31 (u32 little-endian). Bit 0 enables SEGMENT_TREES. All other bits are reserved and must be zero.";
-    case "block_size": return "Bytes per block, u16 little-endian. Blocks decode independently, and a block's working set stays in L1/L2: the default is 32,768 (16,384 on Apple Silicon).";
-    case "len": return "Total decoded length, u64 little-endian. The block count is ceil(len / block_size); the last block holds the remainder. No per-block length is stored.";
+    case "len": return "Total decoded length, u64 little-endian. The block count is ceil(len / 32768); the last block holds the remainder. No per-block length is stored.";
     case "tree_len": return "Byte length of the first tree, so the reader knows where the next section starts.";
     case "opcode": return i.op === "internal" ? "01: internal node. Its left subtree follows, then its right. In every block that sends it values it writes a marker in node_headers and a bitmap in body: bit 0 routes a value left, bit 1 right."
       : i.op === "leaf" ? "00: leaf, followed by its symbol. Leaves write nothing in a block payload: every value that reaches a leaf is its symbol. A single-leaf root has empty header and body spans."
@@ -290,7 +288,7 @@ const symShort = s => s >= 0x21 && s < 0x7f ? String.fromCharCode(s) : hx(s);
 
 /* ---- Parts of the container ---- */
 function partKey(r, blk) {
-  if (["magic", "version", "header_reserved", "features", "block_size", "len", "tree_len"].includes(r.kind)) return ["hdr"];
+  if (["magic", "version", "header_reserved", "features", "len", "tree_len"].includes(r.kind)) return ["hdr"];
   if (r.kind === "extra_tree_len") return ["tree", r.info.tree];
   if (r.block == null && ["opcode", "symbol", "flat_symbols"].includes(r.kind)) return ["tree", r.tree];
   if (r.kind === "extra_trees") return ["seg"];
@@ -308,7 +306,7 @@ function partKey(r, blk) {
 function partLabel(k, s, e) {
   const nb = `${(e - s).toLocaleString()} byte${e - s === 1 ? "" : "s"}`;
   switch (k[0]) {
-    case "hdr": return `<b>Container header</b> · magic, version, block_size, len, features, tree_len · ${nb}`;
+    case "hdr": return `<b>Container header</b> · magic, version, len, features, tree_len · ${nb}`;
     case "tree": return `<b>Tree ${k[1]}</b>${k[1] ? " · segment tree, with its u16 length" : " · the first tree, shared by every block that names no other"} · ${nb}`;
     case "seg": return `<b>Segment trees</b> · extra tree count · ${nb}`;
     case "segmap": return `<b>Segment trees</b> · tree index of each block · ${nb}`;
@@ -560,7 +558,7 @@ function detail(r, a) {
   if (e) kv.push(["Node", `n${r.node} with n = ${e.n} value${e.n === 1 ? "" : "s"}` + (e.bits ? `: ${e.nRight} go right, ${e.n - e.nRight} left` : "")]);
   switch (r.kind) {
     case "magic": kv.push(["Reads", `"${String.fromCharCode(...b.slice(r.s, r.e))}"`]); break;
-    case "version": case "block_size": case "tree_len": case "extra_trees": case "rans_coded_len": case "sparse_count": case "n_right": kv.push(["Value", Number(i.value).toLocaleString()]); break;
+    case "version": case "tree_len": case "extra_trees": case "rans_coded_len": case "sparse_count": case "n_right": kv.push(["Value", Number(i.value).toLocaleString()]); break;
     case "len": kv.push(["Value", BigInt(i.value).toLocaleString()]); break;
     case "features": kv.push(["Bits", `0x${Number(i.value).toString(16).padStart(8, "0")} (0b${Number(i.value).toString(2).padStart(8, "0")})`], ["Set", i.value & 1 ? "SEGMENT_TREES" : "none"]); break;
     case "opcode": kv.push(["Node", i.ref.startsWith("n") ? `node ${i.ref}` : `leaf ${symLabel(+i.ref.slice(1))}`], ["Depth", i.depth]); break;
@@ -874,7 +872,7 @@ function showPane(q) {
 }
 document.querySelectorAll(".ptab").forEach(t => t.addEventListener("click", () => showPane(t.dataset.q)));
 const fail = e => { $("err").style.display = "block"; $("err").textContent = String(e.message || e); };
-const byteOpts = () => ({mode: +$("b-mode").value, bs: +$("b-bs").value || 32768, seg: +$("b-seg").value, flat: $("b-flat").checked});
+const byteOpts = () => ({mode: +$("b-mode").value, seg: +$("b-seg").value, flat: $("b-flat").checked});
 function showContainer(c) { load(c, inspectBytes(c)); }
 function runBytes(input) { try { showContainer(compress(input, byteOpts())); } catch (e) { fail(e); } }
 $("go-bytes").addEventListener("click", () => runBytes(enc($("t-bytes").value)));
@@ -894,24 +892,24 @@ document.addEventListener("drop", e => { if (!drop.contains(e.target)) { e.preve
 /* ---- Examples ---- */
 const rep = (n, f) => Uint8Array.from({length: n}, (_, i) => f(i));
 const enc = s => new TextEncoder().encode(s);
-function setBytes(text, o) { $("b-mode").value = o.mode; $("b-bs").value = o.bs; $("b-seg").value = o.seg ?? 4; $("b-flat").checked = o.flat !== false; if (text != null) $("t-bytes").value = text; }
+function setBytes(text, o) { $("b-mode").value = o.mode; $("b-seg").value = o.seg ?? 4; $("b-flat").checked = o.flat !== false; if (text != null) $("t-bytes").value = text; }
 function runPreset(text, bytes, o, pane) { setBytes(text, o); runBytes(bytes); if (pane) showPane(pane); }
 const PRESETS = [
-  ["Two blocks", () => { const s = "ab".repeat(32); runPreset(s, enc(s), {mode: 0, bs: 32}, "bm"); }],
-  ["abac × 8", () => { const s = "abac".repeat(8); runPreset(s, enc(s), {mode: 0, bs: 32768}, "bm"); }],
-  ["Raw abac", () => runPreset("abac", enc("abac"), {mode: 0, bs: 32768}, "tree")],
-  ["All zero and all one", () => { const s = "abac".repeat(4) + "bc".repeat(8) + "a".repeat(16); runPreset(s, enc(s), {mode: 0, bs: 16}, "bm"); }],
-  ["n_right", () => runPreset("abcdabcaba", enc("abcdabcaba"), {mode: 0, bs: 32768, flat: false}, "bm")],
-  ["Flat subtree", () => runPreset("abcdabcd", enc("abcdabcd"), {mode: 0, bs: 32768}, "tree")],
-  ["Sparse ones", () => { const s = "a".repeat(64) + "b" + "a".repeat(63); runPreset(s, enc(s), {mode: 1, bs: 32768}, "bm"); }],
-  ["rANS", () => { const b = rep(2048, i => i % 20 === 7 ? 98 : 97); runPreset(new TextDecoder().decode(b), b, {mode: 1, bs: 32768}, "rans"); }],
+  ["Two blocks", () => { const s = "ab".repeat(32768); runPreset(s, enc(s), {mode: 0}, "bm"); }],
+  ["abac × 8", () => { const s = "abac".repeat(8); runPreset(s, enc(s), {mode: 0}, "bm"); }],
+  ["Raw abac", () => runPreset("abac", enc("abac"), {mode: 0}, "tree")],
+  ["All zero and all one", () => { const s = "abac".repeat(8192) + "bc".repeat(32768 / 2) + "a".repeat(32768); runPreset(s, enc(s), {mode: 0}, "bm"); }],
+  ["n_right", () => runPreset("abcdabcaba", enc("abcdabcaba"), {mode: 0, flat: false}, "bm")],
+  ["Flat subtree", () => runPreset("abcdabcd", enc("abcdabcd"), {mode: 0}, "tree")],
+  ["Sparse ones", () => { const s = "a".repeat(64) + "b" + "a".repeat(63); runPreset(s, enc(s), {mode: 1}, "bm"); }],
+  ["rANS", () => { const b = rep(2048, i => i % 20 === 7 ? 98 : 97); runPreset(new TextDecoder().decode(b), b, {mode: 1}, "rans"); }],
   ["Every bitmap kind", () => {
     const b = rep(200000, i => i < 100000 ? (i % 20 === 7 ? 98 : 97) : i < 150000 ? (i % 1000 === 0 ? 122 : 97) : 32 + (i * 2654435761 >>> 26));
-    setBytes(null, {mode: 1, bs: 4096, seg: 4}); $("t-bytes").value = "(200,000 bytes: skewed a/b, then rare z, then 64 near-uniform values)"; runBytes(b); showPane("bm"); }],
+    setBytes(null, {mode: 1, seg: 4}); $("t-bytes").value = "(200,000 bytes: skewed a/b, then rare z, then 64 near-uniform values)"; runBytes(b); showPane("bm"); }],
   ["Segment trees", () => {
     const words = "the quick brown fox jumps over a lazy dog while packing my box with five dozen liquor jugs ";
     const b = rep(1 << 19, i => i < 1 << 18 ? words.charCodeAt((i * 7 + (i >> 9)) % words.length) : (i * 2654435761 >>> 24) & 0x3f);
-    setBytes(null, {mode: 1, bs: 32768, seg: 4}); $("t-bytes").value = "(512 KiB: 256 KiB of text, then 256 KiB of 64 near-uniform byte values)"; runBytes(b); showPane("tree"); }],
+    setBytes(null, {mode: 1, seg: 4}); $("t-bytes").value = "(512 KiB: 256 KiB of text, then 256 KiB of 64 near-uniform byte values)"; runBytes(b); showPane("tree"); }],
 ];
 $("presets").innerHTML = PRESETS.map((p, i) => `<button class="chip" data-i="${i}">${esc(p[0])}</button>`).join(" ");
 $("presets").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) PRESETS[+b.dataset.i][1](); });

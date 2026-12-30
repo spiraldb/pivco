@@ -6,11 +6,10 @@ set -euo pipefail
 
 backend=${1:?expected a SIMD backend}
 out=${2:?expected a new results directory}
-block=${3:-16384}
-mode=${4:-pha}
+mode=${3:-pha}
 data=${PIVCO_BENCH_DATA:-.bench-data}/bytes
 inputs=("$data"/{hits.OS.u8,hits.Robotness.u8,ref.json_api.json,ref.csv_numeric.csv,hits.URL,silesia.dickens})
-args=("${inputs[@]}" --backend "$backend" --block "$block" --mode "$mode")
+args=("${inputs[@]}" --backend "$backend" --mode "$mode")
 
 mkdir "$out"
 python3 -B tools/oracle/oracle.py search "${args[@]}" --pin "$out/pins" --store "$out/store"

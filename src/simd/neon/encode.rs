@@ -930,7 +930,7 @@ pub(in crate::simd) unsafe fn accumulate_boolean(bytes: &[u8], counts: &mut [u64
                 return false;
             }
             // Each byte sum is at most four; each widened lane is at most 2048
-            // over a 16 KiB chunk, so neither accumulation can overflow.
+            // after at most 256 iterations, so neither accumulation can overflow.
             sum = vpadalq_u8(sum, vaddq_u8(vaddq_u8(a, b), vaddq_u8(c, d)));
         }
         ones += u64::from(vaddlvq_u16(sum));

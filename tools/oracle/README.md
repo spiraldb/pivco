@@ -19,9 +19,9 @@ for. The optional Python driver below builds this same binary.
 
 Pass a raw byte column. The binary prints the smallest projected block and the fastest
 estimated decode time for each symbol order; those two estimates can come from different
-trees. The defaults are PHA and 16 KiB blocks. `--backend` (`neon`, `avx2` or `avx512`)
+trees. The default bitmap policy is PHA. `--backend` (`neon`, `avx2` or `avx512`)
 defaults to the kernels the decoder dispatches to on this host. Choose the bitmap policy with
-`--mode` (`ph` or `pha`) and the block size in bytes with `--block`. Use
+`--mode` (`ph` or `pha`). Use
 `--orders frequency,exact,fast,natural` to include Fast, or `--variants full,horizontal` to
 compare both layout policies. Duplicate orders are skipped.
 
@@ -90,7 +90,7 @@ directory and pass it to `census.py`:
 ```sh
 for f in .bench-data/bytes/*; do
     for mode in ph pha; do
-        target/release/pivco-oracle "$f" --measure --mode "$mode" --block 32768 --presets --aa \
+        target/release/pivco-oracle "$f" --measure --mode "$mode" --presets --aa \
             --output "$runs/$(basename "$f")-$mode.jsonl"
     done
 done
@@ -111,7 +111,7 @@ run with another `--schedule` seed for validation:
 ```sh
 for f in .bench-data/bytes/*; do
     for mode in ph pha; do
-        target/release/pivco-oracle "$f" --measure --mode "$mode" --block 32768 --presets \
+        target/release/pivco-oracle "$f" --measure --mode "$mode" --presets \
             --limit 40 --rounds 32 --schedule 3 --output "$runs_a/$(basename "$f")-$mode.jsonl"
     done
 done
@@ -146,16 +146,9 @@ evidence in the runs, so its ops keep `1.0` and `unfitted` names it. `Htail`, `s
 op of their own and are listed under `unmapped`, so the scaled model charges flat tails at
 the `H` rate and has no traffic terms.
 
-Measured result: two runs (`--schedule` 3 and 7, `--limit 40 --rounds 32`) on one shared
-AVX-512 host, covering both block sizes and both families on all 28 columns with
-`--backend avx512` and on 19 with `--backend avx2`. Left out for raw blocks: gzip_random,
-mozilla and samba, cat-image at 16 KiB, and mozilla on AVX2. At 32 KiB on AVX-512 the refit
+At 32 KiB on AVX-512 the refit
 cut the median error for PHA from 30.6% to 13.0% in sample (14.1% leave-one-column-out,
-11.6% on the other run), and from 37.3% to 9.1% in the second run. The unrefit picks scored
-0.947 to 1.011 geomean on every tier. The worst single pick was json_api at +20%, at 0.52 to
-0.54 of the fastest stream. Beyond the run-to-run spread of `unrefit`, the refit beat it on
-3 of the 32 backend, block, family and tier cells and lost on 3, so these scales do not
-justify a change to `rates.rs`.
+11.6% on the other run), and from 37.3% to 9.1% in the second run.
 
 * Only coefficients marked `stable` (leave-one-column-out range within 25%) are candidates
   for `rates.rs`.
@@ -187,15 +180,15 @@ artifacts outside the source tree or in the ignored `.bench-data/oracle`.
 tool=tools/oracle/oracle.py
 input=.bench-data/bytes/silesia.dickens
 pins=.bench-data/oracle/pins
-python3 "$tool" search "$input" --block 16384 --block 32768 --pin "$pins/a"
+python3 "$tool" search "$input" --pin "$pins/a"
 python3 -B tools/oracle/report.py "$pins/a" --jsonl .bench-data/oracle/gaps.jsonl
 python3 -B tools/oracle/report.py "$pins/a" --column silesia.dickens
 
 # After a planner or decoder change, remeasure the old trees on the new build.
-python3 "$tool" check "$input" --block 16384 --block 32768 --against "$pins/a"
+python3 "$tool" check "$input" --against "$pins/a"
 
 # Challenge the old trees, keeping the originals for comparison.
-python3 "$tool" refresh "$input" --block 16384 --block 32768 \
+python3 "$tool" refresh "$input" \
     --against "$pins/a" --pin "$pins/b"
 python3 -B tools/oracle/report.py "$pins/b" --budget plus_100bp
 ```
@@ -209,8 +202,7 @@ smaller gain from the two runs and requires a positive result in both.
 It rejects checks from a different build or CPU. This is a screening
 criterion and does not establish statistical significance.
 
-To check a single column from a large sweep, supply just its file
-and block size. The driver matches the filename, input SHA-256, block size,
+To check a single column from a large sweep, supply just its file. The driver matches the filename, input SHA-256, block size,
 mode and backend. A wire-format change that makes a saved tree unreadable
 requires a fresh search.
 
@@ -259,7 +251,7 @@ Older pins without a frontier still replay their targets.
 
 ## Measuring and pinning
 
-The default is PHA, 16 KiB blocks, one tree across the whole column. Use
+The default is PHA, 32 KiB blocks, one tree across the whole column. Use
 `--mode ph` to disable adaptive bitmaps. The driver samples up to 32 new trees
 across frontiers, including endpoints and successively bisecting gaps.
 `--limit 0` times all distinct representatives. Memory must accommodate all
@@ -290,7 +282,7 @@ mean the target decoded faster. Negative results are retained. Use
   The column view prints a hash of the entire tree followed by its top three
   levels. Parentheses show splits, H and V show flat widths, and hexadecimal
   bytes show leaves. Two shapes can have different symbol orders.
-  Geometric means weight each column and block size equally. Size deltas
+  Geometric means weight each column equally. Size deltas
   use sums of serialized bytes.
 
 ## When kernels change
@@ -329,10 +321,10 @@ The following commands use the pins from the Dickens example above.
 
 ```sh
 run=.bench-data/oracle/dickens-refined
-python3 -B tools/oracle/refine.py "$input" --block 16384 --block 32768 \
+python3 -B tools/oracle/refine.py "$input" \
     --against "$pins/a" --out "$run"
 python3 -B tools/oracle/compare.py "$run" --jsonl "$run/gaps.jsonl"
-python3 -B tools/oracle/oracle.py check "$input" --block 16384 --block 32768 \
+python3 -B tools/oracle/oracle.py check "$input" \
     --against "$run/guided"
 ```
 
@@ -350,7 +342,7 @@ Edits rotate splits, reverse children, exchange symbols across a split,
 collapse a power-of-two subtree into a flat, expand a flat, or change its
 layout. Every move preserves the symbol set and depth limit. The search
 can revisit trees discarded by the cost model. It cannot introduce missing
-symbols or change the block size, segmentation or kernel implementation.
+symbols or change segmentation or kernel implementation.
 
 Eight timing rounds per batch give feedback relative to Fast. A separate
 randomized pass over the union of candidates selects the winners for each
@@ -369,14 +361,6 @@ and presets. The comparison uses the last 16 replay rounds.
   parent and edit used for every candidate, feedback, selection timings
   and independent replay. Changing CPU or binary marks the input historical.
   All timings come from the current worker.
-
-Measured result: on the six CI columns at 16 KiB, one run per host, guided
-edits beat the seed pool's nominee at the Fast and Exact budgets by a geomean
-of +1.5% and +1.3% on Intel AVX-512 and +1.9% and +3.6% on Graviton NEON;
-random edits scored +0.5% and 0.0% on Intel and 0.0% on Graviton. Most of
-that is inside the 2-3% A/A spread of a single run, so guidance has not been
-shown to beat the random control. The guided smallest streams were 0.2%
-smaller and decoded about 19% slower.
 
 Peak memory includes one compressed stream for each distinct tree in the
 combined pool. Start with the default budget for large columns.

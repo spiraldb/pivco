@@ -102,17 +102,17 @@ def select(rows, pools):
     }
 
 
-def refine(args, worker, system, source, block, dest):
+def refine(args, worker, system, source, dest):
     case = dict(
         name=source.name,
         sha256=oracle.digest(source.read_bytes()),
-        block=block,
+        block=oracle.BLOCK_SIZE,
         mode=args.mode,
         backend=args.backend,
     )
-    name = f"{source.name}-{args.mode}-{block}-{args.backend}.json"
+    name = f"{source.name}-{args.mode}-{oracle.BLOCK_SIZE}-{args.backend}.json"
     pin = oracle.load_pin(args.against / name, case)
-    settings = dict(file=source, mode=args.mode, block=block, backend=args.backend)
+    settings = dict(file=source, mode=args.mode, backend=args.backend)
     seed = {r["tree"]: "seed" for r in pin["measurements"]}
 
     # Never inherit timings from a prior machine, decoder or benchmark run.
@@ -194,7 +194,6 @@ def main():
     parser.add_argument("--width", type=int, default=12)
     parser.add_argument("--seed", type=int, default=210)
     parser.add_argument("--rounds", type=int, default=16)
-    parser.add_argument("--block", type=int, action="append")
     parser.add_argument("--mode", choices=["ph", "pha"], default="pha")
     parser.add_argument(
         "--backend",
@@ -205,21 +204,18 @@ def main():
     if min(args.width, args.steps) < 1 or args.rounds < 4 or args.rounds % 4:
         parser.error("positive steps and width, rounds a positive multiple of four")
     files = list(oracle.inputs(args))
-    blocks = args.block or [16384]
     if (
         not files
         or len({p.name for p in files}) != len(files)
-        or any(not 1 <= block <= 32768 for block in blocks)
-        or len(set(blocks)) != len(blocks)
     ):
-        parser.error("require distinct filenames and distinct block sizes in 1..32768")
+        parser.error("require distinct filenames")
     if args.out.exists():
         parser.error("choose a new output directory")
     worker = oracle.build()
     args.backend = args.backend or oracle.default_backend(
         subprocess.run([worker, "--help"], check=True, capture_output=True, text=True).stdout
     )
-    oracle.check_pins(args, files, blocks)
+    oracle.check_pins(args, files)
     system = oracle.identity(worker)
 
     args.created = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -228,8 +224,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / file.name
             source.write_bytes(file.read_bytes())
-            for block in blocks:
-                refine(args, worker, system, source, block, args.out)
+            refine(args, worker, system, source, args.out)
 
 
 if __name__ == "__main__":

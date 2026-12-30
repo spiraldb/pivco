@@ -7,7 +7,7 @@ use super::{Op, Target};
 // jointly against warm checked-block times, one direction and machine at a
 // time. Server profiles used PH and PHA trees over 28 byte corpora (six
 // held out), with AVX2 and AVX-512 measured separately on a Xeon 6975P-C.
-// For AVX2 vertical decode, isolate each width on 16 KiB flat roots. Take
+// For AVX2 vertical decode, isolate each width on flat roots. Take
 // the median of eight runs, subtract setup and memory costs, then divide
 // by the instruction budget. Validate on split trees separately.
 // A zero pair marks a kernel unavailable on that backend.

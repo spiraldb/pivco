@@ -855,7 +855,7 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             assert_eq!(counts, [7u64; 256]);
         }
 
-        // The AVX-512 histogram kernel takes inputs of at least 16 KiB.
+        // Exercise both sides of the AVX-512 histogram dispatch threshold.
         // Mix 64-byte uniform runs, skewed bytes, and full-alphabet random bytes, plus
         // non-64-aligned tails.
         for len in sizes([4096usize, 4097, 4159, 8253, 20_000], &[8253]) {
@@ -907,7 +907,7 @@ fn test_simd_accumulate_histogram() -> Result<()> {
             }
         }
 
-        // Large input (>= 16 KiB) with near-u64::MAX initial counts must saturate, never wrap/panic.
+        // Large input with near-u64::MAX initial counts must saturate, never wrap/panic.
         let mut big_counts = [u64::MAX - 5; 256];
         let mut big_input = vec![42u8; 20 * 1024 + 13];
         big_input[20 * 1024 + 10] = 99;
@@ -1565,8 +1565,8 @@ fn test_shallow_cost_rows_match_scalar_min_plus() {
 /// Only the per-arch dispatch files and the kernel modules name an architecture, a target
 /// feature, an instruction set or a kernel module, in code or in comments; shared code passes a
 /// `Level` to `crate::simd` ops instead. Exceptions: `cfg` on module declarations in
-/// `simd/mod.rs`, the default block size in `bytes.rs`, tests, and the hardware cost model in
-/// `cost/`, which models every target from any host.
+/// `simd/mod.rs`, tests, and the hardware cost model in `cost/`, which models every target
+/// from any host.
 #[cfg(feature = "std")]
 #[cfg_attr(miri, ignore = "reads the source tree")]
 #[test]
@@ -1667,9 +1667,7 @@ fn simd_dispatch_stays_in_arch_files() {
                 // Test modules close the file.
                 break;
             }
-            let allowed = test_only
-                || (rel == "simd/mod.rs" && item.starts_with("mod "))
-                || (rel == "bytes.rs" && item.contains("DEFAULT_BYTE_BLOCK_SIZE"));
+            let allowed = test_only || (rel == "simd/mod.rs" && item.starts_with("mod "));
             if allowed {
                 // The item's own line.
                 i += 1;

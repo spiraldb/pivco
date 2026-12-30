@@ -738,7 +738,8 @@ struct Context {
     skew::Chain* chains = nullptr;
     Tile* rare = nullptr;
     Tile* groups = nullptr;
-    unsigned head_rows = 0, head_bytes = 0;
+    bool use_head = false;
+    unsigned head_bytes = 0;
     unsigned levels = 1;
     uint32_t ngroups = 0;
     bool single_level = true, local_scan = false;
@@ -957,9 +958,9 @@ extern "C" int pivco_cuda_create(Context** result, const Node* nodes, size_t nno
     // A homogeneous literal/packed split can fuse the entropy pass
     // with unpacking, including the small tails from the rare queue.
     if (ctx->single_level) {
-        ctx->head_rows = head::plan(nodes, group_tiles.get(), ctx->ngroups,
+        ctx->use_head = head::plan(nodes, group_tiles.get(), ctx->ngroups,
                                     rare.get(), ctx->nrare, ctx->head_bytes);
-        if (ctx->head_rows) {
+        if (ctx->use_head) {
             std::copy_n(rare.get(), ctx->nrare, group_tiles.get() + ctx->ngroups);
             ctx->ngroups += ctx->nrare;
             ctx->nrare = 0;
@@ -1118,9 +1119,8 @@ static int launch(Context* ctx, bool specialized, cudaStream_t stream) {
     else if (count) prepare<TableCache::None><<<blocks, threads, 0, stream>>>(
         ctx->nodes, jobs, count, ctx->wire, ctx->tables, ctx->packed_ranks, ctx->error);
     if (specialized && ctx->ngroups) {
-        if (ctx->head_rows) {
-            const auto kernel = ctx->head_rows == 32768 ? head::decode<32768> : head::decode<16384>;
-            kernel<<<ctx->ngroups, head::THREADS, ctx->head_bytes, stream>>>(
+        if (ctx->use_head) {
+            head::decode<<<ctx->ngroups, head::THREADS, ctx->head_bytes, stream>>>(
                 ctx->nodes, ctx->compact, ctx->groups, ctx->wire, ctx->symbols, ctx->tables,
                 ctx->out, ctx->error);
         } else if (ctx->single_level) {

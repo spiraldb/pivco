@@ -8,9 +8,7 @@ type Input = (&'static str, Vec<u8>, EncodedBytes);
 
 // Pin both dimensions so platform defaults cannot change the measured stream.
 pub fn options() -> ByteOptions {
-    ByteOptions::pha()
-        .with_block_size(32768)
-        .with_segment_blocks(4)
+    ByteOptions::pha().with_segment_blocks(4)
 }
 
 pub fn load(input_var: &str) -> Result<Input, Box<dyn std::error::Error>> {

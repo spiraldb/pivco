@@ -13,7 +13,7 @@
 use core::mem::MaybeUninit;
 
 use crate::bitmap_rans::for_each_sparse_index;
-use crate::bytes::MAX_BYTE_BLOCK_SIZE;
+use crate::bytes::BYTE_BLOCK_SIZE;
 use crate::error::Result;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
@@ -70,7 +70,7 @@ impl DecodeWorkspace {
         trace: &mut impl Trace,
     ) -> Result<&[u8]> {
         pivco_ensure!(
-            (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
+            (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Invalid Pivco block length {block_len}"
         );
         let (root_buf, scratch) = if tree.has_vec_vec {
@@ -109,7 +109,7 @@ impl DecodeWorkspace {
     ) -> Result<()> {
         pivco_ensure!(out.len() >= block_len, "Pivco block output too short");
         pivco_ensure!(
-            (1..=MAX_BYTE_BLOCK_SIZE).contains(&block_len),
+            (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Invalid Pivco block length {block_len}"
         );
         if let Some(res) =
@@ -516,8 +516,7 @@ impl<'a, T: Trace> DirectDec<'a, T> {
     fn decode_root(mut self, len: usize, out: &mut [u8], scratch: &mut [u8]) -> Result<()> {
         if crate::simd::fused_root_available(self.fold.lvl)
             && !T::WANTS_BITMAP
-            && len >= 16 * 1024
-            && len.is_multiple_of(64)
+            && len == BYTE_BLOCK_SIZE
             && self.try_fused_root(len, out, scratch)?
         {
             return self.finish();

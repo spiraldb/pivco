@@ -92,10 +92,10 @@ fn all_modes_tails_depths_and_segments() {
             check(&mixed[..n], opts);
         }
     }
-    for block_size in [1, 7, 31, 33, 257, 4096] {
+    for tail in [1, 7, 31, 33, 257, 4096] {
         check(
-            &mixed[..8201],
-            ByteOptions::op_pha().with_block_size(block_size),
+            &mixed[..pivco::BYTE_BLOCK_SIZE + tail],
+            ByteOptions::op_pha(),
         );
     }
     for depth in 1..=8 {
@@ -220,21 +220,14 @@ fn packed_small_alphabets_exhaust_four_symbol_codes() {
             } else {
                 (PivcoTree::from_bytes(&flat).unwrap(), input.clone())
             };
-            for block_size in [257, 32768] {
-                let encoded = cpu_reference::encode(
-                    &data,
-                    tree.clone(),
-                    ByteOptions::ph().with_block_size(block_size),
-                )
-                .unwrap();
-                assert_eq!(encoded.decode().unwrap(), data);
-                let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
-                for kernel in [Kernel::General, Kernel::Specialized] {
-                    let mut output = vec![0xa5; data.len() + 19];
-                    decoder.decode_into(&mut output, kernel).unwrap();
-                    assert_eq!(&output[..data.len()], data);
-                    assert_eq!(&output[data.len()..], &[0xa5; 19]);
-                }
+            let encoded = cpu_reference::encode(&data, tree.clone(), ByteOptions::ph()).unwrap();
+            assert_eq!(encoded.decode().unwrap(), data);
+            let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
+            for kernel in [Kernel::General, Kernel::Specialized] {
+                let mut output = vec![0xa5; data.len() + 19];
+                decoder.decode_into(&mut output, kernel).unwrap();
+                assert_eq!(&output[..data.len()], data);
+                assert_eq!(&output[data.len()..], &[0xa5; 19]);
             }
         }
     }
@@ -249,25 +242,20 @@ fn raw_pairs_exhaust_nibbles_and_short_windows() {
         }
     }
     for tail in 0..16 {
-        check(
-            &input[..input.len() - tail],
-            ByteOptions::ph().with_block_size(1025),
-        );
+        check(&input[..input.len() - tail], ByteOptions::ph());
     }
 }
 
 #[test]
 fn mixed_binary_entropy_blocks_and_unaligned_tail() {
-    let block = 32767;
+    let block = pivco::BYTE_BLOCK_SIZE;
     let input: Vec<u8> = (0..block * 4 + 23)
         .map(|i| {
             let stride = [2, 17, 1024, 1, 3][i / block];
             if i % stride == 0 { 249 } else { 17 }
         })
         .collect();
-    let opts = ByteOptions::pha()
-        .with_block_size(block)
-        .with_segment_blocks(0);
+    let opts = ByteOptions::pha().with_segment_blocks(0);
     let encoded = EncodedBytes::encode(&input, opts).unwrap();
     let plan = pivco::gpu::DecodePlan::new(encoded.as_view()).unwrap();
     assert!(plan.nodes.iter().any(|n| (17..=18).contains(&n.kind)));

@@ -62,7 +62,7 @@ version, they are snapshots, not a freeze:
 
 # Benchmark changes
 
-CodSpeed tracks 73 Rust cases per runner: 29 end-to-end cases, 24 decode kernel cells
+CodSpeed tracks 71 Rust cases per runner: 27 end-to-end cases, 24 decode kernel cells
 (`benches/kernels.rs`) and 20 encode kernel cells (`benches/encode_kernels.rs`), listed below.
 Before adding one, identify the regression it would catch and which existing case comes closest.
 For decode, point access, and predicates, compare the actual encoded streams. Two encoder options can produce the same reader workload.
@@ -78,7 +78,7 @@ Keep separate encode measurements when the cost of building those streams matter
 | Mozilla, encode only | pha-auto | Automatic tree selection |
 | Dickens, encode and decode | pha | Prose |
 | Dickens, pre-parsed decode | horizontal, vertical | Same PHA tree and 32 KiB blocks, isolates flat tile decoding from automatic layout selection |
-| URL and Dickens, pre-parsed decode | pha-fast, 16 and 32 KiB | Single and two-level root merges on automatically selected flat layouts |
+| URL and Dickens, pre-parsed decode | pha-fast, 32 KiB | Single and two-level root merges on automatically selected flat layouts |
 | IsRefresh, encode and decode | ph | Two-symbol flag |
 | AdvEngineID, encode and decode | pha | Skewed enum |
 | AdvEngineID, pre-parsed decode | ph-d3 | 32 KiB blocks, sparse constant merges and a flat subtree |
@@ -90,7 +90,7 @@ A kernel cell forces its tree, so the encoder cannot move it, and one op carries
 decode time. Add one only for a decode kernel that no cell or end-to-end case runs on some target.
 An op that an end-to-end case covers may also get a forced-tree cell, so encoder changes cannot
 remove its coverage.
-Another density or block size of a kernel that already has a cell is a local run;
+Another density or tail length of a kernel that already has a cell is a local run;
 [BENCHMARKING.md](BENCHMARKING.md#kernel-matrix) lists each cell's reason and the patterns left out.
 
 Encode cells are judged the same way. An encode cell calls one public encode entry point (a
@@ -114,5 +114,5 @@ change; add or adjust a kernel cell and name the regression it catches.
 Keep existing benchmark names when the workload stays the same so CodSpeed can compare its
 history. Put full mode and corpus sweeps in local runs. Use the `bench/vs-c` PR label for
 comparisons with the C reference, and the `bench/all` PR label for end-to-end Rust sweeps
-covering byte block sizes (`bytes-1024`, `bytes-16k`, `bytes-32k`, `bytes-bool`). See [BENCHMARKING.md](BENCHMARKING.md#local-codspeed-cli) for commands to list,
+covering byte streams (`bytes-32k`, `bytes-bool`). See [BENCHMARKING.md](BENCHMARKING.md#local-codspeed-cli) for commands to list,
 filter, and run cases.

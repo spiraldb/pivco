@@ -121,12 +121,12 @@ pub fn features(
 fn read_feature_counts_shared_alphabet_per_coded_block() -> pivco::Result<()> {
     use pivco::{ByteOptions, EncodedBytes, PivcoTree};
 
-    let mut input = [1, 2, 3, 4].repeat(512);
+    let mut input = [1, 2, 3, 4].repeat(pivco::BYTE_BLOCK_SIZE / 2);
     input.push(1); // A one-byte tail falls back to a raw block.
     let stream = EncodedBytes::encode_with_tree(
         &input,
         PivcoTree::from_bytes(&[2, 1, 2, 3, 4])?,
-        ByteOptions::ph().with_block_size(1024),
+        ByteOptions::ph(),
     )?;
     let view = stream.as_view();
     assert!(view.block_is_raw(2));

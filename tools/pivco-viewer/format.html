@@ -94,7 +94,7 @@ th{font-weight:600;color:var(--mute);font-size:13px}
 </header>
 <main>
 <section class="lead">
-  <p>PIVCO compresses a column of bytes with a <b>wavelet tree</b>. The tree is written once, in pre-order, one opcode per node. A node is a leaf, an internal node, or a flat subtree whose symbols get fixed-width codes, packed horizontally or in 64-lane vertical tiles. The column is cut into <b>blocks</b> of 1–32,768 values. Each block is coded by walking the tree, and every internal node that receives values stores a bitmap saying which of them go right: raw, constant, sparse or rANS-coded, as its marker says.</p>
+  <p>PIVCO compresses a column of bytes with a <b>wavelet tree</b>. The tree is written once, in pre-order, one opcode per node. A node is a leaf, an internal node, or a flat subtree whose symbols get fixed-width codes, packed horizontally or in 64-lane vertical tiles. The column is cut into <b>blocks</b> of 32,768 values. Only the final block may be shorter. Each block is coded by walking the tree, and every internal node that receives values stores a bitmap saying which of them go right: raw, constant, sparse or rANS-coded, as its marker says.</p>
   <p>Each block keeps two byte spans: <b>headers</b> for markers and counts, and a <b>body</b> for bitmaps and codes. The standalone <b>container</b> is a 24-byte header, the tree, optional segment trees, a directory of offsets into those spans, every body, then every header. A host such as Vortex can store the directory, headers and bodies as three buffers of its own, keeping the tree and lengths in its metadata.</p>
   <div class="toc"><a href="#nesting">How the parts nest</a><a href="#container">Container</a><a href="#tree">Tree</a><a href="#segments">Segment trees</a><a href="#directory">Directory</a><a href="#block">Block</a><a href="#node">Node entry</a><a href="#bitmaps">Bitmaps</a><a href="#flat">Flat codes</a><a href="#hosts">Hosts</a><a href="#versions">Versions</a></div>
 </section>
@@ -104,7 +104,7 @@ th{font-weight:600;color:var(--mute);font-size:13px}
   <figure style="margin:0" role="img" aria-label="The container holds a header, a tree, optional segment trees, a directory, bodies and headers. Each block's body holds bitmaps and flat codes; each block's headers hold one entry per internal node with values.">
   <div class="f top"><b>Byte container</b><small>one stream, little-endian throughout</small>
     <div class="row">
-      <div class="f"><b><i class="sw k-magic"></i>Header · 24 B</b><small>magic, version, block size, length, features, tree length</small></div>
+      <div class="f"><b><i class="sw k-magic"></i>Header · 24 B</b><small>magic, version, length, features, tree length</small></div>
       <div class="f"><b><i class="sw k-opcode"></i>Tree</b><small>nodes in pre-order</small>
         <div class="f"><b><i class="sw k-symbol"></i>Node</b><small>opcode, then a symbol, 2<sup>d</sup> symbols, or two subtrees</small></div></div>
       <div class="f opt"><b><i class="sw k-extra_trees"></i>Segment trees</b><small>only with feature bit 0: more trees, and a tree index per block</small></div>
@@ -129,12 +129,11 @@ th{font-weight:600;color:var(--mute);font-size:13px}
 
 <section id="container">
   <h2>Container</h2>
-  <p>A standalone stream. The header is 8-byte aligned and every field in it is naturally aligned. Readers reject an unknown version, non-zero reserved bytes, an unsupported feature bit, or a block size outside 1–32,768.</p>
+  <p>A standalone stream. The header is 8-byte aligned and every field in it is naturally aligned. Readers reject an unknown version, non-zero reserved bytes, or an unsupported feature bit.</p>
   <div class="strip">
     <div class="c k-magic" style="--w:4"><b>PVCO</b><span>0 · magic</span></div>
     <div class="c k-magic" style="--w:1.4"><b>ver</b><span>4 · u8</span></div>
-    <div class="c k-pad" style="--w:1.4"><b>0</b><span>5 · reserved</span></div>
-    <div class="c k-magic" style="--w:2"><b>block_size</b><span>6 · u16</span></div>
+    <div class="c k-pad" style="--w:3"><b>0</b><span>5–7 · reserved</span></div>
     <div class="c k-magic" style="--w:8"><b>len</b><span>8 · u64, decoded bytes</span></div>
     <div class="c k-magic" style="--w:4"><b>features</b><span>16 · u32</span></div>
     <div class="c k-magic" style="--w:2"><b>tree_len</b><span>20 · u16</span></div>
@@ -149,7 +148,7 @@ th{font-weight:600;color:var(--mute);font-size:13px}
     <div class="c k-raw_bitmap" style="--w:5"><b>bodies</b><span>off_B B</span></div>
     <div class="c k-marker" style="--w:3"><b>headers</b><span>h_B B</span></div>
   </div>
-  <p>With <code>B = ceil(len / block_size)</code>, block <code>b</code> decodes to <code>min(block_size, len − b·block_size)</code> bytes, so only the last block can be short. An empty stream ends after the tree; its default tree is <code>00 00</code>, a 26-byte container. No bytes may follow the headers.</p>
+  <p>With <code>B = ceil(len / 32768)</code>, block <code>b</code> decodes to <code>min(32768, len − b·32768)</code> bytes, so only the last block can be short. An empty stream ends after the tree; its default tree is <code>00 00</code>, a 26-byte container. No bytes may follow the headers.</p>
   <p class="spec">Defined in <a href="https://github.com/spiraldb/pivco/blob/develop/FORMAT.md#byte-container">FORMAT.md, Byte container</a>.</p>
 </section>
 
@@ -280,7 +279,7 @@ th{font-weight:600;color:var(--mute);font-size:13px}
   <p>A host can keep the directory, headers and bodies as separate buffers, at addresses and alignments of its choosing, and borrow them with <code>BytesView::try_new</code>. Vortex's <code>vortex.pivco</code> array does this:</p>
   <div class="f top"><b>vortex.pivco array</b><small>a u8 or bool column, with no container header</small>
     <div class="row">
-      <div class="f"><b>Metadata</b><small>offset into the first block, last_block_len, block_size, tree_bytes, has_validity, features (0)</small></div>
+      <div class="f"><b>Metadata</b><small>offset into the first block, last_block_len, tree_bytes, has_validity, features (0)</small></div>
       <div class="f"><b><i class="sw k-block_offset"></i>Buffer 0</b><small>directory</small></div>
       <div class="f"><b><i class="sw k-marker"></i>Buffer 1</b><small>headers</small></div>
       <div class="f"><b><i class="sw k-raw_bitmap"></i>Buffer 2</b><small>bodies</small></div>

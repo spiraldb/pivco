@@ -26,7 +26,7 @@ impl<'a> Prices<'a> {
     ) -> crate::Result<Self> {
         let total: u128 = counts.iter().copied().map(u128::from).sum();
         pivco_ensure!(
-            (1..=crate::MAX_BYTE_BLOCK_SIZE).contains(&rows),
+            (1..=crate::BYTE_BLOCK_SIZE).contains(&rows),
             "Invalid block length {rows}"
         );
         pivco_ensure!(

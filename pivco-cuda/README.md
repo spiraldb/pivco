@@ -91,8 +91,7 @@ decoding keep their existing defaults.
 For an optional second pass, [tune the layout on the GPU](../tools/oracle/GPU.md#tuning-a-single-gpu-pick).
 It can replace the selected file only with an equally small or smaller one.
 
-For large byte columns without a calibration, try `ByteOptions::pha().with_block_size(32768)
-.with_joint_effort(JointEffort::Shallow(ShallowDepth::D2))` alongside
+For large byte columns without a calibration, try `ByteOptions::pha().with_joint_effort(JointEffort::Shallow(ShallowDepth::D2))` alongside
 the normal encoder. Compare the serialized sizes and measure both streams.
 D1 often favors throughput. D2 can retain more compression.
 
@@ -106,14 +105,13 @@ shared memory per thread block. One level uses 32,832 bytes and can
 reserve another 8 KiB to scan raw root bitmaps during decode. The fused
 scan runs when at least half the roots in the group launch are raw.
 
-For a group of 16,384- or 32,768-value blocks with a literal on the left
+For a group of full blocks with a literal on the left
 and a horizontal group or raw pair on the right, the decoder can fuse
 rANS with the merge. One warp expands the bitmap in parallel with three
 warps unpacking the right child. The block reuses its lookup table for
 prefix counts, validates the total and writes the result directly. These
 root ranks stay in shared memory and do not count toward the global rank
-traffic reported by `work()`. The whole group must share a block size and
-meet the alignment and layout requirements.
+traffic reported by `work()`. The whole group must meet the alignment and layout requirements.
 
 For large batches with rANS bitmaps, the decoder groups jobs by length
 and table. It aligns each group to four warps so all warps in a block
@@ -129,7 +127,6 @@ Measure the size increase before selecting it, especially for skewed data.
 use pivco::{ByteOptions, JointEffort, ShallowDepth};
 
 let opts = ByteOptions::ph()
-    .with_block_size(32768)
     .with_segment_blocks(16)
     .with_joint_effort(JointEffort::Shallow(ShallowDepth::D1));
 ```
