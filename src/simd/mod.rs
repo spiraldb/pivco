@@ -1487,8 +1487,22 @@ pub(crate) fn merge_stacked(
 ) -> Result<(), (usize, usize)> {
     assert!(out.len().is_multiple_of(64) && root.len() == out.len() / 8);
     assert!(last_len <= right_len && right_len <= out.len());
-    assert!(streams.len() >= 2 * out.len() + 64);
+    assert!(streams.len() >= out.len() + 64);
     assert!(child.len() >= out.len() / 8 + 16);
+    if streams.len() < 2 * out.len() + 64 {
+        // A borrowed result shares the workspace with the three streams.
+        // Bound every cursor before entering the kernel. With a separate
+        // output the second block absorbs any overrun and the kernel checks
+        // both counts as it goes.
+        let right = popcount_bits(lvl, root, out.len());
+        if right != right_len {
+            return Err((right, right_len));
+        }
+        let last = popcount_bits(lvl, child, right_len);
+        if last != last_len {
+            return Err((last, last_len));
+        }
+    }
     arch::merge_stacked(lvl, root, child, streams, right_len, last_len, out)
 }
 

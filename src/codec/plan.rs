@@ -607,9 +607,9 @@ impl<'a, T: Trace> DirectDec<'a, T> {
             else {
                 return Ok(false);
             };
-            // The merge counts both bitmaps as it goes. It needs enough
-            // slack to stay in bounds whatever they hold.
-            if child.len() < len / 8 + 16 || scratch.len() < 2 * len + MERGE_OVERREAD {
+            // The three streams fit in one padded block. The merge checks
+            // the counts first when the output occupies the other block.
+            if child.len() < len / 8 + 16 || scratch.len() < len + MERGE_OVERREAD {
                 return Ok(false);
             }
             self.hcur = header_pos;
