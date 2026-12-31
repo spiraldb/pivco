@@ -1430,8 +1430,15 @@ extern "C" int pivco_workspace_submit(Workspace* w, uint count, uint nodes, uint
     return status;
 }
 
-extern "C" int pivco_workspace_finish(Workspace* w, const uint8_t** result) {
-    const auto status = cudaEventSynchronize(w->done);
+extern "C" int pivco_workspace_ready(Workspace* w, bool* ready) {
+    const auto status = cudaEventQuery(w->done);
+    *ready = status == cudaSuccess;
+    return status == cudaErrorNotReady ? 0 : int(status);
+}
+
+extern "C" int pivco_workspace_finish(Workspace* w, bool wait, const uint8_t** result) {
+    // Rust skips synchronization only after a successful query of this event.
+    const auto status = wait ? cudaEventSynchronize(w->done) : cudaSuccess;
     if (status != cudaSuccess) {
         cudaStreamSynchronize(w->stream);
         return int(status);

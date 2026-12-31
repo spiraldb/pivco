@@ -83,6 +83,14 @@ and alphabets directly into their Metal bindings. SIMD stages share one
 encoder and binding set. The Apple Paravirtual GPU uses separate scalar
 GPU passes for planning, preparation and decoding.
 
+The standalone `submit` method creates and commits a command buffer.
+To integrate with an existing pipeline, use unsafe `MetalWorkspace::encode`
+to append one or more decodes to a caller-owned command buffer. This
+returns `None` for an empty batch. Keep each workspace exclusively
+reserved through completion, as required by the method's safety contract.
+After completion, `Submission::validated_bytes` checks command and
+stream status and borrows the exact output range without a wait or copy.
+
 ```rust,no_run
 use std::io::Read;
 use pivco_metal::MetalWorkspace;
@@ -100,6 +108,11 @@ containers in one allocation, call `workspace.prepare_batch(&ranges)?`
 after filling it. Ranges select complete containers in output order.
 The workspace reuses metadata until the input or selection changes.
 The first batch and growth can allocate and block.
+
+For asynchronous decoding, call `submit()?` and continue other work.
+Use `try_finish()?` to poll or `finish()?` to wait for validated output.
+Use one workspace per in-flight batch. The returned slice borrows the
+workspace, so consume it before reusing the buffers.
 
 The CPU reads the directory and trees. The [shared GPU parser](../gpu-support/plan.h)
 checks block framing and builds the inputs to the specialized kernels.

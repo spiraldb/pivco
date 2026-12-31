@@ -290,5 +290,6 @@ mod workspace;
 
 #[test]
 fn shared_workspace() -> Result<()> {
-    workspace::check(&mut Workspace::new()?)
+    workspace::check(&mut Workspace::new()?)?;
+    workspace::overlap(Workspace::new()?, Workspace::new()?)
 }

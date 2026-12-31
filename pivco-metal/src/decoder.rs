@@ -10,7 +10,7 @@ use crate::{
     },
 };
 use core::ptr::NonNull;
-use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
+use objc2::{Message, rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_metal::*;
 use pivco::{
     BytesView, Error, Result,
@@ -259,6 +259,13 @@ impl MetalDevice {
     }
 }
 
+enum Pending {
+    Idle,
+    Empty,
+    Running(crate::device::Command),
+    External(crate::device::Command),
+}
+
 /// Reusable GPU planner for serialized containers. Both the input and the
 /// validated output are Metal shared allocations. The workspace retains
 /// scratch buffers and grows only the slots that no longer fit.
@@ -269,6 +276,7 @@ pub struct MetalWorkspace {
     layout: DeviceLayout,
     cached: Option<(MetalDecoder, Planner)>,
     selection: Selection,
+    pending: Pending,
 }
 
 impl MetalWorkspace {
@@ -281,12 +289,28 @@ impl MetalWorkspace {
             layout: DeviceLayout::default(),
             cached: None,
             selection: Selection::Missing,
+            pending: Pending::Idle,
         }
+    }
+
+    fn ensure_idle(&mut self) -> Result<()> {
+        // The caller may have validated through Submission and released
+        // the borrow. Dropping the borrow alone does not imply completion.
+        if matches!(self.pending, Pending::External(_)) && self.is_ready()? {
+            self.pending = Pending::Idle;
+        }
+        if !matches!(self.pending, Pending::Idle) {
+            return Err(Error::InvalidArgument(
+                "Finish the pending Metal decode first".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Fill this slice directly from the data source. Contents are unspecified
     /// when reused. Taking the slice invalidates cached directory metadata.
     pub fn input_mut(&mut self, len: usize) -> Result<&mut [u8]> {
+        self.ensure_idle()?;
         if len > u32::MAX as usize - GUARD {
             return Err(Error::LimitExceeded("Metal input too large".into()));
         }
@@ -342,6 +366,7 @@ impl MetalWorkspace {
     /// If preparation fails, retry with valid ranges or supply new input
     /// before submitting. A failed selection never defaults to the full input.
     pub fn prepare_batch(&mut self, containers: &[core::ops::Range<usize>]) -> Result<()> {
+        self.ensure_idle()?;
         self.selection = Selection::Missing;
         let wire = self
             .wire
@@ -389,28 +414,131 @@ impl MetalWorkspace {
     /// entire input. The GPU writes directly to the returned shared memory.
     /// Replays reuse metadata and repeat GPU planning and validation.
     pub fn decode_shared(&mut self) -> Result<&[u8]> {
+        self.submit()?;
+        self.finish()
+    }
+
+    /// Record into a caller's command buffer, with no internal command
+    /// allocation, commit or wait. Empty input records nothing and returns
+    /// `None`. Validate the submission after completion. Reuse is blocked
+    /// until the command reaches a terminal state, even if the submission
+    /// is dropped. The caller is responsible for committing the command.
+    ///
+    /// # Safety
+    /// Follow the command and resource lifetime rules of [`MetalDecoder::encode`].
+    /// Keep this workspace alive and exclusively reserved until completion,
+    /// including on a later failure to encode other work in the same command.
+    pub unsafe fn encode<'a>(&'a mut self, command: &'a Command) -> Result<Option<Submission<'a>>> {
+        self.ensure_idle()?;
         if self.selection.needs_preparation()? {
             self.prepare_batch(core::slice::from_ref(&(0..self.len)))?;
         }
         if self.layout.len == 0 {
-            return Ok(&[]);
+            return Ok(None);
+        }
+        let (decoder, planner) = self.cached.as_ref().unwrap();
+        decoder.record_serial(command, 1, Some(planner))?;
+        self.pending = Pending::External(command.retain());
+        Ok(Some(Submission { decoder, command }))
+    }
+
+    /// Queue a decode without waiting for the GPU. Call [`Self::finish`]
+    /// before reusing any buffers. Dropping the workspace waits for completion.
+    pub fn submit(&mut self) -> Result<()> {
+        self.ensure_idle()?;
+        if self.selection.needs_preparation()? {
+            self.prepare_batch(core::slice::from_ref(&(0..self.len)))?;
+        }
+        if self.layout.len == 0 {
+            self.pending = Pending::Empty;
+            return Ok(());
         }
         let (decoder, planner) = self.cached.as_ref().unwrap();
         autoreleasepool(|_| {
             let command = self.device.0.command()?;
             decoder.record_serial(&command, 1, Some(planner))?;
             command.commit();
-            command.waitUntilCompleted();
-            decoder.validate(&command)?;
-            // SAFETY: successful validation follows completion of all writes.
-            // The exclusive borrow prevents replacement or resubmission.
-            Ok(unsafe {
-                core::slice::from_raw_parts(
-                    decoder.buffers[8].contents().cast::<u8>().as_ptr(),
-                    decoder.len,
-                )
-            })
+            self.pending = Pending::Running(command);
+            Ok(())
         })
+    }
+
+    /// Test for completion without waiting. Validation happens in [`Self::finish`].
+    pub fn is_ready(&self) -> Result<bool> {
+        Ok(match &self.pending {
+            Pending::Idle => false,
+            Pending::Empty => true,
+            Pending::Running(command) | Pending::External(command) => matches!(
+                command.status(),
+                MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
+            ),
+        })
+    }
+
+    /// Collect a completed result without waiting. Returns `None` when
+    /// idle or still running. A completed decode is validated and consumed.
+    pub fn try_finish(&mut self) -> Result<Option<&[u8]>> {
+        if self.is_ready()? {
+            self.complete(false).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Wait for the pending decode, validate it and borrow its shared output.
+    pub fn finish(&mut self) -> Result<&[u8]> {
+        self.complete(true)
+    }
+
+    // The only non-waiting caller has observed completion for this same
+    // submission and holds an exclusive borrow through validation.
+    fn complete(&mut self, wait: bool) -> Result<&[u8]> {
+        if let Pending::External(command) = &self.pending
+            && matches!(
+                command.status(),
+                MTLCommandBufferStatus::NotEnqueued | MTLCommandBufferStatus::Enqueued
+            )
+        {
+            return Err(Error::InvalidArgument(
+                "Commit the external Metal command before waiting".into(),
+            ));
+        }
+        let command = match core::mem::replace(&mut self.pending, Pending::Idle) {
+            Pending::Idle => return Err(Error::InvalidArgument("No pending Metal decode".into())),
+            Pending::Empty => return Ok(&[]),
+            Pending::Running(command) | Pending::External(command) => command,
+        };
+        let (decoder, _) = self.cached.as_ref().unwrap();
+        if wait {
+            command.waitUntilCompleted();
+        }
+        decoder.validate(&command)?;
+        // SAFETY: successful validation follows completion of all writes.
+        // The exclusive borrow prevents replacement or resubmission.
+        Ok(unsafe {
+            core::slice::from_raw_parts(
+                decoder.buffers[8].contents().cast::<u8>().as_ptr(),
+                decoder.len,
+            )
+        })
+    }
+}
+
+impl Drop for MetalWorkspace {
+    fn drop(&mut self) {
+        match &self.pending {
+            Pending::Running(command) => command.waitUntilCompleted(),
+            // The caller owns commit. Never wait on an uncommitted buffer.
+            Pending::External(command)
+                if matches!(
+                    command.status(),
+                    MTLCommandBufferStatus::Committed | MTLCommandBufferStatus::Scheduled
+                ) =>
+            {
+                command.waitUntilCompleted()
+            }
+            _ => {}
+        }
     }
 }
 
@@ -441,6 +569,20 @@ impl Submission<'_> {
     /// Only the first batch-length bytes belong to this decode.
     pub fn output(&self) -> &ProtocolObject<dyn MTLBuffer> {
         &self.decoder.buffers[8]
+    }
+
+    /// Borrow the exact decoded range after completion and validation.
+    /// Does not commit or wait for the caller's command buffer.
+    pub fn validated_bytes(&self) -> Result<&[u8]> {
+        self.validate()?;
+        // SAFETY: the encode contract excludes mutation or reuse, and
+        // validation verified command completion and the device error flag.
+        Ok(unsafe {
+            core::slice::from_raw_parts(
+                self.output().contents().cast::<u8>().as_ptr(),
+                self.decoder.len,
+            )
+        })
     }
 
     /// Check the recorded command's completion and the shader's validation status.
@@ -800,6 +942,46 @@ impl MetalDecoder {
 mod tests {
     use super::*;
     use pivco::{EncodedBytes, advanced::ByteOptions};
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn workspaces_share_caller_command() -> Result<()> {
+        let device = MetalDevice::system_default()?.unwrap();
+        if device.0.simd.is_ok() {
+            assert!(device.0.schedule.is_ok());
+        }
+        let mut a = MetalWorkspace::new(&device);
+        let mut b = MetalWorkspace::new(&device);
+        let wire = include_bytes!("../../tests/golden/v1/block_32768.pvco");
+        let expected = EncodedBytes::from_bytes(wire)?.as_view().decode()?;
+        for workspace in [&mut a, &mut b] {
+            workspace.input_mut(wire.len())?.copy_from_slice(wire);
+            workspace.prepare_batch(core::slice::from_ref(&(0..wire.len())))?;
+        }
+        let command = device.0.command()?;
+        // SAFETY: both workspaces stay live and reserved for this command
+        // until completion. The command retains both sets of resources.
+        let (first, second) =
+            unsafe { (a.encode(&command)?.unwrap(), b.encode(&command)?.unwrap()) };
+        assert!(first.validated_bytes().is_err());
+        command.commit();
+        command.waitUntilCompleted();
+        assert_eq!(first.validated_bytes()?, expected);
+        assert_eq!(second.validated_bytes()?, expected);
+        assert_eq!(a.decode_shared()?, expected);
+
+        let command = device.0.command()?;
+        // SAFETY: the guard rejects reuse until the command completes.
+        let _ = unsafe { a.encode(&command)? };
+        assert!(a.input_mut(1).is_err());
+        assert!(a.prepare_batch(&[]).is_err());
+        assert!(a.submit().is_err());
+        assert!(a.finish().is_err());
+        assert!(a.try_finish()?.is_none());
+        command.commit();
+        assert_eq!(a.finish()?, expected);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a Metal device"]
